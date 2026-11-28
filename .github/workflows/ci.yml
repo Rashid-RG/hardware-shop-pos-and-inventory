@@ -30,6 +30,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - name: Smart download manager regression tests
+        run: node --test tests/smart-download-manager.test.mjs
       - name: Check Windows scripts and real PostgreSQL billing
         shell: powershell
         run: ./scripts/verify-windows-ci.ps1
@@ -41,6 +43,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Smart download manager regression tests
+        run: node --test tests/smart-download-manager.test.mjs
       - name: Check Python syntax
         run: python3 -m compileall -q scripts/mint
       - name: Check shell syntax
