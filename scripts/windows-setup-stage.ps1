@@ -42,9 +42,14 @@ function Invoke-ArsSetupStage([string]$stage) {
    $processInfo.FileName=Join-Path $env:SystemRoot 'System32\cmd.exe'
    $processInfo.Arguments='/d /c npm.cmd run build'
   }
+  'prepare-postgres' {
+   $processInfo.FileName=(Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+   $processInfo.Arguments='scripts/prepare-offline-postgres.mjs --prepare'
+  }
   'database' {
    $processInfo.FileName=(Get-Command docker.exe -CommandType Application -ErrorAction Stop).Source
    $processInfo.Arguments='compose -p ars-windows-pilot --env-file .env.local -f scripts/windows-pilot-compose.yml up -d --wait'
+   if (Test-Path -LiteralPath (Join-Path $root 'installer-runtime/offline-postgres')) { $processInfo.Arguments+=' --pull never' }
   }
   default { throw 'Unknown installation stage.' }
  }
@@ -54,6 +59,7 @@ function Invoke-ArsSetupStage([string]$stage) {
   'prepare-downloads' { 'Downloading and verifying individual application packages' }
   'dependencies' { 'Installing application packages from verified cache where available' }
   'build' { 'Preparing application files' }
+  'prepare-postgres' { 'Verifying bundled PostgreSQL image if present' }
   'database' { 'Downloading PostgreSQL if needed and checking database readiness' }
  }
  $script:progressText.Text=$activity
@@ -131,6 +137,7 @@ function Invoke-ArsSetupStage([string]$stage) {
     'prepare-downloads' { 'Verified package preparation failed. Check the connection and retry without bypassing verification.' }
     'dependencies' { 'Application dependencies could not be downloaded or installed. Check your internet connection and available disk space.' }
     'build' { 'Application preparation failed. Contact RS Nextward support before retrying.' }
+    'prepare-postgres' { 'Bundled PostgreSQL verification failed. Contact RS Nextward support.' }
     'database' { 'PostgreSQL preparation did not finish. Check Docker Desktop is running in Linux mode. Do not purge data or delete containers.' }
    }
    throw ($reason+' Existing files and data have been retained. Contact support before retrying an incomplete installation. Reference: '+$stage+' / '+$process.ExitCode)
