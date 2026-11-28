@@ -30,6 +30,14 @@ function Invoke-ArsSetupStage([string]$stage) {
   }
   default { throw 'Unknown installation stage.' }
  }
+ $activity=switch ($stage) {
+  'prerequisite-node' { 'Downloading and installing Node.js' }
+  'prerequisite-docker' { 'Downloading and installing Docker Desktop' }
+  'dependencies' { 'Downloading and installing application packages' }
+  'build' { 'Preparing application files' }
+  'database' { 'Downloading PostgreSQL if needed and checking database readiness' }
+ }
+ $script:progressText.Text=$activity
  $process=[Diagnostics.Process]::Start($processInfo)
  if (-not $process) { throw 'Could not start installation stage.' }
  try {
@@ -37,10 +45,19 @@ function Invoke-ArsSetupStage([string]$stage) {
   $script:stageActivity.MarqueeAnimationSpeed=30
   $started=[Diagnostics.Stopwatch]::StartNew()
   while (-not $process.WaitForExit(100)) {
-   $script:elapsedText.Text=('Working... {0:mm\:ss} elapsed. Do not close Setup.' -f $started.Elapsed)
+   $script:elapsedText.Text=('Current task running: {0:mm\:ss} elapsed' -f $started.Elapsed)
    [Windows.Forms.Application]::DoEvents()
   }
-  if ($process.ExitCode -ne 0) { throw "Installation stage '$stage' failed (exit $($process.ExitCode)). Existing files and data have been retained." }
+  if ($process.ExitCode -ne 0) {
+   $reason=switch ($stage) {
+    'prerequisite-node' { 'Node.js installation did not finish. Check the publisher installer and internet connection.' }
+    'prerequisite-docker' { 'Docker Desktop installation did not finish. Check the publisher installer and restart Windows if requested.' }
+    'dependencies' { 'Application dependencies could not be downloaded or installed. Check your internet connection and available disk space.' }
+    'build' { 'Application preparation failed. Contact RS Nextward support before retrying.' }
+    'database' { 'PostgreSQL preparation did not finish. Check Docker Desktop is running in Linux mode. Do not purge data or delete containers.' }
+   }
+   throw ($reason+' Existing files and data have been retained. Contact support before retrying an incomplete installation. Reference: '+$stage+' / '+$process.ExitCode)
+  }
  } finally {
   $script:stageActivity.Style='Blocks'
   $script:stageActivity.Value=0
