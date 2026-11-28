@@ -34,6 +34,7 @@ function Get-ArsPrerequisitePlan {
  [pscustomobject]@{Node=$nodeStatus;Docker=$dockerStatus;WinGet=[bool](Get-Command winget -ErrorAction SilentlyContinue)}
 }
 . (Join-Path $PSScriptRoot 'windows-offline-node.ps1')
+. (Join-Path $PSScriptRoot 'windows-offline-docker.ps1')
 function Install-ArsMissingPrerequisites {
  $plan=Get-ArsPrerequisitePlan
  # Retry read-only readiness probes, never restart or reset Docker automatically.
@@ -54,7 +55,9 @@ function Install-ArsMissingPrerequisites {
  if ($plan.Docker -eq 'installed') { throw 'Docker Desktop did not respond after four checks. Open Docker Desktop, wait for Engine running, or restart Docker Desktop from Troubleshoot. Never select Clean/Purge data or Reset to factory defaults. Then reopen Setup.' }
  $offlineNode=$null
  if ($plan.Node -eq 'missing') { $offlineNode=Get-ArsOfflineNodeInstaller $root }
- if (-not $plan.WinGet -and (($plan.Node -eq 'missing' -and -not $offlineNode) -or $plan.Docker -eq 'missing')) { throw 'Windows Package Manager is unavailable. Install Microsoft App Installer, then reopen Setup.' }
+ $offlineDocker=$null
+ if ($plan.Docker -eq 'missing') { $offlineDocker=Get-ArsOfflineDockerInstaller $root }
+ if (-not $plan.WinGet -and (($plan.Node -eq 'missing' -and -not $offlineNode) -or ($plan.Docker -eq 'missing' -and -not $offlineDocker))) { throw 'Windows Package Manager is unavailable. Install Microsoft App Installer, then reopen Setup.' }
  $missing=@()
  if ($plan.Node -eq 'missing') { $missing+='Node.js 22' }
  if ($plan.Docker -eq 'missing') { $missing+='Docker Desktop' }
@@ -67,7 +70,8 @@ function Install-ArsMissingPrerequisites {
   } else { Invoke-ArsSetupStage 'prerequisite-node' }
  }
  if ($plan.Docker -eq 'missing') {
-  Invoke-ArsSetupStage 'prerequisite-docker'
+  if ($offlineDocker) { Invoke-ArsOfflineDockerInstall $root }
+  else { Invoke-ArsSetupStage 'prerequisite-docker' }
  }
  Offer-ArsSetupResume
  [void][System.Windows.Forms.MessageBox]::Show('Prerequisite installation steps completed. Restart Windows if requested, start Docker Desktop and finish its first-run prompts, then reopen ARS Setup. No ARS database has been created.',$title,'OK','Information')
