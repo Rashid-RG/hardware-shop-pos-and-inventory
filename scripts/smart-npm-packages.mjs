@@ -1,4 +1,6 @@
 // Prepare verified npm tarballs for installation without modifying the lockfile.
+import { spawn } from 'node:child_process';
+import { resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { downloadVerified } from './smart-download-manager.mjs';
 
@@ -22,4 +24,20 @@ export async function prepareLockedPackages({lockPath,cacheDir,onProgress=()=>{}
   files.push(await download({...pkg,cacheDir,onProgress:event=>onProgress({...event,package:pkg.label,index:index+1,count:packages.length})}));
  }
  return files;
+}
+
+/** Import verified tarballs through npm's supported cache interface, never by editing its internal layout. */
+export async function seedNpmCache({files,npmCli,cacheDir,onProgress=()=>{},run=runNpmCacheAdd}) {
+ if (!npmCli || !cacheDir) throw new Error('Explicit npm CLI and cache directory required');
+ for (const [index,file] of files.entries()) {
+  await run({file:resolve(file),npmCli:resolve(npmCli),cacheDir:resolve(cacheDir)});
+  onProgress({state:'cache-imported',index:index+1,count:files.length});
+ }
+}
+function runNpmCacheAdd({file,npmCli,cacheDir}) {
+ return new Promise((resolve,reject)=>{
+  const child=spawn(process.execPath,[npmCli,'cache','add',file,'--cache',cacheDir,'--offline','--ignore-scripts','--no-audit','--no-fund'],{shell:false,stdio:['ignore','ignore','ignore'],windowsHide:true});
+  child.once('error',reject);
+  child.once('close',(code)=>code===0?resolve():reject(new Error('npm cache import failed: '+code)));
+ });
 }
