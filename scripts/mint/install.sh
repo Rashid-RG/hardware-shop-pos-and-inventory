@@ -31,8 +31,13 @@ npm ci --include=dev --prefer-offline --cache .installer-cache/npm
 echo "ARS_SETUP_STAGE 2"
 npm run build
 echo "ARS_SETUP_STAGE 3"
-# Provision the image while the installer has internet access.
-docker compose -p ars-mint --env-file .env.local -f scripts/mint/compose.yaml up -d --wait
+# A signed offline image must be verified and loaded before Compose starts.
+node scripts/prepare-offline-postgres.mjs --prepare
+pull_args=()
+if [[ -e installer-runtime/offline-postgres || -L installer-runtime/offline-postgres ]]; then
+  pull_args=(--pull never)
+fi
+docker compose -p ars-mint --env-file .env.local -f scripts/mint/compose.yaml up -d --wait "${pull_args[@]}"
 echo "ARS_SETUP_STAGE 4"
 app="$HOME/.local/share/ars-hardware"
 mkdir -p "$app" "$HOME/.config/systemd/user" "$HOME/.local/share/applications"
