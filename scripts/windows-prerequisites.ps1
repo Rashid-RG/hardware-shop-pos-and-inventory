@@ -33,6 +33,7 @@ function Get-ArsPrerequisitePlan {
  }
  [pscustomobject]@{Node=$nodeStatus;Docker=$dockerStatus;WinGet=[bool](Get-Command winget -ErrorAction SilentlyContinue)}
 }
+. (Join-Path $PSScriptRoot 'windows-offline-node.ps1')
 function Install-ArsMissingPrerequisites {
  $plan=Get-ArsPrerequisitePlan
  # Retry read-only readiness probes, never restart or reset Docker automatically.
@@ -51,15 +52,19 @@ function Install-ArsMissingPrerequisites {
  if ($plan.Node -eq 'ready' -and $plan.Docker -eq 'ready') { return $true }
  if ($plan.Docker -eq 'unsupported') { throw 'Setup requires local Docker Desktop in Linux-container mode with Compose v2 and no Docker connection overrides.' }
  if ($plan.Docker -eq 'installed') { throw 'Docker Desktop did not respond after four checks. Open Docker Desktop, wait for Engine running, or restart Docker Desktop from Troubleshoot. Never select Clean/Purge data or Reset to factory defaults. Then reopen Setup.' }
- if (-not $plan.WinGet) { throw 'Windows Package Manager is unavailable. Install Microsoft App Installer, then reopen Setup.' }
+ $offlineNode=$null
+ if ($plan.Node -eq 'missing') { $offlineNode=Get-ArsOfflineNodeInstaller $root }
+ if (-not $plan.WinGet -and (($plan.Node -eq 'missing' -and -not $offlineNode) -or $plan.Docker -eq 'missing')) { throw 'Windows Package Manager is unavailable. Install Microsoft App Installer, then reopen Setup.' }
  $missing=@()
  if ($plan.Node -eq 'missing') { $missing+='Node.js 22' }
  if ($plan.Docker -eq 'missing') { $missing+='Docker Desktop' }
- $message='Setup can download the following missing prerequisites through Windows Package Manager: '+($missing -join ', ')+'. Publisher installers may request permission, license acceptance or restart. Continue?'
+ $message='Setup can prepare the following missing prerequisites using verified bundled installers where available or Windows Package Manager: '+($missing -join ', ')+'. Publisher installers may request permission, license acceptance or restart. Continue?'
  if ([System.Windows.Forms.MessageBox]::Show($message,$title,'YesNo','Question') -ne 'Yes') { return $false }
  # Explicit source and exact IDs; no hash bypass or blanket license acceptance.
  if ($plan.Node -eq 'missing') {
-  Invoke-ArsSetupStage 'prerequisite-node'
+  if ($offlineNode) {
+   Invoke-ArsOfflineNodeInstall $root
+  } else { Invoke-ArsSetupStage 'prerequisite-node' }
  }
  if ($plan.Docker -eq 'missing') {
   Invoke-ArsSetupStage 'prerequisite-docker'
