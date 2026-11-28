@@ -5,6 +5,7 @@ import grp
 import pwd
 import stat
 import subprocess
+from pathlib import Path
 
 def run_ok(args):
     try:
@@ -78,6 +79,18 @@ def install_missing(dialog, resume=lambda: None):
             raise RuntimeError("Configured APT repositories do not provide a compatible Node.js 22.12+ and npm. A trusted runtime source must be prepared by support.")
         packages.extend(["nodejs","npm"])
     if not shutil.which("docker"):
+        media = Path("/usr/share/ars-distributor-pilot")
+        bundle = media / "offline-docker"
+        helper = media / "install-offline-docker.py"
+        if bundle.exists() or bundle.is_symlink():
+            if packages:
+                raise RuntimeError("Bundled Node runtime must be prepared before offline Docker.")
+            if not helper.is_file() or not shutil.which("pkexec"):
+                raise RuntimeError("Native offline Docker setup media is incomplete.")
+            if dialog("--question", "--no-markup", "--text=Install verified bundled Docker Engine and Compose without downloading packages? Administrator authorization is required.", "--ok-label=Install requirements", "--cancel-label=Cancel"):
+                return False
+            subprocess.run(["pkexec", "/usr/bin/python3", "-I", str(helper)], check=True)
+            return verify_docker_ready(dialog, resume)
         if candidate("docker.io")=="(none)" or candidate("docker-compose-v2")=="(none)":
             raise RuntimeError("Configured APT repositories do not provide Docker Engine and Compose v2.")
         packages.extend(["docker.io","docker-compose-v2"])
