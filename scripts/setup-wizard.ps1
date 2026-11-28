@@ -119,6 +119,7 @@ try {
  Assert-Fresh
  Open-ArsProgress
  Set-ArsProgress 0 'Installing locked application dependencies...'
+ Invoke-ArsSetupStage 'prepare-downloads'
  Invoke-ArsSetupStage 'dependencies'
  Set-ArsProgress 1 'Building the production application...'
  Invoke-ArsSetupStage 'build'
