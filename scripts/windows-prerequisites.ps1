@@ -7,7 +7,7 @@ function Get-ArsPrerequisitePlan {
  if ($node) {
   $version=& node -p 'process.versions.node'
   if ($LASTEXITCODE -ne 0) { $nodeStatus='incompatible' }
-  elseif ($version -match '^(22|24)\.(\d+)\.\d+ { $nodeStatus='ready' }
+  elseif ($version -match '^(22|24)\.(\d+)\.\d+$' -and ($Matches[1] -eq '24' -or [int]$Matches[2] -ge 12) -and $npm) { $nodeStatus='ready' }
   else { $nodeStatus='incompatible' }
  } elseif ($npm) { $nodeStatus='incompatible' }
  $dockerStatus='missing'
