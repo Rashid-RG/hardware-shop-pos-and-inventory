@@ -3,7 +3,7 @@ Add-Type -AssemblyName System.Drawing
 function New-ArsSetupForm([string]$heading) {
  $form=New-Object Windows.Forms.Form
  $form.Text=$title
- $form.ClientSize=New-Object Drawing.Size(640,420)
+ $form.ClientSize=New-Object Drawing.Size(640,440)
  $form.AutoScaleMode='Dpi'
  $form.StartPosition='CenterScreen'
  $form.FormBorderStyle='FixedDialog'
@@ -35,6 +35,12 @@ function New-ArsSetupForm([string]$heading) {
 function Add-ArsSetupButton($form,[string]$label,[int]$x,[string]$result) {
  $button=New-Object Windows.Forms.Button
  $button.Text=$label
+ $button.FlatStyle='Flat'
+ $button.FlatAppearance.BorderColor=[Drawing.Color]::FromArgb(190,198,208)
+ if ($result -eq 'OK') {
+  $button.BackColor=[Drawing.Color]::FromArgb(24,51,79)
+  $button.ForeColor=[Drawing.Color]::White
+ }
  $button.SetBounds($x,362,132,36)
  $button.DialogResult=[Windows.Forms.DialogResult]$result
  $form.Controls.Add($button)
@@ -77,18 +83,34 @@ function Open-ArsProgress {
  $script:progressForm=New-ArsSetupForm 'Installing ARS Distributors'
  $script:progressForm.ControlBox=$false
  $script:progressText=New-Object Windows.Forms.Label
- $script:progressText.SetBounds(26,154,586,70)
+ $script:progressText.SetBounds(26,136,586,48)
+ $script:progressText.Font=New-Object Drawing.Font('Segoe UI',13,[Drawing.FontStyle]::Bold)
  $script:progressForm.Controls.Add($script:progressText)
+ $script:progressSummary=New-Object Windows.Forms.Label
+ $script:progressSummary.SetBounds(26,190,586,25)
+ $script:progressForm.Controls.Add($script:progressSummary)
  $script:progressBar=New-Object Windows.Forms.ProgressBar
- $script:progressBar.SetBounds(26,244,586,22)
+ $script:progressBar.SetBounds(26,218,586,24)
  $script:progressBar.Maximum=5
  $script:progressForm.Controls.Add($script:progressBar)
+ $activityLabel=New-Object Windows.Forms.Label
+ $activityLabel.Text='Current task activity'
+ $activityLabel.SetBounds(26,260,586,23)
+ $script:progressForm.Controls.Add($activityLabel)
  $script:stageActivity=New-Object Windows.Forms.ProgressBar
- $script:stageActivity.SetBounds(26,282,586,12)
+ $script:stageActivity.SetBounds(26,286,586,12)
+ $script:stageActivity.Style='Marquee'
+ $script:stageActivity.MarqueeAnimationSpeed=30
  $script:progressForm.Controls.Add($script:stageActivity)
  $script:elapsedText=New-Object Windows.Forms.Label
- $script:elapsedText.SetBounds(26,310,586,44)
+ $script:elapsedText.SetBounds(26,307,586,26)
+ $script:elapsedText.Text='Preparing the current task...'
  $script:progressForm.Controls.Add($script:elapsedText)
+ $note=New-Object Windows.Forms.Label
+ $note.Text='Keep Setup open. Download and installation times depend on your computer and connection.'
+ $note.ForeColor=[Drawing.Color]::DimGray
+ $note.SetBounds(26,352,586,48)
+ $script:progressForm.Controls.Add($note)
  $script:progressForm.Add_FormClosing({param($sender,$eventArgs) if ($eventArgs.CloseReason -eq [Windows.Forms.CloseReason]::UserClosing) { $eventArgs.Cancel=$true }})
  $script:progressForm.Show()
  [Windows.Forms.Application]::DoEvents()
@@ -96,6 +118,15 @@ function Open-ArsProgress {
 function Set-ArsProgress([int]$completed,[string]$stage) {
  $script:progressText.Text=$stage
  $script:progressBar.Value=$completed
+ $script:progressSummary.Text=('{0} of 5 installation milestones completed ({1}%)' -f $completed,($completed*20))
+ $script:stageActivity.Style='Marquee'
+ $script:stageActivity.MarqueeAnimationSpeed=30
+ $script:elapsedText.Text='Preparing the current task...'
+ if ($completed -eq 5) {
+  $script:stageActivity.Style='Blocks'
+  $script:stageActivity.Value=100
+  $script:elapsedText.Text='All setup milestones completed.'
+ }
  [Windows.Forms.Application]::DoEvents()
 }
 function Close-ArsProgress {
