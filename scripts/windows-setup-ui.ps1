@@ -16,20 +16,14 @@ function New-ArsSetupForm([string]$heading) {
  $header.Font=New-Object Drawing.Font('Segoe UI',19,[Drawing.FontStyle]::Bold)
  $header.Text=$heading
  $form.Controls.Add($header)
- # Reuse the exact corporate print artwork, not a substitute logo.
- $source=Get-Content -LiteralPath (Join-Path $root 'src\utils\rsNextwardPrintLogo.ts') -Raw
- if ($source -notmatch "rsNextwardLogoBase64='([A-Za-z0-9+/=]+)'") { throw 'Official setup artwork is missing.' }
- $stream=New-Object IO.MemoryStream(,[Convert]::FromBase64String($Matches[1]))
- try {
-  $original=[Drawing.Image]::FromStream($stream)
-  try { $logo=New-Object Drawing.Bitmap($original) } finally { $original.Dispose() }
- } finally { $stream.Dispose() }
- $picture=New-Object Windows.Forms.PictureBox
- $picture.SetBounds(24,12,320,65)
- $picture.SizeMode='Zoom'
- $picture.Image=$logo
- $form.Controls.Add($picture)
- $form.Add_Disposed({ $logo.Dispose() }.GetNewClosure())
+ # The recovered print bitmap is visibly cropped. Use a complete text wordmark
+ # until the owner-approved original artwork is available.
+ $brand=New-Object Windows.Forms.Label
+ $brand.Text='RS Nextward'
+ $brand.Font=New-Object Drawing.Font('Segoe UI',23,[Drawing.FontStyle]::Bold)
+ $brand.ForeColor=[Drawing.Color]::FromArgb(24,51,79)
+ $brand.SetBounds(24,16,592,52)
+ $form.Controls.Add($brand)
  $form
 }
 function Add-ArsSetupButton($form,[string]$label,[int]$x,[string]$result) {
