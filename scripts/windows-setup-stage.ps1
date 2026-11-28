@@ -29,9 +29,14 @@ function Invoke-ArsSetupStage([string]$stage) {
    $processInfo.Arguments='install --id Docker.DockerDesktop --exact --source winget --interactive'
    $processInfo.CreateNoWindow=$false
   }
+  'prepare-downloads' {
+   $processInfo.FileName=Join-Path $env:SystemRoot 'System32\cmd.exe'
+   $processInfo.Arguments='/d /c npm.cmd --silent run installer:prepare'
+   $processInfo.RedirectStandardOutput=$true
+  }
   'dependencies' {
    $processInfo.FileName=Join-Path $env:SystemRoot 'System32\cmd.exe'
-   $processInfo.Arguments='/d /c npm.cmd ci --include=dev'
+   $processInfo.Arguments='/d /c npm.cmd ci --include=dev --prefer-offline --cache .installer-cache/npm'
   }
   'build' {
    $processInfo.FileName=Join-Path $env:SystemRoot 'System32\cmd.exe'
@@ -46,7 +51,8 @@ function Invoke-ArsSetupStage([string]$stage) {
  $activity=switch ($stage) {
   'prerequisite-node' { 'Downloading and installing Node.js' }
   'prerequisite-docker' { 'Downloading and installing Docker Desktop' }
-  'dependencies' { 'Downloading and installing application packages' }
+  'prepare-downloads' { 'Downloading and verifying individual application packages' }
+  'dependencies' { 'Installing application packages from verified cache where available' }
   'build' { 'Preparing application files' }
   'database' { 'Downloading PostgreSQL if needed and checking database readiness' }
  }
@@ -68,8 +74,41 @@ function Invoke-ArsSetupStage([string]$stage) {
   $script:stageActivity.Style='Marquee'
   $script:stageActivity.MarqueeAnimationSpeed=30
   $started=[Diagnostics.Stopwatch]::StartNew()
-  while (-not $process.WaitForExit(100)) {
-   if (-not $measureNetwork -or $null -eq $baseline -or $lastSample -eq 0) {
+  $lineTask=$null
+  if ($stage -eq 'prepare-downloads') { $lineTask=$process.StandardOutput.ReadLineAsync() }
+  while ($true) {
+   $exited=$process.WaitForExit(100)
+   if ($stage -eq 'prepare-downloads') {
+    while ($null -ne $lineTask -and $lineTask.IsCompleted) {
+     $line=$lineTask.GetAwaiter().GetResult()
+     if ($null -eq $line) { $lineTask=$null; break }
+     try {
+      $event=$line | ConvertFrom-Json -ErrorAction Stop
+      if ($event.state -eq 'downloading' -or $event.state -eq 'verified' -or $event.state -eq 'cached') {
+       $script:progressText.Text=('Package {0}/{1}: {2}' -f $event.index,$event.count,$event.package)
+       if ($null -ne $event.total -and $event.total -gt 0) {
+        $script:stageActivity.Style='Blocks'
+        $script:stageActivity.Value=[int][Math]::Min(100,[Math]::Max(0,[Math]::Floor(100*$event.received/$event.total)))
+        $script:elapsedText.Text=('{0:N2}/{1:N2} MiB | {2:N2} MiB/s' -f ($event.received/1MB),($event.total/1MB),($event.speed/1MB))
+       } else {
+        $script:stageActivity.Style='Marquee'
+        $script:elapsedText.Text=('{0:N2} MiB received | total unknown' -f ($event.received/1MB))
+       }
+      } elseif ($event.state -eq 'cache-imported') {
+       $script:progressText.Text='Importing verified packages into npm cache'
+       $script:stageActivity.Style='Blocks'
+       $script:stageActivity.Value=[int][Math]::Floor(100*$event.index/$event.count)
+      } elseif ($event.state -eq 'retry') {
+       $script:stageActivity.Style='Marquee'
+       $script:elapsedText.Text='Retrying interrupted or failed package download'
+      }
+     } catch { }
+     $lineTask=$process.StandardOutput.ReadLineAsync()
+     [Windows.Forms.Application]::DoEvents()
+    }
+   }
+   if ($exited -and $null -eq $lineTask) { break }
+   if ($stage -ne 'prepare-downloads' -and (-not $measureNetwork -or $null -eq $baseline -or $lastSample -eq 0)) {
     $script:elapsedText.Text=('Current task running: {0:mm\:ss} elapsed' -f $started.Elapsed)
    }
    if ($measureNetwork -and $null -ne $baseline -and ($started.Elapsed.TotalSeconds-$lastSample) -ge 1) {
@@ -88,6 +127,7 @@ function Invoke-ArsSetupStage([string]$stage) {
    $reason=switch ($stage) {
     'prerequisite-node' { 'Node.js installation did not finish. Check the publisher installer and internet connection.' }
     'prerequisite-docker' { 'Docker Desktop installation did not finish. Check the publisher installer and restart Windows if requested.' }
+    'prepare-downloads' { 'Verified package preparation failed. Check the connection and retry without bypassing verification.' }
     'dependencies' { 'Application dependencies could not be downloaded or installed. Check your internet connection and available disk space.' }
     'build' { 'Application preparation failed. Contact RS Nextward support before retrying.' }
     'database' { 'PostgreSQL preparation did not finish. Check Docker Desktop is running in Linux mode. Do not purge data or delete containers.' }
