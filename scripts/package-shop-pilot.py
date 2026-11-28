@@ -1,8 +1,20 @@
 #!/usr/bin/env python3
 """Create an acceptance package from committed files and an optional CI runtime."""
-import hashlib, json, pathlib, subprocess, sys, zipfile, base64
-commit, target = sys.argv[1:3]
-runtime = pathlib.Path(sys.argv[3]) if len(sys.argv) == 4 else None
+import hashlib, json, pathlib, subprocess, sys, zipfile, base64, argparse
+parser=argparse.ArgumentParser()
+parser.add_argument("commit")
+parser.add_argument("target")
+parser.add_argument("runtime", nargs="?", type=pathlib.Path)
+parser.add_argument("--offline-payload", type=pathlib.Path)
+parser.add_argument("--platform", choices=("win32","linux"))
+args=parser.parse_args()
+commit,target,runtime=args.commit,args.target,args.runtime
+if bool(args.offline_payload)!=bool(args.platform):
+    parser.error("Offline payload and target platform must be supplied together")
+if args.platform=="linux" and not runtime:
+    parser.error("Offline Mint payload requires bundled Node runtime")
+if args.platform=="win32" and runtime:
+    parser.error("Windows Node runtime is added by the native EXE builder")
 actual = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
 if actual != commit:
     raise SystemExit("Checked out commit does not match requested release identity")
@@ -29,11 +41,17 @@ def allowed(name):
     if p.suffix.lower() in {".pem", ".key", ".p12", ".pfx", ".dump", ".backup", ".sqlite", ".db"}:
         return False
     return True
-name = "ARS-Distributor-v1.0-pilot-" + commit[:12] + ".zip"
+offline=[]
+if args.offline_payload:
+    # Only run the verifier and lockfile from an unchanged release checkout.
+    if subprocess.check_output(["git","status","--porcelain","--untracked-files=no"],text=True).strip():
+        raise SystemExit("Offline packaging requires an unchanged release checkout")
+    offline=json.loads(subprocess.check_output(["node","scripts/verify-offline-release-payload.mjs",str(args.offline_payload.resolve(strict=True)),args.platform],text=True))
+name = "ARS-Distributor-v1.0-pilot-" + commit[:12] + ("-offline-payload-"+args.platform if offline else "") + ".zip"
 archive = out / name
 # git archive reads only committed files, not the runner workspace or runtime.
 paths = sorted(x for x in files if x and allowed(x))
-with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as z:
+with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as z:
     for path in paths:
         data = subprocess.check_output(["git", "show", commit + ":" + path])
         item = zipfile.ZipInfo("ARS-Distributor/" + path, (2026, 1, 1, 0, 0, 0))
@@ -46,6 +64,18 @@ with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as z:
         payload = runtime.read_bytes()
         z.writestr("ARS-Distributor/installer-runtime/node-linux-x64.tar.gz", payload)
         z.writestr("ARS-Distributor/installer-runtime/node-linux-x64.sha256", hashlib.sha256(payload).hexdigest()+"\n")
+    for entry in offline:
+        relative=pathlib.PurePosixPath(entry["path"])
+        if len(relative.parts)!=2 or relative.parts[0] not in ("offline-npm","offline-postgres") or ".." in relative.parts:
+            raise SystemExit("Unexpected offline payload path")
+        file=args.offline_payload.joinpath(*relative.parts)
+        member="ARS-Distributor/installer-runtime/"+str(relative)
+        if member in z.namelist() or file.is_symlink() or not file.is_file():
+            raise SystemExit("Unexpected offline payload file")
+        z.write(file,member)
+        with z.open(member) as stream:
+            if hashlib.file_digest(stream,"sha256").hexdigest()!=entry["sha256"]:
+                raise SystemExit("Offline payload changed during packaging")
     icon=pathlib.Path(target)/"ars-desktop.ico"
     if icon.is_file():
         z.writestr("ARS-Distributor/public/ars-desktop.ico",icon.read_bytes())
@@ -55,12 +85,14 @@ with zipfile.ZipFile(archive,"a",compression=zipfile.ZIP_DEFLATED) as z:
     for item in z.infolist():
         path=item.filename.removeprefix("ARS-Distributor/")
         mode=(item.external_attr >> 16) & 0o777
-        manifest[path]={"sha256":hashlib.sha256(z.read(item)).hexdigest(),"mode":mode or 0o644}
+        with z.open(item) as stream:
+            manifest[path]={"sha256":hashlib.file_digest(stream,"sha256").hexdigest(),"mode":mode or 0o644}
     z.writestr("ARS-Distributor/PILOT-FILES.json",json.dumps(manifest,sort_keys=True)+"\n")
 with zipfile.ZipFile(archive) as z:
     assert z.testzip() is None
     assert all("ARS-Distributor/" + f in z.namelist() for f in required)
-digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+with archive.open("rb") as stream:
+    digest = hashlib.file_digest(stream,"sha256").hexdigest()
 (out / (name + ".sha256")).write_text(digest + "  " + name + "\n")
 if icon.is_file():
     icon.unlink()
