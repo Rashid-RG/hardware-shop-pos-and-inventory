@@ -95,3 +95,27 @@ test('resumed bytes still require full file checksum verification',async t=>{
  }}),/checksum mismatch/);
  assert.deepEqual(await readdir(options.cacheDir),[]);
 });
+
+test('persistent download resumes in a subsequent invocation after retry exhaustion',async t=>{
+ const options=await fixture(t);
+ let reads=0;
+ await assert.rejects(downloadVerified({...options,persistent:true,attempts:1,fetcher:async()=>new Response(new ReadableStream({pull(c){if(reads++===0)c.enqueue(payload.subarray(0,8));else c.error(Error('connection lost'));}}),{headers:{etag:'"persistent-v1"','content-length':String(payload.length)}})}),/connection lost/);
+ const pending=await readdir(options.cacheDir);
+ assert.equal(pending.filter(x=>x.endsWith('.partial')).length,1);
+ assert.equal(pending.filter(x=>x.endsWith('.partial.json')).length,1);
+ assert.equal(pending.filter(x=>x.endsWith('.lock')).length,0);
+ const file=await downloadVerified({...options,persistent:true,fetcher:async(url,opts)=>{
+  assert.equal(opts.headers.range,'bytes=8-');
+  assert.equal(opts.headers['if-range'],'"persistent-v1"');
+  return new Response(payload.subarray(8),{status:206,headers:{etag:'"persistent-v1"','content-range':'bytes 8-'+(payload.length-1)+'/'+payload.length}});
+ }});
+ assert.deepEqual(await readFile(file),payload);
+ assert.equal((await readdir(options.cacheDir)).length,1);
+});
+test('persistent recovery does not publish corrupt partial content',async t=>{
+ const options=await fixture(t);
+ let reads=0;
+ await assert.rejects(downloadVerified({...options,persistent:true,attempts:1,fetcher:async()=>new Response(new ReadableStream({pull(c){if(reads++===0)c.enqueue(Buffer.alloc(8));else c.error(Error('lost'));}}),{headers:{etag:'"v1"','content-length':String(payload.length)}})}));
+ await assert.rejects(downloadVerified({...options,persistent:true,attempts:1,fetcher:async()=>new Response(payload.subarray(8),{status:206,headers:{etag:'"v1"','content-range':'bytes 8-'+(payload.length-1)+'/'+payload.length}})}),/checksum mismatch/);
+ assert.deepEqual(await readdir(options.cacheDir),[]);
+});
