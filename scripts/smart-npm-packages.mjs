@@ -19,11 +19,11 @@ export function planLockedPackages(lock,{includeOptional=false,platform=process.
  }
  return [...unique.values()];
 }
-export async function prepareLockedPackages({lockPath,cacheDir,onProgress=()=>{},download=downloadVerified,includeOptional=false}) {
+export async function prepareLockedPackages({lockPath,cacheDir,onProgress=()=>{},download=downloadVerified,includeOptional=false,persistent=false}) {
  const packages=planLockedPackages(JSON.parse(await readFile(lockPath,'utf8')),{includeOptional});
  const files=[];
  for(const [index,pkg] of packages.entries()){
-  files.push(await download({...pkg,cacheDir,onProgress:event=>onProgress({...event,package:pkg.label,index:index+1,count:packages.length})}));
+  files.push(await download({...pkg,cacheDir,persistent,onProgress:event=>onProgress({...event,package:pkg.label,index:index+1,count:packages.length})}));
  }
  return files;
 }
