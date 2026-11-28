@@ -1,7 +1,7 @@
 // RS Nextward verified package downloader. No install or database operations.
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdir, open, stat, link, unlink } from 'node:fs/promises';
+import { mkdir, open, stat, link, unlink, readFile, writeFile, rename, lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
@@ -10,7 +10,7 @@ async function digest(file, algorithm) {
   for await (const chunk of createReadStream(file)) hash.update(chunk);
   return hash.digest('hex');
 }
-export async function downloadVerified({url, sha256, sha512, cacheDir, name, onProgress=()=>{}, attempts=3, fetcher=fetch}) {
+export async function downloadVerified({url, sha256, sha512, cacheDir, name, onProgress=()=>{}, attempts=3, fetcher=fetch, persistent=false}) {
   const source = new URL(url);
   if (source.protocol !== 'https:' || source.username || source.password) throw new Error('HTTPS package source required');
   const algorithm=sha512===undefined?'sha256':'sha512';
@@ -27,9 +27,37 @@ export async function downloadVerified({url, sha256, sha512, cacheDir, name, onP
   } catch(error) { if(error.code!=='ENOENT') throw error; }
   // Private per-invocation partial file; retain only across bounded retries.
   // A strong ETag is required before requesting continuation of a response.
-  const partial=target+'.'+randomUUID()+'.partial';
-  let received=0, validator=null, knownTotal=null;
+  const partial=persistent?target+'.partial':target+'.'+randomUUID()+'.partial';
+  const journal=partial+'.json';
+  const lockPath=partial+'.lock';
+  let lock, retain=false, received=0, validator=null, knownTotal=null;
+  const remove=async file=>unlink(file).catch(error=>{if(error.code!=='ENOENT')throw error;});
+  const reset=async()=>{await remove(partial);if(persistent)await remove(journal);received=0;validator=null;knownTotal=null;};
+  const checkpoint=async()=>{
+    if(!persistent || !validator)return;
+    const temp=journal+'.'+randomUUID()+'.tmp';
+    try{
+      await writeFile(temp,JSON.stringify({source:source.href,expected,validator,total:knownTotal}),{flag:'wx',mode:0o600});
+      await rename(temp,journal);
+    }finally{await remove(temp);}
+  };
+  if(persistent){
+    // Exclusive owner; an abandoned lock must be cleared by verified installer recovery.
+    lock=await open(lockPath,'wx',0o600);
+  }
   try {
+    if(persistent){
+      try{
+        const metaStat=await lstat(journal), partStat=await lstat(partial);
+        if(!metaStat.isFile()||!partStat.isFile()||metaStat.size>16384)throw new Error('Invalid recovery record');
+        const meta=JSON.parse(await readFile(journal,'utf8'));
+        if(meta.source!==source.href||meta.expected!==expected||typeof meta.validator!=='string'||!/^"[^"\r\n]+"$/.test(meta.validator)||!(meta.total===null||Number.isSafeInteger(meta.total)&&meta.total>partStat.size)||partStat.size<=0)throw new Error('Invalid recovery record');
+        received=partStat.size;validator=meta.validator;knownTotal=meta.total;
+      }catch(error){
+        if(error.code && error.code!=='ENOENT')throw error;
+        await reset();
+      }
+    }
     for(let attempt=1;attempt<=attempts;attempt++){
       let handle, response;
       let resumable=false;
@@ -56,14 +84,14 @@ export async function downloadVerified({url, sha256, sha512, cacheDir, name, onP
           await handle.close();handle=null;
           handle=await open(partial,'a');
         } else if(response.status===200){
-          received=0;
+          await reset();
           total=responseLength;
-          await unlink(partial).catch(error=>{if(error.code!=='ENOENT')throw error;});
           handle=await open(partial,'wx',0o600);
         } else throw new Error('Unexpected package response');
         validator=typeof etag==='string' && /^"[^"\r\n]+"$/.test(etag)?etag:null;
         knownTotal=total;
         resumable=Boolean(validator);
+        await checkpoint();
         const started=performance.now(), initial=received;
         for await(const chunk of response.body){
           if(total!==null && received+chunk.byteLength>total){resumable=false;throw new Error('Package exceeds declared size');}
@@ -84,11 +112,8 @@ export async function downloadVerified({url, sha256, sha512, cacheDir, name, onP
         return target;
       } catch(error) {
         if(handle){await handle.close();handle=null;}
-        if(attempt===attempts) throw error;
-        if(!resumable || received===0 || (knownTotal!==null && received>=knownTotal)){
-          await unlink(partial).catch(error=>{if(error.code!=='ENOENT')throw error;});
-          received=0;validator=null;knownTotal=null;
-        }
+        if(!resumable || received===0 || (knownTotal!==null && received>=knownTotal)) await reset();
+        if(attempt===attempts){retain=persistent && resumable && received>0 && (knownTotal===null||received<knownTotal);throw error;}
         onProgress({state:'retry',attempt,received,total:knownTotal,speed:null,eta:null});
       } finally {
         if(handle) await handle.close();
@@ -96,6 +121,6 @@ export async function downloadVerified({url, sha256, sha512, cacheDir, name, onP
       }
     }
   } finally {
-    await unlink(partial).catch(error=>{if(error.code!=='ENOENT')throw error;});
+    try {if(!retain)await reset();}finally{if(lock){await lock.close();await remove(lockPath);}}
   }
 }
