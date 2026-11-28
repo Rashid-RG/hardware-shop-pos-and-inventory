@@ -54,10 +54,28 @@ function Assert-Fresh {
  $legacyVolumes=@($volumes | Where-Object { $_ -match 'hardware_pos_pgdata' })
  if ($legacyVolumes.Count -gt 0 -or $containers -contains 'hardware-pos-postgres') {
   if ($legacyVolumes.Count -ne 1 -or $legacyVolumes[0] -cne 'hardware-shop-pos-and-inventory_hardware_pos_pgdata' -or $containers -cnotcontains 'hardware-pos-postgres') { throw 'Unrecognized legacy database layout. Contact support; all data retained.' }
-  $legacyStatus=@(docker inspect --format '{{.State.Status}}' hardware-pos-postgres)
-  if ($LASTEXITCODE -ne 0 -or $legacyStatus.Count -ne 1 -or $legacyStatus[0] -cne 'exited') { throw 'Stop the old ARS development database in Docker Desktop before continuing.' }
-  $legacyMounts=@(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' hardware-pos-postgres)
-  if ($LASTEXITCODE -ne 0 -or $legacyMounts.Count -ne 1 -or $legacyMounts[0] -cne $legacyVolumes[0]) { throw 'Legacy database volume binding could not be verified.' }
+  # Inspect structured JSON, separating stderr warnings from stdout on Windows PowerShell 5.1.
+  $probe=New-Object Diagnostics.ProcessStartInfo
+  $probe.FileName=(Get-Command docker.exe -CommandType Application -ErrorAction Stop).Source
+  $probe.Arguments='inspect --type container hardware-pos-postgres'
+  $probe.UseShellExecute=$false
+  $probe.CreateNoWindow=$true
+  $probe.RedirectStandardOutput=$true
+  $probe.RedirectStandardError=$true
+  $process=[Diagnostics.Process]::Start($probe)
+  try {
+   $stdout=$process.StandardOutput.ReadToEndAsync()
+   $stderr=$process.StandardError.ReadToEndAsync()
+   if (-not $process.WaitForExit(15000)) { throw 'Docker status check timed out. Restart Docker Desktop and retry.' }
+   if ($process.ExitCode -ne 0) { throw 'Docker could not inspect the old ARS database. No changes made.' }
+   $legacy=@($stdout.GetAwaiter().GetResult() | ConvertFrom-Json)
+   [void]$stderr.GetAwaiter().GetResult()
+  } finally { $process.Dispose() }
+  if ($legacy.Count -ne 1 -or $legacy[0].Name -cne '/hardware-pos-postgres') { throw 'Unexpected legacy container identity.' }
+  $state=$legacy[0].State
+  if ($state.Status -cne 'exited' -or $state.Running -ne $false -or $state.Restarting -ne $false -or $state.Paused -ne $false) { throw 'The old ARS development database must be stopped before continuing.' }
+  $mounts=@($legacy[0].Mounts | Where-Object { $_.Destination -ceq '/var/lib/postgresql/data' })
+  if ($mounts.Count -ne 1 -or $mounts[0].Type -cne 'volume' -or $mounts[0].Name -cne $legacyVolumes[0]) { throw 'Legacy database volume binding could not be verified.' }
   if (-not $script:legacyAcceptanceConfirmed) {
    if (-not (Confirm-Step 'A stopped legacy ARS development database was detected. Setup will retain it and create a separate empty acceptance database. Confirm that you have a verified backup and will keep the old container stopped during testing. No migration or deletion will occur.')) { throw 'Separate acceptance installation cancelled.' }
    $script:legacyAcceptanceConfirmed=$true
