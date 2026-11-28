@@ -12,13 +12,13 @@ function Pick-File($caption,$filter) {
 }
 $work=$null
 try {
- $commit='077a41dc474d578200ca72ec370baf62bf16de14'
+ $commit='2e5ef7098115282422b0b38697a6c6bcf436cf33'
  $public=Join-Path (Split-Path -Parent $PSScriptRoot) 'release-trust\release-signing-public.pem'
- if ([Windows.Forms.MessageBox]::Show("Sign the Windows and Mint installers from successful CI build #3069 only. This does not publish or install anything.",$title,'OKCancel','Information') -ne 'OK') { return }
+ if ([Windows.Forms.MessageBox]::Show("Sign the Windows and Mint installers from successful CI build #3075 only. This does not publish or install anything.",$title,'OKCancel','Information') -ne 'OK') { return }
  $windowsZip=Pick-File 'Select original Windows CI artifact ZIP' 'ZIP archive (*.zip)|*.zip'
  $mintZip=Pick-File 'Select original Linux Mint CI artifact ZIP' 'ZIP archive (*.zip)|*.zip'
- if ((Get-FileHash -LiteralPath $windowsZip -Algorithm SHA256).Hash -ine 'c6d18631bb0c12b58cd285679303068d1e8bbb2e4ccc754c015eefd926129cfc') { throw 'Windows artifact does not match approved CI build #3069.' }
- if ((Get-FileHash -LiteralPath $mintZip -Algorithm SHA256).Hash -ine '481dc164cff2d902fec1c8677ff610a9c5272d3fb9a59a7be73259c50bf9e73a') { throw 'Mint artifact does not match approved CI build #3069.' }
+ if ((Get-FileHash -LiteralPath $windowsZip -Algorithm SHA256).Hash -ine 'd31d6e6ad65df12e5e7e6f292e31aeb2d04a607a4a1eb2cfefd9001041df1802') { throw 'Windows artifact does not match approved CI build #3075.' }
+ if ((Get-FileHash -LiteralPath $mintZip -Algorithm SHA256).Hash -ine '674855450adf83cb1405fe3878b9d0f200ac591d02e3cf1458780de383cc5a67') { throw 'Mint artifact does not match approved CI build #3075.' }
  $work=Join-Path ([IO.Path]::GetTempPath()) ('ars-sign-'+[guid]::NewGuid().ToString('N'))
  [void][IO.Directory]::CreateDirectory($work)
  Expand-Archive -LiteralPath $windowsZip -DestinationPath (Join-Path $work 'windows')
