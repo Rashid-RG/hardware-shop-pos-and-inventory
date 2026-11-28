@@ -35,10 +35,22 @@ function Get-ArsPrerequisitePlan {
 }
 function Install-ArsMissingPrerequisites {
  $plan=Get-ArsPrerequisitePlan
+ # Retry read-only readiness probes, never restart or reset Docker automatically.
+ for ($attempt=2; $attempt -le 4 -and $plan.Docker -eq 'installed' -and $plan.Node -ne 'incompatible'; $attempt++) {
+  if ($script:progressForm) {
+   $script:progressText.Text='Waiting for Docker Desktop to respond'
+   $script:elapsedText.Text=('Connection attempt {0} of 4' -f $attempt)
+  }
+  for ($tick=0; $tick -lt 20; $tick++) {
+   [Windows.Forms.Application]::DoEvents()
+   Start-Sleep -Milliseconds 100
+  }
+  $plan=Get-ArsPrerequisitePlan
+ }
  if ($plan.Node -eq 'incompatible') { throw 'Existing Node.js is incompatible or incomplete. Supported runtimes are Node.js 22.12+ within 22.x or Node.js 24.x with npm. Setup will not replace an existing runtime.' }
  if ($plan.Node -eq 'ready' -and $plan.Docker -eq 'ready') { return $true }
  if ($plan.Docker -eq 'unsupported') { throw 'Setup requires local Docker Desktop in Linux-container mode with Compose v2 and no Docker connection overrides.' }
- if ($plan.Docker -eq 'installed') { throw 'Start the existing Docker Desktop and finish its first-run setup, then reopen Setup.' }
+ if ($plan.Docker -eq 'installed') { throw 'Docker Desktop did not respond after four checks. Open Docker Desktop, wait for Engine running, or restart Docker Desktop from Troubleshoot. Never select Clean/Purge data or Reset to factory defaults. Then reopen Setup.' }
  if (-not $plan.WinGet) { throw 'Windows Package Manager is unavailable. Install Microsoft App Installer, then reopen Setup.' }
  $missing=@()
  if ($plan.Node -eq 'missing') { $missing+='Node.js 22' }
