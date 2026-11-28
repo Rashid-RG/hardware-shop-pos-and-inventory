@@ -37,6 +37,9 @@ function Invoke-ArsSetupStage([string]$stage) {
   'dependencies' {
    $processInfo.FileName=Join-Path $env:SystemRoot 'System32\cmd.exe'
    $processInfo.Arguments='/d /c npm.cmd ci --include=dev --prefer-offline --cache .installer-cache/npm'
+   if (Test-Path -LiteralPath (Join-Path $root 'installer-runtime/offline-npm')) {
+    $processInfo.Arguments='/d /c npm.cmd ci --include=dev --offline --no-audit --no-fund --cache .installer-cache/npm'
+   }
   }
   'build' {
    $processInfo.FileName=Join-Path $env:SystemRoot 'System32\cmd.exe'
