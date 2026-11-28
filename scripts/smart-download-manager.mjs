@@ -3,7 +3,23 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, open, stat, link, unlink, readFile, writeFile, rename, lstat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { createServer } from 'node:net';
 import { performance } from 'node:perf_hooks';
+
+// OS-owned loopback mutex: no stale filesystem lock after process termination.
+ // A port collision fails closed rather than allowing concurrent writes.
+ async function acquireDownloadLock(key) {
+   const port=49152+(createHash('sha256').update(key).digest().readUInt16BE(0)%16384);
+   const server=createServer(socket=>socket.destroy());
+   await new Promise((resolve,reject)=>{
+     server.once('error',reject);
+     server.listen({host:'127.0.0.1',port,exclusive:true},()=>{
+       server.removeListener('error',reject);
+       resolve();
+     });
+   });
+   return ()=>new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
+ }
 
 async function digest(file, algorithm) {
   const hash = createHash(algorithm);
@@ -42,8 +58,11 @@ export async function downloadVerified({url, sha256, sha512, cacheDir, name, onP
     }finally{await remove(temp);}
   };
   if(persistent){
-    // Exclusive owner; an abandoned lock must be cleared by verified installer recovery.
-    lock=await open(lockPath,'wx',0o600);
+    // Older development builds used file locks. Never remove one automatically:
+    // a previous executable might still own it.
+    try {await lstat(lockPath);throw new Error('Legacy download lock exists; close older Setup and contact support');}
+    catch(error){if(error.code!=='ENOENT')throw error;}
+    lock=await acquireDownloadLock(expected+'-'+name);
   }
   try {
     if(persistent){
@@ -121,6 +140,6 @@ export async function downloadVerified({url, sha256, sha512, cacheDir, name, onP
       }
     }
   } finally {
-    try {if(!retain)await reset();}finally{if(lock){await lock.close();await remove(lockPath);}}
+    try {if(!retain)await reset();}finally{if(lock)await lock();}
   }
 }
