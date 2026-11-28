@@ -119,3 +119,18 @@ test('persistent recovery does not publish corrupt partial content',async t=>{
  await assert.rejects(downloadVerified({...options,persistent:true,attempts:1,fetcher:async()=>new Response(payload.subarray(8),{status:206,headers:{etag:'"v1"','content-range':'bytes 8-'+(payload.length-1)+'/'+payload.length}})}),/checksum mismatch/);
  assert.deepEqual(await readdir(options.cacheDir),[]);
 });
+
+test('persistent download mutex rejects concurrent writers and releases after completion',async t=>{
+ const options=await fixture(t);
+ let entered,release;
+ const ready=new Promise(resolve=>{entered=resolve;});
+ const gate=new Promise(resolve=>{release=resolve;});
+ const first=downloadVerified({...options,persistent:true,fetcher:async()=>{entered();await gate;return new Response(payload);}});
+ await ready;
+ try{
+  await assert.rejects(downloadVerified({...options,persistent:true,fetcher:async()=>{throw Error('second writer reached network');}}),error=>error.code==='EADDRINUSE');
+ }finally{release();await first;}
+ await rm(join(options.cacheDir,sha256+'-'+options.name));
+ const file=await downloadVerified({...options,persistent:true,fetcher:async()=>new Response(payload)});
+ assert.deepEqual(await readFile(file),payload);
+});
