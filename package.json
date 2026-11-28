@@ -19,6 +19,7 @@
     "local:start": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-local.ps1",
     "local:stop": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stop-local.ps1",
     "installer:prepare": "node scripts/smart-install-prepare.mjs",
+    "test:installer-full-offline": "node tests/smart-full-offline-acceptance.mjs",
     "test:installer-offline": "node --test tests/smart-npm-offline-acceptance.mjs",
     "test": "node --test"
   },
