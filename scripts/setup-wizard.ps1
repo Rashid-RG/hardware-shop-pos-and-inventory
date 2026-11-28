@@ -47,10 +47,22 @@ function Assert-Fresh {
  Invoke-Checked 'docker' @('compose','version')
  $volumes = @(docker volume ls --format '{{.Name}}')
  if ($LASTEXITCODE -ne 0) { throw 'Could not inspect Docker volumes.' }
- if ($volumes | Where-Object { $_ -match 'hardware_pos_pgdata|ars-mint|ars-windows-pilot' }) { throw 'Existing ARS database volume detected. No setup changes made.' }
+ if ($volumes | Where-Object { $_ -match 'ars-mint|ars-windows-pilot' }) { throw 'Existing installed ARS database volume detected. No setup changes made.' }
  $containers = @(docker ps -a --format '{{.Names}}')
  if ($LASTEXITCODE -ne 0) { throw 'Could not inspect Docker containers.' }
- if ($containers -contains 'hardware-pos-postgres' -or $containers -contains 'ars-windows-pilot-postgres') { throw 'Existing ARS container detected.' }
+ if ($containers -contains 'ars-windows-pilot-postgres') { throw 'Existing installed ARS container detected.' }
+ $legacyVolumes=@($volumes | Where-Object { $_ -match 'hardware_pos_pgdata' })
+ if ($legacyVolumes.Count -gt 0 -or $containers -contains 'hardware-pos-postgres') {
+  if ($legacyVolumes.Count -ne 1 -or $legacyVolumes[0] -cne 'hardware-shop-pos-and-inventory_hardware_pos_pgdata' -or $containers -cnotcontains 'hardware-pos-postgres') { throw 'Unrecognized legacy database layout. Contact support; all data retained.' }
+  $legacyStatus=@(docker inspect --format '{{.State.Status}}' hardware-pos-postgres)
+  if ($LASTEXITCODE -ne 0 -or $legacyStatus.Count -ne 1 -or $legacyStatus[0] -cne 'exited') { throw 'Stop the old ARS development database in Docker Desktop before continuing.' }
+  $legacyMounts=@(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' hardware-pos-postgres)
+  if ($LASTEXITCODE -ne 0 -or $legacyMounts.Count -ne 1 -or $legacyMounts[0] -cne $legacyVolumes[0]) { throw 'Legacy database volume binding could not be verified.' }
+  if (-not $script:legacyAcceptanceConfirmed) {
+   if (-not (Confirm-Step 'A stopped legacy ARS development database was detected. Setup will retain it and create a separate empty acceptance database. Confirm that you have a verified backup and will keep the old container stopped during testing. No migration or deletion will occur.')) { throw 'Separate acceptance installation cancelled.' }
+   $script:legacyAcceptanceConfirmed=$true
+  }
+ }
  if (Get-NetTCPConnection -LocalPort 3000,5433 -State Listen -ErrorAction SilentlyContinue) { throw 'Required local ports are already occupied.' }
 }
 try {
