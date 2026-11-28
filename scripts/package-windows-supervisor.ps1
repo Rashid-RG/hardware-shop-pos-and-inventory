@@ -1,13 +1,17 @@
 # Build Windows-specific payload from the validated pilot ZIP. No installation.
-param([Parameter(Mandatory=$true)][string]$SourceZip,[Parameter(Mandatory=$true)][string]$OutputZip)
+param([Parameter(Mandatory=$true)][string]$SourceZip,[Parameter(Mandatory=$true)][string]$OutputZip,[string]$InternalDockerPayload,[switch]$ConfirmAuthorizedInternalUse)
 $ErrorActionPreference='Stop'
-if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {throw 'Hosted packaging runner required.'}
+$hosted=($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted')
+if ($InternalDockerPayload) {
+ if ($hosted -or -not $ConfirmAuthorizedInternalUse) {throw 'Docker Desktop bundling is restricted to authorized internal release workstations.'}
+} elseif (-not $hosted) {throw 'Hosted packaging runner required for standard packaging.'}
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $source=(Get-Item -LiteralPath $SourceZip).FullName
 $output=[IO.Path]::GetFullPath($OutputZip)
 if (Test-Path -LiteralPath $output) {throw 'Output already exists.'}
-$temp=Join-Path $env:RUNNER_TEMP ('ars-native-payload-'+[guid]::NewGuid().ToString('N'))
+$tempBase=if ($hosted) {$env:RUNNER_TEMP} else {[IO.Path]::GetTempPath()}
+$temp=Join-Path $tempBase ('ars-native-payload-'+[guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($temp)
 try {
  $binary=Join-Path $temp 'maintenance-supervisor.exe'
@@ -32,6 +36,14 @@ try {
  [IO.File]::WriteAllText($checksum,$expected)
  . (Join-Path $PSScriptRoot 'windows-offline-node.ps1')
  [void](Get-ArsOfflineNodeInstaller $temp)
+ if ($InternalDockerPayload) {
+  . (Join-Path $PSScriptRoot 'windows-offline-docker.ps1')
+  [void](Get-ArsOfflineDockerInstaller $InternalDockerPayload)
+  foreach ($file in @('docker-desktop-windows-x64.exe','docker-desktop-windows-x64.sha256')) {
+   Copy-Item -LiteralPath (Join-Path (Join-Path $InternalDockerPayload 'installer-runtime') $file) -Destination (Join-Path $runtime $file)
+  }
+  [void](Get-ArsOfflineDockerInstaller $temp)
+ }
  [IO.File]::Copy($source,$output,$false)
  $archive=[IO.Compression.ZipFile]::Open($output,[IO.Compression.ZipArchiveMode]::Update)
  try {
@@ -45,7 +57,12 @@ try {
   $hash=(Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
   $records | Add-Member -NotePropertyName $relative -NotePropertyValue ([ordered]@{sha256=$hash;mode=420})
   [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$binary,($prefix+$relative))
-  foreach ($name in @('node-windows-x64.msi','node-windows-x64.sha256')) {
+  $runtimeFiles=@('node-windows-x64.msi','node-windows-x64.sha256')
+  if ($InternalDockerPayload) {
+   if (-not $archive.GetEntry($prefix+'installer-runtime/offline-npm/offline-bundle.sig') -or -not $archive.GetEntry($prefix+'installer-runtime/offline-postgres/offline-bundle.sig')) {throw 'Internal offline archive must include both signed dependency bundles.'}
+   $runtimeFiles+=@('docker-desktop-windows-x64.exe','docker-desktop-windows-x64.sha256')
+  }
+  foreach ($name in $runtimeFiles) {
    $nodeRelative='installer-runtime/'+$name
    $nodeFile=Join-Path $runtime $name
    if ($records.PSObject.Properties[$nodeRelative] -or $archive.GetEntry($prefix+$nodeRelative)) {throw 'Duplicate Node payload entry.'}
