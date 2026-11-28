@@ -376,9 +376,12 @@ jobs:
   package-windows-exe:
     needs: [package-pilot]
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - uses: actions/download-artifact@v4
         with:
           name: ars-distributor-v1-pilot
