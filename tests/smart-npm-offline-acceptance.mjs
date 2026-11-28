@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { seedNpmCache } from '../scripts/smart-npm-packages.mjs';
 test('verified tarball cache supports real offline npm ci',async t=>{
- const npmCli=process.env.ARS_TEST_NPM_CLI;
+ const npmCli=process.env.ARS_TEST_NPM_CLI || process.env.npm_execpath;
  assert.ok(npmCli,'Explicit npm CLI required for acceptance rehearsal');
  const root=await mkdtemp(join(tmpdir(),'ars-npm-offline-'));
  t.after(()=>rm(root,{recursive:true,force:true}));
