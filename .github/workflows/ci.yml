@@ -32,6 +32,8 @@ jobs:
       - run: npm run build
       - name: Smart download manager regression tests
         run: node --test tests/smart-download-manager.test.mjs tests/smart-npm-packages.test.mjs
+      - name: Rehearse real offline npm cache installation
+        run: npm exec --offline -- node -e "process.env.ARS_TEST_NPM_CLI=process.env.npm_execpath;require('node:child_process').execFileSync(process.execPath,['--test','tests/smart-npm-offline-acceptance.mjs'],{stdio:'inherit',env:process.env})"
       - name: Check Windows scripts and real PostgreSQL billing
         shell: powershell
         run: ./scripts/verify-windows-ci.ps1
@@ -45,6 +47,8 @@ jobs:
           node-version: '22'
       - name: Smart download manager regression tests
         run: node --test tests/smart-download-manager.test.mjs tests/smart-npm-packages.test.mjs
+      - name: Rehearse real offline npm cache installation
+        run: npm exec --offline -- node -e "process.env.ARS_TEST_NPM_CLI=process.env.npm_execpath;require('node:child_process').execFileSync(process.execPath,['--test','tests/smart-npm-offline-acceptance.mjs'],{stdio:'inherit',env:process.env})"
       - name: Check Python syntax
         run: python3 -m compileall -q scripts/mint
       - name: Check shell syntax
