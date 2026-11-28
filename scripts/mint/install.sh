@@ -26,7 +26,8 @@ fi
 # Fresh-install entry point only. Registered installations must use update/recovery tools.
 python3 scripts/mint/runtime-layout.py "$root"
 echo "ARS_SETUP_STAGE 1"
-npm ci --include=dev
+npm --silent run installer:prepare
+npm ci --include=dev --prefer-offline --cache .installer-cache/npm
 echo "ARS_SETUP_STAGE 2"
 npm run build
 echo "ARS_SETUP_STAGE 3"
