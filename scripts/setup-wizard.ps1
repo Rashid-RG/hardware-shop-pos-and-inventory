@@ -124,6 +124,7 @@ try {
  Set-ArsProgress 1 'Building the production application...'
  Invoke-ArsSetupStage 'build'
  Assert-Fresh
+ Invoke-ArsSetupStage 'prepare-postgres'
  Set-ArsProgress 2 'Preparing private database credentials...'
  # Create configuration exclusively. Never replace credentials or use legacy defaults.
  $password=New-Secret
