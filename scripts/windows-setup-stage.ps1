@@ -1,3 +1,16 @@
+# Read Windows interface counters; failures never block installation.
+function Get-ArsNetworkReceivedBytes {
+ try {
+  $adapters=@(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.Status -eq 'Up' })
+  if ($adapters.Count -eq 0) { return $null }
+  $sum=[decimal]0
+  foreach ($adapter in $adapters) {
+   $stats=Get-NetAdapterStatistics -Name $adapter.Name -ErrorAction Stop
+   $sum+=[decimal]$stats.ReceivedBytes
+  }
+  return $sum
+ } catch { return $null }
+}
 # Run long, fixed setup commands while the graphical thread pumps messages.
 # No arbitrary shell text, no secret-bearing command arguments, no forced cancellation.
 function Invoke-ArsSetupStage([string]$stage) {
@@ -38,6 +51,17 @@ function Invoke-ArsSetupStage([string]$stage) {
   'database' { 'Downloading PostgreSQL if needed and checking database readiness' }
  }
  $script:progressText.Text=$activity
+ # Compose 2.24 supports plain progress output, but not a guaranteed byte telemetry API.
+ # Measure actual received bytes on active physical network interfaces instead.
+ # This is explicitly computer-wide traffic, not a claimed per-package download size.
+ $measureNetwork=$stage -in @('dependencies','database','prerequisite-node','prerequisite-docker')
+ $baseline=$null
+ $lastBytes=$null
+ $lastSample=0.0
+ if ($measureNetwork) {
+  $baseline=Get-ArsNetworkReceivedBytes
+  $lastBytes=$baseline
+ }
  $process=[Diagnostics.Process]::Start($processInfo)
  if (-not $process) { throw 'Could not start installation stage.' }
  try {
@@ -45,7 +69,19 @@ function Invoke-ArsSetupStage([string]$stage) {
   $script:stageActivity.MarqueeAnimationSpeed=30
   $started=[Diagnostics.Stopwatch]::StartNew()
   while (-not $process.WaitForExit(100)) {
-   $script:elapsedText.Text=('Current task running: {0:mm\:ss} elapsed' -f $started.Elapsed)
+   if (-not $measureNetwork -or $null -eq $baseline -or $lastSample -eq 0) {
+    $script:elapsedText.Text=('Current task running: {0:mm\:ss} elapsed' -f $started.Elapsed)
+   }
+   if ($measureNetwork -and $null -ne $baseline -and ($started.Elapsed.TotalSeconds-$lastSample) -ge 1) {
+    $now=Get-ArsNetworkReceivedBytes
+    $seconds=$started.Elapsed.TotalSeconds
+    if ($null -ne $now -and $now -ge $lastBytes -and $now -ge $baseline) {
+     $rate=($now-$lastBytes)/($seconds-$lastSample)
+     $script:elapsedText.Text=('Elapsed {0:mm\:ss} | PC received {1:N1} MiB | {2:N2} MiB/s (all traffic)' -f $started.Elapsed,(($now-$baseline)/1MB),($rate/1MB))
+    } else { $baseline=$null }
+    $lastBytes=$now
+    $lastSample=$seconds
+   }
    [Windows.Forms.Application]::DoEvents()
   }
   if ($process.ExitCode -ne 0) {
