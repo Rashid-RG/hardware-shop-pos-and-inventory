@@ -19,3 +19,14 @@ function Get-ArsOfflineNodeInstaller([string]$ReleaseRoot) {
  if ($signature.Status -ne 'Valid' -or -not $signature.SignerCertificate -or $signature.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false) -cne 'OpenJS Foundation') { throw 'Bundled Node.js publisher signature could not be verified.' }
  return $msi
 }
+
+function Invoke-ArsOfflineNodeInstall([string]$ReleaseRoot) {
+ # Reverify immediately before invoking the Windows installer.
+ $msi=Get-ArsOfflineNodeInstaller $ReleaseRoot
+ if (-not $msi) { throw 'Verified bundled Node.js installer is missing.' }
+ $process=Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\msiexec.exe') -ArgumentList ('/i "'+$msi+'" /passive /norestart') -PassThru
+ try {
+  while (-not $process.WaitForExit(100)) { [Windows.Forms.Application]::DoEvents() }
+  if ($process.ExitCode -notin @(0,3010)) { throw ('Bundled Node.js installation failed: '+$process.ExitCode) }
+ } finally { $process.Dispose() }
+}
