@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 $root = Split-Path -Parent $PSScriptRoot
-$title = 'RS Nextward | ARS Distributor Setup'
+$title = 'RS Nextward | ARS Distributors Setup'
 $mutex = New-Object System.Threading.Mutex($false,'Local\ARSDistributorFreshSetup')
 $owned = $false
 function Confirm-Step([string]$message) {
@@ -42,7 +42,7 @@ function Assert-Fresh {
  foreach ($tool in @('node','npm.cmd','docker')) {
   if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "Missing prerequisite: $tool." }
  }
- Invoke-Checked 'node' @('-e',"const [a,b]=process.versions.node.split('.').map(Number);if(a!==22||b<12)process.exit(1)")
+ Invoke-Checked 'node' @('-e',"const [a,b]=process.versions.node.split('.').map(Number);if(!((a===22&&b>=12)||a===24))process.exit(1)")
  Invoke-Checked 'docker' @('info','--format','{{.ServerVersion}}')
  Invoke-Checked 'docker' @('compose','version')
  $volumes = @(docker volume ls --format '{{.Name}}')
@@ -62,11 +62,11 @@ try {
  . (Join-Path $PSScriptRoot 'windows-setup-ui.ps1')
  . (Join-Path $PSScriptRoot 'windows-desktop-registration.ps1')
  . (Join-Path $PSScriptRoot 'windows-setup-stage.ps1')
- if (-not (Show-ArsSetupPage 'Welcome to Setup' ('Thank you for choosing RS Nextward.'+[Environment]::NewLine+'Welcome to ARS Distributor 1.0 Pilot Setup. Internet access is required. Setup checks Node.js 22 and Docker Desktop and can install missing components.'))) { return }
+ if (-not (Show-ArsSetupPage 'Welcome to Setup' ('Thank you for choosing RS Nextward.'+[Environment]::NewLine+'Welcome to ARS Distributors 1.0 Pilot Setup. Internet access is required. Setup checks Node.js 22 or 24 and Docker Desktop and can install missing components.'))) { return }
  Assert-FreshFiles
  [void](Get-ArsReleaseTrustBytes)
- $terms=Get-Content -LiteralPath (Join-Path $root 'docs\pilot-installation-terms.txt') -Raw
- if (-not (Show-ArsSetupPage 'Installation agreement' $terms 'Accept and continue' -Agreement)) { return }
+ $terms=Get-Content -LiteralPath (Join-Path $root 'docs\pilot-installation-terms.txt') -Raw -Encoding UTF8
+ if (-not (Show-ArsSetupPage 'Installation agreement' ($terms -replace '\r?\n',"`r`n") 'Accept and continue' -Agreement)) { return }
  . (Join-Path $PSScriptRoot 'windows-prerequisites.ps1')
  Open-ArsProgress
  Set-ArsProgress 0 'Checking and preparing system prerequisites...'
