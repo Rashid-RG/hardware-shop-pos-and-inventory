@@ -83,7 +83,8 @@ function Invoke-ArsSetupStage([string]$stage) {
      $line=$lineTask.GetAwaiter().GetResult()
      if ($null -eq $line) { $lineTask=$null; break }
      try {
-      $event=$line | ConvertFrom-Json -ErrorAction Stop
+      if (-not $line.StartsWith('ARS_DOWNLOAD ')) { throw 'Not a progress event' }
+      $event=$line.Substring(13) | ConvertFrom-Json -ErrorAction Stop
       if ($event.state -eq 'downloading' -or $event.state -eq 'verified' -or $event.state -eq 'cached') {
        $script:progressText.Text=('Package {0}/{1}: {2}' -f $event.index,$event.count,$event.package)
        if ($null -ne $event.total -and $event.total -gt 0) {
