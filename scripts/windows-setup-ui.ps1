@@ -4,6 +4,7 @@ function New-ArsSetupForm([string]$heading) {
  $form=New-Object Windows.Forms.Form
  $form.Text=$title
  $form.ClientSize=New-Object Drawing.Size(640,420)
+ $form.AutoScaleMode='Dpi'
  $form.StartPosition='CenterScreen'
  $form.FormBorderStyle='FixedDialog'
  $form.MaximizeBox=$false
@@ -24,7 +25,7 @@ function New-ArsSetupForm([string]$heading) {
   try { $logo=New-Object Drawing.Bitmap($original) } finally { $original.Dispose() }
  } finally { $stream.Dispose() }
  $picture=New-Object Windows.Forms.PictureBox
- $picture.SetBounds(24,18,230,48)
+ $picture.SetBounds(24,12,320,65)
  $picture.SizeMode='Zoom'
  $picture.Image=$logo
  $form.Controls.Add($picture)
@@ -46,6 +47,7 @@ function Show-ArsSetupPage([string]$heading,[string]$message,[string]$next='Next
   $body.Multiline=$true
   $body.ReadOnly=$true
   $body.ScrollBars='Vertical'
+  $body.WordWrap=$true
   $body.BorderStyle='None'
   $body.BackColor=[Drawing.Color]::White
   $body.SetBounds(26,138,586,190)
@@ -72,7 +74,7 @@ function Show-ArsSetupPage([string]$heading,[string]$message,[string]$next='Next
  } finally { $form.Dispose() }
 }
 function Open-ArsProgress {
- $script:progressForm=New-ArsSetupForm 'Installing ARS Distributor'
+ $script:progressForm=New-ArsSetupForm 'Installing ARS Distributors'
  $script:progressForm.ControlBox=$false
  $script:progressText=New-Object Windows.Forms.Label
  $script:progressText.SetBounds(26,154,586,70)
