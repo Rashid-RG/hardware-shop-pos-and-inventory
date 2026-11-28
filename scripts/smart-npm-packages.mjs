@@ -4,11 +4,13 @@ import { resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { downloadVerified } from './smart-download-manager.mjs';
 
-export function planLockedPackages(lock) {
+export function planLockedPackages(lock,{includeOptional=false,platform=process.platform,arch=process.arch}={}) {
  if (lock.lockfileVersion !== 3 || !lock.packages) throw new Error('Unsupported package lock');
  const unique=new Map();
  for (const [path,entry] of Object.entries(lock.packages)) {
-  if (!path || entry.link || entry.optional) continue;
+  if (!path || entry.link || (entry.optional && !includeOptional)) continue;
+  const matches=(rules,value)=>!rules?.length || (!rules.includes('!'+value) && (rules.every(rule=>rule.startsWith('!')) || rules.includes(value) || rules.includes('any')));
+  if (!matches(entry.os,platform) || !matches(entry.cpu,arch)) continue;
   const url=new URL(entry.resolved);
   if(url.origin!=='https://registry.npmjs.org' || url.username || url.password) throw new Error('Unapproved npm package origin');
   if(!/^sha512-[A-Za-z0-9+/]{86}==$/.test(entry.integrity??'')) throw new Error('Missing SHA-512 integrity: '+path);
@@ -17,8 +19,8 @@ export function planLockedPackages(lock) {
  }
  return [...unique.values()];
 }
-export async function prepareLockedPackages({lockPath,cacheDir,onProgress=()=>{},download=downloadVerified}) {
- const packages=planLockedPackages(JSON.parse(await readFile(lockPath,'utf8')));
+export async function prepareLockedPackages({lockPath,cacheDir,onProgress=()=>{},download=downloadVerified,includeOptional=false}) {
+ const packages=planLockedPackages(JSON.parse(await readFile(lockPath,'utf8')),{includeOptional});
  const files=[];
  for(const [index,pkg] of packages.entries()){
   files.push(await download({...pkg,cacheDir,onProgress:event=>onProgress({...event,package:pkg.label,index:index+1,count:packages.length})}));
