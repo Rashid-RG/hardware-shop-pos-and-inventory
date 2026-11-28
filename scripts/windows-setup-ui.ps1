@@ -16,14 +16,19 @@ function New-ArsSetupForm([string]$heading) {
  $header.Font=New-Object Drawing.Font('Segoe UI',19,[Drawing.FontStyle]::Bold)
  $header.Text=$heading
  $form.Controls.Add($header)
- # The recovered print bitmap is visibly cropped. Use a complete text wordmark
- # until the owner-approved original artwork is available.
- $brand=New-Object Windows.Forms.Label
- $brand.Text='RS Nextward'
- $brand.Font=New-Object Drawing.Font('Segoe UI',23,[Drawing.FontStyle]::Bold)
- $brand.ForeColor=[Drawing.Color]::FromArgb(24,51,79)
- $brand.SetBounds(24,16,592,52)
- $form.Controls.Add($brand)
+ # Original recovered corporate wordmark; obsolete slogan excluded.
+ $bytes=[Convert]::FromBase64String('iVBORw0KGgoAAAANSUhEUgAAAUoAAABRAgMAAADJIQd6AAAADFBMVEX///8LRn7ykhCgvtihz+PBAAAFQklEQVR42u2YP4gcVRzHP/vebTIMc16K80BUmCouYjGcHIgQb2zEwmIN7Mbi5E6IWJhiG7uAD7GyslILiw0Ectw1lpJqgk2wkEEwbDlCICGk2CPjMWFvZizevPlzt97tXbbzftXOzJvv+/35/r6/Nwvndm5ztPU8z/MDAPlXb7O8GQB5fjqoPIcFgB/6AONLsKrY37gNwIP+q0BfnA6zL6D2yg2QLjAxN6LTRyxJC0wFGssGyHwAApypb+Xjk4AXqp8ZWAB4QXPfhtn9ybGAlvZTFpcBQSPmZPpb7jGIGTTyiZIKe5siZoWErHC9suTkpGrMfHf3LpAhbsmouelRC4+Bc4g1Zgawp8ChDSPtiqzWNMyb1U8L8CFhGeIqXFOr9cYrqtkvhgZjvc7VmI5JvXco20rfXlu5Bu3eBrJ3bWnI+mKvy2JvQLs3YG3l8wG0e/6aYnFlI2nWKEJB2KiaRwJIl2yARYJNelnRD4AOER6hdOEReEgX7vO8REiKpGmup7u3S6YBsAo8BSQdDqp1EKFWgSwAvoNFBeOmn4FoVMBhX7vCEJgQA0PGUa1vA/yhTnBEh7ADbKE0pocLUqXAo0PMAKTSLCNDoYwbAaCErpen9xg26w7YWEC2GZTcfl1X2YZtCFKQCP9N2I51+SSphB0FBCiU0nJhMJfy/D7LAPs/VhKhEiJIuCgVCsXvtLmHaJXstTIutraK1S34LAJfY0Y86PcVXUZA9oWpeajf9HjIFh4+2ywbUcmAjNghLtrK3v2I3B81Y0f4uvzZwNzxMwL8CEUIuER0m9l2jaAo/ibhgBhRYOoUvgK5AnhoQncJgED4tW0LijkoEkKx08UjBAI83MLDys+nwDtVp0cQVqXV0pGWupII8FB7LV8OQSKoRVFhToBnjw2Hy9aWkOdj7d8BoOPzUojwYf1PhaJS7rTAVJWy/fak0g/f4m1SyPr9LSCGsdEGJ7J0k1xZ0ey1ICj7SwCI3d27RVrv/VoJT1wT0RBRV6RA+yR/qsmVMA0tivztmfXPqm4QjcmZFY3umv2Uha2K/o/rKn50fAc1lbSxnNo0DMrRoVwkMR2wlUlIWuvNzFwt5UFDdFONYO/s7OwovOJBCEhCMlyGvHELAbg6Wj0Wan76l/uqOYQVxLDXarVaPkPwjHBlKN4iRIlvUUfmnqgrpSn41LOCKoa0KrR2hJK0m4s6uBrTqQL2asyywK8Nc1trX1RSHvyMGElatJI0T0UZq9C9JGvpcI2K9q7R4TUTY2qo7Rwe2AGhxkyqeTuBVV0xh1iXIwYkbSKtU0VmrLLOC1iAIiXT8t3kUki2mbrN7IYwYZUYn28OHSIswCGsDkMDGzMIPFxNKAv2P0FrM7imKbJPXVyJuKK5+3XZYsDzrxSxpr3i0Ycc8bNY2C2PRTGoFBLo2qRF9UYm08vEhYuBZkJW51JxAsorkaw9DADh6zGsTBrDo03olvNclNkwVGiXo6Na22aIi29GtZ6fXVKgg6PlYwSiViPTPiOA69XWKfj8AVxH0cUlophovuGO+N4wbB/aU+SDtNc7erL+p3ezuljsbVC/ullfF5x/wp3buc3LWmf8F+HL5vXLLf+FMN+78R/u9c6IOQ2w3QUmvwBXF06NKe80oN6/9ML5fOnn6vcHl+ZRowqx/fF86l5GfSLgzJhPCgVf8efFzyLskitzwNROzhL0rJjayZl9nAXz3cHseZwR80kAXOjOUUPkndOGfSKmvHMGJ4/HFNtncXLq91Fpj0GcBbL8/2+KrXHh6pkEe+GYZ6dj0Ln93+1fWD6gy8gn5sYAAAAASUVORK5CYII=')
+ $stream=New-Object IO.MemoryStream(,$bytes)
+ try {
+  $original=[Drawing.Image]::FromStream($stream)
+  try { $logo=New-Object Drawing.Bitmap($original) } finally { $original.Dispose() }
+ } finally { $stream.Dispose() }
+ $picture=New-Object Windows.Forms.PictureBox
+ $picture.SetBounds(24,12,280,69)
+ $picture.SizeMode='Zoom'
+ $picture.Image=$logo
+ $form.Controls.Add($picture)
+ $form.Add_Disposed({ $logo.Dispose() }.GetNewClosure())
  $form
 }
 function Add-ArsSetupButton($form,[string]$label,[int]$x,[string]$result) {
