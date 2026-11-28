@@ -27,7 +27,11 @@ fi
 python3 scripts/mint/runtime-layout.py "$root"
 echo "ARS_SETUP_STAGE 1"
 npm --silent run installer:prepare
-npm ci --include=dev --prefer-offline --cache .installer-cache/npm
+if [[ -e installer-runtime/offline-npm || -L installer-runtime/offline-npm ]]; then
+  npm ci --include=dev --offline --no-audit --no-fund --cache .installer-cache/npm
+else
+  npm ci --include=dev --prefer-offline --cache .installer-cache/npm
+fi
 echo "ARS_SETUP_STAGE 2"
 npm run build
 echo "ARS_SETUP_STAGE 3"
