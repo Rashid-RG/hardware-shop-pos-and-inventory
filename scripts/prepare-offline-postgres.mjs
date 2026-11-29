@@ -9,9 +9,9 @@ function docker(args){
  if(result.status!==0)throw new Error('Docker command failed: '+args[0]);
  return result.stdout;
 }
-export async function prepareOfflinePostgres({directory,publicKey,run=docker}){
+export async function prepareOfflinePostgres({directory,publicKey,run=docker,expectedFingerprint}){
  if(['DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH'].some(k=>k in process.env))throw new Error('Docker connection overrides not supported');
- const files=await verifyOfflineBundle({directory,publicKey});
+ const files=await verifyOfflineBundle({directory,publicKey,expectedFingerprint});
  const archive=files.find(f=>f.name==='postgres-16-alpine.tar'&&f.kind==='postgres-image');
  const metadata=files.find(f=>f.name==='postgres-image.json'&&f.kind==='postgres-image');
  if(!archive||!metadata||files.length!==2||metadata.size>16384)throw new Error('Invalid PostgreSQL bundle inventory');
