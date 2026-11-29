@@ -6,7 +6,7 @@ $title = 'RS Nextward | ARS Distributors Setup'
 $mutex = New-Object System.Threading.Mutex($false,'Local\ARSDistributorFreshSetup')
 $owned = $false
 function Confirm-Step([string]$message) {
- return [System.Windows.Forms.MessageBox]::Show($message,$title,'OKCancel','Information') -eq 'OK'
+ return (Show-ArsSetupPage 'Protect existing business data' $message 'Confirm')
 }
 function Invoke-Checked([string]$program,[string[]]$arguments) {
  & $program @arguments
@@ -109,13 +109,8 @@ try {
  if (-not $prerequisitesReady) { return }
  Assert-Fresh
  . (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
- $picker=New-Object Windows.Forms.FolderBrowserDialog
- try {
-  $picker.Description='Select the parent folder for ARS Distributors'
-  $picker.SelectedPath=$env:LOCALAPPDATA
-  if ($picker.ShowDialog() -ne [Windows.Forms.DialogResult]::OK) { return }
-  $destination=Join-Path $picker.SelectedPath 'ARS Distributor'
- } finally { $picker.Dispose() }
+ $destination=Select-ArsSetupDestination
+ if (-not $destination) { return }
  if (-not (Show-ArsSetupPage 'Ready to install' ('Install permanently in: '+$destination+[Environment]::NewLine+'Setup copies verified files and prepares a fresh private database.') 'Install')) { return }
  Open-ArsProgress
  Set-ArsProgress 0 'Verifying database safety before copying files...'
@@ -195,8 +190,11 @@ try {
   Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList ('"'+(Join-Path $root 'Launch-Hardware-POS.vbs')+'"')
  }
 } catch {
+ $failureMessage=$_.Exception.Message
  if (Get-Command Close-ArsProgress -ErrorAction SilentlyContinue) { Close-ArsProgress }
- [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message,$title,'OK','Error')
+ if (Get-Command Show-ArsSetupPage -ErrorAction SilentlyContinue) {
+  [void](Show-ArsSetupPage 'Setup could not complete' ($failureMessage+"`r`n`r`nDo not delete existing databases or installation files. Contact RS Nextward support if the problem persists.") 'Close')
+ } else { [void][System.Windows.Forms.MessageBox]::Show($failureMessage,$title,'OK','Error') }
  exit 1
 } finally {
  if ($owned) { $mutex.ReleaseMutex() }
