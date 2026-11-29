@@ -71,16 +71,17 @@ def collect(output):
     bundle.mkdir(mode=0o700)
     entries = []
     for entry in files:
-        name = entry["name"]
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,170}\.deb", name):
-            raise RuntimeError("Unsupported package filename")
+        original = entry["name"]
+        # APT filenames may contain epoch escapes or plus signs. Use a
+        # content-addressed safe name; dpkg reads package identity from the DEB.
+        name = entry["sha256"] + ".deb"
         target = bundle / name
-        with (archives / name).open("rb") as source, target.open("xb") as dest:
+        with (archives / original).open("rb") as source, target.open("xb") as dest:
             shutil.copyfileobj(source, dest)
         with target.open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != entry["sha256"]:
                 raise RuntimeError("Package changed during collection")
-        entries.append({key: entry[key] for key in ("name", "kind", "size", "sha256")})
+        entries.append({**{key: entry[key] for key in ("kind", "size", "sha256")}, "name": name})
     manifest = {"version": 1, "platform": "linux", "arch": "x64", "files": entries}
     with (bundle / "offline-bundle.json").open("x") as stream:
         json.dump(manifest, stream, indent=2)
