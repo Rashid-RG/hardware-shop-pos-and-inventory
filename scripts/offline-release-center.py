@@ -13,7 +13,7 @@ PYTHON=sys.executable
 def main():
     window=tk.Tk()
     window.title("RS Nextward | Offline Release Center")
-    window.geometry("780x440")
+    window.geometry("780x560")
     window.minsize(680,400)
     frame=ttk.Frame(window,padding=24)
     frame.pack(fill="both",expand=True)
@@ -70,7 +70,46 @@ def main():
         folder=filedialog.askdirectory(title="Choose signed payload parent directory")
         if folder:
             run(["node",str(ROOT/"scripts/verify-offline-release-payload.mjs"),folder,platform.get()])
-    for title,action in (("1. Collect locked npm dependencies",collect),("2. Sign reviewed dependency bundle",sign),("3. Verify signed npm and PostgreSQL payload",verify)):
+    def assemble():
+        target=platform.get()
+        folder=filedialog.askdirectory(title="Choose signed npm and PostgreSQL payload parent")
+        if not folder:
+            return
+        output=filedialog.askdirectory(title="Choose empty release output directory")
+        if not output:
+            return
+        if any(Path(output).iterdir()):
+            messagebox.showerror("Release Center","Use an empty output directory.")
+            return
+        runtime=None
+        if target=="linux":
+            runtime=filedialog.askopenfilename(title="Choose independently verified Linux Node runtime archive")
+            if not runtime:
+                return
+        try:
+            commit=subprocess.check_output(["git","rev-parse","HEAD"],cwd=ROOT,text=True).strip()
+        except (OSError,subprocess.CalledProcessError):
+            messagebox.showerror("Release Center","A trusted Git release checkout is required.")
+            return
+        command=[PYTHON,str(ROOT/"scripts/package-shop-pilot.py"),commit,output]
+        if runtime:
+            command.append(runtime)
+        run(command+["--offline-payload",folder,"--platform",target])
+    def mint_native():
+        if os.name=="nt":
+            messagebox.showerror("Release Center","Build the DEB on a trusted Linux release workstation.")
+            return
+        source=filedialog.askdirectory(title="Choose verified offline release archive directory")
+        if not source:
+            return
+        docker=filedialog.askdirectory(title="Choose signed Mint offline Docker package directory")
+        if not docker:
+            return
+        output=filedialog.askdirectory(title="Choose native installer output directory")
+        if not output:
+            return
+        run([PYTHON,str(ROOT/"scripts/package-mint-deb.py"),source,output,docker])
+    for title,action in (("1. Collect locked npm dependencies",collect),("2. Sign reviewed dependency bundle",sign),("3. Verify signed npm and PostgreSQL payload",verify),("4. Assemble verified offline release archive",assemble),("5. Build Linux Mint native DEB",mint_native)):
         button=ttk.Button(frame,text=title,command=action)
         button.pack(fill="x",pady=4)
         buttons.append(button)
