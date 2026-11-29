@@ -16,16 +16,20 @@ function Get-ArsNetworkReceivedBytes {
 function Invoke-ArsSetupStage([string]$stage) {
  $processInfo=New-Object Diagnostics.ProcessStartInfo
  $processInfo.WorkingDirectory=$root
+ if ($stage -in @('prepare-downloads','dependencies','build','prepare-postgres')) {
+  if (-not $script:arsNodeExecutable -or -not (Test-Path -LiteralPath $script:arsNodeExecutable -PathType Leaf) -or -not (Test-Path -LiteralPath $script:arsNpmExecutable -PathType Leaf)) { throw ('Verified Node.js runtime is unavailable. Stage: '+$stage) }
+  $processInfo.EnvironmentVariables['PATH']=(Split-Path -Parent $script:arsNodeExecutable)+';'+$env:Path
+ }
  $processInfo.UseShellExecute=$false
  $processInfo.CreateNoWindow=$true
  switch ($stage) {
   'prerequisite-node' {
-   $processInfo.FileName=(Get-Command winget.exe -CommandType Application -ErrorAction Stop).Source
+   $processInfo.FileName=(Get-Command winget.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Path
    $processInfo.Arguments='install --id OpenJS.NodeJS.22 --exact --source winget --interactive'
    $processInfo.CreateNoWindow=$false
   }
   'prerequisite-docker' {
-   $processInfo.FileName=(Get-Command winget.exe -CommandType Application -ErrorAction Stop).Source
+   $processInfo.FileName=(Get-Command winget.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Path
    $processInfo.Arguments='install --id Docker.DockerDesktop --exact --source winget --interactive'
    $processInfo.CreateNoWindow=$false
   }
@@ -46,11 +50,11 @@ function Invoke-ArsSetupStage([string]$stage) {
    $processInfo.Arguments='/d /c npm.cmd run build'
   }
   'prepare-postgres' {
-   $processInfo.FileName=(Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+   $processInfo.FileName=$script:arsNodeExecutable
    $processInfo.Arguments='scripts/prepare-offline-postgres.mjs --prepare'
   }
   'database' {
-   $processInfo.FileName=(Get-Command docker.exe -CommandType Application -ErrorAction Stop).Source
+   $processInfo.FileName=(Get-Command docker.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Path
    $processInfo.Arguments='compose -p ars-windows-pilot --env-file .env.local -f scripts/windows-pilot-compose.yml up -d --wait'
    if (Test-Path -LiteralPath (Join-Path $root 'installer-runtime/offline-postgres')) { $processInfo.Arguments+=' --pull never' }
   }
