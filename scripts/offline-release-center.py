@@ -109,7 +109,22 @@ def main():
         if not output:
             return
         run([PYTHON,str(ROOT/"scripts/package-mint-deb.py"),source,output,docker])
-    for title,action in (("1. Collect locked npm dependencies",collect),("2. Sign reviewed dependency bundle",sign),("3. Verify signed npm and PostgreSQL payload",verify),("4. Assemble verified offline release archive",assemble),("5. Build Linux Mint native DEB",mint_native)):
+    def windows_native():
+        if os.name!="nt":
+            messagebox.showerror("Release Center","Build the EXE on a trusted Windows release workstation.")
+            return
+        if not messagebox.askyesno("Internal use only","Confirm you are authorized to bundle Docker Desktop for internal use. Do not distribute this installer publicly."):
+            return
+        source=filedialog.askopenfilename(title="Choose verified Windows offline release ZIP",filetypes=[("ZIP archive","*.zip")])
+        if not source:
+            return
+        docker=filedialog.askdirectory(title="Choose authorized internal Docker payload parent")
+        if not docker:
+            return
+        output=filedialog.askdirectory(title="Choose empty installer output directory")
+        if output:
+            run(["powershell.exe","-NoProfile","-File",str(ROOT/"scripts/package-windows-internal-offline.ps1"),"-SourceZip",source,"-DockerPayload",docker,"-OutputDirectory",output,"-ConfirmAuthorizedInternalUse"])
+    for title,action in (("1. Collect locked npm dependencies",collect),("2. Sign reviewed dependency bundle",sign),("3. Verify signed npm and PostgreSQL payload",verify),("4. Assemble verified offline release archive",assemble),("5. Build Linux Mint native DEB",mint_native),("6. Build Windows internal native EXE",windows_native)):
         button=ttk.Button(frame,text=title,command=action)
         button.pack(fill="x",pady=4)
         buttons.append(button)
