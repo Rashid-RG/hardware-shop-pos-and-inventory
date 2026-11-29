@@ -77,8 +77,19 @@ function Invoke-ArsSetupStage([string]$stage) {
   $baseline=Get-ArsNetworkReceivedBytes
   $lastBytes=$baseline
  }
- $process=[Diagnostics.Process]::Start($processInfo)
- if (-not $process) { throw 'Could not start installation stage.' }
+ # Resolve and validate the executable before entering the Windows process API.
+ $executable=$processInfo.FileName
+ if (-not [IO.Path]::IsPathRooted($executable) -or -not (Test-Path -LiteralPath $executable -PathType Leaf)) {
+  throw ('Required executable is unavailable. Stage: '+$stage+' | Executable: '+$executable)
+ }
+ if (-not (Test-Path -LiteralPath $processInfo.WorkingDirectory -PathType Container)) {
+  throw ('Installation working directory is unavailable. Stage: '+$stage)
+ }
+ try { $process=[Diagnostics.Process]::Start($processInfo) }
+ catch {
+  throw ('Windows could not launch the required executable. Stage: '+$stage+' | Executable: '+$executable+' | '+$_.Exception.GetBaseException().Message)
+ }
+ if (-not $process) { throw ('Could not start installation stage: '+$stage+' | Executable: '+$executable) }
  try {
   $script:stageActivity.Style='Marquee'
   $script:stageActivity.MarqueeAnimationSpeed=30
