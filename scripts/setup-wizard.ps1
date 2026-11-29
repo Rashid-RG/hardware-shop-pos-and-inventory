@@ -111,6 +111,11 @@ try {
  . (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
  $destination=Select-ArsSetupDestination
  if (-not $destination) { return }
+ $recoveryDestination=Get-ArsRecoveryDestination $destination
+ if ($recoveryDestination -ne $destination) {
+  if (-not (Show-ArsSetupPage 'Recover interrupted installation' ("An earlier setup folder already exists. Setup can continue in a new, separate folder without modifying the earlier files or database."+[Environment]::NewLine+[Environment]::NewLine+"New location: "+$recoveryDestination) 'Use new folder')) { return }
+  $destination=$recoveryDestination
+ }
  if (-not (Show-ArsSetupPage 'Ready to install' ('Install permanently in: '+$destination+[Environment]::NewLine+'Setup copies verified files and prepares a fresh private database.') 'Install')) { return }
  Open-ArsProgress
  Set-ArsProgress 0 'Verifying database safety before copying files...'
