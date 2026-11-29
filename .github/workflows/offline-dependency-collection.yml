@@ -1,0 +1,53 @@
+name: Collect unsigned offline release dependencies
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/offline-dependency-collection.yml'
+permissions:
+  contents: read
+jobs:
+  collect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [win32, linux]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Collect exact locked npm dependencies
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          mkdir -p offline-release
+          node scripts/collect-offline-npm.mjs offline-release/offline-npm "$TARGET"
+      - name: Collect official PostgreSQL image
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/amd64 docker.io/library/postgres:16-alpine
+          digest="$(docker image inspect postgres:16-alpine | node -e 'let s="";process.stdin.on("data",b=>s+=b);process.stdin.on("end",()=>{const d=JSON.parse(s)[0].RepoDigests.find(x=>/^(postgres|docker.io\\/library\\/postgres)@sha256:[a-f0-9]{64}$/.test(x));if(!d)process.exit(1);console.log(d.split("@")[1]);})')"
+          node scripts/collect-offline-postgres.mjs offline-release/offline-postgres "$digest" "$TARGET"
+          printf '%s\n' "$digest" > offline-release/postgres-publisher-digest.txt
+      - name: Record unsigned collection identity
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          git rev-parse HEAD > offline-release/source-commit.txt
+          printf '%s\n' "$TARGET" > offline-release/target-platform.txt
+          printf '%s\n' 'UNSIGNED — owner review required. Not installation media.' > offline-release/README.txt
+          if find offline-release -name '*.sig' -print -quit | grep -q .; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ars-unsigned-offline-dependencies-${{ matrix.target }}-x64
+          path: offline-release/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
