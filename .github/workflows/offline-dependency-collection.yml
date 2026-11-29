@@ -33,7 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           docker pull --platform linux/amd64 docker.io/library/postgres:16-alpine
-          digest="$(docker image inspect postgres:16-alpine | node -e 'let s="";process.stdin.on("data",b=>s+=b);process.stdin.on("end",()=>{const d=JSON.parse(s)[0].RepoDigests.find(x=>/^(postgres|docker.io\\/library\\/postgres)@sha256:[a-f0-9]{64}$/.test(x));if(!d)process.exit(1);console.log(d.split("@")[1]);})')"
+          digest="$(docker image inspect postgres:16-alpine | node -e 'let s="";process.stdin.on("data",b=>s+=b);process.stdin.on("end",()=>{const d=JSON.parse(s)[0].RepoDigests.find(x=>["postgres","docker.io/library/postgres"].includes(x.split("@")[0])&&/^sha256:[a-f0-9]{64}$/.test(x.split("@")[1]));if(!d)process.exit(1);console.log(d.split("@")[1]);})')"
           node scripts/collect-offline-postgres.mjs offline-release/offline-postgres "$digest" "$TARGET"
           printf '%s\n' "$digest" > offline-release/postgres-publisher-digest.txt
       - name: Record unsigned collection identity
