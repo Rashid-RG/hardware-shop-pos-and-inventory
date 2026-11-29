@@ -25,6 +25,13 @@ function Write-ArsSetupCheckpoint([string]$phase) {
  if (-not $script:setupAttemptId) { $script:setupAttemptId=[guid]::NewGuid().ToString('N') }
  $record=[ordered]@{schema=1;attempt=$script:setupAttemptId;phase=$phase;installation=$root;manifestSha256=(Get-FileHash -LiteralPath (Join-Path $root 'PILOT-FILES.json') -Algorithm SHA256).Hash;utc=[DateTime]::UtcNow.ToString('o')}
  $file=Join-Path $journal ($script:setupAttemptId+'-'+$phase+'.json')
+ if (Test-Path -LiteralPath $file) {
+  Assert-ArsPlainPath $file
+  $existing=Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+  if ($existing.attempt -cne $record.attempt -or $existing.phase -cne $record.phase -or $existing.installation -ine $record.installation -or $existing.manifestSha256 -cne $record.manifestSha256) { throw 'Existing checkpoint differs.' }
+  $script:lastSetupCheckpoint=$phase
+  return
+ }
  $bytes=[Text.Encoding]::UTF8.GetBytes(($record|ConvertTo-Json -Compress))
  $stream=[IO.File]::Open($file,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
  try { $stream.Write($bytes,0,$bytes.Length);$stream.Flush($true) } finally { $stream.Dispose() }
@@ -58,6 +65,51 @@ function Complete-ArsSetupShortcuts([string]$project,[string]$desktop,[string]$p
   }
  } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
  [void](Get-ArsDesktopRegistration $project $desktop $programs)
+}
+# Resume only a proven database-ready attempt from identical installation media.
+# Earlier uncertain database stages are deliberately excluded.
+function Find-ArsRegistrationRecovery([string]$media) {
+ $journal=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS-setup-checkpoints'
+ if (-not (Test-Path -LiteralPath $journal)) { return }
+ Assert-ArsPlainPath $journal
+ $pending=@(Get-ChildItem -LiteralPath $journal -Filter '*-database-ready.json' -File | Where-Object {
+  $_.Name -cmatch '^[a-f0-9]{32}-database-ready\.json$' -and
+  -not (Test-Path -LiteralPath (Join-Path $journal ($_.Name.Substring(0,32)+'-completed.json')))
+ })
+ if ($pending.Count -eq 0) { return }
+ if ($pending.Count -ne 1) { throw 'Multiple interrupted installations require support review.' }
+ $file=$pending[0].FullName
+ Assert-ArsPlainPath $file
+ if ($pending[0].Length -gt 16384) { throw 'Invalid recovery checkpoint.' }
+ $record=Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+ if ($record.schema -ne 1 -or $record.phase -cne 'database-ready' -or $record.attempt -cne $pending[0].Name.Substring(0,32)) { throw 'Invalid recovery checkpoint.' }
+ $project=[IO.Path]::GetFullPath($record.installation)
+ Assert-ArsPlainPath $project
+ $manifest=Join-Path $project 'PILOT-FILES.json'
+ Assert-ArsPlainPath $manifest
+ $mediaManifest=Join-Path $media 'PILOT-FILES.json'
+ $hash=(Get-FileHash -LiteralPath $mediaManifest).Hash
+ if ($hash -cne $record.manifestSha256 -or (Get-FileHash -LiteralPath $manifest).Hash -cne $hash) { throw 'Recovery requires the same verified installer version.' }
+ # Check all package paths against the trusted media manifest, never execute old scripts.
+ $records=(Get-Content -LiteralPath $mediaManifest -Raw | ConvertFrom-Json).PSObject.Properties
+ foreach ($entry in $records) {
+  if ($entry.Name -match '[\\:*?"<>|\x00-\x1f]' -or $entry.Name.StartsWith('/') -or $entry.Name -match '(^|/)\.{1,2}(/|$)') { throw 'Unsafe recovery package path.' }
+  $installed=Join-Path $project $entry.Name
+  Assert-ArsPlainPath $installed
+  if ((Get-FileHash -LiteralPath $installed).Hash -ine $entry.Value.sha256) { throw 'Installed package differs from recovery media.' }
+ }
+ foreach ($name in @('.env.local','dist/server.cjs','dist/index.html')) { Assert-ArsPlainPath (Join-Path $project $name) }
+ return $record
+}
+function Assert-ArsRecoveryDatabase {
+ $plan=Wait-ArsDockerReady
+ if ($plan.Docker -ne 'ready') { throw 'Local Docker engine unavailable for recovery.' }
+ $db=@((Get-ArsDockerInventory 'inspect --type container ars-windows-pilot-postgres') -join [Environment]::NewLine | ConvertFrom-Json)
+ if ($db.Count -ne 1 -or $db[0].Name -cne '/ars-windows-pilot-postgres' -or $db[0].Config.Labels.'com.docker.compose.project' -cne 'ars-windows-pilot' -or $db[0].Config.Labels.'com.docker.compose.service' -cne 'postgres' -or $db[0].State.Health.Status -cne 'healthy') { throw 'The existing database is not verified healthy. No recovery changes made.' }
+ $mount=@($db[0].Mounts | Where-Object {$_.Destination -ceq '/var/lib/postgresql/data'})
+ if ($mount.Count -ne 1 -or $mount[0].Type -cne 'volume' -or $mount[0].Name -cne 'ars-windows-pilot_pilot_pgdata') { throw 'Database storage identity differs.' }
+ $binding=@($db[0].NetworkSettings.Ports.'5432/tcp')
+ if ($binding.Count -ne 1 -or $binding[0].HostIp -cne '127.0.0.1' -or $binding[0].HostPort -cne '5433') { throw 'Database port binding differs.' }
 }
 function New-Secret {
  $bytes = New-Object byte[] 48
@@ -130,11 +182,22 @@ try {
   $welcomeMessage+='Welcome to ARS Distributors online setup. Setup checks Node.js and Docker Desktop and downloads missing requirements when needed. Keep your internet connection available.'
  }
  if (-not (Show-ArsSetupPage 'Welcome to Setup' $welcomeMessage 'Continue')) { return }
- Assert-FreshFiles
  [void](Get-ArsReleaseTrustBytes)
+ $recovery=Find-ArsRegistrationRecovery $root
+ if (-not $recovery) { Assert-FreshFiles }
  $terms=Get-Content -LiteralPath (Join-Path $root 'docs\pilot-installation-terms.txt') -Raw -Encoding UTF8
  if (-not (Show-ArsSetupPage 'Installation agreement' ($terms -replace '\r?\n',"`r`n") 'Accept and continue' -Agreement)) { return }
  . (Join-Path $PSScriptRoot 'windows-prerequisites.ps1')
+ if ($recovery) {
+  if (-not (Show-ArsSetupPage 'Resume installation' 'A verified database-ready checkpoint was found. Setup will check the existing database and finish registration without recreating it.' 'Resume')) { return }
+  $root=$recovery.installation
+  $script:setupAttemptId=$recovery.attempt
+  $script:lastSetupCheckpoint='database-ready'
+  Set-Location -LiteralPath $root
+  Open-ArsProgress
+  Set-ArsProgress 3 'Checking the existing database...'
+  Assert-ArsRecoveryDatabase
+ } else {
  Open-ArsProgress
  Set-ArsProgress 0 'Checking and preparing system prerequisites...'
  try { $prerequisitesReady=Install-ArsMissingPrerequisites } finally { Close-ArsProgress }
@@ -188,11 +251,12 @@ try {
  # Separate Compose project and loopback-only port. No deletion on failure.
  Invoke-ArsSetupStage 'database'
  Write-ArsSetupCheckpoint 'database-ready'
+ }
  Set-ArsProgress 4 'Creating desktop and Start menu shortcuts...'
  # Create user shortcuts only if no existing shortcut would be overwritten.
  $desktop=[Environment]::GetFolderPath('DesktopDirectory')
  $programs=[Environment]::GetFolderPath('Programs')
- Assert-ArsRegistrationVacant $desktop $programs
+ if (-not $recovery) { Assert-ArsRegistrationVacant $desktop $programs }
  do {
   try { Complete-ArsSetupShortcuts $root $desktop $programs; $shortcutsReady=$true }
   catch {
@@ -206,12 +270,21 @@ try {
  $state=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor'
  [void][IO.Directory]::CreateDirectory($state)
  $trustBytes=[byte[]](Get-ArsReleaseTrustBytes)
- $trustStream=[IO.File]::Open((Join-Path $state 'release-signing-public.pem'),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
- try { $trustStream.Write($trustBytes,0,$trustBytes.Length) } finally { $trustStream.Dispose() }
+ Assert-ArsPlainPath $state
+ $trustPath=Join-Path $state 'release-signing-public.pem'
+ if (Test-Path -LiteralPath $trustPath) {
+  Assert-ArsPlainPath $trustPath
+  if (-not $recovery -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($trustPath)) -cne [Convert]::ToBase64String($trustBytes)) { throw 'Existing release trust differs.' }
+ } else {
+  $trustStream=[IO.File]::Open($trustPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+  try { $trustStream.Write($trustBytes,0,$trustBytes.Length);$trustStream.Flush($true) } finally { $trustStream.Dispose() }
+ }
  . (Join-Path $PSScriptRoot 'windows-install-recovery-tools.ps1')
  Install-ArsRecoveryTools $root $state
- Write-ArsDesktopRegistration $root $state $desktop $programs
- Write-ArsInstallationIdentity $root $state
+ if ($recovery -and (Test-Path -LiteralPath (Join-Path $state 'desktop-registration.json'))) { [void](Review-ArsDesktopRegistration $root $state $desktop $programs) }
+ else { Write-ArsDesktopRegistration $root $state $desktop $programs }
+ if ($recovery -and (Test-Path -LiteralPath (Join-Path $state 'installation-identity.json'))) { [void](Review-ArsInstallationIdentity $root $state) }
+ else { Write-ArsInstallationIdentity $root $state }
  Write-ArsSetupCheckpoint 'registration-ready'
  Write-ArsSetupCheckpoint 'completed'
  Set-ArsProgress 5 'Setup steps completed.'
