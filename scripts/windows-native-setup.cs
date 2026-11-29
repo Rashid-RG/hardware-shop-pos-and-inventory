@@ -2,6 +2,8 @@ using System;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using System.Diagnostics;
 using System.Windows.Forms;
 using System.Collections.Generic;
@@ -12,11 +14,53 @@ using System.Collections.Generic;
 [assembly: AssemblyVersion("1.0.0.0")]
 
 internal static class Setup {
+    // Offline builds append the ZIP to a small managed launcher. The compiled
+    // launcher pins both the payload offset and SHA-256; no external file is needed.
+    static Stream OpenPayload() {
+#if ARS_OFFLINE_OVERLAY
+        var file = new FileStream(Assembly.GetExecutingAssembly().Location, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try {
+            if (file.Length != OfflinePayload.Offset + OfflinePayload.Length)
+                throw new InvalidDataException("Offline installer length mismatch.");
+            file.Position = OfflinePayload.Offset;
+            using (var sha = SHA256.Create()) {
+                var actual = BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "").ToLowerInvariant();
+                if (actual != OfflinePayload.Sha256) throw new InvalidDataException("Offline payload checksum mismatch.");
+            }
+            file.Position = OfflinePayload.Offset;
+            return new OverlayStream(file, OfflinePayload.Offset, OfflinePayload.Length);
+        } catch { file.Dispose(); throw; }
+#else
+        return Assembly.GetExecutingAssembly().GetManifestResourceStream("ARS.Payload.zip");
+#endif
+    }
+#if ARS_OFFLINE_OVERLAY
+    sealed class OverlayStream : Stream {
+        readonly FileStream file;
+        readonly long offset, length;
+        public OverlayStream(FileStream f, long o, long l) { file=f; offset=o; length=l; }
+        public override bool CanRead { get { return true; } }
+        public override bool CanSeek { get { return true; } }
+        public override bool CanWrite { get { return false; } }
+        public override long Length { get { return length; } }
+        public override long Position { get { return file.Position-offset; } set { Seek(value, SeekOrigin.Begin); } }
+        public override long Seek(long value, SeekOrigin origin) {
+            long next=checked((origin==SeekOrigin.Begin?0:origin==SeekOrigin.Current?Position:length)+value);
+            if(next<0 || next>length) throw new IOException("Invalid payload seek");
+            file.Position=offset+next; return next;
+        }
+        public override int Read(byte[] buffer,int start,int count) { return file.Read(buffer,start,(int)Math.Min(count,length-Position)); }
+        public override void Flush() {}
+        public override void SetLength(long value) { throw new NotSupportedException(); }
+        public override void Write(byte[] buffer,int start,int count) { throw new NotSupportedException(); }
+        protected override void Dispose(bool disposing) { if(disposing)file.Dispose(); base.Dispose(disposing); }
+    }
+#endif
     [STAThread]
     static int Main(string[] args) {
         bool verify = args.Length == 1 && args[0] == "--verify-payload";
         try {
-            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("ARS.Payload.zip"))
+            using (var stream = OpenPayload())
             using (var zip = new ZipArchive(stream, ZipArchiveMode.Read)) {
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var item in zip.Entries) {
