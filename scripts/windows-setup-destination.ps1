@@ -66,13 +66,15 @@ function Copy-ArsPilotRelease([string]$source,[string]$destination) {
 
 # Recovery is deliberately non-destructive. Never execute, merge, rename or
 # delete files from an earlier attempt. Only offer a fresh sibling destination.
+# Generated dependencies and build output do not authorize reuse: fresh setup
+# must independently verify Docker inventory and registration before copying.
 function Get-ArsRecoveryDestination([string]$destination) {
  $destination=[IO.Path]::GetFullPath($destination).TrimEnd('\')
  if (-not (Test-Path -LiteralPath $destination)) { return $destination }
  Assert-ArsPlainPath $destination
  if (-not (Test-Path -LiteralPath $destination -PathType Container)) { throw 'Installation destination is occupied by a file.' }
- foreach ($name in @('.env.local','uploads','backups','node_modules','dist','.installer-cache','.ars-node-runtime')) {
-  if (Test-Path -LiteralPath (Join-Path $destination $name)) { throw 'An existing or later-stage installation was detected. Setup will not modify it. Contact RS Nextward support.' }
+ foreach ($name in @('.env.local','uploads','backups')) {
+  if (Test-Path -LiteralPath (Join-Path $destination $name)) { throw 'An existing configured installation was detected. Setup will not modify it. Contact RS Nextward support.' }
  }
  foreach ($name in @('PILOT-FILES.json','PILOT-RELEASE.json','package.json','scripts/setup-wizard.ps1')) {
   $file=Join-Path $destination $name
