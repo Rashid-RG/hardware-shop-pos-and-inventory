@@ -47,7 +47,7 @@ function Complete-ArsSetupShortcuts([string]$project,[string]$desktop,[string]$p
    Assert-ArsPlainPath $launcher
    Assert-ArsPlainPath $icon
    $exists=Test-Path -LiteralPath $entry.path
-   if ($exists) { Assert-ArsPlainPath $entry.path }
+   if ($exists) { Assert-ArsShortcutFile $entry.path }
    $link=$shell.CreateShortcut($entry.path)
    try {
     if ($exists) {
@@ -204,6 +204,8 @@ try {
  if (-not $prerequisitesReady) { return }
  Assert-Fresh
  . (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
+ # Validate shortcut destinations before creating any database.
+ Assert-ArsRegistrationVacant ([Environment]::GetFolderPath('DesktopDirectory')) ([Environment]::GetFolderPath('Programs'))
  $destination=Select-ArsSetupDestination
  if (-not $destination) { return }
  $recoveryDestination=Get-ArsRecoveryDestination $destination
