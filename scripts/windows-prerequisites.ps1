@@ -62,15 +62,25 @@ function Get-ArsDockerInventory([string]$arguments) {
 }
 # Windows dependency bootstrap: install missing components only, never upgrade in place.
 function Get-ArsPrerequisitePlan {
- $node=Get-Command node -ErrorAction SilentlyContinue
- $npm=Get-Command npm.cmd -ErrorAction SilentlyContinue
- $docker=Get-Command docker -ErrorAction SilentlyContinue
+ $node=Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+ $npm=Get-Command npm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+ $docker=Get-Command docker -ErrorAction SilentlyContinue | Select-Object -First 1
  $nodeStatus='missing'
  if ($node) {
-  $version=& node -p 'process.versions.node'
-  if ($LASTEXITCODE -ne 0) { $nodeStatus='incompatible' }
-  elseif ($version -match '^(22|24)\.(\d+)\.\d+$' -and ($Matches[1] -eq '24' -or [int]$Matches[2] -ge 12) -and $npm) { $nodeStatus='ready' }
-  else { $nodeStatus='incompatible' }
+  $nodePath=$node.Path
+  if ($script:arsNodeExecutable) { $nodePath=$script:arsNodeExecutable }
+  $npmPath=Join-Path (Split-Path -Parent $nodePath) 'npm.cmd'
+  $nodeStatus='incompatible'
+  if ((Test-Path -LiteralPath $nodePath -PathType Leaf) -and (Test-Path -LiteralPath $npmPath -PathType Leaf)) {
+   $version=& $nodePath -p 'process.versions.node'
+   if ($LASTEXITCODE -eq 0 -and $version -match '^(22|24)\.(\d+)\.\d+$' -and ($Matches[1] -eq '24' -or [int]$Matches[2] -ge 12)) {
+    $nodeStatus='ready'
+    $script:arsNodeExecutable=$nodePath
+    $script:arsNpmExecutable=$npmPath
+    $nodeDirectory=Split-Path -Parent $nodePath
+    if (($env:Path -split ';')[0] -ine $nodeDirectory) { $env:Path=$nodeDirectory+';'+$env:Path }
+   }
+  }
  } elseif ($npm) { $nodeStatus='incompatible' }
  $dockerStatus='missing'
  $dockerOverrides=@('DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH') | Where-Object {
