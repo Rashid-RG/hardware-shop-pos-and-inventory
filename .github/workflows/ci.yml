@@ -53,6 +53,8 @@ jobs:
         run: npm run test:installer-offline
       - name: Verify full application dependency installation offline
         run: npm run test:installer-full-offline
+      - name: Rehearse signed offline PostgreSQL image loading and isolated startup
+        run: node tests/offline-postgres-docker.integration.mjs
       - name: Check Python syntax
         run: python3 -m compileall -q scripts/mint
       - name: Check shell syntax
