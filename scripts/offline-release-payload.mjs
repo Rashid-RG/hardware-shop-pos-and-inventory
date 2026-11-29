@@ -26,7 +26,9 @@ for(const [dir,kind] of [['offline-npm','npm-tarball'],['offline-postgres','post
   const archive=byName.get('postgres-16-alpine.tar'),metadata=byName.get('postgres-image.json');
   if(files.length!==2||!archive||!metadata||metadata.size>16384)throw new Error('Invalid PostgreSQL inventory');
   const m=JSON.parse(await readFile(metadata.file,'utf8'));
-  if(m.version!==1||m.tag!=='postgres:16-alpine'||m.platform!=='linux/amd64'||m.name!==archive.name||m.size!==archive.size||m.sha256!==archive.sha256||!/^sha256:[a-f0-9]{64}$/.test(m.imageId)||!/^sha256:[a-f0-9]{64}$/.test(m.manifestDigest))throw new Error('Invalid PostgreSQL metadata');
+  if(m.version!==1||m.platform!=='linux/amd64'||m.name!==archive.name||m.size!==archive.size||m.sha256!==archive.sha256||!/^sha256:[a-f0-9]{64}$/.test(m.imageId)||!/^sha256:[a-f0-9]{64}$/.test(m.manifestDigest))throw new Error('Invalid PostgreSQL metadata');
+  const expectedTag=platform==='win32'?'rs-nextward/ars-postgres:16-'+m.imageId.slice(7):'postgres:16-alpine';
+  if(m.tag!==expectedTag)throw new Error('Invalid PostgreSQL image tag for release platform');
  }
  for(const file of files)output.push({path:dir+'/'+file.name,sha256:file.sha256});
  for(const name of ['offline-bundle.json','offline-bundle.sig']){
