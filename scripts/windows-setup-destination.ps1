@@ -1,3 +1,12 @@
+# Current-stage progress measures completed files, not estimated elapsed time.
+function Publish-ArsCopyProgress([string]$label,[int]$completed,[int]$total) {
+ if (-not $script:progressForm) { return }
+ $percent=[int][Math]::Floor(100.0*$completed/[Math]::Max(1,$total))
+ $script:stageActivity.Style='Continuous'
+ $script:stageActivity.Value=[Math]::Min(100,$percent)
+ $script:elapsedText.Text=('{0}: {1} of {2} files ({3}%)' -f $label,$completed,$total,$percent)
+ [Windows.Forms.Application]::DoEvents()
+}
 # Copy verified package files only, into a new local user-selected destination.
 function Assert-ArsPlainPath([string]$path) {
  $cursor=$path
@@ -21,6 +30,7 @@ function Copy-ArsPilotRelease([string]$source,[string]$destination) {
  foreach ($required in @('package.json','package-lock.json','scripts/setup-wizard.ps1','Launch-Hardware-POS.vbs','PILOT-RELEASE.json')) {
   if ($required -cnotin $records.Name) { throw 'Required package file missing.' }
  }
+ Publish-ArsCopyProgress "Verifying" 0 $records.Count
  $verified=0
  $seen=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
  foreach ($record in $records) {
@@ -32,12 +42,12 @@ function Copy-ArsPilotRelease([string]$source,[string]$destination) {
   if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $record.Value.sha256) { throw "Package integrity mismatch: $name" }
   $verified++
   if ($script:progressForm -and ($verified % 10 -eq 0 -or $verified -eq $records.Count)) {
-   $script:elapsedText.Text="Verified $verified of $($records.Count) files"
-   [Windows.Forms.Application]::DoEvents()
+   Publish-ArsCopyProgress "Verified" $verified $records.Count
   }
  }
  # Never overwrite an existing file. Retain incomplete copies on failure.
  New-Item -ItemType Directory -Path $destination -ErrorAction Stop | Out-Null
+ Publish-ArsCopyProgress "Copying" 0 ($records.Count+1)
  $copied=0
  foreach ($record in $records) {
   $target=Join-Path $destination $record.Name
@@ -46,11 +56,12 @@ function Copy-ArsPilotRelease([string]$source,[string]$destination) {
   if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ine $record.Value.sha256) { throw 'Copied file integrity mismatch.' }
   $copied++
   if ($script:progressForm -and ($copied % 10 -eq 0 -or $copied -eq $records.Count)) {
-   $script:elapsedText.Text="Copied and verified $copied of $($records.Count) files"
-   [Windows.Forms.Application]::DoEvents()
+   Publish-ArsCopyProgress "Copied and verified" $copied ($records.Count+1)
   }
  }
  [IO.File]::Copy($manifestPath,(Join-Path $destination 'PILOT-FILES.json'),$false)
+ if ((Get-FileHash -LiteralPath $manifestPath).Hash -ne (Get-FileHash -LiteralPath (Join-Path $destination 'PILOT-FILES.json')).Hash) { throw 'Copied manifest integrity mismatch.' }
+ Publish-ArsCopyProgress 'Copied and verified' ($records.Count+1) ($records.Count+1)
 }
 
 # Recovery is deliberately non-destructive. Never execute, merge, rename or
