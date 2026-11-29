@@ -1,3 +1,42 @@
+# Read-only Docker probes: isolate stderr from PowerShell 5.1 native error handling.
+function Invoke-ArsDockerProbe([string]$arguments) {
+ $exe=(Get-Command docker.exe -CommandType Application -ErrorAction Stop).Source
+ $info=New-Object Diagnostics.ProcessStartInfo
+ $info.FileName=$exe
+ $info.Arguments=$arguments
+ $info.UseShellExecute=$false
+ $info.CreateNoWindow=$true
+ $info.RedirectStandardOutput=$true
+ $info.RedirectStandardError=$true
+ $process=[Diagnostics.Process]::Start($info)
+ try {
+  $out=$process.StandardOutput.ReadToEndAsync()
+  $err=$process.StandardError.ReadToEndAsync()
+  $clock=[Diagnostics.Stopwatch]::StartNew()
+  while (-not $process.WaitForExit(100)) {
+   if ($script:progressForm) { [Windows.Forms.Application]::DoEvents() }
+   if ($clock.Elapsed.TotalSeconds -ge 15) {
+    try { $process.Kill(); [void]$process.WaitForExit(2000) } catch {}
+    return [pscustomobject]@{ExitCode=-1;Lines=@()}
+   }
+  }
+  $stdout=$out.GetAwaiter().GetResult()
+  [void]$err.GetAwaiter().GetResult()
+  return [pscustomobject]@{ExitCode=$process.ExitCode;Lines=@($stdout -split '\r?\n' | Where-Object { $_.Trim().Length -gt 0 })}
+ } finally { $process.Dispose() }
+}
+function Get-ArsDockerInventory([string]$arguments) {
+ for ($attempt=1;$attempt -le 3;$attempt++) {
+  $probe=Invoke-ArsDockerProbe $arguments
+  if ($probe.ExitCode -eq 0) { return $probe.Lines }
+  if ($script:progressForm) {
+   $script:elapsedText.Text="Checking Docker connection ($attempt of 3)"
+   [Windows.Forms.Application]::DoEvents()
+  }
+  if ($attempt -lt 3) { Start-Sleep -Seconds 2 }
+ }
+ throw 'Docker Desktop is not responding. Setup stopped before making further changes. Restart Docker Desktop from Troubleshoot and retry. Do not purge data or reset to factory defaults.'
+}
 # Windows dependency bootstrap: install missing components only, never upgrade in place.
 function Get-ArsPrerequisitePlan {
  $node=Get-Command node -ErrorAction SilentlyContinue
@@ -17,16 +56,21 @@ function Get-ArsPrerequisitePlan {
  if ($dockerOverrides) { $dockerStatus='unsupported' }
  if ($docker -and $dockerStatus -ne 'unsupported') {
   $dockerStatus='installed'
-  $endpoint=@(& docker context inspect --format '{{.Endpoints.docker.Host}}' 2>$null)
-  if ($LASTEXITCODE -eq 0 -and ($endpoint.Count -ne 1 -or $endpoint[0] -cnotin @('npipe:////./pipe/docker_engine','npipe:////./pipe/dockerDesktopLinuxEngine'))) {
+  $endpoint=Invoke-ArsDockerProbe 'context inspect --format "{{.Endpoints.docker.Host}}"'
+  if ($endpoint.ExitCode -eq 0 -and ($endpoint.Lines.Count -ne 1 -or $endpoint.Lines[0] -cnotin @('npipe:////./pipe/docker_engine','npipe:////./pipe/dockerDesktopLinuxEngine'))) {
    $dockerStatus='unsupported'
-  } elseif ($LASTEXITCODE -eq 0) {
-   $os=@(& docker info --format '{{.OSType}}' 2>$null)
-   if ($LASTEXITCODE -eq 0) {
+  } elseif ($endpoint.ExitCode -eq 0) {
+   $os=Invoke-ArsDockerProbe 'info --format "{{.OSType}}"'
+   if ($os.ExitCode -eq 0) {
     $dockerStatus='unsupported'
-    if ($os.Count -eq 1 -and $os[0] -ceq 'linux') {
-     & docker compose version 2>$null | Out-Null
-     if ($LASTEXITCODE -eq 0) { $dockerStatus='ready' }
+    if ($os.Lines.Count -eq 1 -and $os.Lines[0] -ceq 'linux') {
+     $compose=Invoke-ArsDockerProbe 'compose version'
+     if ($compose.ExitCode -eq 0) {
+      $volumes=Invoke-ArsDockerProbe 'volume ls --format "{{.Name}}"'
+      $containers=Invoke-ArsDockerProbe 'ps -a --format "{{.Names}}"'
+      if ($volumes.ExitCode -eq 0 -and $containers.ExitCode -eq 0) { $dockerStatus='ready' }
+      else { $dockerStatus='installed' }
+     }
     }
    }
   }
@@ -37,11 +81,16 @@ function Get-ArsPrerequisitePlan {
 . (Join-Path $PSScriptRoot 'windows-offline-docker.ps1')
 function Install-ArsMissingPrerequisites {
  $plan=Get-ArsPrerequisitePlan
- # Retry read-only readiness probes, never restart or reset Docker automatically.
- for ($attempt=2; $attempt -le 4 -and $plan.Docker -eq 'installed' -and $plan.Node -ne 'incompatible'; $attempt++) {
+ # Start the installed desktop only if it is not running. Never reset or restart an existing engine automatically.
+ if ($plan.Docker -eq 'installed' -and $plan.Node -ne 'incompatible' -and -not (Get-Process -Name 'Docker Desktop' -ErrorAction SilentlyContinue)) {
+  $desktop=Join-Path $env:ProgramFiles 'Docker\Docker\Docker Desktop.exe'
+  if (Test-Path -LiteralPath $desktop -PathType Leaf) { Start-Process -FilePath $desktop }
+ }
+ # Retry read-only readiness probes.
+ for ($attempt=2; $attempt -le 12 -and $plan.Docker -eq 'installed' -and $plan.Node -ne 'incompatible'; $attempt++) {
   if ($script:progressForm) {
    $script:progressText.Text='Waiting for Docker Desktop to respond'
-   $script:elapsedText.Text=('Connection attempt {0} of 4' -f $attempt)
+   $script:elapsedText.Text=('Connection attempt {0} of 12' -f $attempt)
   }
   for ($tick=0; $tick -lt 20; $tick++) {
    [Windows.Forms.Application]::DoEvents()
@@ -52,7 +101,7 @@ function Install-ArsMissingPrerequisites {
  if ($plan.Node -eq 'incompatible') { throw 'Existing Node.js is incompatible or incomplete. Supported runtimes are Node.js 22.12+ within 22.x or Node.js 24.x with npm. Setup will not replace an existing runtime.' }
  if ($plan.Node -eq 'ready' -and $plan.Docker -eq 'ready') { return $true }
  if ($plan.Docker -eq 'unsupported') { throw 'Setup requires local Docker Desktop in Linux-container mode with Compose v2 and no Docker connection overrides.' }
- if ($plan.Docker -eq 'installed') { throw 'Docker Desktop did not respond after four checks. Open Docker Desktop, wait for Engine running, or restart Docker Desktop from Troubleshoot. Never select Clean/Purge data or Reset to factory defaults. Then reopen Setup.' }
+ if ($plan.Docker -eq 'installed') { throw 'Docker Desktop did not respond after repeated checks. Open Docker Desktop, wait for Engine running, or restart Docker Desktop from Troubleshoot. Never select Clean/Purge data or Reset to factory defaults. Then reopen Setup.' }
  $offlineNode=$null
  if ($plan.Node -eq 'missing') { $offlineNode=Get-ArsOfflineNodeInstaller $root }
  $offlineDocker=$null
