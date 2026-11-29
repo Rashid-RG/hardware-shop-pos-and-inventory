@@ -190,7 +190,7 @@ try {
  . (Join-Path $PSScriptRoot 'windows-prerequisites.ps1')
  if ($recovery) {
   if (-not (Show-ArsSetupPage 'Resume installation' 'A verified database-ready checkpoint was found. Setup will check the existing database and finish registration without recreating it.' 'Resume')) { return }
-  $root=$recovery.installation
+  $root=[IO.Path]::GetFullPath($recovery.installation)
   $script:setupAttemptId=$recovery.attempt
   $script:lastSetupCheckpoint='database-ready'
   Set-Location -LiteralPath $root
@@ -200,7 +200,7 @@ try {
  } else {
  Open-ArsProgress
  Set-ArsProgress 0 'Checking and preparing system prerequisites...'
- try { $prerequisitesReady=Install-ArsMissingPrerequisites } finally { Close-ArsProgress }
+ $prerequisitesReady=Install-ArsMissingPrerequisites
  if (-not $prerequisitesReady) { return }
  Assert-Fresh
  . (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
@@ -288,7 +288,6 @@ try {
  Write-ArsSetupCheckpoint 'registration-ready'
  Write-ArsSetupCheckpoint 'completed'
  Set-ArsProgress 5 'Setup steps completed.'
- Close-ArsProgress
  if (Show-ArsSetupPage 'Installation completed' ('Thank you for choosing RS Nextward.'+"`r`n`r`n"+'Application files, database preparation and desktop shortcuts are ready.'+"`r`n`r`n"+'Installation location: '+$root+"`r`n`r`n"+'Launch ARS to verify application readiness and register the first administrator. The Maintenance Center is available from the Start menu. This remains an acceptance build.') 'Launch ARS') {
   Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList ('"'+(Join-Path $root 'Launch-Hardware-POS.vbs')+'"')
  }
@@ -303,6 +302,7 @@ try {
  } else { [void][System.Windows.Forms.MessageBox]::Show($failureMessage,$title,'OK','Error') }
  exit 1
 } finally {
+ if (Get-Command Close-ArsProgress -ErrorAction SilentlyContinue) { Close-ArsProgress }
  if ($owned) { $mutex.ReleaseMutex() }
  $mutex.Dispose()
 }
