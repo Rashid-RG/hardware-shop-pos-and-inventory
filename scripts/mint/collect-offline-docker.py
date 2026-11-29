@@ -66,7 +66,26 @@ def collect(output):
                  "ubuntuCodename": release.get("UBUNTU_CODENAME"), "architecture": arch,
                  "referenceStatusSha256": baseline, "files": files}
     (output / "collection.json").write_text(json.dumps(inventory, indent=2) + "\n")
-    print("Reference-specific Docker APT packages collected. No installation performed.")
+    # Keep reference evidence separate from the exact flat signing directory.
+    bundle = output / "offline-docker"
+    bundle.mkdir(mode=0o700)
+    entries = []
+    for entry in files:
+        name = entry["name"]
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,170}\.deb", name):
+            raise RuntimeError("Unsupported package filename")
+        target = bundle / name
+        with (archives / name).open("rb") as source, target.open("xb") as dest:
+            shutil.copyfileobj(source, dest)
+        with target.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != entry["sha256"]:
+                raise RuntimeError("Package changed during collection")
+        entries.append({key: entry[key] for key in ("name", "kind", "size", "sha256")})
+    manifest = {"version": 1, "platform": "linux", "arch": "x64", "files": entries}
+    with (bundle / "offline-bundle.json").open("x") as stream:
+        json.dump(manifest, stream, indent=2)
+        stream.write("\n")
+    print("Reference-specific Docker APT packages collected; review and sign offline-docker locally. No installation performed.")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
