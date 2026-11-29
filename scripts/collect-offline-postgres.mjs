@@ -14,9 +14,16 @@ function docker(args){
 const [directory,approvedDigest,platform]=process.argv.slice(2);
 if(process.argv.length!==5||!['win32','linux'].includes(platform)||!directory||!/^sha256:[a-f0-9]{64}$/.test(approvedDigest??''))throw new Error('Supply output directory and independently verified official image manifest digest');
 if(['DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH'].some(k=>k in process.env))throw new Error('Docker connection overrides not supported');
-const tag='postgres:16-alpine';
-const [image]=JSON.parse(docker(['image','inspect',tag]));
+const sourceTag='postgres:16-alpine';
+const [image]=JSON.parse(docker(['image','inspect',sourceTag]));
 if(image.Os!=='linux'||image.Architecture!=='amd64'||!/^sha256:[a-f0-9]{64}$/.test(image.Id)||!image.RepoDigests?.some(d=>['postgres@','docker.io/library/postgres@'].some(prefix=>d===prefix+approvedDigest)))throw new Error('Local image does not match approved PostgreSQL digest or platform');
+// Windows packages use a dedicated, content-specific tag. Never retag the shared source.
+const tag=platform==='win32'?'rs-nextward/ars-postgres:16-'+image.Id.slice(7):sourceTag;
+if(tag!==sourceTag){
+ const existing=docker(['image','ls','--no-trunc','--format','{{.ID}}',tag]).trim();
+ if(existing&&existing!==image.Id)throw new Error('Dedicated PostgreSQL tag is occupied');
+ if(!existing)docker(['image','tag',image.Id,tag]);
+}
 const root=resolve(directory);
 await mkdir(root,{mode:0o700});
 const archive=join(root,'postgres-16-alpine.tar');
