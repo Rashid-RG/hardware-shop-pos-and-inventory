@@ -78,9 +78,19 @@ internal static class Setup {
     static readonly Color Ink = Color.FromArgb(24,39,58);
     static readonly Color Muted = Color.FromArgb(82,96,112);
     static readonly Color Accent = Color.FromArgb(25,79,137);
+    static void AddLogo(Form form) {
+        // Same recovered RS Nextward wordmark as the installation wizard.
+        byte[] bytes = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAUoAAABRAgMAAADJIQd6AAAADFBMVEX///8LRn7ykhCgvtihz+PBAAAFQklEQVR42u2YP4gcVRzHP/vebTIMc16K80BUmCouYjGcHIgQb2zEwmIN7Mbi5E6IWJhiG7uAD7GyslILiw0Ectw1lpJqgk2wkEEwbDlCICGk2CPjMWFvZizevPlzt97tXbbzftXOzJvv+/35/r6/Nwvndm5ztPU8z/MDAPlXb7O8GQB5fjqoPIcFgB/6AONLsKrY37gNwIP+q0BfnA6zL6D2yg2QLjAxN6LTRyxJC0wFGssGyHwAApypb+Xjk4AXqp8ZWAB4QXPfhtn9ybGAlvZTFpcBQSPmZPpb7jGIGTTyiZIKe5siZoWErHC9suTkpGrMfHf3LpAhbsmouelRC4+Bc4g1Zgawp8ChDSPtiqzWNMyb1U8L8CFhGeIqXFOr9cYrqtkvhgZjvc7VmI5JvXco20rfXlu5Bu3eBrJ3bWnI+mKvy2JvQLs3YG3l8wG0e/6aYnFlI2nWKEJB2KiaRwJIl2yARYJNelnRD4AOER6hdOEReEgX7vO8REiKpGmup7u3S6YBsAo8BSQdDqp1EKFWgSwAvoNFBeOmn4FoVMBhX7vCEJgQA0PGUa1vA/yhTnBEh7ADbKE0pocLUqXAo0PMAKTSLCNDoYwbAaCErpen9xg26w7YWEC2GZTcfl1X2YZtCFKQCP9N2I51+SSphB0FBCiU0nJhMJfy/D7LAPs/VhKhEiJIuCgVCsXvtLmHaJXstTIutraK1S34LAJfY0Y86PcVXUZA9oWpeajf9HjIFh4+2ywbUcmAjNghLtrK3v2I3B81Y0f4uvzZwNzxMwL8CEUIuER0m9l2jaAo/ibhgBhRYOoUvgK5AnhoQncJgED4tW0LijkoEkKx08UjBAI83MLDys+nwDtVp0cQVqXV0pGWupII8FB7LV8OQSKoRVFhToBnjw2Hy9aWkOdj7d8BoOPzUojwYf1PhaJS7rTAVJWy/fak0g/f4m1SyPr9LSCGsdEGJ7J0k1xZ0ey1ICj7SwCI3d27RVrv/VoJT1wT0RBRV6RA+yR/qsmVMA0tivztmfXPqm4QjcmZFY3umv2Uha2K/o/rKn50fAc1lbSxnNo0DMrRoVwkMR2wlUlIWuvNzFwt5UFDdFONYO/s7OwovOJBCEhCMlyGvHELAbg6Wj0Wan76l/uqOYQVxLDXarVaPkPwjHBlKN4iRIlvUUfmnqgrpSn41LOCKoa0KrR2hJK0m4s6uBrTqQL2asyywK8Nc1trX1RSHvyMGElatJI0T0UZq9C9JGvpcI2K9q7R4TUTY2qo7Rwe2AGhxkyqeTuBVV0xh1iXIwYkbSKtU0VmrLLOC1iAIiXT8t3kUki2mbrN7IYwYZUYn28OHSIswCGsDkMDGzMIPFxNKAv2P0FrM7imKbJPXVyJuKK5+3XZYsDzrxSxpr3i0Ycc8bNY2C2PRTGoFBLo2qRF9UYm08vEhYuBZkJW51JxAsorkaw9DADh6zGsTBrDo03olvNclNkwVGiXo6Na22aIi29GtZ6fXVKgg6PlYwSiViPTPiOA69XWKfj8AVxH0cUlophovuGO+N4wbB/aU+SDtNc7erL+p3ezuljsbVC/ullfF5x/wp3buc3LWmf8F+HL5vXLLf+FMN+78R/u9c6IOQ2w3QUmvwBXF06NKe80oN6/9ML5fOnn6vcHl+ZRowqx/fF86l5GfSLgzJhPCgVf8efFzyLskitzwNROzhL0rJjayZl9nAXz3cHseZwR80kAXOjOUUPkndOGfSKmvHMGJ4/HFNtncXLq91Fpj0GcBbL8/2+KrXHh6pkEe+GYZ6dj0Ln93+1fWD6gy8gn5sYAAAAASUVORK5CYII=");
+        Bitmap bitmap;
+        using (var stream = new MemoryStream(bytes))
+        using (var original = Image.FromStream(stream)) bitmap = new Bitmap(original);
+        var picture = new PictureBox { Location = new Point(28,12), Size = new Size(240,55), SizeMode = PictureBoxSizeMode.Zoom, Image = bitmap };
+        form.Controls.Add(picture);
+        form.Disposed += delegate { bitmap.Dispose(); };
+    }
     static bool Welcome() {
         using (var form = SetupForm("RS Nextward | ARS Distributors Setup", 342)) {
-            form.Controls.Add(TextLabel("RS NEXTWARD",28,24,504,30,13,true,Accent));
+            AddLogo(form);
             form.Controls.Add(TextLabel("Welcome to ARS Distributors",28,70,504,42,22,true,Ink));
 #if ARS_OFFLINE_OVERLAY
             string edition = "Offline installation package";
@@ -103,8 +113,8 @@ internal static class Setup {
         using (var form = SetupForm("RS Nextward | Preparing Setup", 230))
         using (var worker = new BackgroundWorker()) {
             form.ControlBox=false;
-            form.Controls.Add(TextLabel("RS NEXTWARD",28,22,504,30,13,true,Accent));
-            form.Controls.Add(TextLabel("Preparing your installation",28,65,504,38,19,true,Ink));
+            AddLogo(form);
+            form.Controls.Add(TextLabel("Preparing your installation",28,72,504,38,19,true,Ink));
             var status=TextLabel("Checking package integrity...",28,116,504,30,10,false,Muted);
             var bar=new ProgressBar { Location=new Point(28,155), Size=new Size(504,20), Style=ProgressBarStyle.Marquee };
             form.Controls.Add(status); form.Controls.Add(bar);
