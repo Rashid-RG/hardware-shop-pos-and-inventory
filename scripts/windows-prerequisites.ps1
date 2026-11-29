@@ -25,7 +25,29 @@ function Invoke-ArsDockerProbe([string]$arguments) {
   return [pscustomobject]@{ExitCode=$process.ExitCode;Lines=@($stdout -split '\r?\n' | Where-Object { $_.Trim().Length -gt 0 })}
  } finally { $process.Dispose() }
 }
+# Only retry read-only checks. Never automatically repeat a database mutation.
+function Request-ArsDockerRetry {
+ if (-not (Get-Command Show-ArsSetupPage -ErrorAction SilentlyContinue)) { return $false }
+ if ($script:progressForm) { Set-ArsTaskbar $script:progressForm $script:progressBar.Value 8 }
+ try {
+  return (Show-ArsSetupPage 'Docker connection interrupted' ('Setup is paused while Docker Desktop is unavailable.'+[Environment]::NewLine+[Environment]::NewLine+'Open Docker Desktop and wait for the engine to respond. If necessary, use Troubleshoot > Restart after ensuring other workloads can safely stop. Never purge data or reset to factory defaults.'+[Environment]::NewLine+[Environment]::NewLine+'Select Retry connection to continue checking, or Cancel to stop setup safely.') 'Retry connection')
+ } finally {
+  if ($script:progressForm) {
+   Set-ArsTaskbar $script:progressForm $script:progressBar.Value 2
+   $script:progressForm.Activate()
+  }
+ }
+}
+function Wait-ArsDockerReady {
+ $plan=Get-ArsPrerequisitePlan
+ while ($plan.Docker -eq 'installed') {
+  if (-not (Request-ArsDockerRetry)) { throw 'Docker connection check cancelled. Existing files and databases retained.' }
+  $plan=Get-ArsPrerequisitePlan
+ }
+ return $plan
+}
 function Get-ArsDockerInventory([string]$arguments) {
+ do {
  for ($attempt=1;$attempt -le 3;$attempt++) {
   $probe=Invoke-ArsDockerProbe $arguments
   if ($probe.ExitCode -eq 0) { return $probe.Lines }
@@ -33,8 +55,9 @@ function Get-ArsDockerInventory([string]$arguments) {
    $script:elapsedText.Text="Checking Docker connection ($attempt of 3)"
    [Windows.Forms.Application]::DoEvents()
   }
-  if ($attempt -lt 3) { Start-Sleep -Seconds 2 }
+  if ($attempt -lt 3) { for ($tick=0;$tick -lt 20;$tick++) { if ($script:progressForm) { [Windows.Forms.Application]::DoEvents() }; Start-Sleep -Milliseconds 100 } }
  }
+ } while (Request-ArsDockerRetry)
  throw 'Docker Desktop is not responding. Setup stopped before making further changes. Restart Docker Desktop from Troubleshoot and retry. Do not purge data or reset to factory defaults.'
 }
 # Windows dependency bootstrap: install missing components only, never upgrade in place.
@@ -98,6 +121,7 @@ function Install-ArsMissingPrerequisites {
   }
   $plan=Get-ArsPrerequisitePlan
  }
+ if ($plan.Docker -eq 'installed' -and $plan.Node -ne 'incompatible') { $plan=Wait-ArsDockerReady }
  if ($plan.Node -eq 'incompatible') { throw 'Existing Node.js is incompatible or incomplete. Supported runtimes are Node.js 22.12+ within 22.x or Node.js 24.x with npm. Setup will not replace an existing runtime.' }
  if ($plan.Node -eq 'ready' -and $plan.Docker -eq 'ready') { return $true }
  if ($plan.Docker -eq 'unsupported') { throw 'Setup requires local Docker Desktop in Linux-container mode with Compose v2 and no Docker connection overrides.' }
