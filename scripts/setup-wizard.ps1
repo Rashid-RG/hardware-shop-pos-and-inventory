@@ -30,6 +30,35 @@ function Write-ArsSetupCheckpoint([string]$phase) {
  try { $stream.Write($bytes,0,$bytes.Length);$stream.Flush($true) } finally { $stream.Dispose() }
  $script:lastSetupCheckpoint=$phase
 }
+function Complete-ArsSetupShortcuts([string]$project,[string]$desktop,[string]$programs) {
+ $shell=New-Object -ComObject WScript.Shell
+ try {
+  foreach ($entry in (Get-ArsRegistrationPaths $desktop $programs)) {
+   $target=Join-Path $env:WINDIR 'System32\wscript.exe'
+   $launcher=Join-Path $project $entry.launcher
+   $icon=Join-Path $project 'public\ars-desktop.ico'
+   Assert-ArsPlainPath $launcher
+   Assert-ArsPlainPath $icon
+   $exists=Test-Path -LiteralPath $entry.path
+   if ($exists) { Assert-ArsPlainPath $entry.path }
+   $link=$shell.CreateShortcut($entry.path)
+   try {
+    if ($exists) {
+     if ($link.TargetPath -ine $target -or $link.Arguments -cne ('"'+$launcher+'"') -or $link.WorkingDirectory -ine $project -or ($link.IconLocation -replace ',\s*0$',',0') -ine ($icon+',0')) { throw 'An existing shortcut differs from this installation. It has been retained.' }
+    } else {
+     $link.TargetPath=$target
+     $link.Arguments='"'+$launcher+'"'
+     $link.WorkingDirectory=$project
+     $link.Description='ARS Distributors | RS Nextward'
+     $link.IconLocation=$icon+',0'
+     if (Test-Path -LiteralPath $entry.path) { throw 'Shortcut appeared during setup. Existing shortcut retained.' }
+     $link.Save()
+    }
+   } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($link) }
+  }
+ } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
+ [void](Get-ArsDesktopRegistration $project $desktop $programs)
+}
 function New-Secret {
  $bytes = New-Object byte[] 48
  $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
@@ -164,26 +193,13 @@ try {
  $desktop=[Environment]::GetFolderPath('DesktopDirectory')
  $programs=[Environment]::GetFolderPath('Programs')
  Assert-ArsRegistrationVacant $desktop $programs
- $shell=New-Object -ComObject WScript.Shell
- foreach ($folder in @($desktop,$programs)) {
-  $link=Join-Path $folder 'ARS Distributor.lnk'
-  if (Test-Path -LiteralPath $link) { throw 'Existing ARS shortcut detected. Retain it and contact support.' }
-  $shortcut=$shell.CreateShortcut($link)
-  $shortcut.TargetPath=Join-Path $env:WINDIR 'System32\wscript.exe'
-  $shortcut.Arguments='"'+(Join-Path $root 'Launch-Hardware-POS.vbs')+'"'
-  $shortcut.WorkingDirectory=$root
-  $shortcut.Description='ARS Distributor | RS Nextward'
-  $shortcut.IconLocation=(Join-Path $root 'public\ars-desktop.ico')+',0'
-  $shortcut.Save()
- }
- $maintenanceLink=Join-Path $programs 'RS Nextward Maintenance Center.lnk'
- if (Test-Path -LiteralPath $maintenanceLink) { throw 'Existing maintenance shortcut retained.' }
- $shortcut=$shell.CreateShortcut($maintenanceLink)
- $shortcut.TargetPath=Join-Path $env:WINDIR 'System32\wscript.exe'
- $shortcut.Arguments='"'+(Join-Path $root 'Maintenance-ARS-Distributor.vbs')+'"'
- $shortcut.WorkingDirectory=$root
- $shortcut.IconLocation=(Join-Path $root 'public\ars-desktop.ico')+',0'
- $shortcut.Save()
+ do {
+  try { Complete-ArsSetupShortcuts $root $desktop $programs; $shortcutsReady=$true }
+  catch {
+   $shortcutsReady=$false
+   if (-not (Show-ArsSetupPage 'Complete desktop registration' 'The database is ready, but desktop shortcuts could not be completed. Close any programs locking the shortcut files and select Retry. Existing shortcuts and database credentials will be retained.' 'Retry')) { throw }
+  }
+ } until ($shortcutsReady)
  Write-ArsSetupCheckpoint 'shortcuts-created'
  # Record the application only, separately from mutable business storage.
  . (Join-Path $PSScriptRoot 'windows-installation-identity.ps1')
