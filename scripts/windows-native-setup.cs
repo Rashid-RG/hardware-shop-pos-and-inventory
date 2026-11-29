@@ -158,10 +158,18 @@ internal static class Setup {
                     if (!names.Contains("ARS-Distributor/" + required)) throw new InvalidDataException("Missing embedded setup file.");
                 if (verify) return null;
                 report(0,"Extracting installation files...");
-                // Keep the extracted source across restart; do not use an auto-deleted temp folder.
+                // Keep the source across restart, using a short per-user staging
+                // path compatible with legacy .NET Framework and PowerShell 5.1.
                 string baseFolder = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                string folder = Path.Combine(baseFolder, "ARS-Pilot-Setup-" + Guid.NewGuid().ToString("N"));
+                string folder = Path.Combine(baseFolder, "AS" + Guid.NewGuid().ToString("N").Substring(0,10));
+                foreach (var item in zip.Entries) {
+                    string target = Path.Combine(folder, item.FullName.Replace('/', Path.DirectorySeparatorChar));
+                    if (target.Length >= 260 || target.Substring(0,target.LastIndexOf(Path.DirectorySeparatorChar)).Length >= 248)
+                        throw new PathTooLongException("The package contains a path too long for this Windows profile: " + item.FullName + ". Contact RS Nextward support.");
+                }
+                if (Directory.Exists(folder) || File.Exists(folder)) throw new IOException("Setup staging location already exists. Reopen Setup.");
                 Directory.CreateDirectory(folder);
+                try {
                 int extracted=0;
                 foreach (var item in zip.Entries) {
                     string target = Path.GetFullPath(Path.Combine(folder, item.FullName));
@@ -174,13 +182,24 @@ internal static class Setup {
                     report((int)(100L*extracted/zip.Entries.Count),"Extracting installation files ("+extracted+" / "+zip.Entries.Count+")");
                 }
                 return Path.Combine(folder, "ARS-Distributor");
+                } catch {
+                    // Only remove this attempt’s newly created staging folder.
+                    try { Directory.Delete(folder,true); } catch (IOException) {} catch (UnauthorizedAccessException) {}
+                    throw;
+                }
             }
     }
     [STAThread]
     static int Main(string[] args) {
         bool verify = args.Length == 1 && args[0] == "--verify-payload";
+        bool testExtraction = args.Length == 1 && args[0] == "--test-extraction";
         try {
             if (verify) { Prepare(true,null); return 0; }
+            if (testExtraction) {
+                string extracted=Prepare(false,delegate(int percent,string message) {});
+                Directory.Delete(Path.GetDirectoryName(extracted),true);
+                return 0;
+            }
             if (args.Length != 0) throw new ArgumentException("Unsupported setup argument.");
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -196,7 +215,7 @@ internal static class Setup {
                     return process.ExitCode;
                 }
         } catch (Exception error) {
-            if (!verify) MessageBox.Show("Setup could not complete. Existing business data has not been removed.\n\n" + error.Message, "RS Nextward | Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (!verify && !testExtraction) MessageBox.Show("Setup could not complete. Existing business data has not been removed.\n\n" + error.Message, "RS Nextward | Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }
