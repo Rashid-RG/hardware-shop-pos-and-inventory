@@ -12,6 +12,24 @@ function Invoke-Checked([string]$program,[string[]]$arguments) {
  & $program @arguments
  if ($LASTEXITCODE -ne 0) { throw "$program failed (exit $LASTEXITCODE)." }
 }
+# Append-only, non-secret recovery evidence, outside the application tree.
+function Write-ArsSetupCheckpoint([string]$phase) {
+ $allowed=@('before-credentials','credentials-created','database-ready','shortcuts-created','registration-ready','completed')
+ if ($phase -cnotin $allowed) { throw 'Invalid setup checkpoint.' }
+ $base=Join-Path $env:LOCALAPPDATA 'RS Nextward'
+ if (-not (Test-Path -LiteralPath $base)) { [void][IO.Directory]::CreateDirectory($base) }
+ Assert-ArsPlainPath $base
+ $journal=Join-Path $base 'ARS-setup-checkpoints'
+ if (-not (Test-Path -LiteralPath $journal)) { [void][IO.Directory]::CreateDirectory($journal) }
+ Assert-ArsPlainPath $journal
+ if (-not $script:setupAttemptId) { $script:setupAttemptId=[guid]::NewGuid().ToString('N') }
+ $record=[ordered]@{schema=1;attempt=$script:setupAttemptId;phase=$phase;installation=$root;manifestSha256=(Get-FileHash -LiteralPath (Join-Path $root 'PILOT-FILES.json') -Algorithm SHA256).Hash;utc=[DateTime]::UtcNow.ToString('o')}
+ $file=Join-Path $journal ($script:setupAttemptId+'-'+$phase+'.json')
+ $bytes=[Text.Encoding]::UTF8.GetBytes(($record|ConvertTo-Json -Compress))
+ $stream=[IO.File]::Open($file,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+ try { $stream.Write($bytes,0,$bytes.Length);$stream.Flush($true) } finally { $stream.Dispose() }
+ $script:lastSetupCheckpoint=$phase
+}
 function New-Secret {
  $bytes = New-Object byte[] 48
  $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
@@ -119,6 +137,7 @@ try {
  Assert-Fresh
  Invoke-ArsSetupStage 'prepare-postgres'
  Set-ArsProgress 2 'Preparing private database credentials...'
+ Write-ArsSetupCheckpoint 'before-credentials'
  # Create configuration exclusively. Never replace credentials or use legacy defaults.
  $password=New-Secret
  $jwt=New-Secret
@@ -135,9 +154,11 @@ try {
   $data=[Text.Encoding]::UTF8.GetBytes(($lines -join [Environment]::NewLine)+[Environment]::NewLine)
   $stream.Write($data,0,$data.Length)
  } finally { $stream.Dispose() }
+ Write-ArsSetupCheckpoint 'credentials-created'
  if ($offlineEdition) { Set-ArsProgress 3 'Starting the bundled PostgreSQL database...' } else { Set-ArsProgress 3 'Preparing and starting PostgreSQL...' }
  # Separate Compose project and loopback-only port. No deletion on failure.
  Invoke-ArsSetupStage 'database'
+ Write-ArsSetupCheckpoint 'database-ready'
  Set-ArsProgress 4 'Creating desktop and Start menu shortcuts...'
  # Create user shortcuts only if no existing shortcut would be overwritten.
  $desktop=[Environment]::GetFolderPath('DesktopDirectory')
@@ -163,6 +184,7 @@ try {
  $shortcut.WorkingDirectory=$root
  $shortcut.IconLocation=(Join-Path $root 'public\ars-desktop.ico')+',0'
  $shortcut.Save()
+ Write-ArsSetupCheckpoint 'shortcuts-created'
  # Record the application only, separately from mutable business storage.
  . (Join-Path $PSScriptRoot 'windows-installation-identity.ps1')
  $state=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor'
@@ -174,6 +196,8 @@ try {
  Install-ArsRecoveryTools $root $state
  Write-ArsDesktopRegistration $root $state $desktop $programs
  Write-ArsInstallationIdentity $root $state
+ Write-ArsSetupCheckpoint 'registration-ready'
+ Write-ArsSetupCheckpoint 'completed'
  Set-ArsProgress 5 'Setup steps completed.'
  Close-ArsProgress
  if (Show-ArsSetupPage 'Installation completed' ('Thank you for choosing RS Nextward.'+"`r`n`r`n"+'Application files, database preparation and desktop shortcuts are ready.'+"`r`n`r`n"+'Installation location: '+$root+"`r`n`r`n"+'Launch ARS to verify application readiness and register the first administrator. The Maintenance Center is available from the Start menu. This remains an acceptance build.') 'Launch ARS') {
@@ -181,6 +205,9 @@ try {
  }
 } catch {
  $failureMessage=$_.Exception.Message
+ if ($script:lastSetupCheckpoint) {
+  $failureMessage+="`r`n`r`nRecovery reference: "+$script:setupAttemptId+" / "+$script:lastSetupCheckpoint+". Existing credentials and database must be retained."
+ }
  if (Get-Command Close-ArsProgress -ErrorAction SilentlyContinue) { Close-ArsProgress }
  if (Get-Command Show-ArsSetupPage -ErrorAction SilentlyContinue) {
   [void](Show-ArsSetupPage 'Setup could not complete' ($failureMessage+"`r`n`r`nDo not delete existing databases or installation files. Contact RS Nextward support if the problem persists.") 'Close')
