@@ -31,11 +31,13 @@ try{
  created=true;
  let ready=false;
  for(let i=0;i<60;i++){
-  try{docker(['exec',name,'pg_isready','-U','postgres','-d','ars_offline_ci']);ready=true;break;}catch{}
+  // The entrypoint's temporary initialization server listens only on Unix sockets.
+  // Require the final TCP server before attempting the actual SQL assertion.
+  try{docker(['exec',name,'pg_isready','-h','127.0.0.1','-U','postgres','-d','ars_offline_ci']);ready=true;break;}catch{}
   await new Promise(resolve=>setTimeout(resolve,1000));
  }
  assert.ok(ready,'Offline PostgreSQL startup timed out');
- assert.equal(docker(['exec',name,'psql','-U','postgres','-d','ars_offline_ci','-Atc','SELECT 42']), '42');
+ assert.equal(docker(['exec','-e','PGPASSWORD=ci-only-test-password',name,'psql','-h','127.0.0.1','-U','postgres','-d','ars_offline_ci','-Atc','SELECT 42']), '42');
  console.log('Real signed test image export, load and isolated PostgreSQL SQL query passed; no image pull during startup.');
 }finally{
  if(created)docker(['rm','-v','-f',name]);
