@@ -31,7 +31,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       - name: Smart download manager regression tests
-        run: node --test tests/smart-download-manager.test.mjs tests/smart-npm-packages.test.mjs tests/smart-offline-bundle.test.mjs tests/prepare-offline-postgres.test.mjs
+        run: node --test tests/smart-download-manager.test.mjs tests/smart-npm-packages.test.mjs tests/smart-offline-bundle.test.mjs tests/prepare-offline-postgres.test.mjs tests/offline-release-payload.test.mjs
       - name: Rehearse real offline npm cache installation
         run: npm run test:installer-offline
       - name: Verify full application dependency installation offline
@@ -48,7 +48,7 @@ jobs:
         with:
           node-version: '22'
       - name: Smart download manager regression tests
-        run: node --test tests/smart-download-manager.test.mjs tests/smart-npm-packages.test.mjs tests/smart-offline-bundle.test.mjs tests/prepare-offline-postgres.test.mjs
+        run: node --test tests/smart-download-manager.test.mjs tests/smart-npm-packages.test.mjs tests/smart-offline-bundle.test.mjs tests/prepare-offline-postgres.test.mjs tests/offline-release-payload.test.mjs
       - name: Rehearse real offline npm cache installation
         run: npm run test:installer-offline
       - name: Verify full application dependency installation offline
