@@ -8,7 +8,9 @@ function New-ArsSetupForm([string]$heading) {
  $form.StartPosition='CenterScreen'
  $form.FormBorderStyle='FixedDialog'
  $form.MaximizeBox=$false
- $form.MinimizeBox=$false
+ $form.MinimizeBox=$true
+ $form.ShowInTaskbar=$true
+ $form.Add_Shown({param($sender,$eventArgs) $sender.TopMost=$true; $sender.Activate(); $sender.TopMost=$false })
  $form.Font=New-Object Drawing.Font('Segoe UI',10)
  $form.BackColor=[Drawing.Color]::White
  $header=New-Object Windows.Forms.Label
@@ -48,6 +50,7 @@ function Add-ArsSetupButton($form,[string]$label,[int]$x,[string]$result) {
 function Show-ArsSetupPage([string]$heading,[string]$message,[string]$next='Next',[switch]$Agreement) {
  $form=New-ArsSetupForm $heading
  try {
+  if ($Agreement) {
   $body=New-Object Windows.Forms.TextBox
   $body.Multiline=$true
   $body.ReadOnly=$true
@@ -57,10 +60,20 @@ function Show-ArsSetupPage([string]$heading,[string]$message,[string]$next='Next
   $body.BackColor=[Drawing.Color]::White
   $body.SetBounds(26,138,586,190)
   $body.Text=$message
+  $body.TabStop=$false
+  $body.SelectionLength=0
+  } else {
+   $body=New-Object Windows.Forms.Label
+   $body.SetBounds(26,138,586,190)
+   $body.Text=$message
+   $body.ForeColor=[Drawing.Color]::FromArgb(46,60,75)
+  }
   $form.Controls.Add($body)
   $ok=Add-ArsSetupButton $form $next 482 'OK'
   $cancel=Add-ArsSetupButton $form 'Cancel' 338 'Cancel'
   $form.CancelButton=$cancel
+  $form.AcceptButton=$ok
+  $form.ActiveControl=$cancel
   if ($Agreement) {
    $body.Height=158
    $accept=New-Object Windows.Forms.RadioButton
@@ -80,7 +93,7 @@ function Show-ArsSetupPage([string]$heading,[string]$message,[string]$next='Next
 }
 function Open-ArsProgress {
  $script:progressForm=New-ArsSetupForm 'Installing ARS Distributors'
- $script:progressForm.ControlBox=$false
+ $script:progressForm.ControlBox=$true
  $script:progressText=New-Object Windows.Forms.Label
  $script:progressText.SetBounds(26,136,586,48)
  $script:progressText.Font=New-Object Drawing.Font('Segoe UI',13,[Drawing.FontStyle]::Bold)
@@ -112,6 +125,7 @@ function Open-ArsProgress {
  $script:progressForm.Controls.Add($note)
  $script:progressForm.Add_FormClosing({param($sender,$eventArgs) if ($eventArgs.CloseReason -eq [Windows.Forms.CloseReason]::UserClosing) { $eventArgs.Cancel=$true }})
  $script:progressForm.Show()
+ $script:progressForm.Activate()
  [Windows.Forms.Application]::DoEvents()
 }
 function Set-ArsProgress([int]$completed,[string]$stage) {
