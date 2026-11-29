@@ -13,6 +13,38 @@ Get-ChildItem -Path scripts -Recurse -Filter '*.ps1' | ForEach-Object {
   [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$parseErrors)
   if ($parseErrors) { throw "$($_.Name): $($parseErrors.Message)" }
 }
+# Exercise the exact credential creation block under Windows PowerShell 5.1,
+# the same CLR and file API used by the graphical installer.
+$credentialFixture=Join-Path $env:RUNNER_TEMP ('ars-credential-'+[guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($credentialFixture)
+try {
+ $wizard=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'setup-wizard.ps1') -Raw
+ $start=$wizard.IndexOf(' $password=New-Secret')
+ $end=$wizard.IndexOf(" Write-ArsSetupCheckpoint 'credentials-created'",$start)
+ if ($start -lt 0 -or $end -le $start) { throw 'Credential creation block missing.' }
+ $fixtureScript=Join-Path $credentialFixture 'probe.ps1'
+ $prefix=@'
+$ErrorActionPreference='Stop'
+$root=$PSScriptRoot
+function New-Secret { return ('a'*96) }
+'@
+ $suffix=@'
+$actual=Get-Acl -LiteralPath $config
+if (-not $actual.AreAccessRulesProtected) { throw 'Credential ACL inheritance enabled.' }
+$rules=@($actual.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))
+if ($rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $identity.Value -or $rules[0].AccessControlType -ne 'Allow') { throw 'Unexpected credential ACL.' }
+if ([IO.File]::ReadAllText($config) -notmatch 'ARS_WINDOWS_DB_PASSWORD=a{96}') { throw 'Credential content missing.' }
+try {
+ $duplicate=[IO.FileStream]::new($config,[IO.FileMode]::CreateNew,[Security.AccessControl.FileSystemRights]::Write,[IO.FileShare]::None,4096,[IO.FileOptions]::None,$acl)
+ $duplicate.Dispose()
+ throw 'Existing credential file was overwritten.'
+} catch [IO.IOException] {}
+Write-Host 'Windows PowerShell credential creation and exclusive ACL verified.'
+'@
+ [IO.File]::WriteAllText($fixtureScript,$prefix+[Environment]::NewLine+$wizard.Substring($start,$end-$start)+[Environment]::NewLine+$suffix)
+ Invoke-Checked (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe') @('-NoProfile','-ExecutionPolicy','Bypass','-File',$fixtureScript)
+} finally { Remove-Item -LiteralPath $credentialFixture -Recurse -Force }
+
 & (Join-Path $PSScriptRoot 'test-windows-installed-lifecycle.ps1')
 & (Join-Path $PSScriptRoot 'test-windows-prepared-fingerprint.ps1')
 & (Join-Path $PSScriptRoot 'test-windows-install-recovery-tools.ps1')
