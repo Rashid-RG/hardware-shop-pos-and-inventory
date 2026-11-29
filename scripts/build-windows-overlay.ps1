@@ -28,5 +28,7 @@ try {
  } finally {$input.Dispose()}
  $process=Start-Process -FilePath $candidate -ArgumentList '--verify-payload' -Wait -PassThru
  if ($process.ExitCode -ne 0) {throw 'Native payload verification failed.'}
+ $extraction=Start-Process -FilePath $candidate -ArgumentList '--test-extraction' -Wait -PassThru
+ if ($extraction.ExitCode -ne 0) {throw 'Native payload extraction test failed.'}
  [IO.File]::Copy($candidate,$exe,$false)
 } finally {Remove-Item -LiteralPath $temp -Recurse -Force}
