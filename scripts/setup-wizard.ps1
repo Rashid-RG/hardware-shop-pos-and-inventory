@@ -43,13 +43,11 @@ function Assert-Fresh {
   if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "Missing prerequisite: $tool." }
  }
  Invoke-Checked 'node' @('-e',"const [a,b]=process.versions.node.split('.').map(Number);if(!((a===22&&b>=12)||a===24))process.exit(1)")
- Invoke-Checked 'docker' @('info','--format','{{.ServerVersion}}')
- Invoke-Checked 'docker' @('compose','version')
- $volumes = @(docker volume ls --format '{{.Name}}')
- if ($LASTEXITCODE -ne 0) { throw 'Could not inspect Docker volumes.' }
+ $plan=Get-ArsPrerequisitePlan
+ if ($plan.Docker -ne 'ready') { throw 'Docker Desktop is not ready. Restart Docker Desktop safely and retry. Existing data is retained.' }
+ $volumes = @(Get-ArsDockerInventory 'volume ls --format "{{.Name}}"')
  if ($volumes | Where-Object { $_ -match 'ars-mint|ars-windows-pilot' }) { throw 'Existing installed ARS database volume detected. No setup changes made.' }
- $containers = @(docker ps -a --format '{{.Names}}')
- if ($LASTEXITCODE -ne 0) { throw 'Could not inspect Docker containers.' }
+ $containers = @(Get-ArsDockerInventory 'ps -a --format "{{.Names}}"')
  if ($containers -contains 'ars-windows-pilot-postgres') { throw 'Existing installed ARS container detected.' }
  $legacyVolumes=@($volumes | Where-Object { $_ -match 'hardware_pos_pgdata' })
  if ($legacyVolumes.Count -gt 0 -or $containers -contains 'hardware-pos-postgres') {
@@ -118,13 +116,16 @@ try {
   if ($picker.ShowDialog() -ne [Windows.Forms.DialogResult]::OK) { return }
   $destination=Join-Path $picker.SelectedPath 'ARS Distributor'
  } finally { $picker.Dispose() }
- if (-not (Show-ArsSetupPage 'Ready to install' ('Install permanently in: '+$destination+[Environment]::NewLine+'Setup copies verified files and prepares a fresh private database.'))) { return }
+ if (-not (Show-ArsSetupPage 'Ready to install' ('Install permanently in: '+$destination+[Environment]::NewLine+'Setup copies verified files and prepares a fresh private database.') 'Install')) { return }
+ Open-ArsProgress
+ Set-ArsProgress 0 'Verifying database safety before copying files...'
  Assert-Fresh
+ Set-ArsProgress 0 'Copying verified installation files...'
  Copy-ArsPilotRelease $root $destination
  $root=$destination
  Set-Location -LiteralPath $root
+ Set-ArsProgress 0 'Verifying Docker connection after file copying...'
  Assert-Fresh
- Open-ArsProgress
  Set-ArsProgress 0 'Installing locked application dependencies...'
  Invoke-ArsSetupStage 'prepare-downloads'
  Invoke-ArsSetupStage 'dependencies'
