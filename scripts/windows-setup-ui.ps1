@@ -124,10 +124,16 @@ function Show-ArsSetupPage([string]$heading,[string]$message,[string]$next='Next
    $ok.Enabled=$false
    $accept.Add_CheckedChanged({$ok.Enabled=$accept.Checked}.GetNewClosure())
   }
+  if ($script:progressForm -and -not $script:progressForm.IsDisposed) {
+   $form.ShowInTaskbar=$false
+   $form.StartPosition='CenterParent'
+   return $form.ShowDialog($script:progressForm) -eq [Windows.Forms.DialogResult]::OK
+  }
   return $form.ShowDialog() -eq [Windows.Forms.DialogResult]::OK
  } finally { $form.Dispose() }
 }
 function Open-ArsProgress {
+ if ($script:progressForm -and -not $script:progressForm.IsDisposed) { return }
  $script:progressForm=New-ArsSetupForm 'Installing ARS Distributors'
  $script:progressForm.ControlBox=$true
  $script:progressText=New-Object Windows.Forms.Label
@@ -211,7 +217,12 @@ function Select-ArsSetupDestination {
   $cancel=Add-ArsSetupButton $form 'Cancel' 338 'Cancel'
   $form.AcceptButton=$ok
   $form.CancelButton=$cancel
-  if ($form.ShowDialog() -ne [Windows.Forms.DialogResult]::OK) { return $null }
+  if ($script:progressForm -and -not $script:progressForm.IsDisposed) {
+   $form.ShowInTaskbar=$false
+   $form.StartPosition='CenterParent'
+   $result=$form.ShowDialog($script:progressForm)
+  } else { $result=$form.ShowDialog() }
+  if ($result -ne [Windows.Forms.DialogResult]::OK) { return $null }
   $parent=[IO.Path]::GetFullPath($pathBox.Text.Trim())
   if ($parent -notmatch '^[A-Za-z]:\\' -or -not (Test-Path -LiteralPath $parent -PathType Container)) { throw 'Choose an existing local installation folder.' }
   return (Join-Path $parent 'ARS Distributor')
