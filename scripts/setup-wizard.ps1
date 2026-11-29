@@ -92,7 +92,14 @@ try {
  . (Join-Path $PSScriptRoot 'windows-setup-ui.ps1')
  . (Join-Path $PSScriptRoot 'windows-desktop-registration.ps1')
  . (Join-Path $PSScriptRoot 'windows-setup-stage.ps1')
- if (-not (Show-ArsSetupPage 'Welcome to Setup' ('Thank you for choosing RS Nextward.'+[Environment]::NewLine+'Welcome to ARS Distributors 1.0 Pilot Setup. Internet access is required. Setup checks Node.js 22 or 24 and Docker Desktop and can install missing components.'))) { return }
+ $offlineEdition=(Test-Path -LiteralPath (Join-Path $root 'installer-runtime/offline-npm')) -and (Test-Path -LiteralPath (Join-Path $root 'installer-runtime/offline-postgres'))
+ $welcomeMessage='Thank you for choosing RS Nextward.'+"\r\n\r\n"
+ if ($offlineEdition) {
+  $welcomeMessage+='Welcome to ARS Distributors offline setup. Application dependencies and PostgreSQL are included. Windows prerequisites may still require internet access, administrator permission or a restart.'
+ } else {
+  $welcomeMessage+='Welcome to ARS Distributors online setup. Setup checks Node.js and Docker Desktop and downloads missing requirements when needed. Keep your internet connection available.'
+ }
+ if (-not (Show-ArsSetupPage 'Welcome to Setup' $welcomeMessage 'Continue')) { return }
  Assert-FreshFiles
  [void](Get-ArsReleaseTrustBytes)
  $terms=Get-Content -LiteralPath (Join-Path $root 'docs\pilot-installation-terms.txt') -Raw -Encoding UTF8
@@ -106,7 +113,7 @@ try {
  . (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
  $picker=New-Object Windows.Forms.FolderBrowserDialog
  try {
-  $picker.Description='Select the parent folder for ARS Distributor'
+  $picker.Description='Select the parent folder for ARS Distributors'
   $picker.SelectedPath=$env:LOCALAPPDATA
   if ($picker.ShowDialog() -ne [Windows.Forms.DialogResult]::OK) { return }
   $destination=Join-Path $picker.SelectedPath 'ARS Distributor'
@@ -142,7 +149,7 @@ try {
   $data=[Text.Encoding]::UTF8.GetBytes(($lines -join [Environment]::NewLine)+[Environment]::NewLine)
   $stream.Write($data,0,$data.Length)
  } finally { $stream.Dispose() }
- Set-ArsProgress 3 'Downloading and starting PostgreSQL...'
+ if ($offlineEdition) { Set-ArsProgress 3 'Starting the bundled PostgreSQL database...' } else { Set-ArsProgress 3 'Preparing and starting PostgreSQL...' }
  # Separate Compose project and loopback-only port. No deletion on failure.
  Invoke-ArsSetupStage 'database'
  Set-ArsProgress 4 'Creating desktop and Start menu shortcuts...'
