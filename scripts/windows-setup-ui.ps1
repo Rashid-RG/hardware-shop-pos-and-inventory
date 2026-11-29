@@ -1,5 +1,33 @@
 # Branded Windows Forms setup pages. Installation logic remains in setup-wizard.ps1.
 Add-Type -AssemblyName System.Drawing
+# Windows taskbar progress is best-effort: installation must not depend on Explorer.
+try {
+ Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ArsSetupTaskbar {
+ [ComImport, Guid("56FDF344-FD6D-11D0-958A-006097C9A090")] private class Taskbar {}
+ [ComImport, Guid("EA1AFB91-9E28-4B86-90E9-9E9F8A5EEA84"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+ private interface ITaskbarList3 {
+  void HrInit(); void AddTab(IntPtr h); void DeleteTab(IntPtr h); void ActivateTab(IntPtr h); void SetActiveAlt(IntPtr h);
+  void MarkFullscreenWindow(IntPtr h, [MarshalAs(UnmanagedType.Bool)] bool full);
+  void SetProgressValue(IntPtr h, ulong completed, ulong total);
+  void SetProgressState(IntPtr h, uint state);
+ }
+ public static void Update(IntPtr h, int completed, int state) {
+  object obj=null;
+  try {
+   obj=new Taskbar(); var api=(ITaskbarList3)obj; api.HrInit();
+   api.SetProgressState(h,(uint)state);
+   if(state==2 || state==4 || state==8) api.SetProgressValue(h,(ulong)completed,5);
+  } catch {} finally { if(obj!=null && Marshal.IsComObject(obj)) Marshal.ReleaseComObject(obj); }
+ }
+}
+'@ -ErrorAction Stop
+} catch {}
+function Set-ArsTaskbar($form,[int]$completed,[int]$state) {
+ try { if ($form -and -not $form.IsDisposed) { [ArsSetupTaskbar]::Update($form.Handle,$completed,$state) } } catch {}
+}
 function New-ArsSetupForm([string]$heading) {
  $form=New-Object Windows.Forms.Form
  $form.Text=$title
@@ -10,6 +38,14 @@ function New-ArsSetupForm([string]$heading) {
  $form.MaximizeBox=$false
  $form.MinimizeBox=$true
  $form.ShowInTaskbar=$true
+ $iconPath=Join-Path $root 'public\ars-desktop.ico'
+ if (Test-Path -LiteralPath $iconPath -PathType Leaf) {
+  try {
+   $setupIcon=New-Object Drawing.Icon($iconPath)
+   $form.Icon=$setupIcon
+   $form.Add_Disposed({$setupIcon.Dispose()}.GetNewClosure())
+  } catch {}
+ }
  $form.Add_Shown({param($sender,$eventArgs) $sender.TopMost=$true; $sender.Activate(); $sender.TopMost=$false })
  $form.Font=New-Object Drawing.Font('Segoe UI',10)
  $form.BackColor=[Drawing.Color]::White
@@ -126,11 +162,13 @@ function Open-ArsProgress {
  $script:progressForm.Add_FormClosing({param($sender,$eventArgs) if ($eventArgs.CloseReason -eq [Windows.Forms.CloseReason]::UserClosing) { $eventArgs.Cancel=$true }})
  $script:progressForm.Show()
  $script:progressForm.Activate()
+ Set-ArsTaskbar $script:progressForm 0 1
  [Windows.Forms.Application]::DoEvents()
 }
 function Set-ArsProgress([int]$completed,[string]$stage) {
  $script:progressText.Text=$stage
  $script:progressBar.Value=$completed
+ if ($completed -eq 0) { Set-ArsTaskbar $script:progressForm 0 1 } else { Set-ArsTaskbar $script:progressForm $completed 2 }
  $script:progressSummary.Text=('{0} of 5 installation milestones completed ({1}%)' -f $completed,($completed*20))
  $script:stageActivity.Style='Marquee'
  $script:stageActivity.MarqueeAnimationSpeed=30
@@ -143,5 +181,39 @@ function Set-ArsProgress([int]$completed,[string]$stage) {
  [Windows.Forms.Application]::DoEvents()
 }
 function Close-ArsProgress {
- if ($script:progressForm) { $script:progressForm.Dispose(); $script:progressForm=$null }
+ if ($script:progressForm) { Set-ArsTaskbar $script:progressForm 0 0; $script:progressForm.Dispose(); $script:progressForm=$null }
+}
+
+function Select-ArsSetupDestination {
+ $form=New-ArsSetupForm 'Choose installation location'
+ try {
+  $label=New-Object Windows.Forms.Label
+  $label.SetBounds(26,138,586,48)
+  $label.Text='Choose a local folder. Setup creates a separate ARS Distributor subfolder.'
+  $form.Controls.Add($label)
+  $pathBox=New-Object Windows.Forms.TextBox
+  $pathBox.SetBounds(26,200,450,30)
+  $pathBox.Text=$env:LOCALAPPDATA
+  $form.Controls.Add($pathBox)
+  $browse=New-Object Windows.Forms.Button
+  $browse.Text='Browse...'
+  $browse.SetBounds(486,198,130,32)
+  $browse.Add_Click({
+   $picker=New-Object Windows.Forms.FolderBrowserDialog
+   try {
+    $picker.Description='Select the parent installation folder'
+    $picker.SelectedPath=$pathBox.Text
+    if ($picker.ShowDialog($form) -eq [Windows.Forms.DialogResult]::OK) { $pathBox.Text=$picker.SelectedPath }
+   } finally { $picker.Dispose() }
+  }.GetNewClosure())
+  $form.Controls.Add($browse)
+  $ok=Add-ArsSetupButton $form 'Continue' 482 'OK'
+  $cancel=Add-ArsSetupButton $form 'Cancel' 338 'Cancel'
+  $form.AcceptButton=$ok
+  $form.CancelButton=$cancel
+  if ($form.ShowDialog() -ne [Windows.Forms.DialogResult]::OK) { return $null }
+  $parent=[IO.Path]::GetFullPath($pathBox.Text.Trim())
+  if ($parent -notmatch '^[A-Za-z]:\\' -or -not (Test-Path -LiteralPath $parent -PathType Container)) { throw 'Choose an existing local installation folder.' }
+  return (Join-Path $parent 'ARS Distributor')
+ } finally { $form.Dispose() }
 }
