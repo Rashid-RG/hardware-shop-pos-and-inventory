@@ -21,6 +21,7 @@ function Copy-ArsPilotRelease([string]$source,[string]$destination) {
  foreach ($required in @('package.json','package-lock.json','scripts/setup-wizard.ps1','Launch-Hardware-POS.vbs','PILOT-RELEASE.json')) {
   if ($required -cnotin $records.Name) { throw 'Required package file missing.' }
  }
+ $verified=0
  $seen=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
  foreach ($record in $records) {
   $name=$record.Name
@@ -29,14 +30,25 @@ function Copy-ArsPilotRelease([string]$source,[string]$destination) {
   $file=Join-Path $source $name
   Assert-ArsPlainPath $file
   if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $record.Value.sha256) { throw "Package integrity mismatch: $name" }
+  $verified++
+  if ($script:progressForm -and ($verified % 10 -eq 0 -or $verified -eq $records.Count)) {
+   $script:elapsedText.Text="Verified $verified of $($records.Count) files"
+   [Windows.Forms.Application]::DoEvents()
+  }
  }
  # Never overwrite an existing file. Retain incomplete copies on failure.
  New-Item -ItemType Directory -Path $destination -ErrorAction Stop | Out-Null
+ $copied=0
  foreach ($record in $records) {
   $target=Join-Path $destination $record.Name
   [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
   [IO.File]::Copy((Join-Path $source $record.Name),$target,$false)
   if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ine $record.Value.sha256) { throw 'Copied file integrity mismatch.' }
+  $copied++
+  if ($script:progressForm -and ($copied % 10 -eq 0 -or $copied -eq $records.Count)) {
+   $script:elapsedText.Text="Copied and verified $copied of $($records.Count) files"
+   [Windows.Forms.Application]::DoEvents()
+  }
  }
  [IO.File]::Copy($manifestPath,(Join-Path $destination 'PILOT-FILES.json'),$false)
 }
