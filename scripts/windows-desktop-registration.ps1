@@ -1,8 +1,30 @@
 # Fresh Windows shortcut registration evidence. No shortcut or service removal.
 . (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
+# Cloud-managed known folders can have non-surrogate reparse tags.
+# Allow only the OS-reported Desktop and cloud-tag directories, not symlinks/junctions.
+function Assert-ArsShortcutDirectory([string]$folder) {
+ $known=[Environment]::GetFolderPath('DesktopDirectory')
+ $cloudDesktop=$folder -ieq $known
+ $cursor=[IO.Path]::GetFullPath($folder)
+ while ($cursor) {
+  $item=Get-Item -LiteralPath $cursor -Force -ErrorAction Stop
+  if (-not $item.PSIsContainer) {throw 'Invalid shortcut directory.'}
+  if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+   if (-not $cloudDesktop -or $item.LinkType -in @('Junction','SymbolicLink')) {throw ('Unsupported linked shortcut directory: '+$cursor)}
+   $tagOutput=& (Join-Path $env:WINDIR 'System32\fsutil.exe') reparsepoint query $cursor 2>&1
+   if ($LASTEXITCODE -ne 0 -or (($tagOutput -join ' ') -notmatch '(?i)\b0x9000[0-9a-f]01a\b')) {throw ('Unsupported shortcut folder reparse tag: '+$cursor)}
+  }
+  $cursor=Split-Path -Parent $cursor
+ }
+}
+function Assert-ArsShortcutFile([string]$path) {
+ Assert-ArsShortcutDirectory (Split-Path -Parent $path)
+ $item=Get-Item -LiteralPath $path -Force -ErrorAction Stop
+ if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'Linked shortcut files are unsupported.'}
+}
 function Get-ArsRegistrationPaths([string]$desktop,[string]$programs) {
  foreach ($folder in @($desktop,$programs)) {
-  Assert-ArsPlainPath $folder
+  Assert-ArsShortcutDirectory $folder
   if (-not (Get-Item -LiteralPath $folder -Force).PSIsContainer) {throw 'Invalid shortcut directory.'}
  }
  if ($desktop -ieq $programs) {throw 'Separate shortcut directories required.'}
@@ -30,7 +52,7 @@ function Get-ArsDesktopRegistration([string]$project,[string]$desktop,[string]$p
  try {
   foreach ($entry in (Get-ArsRegistrationPaths $desktop $programs)) {
    $path=$entry.path
-   Assert-ArsPlainPath $path
+   Assert-ArsShortcutFile $path
    $item=Get-Item -LiteralPath $path -Force
    if ($item.PSIsContainer -or $item.Length -lt 1 -or $item.Length -gt 65536) {throw 'Invalid shortcut file.'}
    $hash=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
