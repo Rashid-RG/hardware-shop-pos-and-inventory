@@ -6,14 +6,14 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 ROOT=Path(__file__).resolve().parents[1]
 PYTHON=sys.executable
 def main():
     window=tk.Tk()
     window.title("RS Nextward | Offline Release Center")
-    window.geometry("780x560")
+    window.geometry("780x700")
     window.minsize(680,400)
     frame=ttk.Frame(window,padding=24)
     frame.pack(fill="both",expand=True)
@@ -53,6 +53,25 @@ def main():
         parent=filedialog.askdirectory(title="Choose parent folder for new offline-npm directory")
         if parent:
             run(["node",str(ROOT/"scripts/collect-offline-npm.mjs"),str(Path(parent)/"offline-npm"),platform.get()])
+    def collect_docker():
+        if os.name=="nt":
+            if not messagebox.askyesno("Authorization","Confirm that you have appropriate authorization to bundle Docker Desktop for internal use. This does not authorize public distribution."):
+                return
+            installer=filedialog.askopenfilename(title="Choose official Docker Desktop installer",filetypes=[("Windows executable","*.exe")])
+            if not installer:
+                return
+            digest=simpledialog.askstring("Publisher checksum","Enter independently verified publisher SHA-256 (64 hexadecimal characters):")
+            if not digest:
+                return
+            parent=filedialog.askdirectory(title="Choose parent directory for new internal Docker payload")
+            if parent:
+                run(["powershell.exe","-NoProfile","-File",str(ROOT/"scripts/collect-windows-offline-docker.ps1"),"-OfficialInstaller",installer,"-ExpectedSha256",digest.strip().lower(),"-OutputDirectory",str(Path(parent)/"internal-docker"),"-ConfirmInternalUse"])
+        else:
+            if not messagebox.askyesno("Reference environment","Use only a clean, compatible Linux Mint reference computer with current authenticated APT indexes. Continue?"):
+                return
+            parent=filedialog.askdirectory(title="Choose parent directory for new Mint Docker collection")
+            if parent:
+                run([PYTHON,str(ROOT/"scripts/mint/collect-offline-docker.py"),str(Path(parent)/"mint-docker-collection")])
     def sign():
         bundle=filedialog.askdirectory(title="Choose reviewed unsigned bundle")
         if not bundle:
@@ -124,11 +143,11 @@ def main():
         output=filedialog.askdirectory(title="Choose empty installer output directory")
         if output:
             run(["powershell.exe","-NoProfile","-File",str(ROOT/"scripts/package-windows-internal-offline.ps1"),"-SourceZip",source,"-DockerPayload",docker,"-OutputDirectory",output,"-ConfirmAuthorizedInternalUse"])
-    for title,action in (("1. Collect locked npm dependencies",collect),("2. Sign reviewed dependency bundle",sign),("3. Verify signed npm and PostgreSQL payload",verify),("4. Assemble verified offline release archive",assemble),("5. Build Linux Mint native DEB",mint_native),("6. Build Windows internal native EXE",windows_native)):
+    for title,action in (("1. Collect locked npm dependencies",collect),("2. Collect Docker prerequisites",collect_docker),("3. Sign reviewed dependency bundle",sign),("4. Verify signed npm and PostgreSQL payload",verify),("5. Assemble verified offline release archive",assemble),("6. Build Linux Mint native DEB",mint_native),("7. Build Windows internal native EXE",windows_native)):
         button=ttk.Button(frame,text=title,command=action)
         button.pack(fill="x",pady=4)
         buttons.append(button)
-    ttk.Label(frame,text="Requires Python/Tk, Node.js and local OpenSSL. Docker and PostgreSQL collection remain separate release preparation steps. Never publish an internal Docker Desktop bundle.",wraplength=660).pack(anchor="w",pady=16)
+    ttk.Label(frame,text="Requires Python/Tk, Node.js and local OpenSSL. PostgreSQL can be collected through the existing release workflow. Never publish an internal Docker Desktop bundle.",wraplength=660).pack(anchor="w",pady=16)
     def close():
         if busy:
             messagebox.showinfo("Release Center","Finish the current operation before closing.")
