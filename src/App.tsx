@@ -4,7 +4,7 @@ import Sidebar from './components/Sidebar';
 import NotificationCenter from './components/NotificationCenter';
 import ARSBrand from './components/ARSBrand';
 import loginBackgroundImage from './assets/login-hardware-bg.svg';
-import { Menu, PanelLeftClose, PanelLeftOpen, ShieldCheck, Store, ArrowUpRight, LockKeyhole, Bolt } from 'lucide-react';
+import { Menu, PanelLeftClose, PanelLeftOpen, ShieldCheck, Store, ArrowUpRight, LockKeyhole, Bolt, Eye, EyeOff } from 'lucide-react';
 const DashboardView = lazy(() => import('./components/DashboardView'));
 const MyCollectionsView = lazy(() => import('./components/MyCollectionsView'));
 const POSView = lazy(() => import('./components/POSView'));
@@ -60,6 +60,13 @@ export default function App() {
   const [setupEmail, setSetupEmail] = useState('');
   const [setupPassword, setSetupPassword] = useState('');
   const [setupConfirmPassword, setSetupConfirmPassword] = useState('');
+  const [showSetupPassword, setShowSetupPassword] = useState(false);
+  const [showSetupConfirm, setShowSetupConfirm] = useState(false);
+  const [setupCapsLock, setSetupCapsLock] = useState(false);
+  const setupEmailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(setupEmail.trim());
+  const setupPasswordValid = setupPassword.length >= 12 && setupPassword.length <= 128;
+  const setupMatches = setupConfirmPassword.length > 0 && setupPassword === setupConfirmPassword;
+  const setupValid = setupName.trim().length >= 2 && setupName.trim().length <= 100 && setupEmailValid && setupPasswordValid && setupMatches;
   const [isCreatingAdmin, setIsCreatingAdmin] = useState(false);
   const [setupError, setSetupError] = useState('');
   const [setupStatus, setSetupStatus] = useState('');
@@ -213,8 +220,8 @@ export default function App() {
   const handleCreateAdmin = async (event: React.FormEvent) => {
     event.preventDefault();
     setSetupError('');
-    if (setupPassword.length < 12 || setupPassword !== setupConfirmPassword) {
-      setSetupError('Choose a matching password of at least 12 characters.');
+    if (!setupValid || isCreatingAdmin) {
+      setSetupError('Enter a valid name, email and matching password of at least 12 characters.');
       return;
     }
     setIsCreatingAdmin(true);
@@ -229,6 +236,9 @@ export default function App() {
       if (!response.ok) throw new Error(data.error || 'Unable to create administrator');
       setSetupPassword('');
       setSetupConfirmPassword('');
+      setShowSetupPassword(false);
+      setShowSetupConfirm(false);
+      setSetupCapsLock(false);
       setLoginEmail(setupEmail.trim().toLowerCase());
       setSetupStatus('Administrator account created. Sign in using your new password.');
       setSetupRequired(false);
@@ -826,20 +836,32 @@ export default function App() {
                 <input id="ars-setup-name" value={setupName} onChange={(e) => setSetupName(e.target.value)} required minLength={2} maxLength={100} autoComplete="name" placeholder="Owner's full name" className={setupInputClass} />
               </label>
               <label htmlFor="ars-setup-email" className="block text-xs font-semibold text-slate-700">Email address
-                <input id="ars-setup-email" type="email" value={setupEmail} onChange={(e) => setSetupEmail(e.target.value)} required autoComplete="username" placeholder="owner@company.com" className={setupInputClass} />
+                <input id="ars-setup-email" type="email" value={setupEmail} onChange={(e) => setSetupEmail(e.target.value)} required autoComplete="username" placeholder="owner@company.com" className={setupInputClass} aria-invalid={setupEmail.length > 0 && !setupEmailValid} aria-describedby="ars-setup-email-status" />
+                <span id="ars-setup-email-status" aria-live="polite" className="mt-1 block min-h-4 text-[11px] text-rose-700">{setupEmail && !setupEmailValid ? 'Enter a valid email address.' : ''}</span>
               </label>
-              <label htmlFor="ars-setup-password" className="block text-xs font-semibold text-slate-700">Password
-                <input id="ars-setup-password" type="password" value={setupPassword} onChange={(e) => setSetupPassword(e.target.value)} minLength={12} maxLength={128} required autoComplete="new-password" placeholder="At least 12 characters" className={setupInputClass} />
-              </label>
-              <label htmlFor="ars-setup-confirm" className="block text-xs font-semibold text-slate-700">Confirm password
-                <input id="ars-setup-confirm" type="password" value={setupConfirmPassword} onChange={(e) => setSetupConfirmPassword(e.target.value)} minLength={12} maxLength={128} required autoComplete="new-password" placeholder="Repeat your password" className={setupInputClass} />
-              </label>
+              <div className="text-xs font-semibold text-slate-700">
+                <label htmlFor="ars-setup-password">Password</label>
+                <div className="relative">
+                  <input id="ars-setup-password" type={showSetupPassword ? 'text' : 'password'} value={setupPassword} onChange={(e) => setSetupPassword(e.target.value)} onKeyDown={(e) => setSetupCapsLock(e.getModifierState('CapsLock'))} onKeyUp={(e) => setSetupCapsLock(e.getModifierState('CapsLock'))} onBlur={() => setSetupCapsLock(false)} minLength={12} maxLength={128} required autoComplete="new-password" placeholder="At least 12 characters" className={setupInputClass + ' pr-12'} aria-describedby="ars-setup-password-status" />
+                  <button type="button" aria-label={showSetupPassword ? 'Hide password' : 'Show password'} aria-pressed={showSetupPassword} onClick={() => setShowSetupPassword(v => !v)} className="absolute inset-y-0 right-0 flex w-11 items-center justify-center rounded-r-xl text-slate-500 hover:text-slate-900 focus-visible:outline focus-visible:outline-2">{showSetupPassword ? <EyeOff size={18} /> : <Eye size={18} />}</button>
+                </div>
+                <p id="ars-setup-password-status" aria-live="polite" className={'mt-1 min-h-4 text-[11px] ' + (setupPasswordValid ? 'text-emerald-700' : 'text-slate-500')}>{setupPasswordValid ? 'Password length is valid' : 'Use 12–128 characters.'}</p>
+              </div>
+              <div className="text-xs font-semibold text-slate-700">
+                <label htmlFor="ars-setup-confirm">Confirm password</label>
+                <div className="relative">
+                  <input id="ars-setup-confirm" type={showSetupConfirm ? 'text' : 'password'} value={setupConfirmPassword} onChange={(e) => setSetupConfirmPassword(e.target.value)} onKeyDown={(e) => setSetupCapsLock(e.getModifierState('CapsLock'))} onKeyUp={(e) => setSetupCapsLock(e.getModifierState('CapsLock'))} onBlur={() => setSetupCapsLock(false)} minLength={12} maxLength={128} required autoComplete="new-password" placeholder="Repeat your password" className={setupInputClass + ' pr-12'} aria-describedby="ars-setup-match-status" aria-invalid={setupConfirmPassword.length > 0 && !setupMatches} />
+                  <button type="button" aria-label={showSetupConfirm ? 'Hide confirmation password' : 'Show confirmation password'} aria-pressed={showSetupConfirm} onClick={() => setShowSetupConfirm(v => !v)} className="absolute inset-y-0 right-0 flex w-11 items-center justify-center rounded-r-xl text-slate-500 hover:text-slate-900 focus-visible:outline focus-visible:outline-2">{showSetupConfirm ? <EyeOff size={18} /> : <Eye size={18} />}</button>
+                </div>
+                <p id="ars-setup-match-status" aria-live="polite" className={'mt-1 min-h-4 text-[11px] ' + (setupMatches ? 'text-emerald-700' : setupConfirmPassword ? 'text-rose-700' : 'text-slate-500')}>{setupMatches ? 'Passwords match' : setupConfirmPassword ? 'Passwords do not match' : 'Repeat the same password.'}</p>
+              </div>
             </div>
 
+            {setupCapsLock && <p role="status" className="mt-2 text-xs text-amber-800">Caps Lock is on.</p>}
             {setupError && <p role="alert" className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{setupError}</p>}
             <div className="mt-4 flex flex-col-reverse gap-3 border-t border-slate-100 pt-4 sm:flex-row sm:items-center sm:justify-between">
               <p className="flex items-center gap-1.5 text-[11px] text-slate-500"><LockKeyhole className="h-4 w-4 text-emerald-600" /> Setup closes after your first administrator is created.</p>
-              <button disabled={isCreatingAdmin} type="submit" className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#182a45] px-6 py-2.5 text-sm font-bold text-white transition hover:bg-[#294264] disabled:opacity-50 sm:w-auto">
+              <button disabled={isCreatingAdmin || !setupValid} type="submit" className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#182a45] px-6 py-2.5 text-sm font-bold text-white transition hover:bg-[#294264] disabled:opacity-50 sm:w-auto">
                 {isCreatingAdmin ? 'Creating administrator...' : <>Create Administrator <ArrowUpRight className="h-4 w-4" /></>}
               </button>
             </div>
