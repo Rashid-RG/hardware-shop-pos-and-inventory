@@ -50,7 +50,11 @@ archives=list(source.glob("*.zip"))
 if len(archives)!=1:
     raise SystemExit("Expected exactly one validated ZIP")
 archive=archives[0]
-digest=hashlib.sha256(archive.read_bytes()).hexdigest()
+def sha256_file(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream,"sha256").hexdigest()
+
+digest=sha256_file(archive)
 if archive.with_suffix(".zip.sha256").read_text().split()[0]!=digest:
     raise SystemExit("Package checksum mismatch")
 out.mkdir(exist_ok=True,parents=True)
@@ -67,7 +71,7 @@ Section: utils
 Priority: optional
 Architecture: amd64
 Maintainer: RS Nextward
-Depends: python3 (>= 3.12), python3-gi, gir1.2-gtk-3.0, zenity, policykit-1, xdg-utils, xdg-user-dirs
+Depends: python3 (>= 3.12), python3-gi, gir1.2-gtk-3.0, zenity, policykit-1, xdg-utils, xdg-user-dirs, openssl
 Description: ARS Distributor acceptance setup media
  Installs setup launcher only. Run the graphical wizard as the desktop user.
  No business database is created by package installation or removal.
@@ -84,7 +88,13 @@ Description: ARS Distributor acceptance setup media
             with target_file.open("rb") as stream, file.open("rb") as original:
                 if hashlib.file_digest(stream,"sha256").digest()!=hashlib.file_digest(original,"sha256").digest():
                     raise SystemExit("Offline Docker copy mismatch")
-    put("usr/share/ars-distributor-pilot/payload.zip",archive.read_bytes())
+    # Stream large offline payloads rather than allocating their full size in RAM.
+    payload_target=root/"usr/share/ars-distributor-pilot/payload.zip"
+    payload_target.parent.mkdir(parents=True,exist_ok=True)
+    shutil.copyfile(archive,payload_target)
+    payload_target.chmod(0o644)
+    if sha256_file(payload_target)!=digest:
+        raise SystemExit("Payload changed during package construction")
     put("usr/share/ars-distributor-pilot/payload.sha256",digest+"\n")
     put("usr/share/ars-distributor-pilot/launch.py",Path("scripts/mint/native-setup-launch.py").read_bytes(),0o755)
     put("usr/share/icons/hicolor/scalable/apps/ars-distributor-pilot.svg",Path("public/ars-official.svg").read_bytes())
@@ -104,6 +114,7 @@ Categories=System;
     with tempfile.TemporaryDirectory() as extracted:
         subprocess.run(["dpkg-deb","--extract",str(target),extracted],check=True)
         payload=Path(extracted)/"usr/share/ars-distributor-pilot/payload.zip"
-        assert hashlib.sha256(payload.read_bytes()).hexdigest()==digest
+        if sha256_file(payload)!=digest:
+            raise SystemExit("Extracted payload checksum mismatch")
         subprocess.run([sys.executable,str(Path(extracted)/"usr/share/ars-distributor-pilot/launch.py"),"--verify-payload"],check=True)
-    target.with_suffix(".deb.sha256").write_text(hashlib.sha256(target.read_bytes()).hexdigest()+"  "+target.name+"\n")
+    target.with_suffix(".deb.sha256").write_text(sha256_file(target)+"  "+target.name+"\n")
