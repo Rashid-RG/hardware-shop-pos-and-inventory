@@ -40,3 +40,25 @@ function Copy-ArsPilotRelease([string]$source,[string]$destination) {
  }
  [IO.File]::Copy($manifestPath,(Join-Path $destination 'PILOT-FILES.json'),$false)
 }
+
+# Recovery is deliberately non-destructive. Never execute, merge, rename or
+# delete files from an earlier attempt. Only offer a fresh sibling destination.
+function Get-ArsRecoveryDestination([string]$destination) {
+ $destination=[IO.Path]::GetFullPath($destination).TrimEnd('\')
+ if (-not (Test-Path -LiteralPath $destination)) { return $destination }
+ Assert-ArsPlainPath $destination
+ if (-not (Test-Path -LiteralPath $destination -PathType Container)) { throw 'Installation destination is occupied by a file.' }
+ foreach ($name in @('.env.local','uploads','backups','node_modules','dist','.installer-cache','.ars-node-runtime')) {
+  if (Test-Path -LiteralPath (Join-Path $destination $name)) { throw 'An existing or later-stage installation was detected. Setup will not modify it. Contact RS Nextward support.' }
+ }
+ foreach ($name in @('PILOT-FILES.json','PILOT-RELEASE.json','package.json','scripts/setup-wizard.ps1')) {
+  $file=Join-Path $destination $name
+  if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw 'The occupied folder cannot be recognized as an earlier setup attempt. Choose a different parent folder.' }
+  Assert-ArsPlainPath $file
+ }
+ $parent=Split-Path -Parent $destination
+ Assert-ArsPlainPath $parent
+ $candidate=Join-Path $parent ('ARS-Retry-'+[guid]::NewGuid().ToString('N').Substring(0,8))
+ if (Test-Path -LiteralPath $candidate) { throw 'Recovery destination is occupied. Reopen Setup.' }
+ return $candidate
+}
