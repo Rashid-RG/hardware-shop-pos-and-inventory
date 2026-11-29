@@ -69,7 +69,7 @@ test('Windows queries only dedicated image even when shared postgres tag exists'
  const dedicated='rs-nextward/ars-postgres:16-'+id.slice(7);
  f.run=args=>{
   assert.ok(!args.includes(shared),'shared image must not be queried or changed');
-  if(args[1]==='ls'||args[1]==='inspect')assert.equal(args.at(-1),dedicated);
+  if(args[0]==='image'&&(args[1]==='ls'||args[1]==='inspect'))assert.equal(args.at(-1),dedicated);
   return original(args);
  };
  assert.equal(await prepareOfflinePostgres(f),'loaded');
