@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Create an acceptance package from committed files and an optional CI runtime."""
 import hashlib, json, pathlib, subprocess, sys, zipfile, base64, argparse
+from offline_archive import append_verified_offline_payload
 parser=argparse.ArgumentParser()
 parser.add_argument("commit")
 parser.add_argument("target")
@@ -64,18 +65,8 @@ with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as z:
         payload = runtime.read_bytes()
         z.writestr("ARS-Distributor/installer-runtime/node-linux-x64.tar.gz", payload)
         z.writestr("ARS-Distributor/installer-runtime/node-linux-x64.sha256", hashlib.sha256(payload).hexdigest()+"\n")
-    for entry in offline:
-        relative=pathlib.PurePosixPath(entry["path"])
-        if len(relative.parts)!=2 or relative.parts[0] not in ("offline-npm","offline-postgres") or ".." in relative.parts:
-            raise SystemExit("Unexpected offline payload path")
-        file=args.offline_payload.joinpath(*relative.parts)
-        member="ARS-Distributor/installer-runtime/"+str(relative)
-        if member in z.namelist() or file.is_symlink() or not file.is_file():
-            raise SystemExit("Unexpected offline payload file")
-        z.write(file,member)
-        with z.open(member) as stream:
-            if hashlib.file_digest(stream,"sha256").hexdigest()!=entry["sha256"]:
-                raise SystemExit("Offline payload changed during packaging")
+    if offline:
+        append_verified_offline_payload(z, args.offline_payload, offline)
     icon=pathlib.Path(target)/"ars-desktop.ico"
     if icon.is_file():
         z.writestr("ARS-Distributor/public/ars-desktop.ico",icon.read_bytes())
