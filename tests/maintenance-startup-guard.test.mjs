@@ -47,3 +47,32 @@ test('Windows journal fragments block both startup paths before Docker is access
     rmSync(directory, {recursive: true, force: true});
   }
 });
+
+
+test('Windows ordinary server startup, launcher and lifecycle adapter block the same unresolved handoff records',()=>{
+ const windows=source.slice(source.indexOf("if (process.platform === 'win32')"),source.indexOf("} else if (process.platform === 'linux')"));
+ const launcher=readFileSync(new URL('../scripts/start-local.ps1',import.meta.url),'utf8');
+ const adapter=readFileSync(new URL('../scripts/windows-installed-lifecycle.ps1',import.meta.url),'utf8');
+ const start=adapter.slice(adapter.indexOf('function Assert-ArsInstalledLifecycleStart'),adapter.indexOf('function Assert-ArsAdapterDefaultControl'));
+ const preflight=launcher.slice(0,launcher.indexOf("if (-not (Test-Path '.env.local'))"));
+ const names=['maintenance-shutdown.json','activation.json','handoff-pending.json','runtime-switch-intent.json','runtime-switch-journal.json','runtime-active.json','runtime-previous.json','runtime-failed-candidate.json','repair-interrupted.json','runtime-activation-interrupted.json','switch-journal.json','runtime-migration-interrupted.json'];
+ for(const name of names)for(const body of [windows,preflight,start])assert.ok(body.includes("'"+name+"'"),name);
+ const prefix=/^(?:runtime-switch-pending-|journal-history-|handoff-stage-|handoff-closure)/i;
+ assert.ok(windows.includes(prefix.toString()));
+ const dir=mkdtempSync(join(tmpdir(),'ars-win-handoff-blockers-'));
+ try{
+  for(const name of names){
+   writeFileSync(join(dir,name),'partial record');
+   assert.throws(()=>assertNoMaintenanceEvidence(dir,names,prefix),/Startup blocked/);
+   rmSync(join(dir,name));
+  }
+  for(const fragment of ['runtime-switch-pending-','journal-history-','handoff-stage-','handoff-closure']){
+   for(const body of [preflight,start])assert.ok(body.includes("'"+fragment+"*'"));
+   const file=join(dir,fragment.toUpperCase()+'partial');
+   writeFileSync(file,'');
+   assert.throws(()=>assertNoMaintenanceEvidence(dir,names,prefix),/Startup blocked/);
+   rmSync(file);
+  }
+  assert.doesNotThrow(()=>assertNoMaintenanceEvidence(dir,names,prefix));
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
