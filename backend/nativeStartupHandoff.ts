@@ -47,5 +47,6 @@ export async function receiveNativeStartupHandoff(client:Client,version:string):
    }catch(error){finish(error);}
   };
   process.on('message',receive);process.once('disconnect',disconnect);
+  if(!process.connected)disconnect();
  });
 }
