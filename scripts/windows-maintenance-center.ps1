@@ -16,7 +16,7 @@ function Get-ArsUpdateInterruption([string]$Control) {
  $markers=@($entries | Where-Object {
   $_.Name -in @('runtime-switch-journal.json','runtime-switch-intent.json','runtime-active.json',
     'runtime-previous.json','runtime-failed-candidate.json','handoff-pending.json',
-    'runtime-activation-interrupted.json','maintenance-shutdown.json') -or $_.Name -like 'runtime-switch-pending-*' -or
+    'runtime-activation-interrupted.json','runtime-migration-interrupted.json','maintenance.json','maintenance-shutdown.json','activation.json','switch-journal.json') -or $_.Name -like 'runtime-switch-pending-*' -or
     $_.Name -like 'journal-history-*'
  })
  if ($markers.Count) {Get-ArsSwitchInspection $Control}
@@ -69,6 +69,20 @@ try {
     [void][Windows.Forms.MessageBox]::Show('Interruption evidence and rollback preparation matched. Startup remains blocked. Contact RS Nextward support.',$title,'OK','Information')
    } catch {
     [void][Windows.Forms.MessageBox]::Show('Interruption evidence could not be verified. Marker retained. No startup or rollback performed.',$title,'OK','Error')
+   }
+   break
+  }
+  # A verified ordinary shutdown is not an interrupted release switch.
+  # The cancellation tool independently rechecks all evidence under its mutex.
+  $ordinary=$false
+  try {
+   $binding=Get-ArsInstalledLifecycleBinding $root $control
+   $null=Assert-ArsPreActivationCancellation $binding
+   $ordinary=$true
+  } catch {}
+  if ($ordinary) {
+   if (Show-ArsSetupPage 'Update preparation paused' 'The existing POS is safely stopped. You may cancel preparation and reopen the unchanged installation. All recovery archives will be retained. No release will be switched and no database will be restored.' 'Cancel preparation') {
+    & (Join-Path $PSScriptRoot 'cancel-windows-maintenance.ps1') -DesktopLaunch
    }
    break
   }
