@@ -1,6 +1,11 @@
 // Download-only coordinator. No extraction, database migration, or activation.
 import {lstat,realpath,mkdir,mkdtemp,rm,readFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {createHash,verify} from 'node:crypto';
+import {createReadStream} from 'node:fs';
+const run=promisify(execFile);
 import {fetchSignedUpdate} from './download-signed-update.mjs';
 import {readDesktopFeedConfig} from './desktop-update-monitor.mjs';
 function isNewer(current,offered){
@@ -12,7 +17,32 @@ async function plainDirectory(path){
  const canonical=await realpath(path);
  if(!info.isDirectory()||info.isSymbolicLink()||(process.platform==='win32'?canonical.toLowerCase()!==resolve(path).toLowerCase():canonical!==resolve(path)))throw Error('Invalid update storage directory.');
 }
-export function createDesktopDownload({state,platform,currentVersion,download=fetchSignedUpdate,configReader=readDesktopFeedConfig}){
+export async function verifyDownloadedBundle(bundle,platform,version,trust){
+ await plainDirectory(bundle);
+ const archive=platform==='windows'?'release.zip':'release.tar.gz';
+ for(const [name,limit] of [['manifest.json',65536],['manifest.sig',16384],[archive,512*1024*1024]]){
+  const info=await lstat(join(bundle,name));if(!info.isFile()||info.isSymbolicLink()||info.size<=0||info.size>limit)throw Error('Invalid bundle file.');
+ }
+ const manifest=await readFile(join(bundle,'manifest.json')),signature=await readFile(join(bundle,'manifest.sig'));
+ if(!verify('sha256',manifest,await readFile(trust),signature))throw Error('Invalid signature.');
+ const data=JSON.parse(manifest.toString('utf8'));
+ if(data.product!=='ARS Distributor'||data.platform!==platform||data.version!==version||! /^[a-f0-9]{64}$/.test(data.sha256))throw Error('Manifest mismatch.');
+ const hash=createHash('sha256');for await(const bytes of createReadStream(join(bundle,archive)))hash.update(bytes);
+ if(hash.digest('hex')!==data.sha256)throw Error('Bundle checksum mismatch.');
+ return data;
+}
+async function stageVerifiedBundle({state,project,platform,version,bundle,trust}){
+ await verifyDownloadedBundle(bundle,platform,version,trust);
+ const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>['path','systemroot','windir','comspec','pathext','temp','tmp','home','userprofile','localappdata','appdata','lang','lc_all','tmpdir','node_extra_ca_certs'].includes(key.toLowerCase())));
+ const windows=platform==='windows';
+ const executable=windows?'powershell.exe':'/usr/bin/python3';
+ const args=windows?['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',join(project,'scripts','inspect-windows-release.ps1'),'-Stage','-VerifiedBundle',bundle,'-ExpectedVersion',version]:['-E','-s','-B',join(project,'scripts','mint','stage-update.py'),join(bundle,'manifest.json'),join(bundle,'manifest.sig'),join(bundle,'release.tar.gz')];
+ const {stdout}=await run(executable,args,{cwd:project,env,windowsHide:true,maxBuffer:4*1024*1024});
+ if(windows&&!stdout.includes('ARS_SOURCE_STAGED'))throw Error('Staging receipt unavailable.');
+ const target=join(state,'staged-releases',version);await plainDirectory(target);
+ return {phase:windows?'source-staged':'build-staged',stagedAt:new Date().toISOString()};
+}
+export function createDesktopDownload({state,project=process.cwd(),platform,currentVersion,download=fetchSignedUpdate,configReader=readDesktopFeedConfig,stage=stageVerifiedBundle}){
  let status={phase:'idle',version:null,receivedBytes:0,totalBytes:null,bytesPerSecond:0},active=null,controller=null;
  async function perform(version,signal){
   let attempt;
@@ -37,9 +67,14 @@ export function createDesktopDownload({state,platform,currentVersion,download=fe
   status:()=>({...status}),
   start(version){
    if(active||!isNewer(currentVersion,version))return false;
-   if(status.phase==='verified'&&status.version===version)return false;
+   if(['verified','source-staged','build-staged','stage-failed'].includes(status.phase)&&status.version===version)return false;
    controller=new AbortController();status={phase:'checking-signature',version,receivedBytes:0,totalBytes:null,bytesPerSecond:0};
    active=perform(version,controller.signal).finally(()=>{active=null;controller=null;});return true;
+  },
+  prepare(version){
+   if(active||!['verified','stage-failed'].includes(status.phase)||status.version!==version||!isNewer(currentVersion,version)||!status.bundleFolder)return false;
+   const bundle=status.bundleFolder;status={...status,phase:'staging'};
+   active=(async()=>{try{const config=await configReader(state);if(!config)throw Error('Trusted feed unavailable.');const result=await stage({state,project,platform,version,bundle,trust:config.trust});status={...status,...result};}catch{status={...status,phase:'stage-failed'};}})().finally(()=>{active=null;});return true;
   },
   cancel(){if(!controller)return false;controller.abort();return true;},
   async stop(){controller?.abort();await active;}

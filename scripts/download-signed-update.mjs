@@ -117,7 +117,7 @@ export async function fetchSignedUpdate({feed, platform, currentVersion, expecte
  }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+async function main(){
  try {
   const [feed, platform, currentVersion, publicKey, output, ...extra] = process.argv.slice(2);
   if (!publicKey || extra.length) throw Error('Usage: node download-signed-update.mjs HTTPS_FEED PLATFORM CURRENT_VERSION PUBLIC_KEY [NEW_OUTPUT_DIRECTORY]');
@@ -127,3 +127,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   process.exitCode = 1;
  }
 }
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) void main();

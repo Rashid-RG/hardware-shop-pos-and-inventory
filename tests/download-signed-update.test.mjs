@@ -122,3 +122,13 @@ test('desktop download coordinator only accepts newer versions and never activat
  const {setTimeout:delay}=await import('node:timers/promises');for(let i=0;i<100&&service.status().phase!=='verified';i++)await delay(10);
  assert.equal(service.status().phase,'verified');assert.equal(service.status().receivedBytes,42);assert.equal(service.start('1.0.1'),false);await service.stop();
 });
+
+test('download preparation is version-bound and cannot activate the installation',async t=>{
+ const {createDesktopDownload}=await import('../scripts/desktop-update-download.mjs');
+ const {setTimeout:delay}=await import('node:timers/promises');const {mkdir}=await import('node:fs/promises');
+ const state=await mkdtemp(join(tmpdir(),'ars-stage-test-'));t.after(()=>rm(state,{recursive:true,force:true}));let staged=0;
+ const service=createDesktopDownload({state,platform:'windows',currentVersion:'1.0.0',configReader:async()=>({feed:'https://example.test/',trust:'unused'}),download:async o=>{await mkdir(o.output);return {available:true,version:o.expectedVersion};},stage:async o=>{assert.equal(o.version,'1.0.1');staged++;return {phase:'source-staged'};}});
+ assert.equal(service.prepare('1.0.1'),false);assert.equal(service.start('1.0.1'),true);
+ for(let i=0;i<100&&service.status().phase!=='verified';i++)await delay(10);
+ assert.equal(service.prepare('1.0.2'),false);assert.equal(service.prepare('1.0.1'),true);await service.stop();assert.equal(staged,1);assert.equal(service.status().phase,'source-staged');
+});
