@@ -76,3 +76,51 @@ test('native Windows pointer switch and rollback execute under real PostgreSQL m
   try{await cleanup.query('DROP TABLE public.ars_windows_switch_fixture');}finally{await cleanup.end();}
  }
 });
+
+test('native pointer rollback and authenticated child writer handoff share one continuously retained gate',{skip:!enabled,timeout:120000},async()=>{
+ const {mkdir,writeFile,readFile,rm}=await import('node:fs/promises');
+ const {join}=await import('node:path');
+ const {randomUUID,createHash}=await import('node:crypto');
+ const {rehearseActivationTransfer}=await import('../scripts/database-activation-transfer-rehearsal.mjs');
+ const id=randomUUID().replaceAll('-',''),root=join(process.env.RUNNER_TEMP,'ars-handoff-native-'+id);
+ const old='a'.repeat(64),candidate='b'.repeat(64),receipt={schema:1,kind:'windows-protected-release-selection',switchId:id,selection:{previousBuildDigest:old,candidateDigest:candidate,selectionVerified:true},activationAllowed:false,startupAllowed:false,rollbackAllowed:false,continuousExclusionVerified:false};
+ const raw=JSON.stringify(receipt),digest=createHash('sha256').update(raw).digest('hex').toUpperCase();
+ const pointer={schema:1,switchId:id,digest:old,selectionDigest:digest,activationAllowed:false};
+ await mkdir(root);
+ try{
+  await writeFile(join(root,'release-selection.json'),raw,{flag:'wx'});
+  await writeFile(join(root,'runtime-active.json'),JSON.stringify(pointer),{flag:'wx'});
+  await writeFile(join(root,'runtime-switch-journal.json'),JSON.stringify({schema:1,switchId:id,previousDigest:old,candidateDigest:candidate,phase:'prepared',sequence:1,previousJournalDigest:'',selectionDigest:digest,activationAllowed:false}),{flag:'wx'});
+  const native=fileURLToPath(new URL('../scripts/rehearse-windows-handoff-pointer.ps1',import.meta.url));
+  const stages=[];
+  const expected={
+   'candidate-selected':['switched',candidate],
+   'candidate-returned':['rollback-required',candidate],
+   'rollback-selected':['rollback-required',old],
+   'rollback-returned':['rolled-back',old]
+  };
+  const result=await rehearseActivationTransfer(process.env.DATABASE_URL,{releaseDigest:candidate,runtimeDigest:'c'.repeat(64),maintenanceDigest:'d'.repeat(64)},{
+   verifyReadiness:true,wrongCandidate:true,rollbackReleaseDigest:old,
+   protectedStage:async(phase,evidence)=>{
+    if(phase==='candidate-returned')assert.equal(evidence.readinessMismatchObserved,true);
+    if(phase==='rollback-returned')assert.equal(evidence.readinessVerified,true);
+    if(phase.endsWith('-selected'))assert.equal(evidence.releaseDigest,expected[phase][1]);
+    const {stdout}=await exec('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',native,'-Control',root,'-Stage',phase],{timeout:15000,windowsHide:true,maxBuffer:65536});
+    const state=JSON.parse(stdout);
+    assert.deepEqual([state.phase,state.selectedDigest],expected[phase]);
+    assert.equal(state.activationAllowed,false);
+    assert.equal(state.startupAllowed,false);
+    stages.push(phase);
+   }
+  });
+  assert.deepEqual(stages,Object.keys(expected));
+  assert.deepEqual(result.protectedReadiness,{candidate:false,rollback:true});
+  assert.equal(result.gateObservedAcrossTransitions,true);
+  assert.equal(result.coordinatorLeasesReacquiredAfterChildExit,true);
+  const final=JSON.parse(await readFile(join(root,'runtime-switch-journal.json'),'utf8'));
+  assert.equal(final.phase,'rolled-back');assert.equal(final.sequence,4);
+  assert.equal(JSON.parse(await readFile(join(root,'runtime-active.json'),'utf8')).digest,old);
+  assert.equal(JSON.parse(await readFile(join(root,'runtime-failed-candidate.json'),'utf8')).digest,candidate);
+  assert.equal(await readFile(join(root,'release-selection.json'),'utf8'),raw);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
