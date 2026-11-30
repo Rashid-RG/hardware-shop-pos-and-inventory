@@ -84,16 +84,7 @@ try {
   foreach ($flag in @('activationAllowed','startupAllowed','rollbackAllowed','continuousExclusionVerified')) {
    if ($review.$flag -isnot [bool] -or $review.$flag) {throw 'Unexpected activation authorization.'}
   }
-  if ($review.selectionDigest -cnotmatch '^[A-F0-9]{64}
-  [ordered]@{schema=1;intentMatched=$true;switchId=$saved.data.switchId;intentDigest=$saved.digest;protectedReview=$review;activationAllowed=$false;startupAllowed=$false;rollbackAllowed=$false} | ConvertTo-Json -Depth 5
-  return
- }
- [ordered]@{schema=1;intentMatched=$true;switchId=$saved.data.switchId;intentDigest=$saved.digest;activationAllowed=$false;startupAllowed=$false;rollbackAllowed=$false} | ConvertTo-Json
-} finally {
- if ($owns) {$mutex.ReleaseMutex()}
- $mutex.Dispose()
-}
- -or $review.selection.selectionVerified -ne $true -or $review.selection.candidateDigest -cne $saved.data.binding.candidateDigest -or $review.selection.previousBuildDigest -cne $saved.data.binding.previousBuildDigest) {throw 'Protected release selection mismatch.'}
+  if ($review.selectionDigest -cnotmatch '^[A-F0-9]{64}$' -or $review.selection.selectionVerified -ne $true -or $review.selection.candidateDigest -cne $saved.data.binding.candidateDigest -or $review.selection.previousBuildDigest -cne $saved.data.binding.previousBuildDigest) {throw 'Protected release selection mismatch.'}
   $selectionPath=Join-Path (Join-Path (Join-Path $state 'update-recovery') $RecoveryId) ('release-selection-'+$saved.data.switchId+'.json')
   if ((Read-Record $selectionPath).digest -cne $review.selectionDigest) {throw 'Retained release selection changed.'}
   if ((Read-Record $target).digest -cne $saved.digest) {throw 'Intent changed after protected review.'}
