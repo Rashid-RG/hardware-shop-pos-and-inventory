@@ -10,7 +10,6 @@ import sys
 import socket
 import re
 from switch_journal import sync_dir
-from signed_release_source import verify_publisher_source
 
 STATE=Path.home()/".local/share/ars-hardware"
 UNIT="ars-hardware.service"
@@ -44,6 +43,14 @@ def check_database_clients(project, env_file=None, *, compose_file=None):
     result=subprocess.run(cmd,cwd=project,check=True,capture_output=True,text=True,timeout=30)
     if result.stdout.strip()!="0":
         raise RuntimeError("Other PostgreSQL clients detected. Close external database tools before maintenance. No connections were terminated.")
+
+def verify_publisher_source(project, trust_key):
+    # The cached initial-installation rollback worker imports stopped() and
+    # check_database_clients(), but does not carry the publisher verifier.
+    # Require it only for new candidate preparation, never for rollback imports.
+    from signed_release_source import verify_publisher_source as verify
+    return verify(project, trust_key)
+
 
 def verify_update_candidate(project, version):
     stable = re.compile(r"(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})")
