@@ -25,12 +25,13 @@ function Add-ArsAtomicSwitchPhase([string]$Control,[string]$SwitchId,[string]$Pr
  if ($selection.digest -cne $SelectionDigest -or $selection.record.switchId -cne $SwitchId -or $selection.record.selection.previousBuildDigest -cne $Previous -or $selection.record.selection.candidateDigest -cne $Candidate -or $selection.record.activationAllowed -isnot [bool] -or $selection.record.activationAllowed -or $pointer.record.switchId -cne $SwitchId -or $pointer.record.selectionDigest -cne $SelectionDigest -or $pointer.record.activationAllowed -isnot [bool] -or $pointer.record.activationAllowed) {throw 'Switch receipt or pointer binding mismatch.'}
  $wanted=if ($Next -cin @('prepared','rolled-back','manual-recovery-required')) {$Previous} else {$Candidate}
  if ($pointer.record.digest -cne $wanted) {throw 'Unexpected pointer for transition.'}
+ if (@(Get-ChildItem -LiteralPath $Control -Force | Where-Object {$_.Name -like 'runtime-switch-pending-*'}).Count) {throw 'Unresolved pending switch evidence.'}
  if ($ExpectedSequence -eq 0) {
   if ($ExpectedPhase -cne '' -or $ExpectedHash -cne '' -or (Test-Path -LiteralPath $journal)) {throw 'Initial switch already exists.'}
  } else {
   $inspection=Get-ArsSwitchInspection $Control
   $head=Read-ArsSwitchSnapshot $journal
-  if ($inspection.historyVerified -ne $true -or $inspection.phase -cne $ExpectedPhase -or $head.digest -cne $ExpectedHash -or $head.record.sequence -ne $ExpectedSequence -or $head.record.switchId -cne $SwitchId -or $head.record.selectionDigest -cne $SelectionDigest) {throw 'Stale switch journal.'}
+  if ($inspection.historyVerified -ne $true -or $inspection.state -cnotin @('switch-review-required','pointer-conflict') -or $inspection.phase -cne $ExpectedPhase -or $head.digest -cne $ExpectedHash -or $head.record.sequence -ne $ExpectedSequence -or $head.record.switchId -cne $SwitchId -or $head.record.selectionDigest -cne $SelectionDigest) {throw 'Stale switch journal.'}
  }
  $number=$ExpectedSequence+1
  $record=[ordered]@{schema=1;switchId=$SwitchId;previousDigest=$Previous;candidateDigest=$Candidate;phase=$Next;sequence=$number;previousJournalDigest=$ExpectedHash;selectionDigest=$SelectionDigest;activationAllowed=$false}
