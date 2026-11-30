@@ -113,7 +113,7 @@ test('continuous invoice adds top clearance while retaining the custom paper and
  const firstTitleY=pdf=>{
   for(const stream of pdf.toString('latin1').matchAll(/\bstream\r?\n([\s\S]*?)\r?\nendstream/g)){
    let instructions;try{instructions=inflateSync(Buffer.from(stream[1],'latin1')).toString('latin1');}catch{continue;}
-   for(const run of instructions.matchAll(/1 0 0 1 ([\d.]+) ([\d.]+) Tm\s*\[([^\]]*)\]\s*TJ/g)){
+   for(const run of instructions.matchAll(/1 0 0 1 ([\d.]+) ([\d.]+) Tm\s*(?:\/[^\r\n]+ Tf\s*)?\[([^\]]*)\]\s*TJ/g)){
     const label=Array.from(run[3].matchAll(/<([\da-f]+)>/gi),part=>Buffer.from(part[1],'hex').toString('latin1')).join('');
     if(label==='CUSTOMER INVOICE')return Number(run[2]);
    }
