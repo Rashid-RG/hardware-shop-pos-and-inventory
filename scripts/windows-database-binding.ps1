@@ -1,5 +1,5 @@
 # Register or verify a local database identity. Never activates a release or writes to PostgreSQL.
-param([switch]$Register)
+param([switch]$Register,[string]$Confirmation)
 $ErrorActionPreference='Stop'
 $state=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor'
 $control=Join-Path $state 'desktop-control'
@@ -42,7 +42,8 @@ try {
   }
   $first=Get-VerifiedIdentity
   Write-Host "Existing database: $($first.database); volume: $($first.volume); cluster: $($first.systemIdentifier)"
-  if ((Read-Host 'Type REGISTER DATABASE to retain this identity without activating any release') -cne 'REGISTER DATABASE') { return }
+  if (-not $Confirmation) {$Confirmation=Read-Host 'Type REGISTER DATABASE to retain this identity without activating any release'}
+  if ($Confirmation -cne 'REGISTER DATABASE') {throw 'Explicit database registration approval required.'}
   $current=Get-VerifiedIdentity
   Assert-SameIdentity $first $current
   $record=[ordered]@{schema=1;createdAt=[DateTime]::UtcNow.ToString('o');activationAllowed=$false}

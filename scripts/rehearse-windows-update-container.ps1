@@ -1,5 +1,5 @@
 # Offline PostgreSQL recovery rehearsal with optional candidate startup and historical row checks.
-param([Parameter(Mandatory=$true)][string]$RecoveryId,[switch]$CandidateStartup,[string]$DependencyImage,[switch]$PreviousVersion,[string]$PreviousDependencyImage,[string]$RepairFolder,[switch]$RepairConfirmed)
+param([Parameter(Mandatory=$true)][string]$RecoveryId,[switch]$CandidateStartup,[string]$DependencyImage,[switch]$PreviousVersion,[string]$PreviousDependencyImage,[string]$RepairFolder,[switch]$RepairConfirmed,[string]$Confirmation)
 $ErrorActionPreference='Stop'
 if ($PreviousVersion -and -not $CandidateStartup) { throw 'Previous-version rehearsal requires candidate startup.' }
 . (Join-Path $PSScriptRoot 'windows-prepared-fingerprint.ps1')
@@ -26,8 +26,8 @@ $receipt=Join-Path $folder $(if ($PreviousVersion) {'rollback-compatibility-rehe
 if ($RepairFolder) { $receipt=Join-Path $RepairFolder 'repair-restore-test.json' }
 if (Test-Path -LiteralPath $receipt) { throw 'Existing rehearsal evidence will not be overwritten.' }
 if (-not $RepairFolder) {
- $answer=Read-Host 'Type OFFLINE RESTORE to test this archive in a disposable disconnected PostgreSQL container'
- if ($answer -cne 'OFFLINE RESTORE') { return }
+ if (-not $Confirmation) {$Confirmation=Read-Host 'Type OFFLINE RESTORE to test this archive in a disposable disconnected PostgreSQL container'}
+ if ($Confirmation -cne 'OFFLINE RESTORE') { throw 'Explicit offline rehearsal approval required.' }
 }
 function Invoke-DockerChecked([string[]]$Arguments) {
   $result=& docker @Arguments

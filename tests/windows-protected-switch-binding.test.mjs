@@ -102,3 +102,14 @@ test('installed archive review prevents cancelling interrupted switch and shows 
  assert.match(read('show-windows-activation-review.ps1'),/\$progress.Style='Marquee'/);
  assert.match(read('rehearse-windows-switch-journal.ps1'),/Interrupted forward pointer accepted for cancellation/);
 });
+
+test('one-click update preparation retains independent safety checks and never starts live release',()=>{
+ const batch=readFileSync(new URL('../scripts/prepare-windows-update-batch.ps1',import.meta.url),'utf8');
+ for(const name of ['prepare-windows-runtime-storage.ps1','windows-database-binding.ps1','rehearse-windows-update-container.ps1','plan-windows-update-switch.ps1','prepare-windows-runtime-activation.ps1','prepare-windows-switch-intent.ps1'])assert.ok(batch.includes(name),name);
+ assert.match(batch,/PREPARE PROTECTED UPDATE/);
+ assert.match(batch,/COPY package.json package-lock.json/);
+ assert.match(batch,/-CandidateStartup -PreviousVersion/);
+ assert.match(batch,/ProtectedReview=\$true/);
+ assert.match(batch,/Assert-ArsInstalledLifecycleStopped/);
+ assert.doesNotMatch(batch,/Start-ArsInstalledLifecycle|Set-ArsAtomicSwitchPointer|docker compose/);
+});

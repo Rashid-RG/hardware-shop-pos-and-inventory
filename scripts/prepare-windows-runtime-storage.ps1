@@ -1,5 +1,5 @@
 # Prepare a verified copy of runtime files. No source deletion, junctions, or activation.
-param()
+param([string]$Confirmation)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'windows-prepared-fingerprint.ps1')
 $root=Split-Path -Parent $PSScriptRoot
@@ -53,7 +53,8 @@ try {
   $sourceBefore=Get-RuntimeInventory $root
   $target=Join-Path $state 'runtime-prepared'
   if (Test-Path -LiteralPath $target) { throw 'Runtime preparation already exists. Do not overwrite existing business files.' }
-  if ((Read-Host 'Type COPY RUNTIME to prepare a retained private copy of configuration, uploads and backups') -cne 'COPY RUNTIME') { return }
+  if (-not $Confirmation) {$Confirmation=Read-Host 'Type COPY RUNTIME to prepare a retained private copy of configuration, uploads and backups'}
+  if ($Confirmation -cne 'COPY RUNTIME') { throw 'Explicit runtime copy approval required.' }
   $pending=Join-Path $state ('.pending-runtime-'+[guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Path $pending | Out-Null
   # Restrict the new copy to the current Windows account and SYSTEM.

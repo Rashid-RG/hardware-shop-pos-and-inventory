@@ -8,7 +8,7 @@ $control=Join-Path $state 'desktop-control'
 $recovery=Join-Path $state 'update-recovery'
 $form=New-Object Windows.Forms.Form
 $form.Text='ARS Distributor | RS Nextward'
-$form.ClientSize=New-Object Drawing.Size(670,466)
+$form.ClientSize=New-Object Drawing.Size(670,510)
 $form.StartPosition='CenterScreen'
 $form.FormBorderStyle='FixedDialog'
 $form.MaximizeBox=$false
@@ -76,6 +76,10 @@ $progress.SetBounds(26,266,616,12)
 $progress.Visible=$false
 $form.Controls.Add($progress)
 $form.Add_FormClosing({param($sender,$e) if ($script:protectedReviewRunning -and $e.CloseReason -eq [Windows.Forms.CloseReason]::UserClosing) {$e.Cancel=$true}})
+$batch=New-Object Windows.Forms.Button
+$batch.Text='Prepare all update checks'
+$batch.SetBounds(26,452,310,38)
+$form.Controls.Add($batch)
 $close.Add_Click({$form.Close()})
 function Refresh-Choices {
  $select.Items.Clear()
@@ -94,6 +98,7 @@ function Refresh-Choices {
  if ($select.Items.Count -gt 0) { $select.SelectedIndex=0 }
 }
 function Update-Buttons {
+ $batch.Enabled=$false
  $incidentReview.Enabled=$false
  $authRecord.Enabled=$false
  $authVerify.Enabled=$false
@@ -123,6 +128,7 @@ function Update-Buttons {
  $intent.Enabled=($select.SelectedIndex -ge 0 -and $exists -and -not $hasIntent)
  $intentVerify.Enabled=($select.SelectedIndex -ge 0 -and $hasIntent)
  $intentCancel.Enabled=$intentVerify.Enabled
+ $batch.Enabled=$select.SelectedIndex -ge 0
 }
 function Invoke-Review([bool]$Verification) {
  $id=[string]$select.SelectedItem
@@ -161,15 +167,21 @@ function Invoke-Review([bool]$Verification) {
  }
 }
 # Keep native protected review responsive while the worker owns its mutex.
-$reviewJob=@{process=$null;out=$null;err=$null;watch=$null;id=$null}
+$reviewJob=@{process=$null;out=$null;err=$null;watch=$null;id=$null;batch=$false}
 $reviewTimer=New-Object Windows.Forms.Timer
 $reviewTimer.Interval=250
-function Start-ProtectedReview([string]$Id) {
+function Start-ProtectedReview([string]$Id,[bool]$All=$false) {
  if ($script:protectedReviewRunning) {return}
  $helper=Join-Path $PSScriptRoot 'prepare-windows-switch-intent.ps1'
  $psi=New-Object Diagnostics.ProcessStartInfo
  $psi.FileName=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
- $psi.Arguments='-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'+$helper+'" -RecoveryId '+$Id+' -Verify -ProtectedReview'
+ $reviewJob.batch=$All
+ if ($All) {
+  $helper=Join-Path $PSScriptRoot 'prepare-windows-update-batch.ps1'
+  $psi.Arguments='-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'+$helper+'" -RecoveryId '+$Id+' -Confirmation "PREPARE PROTECTED UPDATE"'
+ } else {
+  $psi.Arguments='-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'+$helper+'" -RecoveryId '+$Id+' -Verify -ProtectedReview'
+ }
  $psi.WorkingDirectory=Split-Path -Parent $PSScriptRoot
  $psi.UseShellExecute=$false
  $psi.CreateNoWindow=$true
@@ -187,7 +199,8 @@ function Start-ProtectedReview([string]$Id) {
 }
 $reviewTimer.Add_Tick({
  if (-not $script:protectedReviewRunning) {return}
- $status.Text='Checking database protection, release files and persistent update journal. Elapsed: '+$reviewJob.watch.Elapsed.ToString('hh\:mm\:ss')+'. Do not shut down the computer.'
+ $message=if ($reviewJob.batch) {'Preparing runtime, database and isolated compatibility checks. This can download dependencies.'} else {'Checking database protection, release files and persistent update journal.'}
+ $status.Text=$message+' Elapsed: '+$reviewJob.watch.Elapsed.ToString('hh\:mm\:ss')+'. Do not shut down the computer.'
  if (-not $reviewJob.process.HasExited -or ($reviewJob.out -and -not $reviewJob.out.IsCompleted) -or ($reviewJob.err -and -not $reviewJob.err.IsCompleted)) {return}
  $reviewTimer.Stop()
  try {
@@ -195,6 +208,13 @@ $reviewTimer.Add_Tick({
   $raw=$reviewJob.out.GetAwaiter().GetResult()
   $null=$reviewJob.err.GetAwaiter().GetResult()
   if ($reviewJob.process.ExitCode -ne 0) {throw 'Protected review failed.'}
+  if ($reviewJob.batch) {
+   $markers=@($raw -split '\r?\n'|Where-Object {$_ -cmatch '^ARS_PREPARATION_COMPLETE='})
+   if ($markers.Count -ne 1 -or $markers[0] -cne ('ARS_PREPARATION_COMPLETE='+$reviewJob.id)) {throw 'Missing preparation receipt.'}
+   $status.ForeColor=[Drawing.Color]::DarkGreen
+   $status.Text='All protected preparation checks completed. Live activation is still locked; maintenance remains active.'
+   return
+  }
   $data=$raw|ConvertFrom-Json
   if ($data.schema -ne 1 -or $data.intentMatched -ne $true -or $data.protectedReview.transaction.phase -cne 'prepared' -or $data.protectedReview.transaction.selectionDigest -cne $data.protectedReview.selectionDigest -or $data.protectedReview.maintenanceLocksObserved -ne $true -or $data.protectedReview.publicTableLocksObserved -ne $true) {throw 'Unexpected protected review.'}
   foreach ($flag in @('activationAllowed','startupAllowed','rollbackAllowed')) {
@@ -224,7 +244,7 @@ function Invoke-Intent([string]$Mode) {
   $answer=[Windows.Forms.MessageBox]::Show($message,'ARS Distributor',[Windows.Forms.MessageBoxButtons]::YesNo,[Windows.Forms.MessageBoxIcon]::Question,[Windows.Forms.MessageBoxDefaultButton]::Button2)
   if ($answer -ne [Windows.Forms.DialogResult]::Yes) { return }
  }
- foreach ($button in @($prepare,$verify,$intent,$intentVerify,$intentCancel,$incidentReview,$authRecord,$authVerify,$close,$select)) {$button.Enabled=$false}
+ foreach ($button in @($prepare,$verify,$intent,$intentVerify,$intentCancel,$incidentReview,$authRecord,$authVerify,$close,$select,$batch)) {$button.Enabled=$false}
  $status.Text='Verifying switch intent and retained update evidence...'
  $form.Refresh()
  if ($Mode -eq 'verify') {
@@ -314,7 +334,7 @@ function Invoke-AuthenticatedReview([string]$Mode) {
   $dialog.AcceptButton=$ok
   $dialog.CancelButton=$cancel
   if ($dialog.ShowDialog($form) -ne [Windows.Forms.DialogResult]::OK) {return}
-  foreach ($button in @($prepare,$verify,$intent,$intentVerify,$intentCancel,$incidentReview,$authRecord,$authVerify,$close,$select)) {$button.Enabled=$false}
+  foreach ($button in @($prepare,$verify,$intent,$intentVerify,$intentCancel,$incidentReview,$authRecord,$authVerify,$close,$select,$batch)) {$button.Enabled=$false}
   $status.Text='Checking administrator credentials and retained evidence...'
   $form.Refresh()
   $payload=@{recoveryId=$id;mode=$Mode;confirmation='REVIEW ACTIVATION INCIDENT';operator=@{email=$fields[0].Text;password=$fields[1].Text};reviewer=@{email=$fields[2].Text;password=$fields[3].Text}} | ConvertTo-Json -Depth 4 -Compress
@@ -358,7 +378,7 @@ $authVerify.Add_Click({Invoke-AuthenticatedReview 'verify'})
 $incidentReview.Add_Click({
  $id=[string]$select.SelectedItem
  if ($id -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-[a-f0-9]{32}$') {return}
- foreach ($button in @($prepare,$verify,$intent,$intentVerify,$intentCancel,$incidentReview,$authRecord,$authVerify,$close,$select)) {$button.Enabled=$false}
+ foreach ($button in @($prepare,$verify,$intent,$intentVerify,$intentCancel,$incidentReview,$authRecord,$authVerify,$close,$select,$batch)) {$button.Enabled=$false}
  $status.Text='Verifying incident evidence. No live changes will be made.'
  $form.Refresh()
  $message='Incident review blocked. Contact RS Nextward support. Evidence remains retained.'
@@ -378,6 +398,17 @@ $incidentReview.Add_Click({
   Update-Buttons
  }
  [void][Windows.Forms.MessageBox]::Show($message,'ARS Distributor',[Windows.Forms.MessageBoxButtons]::OK,$(if ($success) {[Windows.Forms.MessageBoxIcon]::Information} else {[Windows.Forms.MessageBoxIcon]::Warning}))
+})
+$batch.Add_Click({
+ $id=[string]$select.SelectedItem
+ if ($id -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-[a-f0-9]{32}$' -or $script:protectedReviewRunning) {return}
+ if ([Windows.Forms.MessageBox]::Show('Prepare and verify runtime files, register the existing database identity, build compatibility dependencies (internet may be required), restore only into a disconnected disposable database, and retain the update intent? Existing billing remains stopped. No live update or database restore will be performed.','ARS Distributors','YesNo','Question','Button2') -ne 'Yes') {return}
+ foreach ($button in @($prepare,$verify,$intent,$intentVerify,$intentCancel,$incidentReview,$authRecord,$authVerify,$close,$select,$batch)) {$button.Enabled=$false}
+ try {Start-ProtectedReview $id $true}
+ catch {
+  $status.Text='Preparation could not be started or monitored. Maintenance remains active.'
+  if ($script:protectedReviewRunning) {$reviewTimer.Start()} else {$select.Enabled=$true;$close.Enabled=$true;Update-Buttons}
+ }
 })
 $intent.Add_Click({Invoke-Intent 'retain'})
 $intentVerify.Add_Click({Invoke-Intent 'verify'})
