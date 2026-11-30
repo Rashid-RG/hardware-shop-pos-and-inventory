@@ -47,6 +47,8 @@ export async function receiveNativeStartupHandoff(client:Client,version:string):
    }catch(error){finish(error);}
   };
   process.on('message',receive);process.once('disconnect',disconnect);
-  if(!process.connected)disconnect();
+  if(!process.connected){disconnect();return;}
+  // The parent must wait until the child has connected and installed its IPC receiver.
+  process.send!({schema:1,type:'ready-for-challenge',pid:process.pid,version,digest},error=>{if(error)finish(error);});
  });
 }
