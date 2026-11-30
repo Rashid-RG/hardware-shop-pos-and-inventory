@@ -1,13 +1,12 @@
-import {rsNextwardLogoBuffer,rsNextwardPrintWidth} from './rsNextwardPrintLogo.ts';
+import {finishArsDocumentPages} from './arsDocumentPageFooter.ts';
 import PDFDocument from 'pdfkit';
 import { arsPrintLogoPath, isArsPrintBrand, arsDisplayName } from './arsPrintLogo.ts';
-import { invoiceFooter } from './invoiceFooter.ts';
 import type { CustomerCreditPayment } from '../types';
 
 const money=(n:number)=>'Rs. '+n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
 export function renderArsPaymentReceiptPdf(payment:CustomerCreditPayment,shopName:string,logo:Buffer|null,contact?:{address?:string;phone?:string;email?:string}):Promise<Buffer>{
   return new Promise((resolve,reject)=>{
-    const doc=new PDFDocument({size:'A4',margin:40,info:{Title:'Payment receipt '+payment.id,Author:arsDisplayName(shopName)}});
+    const doc=new PDFDocument({size:'A4',margins:{top:40,left:40,right:40,bottom:85},bufferPages:true,info:{Title:'Payment receipt '+payment.id,Author:arsDisplayName(shopName)}});
     const chunks:Buffer[]=[];
     doc.on('data',(chunk:Buffer)=>chunks.push(chunk));
     doc.on('error',reject);
@@ -41,9 +40,6 @@ export function renderArsPaymentReceiptPdf(payment:CustomerCreditPayment,shopNam
     rule();
     doc.font('Helvetica').fontSize(10).text('Received by: __________________     Customer: __________________',40,doc.y,{width}).moveDown(2);
     doc.text('Thank you for your payment.',40,doc.y,{width,align:'center'}).moveDown(0.5);
-    if(doc.y+42>doc.page.height-40)doc.addPage();
-    doc.font('Helvetica-Bold').fontSize(8).text(invoiceFooter.credit,40,doc.y,{width:width,align:'right'});
-    doc.image(rsNextwardLogoBuffer(),doc.page.width-40-rsNextwardPrintWidth,doc.y+4,{width:rsNextwardPrintWidth});
-    doc.end();
+    finishArsDocumentPages(doc,arsDisplayName(shopName));
   });
 }
