@@ -72,6 +72,7 @@ jobs:
           python3 scripts/mint/test-open.py
           python3 scripts/mint/test-desktop-window.py
           python3 scripts/mint/test-maintenance-center.py
+          python3 scripts/mint/test-maintenance-backup-precheck.py
           python3 scripts/mint/test-prepare-repair.py
           python3 scripts/mint/test-repair-backup-review.py
           python3 scripts/mint/test-repair-readiness.py
