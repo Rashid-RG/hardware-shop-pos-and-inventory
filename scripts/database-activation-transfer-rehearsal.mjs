@@ -1,13 +1,25 @@
 // Disposable activation rehearsal: hold the coordinator gate across both child writers.
 // No production connection or pointer mutation.
 import pg from 'pg';
-import {randomInt} from 'node:crypto';
+import {randomInt,createHash} from 'node:crypto';
+import {mkdtemp} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {prepareHandoffRecord} from './database-handoff-record.mjs';
+import {appendHandoffStage,recordHandoffClosure,inspectHandoffClosure} from './database-handoff-lifecycle.mjs';
 import {assertGateOwner,HANDOFF_CLASS} from './database-handoff-gate.mjs';
 import {rehearseChildWriter} from './database-handoff-child-writer.mjs';
-export async function rehearseActivationTransfer(connection,binding,{failCandidate=false}={}){
+export async function rehearseActivationTransfer(connection,binding,{failCandidate=false,retainJournal=false}={}){
  const url=new URL(connection);
  if(!['localhost','127.0.0.1'].includes(url.hostname)||url.pathname!=='/hardware_pos_ci'||!['postgres:','postgresql:'].includes(url.protocol)||url.search||url.hash)throw Error('Disposable CI database required.');
  if(!['releaseDigest','runtimeDigest','maintenanceDigest'].every(k=>typeof binding?.[k]==='string'&&/^[a-f0-9]{64}$/.test(binding[k])))throw Error('Verified fixture binding required.');
+ if(typeof retainJournal!=='boolean'||typeof failCandidate!=='boolean')throw Error('Invalid rehearsal options.');
+ // Only allocate a disposable journal, never accept an installed control path.
+ const journal=retainJournal?await mkdtemp(join(tmpdir(),'ars-activation-rehearsal-')):null;
+ if(journal)await prepareHandoffRecord(journal,binding,'PREPARE HANDOFF');
+ const stage=async(phase,evidence)=>{
+  if(journal)await appendHandoffStage(journal,phase,createHash('sha256').update(JSON.stringify({phase,binding,evidence})).digest('hex'),'RECORD REHEARSAL STAGE');
+ };
  const ids=new Set();while(ids.size<3)ids.add(randomInt(10,2147483647));
  const [gateId,writerId,fenceId]=ids;
  const options={connectionString:url.toString(),connectionTimeoutMillis:5000,query_timeout:5000,options:'-c default_transaction_read_only=on'};
@@ -48,10 +60,19 @@ export async function rehearseActivationTransfer(connection,binding,{failCandida
    }
    if(!registered)throw Error('Queued contender not registered.');
    await check();
+  await stage('verified',{gateObserved:true,queuedContenderObserved:true});
+  await check();
+  await assertWaiting();
   for(const purpose of ['candidate','rollback']){
    const result=await rehearseChildWriter(coordinator,url.toString(),{gateId,writerId,fenceId},{...binding,purpose},{failAfterAcquisition:failCandidate&&purpose==='candidate'});
    if(failCandidate&&purpose==='candidate'&&result.forcedFailureObserved!==true)throw Error('Candidate failure was not observed.');
    if(result.childHeldWriterAndFence!==true||result.authorizationVerified!==true||result.liveStartupAllowed!==false)throw Error('Fixture writer transfer failed.');
+   await check();
+   await assertWaiting();
+   if(purpose==='candidate'){
+    await stage('switch-rehearsed',result);
+    if(!failCandidate)await stage('candidate-verified',result);
+   }else await stage('rollback-rehearsed',result);
    await check();
    await assertWaiting();
    // Both child leases must have been released before the next phase.
@@ -75,6 +96,15 @@ export async function rehearseActivationTransfer(connection,binding,{failCandida
   if(!acquired||failed||lost)throw Error('Queued contender did not acquire after release.');
   await assertGateOwner(observer,waiting,{lockClass:HANDOFF_CLASS,lockId:gateId});
   }finally{await observer.end();if(queued)await queued;}
-  return {candidateWriterRehearsed:true,rollbackWriterRehearsed:true,...(failCandidate?{candidateFailureObserved:true}:{}),gateObservedAcrossTransitions:true,liveStartupAllowed:false,activationAllowed:false,continuousExclusionVerified:false};
+  if(journal){
+   await stage('completed-rehearsal',{gateObservedAcrossTransitions:true,contenderAcquiredAfterRelease:true});
+   await recordHandoffClosure(journal,'RECORD REHEARSAL CLOSURE');
+   if((await inspectHandoffClosure(journal)).state!=='closure-matched')throw Error('Rehearsal closure could not be verified.');
+  }
+  return {...(journal?{rehearsalJournal:journal,journalClosureVerified:true}:{}),candidateWriterRehearsed:true,rollbackWriterRehearsed:true,...(failCandidate?{candidateFailureObserved:true}:{}),gateObservedAcrossTransitions:true,liveStartupAllowed:false,activationAllowed:false,continuousExclusionVerified:false};
+ }catch(error){
+  // Keep interrupted evidence for inspection; never publish a success closure.
+  if(journal)throw new Error('Activation rehearsal incomplete; journal retained at '+journal,{cause:error});
+  throw error;
  }finally{await Promise.allSettled([rival.end(),coordinator.end()]);}
 }
