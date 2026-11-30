@@ -1,6 +1,7 @@
 # Retain a switch intent only. Never create an active pointer or start the POS.
-param([Parameter(Mandatory=$true)][string]$RecoveryId,[switch]$Verify,[switch]$Cancel,[string]$Confirmation)
+param([Parameter(Mandatory=$true)][string]$RecoveryId,[switch]$Verify,[switch]$Cancel,[string]$Confirmation,[switch]$ProtectedReview)
 $ErrorActionPreference='Stop'
+if ($ProtectedReview -and (-not $Verify -or $Cancel -or $Confirmation)) {throw 'Protected review requires verification only.'}
 . (Join-Path $PSScriptRoot 'windows-prepared-fingerprint.ps1')
 if ($RecoveryId -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-[a-f0-9]{32}$') {throw 'Invalid recovery identifier.'}
 $state=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor'
@@ -70,6 +71,21 @@ try {
   [IO.File]::Move($target,$archive)
   if ((Read-Record $archive).digest -cne $saved.digest) {throw 'Retained cancellation evidence differs.'}
   [ordered]@{schema=1;intentCancelled=$true;intentDigest=$saved.digest;maintenanceRetained=$true;activationAllowed=$false;startupAllowed=$false;rollbackAllowed=$false} | ConvertTo-Json
+  return
+ }
+ if ($ProtectedReview) {
+  $worker=Join-Path $PSScriptRoot 'windows-protected-switch-review.mjs'
+  $item=Get-Item -LiteralPath $worker -Force
+  if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'Invalid protected review worker.'}
+  $raw=@(& node $worker $RecoveryId $saved.digest)
+  if ($LASTEXITCODE -ne 0 -or $raw.Count -ne 1) {throw 'Protected database review failed.'}
+  $review=$raw[0] | ConvertFrom-Json
+  if ($review.schema -ne 1 -or $review.kind -cne 'windows-protected-switch-review' -or $review.intentDigest -cne $saved.digest -or $review.proposalDigest -cne $saved.data.binding.proposalDigest -or $review.maintenanceLocksObserved -ne $true -or $review.publicTableLocksObserved -ne $true) {throw 'Protected review result mismatch.'}
+  foreach ($flag in @('activationAllowed','startupAllowed','rollbackAllowed','continuousExclusionVerified')) {
+   if ($review.$flag -isnot [bool] -or $review.$flag) {throw 'Unexpected activation authorization.'}
+  }
+  if ((Read-Record $target).digest -cne $saved.digest) {throw 'Intent changed after protected review.'}
+  [ordered]@{schema=1;intentMatched=$true;switchId=$saved.data.switchId;intentDigest=$saved.digest;protectedReview=$review;activationAllowed=$false;startupAllowed=$false;rollbackAllowed=$false} | ConvertTo-Json -Depth 5
   return
  }
  [ordered]@{schema=1;intentMatched=$true;switchId=$saved.data.switchId;intentDigest=$saved.digest;activationAllowed=$false;startupAllowed=$false;rollbackAllowed=$false} | ConvertTo-Json
