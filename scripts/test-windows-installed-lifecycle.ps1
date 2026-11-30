@@ -71,6 +71,36 @@ try {
     if (-not $rejected) {throw "Unsafe cancellation accepted with $name"}
     [IO.File]::Delete($blocker)
   }
+  # Simulate power loss after cancellation removed the verified shutdown proof.
+  $archive=Join-Path $control ('cancelled-'+[guid]::NewGuid().ToString('N'))
+  [void][IO.Directory]::CreateDirectory($archive)
+  Copy-Item -LiteralPath $hold -Destination (Join-Path $archive 'maintenance.json')
+  $archivedProof=Join-Path $archive 'maintenance-shutdown.json'
+  Copy-Item -LiteralPath $done -Destination $archivedProof
+  $receipt=[ordered]@{schema=1;project=$project;holdDigest=$digest.Split(':')[0];proofDigest=$digest.Split(':')[1];activationApproved=$false;databaseRestored=$false;releaseSwitched=$false}
+  [IO.File]::WriteAllText((Join-Path $archive 'cancellation.json'),($receipt|ConvertTo-Json))
+  [IO.File]::Delete($done)
+  $review=Get-ArsCancellationProofRecovery $binding
+  if ($review.digest -cne $digest) {throw 'Interrupted cancellation review mismatch.'}
+  $rejected=$false
+  try {$null=Restore-ArsCancellationProof $binding $review 'WRONG'} catch {$rejected=$true}
+  if (-not $rejected -or (Test-Path -LiteralPath $done)) {throw 'Proof restored without consent.'}
+  $rejected=$false
+  [IO.File]::WriteAllText((Join-Path $control 'handoff-pending.json'),'{}')
+  try {$null=Restore-ArsCancellationProof $binding $review 'RESTORE SHUTDOWN PROOF'} catch {$rejected=$true}
+  if (-not $rejected -or (Test-Path -LiteralPath $done)) {throw 'Proof restored despite handoff evidence.'}
+  [IO.File]::Delete((Join-Path $control 'handoff-pending.json'))
+  $originalProof=[IO.File]::ReadAllBytes($archivedProof)
+  [IO.File]::AppendAllText($archivedProof,' ')
+  $rejected=$false
+  try {$null=Restore-ArsCancellationProof $binding $review 'RESTORE SHUTDOWN PROOF'} catch {$rejected=$true}
+  if (-not $rejected -or (Test-Path -LiteralPath $done)) {throw 'Changed archived proof accepted.'}
+  [IO.File]::WriteAllBytes($archivedProof,$originalProof)
+  if ((Restore-ArsCancellationProof $binding $review 'RESTORE SHUTDOWN PROOF') -ne $true) {throw 'Proof recovery failed.'}
+  if ((Assert-ArsPreActivationCancellation $binding) -cne $digest -or -not (Test-Path -LiteralPath $hold) -or -not (Test-Path -LiteralPath $archivedProof)) {throw 'Recovery changed hold or archive.'}
+  $rejected=$false
+  try {Assert-ArsInstalledLifecycleStart $binding} catch {if ($_.Exception.Message -like '*Retained evidence*') {$rejected=$true}}
+  if (-not $rejected) {throw 'Recovered proof authorized startup.'}
   [IO.File]::WriteAllText((Join-Path $control 'instance.json'),'{}')
   $rejected=$false
   try {$null=Assert-ArsInstalledLifecycleStopped $binding} catch {if ($_.Exception.Message -like '*Instance evidence*') {$rejected=$true}}
