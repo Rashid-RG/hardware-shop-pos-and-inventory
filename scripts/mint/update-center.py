@@ -450,6 +450,12 @@ def offline_release_center(project):
             phase=data.get("phase")
             if phase in ("backup-verified","switched","offline-rollback-pending"):
                 actions=["Return to previous release"]
+                if (os.path.lexists(STATE/"update-tools/trusted-switch-recovery.py") and
+                    (tool_project.is_relative_to(STATE/"staged-releases") or
+                     os.path.lexists(STATE/"update-tools/initial-release") or
+                     any(os.path.lexists(tool_project/name) for name in
+                         (".ars-release-manifest.json",".ars-release-manifest.sig",".ars-release.tar.gz")))):
+                    actions.insert(0,"Recover previous release and finalize")
             elif phase=="offline-rolled-back":
                 actions=["Finalize offline rollback"]
             else:
@@ -472,6 +478,9 @@ def offline_release_center(project):
             return
         args=[str(folder),"--confirmation","SELECT OFFLINE RELEASE"]
         message="Select the verified candidate? Billing stays stopped. The previous release is retained."
+    elif action=="Recover previous release and finalize":
+        args=["--combined-recovery","--confirmation","RECOVER PREVIOUS RELEASE"]
+        message="Return to the previous software version and archive rollback evidence in one operation? Billing stays stopped. No database restoration or startup will occur."
     elif action=="Return to previous release":
         args=["--rollback-offline","--confirmation","ROLL BACK OFFLINE RELEASE"]
         message="Return to the previous software version? No database restoration or startup will occur."
@@ -507,10 +516,12 @@ def offline_release_center(project):
                 resume_interrupted_selection()
         elif trusted:
             try:
-                command=trusted_switch_command("rollback" if action=="Return to previous release" else "finalize")
+                command=trusted_switch_command("rollback-finalize" if action=="Recover previous release and finalize" else "rollback" if action=="Return to previous release" else "finalize")
                 execute_command(STATE,command+args[1:])
             except (OSError,ValueError):
                 notice("Installed recovery verification is unavailable. Maintenance remains active.",True)
+        elif action=="Recover previous release and finalize":
+            notice("Installed trusted recovery is required. Maintenance remains active.",True)
         else:
             execute(tool_project,"select-offline-release.py",*args)
         # Exit this center so subsequent operations re-resolve the active project.
