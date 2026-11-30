@@ -34,7 +34,8 @@ async function readRegular(path) {
   finally { await file.close(); }
 }
 
-async function verifyFile(path) {
+async function verifyFile(path, signal) {
+  signal?.throwIfAborted();
   const record = (await readRegular(path + '.sha256')).trim();
   const [checksum, ...name] = record.split(/\s+/);
   if (name.length && name.join(' ') !== basename(path)) {
@@ -44,19 +45,24 @@ async function verifyFile(path) {
   const hash = createHash('sha256');
   const file = await openRegular(path);
   try {
-    for await (const chunk of file.createReadStream({autoClose:false})) hash.update(chunk);
+    for await (const chunk of file.createReadStream({autoClose:false})) {
+      signal?.throwIfAborted();
+      hash.update(chunk);
+    }
+    signal?.throwIfAborted();
   } finally { await file.close(); }
   const digest = hash.digest('hex');
   if (digest !== checksum.toLowerCase()) throw new Error('Checksum mismatch for ' + basename(path));
   return digest;
 }
 
-export async function verifyBackup(path) {
+export async function verifyBackup(path, {signal} = {}) {
+  signal?.throwIfAborted();
   if (!path.toLowerCase().endsWith('.dump')) throw new Error('Choose a PostgreSQL .dump file.');
-  const digest = await verifyFile(path);
+  const digest = await verifyFile(path, signal);
   if (basename(path).includes('-v2-')) {
     const manifestPath = path.slice(0, -5) + '.manifest.json';
-    await verifyFile(manifestPath);
+    await verifyFile(manifestPath, signal);
     const manifest = JSON.parse(await readRegular(manifestPath));
     if (manifest.version !== 1 || manifest.archive !== basename(path) || manifest.dumpSha256 !== digest ||
         !manifest.tables || Array.isArray(manifest.tables) || typeof manifest.tables !== 'object') {
@@ -66,7 +72,7 @@ export async function verifyBackup(path) {
   const zip = path.slice(0, -5) + '-uploads.zip';
   const withAssets = /-with-uploads\.dump$/i.test(path);
   if (withAssets || await exists(zip) || await exists(zip + '.sha256')) {
-    await verifyFile(zip);
+    await verifyFile(zip, signal);
     return 'Database and uploaded-file checksums match.';
   }
   return /-database-only\.dump$/i.test(path)
