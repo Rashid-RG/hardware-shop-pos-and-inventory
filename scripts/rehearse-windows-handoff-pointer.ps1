@@ -1,7 +1,7 @@
 # Native Windows CI only. Operates on a disposable receipt-bound transaction.
 param([Parameter(Mandatory=$true)][string]$Control,[Parameter(Mandatory=$true)][string]$Stage)
 $ErrorActionPreference='Stop'
-if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:DATABASE_URL -cne 'postgresql://postgres@127.0.0.1:55432/hardware_pos_ci') {throw 'Disposable native CI required.'}
+if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or ($env:DATABASE_URL -cne 'postgresql://postgres@127.0.0.1:55432/hardware_pos_ci' -and $env:DATABASE_URL -cne 'postgresql://restore_admin@127.0.0.1:55433/ars_native_ci')) {throw 'Disposable native CI required.'}
 . (Join-Path $PSScriptRoot 'windows-atomic-switch.ps1')
 $Control=[IO.Path]::GetFullPath($Control)
 $parent=[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')
