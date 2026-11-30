@@ -10,6 +10,7 @@ import sys
 import socket
 import re
 from switch_journal import sync_dir
+from signed_release_source import verify_publisher_source
 
 STATE=Path.home()/".local/share/ars-hardware"
 UNIT="ars-hardware.service"
@@ -44,6 +45,22 @@ def check_database_clients(project, env_file=None, *, compose_file=None):
     if result.stdout.strip()!="0":
         raise RuntimeError("Other PostgreSQL clients detected. Close external database tools before maintenance. No connections were terminated.")
 
+def verify_update_candidate(project, version):
+    stable = re.compile(r"(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})")
+    installed = json.loads((project/"package.json").read_text())["version"]
+    if not isinstance(installed, str) or not all(stable.fullmatch(v) for v in (installed, version)):
+        raise ValueError("A newer stable release is required.")
+    if tuple(map(int, version.split("."))) <= tuple(map(int, installed.split("."))):
+        raise ValueError("A newer stable release is required.")
+    staged = STATE/"staged-releases"/version
+    build = staged/"dist/server.cjs"
+    if not build.is_file() or build.resolve(strict=True) != build:
+        raise ValueError("Prepared release build unavailable.")
+    verified = verify_publisher_source(staged, STATE/"release-signing-public.pem")
+    if verified["version"] != version:
+        raise ValueError("Prepared release version mismatch.")
+    return verified
+
 def prepare(version,confirmation):
     if os.geteuid()==0 or confirmation!="STOP POS FOR BACKUP":
         raise ValueError("Explicit desktop-user maintenance approval required.")
@@ -61,6 +78,9 @@ def prepare(version,confirmation):
     # Separate maintenance lock: the backup preparation script takes update.lock.
     with (STATE/"maintenance.lock").open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        # Reject invalid releases before creating a maintenance hold or stopping billing.
+        # The protected backup helper verifies the source again under its writer fence.
+        verify_update_candidate(project, version)
         with hold.open("x") as stream:
             json.dump({"purpose":"pre-update backup","previousProject":str(project),"version":version,"createdAt":datetime.datetime.now(datetime.timezone.utc).isoformat()},stream)
             stream.flush()
