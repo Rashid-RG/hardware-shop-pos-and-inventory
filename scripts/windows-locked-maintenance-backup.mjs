@@ -1,6 +1,7 @@
 // Windows final archive wrapper: holds the application lease and table SHARE locks
 // while the fixed local backup script executes. Never starts a POS or switches a database.
 import pg from 'pg';
+import {normalizeMaintenanceClusterIdentity,assertMaintenanceClusterMatch,readProtectedMaintenanceClusterIdentity} from './maintenance-cluster-identity.mjs';
 import {withMaintenanceSession} from './database-maintenance-session.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
 import {resolveWindowsMaintenanceDatabase} from './windows-maintenance-database-config.mjs';
@@ -14,7 +15,8 @@ import {fileURLToPath} from 'node:url';
 const root=realpathSync(fileURLToPath(new URL('../',import.meta.url)));
 async function main(){
  const uninstall=process.argv[3]==='--uninstall-manifest';
- if(process.platform!=='win32'||process.argv.length!==(uninstall?4:3)||process.env.ARS_RUNTIME_ROOT!==undefined) throw Error('Unsupported maintenance runtime.');
+ const bound=process.argv[3]==='--expected-cluster';
+ if(process.platform!=='win32'||process.argv.length!==(uninstall?4:bound?7:3)||process.env.ARS_RUNTIME_ROOT!==undefined) throw Error('Unsupported maintenance runtime.');
  const destination=realpathSync(process.argv[2]);
  const evidence=()=>{
   if(!process.env.LOCALAPPDATA)throw Error('Local application state unavailable.');
@@ -34,6 +36,7 @@ async function main(){
  };
  const shutdown=uninstall?evidence():null;
  const config=resolveWindowsMaintenanceDatabase(dotenv.parse(readFileSync(join(root,'.env.local'))));
+ const expected=bound?normalizeMaintenanceClusterIdentity({database:process.argv[4],system_identifier:process.argv[5],database_oid:process.argv[6]},config.database):null;
  const client=new pg.Client(config.connection);
  const interrupted=new AbortController();
  const interrupt=()=>interrupted.abort();
@@ -48,11 +51,13 @@ async function main(){
    };
    const scope=Object.freeze({owner:fence.owner,signal,assertActive});
    await assertActive();
+   if(expected)assertMaintenanceClusterMatch(expected,await readProtectedMaintenanceClusterIdentity(client,scope));
    const before=uninstall?await fingerprintPublicTables(client):null;
    if(uninstall&&JSON.stringify(evidence())!==JSON.stringify(shutdown))throw Error('Shutdown evidence changed before protected backup.');
    await assertActive();
    const result=await runVerifiedInstalledWindowsBackup(client,scope,{root,destination});
    await assertActive();
+   if(expected)assertMaintenanceClusterMatch(expected,await readProtectedMaintenanceClusterIdentity(client,scope));
    if(uninstall){
     assertFingerprintMatch(before,await fingerprintPublicTables(client));
     if(JSON.stringify(evidence())!==JSON.stringify(shutdown))throw Error('Shutdown evidence changed during protected backup.');
