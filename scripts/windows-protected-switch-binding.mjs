@@ -30,8 +30,9 @@ export function readProtectedSwitchBinding(root,state,recoveryId,expectedIntent)
   if(!digest(snapshot.evidence?.[key])||hash(raw)!==snapshot.evidence[key])throw Error('Activation proposal evidence changed.');
   evidence[key]=raw;
  }
- const meta=parse(evidence.recovery),registered=parse(evidence.binding);
+ const meta=parse(evidence.recovery),registered=parse(evidence.binding),rollback=parse(evidence.rollback);
  if(meta.schema!==1||meta.previousProject?.toLowerCase()!==root.toLowerCase()||meta.version!==snapshot.candidateVersion||!recoveryId.startsWith(meta.version+'-')||meta.preparedDigest!==b.candidateDigest||meta.maintenanceDigest!==snapshot.evidence.maintenance+':'+snapshot.evidence.shutdown||b.maintenanceDigest!==snapshot.evidence.maintenance||meta.activationApproved!==false||!digest(meta.protectedReceiptSha256)||!digest(meta.archiveSha256))throw Error('Final recovery evidence changed.');
+ if(typeof b.previousBuildDigest!=='string'||!/^[a-f0-9]{64}$/.test(b.previousBuildDigest)||rollback.previousBuildDigest!==b.previousBuildDigest||typeof b.candidateDigest!=='string'||!/^[a-f0-9]{64}$/.test(b.candidateDigest))throw Error('Release selection digest mismatch.');
  const receiptRaw=readBoundFile(join(folder,'protected-final-backup.json'),8192),receipt=parse(receiptRaw);
  if(hash(receiptRaw)!==meta.protectedReceiptSha256||receipt.schema!==1||receipt.kind!=='windows-protected-final-backup'||receipt.backupSetVerified!==true||receipt.locksObserved!==true||!flagsFalse(receipt,['activationAllowed','continuousExclusionVerified'])||receipt.maintenanceDigest!==meta.maintenanceDigest||receipt.archive!==meta.archive||receipt.archiveSha256?.toUpperCase()!==meta.archiveSha256||!digest(receipt.configDigest))throw Error('Protected backup receipt changed.');
  const expected=normalizeMaintenanceClusterIdentity({database:meta.database,system_identifier:meta.systemIdentifier,database_oid:meta.databaseOid},meta.database);
@@ -40,5 +41,5 @@ export function readProtectedSwitchBinding(root,state,recoveryId,expectedIntent)
  }
  if(registered.schema!==1||registered.activationAllowed!==false)throw Error('Invalid registered database binding.');
  const binding=readFinalBackupBinding(root,control,meta.maintenanceDigest,receipt.configDigest);
- return Object.freeze({intentDigest:expectedIntent,proposalDigest:b.proposalDigest,receiptDigest:meta.protectedReceiptSha256,maintenanceDigest:binding.maintenanceDigest,configDigest:binding.configDigest,configRaw:binding.configRaw,expected});
+ return Object.freeze({switchId:intent.switchId,candidateVersion:meta.version,candidateDigest:b.candidateDigest,previousBuildDigest:b.previousBuildDigest,intentDigest:expectedIntent,proposalDigest:b.proposalDigest,receiptDigest:meta.protectedReceiptSha256,maintenanceDigest:binding.maintenanceDigest,configDigest:binding.configDigest,configRaw:binding.configRaw,expected});
 }
