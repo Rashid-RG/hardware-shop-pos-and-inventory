@@ -23,6 +23,8 @@ try {
    Set-ArsAtomicSwitchPointer $Control $r.previousDigest $r.candidateDigest $head.digest
   } elseif ($before.interruptionBoundary -cne 'forward-pointer-replaced' -or $before.state -cne 'pointer-conflict') {throw 'Unrecognized forward interruption.'}
   $null=Add-ArsAtomicSwitchPhase $Control $r.switchId $r.previousDigest $r.candidateDigest $r.selectionDigest $phase $r.sequence $head.digest 'switched'
+ } elseif ($Stage -ceq 'candidate-completed' -and $phase -ceq 'switched' -and $before.interruptionBoundary -ceq 'none' -and $before.state -ceq 'switch-review-required') {
+  $null=Add-ArsAtomicSwitchPhase $Control $r.switchId $r.previousDigest $r.candidateDigest $r.selectionDigest $phase $r.sequence $head.digest 'completed'
  } elseif ($Stage -ceq 'candidate-returned' -and $phase -ceq 'switched') {
   $null=Add-ArsAtomicSwitchPhase $Control $r.switchId $r.previousDigest $r.candidateDigest $r.selectionDigest $phase $r.sequence $head.digest 'rollback-required'
  } elseif ($Stage -ceq 'rollback-selected' -and $phase -ceq 'rollback-required') {

@@ -181,7 +181,8 @@ test('native protected candidate is readiness-only and never starts scheduled bu
  assert.match(handoff,/catch\{process.exit\(1\);\}/);
  assert.match(handoff,/watchdog.unref\(\)/);
  const native=readFileSync(new URL('../scripts/windows-native-startup-gate-probe.mjs',import.meta.url),'utf8');
- assert.match(native,/for\(const failure of \['ipc-disconnect','database-gate-loss','candidate-readiness-mismatch'\]\)/);
+ assert.match(native,/const existingFailureScenarios=\['ipc-disconnect','database-gate-loss','candidate-readiness-mismatch'\]/);
+ assert.match(native,/for\(const failure of \[\.\.\.existingFailureScenarios,'candidate-success'\]\)/);
  assert.match(native,/assert.equal\(response.status,503\)/);
  assert.match(native,/Coordinator reacquires transaction fence/);
 });
@@ -198,4 +199,18 @@ test('native rollback probe preserves historical rows, recognizes an interrupted
  assert.match(helper,/forward-pointer-replaced/);
  assert.match(smoke,/\$historicalBeforeUpdate=Get-HistoricalRows/);
  assert.match(smoke,/\$historical -cne \$historicalBeforeUpdate/);
+});
+
+test('native successful switch verifies operational candidate before durable completion',()=>{
+ const native=readFileSync(new URL('../scripts/windows-native-startup-gate-probe.mjs',import.meta.url),'utf8');
+ const helper=readFileSync(new URL('../scripts/rehearse-windows-handoff-pointer.ps1',import.meta.url),'utf8');
+ const success=native.slice(native.indexOf('if(success){'));
+ assert.match(success,/spawn\(process.execPath,\[candidateFile\]/);
+ assert.match(success,/await waitForInstalledRelease\(version,candidate.pid/);
+ assert.match(success,/Operational candidate retains writer lease/);
+ assert.match(success,/nativeStage\('candidate-completed','completed',candidateDigest\)/);
+ assert.match(success,/completed.sequence,3/);
+ assert.match(success,/runtime-previous.json/);
+ assert.ok(success.indexOf('await waitForInstalledRelease')<success.indexOf("nativeStage('candidate-completed'"));
+ assert.match(helper,/candidate-completed/);
 });

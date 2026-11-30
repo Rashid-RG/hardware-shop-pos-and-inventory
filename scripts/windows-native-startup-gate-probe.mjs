@@ -58,7 +58,8 @@ try{
 
  // Second scenario: actual compiled POS receives its private startup grant
  // while a separate PostgreSQL session continuously owns the transition gate.
-for(const failure of ['ipc-disconnect','database-gate-loss','candidate-readiness-mismatch']){
+const existingFailureScenarios=['ipc-disconnect','database-gate-loss','candidate-readiness-mismatch'];
+for(const failure of [...existingFailureScenarios,'candidate-success']){
 trace('protected handoff test started: '+failure);
 const coordinator=new pg.Client({connectionString,query_timeout:5000});
 const contender=new pg.Client({connectionString,query_timeout:5000});
@@ -74,9 +75,11 @@ try{
  const previousBytes=await readFile(previousFile);
  const old=createHash('sha256').update(previousBytes).digest('hex');
  const rollback=failure==='candidate-readiness-mismatch';
+ const success=failure==='candidate-success';
+ const switching=rollback||success;
  let candidateDigest=old;
  let receiptRaw;
- if(rollback){
+ if(switching){
   assert.equal(process.env.GITHUB_ACTIONS,'true');
   assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
   assert.ok(process.env.RUNNER_TEMP);
@@ -109,7 +112,7 @@ try{
   await writeFile(join(transactionRoot,'runtime-switch-journal.json'),JSON.stringify({schema:1,switchId:id,previousDigest:old,candidateDigest,phase:'prepared',sequence:1,previousJournalDigest:'',selectionDigest,activationAllowed:false}),{flag:'wx'});
  }
  const runtimeInventory=async()=>{
-  if(!rollback)return null;
+  if(!switching)return null;
   const members=['.env.local','uploads/products/native-preserved.txt','backups/native-preserved.txt'];
   return Promise.all(members.map(async member=>createHash('sha256').update(await readFile(join(runtimeRoot,member))).digest('hex')));
  };
@@ -153,9 +156,9 @@ try{
   assert.equal(JSON.parse(await readFile(join(transactionRoot,'runtime-active.json'),'utf8')).digest,expectedDigest);
  };
  for(const purpose of rollback?['candidate','rollback']:['candidate']){
- const executable=rollback&&purpose==='candidate'?candidateFile:previousFile;
+ const executable=switching&&purpose==='candidate'?candidateFile:previousFile;
  const digest=createHash('sha256').update(await readFile(executable)).digest('hex');
- if(rollback){
+ if(switching){
   if(purpose==='candidate'){
    // Simulate termination after replacing the pointer but before advancing
    // the journal; a separate native invocation must recover that boundary.
@@ -165,7 +168,7 @@ try{
  }
  assert.equal(digest,purpose==='candidate'?candidateDigest:old);
  const token=randomBytes(32).toString('hex');
- candidate=fork(executable,[],{cwd:rollback&&purpose==='candidate'?releaseRoot:process.cwd(),execArgv:[],env:{...process.env,...(rollback?{ARS_RUNTIME_ROOT:runtimeRoot}:{}),ARS_CI_PROTECTED_STARTUP:'1'},stdio:['ignore','ignore','pipe','ipc'],windowsHide:true});
+ candidate=fork(executable,[],{cwd:switching&&purpose==='candidate'?releaseRoot:process.cwd(),execArgv:[],env:{...process.env,...(switching?{ARS_RUNTIME_ROOT:runtimeRoot}:{}),ARS_CI_PROTECTED_STARTUP:'1'},stdio:['ignore','ignore','pipe','ipc'],windowsHide:true});
  let errorText='';candidate.stderr.on('data',b=>{errorText=(errorText+b.toString()).slice(-8000);});
  candidate.on('error',()=>{});
  exit=observeExit(candidate);exit.catch(()=>{});
@@ -231,12 +234,53 @@ try{
  }
  assert.equal(acquired,true,'Coordinator can reacquire writer after child stops');
  assert.equal((await coordinator.query('SELECT pg_try_advisory_lock(1642958133,3) AS acquired')).rows[0].acquired,true,'Coordinator reacquires transaction fence');
- if(rollback){
+ if(switching){
   assert.deepEqual(await runtimeInventory(),beforeRuntime,'External configuration, uploads and backup must survive release startup');
   assert.deepEqual(await readdir(join(runtimeRoot,'backups')),['native-preserved.txt']);
-  await nativeStage(purpose+'-returned',purpose==='candidate'?'rollback-required':'rolled-back',digest);
+  if(!success)await nativeStage(purpose+'-returned',purpose==='candidate'?'rollback-required':'rolled-back',digest);
  }
  console.log('Actual compiled POS verified readiness, blocked business requests and stopped after '+failure+' ('+purpose+'); coordinator recovered writer and fence.');
+ }
+ if(success){
+  // The readiness-only candidate has exited. Both transition and writer
+  // protection are held by the coordinator. Start the selected candidate
+  // in its own directory only after the ordinary startup gate is available.
+  // This fixture never changes a real installation's maintenance evidence.
+  await assertCoordinatorProtection('before selected candidate operational startup');
+  for(const id of [3,1,2])assert.equal((await coordinator.query('SELECT pg_advisory_unlock(1642958133,$1::integer) AS released',[id])).rows[0].released,true);
+  candidate=spawn(process.execPath,[candidateFile],{cwd:releaseRoot,env:{...process.env,ARS_RUNTIME_ROOT:runtimeRoot},stdio:['ignore','ignore','pipe'],windowsHide:true});
+  let candidateError='';
+  candidate.stderr.on('data',b=>{candidateError=(candidateError+b.toString()).slice(-8000);});
+  candidate.on('error',()=>{});
+  exit=observeExit(candidate);exit.catch(()=>{});
+  await waitForInstalledRelease(version,candidate.pid,{port:30123,timeoutMs:90000,assertActive:async()=>{
+   assert.equal(candidate.exitCode,null,candidateError);assert.equal(candidate.signalCode,null,candidateError);
+  }});
+  const asset=await fetch('http://127.0.0.1:30123/uploads/products/native-preserved.txt',{redirect:'error',signal:AbortSignal.timeout(5000)});
+  assert.equal(asset.status,200);assert.equal(await asset.text(),'historical upload');
+  assert.deepEqual(await runtimeInventory(),beforeRuntime);
+  assert.equal((await contender.query('SELECT pg_try_advisory_lock(1642958133,1) AS acquired')).rows[0].acquired,false,'Operational candidate retains writer lease');
+  // Commit the successful fixture journal only after ordinary readiness and
+  // historical data access have passed. Reacquire every lease first.
+  candidate.kill();
+  await boundedExit(candidate,exit);
+  for(const id of [2,1,3]){
+   let acquired=false;
+   for(let i=0;i<100&&!acquired;i++){
+    acquired=(await coordinator.query('SELECT pg_try_advisory_lock(1642958133,$1::integer) AS acquired',[id])).rows[0].acquired;
+    if(!acquired)await delay(25);
+   }
+   assert.equal(acquired,true,'Coordinator reacquires protection after operational candidate verification');
+  }
+  await nativeStage('candidate-completed','completed',candidateDigest);
+  const completed=JSON.parse(await readFile(join(transactionRoot,'runtime-switch-journal.json'),'utf8'));
+  assert.equal(completed.phase,'completed');assert.equal(completed.sequence,3);
+  assert.equal(JSON.parse(await readFile(join(transactionRoot,'runtime-active.json'),'utf8')).digest,candidateDigest);
+  assert.equal(JSON.parse(await readFile(join(transactionRoot,'runtime-previous.json'),'utf8')).digest,old);
+  assert.equal(await readFile(join(transactionRoot,'release-selection.json'),'utf8'),receiptRaw);
+  assert.deepEqual(await runtimeInventory(),beforeRuntime);
+  assert.equal(createHash('sha256').update(await readFile(previousFile)).digest('hex'),old);
+  trace('Selected candidate reached ordinary operational readiness; durable completed journal and historical data verified.');
  }
  if(rollback){
   const final=JSON.parse(await readFile(join(transactionRoot,'runtime-switch-journal.json'),'utf8'));
