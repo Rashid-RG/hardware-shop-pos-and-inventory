@@ -1,3 +1,6 @@
+import {initOutstandingReports,outstandingSchedule,setOutstandingSchedule,readOutstandingSnapshot,runOutstandingSchedules} from './backend/outstandingReports';
+import {initCollectionAssignments} from './backend/collectionAssignments';
+import {initFifoCollections} from './backend/fifoCollections';
 import {postFifoCollection} from './backend/fifoCollections';
 import {assignCollection,collectionAssignments} from './backend/collectionAssignments';
 import {readOverdueCreditPolicy,setOverdueCreditPolicy} from './backend/receivableAging';
@@ -6396,6 +6399,19 @@ app.get('/api/representative/me',requireRole(['Cashier']),async(req,res)=>{
     res.setHeader('Cache-Control','no-store');return res.json({...identity,balance:account.balance});
   }catch(error){console.error('Representative identity read failed',error);return res.status(500).json({error:'Unable to load your cash account.'});}
 });
+app.get('/api/outstanding-report-schedule',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
+ const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'Report schedule access denied.'});
+ try{res.setHeader('Cache-Control','no-store');return res.json(await outstandingSchedule(pool,scope.shopId));}catch(e){console.error('Schedule read failed',e);return res.status(503).json({error:'Report schedule unavailable.'});}
+});
+app.post('/api/outstanding-report-schedule',requireRole(['Super Admin']),async(req,res)=>{
+ const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'Report schedule access denied.'});
+ if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
+ try{return res.json(await setOutstandingSchedule(pool,scope.shopId,scope.recordedBy,req.body));}catch(e){if(e instanceof Error&&e.message==='Invalid report schedule.')return res.status(400).json({error:e.message});console.error('Schedule update failed',e);return res.status(503).json({error:'Report schedule change not confirmed.'});}
+});
+app.get('/api/outstanding-report-schedule/:day',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
+ const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'Report access denied.'});
+ try{const data=await readOutstandingSnapshot(pool,scope.shopId,req.params.day);if(!data)return res.status(404).json({error:'Saved report not found.'});res.setHeader('Cache-Control','no-store');return res.json(data);}catch(e){if(e instanceof Error&&e.message==='Invalid report day.')return res.status(400).json({error:e.message});return res.status(503).json({error:'Saved report unavailable.'});}
+});
 app.post('/api/fifo-collections',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
  const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'FIFO collection access denied.'});
  if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
@@ -8606,6 +8622,9 @@ async function startServer() {
   await initHistoricalReceivables(pool);
   await initHistoricalPayables(pool);
   await initPayableAging(pool);
+  await initCollectionAssignments(pool);
+  await initFifoCollections(pool);
+  await initOutstandingReports(pool);
   await initPositionRegisters(pool);
   await initGeneralLedger(pool);
   await initSharedStockSchema(pool);
@@ -8650,10 +8669,16 @@ async function startServer() {
     }
   }
 
+  let reportWork:Promise<void>|null=null;
+  const reportTick=()=>{if(shutdownRequested||!databaseWriteHealthy||reportWork)return;reportWork=runOutstandingSchedules(pool).catch(e=>console.error('Outstanding schedule failed',e)).finally(()=>{reportWork=null;});};
+  const outstandingReportTimer=setInterval(reportTick,60000);
+  outstandingReportTimer.unref();
+  reportTick();
   const shutdown = (signal: string) => {
     if (shutdownRequested) return;
     shutdownRequested = true;
     desktopUpdateMonitor?.stop();
+    clearInterval(outstandingReportTimer);
     console.log(`${signal} received. Rejecting new requests and closing application listener.`);
     // A slow request is not permission to terminate the process during business operations.
     const warning = setTimeout(() => {
@@ -8668,6 +8693,7 @@ async function startServer() {
       }
       try {
         await writeQueue;
+        await reportWork;
         if (interruptedWriteRequiresReview) {
           // Keep the writer lease and pool alive; a closed socket is not proof
           // that the transaction settled. No successful maintenance handoff.

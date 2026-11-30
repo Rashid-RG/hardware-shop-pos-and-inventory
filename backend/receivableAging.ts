@@ -11,7 +11,7 @@ export async function initReceivableAging(db:Pool|PoolClient){
 }
 
 /** Current outstanding snapshot, not a reconstructed historical balance. */
-export async function receivableAging(db:Pool,shopId:string){
+export async function receivableAging(db:Pool|PoolClient,shopId:string){
  const result=await db.query(`WITH today AS (
  SELECT (NOW() AT TIME ZONE 'Asia/Colombo')::date AS day
  ), payments AS (
