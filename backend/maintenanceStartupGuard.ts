@@ -35,7 +35,8 @@ export function assertOrdinaryStartupAllowed() {
       'maintenance.json', 'maintenance-shutdown.json', 'activation.json', 'handoff-pending.json',
       'runtime-switch-intent.json', 'runtime-switch-journal.json', 'runtime-active.json', 'repair-interrupted.json',
       'runtime-activation-interrupted.json', 'runtime-previous.json', 'runtime-failed-candidate.json',
-    ], /^(?:runtime-switch-pending-|journal-history-)/i);
+      'switch-journal.json', 'runtime-migration-interrupted.json',
+    ], /^(?:runtime-switch-pending-|journal-history-|handoff-stage-|handoff-closure)/i);
   } else if (process.platform === 'linux') {
     assertNoMaintenanceEvidence(path.join(os.homedir(), '.local', 'share', 'ars-hardware'), [
       'maintenance-hold.json', 'handoff-pending.json', 'runtime-switch-intent.json',
