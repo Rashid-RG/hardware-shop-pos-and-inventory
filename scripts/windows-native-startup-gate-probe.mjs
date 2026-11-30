@@ -97,6 +97,8 @@ try{
   await writeFile(join(transactionRoot,'runtime-switch-journal.json'),JSON.stringify({schema:1,switchId:id,previousDigest:old,candidateDigest,phase:'prepared',sequence:1,previousJournalDigest:'',selectionDigest,activationAllowed:false}),{flag:'wx'});
  }
  const nativeStage=async(stage,expectedPhase,expectedDigest)=>{
+  const owned=await coordinator.query("SELECT count(DISTINCT objid)::int AS locks FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=1642958133 AND objid IN (1,2,3) AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()");
+  assert.equal(owned.rows[0].locks,3,'Coordinator must own all three leases');
   for(const id of [1,2,3]){
    const r=await contender.query('SELECT pg_try_advisory_lock(1642958133,$1::integer) AS acquired',[id]);
    assert.equal(r.rows[0].acquired,false,'Coordinator protection required before '+stage);
@@ -152,8 +154,7 @@ try{
   const wrong=version==='9.9.9'?'9.9.8':'9.9.9';
   await assert.rejects(waitForInstalledRelease(wrong,candidate.pid,{port:30123,timeoutMs:90000,assertActive:assertGate}),/Readiness does not match the expected POS process and release/);
   trace('candidate rejected by version check');
- }
- await waitForInstalledRelease(version,candidate.pid,{port:30123,timeoutMs:90000,assertActive:assertGate});
+ }else await waitForInstalledRelease(version,candidate.pid,{port:30123,timeoutMs:90000,assertActive:assertGate});
  assert.equal((await contender.query('SELECT pg_try_advisory_lock(1642958133,1) AS acquired')).rows[0].acquired,false,'Actual candidate owns writer');
  await assertGate();
  // Candidate readiness must never expose business routes or admit mutations.
