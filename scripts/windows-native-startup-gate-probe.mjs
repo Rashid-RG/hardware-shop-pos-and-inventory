@@ -8,6 +8,17 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {waitForInstalledRelease} from './verify-installed-release-readiness.mjs';
 if(process.platform!=='win32'||process.env.ARS_NATIVE_CI!=='disposable-windows-runner'||process.env.DATABASE_URL!=='postgresql://restore_admin@127.0.0.1:55433/ars_native_ci'||process.env.PORT!=='30123'||process.env.ARS_LISTEN_HOST!=='127.0.0.1')throw Error('Private Windows native startup fixture required.');
 const connectionString=process.env.DATABASE_URL;
+const trace=stage=>console.log('Native startup probe: '+stage);
+const observeExit=child=>new Promise((resolve,reject)=>{
+ child.once('exit',(code,signal)=>resolve({code,signal}));
+ child.once('error',reject);
+});
+async function boundedExit(child,exited){
+ let timer;
+ try{return await Promise.race([exited,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Native fixture process exit was not observed.')),10000);})]);}
+ finally{clearTimeout(timer);child.stderr?.destroy();if(child.connected)child.disconnect();child.unref();}
+}
+trace('ordinary startup test started');
 const blocker=new pg.Client({connectionString,query_timeout:5000}),observer=new pg.Client({connectionString,query_timeout:5000});
 const lock=async id=>(await observer.query('SELECT pg_try_advisory_lock(1642958133,$1::integer) AS acquired',[id])).rows[0].acquired;
 let child,closed,transaction=false,stderr='';
@@ -18,7 +29,7 @@ try{
  child=spawn(process.execPath,['dist/server.cjs'],{env:process.env,stdio:['ignore','ignore','pipe'],windowsHide:true});
  child.stderr.on('data',chunk=>{stderr=(stderr+chunk.toString()).slice(-8000);});
  child.on('error',()=>{});
- closed=new Promise(resolve=>child.once('close',resolve));
+ closed=observeExit(child);closed.catch(()=>{});
  let observed=false;
  for(let i=0;i<240;i++){
   if(child.exitCode!==null||child.signalCode!==null)throw Error('Native startup exited: '+stderr);
@@ -39,12 +50,13 @@ try{
 }finally{
  if(transaction)await blocker.query('ROLLBACK').catch(()=>{});
  if(child&&child.exitCode===null&&child.signalCode===null)child.kill();
- if(closed)await closed;
+ if(closed)await boundedExit(child,closed);
  await Promise.allSettled([blocker.end(),observer.end()]);
 }
 
  // Second scenario: actual compiled POS receives its private startup grant
  // while a separate PostgreSQL session continuously owns the transition gate.
+trace('protected handoff test started');
 const coordinator=new pg.Client({connectionString,query_timeout:5000});
 const contender=new pg.Client({connectionString,query_timeout:5000});
 let candidate,exit,deadline;
@@ -60,7 +72,7 @@ try{
  candidate=fork('dist/server.cjs',[],{execArgv:[],env:{...process.env,ARS_CI_PROTECTED_STARTUP:'1'},stdio:['ignore','ignore','pipe','ipc'],windowsHide:true});
  let errorText='';candidate.stderr.on('data',b=>{errorText=(errorText+b.toString()).slice(-8000);});
  candidate.on('error',()=>{});
- exit=new Promise(resolve=>candidate.once('close',resolve));
+ exit=observeExit(candidate);exit.catch(()=>{});
  const assertGate=async()=>{
   const r=await contender.query('SELECT pg_try_advisory_lock(1642958133,2) AS acquired');
   assert.equal(r.rows[0].acquired,false,'Coordinator gate must remain held');
@@ -75,6 +87,7 @@ try{
    try{
     assert.equal(phase,'proof');phase='transferring';
     assert.deepEqual(m,{schema:1,type:'proof',token,pid:candidate.pid,version,digest});
+    trace('private proof verified');
     await assertGate();
     for(const id of [3,1])assert.equal((await coordinator.query('SELECT pg_advisory_unlock(1642958133,$1::integer) AS released',[id])).rows[0].released,true);
     await assertGate();
@@ -84,14 +97,15 @@ try{
   candidate.send({schema:1,type:'challenge',token,pid:candidate.pid,version,digest},error=>{if(error)reject(error);});
  });
  clearTimeout(deadline);
+ trace('writer transfer accepted');
  await waitForInstalledRelease(version,candidate.pid,{port:30123,timeoutMs:90000,assertActive:assertGate});
  assert.equal((await contender.query('SELECT pg_try_advisory_lock(1642958133,1) AS acquired')).rows[0].acquired,false,'Actual candidate owns writer');
  await assertGate();
  // The private parent disappears while the database coordinator remains.
  // The disposable real server must stop rather than continue unsupervised.
+ trace('candidate ready; disconnecting IPC');
  candidate.disconnect();
- let shutdownTimer;
- try{await Promise.race([exit,new Promise((_,reject)=>{shutdownTimer=setTimeout(()=>reject(Error('Native candidate did not stop on IPC loss')),10000);})]);}finally{clearTimeout(shutdownTimer);}
+ await boundedExit(candidate,exit);
  assert.notEqual(candidate.exitCode,0);
  assert.equal((await contender.query('SELECT pg_try_advisory_lock(1642958133,2) AS acquired')).rows[0].acquired,false);
  let acquired=false;
@@ -104,6 +118,5 @@ try{
 }finally{
  clearTimeout(deadline);
  if(candidate&&candidate.exitCode===null&&candidate.signalCode===null)candidate.kill();
- if(exit)await exit;
- await Promise.allSettled([coordinator.end(),contender.end()]);
+ try{if(exit)await boundedExit(candidate,exit);}finally{await Promise.allSettled([coordinator.end(),contender.end()]);}
 }
