@@ -1648,6 +1648,13 @@ const initPostgres = async () => {
       attempts INTEGER NOT NULL DEFAULT 0,
       requested_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    CREATE TABLE IF NOT EXISTS offline_owner_recovery (
+      user_id TEXT PRIMARY KEY,
+      digest TEXT NOT NULL,
+      auth_revision TEXT NOT NULL,
+      issued_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      consumed_at TIMESTAMPTZ
+    );
     CREATE TABLE IF NOT EXISTS password_recovery_audit (
       id BIGSERIAL PRIMARY KEY,
       user_id TEXT NOT NULL,
@@ -3166,6 +3173,52 @@ app.post('/api/auth/recovery/complete', recoveryLimiter, async (req,res) => {
   } finally { client?.release(); }
 });
 
+// A recovery key is a random 256-bit bearer secret, shown once to its owner.
+const offlineRecoveryDigest = (id:string,key:string) =>
+  createHmac('sha256',JWT_SECRET).update(JSON.stringify(['offline-owner-v1',id,key])).digest('hex');
+const offlineRecoveryLocal = (req:express.Request) => localRecoverySupported() &&
+  ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '');
+app.post('/api/auth/offline-recovery/complete', recoveryLimiter, async (req,res) => {
+  res.setHeader('Cache-Control','no-store');
+  if (!offlineRecoveryLocal(req)) return res.status(403).json({error:'Offline recovery is available only on the local Windows installation.'});
+  const email=typeof req.body?.email==='string'?req.body.email.trim().toLowerCase():'';
+  const key=typeof req.body?.key==='string'?req.body.key.trim().toLowerCase():'';
+  const password=typeof req.body?.password==='string'?req.body.password:'';
+  if (!email || email.length>254 || !/^[a-f0-9]{64}$/.test(key) || password.length<12 || Buffer.byteLength(password,'utf8')>72 || password===DEFAULT_DEMO_PASSWORD || /(change.?me|password|example)/i.test(password) || password!==req.body?.confirmPassword)
+    return res.status(400).json({error:'Enter your recovery key and matching valid new passwords.'});
+  const invalid={error:'Invalid or previously used recovery key.'};
+  const account=db.users.find(u=>u.email.toLowerCase()===email && u.role==='Super Admin');
+  if (!account) return res.status(400).json(invalid);
+  const access=resolveUserShopAccess(toAuthRecordFromUser(account),'');
+  if ('error' in access || access.scopedShopId || access.fixedShopId || (access.allowedShopIds||[]).length) return res.status(400).json(invalid);
+  let client:PoolClient|undefined;
+  try {
+    client=await pool.connect();
+    await client.query('BEGIN');
+    await acquireTransactionFence(client);
+    const result=await client.query('SELECT digest,auth_revision FROM offline_owner_recovery WHERE user_id=$1 AND consumed_at IS NULL FOR UPDATE',[account.id]);
+    const row=result.rows[0];
+    const expected=Buffer.from(row?.digest||'','hex'),actual=Buffer.from(offlineRecoveryDigest(account.id,key),'hex');
+    if (!row || row.auth_revision!==getAuthRevision(account) || expected.length!==actual.length || !timingSafeEqual(expected,actual)) {
+      await client.query('ROLLBACK');return res.status(400).json(invalid);
+    }
+    const hash=await bcrypt.hash(password,12);
+    const updated=await client.query('UPDATE users SET password_hash=$1,updated_at=NOW() WHERE id=$2 AND email=$3 AND password_hash=$4 AND role=$5 RETURNING id,updated_at',[hash,account.id,account.email,account.passwordHash,account.role]);
+    if (!updated.rowCount) {await client.query('ROLLBACK');return res.status(400).json(invalid);}
+    await client.query('UPDATE offline_owner_recovery SET consumed_at=NOW() WHERE user_id=$1',[account.id]);
+    await client.query('UPDATE auth_sessions SET revoked_at=NOW() WHERE user_id=$1 AND revoked_at IS NULL',[account.id]);
+    await client.query('UPDATE password_recovery SET expires_at=NOW(), attempts=5 WHERE user_id=$1',[account.id]);
+    await client.query("INSERT INTO password_recovery_audit (user_id,event) VALUES ($1,'offline_completed')",[account.id]);
+    await assertWriterBeforeCommit();
+    await client.query('COMMIT');
+    db.users=db.users.map(u=>u.id===account.id?{...u,passwordHash:hash,updatedAt:new Date(updated.rows[0].updated_at).toISOString()}:u);
+    return res.json({message:'Password reset. Sign in and generate a new offline recovery key.'});
+  } catch {
+    if(client) await client.query('ROLLBACK').catch(()=>{});
+    return res.status(503).json({error:'Offline recovery could not be completed.'});
+  } finally {client?.release();}
+});
+
 app.use('/api', requireAuth);
 const requireLocalRecoveryOwner: express.RequestHandler = (req,res,next) => {
   const auth=(req as AppRequest).authUser;
@@ -3175,6 +3228,36 @@ const requireLocalRecoveryOwner: express.RequestHandler = (req,res,next) => {
   res.setHeader('Cache-Control','no-store');
   next();
 };
+app.get('/api/admin/offline-recovery',requireLocalRecoveryOwner,async(req,res)=>{
+  const account=db.users.find(u=>u.email.toLowerCase()===(req as AppRequest).authUser!.email.toLowerCase());
+  if(!account)return res.status(403).json({error:'Account unavailable.'});
+  try {
+    const result=await pool.query('SELECT issued_at,auth_revision FROM offline_owner_recovery WHERE user_id=$1 AND consumed_at IS NULL',[account.id]);
+    return res.json({active:result.rows[0]?.auth_revision===getAuthRevision(account)});
+  } catch {return res.status(503).json({error:'Recovery status unavailable.'});}
+});
+app.post('/api/admin/offline-recovery',requireLocalRecoveryOwner,recoveryLimiter,async(req,res)=>{
+  const account=db.users.find(u=>u.email.toLowerCase()===(req as AppRequest).authUser!.email.toLowerCase());
+  const password=typeof req.body?.currentPassword==='string'?req.body.currentPassword:'';
+  if(!account || !password || password.length>128 || !await bcrypt.compare(password,account.passwordHash))return res.status(401).json({error:'Current administrator password is incorrect.'});
+  const key=randomBytes(32).toString('hex');
+  let client:PoolClient|undefined;
+  try{
+    client=await pool.connect();
+    await client.query('BEGIN');
+    await acquireTransactionFence(client);
+    const current=await client.query('SELECT id FROM users WHERE id=$1 AND email=$2 AND password_hash=$3 AND role=$4 FOR UPDATE',[account.id,account.email,account.passwordHash,account.role]);
+    if(!current.rowCount){await client.query('ROLLBACK');return res.status(409).json({error:'Account changed. Sign in again.'});}
+    await client.query('INSERT INTO offline_owner_recovery (user_id,digest,auth_revision) VALUES ($1,$2,$3) ON CONFLICT (user_id) DO UPDATE SET digest=EXCLUDED.digest,auth_revision=EXCLUDED.auth_revision,issued_at=NOW(),consumed_at=NULL',[account.id,offlineRecoveryDigest(account.id,key),getAuthRevision(account)]);
+    await client.query("INSERT INTO password_recovery_audit (user_id,event) VALUES ($1,'offline_issued')",[account.id]);
+    await assertWriterBeforeCommit();
+    await client.query('COMMIT');
+    return res.json({key,message:'Store this key securely offline. It will not be shown again. Any previous key is invalid.'});
+  }catch{
+    if(client)await client.query('ROLLBACK').catch(()=>{});
+    return res.status(503).json({error:'Recovery key could not be issued.'});
+  }finally{client?.release();}
+});
 app.get('/api/admin/email-recovery', requireLocalRecoveryOwner, (_req,res) => {
   res.json({configured:!!recoveryConfig(),localConfigured:!!readLocalRecovery()});
 });
