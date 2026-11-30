@@ -31,6 +31,7 @@ import { initPartialReceivingTables, receivePartialOrder } from './backend/parti
 import { initLandedCostTables, previewLandedCost, approveLandedCost } from './backend/landedCost';
 import { inventoryValuation, inventoryCostHistory } from './backend/inventoryValuation';
 import { initReceivableAging, receivableAging, registerInvoiceDueDate } from './backend/receivableAging';
+import {initHistoricalReceivables,listHistoricalReceivables,registerHistoricalReceivable} from './backend/historicalReceivables';
 import { initPayableAging, supplierPayableAging, registerSupplierDueDate } from './backend/payableAging';
 import { financialPosition } from './backend/financialPosition';
 import { openingReconciliation } from './backend/openingReconciliation';
@@ -6996,6 +6997,19 @@ app.post('/api/supplier-payable-aging/:purchaseOrderId/due-date',requireRole(['S
  try{const result=await registerSupplierDueDate(pool,{shopId:scope.shopId,purchaseOrderId:req.params.purchaseOrderId,dueDate,evidence,recordedBy:scope.recordedBy});return res.status(result.replayed?200:201).json(result);}
  catch(error){const message=error instanceof Error?error.message:'';if(['Valid supplier due date and evidence required.','Purchase order not found in this shop.','Supplier due date already registered. An audited amendment is required.','Only received purchase orders can receive verified payable terms.','Due date cannot precede the purchase order date.'].includes(message))return res.status(409).json({error:message});console.error('Supplier due date registration failed',error);return res.status(500).json({error:'Unable to confirm supplier due date. Retry the same details.'});}
 });
+app.get('/api/historical-receivables',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
+ const scope=chequeShopAccess(req);
+ if(!scope)return res.status(403).json({error:'Historical receivable access denied.'});
+ res.setHeader('Cache-Control','no-store');
+ try{return res.json(await listHistoricalReceivables(pool,scope.shopId));}catch{return res.status(503).json({error:'Historical bills unavailable.'});}
+});
+app.post('/api/historical-receivables',requireRole(['Super Admin']),async(req,res)=>{
+ const scope=chequeShopAccess(req);
+ if(!scope)return res.status(403).json({error:'Historical receivable access denied.'});
+ if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
+ try{const result=await registerHistoricalReceivable(pool,scope.shopId,scope.recordedBy,req.body);return res.status(result.replayed?200:201).json(result);}
+ catch(error){const message=error instanceof Error?error.message:'';if(['Invalid historical bill details.','Historical request identifier already used.','Historical bill date cannot be in the future.','Customer not found in this branch.','Bill number already exists in sales.','Historical bill already registered.'].includes(message))return res.status(409).json({error:message});return res.status(503).json({error:'Historical bill could not be saved. Retry with the same request.'});}
+});
 app.get('/api/receivable-aging',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
  const scope=chequeShopAccess(req);
  if(!scope)return res.status(403).json({error:'Receivable aging access denied.'});
@@ -8477,6 +8491,7 @@ async function startServer() {
   await initPackagingDrafts(pool);
   await initFinancialAccounts(pool);
   await initReceivableAging(pool);
+  await initHistoricalReceivables(pool);
   await initPayableAging(pool);
   await initPositionRegisters(pool);
   await initGeneralLedger(pool);
