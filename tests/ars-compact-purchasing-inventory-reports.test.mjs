@@ -71,3 +71,30 @@ test('secondary purchase accounting actions stay available behind disclosure wit
   assert.match(actions,/Record purchase return/);
   assert.match(purchases,/Retry exact payment/);
 });
+
+
+test('inventory filters and exports use full matching records while display stays bounded',()=>{
+  assert.match(inventory,/aria-label="Stock category"/);
+  assert.match(inventory,/aria-label="Stock shelf"/);
+  assert.match(inventory,/aria-label="Filter movement history by product"/);
+  assert.match(inventory,/\(!stockCategory\|\|p.category===stockCategory\)/);
+  assert.match(inventory,/\(!ledgerProduct\|\|log.productId===ledgerProduct\)/);
+  assert.match(inventory,/rows:matchingProducts.map/);
+  assert.match(inventory,/rows:filteredLogs.map/);
+  assert.match(inventory,/matchingProducts.slice\(0,productLimit\).map/);
+  assert.match(inventory,/filteredLogs.slice\(0,logLimit\).map/);
+  assert.doesNotMatch(inventory,/isProductFiltered \? matchingProducts|isLedgerFiltered \? filteredLogs/);
+  assert.match(inventory,/p.sharedStockUnits\?\.baseUnit\|\|'Not recorded'/);
+  assert.match(inventory,/adjustmentIssue/);
+  assert.match(inventory,/Enter an audit reason/);
+});
+test('product catalogue retains permission guards and resets paging for new filters',()=>{
+  const catalogue=readFileSync(new URL('../src/components/ProductManagementView.tsx',import.meta.url),'utf8');
+  assert.match(catalogue,/aria-label="Filter catalogue by shelf"/);
+  assert.match(catalogue,/aria-label="Filter catalogue by product status"/);
+  assert.match(catalogue,/\(!locationFilter\|\|\(p.location\?\.trim\(\)\|\|''\)===locationFilter\)/);
+  assert.match(catalogue,/\(!statusFilter\|\|\(p.status\|\|'Active'\)===statusFilter\)/);
+  assert.match(catalogue,/\[searchTerm, categoryFilter, stockFilter, pageSize, locationFilter, statusFilter\]/);
+  assert.match(catalogue,/canModify && <button id="btn-add-product"/);
+  assert.match(catalogue,/canModify && canManageCategories/);
+});
