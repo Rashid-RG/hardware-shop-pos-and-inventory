@@ -22,8 +22,8 @@ function New-ArsInstalledLifecycle([string]$Project,[string]$Control,[string]$Ve
 function Assert-ArsInstalledLifecycleStart($Binding) {
   $null=New-ArsInstalledLifecycle $Binding.project $Binding.control $Binding.version
   $blocked=@(Get-ChildItem -LiteralPath $Binding.control -Force -ErrorAction Stop | Where-Object {
-    $_.Name -in @('maintenance.json','maintenance-shutdown.json','activation.json','handoff-pending.json','runtime-switch-intent.json','runtime-switch-journal.json','runtime-active.json','runtime-previous.json','runtime-failed-candidate.json','repair-interrupted.json','runtime-activation-interrupted.json','runtime-migration-interrupted.json','instance.json') -or
-    $_.Name -like 'runtime-switch-pending-*' -or $_.Name -like 'journal-history-*'
+    $_.Name -in @('maintenance.json','maintenance-shutdown.json','activation.json','handoff-pending.json','runtime-switch-intent.json','runtime-switch-journal.json','runtime-active.json','runtime-previous.json','runtime-failed-candidate.json','repair-interrupted.json','runtime-activation-interrupted.json','runtime-migration-interrupted.json','switch-journal.json','instance.json') -or
+    $_.Name -like 'runtime-switch-pending-*' -or $_.Name -like 'journal-history-*' -or $_.Name -like 'handoff-stage-*' -or $_.Name -like 'handoff-closure*'
   })
   if ($blocked.Count) {throw 'Retained evidence blocks installed startup.'}
   foreach ($name in @('.env.local','dist/server.cjs','dist/index.html','scripts/start-local.ps1','scripts/stop-local.ps1')) {
@@ -138,7 +138,7 @@ function Get-ArsCancellationProofRecovery($Binding) {
         if ($item.PSIsContainer -or $item.Length -lt 1 -or $item.Length -gt 8192) {throw 'Invalid cancellation archive.'}
       }
       $r=Get-Content -LiteralPath $receipt -Raw|ConvertFrom-Json
-      if ($r.schema -ne 1 -or $r.project -ine $Binding.project -or $r.activationApproved -ne $false -or $r.databaseRestored -ne $false -or $r.releaseSwitched -ne $false -or $r.holdDigest -cne $holdHash -or $r.proofDigest -cnotmatch '^[A-F0-9]{64}$') {continue}
+      if ($r.schema -ne 1 -or $r.project -ine $Binding.project -or $r.activationApproved -isnot [bool] -or $r.activationApproved -or $r.databaseRestored -isnot [bool] -or $r.databaseRestored -or $r.releaseSwitched -isnot [bool] -or $r.releaseSwitched -or $r.holdDigest -cne $holdHash -or $r.proofDigest -cnotmatch '^[A-F0-9]{64}$') {continue}
       if ((Get-FileHash -LiteralPath $savedHold -Algorithm SHA256).Hash -cne $holdHash -or (Get-FileHash -LiteralPath $savedProof -Algorithm SHA256).Hash -cne $r.proofDigest) {continue}
       $digest=Assert-ArsPreActivationCancellation $Binding $savedProof
       if ($digest -cne ($holdHash+':'+$r.proofDigest)) {continue}
