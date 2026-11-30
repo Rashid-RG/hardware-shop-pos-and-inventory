@@ -28,6 +28,16 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
+      - name: Parse all Windows PowerShell scripts before dependency installation
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-ChildItem -Path scripts -Recurse -Filter '*.ps1' | ForEach-Object {
+            $errorsFound = $null
+            $tokens = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errorsFound)
+            if ($errorsFound) { throw "$($_.Name): $($errorsFound.Message)" }
+          }
       - name: Early Windows installed lifecycle syntax and shutdown evidence checks
         shell: powershell
         run: ./scripts/test-windows-installed-lifecycle.ps1
