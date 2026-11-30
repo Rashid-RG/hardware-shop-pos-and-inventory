@@ -68,3 +68,28 @@ function Set-ArsAtomicSwitchPointer([string]$Control,[string]$Expected,[string]$
  [IO.File]::Replace($pending,$path,$archive)
  if ((Read-ArsSwitchSnapshot $archive).digest -cne $current.digest -or (Read-ArsSwitchSnapshot $path).record.digest -cne $Next) {throw 'Pointer replacement requires recovery.'}
 }
+
+# Start a durable transaction from the exact receipt bytes, not regenerated
+# JSON. The caller owns the directory and protection scope. No live startup.
+function Initialize-ArsAtomicSwitch([string]$Control,[string]$ReceiptPath,[string]$ReceiptDigest) {
+ Assert-ArsSwitchDirectory $Control
+ Assert-ArsSwitchDirectory (Split-Path -Parent $ReceiptPath)
+ if ($ReceiptDigest -cnotmatch '^[A-F0-9]{64}$') {throw 'Invalid receipt digest.'}
+ if (@(Get-ChildItem -LiteralPath $Control -Force -ErrorAction Stop).Count -ne 0) {throw 'Switch transaction directory is not empty.'}
+ $receipt=Read-ArsSwitchSnapshot $ReceiptPath
+ $r=$receipt.record
+ if ($receipt.digest -cne $ReceiptDigest -or $r.schema -ne 1 -or $r.kind -cne 'windows-protected-release-selection' -or $r.switchId -cnotmatch '^[a-f0-9]{32}$' -or $r.selection.selectionVerified -isnot [bool] -or -not $r.selection.selectionVerified -or $r.selection.previousBuildDigest -cnotmatch '^[a-f0-9]{64}$' -or $r.selection.candidateDigest -cnotmatch '^[a-f0-9]{64}$' -or $r.selection.previousBuildDigest -ceq $r.selection.candidateDigest) {throw 'Invalid release selection receipt.'}
+ foreach ($flag in @('activationAllowed','startupAllowed','rollbackAllowed','continuousExclusionVerified')) {
+  if ($r.$flag -isnot [bool] -or $r.$flag) {throw 'Unexpected activation authorization.'}
+ }
+ $bytes=[IO.File]::ReadAllBytes($ReceiptPath)
+ $sha=[Security.Cryptography.SHA256]::Create()
+ try {$digest=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','')} finally {$sha.Dispose()}
+ if ($digest -cne $ReceiptDigest -or (Read-ArsSwitchSnapshot $ReceiptPath).digest -cne $ReceiptDigest) {throw 'Selection receipt changed.'}
+ $target=Join-Path $Control 'release-selection.json'
+ $file=[IO.File]::Open($target,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+ try {$file.Write($bytes,0,$bytes.Length);$file.Flush($true)} finally {$file.Dispose()}
+ if ((Read-ArsSwitchSnapshot $target).digest -cne $ReceiptDigest) {throw 'Copied selection receipt mismatch.'}
+ Write-ArsSwitchNew (Join-Path $Control 'runtime-active.json') ([ordered]@{schema=1;switchId=$r.switchId;digest=$r.selection.previousBuildDigest;selectionDigest=$ReceiptDigest;activationAllowed=$false})
+ Add-ArsAtomicSwitchPhase $Control $r.switchId $r.selection.previousBuildDigest $r.selection.candidateDigest $ReceiptDigest '' 0 '' 'prepared'
+}
