@@ -5,7 +5,9 @@ export async function initReceivableAging(db:Pool|PoolClient){
  shop_id TEXT NOT NULL,invoice_id TEXT NOT NULL,due_date DATE NOT NULL,
  evidence TEXT NOT NULL,recorded_by TEXT NOT NULL,recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
  PRIMARY KEY(shop_id,invoice_id)
- );`);
+ );
+ CREATE TABLE IF NOT EXISTS ars_overdue_credit_policy(shop_id TEXT PRIMARY KEY,block_overdue BOOLEAN NOT NULL DEFAULT FALSE,changed_by TEXT NOT NULL,changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+ CREATE TABLE IF NOT EXISTS ars_overdue_credit_policy_history(id BIGSERIAL PRIMARY KEY,shop_id TEXT NOT NULL,block_overdue BOOLEAN NOT NULL,changed_by TEXT NOT NULL,evidence TEXT NOT NULL,changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW());`);
 }
 
 /** Current outstanding snapshot, not a reconstructed historical balance. */
@@ -80,4 +82,33 @@ export async function registerInvoiceDueDate(db:Pool,input:{shopId:string;invoic
  await client.query('INSERT INTO ars_invoice_due_dates(shop_id,invoice_id,due_date,evidence,recorded_by) VALUES($1,$2,$3,$4,$5)',[shopId,invoiceId,dueDate,evidence,recordedBy]);
  await client.query('COMMIT');return {invoiceId,dueDate,replayed:false};
  }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
+}
+
+export async function readOverdueCreditPolicy(db:Pool|PoolClient,shopId:string){
+ const row=(await db.query('SELECT block_overdue,changed_by,changed_at FROM ars_overdue_credit_policy WHERE shop_id=$1',[shopId])).rows[0];
+ return {blockOverdue:row?.block_overdue===true,changedBy:row?.changed_by||null,changedAt:row?.changed_at||null};
+}
+export async function setOverdueCreditPolicy(db:Pool,shopId:string,actor:string,blockOverdue:boolean,evidence:string){
+ if(!shopId||!actor||typeof blockOverdue!=='boolean'||typeof evidence!=='string'||!evidence.trim()||evidence.length>500)throw Error('Invalid overdue credit policy.');
+ const c=await db.connect();try{await c.query('BEGIN');
+ await c.query('INSERT INTO ars_overdue_credit_policy(shop_id,block_overdue,changed_by) VALUES($1,$2,$3) ON CONFLICT(shop_id) DO UPDATE SET block_overdue=EXCLUDED.block_overdue,changed_by=EXCLUDED.changed_by,changed_at=NOW()',[shopId,blockOverdue,actor]);
+ await c.query('INSERT INTO ars_overdue_credit_policy_history(shop_id,block_overdue,changed_by,evidence) VALUES($1,$2,$3,$4)',[shopId,blockOverdue,actor,evidence.trim()]);
+ await c.query('COMMIT');return {blockOverdue};
+ }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
+}
+/** Call while the customer's credit balance row is locked by the checkout transaction. */
+export async function enforceOverdueCreditPolicy(db:PoolClient,shopId:string,customerId:string){
+ const policy=(await db.query('SELECT block_overdue FROM ars_overdue_credit_policy WHERE shop_id=$1 FOR SHARE',[shopId])).rows[0];
+ if(!policy?.block_overdue)return;
+ const result=await db.query(`SELECT EXISTS(
+ SELECT 1 FROM sales_transactions t JOIN ars_invoice_due_dates d ON d.shop_id=t.shop_id AND d.invoice_id=t.id
+ WHERE t.shop_id=$1 AND t.customer_id=$2 AND t.payment_method='Credit Account' AND t.status='Completed'
+ AND d.due_date<(NOW() AT TIME ZONE 'Asia/Colombo')::date
+ AND t.total>COALESCE((SELECT SUM(p.amount) FROM customer_credit_payments p WHERE p.shop_id=t.shop_id AND p.invoice_id=t.id AND p.customer_id=t.customer_id),0)
+ UNION ALL
+ SELECT 1 FROM ars_historical_receivable_activations a JOIN ars_historical_receivable_drafts d ON d.shop_id=a.shop_id AND d.id=a.id
+ WHERE a.shop_id=$1 AND a.customer_id=$2 AND d.due_date<(NOW() AT TIME ZONE 'Asia/Colombo')::date
+ AND a.opening_amount>COALESCE((SELECT SUM(p.amount) FROM ars_historical_receivable_payments h JOIN customer_credit_payments p ON p.shop_id=h.shop_id AND p.id=h.payment_id WHERE h.shop_id=a.shop_id AND h.bill_id=a.id),0)
+ ) AS blocked`,[shopId,customerId]);
+ if(result.rows[0].blocked)throw Error('Credit sale blocked: customer has overdue bills. Collect or reconcile the outstanding balance before granting more credit.');
 }

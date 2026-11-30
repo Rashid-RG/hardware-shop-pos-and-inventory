@@ -1,3 +1,4 @@
+import {readOverdueCreditPolicy,setOverdueCreditPolicy} from './backend/receivableAging';
 import { homedir } from 'node:os';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
 import buildPackage from './package.json';
@@ -5169,6 +5170,7 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
     }
   } catch (error) {
     if(error instanceof Error&&['Only fully paid cash or bank invoices can post immediate funds.','Select an active invoice payment account matching the payment method.'].includes(error.message))return res.status(409).json({error:error.message});
+    if(error instanceof Error&&error.message.startsWith('Credit sale blocked:'))return res.status(409).json({error:error.message});
     if(error instanceof Error&&error.message==='Invoice request identifier already used for different details.')return res.status(409).json({error:error.message});
     console.error('Checkout database transaction failed:', error);
     return res.status(500).json({error:'Invoice could not be saved. Check the server log and database schema before retrying.'});
@@ -7083,6 +7085,16 @@ app.post('/api/historical-receivables/:id/collect',requireRole(['Super Admin','S
   try{const refreshed=await loadStateFromNormalized();if(!refreshed)throw Error('State reload failed');db=refreshed;}catch(error){databaseWriteHealthy=false;console.error('Historical payment committed but refresh failed; writes disabled',error);}
   return res.status(result.replayed?200:201).json(result);
  }catch(error){const message=error instanceof Error?error.message:'';if(['Invalid historical collection details.','Historical payment request already used.','Historical bill is not active.','Payment date is outside the permitted collection period.','Customer not found in this branch.','Payment exceeds historical outstanding balance.','Payment conflicts with issued historical cheques.','Payment conflicts with pending historical cheques.','Select an active matching receiving account.'].includes(message))return res.status(409).json({error:message});console.error('Historical collection failed',error);return res.status(503).json({error:'Payment could not be confirmed. Retry the same request.'});}
+});
+app.get('/api/outstanding-credit-policy',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
+ const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'Credit policy access denied.'});
+ try{res.setHeader('Cache-Control','no-store');return res.json(await readOverdueCreditPolicy(pool,scope.shopId));}catch(error){console.error('Credit policy read failed',error);return res.status(503).json({error:'Credit policy unavailable.'});}
+});
+app.post('/api/outstanding-credit-policy',requireRole(['Super Admin']),async(req,res)=>{
+ if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
+ const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'Credit policy access denied.'});
+ const {blockOverdue,evidence}=req.body||{};if(typeof blockOverdue!=='boolean'||typeof evidence!=='string'||!evidence.trim()||evidence.length>500)return res.status(400).json({error:'Valid policy and reason required.'});
+ try{return res.json(await setOverdueCreditPolicy(pool,scope.shopId,scope.recordedBy,blockOverdue,evidence));}catch(error){console.error('Credit policy write failed',error);return res.status(503).json({error:'Policy change not confirmed. Refresh before retrying.'});}
 });
 app.get('/api/receivable-aging',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
  const scope=chequeShopAccess(req);

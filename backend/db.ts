@@ -2,7 +2,7 @@ import {postPurchaseReceipt,postSaleRefund} from './purchaseJournal';
 import { postFinancialJournal } from './financialJournalPosting';
 import { Pool, PoolClient, types } from 'pg';
 import { purchaseVariant } from './purchaseVariant';
-import { initReceivableAging } from './receivableAging';
+import { initReceivableAging, enforceOverdueCreditPolicy } from './receivableAging';
 import {initHistoricalReceivables} from './historicalReceivables';
 import {initHistoricalPayables} from './historicalPayables';
 import { initPayableAging } from './payableAging';
@@ -1882,6 +1882,7 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
         const creditLimit = Number(customer.credit_limit || 0);
 
         if (tx.paymentMethod === 'Credit Account') {
+          await enforceOverdueCreditPolicy(client,tx.shopId!,tx.customerId);
           if (creditLimit > 0 && Math.round((currentCredit + tx.total) * 100) > Math.round(creditLimit * 100)) {
             throw new Error(`Credit limit exceeded. Outstanding: Rs.${currentCredit.toFixed(2)}, limit: Rs.${creditLimit.toFixed(2)}`);
           }
