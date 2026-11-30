@@ -350,14 +350,26 @@ if ($DesktopLaunch) {
     $stream.Write($encoded,0,$encoded.Length)
   } finally { $stream.Dispose() }
 
-  $deadline = (Get-Date).AddSeconds(150)
-  while ((Get-Date) -lt $deadline) {
+  $recordDigest=(Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash
+  $deadline = [Diagnostics.Stopwatch]::StartNew()
+  while ($deadline.Elapsed.TotalSeconds -lt 150) {
     $process.Refresh()
     if ($process.HasExited) { throw 'ARS application exited before it became ready. Contact RS Nextward support.' }
-    if ((Test-ArsDesktopReleaseReady $version $process.Id) -and -not $process.HasExited) {
+    # Only a temporary unavailable/503 response may be retried. A wrong
+    # release, wrong PID or malformed response is an immediate failure.
+    & node (Join-Path $scriptDir 'verify-installed-release-readiness.mjs') $version $process.Id *> $null
+    $readinessExit=$LASTEXITCODE
+    if ($readinessExit -eq 0) {
+      $process.Refresh()
+      $listeners=@(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue)
+      $currentRecord=Get-Item -LiteralPath $recordPath -Force
+      if ($process.HasExited -or $listeners.Count -ne 1 -or $listeners[0].OwningProcess -ne $process.Id -or $currentRecord.PSIsContainer -or ($currentRecord.Attributes -band [IO.FileAttributes]::ReparsePoint) -or (Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash -cne $recordDigest -or $process.StartTime.ToUniversalTime().Ticks.ToString() -cne $record.startedUtc) {
+        throw 'Managed POS identity changed during startup. No process was stopped.'
+      }
       Open-ArsDesktopWindow
       return
     }
+    if ($readinessExit -ne 2) { throw 'POS readiness does not match the expected release or process. No process was stopped.' }
     Start-Sleep -Seconds 1
   }
   throw 'ARS could not confirm readiness. The application may still be starting; no process was stopped. Contact support if the problem persists.'
