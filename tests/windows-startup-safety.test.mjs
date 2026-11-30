@@ -330,6 +330,7 @@ test('Windows local backup and isolated recovery resolve the same explicit runti
  assert.match(helper,/ARS_RUNTIME_ROOT/);
  assert.match(helper,/ReparsePoint/);
  assert.match(helper,/External runtime must be outside/);
+ assert.match(helper,/\$project\.StartsWith\(\$runtime/);
  assert.match(backup,/Get-ArsWindowsRuntimeRoot \$projectRoot/);
  assert.match(backup,/Join-Path \$runtimeRoot \$Destination/);
  assert.match(backup,/Join-Path \$runtimeRoot 'uploads'/);

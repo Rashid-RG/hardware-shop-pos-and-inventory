@@ -34,6 +34,13 @@ function Get-RuntimeInventory([string]$Base) {
     # The prepared-release helper ignores its own metadata file; runtime must not.
     if (Test-Path -LiteralPath (Join-Path $path '.ars-prepared-fingerprint.json')) { throw 'Unexpected runtime fingerprint metadata.' }
   }
+  $recovery=@(Get-ChildItem -LiteralPath $Base -Force | Where-Object {$_.Name -ieq 'ars-email-recovery.enc'})
+  if ($recovery.Count -gt 1) {throw 'Ambiguous encrypted recovery configuration.'}
+  $result['emailRecovery']='absent'
+  if ($recovery.Count -eq 1) {
+    if ($recovery[0].PSIsContainer -or ($recovery[0].Attributes -band [IO.FileAttributes]::ReparsePoint) -or $recovery[0].Length -lt 1 -or $recovery[0].Length -gt 16384) {throw 'Invalid encrypted recovery configuration.'}
+    $result.emailRecovery=(Get-FileHash -LiteralPath $recovery[0].FullName -Algorithm SHA256).Hash
+  }
   return ($result | ConvertTo-Json -Compress)
 }
 try {
@@ -60,6 +67,9 @@ try {
   Set-Acl -LiteralPath $pending -AclObject $acl
   foreach ($name in @('.env.local','uploads','backups')) {
     Copy-Item -LiteralPath (Join-Path $root $name) -Destination (Join-Path $pending $name) -Recurse -Force
+  }
+  if (($sourceBefore|ConvertFrom-Json).emailRecovery -cne 'absent') {
+    Copy-Item -LiteralPath (Join-Path $root 'ars-email-recovery.enc') -Destination (Join-Path $pending 'ars-email-recovery.enc')
   }
   if ((Get-RuntimeInventory $pending) -cne $sourceBefore -or (Get-RuntimeInventory $root) -cne $sourceBefore) { throw 'Runtime source or copied contents changed; preparation blocked.' }
   if ((Read-MaintenanceDigest) -cne $maintenanceDigest) { throw 'Maintenance changed during runtime preparation.' }

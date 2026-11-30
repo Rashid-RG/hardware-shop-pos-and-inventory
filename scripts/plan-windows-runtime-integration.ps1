@@ -22,7 +22,14 @@ function Get-RuntimeIdentity([string]$Base) {
   foreach ($dir in @($u,$b)) {
     if (Test-Path -LiteralPath (Join-Path $dir '.ars-prepared-fingerprint.json')) { throw 'Unexpected runtime fingerprint metadata.' }
   }
-  [pscustomobject]@{configuration=$hash;uploads=(Get-ArsPreparedFingerprint $u).digest;backups=(Get-ArsPreparedFingerprint $b).digest}
+  $recovery=@(Get-ChildItem -LiteralPath $Base -Force | Where-Object {$_.Name -ieq 'ars-email-recovery.enc'})
+  $email='absent'
+  if ($recovery.Count -gt 1) {throw 'Ambiguous encrypted recovery configuration.'}
+  if ($recovery.Count -eq 1) {
+    if ($recovery[0].PSIsContainer -or ($recovery[0].Attributes -band [IO.FileAttributes]::ReparsePoint) -or $recovery[0].Length -lt 1 -or $recovery[0].Length -gt 16384) {throw 'Invalid encrypted recovery configuration.'}
+    $email=(Get-FileHash -LiteralPath $recovery[0].FullName -Algorithm SHA256).Hash
+  }
+  [pscustomobject]@{configuration=$hash;uploads=(Get-ArsPreparedFingerprint $u).digest;backups=(Get-ArsPreparedFingerprint $b).digest;emailRecovery=$email}
 }
 try {
   try { $owns=$mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $owns=$true }
@@ -50,6 +57,7 @@ try {
   foreach ($key in @('configuration','uploads','backups')) {
     if ($source.$key -cne $prepared.$key -or $source.$key -cne $receipt.inventory.$key) { throw "Runtime contents changed: $key. Prepare a fresh verified copy." }
   }
+  if ($source.emailRecovery -cne $prepared.emailRecovery -or ($receipt.inventory.PSObject.Properties['emailRecovery'] -and $source.emailRecovery -cne $receipt.inventory.emailRecovery) -or (-not $receipt.inventory.PSObject.Properties['emailRecovery'] -and $source.emailRecovery -cne 'absent')) {throw 'Encrypted recovery configuration changed. Prepare a fresh verified copy.'}
   # Compose project name is derived from its directory in legacy installs.
   # Do not run compose from a replacement version directory or infer volume identity.
   $compose=Join-Path $root 'docker-compose.yml'

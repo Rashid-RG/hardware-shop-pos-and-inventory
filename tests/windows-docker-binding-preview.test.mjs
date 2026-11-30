@@ -19,3 +19,21 @@ test('identity preview compares container and host cluster identifiers without a
   assert.match(probe,/pg_control_system\(\)/);
   assert.doesNotMatch(probe,/\b(INSERT INTO|UPDATE pg_|DELETE FROM|CREATE TABLE)\b/i);
 });
+
+test('installed pilot identity is bound to its own container, private port and retained volume',()=>{
+ for(const token of ['ars-windows-pilot-postgres','ars-windows-pilot','hardware_pos_ars','pilot_pgdata','ARS_WINDOWS_DB_PASSWORD',"$ports[0].HostIp -cne '127.0.0.1'","-U $user -d $database"])assert.ok(s.includes(token),token);
+ const probe=readFileSync(new URL('../scripts/probe-postgres-identity.mjs',import.meta.url),'utf8');
+ assert.match(probe,/resolveWindowsMaintenanceDatabase\(config\)/);
+ assert.match(probe,/managed\.pilot/);
+});
+test('encrypted password recovery is preserved in the external runtime copy and preflight',()=>{
+ const copy=readFileSync(new URL('../scripts/prepare-windows-runtime-storage.ps1',import.meta.url),'utf8');
+ const plan=readFileSync(new URL('../scripts/plan-windows-runtime-integration.ps1',import.meta.url),'utf8');
+ for(const text of [copy,plan]){
+  assert.match(text,/ars-email-recovery\.enc/);
+  assert.match(text,/emailRecovery/);
+  assert.match(text,/ReparsePoint/);
+ }
+ assert.match(copy,/Copy-Item -LiteralPath \(Join-Path \$root 'ars-email-recovery.enc'\)/);
+ assert.match(plan,/\$source.emailRecovery -cne \$prepared.emailRecovery/);
+});
