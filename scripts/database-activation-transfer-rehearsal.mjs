@@ -51,7 +51,7 @@ export async function rehearseActivationTransfer(connection,binding,{failCandida
    if(lost)throw Error('Fixture connection lost.');
   };
   // A queued independent contender must remain blocked throughout both transfers.
-  const observer=new pg.Client(options);
+  const observer=new pg.Client(protectedStage?{...options,query_timeout:0}:options);
   observer.on('error',()=>{lost=true;});
   let queued;
   const readinessResults={};
