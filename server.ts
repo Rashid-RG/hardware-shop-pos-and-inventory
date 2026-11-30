@@ -299,6 +299,7 @@ const SINGLE_WRITER_LOCK_ID = 1;
 const DATABASE_HANDOFF_GATE_ID = 2;
 const DATABASE_TRANSACTION_FENCE_ID = 3;
 let singleWriterLease: Client | null = null;
+let startupGateHeld = false;
 
 const acquireSingleWriterLease = async () => {
   const client = new Client({ connectionString: process.env.DATABASE_URL });
@@ -319,6 +320,7 @@ const acquireSingleWriterLease = async () => {
       [SINGLE_WRITER_LOCK_CLASS, DATABASE_HANDOFF_GATE_ID]
     );
     if (gate.rows[0]?.acquired !== true) throw new Error('Database maintenance handoff is active. Startup blocked.');
+    startupGateHeld = true;
     // Inspect durable local evidence while holding the startup transition gate.
     assertOrdinaryStartupAllowed();
     assertNoWriterLoss(runtimePaths.root);
@@ -341,23 +343,38 @@ const acquireSingleWriterLease = async () => {
       [SINGLE_WRITER_LOCK_CLASS, DATABASE_TRANSACTION_FENCE_ID]
     );
     if (fenceRelease.rows[0]?.released !== true) throw new Error('Transaction fence release not verified.');
-    const released = await client.query<{ released: boolean }>(
-      'SELECT pg_advisory_unlock($1::integer, $2::integer) AS released',
-      [SINGLE_WRITER_LOCK_CLASS, DATABASE_HANDOFF_GATE_ID]
-    );
-    if (released.rows[0]?.released !== true) throw new Error('Database handoff gate release not verified.');
+    // Keep the transition gate until schema initialization and hydration finish.
     if (connectionLost) throw new Error('Writer lease connection lost during startup.');
   } catch (error) {
     singleWriterLease = null;
+    startupGateHeld = false;
     await client.end();
     throw error;
   }
+};
+
+// Release only the startup gate after verifying the same writer session still
+// owns it. The application writer lease remains held for the entire runtime.
+const finishStartupTransition = async () => {
+  const client=singleWriterLease;
+  if(!client||!startupGateHeld||!databaseWriteHealthy||interruptedWriteRequiresReview)throw Error('Startup transition protection unavailable.');
+  const ownership=await client.query<{owned:boolean}>(
+    "SELECT count(DISTINCT objid)=2 AS owned FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid IN (1,2) AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()",
+    [SINGLE_WRITER_LOCK_CLASS]
+  );
+  if(ownership.rows[0]?.owned!==true||singleWriterLease!==client||!databaseWriteHealthy||interruptedWriteRequiresReview)throw Error('Startup transition ownership not verified.');
+  assertOrdinaryStartupAllowed();
+  assertNoWriterLoss(runtimePaths.root);
+  const released=await client.query<{released:boolean}>('SELECT pg_advisory_unlock($1::integer,$2::integer) AS released',[SINGLE_WRITER_LOCK_CLASS,DATABASE_HANDOFF_GATE_ID]);
+  if(released.rows[0]?.released!==true||singleWriterLease!==client||!databaseWriteHealthy||interruptedWriteRequiresReview)throw Error('Startup transition release not verified.');
+  startupGateHeld=false;
 };
 
 const releaseSingleWriterLease = async () => {
   if (!singleWriterLease) return;
   const client = singleWriterLease;
   singleWriterLease = null;
+  startupGateHeld = false;
   try {
     const result = await client.query<{ released: boolean }>('SELECT pg_advisory_unlock($1::integer, $2::integer) AS released', [
       SINGLE_WRITER_LOCK_CLASS, SINGLE_WRITER_LOCK_ID,
@@ -8845,6 +8862,7 @@ async function startServer() {
   await assertWriterBeforeCommit();
   assertOrdinaryStartupAllowed();
   assertNoWriterLoss(runtimePaths.root);
+  await finishStartupTransition();
   const listenHost = process.env.ARS_LISTEN_HOST || '0.0.0.0';
   const server = app.listen(PORT, listenHost, () => {
     const address = server.address();
