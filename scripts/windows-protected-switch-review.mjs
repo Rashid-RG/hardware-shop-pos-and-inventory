@@ -1,7 +1,11 @@
 // Installed Windows protected review only. Never starts a POS or changes a release.
 import pg from 'pg';
 import dotenv from 'dotenv';
-import {realpathSync} from 'node:fs';
+import {realpathSync,openSync,closeSync,writeFileSync,fsyncSync} from 'node:fs';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {createHash} from 'node:crypto';
+import {readBoundFile} from './windows-final-backup-binding.mjs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {readProtectedSwitchBinding} from './windows-protected-switch-binding.mjs';
@@ -30,7 +34,31 @@ async function main(){
   await check();
   assertMaintenanceClusterMatch(initial.expected,await readProtectedMaintenanceClusterIdentity(client,scope));
   await check();
-  return {schema:1,kind:'windows-protected-switch-review',intentDigest,proposalDigest:initial.proposalDigest,receiptDigest:initial.receiptDigest,database:config.database,maintenanceLocksObserved:true,publicTableLocksObserved:true,activationAllowed:false,startupAllowed:false,rollbackAllowed:false,continuousExclusionVerified:false};
+  // Resolve and rehash both executable trees while the real maintenance
+  // gate, writer lease and table fence are held. No pointer is changed.
+  const verifySelection=async()=>{
+   await check();
+   const powershell=join(process.env.SystemRoot||'','System32','WindowsPowerShell','v1.0','powershell.exe');
+   const helper=join(root,'scripts','verify-windows-release-selection.ps1');
+   const {stdout}=await promisify(execFile)(powershell,['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',helper,'-CandidateVersion',initial.candidateVersion,'-CandidateDigest',initial.candidateDigest,'-PreviousBuildDigest',initial.previousBuildDigest],{windowsHide:true,timeout:180000,signal:scope.signal,maxBuffer:65536});
+   const selected=JSON.parse(stdout);
+   const candidate=join(state,'prepared-releases',initial.candidateVersion);
+   if(selected.schema!==1||selected.selectionVerified!==true||selected.previousProject?.toLowerCase()!==root.toLowerCase()||selected.candidateProject?.toLowerCase()!==candidate.toLowerCase()||selected.candidateVersion!==initial.candidateVersion||selected.candidateDigest!==initial.candidateDigest||selected.previousBuildDigest!==initial.previousBuildDigest||typeof selected.previousVersion!=='string'||!['activationAllowed','startupAllowed','rollbackAllowed'].every(k=>selected[k]===false))throw Error('Release selection result mismatch.');
+   await check();
+   return selected;
+  };
+  const selection=await verifySelection();
+  const record={schema:1,kind:'windows-protected-release-selection',switchId:initial.switchId,intentDigest,proposalDigest:initial.proposalDigest,receiptDigest:initial.receiptDigest,selection,activationAllowed:false,startupAllowed:false,rollbackAllowed:false,continuousExclusionVerified:false};
+  const bytes=Buffer.from(JSON.stringify(record)+'\n');
+  const path=join(state,'update-recovery',recoveryId,'release-selection-'+initial.switchId+'.json');
+  await check();
+  let fd;
+  try{fd=openSync(path,'wx',0o600);}catch(error){if(error.code!=='EEXIST')throw error;}
+  if(fd!==undefined){try{writeFileSync(fd,bytes);fsyncSync(fd);}finally{closeSync(fd);}}
+  if(!readBoundFile(path,16384).equals(bytes))throw Error('Retained release selection differs.');
+  await check();
+  const selectionDigest=createHash('sha256').update(bytes).digest('hex').toUpperCase();
+  return {selection,selectionDigest,schema:1,kind:'windows-protected-switch-review',intentDigest,proposalDigest:initial.proposalDigest,receiptDigest:initial.receiptDigest,database:config.database,maintenanceLocksObserved:true,publicTableLocksObserved:true,activationAllowed:false,startupAllowed:false,rollbackAllowed:false,continuousExclusionVerified:false};
  }));
  // Locks have been released. This is historical observation, not authorization.
  console.log(JSON.stringify(result));
