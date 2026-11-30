@@ -1,3 +1,4 @@
+import {activeFinanceNavigation} from '../utils/financeNavigation';
 import LedgerReportsPanel from './LedgerReportsPanel';
 import ReceivableAgingPanel from './ReceivableAgingPanel';
 import SupplierPayablePanel from './SupplierPayablePanel';
@@ -35,6 +36,7 @@ import {
   Percent,
   Receipt,
   FileSpreadsheet,
+  LayoutDashboard, Wallet, Users, BookOpen, Boxes, ChartNoAxesCombined, ChevronRight,
 } from 'lucide-react';
 import { SalesTransaction, PurchaseOrder, Role, ManualExpense, StoreSettings } from '../types';
 import { sanitizeImageSrc } from '../utils/sanitizeImageSrc';
@@ -93,10 +95,13 @@ export default function AccountingSettingsView({
     socialLinks: '',
   };
 
-  const currencySymbol = 'Rs.';
+  const currencySymbol = 'Rs. ';
   const [costCorrectionRevision,setCostCorrectionRevision]=useState(0);
   const [activeTab, setActiveTab] = useState<'accounting' | 'settings'>(initialView);
-  const [financeWorkspace,setFinanceWorkspace] = useState('overview');
+  const [requestedFinanceWorkspace,setFinanceWorkspace] = useState('overview');
+  const {available:financeGroups,group:financeGroup,item:financeItem}=activeFinanceNavigation(currentRole,Boolean(financialOwner),requestedFinanceWorkspace);
+  const financeWorkspace=financeItem.id;
+  const financeIcons={overview:LayoutDashboard,money:Wallet,credit:Receipt,team:Users,ledger:BookOpen,costs:Boxes,reports:ChartNoAxesCombined};
   const [settingsWorkspace,setSettingsWorkspace]=useState<'profile'|'legal'|'support'>('profile');
 
   // Expense Logger form states
@@ -426,9 +431,19 @@ export default function AccountingSettingsView({
       {/* RENDER TAB 1: FINANCIAL LEDGER */}
       {activeTab === 'accounting' && (
         <div className="space-y-3">
-          <nav aria-label="Financial workspaces" className="flex flex-wrap gap-1.5 rounded-xl border border-slate-200 bg-white p-2">
-            {[{id:'overview',label:'Overview',allowed:true},{id:'logins',label:'Representative logins',allowed:Boolean(currentRole==='Super Admin')},{id:'handover',label:'Cash handovers',allowed:Boolean(isManager && financialOwner)},{id:'repaccounts',label:'Representative accounts',allowed:Boolean(isManager)},{id:'accounts',label:'Financial accounts',allowed:Boolean(isManager)},{id:'cheques',label:'Customer cheques',allowed:Boolean(isManager)},{id:'suppliercheques',label:'Supplier cheques',allowed:Boolean(isManager)},{id:'reconcile',label:'Reconciliation',allowed:Boolean(isManager)},{id:'historical',label:'Historical costs',allowed:Boolean(currentRole==='Super Admin' && financialOwner)},{id:'receivables',label:'Receivables',allowed:Boolean(isManager)},{id:'payables',label:'Supplier payables',allowed:Boolean(isManager)},{id:'coa',label:'Chart of accounts',allowed:Boolean(isManager)},{id:'opening',label:'Opening balances',allowed:Boolean(isManager)},{id:'ledger',label:'Ledger reports',allowed:Boolean(isManager)},{id:'mapping',label:'Ledger mapping',allowed:Boolean(isManager)},{id:'register',label:'Position register',allowed:Boolean(isManager)},{id:'position',label:'Financial position',allowed:Boolean(isManager)},{id:'valuation',label:'Inventory valuation',allowed:Boolean(isManager)},{id:'importexpense',label:'Import expenses',allowed:Boolean(isManager)},{id:'profit',label:'Profit',allowed:Boolean(isManager)},{id:'cashflow',label:'Cash flow',allowed:Boolean(isManager)},{id:'statements',label:'Financial statements',allowed:Boolean(isManager)}].filter(item=>item.allowed).map(item=><button key={item.id} type="button" aria-pressed={financeWorkspace===item.id} onClick={()=>setFinanceWorkspace(item.id)} className={financeWorkspace===item.id?'rounded-lg bg-[#182a45] px-3 py-2 text-xs font-bold text-white':'rounded-lg border border-slate-100 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50'}>{item.label}</button>)}
-          </nav>
+          <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+            <nav aria-label="Finance categories" className="flex gap-1 overflow-x-auto p-2">
+              {financeGroups.map(group=>{
+                const Icon=financeIcons[group.id as keyof typeof financeIcons]||BookOpen;
+                const selected=financeGroup.id===group.id;
+                return <button key={group.id} type="button" aria-pressed={selected} title={group.description} onClick={()=>{if(!selected)setFinanceWorkspace(group.items[0].id);}} className={'flex min-w-fit flex-1 items-center justify-center gap-2 rounded-lg px-3 py-3 text-sm font-semibold transition-colors '+(selected?'bg-[#182a45] text-white':'text-slate-600 hover:bg-slate-100')}><Icon className="h-4 w-4 shrink-0" aria-hidden="true"/>{group.label}</button>;
+              })}
+            </nav>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/70 px-3 py-2">
+              <div className="flex items-center gap-2 text-xs text-slate-500"><span>{financeGroup.label}</span>{financeGroup.items.length>1&&<><ChevronRight className="h-3 w-3" aria-hidden="true"/><strong className="text-slate-800">{financeItem.label}</strong></>}</div>
+              {financeGroup.items.length>1&&<label className="flex items-center gap-2 text-xs font-semibold text-slate-600">Section<select aria-label="Financial workspaces" value={financeWorkspace} onChange={e=>setFinanceWorkspace(e.target.value)} className="max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900">{financeGroup.items.map(item=><option key={item.id} value={item.id}>{item.label}</option>)}</select></label>}
+            </div>
+          </div>
           {financeWorkspace==='logins' && currentRole==='Super Admin' && <RepresentativeLoginsPanel authToken={authToken} shopId={financialShopId || taxConfig.activeShopId || toDefaultShopProfiles(taxConfig)[0].id} />}
           {financeWorkspace==='handover' && isManager && financialOwner && <CashHandoversPanel manager authToken={authToken} owner={financialOwner} shopId={financialShopId || taxConfig.activeShopId || toDefaultShopProfiles(taxConfig)[0].id} />}
           {financeWorkspace==='repaccounts' && isManager && <RepresentativeAccountsPanel authToken={authToken} shopId={financialShopId || taxConfig.activeShopId || toDefaultShopProfiles(taxConfig)[0].id} />}
@@ -456,9 +471,9 @@ export default function AccountingSettingsView({
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="bg-white p-3 rounded-xl border border-slate-100 shadow-2xs flex items-center justify-between">
               <div>
-                <span className="text-[10px] uppercase font-mono font-bold text-slate-400 block tracking-wider">Completed invoice value (incl. tax)</span>
-                <strong className="text-2xl font-mono text-slate-900 block mt-1">{currencySymbol}{totalIncome.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
-                <span className="text-[9px] text-emerald-600 font-bold flex items-center gap-1 mt-1 font-mono">
+                <span className="text-xs uppercase tabular-nums font-bold text-slate-500 block tracking-wider">Completed invoice value (incl. tax)</span>
+                <strong className="text-2xl tabular-nums text-slate-900 block mt-1">{currencySymbol}{totalIncome.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                <span className="text-xs text-emerald-600 font-bold flex items-center gap-1 mt-1 tabular-nums">
                   <TrendingUp className="w-3 h-3" /> FROM {completedSales.length} INVOICES
                 </span>
               </div>
@@ -469,9 +484,9 @@ export default function AccountingSettingsView({
 
             <div className="bg-white p-3 rounded-xl border border-slate-100 shadow-2xs flex items-center justify-between">
               <div>
-                <span className="text-[10px] uppercase font-mono font-bold text-slate-400 block tracking-wider">Recorded manual expenses</span>
-                <strong className="text-2xl font-mono text-slate-900 block mt-1">{currencySymbol}{totalExpensesAmt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
-                <span className="text-[9px] text-rose-600 font-bold flex items-center gap-1 mt-1 font-mono">
+                <span className="text-xs uppercase tabular-nums font-bold text-slate-500 block tracking-wider">Recorded manual expenses</span>
+                <strong className="text-2xl tabular-nums text-slate-900 block mt-1">{currencySymbol}{totalExpensesAmt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                <span className="text-xs text-rose-600 font-bold flex items-center gap-1 mt-1 tabular-nums">
                   <TrendingDown className="w-3 h-3" /> Received PO value (separate): {currencySymbol}{purchaseExpenses.toFixed(2)}
                 </span>
               </div>
@@ -482,11 +497,11 @@ export default function AccountingSettingsView({
 
             <div className="bg-white p-3 rounded-xl border border-slate-100 shadow-2xs flex items-center justify-between">
               <div>
-                <span className="text-[10px] uppercase font-mono font-bold text-slate-400 block tracking-wider">Credit invoice value</span>
-                <strong className={`text-2xl font-mono block mt-1 text-slate-900`}>
+                <span className="text-xs uppercase tabular-nums font-bold text-slate-500 block tracking-wider">Credit invoice value</span>
+                <strong className={`text-2xl tabular-nums block mt-1 text-slate-900`}>
                   {currencySymbol}{creditInvoiceValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </strong>
-                <span className="text-[9px] text-slate-500 block mt-1 font-mono">Original credit invoice totals, not outstanding debt</span>
+                <span className="text-xs text-slate-500 block mt-1 tabular-nums">Original credit invoice totals, not outstanding debt</span>
               </div>
               <div className={`p-3 rounded-xl h-11 w-11 flex items-center justify-center shrink-0 bg-slate-100 text-slate-700`}>
                 <FileSpreadsheet className="w-5 h-5" />
@@ -500,7 +515,7 @@ export default function AccountingSettingsView({
               <div className="p-5 border-b border-slate-100 flex items-center justify-between">
                 <div>
                   <h4 className="font-heading font-medium text-slate-900 text-sm">Procurement and expense records</h4>
-                  <p className="text-[10px] text-slate-400">Received purchase orders are inventory records, not evidence of payment.</p>
+                  <p className="text-xs text-slate-500">Received purchase orders are inventory records, not evidence of payment.</p>
                 </div>
 
                 {isManager && (
@@ -525,20 +540,21 @@ export default function AccountingSettingsView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
+                    {!manualExpenses.length&&!purchaseOrders.some(po=>po.status==='Received')&&<tr><td colSpan={4} className="py-12 text-center text-sm text-slate-500">No procurement or expense records yet.</td></tr>}
                     {/* Map purchases first as capital expenses */}
                     {purchaseOrders
                       .filter((po) => po.status === 'Received')
                       .map((po) => (
                         <tr key={po.id} className="hover:bg-slate-50/50 transition">
-                          <td className="p-4 text-slate-400 font-mono">Completed Date</td>
+                          <td className="p-4 text-slate-500 tabular-nums">{reportDay(po.date)}</td>
                           <td className="p-4">
                             <span className="font-semibold text-slate-900 block">Received purchase order (not payment)</span>
-                            <span className="text-[9px] text-slate-400 block mt-0.5">Wholesaler PO: {po.poNumber} ({po.supplierName})</span>
+                            <span className="text-xs text-slate-500 block mt-0.5">Wholesaler PO: {po.poNumber} ({po.supplierName})</span>
                           </td>
                           <td className="p-4">
-                            <span className="bg-blue-50 text-blue-800 text-[9px] font-mono font-bold px-2 py-0.5 rounded">Inventory</span>
+                            <span className="bg-blue-50 text-blue-800 text-xs tabular-nums font-bold px-2 py-0.5 rounded">Inventory</span>
                           </td>
-                          <td className="p-4 text-right font-mono font-bold text-rose-600">
+                          <td className="p-4 text-right tabular-nums font-bold text-rose-600">
                             {currencySymbol}{po.total.toFixed(2)}
                           </td>
                         </tr>
@@ -547,15 +563,15 @@ export default function AccountingSettingsView({
                     {/* Map manual expenses */}
                     {manualExpenses.map((exp) => (
                       <tr key={exp.id} className="hover:bg-slate-50/50 transition">
-                        <td className="p-4 text-slate-400 font-mono">{exp.date}</td>
+                        <td className="p-4 text-slate-500 tabular-nums">{exp.date}</td>
                         <td className="p-4">
                           <span className="font-semibold text-slate-900 block">{exp.desc}</span>
                           {isManager&&expenseShop&&<DisbursementVoucherActions kind="expense" id={exp.id} authToken={authToken} shopId={expenseShop} />}
                         </td>
                         <td className="p-4">
-                          <span className="bg-slate-100 text-slate-700 text-[9px] font-mono font-bold px-2 py-0.5 rounded">{exp.category}</span>
+                          <span className="bg-slate-100 text-slate-700 text-xs tabular-nums font-bold px-2 py-0.5 rounded">{exp.category}</span>
                         </td>
-                        <td className="p-4 text-right font-mono font-bold text-rose-600">
+                        <td className="p-4 text-right tabular-nums font-bold text-rose-600">
                           -{currencySymbol}{exp.amount.toFixed(2)}
                         </td>
                       </tr>
@@ -569,16 +585,17 @@ export default function AccountingSettingsView({
             <div className="lg:col-span-4 bg-white p-3 rounded-xl border border-slate-100 shadow-xs flex flex-col justify-between">
               <div>
                 <h4 className="font-heading font-medium text-slate-900 text-sm">Completed invoice register</h4>
-                <p className="text-[11px] text-slate-400 mb-4">Invoice values, including credit sales; not cash collections.</p>
+                <p className="text-[11px] text-slate-500 mb-4">Invoice values, including credit sales; not cash collections.</p>
 
                 <div className="space-y-3 max-h-[300px] overflow-y-auto pr-1">
-                  {completedSales.map((t, idx) => {
-                    const grossText = t.total.toFixed(2);
+                  {!completedSales.length&&<p className="py-6 text-center text-sm text-slate-500">No completed invoices yet.</p>}
+                  {completedSales.map((t) => {
+                    const grossText = t.total.toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2});
                     return (
-                      <div key={idx} className="p-3 bg-slate-50 rounded-xl border border-slate-200/55 flex justify-between font-mono text-[11px]">
+                      <div key={t.id} className="p-3 bg-slate-50 rounded-xl border border-slate-200/55 flex justify-between tabular-nums text-[11px]">
                         <div>
                           <strong className="text-slate-800 font-sans block">{t.invoiceNumber}</strong>
-                          <span className="text-slate-400 text-[9px] block mt-0.5">Ref: {t.paymentMethod}</span>
+                          <span className="text-slate-500 text-xs block mt-0.5">Ref: {t.paymentMethod}</span>
                         </div>
                         <span className="text-emerald-600 font-bold shrink-0 mt-0.5">{currencySymbol}{grossText}</span>
                       </div>
@@ -587,8 +604,8 @@ export default function AccountingSettingsView({
                 </div>
               </div>
 
-              <div className="mt-4 pt-3 border-t border-slate-100 text-xs font-mono text-slate-500 leading-relaxed text-center">
-                For actual cash movements, use the recorded cash flow and account statements above.
+              <div className="mt-4 pt-3 border-t border-slate-100 text-xs tabular-nums text-slate-500 leading-relaxed text-center">
+                For actual cash movements, open Cash &amp; banking or Financial reports.
               </div>
             </div>
           </div>
