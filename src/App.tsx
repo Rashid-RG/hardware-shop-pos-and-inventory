@@ -81,6 +81,14 @@ export default function App() {
   const [recoveryConfirm, setRecoveryConfirm] = useState('');
   const [recoveryRequested, setRecoveryRequested] = useState(false);
   const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const [offlineRecoveryEnabled,setOfflineRecoveryEnabled]=useState(false);
+  const [offlineRecoveryMode,setOfflineRecoveryMode]=useState(false);
+  const [offlineRecoveryInput,setOfflineRecoveryInput]=useState('');
+  const [recoveryPasswordVisible,setRecoveryPasswordVisible]=useState(false);
+  const [recoveryConfirmVisible,setRecoveryConfirmVisible]=useState(false);
+  const clearOfflineRecovery=()=>{setOfflineRecoveryInput('');setRecoveryPassword('');setRecoveryConfirm('');setRecoveryCode('');setRecoveryPasswordVisible(false);setRecoveryConfirmVisible(false);};
+  const closeForgotPassword=()=>{clearOfflineRecovery();setOfflineRecoveryMode(false);setIsForgotModalOpen(false);};
+  const switchRecoveryMethod=(offline:boolean)=>{clearOfflineRecovery();setRecoveryRequested(false);setRecoveryMessage('');setOfflineRecoveryMode(offline);};
   const [recoveryMessage, setRecoveryMessage] = useState('');
   const [recoveryDone, setRecoveryDone] = useState(false);
   const [recoveryRetryAt, setRecoveryRetryAt] = useState(0);
@@ -121,18 +129,19 @@ export default function App() {
     } catch (error) { setRecoveryMessage(error instanceof Error ? error.message : 'Recovery unavailable.'); } finally { setRecoveryBusy(false); }
   };
   const openForgotPassword = async () => {
+    setOfflineRecoveryEnabled(false); setOfflineRecoveryMode(false); clearOfflineRecovery();
     setRecoveryEmailEnabled(false); setRecoveryEmail(''); setRecoveryCode(''); setRecoveryPassword(''); setRecoveryConfirm(''); setRecoveryRequested(false); setRecoveryMessage(''); setRecoveryDone(false); setRecoveryRetryAt(0); setRecoveryNow(Date.now()); setIsForgotModalOpen(true);
-    try { const response = await fetch('/api/auth/recovery-status'); if (response.ok) setRecoveryEmailEnabled((await response.json()).emailEnabled === true); } catch {}
+    try { const response = await fetch('/api/auth/recovery-status'); if (response.ok) {const status=await response.json();setRecoveryEmailEnabled(status.emailEnabled===true);setOfflineRecoveryEnabled(status.offlineEnabled===true);setOfflineRecoveryMode(status.offlineEnabled===true && status.emailEnabled!==true);} } catch {}
   };
   const submitRecovery = async (event: React.FormEvent) => {
     event.preventDefault(); if (recoveryBusy || recoveryDone) return;
     setRecoveryBusy(true); setRecoveryMessage('');
     try {
-      const response = await fetch('/api/auth/recovery/' + (recoveryRequested ? 'complete' : 'request'), {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(recoveryRequested ? {email:recoveryEmail,code:recoveryCode,password:recoveryPassword,confirmPassword:recoveryConfirm} : {email:recoveryEmail})});
+      const response = await fetch(offlineRecoveryMode?'/api/auth/offline-recovery/complete':'/api/auth/recovery/' + (recoveryRequested ? 'complete' : 'request'), {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(offlineRecoveryMode?{email:recoveryEmail,key:offlineRecoveryInput,password:recoveryPassword,confirmPassword:recoveryConfirm}:recoveryRequested ? {email:recoveryEmail,code:recoveryCode,password:recoveryPassword,confirmPassword:recoveryConfirm} : {email:recoveryEmail})});
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Recovery could not be completed.');
       setRecoveryMessage(data.message);
-      if (recoveryRequested) { setRecoveryDone(true); setRecoveryPassword(''); setRecoveryConfirm(''); setRecoveryCode(''); } else { setRecoveryRequested(true); setRecoveryNow(Date.now()); setRecoveryRetryAt(Date.now()+301000); }
+      if (recoveryRequested || offlineRecoveryMode) { setRecoveryDone(true); clearOfflineRecovery(); setLoginEmail(recoveryEmail.trim()); } else { setRecoveryRequested(true); setRecoveryNow(Date.now()); setRecoveryRetryAt(Date.now()+301000); }
     } catch (error) { setRecoveryMessage(error instanceof Error ? error.message : 'Recovery unavailable.'); } finally { setRecoveryBusy(false); }
   };
   const [resetEmail, setResetEmail] = useState('');
@@ -749,6 +758,25 @@ export default function App() {
     }
   };
 
+  const [ownerKeyPanel,setOwnerKeyPanel]=useState(false);
+  const [ownerKeyActive,setOwnerKeyActive]=useState(false);
+  const [ownerKeyPassword,setOwnerKeyPassword]=useState('');
+  const [ownerKeyValue,setOwnerKeyValue]=useState('');
+  const [ownerKeyBusy,setOwnerKeyBusy]=useState(false);
+  const [ownerKeyMessage,setOwnerKeyMessage]=useState('');
+  const [ownerKeyConfirmed,setOwnerKeyConfirmed]=useState(false);
+  const clearOwnerKey=()=>{setOwnerKeyPanel(false);setOwnerKeyPassword('');setOwnerKeyValue('');setOwnerKeyMessage('');setOwnerKeyConfirmed(false);};
+  const openOwnerKeyPanel=async()=>{
+    clearOwnerKey();
+    try{const response=await apiRequest('/api/admin/offline-recovery');const data=await response.json();if(!response.ok)throw new Error(data.error||'Offline recovery unavailable.');setOwnerKeyActive(data.active===true);setOwnerKeyPanel(true);}catch(error){setProfileError(error instanceof Error?error.message:'Offline recovery unavailable.');}
+  };
+  const issueOwnerKey=async()=>{
+    if(ownerKeyBusy || !ownerKeyPassword || !ownerKeyConfirmed)return;
+    setOwnerKeyBusy(true);setOwnerKeyMessage('');
+    try{const response=await apiRequest('/api/admin/offline-recovery',{method:'POST',body:JSON.stringify({currentPassword:ownerKeyPassword})});const data=await response.json();if(!response.ok)throw new Error(data.error||'Unable to generate recovery key.');setOwnerKeyValue(data.key);setOwnerKeyActive(true);setOwnerKeyMessage(data.message);setOwnerKeyConfirmed(false);}
+    catch(error){setOwnerKeyMessage(error instanceof Error?error.message:'Unable to generate recovery key.');}
+    finally{setOwnerKeyBusy(false);setOwnerKeyPassword('');}
+  };
   const [recoveryForm, setRecoveryForm] = useState({username:'',smtpKey:'',sender:'',currentPassword:''});
   const [recoveryPanel, setRecoveryPanel] = useState(false);
   const [smtpConfigBusy, setSmtpConfigBusy] = useState(false);
@@ -788,6 +816,7 @@ export default function App() {
     if (!authUser) {
       return;
     }
+    clearOwnerKey();
     setRecoveryPanel(false);
     setRecoveryRotate(false);
     setRecoveryForm({username:'',smtpKey:'',sender:'',currentPassword:''});
@@ -1023,12 +1052,12 @@ export default function App() {
         </div>
 
         {isForgotModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm" onKeyDown={e => { if (e.key === 'Escape' && !recoveryBusy) setIsForgotModalOpen(false); }}>
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm" onKeyDown={e => { if (e.key === 'Escape' && !recoveryBusy) closeForgotPassword(); }}>
             <section role="dialog" aria-modal="true" aria-labelledby="forgot-password-title" className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-3xl bg-white text-slate-800 shadow-2xl">
               <div className="bg-[#182a45] px-6 py-5 text-white sm:px-8">
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-xs font-bold tracking-widest text-amber-300">ARS DISTRIBUTORS · SECURITY</span>
-                  <button type="button" aria-label="Close recovery" disabled={recoveryBusy} onClick={() => setIsForgotModalOpen(false)} className="rounded-lg px-3 py-1 text-xl text-white hover:bg-white/10 disabled:opacity-50">×</button>
+                  <button type="button" aria-label="Close recovery" disabled={recoveryBusy} onClick={closeForgotPassword} className="rounded-lg px-3 py-1 text-xl text-white hover:bg-white/10 disabled:opacity-50">×</button>
                 </div>
                 <div className="mt-4 flex items-center gap-3">
                   <div className="rounded-xl bg-white/10 p-3"><ShieldCheck className="h-6 w-6 text-amber-300" /></div>
@@ -1036,7 +1065,16 @@ export default function App() {
                 </div>
               </div>
               <div className="space-y-5 px-6 py-5 sm:px-8">
-                {recoveryEmailEnabled ? (
+                {!recoveryDone && offlineRecoveryEnabled && recoveryEmailEnabled && <div className="grid grid-cols-2 gap-2">{[{label:'Email verification',offline:false},{label:'Offline recovery key',offline:true}].map(method=><button key={method.label} type="button" disabled={recoveryBusy} aria-pressed={offlineRecoveryMode===method.offline} onClick={()=>switchRecoveryMethod(method.offline)} className={'rounded-xl border p-3 text-sm font-semibold '+(offlineRecoveryMode===method.offline?'border-amber-500 bg-amber-50 text-slate-900':'border-slate-200 text-slate-600')}>{method.label}</button>)}</div>}
+                {offlineRecoveryMode && offlineRecoveryEnabled ? (recoveryDone ? <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">{recoveryMessage}</div> : <form onSubmit={submitRecovery} className="space-y-3">
+                  <div><h4 className="text-lg font-bold">Recover with your offline key</h4><p className="mt-1 text-sm text-slate-600">For the local business administrator. Use the single-use recovery key you saved when signed in. No internet connection is needed.</p></div>
+                  <label className="block text-sm font-semibold">Registered email<input required type="email" autoComplete="email" maxLength={254} disabled={recoveryBusy} value={recoveryEmail} onChange={e=>setRecoveryEmail(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 p-3 font-normal" /></label>
+                  <label className="block text-sm font-semibold">Recovery key<input required type="password" autoComplete="off" spellCheck={false} pattern="[a-fA-F0-9]{64}" minLength={64} maxLength={64} disabled={recoveryBusy} value={offlineRecoveryInput} onChange={e=>setOfflineRecoveryInput(e.target.value.trim())} className="mt-1 w-full rounded-xl border border-slate-300 p-3 font-mono" /><span className="mt-1 block text-xs font-normal text-slate-500">Enter the saved 64-character key.</span></label>
+                  {([{label:'New password',value:recoveryPassword,change:setRecoveryPassword,visible:recoveryPasswordVisible,toggle:setRecoveryPasswordVisible},{label:'Confirm password',value:recoveryConfirm,change:setRecoveryConfirm,visible:recoveryConfirmVisible,toggle:setRecoveryConfirmVisible}]).map(field=><div key={field.label}><label className="block text-sm font-semibold">{field.label}<span className="relative mt-1 block"><input required type={field.visible?'text':'password'} autoComplete="new-password" minLength={12} maxLength={72} disabled={recoveryBusy} value={field.value} onChange={e=>field.change(e.target.value)} className="w-full rounded-xl border border-slate-300 p-3 pr-12 font-normal" /><button type="button" aria-label={(field.visible?'Hide ':'Show ')+field.label.toLowerCase()} aria-pressed={field.visible} onClick={()=>field.toggle(!field.visible)} className="absolute inset-y-0 right-0 flex w-11 items-center justify-center">{field.visible?<EyeOff size={18}/>:<Eye size={18}/>}</button></span></label></div>)}
+                  <p aria-live="polite" className={'text-xs '+(recoveryConfirm && recoveryPassword===recoveryConfirm?'text-emerald-700':'text-slate-600')}>{recoveryConfirm ? recoveryPassword===recoveryConfirm?'Passwords match':'Passwords do not match':'Use at least 12 characters, up to 72 UTF-8 bytes.'}</p>
+                  {recoveryMessage && <p role="status" className="rounded-xl bg-slate-100 p-3 text-sm">{recoveryMessage}</p>}
+                  <button type="submit" disabled={recoveryBusy || !recoveryEmail || !/^[a-fA-F0-9]{64}$/.test(offlineRecoveryInput) || recoveryPassword.length<12 || new TextEncoder().encode(recoveryPassword).length>72 || recoveryPassword!==recoveryConfirm} className="w-full rounded-xl bg-[#182a45] p-3 text-sm font-bold text-white disabled:opacity-50">{recoveryBusy?'Resetting…':'Reset Password'}</button>
+                </form>) : recoveryEmailEnabled ? (
                   <>
                     <div className="grid grid-cols-3 gap-2" aria-label="Recovery progress">
                       {['Email', 'Code & password', 'Complete'].map((step, i) => {
@@ -1077,7 +1115,7 @@ export default function App() {
                     <div><h4 className="font-bold text-slate-800">Owner or System Administrator</h4><p>For a local installation, use the protected local administrator recovery procedure on the host computer after verifying a backup. For hosted installations, contact the authorized system operator.</p></div>
                   </div>
                 </details>}
-                <button type="button" disabled={recoveryBusy} onClick={() => setIsForgotModalOpen(false)} className="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50">Back to Sign In</button>
+                <button type="button" disabled={recoveryBusy} onClick={closeForgotPassword} className="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50">Back to Sign In</button>
                 <p className="flex items-center justify-center gap-2 text-center text-[11px] text-slate-500"><LockKeyhole className="h-3.5 w-3.5 shrink-0" /> Your business records remain intact. Never share verification codes.</p>
               </div>
             </section>
@@ -1600,20 +1638,32 @@ export default function App() {
                   <button type="button" disabled={smtpConfigBusy} onClick={()=>{setRecoveryPanel(false);setRecoveryForm({username:'',smtpKey:'',sender:'',currentPassword:''});}} className="block text-xs text-slate-300">Close recovery settings</button>
                 </div>}
               </div>}
+              {authUser?.role==='Super Admin' && !authUser.scopedShopId && !authUser.fixedShopId && !(authUser.allowedShopIds||[]).length && <div className="border-t border-slate-700 pt-3">
+                <button type="button" disabled={ownerKeyBusy} onClick={openOwnerKeyPanel} className="text-sm font-semibold text-amber-300">Offline owner recovery key</button>
+                {ownerKeyPanel && <div className="mt-2 space-y-3 rounded-xl bg-slate-800 p-3 text-xs text-slate-200">
+                  <p>{ownerKeyActive?'A recovery key is active.':'No active recovery key. Generate one before you need it.'}</p>
+                  {ownerKeyValue ? <><p className="font-semibold text-amber-300">Save this key in a secure offline location. It will not be displayed again.</p><output className="block select-all break-all rounded-lg border border-slate-600 bg-slate-950 p-3 font-mono text-sm">{ownerKeyValue}</output><button type="button" onClick={async()=>{try{await navigator.clipboard.writeText(ownerKeyValue);setOwnerKeyMessage('Copied. Save securely and clear your clipboard afterward.');}catch{setOwnerKeyMessage('Copy unavailable. Select the key manually.');}}} className="rounded-lg border border-slate-500 px-3 py-2">Copy recovery key</button><button type="button" onClick={clearOwnerKey} className="block rounded-lg bg-amber-400 px-3 py-2 font-bold text-slate-900">I saved my key — close</button></>:<>
+                  <label className="block">Current administrator password<input type="password" autoComplete="current-password" value={ownerKeyPassword} onChange={e=>setOwnerKeyPassword(e.target.value)} disabled={ownerKeyBusy} className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 p-2" /></label>
+                  <label className="flex items-start gap-2"><input type="checkbox" checked={ownerKeyConfirmed} onChange={e=>setOwnerKeyConfirmed(e.target.checked)} disabled={ownerKeyBusy}/><span>I will save the new key securely. Generating it invalidates any previous recovery key.</span></label>
+                  <button type="button" disabled={ownerKeyBusy||!ownerKeyPassword||!ownerKeyConfirmed} onClick={issueOwnerKey} className="rounded-lg bg-amber-400 px-3 py-2 font-bold text-slate-900 disabled:opacity-50">{ownerKeyBusy?'Generating…':ownerKeyActive?'Replace recovery key':'Generate recovery key'}</button>
+                  <button type="button" disabled={ownerKeyBusy} onClick={clearOwnerKey} className="block">Cancel</button></>}
+                  {ownerKeyMessage && <p role="status">{ownerKeyMessage}</p>}
+                </div>}
+              </div>}
               {profileError && <p className="text-xs text-rose-400">{profileError}</p>}
               {profileSuccess && <p className="text-xs text-emerald-400">{profileSuccess}</p>}
 
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => { setIsProfileModalOpen(false); setRecoveryPanel(false); setRecoveryForm({username:'',smtpKey:'',sender:'',currentPassword:''}); }}
+                  disabled={ownerKeyBusy || smtpConfigBusy} onClick={() => { clearOwnerKey(); setIsProfileModalOpen(false); setRecoveryPanel(false); setRecoveryForm({username:'',smtpKey:'',sender:'',currentPassword:''}); }}
                   className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700"
                 >
                   Close
                 </button>
                 <button
                   type="submit"
-                  disabled={isSavingProfile || smtpConfigBusy}
+                  disabled={isSavingProfile || smtpConfigBusy || ownerKeyBusy || ownerKeyPanel}
                   className="rounded-lg bg-amber-500 px-3 py-2 text-xs font-semibold text-slate-900 hover:bg-amber-400 disabled:opacity-60"
                 >
                   {isSavingProfile ? 'Saving...' : 'Save Profile'}
