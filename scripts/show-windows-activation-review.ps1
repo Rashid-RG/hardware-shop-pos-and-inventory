@@ -63,7 +63,7 @@ $intent.Text='Retain intent'
 $intent.SetBounds(26,404,150,38)
 $form.Controls.Add($intent)
 $intentVerify=New-Object Windows.Forms.Button
-$intentVerify.Text='Verify intent'
+$intentVerify.Text='Protected review'
 $intentVerify.SetBounds(186,404,150,38)
 $form.Controls.Add($intentVerify)
 $intentCancel=New-Object Windows.Forms.Button
@@ -169,7 +169,7 @@ function Invoke-Intent([string]$Mode) {
   $helper=Join-Path $PSScriptRoot 'prepare-windows-switch-intent.ps1'
   $raw=switch ($Mode) {
    'retain' { & $helper -RecoveryId $id -Confirmation 'RETAIN SWITCH INTENT' }
-   'verify' { & $helper -RecoveryId $id -Verify }
+   'verify' { & $helper -RecoveryId $id -Verify -ProtectedReview }
    'cancel' { & $helper -RecoveryId $id -Cancel -Confirmation 'CANCEL SWITCH INTENT' }
   }
   $data=($raw -join [Environment]::NewLine) | ConvertFrom-Json
@@ -179,7 +179,12 @@ function Invoke-Intent([string]$Mode) {
    $status.Text='Intent cancelled. Original evidence retained. Maintenance remains active.'
   } else {
    if ($data.intentMatched -ne $true) {throw 'Intent not verified.'}
-   $status.Text='Switch intent verified. Live installation remains locked.'
+   if ($Mode -eq 'verify') {
+    if ($data.protectedReview.maintenanceLocksObserved -ne $true -or $data.protectedReview.publicTableLocksObserved -ne $true -or $data.protectedReview.continuousExclusionVerified -isnot [bool] -or $data.protectedReview.continuousExclusionVerified) {throw 'Protected review not verified.'}
+    $status.Text='Intent and database protection verified during review. Locks have been released; live installation remains locked.'
+   } else {
+    $status.Text='Switch intent verified. Live installation remains locked.'
+   }
   }
   $status.ForeColor=[Drawing.Color]::DarkGreen
  } catch {
