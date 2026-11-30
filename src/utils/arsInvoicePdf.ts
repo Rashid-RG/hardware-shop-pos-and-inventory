@@ -110,33 +110,36 @@ export const renderArsInvoicePdf = async (
     doc.text(value,px(x),y,{width:pw(w)});
     return y+h;
   };
+  // The tractor-feed physical test clipped the first header lines. Leave
+  // additional top-of-form clearance on continuous paper, including continuations.
+  const headerOffset = continuous ? mm(12) : 0;
   const header = (continued:boolean) => {
     if(continued){
-      text(shopName,left,19,260,13,true);
-      text(title+' (CONTINUED)',300,19,269,10,true,'right');
-      text(tx.invoiceNumber,left,37,260,10,true);
-      text(safe(tx.customerName),300,37,269,9,false,'right');
-      text('Sales Rep.: '+safe(tx.salesRepName,'Not recorded'),left,51,270,9);
+      text(shopName,left,19+headerOffset,260,13,true);
+      text(title+' (CONTINUED)',300,19+headerOffset,269,10,true,'right');
+      text(tx.invoiceNumber,left,37+headerOffset,260,10,true);
+      text(safe(tx.customerName),300,37+headerOffset,269,9,false,'right');
+      text('Sales Rep.: '+safe(tx.salesRepName,'Not recorded'),left,51+headerOffset,270,9);
       if(tx.paymentMethod==='Credit Account'&&tx.creditDueDate&&/^\d{4}-\d{2}-\d{2}$/.test(tx.creditDueDate))
-        text('Due Date: '+tx.creditDueDate.split('-').reverse().join('/'),300,51,269,9,false,'right');
-      line(left,65,right,65);
-      return 76;
+        text('Due Date: '+tx.creditDueDate.split('-').reverse().join('/'),300,51+headerOffset,269,9,false,'right');
+      line(left,65+headerOffset,right,65+headerOffset);
+      return 76+headerOffset;
     }
     if(isArsPrintBrand(shopName)){
-      doc.save().translate(px(left),18).scale(39/615).translate(-245,-320)
+      doc.save().translate(px(left),18+headerOffset).scale(39/615).translate(-245,-320)
         .path(arsPrintLogoPath).fill(ink,'even-odd').restore();
-    }else if(logo){try{doc.image(logo,px(left),16,{fit:[48,48]});}catch{/* name remains */}}
-    let leftY=wrap(arsDisplayName(safe(company?.companyLegalName,shopName)),83,16,225,15,true)+3;
+    }else if(logo){try{doc.image(logo,px(left),16+headerOffset,{fit:[48,48]});}catch{/* name remains */}}
+    let leftY=wrap(arsDisplayName(safe(company?.companyLegalName,shopName)),83,16+headerOffset,225,15,true)+3;
     leftY=wrap(contact?.address||'',83,leftY,225,9)+3;
     leftY=wrap(contact?.phone?'Tel: '+contact.phone.replace(/,\s*/g,' / '):'',83,leftY,225,10,true)+2;
     if(company?.supportEmail||contact?.email)leftY=wrap(company?.supportEmail||contact?.email||'',83,leftY,225,8)+2;
-    outline(322,16,247,19);
-    text(title,322,19,247,11,true,'center');
-    field('Invoice No',tx.invoiceNumber,326,41,57,243);
-    field('Issued At',issued,326,54,57,243);
-    field('Payment',safe(tx.paymentMethod),326,67,57,243);
-    field('Currency','LKR (Rs.)',326,80,57,243);
-    const boundary=Math.max(leftY,94)+5;
+    outline(322,16+headerOffset,247,19);
+    text(title,322,19+headerOffset,247,11,true,'center');
+    field('Invoice No',tx.invoiceNumber,326,41+headerOffset,57,243);
+    field('Issued At',issued,326,54+headerOffset,57,243);
+    field('Payment',safe(tx.paymentMethod),326,67+headerOffset,57,243);
+    field('Currency','LKR (Rs.)',326,80+headerOffset,57,243);
+    const boundary=Math.max(leftY,94+headerOffset)+5;
     line(left,boundary,right,boundary);
     let cy=wrap('Customer: '+safe(tx.customerName,'Walk-in Customer'),left,boundary+7,270,10,true)+2;
     cy=wrap('Address: '+safe(tx.customerAddress),left,cy,270,9)+2;
