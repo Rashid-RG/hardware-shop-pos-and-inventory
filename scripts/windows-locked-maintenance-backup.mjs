@@ -7,6 +7,7 @@ import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs'
 import {resolveWindowsMaintenanceDatabase} from './windows-maintenance-database-config.mjs';
 import {runVerifiedInstalledWindowsBackup} from './windows-verified-installed-backup.mjs';
 import dotenv from 'dotenv';
+import {verifyBackup} from './verify-backup.mjs';
 import {readFinalBackupBinding} from './windows-final-backup-binding.mjs';
 import {readFileSync,realpathSync,openSync,writeFileSync,fsyncSync,closeSync,lstatSync} from 'node:fs';
 import {createHash} from 'node:crypto';
@@ -69,8 +70,14 @@ async function main(){
    await assertActive();
    if(expected)assertMaintenanceClusterMatch(expected,await readProtectedMaintenanceClusterIdentity(client,scope));
    if(bound){
+    // The full set (including manifest and uploads where present) must be verified
+    // before releasing the transaction fence or dedicated maintenance connection.
+    await assertActive();
+    await verifyBackup(result.archive,{signal:scope.signal});
+    await assertActive();
+    assertMaintenanceClusterMatch(expected,await readProtectedMaintenanceClusterIdentity(client,scope));
     const binding=finalBinding();
-    const receipt={schema:1,kind:'windows-protected-final-backup',maintenanceDigest:binding.maintenanceDigest,configDigest:binding.configDigest,database:expected.database,systemIdentifier:expected.systemIdentifier,databaseOid:expected.databaseOid,archive:basename(result.archive),archiveSha256:result.sha256,createdAt:new Date().toISOString(),locksObserved:true,activationAllowed:false,continuousExclusionVerified:false};
+    const receipt={schema:1,kind:'windows-protected-final-backup',maintenanceDigest:binding.maintenanceDigest,configDigest:binding.configDigest,database:expected.database,systemIdentifier:expected.systemIdentifier,databaseOid:expected.databaseOid,archive:basename(result.archive),archiveSha256:result.sha256,createdAt:new Date().toISOString(),backupSetVerified:true,locksObserved:true,activationAllowed:false,continuousExclusionVerified:false};
     await assertActive();
     const fd=openSync(join(destination,'protected-final-backup.json'),'wx',0o600);
     try{writeFileSync(fd,JSON.stringify(receipt)+'\n');fsyncSync(fd);}finally{closeSync(fd);}
