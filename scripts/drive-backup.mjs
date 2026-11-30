@@ -88,12 +88,23 @@ async function runDailyBackup(directory) {
   await writeHistory(state);
   await writeStatus(state);
   try {
+    let archive;
+    // Retry the original immutable set after an upload failure instead of creating
+    // a new dump and abandoning the failed upload. Never accept a path from status.
+    if(previous?.phase==='upload-failed'){
+      if(typeof previous.archive!=='string'||!/^ars-[a-z0-9_-]+-(with-uploads|database-only)\.dump$/i.test(previous.archive))throw new Error('Pending archive requires review.');
+      archive=join(backups,previous.archive);
+      state.archive=previous.archive;state.phase='upload';
+      await writeHistory(state);await writeStatus(state);
+      await verifyBackup(archive);
+    }else{
     const { stdout } = process.platform === 'linux'
-      ? await exec('python3', [join(root, 'scripts/mint/backup.py')], { cwd: root })
+      ? await exec('python3', [join(root, 'scripts/mint/backup.py'),'--retain-all'], { cwd: root })
       : await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-      '-File', join(root, 'scripts', 'backup-local-postgres.ps1'), '-OutputArchive'], { cwd: root });
-    const archive = stdout.split(/\r?\n/).find(line => line.startsWith('ARS_ARCHIVE='))?.slice(12);
+      '-File', join(root, 'scripts', 'backup-local-postgres.ps1'), '-OutputArchive','-PreserveExistingArchives'], { cwd: root });
+    archive = stdout.split(/\r?\n/).find(line => line.startsWith('ARS_ARCHIVE='))?.slice(12);
     if (!archive || (process.platform === 'win32' ? dirname(resolve(archive)).toLowerCase() !== backups.toLowerCase() : dirname(resolve(archive)) !== backups)) throw new Error('Backup did not return its archive.');
+    }
     state.archive = basename(archive);
     state.phase = 'upload';
     await writeHistory(state);

@@ -3707,15 +3707,10 @@ app.get('/api/backup/local-status', requireRole(['Super Admin']), (_req, res) =>
   res.set('Cache-Control', 'no-store');
   res.json({ enabled: manualBackupAvailable(), running: manualBackupRunning, platform: process.platform, mode:manualBackupMode(), scheduleAvailable:backupScheduleAvailable() });
 });
-app.post('/api/backup/local-run', requireRole(['Super Admin']), async (_req, res) => {
-  res.set('Cache-Control', 'no-store');
-  if (!manualBackupAvailable()) return res.status(403).json({ error: 'Local backup button is not enabled on this database host.' });
-  if (manualBackupRunning) return res.status(409).json({ error: 'A manual backup is already running.' });
-  manualBackupRunning = true;
+const createVerifiedLocalBackup=async()=>{
   const windows = process.platform === 'win32';
   const executable = windows ? 'powershell.exe' : 'python3';
-  try {
-    const identity=manualBackupMode()==='mint-installed'?await activeBackupIdentity():null;
+  const identity=manualBackupMode()==='mint-installed'?await activeBackupIdentity():null;
     const args = windows
       ? ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.resolve('scripts/backup-local-postgres.ps1'), '-OutputArchive', ...await installedWindowsBackupArgs()]
       : [path.resolve('scripts/mint/backup.py'),...(identity?['--retain-all','--protected-cluster',identity.system_identifier,identity.database_oid]:[])];
@@ -3727,12 +3722,17 @@ app.post('/api/backup/local-run', requireRole(['Super Admin']), async (_req, res
     await new Promise<void>((resolve, reject) => {
       execFile(process.execPath, [path.resolve('scripts/verify-backup.mjs'), path.resolve(archive)], { cwd: process.cwd(), windowsHide: true }, error => error ? reject(error) : resolve());
     });
-    res.json({ success: true, archive: path.basename(archive), verifiedAt: new Date().toISOString() });
-  } catch {
-    res.status(500).json({ error: 'Backup or verification failed. Check Docker and the database host configuration.' });
-  } finally {
-    manualBackupRunning = false;
-  }
+
+    return {success:true,archive:path.basename(archive),verifiedAt:new Date().toISOString()};
+};
+app.post('/api/backup/local-run', requireRole(['Super Admin']), async (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!manualBackupAvailable()) return res.status(403).json({ error: 'Local backup button is not enabled on this database host.' });
+  if (manualBackupRunning) return res.status(409).json({ error: 'A manual backup is already running.' });
+  manualBackupRunning=true;
+  try{res.json(await createVerifiedLocalBackup());}
+  catch{res.status(500).json({error:'Backup or verification failed. Check Docker and the database host configuration.'});}
+  finally{manualBackupRunning=false;}
 });
 
 // Only managed archives and their exact companions can be accessed.
@@ -3814,6 +3814,29 @@ app.get('/api/backup/local-download', requireRole(['Super Admin']), async (req, 
   } finally { manualBackupRunning = false; }
 });
 
+// Installed local backups run independently of cloud connectivity. Existing archives
+// are preserved until a separately verified retention policy is available.
+let lastDailyLocalAttempt=0,lastDailyLocalDay='';
+let dailyLocalStatus:{phase:string;day:string;verifiedAt?:string;archive?:string}={phase:'not-run',day:''};
+async function dailyInstalledLocalBackup(){
+ const mode=manualBackupMode();
+ if(!mode||mode==='legacy'||manualBackupRunning||shutdownRequested||!databaseWriteHealthy)return;
+ const day=reportDay(new Date());
+ if(lastDailyLocalDay===day||Date.now()-lastDailyLocalAttempt<20*60*1000)return;
+ lastDailyLocalAttempt=Date.now();manualBackupRunning=true;
+ try{
+  const entries=await fs.promises.readdir(backupRoot);
+  for(const name of entries.filter(n=>managedBackupName.test(n)).sort().reverse()){
+   try{const {info}=await managedBackupFile(name);if(reportDay(info.mtime)!==day)continue;await verifyManagedBackup(name);lastDailyLocalDay=day;dailyLocalStatus={phase:'verified',day,archive:name,verifiedAt:new Date().toISOString()};return;}catch{/* keep damaged evidence; try another archive */}
+  }
+  dailyLocalStatus={phase:'running',day};
+  const result=await createVerifiedLocalBackup();lastDailyLocalDay=day;dailyLocalStatus={phase:'verified',day,archive:result.archive,verifiedAt:result.verifiedAt};
+ }catch(e){dailyLocalStatus={phase:'failed',day};console.error('Daily installed local backup failed',e);}
+ finally{manualBackupRunning=false;}
+}
+app.get('/api/backup/daily-local-status',requireRole(['Super Admin']),(_req,res)=>{
+ res.set('Cache-Control','no-store');res.json({enabled:['windows-installed','mint-installed'].includes(manualBackupMode()||''),...dailyLocalStatus});
+});
 // Fixed host commands only; never accept a command, remote name or executable from a request.
 const runBackupTool = (file: string, args: string[]) => new Promise<string>((resolve, reject) => {
   execFile(file, args, { cwd: process.cwd(), windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout) => error ? reject(error) : resolve(stdout));
@@ -8698,7 +8721,7 @@ async function startServer() {
   }
 
   let reportWork:Promise<void>|null=null;
-  const reportTick=()=>{if(shutdownRequested||!databaseWriteHealthy||reportWork)return;reportWork=runOutstandingSchedules(pool).then(()=>runWhatsAppReminders(pool,()=>!shutdownRequested&&databaseWriteHealthy)).catch(e=>console.error('Outstanding schedule failed',e)).finally(()=>{reportWork=null;});};
+  const reportTick=()=>{if(shutdownRequested||!databaseWriteHealthy||reportWork)return;reportWork=runOutstandingSchedules(pool).then(()=>dailyInstalledLocalBackup()).then(()=>runWhatsAppReminders(pool,()=>!shutdownRequested&&databaseWriteHealthy)).catch(e=>console.error('Outstanding schedule failed',e)).finally(()=>{reportWork=null;});};
   const outstandingReportTimer=setInterval(reportTick,60000);
   outstandingReportTimer.unref();
   reportTick();

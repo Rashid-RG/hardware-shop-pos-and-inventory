@@ -25,6 +25,8 @@ function Command({ command }: { command: string }) {
 }
 
 export default function BackupRecoveryView({ authToken }: { authToken: string }) {
+  const [dailyLocal,setDailyLocal]=useState<{enabled:boolean;phase:string;day:string;verifiedAt?:string;archive?:string}|null>(null);
+  React.useEffect(()=>{const controller=new AbortController();const load=()=>fetch('/api/backup/daily-local-status',{headers:{Authorization:'Bearer '+authToken},cache:'no-store',signal:controller.signal}).then(async r=>{if(r.ok&&!controller.signal.aborted)setDailyLocal(await r.json());}).catch(()=>{});void load();const timer=window.setInterval(load,15000);return()=>{controller.abort();window.clearInterval(timer);};},[authToken]);
   const [local, setLocal] = useState<{enabled: boolean; running: boolean; platform: string; mode?:string|null; scheduleAvailable?:boolean} | null>(null);
   const [busy, setBusy] = useState(false);
   const [cloudReady,setCloudReady] = useState<{ready:boolean;installed:boolean|null;configured:boolean;checked?:boolean;scheduleAvailable?:boolean}|null>(null);
@@ -241,6 +243,7 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
       <section className="rounded-xl border border-slate-200 bg-white p-4 lg:col-span-2">
         <div className="flex items-start gap-3"><HardDrive className="h-6 w-6 text-amber-700"/><div className="flex-1"><h3 className="font-bold text-slate-900">Local database backup</h3><p className="mt-1 text-xs text-slate-600">Creates the database archive and available uploads, then verifies their checksums.</p></div></div>
         <button type="button" disabled={busy || !!action || !local?.enabled || local.running} onClick={runBackup} className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg bg-amber-400 px-4 py-3 font-bold text-slate-900 disabled:cursor-not-allowed disabled:opacity-50"><DatabaseBackup size={18}/>{busy || local?.running ? 'Backup in progress…' : 'Back up now'}</button>
+        {dailyLocal?.enabled&&<p className="mt-2 text-xs text-slate-600">Daily local backup: {dailyLocal.phase==='verified'?'Verified today':dailyLocal.phase==='failed'?'Failed — check database and disk space; retry scheduled':dailyLocal.phase==='running'?'Running':'Awaiting first daily check'}. Runs while the application server is available. {dailyLocal.verifiedAt?'Last checked '+new Date(dailyLocal.verifiedAt).toLocaleString():''}</p>}
         {!local?.enabled && <p className="mt-2 text-xs text-slate-600">{local ? 'The installed database binding could not be verified, or backups are explicitly disabled. Review installation configuration; do not bypass the safety check.' : 'Checking backup service availability…'}</p>}
         {busy && <p role="status" className="mt-2 flex items-center gap-2 text-xs"><RefreshCw className="h-4 w-4 animate-spin"/> Creating and verifying the backup. Keep this page open.</p>}
         {error && <p role="alert" className="mt-2 text-sm text-rose-700">{error}</p>}
