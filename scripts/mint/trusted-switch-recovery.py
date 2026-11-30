@@ -201,9 +201,10 @@ def rollback_and_finalize(state, confirmation, expected_review):
     if confirmation != "RECOVER PREVIOUS RELEASE" or not isinstance(expected_review, dict):
         raise ValueError("Explicit reviewed recovery approval required.")
     journal = state / "switch-journal.json"
-    original = json.loads(read_record(journal))
+    original_raw = read_record(journal)
+    original = json.loads(original_raw)
     previous, phase, review = evidence(state, "rollback")
-    if review != expected_review:
+    if review != expected_review or hashlib.sha256(original_raw).hexdigest() != review["switch-journal.json"]:
         raise ValueError("Operator-reviewed evidence changed.")
     hold = state / "maintenance-hold.json"
     original_hold = read_record(hold)
@@ -213,8 +214,10 @@ def rollback_and_finalize(state, confirmation, expected_review):
     # Locks are released between workers, but the maintenance hold and journal
     # still block startup. Do not finalize another operation's replacement journal.
     finalized_previous, next_phase, next_review = evidence(state, "finalize")
-    rolled_back = json.loads(read_record(journal))
-    if (finalized_previous != previous or next_phase != "offline-rolled-back"
+    rolled_back_raw = read_record(journal)
+    rolled_back = json.loads(rolled_back_raw)
+    if (hashlib.sha256(rolled_back_raw).hexdigest() != next_review["switch-journal.json"]
+            or finalized_previous != previous or next_phase != "offline-rolled-back"
             or next_review["activeProject"] != str(previous)
             or any(rolled_back.get(key) != original.get(key) for key in
                    ("schema", "kind", "switchId", "previous", "candidate",
