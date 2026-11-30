@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { inReportPeriod, lineProfit, reportDay, reportTime, saleProfit } from '../src/utils/reporting.ts';
+import { inReportPeriod, lineProfit, reportDay, reportTime, saleProfit, savedSaleUnit } from '../src/utils/reporting.ts';
 
 test('Colombo business days include both ends of the local day at millisecond precision', () => {
   const day = '2026-11-24';
@@ -27,4 +27,19 @@ test('invoice and product profits preserve historic zero costs and handle missin
   const tx = {items:[{...line, discount:10, discountAmount:5}], discountAmount:7};
   assert.equal(saleProfit(tx, costs), 78);
   assert.equal(saleProfit({...tx,status:'Refunded'}, costs), 0);
+});
+
+
+test('historical product report units match invoice packaging snapshots without guessing conversions',()=>{
+ for(const [item,unit] of [
+  [{productName:'Floor tiles 2 × 2 ft · Box of 4 tiles'},'Box'],
+  [{productName:'Cutting discs · Pack of 10'},'Pack'],
+  [{productName:'M8 hex bolts · Box of 100'},'Box'],
+  [{productName:'Stainless door hinges · Pair'},'Pair'],
+  [{productName:'Bolts',invoiceDescription:'Box of 100'},'Box'],
+  [{productName:'Bolts · Box of 100',sellingUnitLabel:'Piece',variantUnit:'Box'},'Piece'],
+  [{productName:'Bolts',variantUnit:'Carton'},'Carton'],
+  [{productName:'Unknown',invoiceDescription:'Approximate box size'},null],
+  [{productName:'Unknown'},null],
+ ])assert.equal(savedSaleUnit(item),unit);
 });
