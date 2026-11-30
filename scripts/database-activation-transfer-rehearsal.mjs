@@ -32,7 +32,17 @@ export async function rehearseActivationTransfer(connection,binding,{failCandida
   const owner=await identity(coordinator),other=await identity(rival);
   if(owner?.database!=='hardware_pos_ci'||other?.database!==owner.database||other.cluster!==owner.cluster||other.oid!==owner.oid||other.pid===owner.pid)throw Error('Fixture identity mismatch.');
   const lock=async(c,id)=>(await c.query('SELECT pg_try_advisory_lock($1::integer,$2::integer) AS acquired',[HANDOFF_CLASS,id])).rows[0]?.acquired===true;
-  if(!await lock(coordinator,gateId))throw Error('Gate unavailable.');
+  for(const id of [gateId,writerId,fenceId])if(!await lock(coordinator,id))throw Error('Initial maintenance protection unavailable.');
+  const assertCoordinatorLeases=async()=>{
+   for(const lockId of [gateId,writerId,fenceId])await assertGateOwner(coordinator,owner,{lockClass:HANDOFF_CLASS,lockId});
+  };
+  const releaseWriterLeases=async()=>{
+   await assertCoordinatorLeases();
+   for(const id of [fenceId,writerId]){
+    if((await coordinator.query('SELECT pg_advisory_unlock($1::integer,$2::integer) AS released',[HANDOFF_CLASS,id])).rows[0]?.released!==true)throw Error('Coordinator lease release failed.');
+    await assertGateOwner(coordinator,owner,{lockClass:HANDOFF_CLASS,lockId:gateId});
+   }
+  };
   const check=async()=>{
    if(lost)throw Error('Fixture connection lost.');
    await assertGateOwner(coordinator,owner,{lockClass:HANDOFF_CLASS,lockId:gateId});
@@ -61,13 +71,22 @@ export async function rehearseActivationTransfer(connection,binding,{failCandida
    }
    if(!registered)throw Error('Queued contender not registered.');
    await check();
-  await stage('verified',{gateObserved:true,queuedContenderObserved:true});
+  await assertCoordinatorLeases();
+  await stage('verified',{gateObserved:true,queuedContenderObserved:true,coordinatorWriterAndFenceHeld:true});
   await check();
   await assertWaiting();
   for(const purpose of ['candidate','rollback']){
    const expected=purpose==='candidate'?'1.0.1':'1.0.0';
    const mismatch=wrongCandidate&&purpose==='candidate';
-   const result=await rehearseChildWriter(coordinator,url.toString(),{gateId,writerId,fenceId},{...binding,purpose},{failAfterAcquisition:failCandidate&&purpose==='candidate',...(verifyReadiness?{readiness:{expected,actual:mismatch?'9.9.9':expected}}:{})});
+   await assertCoordinatorLeases();
+   let authenticatedTransfer=false;
+   const beforeTransfer=async()=>{
+    if(authenticatedTransfer)throw Error('Transfer callback repeated.');
+    await check();await assertWaiting();await releaseWriterLeases();
+    await check();await assertWaiting();authenticatedTransfer=true;
+   };
+   const result=await rehearseChildWriter(coordinator,url.toString(),{gateId,writerId,fenceId},{...binding,purpose},{beforeTransfer,failAfterAcquisition:failCandidate&&purpose==='candidate',...(verifyReadiness?{readiness:{expected,actual:mismatch?'9.9.9':expected}}:{})});
+   if(!authenticatedTransfer)throw Error('Authenticated coordinator transfer not observed.');
    if(verifyReadiness){
     if(result.readinessVerified!==!mismatch||result.readinessMismatchObserved!==mismatch)throw Error('Unexpected protected readiness result.');
     readinessResults[purpose]=result.readinessVerified;
@@ -82,7 +101,7 @@ export async function rehearseActivationTransfer(connection,binding,{failCandida
    }else await stage('rollback-rehearsed',result);
    await check();
    await assertWaiting();
-   // Both child leases must have been released before the next phase.
+   // Reacquire both child leases and retain them until the next authenticated transfer.
    for(const id of [writerId,fenceId]){
     let released=false;
     for(let attempt=0;attempt<100;attempt++){
@@ -92,12 +111,16 @@ export async function rehearseActivationTransfer(connection,binding,{failCandida
      await new Promise(resolve=>setTimeout(resolve,25));
     }
     if(!released)throw Error('Child lease remains held.');
-    if((await coordinator.query('SELECT pg_advisory_unlock($1::integer,$2::integer) AS released',[HANDOFF_CLASS,id])).rows[0]?.released!==true)throw Error('Fixture lease release failed.');
+    await assertGateOwner(coordinator,owner,{lockClass:HANDOFF_CLASS,lockId:id});
    }
+   await assertCoordinatorLeases();
   }
   await check();
   await assertWaiting();
-  // Release only after both child leases are gone; the queued contender must then acquire.
+  // Release coordinator-held writer and fence only at the final boundary.
+  await releaseWriterLeases();
+  await check();await assertWaiting();
+  // Release the gate last; the queued contender must then acquire.
   if((await coordinator.query('SELECT pg_advisory_unlock($1::integer,$2::integer) AS released',[HANDOFF_CLASS,gateId])).rows[0]?.released!==true)throw Error('Coordinator gate release failed.');
   await queued;
   if(!acquired||failed||lost)throw Error('Queued contender did not acquire after release.');
@@ -108,7 +131,7 @@ export async function rehearseActivationTransfer(connection,binding,{failCandida
    await recordHandoffClosure(journal,'RECORD REHEARSAL CLOSURE');
    if((await inspectHandoffClosure(journal)).state!=='closure-matched')throw Error('Rehearsal closure could not be verified.');
   }
-  return {...(verifyReadiness?{protectedReadiness:readinessResults,candidateReadinessMismatchObserved:wrongCandidate}:{}),...(journal?{rehearsalJournal:journal,journalClosureVerified:true}:{}),candidateWriterRehearsed:true,rollbackWriterRehearsed:true,...(failCandidate?{candidateFailureObserved:true}:{}),gateObservedAcrossTransitions:true,liveStartupAllowed:false,activationAllowed:false,continuousExclusionVerified:false};
+  return {...(verifyReadiness?{protectedReadiness:readinessResults,candidateReadinessMismatchObserved:wrongCandidate}:{}),...(journal?{rehearsalJournal:journal,journalClosureVerified:true}:{}),coordinatorLeasesRetainedUntilAuthenticatedTransfer:true,coordinatorLeasesReacquiredAfterChildExit:true,candidateWriterRehearsed:true,rollbackWriterRehearsed:true,...(failCandidate?{candidateFailureObserved:true}:{}),gateObservedAcrossTransitions:true,liveStartupAllowed:false,activationAllowed:false,continuousExclusionVerified:false};
  }catch(error){
   // Keep interrupted evidence for inspection; never publish a success closure.
   if(journal)throw new Error('Activation rehearsal incomplete; journal retained at '+journal,{cause:error});
