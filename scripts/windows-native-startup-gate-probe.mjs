@@ -80,11 +80,17 @@ try{
   assert.equal(candidate.signalCode,null,errorText);
  };
  await new Promise((resolve,reject)=>{
-  let phase='proof';
+  let phase='ready';
   deadline=setTimeout(()=>reject(Error('Native private startup proof timed out: '+errorText)),20000);
   candidate.once('exit',()=>reject(Error('Native handoff server exited: '+errorText)));
   candidate.on('message',async m=>{
    try{
+    if(phase==='ready'){
+     assert.deepEqual(m,{schema:1,type:'ready-for-challenge',pid:candidate.pid,version,digest});
+     phase='proof';trace('child IPC receiver ready');
+     candidate.send({schema:1,type:'challenge',token,pid:candidate.pid,version,digest},error=>{if(error)reject(error);});
+     return;
+    }
     assert.equal(phase,'proof');phase='transferring';
     assert.deepEqual(m,{schema:1,type:'proof',token,pid:candidate.pid,version,digest});
     trace('private proof verified');
@@ -94,7 +100,6 @@ try{
     candidate.send({schema:1,type:'accepted',token,owner},error=>error?reject(error):resolve());
    }catch(error){reject(error);}
   });
-  candidate.send({schema:1,type:'challenge',token,pid:candidate.pid,version,digest},error=>{if(error)reject(error);});
  });
  clearTimeout(deadline);
  trace('writer transfer accepted');
