@@ -5,7 +5,7 @@ function Get-ArsWindowsRuntimeRoot([string]$ProjectRoot) {
   if ($null -eq $override) { return $project }
   if ([string]::IsNullOrWhiteSpace($override) -or $override -notmatch '^[A-Za-z]:[\\/]') { throw 'ARS_RUNTIME_ROOT must be an absolute local Windows directory.' }
   $runtime=[IO.Path]::GetFullPath($override).TrimEnd('\')
-  if ($runtime -ieq $project -or $runtime.StartsWith($project+'\',[StringComparison]::OrdinalIgnoreCase)) { throw 'External runtime must be outside the application release.' }
+  if ($runtime -ieq $project -or $runtime.StartsWith($project+'\',[StringComparison]::OrdinalIgnoreCase) -or $project.StartsWith($runtime+'\',[StringComparison]::OrdinalIgnoreCase)) { throw 'External runtime must be disjoint from the application release.' }
   $cursor=$runtime
   while ($cursor) {
     $item=Get-Item -LiteralPath $cursor -Force

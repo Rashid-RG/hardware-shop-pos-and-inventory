@@ -55,7 +55,7 @@ test('Windows ordinary server startup, launcher and lifecycle adapter block the 
  const adapter=readFileSync(new URL('../scripts/windows-installed-lifecycle.ps1',import.meta.url),'utf8');
  const start=adapter.slice(adapter.indexOf('function Assert-ArsInstalledLifecycleStart'),adapter.indexOf('function Assert-ArsAdapterDefaultControl'));
  const preflight=launcher.slice(0,launcher.indexOf("if (-not (Test-Path '.env.local'))"));
- const names=['maintenance-shutdown.json','activation.json','handoff-pending.json','runtime-switch-intent.json','runtime-switch-journal.json','runtime-active.json','runtime-previous.json','runtime-failed-candidate.json','repair-interrupted.json','runtime-activation-interrupted.json','switch-journal.json','runtime-migration-interrupted.json'];
+ const names=['maintenance-shutdown.json','activation.json','handoff-pending.json','runtime-switch-intent.json','runtime-switch-journal.json','runtime-active.json','runtime-previous.json','runtime-failed-candidate.json','release-selection.json','repair-interrupted.json','runtime-activation-interrupted.json','switch-journal.json','runtime-migration-interrupted.json'];
  for(const name of names)for(const body of [windows,preflight,start])assert.ok(body.includes("'"+name+"'"),name);
  const prefix=/^(?:runtime-switch-pending-|journal-history-|handoff-stage-|handoff-closure)/i;
  assert.ok(windows.includes(prefix.toString()));

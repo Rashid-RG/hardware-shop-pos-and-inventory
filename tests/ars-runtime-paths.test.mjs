@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { resolveRuntimePaths } from '../backend/runtimePaths.ts';
+import { resolveRuntimePaths, assertExternalRuntimeConfiguration } from '../backend/runtimePaths.ts';
 
 test('legacy runtime paths are unchanged',()=>{
  const root=path.resolve('example-release');
@@ -26,5 +26,16 @@ test('explicit external runtime requires existing configuration, uploads and bac
   assert.equal(result.external,true);
   assert.equal(result.backups,path.join(runtime,'backups'));
   assert.equal(result.config,path.join(runtime,'.env.local'));
+  assert.throws(()=>resolveRuntimePaths(path.join(runtime,'release'),runtime),/disjoint/);
+  assert.throws(()=>resolveRuntimePaths(project,path.join(project,'storage')),/disjoint/);
  } finally {fs.rmSync(tmp,{recursive:true,force:true});}
+});
+
+test('external runtime configuration rejects inherited database or signing secret mismatch',()=>{
+ const config={DATABASE_URL:'postgresql://fixture@127.0.0.1/fixture',JWT_SECRET:'fixture-secret'};
+ assert.doesNotThrow(()=>assertExternalRuntimeConfiguration(config,{...config}));
+ for(const name of Object.keys(config)){
+  assert.throws(()=>assertExternalRuntimeConfiguration(config,{...config,[name]:'different'}),/conflicts/);
+  assert.throws(()=>assertExternalRuntimeConfiguration({...config,[name]:''},config),/conflicts/);
+ }
 });

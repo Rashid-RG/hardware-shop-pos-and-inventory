@@ -71,7 +71,7 @@ import { invoiceTotals, roundMoney } from './src/utils/invoiceTotals';
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
-import { resolveRuntimePaths } from './backend/runtimePaths';
+import { resolveRuntimePaths, assertExternalRuntimeConfiguration } from './backend/runtimePaths';
 import { assertOrdinaryStartupAllowed, assertNoWriterLoss, recordWriterLoss } from './backend/maintenanceStartupGuard';
 import { nativeHandoffRequested, receiveNativeStartupHandoff, assertNativeCoordinatorGate } from './backend/nativeStartupHandoff';
 import { execFile } from 'node:child_process';
@@ -130,7 +130,10 @@ interface DBState {
 
 const runtimePaths = resolveRuntimePaths(process.cwd(), process.env.ARS_RUNTIME_ROOT);
 const runtimeConfig = dotenv.config({ path: runtimePaths.config });
-if (runtimePaths.external && runtimeConfig.error) throw new Error('External runtime configuration could not be loaded.');
+if (runtimePaths.external) {
+  if(runtimeConfig.error) throw new Error('External runtime configuration could not be loaded.');
+  assertExternalRuntimeConfiguration(runtimeConfig.parsed,process.env);
+}
 if (!runtimePaths.external) dotenv.config();
 
 const NODE_ENV = process.env.NODE_ENV || 'development';

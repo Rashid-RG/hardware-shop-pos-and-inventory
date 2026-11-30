@@ -40,6 +40,9 @@ try {
   try { $owns=$mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $owns=$true }
   if (-not $owns) { throw 'Another startup or maintenance operation is active.' }
   $maintenanceDigest=Read-MaintenanceDigest
+  # A writer-loss incident belongs to the original business runtime. Do not
+  # create a new runtime that would hide unresolved reconciliation evidence.
+  if (@(Get-ChildItem -LiteralPath $root -Force | Where-Object {$_.Name -ieq '.ars-writer-loss.json'}).Count -ne 0) {throw 'Unresolved writer loss. Reconcile before preparing runtime.'}
   $sourceBefore=Get-RuntimeInventory $root
   $target=Join-Path $state 'runtime-prepared'
   if (Test-Path -LiteralPath $target) { throw 'Runtime preparation already exists. Do not overwrite existing business files.' }

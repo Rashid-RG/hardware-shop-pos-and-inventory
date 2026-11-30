@@ -22,7 +22,7 @@ if (Test-Path -LiteralPath $controlPath) {
   $blocking=@(Get-ChildItem -LiteralPath $controlPath -Force | Where-Object {
     $_.Name -in @('runtime-activation-interrupted.json','runtime-switch-intent.json','handoff-pending.json',
       'repair-interrupted.json','maintenance-shutdown.json','activation.json','runtime-switch-journal.json',
-      'runtime-active.json','runtime-previous.json','runtime-failed-candidate.json','switch-journal.json','runtime-migration-interrupted.json') -or
+      'runtime-active.json','runtime-previous.json','runtime-failed-candidate.json','release-selection.json','switch-journal.json','runtime-migration-interrupted.json') -or
     $_.Name -like 'runtime-switch-pending-*' -or $_.Name -like 'journal-history-*' -or $_.Name -like 'handoff-stage-*' -or $_.Name -like 'handoff-closure*'
   })
   if ($blocking.Count -gt 0) { throw 'Unresolved update or activation incident. Contact RS Nextward support before restarting.' }

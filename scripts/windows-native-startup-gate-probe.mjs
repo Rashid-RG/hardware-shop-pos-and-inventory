@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import pg from 'pg';
 import {spawn,fork,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {join} from 'node:path';
+import {join,resolve} from 'node:path';
 import {randomBytes,createHash,randomUUID} from 'node:crypto';
-import {readFile,mkdir,writeFile,rm} from 'node:fs/promises';
+import {readFile,mkdir,writeFile,rm,cp,readdir} from 'node:fs/promises';
 import {setTimeout as delay} from 'node:timers/promises';
 import {waitForInstalledRelease} from './verify-installed-release-readiness.mjs';
 if(process.platform!=='win32'||process.env.ARS_NATIVE_CI!=='disposable-windows-runner'||process.env.DATABASE_URL!=='postgresql://restore_admin@127.0.0.1:55433/ars_native_ci'||process.env.PORT!=='30123'||process.env.ARS_LISTEN_HOST!=='127.0.0.1')throw Error('Private Windows native startup fixture required.');
@@ -62,7 +62,7 @@ for(const failure of ['ipc-disconnect','database-gate-loss','candidate-readiness
 trace('protected handoff test started: '+failure);
 const coordinator=new pg.Client({connectionString,query_timeout:5000});
 const contender=new pg.Client({connectionString,query_timeout:5000});
-let candidate,exit,deadline,transactionRoot,candidateFile;
+let candidate,exit,deadline,transactionRoot,candidateFile,releaseRoot,runtimeRoot;
 try{
  await coordinator.connect();await contender.connect();
  for(const id of [2,1,3]){
@@ -70,7 +70,7 @@ try{
  }
  const owner=(await coordinator.query('SELECT pg_backend_pid() AS pid,backend_start::text AS started FROM pg_stat_activity WHERE pid=pg_backend_pid()')).rows[0];
  const version=JSON.parse(await readFile('package.json','utf8')).version;
- const previousFile='dist/server.cjs';
+ const previousFile=resolve('dist/server.cjs');
  const previousBytes=await readFile(previousFile);
  const old=createHash('sha256').update(previousBytes).digest('hex');
  const rollback=failure==='candidate-readiness-mismatch';
@@ -81,11 +81,23 @@ try{
   assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
   assert.ok(process.env.RUNNER_TEMP);
   const id=randomUUID().replaceAll('-','');
-  candidateFile='dist/native-candidate-'+id+'.cjs';
+  releaseRoot=join(process.cwd(),'native-release-'+id);
+  await mkdir(releaseRoot);
+  await cp(resolve('dist'),join(releaseRoot,'dist'),{recursive:true,errorOnExist:true,force:false});
+  await cp(resolve('package.json'),join(releaseRoot,'package.json'),{errorOnExist:true,force:false});
+  candidateFile=join(releaseRoot,'dist','server.cjs');
+  runtimeRoot=join(process.env.RUNNER_TEMP,'ars-runtime-'+id);
+  await mkdir(runtimeRoot);
+  await mkdir(join(runtimeRoot,'uploads','products'),{recursive:true});
+  await mkdir(join(runtimeRoot,'uploads','shops'));
+  await mkdir(join(runtimeRoot,'backups'));
+  await writeFile(join(runtimeRoot,'.env.local'),'DATABASE_URL='+connectionString+'\nJWT_SECRET='+process.env.JWT_SECRET+'\n',{flag:'wx'});
+  await writeFile(join(runtimeRoot,'uploads','products','native-preserved.txt'),'historical upload',{flag:'wx'});
+  await writeFile(join(runtimeRoot,'backups','native-preserved.txt'),'historical backup',{flag:'wx'});
   // Two executable identities of the same compiled release, not a claim of
   // cross-version schema compatibility. Only this disposable candidate differs.
   const bytes=Buffer.concat([previousBytes,Buffer.from('\n// disposable rollback candidate '+id+'\n')]);
-  await writeFile(candidateFile,bytes,{flag:'wx'});
+  await writeFile(candidateFile,bytes);
   candidateDigest=createHash('sha256').update(bytes).digest('hex');
   assert.notEqual(candidateDigest,old);
   transactionRoot=join(process.env.RUNNER_TEMP,'ars-handoff-native-'+id);
@@ -96,6 +108,12 @@ try{
   await writeFile(join(transactionRoot,'runtime-active.json'),JSON.stringify({schema:1,switchId:id,digest:old,selectionDigest,activationAllowed:false}),{flag:'wx'});
   await writeFile(join(transactionRoot,'runtime-switch-journal.json'),JSON.stringify({schema:1,switchId:id,previousDigest:old,candidateDigest,phase:'prepared',sequence:1,previousJournalDigest:'',selectionDigest,activationAllowed:false}),{flag:'wx'});
  }
+ const runtimeInventory=async()=>{
+  if(!rollback)return null;
+  const members=['.env.local','uploads/products/native-preserved.txt','backups/native-preserved.txt'];
+  return Promise.all(members.map(async member=>createHash('sha256').update(await readFile(join(runtimeRoot,member))).digest('hex')));
+ };
+ const beforeRuntime=await runtimeInventory();
  const assertCoordinatorProtection=async(stage)=>{
   const owned=await coordinator.query("SELECT count(DISTINCT objid)::int AS locks FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=1642958133 AND objid IN (1,2,3) AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()");
   assert.equal(owned.rows[0].locks,3,'Coordinator must own all three leases');
@@ -147,7 +165,7 @@ try{
  }
  assert.equal(digest,purpose==='candidate'?candidateDigest:old);
  const token=randomBytes(32).toString('hex');
- candidate=fork(executable,[],{execArgv:[],env:{...process.env,ARS_CI_PROTECTED_STARTUP:'1'},stdio:['ignore','ignore','pipe','ipc'],windowsHide:true});
+ candidate=fork(executable,[],{cwd:rollback&&purpose==='candidate'?releaseRoot:process.cwd(),execArgv:[],env:{...process.env,...(rollback?{ARS_RUNTIME_ROOT:runtimeRoot}:{}),ARS_CI_PROTECTED_STARTUP:'1'},stdio:['ignore','ignore','pipe','ipc'],windowsHide:true});
  let errorText='';candidate.stderr.on('data',b=>{errorText=(errorText+b.toString()).slice(-8000);});
  candidate.on('error',()=>{});
  exit=observeExit(candidate);exit.catch(()=>{});
@@ -213,7 +231,11 @@ try{
  }
  assert.equal(acquired,true,'Coordinator can reacquire writer after child stops');
  assert.equal((await coordinator.query('SELECT pg_try_advisory_lock(1642958133,3) AS acquired')).rows[0].acquired,true,'Coordinator reacquires transaction fence');
- if(rollback)await nativeStage(purpose+'-returned',purpose==='candidate'?'rollback-required':'rolled-back',digest);
+ if(rollback){
+  assert.deepEqual(await runtimeInventory(),beforeRuntime,'External configuration, uploads and backup must survive release startup');
+  assert.deepEqual(await readdir(join(runtimeRoot,'backups')),['native-preserved.txt']);
+  await nativeStage(purpose+'-returned',purpose==='candidate'?'rollback-required':'rolled-back',digest);
+ }
  console.log('Actual compiled POS verified readiness, blocked business requests and stopped after '+failure+' ('+purpose+'); coordinator recovered writer and fence.');
  }
  if(rollback){
@@ -224,13 +246,32 @@ try{
   assert.equal(await readFile(join(transactionRoot,'release-selection.json'),'utf8'),receiptRaw);
   assert.equal(createHash('sha256').update(await readFile(previousFile)).digest('hex'),old);
   trace('native transaction rollback verified with retained executable and continuous coordinator gate');
+  // The previous release must be able to use the same external storage through
+  // ordinary startup, not only a protected readiness-only child. This is a
+  // disposable CI transition; it does not clear any installed maintenance hold.
+  await assertCoordinatorProtection('before ordinary recovered startup');
+  for(const id of [3,1,2])assert.equal((await coordinator.query('SELECT pg_advisory_unlock(1642958133,$1::integer) AS released',[id])).rows[0].released,true);
+  candidate=spawn(process.execPath,[previousFile],{cwd:process.cwd(),env:{...process.env,ARS_RUNTIME_ROOT:runtimeRoot},stdio:['ignore','ignore','pipe'],windowsHide:true});
+  let recoveryError='';
+  candidate.stderr.on('data',b=>{recoveryError=(recoveryError+b.toString()).slice(-8000);});
+  candidate.on('error',()=>{});
+  exit=observeExit(candidate);exit.catch(()=>{});
+  await waitForInstalledRelease(version,candidate.pid,{port:30123,timeoutMs:90000,assertActive:async()=>{assert.equal(candidate.exitCode,null,recoveryError);assert.equal(candidate.signalCode,null,recoveryError);}});
+  const asset=await fetch('http://127.0.0.1:30123/uploads/products/native-preserved.txt',{redirect:'error',signal:AbortSignal.timeout(5000)});
+  assert.equal(asset.status,200);
+  assert.equal(await asset.text(),'historical upload');
+  assert.deepEqual(await runtimeInventory(),beforeRuntime);
+  candidate.kill();
+  await boundedExit(candidate,exit);
+  trace('Ordinary recovered POS served historical upload from shared external runtime.');
  }
 }finally{
  clearTimeout(deadline);
  if(candidate&&candidate.exitCode===null&&candidate.signalCode===null)candidate.kill();
  try{if(exit)await boundedExit(candidate,exit);}finally{
   await Promise.allSettled([coordinator.end(),contender.end()]);
-  if(candidateFile)await rm(candidateFile,{force:true});
+  if(releaseRoot)await rm(releaseRoot,{recursive:true,force:true});
+  if(runtimeRoot)await rm(runtimeRoot,{recursive:true,force:true});
   if(transactionRoot)await rm(transactionRoot,{recursive:true,force:true});
  }
 }
