@@ -2934,8 +2934,8 @@ app.post('/api/auth/setup-admin', requireLocalSetup, loginLimiter, async (req, r
   if (name.length < 2 || name.length > 100 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
     return res.status(400).json({ error: 'Enter a valid administrator name and email address.' });
   }
-  if (password.length < 12 || password.length > 128 || password !== confirmPassword) {
-    return res.status(400).json({ error: 'Use a matching administrator password between 12 and 128 characters.' });
+  if (password.length < 12 || Buffer.byteLength(password,'utf8') > 72 || password !== confirmPassword) {
+    return res.status(400).json({ error: 'Use matching administrator passwords of at least 12 characters and at most 72 UTF-8 bytes.' });
   }
   if (/(change.?me|password|example)/i.test(password)) {
     return res.status(400).json({ error: 'Choose a unique password without placeholder words.' });
@@ -3179,7 +3179,10 @@ app.get('/api/admin/email-recovery', requireLocalRecoveryOwner, (_req,res) => {
   res.json({configured:!!recoveryConfig(),localConfigured:!!readLocalRecovery()});
 });
 app.post('/api/admin/email-recovery', requireLocalRecoveryOwner, recoveryLimiter, async (req,res) => {
-  if (fs.existsSync(localRecoveryFile) || recoveryConfig()) return res.status(409).json({error:'Recovery is already configured. Existing settings have been retained.'});
+  const previous=readLocalRecovery();
+  const rotate=req.body?.rotate===true;
+  if (rotate ? !previous : (fs.existsSync(localRecoveryFile) || recoveryConfig()))
+    return res.status(409).json({error:'Recovery configuration changed or is managed externally. Existing settings have been retained.'});
   const auth=(req as AppRequest).authUser!;
   const account=db.users.find(u=>u.email.toLowerCase()===auth.email.toLowerCase());
   const currentPassword=typeof req.body?.currentPassword==='string'?req.body.currentPassword:'';
@@ -3202,7 +3205,20 @@ app.post('/api/admin/email-recovery', requireLocalRecoveryOwner, recoveryLimiter
     const iv=randomBytes(12);
     const cipher=createCipheriv('aes-256-gcm',localRecoveryKey(),iv);
     const data=Buffer.concat([cipher.update(JSON.stringify(config),'utf8'),cipher.final()]);
-    fs.writeFileSync(localRecoveryFile,JSON.stringify({iv:iv.toString('hex'),tag:cipher.getAuthTag().toString('hex'),data:data.toString('base64')}),{flag:'wx',mode:0o600});
+    const envelope=JSON.stringify({iv:iv.toString('hex'),tag:cipher.getAuthTag().toString('hex'),data:data.toString('base64')});
+    if (!rotate) {
+      fs.writeFileSync(localRecoveryFile,envelope,{flag:'wx',mode:0o600});
+    } else {
+      // Rotate only after the replacement credentials pass a real delivery test.
+      // Preserve the old file on any failed verification or failed rename.
+      const observed=readLocalRecovery();
+      if (!observed || JSON.stringify(observed)!==JSON.stringify(previous)) return res.status(409).json({error:'Recovery settings changed. Retry configuration.'});
+      const temporary=localRecoveryFile+'.'+randomUUID()+'.tmp';
+      try {
+        fs.writeFileSync(temporary,envelope,{flag:'wx',mode:0o600});
+        fs.renameSync(temporary,localRecoveryFile);
+      } finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary); }
+    }
     return res.json({configured:true,message:'Test email accepted and recovery enabled.'});
   } catch { return res.status(503).json({error:'Could not securely save recovery settings. Existing files have been retained.'}); }
 });
@@ -3297,8 +3313,8 @@ app.put('/api/profile', async (req, res) => {
     if (!currentPassword || !newPassword) {
       return res.status(400).json({ error: 'Current password and new password are required' });
     }
-    if (newPassword.length < 12 || newPassword === DEFAULT_DEMO_PASSWORD) {
-      return res.status(400).json({ error: 'New password must be at least 12 characters and not be the default password' });
+    if (newPassword.length < 12 || Buffer.byteLength(newPassword,'utf8') > 72 || newPassword === DEFAULT_DEMO_PASSWORD) {
+      return res.status(400).json({ error: 'New password must be at least 12 characters, at most 72 UTF-8 bytes, and not be the default password' });
     }
     const isCurrentValid = await bcrypt.compare(currentPassword, user.passwordHash);
     if (!isCurrentValid) {
