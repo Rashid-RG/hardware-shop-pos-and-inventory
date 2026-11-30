@@ -13,10 +13,10 @@ export async function receivableAging(db:Pool,shopId:string){
  const result=await db.query(`WITH today AS (
  SELECT (NOW() AT TIME ZONE 'Asia/Colombo')::date AS day
  ), payments AS (
- SELECT p.customer_id,p.invoice_id,SUM(p.amount) AS paid
+ SELECT p.customer_id,p.invoice_id,SUM(p.amount) AS paid,MAX(p.date)::text AS last_payment_date
  FROM customer_credit_payments p WHERE p.shop_id=$1 GROUP BY p.customer_id,p.invoice_id
  ), invoices AS (
- SELECT t.id,t.invoice_number,t.customer_id,t.customer_name,
+ SELECT t.id,t.invoice_number,t.customer_id,t.customer_name,t.cashier_name AS recorded_sales_by,p.last_payment_date,
  (t.date AT TIME ZONE 'Asia/Colombo')::date AS invoice_day,
  d.due_date,d.evidence AS due_date_evidence,d.recorded_by AS due_date_recorded_by,t.total,COALESCE(p.paid,0) AS paid,
  t.total-COALESCE(p.paid,0) AS outstanding
