@@ -1,5 +1,5 @@
 # Disposable persistent switch journal rehearsal. No installation or database access.
-param([switch]$Rollback,[switch]$RepairFixture,[switch]$HttpReadiness,[switch]$FailedRollback)
+param([switch]$Rollback,[switch]$RepairFixture,[switch]$HttpReadiness,[switch]$FailedRollback,[switch]$CandidateExited)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'windows-switch-inspection.ps1')
 . (Join-Path $PSScriptRoot 'windows-repair-interruption.ps1')
@@ -67,13 +67,14 @@ function Resume-FixtureBoundary($Reviewed,[string]$Boundary,[string]$Next) {
  if ($after.historyVerified -ne $true -or $after.phase -cne $Next -or $after.startupAllowed -ne $false -or
      (Read-ArsSwitchSnapshot $pointer).digest -cne $pointerBefore) {throw 'Fixture continuation verification failed.'}
 }
-function Test-ReleaseReadiness([string]$Actual,[string]$Expected) {
- & node (Join-Path $PSScriptRoot 'rehearse-release-http.mjs') $Actual $Expected 2>$null
+function Test-ReleaseReadiness([string]$Actual,[string]$Expected,[string]$Mode='normal') {
+ & node (Join-Path $PSScriptRoot 'rehearse-release-http.mjs') $Actual $Expected $Mode 2>$null
  if ($LASTEXITCODE -eq 2) {return $false}
  if ($LASTEXITCODE -ne 0) {throw 'HTTP readiness fixture failed.'}
  return $true
 }
 try {
+ if ($CandidateExited -and (-not $Rollback -or -not $HttpReadiness)) {throw 'Candidate exit fixture requires HTTP rollback rehearsal.'}
  if ($RepairFixture) {
   if (-not $Rollback -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {throw 'Disposable repair rollback CI required.'}
   $state=Join-Path $root 'repair-state'
@@ -116,8 +117,9 @@ try {
  $script:lastDigest=''
  Resume-FixtureBoundary $interrupted 'forward-pointer-replaced' 'switched'
  if ($HttpReadiness) {
-  $candidateVersion=if ($Rollback) {'9.9.9'} else {'1.0.1'}
-  $ready=Test-ReleaseReadiness $candidateVersion '1.0.1'
+  $candidateVersion=if ($Rollback -and -not $CandidateExited) {'9.9.9'} else {'1.0.1'}
+  $candidateMode=if ($CandidateExited) {'exit-before-ready'} else {'normal'}
+  $ready=Test-ReleaseReadiness $candidateVersion '1.0.1' $candidateMode
   if ($ready -eq [bool]$Rollback) {throw 'Unexpected candidate readiness result.'}
  }
  if ($Rollback) {
