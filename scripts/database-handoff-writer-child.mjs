@@ -2,13 +2,13 @@
 import pg from 'pg';
 import {acquireRehearsalWriter} from './database-handoff-writer-rehearsal.mjs';
 import {assertGateOwner,HANDOFF_CLASS} from './database-handoff-gate.mjs';
-let client,phase='challenge',watchdog,stopping=false,checking=false;
+let client,server,phase='challenge',watchdog,stopping=false,checking=false;
 const stop=async code=>{
  if(stopping)return;
  stopping=true;phase='stopped';clearInterval(watchdog);
  // Bound shutdown even if the database socket is no longer responsive.
  const deadline=setTimeout(()=>process.exit(1),6000);
- try{await client?.end();}catch{code=1;}finally{clearTimeout(deadline);process.exit(code);}
+ try{if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}await client?.end();}catch{code=1;}finally{clearTimeout(deadline);process.exit(code);}
 };
 process.on('disconnect',()=>void stop(1));
 process.on('message',async m=>{
@@ -42,7 +42,26 @@ process.on('message',async m=>{
     try{if(!process.connected)throw Error('Coordinator disconnected.');await assertGateOwner(client,m.owner,{lockClass:HANDOFF_CLASS,lockId:gateId});}
     catch{await stop(1);}finally{checking=false;}
    },250);
-   process.send({schema:1,type:'holding',owner});
+   let port;
+   if(m.readinessVersion!==undefined){
+    if(typeof m.readinessVersion!=='string'||!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(m.readinessVersion))throw Error('Invalid fixture version.');
+    const {createServer}=await import('node:http');
+    server=createServer(async(req,res)=>{
+     try{
+      if(req.url!=='/api/ready'||stopping||!process.connected)throw Error('Fixture unavailable.');
+      await assertGateOwner(client,m.owner,{lockClass:HANDOFF_CLASS,lockId:gateId});
+      for(const lockId of [writerId,fenceId])await assertGateOwner(client,owner,{lockClass:HANDOFF_CLASS,lockId});
+      await client.query('SELECT 1');
+      if(stopping||!process.connected)throw Error('Fixture unavailable.');
+      res.setHeader('Content-Type','application/json');
+      res.end(JSON.stringify({ok:true,status:'ready',database:'reachable',sourceOfTruth:'normalized',buildVersion:m.readinessVersion,processId:process.pid}));
+     }catch{res.statusCode=503;res.end();void stop(1);}
+    });
+    await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+    if(stopping||!process.connected)throw Error('Coordinator disconnected.');
+    port=server.address().port;
+   }
+   process.send({schema:1,type:'holding',owner,...(port===undefined?{}:{port})});
   }else if(phase==='holding'&&m.type==='release'){await stop(0);}
   else throw Error('Invalid phase.');
  }catch{await stop(1);}
