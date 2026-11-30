@@ -1,11 +1,10 @@
-import {rsNextwardLogoBuffer,rsNextwardPrintWidth} from './rsNextwardPrintLogo.ts';
+import {finishArsDocumentPages} from './arsDocumentPageFooter.ts';
 import PDFDocument from 'pdfkit';
 import {arsPrintLogoPath,isArsPrintBrand,arsDisplayName} from './arsPrintLogo.ts';
-import {invoiceFooter} from './invoiceFooter.ts';
 export type DisbursementVoucher={id:string;kind:'Supplier Payment'|'Expense'|'Supplier Refund'|'Import Charge Recovery';date:string;amount:number;payee:string;reference:string;method:string;account:string;recordedBy:string;note?:string};
 export function renderArsDisbursementVoucherPdf(v:DisbursementVoucher,shopName:string,logo:Buffer|null,contact?:{address?:string;phone?:string;email?:string}):Promise<Buffer>{
  return new Promise((resolve,reject)=>{
-  const doc=new PDFDocument({size:'A4',margin:40,info:{Title:v.kind+' voucher '+v.id,Author:arsDisplayName(shopName)}});
+  const doc=new PDFDocument({size:'A4',margins:{top:40,left:40,right:40,bottom:85},bufferPages:true,info:{Title:v.kind+' voucher '+v.id,Author:arsDisplayName(shopName)}});
   const chunks:Buffer[]=[];doc.on('data',(c:Buffer)=>chunks.push(c));doc.on('error',reject);doc.on('end',()=>resolve(Buffer.concat(chunks)));
   const w=doc.page.width-80;
   const recovery=v.kind==='Import Charge Recovery';
@@ -25,8 +24,6 @@ export function renderArsDisbursementVoucherPdf(v:DisbursementVoucher,shopName:s
   rule();doc.font('Helvetica').fontSize(10).text('Prepared by: __________________    Authorized by: __________________',40,doc.y,{width:w}).moveDown(1.5);
   doc.text(refund?'Received by: __________________':'Recipient acknowledgement: __________________',40,doc.y,{width:w}).moveDown(1.5);
   doc.fontSize(9).text(recovery?'Recorded import charge recovery. Signature fields are for physical acknowledgement.':refund?'Recorded supplier refund. Signature fields are for physical acknowledgement.':'Recorded disbursement. Signature fields are for physical acknowledgement.',40,doc.y,{width:w,align:'center'}).moveDown(.5);
-  if(doc.y+42>doc.page.height-40)doc.addPage();
-    doc.font('Helvetica-Bold').fontSize(8).text(invoiceFooter.credit,40,doc.y,{width:w,align:'right'});
-    doc.image(rsNextwardLogoBuffer(),doc.page.width-40-rsNextwardPrintWidth,doc.y+4,{width:rsNextwardPrintWidth});doc.end();
+  finishArsDocumentPages(doc,arsDisplayName(shopName));
  });
 }
