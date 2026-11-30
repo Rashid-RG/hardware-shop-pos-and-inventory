@@ -85,3 +85,30 @@ function Get-ArsInstalledLifecycleBinding([string]$Project,[string]$Control) {
   if ($version -isnot [string]) {throw 'Invalid installed version.'}
   New-ArsInstalledLifecycle $Project $Control $version
 }
+
+
+# Only a verified ordinary pre-update shutdown may be cancelled. Any retained
+# switch, repair, migration or handoff evidence must use its own recovery path.
+function Assert-ArsPreActivationCancellation($Binding) {
+  $null=Assert-ArsInstalledLifecycleStopped $Binding
+  $entries=@(Get-ChildItem -LiteralPath $Binding.control -Force -ErrorAction Stop)
+  $blocked=@($entries | Where-Object {
+    $_.Name -in @('activation.json','handoff-pending.json','runtime-switch-intent.json','runtime-switch-journal.json','switch-journal.json','runtime-active.json','runtime-previous.json','runtime-failed-candidate.json','repair-interrupted.json','runtime-activation-interrupted.json','runtime-migration-interrupted.json') -or
+    $_.Name -like 'runtime-switch-pending-*' -or $_.Name -like 'journal-history-*' -or $_.Name -like 'handoff-stage-*' -or $_.Name -like 'handoff-closure*'
+  })
+  if ($blocked.Count) {throw 'Activation evidence exists; use dedicated recovery procedure.'}
+  $hold=Join-Path $Binding.control 'maintenance.json'
+  $proof=Join-Path $Binding.control 'maintenance-shutdown.json'
+  foreach ($path in @($hold,$proof)) {
+    $item=Get-Item -LiteralPath $path -Force
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'Invalid shutdown evidence.'}
+    $record=Get-Content -LiteralPath $path -Raw|ConvertFrom-Json
+    if ($null -ne $record.purpose) {throw 'Dedicated maintenance requires its own cancellation procedure.'}
+  }
+  foreach ($name in @('.env.local','dist/server.cjs','dist/index.html','scripts/start-local.ps1')) {
+    $path=Join-Path $Binding.project $name
+    Assert-ArsAdapterPlainPath $path
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {throw 'Existing installation is incomplete.'}
+  }
+  return ((Get-FileHash -LiteralPath $hold -Algorithm SHA256).Hash+':'+(Get-FileHash -LiteralPath $proof -Algorithm SHA256).Hash)
+}
