@@ -136,3 +136,10 @@ export async function collectHistoricalReceivable(db:Pool,shopId:string,actor:st
  await client.query('COMMIT');return {id,replayed:false,receipt};
  }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
 }
+
+export async function listHistoricalPayments(db:Pool,shopId:string,billId:string){
+ const result=await db.query(`SELECT p.id,p.amount::text,p.date::text AS day,p.payment_method,p.note,p.receipt_snapshot
+ FROM ars_historical_receivable_payments h JOIN customer_credit_payments p ON p.shop_id=h.shop_id AND p.id=h.payment_id
+ WHERE h.shop_id=$1 AND h.bill_id=$2 ORDER BY p.date DESC,p.id DESC`,[shopId,billId]);
+ return result.rows.map(r=>({...r,amount:Number(r.amount)}));
+}

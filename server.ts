@@ -31,7 +31,7 @@ import { initPartialReceivingTables, receivePartialOrder } from './backend/parti
 import { initLandedCostTables, previewLandedCost, approveLandedCost } from './backend/landedCost';
 import { inventoryValuation, inventoryCostHistory } from './backend/inventoryValuation';
 import { initReceivableAging, receivableAging, registerInvoiceDueDate } from './backend/receivableAging';
-import {initHistoricalReceivables,listHistoricalReceivables,registerHistoricalReceivable,reviewHistoricalReceivable,activateHistoricalReceivable} from './backend/historicalReceivables';
+import {initHistoricalReceivables,listHistoricalReceivables,registerHistoricalReceivable,reviewHistoricalReceivable,activateHistoricalReceivable,collectHistoricalReceivable,listHistoricalPayments} from './backend/historicalReceivables';
 import { initPayableAging, supplierPayableAging, registerSupplierDueDate } from './backend/payableAging';
 import { financialPosition } from './backend/financialPosition';
 import { openingReconciliation } from './backend/openingReconciliation';
@@ -7026,6 +7026,22 @@ app.post('/api/historical-receivables/:id/activate',requireRole(['Super Admin'])
   try{const refreshed=await loadStateFromNormalized();if(!refreshed)throw Error('State reload failed');db=refreshed;}catch(error){databaseWriteHealthy=false;console.error('Historical activation committed but refresh failed; writes disabled',error);}
   return res.status(result.replayed?200:201).json(result);
  }catch(error){const message=error instanceof Error?error.message:'';if(['Opening activation requires explicit confirmation and evidence.','Only verified historical bills can be activated.','Historical bill already activated.','Accounting already active. Use an audited opening adjustment.','Customer not found in this branch.','Bill number already exists in sales.','Customer balance requires reconciliation before opening activation.','Opening amount exceeds supported balance.'].includes(message))return res.status(409).json({error:message});console.error('Historical activation failed',error);return res.status(503).json({error:'Activation could not be confirmed. Retry the same evidence.'});}
+});
+app.get('/api/historical-receivables/:id/payments',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
+ const scope=chequeShopAccess(req);
+ if(!scope)return res.status(403).json({error:'Historical payment access denied.'});
+ res.setHeader('Cache-Control','no-store');
+ try{return res.json(await listHistoricalPayments(pool,scope.shopId,req.params.id));}catch(error){console.error('Historical payment history failed',error);return res.status(503).json({error:'Historical payment history unavailable.'});}
+});
+app.post('/api/historical-receivables/:id/collect',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
+ const scope=chequeShopAccess(req);
+ if(!scope)return res.status(403).json({error:'Historical payment access denied.'});
+ if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
+ try{
+  const result=await collectHistoricalReceivable(pool,scope.shopId,scope.recordedBy,req.params.id,req.body);
+  try{const refreshed=await loadStateFromNormalized();if(!refreshed)throw Error('State reload failed');db=refreshed;}catch(error){databaseWriteHealthy=false;console.error('Historical payment committed but refresh failed; writes disabled',error);}
+  return res.status(result.replayed?200:201).json(result);
+ }catch(error){const message=error instanceof Error?error.message:'';if(['Invalid historical collection details.','Historical payment request already used.','Historical bill is not active.','Payment date is outside the permitted collection period.','Customer not found in this branch.','Payment exceeds historical outstanding balance.','Select an active matching receiving account.'].includes(message))return res.status(409).json({error:message});console.error('Historical collection failed',error);return res.status(503).json({error:'Payment could not be confirmed. Retry the same request.'});}
 });
 app.get('/api/receivable-aging',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
  const scope=chequeShopAccess(req);
