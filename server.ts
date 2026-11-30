@@ -7351,18 +7351,19 @@ app.post('/api/customer-cheques',requireRole(['Super Admin','Store Manager']),as
   if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery is required.'});
   const scope=chequeShopAccess(req);
   if(!scope)return res.status(403).json({error:'Cheque shop access denied.'});
-  const {requestId,customerId,invoiceId,chequeNumber,issuingBank,drawerName,amount,receivedDate,dueDate,note}=req.body||{};
+  const {requestId,customerId,invoiceId,historicalBillId,chequeNumber,issuingBank,drawerName,amount,receivedDate,dueDate,note}=req.body||{};
   if(!validChequeRequestId(requestId)||typeof customerId!=='string'||!customerId.trim()||customerId.length>200||
     (invoiceId!==undefined&&(typeof invoiceId!=='string'||!invoiceId.trim()||invoiceId.length>200))||
+    (historicalBillId!==undefined&&(typeof historicalBillId!=='string'||!historicalBillId.trim()||historicalBillId.length>100||invoiceId!==undefined))||
     typeof chequeNumber!=='string'||typeof issuingBank!=='string'||typeof drawerName!=='string'||typeof amount!=='number'||
     typeof receivedDate!=='string'||receivedDate>reportDay(new Date())||typeof dueDate!=='string'||
     (note!==undefined&&typeof note!=='string'))return res.status(400).json({error:'Enter valid cheque details.'});
   try{
-    const result=await registerCustomerCheque(pool,{...scope,id:'cheque-'+requestId,customerId,invoiceId,chequeNumber,issuingBank,drawerName,amount,receivedDate,dueDate,note});
+    const result=await registerCustomerCheque(pool,{...scope,id:'cheque-'+requestId,customerId,invoiceId,historicalBillId,chequeNumber,issuingBank,drawerName,amount,receivedDate,dueDate,note});
     return res.status(result.replayed?200:201).json(result);
   }catch(error){
     const message=error instanceof Error?error.message:'';
-    if(['Invalid cheque details.','Cheque request identifier already used for different details.','Select a valid customer credit invoice.','Cheque exceeds invoice outstanding balance.','Cheque exceeds customer outstanding balance or customer is unavailable.','Pending cheques plus this cheque exceed customer outstanding balance.','Pending cheques plus this cheque exceed invoice outstanding balance.','Cheque already registered for this customer.'].includes(message))return res.status(409).json({error:message});
+    if(['Select an active historical customer bill.','Cheque exceeds available historical bill balance.','Invalid cheque details.','Cheque request identifier already used for different details.','Select a valid customer credit invoice.','Cheque exceeds invoice outstanding balance.','Cheque exceeds customer outstanding balance or customer is unavailable.','Pending cheques plus this cheque exceed customer outstanding balance.','Pending cheques plus this cheque exceed invoice outstanding balance.','Cheque already registered for this customer.'].includes(message))return res.status(409).json({error:message});
     console.error('Cheque registration failed',error);return res.status(500).json({error:'Unable to confirm cheque registration. Retry the same request identifier.'});
   }
 });
@@ -7417,7 +7418,7 @@ app.post('/api/customer-cheques/:id/clear',requireRole(['Super Admin','Store Man
     return res.json({id:cheque.id,status:'Cleared',payment});
   }catch(error){
     const message=error instanceof Error?error.message:'';
-    if(['Cheque clearance details do not match the registered cheque.','Cheque already cleared. Review the original payment.','Only deposited cheques can be cleared.','Clearance date precedes cheque history.','Payment request ID already used for different details.','Payment request ID already used for a different financial destination.','Select an outstanding credit invoice belonging to this customer.','Customer not found in this shop.','Customer has no outstanding credit balance.','Payment exceeds the customer outstanding credit balance.','Historical unallocated payments require reconciliation before invoice-specific collection.','Payment exceeds the invoice outstanding balance.','Select an invoice for this customer payment.','Select an active financial account matching the payment method.','Cheque clearance state changed.'].includes(message))return res.status(409).json({error:message});
+    if(['Historical customer bill is not active.','Payment exceeds historical outstanding balance.','Select a historical bill or invoice for this customer payment.','Cheque clearance details do not match the registered cheque.','Cheque already cleared. Review the original payment.','Only deposited cheques can be cleared.','Clearance date precedes cheque history.','Payment request ID already used for different details.','Payment request ID already used for a different financial destination.','Select an outstanding credit invoice belonging to this customer.','Customer not found in this shop.','Customer has no outstanding credit balance.','Payment exceeds the customer outstanding credit balance.','Historical unallocated payments require reconciliation before invoice-specific collection.','Payment exceeds the invoice outstanding balance.','Select an invoice for this customer payment.','Select an active financial account matching the payment method.','Cheque clearance state changed.'].includes(message))return res.status(409).json({error:message});
     console.error('Cheque clearance failed',error);
     return res.status(500).json({error:'Unable to confirm cheque clearance. Review the register or retry the same request.'});
   }

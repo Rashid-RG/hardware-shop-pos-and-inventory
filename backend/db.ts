@@ -1339,10 +1339,12 @@ export const addCustomerCreditPayment = async (p: CustomerCreditPayment, replayS
         WHERE l.shop_id=$1 AND l.user_id=$2`,[p.shopId,representative.userId]);
       if(identity.rows[0]?.account_id!==destinationAccountId)throw Error('Representative cash account authorization changed.');
     }
+    let historicalBillId:string|undefined;
     if(chequeClearance){
       const chequeResult=await client.query("SELECT *,received_date::text AS received_day,due_date::text AS due_day FROM ars_customer_cheques WHERE shop_id=$1 AND id=$2 FOR UPDATE",[p.shopId,chequeClearance.chequeId]);
       const cheque=chequeResult.rows[0];
       if(!cheque||cheque.customer_id!==p.customerId||(cheque.invoice_id||null)!==(p.invoiceId||null)||Number(cheque.amount)!==p.amount||cheque.deposit_account_id!==destinationAccountId||!destinationAccountId||p.paymentMethod!=='Cheque'||p.id!=='cpay-cheque-'+chequeClearance.chequeId)throw Error('Cheque clearance details do not match the registered cheque.');
+      historicalBillId=cheque.historical_bill_id||undefined;
       if(cheque.status==='Cleared'){
         const event=await client.query("SELECT id,effective_date::text AS day,recorded_by FROM ars_customer_cheque_events WHERE shop_id=$1 AND cheque_id=$2 AND next_status='Cleared'",[p.shopId,chequeClearance.chequeId]);
         if(cheque.payment_id!==p.id||event.rowCount!==1||event.rows[0].id!==chequeClearance.eventId||event.rows[0].day!==p.date||event.rows[0].recorded_by!==chequeClearance.recordedBy)throw Error('Cheque already cleared. Review the original payment.');
@@ -1367,6 +1369,8 @@ export const addCustomerCreditPayment = async (p: CustomerCreditPayment, replayS
         return row.receipt_snapshot as NonNullable<CustomerCreditPayment['receiptSnapshot']>;
       }
     }
+    const historical=historicalBillId?(await client.query(`SELECT a.opening_amount,d.bill_number,d.original_amount,d.previously_paid FROM ars_historical_receivable_activations a JOIN ars_historical_receivable_drafts d ON d.shop_id=a.shop_id AND d.id=a.id WHERE a.shop_id=$1 AND a.id=$2 AND a.customer_id=$3 FOR UPDATE OF a`,[p.shopId,historicalBillId,p.customerId])).rows[0]:null;
+    if(historicalBillId&&!historical)throw Error('Historical customer bill is not active.');
     // Match refund lock ordering: invoice first, then customer.
     let invoiceTotalCents=0;
     let invoiceNumber: string | undefined;
@@ -1390,22 +1394,29 @@ export const addCustomerCreditPayment = async (p: CustomerCreditPayment, replayS
       throw new Error('Payment exceeds the customer outstanding credit balance.');
     }
     let invoicePaidCents=0;
-    if(p.invoiceId){
-      const unallocated=await client.query('SELECT 1 FROM customer_credit_payments WHERE shop_id=$1 AND customer_id=$2 AND invoice_id IS NULL LIMIT 1',[p.shopId,p.customerId]);
+    if(historical){
+      const paid=(await client.query('SELECT COALESCE(SUM(p.amount),0) AS paid FROM ars_historical_receivable_payments h JOIN customer_credit_payments p ON p.shop_id=h.shop_id AND p.id=h.payment_id WHERE h.shop_id=$1 AND h.bill_id=$2',[p.shopId,historicalBillId])).rows[0];
+      invoicePaidCents=Math.round(Number(paid.paid)*100)+Math.round(Number(historical.previously_paid)*100);
+      invoiceTotalCents=Math.round(Number(historical.original_amount)*100);invoiceNumber=historical.bill_number;
+      if(Math.round(p.amount*100)>invoiceTotalCents-invoicePaidCents)throw Error('Payment exceeds historical outstanding balance.');
+    }else if(p.invoiceId){
+      const unallocated=await client.query('SELECT 1 FROM customer_credit_payments p WHERE shop_id=$1 AND customer_id=$2 AND invoice_id IS NULL AND NOT EXISTS(SELECT 1 FROM ars_historical_receivable_payments h WHERE h.shop_id=p.shop_id AND h.payment_id=p.id) LIMIT 1',[p.shopId,p.customerId]);
       if(unallocated.rowCount)throw Error('Historical unallocated payments require reconciliation before invoice-specific collection.');
       const allocated=await client.query('SELECT COALESCE(SUM(amount),0) AS paid FROM customer_credit_payments WHERE shop_id=$1 AND customer_id=$2 AND invoice_id=$3',[p.shopId,p.customerId,p.invoiceId]);
       invoicePaidCents=Math.round(Number(allocated.rows[0].paid)*100);
       if(!Number.isSafeInteger(invoiceTotalCents)||!Number.isSafeInteger(invoicePaidCents)||Math.round(p.amount*100)>invoiceTotalCents-invoicePaidCents)throw Error('Payment exceeds the invoice outstanding balance.');
     }else{
+      if((await client.query('SELECT 1 FROM ars_historical_receivable_activations WHERE shop_id=$1 AND customer_id=$2 LIMIT 1',[p.shopId,p.customerId])).rowCount)throw Error('Select a historical bill or invoice for this customer payment.');
       const linked=await client.query('SELECT 1 FROM customer_credit_payments WHERE shop_id=$1 AND customer_id=$2 AND invoice_id IS NOT NULL LIMIT 1',[p.shopId,p.customerId]);
       if(linked.rowCount)throw Error('Select an invoice for this customer payment.');
     }
-    const receiptSnapshot=p.invoiceId?{invoiceNumber,invoiceTotal:invoiceTotalCents/100,previousPayments:invoicePaidCents/100,balanceAfter:(invoiceTotalCents-invoicePaidCents-Math.round(p.amount*100))/100}:{balanceAfter:(Math.round(outstanding*100)-Math.round(p.amount*100))/100};
+    const receiptSnapshot=(p.invoiceId||historical)?{invoiceNumber,invoiceTotal:invoiceTotalCents/100,previousPayments:invoicePaidCents/100,balanceAfter:(invoiceTotalCents-invoicePaidCents-Math.round(p.amount*100))/100}:{balanceAfter:(Math.round(outstanding*100)-Math.round(p.amount*100))/100};
     await client.query(
       `INSERT INTO customer_credit_payments (id, shop_id, customer_id, customer_name, amount, date, payment_method, note, created_by, invoice_id, receipt_snapshot)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)`,
       [p.id, p.shopId, p.customerId, result.rows[0].name, p.amount, p.date, p.paymentMethod, p.note || null, p.createdBy || null, p.invoiceId || null, JSON.stringify(receiptSnapshot)]
     );
+    if(historicalBillId)await client.query('INSERT INTO ars_historical_receivable_payments(shop_id,bill_id,payment_id) VALUES($1,$2,$3)',[p.shopId,historicalBillId,p.id]);
     await client.query(
       `UPDATE customers SET credit_balance = credit_balance - $1, updated_at = NOW()
        WHERE id = $2 AND shop_id = $3`,
