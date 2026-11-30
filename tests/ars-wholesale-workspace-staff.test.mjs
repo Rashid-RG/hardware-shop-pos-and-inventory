@@ -24,13 +24,19 @@ test('unrequested AI selling suggestions do not clutter invoice screen', () => {
   assert.doesNotMatch(pos, /aiCrossSells|setIsLoadingCross/);
 });
 
-test('filtered stock searches show all matching products and movements', () => {
-  assert.match(inventory, /isProductFiltered \? matchingProducts : matchingProducts\.slice/);
-  assert.match(inventory, /isLedgerFiltered \? filteredLogs : filteredLogs\.slice/);
+test('filtered stock searches retain all matching products and movements through progressive display and full exports', () => {
+  assert.match(inventory, /matchingProducts\.slice\(0,productLimit\)\.map/);
+  assert.match(inventory, /filteredLogs\.slice\(0,logLimit\)\.map/);
+  assert.match(inventory, /matchingProducts.length>productLimit/);
+  assert.match(inventory, /filteredLogs.length>logLimit/);
+  assert.match(inventory, /setProductLimit\(v=>v\+12\)/);
+  assert.match(inventory, /setLogLimit\(v=>v\+25\)/);
   assert.match(inventory, /logDateFrom/);
   assert.match(inventory, /logDateTo/);
   assert.match(inventory, /report=\{ledgerReport\}/);
+  assert.match(inventory, /report=\{stockReport\}/);
   assert.match(inventory, /rows:filteredLogs\.map/);
+  assert.match(inventory, /rows:matchingProducts\.map/);
 });
 
 test('stock history can open in its own full-height workspace without losing filters', () => {
