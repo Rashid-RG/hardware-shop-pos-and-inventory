@@ -2913,6 +2913,14 @@ app.post('/api/desktop-update/download',requireRole(['Super Admin']),(req,res)=>
  if(!desktopUpdateDownload.start(offer.version))return res.status(409).json({error:'A download is already running or verified.'});
  res.set('Cache-Control','no-store').status(202).json(desktopUpdateDetails());
 });
+app.post('/api/desktop-update/prepare-one-click',requireRole(['Super Admin']),(req,res)=>{
+ if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
+ if(process.platform!=='win32'||shutdownRequested||!desktopUpdateDownload||!desktopUpdateMonitor)return res.status(503).json({error:'Windows update preparation unavailable.'});
+ const offer=desktopUpdateMonitor.status() as {state:string;version?:string};
+ if(offer.state!=='available'||typeof offer.version!=='string'||req.body?.version!==offer.version)return res.status(409).json({error:'Check for updates and review the offered version first.'});
+ if(!desktopUpdateDownload.prepareOneClick(offer.version))return res.status(409).json({error:'Update preparation is already running or completed.'});
+ res.set('Cache-Control','no-store').status(202).json(desktopUpdateDetails());
+});
 app.post('/api/desktop-update/prepare',requireRole(['Super Admin']),(req,res)=>{
  if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
  if(shutdownRequested||!desktopUpdateDownload)return res.status(503).json({error:'Desktop update service unavailable.'});
