@@ -132,6 +132,17 @@ test('financial accounts, collections, handovers, cheque clearance, reconciliati
     await linkRepresentativeLogin(pool,{shopId,employeeId:employee,userId:repUser,recordedBy});
     assert.equal((await resolveRepresentativeFinancialIdentity(pool,shopId,repUser)).accountId,repCash);
     assert.equal(await resolveRepresentativeFinancialIdentity(pool,otherShop,repUser),null);
+    const {assignCollection,collectionAssignments}=await import('../backend/collectionAssignments.ts');
+    const assignment={requestId:id(),customerId,employeeId:employee,reason:'CI collection route'};
+    assert.equal((await assignCollection(pool,shopId,recordedBy,assignment)).replayed,false);
+    assert.equal((await assignCollection(pool,shopId,recordedBy,assignment)).replayed,true);
+    await assert.rejects(assignCollection(pool,shopId,recordedBy,{...assignment,reason:'Changed'}),/already used/);
+    await assert.rejects(assignCollection(pool,otherShop,recordedBy,{...assignment,requestId:id()}),/Customer not found/);
+    await assert.rejects(assignCollection(pool,shopId,recordedBy,{...assignment,requestId:id(),employeeId:id()}),/linked active/);
+    assert.equal((await collectionAssignments(pool,shopId,employee)).assignments[0].customer_id,customerId);
+    assert.equal((await collectionAssignments(pool,shopId,id())).assignments.length,0);
+    await assignCollection(pool,shopId,recordedBy,{...assignment,requestId:id(),employeeId:null,reason:'CI remove'});
+    assert.equal((await collectionAssignments(pool,shopId,employee)).assignments.length,0);
     const ownPayment={...payment,id:'cpay-'+id(),amount:100,createdBy:'CI Representative'};
     await assert.rejects(addCustomerCreditPayment(ownPayment,true,rep,undefined,{userId:repUser}),/authorization changed/);
     await addCustomerCreditPayment(ownPayment,true,repCash,undefined,{userId:repUser});

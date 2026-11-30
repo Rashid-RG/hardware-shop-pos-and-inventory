@@ -27,3 +27,15 @@ export function dueDateForecast<T extends Bill>(asOf:string,bills:T[],accounts:A
  const next7=addCalendarDays(asOf,7),next30=addCalendarDays(asOf,30);
  return {overdue:sum(rows.filter(b=>b.due_date&&b.due_date<asOf)),next7:sum(rows.filter(b=>b.due_date&&b.due_date>=asOf&&b.due_date<=next7)),days8to30:sum(rows.filter(b=>b.due_date&&b.due_date>next7&&b.due_date<=next30)),later:sum(rows.filter(b=>b.due_date&&b.due_date>next30)),unknown:sum(rows.filter(b=>!b.due_date))};
 }
+
+type PaymentObservation={customerId:string;date:string;amount:number};
+export function customerPaymentBehaviour(asOf:string,bills:Bill[],payments:PaymentObservation[],accounts:Account[]){
+ const start=addCalendarDays(asOf,-89),sum=(values:number[])=>Math.round(values.reduce((n,x)=>n+x,0)*100)/100;
+ return accounts.map(a=>{
+  const open=bills.filter(b=>b.customer_id===a.id&&b.outstanding>0&&b.bucket!=='Review');
+  const overdue=open.filter(b=>b.due_date&&b.due_date<asOf),undated=open.filter(b=>!b.due_date);
+  const recent=payments.filter(p=>p.customerId===a.id&&p.date.slice(0,10)>=start&&p.date.slice(0,10)<=asOf&&Number.isFinite(p.amount)&&p.amount>0);
+  const dates=recent.map(p=>p.date.slice(0,10)).sort();
+  return {customerId:a.id,needsReview:a.difference!==0||a.unallocated_payments!==0,openAmount:sum(open.map(b=>b.outstanding)),overdueAmount:sum(overdue.map(b=>b.outstanding)),undatedAmount:sum(undated.map(b=>b.outstanding)),overdueCount:overdue.length,payments90:recent.length,collected90:sum(recent.map(p=>p.amount)),lastPayment:dates.at(-1)||null};
+ }).sort((a,b)=>b.overdueAmount-a.overdueAmount||b.openAmount-a.openAmount||a.customerId.localeCompare(b.customerId));
+}
