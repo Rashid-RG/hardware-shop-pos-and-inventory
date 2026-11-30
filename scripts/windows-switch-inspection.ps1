@@ -51,7 +51,8 @@ function Get-ArsSwitchInspection([string]$Control) {
     $pending=@($entries | Where-Object {$_.Name -like 'runtime-switch-pending-*' -or $_.Name -ieq 'runtime-previous.json' -or $_.Name -ieq 'runtime-failed-candidate.json'})
     $history=@($entries | Where-Object {$_.Name -like 'journal-history-*'})
     $other=@($entries | Where-Object {$_.Name -in @('handoff-pending.json','maintenance-shutdown.json','runtime-switch-intent.json','runtime-activation-interrupted.json')})
-    if ($journal.Count -eq 0 -and $pointer.Count -eq 0 -and $pending.Count -eq 0 -and $history.Count -eq 0 -and $other.Count -eq 0) { $blocked.state='no-switch-evidence';return [pscustomobject]$blocked }
+    $selectionEntries=@($entries | Where-Object {$_.Name -ieq 'release-selection.json'})
+    if ($journal.Count -eq 0 -and $pointer.Count -eq 0 -and $pending.Count -eq 0 -and $history.Count -eq 0 -and $other.Count -eq 0 -and $selectionEntries.Count -eq 0) { $blocked.state='no-switch-evidence';return [pscustomobject]$blocked }
     if ($journal.Count -ne 1 -or $pointer.Count -ne 1) { $blocked.state='incomplete-switch-evidence';return [pscustomobject]$blocked }
     foreach ($f in @($journal[0],$pointer[0])) {
       if ($f.PSIsContainer -or $f.Length -lt 1 -or $f.Length -gt 16384 -or ($f.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Invalid switch evidence.' }
@@ -66,7 +67,6 @@ function Get-ArsSwitchInspection([string]$Control) {
     if ($j.schema -ne 1 -or $p.schema -ne 1 -or $j.switchId -cnotmatch '^[a-f0-9]{32}$' -or $j.previousDigest -cnotmatch '^[a-f0-9]{64}$' -or $j.candidateDigest -cnotmatch '^[a-f0-9]{64}$' -or $j.previousDigest -ceq $j.candidateDigest -or $p.switchId -cne $j.switchId -or $p.digest -cnotmatch '^[a-f0-9]{64}$' -or $j.phase -cnotin @('prepared','switched','rollback-required','rolled-back','completed','manual-recovery-required') -or $j.activationAllowed -isnot [bool] -or $j.activationAllowed -or $p.activationAllowed -isnot [bool] -or $p.activationAllowed) { throw 'Invalid switch record.' }
     # New journals may bind their entire pointer chain to an immutable release
     # selection receipt. Older journals remain inspectable, never authorizing.
-    $selectionEntries=@($entries | Where-Object {$_.Name -ieq 'release-selection.json'})
     $selectionDigest=$j.selectionDigest
     if ($selectionEntries.Count -gt 0 -or $null -ne $selectionDigest -or $null -ne $p.selectionDigest) {
       if ($selectionEntries.Count -ne 1 -or $selectionDigest -cnotmatch '^[A-F0-9]{64}$' -or $p.selectionDigest -cne $selectionDigest) {throw 'Release selection binding mismatch.'}
