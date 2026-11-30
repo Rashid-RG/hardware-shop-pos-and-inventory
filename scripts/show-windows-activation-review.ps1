@@ -70,6 +70,12 @@ $intentCancel=New-Object Windows.Forms.Button
 $intentCancel.Text='Cancel intent'
 $intentCancel.SetBounds(346,404,166,38)
 $form.Controls.Add($intentCancel)
+$script:protectedReviewRunning=$false
+$progress=New-Object Windows.Forms.ProgressBar
+$progress.SetBounds(26,266,616,12)
+$progress.Visible=$false
+$form.Controls.Add($progress)
+$form.Add_FormClosing({param($sender,$e) if ($script:protectedReviewRunning -and $e.CloseReason -eq [Windows.Forms.CloseReason]::UserClosing) {$e.Cancel=$true}})
 $close.Add_Click({$form.Close()})
 function Refresh-Choices {
  $select.Items.Clear()
@@ -154,6 +160,62 @@ function Invoke-Review([bool]$Verification) {
   Update-Buttons
  }
 }
+# Keep native protected review responsive while the worker owns its mutex.
+$reviewJob=@{process=$null;out=$null;err=$null;watch=$null;id=$null}
+$reviewTimer=New-Object Windows.Forms.Timer
+$reviewTimer.Interval=250
+function Start-ProtectedReview([string]$Id) {
+ if ($script:protectedReviewRunning) {return}
+ $helper=Join-Path $PSScriptRoot 'prepare-windows-switch-intent.ps1'
+ $psi=New-Object Diagnostics.ProcessStartInfo
+ $psi.FileName=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+ $psi.Arguments='-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'+$helper+'" -RecoveryId '+$Id+' -Verify -ProtectedReview'
+ $psi.WorkingDirectory=Split-Path -Parent $PSScriptRoot
+ $psi.UseShellExecute=$false
+ $psi.CreateNoWindow=$true
+ $psi.RedirectStandardOutput=$true
+ $psi.RedirectStandardError=$true
+ $reviewJob.id=$Id
+ $reviewJob.watch=[Diagnostics.Stopwatch]::StartNew()
+ $reviewJob.process=[Diagnostics.Process]::Start($psi)
+ $script:protectedReviewRunning=$true
+ $reviewJob.out=$reviewJob.process.StandardOutput.ReadToEndAsync()
+ $reviewJob.err=$reviewJob.process.StandardError.ReadToEndAsync()
+ $progress.Style='Marquee'
+ $progress.Visible=$true
+ $reviewTimer.Start()
+}
+$reviewTimer.Add_Tick({
+ if (-not $script:protectedReviewRunning) {return}
+ $status.Text='Checking database protection, release files and persistent update journal. Elapsed: '+$reviewJob.watch.Elapsed.ToString('hh\:mm\:ss')+'. Do not shut down the computer.'
+ if (-not $reviewJob.process.HasExited -or ($reviewJob.out -and -not $reviewJob.out.IsCompleted) -or ($reviewJob.err -and -not $reviewJob.err.IsCompleted)) {return}
+ $reviewTimer.Stop()
+ try {
+  if (-not $reviewJob.out -or -not $reviewJob.err) {throw 'Incomplete review monitoring.'}
+  $raw=$reviewJob.out.GetAwaiter().GetResult()
+  $null=$reviewJob.err.GetAwaiter().GetResult()
+  if ($reviewJob.process.ExitCode -ne 0) {throw 'Protected review failed.'}
+  $data=$raw|ConvertFrom-Json
+  if ($data.schema -ne 1 -or $data.intentMatched -ne $true -or $data.protectedReview.transaction.phase -cne 'prepared' -or $data.protectedReview.transaction.selectionDigest -cne $data.protectedReview.selectionDigest -or $data.protectedReview.maintenanceLocksObserved -ne $true -or $data.protectedReview.publicTableLocksObserved -ne $true) {throw 'Unexpected protected review.'}
+  foreach ($flag in @('activationAllowed','startupAllowed','rollbackAllowed')) {
+   if ($data.$flag -isnot [bool] -or $data.$flag -or $data.protectedReview.transaction.$flag -isnot [bool] -or $data.protectedReview.transaction.$flag) {throw 'Unexpected authorization.'}
+  }
+  if ($data.protectedReview.continuousExclusionVerified -isnot [bool] -or $data.protectedReview.continuousExclusionVerified) {throw 'Unexpected protection claim.'}
+  $status.ForeColor=[Drawing.Color]::DarkGreen
+  $status.Text='Protected archive transaction prepared and verified. Locks have been released; live installation remains locked.'
+ } catch {
+  $status.ForeColor=[Drawing.Color]::DarkRed
+  $status.Text='Protected review failed or could not be verified. All maintenance evidence remains retained.'
+ } finally {
+  $reviewJob.process.Dispose()
+  $reviewJob.process=$null
+  $script:protectedReviewRunning=$false
+  $progress.Visible=$false
+  $select.Enabled=$true
+  $close.Enabled=$true
+  Update-Buttons
+ }
+})
 function Invoke-Intent([string]$Mode) {
  $id=[string]$select.SelectedItem
  if ($id -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-[a-f0-9]{32}$' -or $Mode -cnotin @('retain','verify','cancel')) { return }
@@ -165,6 +227,21 @@ function Invoke-Intent([string]$Mode) {
  foreach ($button in @($prepare,$verify,$intent,$intentVerify,$intentCancel,$incidentReview,$authRecord,$authVerify,$close,$select)) {$button.Enabled=$false}
  $status.Text='Verifying switch intent and retained update evidence...'
  $form.Refresh()
+ if ($Mode -eq 'verify') {
+  try {Start-ProtectedReview $id}
+  catch {
+   if ($script:protectedReviewRunning) {
+    $status.Text='Protected review process started, but monitoring is unavailable. Maintenance remains active. Contact RS Nextward.'
+    if ($reviewJob.process) {$reviewTimer.Start()}
+   } else {
+    $status.Text='Protected review could not start. Maintenance remains active.'
+    $select.Enabled=$true
+    $close.Enabled=$true
+    Update-Buttons
+   }
+  }
+  return
+ }
  try {
   $helper=Join-Path $PSScriptRoot 'prepare-windows-switch-intent.ps1'
   $raw=switch ($Mode) {
@@ -308,4 +385,4 @@ $intentCancel.Add_Click({Invoke-Intent 'cancel'})
 $select.Add_SelectedIndexChanged({Update-Buttons})
 $prepare.Add_Click({Invoke-Review $false})
 $verify.Add_Click({Invoke-Review $true})
-try { Refresh-Choices; Update-Buttons; [void]$form.ShowDialog() } finally { $form.Dispose() }
+try { Refresh-Choices; Update-Buttons; [void]$form.ShowDialog() } finally { $reviewTimer.Stop();$reviewTimer.Dispose();$form.Dispose() }

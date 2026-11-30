@@ -238,3 +238,62 @@ function Confirm-ArsRecoveryEvidenceReview([string]$Control,[string]$Scripts,$Re
     $mutex.Dispose()
   }
 }
+
+
+# Read-only installed recovery-local transaction. Never permits startup.
+# A missing archive is distinct from partial or tampered transaction evidence.
+function Get-ArsArchivedSwitchReview([string]$Control,[string]$RecoveryRoot) {
+ $result=[ordered]@{schema=1;state='archive-review-required';phase='';intentDigest='';selectionDigest='';journalDigest='';pointerDigest='';evidenceInventory='';historyVerified=$false;canCancelPreparedIntent=$false;activationAllowed=$false;startupAllowed=$false;rollbackAllowed=$false}
+ try {
+  foreach ($directory in @($Control,$RecoveryRoot)) {
+   $cursor=[IO.Path]::GetFullPath($directory)
+   while ($cursor) {
+    $item=Get-Item -LiteralPath $cursor -Force -ErrorAction Stop
+    if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'Invalid archive directory.'}
+    $cursor=Split-Path -Parent $cursor
+   }
+  }
+  $intentPath=Join-Path $Control 'runtime-switch-intent.json'
+  $intent=Read-ArsSwitchSnapshot $intentPath
+  $r=$intent.record
+  if ($r.schema -ne 1 -or $r.kind -cne 'runtime-switch-intent' -or $r.switchId -cnotmatch '^[a-f0-9]{32}$' -or $r.binding.recoveryId -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-[a-f0-9]{32}$' -or $r.observationOnly -isnot [bool] -or -not $r.observationOnly) {throw 'Invalid retained intent.'}
+  foreach ($flag in @('activationAllowed','startupAllowed','rollbackAllowed')) {if ($r.$flag -isnot [bool] -or $r.$flag) {throw 'Unexpected intent authorization.'}}
+  $result.intentDigest=$intent.digest
+  $folder=Join-Path $RecoveryRoot $r.binding.recoveryId
+  $item=Get-Item -LiteralPath $folder -Force -ErrorAction Stop
+  if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'Invalid recovery archive.'}
+  $sourceName='release-selection-'+$r.switchId+'.json'
+  $targetName='switch-transaction-'+$r.switchId
+  $entries=@(Get-ChildItem -LiteralPath $folder -Force -ErrorAction Stop)
+  $sources=@($entries|Where-Object {$_.Name -ieq $sourceName})
+  $targets=@($entries|Where-Object {$_.Name -ieq $targetName})
+  if ($sources.Count -eq 0 -and $targets.Count -eq 0) {
+   if ((Read-ArsSwitchSnapshot $intentPath).digest -cne $intent.digest) {throw 'Intent changed.'}
+   $result.state='intent-only'
+   $result.canCancelPreparedIntent=$true
+   return [pscustomobject]$result
+  }
+  if ($sources.Count -ne 1 -or $targets.Count -ne 1 -or -not $targets[0].PSIsContainer -or ($targets[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'Incomplete archive transaction.'}
+  $source=Read-ArsSwitchSnapshot $sources[0].FullName
+  $s=$source.record
+  if ($s.schema -ne 1 -or $s.kind -cne 'windows-protected-release-selection' -or $s.intentDigest -cne $intent.digest -or $s.switchId -cne $r.switchId -or $s.selection.previousBuildDigest -cne $r.binding.previousBuildDigest -or $s.selection.candidateDigest -cne $r.binding.candidateDigest) {throw 'Archive selection does not match intent.'}
+  $target=$targets[0].FullName
+  $review=Get-ArsSwitchInspection $target
+  if ($review.historyVerified -ne $true) {throw 'Unverified archive history.'}
+  $copy=Read-ArsSwitchSnapshot (Join-Path $target 'release-selection.json')
+  $journal=Read-ArsSwitchSnapshot (Join-Path $target 'runtime-switch-journal.json')
+  $pointer=Read-ArsSwitchSnapshot (Join-Path $target 'runtime-active.json')
+  if ($copy.digest -cne $source.digest -or $journal.record.selectionDigest -cne $source.digest -or $journal.record.switchId -cne $r.switchId) {throw 'Archive receipt mismatch.'}
+  $again=Get-ArsSwitchInspection $target
+  if ($again.evidenceInventory -cne $review.evidenceInventory -or (Read-ArsSwitchSnapshot $intentPath).digest -cne $intent.digest -or (Read-ArsSwitchSnapshot $sources[0].FullName).digest -cne $source.digest) {throw 'Archive evidence changed.'}
+  $result.state=$review.state
+  $result.phase=$review.phase
+  $result.selectionDigest=$source.digest
+  $result.journalDigest=$journal.digest
+  $result.pointerDigest=$pointer.digest
+  $result.evidenceInventory=$review.evidenceInventory
+  $result.historyVerified=$true
+  $result.canCancelPreparedIntent=($review.state -ceq 'switch-review-required' -and $review.phase -ceq 'prepared' -and $review.interruptionBoundary -ceq 'none' -and $pointer.record.digest -ceq $r.binding.previousBuildDigest)
+  return [pscustomobject]$result
+ } catch {return [pscustomobject]$result}
+}

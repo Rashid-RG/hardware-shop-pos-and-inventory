@@ -106,6 +106,30 @@ try {
  $rejected=$false
  try {Initialize-ArsAtomicSwitch $root $sourceReceipt $selectionDigest|Out-Null} catch {$rejected=$true}
  if (-not $rejected -or (Read-ArsSwitchSnapshot $journal).digest -cne $script:lastDigest) {throw 'Duplicate transaction initialization accepted.'}
+ # Test the same archive discovery function used by installed cancellation.
+ $archiveFixture=Join-Path $fixtureRoot 'archive-review-fixture'
+ $archiveControl=Join-Path $archiveFixture 'control'
+ $archiveRecovery=Join-Path $archiveFixture 'recovery'
+ $archiveId='1.2.3-'+[guid]::NewGuid().ToString('N')
+ $archiveFolder=Join-Path $archiveRecovery $archiveId
+ $archiveSwitch=[guid]::NewGuid().ToString('N')
+ $archiveTransaction=Join-Path $archiveFolder ('switch-transaction-'+$archiveSwitch)
+ try {
+  foreach ($dir in @($archiveControl,$archiveFolder)) {[void][IO.Directory]::CreateDirectory($dir)}
+  $intentFile=Join-Path $archiveControl 'runtime-switch-intent.json'
+  Write-New $intentFile @{schema=1;kind='runtime-switch-intent';switchId=$archiveSwitch;observationOnly=$true;activationAllowed=$false;startupAllowed=$false;rollbackAllowed=$false;binding=@{recoveryId=$archiveId;previousBuildDigest=$old;candidateDigest=$new}}
+  if (-not (Get-ArsArchivedSwitchReview $archiveControl $archiveRecovery).canCancelPreparedIntent) {throw 'Intent-only cancellation review blocked.'}
+  $archiveSource=Join-Path $archiveFolder ('release-selection-'+$archiveSwitch+'.json')
+  Write-New $archiveSource @{schema=1;kind='windows-protected-release-selection';switchId=$archiveSwitch;intentDigest=(Get-FileHash -LiteralPath $intentFile).Hash;selection=@{previousBuildDigest=$old;candidateDigest=$new;selectionVerified=$true};activationAllowed=$false;startupAllowed=$false;rollbackAllowed=$false;continuousExclusionVerified=$false}
+  if ((Get-ArsArchivedSwitchReview $archiveControl $archiveRecovery).canCancelPreparedIntent) {throw 'Partial archive accepted for cancellation.'}
+  [void][IO.Directory]::CreateDirectory($archiveTransaction)
+  $archiveDigest=(Get-FileHash -LiteralPath $archiveSource).Hash
+  $archiveHead=Initialize-ArsAtomicSwitch $archiveTransaction $archiveSource $archiveDigest
+  $archiveReview=Get-ArsArchivedSwitchReview $archiveControl $archiveRecovery
+  if (-not $archiveReview.canCancelPreparedIntent -or $archiveReview.journalDigest -cne $archiveHead.digest -or $archiveReview.startupAllowed) {throw 'Prepared archive verification failed.'}
+  Set-ArsAtomicSwitchPointer $archiveTransaction $old $new $archiveHead.digest
+  if ((Get-ArsArchivedSwitchReview $archiveControl $archiveRecovery).canCancelPreparedIntent) {throw 'Interrupted forward pointer accepted for cancellation.'}
+ } finally {Remove-Item -LiteralPath $archiveFixture -Recurse -Force}
  if ($RepairFixture) {
   $review=Read-ArsRepairInterruptionReview $state
   if ($review.startupAllowed -ne $false -or $review.markerRetained -ne $true) {throw 'Unsafe pre-switch repair state.'}

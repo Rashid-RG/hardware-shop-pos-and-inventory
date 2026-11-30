@@ -112,6 +112,20 @@ try {
    break
   }
   $interruption=Get-ArsUpdateInterruption $control
+  if (Test-Path -LiteralPath (Join-Path $control 'runtime-switch-intent.json')) {
+   $archiveRoot=Join-Path (Split-Path -Parent $control) 'update-recovery'
+   $archived=Get-ArsArchivedSwitchReview $control $archiveRoot
+   $summary='Protected update archive: '+$archived.state
+   if ($archived.phase) {$summary+='; phase: '+$archived.phase}
+   if ($archived.canCancelPreparedIntent) {
+    if (Show-ArsSetupPage 'Prepared update review' ($summary+[Environment]::NewLine+'The previous release remains selected. Review or cancel the prepared intent; live installation remains locked.') 'Open activation review') {
+     & (Join-Path $PSScriptRoot 'show-windows-activation-review.ps1')
+    }
+   } else {
+    [void][Windows.Forms.MessageBox]::Show(($summary+[Environment]::NewLine+'Keep maintenance active. Archive evidence is incomplete, advanced or unverifiable. Contact RS Nextward; do not cancel or resume billing.'),$title,'OK','Warning')
+   }
+   break
+  }
   if ($interruption) {
    $reason=switch ($interruption.state) {
     'manual-recovery-required' {'The previous release did not pass readiness after rollback.'}

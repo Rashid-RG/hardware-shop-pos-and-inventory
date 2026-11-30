@@ -3,6 +3,7 @@ param([Parameter(Mandatory=$true)][string]$RecoveryId,[switch]$Verify,[switch]$C
 $ErrorActionPreference='Stop'
 if ($ProtectedReview -and (-not $Verify -or $Cancel -or $Confirmation)) {throw 'Protected review requires verification only.'}
 . (Join-Path $PSScriptRoot 'windows-prepared-fingerprint.ps1')
+. (Join-Path $PSScriptRoot 'windows-switch-inspection.ps1')
 if ($RecoveryId -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-[a-f0-9]{32}$') {throw 'Invalid recovery identifier.'}
 $state=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor'
 $control=Join-Path $state 'desktop-control'
@@ -64,9 +65,13 @@ try {
  $current=Get-VerifiedBinding
  if ($saved.data.schema -ne 1 -or $saved.data.kind -cne 'runtime-switch-intent' -or $saved.data.switchId -cnotmatch '^[a-f0-9]{32}$' -or $saved.data.observationOnly -ne $true -or $saved.data.activationAllowed -ne $false -or $saved.data.startupAllowed -ne $false -or $saved.data.rollbackAllowed -ne $false -or ($saved.data.binding | ConvertTo-Json -Compress) -cne ($current | ConvertTo-Json -Compress) -or (Read-Record $target).digest -cne $saved.digest) {throw 'Switch intent invalid or stale.'}
  if ($Cancel) {
+  $archiveReview=Get-ArsArchivedSwitchReview $control (Join-Path $state 'update-recovery')
+  if ($archiveReview.canCancelPreparedIntent -ne $true -or $archiveReview.intentDigest -cne $saved.digest) {throw 'Archived switch transaction requires recovery; cancellation blocked.'}
   $archive=Join-Path $control ('cancelled-switch-intent-'+$saved.data.switchId+'.json')
   if (Test-Path -LiteralPath $archive) {throw 'Cancellation evidence already exists.'}
   if ((Read-Record $target).digest -cne $saved.digest) {throw 'Intent changed before cancellation.'}
+  $againArchive=Get-ArsArchivedSwitchReview $control (Join-Path $state 'update-recovery')
+  if (($againArchive|ConvertTo-Json -Compress) -cne ($archiveReview|ConvertTo-Json -Compress)) {throw 'Archived switch evidence changed.'}
   # Same-directory non-overwriting rename retains original bytes.
   [IO.File]::Move($target,$archive)
   if ((Read-Record $archive).digest -cne $saved.digest) {throw 'Retained cancellation evidence differs.'}
@@ -87,6 +92,8 @@ try {
   if ($review.selectionDigest -cnotmatch '^[A-F0-9]{64}$' -or $review.selection.selectionVerified -ne $true -or $review.selection.candidateDigest -cne $saved.data.binding.candidateDigest -or $review.selection.previousBuildDigest -cne $saved.data.binding.previousBuildDigest) {throw 'Protected release selection mismatch.'}
   $selectionPath=Join-Path (Join-Path (Join-Path $state 'update-recovery') $RecoveryId) ('release-selection-'+$saved.data.switchId+'.json')
   if ((Read-Record $selectionPath).digest -cne $review.selectionDigest) {throw 'Retained release selection changed.'}
+  $archiveReview=Get-ArsArchivedSwitchReview $control (Join-Path $state 'update-recovery')
+  if ($archiveReview.historyVerified -ne $true -or $archiveReview.phase -cne 'prepared' -or $archiveReview.canCancelPreparedIntent -ne $true -or $archiveReview.selectionDigest -cne $review.selectionDigest -or $archiveReview.journalDigest -cne $review.transaction.journalDigest -or $archiveReview.pointerDigest -cne $review.transaction.pointerDigest) {throw 'Prepared recovery transaction mismatch.'}
   if ((Read-Record $target).digest -cne $saved.digest) {throw 'Intent changed after protected review.'}
   [ordered]@{schema=1;intentMatched=$true;switchId=$saved.data.switchId;intentDigest=$saved.digest;protectedReview=$review;activationAllowed=$false;startupAllowed=$false;rollbackAllowed=$false} | ConvertTo-Json -Depth 5
   return

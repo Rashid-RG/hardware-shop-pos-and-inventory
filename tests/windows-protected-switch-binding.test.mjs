@@ -91,3 +91,14 @@ test('installed protected coordinator prepares the native transaction only insid
  assert.match(atomic,/Unresolved pending switch evidence/);
  assert.doesNotMatch(helper,/Set-ArsAtomicSwitchPointer|Start-ArsInstalledLifecycle|Remove-Item/);
 });
+
+test('installed archive review prevents cancelling interrupted switch and shows responsive protected progress',()=>{
+ const read=p=>readFileSync(new URL('../scripts/'+p,import.meta.url),'utf8');
+ assert.match(read('windows-switch-inspection.ps1'),/function Get-ArsArchivedSwitchReview/);
+ assert.match(read('prepare-windows-switch-intent.ps1'),/Archived switch transaction requires recovery; cancellation blocked/);
+ assert.match(read('prepare-windows-switch-intent.ps1'),/Prepared recovery transaction mismatch/);
+ assert.match(read('windows-maintenance-center.ps1'),/Get-ArsArchivedSwitchReview \$control \$archiveRoot/);
+ assert.match(read('show-windows-activation-review.ps1'),/function Start-ProtectedReview/);
+ assert.match(read('show-windows-activation-review.ps1'),/\$progress.Style='Marquee'/);
+ assert.match(read('rehearse-windows-switch-journal.ps1'),/Interrupted forward pointer accepted for cancellation/);
+});
