@@ -281,6 +281,41 @@ try{
   assert.deepEqual(await runtimeInventory(),beforeRuntime);
   assert.equal(createHash('sha256').update(await readFile(previousFile)).digest('hex'),old);
   trace('Selected candidate reached ordinary operational readiness; durable completed journal and historical data verified.');
+  // Simulate a fresh boot after the coordinator has durably completed the
+  // transaction. Resolve the executable from the persisted selection rather
+  // than assuming the in-memory candidate is still the selected release.
+  const durableJournal=await readFile(join(transactionRoot,'runtime-switch-journal.json'));
+  const durablePointer=await readFile(join(transactionRoot,'runtime-active.json'));
+  const selected=JSON.parse(durablePointer);
+  const journal=JSON.parse(durableJournal);
+  assert.equal(journal.phase,'completed');
+  assert.equal(selected.switchId,journal.switchId);
+  assert.equal(selected.selectionDigest,journal.selectionDigest);
+  assert.equal(selected.digest,journal.candidateDigest);
+  const retainedReleases=new Map([[old,previousFile],[candidateDigest,candidateFile]]);
+  const restartFile=retainedReleases.get(selected.digest);
+  assert.ok(restartFile,'Durable selection identifies a retained release');
+  assert.equal(createHash('sha256').update(await readFile(restartFile)).digest('hex'),selected.digest);
+  await assertCoordinatorProtection('before post-completion restart');
+  for(const id of [3,1,2])assert.equal((await coordinator.query('SELECT pg_advisory_unlock(1642958133,$1::integer) AS released',[id])).rows[0].released,true);
+  candidate=spawn(process.execPath,[restartFile],{cwd:releaseRoot,env:{...process.env,ARS_RUNTIME_ROOT:runtimeRoot},stdio:['ignore','ignore','pipe'],windowsHide:true});
+  let restartError='';
+  candidate.stderr.on('data',b=>{restartError=(restartError+b.toString()).slice(-8000);});
+  candidate.on('error',()=>{});
+  exit=observeExit(candidate);exit.catch(()=>{});
+  await waitForInstalledRelease(version,candidate.pid,{port:30123,timeoutMs:90000,assertActive:async()=>{
+   assert.equal(candidate.exitCode,null,restartError);assert.equal(candidate.signalCode,null,restartError);
+  }});
+  assert.equal((await contender.query('SELECT pg_try_advisory_lock(1642958133,1) AS acquired')).rows[0].acquired,false,'Restarted candidate retains writer lease');
+  const restartedAsset=await fetch('http://127.0.0.1:30123/uploads/products/native-preserved.txt',{redirect:'error',signal:AbortSignal.timeout(5000)});
+  assert.equal(restartedAsset.status,200);assert.equal(await restartedAsset.text(),'historical upload');
+  assert.deepEqual(await runtimeInventory(),beforeRuntime);
+  assert.deepEqual(await readFile(join(transactionRoot,'runtime-switch-journal.json')),durableJournal);
+  assert.deepEqual(await readFile(join(transactionRoot,'runtime-active.json')),durablePointer);
+  assert.equal(await readFile(join(transactionRoot,'release-selection.json'),'utf8'),receiptRaw);
+  candidate.kill();
+  await boundedExit(candidate,exit);
+  trace('Post-completion restart resolved the durable selection, retained the writer lease and preserved historical runtime evidence.');
  }
  if(rollback){
   const final=JSON.parse(await readFile(join(transactionRoot,'runtime-switch-journal.json'),'utf8'));
