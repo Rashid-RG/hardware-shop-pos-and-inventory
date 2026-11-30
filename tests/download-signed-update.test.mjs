@@ -144,6 +144,35 @@ test('preflight backup is version-bound and does not authorize activation',async
  const {createDesktopDownload}=await import('../scripts/desktop-update-download.mjs');const {setTimeout:delay}=await import('node:timers/promises');const {mkdir}=await import('node:fs/promises');
  const state=await mkdtemp(join(tmpdir(),'ars-preflight-test-'));t.after(()=>rm(state,{recursive:true,force:true}));
  const service=createDesktopDownload({state,platform:'linux-mint',currentVersion:'1.0.0',configReader:async()=>({feed:'https://example.test/',trust:'unused'}),download:async o=>{await mkdir(o.output);return {available:true,version:o.expectedVersion};},stage:async()=>({phase:'build-staged'})});
- const backup=async o=>{assert.equal(o.version,'1.0.1');return {activationApproved:false,quiesced:false};};
+ const backup=async o=>{assert.equal(o.version,'1.0.1');return {activationApproved:false,quiesced:false,backupAt:'2026-11-30T12:00:00.000Z',recoveryFolder:'1.0.1-recovery'};};
  assert.equal(service.prepareBackup('1.0.1',backup),false);assert.equal(service.start('1.0.1'),true);for(let i=0;i<100&&service.status().phase!=='verified';i++)await delay(10);assert.equal(service.prepare('1.0.1'),true);await service.stop();assert.equal(service.prepareBackup('1.0.2',backup),false);assert.equal(service.prepareBackup('1.0.1',backup),true);await service.stop();assert.equal(service.status().phase,'backup-ready');assert.equal(service.status().activationApproved,false);assert.equal(service.status().quiesced,false);
+ assert.equal(service.status().recoveryFolder,'1.0.1-recovery');
+ assert.equal(service.prepareBackup('1.0.1',async()=>{throw Error('Backup failed');}),true);
+ assert.equal(service.status().phase,'backing-up');
+ assert.equal(service.status().backupAt,undefined);
+ assert.equal(service.status().recoveryFolder,undefined);
+ await service.stop();
+ assert.equal(service.status().phase,'backup-failed');
+ assert.equal(service.status().backupAt,undefined);
+ assert.equal(service.status().recoveryFolder,undefined);
+ for(const invalid of [
+  {activationApproved:true,quiesced:false,backupAt:'2026-11-30T12:00:00Z',recoveryFolder:'1.0.1-recovery'},
+  {activationApproved:false,quiesced:true,backupAt:'2026-11-30T12:00:00Z',recoveryFolder:'1.0.1-recovery'},
+  {activationApproved:false,quiesced:false,backupAt:'2026-11-30T12:00:00Z',recoveryFolder:'1.0.2-recovery'},
+  {activationApproved:false,quiesced:false,backupAt:'2026-11-30T12:00:00Z',recoveryFolder:'1.0.1-../outside'},
+  {activationApproved:false,quiesced:false,backupAt:'invalid',recoveryFolder:'1.0.1-recovery'},
+  null
+ ]){
+  assert.equal(service.prepareBackup('1.0.1',async()=>invalid),true);
+  await service.stop();
+  assert.equal(service.status().phase,'backup-failed');
+  assert.equal(service.status().recoveryFolder,undefined);
+  assert.equal(service.status().activationApproved,false);
+  assert.equal(service.status().quiesced,false);
+ }
+ assert.equal(service.prepareBackup('1.0.1',async()=>({...await backup({version:'1.0.1'}),phase:'activated',version:'9.0.0'})),true);
+ await service.stop();
+ assert.equal(service.status().phase,'backup-ready');
+ assert.equal(service.status().version,'1.0.1');
+ assert.equal(service.status().recoveryFolder,'1.0.1-recovery');
 });
