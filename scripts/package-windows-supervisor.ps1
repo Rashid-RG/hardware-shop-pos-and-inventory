@@ -57,6 +57,20 @@ try {
   $hash=(Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
   $records | Add-Member -NotePropertyName $relative -NotePropertyValue ([ordered]@{sha256=$hash;mode=420})
   [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$binary,($prefix+$relative))
+  $desktopIcon=Join-Path $temp 'ars-desktop.ico'
+  $iconEntry=$archive.GetEntry($prefix+'public/ars-desktop.ico')
+  if (-not $iconEntry) {throw 'Official desktop icon missing.'}
+  [IO.Compression.ZipFileExtensions]::ExtractToFile($iconEntry,$desktopIcon)
+  $desktopHost=Join-Path $temp 'desktop-host'
+  & (Join-Path $PSScriptRoot 'build-windows-desktop-host.ps1') -Destination $desktopHost -Icon $desktopIcon
+  foreach ($hostFile in @('ARS-Distributors.exe','Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinForms.dll','WebView2Loader.dll')) {
+   $hostRelative='installer-runtime/desktop-host/'+$hostFile
+   $hostSource=Join-Path $desktopHost $hostFile
+   if ($records.PSObject.Properties[$hostRelative] -or $archive.GetEntry($prefix+$hostRelative)) {throw 'Duplicate desktop host file.'}
+   $hostHash=(Get-FileHash -LiteralPath $hostSource -Algorithm SHA256).Hash.ToLowerInvariant()
+   $records | Add-Member -NotePropertyName $hostRelative -NotePropertyValue ([ordered]@{sha256=$hostHash;mode=420})
+   [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$hostSource,($prefix+$hostRelative))
+  }
   $runtimeFiles=@('node-windows-x64.msi','node-windows-x64.sha256')
   if ($InternalDockerPayload) {
    if (-not $archive.GetEntry($prefix+'installer-runtime/offline-npm/offline-bundle.sig') -or -not $archive.GetEntry($prefix+'installer-runtime/offline-postgres/offline-bundle.sig')) {throw 'Internal offline archive must include both signed dependency bundles.'}

@@ -202,6 +202,13 @@ try {
  Set-ArsProgress 0 'Checking and preparing system prerequisites...'
  $prerequisitesReady=Install-ArsMissingPrerequisites
  if (-not $prerequisitesReady) { return }
+ . (Join-Path $PSScriptRoot 'windows-desktop-window.ps1')
+ if (-not (Test-ArsDesktopRuntime $root)) {
+  if (-not (Show-ArsSetupPage 'Windows desktop runtime' 'ARS uses its own native window. Microsoft Edge WebView2 Runtime is required. Setup can install the Microsoft runtime using Windows Package Manager.' 'Install runtime')) { return }
+  $winget=Get-Command winget.exe -CommandType Application -ErrorAction Stop
+  & $winget.Source install --id Microsoft.EdgeWebView2Runtime --exact --source winget
+  if ($LASTEXITCODE -ne 0 -or -not (Test-ArsDesktopRuntime $root)) {throw 'Microsoft WebView2 Runtime installation was not confirmed. Reopen Setup after installing the runtime.'}
+ }
  Assert-Fresh
  . (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
  # Validate shortcut destinations before creating any database.
