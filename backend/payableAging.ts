@@ -42,14 +42,28 @@ export async function supplierPayableAging(db:Pool|PoolClient,shopId:string){
     WHERE p.purchase_order_id IS NULL OR NOT EXISTS(
       SELECT 1 FROM orders o WHERE o.id=p.purchase_order_id AND o.supplier_id=p.supplier_id)
   )
+  , supplier_accounts AS (
+    SELECT s.id,s.name,
+      COALESCE((SELECT SUM(o.total) FROM orders o WHERE o.supplier_id=s.id AND o.status='Received'),0) AS received_total,
+      COALESCE((SELECT SUM(o.paid) FROM orders o WHERE o.supplier_id=s.id AND o.status='Received'),0) AS received_paid,
+      COALESCE((SELECT SUM(l.outstanding) FROM lines l WHERE l.supplier_id=s.id AND l.bucket<>'Review'),0) AS estimated_payable,
+      COALESCE((SELECT SUM(u.paid) FROM unmatched u WHERE u.supplier_id=s.id),0) AS unmatched_paid,
+      (SELECT COUNT(*)::int FROM lines l WHERE l.supplier_id=s.id AND l.bucket='Review') AS review_orders,
+      (SELECT COUNT(*)::int FROM unmatched u WHERE u.supplier_id=s.id) AS unmatched_count
+    FROM suppliers s WHERE s.shop_id=$1
+  )
   SELECT (SELECT day::text FROM today) AS as_of,
+    COALESCE((SELECT jsonb_agg(supplier_accounts ORDER BY name,id) FROM supplier_accounts),'[]'::jsonb) AS supplier_accounts,
+    COALESCE((SELECT jsonb_agg(orders ORDER BY order_day,id) FROM orders),'[]'::jsonb) AS all_orders,
     COALESCE((SELECT jsonb_agg(lines ORDER BY order_day,id) FROM lines),'[]'::jsonb) AS orders,
     COALESCE((SELECT jsonb_agg(unmatched ORDER BY supplier_id,purchase_order_id) FROM unmatched),'[]'::jsonb) AS unmatched_payments`,[shopId]);
   const r=result.rows[0];
   const orders=r.orders.map((o:any)=>({...o,total:Number(o.total),paid:Number(o.paid),outstanding:o.outstanding===null?null:Number(o.outstanding)}));
   const unmatchedPayments=r.unmatched_payments.map((p:any)=>({...p,paid:Number(p.paid)}));
   const buckets=['Not overdue','1-30','31-60','61-90','90+','No due date'].map(bucket=>({bucket,amount:Math.round(orders.filter((o:any)=>o.bucket===bucket).reduce((n:number,o:any)=>n+o.outstanding,0)*100)/100}));
-  return {asOf:r.as_of,orders,unmatchedPayments,buckets,estimatedPayable:Math.round(buckets.reduce((n,b)=>n+b.amount,0)*100)/100,needsReview:orders.filter((o:any)=>o.bucket==='Review').length+unmatchedPayments.length};
+  const supplierAccounts=r.supplier_accounts.map((a:any)=>({...a,received_total:Number(a.received_total),received_paid:Number(a.received_paid),estimated_payable:Number(a.estimated_payable),unmatched_paid:Number(a.unmatched_paid)}));
+  const allOrders=r.all_orders.map((o:any)=>({...o,total:Number(o.total),paid:Number(o.paid),outstanding:o.outstanding===null?null:Number(o.outstanding),bucket:orders.find((l:any)=>l.id===o.id)?.bucket||(o.status==='Received'&&Number(o.outstanding)===0?'Settled':'Not included')}));
+  return {asOf:r.as_of,orders,allOrders,supplierAccounts,unmatchedPayments,buckets,estimatedPayable:Math.round(buckets.reduce((n,b)=>n+b.amount,0)*100)/100,needsReview:orders.filter((o:any)=>o.bucket==='Review').length+unmatchedPayments.length};
 }
 
 /** Register the first verified supplier agreement without overwriting evidence. */
