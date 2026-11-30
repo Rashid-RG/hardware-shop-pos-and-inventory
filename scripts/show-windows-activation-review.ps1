@@ -170,11 +170,21 @@ function Invoke-Review([bool]$Verification) {
  }
 }
 # Keep native protected review responsive while the worker owns its mutex.
-$reviewJob=@{process=$null;out=$null;err=$null;watch=$null;id=$null;batch=$false}
+$reviewJob=@{process=$null;out=$null;err=$null;watch=$null;id=$null;batch=$false;line=$null;eof=$false;stage=0;complete=$false;invalid=$false}
+$preparationStages=@('runtime','database','compatibility','proposal','protected-review')
+$preparationMessages=@('Verifying external runtime storage','Verifying database identity','Rehearsing candidate and previous release compatibility','Verifying activation proposal','Checking protected update journal')
 $reviewTimer=New-Object Windows.Forms.Timer
 $reviewTimer.Interval=250
 function Start-ProtectedReview([string]$Id,[bool]$All=$false) {
  if ($script:protectedReviewRunning) {return}
+ if ($Id -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-[a-f0-9]{32}$') {throw 'Invalid recovery identifier.'}
+ $reviewJob.out=$null
+ $reviewJob.err=$null
+ $reviewJob.line=$null
+ $reviewJob.eof=$false
+ $reviewJob.stage=0
+ $reviewJob.complete=$false
+ $reviewJob.invalid=$false
  $helper=Join-Path $PSScriptRoot 'prepare-windows-switch-intent.ps1'
  $psi=New-Object Diagnostics.ProcessStartInfo
  $psi.FileName=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -194,7 +204,8 @@ function Start-ProtectedReview([string]$Id,[bool]$All=$false) {
  $reviewJob.watch=[Diagnostics.Stopwatch]::StartNew()
  $reviewJob.process=[Diagnostics.Process]::Start($psi)
  $script:protectedReviewRunning=$true
- $reviewJob.out=$reviewJob.process.StandardOutput.ReadToEndAsync()
+ if ($All) {$reviewJob.line=$reviewJob.process.StandardOutput.ReadLineAsync()}
+ else {$reviewJob.out=$reviewJob.process.StandardOutput.ReadToEndAsync()}
  $reviewJob.err=$reviewJob.process.StandardError.ReadToEndAsync()
  $progress.Style='Marquee'
  $progress.Visible=$true
@@ -202,22 +213,42 @@ function Start-ProtectedReview([string]$Id,[bool]$All=$false) {
 }
 $reviewTimer.Add_Tick({
  if (-not $script:protectedReviewRunning) {return}
- $message=if ($reviewJob.batch) {'Preparing runtime, database and isolated compatibility checks. This can download dependencies.'} else {'Checking database protection, release files and persistent update journal.'}
+ # Drain a bounded number of lines per tick to keep the form responsive.
+ # Fixed, ordered worker markers are informational, never authorization.
+ if ($reviewJob.batch) {
+  for ($n=0;$n -lt 100 -and $reviewJob.line -and $reviewJob.line.IsCompleted;$n++) {
+   try {$line=$reviewJob.line.GetAwaiter().GetResult()}
+   catch {$reviewJob.invalid=$true;$reviewJob.eof=$true;$reviewJob.line=$null;break}
+   if ($null -eq $line) {$reviewJob.eof=$true;$reviewJob.line=$null;break}
+   if ($line.StartsWith('ARS_PREPARATION_STAGE=',[StringComparison]::Ordinal)) {
+    if (-not $reviewJob.complete -and $reviewJob.stage -lt $preparationStages.Count -and $line -ceq ('ARS_PREPARATION_STAGE='+$preparationStages[$reviewJob.stage])) {$reviewJob.stage++}
+    else {$reviewJob.invalid=$true}
+   } elseif ($line.StartsWith('ARS_PREPARATION_COMPLETE=',[StringComparison]::Ordinal)) {
+    if (-not $reviewJob.complete -and $reviewJob.stage -eq $preparationStages.Count -and $line -ceq ('ARS_PREPARATION_COMPLETE='+$reviewJob.id)) {$reviewJob.complete=$true}
+    else {$reviewJob.invalid=$true}
+   }
+   $reviewJob.line=$reviewJob.process.StandardOutput.ReadLineAsync()
+  }
+ }
+ $message=if (-not $reviewJob.batch) {'Checking database protection, release files and persistent update journal.'}
+ elseif ($reviewJob.invalid) {'Unexpected progress evidence. Waiting for worker exit; maintenance remains active.'}
+ elseif ($reviewJob.complete) {'Preparation receipt received; waiting for worker exit and verification.'}
+ elseif ($reviewJob.stage -gt 0) {('Step '+$reviewJob.stage+' of '+$preparationStages.Count+': '+$preparationMessages[$reviewJob.stage-1]+'.')}
+ else {'Starting protected preparation. This can download dependencies.'}
  $status.Text=$message+' Elapsed: '+$reviewJob.watch.Elapsed.ToString('hh\:mm\:ss')+'. Do not shut down the computer.'
- if (-not $reviewJob.process.HasExited -or ($reviewJob.out -and -not $reviewJob.out.IsCompleted) -or ($reviewJob.err -and -not $reviewJob.err.IsCompleted)) {return}
+ if (-not $reviewJob.process.HasExited -or ($reviewJob.batch -and -not $reviewJob.eof) -or ($reviewJob.out -and -not $reviewJob.out.IsCompleted) -or ($reviewJob.err -and -not $reviewJob.err.IsCompleted)) {return}
  $reviewTimer.Stop()
  try {
-  if (-not $reviewJob.out -or -not $reviewJob.err) {throw 'Incomplete review monitoring.'}
-  $raw=$reviewJob.out.GetAwaiter().GetResult()
+  if ((-not $reviewJob.batch -and -not $reviewJob.out) -or -not $reviewJob.err) {throw 'Incomplete review monitoring.'}
   $null=$reviewJob.err.GetAwaiter().GetResult()
   if ($reviewJob.process.ExitCode -ne 0) {throw 'Protected review failed.'}
   if ($reviewJob.batch) {
-   $markers=@($raw -split '\r?\n'|Where-Object {$_ -cmatch '^ARS_PREPARATION_COMPLETE='})
-   if ($markers.Count -ne 1 -or $markers[0] -cne ('ARS_PREPARATION_COMPLETE='+$reviewJob.id)) {throw 'Missing preparation receipt.'}
+   if ($reviewJob.invalid -or -not $reviewJob.eof -or -not $reviewJob.complete -or $reviewJob.stage -ne $preparationStages.Count) {throw 'Missing or invalid preparation receipt.'}
    $status.ForeColor=[Drawing.Color]::DarkGreen
    $status.Text='All protected preparation checks completed. Live activation is still locked; maintenance remains active.'
    return
   }
+  $raw=$reviewJob.out.GetAwaiter().GetResult()
   $data=$raw|ConvertFrom-Json
   if ($data.schema -ne 1 -or $data.intentMatched -ne $true -or $data.protectedReview.transaction.phase -cne 'prepared' -or $data.protectedReview.transaction.selectionDigest -cne $data.protectedReview.selectionDigest -or $data.protectedReview.maintenanceLocksObserved -ne $true -or $data.protectedReview.publicTableLocksObserved -ne $true) {throw 'Unexpected protected review.'}
   foreach ($flag in @('activationAllowed','startupAllowed','rollbackAllowed')) {

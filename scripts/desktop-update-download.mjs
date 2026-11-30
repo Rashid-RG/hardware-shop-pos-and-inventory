@@ -50,7 +50,11 @@ async function prepareWindowsBuild({state,project,version}){
  return {phase:'build-staged',stagedAt:new Date().toISOString()};
 }
 export function createDesktopDownload({state,project=process.cwd(),platform,currentVersion,download=fetchSignedUpdate,configReader=readDesktopFeedConfig,stage=stageVerifiedBundle,build=prepareWindowsBuild}){
- let status={phase:'idle',version:null,receivedBytes:0,totalBytes:null,bytesPerSecond:0},active=null,controller=null;
+ let status={phase:'idle',version:null,receivedBytes:0,totalBytes:null,bytesPerSecond:0},active=null,controller=null,stopped=false;
+ function applyPreparationReceipt(result,expected){
+  if(!result||result.phase!==expected)throw Error('Invalid release preparation receipt.');
+  status={...status,phase:expected,...(typeof result.stagedAt==='string'&&Number.isFinite(Date.parse(result.stagedAt))?{stagedAt:result.stagedAt}:{})};
+ }
  async function perform(version,signal){
   let attempt;
   try{
@@ -60,7 +64,7 @@ export function createDesktopDownload({state,project=process.cwd(),platform,curr
    const root=join(state,'update-downloads');await mkdir(root,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e;});await plainDirectory(root);
    attempt=await mkdtemp(join(root,'download-'));
    const output=join(attempt,'bundle');
-   const result=await download({feed:config.feed,publicKey:config.trust,platform,expectedVersion:version,output,signal,onProgress:progress=>{status={...status,...progress,phase:'downloading'};}});
+   const result=await download({feed:config.feed,publicKey:config.trust,platform,expectedVersion:version,output,signal,onProgress:progress=>{if(controller?.signal===signal&&!signal.aborted&&status.version===version&&['checking-signature','downloading'].includes(status.phase)){status={...status,receivedBytes:progress.receivedBytes,totalBytes:progress.totalBytes,bytesPerSecond:progress.bytesPerSecond,phase:'downloading'};}}});
    signal.throwIfAborted();
    if(result.available!==true||result.version!==version)throw Error('Signed release changed.');
    // Keep only a verified bundle. Display paths locally; never accept paths from the browser.
@@ -73,7 +77,7 @@ export function createDesktopDownload({state,project=process.cwd(),platform,curr
  return {
   status:()=>({...status}),
   start(version){
-   if(active||!isNewer(currentVersion,version))return false;
+   if(stopped||active||!isNewer(currentVersion,version))return false;
    if(['verified','source-staged','build-staged','stage-failed','build-failed','backup-ready','backup-failed'].includes(status.phase)&&status.version===version)return false;
    controller=new AbortController();status={phase:'checking-signature',version,receivedBytes:0,totalBytes:null,bytesPerSecond:0};
    active=perform(version,controller.signal).finally(()=>{active=null;controller=null;});return true;
@@ -81,7 +85,7 @@ export function createDesktopDownload({state,project=process.cwd(),platform,curr
   // Windows-only: one approved signed offer, one operation from download
   // through isolated build preparation. No backup, shutdown or activation.
   prepareOneClick(version){
-   if(platform!=='windows'||active||!isNewer(currentVersion,version))return false;
+   if(stopped||platform!=='windows'||active||!isNewer(currentVersion,version))return false;
    const resumable=['verified','stage-failed','source-staged','build-failed'];
    const resume=status.version===version&&resumable.includes(status.phase);
    if(status.version===version&&['build-staged','backup-ready','backup-failed'].includes(status.phase))return false;
@@ -99,7 +103,7 @@ export function createDesktopDownload({state,project=process.cwd(),platform,curr
       if(!config)throw Error('Trusted feed unavailable.');
       const result=await stage({state,project,platform,version,bundle:status.bundleFolder,trust:config.trust});
       if(result?.phase!=='source-staged')throw Error('Invalid Windows source staging receipt.');
-      status={...status,...result};
+      applyPreparationReceipt(result,'source-staged');
      }catch{status={...status,phase:'stage-failed'};return;}
     }
     if(signal.aborted||!['source-staged','build-failed'].includes(status.phase))return;
@@ -107,23 +111,23 @@ export function createDesktopDownload({state,project=process.cwd(),platform,curr
     try{
      const result=await build({state,project,version});
      if(result?.phase!=='build-staged')throw Error('Invalid Windows build preparation receipt.');
-     status={...status,...result};
+     applyPreparationReceipt(result,'build-staged');
     }catch{status={...status,phase:'build-failed'};}
    })().finally(()=>{active=null;controller=null;});
    return true;
   },
   prepare(version){
-   if(active||!['verified','stage-failed'].includes(status.phase)||status.version!==version||!isNewer(currentVersion,version)||!status.bundleFolder)return false;
+   if(stopped||active||!['verified','stage-failed'].includes(status.phase)||status.version!==version||!isNewer(currentVersion,version)||!status.bundleFolder)return false;
    const bundle=status.bundleFolder;status={...status,phase:'staging'};
-   active=(async()=>{try{const config=await configReader(state);if(!config)throw Error('Trusted feed unavailable.');const result=await stage({state,project,platform,version,bundle,trust:config.trust});status={...status,...result};}catch{status={...status,phase:'stage-failed'};}})().finally(()=>{active=null;});return true;
+   active=(async()=>{try{const config=await configReader(state);if(!config)throw Error('Trusted feed unavailable.');const result=await stage({state,project,platform,version,bundle,trust:config.trust});applyPreparationReceipt(result,platform==='windows'?'source-staged':'build-staged');}catch{status={...status,phase:'stage-failed'};}})().finally(()=>{active=null;});return true;
   },
   prepareBuild(version){
-   if(platform!=='windows'||active||!['source-staged','build-failed'].includes(status.phase)||status.version!==version||!isNewer(currentVersion,version))return false;
+   if(stopped||platform!=='windows'||active||!['source-staged','build-failed'].includes(status.phase)||status.version!==version||!isNewer(currentVersion,version))return false;
    status={...status,phase:'building'};
-   active=(async()=>{try{const result=await build({state,project,version});status={...status,...result};}catch{status={...status,phase:'build-failed'};}})().finally(()=>{active=null;});return true;
+   active=(async()=>{try{const result=await build({state,project,version});applyPreparationReceipt(result,'build-staged');}catch{status={...status,phase:'build-failed'};}})().finally(()=>{active=null;});return true;
   },
   prepareBackup(version,backup){
-   if(active||!['build-staged','backup-failed','backup-ready'].includes(status.phase)||status.version!==version||!isNewer(currentVersion,version)||typeof backup!=='function')return false;
+   if(stopped||active||!['build-staged','backup-failed','backup-ready'].includes(status.phase)||status.version!==version||!isNewer(currentVersion,version)||typeof backup!=='function')return false;
    // A repeat attempt must never expose a stale receipt as a successful new backup.
    const {backupAt:previousBackupAt,recoveryFolder:previousRecoveryFolder,quiesced:previousQuiesced,activationApproved:previousApproval,...remaining}=status;
    status={...remaining,phase:'backing-up',activationApproved:false,quiesced:false};
@@ -134,6 +138,6 @@ export function createDesktopDownload({state,project=process.cwd(),platform,curr
    }catch{status={...status,phase:'backup-failed'};}})().finally(()=>{active=null;});return true;
   },
   cancel(){if(!controller||!['checking-signature','downloading'].includes(status.phase))return false;controller.abort();return true;},
-  async stop(){controller?.abort();await active;}
+  async stop(){stopped=true;controller?.abort();await active;}
  };
 }

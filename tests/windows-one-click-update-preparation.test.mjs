@@ -53,3 +53,42 @@ test('Linux does not enable Windows one-click preparation',()=>{
  const updater=createDesktopDownload({state:tmpdir(),platform:'linux',currentVersion:'1.0.0'});
  assert.equal(updater.prepareOneClick('1.1.0'),false);
 });
+
+test('manual preparation rejects invalid receipts and ignores unexpected activation fields',async()=>{
+ const state=await mkdtemp(join(tmpdir(),'ars-manual-receipts-'));
+ let stageReceipt={phase:'build-staged'},buildReceipt={phase:'backup-ready'};
+ const updater=createDesktopDownload({state,platform:'windows',currentVersion:'1.0.0',
+  configReader:async()=>({feed:'fixture',trust:'fixture'}),
+  download:async({expectedVersion})=>({available:true,version:expectedVersion}),
+  stage:async()=>stageReceipt,build:async()=>buildReceipt});
+ const settled=async phase=>{for(let n=0;n<200;n++){if(updater.status().phase===phase){await delay(1);return;}await delay(5);}assert.fail('Unexpected state '+updater.status().phase);};
+ try{
+  assert.equal(updater.start('1.1.0'),true);await settled('verified');
+  assert.equal(updater.prepare('1.1.0'),true);await settled('stage-failed');
+  stageReceipt={phase:'source-staged',activationApproved:true,version:'9.9.9'};
+  assert.equal(updater.prepare('1.1.0'),true);await settled('source-staged');
+  assert.equal(updater.status().version,'1.1.0');assert.notEqual(updater.status().activationApproved,true);
+  assert.equal(updater.prepareBuild('1.1.0'),true);await settled('build-failed');
+  buildReceipt={phase:'build-staged',activationApproved:true,recoveryFolder:'unverified'};
+  assert.equal(updater.prepareBuild('1.1.0'),true);await settled('build-staged');
+  assert.notEqual(updater.status().activationApproved,true);assert.equal(updater.status().recoveryFolder,undefined);
+ }finally{await updater.stop();await rm(state,{recursive:true,force:true});}
+});
+test('late progress cannot overwrite verified release or restart stopped coordinator',async()=>{
+ const state=await mkdtemp(join(tmpdir(),'ars-late-progress-'));
+ let report;
+ const updater=createDesktopDownload({state,platform:'windows',currentVersion:'1.0.0',
+  configReader:async()=>({feed:'fixture',trust:'fixture'}),
+  download:async({expectedVersion,onProgress})=>{report=onProgress;report({receivedBytes:100,totalBytes:100,bytesPerSecond:10});return {available:true,version:expectedVersion};}});
+ try{
+  assert.equal(updater.start('1.1.0'),true);
+  for(let n=0;n<200&&updater.status().phase!=='verified';n++)await delay(5);
+  assert.equal(updater.status().phase,'verified');
+  report({receivedBytes:1,totalBytes:100,bytesPerSecond:1});
+  assert.equal(updater.status().phase,'verified');assert.equal(updater.status().receivedBytes,100);
+  await updater.stop();
+  assert.equal(updater.start('1.2.0'),false);
+  assert.equal(updater.prepareOneClick('1.2.0'),false);
+  assert.equal(updater.prepare('1.1.0'),false);
+ }finally{await updater.stop();await rm(state,{recursive:true,force:true});}
+});
