@@ -47,7 +47,7 @@ internal sealed class ArsWindow : Form {
     internal ArsWindow(string profilePath, CoreWebView2Environment environment = null, bool isPopup = false) {
         profile = profilePath; sharedEnvironment = environment; popup = isPopup;
         Text = popup ? "ARS Distributors | Document preview" : "ARS Distributors";
-        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         ShowIcon = true;
         ShowInTaskbar = !popup;
         StartPosition = FormStartPosition.CenterScreen;

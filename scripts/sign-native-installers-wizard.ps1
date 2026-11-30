@@ -1,5 +1,6 @@
 # Owner-only graphical signing wizard. No publication or installation.
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName Microsoft.VisualBasic
 $ErrorActionPreference='Stop'
 $title='RS Nextward | Installer Signing'
 function Pick-File($caption,$filter) {
@@ -12,13 +13,30 @@ function Pick-File($caption,$filter) {
 }
 $work=$null
 try {
- $commit='f7924a81bb2e6a5b200415ef872c8b0707804c7c'
  $public=Join-Path (Split-Path -Parent $PSScriptRoot) 'release-trust\release-signing-public.pem'
- if ([Windows.Forms.MessageBox]::Show("Sign the Windows and Mint installers from successful CI build #3084 only. This does not publish or install anything.",$title,'OKCancel','Information') -ne 'OK') { return }
+ $runId=[Microsoft.VisualBasic.Interaction]::InputBox('Enter the successful Hardware POS checks GitHub Actions run ID. Use only the final reviewed release candidate.','RS Nextward | Verify CI')
+ if (-not $runId) {return}
+ if ($runId -cnotmatch '^[0-9]{1,20}$') {throw 'Invalid CI run identifier.'}
+ $base='https://api.github.com/repos/Rashid-RG/hardware-shop-pos-and-inventory/actions/runs/'+$runId
+ $headers=@{'Accept'='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28';'User-Agent'='RS-Nextward-Installer-Signer'}
+ $run=Invoke-RestMethod -Uri $base -Headers $headers
+ if ($run.status -cne 'completed' -or $run.conclusion -cne 'success' -or $run.name -cne 'Hardware POS checks' -or $run.head_branch -cne 'codex/shop-opening-pilot' -or $run.head_repository.full_name -cne 'Rashid-RG/hardware-shop-pos-and-inventory' -or $run.head_sha -cnotmatch '^[a-f0-9]{40}$') {throw 'The requested CI run is not a successful approved-branch candidate.'}
+ $commit=$run.head_sha
+ $expected=[Microsoft.VisualBasic.Interaction]::InputBox('Enter the exact reviewed 40-character release commit. It must match the successful CI run.','RS Nextward | Confirm release commit')
+ if ($expected -cne $commit) {throw 'Reviewed commit does not match CI.'}
+ $response=Invoke-RestMethod -Uri ($base+'/artifacts?per_page=100') -Headers $headers
+ function Get-ArtifactDigest([string]$name) {
+  $matches=@($response.artifacts | Where-Object {$_.name -ceq $name -and -not $_.expired})
+  if ($matches.Count -ne 1 -or $matches[0].digest -cnotmatch '^sha256:[a-f0-9]{64}$') {throw "Verified artifact digest unavailable: $name"}
+  return $matches[0].digest.Substring(7)
+ }
+ $windowsDigest=Get-ArtifactDigest 'ars-distributor-windows-native-pilot'
+ $mintDigest=Get-ArtifactDigest 'ars-distributor-mint-native-pilot'
+ if ([Windows.Forms.MessageBox]::Show("Sign acceptance packages from verified CI run $runId, commit $commit. This does not publish, install, activate accounting, or approve live updates.",$title,'OKCancel','Information') -ne 'OK') {return}
  $windowsZip=Pick-File 'Select original Windows CI artifact ZIP' 'ZIP archive (*.zip)|*.zip'
  $mintZip=Pick-File 'Select original Linux Mint CI artifact ZIP' 'ZIP archive (*.zip)|*.zip'
- if ((Get-FileHash -LiteralPath $windowsZip -Algorithm SHA256).Hash -ine 'f1c9f61cd5062151202fb04763ce4f91c60d1ee965c0eb5216d5e95045ab255b') { throw 'Windows artifact does not match approved CI build #3084.' }
- if ((Get-FileHash -LiteralPath $mintZip -Algorithm SHA256).Hash -ine '6dbd00d519a1bcf5d8fa3e7c529876ee15f823feb24db9b06f82024f6789cb00') { throw 'Mint artifact does not match approved CI build #3084.' }
+ if ((Get-FileHash -LiteralPath $windowsZip -Algorithm SHA256).Hash -ine $windowsDigest) {throw 'Windows ZIP does not match the official CI artifact digest.'}
+ if ((Get-FileHash -LiteralPath $mintZip -Algorithm SHA256).Hash -ine $mintDigest) {throw 'Mint ZIP does not match the official CI artifact digest.'}
  $work=Join-Path ([IO.Path]::GetTempPath()) ('ars-sign-'+[guid]::NewGuid().ToString('N'))
  [void][IO.Directory]::CreateDirectory($work)
  Expand-Archive -LiteralPath $windowsZip -DestinationPath (Join-Path $work 'windows')
