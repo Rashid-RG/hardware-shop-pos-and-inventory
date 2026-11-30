@@ -16,10 +16,21 @@ type Agreement={id:string;effective_period:string;approval_reference:string;appr
 import type {StoreSettings} from '../types';
 type Props={taxConfig?:StoreSettings;authToken:string;shopId:string;owner?:string;key?:string;};
 type PartnerWorkspace='overview'|'partners'|'agreements'|'capital'|'profits'|'history'|'statement';
+const partnerGroups=[
+ {id:'overview',label:'Overview',icon:Landmark,sections:[{id:'overview',label:'Overview'}]},
+ {id:'ownership',label:'Ownership',icon:Users,sections:[{id:'partners',label:'Partner Profiles'},{id:'agreements',label:'Agreements'}]},
+ {id:'finance',label:'Capital & profit',icon:Wallet,sections:[{id:'capital',label:'Capital Ledger'},{id:'statement',label:'Partner Statements'},{id:'profits',label:'Profit Allocations'}]},
+ {id:'audit',label:'Audit & history',icon:History,sections:[{id:'history',label:'Audit & History'}]},
+] satisfies {id:string;label:string;icon:typeof Users;sections:{id:PartnerWorkspace;label:string}[]}[];
+
 export default function PartnerCapitalView(props:Props){return <PartnerCapitalWorkspace key={JSON.stringify([props.shopId,props.owner,props.authToken])} {...props}/>;}
 function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
  const [partners,setPartners]=useState<Partner[]>([]);
  const [workspace,setWorkspace]=useState<PartnerWorkspace>('overview');
+ const [capitalFormOpen,setCapitalFormOpen]=useState(false);
+ const group=partnerGroups.find(g=>g.sections.some(item=>item.id===workspace))||partnerGroups[0];
+ const navigate=(id:PartnerWorkspace)=>{setWorkspace(id);setError('');setNotice('');};
+
  const [entries,setEntries]=useState<Capital[]>([]);
  const [capitalSearch,setCapitalSearch]=useState(''),[capitalStatus,setCapitalStatus]=useState('all'),[capitalPartner,setCapitalPartner]=useState('all'),[capitalDetail,setCapitalDetail]=useState<Capital|null>(null);
  const [reviewHistory,setReviewHistory]=useState<HistoricalReview[]|null>(null),[reviewError,setReviewError]=useState(''),[reviewDecision,setReviewDecision]=useState<ReviewRequest['decision']>('Discrepancy identified'),[reviewEvidence,setReviewEvidence]=useState(''),[openingJournal,setOpeningJournal]=useState(''),[reviewPending,setReviewPending]=useState<ReviewRequest|null>(null),[reviewReady,setReviewReady]=useState(false),[reviewBusy,setReviewBusy]=useState(false);
@@ -199,25 +210,18 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
   <header className="rounded-xl bg-[#172a47] px-3 py-2 text-white sm:px-4"><p className="text-xs font-bold uppercase tracking-widest text-amber-300">Super Admin Only · Confidential</p>
     <h2 className="mt-1 flex items-center gap-2 font-heading text-base font-bold"><Landmark className="h-4 w-4"/>Partner Capital & Ownership Ledger</h2>
     <p className="mt-1 text-xs text-slate-300">Add or deactivate partners as the business evolves. Profit allocations require all active ownership shares to total 100%, and never transfer funds.</p></header>
-  {taxConfig&&['overview','partners','capital','profits'].includes(workspace)&&<ReportExportMenu report={partnerReport} settings={taxConfig}/>}
   {error&&<p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
   {notice&&<p role="status" className="rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p>}
-  <nav aria-label="Partner management workspaces" className="flex flex-wrap gap-1.5">
-    {([
-      ['overview','Overview',Landmark],
-      ['partners','Partner Profiles',Users],
-      ['agreements','Agreements',ShieldCheck],
-      ['capital','Capital Ledger',Wallet],
-      ['statement','Partner Statements',Landmark],
-      ['profits','Profit Allocations',ChartNoAxesColumn],
-      ['history','Audit & History',History],
-    ] as const).map(([id,label,Icon])=><button key={id} type="button"
-      aria-current={workspace===id?'page':undefined}
-      onClick={()=>{setWorkspace(id);setError('');setNotice('');}}
-      className={`flex min-h-9 items-center gap-2 rounded-lg border px-3 py-1.5 text-left text-xs font-semibold transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-500 ${workspace===id?'border-[#172a47] bg-[#172a47] text-white shadow-sm':'border-slate-200 bg-white text-slate-700 hover:border-amber-300 hover:bg-amber-50'}`}>
-      <Icon className="h-4 w-4 shrink-0"/><span>{label}</span>
-    </button>)}
-  </nav>
+  <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+   <nav aria-label="Partner management workspaces" className="flex gap-1 overflow-x-auto p-2">
+    {partnerGroups.map(({id,label,icon:Icon,sections})=><button key={id} type="button" aria-pressed={group.id===id} onClick={()=>{if(group.id!==id)navigate(sections[0].id);}} className={'flex min-w-fit flex-1 items-center justify-center gap-2 rounded-lg px-3 py-3 text-sm font-semibold '+(group.id===id?'bg-[#172a47] text-white':'text-slate-600 hover:bg-slate-100')}><Icon className="h-4 w-4 shrink-0" aria-hidden="true"/>{label}</button>)}
+   </nav>
+   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50 px-3 py-2">
+    <span className="text-xs font-semibold text-slate-600">{group.label}</span>
+    {group.sections.length>1&&<label className="flex items-center gap-2 text-xs font-semibold text-slate-600">Section<select aria-label="Partner section" value={workspace} onChange={e=>{const item=group.sections.find(item=>item.id===e.target.value);if(item)navigate(item.id);}} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">{group.sections.map(item=><option key={item.id} value={item.id}>{item.label}</option>)}</select></label>}
+    {taxConfig&&['overview','partners','capital','profits'].includes(workspace)&&<ReportExportMenu report={partnerReport} settings={taxConfig}/>}
+   </div>
+  </div>
   {workspace==='overview'&&<section aria-label="Partner overview" className="space-y-3">
     <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
       {[
@@ -307,11 +311,11 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
     </div>
   </section>}
   {workspace==='capital'&&<section aria-label="Record partner capital" className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
-      <h3 className="font-bold">Record partner contribution or drawing</h3>
+      <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold">Record partner contribution or drawing</h3><button type="button" aria-expanded={capitalFormOpen} aria-controls="partner-capital-form" onClick={()=>setCapitalFormOpen(v=>!v)} className="flex items-center gap-2 rounded-lg bg-[#172a47] px-3 py-2 text-xs font-semibold text-white">{capitalFormOpen?'Hide entry form':<><Plus className="h-4 w-4"/>New capital entry</>}</button></div>
       <p className="mt-1 text-xs text-slate-500">Records are immutable. Verify payment evidence and reference before saving.</p>
       {pending&&<div role="status" className="mt-2 rounded border border-amber-300 bg-amber-50 p-3 text-sm">Unconfirmed capital request. <p className="my-1 text-xs">{pending.entryType} · Rs. {n(pending.amountLkr)} · {pending.entryDate} · {pending.reference}</p><button type="button" disabled={busy} className="mr-2 rounded border px-2 py-1" onClick={()=>void verifyCapital(pending)}>Check committed status</button><button type="button" disabled={busy} className="rounded border px-2 py-1" onClick={()=>void sendCapital(pending)}>Retry exact request</button></div>}
       {capitalIssue&&<p className="text-xs text-amber-800">{capitalIssue}</p>}
-      <form onSubmit={postCapital} className="mt-4 grid gap-3 sm:grid-cols-2">
+      {capitalFormOpen&&<form id="partner-capital-form" onSubmit={postCapital} className="mt-4 grid gap-3 sm:grid-cols-2">
         <label className="text-xs font-semibold">Partner
           <select required value={partnerId} onChange={e=>setPartnerId(e.target.value)} className={formField}><option value="">Select partner</option>{partners.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
         <label className="text-xs font-semibold">Transaction type
@@ -323,7 +327,7 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
         <label className="text-xs font-semibold sm:col-span-2">Bank transfer / voucher reference<input required maxLength={120} value={reference} onChange={e=>setReference(e.target.value)} className={formField}/></label>
         <label className="text-xs font-semibold sm:col-span-2">Notes<textarea maxLength={1000} rows={2} value={note} onChange={e=>setNote(e.target.value)} className={formField}/></label>
         <button type="submit" disabled={busy||!!pending||!storageReady||!!capitalIssue} className="rounded-xl bg-[#172a47] px-4 py-3 text-xs font-bold text-white disabled:opacity-50 sm:col-span-2">Post capital and accounting journal</button>
-      </form>
+      </form>}
     </section>}
   {workspace==='capital'&&<section aria-label="Partner capital entries" className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
     <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold">Partner capital activity</h3><span className="text-xs text-slate-500">{capitalFiltered.length} of {entries.length} loaded records · latest 500 maximum</span></div>
