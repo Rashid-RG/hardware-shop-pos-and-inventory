@@ -15,7 +15,7 @@ const enabled=process.platform==='win32'&&process.env.GITHUB_ACTIONS==='true'&&p
 test('native Windows pointer switch and rollback execute under real PostgreSQL maintenance protection',{skip:!enabled,timeout:180000},async()=>{
  const connection=process.env.DATABASE_URL;
  assert.equal(connection,'postgresql://postgres@127.0.0.1:55432/hardware_pos_ci','Disposable Windows PostgreSQL required');
- const client=()=>new pg.Client({connectionString:connection,connectionTimeoutMillis:5000,query_timeout:15000});
+ const client=(queryTimeout=15000)=>new pg.Client({connectionString:connection,connectionTimeoutMillis:5000,query_timeout:queryTimeout});
  const setup=client();
  await setup.connect();
  try{
@@ -45,12 +45,12 @@ test('native Windows pointer switch and rollback execute under real PostgreSQL m
      };
      await assertBlocked();
      // An independent blocking gate request detects even a brief gate release.
-     const observer=client();await observer.connect();
+     const observer=client(0);await observer.connect();
      let acquired=false,failed=false,queued;
      try{
       const pid=(await observer.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
       // Disable this client's query timeout for the bounded native rehearsal.
-      queued=observer.query({text:'SELECT pg_advisory_lock($1::integer,$2::integer)',values:[HANDOFF_CLASS,HANDOFF_ID],query_timeout:0}).then(()=>{acquired=true;},()=>{failed=true;});
+      queued=observer.query('SELECT pg_advisory_lock($1::integer,$2::integer)',[HANDOFF_CLASS,HANDOFF_ID]).then(()=>{acquired=true;},()=>{failed=true;});
       const waiting=async()=>{
        const r=await coordinator.query("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid=$2::oid AND objsubid=2 AND pid=$3::integer AND NOT granted) AS waiting",[HANDOFF_CLASS,HANDOFF_ID,pid]);
        return r.rows[0].waiting===true&&!acquired&&!failed;
