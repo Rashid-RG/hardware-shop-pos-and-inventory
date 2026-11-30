@@ -32,6 +32,7 @@ import { initLandedCostTables, previewLandedCost, approveLandedCost } from './ba
 import { inventoryValuation, inventoryCostHistory } from './backend/inventoryValuation';
 import { initReceivableAging, receivableAging, registerInvoiceDueDate } from './backend/receivableAging';
 import {initHistoricalReceivables,listHistoricalReceivables,registerHistoricalReceivable,reviewHistoricalReceivable,activateHistoricalReceivable,collectHistoricalReceivable,listHistoricalPayments} from './backend/historicalReceivables';
+import {initHistoricalPayables,listHistoricalPayables,registerHistoricalPayable,reviewHistoricalPayable} from './backend/historicalPayables';
 import { initPayableAging, supplierPayableAging, registerSupplierDueDate } from './backend/payableAging';
 import { financialPosition } from './backend/financialPosition';
 import { openingReconciliation } from './backend/openingReconciliation';
@@ -6982,6 +6983,26 @@ app.get('/api/financial-position',requireRole(['Super Admin','Store Manager']),a
  try{const data=await financialPosition(pool,scope.shopId);res.setHeader('Cache-Control','no-store');return res.json(data);}
  catch(error){console.error('Financial position failed',error);return res.status(500).json({error:'Unable to load financial position.'});}
 });
+app.get('/api/historical-payables',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
+ const scope=chequeShopAccess(req);
+ if(!scope)return res.status(403).json({error:'Historical supplier access denied.'});
+ res.setHeader('Cache-Control','no-store');
+ try{return res.json(await listHistoricalPayables(pool,scope.shopId));}catch(error){console.error('Historical supplier read failed',error);return res.status(503).json({error:'Historical supplier register unavailable.'});}
+});
+app.post('/api/historical-payables',requireRole(['Super Admin']),async(req,res)=>{
+ const scope=chequeShopAccess(req);
+ if(!scope)return res.status(403).json({error:'Historical supplier access denied.'});
+ if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
+ try{const result=await registerHistoricalPayable(pool,scope.shopId,scope.recordedBy,req.body);return res.status(result.replayed?200:201).json(result);}
+ catch(error){const message=error instanceof Error?error.message:'';if(['Invalid historical bill details.','Historical request identifier already used.','Historical bill date cannot be in the future.','Supplier not found in this branch.','Bill reference already exists in purchases.','Historical bill already registered.'].includes(message))return res.status(409).json({error:message});console.error('Historical supplier registration failed',error);return res.status(503).json({error:'Registration not confirmed. Retry the same request.'});}
+});
+app.post('/api/historical-payables/:id/review',requireRole(['Super Admin']),async(req,res)=>{
+ const scope=chequeShopAccess(req);
+ if(!scope)return res.status(403).json({error:'Historical supplier access denied.'});
+ if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
+ try{const result=await reviewHistoricalPayable(pool,scope.shopId,scope.recordedBy,req.params.id,req.body);return res.status(result.replayed?200:201).json(result);}
+ catch(error){const message=error instanceof Error?error.message:'';if(['Invalid historical review.','Historical bill not found.','Historical bill already reviewed.','Supplier not found in this branch.','Bill reference already exists in purchases.'].includes(message))return res.status(409).json({error:message});console.error('Historical supplier review failed',error);return res.status(503).json({error:'Review not confirmed. Retry the same decision.'});}
+});
 app.get('/api/supplier-payable-aging',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
  const scope=chequeShopAccess(req);
  if(!scope)return res.status(403).json({error:'Supplier payable access denied.'});
@@ -8525,6 +8546,7 @@ async function startServer() {
   await initFinancialAccounts(pool);
   await initReceivableAging(pool);
   await initHistoricalReceivables(pool);
+  await initHistoricalPayables(pool);
   await initPayableAging(pool);
   await initPositionRegisters(pool);
   await initGeneralLedger(pool);
