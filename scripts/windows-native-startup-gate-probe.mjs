@@ -1,9 +1,11 @@
 // Real compiled POS startup on the private native Windows CI cluster.
 import assert from 'node:assert/strict';
 import pg from 'pg';
-import {spawn,fork} from 'node:child_process';
-import {randomBytes,createHash} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
+import {spawn,fork,execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {join} from 'node:path';
+import {randomBytes,createHash,randomUUID} from 'node:crypto';
+import {readFile,mkdir,writeFile,rm} from 'node:fs/promises';
 import {setTimeout as delay} from 'node:timers/promises';
 import {waitForInstalledRelease} from './verify-installed-release-readiness.mjs';
 if(process.platform!=='win32'||process.env.ARS_NATIVE_CI!=='disposable-windows-runner'||process.env.DATABASE_URL!=='postgresql://restore_admin@127.0.0.1:55433/ars_native_ci'||process.env.PORT!=='30123'||process.env.ARS_LISTEN_HOST!=='127.0.0.1')throw Error('Private Windows native startup fixture required.');
@@ -56,11 +58,11 @@ try{
 
  // Second scenario: actual compiled POS receives its private startup grant
  // while a separate PostgreSQL session continuously owns the transition gate.
-for(const failure of ['ipc-disconnect','database-gate-loss']){
+for(const failure of ['ipc-disconnect','database-gate-loss','candidate-readiness-mismatch']){
 trace('protected handoff test started: '+failure);
 const coordinator=new pg.Client({connectionString,query_timeout:5000});
 const contender=new pg.Client({connectionString,query_timeout:5000});
-let candidate,exit,deadline;
+let candidate,exit,deadline,transactionRoot,candidateFile;
 try{
  await coordinator.connect();await contender.connect();
  for(const id of [2,1,3]){
@@ -68,9 +70,51 @@ try{
  }
  const owner=(await coordinator.query('SELECT pg_backend_pid() AS pid,backend_start::text AS started FROM pg_stat_activity WHERE pid=pg_backend_pid()')).rows[0];
  const version=JSON.parse(await readFile('package.json','utf8')).version;
- const digest=createHash('sha256').update(await readFile('dist/server.cjs')).digest('hex');
+ const previousFile='dist/server.cjs';
+ const previousBytes=await readFile(previousFile);
+ const old=createHash('sha256').update(previousBytes).digest('hex');
+ const rollback=failure==='candidate-readiness-mismatch';
+ let candidateDigest=old;
+ let receiptRaw;
+ if(rollback){
+  assert.equal(process.env.GITHUB_ACTIONS,'true');
+  assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
+  assert.ok(process.env.RUNNER_TEMP);
+  const id=randomUUID().replaceAll('-','');
+  candidateFile='dist/native-candidate-'+id+'.cjs';
+  // Two executable identities of the same compiled release, not a claim of
+  // cross-version schema compatibility. Only this disposable candidate differs.
+  const bytes=Buffer.concat([previousBytes,Buffer.from('\n// disposable rollback candidate '+id+'\n')]);
+  await writeFile(candidateFile,bytes,{flag:'wx'});
+  candidateDigest=createHash('sha256').update(bytes).digest('hex');
+  assert.notEqual(candidateDigest,old);
+  transactionRoot=join(process.env.RUNNER_TEMP,'ars-handoff-native-'+id);
+  await mkdir(transactionRoot);
+  receiptRaw=JSON.stringify({schema:1,kind:'windows-protected-release-selection',switchId:id,selection:{previousBuildDigest:old,candidateDigest,selectionVerified:true},activationAllowed:false,startupAllowed:false,rollbackAllowed:false,continuousExclusionVerified:false});
+  const selectionDigest=createHash('sha256').update(receiptRaw).digest('hex').toUpperCase();
+  await writeFile(join(transactionRoot,'release-selection.json'),receiptRaw,{flag:'wx'});
+  await writeFile(join(transactionRoot,'runtime-active.json'),JSON.stringify({schema:1,switchId:id,digest:old,selectionDigest,activationAllowed:false}),{flag:'wx'});
+  await writeFile(join(transactionRoot,'runtime-switch-journal.json'),JSON.stringify({schema:1,switchId:id,previousDigest:old,candidateDigest,phase:'prepared',sequence:1,previousJournalDigest:'',selectionDigest,activationAllowed:false}),{flag:'wx'});
+ }
+ const nativeStage=async(stage,expectedPhase,expectedDigest)=>{
+  for(const id of [1,2,3]){
+   const r=await contender.query('SELECT pg_try_advisory_lock(1642958133,$1::integer) AS acquired',[id]);
+   assert.equal(r.rows[0].acquired,false,'Coordinator protection required before '+stage);
+  }
+  const {stdout}=await promisify(execFile)(join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe'),['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',join(process.cwd(),'rehearse-windows-handoff-pointer.ps1'),'-Control',transactionRoot,'-Stage',stage],{windowsHide:true,timeout:15000,maxBuffer:65536});
+  const value=JSON.parse(stdout);
+  assert.deepEqual([value.phase,value.selectedDigest],[expectedPhase,expectedDigest]);
+  assert.equal(value.activationAllowed,false);
+  assert.equal(value.startupAllowed,false);
+  assert.equal(JSON.parse(await readFile(join(transactionRoot,'runtime-active.json'),'utf8')).digest,expectedDigest);
+ };
+ for(const purpose of rollback?['candidate','rollback']:['candidate']){
+ const executable=rollback&&purpose==='candidate'?candidateFile:previousFile;
+ const digest=createHash('sha256').update(await readFile(executable)).digest('hex');
+ if(rollback)await nativeStage(purpose+'-selected',purpose==='candidate'?'switched':'rollback-required',purpose==='candidate'?candidateDigest:old);
+ assert.equal(digest,purpose==='candidate'?candidateDigest:old);
  const token=randomBytes(32).toString('hex');
- candidate=fork('dist/server.cjs',[],{execArgv:[],env:{...process.env,ARS_CI_PROTECTED_STARTUP:'1'},stdio:['ignore','ignore','pipe','ipc'],windowsHide:true});
+ candidate=fork(executable,[],{execArgv:[],env:{...process.env,ARS_CI_PROTECTED_STARTUP:'1'},stdio:['ignore','ignore','pipe','ipc'],windowsHide:true});
  let errorText='';candidate.stderr.on('data',b=>{errorText=(errorText+b.toString()).slice(-8000);});
  candidate.on('error',()=>{});
  exit=observeExit(candidate);exit.catch(()=>{});
@@ -104,6 +148,11 @@ try{
  });
  clearTimeout(deadline);
  trace('writer transfer accepted');
+ if(rollback&&purpose==='candidate'){
+  const wrong=version==='9.9.9'?'9.9.8':'9.9.9';
+  await assert.rejects(waitForInstalledRelease(wrong,candidate.pid,{port:30123,timeoutMs:90000,assertActive:assertGate}),/Readiness does not match the expected POS process and release/);
+  trace('candidate rejected by version check');
+ }
  await waitForInstalledRelease(version,candidate.pid,{port:30123,timeoutMs:90000,assertActive:assertGate});
  assert.equal((await contender.query('SELECT pg_try_advisory_lock(1642958133,1) AS acquired')).rows[0].acquired,false,'Actual candidate owns writer');
  await assertGate();
@@ -114,7 +163,7 @@ try{
   assert.equal((await response.json()).status,'maintenance');
  }
  trace('candidate ready; injecting '+failure);
- if(failure==='ipc-disconnect')candidate.disconnect();
+ if(failure!=='database-gate-loss')candidate.disconnect();
  else {
   assert.equal(candidate.connected,true);
   assert.equal((await coordinator.query('SELECT pg_advisory_unlock(1642958133,2) AS released')).rows[0].released,true);
@@ -132,10 +181,25 @@ try{
  }
  assert.equal(acquired,true,'Coordinator can reacquire writer after child stops');
  assert.equal((await coordinator.query('SELECT pg_try_advisory_lock(1642958133,3) AS acquired')).rows[0].acquired,true,'Coordinator reacquires transaction fence');
- console.log('Actual compiled POS verified readiness, blocked business requests and stopped after '+failure+'; coordinator recovered writer and fence.');
+ if(rollback)await nativeStage(purpose+'-returned',purpose==='candidate'?'rollback-required':'rolled-back',digest);
+ console.log('Actual compiled POS verified readiness, blocked business requests and stopped after '+failure+' ('+purpose+'); coordinator recovered writer and fence.');
+ }
+ if(rollback){
+  const final=JSON.parse(await readFile(join(transactionRoot,'runtime-switch-journal.json'),'utf8'));
+  assert.equal(final.phase,'rolled-back');assert.equal(final.sequence,4);
+  assert.equal(JSON.parse(await readFile(join(transactionRoot,'runtime-active.json'),'utf8')).digest,old);
+  assert.equal(JSON.parse(await readFile(join(transactionRoot,'runtime-failed-candidate.json'),'utf8')).digest,candidateDigest);
+  assert.equal(await readFile(join(transactionRoot,'release-selection.json'),'utf8'),receiptRaw);
+  assert.equal(createHash('sha256').update(await readFile(previousFile)).digest('hex'),old);
+  trace('native transaction rollback verified with retained executable and continuous coordinator gate');
+ }
 }finally{
  clearTimeout(deadline);
  if(candidate&&candidate.exitCode===null&&candidate.signalCode===null)candidate.kill();
- try{if(exit)await boundedExit(candidate,exit);}finally{await Promise.allSettled([coordinator.end(),contender.end()]);}
+ try{if(exit)await boundedExit(candidate,exit);}finally{
+  await Promise.allSettled([coordinator.end(),contender.end()]);
+  if(candidateFile)await rm(candidateFile,{force:true});
+  if(transactionRoot)await rm(transactionRoot,{recursive:true,force:true});
+ }
 }
 }
