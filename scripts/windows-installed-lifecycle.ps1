@@ -65,21 +65,7 @@ function Assert-ArsInstalledLifecycleStopped($Binding) {
   $done=Get-Content -LiteralPath (Join-Path $Binding.control 'maintenance-shutdown.json') -Raw|ConvertFrom-Json
   if ($hold.schema -ne 1 -or $done.schema -ne 1 -or $hold.project -ine $Binding.project -or $done.project -ine $Binding.project -or $hold.pid -ne $done.pid -or $hold.startedUtc -cne $done.startedUtc -or $hold.requestedAt -cne $done.requestedAt -or $hold.shutdownVerified -ne $false -or $done.shutdownVerified -ne $true -or $hold.activationApproved -ne $false -or $done.activationApproved -ne $false) {throw 'Shutdown evidence mismatch.'}
   if ($hold.pid -isnot [int] -and $hold.pid -isnot [long]) {throw 'Shutdown evidence mismatch: invalid process ID.'}
-  if ($hold.pid -lt 1 -or $hold.pid -gt [int]::MaxValue -or $hold.startedUtc -isnot [string] -or $hold.startedUtc -cnotmatch '^[1-9][0-9]{0,18} {throw 'Instance evidence remains.'}
-  if (Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue) {throw 'POS port still listening.'}
-  $true
-}
-
-function Get-ArsInstalledLifecycleBinding([string]$Project,[string]$Control) {
-  $package=Join-Path $Project 'package.json'
-  Assert-ArsAdapterPlainPath $package
-  $item=Get-Item -LiteralPath $package -Force -ErrorAction Stop
-  if ($item.PSIsContainer -or $item.Length -lt 1 -or $item.Length -gt 65536) {throw 'Invalid installed package metadata.'}
-  $version=(Get-Content -LiteralPath $package -Raw | ConvertFrom-Json).version
-  if ($version -isnot [string]) {throw 'Invalid installed version.'}
-  New-ArsInstalledLifecycle $Project $Control $version
-}
- -or $hold.requestedAt -isnot [string] -or $done.completedAt -isnot [string]) {throw 'Shutdown evidence mismatch: invalid process or timestamp.'}
+  if ($hold.pid -lt 1 -or $hold.pid -gt [int]::MaxValue -or $hold.startedUtc -isnot [string] -or $hold.startedUtc -cnotmatch '^[1-9][0-9]{0,18}$' -or $hold.requestedAt -isnot [string] -or $done.completedAt -isnot [string]) {throw 'Shutdown evidence mismatch: invalid process or timestamp.'}
   $requested=[DateTimeOffset]::MinValue
   $completed=[DateTimeOffset]::MinValue
   if (-not [DateTimeOffset]::TryParse($hold.requestedAt,[ref]$requested) -or -not [DateTimeOffset]::TryParse($done.completedAt,[ref]$completed) -or $completed -lt $requested) {throw 'Shutdown evidence mismatch: invalid timestamp order.'}
