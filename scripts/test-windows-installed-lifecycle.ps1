@@ -56,6 +56,21 @@ try {
   $record.completedAt='2026-01-01T00:01:00.0000000+00:00'
   [IO.File]::WriteAllText($done,($record|ConvertTo-Json))
   if ((Assert-ArsInstalledLifecycleStopped $binding) -ne $true) {throw 'Matching shutdown evidence rejected.'}
+  [void][IO.Directory]::CreateDirectory((Join-Path $project 'dist'))
+  [void][IO.Directory]::CreateDirectory((Join-Path $project 'scripts'))
+  foreach ($name in @('.env.local','dist/server.cjs','dist/index.html','scripts/start-local.ps1')) {
+    [IO.File]::WriteAllText((Join-Path $project $name),'disposable fixture')
+  }
+  $digest=Assert-ArsPreActivationCancellation $binding
+  if ($digest -cnotmatch '^[A-F0-9]{64}:[A-F0-9]{64}$') {throw 'Ordinary maintenance cancellation evidence invalid.'}
+  foreach ($name in @('activation.json','handoff-pending.json','runtime-switch-intent.json','runtime-switch-journal.json','runtime-migration-interrupted.json','repair-interrupted.json','runtime-switch-pending-test.json','journal-history-0001.json','handoff-stage-0001.json')) {
+    $blocker=Join-Path $control $name
+    [IO.File]::WriteAllText($blocker,'{}')
+    $rejected=$false
+    try {$null=Assert-ArsPreActivationCancellation $binding} catch {if ($_.Exception.Message -like '*Activation evidence*') {$rejected=$true}}
+    if (-not $rejected) {throw "Unsafe cancellation accepted with $name"}
+    [IO.File]::Delete($blocker)
+  }
   [IO.File]::WriteAllText((Join-Path $control 'instance.json'),'{}')
   $rejected=$false
   try {$null=Assert-ArsInstalledLifecycleStopped $binding} catch {if ($_.Exception.Message -like '*Instance evidence*') {$rejected=$true}}
