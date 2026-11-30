@@ -169,3 +169,19 @@ test('Windows launcher retries only temporary readiness and rechecks managed ins
  assert.ok(block.indexOf('Managed POS identity changed')<block.indexOf('Open-ArsDesktopWindow'));
  assert.doesNotMatch(block,/Stop-Process|Remove-Item -LiteralPath \$recordPath/);
 });
+
+test('native protected candidate is readiness-only and never starts scheduled business services',()=>{
+ const middleware=source.indexOf("if(!nativeHandoffRequested()||(req.method==='GET'&&req.path==='/api/ready'))");
+ assert.ok(middleware>=0&&middleware<source.indexOf('app.use(express.json'));
+ assert.match(source,/if \(!nativeCoordinator && IS_PRODUCTION && listenHost === '127\.0\.0\.1'\)/);
+ assert.match(source,/if\(nativeCoordinator\|\|shutdownRequested\|\|!databaseWriteHealthy\|\|reportWork\)return/);
+ const handoff=source.slice(source.indexOf('if(nativeHandoffRequested()){'),source.indexOf('// Inspect durable local evidence'));
+ assert.match(handoff,/process.once\('disconnect',\(\)=>process.exit\(1\)\)/);
+ assert.match(handoff,/await assertNativeCoordinatorGate\(client,owner\)/);
+ assert.match(handoff,/catch\{process.exit\(1\);\}/);
+ assert.match(handoff,/watchdog.unref\(\)/);
+ const native=readFileSync(new URL('../scripts/windows-native-startup-gate-probe.mjs',import.meta.url),'utf8');
+ assert.match(native,/for\(const failure of \['ipc-disconnect','database-gate-loss'\]\)/);
+ assert.match(native,/assert.equal\(response.status,503\)/);
+ assert.match(native,/Coordinator reacquires transaction fence/);
+});
