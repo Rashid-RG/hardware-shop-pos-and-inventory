@@ -105,3 +105,25 @@ for(const count of [21,48]){
   });
  });
 }
+
+
+test('continuous invoice adds top clearance while retaining the custom paper and all footer content',async()=>{
+ const tx={invoiceNumber:'TOP-CLEARANCE',date:'2026-11-30T12:00:00Z',customerName:'Trade customer',paymentMethod:'Credit Account',subtotal:100,total:100,items:[{productId:'one',variantSku:'ONE',productName:'Steel bolts',quantity:1,sellingPrice:100}]};
+ const args=[tx,'ARS Distributors',{},null,undefined,{address:'Galgamuwa',phone:'076 013 0922'}];
+ const firstTitleY=pdf=>{
+  for(const stream of pdf.toString('latin1').matchAll(/\bstream\r?\n([\s\S]*?)\r?\nendstream/g)){
+   let instructions;try{instructions=inflateSync(Buffer.from(stream[1],'latin1')).toString('latin1');}catch{continue;}
+   for(const run of instructions.matchAll(/1 0 0 1 ([\d.]+) ([\d.]+) Tm\s*\[([^\]]*)\]\s*TJ/g)){
+    const label=Array.from(run[3].matchAll(/<([\da-f]+)>/gi),part=>Buffer.from(part[1],'hex').toString('latin1')).join('');
+    if(label==='CUSTOMER INVOICE')return Number(run[2]);
+   }
+  }
+  throw Error('Title text coordinate not found');
+ };
+ const a4=await renderArsInvoicePdf(...args,'A4');
+ const continuous=await renderArsInvoicePdf(...args,'ARS-240x270');
+ const a4Top=841.89-firstTitleY(a4),continuousTop=270*72/25.4-firstTitleY(continuous);
+ assert.ok(continuousTop-a4Top>=12*72/25.4-0.1);
+ assert.equal(pageTexts(continuous).length,1);
+ for(const label of ['TOP-CLEARANCE','Prepared By','Powered by RS Nextward','Page 1 of 1'])assert.ok(pageTexts(continuous)[0].includes(label),label);
+});
