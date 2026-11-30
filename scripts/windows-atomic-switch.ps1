@@ -1,0 +1,70 @@
+# Internal native pointer transaction primitives. No startup or activation grant.
+# Callers must hold the launcher mutex and independently establish database protection.
+. (Join-Path $PSScriptRoot 'windows-switch-inspection.ps1')
+function Write-ArsSwitchNew([string]$Path,$Value) {
+ $utf8=New-Object Text.UTF8Encoding($false)
+ $bytes=$utf8.GetBytes(($Value|ConvertTo-Json -Compress -Depth 8))
+ $file=[IO.File]::Open($Path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+ try {$file.Write($bytes,0,$bytes.Length);$file.Flush($true)} finally {$file.Dispose()}
+}
+function Assert-ArsSwitchDirectory([string]$Control) {
+ $cursor=[IO.Path]::GetFullPath($Control)
+ while ($cursor) {
+  $item=Get-Item -LiteralPath $cursor -Force -ErrorAction Stop
+  if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'Invalid switch directory.'}
+  $cursor=Split-Path -Parent $cursor
+ }
+}
+function Add-ArsAtomicSwitchPhase([string]$Control,[string]$SwitchId,[string]$Previous,[string]$Candidate,[string]$SelectionDigest,[string]$ExpectedPhase,[int]$ExpectedSequence,[string]$ExpectedHash,[string]$Next) {
+ Assert-ArsSwitchDirectory $Control
+ $allowed=@{''=@('prepared');prepared=@('switched');switched=@('completed','rollback-required');'rollback-required'=@('rolled-back','manual-recovery-required')}
+ if ($SwitchId -cnotmatch '^[a-f0-9]{32}$' -or $Previous -cnotmatch '^[a-f0-9]{64}$' -or $Candidate -cnotmatch '^[a-f0-9]{64}$' -or $Previous -ceq $Candidate -or $SelectionDigest -cnotmatch '^[A-F0-9]{64}$' -or -not $allowed.ContainsKey($ExpectedPhase) -or $Next -cnotin $allowed[$ExpectedPhase]) {throw 'Invalid switch transition.'}
+ $journal=Join-Path $Control 'runtime-switch-journal.json'
+ $pointer=Read-ArsSwitchSnapshot (Join-Path $Control 'runtime-active.json')
+ $selection=Read-ArsSwitchSnapshot (Join-Path $Control 'release-selection.json')
+ if ($selection.digest -cne $SelectionDigest -or $selection.record.switchId -cne $SwitchId -or $selection.record.selection.previousBuildDigest -cne $Previous -or $selection.record.selection.candidateDigest -cne $Candidate -or $selection.record.activationAllowed -isnot [bool] -or $selection.record.activationAllowed -or $pointer.record.switchId -cne $SwitchId -or $pointer.record.selectionDigest -cne $SelectionDigest -or $pointer.record.activationAllowed -isnot [bool] -or $pointer.record.activationAllowed) {throw 'Switch receipt or pointer binding mismatch.'}
+ $wanted=if ($Next -cin @('prepared','rolled-back','manual-recovery-required')) {$Previous} else {$Candidate}
+ if ($pointer.record.digest -cne $wanted) {throw 'Unexpected pointer for transition.'}
+ if ($ExpectedSequence -eq 0) {
+  if ($ExpectedPhase -cne '' -or $ExpectedHash -cne '' -or (Test-Path -LiteralPath $journal)) {throw 'Initial switch already exists.'}
+ } else {
+  $inspection=Get-ArsSwitchInspection $Control
+  $head=Read-ArsSwitchSnapshot $journal
+  if ($inspection.historyVerified -ne $true -or $inspection.phase -cne $ExpectedPhase -or $head.digest -cne $ExpectedHash -or $head.record.sequence -ne $ExpectedSequence -or $head.record.switchId -cne $SwitchId -or $head.record.selectionDigest -cne $SelectionDigest) {throw 'Stale switch journal.'}
+ }
+ $number=$ExpectedSequence+1
+ $record=[ordered]@{schema=1;switchId=$SwitchId;previousDigest=$Previous;candidateDigest=$Candidate;phase=$Next;sequence=$number;previousJournalDigest=$ExpectedHash;selectionDigest=$SelectionDigest;activationAllowed=$false}
+ $pending=Join-Path $Control ('runtime-switch-pending-'+[guid]::NewGuid().ToString('N')+'.json')
+ Write-ArsSwitchNew $pending $record
+ if ($number -eq 1) {[IO.File]::Move($pending,$journal)}
+ else {
+  $history=Join-Path $Control ('journal-history-{0:D4}.json' -f $ExpectedSequence)
+  if (Test-Path -LiteralPath $history) {throw 'History already exists.'}
+  if ((Read-ArsSwitchSnapshot $journal).digest -cne $ExpectedHash) {throw 'Journal changed before replacement.'}
+  [IO.File]::Replace($pending,$journal,$history)
+  if ((Read-ArsSwitchSnapshot $history).digest -cne $ExpectedHash) {throw 'Previous journal mismatch.'}
+ }
+ $after=Get-ArsSwitchInspection $Control
+ if ($after.historyVerified -ne $true -or $after.phase -cne $Next) {throw 'Committed switch phase requires recovery.'}
+ [pscustomobject]@{phase=$Next;sequence=$number;digest=(Read-ArsSwitchSnapshot $journal).digest}
+}
+function Set-ArsAtomicSwitchPointer([string]$Control,[string]$Expected,[string]$Next,[string]$ExpectedJournalDigest) {
+ Assert-ArsSwitchDirectory $Control
+ $inspection=Get-ArsSwitchInspection $Control
+ $journal=Read-ArsSwitchSnapshot (Join-Path $Control 'runtime-switch-journal.json')
+ $j=$journal.record
+ if ($inspection.historyVerified -ne $true -or $inspection.state -cne 'switch-review-required' -or $journal.digest -cne $ExpectedJournalDigest -or $j.selectionDigest -cnotmatch '^[A-F0-9]{64}$') {throw 'Verified receipt-bound journal required.'}
+ if ($j.phase -ceq 'prepared' -and $Expected -ceq $j.previousDigest -and $Next -ceq $j.candidateDigest) {$retained='runtime-previous.json'}
+ elseif ($j.phase -ceq 'rollback-required' -and $Expected -ceq $j.candidateDigest -and $Next -ceq $j.previousDigest) {$retained='runtime-failed-candidate.json'}
+ else {throw 'Invalid pointer transition.'}
+ $path=Join-Path $Control 'runtime-active.json'
+ $current=Read-ArsSwitchSnapshot $path
+ if ($current.record.digest -cne $Expected -or $current.record.switchId -cne $j.switchId -or $current.record.selectionDigest -cne $j.selectionDigest) {throw 'Unexpected pointer.'}
+ $archive=Join-Path $Control $retained
+ if (Test-Path -LiteralPath $archive) {throw 'Retained pointer already exists.'}
+ $pending=Join-Path $Control ('runtime-switch-pending-'+[guid]::NewGuid().ToString('N')+'.json')
+ Write-ArsSwitchNew $pending ([ordered]@{schema=1;switchId=$j.switchId;digest=$Next;selectionDigest=$j.selectionDigest;activationAllowed=$false})
+ if ((Read-ArsSwitchSnapshot $path).digest -cne $current.digest -or (Read-ArsSwitchSnapshot (Join-Path $Control 'runtime-switch-journal.json')).digest -cne $ExpectedJournalDigest) {throw 'Switch evidence changed before pointer replacement.'}
+ [IO.File]::Replace($pending,$path,$archive)
+ if ((Read-ArsSwitchSnapshot $archive).digest -cne $current.digest -or (Read-ArsSwitchSnapshot $path).record.digest -cne $Next) {throw 'Pointer replacement requires recovery.'}
+}
