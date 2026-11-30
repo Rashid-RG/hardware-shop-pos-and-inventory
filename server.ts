@@ -2925,6 +2925,38 @@ app.post('/api/desktop-update/prepare-build',requireRole(['Super Admin']),(req,r
  if(typeof req.body?.version!=='string'||!desktopUpdateDownload.prepareBuild(req.body.version))return res.status(409).json({error:'Verified Windows source staging is required.'});
  res.set('Cache-Control','no-store').status(202).json(desktopUpdateDetails());
 });
+app.post('/api/desktop-update/preflight-backup',requireRole(['Super Admin']),(req,res)=>{
+ if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
+ if(shutdownRequested||!desktopUpdateDownload||!databaseWriteHealthy||!installedBackupMode())return res.status(503).json({error:'Verified installed database required.'});
+ if(manualBackupRunning)return res.status(409).json({error:'Another backup operation is running.'});
+ if(req.body?.confirmation!=='CREATE PREFLIGHT BACKUP'||typeof req.body?.version!=='string')return res.status(400).json({error:'Explicit preflight backup approval required.'});
+ manualBackupRunning=true;
+ const started=desktopUpdateDownload.prepareBackup(req.body.version,async({state,project,platform,version})=>{
+  try{
+   await assertWriterBeforeCommit();
+   const identity=await activeBackupIdentity();
+   const output=platform==='windows'
+    ?await runBackupTool('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',path.join(project,'scripts','prepare-windows-update-backup.ps1'),'-Version',version,'-ApprovedManagedBackup','-ExpectedSystemIdentifier',identity.system_identifier,'-ExpectedDatabaseOid',identity.database_oid])
+    :await runBackupTool('/usr/bin/python3',[path.join(project,'scripts','mint','prepare-update-backup.py'),version,identity.system_identifier,identity.database_oid]);
+   const receipts=output.split(/\r?\n/).filter(l=>l.startsWith('ARS_PREFLIGHT_RECOVERY='));
+   if(receipts.length!==1)throw Error('Missing preflight receipt.');
+   const name=receipts[0].slice('ARS_PREFLIGHT_RECOVERY='.length).trim();
+   if(!/^[a-zA-Z0-9_.-]{1,220}$/.test(name)||!name.startsWith(version+'-'))throw Error('Invalid recovery receipt.');
+   const folder=path.join(state,'update-recovery',name);
+   const info=await fs.promises.lstat(folder);
+   if(!info.isDirectory()||info.isSymbolicLink())throw Error('Invalid recovery folder.');
+   const meta=JSON.parse((await fs.promises.readFile(path.join(folder,'recovery.json'),'utf8')).replace(/^\uFEFF/,''));
+   if(meta.version!==version||meta.activationApproved!==false||meta.restoreTestPassed!==false||meta.quiesced!==false||typeof meta.archive!=='string'||!managedBackupName.test(meta.archive))throw Error('Invalid preflight metadata.');
+   await runBackupTool(process.execPath,[path.join(project,'scripts','verify-backup.mjs'),path.join(folder,meta.archive)]);
+   await assertWriterBeforeCommit();
+   const after=await activeBackupIdentity();
+   if(JSON.stringify(after)!==JSON.stringify(identity))throw Error('Database identity changed.');
+   return {backupAt:new Date().toISOString(),recoveryFolder:name,quiesced:false,activationApproved:false};
+  }finally{manualBackupRunning=false;}
+ });
+ if(!started){manualBackupRunning=false;return res.status(409).json({error:'Prepare the exact release build before creating its backup.'});}
+ res.set('Cache-Control','no-store').status(202).json(desktopUpdateDetails());
+});
 app.post('/api/desktop-update/cancel-download',requireRole(['Super Admin']),(req,res)=>{
  if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
  if(!desktopUpdateDownload?.cancel())return res.status(409).json({error:'No download is running.'});

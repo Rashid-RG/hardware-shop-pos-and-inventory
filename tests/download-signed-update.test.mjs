@@ -139,3 +139,11 @@ test('Windows build preparation requires staged source and exact version',async 
  const service=createDesktopDownload({state,platform:'windows',currentVersion:'1.0.0',configReader:async()=>({feed:'https://example.test/',trust:'unused'}),download:async o=>{await mkdir(o.output);return {available:true,version:o.expectedVersion};},stage:async()=>({phase:'source-staged'}),build:async o=>{assert.equal(o.version,'1.0.1');builds++;return {phase:'build-staged'};}});
  assert.equal(service.prepareBuild('1.0.1'),false);assert.equal(service.start('1.0.1'),true);for(let i=0;i<100&&service.status().phase!=='verified';i++)await delay(10);assert.equal(service.prepare('1.0.1'),true);await service.stop();assert.equal(service.prepareBuild('1.0.2'),false);assert.equal(service.prepareBuild('1.0.1'),true);await service.stop();assert.equal(builds,1);assert.equal(service.status().phase,'build-staged');
 });
+
+test('preflight backup is version-bound and does not authorize activation',async t=>{
+ const {createDesktopDownload}=await import('../scripts/desktop-update-download.mjs');const {setTimeout:delay}=await import('node:timers/promises');const {mkdir}=await import('node:fs/promises');
+ const state=await mkdtemp(join(tmpdir(),'ars-preflight-test-'));t.after(()=>rm(state,{recursive:true,force:true}));
+ const service=createDesktopDownload({state,platform:'linux-mint',currentVersion:'1.0.0',configReader:async()=>({feed:'https://example.test/',trust:'unused'}),download:async o=>{await mkdir(o.output);return {available:true,version:o.expectedVersion};},stage:async()=>({phase:'build-staged'})});
+ const backup=async o=>{assert.equal(o.version,'1.0.1');return {activationApproved:false,quiesced:false};};
+ assert.equal(service.prepareBackup('1.0.1',backup),false);assert.equal(service.start('1.0.1'),true);for(let i=0;i<100&&service.status().phase!=='verified';i++)await delay(10);assert.equal(service.prepare('1.0.1'),true);await service.stop();assert.equal(service.prepareBackup('1.0.2',backup),false);assert.equal(service.prepareBackup('1.0.1',backup),true);await service.stop();assert.equal(service.status().phase,'backup-ready');assert.equal(service.status().activationApproved,false);assert.equal(service.status().quiesced,false);
+});

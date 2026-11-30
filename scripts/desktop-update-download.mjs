@@ -74,7 +74,7 @@ export function createDesktopDownload({state,project=process.cwd(),platform,curr
   status:()=>({...status}),
   start(version){
    if(active||!isNewer(currentVersion,version))return false;
-   if(['verified','source-staged','build-staged','stage-failed','build-failed'].includes(status.phase)&&status.version===version)return false;
+   if(['verified','source-staged','build-staged','stage-failed','build-failed','backup-ready','backup-failed'].includes(status.phase)&&status.version===version)return false;
    controller=new AbortController();status={phase:'checking-signature',version,receivedBytes:0,totalBytes:null,bytesPerSecond:0};
    active=perform(version,controller.signal).finally(()=>{active=null;controller=null;});return true;
   },
@@ -87,6 +87,11 @@ export function createDesktopDownload({state,project=process.cwd(),platform,curr
    if(platform!=='windows'||active||!['source-staged','build-failed'].includes(status.phase)||status.version!==version||!isNewer(currentVersion,version))return false;
    status={...status,phase:'building'};
    active=(async()=>{try{const result=await build({state,project,version});status={...status,...result};}catch{status={...status,phase:'build-failed'};}})().finally(()=>{active=null;});return true;
+  },
+  prepareBackup(version,backup){
+   if(active||!['build-staged','backup-failed','backup-ready'].includes(status.phase)||status.version!==version||!isNewer(currentVersion,version)||typeof backup!=='function')return false;
+   status={...status,phase:'backing-up'};
+   active=(async()=>{try{const result=await backup({state,project,platform,version});status={...status,...result,phase:'backup-ready'};}catch{status={...status,phase:'backup-failed'};}})().finally(()=>{active=null;});return true;
   },
   cancel(){if(!controller)return false;controller.abort();return true;},
   async stop(){controller?.abort();await active;}

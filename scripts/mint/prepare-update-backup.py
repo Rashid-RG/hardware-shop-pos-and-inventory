@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from signed_release_source import verify_publisher_source
 
 STATE = Path.home()/".local/share/ars-hardware"
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?")
@@ -26,13 +27,24 @@ def prepare(version, cluster=()):
     manifest=json.loads((staged/".ars-release-manifest.json").read_text())
     if manifest.get("version")!=version or manifest.get("product")!="ARS Distributor" or manifest.get("platform")!="linux-mint":
         raise ValueError("Release manifest does not match the requested update.")
+    if cluster:
+        if len(cluster)!=2 or not re.fullmatch(r"[1-9][0-9]{0,19}",cluster[0]) or not re.fullmatch(r"[1-9][0-9]{0,9}",cluster[1]):
+            raise ValueError("Protected backup identity required.")
+        installed=json.loads((project/"package.json").read_text())["version"]
+        if not all(re.fullmatch(r"(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})",v) for v in (installed,version)) or tuple(map(int,version.split('.'))) <= tuple(map(int,installed.split('.'))):
+            raise ValueError("A newer stable prepared release is required.")
+        before=verify_publisher_source(staged,STATE/"release-signing-public.pem")
+        if before["version"]!=version:
+            raise ValueError("Prepared source mismatch.")
     recovery=STATE/"update-recovery"
     recovery.mkdir(mode=0o700,parents=True,exist_ok=True)
+    if recovery.is_symlink() or recovery.resolve(strict=True)!=recovery:
+        raise ValueError("Invalid recovery directory.")
     with (STATE/"update.lock").open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        command = ["python3",str(project/"scripts/mint/backup.py")]
+        command = ["python3",str(project/"scripts/mint/backup.py"),"--retain-all"]
         if cluster:
-            command.extend(["--retain-all","--protected-cluster",*cluster])
+            command.extend(["--protected-cluster",*cluster])
         output=subprocess.run(command,cwd=project,stdout=subprocess.PIPE,text=True,check=True).stdout
         paths=[line.split("=",1)[1] for line in output.splitlines() if line.startswith("ARS_ARCHIVE=")]
         if len(paths)!=1:
@@ -54,15 +66,19 @@ def prepare(version, cluster=()):
                 shutil.copyfile(source,folder/source.name)
             copied=folder/dump.name
             subprocess.run([str(STATE/"node"),str(project/"scripts/verify-backup.mjs"),str(copied)],check=True)
+            if cluster and verify_publisher_source(staged,STATE/"release-signing-public.pem") != before:
+                raise ValueError("Prepared source changed during backup.")
             # Pin independently from normal rotating backups.
             metadata={"version":version,"previousProject":str(project),"archive":dump.name,
                       "createdAt":datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                      "activationApproved":False,"restoreTestPassed":False,
+                      "activationApproved":False,"restoreTestPassed":False,"quiesced":False,
                       "note":"Online preflight backup only. Quiesced fresh backup and compatibility test required before activation."}
             (folder/"recovery.json").write_text(json.dumps(metadata,indent=2)+"\n")
             target=recovery/(version+"-"+dump.stem)
             folder.rename(target)
         print("Pinned recovery archive:",target)
+        if cluster:
+            print("ARS_PREFLIGHT_RECOVERY="+target.name)
         print("Activation remains blocked; no software switch or database restore performed.")
 
 if __name__=="__main__":
