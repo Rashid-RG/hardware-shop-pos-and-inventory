@@ -29,7 +29,11 @@ for(const [title,render] of fixtures){
    if(long)assert.ok(count>1);else assert.equal(count,1);
    assert.match(pages[0],new RegExp(title));
    assert.match(pages.join(' '),/9,800\.00/);
-   if(long)assert.match(pages.join(' '),/FINAL-NOTE-END/);
+   if(long){
+    const body=pages.join(' ').replace(/\s+/g,' ');
+    assert.match(body,/FINAL-\s*NOTE-\s*END/);
+    assert.equal((body.match(/Recorded detail for audit purposes\./g)||[]).length,180,'All note content must survive pagination');
+   }
    pages.forEach((page,i)=>{
     assert.ok(page.includes('Page '+(i+1)+' of '+count));
     assert.ok(page.includes('Powered by RS Nextward'));
