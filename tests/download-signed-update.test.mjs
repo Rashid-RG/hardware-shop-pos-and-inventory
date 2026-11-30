@@ -31,7 +31,9 @@ test('only a newer, signed platform bundle with a matching archive is retained',
  assert.deepEqual(await fetchSignedUpdate({...options, currentVersion: '1.10.0'}), {available: false});
  await assert.rejects(fetchSignedUpdate({...options, platform: 'linux-mint'}), /product and platform/);
  const output = join(directory, 'bundle');
- await fetchSignedUpdate({...options, output});
+ const progress=[];
+ await fetchSignedUpdate({...options, output,onProgress:event=>progress.push(event)});
+ assert.equal(progress.at(-1).receivedBytes,archive.length);assert.ok(progress.at(-1).bytesPerSecond>=0);
  assert.deepEqual(await readFile(join(output, 'release.zip')), archive);
  await assert.rejects(fetchSignedUpdate({...options, output}), {code: 'EEXIST'});
  assets.set('release.zip', 'changed archive');
@@ -109,4 +111,14 @@ test('signed downloads work over real TLS and reject an untrusted certificate', 
  } finally {
   await new Promise(resolve => server.close(resolve));
  }
+});
+
+test('desktop download coordinator only accepts newer versions and never activates the bundle',async t=>{
+ const {createDesktopDownload}=await import('../scripts/desktop-update-download.mjs');
+ const state=await mkdtemp(join(tmpdir(),'ars-desktop-download-'));t.after(()=>rm(state,{recursive:true,force:true}));
+ const {mkdir}=await import('node:fs/promises');
+ const service=createDesktopDownload({state,platform:'windows',currentVersion:'1.0.0',configReader:async()=>({feed:'https://example.test/',trust:'unused'}),download:async options=>{await mkdir(options.output);options.onProgress({receivedBytes:42,totalBytes:42,bytesPerSecond:100});return {available:true,version:options.expectedVersion};}});
+ assert.equal(service.start('1.0.0'),false);assert.equal(service.start('0.9.0'),false);assert.equal(service.start('1.0.1'),true);assert.equal(service.start('1.0.2'),false);
+ const {setTimeout:delay}=await import('node:timers/promises');for(let i=0;i<100&&service.status().phase!=='verified';i++)await delay(10);
+ assert.equal(service.status().phase,'verified');assert.equal(service.status().receivedBytes,42);assert.equal(service.start('1.0.1'),false);await service.stop();
 });

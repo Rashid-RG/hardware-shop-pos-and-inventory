@@ -6,6 +6,7 @@ import {postFifoCollection} from './backend/fifoCollections';
 import {assignCollection,collectionAssignments} from './backend/collectionAssignments';
 import {readOverdueCreditPolicy,setOverdueCreditPolicy} from './backend/receivableAging';
 import { homedir } from 'node:os';
+import {createDesktopDownload} from './scripts/desktop-update-download.mjs';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
 import buildPackage from './package.json';
 import { installTransactionFence } from './backend/transactionFence';
@@ -137,6 +138,7 @@ const PORT = Number(process.env.PORT || 3000);
 const SHUTDOWN_WARNING_MS = 10_000;
 let shutdownRequested = false;
 let desktopUpdateMonitor: ReturnType<typeof startDesktopUpdateMonitor> | undefined;
+let desktopUpdateDownload:ReturnType<typeof createDesktopDownload>|undefined;
 const PROCESS_STARTED_AT = Date.now();
 
 const parseCsvList = (value?: string) => (value || '')
@@ -2890,6 +2892,7 @@ const desktopUpdateDetails=()=>({
  platform:process.platform==='win32'?'Windows':process.platform==='linux'?'Linux Mint':process.platform,
  automaticChecks:!!desktopUpdateMonitor,
  liveInstallationAvailable:false,
+ download:desktopUpdateDownload?.status()||null,
  ...(desktopUpdateMonitor?.details()||{state:'unconfigured',checkedAt:null,checking:false,intervalMs:null})
 });
 app.get('/api/desktop-update/details',requireRole(['Super Admin']),(req,res)=>{
@@ -2901,6 +2904,19 @@ app.post('/api/desktop-update/check',requireRole(['Super Admin']),async(req,res)
  if(shutdownRequested)return res.status(503).json({error:'Maintenance in progress.'});
  await desktopUpdateMonitor?.checkNow();
  res.set('Cache-Control','no-store').json(desktopUpdateDetails());
+});
+app.post('/api/desktop-update/download',requireRole(['Super Admin']),(req,res)=>{
+ if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
+ if(shutdownRequested||!desktopUpdateDownload||!desktopUpdateMonitor)return res.status(503).json({error:'Desktop update service unavailable.'});
+ const offer=desktopUpdateMonitor.status() as {state:string;version?:string};
+ if(offer.state!=='available'||typeof offer.version!=='string'||req.body?.version!==offer.version)return res.status(409).json({error:'Check for updates and review the offered version first.'});
+ if(!desktopUpdateDownload.start(offer.version))return res.status(409).json({error:'A download is already running or verified.'});
+ res.set('Cache-Control','no-store').status(202).json(desktopUpdateDetails());
+});
+app.post('/api/desktop-update/cancel-download',requireRole(['Super Admin']),(req,res)=>{
+ if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
+ if(!desktopUpdateDownload?.cancel())return res.status(409).json({error:'No download is running.'});
+ res.set('Cache-Control','no-store').status(202).json(desktopUpdateDetails());
 });
 app.get('/api/ready', async (req, res) => {
   if (shutdownRequested) return res.status(503).json({ ok: false, status: 'maintenance' });
@@ -8790,6 +8806,7 @@ async function startServer() {
       ? (process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'RS Nextward', 'ARS Distributor'))
       : path.join(homedir(), '.local', 'share', 'ars-hardware');
     if (state && path.isAbsolute(state) && ['win32', 'linux'].includes(process.platform)) {
+      desktopUpdateDownload=createDesktopDownload({state,platform,currentVersion:buildPackage.version});
       desktopUpdateMonitor = startDesktopUpdateMonitor(signal =>
         checkDesktopFeed(state, process.cwd(), platform, buildPackage.version, signal));
     }
@@ -8804,6 +8821,7 @@ async function startServer() {
     if (shutdownRequested) return;
     shutdownRequested = true;
     desktopUpdateMonitor?.stop();
+    const downloadStopped=desktopUpdateDownload?.stop();
     clearInterval(outstandingReportTimer);
     console.log(`${signal} received. Rejecting new requests and closing application listener.`);
     // A slow request is not permission to terminate the process during business operations.
@@ -8820,6 +8838,7 @@ async function startServer() {
       try {
         await writeQueue;
         await reportWork;
+        await downloadStopped;
         if (interruptedWriteRequiresReview) {
           // Keep the writer lease and pool alive; a closed socket is not proof
           // that the transaction settled. No successful maintenance handoff.

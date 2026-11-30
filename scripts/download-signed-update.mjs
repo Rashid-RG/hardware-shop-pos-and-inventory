@@ -22,21 +22,28 @@ function isNewer(current, offered) {
  return difference >= 0 && candidate[difference] > installed[difference];
 }
 
-async function fetchAsset(base, name, limit, consume, timeoutMs) {
- const signal = AbortSignal.timeout(timeoutMs);
+async function fetchAsset(base, name, limit, consume, timeoutMs, options = {}) {
+ const timeout = AbortSignal.timeout(timeoutMs);
+ const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
  const response = await fetch(new URL(name, base), {redirect: 'error', signal});
  if (!response.ok || !response.body) {
   await response.body?.cancel();
   throw Error('Update asset unavailable: ' + name);
  }
+ const length = response.headers.get('content-length');
+ const total = !response.headers.get('content-encoding') && length && /^[0-9]+$/.test(length) && Number.isSafeInteger(Number(length)) && Number(length)>0 && Number(length)<=limit ? Number(length) : null;
  let bytes = 0;
+ const started = performance.now();
+ options.onProgress?.({receivedBytes:0,totalBytes:total,bytesPerSecond:0});
  async function* boundedBody() {
   for await (const chunk of response.body) {
    bytes += chunk.length;
    if (bytes > limit) throw Error('Update asset exceeds the size limit: ' + name);
+   options.onProgress?.({receivedBytes:bytes,totalBytes:total,bytesPerSecond:Math.round(bytes/Math.max((performance.now()-started)/1000,0.25))});
    yield chunk;
   }
   if (!bytes) throw Error('Update asset is empty: ' + name);
+  if(total!==null && bytes!==total)throw Error('Update asset length mismatch: '+name);
  }
  return consume(boundedBody(), signal);
 }
@@ -52,7 +59,7 @@ export async function fetchUpdateFeedStatus(base) {
  return JSON.parse(raw.toString('utf8'));
 }
 
-export async function fetchSignedUpdate({feed, platform, currentVersion, expectedVersion, expectedCommit, publicKey, output}) {
+export async function fetchSignedUpdate({feed, platform, currentVersion, expectedVersion, expectedCommit, publicKey, output, signal, onProgress}) {
  const base = new URL(feed);
  if (base.protocol !== 'https:' || base.username || base.password || base.search || base.hash || !base.pathname.endsWith('/')) {
   throw Error('Expected a trusted HTTPS release directory URL ending in /.');
@@ -69,8 +76,8 @@ export async function fetchSignedUpdate({feed, platform, currentVersion, expecte
  }
  const key = await readFile(publicKey);
  const [manifest, signature] = await Promise.all([
-  fetchAsset(base, 'manifest.json', 65536, collect, 15000),
-  fetchAsset(base, 'manifest.sig', 16384, collect, 15000)
+  fetchAsset(base, 'manifest.json', 65536, collect, 15000, {signal}),
+  fetchAsset(base, 'manifest.sig', 16384, collect, 15000, {signal})
  ]);
  if (!verify('sha256', manifest, key, signature)) throw Error('Update manifest signature is invalid.');
  const release = JSON.parse(manifest.toString('utf8'));
@@ -97,7 +104,8 @@ export async function fetchSignedUpdate({feed, platform, currentVersion, expecte
     }
    }
    await pipeline(hashedBody(), createWriteStream(join(output, archive), {flags: 'wx'}), {signal});
-  }, 300000);
+  }, 300000, {signal,onProgress});
+  signal?.throwIfAborted();
   if (digest.digest('hex') !== release.sha256) throw Error('Update archive checksum mismatch.');
   const {writeFile} = await import('node:fs/promises');
   await writeFile(join(output, 'manifest.sig'), signature, {flag: 'wx'});

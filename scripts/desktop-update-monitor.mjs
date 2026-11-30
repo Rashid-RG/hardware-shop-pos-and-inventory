@@ -5,20 +5,26 @@ import {promisify} from 'node:util';
 
 const run = promisify(execFile);
 
-export async function checkDesktopFeed(state, project, platform, version, signal) {
+export async function readDesktopFeedConfig(state) {
  const feedFile = join(state, 'release-feed-url.txt');
  const trust = join(state, 'release-signing-public.pem');
  let entries;
  try {
   entries = await Promise.all([lstat(feedFile), lstat(trust)]);
  } catch (error) {
-  if (error.code === 'ENOENT') return {state: 'unconfigured'};
+  if (error.code === 'ENOENT') return null;
   throw error;
  }
  if (entries.some(entry => !entry.isFile()) || entries[0].size > 2048 || entries[1].size > 65536) {
   throw Error('Invalid desktop update configuration.');
  }
  const feed = (await readFile(feedFile, 'utf8')).trim();
+ return {feed,trust};
+}
+export async function checkDesktopFeed(state, project, platform, version, signal) {
+ const config=await readDesktopFeedConfig(state);
+ if(!config)return {state:'unconfigured'};
+ const {feed,trust}=config;
  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
   ['path', 'systemroot', 'windir', 'temp', 'tmp', 'node_extra_ca_certs'].includes(key.toLowerCase())));
  const {stdout} = await run(process.execPath, [
