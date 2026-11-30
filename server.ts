@@ -1,3 +1,4 @@
+import {postFifoCollection} from './backend/fifoCollections';
 import {assignCollection,collectionAssignments} from './backend/collectionAssignments';
 import {readOverdueCreditPolicy,setOverdueCreditPolicy} from './backend/receivableAging';
 import { homedir } from 'node:os';
@@ -6394,6 +6395,14 @@ app.get('/api/representative/me',requireRole(['Cashier']),async(req,res)=>{
     if(!account)return res.status(404).json({error:'Assigned cash account unavailable.'});
     res.setHeader('Cache-Control','no-store');return res.json({...identity,balance:account.balance});
   }catch(error){console.error('Representative identity read failed',error);return res.status(500).json({error:'Unable to load your cash account.'});}
+});
+app.post('/api/fifo-collections',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
+ const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'FIFO collection access denied.'});
+ if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
+ try{const result=await postFifoCollection(pool,scope.shopId,scope.recordedBy,req.body);
+ try{const refreshed=await loadStateFromNormalized();if(!refreshed)throw Error('State reload failed');db=refreshed;}catch(e){databaseWriteHealthy=false;console.error('FIFO committed but refresh failed',e);}
+ return res.status(result.replayed?200:201).json(result);
+ }catch(e){const msg=e instanceof Error?e.message:'';if(['Invalid FIFO collection.','FIFO request already used.','Customer not found.','Resolve pending customer cheques before FIFO allocation.','Reconcile customer account before FIFO allocation.','FIFO amount exceeds outstanding.','FIFO allocation changed. Refresh balances and review again.','Select an active matching receiving account.'].includes(msg))return res.status(409).json({error:msg});console.error('FIFO collection failed',e);return res.status(503).json({error:'Collection not confirmed. Retry exactly the same request.'});}
 });
 app.get('/api/collection-assignments',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
  const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'Collection assignment access denied.'});

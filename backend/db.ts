@@ -5,6 +5,7 @@ import { purchaseVariant } from './purchaseVariant';
 import { initReceivableAging, enforceOverdueCreditPolicy } from './receivableAging';
 import {initHistoricalReceivables} from './historicalReceivables';
 import {initHistoricalPayables} from './historicalPayables';
+import {initFifoCollections} from './fifoCollections';
 import {initCollectionAssignments} from './collectionAssignments';
 import { initPayableAging } from './payableAging';
 import { initPositionRegisters } from './positionRegisters';
@@ -486,6 +487,7 @@ export const initDbTables = async () => {
     await initHistoricalPayables(client);
     await initPayableAging(client);
     await initCollectionAssignments(client);
+    await initFifoCollections(client);
     await initPositionRegisters(client);
     await initGeneralLedger(client);
     await client.query('COMMIT');
