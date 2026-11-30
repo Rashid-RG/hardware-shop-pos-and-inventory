@@ -73,6 +73,7 @@ import path from 'path';
 import fs from 'fs';
 import { resolveRuntimePaths } from './backend/runtimePaths';
 import { assertOrdinaryStartupAllowed, assertNoWriterLoss, recordWriterLoss } from './backend/maintenanceStartupGuard';
+import { nativeHandoffRequested, receiveNativeStartupHandoff, assertNativeCoordinatorGate } from './backend/nativeStartupHandoff';
 import { execFile } from 'node:child_process';
 import { createHash, createHmac, randomInt, randomUUID, timingSafeEqual, randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
 import jwt from 'jsonwebtoken';
@@ -300,6 +301,7 @@ const DATABASE_HANDOFF_GATE_ID = 2;
 const DATABASE_TRANSACTION_FENCE_ID = 3;
 let singleWriterLease: Client | null = null;
 let startupGateHeld = false;
+let nativeCoordinator: Awaited<ReturnType<typeof receiveNativeStartupHandoff>> | null = null;
 
 const acquireSingleWriterLease = async () => {
   const client = new Client({ connectionString: process.env.DATABASE_URL });
@@ -315,12 +317,18 @@ const acquireSingleWriterLease = async () => {
   });
   try {
     await client.connect();
-    const gate = await client.query<{ acquired: boolean }>(
-      'SELECT pg_try_advisory_lock($1::integer, $2::integer) AS acquired',
-      [SINGLE_WRITER_LOCK_CLASS, DATABASE_HANDOFF_GATE_ID]
-    );
-    if (gate.rows[0]?.acquired !== true) throw new Error('Database maintenance handoff is active. Startup blocked.');
-    startupGateHeld = true;
+    if(nativeHandoffRequested()){
+      nativeCoordinator=await receiveNativeStartupHandoff(client,buildPackage.version);
+      // The test child may not continue if its private coordinator disappears.
+      process.once('disconnect',()=>process.exit(1));
+    }else{
+      const gate = await client.query<{ acquired: boolean }>(
+        'SELECT pg_try_advisory_lock($1::integer, $2::integer) AS acquired',
+        [SINGLE_WRITER_LOCK_CLASS, DATABASE_HANDOFF_GATE_ID]
+      );
+      if (gate.rows[0]?.acquired !== true) throw new Error('Database maintenance handoff is active. Startup blocked.');
+      startupGateHeld = true;
+    }
     // Inspect durable local evidence while holding the startup transition gate.
     assertOrdinaryStartupAllowed();
     assertNoWriterLoss(runtimePaths.root);
@@ -343,6 +351,7 @@ const acquireSingleWriterLease = async () => {
       [SINGLE_WRITER_LOCK_CLASS, DATABASE_TRANSACTION_FENCE_ID]
     );
     if (fenceRelease.rows[0]?.released !== true) throw new Error('Transaction fence release not verified.');
+    if(nativeCoordinator)await assertNativeCoordinatorGate(client,nativeCoordinator);
     // Keep the transition gate until schema initialization and hydration finish.
     if (connectionLost) throw new Error('Writer lease connection lost during startup.');
   } catch (error) {
@@ -357,6 +366,13 @@ const acquireSingleWriterLease = async () => {
 // owns it. The application writer lease remains held for the entire runtime.
 const finishStartupTransition = async () => {
   const client=singleWriterLease;
+  if(client&&nativeCoordinator){
+    await assertNativeCoordinatorGate(client,nativeCoordinator);
+    await assertWriterBeforeCommit();
+    assertOrdinaryStartupAllowed();
+    assertNoWriterLoss(runtimePaths.root);
+    return;
+  }
   if(!client||!startupGateHeld||!databaseWriteHealthy||interruptedWriteRequiresReview)throw Error('Startup transition protection unavailable.');
   const ownership=await client.query<{owned:boolean}>(
     "SELECT count(DISTINCT objid)=2 AS owned FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid IN (1,2) AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()",
@@ -3000,6 +3016,7 @@ app.get('/api/ready', async (req, res) => {
     await assertWriterBeforeCommit();
     await pool.query('SELECT 1');
     await assertWriterBeforeCommit();
+    if(nativeCoordinator&&singleWriterLease)await assertNativeCoordinatorGate(singleWriterLease,nativeCoordinator);
     if (shutdownRequested) return res.status(503).json({ ok: false, status: 'maintenance' });
     res.json({
       ok: true,
