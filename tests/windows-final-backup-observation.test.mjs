@@ -34,3 +34,22 @@ test('protected final backup binds shutdown and config before the worker and dur
  assert.match(script,/protectedReceiptSha256=\$receiptHash/);
  assert.ok(script.indexOf('Protected final backup receipt mismatch')<script.indexOf('[IO.Directory]::Move($pending,$target)'));
 });
+
+test('Windows coordinator retains maintenance scope through full set verification and switch preflight checks the receipt',()=>{
+ const script=readFileSync(new URL('../scripts/prepare-windows-final-backup.ps1',import.meta.url),'utf8');
+ const worker=readFileSync(new URL('../scripts/windows-locked-maintenance-backup.mjs',import.meta.url),'utf8');
+ const plan=readFileSync(new URL('../scripts/plan-windows-update-switch.ps1',import.meta.url),'utf8');
+ const verify=worker.indexOf('await verifyBackup(result.archive,{signal:scope.signal})');
+ const receipt=worker.indexOf("openSync(join(destination,'protected-final-backup.json')");
+ assert.ok(verify>worker.indexOf('await runVerifiedInstalledWindowsBackup'));
+ assert.ok(receipt>verify);
+ assert.ok(worker.indexOf('return result.archive;',receipt)>receipt);
+ assert.match(worker,/backupSetVerified:true,locksObserved:true,activationAllowed:false,continuousExclusionVerified:false/);
+ for(const source of [script,plan]){
+  assert.match(source,/\$receipt\.backupSetVerified -isnot \[bool\] -or -not \$receipt\.backupSetVerified/);
+  assert.match(source,/\$receipt\.continuousExclusionVerified -isnot \[bool\] -or \$receipt\.continuousExclusionVerified/);
+ }
+ assert.match(plan,/New protected final backup receipt required/);
+ assert.match(plan,/Protected backup binding changed during preflight/);
+ assert.match(plan,/activationAllowed=\$false;rollbackAllowed=\$false/);
+});
