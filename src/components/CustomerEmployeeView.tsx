@@ -28,6 +28,7 @@ import { CustomerReportsView } from './CustomerReportsView';
 type PendingCollection = {requestId:string;customerId:string;invoiceId?:string;amount:number;paymentMethod:string;date:string;note?:string;destinationAccountId?:string};
 type CollectionAccount={id:string;name:string;kind:string;active:boolean};
 interface CustomerEmployeeViewProps {
+  initialCollection?: {customerId:string;invoiceId:string};
   paymentDraftOwner:string;
   collectionAuthToken?:string;
   collectionShopId?:string;
@@ -47,6 +48,7 @@ interface CustomerEmployeeViewProps {
 }
 
 export default function CustomerEmployeeView({
+  initialCollection,
   taxConfig,
   viewMode,
   customers,
@@ -100,6 +102,15 @@ export default function CustomerEmployeeView({
   const [paymentMethod, setPaymentMethod] = useState('Cash');
   const [paymentDate, setPaymentDate] = useState(reportDay(new Date()));
   const [paymentNote, setPaymentNote] = useState('');
+  const initialCollectionHandled=useRef(false);
+  useEffect(()=>{
+    if(!initialCollection||initialCollectionHandled.current)return;
+    const customer=customers.find(c=>c.id===initialCollection.customerId&&c.shopId===collectionShopId);
+    const invoice=transactions.find(t=>t.id===initialCollection.invoiceId&&t.customerId===initialCollection.customerId&&t.shopId===collectionShopId&&t.status==='Completed'&&t.paymentMethod==='Credit Account');
+    if(!customer||!invoice)return;
+    initialCollectionHandled.current=true;
+    setPaymentDraft(customer);setPaymentInvoiceId(invoice.id);setPaymentAmount('');setPaymentMethod('Cash');setPaymentDate(reportDay(new Date()));setPaymentNote('');
+  },[initialCollection,customers,transactions,collectionShopId]);
   const [isPaymentSubmitting, setIsPaymentSubmitting] = useState(false);
   const paymentStorageKey='ars:pending-collection:'+JSON.stringify([paymentDraftOwner,taxConfig.activeShopId]);
   const [pendingCollection,setPendingCollection]=useState<PendingCollection|null>(()=>{try{return JSON.parse(localStorage.getItem(paymentStorageKey)||'null');}catch{return null;}});
