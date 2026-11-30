@@ -278,13 +278,17 @@ test('Windows maintenance cancellation archives evidence before removing restart
 
 test('Windows final backup observes database activity before and after backup without forcibly excluding clients',()=>{
  const s=readFileSync(new URL('../scripts/prepare-windows-final-backup.ps1',import.meta.url),'utf8');
- assert.match(s,/pg_stat_activity/);
- assert.match(s,/pg_prepared_xacts/);
- assert.match(s,/rolsuper/);
- assert.equal((s.match(/^\s+Assert-NoObservedDatabaseClients$/gm)||[]).length,2);
+ const probe=readFileSync(new URL('../scripts/windows-final-backup-observation.mjs',import.meta.url),'utf8');
+ assert.match(probe,/pg_stat_activity/);
+ assert.match(probe,/pg_prepared_xacts/);
+ assert.match(probe,/rolsuper/);
+ assert.match(s,/windows-final-backup-observation\.mjs/);
+ assert.equal((s.match(/^\s+\$database(?:Before|After)=Assert-NoObservedDatabaseClients$/gm)||[]).length,2);
+ assert.ok(s.indexOf('$databaseBefore=Assert-NoObservedDatabaseClients')<s.indexOf('--expected-cluster'));
+ assert.ok(s.indexOf('--expected-cluster')<s.indexOf('$databaseAfter=Assert-NoObservedDatabaseClients'));
  assert.match(s,/databaseActivityChecksPassed=\$true/);
  assert.match(s,/externalWritersExcluded=\$false/);
- assert.doesNotMatch(s,/pg_terminate_backend|ALTER ROLE|REVOKE CONNECT/);
+ assert.doesNotMatch(s+probe,/pg_terminate_backend|ALTER ROLE|REVOKE CONNECT/);
 });
 
 test('Windows switch preflight binds final backup to maintenance and rollback rehearsal without activation',()=>{
