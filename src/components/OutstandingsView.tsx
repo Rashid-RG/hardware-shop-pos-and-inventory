@@ -1,5 +1,6 @@
 import React,{useEffect,useState} from 'react';
-import type {StoreSettings,Role} from '../types';
+import HistoricalOutstandingPanel from './HistoricalOutstandingPanel';
+import type {StoreSettings,Role,Customer} from '../types';
 import type {BusinessReport} from '../utils/businessReport';
 import {ReportExportMenu} from './ReportExportMenu';
 import {RefreshCw,Search,Wallet} from 'lucide-react';
@@ -10,7 +11,7 @@ type Snapshot={asOf:string;invoices:Invoice[];customers:Account[];recordedReceiv
 const money=(n:number)=>'Rs. '+n.toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2});
 const sum=(rows:Invoice[],key:'total'|'paid'|'outstanding')=>Math.round(rows.reduce((n,r)=>n+r[key],0)*100)/100;
 const field='rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900';
-export default function OutstandingsView({authToken,shopId,settings,role,onCollect}:{authToken:string;shopId:string;settings:StoreSettings;role:Role;onCollect:(customerId:string,invoiceId:string)=>void}){
+export default function OutstandingsView({authToken,shopId,settings,role,customers,onCollect}:{authToken:string;shopId:string;settings:StoreSettings;role:Role;customers:Customer[];onCollect:(customerId:string,invoiceId:string)=>void}){
  const [data,setData]=useState<Snapshot|null>(null),[error,setError]=useState(''),[loading,setLoading]=useState(true),[revision,setRevision]=useState(0);
  const [search,setSearch]=useState(''),[from,setFrom]=useState(''),[to,setTo]=useState(''),[customer,setCustomer]=useState(''),[bucket,setBucket]=useState(''),[limit,setLimit]=useState(50);
  const [due,setDue]=useState<Invoice|null>(null),[dueDate,setDueDate]=useState(''),[evidence,setEvidence]=useState(''),[saving,setSaving]=useState(false),[dueError,setDueError]=useState('');
@@ -36,6 +37,7 @@ export default function OutstandingsView({authToken,shopId,settings,role,onColle
  {!rows.length&&<p className="py-6 text-center text-sm text-slate-500">No outstanding bills match these filters.</p>}{rows.length>limit&&<button type="button" className={field} onClick={()=>setLimit(v=>v+50)}>Show more bills</button>}</div>
  {data.needsReview>0&&<details className="rounded-xl border bg-white p-4"><summary className="cursor-pointer font-semibold">Accounts requiring reconciliation</summary><div className="overflow-x-auto"><table className="w-full text-xs"><thead><tr>{['Customer','Recorded balance','Invoice balance','Unallocated payments','Difference'].map(h=><th className="p-2 text-left" key={h}>{h}</th>)}</tr></thead><tbody>{data.customers.filter(c=>disputed.has(c.id)).map(c=><tr key={c.id} className="border-t">{[c.name,money(c.recorded_balance),money(c.invoice_balance),money(c.unallocated_payments),money(c.difference)].map((v,i)=><td key={i} className="p-2">{v}</td>)}</tr>)}</tbody></table></div></details>}
  </>}
+ <HistoricalOutstandingPanel authToken={authToken} shopId={shopId} customers={customers} role={role} settings={settings}/>
  {due&&<div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"><form role="dialog" aria-modal="true" aria-label="Register invoice due date" onSubmit={e=>{e.preventDefault();void saveDue();}} className="w-full max-w-md space-y-3 rounded-xl bg-white p-5"><h3 className="font-bold">Due date · Bill {due.invoice_number}</h3><p className="text-xs text-slate-600">Record the agreed payment terms. Existing verified due dates cannot be overwritten here.</p><label className="block text-sm">Due date<input type="date" required min={due.invoice_day} value={dueDate} onChange={e=>setDueDate(e.target.value)} className={field+' block w-full'}/></label><label className="block text-sm">Supporting reference / evidence<textarea required maxLength={500} value={evidence} onChange={e=>setEvidence(e.target.value)} className={field+' block w-full'}/></label>{dueError&&<p role="alert" className="text-sm text-rose-700">{dueError}</p>}<div className="flex gap-2"><button type="button" disabled={saving} onClick={()=>setDue(null)} className={field}>Cancel</button><button type="submit" disabled={saving||!dueDate||!evidence.trim()} className="rounded-lg bg-slate-900 px-4 py-2 text-white disabled:opacity-50">{saving?'Saving…':'Save due date'}</button></div></form></div>}
  </section>;
 }
