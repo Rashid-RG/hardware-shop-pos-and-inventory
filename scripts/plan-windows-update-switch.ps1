@@ -37,6 +37,16 @@ try {
   if ((Get-Item -LiteralPath $archive -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected archive reparse point.' }
   & node (Join-Path $root 'scripts/verify-backup.mjs') $archive | Out-Host
   if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne $m.archiveSha256) { throw 'Final archive verification failed.' }
+  # A legacy final archive is still usable for recovery, but not for this
+  # update preflight: require the receipt written under the protected locks.
+  $receiptPath=Join-Path $folder 'protected-final-backup.json'
+  if ($m.protectedReceiptSha256 -cnotmatch '^[A-F0-9]{64}$' -or (Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash -cne $m.protectedReceiptSha256) {throw 'New protected final backup receipt required.'}
+  $receipt=Read-Evidence $receiptPath
+  $config=Join-Path $root '.env.local'
+  $configItem=Get-Item -LiteralPath $config -Force
+  if ($configItem.PSIsContainer -or ($configItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'Invalid operational configuration.'}
+  $configHash=(Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash
+  if ($receipt.schema -ne 1 -or $receipt.kind -cne 'windows-protected-final-backup' -or $receipt.maintenanceDigest -cne $digest -or $receipt.configDigest -cne $configHash -or $receipt.database -cne $m.database -or $receipt.systemIdentifier -cne $m.systemIdentifier -or $receipt.databaseOid -cne $m.databaseOid -or $receipt.archive -cne $m.archive -or $receipt.archiveSha256 -ine $m.archiveSha256 -or $receipt.backupSetVerified -isnot [bool] -or -not $receipt.backupSetVerified -or $receipt.locksObserved -isnot [bool] -or -not $receipt.locksObserved -or $receipt.activationAllowed -isnot [bool] -or $receipt.activationAllowed -or $receipt.continuousExclusionVerified -isnot [bool] -or $receipt.continuousExclusionVerified) {throw 'Protected final backup receipt mismatch.'}
   $prepared=Join-Path (Join-Path $state 'prepared-releases') $m.version
   if ((Assert-ArsPreparedFingerprint $prepared).digest -cne $m.preparedDigest) { throw 'Candidate build differs from recovery record.' }
   $r=Read-Evidence (Join-Path $folder 'rollback-compatibility-rehearsal.json')
@@ -45,6 +55,7 @@ try {
     if ($r.$flag -ne $true) { throw "Required rehearsal check failed: $flag" }
   }
   if ((Get-ArsPreparedFingerprint (Join-Path $root 'dist')).digest -cne $r.previousBuildDigest) { throw 'Previous executable differs from rehearsal.' }
+  if ((Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash -cne $m.protectedReceiptSha256 -or (Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash -cne $configHash -or (Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash+':'+(Get-FileHash -LiteralPath $proof -Algorithm SHA256).Hash -cne $digest) {throw 'Protected backup binding changed during preflight.'}
   $blockers=@('Continuous database writer exclusion not implemented or independently verified.','Native Windows runtime and physical acceptance not verified.','Stable runtime storage and atomic version switch not implemented.','Explicit activation approval required.')
   [ordered]@{schema=1;recoveryId=$RecoveryId;currentProject=$root;candidateProject=$prepared;candidateVersion=$m.version;archive=$archive;evidenceMatched=$true;activationAllowed=$false;rollbackAllowed=$false;blockers=$blockers} | ConvertTo-Json -Depth 4
 } finally {
