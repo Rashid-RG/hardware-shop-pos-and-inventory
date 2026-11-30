@@ -87,13 +87,25 @@ try {
   $marker=Join-Path $control 'repair-interrupted.json'
   $markerDigest=(Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash
  }
- # Exact receipt used by the native journal, representing the protected
- # release-selection record that an installed coordinator will consume.
+ # Start a real receipt-bound transaction in a private empty directory.
+ $transaction=Join-Path $root 'transaction'
+ [void][IO.Directory]::CreateDirectory($transaction)
+ $sourceReceipt=Join-Path $root 'source-selection.json'
+ Write-New $sourceReceipt ([ordered]@{schema=1;kind='windows-protected-release-selection';switchId=$id;selection=@{previousBuildDigest=$old;candidateDigest=$new;selectionVerified=$true};activationAllowed=$false;startupAllowed=$false;rollbackAllowed=$false;continuousExclusionVerified=$false})
+ $selectionDigest=(Get-FileHash -LiteralPath $sourceReceipt -Algorithm SHA256).Hash
+ $initial=Initialize-ArsAtomicSwitch $transaction $sourceReceipt $selectionDigest
+ $fixtureRoot=$root
+ $root=$transaction
+ $journal=Join-Path $root 'runtime-switch-journal.json'
+ $pointer=Join-Path $root 'runtime-active.json'
  $selectionPath=Join-Path $root 'release-selection.json'
- Write-New $selectionPath ([ordered]@{schema=1;kind='windows-protected-release-selection';switchId=$id;selection=@{previousBuildDigest=$old;candidateDigest=$new;selectionVerified=$true};activationAllowed=$false;startupAllowed=$false;rollbackAllowed=$false;continuousExclusionVerified=$false})
- $selectionDigest=(Get-FileHash -LiteralPath $selectionPath -Algorithm SHA256).Hash
- Write-New $pointer ([ordered]@{schema=1;switchId=$id;digest=$old;selectionDigest=$selectionDigest;activationAllowed=$false})
- Record-Phase 'prepared'
+ $script:phase=$initial.phase
+ $script:sequence=$initial.sequence
+ $script:lastDigest=$initial.digest
+ if ((Get-FileHash -LiteralPath $selectionPath -Algorithm SHA256).Hash -cne $selectionDigest) {throw 'Source receipt was not copied exactly.'}
+ $rejected=$false
+ try {Initialize-ArsAtomicSwitch $root $sourceReceipt $selectionDigest|Out-Null} catch {$rejected=$true}
+ if (-not $rejected -or (Read-ArsSwitchSnapshot $journal).digest -cne $script:lastDigest) {throw 'Duplicate transaction initialization accepted.'}
  if ($RepairFixture) {
   $review=Read-ArsRepairInterruptionReview $state
   if ($review.startupAllowed -ne $false -or $review.markerRetained -ne $true) {throw 'Unsafe pre-switch repair state.'}
@@ -266,6 +278,9 @@ try {
  [ordered]@{schema=1;phase=$script:phase;sequence=$script:sequence;historyVerified=$true;interruptedSwitchDetected=$true;activationAllowed=$false;startupAllowed=$false;rollbackAllowed=$false} | ConvertTo-Json
 } finally {
  # Remove only files in the newly created disposable fixture.
+ if ($fixtureRoot) {$root=$fixtureRoot}
+ $transaction=Join-Path $root 'transaction'
+ if ([IO.Directory]::Exists($transaction)) {Remove-Item -LiteralPath $transaction -Recurse -Force}
  foreach ($file in @(Get-ChildItem -LiteralPath $root -File -Force)) {[IO.File]::Delete($file.FullName)}
  if ($RepairFixture) {
   foreach ($name in @('repair-state','previous-build','candidate-build','fixture-runtime')) {
