@@ -90,8 +90,14 @@ export function createDesktopDownload({state,project=process.cwd(),platform,curr
   },
   prepareBackup(version,backup){
    if(active||!['build-staged','backup-failed','backup-ready'].includes(status.phase)||status.version!==version||!isNewer(currentVersion,version)||typeof backup!=='function')return false;
-   status={...status,phase:'backing-up'};
-   active=(async()=>{try{const result=await backup({state,project,platform,version});status={...status,...result,phase:'backup-ready'};}catch{status={...status,phase:'backup-failed'};}})().finally(()=>{active=null;});return true;
+   // A repeat attempt must never expose a stale receipt as a successful new backup.
+   const {backupAt:previousBackupAt,recoveryFolder:previousRecoveryFolder,quiesced:previousQuiesced,activationApproved:previousApproval,...remaining}=status;
+   status={...remaining,phase:'backing-up',activationApproved:false,quiesced:false};
+   active=(async()=>{try{
+    const result=await backup({state,project,platform,version});
+    if(result?.activationApproved!==false||result.quiesced!==false||typeof result.backupAt!=='string'||!Number.isFinite(Date.parse(result.backupAt))||typeof result.recoveryFolder!=='string'||!result.recoveryFolder.startsWith(version+'-')||! /^[a-zA-Z0-9_.-]{1,220}$/.test(result.recoveryFolder))throw Error('Invalid verified preflight receipt.');
+    status={...status,backupAt:result.backupAt,recoveryFolder:result.recoveryFolder,phase:'backup-ready'};
+   }catch{status={...status,phase:'backup-failed'};}})().finally(()=>{active=null;});return true;
   },
   cancel(){if(!controller)return false;controller.abort();return true;},
   async stop(){controller?.abort();await active;}
