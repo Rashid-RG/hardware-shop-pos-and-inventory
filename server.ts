@@ -1,3 +1,4 @@
+import {initWhatsAppReminders,listReminderQueue,saveReminderConsent,runWhatsAppReminders} from './backend/whatsappReminders';
 import {initOutstandingReports,outstandingSchedule,setOutstandingSchedule,readOutstandingSnapshot,runOutstandingSchedules} from './backend/outstandingReports';
 import {initCollectionAssignments} from './backend/collectionAssignments';
 import {initFifoCollections} from './backend/fifoCollections';
@@ -6399,6 +6400,15 @@ app.get('/api/representative/me',requireRole(['Cashier']),async(req,res)=>{
     res.setHeader('Cache-Control','no-store');return res.json({...identity,balance:account.balance});
   }catch(error){console.error('Representative identity read failed',error);return res.status(500).json({error:'Unable to load your cash account.'});}
 });
+app.get('/api/whatsapp-reminders',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
+ const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'Reminder access denied.'});
+ try{res.setHeader('Cache-Control','no-store');return res.json(await listReminderQueue(pool,scope.shopId));}catch(e){console.error('Reminder read failed',e);return res.status(503).json({error:'Reminder queue unavailable.'});}
+});
+app.post('/api/whatsapp-reminders/consent',requireRole(['Super Admin']),async(req,res)=>{
+ const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'Reminder consent access denied.'});
+ if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
+ try{return res.json(await saveReminderConsent(pool,scope.shopId,scope.recordedBy,req.body));}catch(e){const msg=e instanceof Error?e.message:'';if(['Invalid reminder consent.','Customer not found.','Customer needs a verified international phone number.'].includes(msg))return res.status(409).json({error:msg});console.error('Reminder consent failed',e);return res.status(503).json({error:'Consent not confirmed.'});}
+});
 app.get('/api/outstanding-report-schedule',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
  const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'Report schedule access denied.'});
  try{res.setHeader('Cache-Control','no-store');return res.json(await outstandingSchedule(pool,scope.shopId));}catch(e){console.error('Schedule read failed',e);return res.status(503).json({error:'Report schedule unavailable.'});}
@@ -8625,6 +8635,7 @@ async function startServer() {
   await initCollectionAssignments(pool);
   await initFifoCollections(pool);
   await initOutstandingReports(pool);
+  await initWhatsAppReminders(pool);
   await initPositionRegisters(pool);
   await initGeneralLedger(pool);
   await initSharedStockSchema(pool);
@@ -8670,7 +8681,7 @@ async function startServer() {
   }
 
   let reportWork:Promise<void>|null=null;
-  const reportTick=()=>{if(shutdownRequested||!databaseWriteHealthy||reportWork)return;reportWork=runOutstandingSchedules(pool).catch(e=>console.error('Outstanding schedule failed',e)).finally(()=>{reportWork=null;});};
+  const reportTick=()=>{if(shutdownRequested||!databaseWriteHealthy||reportWork)return;reportWork=runOutstandingSchedules(pool).then(()=>runWhatsAppReminders(pool,()=>!shutdownRequested&&databaseWriteHealthy)).catch(e=>console.error('Outstanding schedule failed',e)).finally(()=>{reportWork=null;});};
   const outstandingReportTimer=setInterval(reportTick,60000);
   outstandingReportTimer.unref();
   reportTick();
