@@ -1,0 +1,55 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {createDesktopDownload} from '../scripts/desktop-update-download.mjs';
+test('Windows one-click prepares signed release and retries failed build without downloading again',async()=>{
+ const state=await mkdtemp(join(tmpdir(),'ars-one-click-'));
+ const calls=[];
+ let fail=true;
+ const updater=createDesktopDownload({state,platform:'windows',currentVersion:'1.0.0',
+  configReader:async()=>({feed:'fixture',trust:'fixture'}),
+  download:async({expectedVersion,onProgress})=>{calls.push('download');onProgress({receivedBytes:100,totalBytes:100,bytesPerSecond:100});return {available:true,version:expectedVersion};},
+  stage:async()=>{calls.push('stage');return {phase:'source-staged'};},
+  build:async()=>{calls.push('build');if(fail)throw Error('fixture failure');return {phase:'build-staged'};}
+ });
+ const settled=async phase=>{for(let n=0;n<200;n++){if(updater.status().phase===phase){await delay(1);return;}await delay(5);}throw Error('Unexpected update state '+updater.status().phase);};
+ try{
+  assert.equal(updater.prepareOneClick('1.0.0'),false);
+  assert.equal(updater.prepareOneClick('1.1.0'),true);
+  assert.equal(updater.prepareOneClick('1.1.0'),false);
+  await settled('build-failed');
+  assert.deepEqual(calls,['download','stage','build']);
+  fail=false;
+  assert.equal(updater.prepareOneClick('1.1.0'),true);
+  await settled('build-staged');
+  assert.deepEqual(calls,['download','stage','build','build']);
+  assert.equal(updater.prepareOneClick('1.1.0'),false);
+  assert.equal(updater.status().backupAt,undefined);
+  assert.notEqual(updater.status().activationApproved,true);
+ }finally{await updater.stop();await rm(state,{recursive:true,force:true});}
+});
+test('Windows one-click cancellation does not start staging or build',async()=>{
+ const state=await mkdtemp(join(tmpdir(),'ars-one-click-cancel-'));
+ let entered=false;
+ const updater=createDesktopDownload({state,platform:'windows',currentVersion:'1.0.0',
+  configReader:async()=>({feed:'fixture',trust:'fixture'}),
+  download:async({signal})=>{entered=true;await delay(10000,undefined,{signal});throw Error('unexpected');},
+  stage:async()=>assert.fail('staging after cancellation'),
+  build:async()=>assert.fail('building after cancellation')
+ });
+ try{
+  assert.equal(updater.prepareOneClick('1.1.0'),true);
+  for(let n=0;n<200&&!entered;n++)await delay(5);
+  assert.equal(entered,true);
+  assert.equal(updater.cancel(),true);
+  await updater.stop();
+  assert.equal(updater.status().phase,'cancelled');
+ }finally{await updater.stop();await rm(state,{recursive:true,force:true});}
+});
+test('Linux does not enable Windows one-click preparation',()=>{
+ const updater=createDesktopDownload({state:tmpdir(),platform:'linux',currentVersion:'1.0.0'});
+ assert.equal(updater.prepareOneClick('1.1.0'),false);
+});
