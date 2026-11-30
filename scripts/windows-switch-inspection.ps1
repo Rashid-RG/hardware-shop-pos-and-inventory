@@ -243,7 +243,7 @@ function Confirm-ArsRecoveryEvidenceReview([string]$Control,[string]$Scripts,$Re
 # Read-only installed recovery-local transaction. Never permits startup.
 # A missing archive is distinct from partial or tampered transaction evidence.
 function Get-ArsArchivedSwitchReview([string]$Control,[string]$RecoveryRoot) {
- $result=[ordered]@{schema=1;state='archive-review-required';phase='';intentDigest='';selectionDigest='';journalDigest='';pointerDigest='';evidenceInventory='';historyVerified=$false;canCancelPreparedIntent=$false;canResumePreparation=$false;preparationStage='';activationAllowed=$false;startupAllowed=$false;rollbackAllowed=$false}
+ $result=[ordered]@{schema=1;state='archive-review-required';phase='';interruptionBoundary='unknown';intentDigest='';selectionDigest='';journalDigest='';pointerDigest='';evidenceInventory='';historyVerified=$false;canCancelPreparedIntent=$false;canResumePreparation=$false;preparationStage='';activationAllowed=$false;startupAllowed=$false;rollbackAllowed=$false}
  try {
   foreach ($directory in @($Control,$RecoveryRoot)) {
    $cursor=[IO.Path]::GetFullPath($directory)
@@ -298,6 +298,7 @@ function Get-ArsArchivedSwitchReview([string]$Control,[string]$RecoveryRoot) {
   if ($again.evidenceInventory -cne $review.evidenceInventory -or (Read-ArsSwitchSnapshot $intentPath).digest -cne $intent.digest -or (Read-ArsSwitchSnapshot $sources[0].FullName).digest -cne $source.digest) {throw 'Archive evidence changed.'}
   $result.state=$review.state
   $result.phase=$review.phase
+  $result.interruptionBoundary=$review.interruptionBoundary
   $result.selectionDigest=$source.digest
   $result.journalDigest=$journal.digest
   $result.pointerDigest=$pointer.digest

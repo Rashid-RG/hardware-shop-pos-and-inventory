@@ -141,6 +141,8 @@ try {
    $archived=Get-ArsArchivedSwitchReview $control $archiveRoot
    $summary='Protected update archive: '+$archived.state
    if ($archived.phase) {$summary+='; phase: '+$archived.phase}
+   if ($archived.interruptionBoundary -ceq 'forward-pointer-replaced') {$summary+='; candidate pointer replaced before journal commit. Startup remains blocked.'}
+   elseif ($archived.interruptionBoundary -ceq 'rollback-pointer-replaced') {$summary+='; previous pointer restored before rollback journal commit. Startup remains blocked.'}
    if ($archived.canCancelPreparedIntent -or $archived.canResumePreparation) {
     if (Show-ArsSetupPage 'Prepared update review' ($summary+[Environment]::NewLine+'The previous release remains selected. Resume verified preparation or review the retained intent; live installation remains locked.') 'Open activation review') {
      & (Join-Path $PSScriptRoot 'show-windows-activation-review.ps1')

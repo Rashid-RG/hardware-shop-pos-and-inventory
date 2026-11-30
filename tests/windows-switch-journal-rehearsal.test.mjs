@@ -22,3 +22,15 @@ test('native switch journal retains chain across success and rollback',{skip:pro
   assert.equal(r.startupAllowed,false);
  }
 });
+
+test('native atomic journal advances only from recognized pointer boundaries',()=>{
+ const atomic=readFileSync(new URL('../scripts/windows-atomic-switch.ps1',import.meta.url),'utf8');
+ const fixture=readFileSync(script,'utf8');
+ assert.match(atomic,/Unrecognized forward switch boundary/);
+ assert.match(atomic,/Unrecognized rollback boundary/);
+ assert.match(atomic,/Switch evidence changed before journal advancement/);
+ assert.match(atomic,/Switch inventory changed before pointer replacement/);
+ assert.match(fixture,/Unknown forward boundary advanced or changed evidence/);
+ assert.match(fixture,/Unknown rollback boundary advanced or changed evidence/);
+ assert.match(fixture,/Interrupted forward pointer misclassified or accepted for cancellation/);
+});

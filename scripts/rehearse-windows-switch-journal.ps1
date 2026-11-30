@@ -142,7 +142,8 @@ try {
   $archiveReview=Get-ArsArchivedSwitchReview $archiveControl $archiveRecovery
   if (-not $archiveReview.canCancelPreparedIntent -or $archiveReview.journalDigest -cne $archiveHead.digest -or $archiveReview.startupAllowed) {throw 'Prepared archive verification failed.'}
   Set-ArsAtomicSwitchPointer $archiveTransaction $old $new $archiveHead.digest
-  if ((Get-ArsArchivedSwitchReview $archiveControl $archiveRecovery).canCancelPreparedIntent) {throw 'Interrupted forward pointer accepted for cancellation.'}
+  $interruptedArchive=Get-ArsArchivedSwitchReview $archiveControl $archiveRecovery
+  if ($interruptedArchive.canCancelPreparedIntent -or $interruptedArchive.interruptionBoundary -cne 'forward-pointer-replaced' -or $interruptedArchive.startupAllowed) {throw 'Interrupted forward pointer misclassified or accepted for cancellation.'}
  } finally {Remove-Item -LiteralPath $archiveFixture -Recurse -Force}
  if ($RepairFixture) {
   $review=Read-ArsRepairInterruptionReview $state
@@ -156,7 +157,16 @@ try {
  $rejected=$false
  try {Set-ArsAtomicSwitchPointer $root $old ('c'*64) $script:lastDigest} catch {$rejected=$true}
  if (-not $rejected -or (Read-ArsSwitchSnapshot $pointer).digest -cne $beforeRejected) {throw 'Unrelated release accepted.'}
+ # A maintenance incident inside the transaction invalidates the recognized
+ # forward interruption. Reject advancement without changing any evidence.
  Select-Pointer $old $new 'runtime-previous.json'
+ $incident=Join-Path $root 'runtime-activation-interrupted.json'
+ Write-New $incident @{schema=1;activationAllowed=$false}
+ $rejected=$false
+ $incidentInventory=Get-ArsSwitchEvidenceInventory $root
+ try {Record-Phase 'switched'} catch {$rejected=$true}
+ if (-not $rejected -or (Get-ArsSwitchEvidenceInventory $root) -cne $incidentInventory) {throw 'Unknown forward boundary advanced or changed evidence.'}
+ [IO.File]::Delete($incident)
  $interrupted=Get-ArsSwitchInspection $root
  if ($interrupted.state -cne 'pointer-conflict' -or $interrupted.interruptionBoundary -cne 'forward-pointer-replaced' -or $interrupted.startupAllowed -ne $false) {throw 'Interrupted transition not detected.'}
  # Simulate loss of volatile coordinator state.
@@ -173,6 +183,13 @@ try {
  if ($Rollback) {
   Record-Phase 'rollback-required'
   Select-Pointer $new $old 'runtime-failed-candidate.json'
+  $incident=Join-Path $root 'runtime-activation-interrupted.json'
+  Write-New $incident @{schema=1;activationAllowed=$false}
+  $rejected=$false
+  $incidentInventory=Get-ArsSwitchEvidenceInventory $root
+  try {Record-Phase 'rolled-back'} catch {$rejected=$true}
+  if (-not $rejected -or (Get-ArsSwitchEvidenceInventory $root) -cne $incidentInventory) {throw 'Unknown rollback boundary advanced or changed evidence.'}
+  [IO.File]::Delete($incident)
   $rollbackInterrupted=Get-ArsSwitchInspection $root
   if ($rollbackInterrupted.interruptionBoundary -cne 'rollback-pointer-replaced' -or $rollbackInterrupted.startupAllowed -ne $false -or $rollbackInterrupted.rollbackAllowed -ne $false) {throw 'Interrupted rollback boundary not detected.'}
   if ($RepairFixture) {
