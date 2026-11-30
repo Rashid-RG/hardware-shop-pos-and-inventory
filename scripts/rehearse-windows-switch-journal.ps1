@@ -98,6 +98,14 @@ try {
   $review=Read-ArsRepairInterruptionReview $state
   if ($review.startupAllowed -ne $false -or $review.markerRetained -ne $true) {throw 'Unsafe pre-switch repair state.'}
  }
+ # Stale or unrelated coordinator state cannot replace a pointer.
+ $beforeRejected=(Read-ArsSwitchSnapshot $pointer).digest
+ $rejected=$false
+ try {Set-ArsAtomicSwitchPointer $root $old $new ('0'*64)} catch {$rejected=$true}
+ if (-not $rejected -or (Read-ArsSwitchSnapshot $pointer).digest -cne $beforeRejected) {throw 'Stale switch request accepted.'}
+ $rejected=$false
+ try {Set-ArsAtomicSwitchPointer $root $old ('c'*64) $script:lastDigest} catch {$rejected=$true}
+ if (-not $rejected -or (Read-ArsSwitchSnapshot $pointer).digest -cne $beforeRejected) {throw 'Unrelated release accepted.'}
  Select-Pointer $old $new 'runtime-previous.json'
  $interrupted=Get-ArsSwitchInspection $root
  if ($interrupted.state -cne 'pointer-conflict' -or $interrupted.interruptionBoundary -cne 'forward-pointer-replaced' -or $interrupted.startupAllowed -ne $false) {throw 'Interrupted transition not detected.'}
