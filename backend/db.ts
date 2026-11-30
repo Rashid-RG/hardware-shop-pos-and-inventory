@@ -3,6 +3,8 @@ import { postFinancialJournal } from './financialJournalPosting';
 import { Pool, PoolClient, types } from 'pg';
 import { purchaseVariant } from './purchaseVariant';
 import { initReceivableAging } from './receivableAging';
+import {initHistoricalReceivables} from './historicalReceivables';
+import {initHistoricalPayables} from './historicalPayables';
 import { initPayableAging } from './payableAging';
 import { initPositionRegisters } from './positionRegisters';
 import { initGeneralLedger } from './generalLedger';
@@ -479,6 +481,8 @@ export const initDbTables = async () => {
       last_number BIGINT NOT NULL CHECK (last_number >= 10009)
     )`);
     await initReceivableAging(client);
+    await initHistoricalReceivables(client);
+    await initHistoricalPayables(client);
     await initPayableAging(client);
     await initPositionRegisters(client);
     await initGeneralLedger(client);
