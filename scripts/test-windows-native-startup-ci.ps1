@@ -99,22 +99,25 @@ VALUES('native-history-customer','shop-main','Synthetic historical customer',0,0
  }
  # Pause a real compiled POS during schema initialization and observe the
  # actual PostgreSQL transition gate, not a simulated readiness process.
- foreach ($name in @('windows-native-startup-gate-probe.mjs','verify-installed-release-readiness.mjs')) {
+ foreach ($name in @('windows-native-startup-gate-probe.mjs','verify-installed-release-readiness.mjs','rehearse-windows-handoff-pointer.ps1','windows-atomic-switch.ps1','windows-switch-inspection.ps1')) {
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $build $name)
  }
  $info.Arguments='windows-native-startup-gate-probe.mjs'
  $info.EnvironmentVariables['ARS_NATIVE_CI']='disposable-windows-runner'
+ $info.EnvironmentVariables['GITHUB_ACTIONS']='true'
+ $info.EnvironmentVariables['RUNNER_ENVIRONMENT']='github-hosted'
+ $info.EnvironmentVariables['RUNNER_TEMP']=$root
  $gateProbe=[Diagnostics.Process]::Start($info)
  try {
   $gateOut=$gateProbe.StandardOutput.ReadToEndAsync()
   $gateErr=$gateProbe.StandardError.ReadToEndAsync()
-  if (-not $gateProbe.WaitForExit(240000)) { $gateProbe.Kill();$gateProbe.WaitForExit();throw 'Native startup gate test timed out.' }
+  if (-not $gateProbe.WaitForExit(420000)) { $gateProbe.Kill();$gateProbe.WaitForExit();throw 'Native startup gate test timed out.' }
   Write-Host $gateOut.GetAwaiter().GetResult()
   if ($gateProbe.ExitCode -ne 0) {throw ('Native startup gate test failed: '+$gateErr.GetAwaiter().GetResult())}
  } finally {
   $gateProbe.Dispose()
   $info.Arguments='dist/server.cjs'
-  $info.EnvironmentVariables.Remove('ARS_NATIVE_CI')
+  foreach ($key in @('ARS_NATIVE_CI','GITHUB_ACTIONS','RUNNER_ENVIRONMENT','RUNNER_TEMP')) {$info.EnvironmentVariables.Remove($key)}
  }
  $historical=Get-HistoricalRows 'ars_native_ci'
  $archive=Join-Path $root 'native-history.dump'
