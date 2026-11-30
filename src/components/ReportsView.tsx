@@ -32,18 +32,29 @@ export default function ReportsView({ customerCreditPayments, transactions, prod
   const [activeTab, setActiveTab] = useState<'sales' | 'products' | 'expenses' | 'collections'>('sales');
   const [summaryOpen,setSummaryOpen]=useState(true);
   const [visibleRows, setVisibleRows] = useState(20);
+  const [customerId,setCustomerId]=useState('');
+  const customerOptions=useMemo(()=>{
+    const options=new Map<string,string>();
+    for(const record of [...transactions,...customerCreditPayments]){
+      if(record.shopId===taxConfig.activeShopId&&record.customerId)options.set(record.customerId,record.customerName||record.customerId);
+    }
+    return [...options.entries()].sort((a,b)=>a[1].localeCompare(b[1]));
+  },[transactions,customerCreditPayments,taxConfig.activeShopId]);
+  const selectedCustomer=activeTab==='expenses'?'':customerId;
+  const customerName=customerOptions.find(([id])=>id===selectedCustomer)?.[1]||'';
+
 
   const productCostMap = useMemo(() => new Map(products.map((p) => [p.id, p.costPrice])), [products]);
 
   const filteredTx = useMemo(() => {
-    return transactions.filter(t => inReportPeriod(t.date, fromDate, toDate));
-  }, [transactions, fromDate, toDate]);
+    return transactions.filter(t => inReportPeriod(t.date, fromDate, toDate)&&(!selectedCustomer||t.customerId===selectedCustomer)&&t.shopId===taxConfig.activeShopId);
+  }, [transactions, fromDate, toDate,selectedCustomer,taxConfig.activeShopId]);
 
   const filteredExpenses = useMemo(() => {
     return manualExpenses.filter((e) => inReportPeriod(e.date, fromDate, toDate));
   }, [manualExpenses, fromDate, toDate]);
 
-  const collections=customerCreditPayments.filter(p=>inReportPeriod(p.date,fromDate,toDate)).sort((a,b)=>reportDay(b.date).localeCompare(reportDay(a.date)));
+  const collections=customerCreditPayments.filter(p=>inReportPeriod(p.date,fromDate,toDate)&&(!selectedCustomer||p.customerId===selectedCustomer)&&p.shopId===taxConfig.activeShopId).sort((a,b)=>reportDay(b.date).localeCompare(reportDay(a.date)));
   const collectionTotal=collections.reduce((s,p)=>s+Number(p.amount),0);
   const collectionMethods=Array.from(collections.reduce((map,p)=>map.set(p.paymentMethod,(map.get(p.paymentMethod)||0)+Number(p.amount)),new Map<string,number>()).entries());
   const calcProfit = (tx: SalesTransaction) => saleProfit(tx, productCostMap);
@@ -84,7 +95,7 @@ export default function ReportsView({ customerCreditPayments, transactions, prod
   }, [filteredTx]);
 
   const buildReport = (): BusinessReport => {
-    const base = {filename:'ars-'+activeTab+'-'+fromDate+'-to-'+toDate,period:fromDate+' to '+toDate};
+    const base = {filename:'ars-'+activeTab+'-'+fromDate+'-to-'+toDate,period:fromDate+' to '+toDate+(selectedCustomer?' | Customer: '+(customerName||selectedCustomer):' | All customers')};
     if(activeTab==='collections')return {...base,title:'Customer payment collections',headers:['Date','Receipt reference','Customer','Invoice','Method','Recorded by','Amount (LKR)'],rows:collections.map(p=>[reportDay(p.date),p.id,p.customerName,p.receiptSnapshot?.invoiceNumber||p.invoiceId||'Account payment',p.paymentMethod,p.createdBy||'Not recorded',p.amount]),moneyColumns:[6],summary:[{label:'Credit collections (LKR)',value:collectionTotal},{label:'Payment records',value:collections.length}]};
     if(activeTab==='sales') return {...base,title:'Sales performance report',headers:['Invoice','Date','Customer','Sales Representative','Items','Subtotal (LKR)','Tax (LKR)','Discount (LKR)','Total (LKR)','Profit (LKR)','Payment','Status'],rows:filteredTx.map(t=>[t.invoiceNumber,reportDay(t.date),t.customerName,t.salesRepName||'Not recorded',t.items.length,t.subtotal,t.tax,t.discountAmount,t.total,calcProfit(t),t.paymentMethod,t.status||'Completed']),moneyColumns:[5,6,7,8,9],summary:[{label:'Revenue (LKR, excluding refunds)',value:totalRevenue},{label:'Gross profit (LKR)',value:totalProfit},{label:'Refunded invoices',value:refundCount},{label:'Invoices in report',value:filteredTx.length}]};
     if(activeTab==='products')return {...base,title:'Product performance report',headers:['Product','U/M','Qty Sold','Base Qty','Revenue (LKR)','Profit (LKR)'],rows:productSales.map(p=>[p.name,p.unit,p.qty,p.factor===null?'Not recorded':p.qty*p.factor,p.revenue,p.profit]),moneyColumns:[4,5],summary:[{label:'Product / unit groups',value:productSales.length},{label:'Product revenue before invoice discounts (LKR)',value:productSales.reduce((s,p)=>s+p.revenue,0)}]};
@@ -114,10 +125,12 @@ export default function ReportsView({ customerCreditPayments, transactions, prod
             <span className="text-slate-400 text-xs">–</span>
             <input type="date" value={toDate} onChange={(e) => {setToDate(e.target.value);setVisibleRows(20);}} className="text-xs text-slate-700 outline-none bg-transparent" />
           </div>
+          {activeTab!=='expenses'&&<label className="flex items-center gap-2 text-xs font-semibold text-slate-600">Customer<select aria-label="Filter reports by customer" value={customerId} onChange={e=>{setCustomerId(e.target.value);setVisibleRows(20);}} className="max-w-[240px] rounded-lg border border-slate-300 bg-white px-2 py-2"><option value="">All customers</option>{customerOptions.map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>}
           <ReportExportMenu report={buildReport} settings={taxConfig}/>
         </div>
       </div>
 
+      {selectedCustomer&&<p className="text-xs text-slate-600">Customer-filtered sales and collections. Branch-wide expenses and net profit are excluded because they are not allocated to individual customers.</p>}
       {/* KPI summary row */}
       <button type="button" aria-expanded={summaryOpen} onClick={()=>setSummaryOpen(v=>!v)} className="text-xs font-semibold text-indigo-700">{summaryOpen?"Hide financial summary":"Show financial summary"}</button>
       <div className={summaryOpen?"grid grid-cols-2 md:grid-cols-5 gap-2":"hidden"}>
@@ -127,7 +140,7 @@ export default function ReportsView({ customerCreditPayments, transactions, prod
           { label: 'Total Expenses', value: `${currencySymbol}${totalExpenses.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, color: 'text-amber-600', bg: 'bg-amber-50' },
           { label: 'Net Profit', value: `${netProfit >= 0 ? '+' : ''}${currencySymbol}${netProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, color: netProfit >= 0 ? 'text-emerald-700' : 'text-rose-600', bg: netProfit >= 0 ? 'bg-emerald-50' : 'bg-rose-50' },
           { label: 'Transactions', value: `${filteredTx.length} (${refundCount} refunded)`, color: 'text-slate-700', bg: 'bg-slate-50' },
-        ].map((kpi) => (
+        ].filter(kpi=>!selectedCustomer||!['Total Expenses','Net Profit'].includes(kpi.label)).map((kpi) => (
           <div key={kpi.label} className={`${kpi.bg} border border-slate-100 rounded-xl p-3`}>
             <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">{kpi.label}</p>
             <p className={`text-base font-bold ${kpi.color} mt-1 leading-tight`}>{kpi.value}</p>
