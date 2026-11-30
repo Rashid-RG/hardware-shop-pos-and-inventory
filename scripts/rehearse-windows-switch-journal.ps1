@@ -25,7 +25,7 @@ function Record-Phase([string]$Next) {
  if (-not $allowed.ContainsKey($script:phase) -or $Next -cnotin $allowed[$script:phase]) { throw 'Invalid rehearsal transition.' }
  if ($script:sequence -gt 0 -and (Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash -cne $script:lastDigest) { throw 'Journal changed.' }
  $number=$script:sequence+1
- $record=[ordered]@{schema=1;switchId=$id;previousDigest=$old;candidateDigest=$new;phase=$Next;sequence=$number;previousJournalDigest=$script:lastDigest;activationAllowed=$false}
+ $record=[ordered]@{schema=1;switchId=$id;previousDigest=$old;candidateDigest=$new;phase=$Next;sequence=$number;previousJournalDigest=$script:lastDigest;selectionDigest=$selectionDigest;activationAllowed=$false}
  $pending=Join-Path $root ('runtime-switch-pending-'+[guid]::NewGuid().ToString('N')+'.json')
  Write-New $pending $record
  if ($number -eq 1) {[IO.File]::Move($pending,$journal)}
@@ -43,7 +43,7 @@ function Select-Pointer([string]$Expected,[string]$Next,[string]$Retained) {
  $current=Get-Content -LiteralPath $pointer -Raw | ConvertFrom-Json
  if ($current.digest -cne $Expected -or $current.switchId -cne $id) {throw 'Unexpected pointer.'}
  $pending=Join-Path $root ('runtime-switch-pending-'+[guid]::NewGuid().ToString('N')+'.json')
- Write-New $pending ([ordered]@{schema=1;switchId=$id;digest=$Next;activationAllowed=$false})
+ Write-New $pending ([ordered]@{schema=1;switchId=$id;digest=$Next;selectionDigest=$selectionDigest;activationAllowed=$false})
  [IO.File]::Replace($pending,$pointer,(Join-Path $root $Retained))
 }
 # Fixture-only continuation: reconstruct coordinator state from persisted
@@ -102,7 +102,12 @@ try {
   $marker=Join-Path $control 'repair-interrupted.json'
   $markerDigest=(Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash
  }
- Write-New $pointer ([ordered]@{schema=1;switchId=$id;digest=$old;activationAllowed=$false})
+ # Exact receipt used by the native journal, representing the protected
+ # release-selection record that an installed coordinator will consume.
+ $selectionPath=Join-Path $root 'release-selection.json'
+ Write-New $selectionPath ([ordered]@{schema=1;kind='windows-protected-release-selection';switchId=$id;selection=@{previousBuildDigest=$old;candidateDigest=$new;selectionVerified=$true};activationAllowed=$false;startupAllowed=$false;rollbackAllowed=$false;continuousExclusionVerified=$false})
+ $selectionDigest=(Get-FileHash -LiteralPath $selectionPath -Algorithm SHA256).Hash
+ Write-New $pointer ([ordered]@{schema=1;switchId=$id;digest=$old;selectionDigest=$selectionDigest;activationAllowed=$false})
  Record-Phase 'prepared'
  if ($RepairFixture) {
   $review=Read-ArsRepairInterruptionReview $state
@@ -240,6 +245,14 @@ try {
   [IO.File]::Delete($trustPath)
   Remove-Item -LiteralPath $toolRoot -Recurse -Force
  }
+ # The native pointer chain must remain bound to exact receipt bytes.
+ $selectionBytes=[IO.File]::ReadAllBytes($selectionPath)
+ try {
+  [IO.File]::AppendAllText($selectionPath,' ')
+  $invalid=Get-ArsSwitchInspection $root
+  if ($invalid.state -cne 'unreadable-or-invalid' -or $invalid.startupAllowed -ne $false) {throw 'Changed release selection accepted.'}
+ } finally {[IO.File]::WriteAllBytes($selectionPath,$selectionBytes)}
+ if ((Get-ArsSwitchInspection $root).historyVerified -ne $true) {throw 'Restored release selection rejected.'}
  $historyVerified=$true
  for ($n=2;$n -le $script:sequence;$n++) {
   $before=Join-Path $root ('journal-history-{0:D4}.json' -f ($n-1))
