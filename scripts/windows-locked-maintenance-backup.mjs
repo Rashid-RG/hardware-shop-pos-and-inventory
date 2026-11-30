@@ -7,6 +7,7 @@ import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs'
 import {resolveWindowsMaintenanceDatabase} from './windows-maintenance-database-config.mjs';
 import {runVerifiedInstalledWindowsBackup} from './windows-verified-installed-backup.mjs';
 import dotenv from 'dotenv';
+import {readFinalBackupBinding} from './windows-final-backup-binding.mjs';
 import {readFileSync,realpathSync,openSync,writeFileSync,fsyncSync,closeSync,lstatSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {fingerprintPublicTables,assertFingerprintMatch} from './uninstall-table-fingerprints.mjs';
@@ -16,7 +17,7 @@ const root=realpathSync(fileURLToPath(new URL('../',import.meta.url)));
 async function main(){
  const uninstall=process.argv[3]==='--uninstall-manifest';
  const bound=process.argv[3]==='--expected-cluster';
- if(process.platform!=='win32'||process.argv.length!==(uninstall?4:bound?7:3)||process.env.ARS_RUNTIME_ROOT!==undefined) throw Error('Unsupported maintenance runtime.');
+ if(process.platform!=='win32'||process.argv.length!==(uninstall?4:bound?9:3)||process.env.ARS_RUNTIME_ROOT!==undefined) throw Error('Unsupported maintenance runtime.');
  const destination=realpathSync(process.argv[2]);
  const evidence=()=>{
   if(!process.env.LOCALAPPDATA)throw Error('Local application state unavailable.');
@@ -35,7 +36,15 @@ async function main(){
   return {uninstallId:a.uninstallId,holdDigest:h.digest,shutdownDigest:p.digest};
  };
  const shutdown=uninstall?evidence():null;
- const config=resolveWindowsMaintenanceDatabase(dotenv.parse(readFileSync(join(root,'.env.local'))));
+ const finalBinding=()=>{
+  if(!process.env.LOCALAPPDATA)throw Error('Local application state unavailable.');
+  const state=join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor');
+  const dest=join(state,'update-recovery');
+  if(resolve(destination,'..').toLowerCase()!==dest.toLowerCase()||!/^\.pending-final-[a-f0-9]{32}$/.test(basename(destination)))throw Error('Invalid final backup destination.');
+  return readFinalBackupBinding(root,join(state,'desktop-control'),process.argv[7],process.argv[8]);
+ };
+ const initial=bound?finalBinding():null;
+ const config=resolveWindowsMaintenanceDatabase(dotenv.parse(initial?initial.configRaw:readFileSync(join(root,'.env.local'))));
  const expected=bound?normalizeMaintenanceClusterIdentity({database:process.argv[4],system_identifier:process.argv[5],database_oid:process.argv[6]},config.database):null;
  const client=new pg.Client(config.connection);
  const interrupted=new AbortController();
@@ -47,6 +56,7 @@ async function main(){
    const assertActive=async()=>{
     if(signal.aborted)throw Error('Maintenance backup interrupted.');
     await fence.assertActive();
+    if(bound)finalBinding();
     if(signal.aborted)throw Error('Maintenance backup interrupted.');
    };
    const scope=Object.freeze({owner:fence.owner,signal,assertActive});
@@ -58,6 +68,13 @@ async function main(){
    const result=await runVerifiedInstalledWindowsBackup(client,scope,{root,destination});
    await assertActive();
    if(expected)assertMaintenanceClusterMatch(expected,await readProtectedMaintenanceClusterIdentity(client,scope));
+   if(bound){
+    const binding=finalBinding();
+    const receipt={schema:1,kind:'windows-protected-final-backup',maintenanceDigest:binding.maintenanceDigest,configDigest:binding.configDigest,database:expected.database,systemIdentifier:expected.systemIdentifier,databaseOid:expected.databaseOid,archive:basename(result.archive),archiveSha256:result.sha256,createdAt:new Date().toISOString(),locksObserved:true,activationAllowed:false,continuousExclusionVerified:false};
+    await assertActive();
+    const fd=openSync(join(destination,'protected-final-backup.json'),'wx',0o600);
+    try{writeFileSync(fd,JSON.stringify(receipt)+'\n');fsyncSync(fd);}finally{closeSync(fd);}
+   }
    if(uninstall){
     assertFingerprintMatch(before,await fingerprintPublicTables(client));
     if(JSON.stringify(evidence())!==JSON.stringify(shutdown))throw Error('Shutdown evidence changed during protected backup.');
