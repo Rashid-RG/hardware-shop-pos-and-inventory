@@ -1,0 +1,51 @@
+// Real server handoff in the disposable native Windows CI environment only.
+// Ordinary maintenance-marker checks remain mandatory. Not a production bypass.
+import type { Client } from 'pg';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+type Owner={pid:number;started:string};
+export function nativeHandoffRequested(){
+ return process.env.ARS_CI_PROTECTED_STARTUP==='1';
+}
+function assertFixture(){
+ if(process.platform!=='win32'||process.env.ARS_NATIVE_CI!=='disposable-windows-runner'||process.env.DATABASE_URL!=='postgresql://restore_admin@127.0.0.1:55433/ars_native_ci'||process.env.PORT!=='30123'||process.env.ARS_LISTEN_HOST!=='127.0.0.1'||typeof process.send!=='function'||!process.connected)throw Error('Disposable native startup handoff required.');
+}
+export async function assertNativeCoordinatorGate(client:Client,owner:Owner){
+ const result=await client.query<{owned:boolean}>(
+  "SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE l.locktype='advisory' AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND l.classid=1642958133 AND l.objid=2 AND l.objsubid=2 AND l.mode='ExclusiveLock' AND l.granted AND l.pid=$1::integer AND a.backend_start=$2::timestamptz AND a.datname=current_database()) AS owned",
+  [owner.pid,owner.started]);
+ if(result.rows[0]?.owned!==true||!process.connected)throw Error('Native coordinator gate unavailable.');
+}
+export async function receiveNativeStartupHandoff(client:Client,version:string):Promise<Owner>{
+ assertFixture();
+ // Only the private parent IPC channel can supply a challenge or acceptance.
+ const digest=createHash('sha256').update(readFileSync(process.argv[1])).digest('hex');
+ return new Promise((resolve,reject)=>{
+  let token:string|undefined,owner:Owner|undefined,phase='challenge',settled=false;
+  const finish=(error?:unknown)=>{
+   if(settled)return;settled=true;clearTimeout(timer);
+   process.off('message',receive);process.off('disconnect',disconnect);
+   if(error||!owner)reject(error||Error('Missing native coordinator.'));else resolve(owner);
+  };
+  const disconnect=()=>finish(Error('Native coordinator disconnected.'));
+  const timer=setTimeout(()=>finish(Error('Native startup handoff timed out.')),15000);
+  const receive=async(raw:unknown)=>{
+   try{
+    const m=raw as {schema?:number;type?:string;token?:string;pid?:number;version?:string;digest?:string;owner?:Owner};
+    if(m?.schema!==1)throw Error('Invalid native handoff message.');
+    if(phase==='challenge'&&m.type==='challenge'){
+     if(typeof m.token!=='string'||!/^[a-f0-9]{64}$/.test(m.token)||m.pid!==process.pid||m.version!==version||m.digest!==digest)throw Error('Native release challenge mismatch.');
+     token=m.token;phase='accepted';
+     process.send!({schema:1,type:'proof',token,pid:process.pid,version,digest},error=>{if(error)finish(error);});
+    }else if(phase==='accepted'&&m.type==='accepted'&&m.token===token){
+     phase='verifying';
+     if(!Number.isSafeInteger(m.owner?.pid)||m.owner!.pid<1||typeof m.owner?.started!=='string'||!m.owner.started||m.owner.started.length>128)throw Error('Invalid coordinator owner.');
+     owner=Object.freeze({...m.owner!});
+     await assertNativeCoordinatorGate(client,owner);
+     finish();
+    }else throw Error('Unexpected native handoff phase.');
+   }catch(error){finish(error);}
+  };
+  process.on('message',receive);process.once('disconnect',disconnect);
+ });
+}
