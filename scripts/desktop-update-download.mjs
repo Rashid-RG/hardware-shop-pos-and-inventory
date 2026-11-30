@@ -138,6 +138,8 @@ export function createDesktopDownload({state,project=process.cwd(),platform,curr
    }catch{status={...status,phase:'backup-failed'};}})().finally(()=>{active=null;});return true;
   },
   cancel(){if(!controller||!['checking-signature','downloading'].includes(status.phase))return false;controller.abort();return true;},
+  // Wait for the current operation without cancelling it or closing the service.
+  async waitForIdle(){await active;},
   async stop(){stopped=true;controller?.abort();await active;}
  };
 }

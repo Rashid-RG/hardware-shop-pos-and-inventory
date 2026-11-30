@@ -92,3 +92,28 @@ test('late progress cannot overwrite verified release or restart stopped coordin
   assert.equal(updater.prepare('1.1.0'),false);
  }finally{await updater.stop();await rm(state,{recursive:true,force:true});}
 });
+
+test('idle wait does not cancel active download and shutdown rejects further operations',async()=>{
+ const state=await mkdtemp(join(tmpdir(),'ars-idle-wait-'));
+ let finish,entered=false;
+ const gate=new Promise(resolve=>{finish=resolve;});
+ const updater=createDesktopDownload({state,platform:'windows',currentVersion:'1.0.0',
+  configReader:async()=>({feed:'fixture',trust:'fixture'}),
+  download:async({expectedVersion,signal})=>{entered=true;await gate;assert.equal(signal.aborted,false);return {available:true,version:expectedVersion};},
+  stage:async()=>({phase:'source-staged'})});
+ try{
+  assert.equal(updater.start('1.1.0'),true);
+  let settled=false;
+  const waiting=updater.waitForIdle().then(()=>{settled=true;});
+  for(let n=0;n<200&&!entered;n++)await delay(5);
+  assert.equal(entered,true);assert.equal(settled,false);
+  assert.equal(updater.start('1.2.0'),false);
+  finish();await waiting;
+  assert.equal(updater.status().phase,'verified');
+  assert.equal(updater.prepare('1.1.0'),true);await updater.waitForIdle();
+  assert.equal(updater.status().phase,'source-staged');
+  await updater.stop();
+  assert.equal(updater.prepareBuild('1.1.0'),false);
+  assert.equal(updater.start('1.2.0'),false);
+ }finally{finish();await updater.stop();await rm(state,{recursive:true,force:true});}
+});
