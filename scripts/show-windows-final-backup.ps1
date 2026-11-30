@@ -75,11 +75,11 @@ $start.Add_Click({
   $psi.RedirectStandardOutput=$true
   $psi.RedirectStandardError=$true
   $job.version=$version
+  $job.watch=[Diagnostics.Stopwatch]::StartNew()
   $job.process=[Diagnostics.Process]::Start($psi)
   $job.running=$true
   $job.stdout=$job.process.StandardOutput.ReadToEndAsync()
   $job.stderr=$job.process.StandardError.ReadToEndAsync()
-  $job.watch=[Diagnostics.Stopwatch]::StartNew()
   $versions.Enabled=$false
   $start.Enabled=$false
   $close.Enabled=$false
@@ -91,6 +91,7 @@ $start.Add_Click({
   if ($job.running) {
    $status.Text='Backup process started but monitoring is unavailable. Keep maintenance active and contact RS Nextward.'
    $versions.Enabled=$false;$start.Enabled=$false;$close.Enabled=$false
+   $timer.Start()
   } else {
    $status.Text='Backup could not start. Maintenance remains active.'
    $status.ForeColor=[Drawing.Color]::DarkRed
@@ -100,9 +101,10 @@ $start.Add_Click({
 $timer.Add_Tick({
  if (-not $job.running) {return}
  $elapsed.Text=('Elapsed: '+$job.watch.Elapsed.ToString('hh\:mm\:ss'))
- if (-not $job.process.HasExited -or -not $job.stdout.IsCompleted -or -not $job.stderr.IsCompleted) {return}
+ if (-not $job.process.HasExited -or ($job.stdout -and -not $job.stdout.IsCompleted) -or ($job.stderr -and -not $job.stderr.IsCompleted)) {return}
  $timer.Stop()
  try {
+  if (-not $job.stdout -or -not $job.stderr) {throw 'Backup monitoring was incomplete.'}
   $out=$job.stdout.GetAwaiter().GetResult()
   $null=$job.stderr.GetAwaiter().GetResult()
   if ($job.process.ExitCode -ne 0) {throw 'Backup worker failed.'}
