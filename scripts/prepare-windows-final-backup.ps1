@@ -1,5 +1,5 @@
 # Retain a maintenance-gated snapshot. Never authorize release activation.
-param([Parameter(Mandatory=$true)][string]$Version)
+param([Parameter(Mandatory=$true)][string]$Version,[string]$Confirmation)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'windows-prepared-fingerprint.ps1')
 . (Join-Path $PSScriptRoot 'windows-docker-cluster-identity.ps1')
@@ -52,7 +52,8 @@ try {
   $envPath=Join-Path $root '.env.local'
   Assert-ArsAdapterPlainPath $envPath
   $envHash=(Get-FileHash -LiteralPath $envPath -Algorithm SHA256).Hash
-  if ((Read-Host 'Type FINAL BACKUP after confirming no other database clients are writing') -cne 'FINAL BACKUP') { return }
+  if (-not $Confirmation) {$Confirmation=Read-Host 'Type FINAL BACKUP after confirming no other database clients are writing'}
+  if ($Confirmation -cne 'FINAL BACKUP') {throw 'Explicit final backup approval required.'}
   $recovery=Join-Path $state 'update-recovery'
   New-Item -ItemType Directory -Path $recovery -Force | Out-Null
   Assert-ArsAdapterPlainPath $recovery
@@ -87,6 +88,7 @@ try {
   $meta=[ordered]@{schema=1;protectedReceiptSha256=$receiptHash;version=$Version;previousProject=$root;preparedDigest=$fingerprint.digest;archive=[IO.Path]::GetFileName($archive);archiveSha256=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash;createdAt=[DateTime]::UtcNow.ToString('o');maintenanceDigest=$maintenanceDigest;database=$databaseBefore.database;systemIdentifier=$databaseBefore.systemIdentifier;databaseOid=$databaseBefore.databaseOid;managedShutdownVerified=$true;externalWritersExcluded=$false;applicationWriterLeaseDuringArchive=$true;publicTableLocksDuringArchive=$true;databaseActivityChecksPassed=$true;quiesced=$false;activationApproved=$false;restoreTestPassed=$false;note='Managed launcher shutdown verified. Application advisory lease and public table SHARE locks held during archive creation; not continuous writer exclusion across activation. Restore and compatibility evidence required.'}
   $meta | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $pending 'recovery.json') -Encoding UTF8
   [IO.Directory]::Move($pending,$target)
+  Write-Output ('ARS_FINAL_RECOVERY='+[IO.Path]::GetFileName($target))
   Write-Host "Retained maintenance backup: $target"
   Write-Host 'Maintenance remains active. No release activation approved.'
 } finally {
