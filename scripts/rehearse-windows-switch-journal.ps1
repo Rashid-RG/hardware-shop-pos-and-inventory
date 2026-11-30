@@ -1,7 +1,7 @@
 # Disposable persistent switch journal rehearsal. No installation or database access.
 param([switch]$Rollback,[switch]$RepairFixture,[switch]$HttpReadiness,[switch]$FailedRollback,[switch]$CandidateExited)
 $ErrorActionPreference='Stop'
-. (Join-Path $PSScriptRoot 'windows-switch-inspection.ps1')
+. (Join-Path $PSScriptRoot 'windows-atomic-switch.ps1')
 . (Join-Path $PSScriptRoot 'windows-repair-interruption.ps1')
 . (Join-Path $PSScriptRoot 'windows-prepared-fingerprint.ps1')
 $root=Join-Path ([IO.Path]::GetTempPath()) ('ars-switch-journal-'+[guid]::NewGuid().ToString('N'))
@@ -21,30 +21,15 @@ function Write-New([string]$Path,$Value) {
  try {$file.Write($bytes,0,$bytes.Length);$file.Flush($true)} finally {$file.Dispose()}
 }
 function Record-Phase([string]$Next) {
- $allowed=@{''=@('prepared');prepared=@('switched');switched=@('completed','rollback-required');'rollback-required'=@('rolled-back','manual-recovery-required')}
- if (-not $allowed.ContainsKey($script:phase) -or $Next -cnotin $allowed[$script:phase]) { throw 'Invalid rehearsal transition.' }
- if ($script:sequence -gt 0 -and (Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash -cne $script:lastDigest) { throw 'Journal changed.' }
- $number=$script:sequence+1
- $record=[ordered]@{schema=1;switchId=$id;previousDigest=$old;candidateDigest=$new;phase=$Next;sequence=$number;previousJournalDigest=$script:lastDigest;selectionDigest=$selectionDigest;activationAllowed=$false}
- $pending=Join-Path $root ('runtime-switch-pending-'+[guid]::NewGuid().ToString('N')+'.json')
- Write-New $pending $record
- if ($number -eq 1) {[IO.File]::Move($pending,$journal)}
- else {
-  $history=Join-Path $root ('journal-history-{0:D4}.json' -f $script:sequence)
-  if (Test-Path -LiteralPath $history) {throw 'History already exists.'}
-  [IO.File]::Replace($pending,$journal,$history)
-  if ((Get-FileHash -LiteralPath $history -Algorithm SHA256).Hash -cne $script:lastDigest) {throw 'Previous record mismatch.'}
- }
- $script:lastDigest=(Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash
- $script:sequence=$number
- $script:phase=$Next
+ $result=Add-ArsAtomicSwitchPhase $root $id $old $new $selectionDigest $script:phase $script:sequence $script:lastDigest $Next
+ $script:phase=$result.phase
+ $script:sequence=$result.sequence
+ $script:lastDigest=$result.digest
 }
 function Select-Pointer([string]$Expected,[string]$Next,[string]$Retained) {
- $current=Get-Content -LiteralPath $pointer -Raw | ConvertFrom-Json
- if ($current.digest -cne $Expected -or $current.switchId -cne $id) {throw 'Unexpected pointer.'}
- $pending=Join-Path $root ('runtime-switch-pending-'+[guid]::NewGuid().ToString('N')+'.json')
- Write-New $pending ([ordered]@{schema=1;switchId=$id;digest=$Next;selectionDigest=$selectionDigest;activationAllowed=$false})
- [IO.File]::Replace($pending,$pointer,(Join-Path $root $Retained))
+ $required=if ($script:phase -ceq 'prepared') {'runtime-previous.json'} else {'runtime-failed-candidate.json'}
+ if ($Retained -cne $required) {throw 'Unexpected retained pointer name.'}
+ Set-ArsAtomicSwitchPointer $root $Expected $Next $script:lastDigest
 }
 # Fixture-only continuation: reconstruct coordinator state from persisted
 # evidence instead of trusting the in-memory phase before interruption.
