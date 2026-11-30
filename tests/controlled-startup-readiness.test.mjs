@@ -181,7 +181,7 @@ test('native protected candidate is readiness-only and never starts scheduled bu
  assert.match(handoff,/catch\{process.exit\(1\);\}/);
  assert.match(handoff,/watchdog.unref\(\)/);
  const native=readFileSync(new URL('../scripts/windows-native-startup-gate-probe.mjs',import.meta.url),'utf8');
- assert.match(native,/for\(const failure of \['ipc-disconnect','database-gate-loss'\]\)/);
+ assert.match(native,/for\(const failure of \['ipc-disconnect','database-gate-loss','candidate-readiness-mismatch'\]\)/);
  assert.match(native,/assert.equal\(response.status,503\)/);
  assert.match(native,/Coordinator reacquires transaction fence/);
 });
