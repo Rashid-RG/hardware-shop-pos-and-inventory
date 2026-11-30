@@ -751,15 +751,15 @@ export default function App() {
 
   const [recoveryForm, setRecoveryForm] = useState({username:'',smtpKey:'',sender:'',currentPassword:''});
   const [recoveryPanel, setRecoveryPanel] = useState(false);
-  const [recoveryBusy, setRecoveryBusy] = useState(false);
-  const [recoveryMessage, setRecoveryMessage] = useState('');
+  const [smtpConfigBusy, setSmtpConfigBusy] = useState(false);
+  const [smtpConfigMessage, setSmtpConfigMessage] = useState('');
   const [recoveryConfigured, setRecoveryConfigured] = useState(false);
   const [recoveryLocalConfigured, setRecoveryLocalConfigured] = useState(false);
   const [recoveryRotate, setRecoveryRotate] = useState(false);
   const openRecoveryPanel = async () => {
     setRecoveryRotate(false);
     setRecoveryForm({username:'',smtpKey:'',sender:'',currentPassword:''});
-    setRecoveryMessage('');
+    setSmtpConfigMessage('');
     try {
       const response=await apiRequest('/api/admin/email-recovery');
       const data=await response.json();
@@ -770,8 +770,8 @@ export default function App() {
     } catch (error:any) { setProfileError(error.message); }
   };
   const saveRecoveryConfig = async () => {
-    if (recoveryBusy || Object.values(recoveryForm).some(v=>!v)) return;
-    setRecoveryBusy(true); setRecoveryMessage('');
+    if (smtpConfigBusy || Object.values(recoveryForm).some(v=>!v)) return;
+    setSmtpConfigBusy(true); setSmtpConfigMessage('');
     try {
       const response=await apiRequest('/api/admin/email-recovery',{method:'POST',body:JSON.stringify({...recoveryForm,rotate:recoveryRotate})});
       const data=await response.json();
@@ -779,10 +779,10 @@ export default function App() {
       setRecoveryConfigured(true);
       setRecoveryLocalConfigured(true);
       setRecoveryRotate(false);
-      setRecoveryMessage(data.message);
+      setSmtpConfigMessage(data.message);
       setRecoveryForm({username:'',smtpKey:'',sender:'',currentPassword:''});
-    } catch(error:any) { setRecoveryMessage(error.message); }
-    finally { setRecoveryBusy(false); }
+    } catch(error:any) { setSmtpConfigMessage(error.message); }
+    finally { setSmtpConfigBusy(false); }
   };
   const openProfileModal = () => {
     if (!authUser) {
@@ -1589,15 +1589,15 @@ export default function App() {
                   <p className="text-xs text-slate-300">Brevo SMTP · STARTTLS · Port 587</p>
                   {recoveryConfigured && !recoveryRotate ? <div className="space-y-2">
                     <p className="text-xs text-emerald-400">Email recovery is configured. Existing settings are protected.</p>
-                    {recoveryLocalConfigured ? <button type="button" disabled={recoveryBusy} onClick={()=>{setRecoveryRotate(true);setRecoveryMessage('');setRecoveryForm({username:'',smtpKey:'',sender:'',currentPassword:''});}} className="rounded-lg border border-slate-500 px-3 py-2 text-xs font-semibold text-slate-100">Replace SMTP credentials</button> : <p className="text-xs text-slate-300">Email recovery is managed by your system administrator.</p>}
+                    {recoveryLocalConfigured ? <button type="button" disabled={smtpConfigBusy} onClick={()=>{setRecoveryRotate(true);setSmtpConfigMessage('');setRecoveryForm({username:'',smtpKey:'',sender:'',currentPassword:''});}} className="rounded-lg border border-slate-500 px-3 py-2 text-xs font-semibold text-slate-100">Replace SMTP credentials</button> : <p className="text-xs text-slate-300">Email recovery is managed by your system administrator.</p>}
                   </div> : <>
                     {recoveryRotate && <p className="text-xs text-amber-300">Your previous settings remain active until the replacement passes the email test. Existing recovery codes will no longer work after replacement.</p>}
                     {([{key:'username',label:'SMTP username',type:'text'},{key:'smtpKey',label:'SMTP key',type:'password'},{key:'sender',label:'Verified sender email',type:'email'},{key:'currentPassword',label:'Current administrator password',type:'password'}] as const).map(field => <label key={field.key} className="block text-xs text-slate-300">{field.label}<input type={field.type} autoComplete="off" value={recoveryForm[field.key]} onChange={e=>setRecoveryForm(v=>({...v,[field.key]:e.target.value}))} className="mt-1 block w-full rounded-lg border border-slate-600 bg-slate-900 p-2 text-white" /></label>)}
-                    <button type="button" disabled={recoveryBusy || Object.values(recoveryForm).some(v=>!v)} onClick={saveRecoveryConfig} className="rounded-lg bg-amber-400 px-3 py-2 text-xs font-bold text-slate-900 disabled:opacity-50">{recoveryBusy?'Testing connection…':recoveryRotate?'Test email and replace credentials':'Test email and enable recovery'}</button>
-                    {recoveryRotate && <button type="button" disabled={recoveryBusy} onClick={()=>{setRecoveryRotate(false);setRecoveryMessage('');setRecoveryForm({username:'',smtpKey:'',sender:'',currentPassword:''});}} className="block text-xs text-slate-300">Cancel replacement</button>}
+                    <button type="button" disabled={smtpConfigBusy || Object.values(recoveryForm).some(v=>!v)} onClick={saveRecoveryConfig} className="rounded-lg bg-amber-400 px-3 py-2 text-xs font-bold text-slate-900 disabled:opacity-50">{smtpConfigBusy?'Testing connection…':recoveryRotate?'Test email and replace credentials':'Test email and enable recovery'}</button>
+                    {recoveryRotate && <button type="button" disabled={smtpConfigBusy} onClick={()=>{setRecoveryRotate(false);setSmtpConfigMessage('');setRecoveryForm({username:'',smtpKey:'',sender:'',currentPassword:''});}} className="block text-xs text-slate-300">Cancel replacement</button>}
                   </>}
-                  {recoveryMessage && <p role="status" className="text-xs text-slate-200">{recoveryMessage}</p>}
-                  <button type="button" disabled={recoveryBusy} onClick={()=>{setRecoveryPanel(false);setRecoveryForm({username:'',smtpKey:'',sender:'',currentPassword:''});}} className="block text-xs text-slate-300">Close recovery settings</button>
+                  {smtpConfigMessage && <p role="status" className="text-xs text-slate-200">{smtpConfigMessage}</p>}
+                  <button type="button" disabled={smtpConfigBusy} onClick={()=>{setRecoveryPanel(false);setRecoveryForm({username:'',smtpKey:'',sender:'',currentPassword:''});}} className="block text-xs text-slate-300">Close recovery settings</button>
                 </div>}
               </div>}
               {profileError && <p className="text-xs text-rose-400">{profileError}</p>}
@@ -1613,7 +1613,7 @@ export default function App() {
                 </button>
                 <button
                   type="submit"
-                  disabled={isSavingProfile || recoveryBusy}
+                  disabled={isSavingProfile || smtpConfigBusy}
                   className="rounded-lg bg-amber-500 px-3 py-2 text-xs font-semibold text-slate-900 hover:bg-amber-400 disabled:opacity-60"
                 >
                   {isSavingProfile ? 'Saving...' : 'Save Profile'}
