@@ -21,3 +21,16 @@ test('Windows final backup binds host and Docker observations to the protected a
  assert.match(script,/activationApproved=\$false/);
  assert.match(script,/externalWritersExcluded=\$false/);
 });
+
+test('protected final backup binds shutdown and config before the worker and during each protected stage',()=>{
+ const script=readFileSync(new URL('../scripts/prepare-windows-final-backup.ps1',import.meta.url),'utf8');
+ const worker=readFileSync(new URL('../scripts/windows-locked-maintenance-backup.mjs',import.meta.url),'utf8');
+ assert.match(script,/--expected-cluster \$databaseBefore\.database \$databaseBefore\.systemIdentifier \$databaseBefore\.databaseOid \$maintenanceDigest \$envHash/);
+ assert.match(worker,/const initial=bound\?finalBinding\(\):null/);
+ assert.match(worker,/if\(bound\)finalBinding\(\)/);
+ assert.match(worker,/protected-final-backup\.json/);
+ assert.match(worker,/locksObserved:true,activationAllowed:false,continuousExclusionVerified:false/);
+ assert.match(script,/Protected final backup receipt mismatch/);
+ assert.match(script,/protectedReceiptSha256=\$receiptHash/);
+ assert.ok(script.indexOf('Protected final backup receipt mismatch')<script.indexOf('[IO.Directory]::Move($pending,$target)'));
+});
