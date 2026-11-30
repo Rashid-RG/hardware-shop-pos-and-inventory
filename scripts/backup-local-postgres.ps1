@@ -68,6 +68,11 @@ if ($uri.Host -notin @('localhost', '127.0.0.1', '::1', '[::1]')) {
 $configuredDb = [System.Uri]::UnescapeDataString($uri.AbsolutePath.Trim('/'))
 if ($configuredDb -notmatch '^[a-zA-Z][a-zA-Z0-9_]*$') { throw 'Configured database name is missing or unsafe.' }
 if (-not $Database) { $Database = $configuredDb }
+# Installed and development databases have different fixed container identities.
+if ($configuredDb -ceq 'hardware_pos_ars' -and $uri.Port -eq 5433 -and $uri.UserInfo.StartsWith('ars:')) {
+  if (-not $PSBoundParameters.ContainsKey('Container')) { $Container='ars-windows-pilot-postgres' }
+  if (-not $PSBoundParameters.ContainsKey('DbUser')) { $DbUser='ars' }
+}
 if ($Database -cne $configuredDb) { throw 'Requested database does not match DATABASE_URL. Refusing backup.' }
 if (-not [System.IO.Path]::IsPathRooted($Destination)) { $Destination = Join-Path $runtimeRoot $Destination }
 New-Item -ItemType Directory -Path $Destination -Force | Out-Null

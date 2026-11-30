@@ -3679,19 +3679,33 @@ const requireLocalDatabaseDiagnostics: express.RequestHandler = (_req, res, next
 };
 // Explicit host opt-in: these fixed commands are never supplied by the browser.
 let manualBackupRunning = false;
-const manualBackupAvailable = () => {
-  // Host backup scripts still need external-runtime integration. Fail closed until then.
-  if (runtimePaths.external || process.env.ENABLE_LOCAL_BACKUP_UI !== 'true') return false;
+const manualBackupMode = (): 'windows-installed'|'mint-installed'|'legacy'|null => {
   try {
     const url = new URL(process.env.DATABASE_URL || '');
-    return ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) &&
-      ['win32', 'linux'].includes(process.platform) &&
-      dotenv.parse(fs.readFileSync(path.resolve('.env.local'))).DATABASE_URL === process.env.DATABASE_URL;
-  } catch { return false; }
+    const config = dotenv.parse(fs.readFileSync(runtimePaths.config));
+    if (!['postgresql:','postgres:'].includes(url.protocol)||!['localhost','127.0.0.1','[::1]'].includes(url.hostname)||config.DATABASE_URL!==process.env.DATABASE_URL||process.env.ENABLE_LOCAL_BACKUP_UI==='false') return null;
+    // Exact installer-generated credentials and endpoint; never infer a container from an arbitrary URL.
+    if(process.platform==='win32'&&config.ARS_WINDOWS_PILOT==='1'&&config.ARS_WINDOWS_DB_PASSWORD&&url.hostname==='127.0.0.1'&&url.port==='5433'&&url.username==='ars'&&decodeURIComponent(url.password)===config.ARS_WINDOWS_DB_PASSWORD&&url.pathname==='/hardware_pos_ars'&&!url.search&&!url.hash)return 'windows-installed';
+    if(process.platform==='linux'&&!runtimePaths.external&&config.ARS_MINT_DB_PASSWORD&&url.hostname==='127.0.0.1'&&url.port==='5434'&&url.username==='ars'&&decodeURIComponent(url.password)===config.ARS_MINT_DB_PASSWORD&&url.pathname==='/hardware_pos_ars'&&!url.search&&!url.hash)return 'mint-installed';
+    if(!runtimePaths.external&&process.env.ENABLE_LOCAL_BACKUP_UI==='true'&&['win32','linux'].includes(process.platform))return 'legacy';
+    return null;
+  } catch { return null; }
+};
+const manualBackupAvailable=()=>manualBackupMode()!==null;
+const backupScheduleAvailable=()=>manualBackupAvailable()&&!runtimePaths.external;
+const activeBackupIdentity=async()=>{
+ const row=(await pool.query("SELECT current_database() AS database,system_identifier::text AS system_identifier,(SELECT oid::text FROM pg_catalog.pg_database WHERE datname=current_database()) AS database_oid FROM pg_catalog.pg_control_system()")).rows[0];
+ if(row?.database!=='hardware_pos_ars'||!/^\d+$/.test(row.system_identifier)||!/^\d+$/.test(row.database_oid))throw Error('Installed backup identity unavailable.');
+ return row;
+};
+const installedWindowsBackupArgs=async()=>{
+ if(manualBackupMode()!=='windows-installed')return [];
+ const identity=await activeBackupIdentity();
+ return ['-Container','ars-windows-pilot-postgres','-Database','hardware_pos_ars','-DbUser','ars','-PreserveExistingArchives','-ExpectedSystemIdentifier',identity.system_identifier,'-ExpectedDatabaseOid',identity.database_oid];
 };
 app.get('/api/backup/local-status', requireRole(['Super Admin']), (_req, res) => {
   res.set('Cache-Control', 'no-store');
-  res.json({ enabled: manualBackupAvailable(), running: manualBackupRunning, platform: process.platform });
+  res.json({ enabled: manualBackupAvailable(), running: manualBackupRunning, platform: process.platform, mode:manualBackupMode(), scheduleAvailable:backupScheduleAvailable() });
 });
 app.post('/api/backup/local-run', requireRole(['Super Admin']), async (_req, res) => {
   res.set('Cache-Control', 'no-store');
@@ -3700,15 +3714,16 @@ app.post('/api/backup/local-run', requireRole(['Super Admin']), async (_req, res
   manualBackupRunning = true;
   const windows = process.platform === 'win32';
   const executable = windows ? 'powershell.exe' : 'python3';
-  const args = windows
-    ? ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.resolve('scripts/backup-local-postgres.ps1'), '-OutputArchive']
-    : [path.resolve('scripts/mint/backup.py')];
   try {
+    const identity=manualBackupMode()==='mint-installed'?await activeBackupIdentity():null;
+    const args = windows
+      ? ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.resolve('scripts/backup-local-postgres.ps1'), '-OutputArchive', ...await installedWindowsBackupArgs()]
+      : [path.resolve('scripts/mint/backup.py'),...(identity?['--retain-all','--protected-cluster',identity.system_identifier,identity.database_oid]:[])];
     const stdout = await new Promise<string>((resolve, reject) => {
       execFile(executable, args, { cwd: process.cwd(), windowsHide: true, maxBuffer: 1024 * 1024 }, (error, output) => error ? reject(error) : resolve(output));
     });
     const archive = stdout.split(/\r?\n/).find(line => line.startsWith('ARS_ARCHIVE='))?.slice('ARS_ARCHIVE='.length).trim();
-    if (!archive || path.dirname(path.resolve(archive)) !== path.resolve('backups') || !/^ars-[a-z0-9_-]+\.dump$/i.test(path.basename(archive))) throw new Error('Missing verified archive');
+    if (!archive || path.relative(backupRoot,path.dirname(path.resolve(archive))) !== '' || !/^ars-[a-z0-9_-]+\.dump$/i.test(path.basename(archive))) throw new Error('Missing verified archive');
     await new Promise<void>((resolve, reject) => {
       execFile(process.execPath, [path.resolve('scripts/verify-backup.mjs'), path.resolve(archive)], { cwd: process.cwd(), windowsHide: true }, error => error ? reject(error) : resolve());
     });
@@ -3733,6 +3748,7 @@ async function managedBackupFile(name: string) {
 async function backupCompanions(name: string) {
   await managedBackupFile(name);
   const names = [name, name + '.sha256'];
+  if(name.includes('-v2-')) names.push(name.slice(0,-5)+'.manifest.json',name.slice(0,-5)+'.manifest.json.sha256');
   if (name.endsWith('-with-uploads.dump')) names.push(name.slice(0,-5) + '-uploads.zip', name.slice(0,-5) + '-uploads.zip.sha256');
   for (const member of names) {
     const info = await fs.promises.lstat(path.join(backupRoot, member));
@@ -3804,12 +3820,12 @@ const runBackupTool = (file: string, args: string[]) => new Promise<string>((res
 });
 app.get('/api/backup/cloud-readiness', requireRole(['Super Admin']), async (_req, res) => {
   res.set('Cache-Control', 'no-store');
-  if (!manualBackupAvailable()) return res.json({ ready: false, installed: false, configured: false });
+  if (!manualBackupAvailable()) return res.json({ ready: false, installed: null, configured: false, checked:false, scheduleAvailable:false });
   try {
     const types = await runBackupTool('rclone', ['listremotes', '--long']);
     const configured = /^ars-drive:\s+drive\s*$/m.test(types) && /^ars-encrypted:\s+crypt\s*$/m.test(types);
-    res.json({ installed: true, configured, ready: configured });
-  } catch { res.json({ installed: false, configured: false, ready: false }); }
+    res.json({ installed: true, configured, ready: configured, checked:true, scheduleAvailable:backupScheduleAvailable() });
+  } catch { res.json({ installed: false, configured: false, ready: false, checked:true, scheduleAvailable:backupScheduleAvailable() }); }
 });
 app.post('/api/backup/cloud-run', requireRole(['Super Admin']), async (_req, res) => {
   res.set('Cache-Control', 'no-store');
@@ -3825,6 +3841,7 @@ app.post('/api/backup/cloud-run', requireRole(['Super Admin']), async (_req, res
 app.post('/api/backup/cloud-schedule', requireRole(['Super Admin']), async (req, res) => {
   res.set('Cache-Control', 'no-store');
   if (!manualBackupAvailable()) return res.status(403).json({ error: 'Backup tools are disabled.' });
+  if (!backupScheduleAvailable()) return res.status(409).json({error:'External runtime scheduling requires a verified stable launcher.'});
   if (req.body?.confirmation !== 'ENABLE DAILY BACKUP') return res.status(400).json({ error: 'Confirmation required.' });
   if (manualBackupRunning) return res.status(409).json({ error: 'Another backup operation is running.' });
   manualBackupRunning = true;
@@ -3870,7 +3887,7 @@ app.post('/api/backup/recovery-test', requireRole(['Super Admin']), async (req, 
     await verifyManagedBackup(name);
     const archive = path.join(backupRoot, name);
     const stdout = process.platform === 'win32'
-      ? await runBackupTool('powershell.exe', ['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',path.resolve('scripts/restore-local-postgres-test.ps1'),'-BackupFile',archive,'-Confirmation','RESTORE TEST'])
+      ? await runBackupTool('powershell.exe', ['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',path.resolve('scripts/restore-local-postgres-test.ps1'),'-BackupFile',archive,'-Confirmation','RESTORE TEST',...(manualBackupMode()==='windows-installed'?['-Container','ars-windows-pilot-postgres','-DbUser','ars']:[])])
       : await runBackupTool('python3', [path.resolve('scripts/mint/backup.py'),'--restore',archive,'--confirmation','RESTORE TEST']);
     const target = stdout.match(/ars_restore_test_[a-zA-Z0-9_]+/)?.[0];
     if (!target) throw new Error('Recovery database not reported');
