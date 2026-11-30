@@ -613,3 +613,25 @@ test('protected session reads the actual cluster identity for both installed dat
   await admin.end();
  }
 });
+
+
+test('candidate and previous release readiness are verified while protected writer leases remain held',{timeout:90000},async()=>{
+ const {rehearseActivationTransfer}=await import('../scripts/database-activation-transfer-rehearsal.mjs');
+ const {rm}=await import('node:fs/promises');
+ const {inspectHandoffLifecycle,inspectHandoffClosure}=await import('../scripts/database-handoff-lifecycle.mjs');
+ const binding={releaseDigest:'a'.repeat(64),runtimeDigest:'b'.repeat(64),maintenanceDigest:'c'.repeat(64)};
+ for(const wrongCandidate of [false,true]){
+  const result=await rehearseActivationTransfer(url.toString(),binding,{verifyReadiness:true,wrongCandidate,retainJournal:true});
+  try{
+   assert.deepEqual(result.protectedReadiness,{candidate:!wrongCandidate,rollback:true});
+   assert.equal(result.candidateReadinessMismatchObserved,wrongCandidate);
+   assert.equal(result.gateObservedAcrossTransitions,true);
+   assert.equal(result.liveStartupAllowed,false);
+   assert.equal(result.continuousExclusionVerified,false);
+   const journal=await inspectHandoffLifecycle(result.rehearsalJournal);
+   assert.equal(journal.state,'completed-rehearsal');
+   assert.equal(journal.sequence,wrongCandidate?4:5);
+   assert.equal((await inspectHandoffClosure(result.rehearsalJournal)).state,'closure-matched');
+  }finally{await rm(result.rehearsalJournal,{recursive:true,force:true});}
+ }
+});
