@@ -15,9 +15,9 @@ function Get-ArsUpdateInterruption([string]$Control) {
  $entries=@(Get-ChildItem -LiteralPath $Control -Force -ErrorAction Stop)
  $markers=@($entries | Where-Object {
   $_.Name -in @('runtime-switch-journal.json','runtime-switch-intent.json','runtime-active.json',
-    'runtime-previous.json','runtime-failed-candidate.json','handoff-pending.json',
+    'runtime-previous.json','runtime-failed-candidate.json','handoff-pending.json','release-selection.json',
     'runtime-activation-interrupted.json','runtime-migration-interrupted.json','maintenance.json','maintenance-shutdown.json','activation.json','switch-journal.json') -or $_.Name -like 'runtime-switch-pending-*' -or
-    $_.Name -like 'journal-history-*'
+    $_.Name -like 'journal-history-*' -or $_.Name -like 'handoff-stage-*' -or $_.Name -like 'handoff-closure*'
  })
  if ($markers.Count) {Get-ArsSwitchInspection $Control}
 }
@@ -81,6 +81,13 @@ try {
    $ordinary=$true
   } catch {}
   if ($ordinary) {
+   $backupChoice=[Windows.Forms.MessageBox]::Show('Create the protected final backup for a prepared software update? Choose Yes to open backup progress, No to review cancellation, or Cancel to keep maintenance paused.',$title,'YesNoCancel','Question','Button3')
+   if ($backupChoice -eq 'Yes') {
+    try { & (Join-Path $PSScriptRoot 'show-windows-final-backup.ps1') }
+    catch {[void][Windows.Forms.MessageBox]::Show('Final backup window unavailable. Maintenance remains active.',$title,'OK','Warning')}
+    break
+   }
+   if ($backupChoice -eq 'Cancel') {break}
    if (Show-ArsSetupPage 'Update preparation paused' 'The existing POS is safely stopped. You may cancel preparation and reopen the unchanged installation. All recovery archives will be retained. No release will be switched and no database will be restored.' 'Cancel preparation') {
     & (Join-Path $PSScriptRoot 'cancel-windows-maintenance.ps1') -DesktopLaunch
    }
