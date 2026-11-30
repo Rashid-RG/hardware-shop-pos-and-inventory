@@ -195,6 +195,44 @@ def recover(state, action, confirmation=None, expected_review=None, *, startup_c
 
 
 
+
+def rollback_and_finalize(state, confirmation, expected_review):
+    """Explicit recovery of the previous release, not activation or startup."""
+    if confirmation != "RECOVER PREVIOUS RELEASE" or not isinstance(expected_review, dict):
+        raise ValueError("Explicit reviewed recovery approval required.")
+    journal = state / "switch-journal.json"
+    original = json.loads(read_record(journal))
+    previous, phase, review = evidence(state, "rollback")
+    if review != expected_review:
+        raise ValueError("Operator-reviewed evidence changed.")
+    hold = state / "maintenance-hold.json"
+    original_hold = read_record(hold)
+    if hashlib.sha256(original_hold).hexdigest() != review["maintenance-hold.json"]:
+        raise ValueError("Maintenance evidence changed.")
+    recover(state, "rollback", CONFIRMATIONS["rollback"], review)
+    # Locks are released between workers, but the maintenance hold and journal
+    # still block startup. Do not finalize another operation's replacement journal.
+    finalized_previous, next_phase, next_review = evidence(state, "finalize")
+    rolled_back = json.loads(read_record(journal))
+    if (finalized_previous != previous or next_phase != "offline-rolled-back"
+            or next_review["activeProject"] != str(previous)
+            or any(rolled_back.get(key) != original.get(key) for key in
+                   ("schema", "kind", "switchId", "previous", "candidate",
+                    "intentDigest", "maintenanceDigest", "startupAllowed"))
+            or next_review["maintenance-hold.json"] != review["maintenance-hold.json"]
+            or read_record(hold) != original_hold):
+        raise ValueError("Rollback evidence changed before finalization.")
+    recover(state, "finalize", CONFIRMATIONS["finalize"], next_review)
+    archived = state / ("rolled-back-journal-" + original["switchId"] + ".json")
+    if (os.path.lexists(journal) or os.path.lexists(state / "runtime-switch-intent.json")
+            or os.path.lexists(state / "runtime-activation-proposal.json")
+            or hashlib.sha256(read_record(archived)).hexdigest() != next_review["switch-journal.json"]
+            or (state / "project").resolve(strict=True) != previous
+            or read_record(hold) != original_hold):
+        raise ValueError("Finalized rollback evidence could not be confirmed.")
+    return "rollback-finalized"
+
+
 def show_update_center(source):
     entry = source / "scripts/mint/update-center.py"
     if entry.resolve(strict=True) != entry or not entry.is_file():
@@ -241,7 +279,7 @@ def open_update_center(state):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("resume", "rollback", "finalize", "update-center", "pre-start", "install-initial"))
+    parser.add_argument("action", choices=("resume", "rollback", "finalize", "rollback-finalize", "update-center", "pre-start", "install-initial"))
     parser.add_argument("--initial-project", type=Path)
     parser.add_argument("--confirmation")
     parser.add_argument("--reviewed-evidence")
@@ -257,6 +295,9 @@ def main():
             recover_before_startup(STATE)
         elif args.action == "update-center":
             open_update_center(STATE)
+        elif args.action == "rollback-finalize":
+            rollback_and_finalize(STATE, args.confirmation,
+                                  json.loads(args.reviewed_evidence) if args.reviewed_evidence else None)
         else:
             recover(STATE, args.action, args.confirmation,
                     json.loads(args.reviewed_evidence) if args.reviewed_evidence else None)
