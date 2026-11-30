@@ -3692,7 +3692,8 @@ const manualBackupMode = (): 'windows-installed'|'mint-installed'|'legacy'|null 
   } catch { return null; }
 };
 const manualBackupAvailable=()=>manualBackupMode()!==null;
-const backupScheduleAvailable=()=>manualBackupAvailable()&&!runtimePaths.external;
+const installedBackupMode=()=>['windows-installed','mint-installed'].includes(manualBackupMode()||'');
+const backupScheduleAvailable=()=>installedBackupMode()||(manualBackupAvailable()&&!runtimePaths.external);
 const activeBackupIdentity=async()=>{
  const row=(await pool.query("SELECT current_database() AS database,system_identifier::text AS system_identifier,(SELECT oid::text FROM pg_catalog.pg_database WHERE datname=current_database()) AS database_oid FROM pg_catalog.pg_control_system()")).rows[0];
  if(row?.database!=='hardware_pos_ars'||!/^\d+$/.test(row.system_identifier)||!/^\d+$/.test(row.database_oid))throw Error('Installed backup identity unavailable.');
@@ -3841,13 +3842,46 @@ app.get('/api/backup/daily-local-status',requireRole(['Super Admin']),(_req,res)
 const runBackupTool = (file: string, args: string[]) => new Promise<string>((resolve, reject) => {
   execFile(file, args, { cwd: process.cwd(), windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout) => error ? reject(error) : resolve(stdout));
 });
+async function readInstalledCloudSchedule(){
+ const row=(await pool.query("SELECT enabled FROM ars_installed_cloud_schedule WHERE id='local'")).rows[0];
+ return row?.enabled===true;
+}
+async function installedCloudRun(){
+ // Retry a retained failed upload first. Otherwise create a fresh protected local set.
+ let previous:any=null;
+ try{previous=JSON.parse(await fs.promises.readFile(path.join(backupRoot,'drive-status.json'),'utf8'));}
+ catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}
+ let archive:string;
+ if(previous?.phase==='upload-failed'){
+  archive=previous.archive;await verifyManagedBackup(archive);
+ }else{
+  if(previous&&!['verified','local-failed'].includes(previous.phase))throw Error('Previous cloud operation requires review.');
+  archive=(await createVerifiedLocalBackup()).archive;
+ }
+ await runBackupTool(process.execPath,[path.resolve('scripts/drive-backup.mjs'),'--upload-existing',archive]);
+}
+let lastCloudAttempt=0;
+async function dailyInstalledCloudBackup(){
+ if(!installedBackupMode()||manualBackupRunning||shutdownRequested||!databaseWriteHealthy||Date.now()-lastCloudAttempt<20*60*1000)return;
+ if(!await readInstalledCloudSchedule())return;
+ const now=new Date(),day=reportDay(now);
+ const clock=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Colombo',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(now);
+ let status:any=null;
+ try{status=JSON.parse(await fs.promises.readFile(path.join(backupRoot,'drive-status.json'),'utf8'));}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')return;}
+ const pending=status?.phase==='upload-failed'||status?.phase==='local-failed';
+ if(!pending&&(clock<'20:00'||(status?.phase==='verified'&&Number.isFinite(Date.parse(status.verifiedAt))&&reportDay(new Date(status.verifiedAt))===day)))return;
+ if(status&&!pending&&status.phase!=='verified')return;
+ lastCloudAttempt=Date.now();manualBackupRunning=true;
+ try{await installedCloudRun();}catch(e){console.error('Installed cloud backup failed; retained archive or recovery evidence available.',e);}
+ finally{manualBackupRunning=false;}
+}
 app.get('/api/backup/cloud-readiness', requireRole(['Super Admin']), async (_req, res) => {
   res.set('Cache-Control', 'no-store');
   if (!manualBackupAvailable()) return res.json({ ready: false, installed: null, configured: false, checked:false, scheduleAvailable:false });
   try {
     const types = await runBackupTool('rclone', ['listremotes', '--long']);
     const configured = /^ars-drive:\s+drive\s*$/m.test(types) && /^ars-encrypted:\s+crypt\s*$/m.test(types);
-    res.json({ installed: true, configured, ready: configured, checked:true, scheduleAvailable:backupScheduleAvailable() });
+    res.json({ installed: true, configured, ready: configured, checked:true, scheduleAvailable:backupScheduleAvailable(),scheduled:installedBackupMode()?await readInstalledCloudSchedule():null });
   } catch { res.json({ installed: false, configured: false, ready: false, checked:true, scheduleAvailable:backupScheduleAvailable() }); }
 });
 app.post('/api/backup/cloud-run', requireRole(['Super Admin']), async (_req, res) => {
@@ -3856,7 +3890,8 @@ app.post('/api/backup/cloud-run', requireRole(['Super Admin']), async (_req, res
   if (manualBackupRunning) return res.status(409).json({ error: 'Another backup operation is running.' });
   manualBackupRunning = true;
   try {
-    await runBackupTool(process.execPath, [path.resolve('scripts/drive-backup.mjs')]);
+    if(installedBackupMode())await installedCloudRun();
+    else await runBackupTool(process.execPath, [path.resolve('scripts/drive-backup.mjs')]);
     res.json({ success: true });
   } catch { res.status(500).json({ error: 'Encrypted cloud backup failed. Check the Google Drive setup and backup status.' }); }
   finally { manualBackupRunning = false; }
@@ -3865,13 +3900,22 @@ app.post('/api/backup/cloud-schedule', requireRole(['Super Admin']), async (req,
   res.set('Cache-Control', 'no-store');
   if (!manualBackupAvailable()) return res.status(403).json({ error: 'Backup tools are disabled.' });
   if (!backupScheduleAvailable()) return res.status(409).json({error:'External runtime scheduling requires a verified stable launcher.'});
+  if(installedBackupMode()&&req.body?.confirmation==='DISABLE DAILY BACKUP'){
+    if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
+    if(manualBackupRunning)return res.status(409).json({error:'Wait for the active backup to finish.'});
+    await pool.query("INSERT INTO ars_installed_cloud_schedule(id,enabled) VALUES('local',false) ON CONFLICT(id) DO UPDATE SET enabled=false,changed_at=NOW()");
+    return res.json({success:true});
+  }
   if (req.body?.confirmation !== 'ENABLE DAILY BACKUP') return res.status(400).json({ error: 'Confirmation required.' });
   if (manualBackupRunning) return res.status(409).json({ error: 'Another backup operation is running.' });
   manualBackupRunning = true;
   try {
     const types = await runBackupTool('rclone', ['listremotes', '--long']);
     if (!/^ars-drive:\s+drive\s*$/m.test(types) || !/^ars-encrypted:\s+crypt\s*$/m.test(types)) throw new Error('Configure remotes');
-    if (process.platform === 'win32') await runBackupTool('powershell.exe', ['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',path.resolve('scripts/install-drive-backup.ps1'),'-At','20:00']);
+    if(installedBackupMode()){
+      if(!databaseWriteHealthy)throw Error('Database recovery required.');
+      await pool.query("INSERT INTO ars_installed_cloud_schedule(id,enabled) VALUES('local',true) ON CONFLICT(id) DO UPDATE SET enabled=true,changed_at=NOW()");
+    }else if (process.platform === 'win32') await runBackupTool('powershell.exe', ['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',path.resolve('scripts/install-drive-backup.ps1'),'-At','20:00']);
     else await runBackupTool('bash', [path.resolve('scripts/mint/install-drive-backup.sh')]);
     res.json({ success: true });
   } catch { res.status(500).json({ error: 'Schedule installation failed. Check the host user and Drive configuration.' }); }
@@ -8676,6 +8720,7 @@ async function startServer() {
   await initFifoCollections(pool);
   await initOutstandingReports(pool);
   await initWhatsAppReminders(pool);
+  await pool.query("CREATE TABLE IF NOT EXISTS ars_installed_cloud_schedule(id TEXT PRIMARY KEY CHECK(id='local'),enabled BOOLEAN NOT NULL DEFAULT FALSE,changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
   await initPositionRegisters(pool);
   await initGeneralLedger(pool);
   await initSharedStockSchema(pool);
@@ -8721,7 +8766,7 @@ async function startServer() {
   }
 
   let reportWork:Promise<void>|null=null;
-  const reportTick=()=>{if(shutdownRequested||!databaseWriteHealthy||reportWork)return;reportWork=runOutstandingSchedules(pool).then(()=>dailyInstalledLocalBackup()).then(()=>runWhatsAppReminders(pool,()=>!shutdownRequested&&databaseWriteHealthy)).catch(e=>console.error('Outstanding schedule failed',e)).finally(()=>{reportWork=null;});};
+  const reportTick=()=>{if(shutdownRequested||!databaseWriteHealthy||reportWork)return;reportWork=runOutstandingSchedules(pool).then(()=>dailyInstalledLocalBackup()).then(()=>dailyInstalledCloudBackup()).then(()=>runWhatsAppReminders(pool,()=>!shutdownRequested&&databaseWriteHealthy)).catch(e=>console.error('Outstanding schedule failed',e)).finally(()=>{reportWork=null;});};
   const outstandingReportTimer=setInterval(reportTick,60000);
   outstandingReportTimer.unref();
   reportTick();

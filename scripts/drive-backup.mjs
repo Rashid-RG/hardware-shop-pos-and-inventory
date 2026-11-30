@@ -71,12 +71,12 @@ async function writeHistory(state) {
   await rename(temporary,destination);
 }
 
-async function dailyBackup() {
+async function dailyBackup(existingArchive) {
   const directory = await resolveBackupDirectory();
-  return withDriveBackupLock(directory, async () => runDailyBackup(directory));
+  return withDriveBackupLock(directory, async () => runDailyBackup(directory,existingArchive));
 }
 
-async function runDailyBackup(directory) {
+async function runDailyBackup(directory,existingArchive) {
   backups = directory;
   statusFile = join(backups, 'drive-status.json');
   historyDir = join(backups, 'drive-history');
@@ -96,6 +96,10 @@ async function runDailyBackup(directory) {
       archive=join(backups,previous.archive);
       state.archive=previous.archive;state.phase='upload';
       await writeHistory(state);await writeStatus(state);
+      await verifyBackup(archive);
+    }else if(existingArchive!==undefined){
+      if(typeof existingArchive!=='string'||!/^ars-[a-z0-9_-]+-(with-uploads|database-only)\.dump$/i.test(existingArchive))throw new Error('Invalid managed archive.');
+      archive=join(backups,existingArchive);
       await verifyBackup(archive);
     }else{
     const { stdout } = process.platform === 'linux'
@@ -127,7 +131,7 @@ async function runDailyBackup(directory) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const args=process.argv.slice(2);
-  const run=args.length===0 ? dailyBackup : args.length===1 && args[0]==='--health'
+  const run=args.length===0 ? dailyBackup : args.length===2 && args[0]==='--upload-existing' ? ()=>dailyBackup(args[1]) : args.length===1 && args[0]==='--health'
     ? async()=>{console.log(JSON.stringify(await inspectDriveBackupHealth(await resolveBackupDirectory())));}
     : args.length===1 && args[0]==='--inspect-recovery'
     ? async()=>{console.log(JSON.stringify(await inspectInterruptedDriveBackup(await resolveBackupDirectory())));}

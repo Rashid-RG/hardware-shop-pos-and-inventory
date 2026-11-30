@@ -29,7 +29,7 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
   React.useEffect(()=>{const controller=new AbortController();const load=()=>fetch('/api/backup/daily-local-status',{headers:{Authorization:'Bearer '+authToken},cache:'no-store',signal:controller.signal}).then(async r=>{if(r.ok&&!controller.signal.aborted)setDailyLocal(await r.json());}).catch(()=>{});void load();const timer=window.setInterval(load,15000);return()=>{controller.abort();window.clearInterval(timer);};},[authToken]);
   const [local, setLocal] = useState<{enabled: boolean; running: boolean; platform: string; mode?:string|null; scheduleAvailable?:boolean} | null>(null);
   const [busy, setBusy] = useState(false);
-  const [cloudReady,setCloudReady] = useState<{ready:boolean;installed:boolean|null;configured:boolean;checked?:boolean;scheduleAvailable?:boolean}|null>(null);
+  const [cloudReady,setCloudReady] = useState<{ready:boolean;installed:boolean|null;configured:boolean;checked?:boolean;scheduleAvailable?:boolean;scheduled?:boolean|null}|null>(null);
   const [cloudMessage,setCloudMessage] = useState('');
   const [cloudBusy,setCloudBusy] = useState(false);
   const [recoveryArchive,setRecoveryArchive] = useState('');
@@ -55,11 +55,11 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
     } catch { setCloudReady(null); }
   }
   React.useEffect(()=>{void checkCloud();},[authToken,local?.enabled]);
-  async function cloudAction(schedule:boolean) {
-    if (schedule && !window.confirm('Enable encrypted daily backup at 8 PM on this database computer?')) return;
+  async function cloudAction(schedule:boolean,disable=false) {
+    if (schedule && !window.confirm(disable?'Disable automatic cloud backup? Local backups remain enabled.':'Enable encrypted daily backup at 8 PM Sri Lanka time while the POS server is running?')) return;
     setCloudBusy(true); setCloudMessage('');
     try {
-      const response = await fetch('/api/backup/'+(schedule?'cloud-schedule':'cloud-run'),{method:'POST',headers:{Authorization:'Bearer '+authToken,'Content-Type':'application/json'},body:JSON.stringify(schedule?{confirmation:'ENABLE DAILY BACKUP'}:{})});
+      const response = await fetch('/api/backup/'+(schedule?'cloud-schedule':'cloud-run'),{method:'POST',headers:{Authorization:'Bearer '+authToken,'Content-Type':'application/json'},body:JSON.stringify(schedule?{confirmation:disable?'DISABLE DAILY BACKUP':'ENABLE DAILY BACKUP'}:{})});
       const data = await response.json();
       if (!response.ok || !data.success) throw new Error(data.error || 'Backup operation failed.');
       setCloudMessage(schedule?'Daily schedule installation completed. Verify the first successful run.':'Encrypted upload and remote verification completed.');
@@ -250,7 +250,7 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
         {result && <div role="status" className="mt-3 rounded-lg bg-emerald-50 p-3 text-xs text-emerald-900"><strong className="flex items-center gap-2"><ShieldCheck size={16}/> Backup created and checksums verified</strong><p className="mt-1 break-all">{result.archive}</p><p>{new Date(result.verifiedAt).toLocaleString()} · Saved on database computer</p><p className="mt-1">A separate recovery test is still recommended.</p></div>}
       </section>
       <section className="rounded-xl border border-slate-200 bg-white p-4"><Cloud className="h-6 w-6 text-slate-600"/><h3 className="mt-2 font-bold text-slate-900">Google Drive backup</h3><p className="mt-1 text-xs">{status ? labels[status.phase] || 'Unknown status' : 'Checking status…'}</p><p className="mt-2 text-xs text-slate-500">{cloudReady?.checked===false?'Local backup binding is unavailable; rclone has not been checked.':!cloudReady?'Check Google Drive connection setup.':cloudReady.ready?'Drive and crypt remotes detected. Upload verification is still required.':cloudReady.installed?'Configure both ARS remotes using Advanced setup.':'rclone is unavailable to the running application. Install it and restart the application.'}</p>
-      <div className="mt-3 flex flex-wrap gap-2"><button type="button" onClick={checkCloud} className="rounded border px-2 py-1.5 text-xs">Check connection setup</button><button type="button" disabled={!local?.enabled||!cloudReady?.ready||!health||health.lockPresent||cloudBusy||busy||!!action||local.running} onClick={()=>cloudAction(false)} className="rounded bg-amber-400 px-3 py-2 text-xs font-bold disabled:opacity-40">{cloudBusy?'Working…':'Encrypted backup now'}</button><button type="button" disabled={!local?.enabled||!cloudReady?.ready||!cloudReady?.scheduleAvailable||cloudBusy||busy||!!action||local.running} onClick={()=>cloudAction(true)} className="rounded border px-3 py-2 text-xs font-semibold disabled:opacity-40">Enable daily 8 PM backup</button></div>{cloudReady?.ready&&cloudReady.scheduleAvailable===false&&<p className="mt-2 text-xs text-amber-800">Automatic cloud scheduling requires stable runtime launcher integration. Manual encrypted backup remains available.</p>}
+      <div className="mt-3 flex flex-wrap gap-2"><button type="button" onClick={checkCloud} className="rounded border px-2 py-1.5 text-xs">Check connection setup</button><button type="button" disabled={!local?.enabled||!cloudReady?.ready||!health||health.lockPresent||cloudBusy||busy||!!action||local.running} onClick={()=>cloudAction(false)} className="rounded bg-amber-400 px-3 py-2 text-xs font-bold disabled:opacity-40">{cloudBusy?'Working…':'Encrypted backup now'}</button><button type="button" disabled={!local?.enabled||!cloudReady?.ready||!cloudReady?.scheduleAvailable||cloudBusy||busy||!!action||local.running} onClick={()=>cloudAction(true,cloudReady?.scheduled===true)} className="rounded border px-3 py-2 text-xs font-semibold disabled:opacity-40">{cloudReady?.scheduled?'Disable daily cloud backup':'Enable daily 8 PM backup'}</button></div>{cloudReady?.scheduled&&<p className="mt-2 text-xs text-emerald-800">Daily cloud backup enabled · 8 PM Sri Lanka time · retries after failure while POS is running.</p>}{cloudReady?.ready&&cloudReady.scheduleAvailable===false&&<p className="mt-2 text-xs text-amber-800">Automatic cloud scheduling requires stable runtime launcher integration. Manual encrypted backup remains available.</p>}
       {cloudMessage&&<p role="status" className="mt-2 text-xs">{cloudMessage}</p>}</section>
     </div>
     {local?.enabled && <section hidden={workspace!=='history'} className="rounded-xl border border-slate-200 bg-white p-3 space-y-3">
@@ -292,7 +292,7 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
           <li>Register the schedule below. It runs at 8 PM local time while the configured user is signed in. Keep Docker running.</li>
         </ol>
         <Command command={mint ? 'bash scripts/mint/install-drive-backup.sh' : 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-drive-backup.ps1 -At 20:00'}/>
-        <p className="my-2">ARS keeps the latest 30 local backup sets. Drive keeps each uploaded set until the owner removes it.</p>
+        <p className="my-2">Installed automated backups preserve local archives. Monitor available disk space and keep verified off-device copies. Drive keeps each uploaded set until the owner removes it.</p>
         <p className="my-2">Run the scheduled task once now and check the verified time above.</p>
         <Command command={mint ? 'systemctl --user start ars-drive-backup.service' : "Start-ScheduledTask -TaskName 'ARS Hardware - Daily Drive Backup'"}/>
       </details>
