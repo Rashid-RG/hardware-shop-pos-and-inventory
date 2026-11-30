@@ -63,5 +63,14 @@ test('historical bill activation, pending cheque reservations, cancellation, cle
  const check=async()=>{const db=await pool.connect();try{await db.query('BEGIN');await enforceOverdueCreditPolicy(db,shopId,customerId);}finally{await db.query('ROLLBACK');db.release();}};
  await check();await setOverdueCreditPolicy(pool,shopId,actor,true,'CI policy');await assert.rejects(check(),/Credit sale blocked/);await setOverdueCreditPolicy(pool,shopId,actor,false,'CI disable');await check();
  assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM ars_overdue_credit_policy_history WHERE shop_id=$1',[shopId])).rows[0].n,2);
+ const {postFifoCollection}=await import('../backend/fifoCollections.ts');
+ const batch={requestId:id(),customerId,accountId:bank,method:'Bank Transfer',amount:450,expected:[{id:overdueId,source:'Historical',amount:400},{id:cBill,source:'Historical',amount:50}]};
+ await assert.rejects(postFifoCollection(pool,shopId,actor,{...batch,expected:[...batch.expected].reverse()}),/allocation changed/);
+ assert.equal(await customerOutstanding(),100);assert.equal(await bankBalance(),500);
+ const batchResult=await postFifoCollection(pool,shopId,actor,batch);assert.equal(batchResult.balanceAfter,50);assert.equal(batchResult.receipts.length,2);assert.equal((await postFifoCollection(pool,shopId,actor,batch)).replayed,true);assert.equal(await bankBalance(),950);assert.equal(await customerOutstanding(),50);
+ const {setOutstandingSchedule,outstandingSchedule,generateOutstandingSnapshot,readOutstandingSnapshot}=await import('../backend/outstandingReports.ts');
+ assert.equal((await outstandingSchedule(pool,shopId)).enabled,false);assert.equal(await generateOutstandingSnapshot(pool,shopId),false);
+ await setOutstandingSchedule(pool,shopId,actor,{enabled:true,time:'00:00'});assert.equal(await generateOutstandingSnapshot(pool,shopId),true);assert.equal(await generateOutstandingSnapshot(pool,shopId),false);
+ const archive=await readOutstandingSnapshot(pool,shopId,day);assert.equal(archive.report.receivable.recordedReceivable,50);assert.equal(archive.report.payable.historicalPayable,100);assert.equal((await outstandingSchedule(pool,shopId)).rows.length,1);assert.equal(await readOutstandingSnapshot(pool,'foreign-'+id(),day),null);
  }finally{await pool.end();}
 });

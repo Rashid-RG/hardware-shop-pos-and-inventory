@@ -39,3 +39,17 @@ export function customerPaymentBehaviour(asOf:string,bills:Bill[],payments:Payme
   return {customerId:a.id,needsReview:a.difference!==0||a.unallocated_payments!==0,openAmount:sum(open.map(b=>b.outstanding)),overdueAmount:sum(overdue.map(b=>b.outstanding)),undatedAmount:sum(undated.map(b=>b.outstanding)),overdueCount:overdue.length,payments90:recent.length,collected90:sum(recent.map(p=>p.amount)),lastPayment:dates.at(-1)||null};
  }).sort((a,b)=>b.overdueAmount-a.overdueAmount||b.openAmount-a.openAmount||a.customerId.localeCompare(b.customerId));
 }
+
+/** Transparent historical run-rate scenarios, not guaranteed future receipts. */
+export function collectionRunRate(asOf:string,bills:Bill[],payments:PaymentObservation[],accounts:Account[]){
+ const eligible=new Set(accounts.filter(a=>a.difference===0&&a.unallocated_payments===0).map(a=>a.id));
+ const available=Math.round(bills.filter(b=>eligible.has(b.customer_id)&&b.outstanding>0&&b.bucket!=='Review').reduce((n,b)=>n+b.outstanding*100,0));
+ const cutoff=addCalendarDays(asOf,-90),end=addCalendarDays(asOf,-1);
+ const observed=payments.filter(p=>eligible.has(p.customerId)&&p.date.slice(0,10)>=cutoff&&p.date.slice(0,10)<=end&&Number.isFinite(p.amount)&&p.amount>0);
+ const periods=[0,1,2].map(i=>{const from=addCalendarDays(cutoff,i*30),to=addCalendarDays(from,29);return Math.round(observed.filter(p=>p.date.slice(0,10)>=from&&p.date.slice(0,10)<=to).reduce((n,p)=>n+p.amount*100,0));});
+ const days=new Set(observed.map(p=>p.date.slice(0,10))).size;
+ const sufficient=days>=3&&periods.every(p=>p>0);
+ const scenario=(rate:number,horizon:number)=>Math.min(available,Math.round(rate*horizon/30))/100;
+ const sorted=[...periods].sort((a,b)=>a-b);
+ return {available:available/100,periods:periods.map(n=>n/100),days,sufficient,seven:sufficient?{low:scenario(sorted[0],7),base:scenario(sorted[1],7),high:scenario(sorted[2],7)}:null,thirty:sufficient?{low:scenario(sorted[0],30),base:scenario(sorted[1],30),high:scenario(sorted[2],30)}:null};
+}
