@@ -3092,9 +3092,9 @@ const recoveryConfig = () => {
 const recoveryDigest = (secret: string, id: string, code: string) =>
   createHmac('sha256', secret).update(JSON.stringify([id, code])).digest('hex');
 const recoveryLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 12, standardHeaders: true, legacyHeaders: false });
-app.get('/api/auth/recovery-status', (_req, res) => {
+app.get('/api/auth/recovery-status', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  res.json({ emailEnabled: !!recoveryConfig() });
+  res.json({ emailEnabled: !!recoveryConfig(), offlineEnabled: localRecoverySupported() && ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '') });
 });
 app.post('/api/auth/recovery/request', recoveryLimiter, async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
