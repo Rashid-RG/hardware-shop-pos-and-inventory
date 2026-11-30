@@ -97,6 +97,25 @@ VALUES('native-history-customer','shop-main','Synthetic historical customer',0,0
   if ($LASTEXITCODE -ne 0 -or $rows.Count -ne 2) { throw 'Historical fixture missing.' }
   $rows -join [Environment]::NewLine
  }
+ # Pause a real compiled POS during schema initialization and observe the
+ # actual PostgreSQL transition gate, not a simulated readiness process.
+ foreach ($name in @('windows-native-startup-gate-probe.mjs','verify-installed-release-readiness.mjs')) {
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $build $name)
+ }
+ $info.Arguments='windows-native-startup-gate-probe.mjs'
+ $info.EnvironmentVariables['ARS_NATIVE_CI']='disposable-windows-runner'
+ $gateProbe=[Diagnostics.Process]::Start($info)
+ try {
+  $gateOut=$gateProbe.StandardOutput.ReadToEndAsync()
+  $gateErr=$gateProbe.StandardError.ReadToEndAsync()
+  if (-not $gateProbe.WaitForExit(180000)) { $gateProbe.Kill();$gateProbe.WaitForExit();throw 'Native startup gate test timed out.' }
+  if ($gateProbe.ExitCode -ne 0) {throw ('Native startup gate test failed: '+$gateErr.GetAwaiter().GetResult())}
+  Write-Host $gateOut.GetAwaiter().GetResult()
+ } finally {
+  $gateProbe.Dispose()
+  $info.Arguments='dist/server.cjs'
+  $info.EnvironmentVariables.Remove('ARS_NATIVE_CI')
+ }
  $historical=Get-HistoricalRows 'ars_native_ci'
  $archive=Join-Path $root 'native-history.dump'
  Invoke-NativeChecked (Join-Path $PostgresBin 'pg_dump.exe') @('-h','127.0.0.1','-p','55433','-U','restore_admin','-d','ars_native_ci','-Fc','-f',$archive)
