@@ -95,12 +95,6 @@ export async function rehearseActivationTransfer(connection,binding,{failCandida
    if(result.childHeldWriterAndFence!==true||result.authorizationVerified!==true||result.liveStartupAllowed!==false)throw Error('Fixture writer transfer failed.');
    await check();
    await assertWaiting();
-   if(purpose==='candidate'){
-    await stage('switch-rehearsed',result);
-    if(!failCandidate&&!wrongCandidate)await stage('candidate-verified',result);
-   }else await stage('rollback-rehearsed',result);
-   await check();
-   await assertWaiting();
    // Reacquire both child leases and retain them until the next authenticated transfer.
    for(const id of [writerId,fenceId]){
     let released=false;
@@ -114,6 +108,12 @@ export async function rehearseActivationTransfer(connection,binding,{failCandida
     await assertGateOwner(coordinator,owner,{lockClass:HANDOFF_CLASS,lockId:id});
    }
    await assertCoordinatorLeases();
+   if(purpose==='candidate'){
+    await stage('switch-rehearsed',result);
+    if(!failCandidate&&!wrongCandidate)await stage('candidate-verified',result);
+   }else await stage('rollback-rehearsed',result);
+   await check();
+   await assertWaiting();
   }
   await check();
   await assertWaiting();
@@ -127,7 +127,7 @@ export async function rehearseActivationTransfer(connection,binding,{failCandida
   await assertGateOwner(observer,waiting,{lockClass:HANDOFF_CLASS,lockId:gateId});
   }finally{await observer.end();if(queued)await queued;}
   if(journal){
-   await stage('completed-rehearsal',{gateObservedAcrossTransitions:true,contenderAcquiredAfterRelease:true});
+   await stage('completed-rehearsal',{gateObservedAcrossTransitions:true,contenderAcquiredAfterRelease:true,coordinatorLeasesRetainedUntilAuthenticatedTransfer:true,coordinatorLeasesReacquiredAfterChildExit:true});
    await recordHandoffClosure(journal,'RECORD REHEARSAL CLOSURE');
    if((await inspectHandoffClosure(journal)).state!=='closure-matched')throw Error('Rehearsal closure could not be verified.');
   }
