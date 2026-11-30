@@ -1,4 +1,4 @@
-import pathlib, re, subprocess, sys, zipfile, xml.etree.ElementTree as ET, struct
+import pathlib, re, subprocess, sys, zipfile, xml.etree.ElementTree as ET, struct, hashlib
 root = pathlib.Path(sys.argv[1])
 pdf = root / "ars-report-test.pdf"
 info = subprocess.check_output(["pdfinfo", str(pdf)], text=True)
@@ -12,6 +12,8 @@ with zipfile.ZipFile(root / "ars-report-test.xlsx") as book:
     png = book.read("xl/media/rs-nextward.png")
     assert png[:8] == b"\x89PNG\r\n\x1a\n"
     assert struct.unpack(">II", png[16:24]) == (350, 72)
+    # Pin the visually reviewed full wordmark, not merely the old image dimensions.
+    assert hashlib.sha256(png).hexdigest() == "f207355e6602e81d17766a44550121b292c01b19079c0da85159774eafb04883", "RS Nextward artwork changed; verify full wordmark and safe edge padding"
     ns = {"r": "http://schemas.openxmlformats.org/package/2006/relationships", "x": "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing", "a": "http://schemas.openxmlformats.org/drawingml/2006/main"}
     for i in (1, 2):
         rels = ET.fromstring(book.read(f"xl/drawings/_rels/drawing{i}.xml.rels"))
