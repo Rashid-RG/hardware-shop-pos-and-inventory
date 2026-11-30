@@ -25,3 +25,25 @@ test('installed backup UI keeps consent and storage warnings visible',()=>{
  assert.match(ui,/Low disk space/);
  assert.ok(server.includes("app.get('/api/backup/storage-health',requireRole(['Super Admin'])"));
 });
+
+
+test('backup history is searchable and bounded without restricting recovery archive selection',()=>{
+ assert.match(ui,/aria-label="Search backup history"/);
+ assert.match(ui,/aria-label="Filter backup history"/);
+ assert.match(ui,/filteredHistory\.slice\(0,historyLimit\)/);
+ assert.match(ui,/history\.filter\(row=>row.complete\)\.map/);
+ assert.match(ui,/Show 12 more backups/);
+ assert.match(ui,/!row.complete\?'Incomplete set':verified\[row.name\]/);
+ assert.match(ui,/Individual backup files/);
+ assert.match(ui,/Download complete package/);
+ assert.match(ui,/Verify set/);
+ assert.match(ui,/row.name\+'\.sha256'/);
+});
+test('backup navigation preserves confirmation and warnings across views',()=>{
+ for(const section of ['backup','history','recovery','advanced'])assert.ok(ui.includes("workspace==='"+section+"'")||ui.includes("workspace!=='"+section+"'")||ui.includes("['"+section+"',"));
+ assert.match(ui,/workspace!=='backup'&&workspace!=='recovery'&&health\?\.lockPresent/);
+ assert.match(ui,/recoveryConfirmation !== 'RESTORE TEST'/);
+ assert.match(ui,/recoveryConfirmation!=='RESTORE TEST'/);
+ assert.match(ui,/This does not replace the working database/);
+ assert.match(ui,/if \(busy \|\| cloudBusy \|\| inspectionBusy \|\| action \|\| !local\?\.enabled \|\| local.running\) return/);
+});
