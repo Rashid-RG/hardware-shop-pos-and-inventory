@@ -24,17 +24,20 @@ test('installed protected review binds every proposal record, receipt and ordina
    binding:write(join(control,'database-binding.json'),{schema:1,...cluster,activationAllowed:false}),
    runtimePreparation:write(join(runtime,'runtime-preparation.json'),{schema:1}),
    runtimeConfiguration:write(join(runtime,'.env.local'),'DATABASE_URL=fixture'),
-   rollback:write(join(folder,'rollback-compatibility-rehearsal.json'),{schema:1})
+   rollback:write(join(folder,'rollback-compatibility-rehearsal.json'),{schema:1,previousBuildDigest:'e'.repeat(64)})
   };
   const maintenanceDigest=evidence.maintenance+':'+evidence.shutdown,archiveSha256='B'.repeat(64),preparedDigest='c'.repeat(64);
   const receipt={schema:1,kind:'windows-protected-final-backup',...cluster,configDigest,maintenanceDigest,archive:'ars-hardware_pos_ars-fixture.dump',archiveSha256:archiveSha256.toLowerCase(),backupSetVerified:true,locksObserved:true,activationAllowed:false,continuousExclusionVerified:false};
   const receiptDigest=write(join(folder,'protected-final-backup.json'),receipt);
   evidence.recovery=write(join(folder,'recovery.json'),{schema:1,previousProject:root,version:'1.2.3',preparedDigest,maintenanceDigest,protectedReceiptSha256:receiptDigest,archive:receipt.archive,archiveSha256,...cluster,activationApproved:false});
   const proposalDigest=write(join(control,'runtime-activation-proposal.json'),{schema:1,kind:'runtime-activation-proposal',observationOnly:true,snapshot:{recoveryId:id,candidateVersion:'1.2.3',userSid:'fixture-user',evidence,runtimeActivated:false,...flags}});
-  const intentDigest=write(join(control,'runtime-switch-intent.json'),{schema:1,kind:'runtime-switch-intent',switchId:'d'.repeat(32),observationOnly:true,...flags,binding:{recoveryId:id,proposalDigest,candidateDigest:preparedDigest,maintenanceDigest:evidence.maintenance,userSid:'fixture-user'}});
+  const intentDigest=write(join(control,'runtime-switch-intent.json'),{schema:1,kind:'runtime-switch-intent',switchId:'d'.repeat(32),observationOnly:true,...flags,binding:{recoveryId:id,proposalDigest,candidateDigest:preparedDigest,previousBuildDigest:'e'.repeat(64),maintenanceDigest:evidence.maintenance,userSid:'fixture-user'}});
   const check=()=>readProtectedSwitchBinding(root,state,id,intentDigest);
   assert.deepEqual(check().expected,cluster);
   assert.equal(check().receiptDigest,receiptDigest);
+  assert.equal(check().candidateVersion,'1.2.3');
+  assert.equal(check().candidateDigest,preparedDigest);
+  assert.equal(check().previousBuildDigest,'e'.repeat(64));
   for(const [path,raw] of paths){
    writeFileSync(path,raw+' ');
    assert.throws(check,undefined,path);
@@ -56,4 +59,19 @@ test('Windows protected review runs within the maintenance fence without grantin
  assert.match(entry,/protectedReview=\$review/);
  assert.match(ui,/-Verify -ProtectedReview/);
  assert.match(ui,/Locks have been released; live installation remains locked/);
+});
+
+test('protected review resolves both release paths and retains non-authorizing selection evidence',()=>{
+ const worker=readFileSync(new URL('../scripts/windows-protected-switch-review.mjs',import.meta.url),'utf8');
+ const helper=readFileSync(new URL('../scripts/verify-windows-release-selection.ps1',import.meta.url),'utf8');
+ assert.match(helper,/Assert-ArsInstalledLifecycleStopped/);
+ assert.match(helper,/Assert-ArsPreparedFingerprint \$candidate/);
+ assert.match(helper,/Get-ArsPreparedFingerprint \(Join-Path \$previous 'dist'\)/);
+ assert.match(helper,/Distinct installed and candidate releases required/);
+ assert.match(helper,/selectionVerified=\$true;activationAllowed=\$false;startupAllowed=\$false;rollbackAllowed=\$false/);
+ assert.match(worker,/await verifySelection\(\)/);
+ assert.match(worker,/release-selection-'\+initial.switchId/);
+ assert.match(worker,/openSync\(path,'wx'/);
+ assert.match(worker,/readBoundFile\(path,16384\).equals\(bytes\)/);
+ assert.match(worker,/signal:scope.signal/);
 });
