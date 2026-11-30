@@ -32,7 +32,7 @@ import { initLandedCostTables, previewLandedCost, approveLandedCost } from './ba
 import { inventoryValuation, inventoryCostHistory } from './backend/inventoryValuation';
 import { initReceivableAging, receivableAging, registerInvoiceDueDate } from './backend/receivableAging';
 import {initHistoricalReceivables,listHistoricalReceivables,registerHistoricalReceivable,reviewHistoricalReceivable,activateHistoricalReceivable,collectHistoricalReceivable,listHistoricalPayments} from './backend/historicalReceivables';
-import {initHistoricalPayables,listHistoricalPayables,registerHistoricalPayable,reviewHistoricalPayable,activateHistoricalPayable} from './backend/historicalPayables';
+import {initHistoricalPayables,listHistoricalPayables,registerHistoricalPayable,reviewHistoricalPayable,activateHistoricalPayable,settleHistoricalPayable,listHistoricalSupplierPayments} from './backend/historicalPayables';
 import { initPayableAging, supplierPayableAging, registerSupplierDueDate } from './backend/payableAging';
 import { financialPosition } from './backend/financialPosition';
 import { openingReconciliation } from './backend/openingReconciliation';
@@ -6176,10 +6176,11 @@ app.get('/api/supplier-payments/:id/pdf',requireRole(['Super Admin','Store Manag
   if(!scope)return res.status(403).json({error:'Payment voucher access denied.'});
   if(!req.params.id||req.params.id.length>200)return res.status(400).json({error:'Invalid payment reference.'});
   try{
-    const result=await pool.query(`SELECT p.id,p.amount,p.date::text AS day,p.supplier_name AS payee,COALESCE(o.po_number,p.purchase_order_id,'Supplier account') AS reference,p.payment_method AS method,a.name AS account,m.recorded_by,p.note
+    const result=await pool.query(`SELECT p.id,p.amount,p.date::text AS day,p.supplier_name AS payee,COALESCE(hd.bill_number,o.po_number,p.purchase_order_id,'Supplier account') AS reference,p.payment_method AS method,a.name AS account,m.recorded_by,p.note
       FROM supplier_payments p JOIN ars_financial_movements m ON m.shop_id=p.shop_id AND m.source_id=p.id AND m.movement_kind='Supplier Payment' AND m.amount=-p.amount
       JOIN ars_financial_accounts a ON a.shop_id=m.shop_id AND a.id=m.account_id
       LEFT JOIN purchase_orders o ON o.shop_id=p.shop_id AND o.id=p.purchase_order_id
+      LEFT JOIN ars_historical_payable_payments hp ON hp.shop_id=p.shop_id AND hp.payment_id=p.id LEFT JOIN ars_historical_payable_drafts hd ON hd.shop_id=hp.shop_id AND hd.id=hp.bill_id
       WHERE p.shop_id=$1 AND p.id=$2`,[scope.shopId,req.params.id]);
     if(result.rowCount!==1)return res.status(404).json({error:'Verified ledger-linked payment voucher not found. Historical unlinked records require reconciliation.'});
     const p=result.rows[0];
@@ -7009,6 +7010,18 @@ app.post('/api/historical-payables/:id/activate',requireRole(['Super Admin']),as
  if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
  try{const result=await activateHistoricalPayable(pool,scope.shopId,scope.recordedBy,req.params.id,req.body);return res.status(result.replayed?200:201).json(result);}
  catch(error){const message=error instanceof Error?error.message:'';if(['Explicit opening debt confirmation and evidence required.','Only verified supplier bills can be activated.','Historical supplier bill already activated.','Accounting already active. An audited adjustment is required.','Supplier not found in this branch.','Bill reference already exists in purchases.','Unmatched supplier payments require reconciliation before activation.','Invalid opening amount.'].includes(message))return res.status(409).json({error:message});console.error('Historical supplier activation failed',error);return res.status(503).json({error:'Activation not confirmed. Refresh and retry the same evidence.'});}
+});
+app.get('/api/historical-payables/:id/payments',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
+ const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'Historical supplier access denied.'});
+ try{res.setHeader('Cache-Control','no-store');return res.json(await listHistoricalSupplierPayments(pool,scope.shopId,req.params.id));}catch{return res.status(503).json({error:'Payment history unavailable.'});}
+});
+app.post('/api/historical-payables/:id/settle',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
+ const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'Historical supplier access denied.'});
+ if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
+ try{const result=await settleHistoricalPayable(pool,scope.shopId,scope.recordedBy,req.params.id,req.body);
+ try{const refreshed=await loadStateFromNormalized();if(!refreshed)throw Error('Reload failed');db=refreshed;}catch(error){databaseWriteHealthy=false;console.error('Historical settlement committed; writes disabled',error);}
+ return res.status(result.replayed?200:201).json(result);}
+ catch(error){const message=error instanceof Error?error.message:'';if(['Invalid historical supplier settlement.','Settlement request already used.','Historical supplier settlement after accounting cutover requires a verified opening journal.','Historical supplier bill is not active.','Invalid settlement date.','Supplier not found in this branch.','Payment exceeds historical outstanding balance.','Select an active matching payment account.','Insufficient recorded funds for supplier payment.'].includes(message))return res.status(409).json({error:message});console.error('Historical settlement failed',error);return res.status(503).json({error:'Settlement not confirmed. Retry exact request.'});}
 });
 app.get('/api/supplier-payable-aging',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
  const scope=chequeShopAccess(req);

@@ -14,7 +14,7 @@ export async function supplierPayableAging(db:Pool|PoolClient,shopId:string){
     SELECT (NOW() AT TIME ZONE 'Asia/Colombo')::date AS day
   ), payments AS (
     SELECT supplier_id,purchase_order_id,SUM(amount) AS paid
-    FROM supplier_payments WHERE shop_id=$1 GROUP BY supplier_id,purchase_order_id
+    FROM supplier_payments p WHERE shop_id=$1 AND NOT EXISTS(SELECT 1 FROM ars_historical_payable_payments hp WHERE hp.shop_id=p.shop_id AND hp.payment_id=p.id) GROUP BY supplier_id,purchase_order_id
   ), orders AS (
     SELECT o.id,o.po_number,o.supplier_id,o.supplier_name,o.status,
       (o.date AT TIME ZONE 'Asia/Colombo')::date AS order_day,
@@ -43,8 +43,8 @@ export async function supplierPayableAging(db:Pool|PoolClient,shopId:string){
       SELECT 1 FROM orders o WHERE o.id=p.purchase_order_id AND o.supplier_id=p.supplier_id)
   )
   , historical AS (
-    SELECT a.id,a.supplier_id,a.opening_amount,d.bill_number,d.bill_date::text,d.due_date::text
-    FROM ars_historical_payable_activations a JOIN ars_historical_payable_drafts d ON d.shop_id=a.shop_id AND d.id=a.id WHERE a.shop_id=$1
+    SELECT a.id,a.supplier_id,a.opening_amount-COALESCE(p.paid,0) AS opening_amount,d.bill_number,d.bill_date::text,d.due_date::text
+    FROM ars_historical_payable_activations a JOIN ars_historical_payable_drafts d ON d.shop_id=a.shop_id AND d.id=a.id LEFT JOIN LATERAL (SELECT SUM(sp.amount) AS paid FROM ars_historical_payable_payments hp JOIN supplier_payments sp ON sp.shop_id=hp.shop_id AND sp.id=hp.payment_id WHERE hp.shop_id=a.shop_id AND hp.bill_id=a.id) p ON TRUE WHERE a.shop_id=$1
   ), supplier_accounts AS (
     SELECT s.id,s.name,
       COALESCE((SELECT SUM(h.opening_amount) FROM historical h WHERE h.supplier_id=s.id),0) AS historical_payable,
