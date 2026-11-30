@@ -86,6 +86,24 @@ try {
    }
    break
   }
+  # Recover an interrupted ordinary cancellation only; never clear the hold.
+  $proofReview=$null
+  try {
+   $binding=Get-ArsInstalledLifecycleBinding $root $control
+   Assert-ArsAdapterDefaultControl $binding
+   $proofReview=Get-ArsCancellationProofRecovery $binding
+  } catch {}
+  if ($proofReview) {
+   if (Show-ArsSetupPage 'Interrupted maintenance cancellation' 'A retained archive matches the stopped application and its maintenance hold. Restore the missing shutdown proof? The existing POS remains stopped. No database restore, release switch or automatic startup is performed.' 'Restore shutdown proof') {
+    try {
+     $null=Restore-ArsCancellationProof $binding $proofReview 'RESTORE SHUTDOWN PROOF'
+     [void][Windows.Forms.MessageBox]::Show('Shutdown proof restored. Maintenance remains active. Reopen Maintenance Center to review or cancel update preparation.',$title,'OK','Information')
+    } catch {
+     [void][Windows.Forms.MessageBox]::Show('Recovery blocked or incomplete. Maintenance remains active. Contact RS Nextward.',$title,'OK','Warning')
+    }
+   }
+   break
+  }
   $interruption=Get-ArsUpdateInterruption $control
   if ($interruption) {
    $reason=switch ($interruption.state) {
