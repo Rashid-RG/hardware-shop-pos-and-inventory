@@ -75,3 +75,19 @@ test('protected review resolves both release paths and retains non-authorizing s
  assert.match(worker,/readBoundFile\(path,16384\).equals\(bytes\)/);
  assert.match(worker,/signal:scope.signal/);
 });
+
+test('installed protected coordinator prepares the native transaction only inside its recovery archive',()=>{
+ const worker=readFileSync(new URL('../scripts/windows-protected-switch-review.mjs',import.meta.url),'utf8');
+ const helper=readFileSync(new URL('../scripts/prepare-windows-protected-transaction.ps1',import.meta.url),'utf8');
+ const atomic=readFileSync(new URL('../scripts/windows-atomic-switch.ps1',import.meta.url),'utf8');
+ assert.match(worker,/prepare-windows-protected-transaction\.ps1/);
+ assert.match(worker,/transaction\.phase!=='prepared'/);
+ assert.match(helper,/\$target=Join-Path \$folder \('switch-transaction-'/);
+ assert.match(helper,/Initialize-ArsAtomicSwitch \$target \$source \$SelectionDigest/);
+ assert.match(helper,/\$head.record.sequence -ne 1/);
+ assert.match(helper,/Existing transaction is incomplete or differs; retain for recovery/);
+ assert.match(atomic,/function Initialize-ArsAtomicSwitch/);
+ assert.match(atomic,/\[IO.FileMode\]::CreateNew/);
+ assert.match(atomic,/Unresolved pending switch evidence/);
+ assert.doesNotMatch(helper,/Set-ArsAtomicSwitchPointer|Start-ArsInstalledLifecycle|Remove-Item/);
+});
