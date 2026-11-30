@@ -434,6 +434,7 @@ test('combined activation transfer retains gate across candidate and rollback ch
  const binding={releaseDigest:'a'.repeat(64),runtimeDigest:'b'.repeat(64),maintenanceDigest:'c'.repeat(64)};
  const result=await rehearseActivationTransfer(url.toString(),binding);
  assert.deepEqual(result,{
+  coordinatorLeasesRetainedUntilAuthenticatedTransfer:true,coordinatorLeasesReacquiredAfterChildExit:true,
   candidateWriterRehearsed:true,rollbackWriterRehearsed:true,
   gateObservedAcrossTransitions:true,liveStartupAllowed:false,
   activationAllowed:false,continuousExclusionVerified:false
@@ -449,6 +450,8 @@ test('rollback acquires PostgreSQL writer protection after candidate dies holdin
  const {inspectHandoffLifecycle,inspectHandoffClosure}=await import('../scripts/database-handoff-lifecycle.mjs');
  try{
   assert.equal(result.candidateFailureObserved,true);
+  assert.equal(result.coordinatorLeasesRetainedUntilAuthenticatedTransfer,true);
+  assert.equal(result.coordinatorLeasesReacquiredAfterChildExit,true);
   assert.equal(result.rollbackWriterRehearsed,true);
   assert.equal(result.gateObservedAcrossTransitions,true);
   assert.equal(result.liveStartupAllowed,false);
