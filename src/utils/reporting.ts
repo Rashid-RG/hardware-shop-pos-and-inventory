@@ -36,3 +36,15 @@ export function saleProfit(tx: SalesTransaction, costs: ReadonlyMap<string, numb
   const gross = tx.items.reduce((sum, item) => sum + lineProfit(item, costs), 0);
   return Math.round((gross - (tx.discountAmount || 0)) * 100) / 100;
 }
+
+
+// Use only saved invoice data, never today's product catalogue to reinterpret old sales.
+export function savedSaleUnit(item: SaleLine): string | null {
+ const saved = item.sellingUnitLabel?.trim() || item.variantUnit?.trim();
+ if(saved)return saved;
+ for(const value of [item.invoiceDescription,item.productName?.split(' · ').slice(1).pop()]){
+  const match=/^(box|pack|pair|piece|bag|roll|set|carton|bundle|kg|litre|metre)(?: of [0-9]+(?: [a-z]+)?)?$/i.exec(value?.trim()||'');
+  if(match)return match[1][0].toUpperCase()+match[1].slice(1).toLowerCase();
+ }
+ return null;
+}
