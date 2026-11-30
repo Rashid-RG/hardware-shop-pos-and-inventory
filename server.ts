@@ -64,7 +64,7 @@ import fs from 'fs';
 import { resolveRuntimePaths } from './backend/runtimePaths';
 import { assertOrdinaryStartupAllowed, assertNoWriterLoss, recordWriterLoss } from './backend/maintenanceStartupGuard';
 import { execFile } from 'node:child_process';
-import { createHash, createHmac, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomInt, randomUUID, timingSafeEqual, randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import rateLimit from 'express-rate-limit';
@@ -3052,7 +3052,26 @@ app.get('/api/public/shops', (_req, res) => {
 });
 
 
+// Local desktop recovery settings are encrypted with a key derived from the
+// existing protected runtime secret. Never return SMTP credentials over HTTP.
+const localRecoveryFile = path.join(path.dirname(runtimePaths.config), 'ars-email-recovery.enc');
+const localRecoverySupported = () => process.platform === 'win32' && process.env.ARS_WINDOWS_PILOT === '1' && !runtimePaths.external && process.env.ARS_DISABLE_HTTP_FIRST_ADMIN_SETUP !== 'true';
+const localRecoveryKey = () => createHmac('sha256', JWT_SECRET).update('ARS local email recovery v1').digest();
+type LocalRecoveryConfig = {host:string; user:string; pass:string; from:string; secret:string; port:number; secure:boolean};
+function readLocalRecovery(): LocalRecoveryConfig | null {
+  if (!localRecoverySupported()) return null;
+  try {
+    const stat=fs.lstatSync(localRecoveryFile);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 16384) return null;
+    const envelope=JSON.parse(fs.readFileSync(localRecoveryFile,'utf8'));
+    const decipher=createDecipheriv('aes-256-gcm',localRecoveryKey(),Buffer.from(envelope.iv,'hex'));
+    decipher.setAuthTag(Buffer.from(envelope.tag,'hex'));
+    return JSON.parse(Buffer.concat([decipher.update(Buffer.from(envelope.data,'base64')),decipher.final()]).toString('utf8'));
+  } catch { return null; }
+}
 const recoveryConfig = () => {
+  const local=readLocalRecovery();
+  if (local) return local;
   const host = process.env.EMAIL_SMTP_HOST?.trim();
   const user = process.env.EMAIL_SMTP_USER?.trim();
   const pass = process.env.EMAIL_SMTP_PASS;
@@ -3148,6 +3167,46 @@ app.post('/api/auth/recovery/complete', recoveryLimiter, async (req,res) => {
 });
 
 app.use('/api', requireAuth);
+const requireLocalRecoveryOwner: express.RequestHandler = (req,res,next) => {
+  const auth=(req as AppRequest).authUser;
+  if (!localRecoverySupported() || !['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '') ||
+      !auth || auth.role!=='Super Admin' || auth.scopedShopId || auth.fixedShopId || (auth.allowedShopIds||[]).length)
+    return res.status(403).json({error:'Recovery configuration requires a local unrestricted administrator.'});
+  res.setHeader('Cache-Control','no-store');
+  next();
+};
+app.get('/api/admin/email-recovery', requireLocalRecoveryOwner, (_req,res) => {
+  res.json({configured:!!recoveryConfig(),localConfigured:!!readLocalRecovery()});
+});
+app.post('/api/admin/email-recovery', requireLocalRecoveryOwner, recoveryLimiter, async (req,res) => {
+  if (fs.existsSync(localRecoveryFile) || recoveryConfig()) return res.status(409).json({error:'Recovery is already configured. Existing settings have been retained.'});
+  const auth=(req as AppRequest).authUser!;
+  const account=db.users.find(u=>u.email.toLowerCase()===auth.email.toLowerCase());
+  const currentPassword=typeof req.body?.currentPassword==='string'?req.body.currentPassword:'';
+  if (!account || !currentPassword || currentPassword.length>128 || !await bcrypt.compare(currentPassword,account.passwordHash))
+    return res.status(401).json({error:'Current administrator password is incorrect.'});
+  const user=typeof req.body?.username==='string'?req.body.username.trim():'';
+  const pass=typeof req.body?.smtpKey==='string'?req.body.smtpKey:'';
+  const from=typeof req.body?.sender==='string'?req.body.sender.trim():'';
+  if (!user || user.length>254 || /[\r\n]/.test(user) || !pass || pass.length>1024 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(from) || from.length>254)
+    return res.status(400).json({error:'Enter a valid Brevo SMTP username, key and verified sender email.'});
+  const config={host:'smtp-relay.brevo.com',port:587,secure:false,user,pass,from,secret:randomBytes(48).toString('hex')};
+  const transport=nodemailer.createTransport({host:config.host,port:config.port,secure:false,requireTLS:true,auth:{user,pass},connectionTimeout:10000,greetingTimeout:10000,socketTimeout:15000});
+  try {
+    await transport.verify();
+    await transport.sendMail({from,to:account.email,subject:'ARS Distributors recovery connection test',text:'Your administrator has tested the email recovery connection.'});
+  } catch { return res.status(502).json({error:'Brevo connection or test delivery failed. Check your SMTP key and verified sender.'}); }
+  finally { transport.close(); }
+  if (req.aborted || res.destroyed) return;
+  try {
+    const iv=randomBytes(12);
+    const cipher=createCipheriv('aes-256-gcm',localRecoveryKey(),iv);
+    const data=Buffer.concat([cipher.update(JSON.stringify(config),'utf8'),cipher.final()]);
+    fs.writeFileSync(localRecoveryFile,JSON.stringify({iv:iv.toString('hex'),tag:cipher.getAuthTag().toString('hex'),data:data.toString('base64')}),{flag:'wx',mode:0o600});
+    return res.json({configured:true,message:'Test email accepted and recovery enabled.'});
+  } catch { return res.status(503).json({error:'Could not securely save recovery settings. Existing files have been retained.'}); }
+});
+
 
 // Safe, read-only support snapshot. Requires an active authorized session and
 // deliberately excludes credentials, host names, customer records and tokens.
