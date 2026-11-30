@@ -49,3 +49,25 @@ test('report tables progressively render but CSV still exports the full date ran
   assert.match(reports,/rows:filteredExpenses\.map/);
   assert.match(reports,/<ReportExportMenu report=\{buildReport\}/);
 });
+
+
+test('purchase order filters apply to every exported record, not only the visible cards',()=>{
+  assert.match(purchases,/aria-label="Filter purchase orders by supplier"/);
+  assert.match(purchases,/aria-label="Filter purchase orders by status"/);
+  assert.match(purchases,/aria-label="Purchase order date from"/);
+  assert.match(purchases,/aria-label="Purchase order date to"/);
+  assert.match(purchases,/\(!orderSupplier\|\|po.supplierId===orderSupplier\)&&\(!orderStatus\|\|po.status===orderStatus\)&&inReportPeriod\(po.date,orderFrom,orderTo\)/);
+  assert.match(purchases,/rows:visiblePurchaseOrders.map/);
+  assert.match(purchases,/visiblePurchaseOrders\.slice\(0,visiblePurchaseCount\)/);
+  assert.match(purchases,/setVisiblePurchaseCount\(12\),\[orderSupplier,orderStatus,orderFrom,orderTo,purchaseSearch\]/);
+});
+test('secondary purchase accounting actions stay available behind disclosure with original guards',()=>{
+  const actions=purchases.slice(purchases.indexOf('Accounting &amp; return actions'),purchases.indexOf('{/* receipt trigger */}'));
+  assert.match(actions,/canViewReturns&&po.shopId===financialShopId/);
+  assert.match(actions,/Ledger reconciliation/);
+  assert.match(actions,/Purchase return history/);
+  assert.match(actions,/canPostReturn&&\['Received','Partially Received'\]/);
+  assert.match(actions,/disabled=\{!!returnSaved\|\|!returnStorageReady\|\|returnBusy\}/);
+  assert.match(actions,/Record purchase return/);
+  assert.match(purchases,/Retry exact payment/);
+});
