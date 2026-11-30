@@ -25,7 +25,7 @@ function Get-ArsSwitchEvidenceInventory([string]$Control) {
   $files=@(Get-ChildItem -LiteralPath $Control -Force -ErrorAction Stop | Where-Object {
     $_.Name -in @('runtime-switch-journal.json','runtime-active.json','runtime-previous.json',
       'runtime-failed-candidate.json','handoff-pending.json','maintenance-shutdown.json',
-      'maintenance.json','runtime-switch-intent.json','runtime-activation-interrupted.json','repair-interrupted.json') -or
+      'maintenance.json','runtime-switch-intent.json','runtime-activation-interrupted.json','repair-interrupted.json','release-selection.json') -or
     $_.Name -like 'runtime-switch-pending-*' -or $_.Name -like 'journal-history-*'
   } | Sort-Object Name)
   if ($files.Count -gt 32) {throw 'Too many switch evidence files.'}
@@ -64,6 +64,19 @@ function Get-ArsSwitchInspection([string]$Control) {
     $j=$journalSnapshot.record
     $p=$pointerSnapshot.record
     if ($j.schema -ne 1 -or $p.schema -ne 1 -or $j.switchId -cnotmatch '^[a-f0-9]{32}$' -or $j.previousDigest -cnotmatch '^[a-f0-9]{64}$' -or $j.candidateDigest -cnotmatch '^[a-f0-9]{64}$' -or $j.previousDigest -ceq $j.candidateDigest -or $p.switchId -cne $j.switchId -or $p.digest -cnotmatch '^[a-f0-9]{64}$' -or $j.phase -cnotin @('prepared','switched','rollback-required','rolled-back','completed','manual-recovery-required') -or $j.activationAllowed -isnot [bool] -or $j.activationAllowed -or $p.activationAllowed -isnot [bool] -or $p.activationAllowed) { throw 'Invalid switch record.' }
+    # New journals may bind their entire pointer chain to an immutable release
+    # selection receipt. Older journals remain inspectable, never authorizing.
+    $selectionEntries=@($entries | Where-Object {$_.Name -ieq 'release-selection.json'})
+    $selectionDigest=$j.selectionDigest
+    if ($selectionEntries.Count -gt 0 -or $null -ne $selectionDigest -or $null -ne $p.selectionDigest) {
+      if ($selectionEntries.Count -ne 1 -or $selectionDigest -cnotmatch '^[A-F0-9]{64}$' -or $p.selectionDigest -cne $selectionDigest) {throw 'Release selection binding mismatch.'}
+      $selectionSnapshot=Read-ArsSwitchSnapshot $selectionEntries[0].FullName
+      $selectionRecord=$selectionSnapshot.record
+      if ($selectionSnapshot.digest -cne $selectionDigest -or $selectionRecord.schema -ne 1 -or $selectionRecord.kind -cne 'windows-protected-release-selection' -or $selectionRecord.switchId -cne $j.switchId -or $selectionRecord.selection.previousBuildDigest -cne $j.previousDigest -or $selectionRecord.selection.candidateDigest -cne $j.candidateDigest -or $selectionRecord.selection.selectionVerified -isnot [bool] -or -not $selectionRecord.selection.selectionVerified) {throw 'Release selection receipt mismatch.'}
+      foreach ($flag in @('activationAllowed','startupAllowed','rollbackAllowed','continuousExclusionVerified')) {
+        if ($selectionRecord.$flag -isnot [bool] -or $selectionRecord.$flag) {throw 'Unexpected selection authorization.'}
+      }
+    }
     if ((Read-ArsSwitchSnapshot $journal[0].FullName).digest -cne $jhash -or (Read-ArsSwitchSnapshot $pointer[0].FullName).digest -cne $phash) { throw 'Switch evidence changed.' }
     # Retained pointer records must describe the same switch and release.
     # A prepared journal may legitimately have a previous pointer if power
@@ -75,7 +88,7 @@ function Get-ArsSwitchInspection([string]$Control) {
       if ($retained.Count -eq 1) {
         $r=(Read-ArsSwitchSnapshot $retained[0].FullName).record
         $digest=if ($name -eq 'runtime-previous.json') {$j.previousDigest} else {$j.candidateDigest}
-        if ($r.schema -ne 1 -or $r.switchId -cne $j.switchId -or $r.digest -cne $digest -or $r.activationAllowed -isnot [bool] -or $r.activationAllowed) {throw 'Retained pointer binding mismatch.'}
+        if ($r.schema -ne 1 -or $r.switchId -cne $j.switchId -or $r.digest -cne $digest -or $r.selectionDigest -cne $selectionDigest -or $r.activationAllowed -isnot [bool] -or $r.activationAllowed) {throw 'Retained pointer binding mismatch.'}
         if ($name -eq 'runtime-failed-candidate.json' -and $j.phase -cnotin @('rollback-required','rolled-back','manual-recovery-required')) {throw 'Unexpected failed candidate evidence.'}
       }
     }
@@ -92,7 +105,7 @@ function Get-ArsSwitchInspection([string]$Control) {
       $snapshot=Read-ArsSwitchSnapshot $path
       $hash=$snapshot.digest
       $record=$snapshot.record
-      if ($record.schema -ne 1 -or $record.sequence -ne $n -or $record.switchId -cne $j.switchId -or $record.previousDigest -cne $j.previousDigest -or $record.candidateDigest -cne $j.candidateDigest -or $record.activationAllowed -isnot [bool] -or $record.activationAllowed -or $record.previousJournalDigest -isnot [string] -or $record.previousJournalDigest -cne $lastHash -or -not $transitions.ContainsKey($lastPhase) -or $record.phase -cnotin $transitions[$lastPhase]) {throw 'Invalid history transition.'}
+      if ($record.schema -ne 1 -or $record.sequence -ne $n -or $record.switchId -cne $j.switchId -or $record.previousDigest -cne $j.previousDigest -or $record.candidateDigest -cne $j.candidateDigest -or $record.selectionDigest -cne $selectionDigest -or $record.activationAllowed -isnot [bool] -or $record.activationAllowed -or $record.previousJournalDigest -isnot [string] -or $record.previousJournalDigest -cne $lastHash -or -not $transitions.ContainsKey($lastPhase) -or $record.phase -cnotin $transitions[$lastPhase]) {throw 'Invalid history transition.'}
       $hashes[$path]=$hash
       $lastHash=$hash
       $lastPhase=$record.phase
