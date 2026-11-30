@@ -443,11 +443,29 @@ test('combined activation transfer retains gate across candidate and rollback ch
 test('rollback acquires PostgreSQL writer protection after candidate dies holding both leases',{timeout:60000},async()=>{
  const {rehearseActivationTransfer}=await import('../scripts/database-activation-transfer-rehearsal.mjs');
  const binding={releaseDigest:'a'.repeat(64),runtimeDigest:'b'.repeat(64),maintenanceDigest:'c'.repeat(64)};
- const result=await rehearseActivationTransfer(url.toString(),binding,{failCandidate:true});
- assert.equal(result.candidateFailureObserved,true);
- assert.equal(result.rollbackWriterRehearsed,true);
- assert.equal(result.gateObservedAcrossTransitions,true);
- assert.equal(result.liveStartupAllowed,false);
+ const result=await rehearseActivationTransfer(url.toString(),binding,{failCandidate:true,retainJournal:true});
+ const {rm,readFile}=await import('node:fs/promises');
+ const {join}=await import('node:path');
+ const {inspectHandoffLifecycle,inspectHandoffClosure}=await import('../scripts/database-handoff-lifecycle.mjs');
+ try{
+  assert.equal(result.candidateFailureObserved,true);
+  assert.equal(result.rollbackWriterRehearsed,true);
+  assert.equal(result.gateObservedAcrossTransitions,true);
+  assert.equal(result.liveStartupAllowed,false);
+  assert.equal(result.journalClosureVerified,true);
+  const state=await inspectHandoffLifecycle(result.rehearsalJournal);
+  assert.equal(state.state,'completed-rehearsal');
+  assert.equal(state.sequence,4);
+  assert.equal(state.activationAllowed,false);
+  for(const [i,phase] of ['verified','switch-rehearsed','rollback-rehearsed','completed-rehearsal'].entries()){
+   const record=JSON.parse(await readFile(join(result.rehearsalJournal,'handoff-stage-'+String(i+1).padStart(4,'0')+'.json'),'utf8'));
+   assert.equal(record.phase,phase);
+   assert.equal(record.activationAllowed,false);
+  }
+  const closure=await inspectHandoffClosure(result.rehearsalJournal);
+  assert.equal(closure.state,'closure-matched');
+  assert.equal(closure.startupAllowed,false);
+ }finally{await rm(result.rehearsalJournal,{recursive:true,force:true});}
 });
 
 for(const failure of ['database-session-loss','ipc-disconnect','forced-child-exit']){
