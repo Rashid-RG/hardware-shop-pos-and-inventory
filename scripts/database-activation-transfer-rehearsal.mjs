@@ -9,11 +9,12 @@ import {prepareHandoffRecord} from './database-handoff-record.mjs';
 import {appendHandoffStage,recordHandoffClosure,inspectHandoffClosure} from './database-handoff-lifecycle.mjs';
 import {assertGateOwner,HANDOFF_CLASS} from './database-handoff-gate.mjs';
 import {rehearseChildWriter} from './database-handoff-child-writer.mjs';
-export async function rehearseActivationTransfer(connection,binding,{failCandidate=false,retainJournal=false,verifyReadiness=false,wrongCandidate=false}={}){
+export async function rehearseActivationTransfer(connection,binding,{failCandidate=false,retainJournal=false,verifyReadiness=false,wrongCandidate=false,protectedStage}={}){
  const url=new URL(connection);
  if(!['localhost','127.0.0.1'].includes(url.hostname)||url.pathname!=='/hardware_pos_ci'||!['postgres:','postgresql:'].includes(url.protocol)||url.search||url.hash)throw Error('Disposable CI database required.');
  if(!['releaseDigest','runtimeDigest','maintenanceDigest'].every(k=>typeof binding?.[k]==='string'&&/^[a-f0-9]{64}$/.test(binding[k])))throw Error('Verified fixture binding required.');
  if(typeof retainJournal!=='boolean'||typeof failCandidate!=='boolean'||typeof verifyReadiness!=='boolean'||typeof wrongCandidate!=='boolean'||(wrongCandidate&&(!verifyReadiness||failCandidate)))throw Error('Invalid rehearsal options.');
+ if(protectedStage!==undefined&&(typeof protectedStage!=='function'||process.platform!=='win32'||process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||connection!=='postgresql://postgres@127.0.0.1:55432/hardware_pos_ci'||!verifyReadiness||!wrongCandidate))throw Error('Native protected rollback CI fixture required.');
  // Only allocate a disposable journal, never accept an installed control path.
  const journal=retainJournal?await mkdtemp(join(tmpdir(),'ars-activation-rehearsal-')):null;
  if(journal)await prepareHandoffRecord(journal,binding,'PREPARE HANDOFF');
@@ -75,10 +76,17 @@ export async function rehearseActivationTransfer(connection,binding,{failCandida
   await stage('verified',{gateObserved:true,queuedContenderObserved:true,coordinatorWriterAndFenceHeld:true});
   await check();
   await assertWaiting();
+  const nativeStage=async(phase,evidence)=>{
+   if(!protectedStage)return;
+   await assertCoordinatorLeases();await check();await assertWaiting();
+   await protectedStage(phase,Object.freeze({...evidence}));
+   await assertCoordinatorLeases();await check();await assertWaiting();
+  };
   for(const purpose of ['candidate','rollback']){
    const expected=purpose==='candidate'?'1.0.1':'1.0.0';
    const mismatch=wrongCandidate&&purpose==='candidate';
    await assertCoordinatorLeases();
+   await nativeStage(purpose+'-selected',{expected,releaseDigest:binding.releaseDigest});
    let authenticatedTransfer=false;
    const beforeTransfer=async()=>{
     if(authenticatedTransfer)throw Error('Transfer callback repeated.');
@@ -108,6 +116,7 @@ export async function rehearseActivationTransfer(connection,binding,{failCandida
     await assertGateOwner(coordinator,owner,{lockClass:HANDOFF_CLASS,lockId:id});
    }
    await assertCoordinatorLeases();
+   await nativeStage(purpose+'-returned',{readinessVerified:result.readinessVerified,readinessMismatchObserved:result.readinessMismatchObserved});
    if(purpose==='candidate'){
     await stage('switch-rehearsed',result);
     if(!failCandidate&&!wrongCandidate)await stage('candidate-verified',result);
