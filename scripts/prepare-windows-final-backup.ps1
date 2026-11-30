@@ -61,7 +61,7 @@ try {
   $target=Join-Path $recovery ($Version+'-'+$id)
   New-Item -ItemType Directory -Path $pending | Out-Null
   $databaseBefore=Assert-NoObservedDatabaseClients
-  $result=@(& node (Join-Path $PSScriptRoot 'windows-locked-maintenance-backup.mjs') $pending --expected-cluster $databaseBefore.database $databaseBefore.systemIdentifier $databaseBefore.databaseOid)
+  $result=@(& node (Join-Path $PSScriptRoot 'windows-locked-maintenance-backup.mjs') $pending --expected-cluster $databaseBefore.database $databaseBefore.systemIdentifier $databaseBefore.databaseOid $maintenanceDigest $envHash)
   if ($LASTEXITCODE -ne 0) { throw 'Protected maintenance backup failed.' }
   $paths=@($result | Where-Object { $_ -is [string] -and $_.StartsWith('ARS_ARCHIVE=') })
   if ($paths.Count -ne 1) { throw 'Backup did not return exactly one archive.' }
@@ -69,13 +69,22 @@ try {
   if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($archive)) -ine [IO.Path]::GetFullPath($pending) -or [IO.Path]::GetExtension($archive) -cne '.dump') { throw 'Unexpected archive location.' }
   & node (Join-Path $root 'scripts/verify-backup.mjs') $archive
   if ($LASTEXITCODE -ne 0) { throw 'Archive verification failed.' }
+  $receiptPath=Join-Path $pending 'protected-final-backup.json'
+  Assert-ArsAdapterPlainPath $receiptPath
+  $receiptItem=Get-Item -LiteralPath $receiptPath -Force
+  if ($receiptItem.PSIsContainer -or $receiptItem.Length -lt 1 -or $receiptItem.Length -gt 8192) {throw 'Protected final backup receipt unavailable.'}
+  $receiptHash=(Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash
+  $receipt=Get-Content -LiteralPath $receiptPath -Raw|ConvertFrom-Json
+  $archiveHash=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+  if ($receipt.schema -ne 1 -or $receipt.kind -cne 'windows-protected-final-backup' -or $receipt.maintenanceDigest -cne $maintenanceDigest -or $receipt.configDigest -cne $envHash -or $receipt.database -cne $databaseBefore.database -or $receipt.systemIdentifier -cne $databaseBefore.systemIdentifier -or $receipt.databaseOid -cne $databaseBefore.databaseOid -or $receipt.archive -cne [IO.Path]::GetFileName($archive) -or $receipt.archiveSha256 -ine $archiveHash -or $receipt.locksObserved -isnot [bool] -or -not $receipt.locksObserved -or $receipt.activationAllowed -isnot [bool] -or $receipt.activationAllowed -or $receipt.continuousExclusionVerified -isnot [bool] -or $receipt.continuousExclusionVerified) {throw 'Protected final backup receipt mismatch.'}
   $databaseAfter=Assert-NoObservedDatabaseClients
   Assert-ArsDockerClusterMatch $databaseBefore $databaseAfter
   if ($databaseBefore.containerId -cne $databaseAfter.containerId) {throw 'Database container changed during backup.'}
   if ((Assert-Maintenance) -cne $maintenanceDigest) { throw 'Maintenance evidence changed during backup.' }
   if ((Assert-ArsPreparedFingerprint $prepared).digest -cne $fingerprint.digest) { throw 'Prepared release changed during backup.' }
   if ((Get-FileHash -LiteralPath $envPath -Algorithm SHA256).Hash -cne $envHash) { throw 'Operational configuration changed during backup.' }
-  $meta=[ordered]@{schema=1;version=$Version;previousProject=$root;preparedDigest=$fingerprint.digest;archive=[IO.Path]::GetFileName($archive);archiveSha256=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash;createdAt=[DateTime]::UtcNow.ToString('o');maintenanceDigest=$maintenanceDigest;database=$databaseBefore.database;systemIdentifier=$databaseBefore.systemIdentifier;databaseOid=$databaseBefore.databaseOid;managedShutdownVerified=$true;externalWritersExcluded=$false;applicationWriterLeaseDuringArchive=$true;publicTableLocksDuringArchive=$true;databaseActivityChecksPassed=$true;quiesced=$false;activationApproved=$false;restoreTestPassed=$false;note='Managed launcher shutdown verified. Application advisory lease and public table SHARE locks held during archive creation; not continuous writer exclusion across activation. Restore and compatibility evidence required.'}
+  if ((Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash -cne $receiptHash -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne $archiveHash) {throw 'Protected backup receipt or archive changed.'}
+  $meta=[ordered]@{schema=1;protectedReceiptSha256=$receiptHash;version=$Version;previousProject=$root;preparedDigest=$fingerprint.digest;archive=[IO.Path]::GetFileName($archive);archiveSha256=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash;createdAt=[DateTime]::UtcNow.ToString('o');maintenanceDigest=$maintenanceDigest;database=$databaseBefore.database;systemIdentifier=$databaseBefore.systemIdentifier;databaseOid=$databaseBefore.databaseOid;managedShutdownVerified=$true;externalWritersExcluded=$false;applicationWriterLeaseDuringArchive=$true;publicTableLocksDuringArchive=$true;databaseActivityChecksPassed=$true;quiesced=$false;activationApproved=$false;restoreTestPassed=$false;note='Managed launcher shutdown verified. Application advisory lease and public table SHARE locks held during archive creation; not continuous writer exclusion across activation. Restore and compatibility evidence required.'}
   $meta | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $pending 'recovery.json') -Encoding UTF8
   [IO.Directory]::Move($pending,$target)
   Write-Host "Retained maintenance backup: $target"
