@@ -161,7 +161,13 @@ class InstalledRollbackTests(unittest.TestCase):
             with self.subTest(signed=signed):
                 self.exercise_rollback(signed)
 
-    def exercise_rollback(self, signed):
+    @unittest.skipIf(os.geteuid() == 0, "The installed updater runs as the desktop user.")
+    def test_combined_recovery_uses_installed_trust_and_keeps_maintenance(self):
+        for signed in (True, False):
+            with self.subTest(signed=signed):
+                self.exercise_rollback(signed, combined=True)
+
+    def exercise_rollback(self, signed, combined=False):
         from release_fingerprint import fingerprint, recovery_tools_fingerprint
         with tempfile.TemporaryDirectory(prefix="ars-offline-rollback-") as directory:
             home = Path(directory)
@@ -290,14 +296,30 @@ esac
                 self.assertEqual(rejected.returncode, 1)
                 self.assertEqual(pointer.resolve(), candidate)
                 cached.write_bytes(original)
-            subprocess.run([*command, "pre-start"], env={**env, "ARS_SERVICE_FIXTURE": "starting"},
-                           check=True, capture_output=True, timeout=30)
-            self.assertEqual(pointer.resolve(), previous)
-            self.assertEqual(json.loads(journal.read_text())["phase"], "offline-rolled-back")
-            self.assertEqual(hold.read_bytes(), original_hold)
-            subprocess.run([*command, "resume"], env=env, check=True, capture_output=True, timeout=30)
+            if combined:
+                review = recovery.evidence(state, "rollback")[2]
+                args = ["rollback-finalize", "--confirmation", "RECOVER PREVIOUS RELEASE",
+                        "--reviewed-evidence", json.dumps(review)]
+                rejected = subprocess.run([*command, *args[:-1], "{}"], env=env,
+                                          capture_output=True, timeout=30)
+                self.assertEqual(rejected.returncode, 1)
+                self.assertEqual(pointer.resolve(), candidate)
+                self.assertEqual(hold.read_bytes(), original_hold)
+                subprocess.run([*command, *args], env=env, check=True, capture_output=True, timeout=60)
+                self.assertEqual(pointer.resolve(), previous)
+            else:
+                subprocess.run([*command, "pre-start"], env={**env, "ARS_SERVICE_FIXTURE": "starting"},
+                               check=True, capture_output=True, timeout=30)
+                self.assertEqual(pointer.resolve(), previous)
+                self.assertEqual(json.loads(journal.read_text())["phase"], "offline-rolled-back")
+                self.assertEqual(hold.read_bytes(), original_hold)
+                subprocess.run([*command, "resume"], env=env, check=True, capture_output=True, timeout=30)
             self.assertFalse(journal.exists())
             self.assertTrue((state / ("rolled-back-journal-" + switch_id + ".json")).is_file())
+            self.assertTrue((state / ("rolled-back-intent-" + switch_id + ".json")).is_file())
+            self.assertTrue((state / ("rolled-back-proposal-" + switch_id + ".json")).is_file())
+            self.assertFalse(intent.exists())
+            self.assertFalse(proposal.exists())
             self.assertEqual(hold.read_bytes(), original_hold)
             self.assertEqual(data.read_text(), "existing business data")
 
