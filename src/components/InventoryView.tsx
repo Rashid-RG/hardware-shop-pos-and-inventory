@@ -1,5 +1,5 @@
-import { reportDay, reportTime } from '../utils/reporting';
-import React, { useState } from 'react';
+import { reportDay, reportTime, inReportPeriod } from '../utils/reporting';
+import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { notify } from '../utils/notifications';
 import {
@@ -45,6 +45,12 @@ export default function InventoryView({
   const [logDateFrom, setLogDateFrom] = useState('');
   const [logDateTo, setLogDateTo] = useState('');
   const [isLedgerFocused, setIsLedgerFocused] = useState(false);
+  const [stockCategory,setStockCategory]=useState('');
+  const [stockLocation,setStockLocation]=useState('');
+  const [ledgerProduct,setLedgerProduct]=useState('');
+  useEffect(()=>setProductLimit(12),[productSearch,stockFilter,stockCategory,stockLocation]);
+  useEffect(()=>setLogLimit(25),[searchTerm,logTypeFilter,logDateFrom,logDateTo,ledgerProduct]);
+  useEffect(()=>{setProductSearch('');setStockFilter('All');setStockCategory('');setStockLocation('');setSearchTerm('');setLogTypeFilter('All');setLogDateFrom('');setLogDateTo('');setLedgerProduct('');setProductLimit(12);setLogLimit(25);},[taxConfig.activeShopId]);
 
   // Manual Adjust Modal
   const [isAdjustOpen, setIsAdjustOpen] = useState(false);
@@ -119,23 +125,29 @@ export default function InventoryView({
     const matchesSearch = [log.productName, log.productId, log.reason, log.user, log.referenceId, log.type]
       .some((field) => String(field || '').toLowerCase().includes(normalizedSearch));
     const matchesType = logTypeFilter === 'All' || log.type === logTypeFilter;
-    const logDay = reportDay(log.date);
-    const matchesDate = (!logDateFrom || logDay >= logDateFrom) && (!logDateTo || logDay <= logDateTo);
-    return matchesSearch && matchesType && matchesDate;
+    const matchesDate = (!logDateFrom&&!logDateTo)||inReportPeriod(log.date,logDateFrom,logDateTo);
+    return matchesSearch && matchesType && matchesDate && (!ledgerProduct||log.productId===ledgerProduct);
   });
-  const isLedgerFiltered = Boolean(searchTerm.trim() || logTypeFilter !== 'All' || logDateFrom || logDateTo);
-  const isProductFiltered = Boolean(productSearch.trim());
+  const ledgerProducts=Array.from(new Map([...stockLogs.map(log=>[log.productId,log.productName] as const),...products.map(p=>[p.id,p.name] as const)]).entries()).sort((a,b)=>a[1].localeCompare(b[1]));
+  const categories=Array.from(new Set(products.map(p=>p.category).filter(Boolean))).sort();
+  const locations=Array.from(new Set(products.map(p=>p.location?.trim()||'').filter(Boolean))).sort();
 
 
   const ledgerReport = ():BusinessReport => ({
-    title:'Stock movement ledger',filename:'ars-stock-movements',period:(logDateFrom||'All dates')+' to '+(logDateTo||'Latest')+' | '+logTypeFilter,
+    title:'Stock movement ledger',filename:'ars-stock-movements',period:(logDateFrom||'All dates')+' to '+(logDateTo||'Latest')+' | '+logTypeFilter+' | '+(ledgerProduct?'Product: '+(ledgerProducts.find(([id])=>id===ledgerProduct)?.[1]||ledgerProduct):'All products'),
     headers:['Date','Product ID','Product','Type','Quantity','Operator','Reason','Reference'],
     rows:filteredLogs.map(log=>[reportTime(log.date),log.productId,log.productName,log.type,Number(log.quantity),log.user,log.reason,log.referenceId||'']),
     summary:[{label:'Matching movements',value:filteredLogs.length},{label:'Distinct products',value:new Set(filteredLogs.map(log=>log.productId)).size}]
   });
 
-  const matchingProducts = products.filter(p => [p.name,p.sku,p.location].some(v=>String(v||'').toLowerCase().includes(productSearch.trim().toLowerCase())) && (stockFilter==='All' || (stockFilter==='Out' ? p.quantity<=0 : stockFilter==='Low' ? p.quantity>0 && p.quantity<=p.reorderLevel : p.quantity>0 && p.quantity>p.reorderLevel)));
+  const matchingProducts = products.filter(p => (!stockCategory||p.category===stockCategory)&&(!stockLocation||(p.location?.trim()||'')===stockLocation)&&[p.name,p.sku,p.barcode,p.internalCode,p.location,p.category,...(p.variants||[]).flatMap(v=>[v.name,v.sku,v.barcode])].some(v=>String(v||'').toLowerCase().includes(productSearch.trim().toLowerCase())) && (stockFilter==='All' || (stockFilter==='Out' ? p.quantity<=0 : stockFilter==='Low' ? p.quantity>0 && p.quantity<=p.reorderLevel : p.quantity>0 && p.quantity>p.reorderLevel)));
   const stockCounts = { All: products.length, Low: products.filter(p=>p.quantity>0 && p.quantity<=p.reorderLevel).length, Out: products.filter(p=>p.quantity<=0).length, Available: products.filter(p=>p.quantity>0 && p.quantity>p.reorderLevel).length };
+  const stockReport=():BusinessReport=>({
+    title:'Stock overview',filename:'ars-stock-overview',period:'Current stock | '+stockFilter+' | '+(stockCategory||'All categories')+' | '+(stockLocation||'All shelves')+(productSearch.trim()?' | Search: '+productSearch.trim():''),
+    headers:['Product code','Product','Category','Shelf','Recorded quantity','Recorded base U/M','Reorder level','Stock status'],
+    rows:matchingProducts.map(p=>[p.sku,p.name,p.category,p.location||'Not assigned',p.quantity,p.sharedStockUnits?.baseUnit||'Not recorded',p.reorderLevel,p.quantity<=0?'Out of stock':p.quantity<=p.reorderLevel?'Low stock':'Healthy stock']),
+    summary:[{label:'Matching products',value:matchingProducts.length},{label:'Low stock',value:matchingProducts.filter(p=>p.quantity>0&&p.quantity<=p.reorderLevel).length},{label:'Out of stock',value:matchingProducts.filter(p=>p.quantity<=0).length}]
+  });
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-2"><button type="button" aria-pressed={!isLedgerFocused} onClick={()=>setIsLedgerFocused(false)} className={!isLedgerFocused?"rounded-lg bg-[#182a45] px-4 py-2 text-xs font-bold text-white":"rounded-lg px-4 py-2 text-xs font-semibold text-slate-600"}>Stock overview</button><button type="button" aria-pressed={isLedgerFocused} onClick={()=>setIsLedgerFocused(true)} className={isLedgerFocused?"rounded-lg bg-[#182a45] px-4 py-2 text-xs font-bold text-white":"rounded-lg px-4 py-2 text-xs font-semibold text-slate-600"}>Movement history</button><span className="ml-auto px-2 text-xs text-slate-500">{products.length} products · {products.filter(p=>p.quantity<=p.reorderLevel).length} low or out of stock</span></div>
@@ -152,11 +164,15 @@ export default function InventoryView({
           <div className="mb-2 flex flex-wrap gap-2" aria-label="Filter by stock status">
             {(["All","Available","Low","Out"] as const).map(status=><button key={status} type="button" aria-pressed={stockFilter===status} onClick={()=>{setStockFilter(status);setProductLimit(12);}} className={"rounded-lg border px-3 py-2 text-xs font-semibold "+(stockFilter===status?"border-indigo-600 bg-indigo-50 text-indigo-800":"border-slate-200 text-slate-600")}>{status==="Low"?"Low stock":status==="Out"?"Out of stock":status==="Available"?"Healthy stock":"All products"} ({stockCounts[status]})</button>)}
           </div>
-          <input type="search" aria-label="Find shelf stock product" value={productSearch}
+          <div className="flex flex-wrap items-end gap-2 mb-2"><label className="min-w-[180px] flex-1 text-xs font-semibold text-slate-600">Search<input type="search" aria-label="Find shelf stock product" value={productSearch}
             onChange={event=>{setProductSearch(event.target.value);setProductLimit(12);}}
-            placeholder="Find product, SKU or shelf..." className="mb-2 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"/>
+            placeholder="Find product, SKU, barcode or shelf..." className="block w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"/></label>
+          <label className="text-xs font-semibold text-slate-600">Category<select aria-label="Stock category" value={stockCategory} onChange={e=>setStockCategory(e.target.value)} className="block max-w-[220px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"><option value="">All categories</option>{categories.map(c=><option key={c}>{c}</option>)}</select></label>
+          <label className="text-xs font-semibold text-slate-600">Shelf<select aria-label="Stock shelf" value={stockLocation} onChange={e=>setStockLocation(e.target.value)} className="block max-w-[180px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"><option value="">All shelves</option>{locations.map(c=><option key={c}>{c}</option>)}</select></label>
+          <button type="button" onClick={()=>{setProductSearch('');setStockFilter('All');setStockCategory('');setStockLocation('');setProductLimit(12);}} className="rounded-lg border px-3 py-2 text-xs font-semibold">Clear filters</button></div>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 py-2"><span className="text-xs text-slate-600">Showing {Math.min(productLimit,matchingProducts.length)} of {matchingProducts.length} matching products</span><ReportExportMenu report={stockReport} settings={taxConfig}/></div>
           <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3 max-h-[65dvh] overflow-y-auto overscroll-contain">
-            {(isProductFiltered ? matchingProducts : matchingProducts.slice(0,productLimit)).map((p) => {
+            {matchingProducts.slice(0,productLimit).map((p) => {
               const isLow = p.quantity <= p.reorderLevel;
               const isOut = p.quantity <= 0;
 
@@ -201,8 +217,8 @@ export default function InventoryView({
                 </div>
               );
             })}
-            {matchingProducts.length===0 && <div className="col-span-full rounded-lg border border-dashed border-slate-200 p-6 text-center text-xs text-slate-600">No products match these filters. <button type="button" className="font-semibold text-indigo-700 underline" onClick={()=>{setProductSearch('');setStockFilter('All');setProductLimit(12);}}>Clear filters</button></div>}
-            {!isProductFiltered&&matchingProducts.length>productLimit&&<button type="button"
+            {matchingProducts.length===0 && <div className="col-span-full rounded-lg border border-dashed border-slate-200 p-6 text-center text-xs text-slate-600">No products match these filters. <button type="button" className="font-semibold text-indigo-700 underline" onClick={()=>{setProductSearch('');setStockFilter('All');setStockCategory('');setStockLocation('');setProductLimit(12);}}>Clear filters</button></div>}
+            {matchingProducts.length>productLimit&&<button type="button"
               onClick={()=>setProductLimit(v=>v+12)}
               className="col-span-full w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold">
               Show more shelf products ({matchingProducts.length-productLimit} remaining)
@@ -273,8 +289,9 @@ export default function InventoryView({
             <input id="ledger-to" type="date" value={logDateTo}
               onChange={event => setLogDateTo(event.target.value)}
               className="rounded-lg border border-slate-200 p-2 text-xs" /></div>
-          <span className="mr-auto text-xs font-semibold text-slate-600">{filteredLogs.length} matching movement(s)</span>
-          <button type="button" onClick={() => {setSearchTerm(''); setLogTypeFilter('All'); setLogDateFrom(''); setLogDateTo(''); setLogLimit(25);}}
+          <label className="text-xs font-semibold text-slate-600">Product<select aria-label="Filter movement history by product" value={ledgerProduct} onChange={e=>setLedgerProduct(e.target.value)} className="block max-w-[240px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"><option value="">All products</option>{ledgerProducts.map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>
+          <span className="mr-auto text-xs font-semibold text-slate-600">Showing {Math.min(logLimit,filteredLogs.length)} of {filteredLogs.length} movements</span>
+          <button type="button" onClick={() => {setSearchTerm(''); setLogTypeFilter('All'); setLogDateFrom(''); setLogDateTo(''); setLedgerProduct(''); setLogLimit(25);}}
             className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold hover:bg-slate-50">
             Clear filters
           </button>
@@ -296,7 +313,7 @@ export default function InventoryView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-sans">
-                {(isLedgerFiltered ? filteredLogs : filteredLogs.slice(0,logLimit)).map((log) => {
+                {filteredLogs.slice(0,logLimit).map((log) => {
                   const qtyVal = Number(log.quantity);
                   const isPos = qtyVal > 0;
 
@@ -342,15 +359,15 @@ export default function InventoryView({
                   <tr>
                     <td colSpan={6} className="text-center py-24 text-slate-400 font-sans">
                       <History className="w-11 h-11 mx-auto text-slate-200" />
-                      <p className="text-sm font-semibold mt-2">Inventory Stock Ledger stands still</p>
-                      <p className="text-xs text-slate-500">Perform manual audit adjustments or register POS billing checks</p>
+                      <p className="text-sm font-semibold mt-2">No matching stock movements</p>
+                      <p className="text-xs text-slate-500">Adjust your filters or view recorded stock movements.</p>
                     </td>
                   </tr>
                 )}
               </tbody>
             </table>
           </div>
-          {!isLedgerFiltered&&filteredLogs.length>logLimit&&<div className="border-t border-slate-100 p-3 text-center">
+          {filteredLogs.length>logLimit&&<div className="border-t border-slate-100 p-3 text-center">
             <button type="button" onClick={()=>setLogLimit(v=>v+25)}
               className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold">
               Show more stock movements ({filteredLogs.length-logLimit} remaining)
