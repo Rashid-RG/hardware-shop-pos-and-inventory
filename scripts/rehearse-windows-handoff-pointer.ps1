@@ -23,6 +23,8 @@ try {
   $null=Add-ArsAtomicSwitchPhase $Control $r.switchId $r.previousDigest $r.candidateDigest $r.selectionDigest $phase $r.sequence $head.digest 'rollback-required'
  } elseif ($Stage -ceq 'rollback-selected' -and $phase -ceq 'rollback-required') {
   Set-ArsAtomicSwitchPointer $Control $r.candidateDigest $r.previousDigest $head.digest
+ } elseif ($Stage -ceq 'rollback-returned' -and $phase -ceq 'rollback-required' -and $before.interruptionBoundary -ceq 'rollback-pointer-replaced') {
+  $null=Add-ArsAtomicSwitchPhase $Control $r.switchId $r.previousDigest $r.candidateDigest $r.selectionDigest $phase $r.sequence $head.digest 'rolled-back'
  } else {throw 'Unexpected native handoff stage.'}
  $after=Get-ArsSwitchInspection $Control
  $pointer=(Read-ArsSwitchSnapshot (Join-Path $Control 'runtime-active.json')).record
