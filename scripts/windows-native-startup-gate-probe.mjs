@@ -96,16 +96,40 @@ try{
   await writeFile(join(transactionRoot,'runtime-active.json'),JSON.stringify({schema:1,switchId:id,digest:old,selectionDigest,activationAllowed:false}),{flag:'wx'});
   await writeFile(join(transactionRoot,'runtime-switch-journal.json'),JSON.stringify({schema:1,switchId:id,previousDigest:old,candidateDigest,phase:'prepared',sequence:1,previousJournalDigest:'',selectionDigest,activationAllowed:false}),{flag:'wx'});
  }
- const nativeStage=async(stage,expectedPhase,expectedDigest)=>{
+ const assertCoordinatorProtection=async(stage)=>{
   const owned=await coordinator.query("SELECT count(DISTINCT objid)::int AS locks FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=1642958133 AND objid IN (1,2,3) AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()");
   assert.equal(owned.rows[0].locks,3,'Coordinator must own all three leases');
   for(const id of [1,2,3]){
    const r=await contender.query('SELECT pg_try_advisory_lock(1642958133,$1::integer) AS acquired',[id]);
    assert.equal(r.rows[0].acquired,false,'Coordinator protection required before '+stage);
   }
-  const {stdout}=await promisify(execFile)(join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe'),['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',join(process.cwd(),'rehearse-windows-handoff-pointer.ps1'),'-Control',transactionRoot,'-Stage',stage],{windowsHide:true,timeout:15000,maxBuffer:65536});
+ };
+ const nativeStage=async(stage,expectedPhase,expectedDigest,expectedBoundary='none')=>{
+  await assertCoordinatorProtection(stage);
+  trace('native pointer stage started: '+stage);
+  const psHome=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0');
+  const abort=new AbortController();
+  let checking=false,protectionError;
+  const watchdog=setInterval(async()=>{
+   if(checking||abort.signal.aborted)return;
+   checking=true;
+   try{
+    const r=await coordinator.query("SELECT count(DISTINCT objid)::int AS locks FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=1642958133 AND objid IN (1,2,3) AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()");
+    assert.equal(r.rows[0].locks,3);
+   }catch(e){protectionError=e;abort.abort();}
+   finally{checking=false;}
+  },500);
+  let stdout;
+  try{
+   const result=await promisify(execFile)(join(psHome,'powershell.exe'),['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',join(process.cwd(),'rehearse-windows-handoff-pointer.ps1'),'-Control',transactionRoot,'-Stage',stage],{windowsHide:true,timeout:60000,maxBuffer:65536,signal:abort.signal,env:{...process.env,PSModulePath:join(psHome,'Modules')}});
+   stdout=result.stdout;
+  }catch(e){throw Error('Native pointer stage '+stage+' failed: '+(e.stderr||e.message),{cause:protectionError||e});}
+  finally{clearInterval(watchdog);}
+  if(protectionError)throw protectionError;
+  await assertCoordinatorProtection(stage);
+  trace('native pointer stage completed: '+stage);
   const value=JSON.parse(stdout);
-  assert.deepEqual([value.phase,value.selectedDigest],[expectedPhase,expectedDigest]);
+  assert.deepEqual([value.phase,value.selectedDigest,value.boundary],[expectedPhase,expectedDigest,expectedBoundary]);
   assert.equal(value.activationAllowed,false);
   assert.equal(value.startupAllowed,false);
   assert.equal(JSON.parse(await readFile(join(transactionRoot,'runtime-active.json'),'utf8')).digest,expectedDigest);
@@ -113,7 +137,14 @@ try{
  for(const purpose of rollback?['candidate','rollback']:['candidate']){
  const executable=rollback&&purpose==='candidate'?candidateFile:previousFile;
  const digest=createHash('sha256').update(await readFile(executable)).digest('hex');
- if(rollback)await nativeStage(purpose+'-selected',purpose==='candidate'?'switched':'rollback-required',purpose==='candidate'?candidateDigest:old);
+ if(rollback){
+  if(purpose==='candidate'){
+   // Simulate termination after replacing the pointer but before advancing
+   // the journal; a separate native invocation must recover that boundary.
+   await nativeStage('candidate-pointer-only','prepared',candidateDigest,'forward-pointer-replaced');
+   await nativeStage('candidate-selected','switched',candidateDigest);
+  }else await nativeStage('rollback-selected','rollback-required',old,'rollback-pointer-replaced');
+ }
  assert.equal(digest,purpose==='candidate'?candidateDigest:old);
  const token=randomBytes(32).toString('hex');
  candidate=fork(executable,[],{execArgv:[],env:{...process.env,ARS_CI_PROTECTED_STARTUP:'1'},stdio:['ignore','ignore','pipe','ipc'],windowsHide:true});

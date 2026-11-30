@@ -185,3 +185,17 @@ test('native protected candidate is readiness-only and never starts scheduled bu
  assert.match(native,/assert.equal\(response.status,503\)/);
  assert.match(native,/Coordinator reacquires transaction fence/);
 });
+
+test('native rollback probe preserves historical rows, recognizes an interrupted pointer, and retains all database protection',()=>{
+ const probe=readFileSync(new URL('../scripts/windows-native-startup-gate-probe.mjs',import.meta.url),'utf8');
+ const helper=readFileSync(new URL('../scripts/rehearse-windows-handoff-pointer.ps1',import.meta.url),'utf8');
+ const smoke=readFileSync(new URL('../scripts/test-windows-native-startup-ci.ps1',import.meta.url),'utf8');
+ assert.match(probe,/timeout:60000/);
+ assert.match(probe,/PSModulePath:join\(psHome,'Modules'\)/);
+ assert.match(probe,/signal:abort.signal/);
+ assert.match(probe,/await assertCoordinatorProtection\(stage\)/);
+ assert.match(probe,/nativeStage\('candidate-pointer-only','prepared',candidateDigest,'forward-pointer-replaced'\)/);
+ assert.match(helper,/forward-pointer-replaced/);
+ assert.match(smoke,/\$historicalBeforeUpdate=Get-HistoricalRows/);
+ assert.match(smoke,/\$historical -cne \$historicalBeforeUpdate/);
+});

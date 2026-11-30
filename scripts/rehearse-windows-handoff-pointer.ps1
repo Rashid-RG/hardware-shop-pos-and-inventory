@@ -14,10 +14,14 @@ try {
  $before=Get-ArsSwitchInspection $Control
  $head=Read-ArsSwitchSnapshot (Join-Path $Control 'runtime-switch-journal.json')
  $r=$head.record
- if ($before.historyVerified -ne $true -or $before.state -cne 'switch-review-required' -or $r.selectionDigest -cnotmatch '^[A-F0-9]{64}$') {throw 'Invalid protected fixture transaction.'}
+ if ($before.historyVerified -ne $true -or $before.state -cnotin @('switch-review-required','pointer-conflict') -or $r.selectionDigest -cnotmatch '^[A-F0-9]{64}$') {throw 'Invalid protected fixture transaction.'}
  $phase=$r.phase
- if ($Stage -ceq 'candidate-selected' -and $phase -ceq 'prepared') {
+ if ($Stage -ceq 'candidate-pointer-only' -and $phase -ceq 'prepared' -and $before.state -ceq 'switch-review-required' -and $before.interruptionBoundary -ceq 'none') {
   Set-ArsAtomicSwitchPointer $Control $r.previousDigest $r.candidateDigest $head.digest
+ } elseif ($Stage -ceq 'candidate-selected' -and $phase -ceq 'prepared') {
+  if ($before.interruptionBoundary -ceq 'none' -and $before.state -ceq 'switch-review-required') {
+   Set-ArsAtomicSwitchPointer $Control $r.previousDigest $r.candidateDigest $head.digest
+  } elseif ($before.interruptionBoundary -cne 'forward-pointer-replaced' -or $before.state -cne 'pointer-conflict') {throw 'Unrecognized forward interruption.'}
   $null=Add-ArsAtomicSwitchPhase $Control $r.switchId $r.previousDigest $r.candidateDigest $r.selectionDigest $phase $r.sequence $head.digest 'switched'
  } elseif ($Stage -ceq 'candidate-returned' -and $phase -ceq 'switched') {
   $null=Add-ArsAtomicSwitchPhase $Control $r.switchId $r.previousDigest $r.candidateDigest $r.selectionDigest $phase $r.sequence $head.digest 'rollback-required'

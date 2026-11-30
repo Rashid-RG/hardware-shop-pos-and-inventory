@@ -107,11 +107,19 @@ VALUES('native-history-customer','shop-main','Synthetic historical customer',0,0
  $info.EnvironmentVariables['GITHUB_ACTIONS']='true'
  $info.EnvironmentVariables['RUNNER_ENVIRONMENT']='github-hosted'
  $info.EnvironmentVariables['RUNNER_TEMP']=$root
+ # PowerShell is launched from this isolated process; preserve only the OS
+ # locations needed by native PowerShell, not the full runner environment.
+ foreach ($key in @('ProgramFiles','ProgramFiles(x86)','ProgramData','CommonProgramFiles','CommonProgramFiles(x86)','ComSpec','PATHEXT','OS','PROCESSOR_ARCHITECTURE','NUMBER_OF_PROCESSORS')) {
+  $value=[Environment]::GetEnvironmentVariable($key)
+  if ($value) {$info.EnvironmentVariables[$key]=$value}
+ }
+ $info.EnvironmentVariables['PSModulePath']=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules'
+ $historicalBeforeUpdate=Get-HistoricalRows 'ars_native_ci'
  $gateProbe=[Diagnostics.Process]::Start($info)
  try {
   $gateOut=$gateProbe.StandardOutput.ReadToEndAsync()
   $gateErr=$gateProbe.StandardError.ReadToEndAsync()
-  if (-not $gateProbe.WaitForExit(420000)) { $gateProbe.Kill();$gateProbe.WaitForExit();throw 'Native startup gate test timed out.' }
+  if (-not $gateProbe.WaitForExit(600000)) { $gateProbe.Kill();$gateProbe.WaitForExit();throw 'Native startup gate test timed out.' }
   Write-Host $gateOut.GetAwaiter().GetResult()
   if ($gateProbe.ExitCode -ne 0) {throw ('Native startup gate test failed: '+$gateErr.GetAwaiter().GetResult())}
  } finally {
@@ -120,6 +128,7 @@ VALUES('native-history-customer','shop-main','Synthetic historical customer',0,0
   foreach ($key in @('ARS_NATIVE_CI','GITHUB_ACTIONS','RUNNER_ENVIRONMENT','RUNNER_TEMP')) {$info.EnvironmentVariables.Remove($key)}
  }
  $historical=Get-HistoricalRows 'ars_native_ci'
+ if ($historical -cne $historicalBeforeUpdate) {throw 'Historical business rows changed during protected startup or rollback.'}
  $archive=Join-Path $root 'native-history.dump'
  Invoke-NativeChecked (Join-Path $PostgresBin 'pg_dump.exe') @('-h','127.0.0.1','-p','55433','-U','restore_admin','-d','ars_native_ci','-Fc','-f',$archive)
  $archiveHash=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
