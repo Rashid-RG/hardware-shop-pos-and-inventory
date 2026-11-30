@@ -16,6 +16,7 @@ const ImportShipmentView = lazy(() => import('./components/ImportShipmentView'))
 const PartnerCapitalView = lazy(() => import('./components/PartnerCapitalView'));
 const PayrollPreparationPanel = lazy(() => import('./components/PayrollPreparationPanel'));
 const BackupRecoveryView = lazy(() => import('./components/BackupRecoveryView'));
+const SoftwareUpdateView = lazy(() => import('./components/SoftwareUpdateView'));
 const OutstandingsView = lazy(() => import('./components/OutstandingWorkspace'));
 const CustomerEmployeeView = lazy(() => import('./components/CustomerEmployeeView'));
 const AccountingSettingsView = lazy(() => import('./components/AccountingSettingsView'));
@@ -28,7 +29,7 @@ const CalculatorsView = lazy(() => import('./components/CalculatorsView'));
 
 import { Product, Supplier, Customer, Employee, SalesTransaction, PurchaseOrder, StockLog, ActivityLog, Role, StoreSettings, ManualExpense, AuthUser, SupplierPayment, Quotation, CashShift, CustomerCreditPayment } from './types';
 
-type AppTab = 'dashboard' | 'pos' | 'products' | 'inventory' | 'purchases' | 'imports' | 'shipments' | 'warehouse-receiving' | 'partners' | 'customers' | 'staff' | 'payroll' | 'reports' | 'quotations' | 'shifts' | 'accounting' | 'company-profile' | 'backup-recovery' | 'db-admin' | 'calculators' | 'my-collections' | 'outstandings';
+type AppTab = 'dashboard' | 'pos' | 'products' | 'inventory' | 'purchases' | 'imports' | 'shipments' | 'warehouse-receiving' | 'partners' | 'customers' | 'staff' | 'payroll' | 'reports' | 'quotations' | 'shifts' | 'accounting' | 'company-profile' | 'backup-recovery' | 'software-update' | 'db-admin' | 'calculators' | 'my-collections' | 'outstandings';
 const SESSION_KEY = 'hardware_shop_session';
 const SHOP_SESSION_KEY = 'hardware_shop_active_shop';
 const ACTIVE_TAB_SESSION_KEY = 'ars_active_workspace';
@@ -38,7 +39,7 @@ const permittedTabs = (role: Role): AppTab[] => {
   if (['Super Admin', 'Store Manager', 'Inventory Staff'].includes(role)) tabs.push('products', 'inventory', 'purchases', 'warehouse-receiving');
   if (['Super Admin', 'Store Manager'].includes(role)) tabs.push('imports', 'shipments', 'staff', 'accounting', 'company-profile', 'outstandings');
   if (role === 'Cashier') tabs.push('my-collections');
-  if (role === 'Super Admin') tabs.push('partners', 'payroll', 'backup-recovery', 'db-admin');
+  if (role === 'Super Admin') tabs.push('partners', 'payroll', 'backup-recovery', 'software-update', 'db-admin');
   return tabs;
 };
 
@@ -97,7 +98,7 @@ export default function App() {
   const [recoveryRetryAt, setRecoveryRetryAt] = useState(0);
   const [recoveryNow, setRecoveryNow] = useState(Date.now());
   useEffect(() => {
-    if (authUser || !['localhost', '127.0.0.1'].includes(window.location.hostname)) return;
+    if ((authUser && authUser.role !== 'Super Admin') || !['localhost', '127.0.0.1'].includes(window.location.hostname)) {setDesktopUpdate(null);return;}
     const controller = new AbortController();
     const refresh = async () => {
       try {
@@ -1310,11 +1311,12 @@ export default function App() {
                 inventory: 'Stock Management', purchases: 'Suppliers & Purchasing', imports: 'Import Landed Costs', shipments: 'Import Shipments', 'warehouse-receiving': 'Warehouse Receiving', partners: 'Partner Capital',
                 'my-collections': 'My Collections', outstandings:'Outstanding Management', customers: 'Customer Management', staff: 'Staff Management', payroll: 'Payroll Management', reports: 'Reports & Analytics',
                 quotations: 'Quotations', shifts: 'Cash Shifts', 
-                accounting: 'Accounting', 'company-profile': 'Company Profile', 'backup-recovery': 'Backup & Recovery', 'db-admin': 'System Administration', calculators: 'Calculators',
+                accounting: 'Accounting', 'company-profile': 'Company Profile', 'backup-recovery': 'Backup & Recovery', 'software-update': 'Software Update', 'db-admin': 'System Administration', calculators: 'Calculators',
               } as Record<AppTab, string>)[activeTab]}</p>
               </div>
             </div>
             <div className="flex items-center gap-3">
+              {desktopUpdate&&currentRole==='Super Admin'&&<button type="button" onClick={()=>setActiveTab('software-update')} className="rounded-lg bg-blue-50 border border-blue-200 px-2 py-1.5 text-xs font-bold text-blue-900">Update {desktopUpdate} available</button>}
               <span className="hidden sm:flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs font-semibold text-slate-600"><Store className="h-4 w-4 text-amber-600" /> <span className="max-w-[170px] truncate">{taxConfig.storeName}</span></span>
               {(['Super Admin', 'Store Manager', 'Cashier'] as Role[]).includes(currentRole) && (
                 <button type="button" onClick={() => { if(activeTab==='pos')window.dispatchEvent(new Event('ars:new-invoice'));else setActiveTab('pos'); }} className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-slate-900 hover:bg-amber-300 transition shadow-sm">
@@ -1519,6 +1521,7 @@ export default function App() {
                 />
               )}
 
+              {activeTab === 'software-update' && currentRole === 'Super Admin' && <SoftwareUpdateView authToken={sessionToken}/>}
               {activeTab === 'backup-recovery' && currentRole === 'Super Admin' && (
                 <BackupRecoveryView authToken={sessionToken} />
               )}

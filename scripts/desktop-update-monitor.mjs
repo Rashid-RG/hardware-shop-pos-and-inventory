@@ -35,22 +35,37 @@ export async function checkDesktopFeed(state, project, platform, version, signal
 export function startDesktopUpdateMonitor(check, intervalMs = 6 * 60 * 60 * 1000) {
  const controller = new AbortController();
  let status = {state: 'checking'};
- async function refresh() {
+ let checkedAt = null, lastStarted = 0, inFlight = null;
+ async function perform() {
   try {
    const result = await check(controller.signal);
    if (!controller.signal.aborted) status = result;
   } catch {
    if (!controller.signal.aborted) status = {state: 'unavailable'};
+  } finally {
+   if (!controller.signal.aborted) checkedAt = new Date().toISOString();
   }
-  if (!controller.signal.aborted) {
-   timer = setTimeout(refresh, intervalMs);
-   timer.unref();
-  }
+ }
+ function refresh() {
+  if (controller.signal.aborted) return Promise.resolve(status);
+  if (inFlight) return inFlight;
+  clearTimeout(timer);
+  lastStarted = Date.now();
+  inFlight = perform().finally(() => {
+   inFlight = null;
+   if (!controller.signal.aborted) {
+    timer = setTimeout(refresh, intervalMs);
+    timer.unref();
+   }
+  }).then(() => status);
+  return inFlight;
  }
  let timer = setTimeout(refresh, 0);
  timer.unref();
  return {
   status: () => status,
+  details: () => ({ ...status, checkedAt, checking: inFlight !== null, intervalMs }),
+  checkNow: () => inFlight || (lastStarted && Date.now()-lastStarted<10000 ? Promise.resolve(status) : refresh()),
   stop: () => { controller.abort(); clearTimeout(timer); }
  };
 }

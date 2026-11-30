@@ -23,7 +23,7 @@ if ($activeDb -ceq 'hardware_pos_ars' -and $url.Port -eq 5433 -and $url.UserInfo
   if (-not $PSBoundParameters.ContainsKey('Container')) { $Container='ars-windows-pilot-postgres' }
   if (-not $PSBoundParameters.ContainsKey('DbUser')) { $DbUser='ars' }
 }
-if ($activeDb -notmatch '^[a-zA-Z][a-zA-Z0-9_]* { throw 'Unsafe active database name.' }
+if ($activeDb -notmatch '^[a-zA-Z][a-zA-Z0-9_]*$') { throw 'Unsafe active database name.' }
 if (-not (Test-Path -LiteralPath $BackupFile -PathType Leaf)) { throw 'Backup archive not found.' }
 $file = Get-Item -LiteralPath $BackupFile
 if ($file.Extension -ne '.dump' -or $file.Length -lt 1024) { throw 'A valid .dump PostgreSQL archive is required.' }

@@ -9,5 +9,11 @@ test('local backup retention defers while cloud execution evidence exists on Win
  assert.match(ps,/Get-ChildItem -LiteralPath \$lockDirectory -Force -ErrorAction Stop/);
  assert.match(ps,/if \(\$driveEvidence.Count -gt 0\) \{[\s\S]*?retention deferred[\s\S]*?\} else \{[\s\S]*?Select-Object -Skip \$Keep/);
  assert.match(mint,/if os\.path\.lexists\(BACKUPS \/ '\.ars-drive-backup\.lock'\):[\s\S]*?retention deferred[\s\S]*?else:[\s\S]*?for old in completed\[30:\]/);
- assert.match(drive,/withDriveBackupLock\(directory, async \(\) => runDailyBackup\(directory\)\)/);
+ assert.match(drive,/withDriveBackupLock\(directory, async \(\) => runDailyBackup\(directory,existingArchive\)\)/);
+});
+
+test('all cloud uploads, including pre-existing archives, enter the same lock',()=>{
+ const drive=read('../scripts/drive-backup.mjs');
+ assert.ok(drive.includes("()=>dailyBackup(args[1])"));
+ assert.ok(drive.includes("await verifyBackup(archive)"));
 });

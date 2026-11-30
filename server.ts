@@ -2885,6 +2885,23 @@ app.get('/api/desktop-update/status', (req, res) => {
   res.set('Cache-Control', 'no-store').json(desktopUpdateMonitor.status());
 });
 
+const desktopUpdateDetails=()=>({
+ installedVersion:buildPackage.version,
+ platform:process.platform==='win32'?'Windows':process.platform==='linux'?'Linux Mint':process.platform,
+ automaticChecks:!!desktopUpdateMonitor,
+ liveInstallationAvailable:false,
+ ...(desktopUpdateMonitor?.details()||{state:'unconfigured',checkedAt:null,checking:false,intervalMs:null})
+});
+app.get('/api/desktop-update/details',requireRole(['Super Admin']),(req,res)=>{
+ if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
+ res.set('Cache-Control','no-store').json(desktopUpdateDetails());
+});
+app.post('/api/desktop-update/check',requireRole(['Super Admin']),async(req,res)=>{
+ if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
+ if(shutdownRequested)return res.status(503).json({error:'Maintenance in progress.'});
+ await desktopUpdateMonitor?.checkNow();
+ res.set('Cache-Control','no-store').json(desktopUpdateDetails());
+});
 app.get('/api/ready', async (req, res) => {
   if (shutdownRequested) return res.status(503).json({ ok: false, status: 'maintenance' });
   if (!databaseWriteHealthy || interruptedWriteRequiresReview || !singleWriterLease) {

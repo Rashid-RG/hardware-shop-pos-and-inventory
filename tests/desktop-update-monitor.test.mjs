@@ -25,3 +25,15 @@ test('desktop feed check recovers from offline status and stops with the POS', {
  await delay(60);
  assert.equal(calls, before);
 });
+
+test('manual checks coalesce with background checks and respect cooldown', {timeout:3000}, async()=>{
+ let calls=0, release;
+ const gate=new Promise(resolve=>{release=resolve;});
+ const monitor=startDesktopUpdateMonitor(async()=>{calls++;await gate;return {state:'current'};},60000);
+ try{
+  const first=monitor.checkNow(),second=monitor.checkNow();
+  assert.equal(calls,1);assert.equal(monitor.details().checking,true);
+  release();await Promise.all([first,second]);assert.equal(monitor.details().state,'current');assert.ok(monitor.details().checkedAt);
+  await monitor.checkNow();assert.equal(calls,1);
+ }finally{monitor.stop();}
+});
