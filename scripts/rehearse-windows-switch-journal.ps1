@@ -143,7 +143,8 @@ try {
   if (-not $archiveReview.canCancelPreparedIntent -or $archiveReview.journalDigest -cne $archiveHead.digest -or $archiveReview.startupAllowed) {throw 'Prepared archive verification failed.'}
   Set-ArsAtomicSwitchPointer $archiveTransaction $old $new $archiveHead.digest
   $interruptedArchive=Get-ArsArchivedSwitchReview $archiveControl $archiveRecovery
-  if ($interruptedArchive.canCancelPreparedIntent -or $interruptedArchive.interruptionBoundary -cne 'forward-pointer-replaced' -or $interruptedArchive.startupAllowed) {throw 'Interrupted forward pointer misclassified or accepted for cancellation.'}
+  if ($interruptedArchive.canCancelPreparedIntent) {throw 'Interrupted forward pointer accepted for cancellation.'}
+  if ($interruptedArchive.interruptionBoundary -cne 'forward-pointer-replaced' -or $interruptedArchive.startupAllowed) {throw 'Interrupted forward pointer misclassified or allowed startup.'}
  } finally {Remove-Item -LiteralPath $archiveFixture -Recurse -Force}
  if ($RepairFixture) {
   $review=Read-ArsRepairInterruptionReview $state

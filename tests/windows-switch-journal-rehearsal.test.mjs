@@ -32,5 +32,6 @@ test('native atomic journal advances only from recognized pointer boundaries',()
  assert.match(atomic,/Switch inventory changed before pointer replacement/);
  assert.match(fixture,/Unknown forward boundary advanced or changed evidence/);
  assert.match(fixture,/Unknown rollback boundary advanced or changed evidence/);
- assert.match(fixture,/Interrupted forward pointer misclassified or accepted for cancellation/);
+ assert.match(fixture,/Interrupted forward pointer accepted for cancellation/);
+ assert.match(fixture,/Interrupted forward pointer misclassified or allowed startup/);
 });
