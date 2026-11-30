@@ -30,9 +30,17 @@ for(const [title,render] of fixtures){
    assert.match(pages[0],new RegExp(title));
    assert.match(pages.join(' '),/9,800\.00/);
    if(long){
-    const body=pages.join(' ').replace(/\s+/g,' ');
-    assert.match(body,/FINAL-\s*NOTE-\s*END/);
-    assert.equal((body.match(/Recorded detail for audit purposes\./g)||[]).length,180,'All note content must survive pagination');
+    // Remove only the verified repeating footer at the end of each page.
+    // Text extraction inserts whitespace at line/page breaks, even inside
+    // hyphenated words. Compare the complete note after removing that layout.
+    const body=pages.map((page,i)=>{
+     const footer='ARS Distributors | Page '+(i+1)+' of '+count+' Powered by RS Nextward';
+     assert.ok(page.trimEnd().endsWith(footer),'Expected footer at end of page');
+     return page.trimEnd().slice(0,-footer.length);
+    }).join(' ').replace(/\s+/g,'');
+    const expected=note.replace(/\s+/g,'');
+    assert.ok(body.includes(expected),'Complete note must survive pagination in original order');
+    assert.equal((body.match(/Recordeddetailforauditpurposes\./g)||[]).length,180,'All note sentences must survive pagination');
    }
    pages.forEach((page,i)=>{
     assert.ok(page.includes('Page '+(i+1)+' of '+count));
