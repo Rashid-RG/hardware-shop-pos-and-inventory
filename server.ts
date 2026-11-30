@@ -3838,6 +3838,19 @@ async function dailyInstalledLocalBackup(){
 app.get('/api/backup/daily-local-status',requireRole(['Super Admin']),(_req,res)=>{
  res.set('Cache-Control','no-store');res.json({enabled:['windows-installed','mint-installed'].includes(manualBackupMode()||''),...dailyLocalStatus});
 });
+app.get('/api/backup/storage-health',requireRole(['Super Admin']),async(_req,res)=>{
+ res.set('Cache-Control','no-store');
+ if(!manualBackupAvailable())return res.status(403).json({error:'Managed backup storage unavailable.'});
+ try{
+  const stats=await fs.promises.statfs(backupRoot);
+  const total=stats.blocks*stats.bsize,available=stats.bavail*stats.bsize;
+  if(!Number.isFinite(total)||total<=0||!Number.isFinite(available)||available<0)throw Error('Invalid storage statistics.');
+  const names=await fs.promises.readdir(backupRoot);let archiveBytes=0,archiveCount=0;
+  for(const name of names){if(!managedBackupName.test(name))continue;try{const {info}=await managedBackupFile(name);archiveBytes+=info.size;archiveCount++;}catch{/* incomplete sets are retained */}}
+  const warning=available<1024**3||available/total<0.1;
+  return res.json({availableBytes:available,totalBytes:total,databaseArchiveBytes:archiveBytes,archiveCount,warning});
+ }catch{return res.status(503).json({error:'Storage capacity unavailable.'});}
+});
 // Fixed host commands only; never accept a command, remote name or executable from a request.
 const runBackupTool = (file: string, args: string[]) => new Promise<string>((resolve, reject) => {
   execFile(file, args, { cwd: process.cwd(), windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout) => error ? reject(error) : resolve(stdout));

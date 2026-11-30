@@ -79,6 +79,15 @@ def main():
             from setup_prerequisites import install_missing
             if not install_missing(dialog, lambda: offer_resume(ROOT, dialog)):
                 return 0
+            # The cloud utility is optional. Do not fetch packages on offline media.
+            import shutil
+            offline = (ROOT/"installer-runtime/offline-npm").exists() or (ROOT/"installer-runtime/offline-postgres").exists() or (Path("/usr/share/ars-distributor-pilot")/"offline-docker").exists()
+            if not offline and not shutil.which("rclone") and shutil.which("pkexec"):
+                if dialog("--question","--no-markup","--text=Install the optional rclone utility from configured signed Linux repositories for encrypted Google Drive backups? Internet and administrator approval are required. Local billing and backup work without it.","--ok-label=Install cloud utility","--cancel-label=Skip")==0:
+                    try:
+                        subprocess.run(["pkexec","/usr/bin/apt-get","--no-remove","--assume-yes","install","rclone"],check=True)
+                    except (OSError,subprocess.CalledProcessError):
+                        dialog("--warning","--no-markup","--text=Optional cloud utility installation failed. Local setup can continue.")
             chosen=subprocess.run(["zenity","--title="+TITLE,"--file-selection","--directory","--filename="+str(Path.home())+"/"],capture_output=True,text=True)
             if chosen.returncode:
                 return 0

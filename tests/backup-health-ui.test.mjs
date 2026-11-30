@@ -14,3 +14,14 @@ test('backup diagnostics are fixed read-only admin endpoints and integrated into
  assert.match(ui,/Inspect recovery evidence/);
  assert.match(ui,/No lock removal, retry, upload or restoration authorized/);
 });
+
+test('installed backup UI keeps consent and storage warnings visible',()=>{
+ assert.match(server,/ARS_WINDOWS_PILOT==='1'/);
+ assert.match(server,/activeBackupIdentity/);
+ assert.match(server,/--upload-existing/);
+ assert.match(server,/dailyInstalledCloudBackup/);
+ assert.match(server,/ars_installed_cloud_schedule/);
+ assert.match(ui,/Disable daily cloud backup/);
+ assert.match(ui,/Low disk space/);
+ assert.ok(server.includes("app.get('/api/backup/storage-health',requireRole(['Super Admin'])"));
+});
