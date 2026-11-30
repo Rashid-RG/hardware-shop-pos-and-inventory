@@ -115,6 +115,28 @@ class TrustedSwitchRecoveryTests(unittest.TestCase):
             recovery.recover(self.root, "resume")
         self.assertFalse(self.dispatch.exists())
 
+
+    def test_combined_recovery_rejects_replaced_journal_before_finalization(self):
+        review = recovery.evidence(self.root, "rollback")[2]
+        def replace_after_rollback(*args):
+            self.record.update(phase="offline-rolled-back", switchId="c"*32)
+            self.write_journal()
+            pointer = self.root / "project"
+            pointer.unlink()
+            pointer.symlink_to(self.previous)
+        with patch.object(recovery, "recover", side_effect=replace_after_rollback) as run:
+            with self.assertRaisesRegex(ValueError, "changed before finalization"):
+                recovery.rollback_and_finalize(self.root, "RECOVER PREVIOUS RELEASE", review)
+            run.assert_called_once()
+        self.assertTrue((self.root / "maintenance-hold.json").is_file())
+        self.assertTrue(self.journal.is_file())
+
+    def test_combined_recovery_rejects_missing_consent(self):
+        with patch.object(recovery, "recover") as run:
+            with self.assertRaisesRegex(ValueError, "approval"):
+                recovery.rollback_and_finalize(self.root, None, {})
+            run.assert_not_called()
+
     def test_pre_start_skips_completed_selection(self):
         self.record["phase"] = "switched"
         self.write_journal()
