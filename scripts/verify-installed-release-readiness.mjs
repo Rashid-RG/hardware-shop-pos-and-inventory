@@ -89,6 +89,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   console.log('Expected POS release and process are ready.');
  }catch(error){
   console.error(error.message);
-  process.exitCode=1;
+  // 2 means temporarily unavailable; every other failure must stop the launcher wait.
+  process.exitCode=error instanceof RetryableReadinessError?2:1;
  }
 }
