@@ -78,6 +78,40 @@ export function createDesktopDownload({state,project=process.cwd(),platform,curr
    controller=new AbortController();status={phase:'checking-signature',version,receivedBytes:0,totalBytes:null,bytesPerSecond:0};
    active=perform(version,controller.signal).finally(()=>{active=null;controller=null;});return true;
   },
+  // Windows-only: one approved signed offer, one operation from download
+  // through isolated build preparation. No backup, shutdown or activation.
+  prepareOneClick(version){
+   if(platform!=='windows'||active||!isNewer(currentVersion,version))return false;
+   const resumable=['verified','stage-failed','source-staged','build-failed'];
+   const resume=status.version===version&&resumable.includes(status.phase);
+   if(status.version===version&&['build-staged','backup-ready','backup-failed'].includes(status.phase))return false;
+   if(resume&&!status.bundleFolder)return false;
+   const control=new AbortController();controller=control;
+   const signal=control.signal;
+   if(!resume)status={phase:'checking-signature',version,receivedBytes:0,totalBytes:null,bytesPerSecond:0};
+   active=(async()=>{
+    if(!resume)await perform(version,signal);
+    if(signal.aborted||status.version!==version)return;
+    if(['verified','stage-failed'].includes(status.phase)){
+     status={...status,phase:'staging'};
+     try{
+      const config=await configReader(state);signal.throwIfAborted();
+      if(!config)throw Error('Trusted feed unavailable.');
+      const result=await stage({state,project,platform,version,bundle:status.bundleFolder,trust:config.trust});
+      if(result?.phase!=='source-staged')throw Error('Invalid Windows source staging receipt.');
+      status={...status,...result};
+     }catch{status={...status,phase:'stage-failed'};return;}
+    }
+    if(signal.aborted||!['source-staged','build-failed'].includes(status.phase))return;
+    status={...status,phase:'building'};
+    try{
+     const result=await build({state,project,version});
+     if(result?.phase!=='build-staged')throw Error('Invalid Windows build preparation receipt.');
+     status={...status,...result};
+    }catch{status={...status,phase:'build-failed'};}
+   })().finally(()=>{active=null;controller=null;});
+   return true;
+  },
   prepare(version){
    if(active||!['verified','stage-failed'].includes(status.phase)||status.version!==version||!isNewer(currentVersion,version)||!status.bundleFolder)return false;
    const bundle=status.bundleFolder;status={...status,phase:'staging'};
@@ -99,7 +133,7 @@ export function createDesktopDownload({state,project=process.cwd(),platform,curr
     status={...status,backupAt:result.backupAt,recoveryFolder:result.recoveryFolder,phase:'backup-ready'};
    }catch{status={...status,phase:'backup-failed'};}})().finally(()=>{active=null;});return true;
   },
-  cancel(){if(!controller)return false;controller.abort();return true;},
+  cancel(){if(!controller||!['checking-signature','downloading'].includes(status.phase))return false;controller.abort();return true;},
   async stop(){controller?.abort();await active;}
  };
 }
