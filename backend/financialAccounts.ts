@@ -163,6 +163,7 @@ export async function initFinancialAccounts(db:Pool|PoolClient){
       FOREIGN KEY(shop_id,bank_account_id) REFERENCES ars_financial_accounts(shop_id,id),
       CHECK((status='Cleared')=(payment_id IS NOT NULL))
     );
+    ALTER TABLE ars_supplier_cheques ADD COLUMN IF NOT EXISTS historical_bill_id TEXT;
     CREATE UNIQUE INDEX IF NOT EXISTS ars_supplier_cheque_number
       ON ars_supplier_cheques(shop_id,bank_account_id,lower(trim(cheque_number)));
     CREATE INDEX IF NOT EXISTS ars_supplier_cheque_due
@@ -293,11 +294,11 @@ type ChequeRegistration={id:string;shopId:string;customerId:string;invoiceId?:st
 function validChequeDay(value:string){
   return /^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value+'T00:00:00Z'))&&new Date(value+'T00:00:00Z').toISOString().slice(0,10)===value;
 }
-type SupplierChequeRegistration={id:string;shopId:string;supplierId:string;purchaseOrderId?:string;bankAccountId:string;chequeNumber:string;amount:number;issuedDate:string;dueDate:string;recordedBy:string;note?:string};
+type SupplierChequeRegistration={id:string;shopId:string;supplierId:string;purchaseOrderId?:string;historicalBillId?:string;bankAccountId:string;chequeNumber:string;amount:number;issuedDate:string;dueDate:string;recordedBy:string;note?:string};
 export async function registerSupplierCheque(db:Pool,input:SupplierChequeRegistration){
-  const {id,shopId,supplierId,purchaseOrderId,bankAccountId,amount,issuedDate,dueDate,recordedBy}=input;
+  const {id,shopId,supplierId,purchaseOrderId,historicalBillId,bankAccountId,amount,issuedDate,dueDate,recordedBy}=input;
   const chequeNumber=input.chequeNumber.trim(),note=input.note?.trim()||null;
-  if(!id||!shopId||!supplierId||!bankAccountId||!recordedBy||!chequeNumber||chequeNumber.length>80||
+  if((purchaseOrderId&&historicalBillId)||!id||!shopId||!supplierId||!bankAccountId||!recordedBy||!chequeNumber||chequeNumber.length>80||
     !Number.isFinite(amount)||amount<=0||amount>999999999999.99||Math.abs(amount*100-Math.round(amount*100))>0.001||
     !validChequeDay(issuedDate)||!validChequeDay(dueDate)||dueDate<issuedDate||(note&&note.length>500))throw Error('Invalid supplier cheque details.');
   const client=await db.connect();
@@ -306,10 +307,16 @@ export async function registerSupplierCheque(db:Pool,input:SupplierChequeRegistr
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[id]);
     const prior=(await client.query('SELECT *,issued_date::text AS issued_day,due_date::text AS due_day FROM ars_supplier_cheques WHERE id=$1',[id])).rows[0];
     if(prior){
-      if(prior.shop_id!==shopId||prior.supplier_id!==supplierId||(prior.purchase_order_id||null)!==(purchaseOrderId||null)||
+      if(prior.shop_id!==shopId||prior.supplier_id!==supplierId||(prior.purchase_order_id||null)!==(purchaseOrderId||null)||(prior.historical_bill_id||null)!==(historicalBillId||null)||
         prior.bank_account_id!==bankAccountId||prior.cheque_number!==chequeNumber||Number(prior.amount)!==amount||
         prior.issued_day!==issuedDate||prior.due_day!==dueDate||prior.recorded_by!==recordedBy||(prior.note||null)!==note)throw Error('Supplier cheque request identifier already used for different details.');
       await client.query('COMMIT');return {id,status:prior.status,replayed:true};
+    }
+    if(historicalBillId){
+      const a=(await client.query('SELECT opening_amount FROM ars_historical_payable_activations WHERE shop_id=$1 AND id=$2 AND supplier_id=$3 FOR UPDATE',[shopId,historicalBillId,supplierId])).rows[0];
+      if(!a)throw Error('Select an active historical supplier bill.');
+      const v=(await client.query(`SELECT $3::numeric-COALESCE((SELECT SUM(p.amount) FROM ars_historical_payable_payments h JOIN supplier_payments p ON p.shop_id=h.shop_id AND p.id=h.payment_id WHERE h.shop_id=$1 AND h.bill_id=$2),0)-COALESCE((SELECT SUM(amount) FROM ars_supplier_cheques WHERE shop_id=$1 AND historical_bill_id=$2 AND status='Issued'),0) AS available`,[shopId,historicalBillId,a.opening_amount])).rows[0];
+      if(Math.round(amount*100)>Math.round(Number(v.available)*100))throw Error('Cheque exceeds available historical supplier balance.');
     }
     if(purchaseOrderId){
       const po=await client.query("SELECT id FROM purchase_orders WHERE shop_id=$1 AND id=$2 AND supplier_id=$3 AND status<>'Cancelled' FOR UPDATE",[shopId,purchaseOrderId,supplierId]);
@@ -321,16 +328,16 @@ export async function registerSupplierCheque(db:Pool,input:SupplierChequeRegistr
     if(!bank.rowCount)throw Error('Select an active bank account in this shop.');
     const duplicate=await client.query('SELECT 1 FROM ars_supplier_cheques WHERE shop_id=$1 AND bank_account_id=$2 AND lower(trim(cheque_number))=lower($3)',[shopId,bankAccountId,chequeNumber]);
     if(duplicate.rowCount)throw Error('Supplier cheque number already registered for this bank account.');
-    await client.query(`INSERT INTO ars_supplier_cheques(id,shop_id,supplier_id,purchase_order_id,bank_account_id,cheque_number,amount,issued_date,due_date,recorded_by,note)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,[id,shopId,supplierId,purchaseOrderId||null,bankAccountId,chequeNumber,amount,issuedDate,dueDate,recordedBy,note]);
+    await client.query(`INSERT INTO ars_supplier_cheques(id,shop_id,supplier_id,purchase_order_id,bank_account_id,cheque_number,amount,issued_date,due_date,recorded_by,note,historical_bill_id)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,[id,shopId,supplierId,purchaseOrderId||null,bankAccountId,chequeNumber,amount,issuedDate,dueDate,recordedBy,note,historicalBillId||null]);
     await client.query("INSERT INTO ars_supplier_cheque_events(id,shop_id,cheque_id,next_status,effective_date,recorded_by,note) VALUES($1,$2,$3,'Issued',$4,$5,$6)",[id+'-issued',shopId,id,issuedDate,recordedBy,note]);
     await client.query('COMMIT');return {id,status:'Issued',replayed:false};
   }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
 }
 export async function listSupplierCheques(db:Pool|PoolClient,shopId:string){
-  const result=await db.query(`SELECT c.id,c.supplier_id AS "supplierId",COALESCE(NULLIF(s.company_name,''),s.name) AS "supplierName",c.purchase_order_id AS "purchaseOrderId",c.bank_account_id AS "bankAccountId",a.name AS "bankAccountName",c.cheque_number AS "chequeNumber",c.amount,c.issued_date::text AS "issuedDate",c.due_date::text AS "dueDate",c.status,c.payment_id AS "paymentId",c.note
+  const result=await db.query(`SELECT c.id,c.supplier_id AS "supplierId",COALESCE(NULLIF(s.company_name,''),s.name) AS "supplierName",c.purchase_order_id AS "purchaseOrderId",c.historical_bill_id AS "historicalBillId",d.bill_number AS "historicalBillNumber",c.bank_account_id AS "bankAccountId",a.name AS "bankAccountName",c.cheque_number AS "chequeNumber",c.amount,c.issued_date::text AS "issuedDate",c.due_date::text AS "dueDate",c.status,c.payment_id AS "paymentId",c.note
     FROM ars_supplier_cheques c LEFT JOIN suppliers s ON s.id=c.supplier_id AND s.shop_id=c.shop_id
-    JOIN ars_financial_accounts a ON a.id=c.bank_account_id AND a.shop_id=c.shop_id WHERE c.shop_id=$1 ORDER BY c.due_date,c.id`,[shopId]);
+    JOIN ars_financial_accounts a ON a.id=c.bank_account_id AND a.shop_id=c.shop_id LEFT JOIN ars_historical_payable_drafts d ON d.shop_id=c.shop_id AND d.id=c.historical_bill_id WHERE c.shop_id=$1 ORDER BY c.due_date,c.id`,[shopId]);
   return result.rows.map(r=>({...r,amount:Number(r.amount)}));
 }
 

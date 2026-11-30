@@ -1500,15 +1500,18 @@ export const insertSupplierPayment = async (p: SupplierPayment, sourceAccountId?
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    let historicalBillId:string|undefined;
     if(chequeClearance){
       const c=(await client.query('SELECT *,issued_date::text AS issued_day,due_date::text AS due_day FROM ars_supplier_cheques WHERE shop_id=$1 AND id=$2 FOR UPDATE',[p.shopId,chequeClearance.chequeId])).rows[0];
-      if(!c||c.supplier_id!==p.supplierId||(c.purchase_order_id||null)!==(p.purchaseOrderId||null)||c.bank_account_id!==sourceAccountId||Number(c.amount)!==p.amount||!p.purchaseOrderId||p.date<c.due_day||p.date<c.issued_day)throw Error('Supplier cheque clearance details do not match the issued cheque.');
+      if(!c||c.supplier_id!==p.supplierId||(c.purchase_order_id||null)!==(p.purchaseOrderId||null)||c.bank_account_id!==sourceAccountId||Number(c.amount)!==p.amount||(!p.purchaseOrderId&&!c.historical_bill_id)||p.date<c.due_day||p.date<c.issued_day)throw Error('Supplier cheque clearance details do not match the issued cheque.');
+      historicalBillId=c.historical_bill_id||undefined;
       const prior=(await client.query('SELECT *,effective_date::text AS day FROM ars_supplier_cheque_events WHERE id=$1',[chequeClearance.eventId])).rows[0];
       if(c.status==='Cleared'){
         if(!prior||prior.shop_id!==p.shopId||prior.cheque_id!==c.id||prior.next_status!=='Cleared'||prior.day!==p.date||prior.recorded_by!==p.createdBy||prior.note!==chequeClearance.evidence.trim()||c.payment_id!==p.id)throw Error('Supplier cheque already cleared; review original payment.');
       }else if(c.status!=='Issued'||prior)throw Error('Only issued supplier cheques can be cleared.');
       const config=(await client.query('SELECT posting_enabled FROM ars_gl_cutover WHERE shop_id=$1 FOR SHARE',[p.shopId])).rows[0];
-      if(c.status!=='Cleared'&&!config?.posting_enabled)throw Error('Enable verified accounting before supplier cheque clearance.');
+      if(c.status!=='Cleared'&&historicalBillId&&config?.posting_enabled)throw Error('Historical supplier settlement after accounting cutover requires a verified opening journal.');
+      if(c.status!=='Cleared'&&!historicalBillId&&!config?.posting_enabled)throw Error('Enable verified accounting before supplier cheque clearance.');
     }
     if(sourceAccountId){
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[p.id]);
@@ -1519,6 +1522,8 @@ export const insertSupplierPayment = async (p: SupplierPayment, sourceAccountId?
         await client.query('COMMIT');return;
       }
     }
+    const historical=historicalBillId?(await client.query('SELECT opening_amount FROM ars_historical_payable_activations WHERE shop_id=$1 AND id=$2 AND supplier_id=$3 FOR UPDATE',[p.shopId,historicalBillId,p.supplierId])).rows[0]:null;
+    if(historicalBillId&&!historical)throw Error('Historical supplier bill is not active.');
     const supplier = await client.query(
       'SELECT id, name, company_name FROM suppliers WHERE id = $1 AND shop_id = $2 FOR UPDATE',
       [p.supplierId, p.shopId]
@@ -1543,6 +1548,8 @@ export const insertSupplierPayment = async (p: SupplierPayment, sourceAccountId?
       }
     }
 
+    let historicalRemaining=0;
+    if(historical){const paid=(await client.query('SELECT COALESCE(SUM(p.amount),0) AS paid FROM ars_historical_payable_payments h JOIN supplier_payments p ON p.shop_id=h.shop_id AND p.id=h.payment_id WHERE h.shop_id=$1 AND h.bill_id=$2',[p.shopId,historicalBillId])).rows[0];historicalRemaining=Math.round(Number(historical.opening_amount)*100)-Math.round(Number(paid.paid)*100)-Math.round(p.amount*100);if(historicalRemaining<0)throw Error('Payment exceeds historical outstanding balance.');}
     const supplierName = supplier.rows[0].company_name || supplier.rows[0].name;
     await client.query(
       `INSERT INTO supplier_payments
@@ -1551,6 +1558,7 @@ export const insertSupplierPayment = async (p: SupplierPayment, sourceAccountId?
       [p.id, p.shopId, p.supplierId, supplierName, p.purchaseOrderId || null, p.amount,
        p.paymentMethod, p.date, p.note || null, p.createdBy || null]
     );
+    if(historicalBillId)await client.query('INSERT INTO ars_historical_payable_payments(shop_id,bill_id,payment_id,balance_after) VALUES($1,$2,$3,$4)',[p.shopId,historicalBillId,p.id,historicalRemaining/100]);
     await client.query(
       `INSERT INTO activity_logs (id, shop_id, date, user_name, role, action, details)
        VALUES ($1,$2,NOW(),$3,'Store Manager','Supplier Payment',$4)`,

@@ -7021,7 +7021,7 @@ app.post('/api/historical-payables/:id/settle',requireRole(['Super Admin','Store
  try{const result=await settleHistoricalPayable(pool,scope.shopId,scope.recordedBy,req.params.id,req.body);
  try{const refreshed=await loadStateFromNormalized();if(!refreshed)throw Error('Reload failed');db=refreshed;}catch(error){databaseWriteHealthy=false;console.error('Historical settlement committed; writes disabled',error);}
  return res.status(result.replayed?200:201).json(result);}
- catch(error){const message=error instanceof Error?error.message:'';if(['Invalid historical supplier settlement.','Settlement request already used.','Historical supplier settlement after accounting cutover requires a verified opening journal.','Historical supplier bill is not active.','Invalid settlement date.','Supplier not found in this branch.','Payment exceeds historical outstanding balance.','Select an active matching payment account.','Insufficient recorded funds for supplier payment.'].includes(message))return res.status(409).json({error:message});console.error('Historical settlement failed',error);return res.status(503).json({error:'Settlement not confirmed. Retry exact request.'});}
+ catch(error){const message=error instanceof Error?error.message:'';if(['Invalid historical supplier settlement.','Settlement request already used.','Historical supplier settlement after accounting cutover requires a verified opening journal.','Historical supplier bill is not active.','Invalid settlement date.','Supplier not found in this branch.','Payment exceeds historical outstanding balance.','Payment conflicts with issued historical cheques.','Payment conflicts with pending historical cheques.','Select an active matching payment account.','Insufficient recorded funds for supplier payment.'].includes(message))return res.status(409).json({error:message});console.error('Historical settlement failed',error);return res.status(503).json({error:'Settlement not confirmed. Retry exact request.'});}
 });
 app.get('/api/supplier-payable-aging',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
  const scope=chequeShopAccess(req);
@@ -7082,7 +7082,7 @@ app.post('/api/historical-receivables/:id/collect',requireRole(['Super Admin','S
   const result=await collectHistoricalReceivable(pool,scope.shopId,scope.recordedBy,req.params.id,req.body);
   try{const refreshed=await loadStateFromNormalized();if(!refreshed)throw Error('State reload failed');db=refreshed;}catch(error){databaseWriteHealthy=false;console.error('Historical payment committed but refresh failed; writes disabled',error);}
   return res.status(result.replayed?200:201).json(result);
- }catch(error){const message=error instanceof Error?error.message:'';if(['Invalid historical collection details.','Historical payment request already used.','Historical bill is not active.','Payment date is outside the permitted collection period.','Customer not found in this branch.','Payment exceeds historical outstanding balance.','Select an active matching receiving account.'].includes(message))return res.status(409).json({error:message});console.error('Historical collection failed',error);return res.status(503).json({error:'Payment could not be confirmed. Retry the same request.'});}
+ }catch(error){const message=error instanceof Error?error.message:'';if(['Invalid historical collection details.','Historical payment request already used.','Historical bill is not active.','Payment date is outside the permitted collection period.','Customer not found in this branch.','Payment exceeds historical outstanding balance.','Payment conflicts with issued historical cheques.','Payment conflicts with pending historical cheques.','Select an active matching receiving account.'].includes(message))return res.status(409).json({error:message});console.error('Historical collection failed',error);return res.status(503).json({error:'Payment could not be confirmed. Retry the same request.'});}
 });
 app.get('/api/receivable-aging',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
  const scope=chequeShopAccess(req);
@@ -7252,7 +7252,7 @@ app.get('/api/supplier-cheques/requests/:requestId',requireRole(['Super Admin','
   if(!validChequeRequestId(requestId))return res.status(400).json({error:'Invalid request identifier.'});
   res.setHeader('Cache-Control','no-store');
   try{
-    const result=await pool.query(`SELECT e.id AS "eventId",e.cheque_id AS "chequeId",e.next_status AS "operation",e.effective_date::text AS "effectiveDate",e.note,c.status,c.payment_id AS "paymentId",c.supplier_id AS "supplierId",c.purchase_order_id AS "purchaseOrderId",c.bank_account_id AS "bankAccountId",c.cheque_number AS "chequeNumber",c.amount::text AS amount,c.issued_date::text AS "issuedDate",c.due_date::text AS "dueDate"
+    const result=await pool.query(`SELECT e.id AS "eventId",e.cheque_id AS "chequeId",e.next_status AS "operation",e.effective_date::text AS "effectiveDate",e.note,c.status,c.payment_id AS "paymentId",c.supplier_id AS "supplierId",c.purchase_order_id AS "purchaseOrderId",c.historical_bill_id AS "historicalBillId",c.bank_account_id AS "bankAccountId",c.cheque_number AS "chequeNumber",c.amount::text AS amount,c.issued_date::text AS "issuedDate",c.due_date::text AS "dueDate"
       FROM ars_supplier_cheque_events e JOIN ars_supplier_cheques c ON c.shop_id=e.shop_id AND c.id=e.cheque_id
       WHERE e.shop_id=$1 AND e.recorded_by=$2 AND e.id=ANY($3::text[])`,[scope.shopId,scope.recordedBy,['supplier-cheque-'+requestId+'-issued','supplier-cheque-event-'+requestId]]);
     if(result.rowCount===0)return res.json({found:false});
@@ -7279,19 +7279,19 @@ app.post('/api/supplier-cheques',requireRole(['Super Admin','Store Manager']),as
   if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery is required.'});
   const scope=chequeShopAccess(req);
   if(!scope)return res.status(403).json({error:'Cheque shop access denied.'});
-  const {requestId,supplierId,purchaseOrderId,bankAccountId,chequeNumber,amount,issuedDate,dueDate,note}=req.body||{};
+  const {requestId,supplierId,purchaseOrderId,historicalBillId,bankAccountId,chequeNumber,amount,issuedDate,dueDate,note}=req.body||{};
   const validId=(v:unknown):v is string=>typeof v==='string'&&v.trim().length>0&&v.length<=200;
   if(!validChequeRequestId(requestId)||!validId(supplierId)||!validId(bankAccountId)||
-    (purchaseOrderId!==undefined&&!validId(purchaseOrderId))||
+    (purchaseOrderId!==undefined&&!validId(purchaseOrderId))||(historicalBillId!==undefined&&(!validId(historicalBillId)||purchaseOrderId!==undefined))||
     typeof chequeNumber!=='string'||chequeNumber.length>80||typeof amount!=='number'||
     typeof issuedDate!=='string'||issuedDate>reportDay(new Date())||typeof dueDate!=='string'||
     (note!==undefined&&(typeof note!=='string'||note.length>500)))return res.status(400).json({error:'Enter valid supplier cheque details.'});
   try{
-    const result=await registerSupplierCheque(pool,{...scope,id:'supplier-cheque-'+requestId,supplierId,purchaseOrderId,bankAccountId,chequeNumber,amount,issuedDate,dueDate,note});
+    const result=await registerSupplierCheque(pool,{...scope,id:'supplier-cheque-'+requestId,supplierId,purchaseOrderId,historicalBillId,bankAccountId,chequeNumber,amount,issuedDate,dueDate,note});
     return res.status(result.replayed?200:201).json(result);
   }catch(error){
     const message=error instanceof Error?error.message:'';
-    if(['Invalid supplier cheque details.','Supplier cheque request identifier already used for different details.','Select a non-cancelled purchase order belonging to this supplier.','Supplier not found in this shop.','Select an active bank account in this shop.','Supplier cheque number already registered for this bank account.'].includes(message))return res.status(409).json({error:message});
+    if(['Select an active historical supplier bill.','Cheque exceeds available historical supplier balance.','Invalid supplier cheque details.','Supplier cheque request identifier already used for different details.','Select a non-cancelled purchase order belonging to this supplier.','Supplier not found in this shop.','Select an active bank account in this shop.','Supplier cheque number already registered for this bank account.'].includes(message))return res.status(409).json({error:message});
     console.error('Supplier cheque registration failed',error);return res.status(500).json({error:'Unable to confirm supplier cheque registration. Retry the same request identifier.'});
   }
 });
@@ -7329,7 +7329,7 @@ app.post('/api/supplier-cheques/:id/clear',requireRole(['Super Admin','Store Man
   try{
     const c=(await pool.query("SELECT c.*,COALESCE(NULLIF(s.company_name,''),s.name) AS supplier_name FROM ars_supplier_cheques c JOIN suppliers s ON s.shop_id=c.shop_id AND s.id=c.supplier_id WHERE c.shop_id=$1 AND c.id=$2",[scope.shopId,chequeId])).rows[0];
     if(!c)return res.status(404).json({error:'Supplier cheque not found in this shop.'});
-    if(!c.purchase_order_id)return res.status(409).json({error:'A linked purchase order is required for supplier cheque clearance.'});
+    if(!c.purchase_order_id&&!c.historical_bill_id)return res.status(409).json({error:'A linked purchase order is required for supplier cheque clearance.'});
     const payment:SupplierPayment={id:'spay-cheque-'+chequeId,shopId:scope.shopId,supplierId:c.supplier_id,supplierName:c.supplier_name,purchaseOrderId:c.purchase_order_id,amount:Number(c.amount),paymentMethod:'Cheque',date:effectiveDate,note:'Supplier cheque '+c.cheque_number,createdBy:scope.recordedBy};
     await insertSupplierPayment(payment,c.bank_account_id,{chequeId,eventId:'supplier-cheque-event-'+requestId,evidence:evidence.trim()});
     try{const fresh=await loadStateFromNormalized();if(!fresh)throw Error('Unable to reload cleared supplier payment.');db=fresh;}
@@ -7337,7 +7337,7 @@ app.post('/api/supplier-cheques/:id/clear',requireRole(['Super Admin','Store Man
     return res.json({id:chequeId,status:'Cleared',paymentId:payment.id});
   }catch(error){
     const message=error instanceof Error?error.message:'';
-    if(['Invalid supplier cheque clearance details.','Supplier cheque clearance details do not match the issued cheque.','Supplier cheque already cleared; review original payment.','Only issued supplier cheques can be cleared.','Enable verified accounting before supplier cheque clearance.','Supplier payment request identifier already used for different details.','Supplier not found in this shop.','Purchase order does not belong to this supplier and shop.','Supplier payment exceeds the remaining purchase order balance.','Select an active supplier payment account matching the payment method.','Insufficient recorded funds for supplier payment.','Verified linked supplier order required.','Payment exceeds verified received-order payable.','Supplier cheque clearance state changed.'].includes(message))return res.status(409).json({error:message});
+    if(['Historical supplier bill is not active.','Payment exceeds historical outstanding balance.','Historical supplier settlement after accounting cutover requires a verified opening journal.','Invalid supplier cheque clearance details.','Supplier cheque clearance details do not match the issued cheque.','Supplier cheque already cleared; review original payment.','Only issued supplier cheques can be cleared.','Enable verified accounting before supplier cheque clearance.','Supplier payment request identifier already used for different details.','Supplier not found in this shop.','Purchase order does not belong to this supplier and shop.','Supplier payment exceeds the remaining purchase order balance.','Select an active supplier payment account matching the payment method.','Insufficient recorded funds for supplier payment.','Verified linked supplier order required.','Payment exceeds verified received-order payable.','Supplier cheque clearance state changed.'].includes(message))return res.status(409).json({error:message});
     console.error('Supplier cheque clearance failed',error);return res.status(500).json({error:'Unable to confirm supplier cheque clearance. Review the register or retry the same request.'});
   }
 });

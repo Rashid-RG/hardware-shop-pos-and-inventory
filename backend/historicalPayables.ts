@@ -123,6 +123,8 @@ export async function settleHistoricalPayable(db:Pool,shopId:string,actor:string
  const paid=(await client.query('SELECT COALESCE(SUM(p.amount),0) AS paid FROM ars_historical_payable_payments h JOIN supplier_payments p ON p.shop_id=h.shop_id AND p.id=h.payment_id WHERE h.shop_id=$1 AND h.bill_id=$2',[shopId,billId])).rows[0];
  const remaining=Math.round(Number(a.opening_amount)*100)-Math.round(Number(paid.paid)*100)-Math.round(amount*100);
  if(remaining<0)throw Error('Payment exceeds historical outstanding balance.');
+ const reserved=(await client.query("SELECT COALESCE(SUM(amount),0) AS total FROM ars_supplier_cheques WHERE shop_id=$1 AND historical_bill_id=$2 AND status='Issued'",[shopId,billId])).rows[0];
+ if(remaining<Math.round(Number(reserved.total)*100))throw Error('Payment conflicts with issued historical cheques.');
  const account=(await client.query('SELECT kind FROM ars_financial_accounts WHERE shop_id=$1 AND id=$2 AND active FOR UPDATE',[shopId,accountId])).rows[0];
  if(!account||account.kind!==(method==='Cash'?'Office Cash':'Bank'))throw Error('Select an active matching payment account.');
  const funds=(await client.query(`SELECT (SELECT COALESCE(SUM(amount),0) FROM ars_financial_movements WHERE shop_id=$1 AND account_id=$2)-(SELECT COALESCE(SUM(amount),0) FROM ars_supplier_cheques WHERE shop_id=$1 AND bank_account_id=$2 AND status='Issued') >= $3::numeric AS sufficient`,[shopId,accountId,amount])).rows[0];
