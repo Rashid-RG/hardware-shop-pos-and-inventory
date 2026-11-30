@@ -1,6 +1,7 @@
 # Cancel verified pre-activation maintenance. Never restore a database or switch releases.
 param([switch]$DesktopLaunch)
 $ErrorActionPreference='Stop'
+. (Join-Path $PSScriptRoot 'windows-installed-lifecycle.ps1')
 $root=Split-Path -Parent $PSScriptRoot
 $control=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor\desktop-control'
 $marker=Join-Path $control 'maintenance.json'
@@ -14,6 +15,9 @@ try {
     $item=Get-Item -LiteralPath $path -Force
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected maintenance reparse point.' }
   }
+  $binding=Get-ArsInstalledLifecycleBinding $root $control
+  Assert-ArsAdapterDefaultControl $binding
+  $originalDigest=Assert-ArsPreActivationCancellation $binding
   $m=Get-Content -LiteralPath $marker -Raw | ConvertFrom-Json
   $v=Get-Content -LiteralPath $proof -Raw | ConvertFrom-Json
   if ($null -ne $m.purpose -or $null -ne $v.purpose) {throw 'Dedicated uninstall maintenance requires its own cancellation procedure.'}
@@ -30,6 +34,7 @@ try {
     Add-Type -AssemblyName System.Windows.Forms
     if ([System.Windows.Forms.MessageBox]::Show('Cancel update preparation and permit the existing ARS version to start? Recovery backups will be retained.','ARS Distributor POS','YesNo','Question') -ne 'Yes') { return }
   } elseif ((Read-Host 'Type CANCEL MAINTENANCE to resume the existing installation') -cne 'CANCEL MAINTENANCE') { return }
+  if ((Assert-ArsPreActivationCancellation $binding) -cne $originalDigest) {throw 'Maintenance evidence changed during confirmation.'}
   $history=Join-Path $control ('cancelled-'+[guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Path $history | Out-Null
   Copy-Item -LiteralPath $marker -Destination (Join-Path $history 'maintenance.json')
@@ -39,6 +44,7 @@ try {
   }
   $receipt=[ordered]@{schema=1;project=$root;cancelledAt=[DateTime]::UtcNow.ToString('o');activationApproved=$false;databaseRestored=$false;releaseSwitched=$false}
   $receipt | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $history 'cancellation.json') -Encoding UTF8
+  if ((Assert-ArsPreActivationCancellation $binding) -cne $originalDigest) {throw 'Maintenance evidence changed before cancellation.'}
   # Remove the launch block last. Any interruption before this point remains blocked.
   Remove-Item -LiteralPath $proof
   Remove-Item -LiteralPath $marker
