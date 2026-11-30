@@ -5,7 +5,7 @@ import {resolve,join} from 'node:path';
 const hash=raw=>createHash('sha256').update(raw).digest('hex').toUpperCase();
 const samePath=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.toLowerCase()===b.toLowerCase();
 const identity=s=>[s.dev,s.ino,s.mode,s.size,s.mtimeNs,s.ctimeNs].join(':');
-function readBoundFile(file,limit){
+export function readBoundFile(file,limit){
  const before=lstatSync(file,{bigint:true});
  if(!before.isFile()||before.isSymbolicLink()||before.size<1n||before.size>BigInt(limit)||!samePath(realpathSync(file),resolve(file)))throw Error('Invalid protected update evidence.');
  const fd=openSync(file,'r');
