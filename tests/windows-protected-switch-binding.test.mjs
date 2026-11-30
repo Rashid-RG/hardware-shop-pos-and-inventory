@@ -1,0 +1,59 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,mkdirSync,realpathSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createHash} from 'node:crypto';
+import {readProtectedSwitchBinding} from '../scripts/windows-protected-switch-binding.mjs';
+const hash=raw=>createHash('sha256').update(raw).digest('hex').toUpperCase();
+test('installed protected review binds every proposal record, receipt and ordinary shutdown evidence',()=>{
+ const root=realpathSync(mkdtempSync(join(tmpdir(),'ars-switch-review-')));
+ try{
+  const state=join(root,'state'),control=join(state,'desktop-control'),runtime=join(state,'runtime-prepared'),id='1.2.3-'+'a'.repeat(32),folder=join(state,'update-recovery',id);
+  for(const p of [control,runtime,folder])mkdirSync(p,{recursive:true});
+  const paths=[],write=(path,obj)=>{
+   const raw=typeof obj==='string'?obj:JSON.stringify(obj);writeFileSync(path,raw);paths.push([path,raw]);return hash(raw);
+  };
+  const flags={activationAllowed:false,startupAllowed:false,rollbackAllowed:false};
+  const hold={schema:1,project:root,pid:123,startedUtc:'12345',requestedAt:'2026-01-01T00:00:00Z',shutdownVerified:false,activationApproved:false};
+  const cluster={database:'hardware_pos_ars',systemIdentifier:'7654321098765432101',databaseOid:'16384'};
+  const configDigest=write(join(root,'.env.local'),'DATABASE_URL=fixture');
+  const evidence={
+   maintenance:write(join(control,'maintenance.json'),hold),
+   shutdown:write(join(control,'maintenance-shutdown.json'),{...hold,shutdownVerified:true,completedAt:'2026-01-01T00:01:00Z'}),
+   binding:write(join(control,'database-binding.json'),{schema:1,...cluster,activationAllowed:false}),
+   runtimePreparation:write(join(runtime,'runtime-preparation.json'),{schema:1}),
+   runtimeConfiguration:write(join(runtime,'.env.local'),'DATABASE_URL=fixture'),
+   rollback:write(join(folder,'rollback-compatibility-rehearsal.json'),{schema:1})
+  };
+  const maintenanceDigest=evidence.maintenance+':'+evidence.shutdown,archiveSha256='B'.repeat(64),preparedDigest='c'.repeat(64);
+  const receipt={schema:1,kind:'windows-protected-final-backup',...cluster,configDigest,maintenanceDigest,archive:'ars-hardware_pos_ars-fixture.dump',archiveSha256:archiveSha256.toLowerCase(),backupSetVerified:true,locksObserved:true,activationAllowed:false,continuousExclusionVerified:false};
+  const receiptDigest=write(join(folder,'protected-final-backup.json'),receipt);
+  evidence.recovery=write(join(folder,'recovery.json'),{schema:1,previousProject:root,version:'1.2.3',preparedDigest,maintenanceDigest,protectedReceiptSha256:receiptDigest,archive:receipt.archive,archiveSha256,...cluster,activationApproved:false});
+  const proposalDigest=write(join(control,'runtime-activation-proposal.json'),{schema:1,kind:'runtime-activation-proposal',observationOnly:true,snapshot:{recoveryId:id,candidateVersion:'1.2.3',userSid:'fixture-user',evidence,runtimeActivated:false,...flags}});
+  const intentDigest=write(join(control,'runtime-switch-intent.json'),{schema:1,kind:'runtime-switch-intent',switchId:'d'.repeat(32),observationOnly:true,...flags,binding:{recoveryId:id,proposalDigest,candidateDigest:preparedDigest,maintenanceDigest:evidence.maintenance,userSid:'fixture-user'}});
+  const check=()=>readProtectedSwitchBinding(root,state,id,intentDigest);
+  assert.deepEqual(check().expected,cluster);
+  assert.equal(check().receiptDigest,receiptDigest);
+  for(const [path,raw] of paths){
+   writeFileSync(path,raw+' ');
+   assert.throws(check,undefined,path);
+   writeFileSync(path,raw);
+  }
+  const pending=join(control,'handoff-stage-0001.json');writeFileSync(pending,'{}');
+  assert.throws(check,/Unresolved switching evidence/);
+  rmSync(pending);assert.equal(check().intentDigest,intentDigest);
+ }finally{rmSync(root,{recursive:true,force:true});}
+});
+test('Windows protected review runs within the maintenance fence without granting live activation',()=>{
+ const worker=readFileSync(new URL('../scripts/windows-protected-switch-review.mjs',import.meta.url),'utf8');
+ const entry=readFileSync(new URL('../scripts/prepare-windows-switch-intent.ps1',import.meta.url),'utf8');
+ const ui=readFileSync(new URL('../scripts/show-windows-activation-review.ps1',import.meta.url),'utf8');
+ assert.match(worker,/withMaintenanceSession\(client,config.database,session=>withMaintenanceTableFence/);
+ assert.match(worker,/await readProtectedMaintenanceClusterIdentity\(client,scope\)/);
+ assert.match(worker,/maintenanceLocksObserved:true,publicTableLocksObserved:true,activationAllowed:false,startupAllowed:false,rollbackAllowed:false,continuousExclusionVerified:false/);
+ assert.match(entry,/Protected review requires verification only/);
+ assert.match(entry,/protectedReview=\$review/);
+ assert.match(ui,/-Verify -ProtectedReview/);
+ assert.match(ui,/Locks have been released; live installation remains locked/);
+});
