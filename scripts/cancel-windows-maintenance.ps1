@@ -42,9 +42,15 @@ try {
   foreach ($path in @($marker,$proof)) {
     if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath (Join-Path $history ([IO.Path]::GetFileName($path))) -Algorithm SHA256).Hash) { throw 'Maintenance evidence archive verification failed.' }
   }
-  $receipt=[ordered]@{schema=1;project=$root;cancelledAt=[DateTime]::UtcNow.ToString('o');activationApproved=$false;databaseRestored=$false;releaseSwitched=$false}
+  $receipt=[ordered]@{schema=1;project=$root;holdDigest=$originalDigest.Split(':')[0];proofDigest=$originalDigest.Split(':')[1];cancelledAt=[DateTime]::UtcNow.ToString('o');activationApproved=$false;databaseRestored=$false;releaseSwitched=$false}
   $receipt | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $history 'cancellation.json') -Encoding UTF8
   if ((Assert-ArsPreActivationCancellation $binding) -cne $originalDigest) {throw 'Maintenance evidence changed before cancellation.'}
+  # Flush each verified archived record before removing either live record.
+  foreach ($name in @('maintenance.json','maintenance-shutdown.json','cancellation.json')) {
+    $stream=[IO.File]::Open((Join-Path $history $name),[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+    try {$stream.Flush($true)} finally {$stream.Dispose()}
+  }
+  if ((Assert-ArsPreActivationCancellation $binding) -cne $originalDigest) {throw 'Maintenance evidence changed before removal.'}
   # Remove the launch block last. Any interruption before this point remains blocked.
   Remove-Item -LiteralPath $proof
   Remove-Item -LiteralPath $marker
