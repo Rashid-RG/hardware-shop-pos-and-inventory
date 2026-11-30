@@ -1,3 +1,4 @@
+import {savedSaleUnit} from './reporting.ts';
 import {rsNextwardLogoBuffer,rsNextwardPrintWidth} from './rsNextwardPrintLogo.ts';
 import { arsPrintLogoPath, isArsPrintBrand, arsDisplayName } from './arsPrintLogo.ts';
 import PDFDocument from 'pdfkit';
@@ -18,16 +19,7 @@ const formatMoney = (amount: number) => 'Rs. ' + amount.toLocaleString('en-US', 
 });
 const safe = (value: unknown, fallback = '-') => String(value ?? '').trim() || fallback;
 
-function invoiceUnit(item: SalesTransaction['items'][number]): string {
-  const saved = item.sellingUnitLabel?.trim() || item.variantUnit?.trim();
-  if (saved) return saved;
-  // Older invoices sometimes stored the packing unit only in their description or name.
-  for (const value of [item.invoiceDescription, item.productName.split(' · ').slice(1).pop()]) {
-    const match = /^(box|pack|pair|piece|bag|roll|set|carton|bundle|kg|litre|metre)(?: of [0-9]+(?: [a-z]+)?)?$/i.exec(value?.trim() || '');
-    if (match) return match[1][0].toUpperCase() + match[1].slice(1).toLowerCase();
-  }
-  return '—';
-}
+function invoiceUnit(item: SalesTransaction['items'][number]): string {return savedSaleUnit(item) || '—';}
 
 /** Render the approved compact ARS A4 document; no printed signature graphic. */
 export const renderArsInvoicePdf = async (
