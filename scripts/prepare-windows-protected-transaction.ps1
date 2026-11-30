@@ -20,9 +20,14 @@ $null=Assert-ArsInstalledLifecycleStopped $binding
 $receipt=Read-ArsSwitchSnapshot $source
 $intent=Read-ArsSwitchSnapshot (Join-Path $control 'runtime-switch-intent.json')
 if ($receipt.digest -cne $SelectionDigest -or $receipt.record.switchId -cne $SwitchId -or $intent.record.switchId -cne $SwitchId -or $receipt.record.intentDigest -cne $intent.digest -or $receipt.record.selection.previousProject -ine $root -or $intent.record.binding.recoveryId -cne $RecoveryId -or $receipt.record.selection.candidateDigest -cne $intent.record.binding.candidateDigest -or $receipt.record.selection.previousBuildDigest -cne $intent.record.binding.previousBuildDigest) {throw 'Installed transaction binding mismatch.'}
-if (-not (Test-Path -LiteralPath $target)) {
- [void][IO.Directory]::CreateDirectory($target)
- $null=Initialize-ArsAtomicSwitch $target $source $SelectionDigest
+$partial=Get-ArsPartialSwitchPreparation $target $receipt
+if ($partial.matched) {
+ if ($partial.stage -ceq 'directory-missing') {
+  [void][IO.Directory]::CreateDirectory($target)
+  $null=Initialize-ArsAtomicSwitch $target $source $SelectionDigest
+ } else {
+  $null=Resume-ArsAtomicSwitchPreparation $target $source $SelectionDigest
+ }
 }
 Assert-ArsSwitchDirectory $target
 $review=Get-ArsSwitchInspection $target

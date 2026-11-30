@@ -113,3 +113,16 @@ test('one-click update preparation retains independent safety checks and never s
  assert.match(batch,/Assert-ArsInstalledLifecycleStopped/);
  assert.doesNotMatch(batch,/Start-ArsInstalledLifecycle|Set-ArsAtomicSwitchPointer|docker compose/);
 });
+
+test('verified preparation crash prefixes are resumable but never cancellable or launchable',()=>{
+ const read=p=>readFileSync(new URL('../scripts/'+p,import.meta.url),'utf8');
+ const inspection=read('windows-switch-inspection.ps1');
+ const atomic=read('windows-atomic-switch.ps1');
+ for(const stage of ['directory-missing','empty','receipt-only','previous-pointer-only'])assert.ok(inspection.includes(stage));
+ assert.match(atomic,/function Resume-ArsAtomicSwitchPreparation/);
+ assert.match(read('prepare-windows-protected-transaction.ps1'),/Resume-ArsAtomicSwitchPreparation \$target \$source \$SelectionDigest/);
+ assert.match(read('prepare-windows-update-batch.ps1'),/prior.canResumePreparation/);
+ assert.match(read('rehearse-windows-switch-journal.ps1'),/Unexpected pending evidence accepted/);
+ assert.match(read('windows-maintenance-center.ps1'),/PreferredRecoveryId \$completed\[0\]/);
+ assert.match(read('show-windows-final-backup.ps1'),/Write-Output \$job.completedId/);
+});

@@ -1,5 +1,5 @@
 # Dedicated graphical activation proposal review in the existing installation.
-param()
+param([string]$PreferredRecoveryId)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -95,7 +95,10 @@ function Refresh-Choices {
  foreach ($folder in @(Get-ChildItem -LiteralPath $recovery -Directory | Sort-Object Name -Descending)) {
   if ($folder.Name -cmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-[a-f0-9]{32}$' -and -not ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) { [void]$select.Items.Add($folder.Name) }
  }
- if ($select.Items.Count -gt 0) { $select.SelectedIndex=0 }
+ if ($select.Items.Count -gt 0) {
+  $preferred=$select.Items.IndexOf($PreferredRecoveryId)
+  $select.SelectedIndex=$(if ($preferred -ge 0) {$preferred} else {0})
+ }
 }
 function Update-Buttons {
  $batch.Enabled=$false

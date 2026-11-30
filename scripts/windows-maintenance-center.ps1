@@ -83,7 +83,31 @@ try {
   if ($ordinary) {
    $backupChoice=[Windows.Forms.MessageBox]::Show('Create the protected final backup for a prepared software update? Choose Yes to open backup progress, No to review cancellation, or Cancel to keep maintenance paused.',$title,'YesNoCancel','Question','Button3')
    if ($backupChoice -eq 'Yes') {
-    try { & (Join-Path $PSScriptRoot 'show-windows-final-backup.ps1') }
+    try {
+     # Reuse a verified final archive from this shutdown rather than requiring
+     # another backup every time preparation is reopened.
+     $recoveryRoot=Join-Path (Split-Path -Parent $control) 'update-recovery'
+     $matched=@()
+     if (Test-Path -LiteralPath $recoveryRoot -PathType Container) {
+      Assert-ArsAdapterPlainPath $recoveryRoot
+      foreach ($folder in @(Get-ChildItem -LiteralPath $recoveryRoot -Directory -Force)) {
+       if ($folder.Name -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-[a-f0-9]{32}$' -or ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) {continue}
+       try {
+        $meta=(Read-ArsSwitchSnapshot (Join-Path $folder.FullName 'recovery.json')).record
+        $receipt=Read-ArsSwitchSnapshot (Join-Path $folder.FullName 'protected-final-backup.json')
+        if ($meta.previousProject -ieq $root -and $meta.maintenanceDigest -ceq (Assert-ArsPreActivationCancellation $binding) -and $meta.protectedReceiptSha256 -ceq $receipt.digest -and $receipt.record.backupSetVerified -eq $true -and $meta.activationApproved -eq $false) {$matched+= $folder.Name}
+       } catch {}
+      }
+     }
+     if ($matched.Count -gt 0 -and (Show-ArsSetupPage 'Continue protected preparation' 'A protected final backup already exists for this shutdown. Continue with the retained archive? All checks will be repeated before preparation.' 'Continue preparation')) {
+      & (Join-Path $PSScriptRoot 'show-windows-activation-review.ps1') -PreferredRecoveryId $matched[0]
+     } else {
+      $completed=@(& (Join-Path $PSScriptRoot 'show-windows-final-backup.ps1'))
+      if ($completed.Count -eq 1 -and $completed[0] -cmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-[a-f0-9]{32}$') {
+       & (Join-Path $PSScriptRoot 'show-windows-activation-review.ps1') -PreferredRecoveryId $completed[0]
+      }
+     }
+    }
     catch {[void][Windows.Forms.MessageBox]::Show('Final backup window unavailable. Maintenance remains active.',$title,'OK','Warning')}
     break
    }
@@ -117,8 +141,8 @@ try {
    $archived=Get-ArsArchivedSwitchReview $control $archiveRoot
    $summary='Protected update archive: '+$archived.state
    if ($archived.phase) {$summary+='; phase: '+$archived.phase}
-   if ($archived.canCancelPreparedIntent) {
-    if (Show-ArsSetupPage 'Prepared update review' ($summary+[Environment]::NewLine+'The previous release remains selected. Review or cancel the prepared intent; live installation remains locked.') 'Open activation review') {
+   if ($archived.canCancelPreparedIntent -or $archived.canResumePreparation) {
+    if (Show-ArsSetupPage 'Prepared update review' ($summary+[Environment]::NewLine+'The previous release remains selected. Resume verified preparation or review the retained intent; live installation remains locked.') 'Open activation review') {
      & (Join-Path $PSScriptRoot 'show-windows-activation-review.ps1')
     }
    } else {

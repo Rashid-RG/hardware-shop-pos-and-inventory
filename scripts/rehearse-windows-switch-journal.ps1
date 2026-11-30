@@ -122,9 +122,23 @@ try {
   $archiveSource=Join-Path $archiveFolder ('release-selection-'+$archiveSwitch+'.json')
   Write-New $archiveSource @{schema=1;kind='windows-protected-release-selection';switchId=$archiveSwitch;intentDigest=(Get-FileHash -LiteralPath $intentFile).Hash;selection=@{previousBuildDigest=$old;candidateDigest=$new;selectionVerified=$true};activationAllowed=$false;startupAllowed=$false;rollbackAllowed=$false;continuousExclusionVerified=$false}
   if ((Get-ArsArchivedSwitchReview $archiveControl $archiveRecovery).canCancelPreparedIntent) {throw 'Partial archive accepted for cancellation.'}
-  [void][IO.Directory]::CreateDirectory($archiveTransaction)
   $archiveDigest=(Get-FileHash -LiteralPath $archiveSource).Hash
-  $archiveHead=Initialize-ArsAtomicSwitch $archiveTransaction $archiveSource $archiveDigest
+  $partial=Get-ArsArchivedSwitchReview $archiveControl $archiveRecovery
+  if (-not $partial.canResumePreparation -or $partial.canCancelPreparedIntent -or $partial.preparationStage -cne 'directory-missing') {throw 'Selection-only preparation prefix not recognized.'}
+  [void][IO.Directory]::CreateDirectory($archiveTransaction)
+  Copy-Item -LiteralPath $archiveSource -Destination (Join-Path $archiveTransaction 'release-selection.json')
+  $partial=Get-ArsArchivedSwitchReview $archiveControl $archiveRecovery
+  if (-not $partial.canResumePreparation -or $partial.preparationStage -cne 'receipt-only') {throw 'Receipt-only preparation prefix not recognized.'}
+  Write-ArsSwitchNew (Join-Path $archiveTransaction 'runtime-active.json') ([ordered]@{schema=1;switchId=$archiveSwitch;digest=$old;selectionDigest=$archiveDigest;activationAllowed=$false})
+  $partial=Get-ArsArchivedSwitchReview $archiveControl $archiveRecovery
+  if (-not $partial.canResumePreparation -or $partial.preparationStage -cne 'previous-pointer-only') {throw 'Previous pointer preparation prefix not recognized.'}
+  $unknown=Join-Path $archiveTransaction 'runtime-switch-pending-fixture.json'
+  Write-New $unknown @{schema=1}
+  if ((Get-ArsArchivedSwitchReview $archiveControl $archiveRecovery).canResumePreparation) {throw 'Unexpected pending evidence accepted.'}
+  [IO.File]::Delete($unknown)
+  $pointerBefore=(Get-FileHash -LiteralPath (Join-Path $archiveTransaction 'runtime-active.json')).Hash
+  $archiveHead=Resume-ArsAtomicSwitchPreparation $archiveTransaction $archiveSource $archiveDigest
+  if ((Get-FileHash -LiteralPath (Join-Path $archiveTransaction 'runtime-active.json')).Hash -cne $pointerBefore) {throw 'Preparation recovery replaced previous pointer.'}
   $archiveReview=Get-ArsArchivedSwitchReview $archiveControl $archiveRecovery
   if (-not $archiveReview.canCancelPreparedIntent -or $archiveReview.journalDigest -cne $archiveHead.digest -or $archiveReview.startupAllowed) {throw 'Prepared archive verification failed.'}
   Set-ArsAtomicSwitchPointer $archiveTransaction $old $new $archiveHead.digest

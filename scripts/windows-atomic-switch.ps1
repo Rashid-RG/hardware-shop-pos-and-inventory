@@ -94,3 +94,27 @@ function Initialize-ArsAtomicSwitch([string]$Control,[string]$ReceiptPath,[strin
  Write-ArsSwitchNew (Join-Path $Control 'runtime-active.json') ([ordered]@{schema=1;switchId=$r.switchId;digest=$r.selection.previousBuildDigest;selectionDigest=$ReceiptDigest;activationAllowed=$false})
  Add-ArsAtomicSwitchPhase $Control $r.switchId $r.selection.previousBuildDigest $r.selection.candidateDigest $ReceiptDigest '' 0 '' 'prepared'
 }
+
+
+# Finish only a recognized pre-switch crash prefix; never replace existing
+# evidence or select the candidate. Caller retains mutex and DB protection.
+function Resume-ArsAtomicSwitchPreparation([string]$Control,[string]$ReceiptPath,[string]$ReceiptDigest) {
+ Assert-ArsSwitchDirectory (Split-Path -Parent $ReceiptPath)
+ $receipt=Read-ArsSwitchSnapshot $ReceiptPath
+ if ($receipt.digest -cne $ReceiptDigest) {throw 'Selection receipt changed.'}
+ $prefix=Get-ArsPartialSwitchPreparation $Control $receipt
+ if (-not $prefix.matched) {throw 'Unrecognized interrupted preparation.'}
+ if ($prefix.stage -ceq 'directory-missing') {[void][IO.Directory]::CreateDirectory($Control)}
+ Assert-ArsSwitchDirectory $Control
+ $again=Get-ArsPartialSwitchPreparation $Control $receipt
+ $expected=if ($prefix.stage -ceq 'directory-missing') {'empty'} else {$prefix.stage}
+ if (-not $again.matched -or $again.stage -cne $expected) {throw 'Preparation prefix changed.'}
+ if ($again.stage -ceq 'empty') {return (Initialize-ArsAtomicSwitch $Control $ReceiptPath $ReceiptDigest)}
+ $r=$receipt.record
+ if ($again.stage -ceq 'receipt-only') {
+  Write-ArsSwitchNew (Join-Path $Control 'runtime-active.json') ([ordered]@{schema=1;switchId=$r.switchId;digest=$r.selection.previousBuildDigest;selectionDigest=$ReceiptDigest;activationAllowed=$false})
+ }
+ $last=Get-ArsPartialSwitchPreparation $Control $receipt
+ if (-not $last.matched -or $last.stage -cne 'previous-pointer-only' -or (Read-ArsSwitchSnapshot $ReceiptPath).digest -cne $ReceiptDigest) {throw 'Interrupted preparation changed.'}
+ Add-ArsAtomicSwitchPhase $Control $r.switchId $r.selection.previousBuildDigest $r.selection.candidateDigest $ReceiptDigest '' 0 '' 'prepared'
+}

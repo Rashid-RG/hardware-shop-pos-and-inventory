@@ -65,7 +65,7 @@ try {
  if (Test-Path -LiteralPath $intentPath) {
   $prior=Get-ArsArchivedSwitchReview $control (Join-Path $state 'update-recovery')
   $intent=(Read-ArsSwitchSnapshot $intentPath).record
-  if ($intent.binding.recoveryId -cne $RecoveryId -or -not $prior.canCancelPreparedIntent) {throw 'Unresolved archived switch transaction. Use recovery review.'}
+  if ($intent.binding.recoveryId -cne $RecoveryId -or (-not $prior.canCancelPreparedIntent -and -not $prior.canResumePreparation)) {throw 'Unresolved archived switch transaction. Use recovery review.'}
  }
  foreach ($key in @('DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH')) {if ([Environment]::GetEnvironmentVariable($key,'Process')) {throw 'Custom Docker connection is unsupported.'}}
  $endpoint=@(& docker context inspect --format '{{.Endpoints.docker.Host}}')

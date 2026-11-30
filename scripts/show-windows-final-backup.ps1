@@ -54,7 +54,7 @@ $close.SetBounds(470,278,126,36)
 $form.Controls.Add($close)
 $timer=New-Object Windows.Forms.Timer
 $timer.Interval=250
-$job=@{process=$null;stdout=$null;stderr=$null;watch=$null;version=$null;running=$false}
+$job=@{process=$null;stdout=$null;stderr=$null;watch=$null;version=$null;running=$false;completedId=$null}
 $close.Add_Click({$form.Close()})
 $form.Add_FormClosing({param($sender,$e) if ($job.running -and $e.CloseReason -eq [Windows.Forms.CloseReason]::UserClosing) {$e.Cancel=$true}})
 $start.Add_Click({
@@ -119,6 +119,8 @@ $timer.Add_Tick({
   if ($meta.schema -ne 1 -or $meta.version -cne $job.version -or $meta.maintenanceDigest -cne $maintenanceDigest -or $meta.protectedReceiptSha256 -cne $receipt.digest -or $meta.activationApproved -isnot [bool] -or $meta.activationApproved -or $receipt.record.backupSetVerified -isnot [bool] -or -not $receipt.record.backupSetVerified -or $receipt.record.activationAllowed -isnot [bool] -or $receipt.record.activationAllowed -or (Assert-ArsPreActivationCancellation $binding) -cne $maintenanceDigest) {throw 'Final backup evidence changed.'}
   $bar.Style='Blocks'
   $bar.Value=100
+  $job.completedId=$id
+  $close.Text='Continue'
   $status.ForeColor=[Drawing.Color]::DarkGreen
   $status.Text='Protected backup verified. Recovery ID: '+$id+'. Maintenance remains active; installation is not yet enabled.'
  } catch {
@@ -134,3 +136,4 @@ $timer.Add_Tick({
  }
 })
 try {[void]$form.ShowDialog()} finally {$timer.Stop();$timer.Dispose();$form.Dispose()}
+if ($job.completedId) {Write-Output $job.completedId}

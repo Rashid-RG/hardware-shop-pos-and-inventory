@@ -243,7 +243,7 @@ function Confirm-ArsRecoveryEvidenceReview([string]$Control,[string]$Scripts,$Re
 # Read-only installed recovery-local transaction. Never permits startup.
 # A missing archive is distinct from partial or tampered transaction evidence.
 function Get-ArsArchivedSwitchReview([string]$Control,[string]$RecoveryRoot) {
- $result=[ordered]@{schema=1;state='archive-review-required';phase='';intentDigest='';selectionDigest='';journalDigest='';pointerDigest='';evidenceInventory='';historyVerified=$false;canCancelPreparedIntent=$false;activationAllowed=$false;startupAllowed=$false;rollbackAllowed=$false}
+ $result=[ordered]@{schema=1;state='archive-review-required';phase='';intentDigest='';selectionDigest='';journalDigest='';pointerDigest='';evidenceInventory='';historyVerified=$false;canCancelPreparedIntent=$false;canResumePreparation=$false;preparationStage='';activationAllowed=$false;startupAllowed=$false;rollbackAllowed=$false}
  try {
   foreach ($directory in @($Control,$RecoveryRoot)) {
    $cursor=[IO.Path]::GetFullPath($directory)
@@ -273,11 +273,21 @@ function Get-ArsArchivedSwitchReview([string]$Control,[string]$RecoveryRoot) {
    $result.canCancelPreparedIntent=$true
    return [pscustomobject]$result
   }
-  if ($sources.Count -ne 1 -or $targets.Count -ne 1 -or -not $targets[0].PSIsContainer -or ($targets[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'Incomplete archive transaction.'}
+  if ($sources.Count -ne 1 -or $targets.Count -gt 1) {throw 'Incomplete archive transaction.'}
   $source=Read-ArsSwitchSnapshot $sources[0].FullName
   $s=$source.record
   if ($s.schema -ne 1 -or $s.kind -cne 'windows-protected-release-selection' -or $s.intentDigest -cne $intent.digest -or $s.switchId -cne $r.switchId -or $s.selection.previousBuildDigest -cne $r.binding.previousBuildDigest -or $s.selection.candidateDigest -cne $r.binding.candidateDigest) {throw 'Archive selection does not match intent.'}
-  $target=$targets[0].FullName
+  $target=Join-Path $folder $targetName
+  $partial=Get-ArsPartialSwitchPreparation $target $source
+  if ($partial.matched) {
+   if ((Read-ArsSwitchSnapshot $intentPath).digest -cne $intent.digest -or (Read-ArsSwitchSnapshot $sources[0].FullName).digest -cne $source.digest) {throw 'Archive evidence changed.'}
+   $result.state='preparation-interrupted'
+   $result.selectionDigest=$source.digest
+   $result.canResumePreparation=$true
+   $result.preparationStage=$partial.stage
+   return [pscustomobject]$result
+  }
+  if ($targets.Count -ne 1 -or -not $targets[0].PSIsContainer -or ($targets[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'Incomplete archive transaction.'}
   $review=Get-ArsSwitchInspection $target
   if ($review.historyVerified -ne $true) {throw 'Unverified archive history.'}
   $copy=Read-ArsSwitchSnapshot (Join-Path $target 'release-selection.json')
@@ -296,4 +306,34 @@ function Get-ArsArchivedSwitchReview([string]$Control,[string]$RecoveryRoot) {
   $result.canCancelPreparedIntent=($review.state -ceq 'switch-review-required' -and $review.phase -ceq 'prepared' -and $review.interruptionBoundary -ceq 'none' -and $pointer.record.digest -ceq $r.binding.previousBuildDigest)
   return [pscustomobject]$result
  } catch {return [pscustomobject]$result}
+}
+
+
+# Recognize only pre-switch crash prefixes with no journal/history/pending
+# evidence. No mutation, and no permission to cancel maintenance or start.
+function Get-ArsPartialSwitchPreparation([string]$Target,$Receipt) {
+ $blocked=[pscustomobject]@{matched=$false;stage='unknown'}
+ try {
+  $r=$Receipt.record
+  if ($Receipt.digest -cnotmatch '^[A-F0-9]{64}$' -or $r.schema -ne 1 -or $r.kind -cne 'windows-protected-release-selection' -or $r.switchId -cnotmatch '^[a-f0-9]{32}$' -or $r.selection.selectionVerified -isnot [bool] -or -not $r.selection.selectionVerified -or $r.selection.previousBuildDigest -cnotmatch '^[a-f0-9]{64}$' -or $r.selection.candidateDigest -cnotmatch '^[a-f0-9]{64}$' -or $r.selection.previousBuildDigest -ceq $r.selection.candidateDigest) {return $blocked}
+  foreach ($flag in @('activationAllowed','startupAllowed','rollbackAllowed','continuousExclusionVerified')) {if ($r.$flag -isnot [bool] -or $r.$flag) {return $blocked}}
+  $cursor=Split-Path -Parent $Target
+  while ($cursor) {
+   $item=Get-Item -LiteralPath $cursor -Force -ErrorAction Stop
+   if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {return $blocked}
+   $cursor=Split-Path -Parent $cursor
+  }
+  $matches=@(Get-ChildItem -LiteralPath (Split-Path -Parent $Target) -Force -ErrorAction Stop | Where-Object {$_.Name -ieq (Split-Path -Leaf $Target)})
+  if ($matches.Count -eq 0) {return [pscustomobject]@{matched=$true;stage='directory-missing'}}
+  if ($matches.Count -ne 1 -or -not $matches[0].PSIsContainer -or ($matches[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) {return $blocked}
+  $entries=@(Get-ChildItem -LiteralPath $Target -Force -ErrorAction Stop)
+  if ($entries.Count -eq 0) {return [pscustomobject]@{matched=$true;stage='empty'}}
+  if ($entries.Count -gt 2 -or @($entries|Where-Object {$_.Name -cnotin @('release-selection.json','runtime-active.json')}).Count) {return $blocked}
+  $copy=Read-ArsSwitchSnapshot (Join-Path $Target 'release-selection.json')
+  if ($copy.digest -cne $Receipt.digest) {return $blocked}
+  if ($entries.Count -eq 1) {return [pscustomobject]@{matched=$true;stage='receipt-only'}}
+  $p=(Read-ArsSwitchSnapshot (Join-Path $Target 'runtime-active.json')).record
+  if ($p.schema -ne 1 -or $p.switchId -cne $r.switchId -or $p.digest -cne $r.selection.previousBuildDigest -or $p.selectionDigest -cne $Receipt.digest -or $p.activationAllowed -isnot [bool] -or $p.activationAllowed) {return $blocked}
+  return [pscustomobject]@{matched=$true;stage='previous-pointer-only'}
+ } catch {return $blocked}
 }
