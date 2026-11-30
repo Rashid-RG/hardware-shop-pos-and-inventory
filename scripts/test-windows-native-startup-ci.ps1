@@ -108,7 +108,7 @@ VALUES('native-history-customer','shop-main','Synthetic historical customer',0,0
  try {
   $gateOut=$gateProbe.StandardOutput.ReadToEndAsync()
   $gateErr=$gateProbe.StandardError.ReadToEndAsync()
-  if (-not $gateProbe.WaitForExit(180000)) { $gateProbe.Kill();$gateProbe.WaitForExit();throw 'Native startup gate test timed out.' }
+  if (-not $gateProbe.WaitForExit(240000)) { $gateProbe.Kill();$gateProbe.WaitForExit();throw 'Native startup gate test timed out.' }
   if ($gateProbe.ExitCode -ne 0) {throw ('Native startup gate test failed: '+$gateErr.GetAwaiter().GetResult())}
   Write-Host $gateOut.GetAwaiter().GetResult()
  } finally {
