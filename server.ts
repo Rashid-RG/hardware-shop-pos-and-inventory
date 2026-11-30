@@ -32,7 +32,7 @@ import { initLandedCostTables, previewLandedCost, approveLandedCost } from './ba
 import { inventoryValuation, inventoryCostHistory } from './backend/inventoryValuation';
 import { initReceivableAging, receivableAging, registerInvoiceDueDate } from './backend/receivableAging';
 import {initHistoricalReceivables,listHistoricalReceivables,registerHistoricalReceivable,reviewHistoricalReceivable,activateHistoricalReceivable,collectHistoricalReceivable,listHistoricalPayments} from './backend/historicalReceivables';
-import {initHistoricalPayables,listHistoricalPayables,registerHistoricalPayable,reviewHistoricalPayable} from './backend/historicalPayables';
+import {initHistoricalPayables,listHistoricalPayables,registerHistoricalPayable,reviewHistoricalPayable,activateHistoricalPayable} from './backend/historicalPayables';
 import { initPayableAging, supplierPayableAging, registerSupplierDueDate } from './backend/payableAging';
 import { financialPosition } from './backend/financialPosition';
 import { openingReconciliation } from './backend/openingReconciliation';
@@ -7002,6 +7002,13 @@ app.post('/api/historical-payables/:id/review',requireRole(['Super Admin']),asyn
  if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
  try{const result=await reviewHistoricalPayable(pool,scope.shopId,scope.recordedBy,req.params.id,req.body);return res.status(result.replayed?200:201).json(result);}
  catch(error){const message=error instanceof Error?error.message:'';if(['Invalid historical review.','Historical bill not found.','Historical bill already reviewed.','Supplier not found in this branch.','Bill reference already exists in purchases.'].includes(message))return res.status(409).json({error:message});console.error('Historical supplier review failed',error);return res.status(503).json({error:'Review not confirmed. Retry the same decision.'});}
+});
+app.post('/api/historical-payables/:id/activate',requireRole(['Super Admin']),async(req,res)=>{
+ const scope=chequeShopAccess(req);
+ if(!scope)return res.status(403).json({error:'Historical supplier access denied.'});
+ if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
+ try{const result=await activateHistoricalPayable(pool,scope.shopId,scope.recordedBy,req.params.id,req.body);return res.status(result.replayed?200:201).json(result);}
+ catch(error){const message=error instanceof Error?error.message:'';if(['Explicit opening debt confirmation and evidence required.','Only verified supplier bills can be activated.','Historical supplier bill already activated.','Accounting already active. An audited adjustment is required.','Supplier not found in this branch.','Bill reference already exists in purchases.','Unmatched supplier payments require reconciliation before activation.','Invalid opening amount.'].includes(message))return res.status(409).json({error:message});console.error('Historical supplier activation failed',error);return res.status(503).json({error:'Activation not confirmed. Refresh and retry the same evidence.'});}
 });
 app.get('/api/supplier-payable-aging',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
  const scope=chequeShopAccess(req);
