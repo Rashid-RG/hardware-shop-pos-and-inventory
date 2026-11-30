@@ -64,7 +64,9 @@ export default function App() {
   const [showSetupConfirm, setShowSetupConfirm] = useState(false);
   const [setupCapsLock, setSetupCapsLock] = useState(false);
   const setupEmailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(setupEmail.trim());
-  const setupPasswordValid = setupPassword.length >= 12 && setupPassword.length <= 128;
+  const setupPasswordBytes = new TextEncoder().encode(setupPassword).length;
+  const setupPasswordValid = setupPassword.length >= 12 && setupPasswordBytes <= 72;
+  const setupStrength = !setupPasswordValid ? 0 : setupPassword.length >= 16 && /[a-z]/.test(setupPassword) && /[A-Z]/.test(setupPassword) && /[^A-Za-z]/.test(setupPassword) ? 3 : setupPassword.length >= 14 ? 2 : 1;
   const setupMatches = setupConfirmPassword.length > 0 && setupPassword === setupConfirmPassword;
   const setupValid = setupName.trim().length >= 2 && setupName.trim().length <= 100 && setupEmailValid && setupPasswordValid && setupMatches;
   const [isCreatingAdmin, setIsCreatingAdmin] = useState(false);
@@ -845,7 +847,11 @@ export default function App() {
                   <input id="ars-setup-password" type={showSetupPassword ? 'text' : 'password'} value={setupPassword} onChange={(e) => setSetupPassword(e.target.value)} onKeyDown={(e) => setSetupCapsLock(e.getModifierState('CapsLock'))} onKeyUp={(e) => setSetupCapsLock(e.getModifierState('CapsLock'))} onBlur={() => setSetupCapsLock(false)} minLength={12} maxLength={128} required autoComplete="new-password" placeholder="At least 12 characters" className={setupInputClass + ' pr-12'} aria-describedby="ars-setup-password-status" />
                   <button type="button" aria-label={showSetupPassword ? 'Hide password' : 'Show password'} aria-pressed={showSetupPassword} onClick={() => setShowSetupPassword(v => !v)} className="absolute inset-y-0 right-0 flex w-11 items-center justify-center rounded-r-xl text-slate-500 hover:text-slate-900 focus-visible:outline focus-visible:outline-2">{showSetupPassword ? <EyeOff size={18} /> : <Eye size={18} />}</button>
                 </div>
-                <p id="ars-setup-password-status" aria-live="polite" className={'mt-1 min-h-4 text-[11px] ' + (setupPasswordValid ? 'text-emerald-700' : 'text-slate-500')}>{setupPasswordValid ? 'Password length is valid' : 'Use 12–128 characters.'}</p>
+                <p id="ars-setup-password-status" aria-live="polite" className={'mt-1 min-h-4 text-[11px] ' + (setupPasswordValid ? 'text-emerald-700' : 'text-slate-500')}>{setupPasswordValid ? 'Password length is valid' : 'Use at least 12 characters (maximum 72 UTF-8 bytes).'}</p>
+                {setupPassword && <div className="mt-1.5">
+                  <div className="flex gap-1" aria-hidden="true">{[1,2,3].map(level => <span key={level} className={'h-1 flex-1 rounded-full ' + (level <= setupStrength ? (setupStrength === 3 ? 'bg-emerald-500' : 'bg-amber-500') : 'bg-slate-200')} />)}</div>
+                  <p className="mt-1 text-[11px] text-slate-500" aria-live="polite">Password strength estimate: {['Too short or too long','Basic','Moderate','Strong'][setupStrength]}</p>
+                </div>}
               </div>
               <div className="text-xs font-semibold text-slate-700">
                 <label htmlFor="ars-setup-confirm">Confirm password</label>
