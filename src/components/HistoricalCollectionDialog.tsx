@@ -6,7 +6,7 @@ type Draft={requestId:string;amount:number;date:string;method:'Cash'|'Bank Trans
 const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Colombo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const money=(n:number)=>n.toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2});
 const field='mt-1 block w-full rounded-lg border p-2 text-sm';
-export default function HistoricalCollectionDialog({bill,authToken,shopId,onClose}:{bill:Bill;authToken:string;shopId:string;onClose:()=>void}){
+export default function HistoricalCollectionDialog({bill,authToken,shopId,onClose}:{bill:Bill;authToken:string;shopId:string;onClose:()=>void;key?:string}){
  const [accounts,setAccounts]=useState<Account[]>([]),[history,setHistory]=useState<Payment[]>([]),[ready,setReady]=useState(false),[error,setError]=useState(''),[busy,setBusy]=useState(false),[revision,setRevision]=useState(0),[receipt,setReceipt]=useState('');
  const [amount,setAmount]=useState(''),[date,setDate]=useState(today),[method,setMethod]=useState<Draft['method']>('Cash'),[accountId,setAccountId]=useState(''),[note,setNote]=useState('');
  const [remaining,setRemaining]=useState(bill.outstanding),[pending,setPending]=useState<Draft|null>(null);
