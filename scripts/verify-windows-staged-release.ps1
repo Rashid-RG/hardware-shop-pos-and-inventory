@@ -1,12 +1,23 @@
 # Revalidate staged source against the independently trusted original signed ZIP.
-param([Parameter(Mandatory=$true)][string]$Version,[switch]$PrepareBuild)
+param([Parameter(Mandatory=$true)][string]$Version,[switch]$PrepareBuild,[switch]$ApprovedManagedBuild)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'expand-windows-release.ps1')
 . (Join-Path $PSScriptRoot 'windows-prepared-fingerprint.ps1')
 if ($Version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$') { throw 'Invalid release version.' }
+if ($ApprovedManagedBuild -and (-not $PrepareBuild -or $Version -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$')) { throw 'Exact managed build approval required.' }
 $state = Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor'
 $source = Join-Path (Join-Path $state 'staged-releases') $Version
 $trust = Join-Path $state 'release-signing-public.pem'
+if ($ApprovedManagedBuild) {
+  foreach ($folder in @($state,(Split-Path -Parent $source),$source)) {
+    $item=Get-Item -LiteralPath $folder -Force
+    if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'Invalid managed release directory.'}
+  }
+  $key=Get-Item -LiteralPath $trust -Force
+  if ($key.PSIsContainer -or ($key.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $key.Length -gt 65536) {throw 'Invalid trusted key.'}
+  $installed=(Get-Content -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'package.json') -Raw | ConvertFrom-Json).version
+  if ([version]$Version -le [version]$installed) {throw 'Managed build requires a newer version.'}
+}
 $openssl = Get-Command openssl.exe -ErrorAction Stop
 $work = Join-Path ([IO.Path]::GetTempPath()) ('ars-reverify-' + [guid]::NewGuid().ToString('N'))
 function Get-RegularTree([string]$Root) {
@@ -65,10 +76,13 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Node.js 22 or newer required.' }
     $prepared = Join-Path $state 'prepared-releases'
     New-Item -ItemType Directory -Path $prepared -Force | Out-Null
+    if ((Get-Item -LiteralPath $prepared -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {throw 'Invalid prepared release directory.'}
     $target = Join-Path $prepared $Version
     if (Test-Path -LiteralPath $target) { throw 'Prepared release already exists.' }
-    $answer = Read-Host 'Type PREPARE to compile this signed release (does not activate it)'
-    if ($answer -cne 'PREPARE') { return }
+    if (-not $ApprovedManagedBuild) {
+      $answer = Read-Host 'Type PREPARE to compile this signed release (does not activate it)'
+      if ($answer -cne 'PREPARE') { return }
+    }
     $pending = Join-Path $prepared ('.pending-' + [guid]::NewGuid().ToString('N'))
     try {
       Copy-Item -LiteralPath $clean -Destination $pending -Recurse
@@ -117,6 +131,7 @@ try {
       $null = Assert-ArsPreparedFingerprint $pending
       [IO.Directory]::Move($pending,$target)
       Write-Host "Prepared release: $target. Not activated. No database startup requested."
+      if ($ApprovedManagedBuild) {Write-Output 'ARS_BUILD_PREPARED'}
     } finally {
       if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending -Recurse -Force }
     }

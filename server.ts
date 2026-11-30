@@ -2919,6 +2919,12 @@ app.post('/api/desktop-update/prepare',requireRole(['Super Admin']),(req,res)=>{
  if(typeof req.body?.version!=='string'||!desktopUpdateDownload.prepare(req.body.version))return res.status(409).json({error:'A verified download is required, or preparation is already running.'});
  res.set('Cache-Control','no-store').status(202).json(desktopUpdateDetails());
 });
+app.post('/api/desktop-update/prepare-build',requireRole(['Super Admin']),(req,res)=>{
+ if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
+ if(shutdownRequested||!desktopUpdateDownload)return res.status(503).json({error:'Desktop update service unavailable.'});
+ if(typeof req.body?.version!=='string'||!desktopUpdateDownload.prepareBuild(req.body.version))return res.status(409).json({error:'Verified Windows source staging is required.'});
+ res.set('Cache-Control','no-store').status(202).json(desktopUpdateDetails());
+});
 app.post('/api/desktop-update/cancel-download',requireRole(['Super Admin']),(req,res)=>{
  if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
  if(!desktopUpdateDownload?.cancel())return res.status(409).json({error:'No download is running.'});

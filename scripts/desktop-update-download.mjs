@@ -42,7 +42,14 @@ async function stageVerifiedBundle({state,project,platform,version,bundle,trust}
  const target=join(state,'staged-releases',version);await plainDirectory(target);
  return {phase:windows?'source-staged':'build-staged',stagedAt:new Date().toISOString()};
 }
-export function createDesktopDownload({state,project=process.cwd(),platform,currentVersion,download=fetchSignedUpdate,configReader=readDesktopFeedConfig,stage=stageVerifiedBundle}){
+async function prepareWindowsBuild({state,project,version}){
+ const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>['path','systemroot','windir','comspec','pathext','temp','tmp','home','userprofile','localappdata','appdata'].includes(key.toLowerCase())));
+ const {stdout}=await run('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',join(project,'scripts','verify-windows-staged-release.ps1'),'-Version',version,'-PrepareBuild','-ApprovedManagedBuild'],{cwd:project,env,windowsHide:true,maxBuffer:4*1024*1024});
+ if(!stdout.includes('ARS_BUILD_PREPARED'))throw Error('Build preparation receipt unavailable.');
+ await plainDirectory(join(state,'prepared-releases',version));
+ return {phase:'build-staged',stagedAt:new Date().toISOString()};
+}
+export function createDesktopDownload({state,project=process.cwd(),platform,currentVersion,download=fetchSignedUpdate,configReader=readDesktopFeedConfig,stage=stageVerifiedBundle,build=prepareWindowsBuild}){
  let status={phase:'idle',version:null,receivedBytes:0,totalBytes:null,bytesPerSecond:0},active=null,controller=null;
  async function perform(version,signal){
   let attempt;
@@ -67,7 +74,7 @@ export function createDesktopDownload({state,project=process.cwd(),platform,curr
   status:()=>({...status}),
   start(version){
    if(active||!isNewer(currentVersion,version))return false;
-   if(['verified','source-staged','build-staged','stage-failed'].includes(status.phase)&&status.version===version)return false;
+   if(['verified','source-staged','build-staged','stage-failed','build-failed'].includes(status.phase)&&status.version===version)return false;
    controller=new AbortController();status={phase:'checking-signature',version,receivedBytes:0,totalBytes:null,bytesPerSecond:0};
    active=perform(version,controller.signal).finally(()=>{active=null;controller=null;});return true;
   },
@@ -75,6 +82,11 @@ export function createDesktopDownload({state,project=process.cwd(),platform,curr
    if(active||!['verified','stage-failed'].includes(status.phase)||status.version!==version||!isNewer(currentVersion,version)||!status.bundleFolder)return false;
    const bundle=status.bundleFolder;status={...status,phase:'staging'};
    active=(async()=>{try{const config=await configReader(state);if(!config)throw Error('Trusted feed unavailable.');const result=await stage({state,project,platform,version,bundle,trust:config.trust});status={...status,...result};}catch{status={...status,phase:'stage-failed'};}})().finally(()=>{active=null;});return true;
+  },
+  prepareBuild(version){
+   if(platform!=='windows'||active||!['source-staged','build-failed'].includes(status.phase)||status.version!==version||!isNewer(currentVersion,version))return false;
+   status={...status,phase:'building'};
+   active=(async()=>{try{const result=await build({state,project,version});status={...status,...result};}catch{status={...status,phase:'build-failed'};}})().finally(()=>{active=null;});return true;
   },
   cancel(){if(!controller)return false;controller.abort();return true;},
   async stop(){controller?.abort();await active;}
