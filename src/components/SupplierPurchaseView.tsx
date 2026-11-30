@@ -1,7 +1,7 @@
 import {purchaseOrderDocument} from '../utils/purchaseOrderDocument';
 import ImportChargeRecovery from './ImportChargeRecovery';
 import DisbursementVoucherActions from './DisbursementVoucherActions';
-import { reportDay } from '../utils/reporting';
+import { reportDay, inReportPeriod } from '../utils/reporting';
 import { ReportExportMenu } from './ReportExportMenu';
 import type { BusinessReport } from '../utils/businessReport';
 import React, { useState, useEffect, useRef } from 'react';
@@ -209,7 +209,8 @@ export default function SupplierPurchaseView({
     try{localStorage.setItem(refundKey,JSON.stringify(request));}catch{setRefundError('Cannot safely save refund request. Nothing posted.');return;}
     setRefundSaved(request);await postSavedRefund(request);
   }
-  const currencySymbol = 'Rs.';
+  const currencySymbol = 'Rs. ';
+  const moneyValue=(value:number)=>value.toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2});
   const [activeTab, setActiveTab] = useState<'purchases' | 'suppliers'>('purchases');
 
   // Supplier forms
@@ -274,8 +275,14 @@ export default function SupplierPurchaseView({
   // Search parameters
   const [searchTerm, setSearchTerm] = useState('');
   const [purchaseSearch, setPurchaseSearch] = useState('');
+  const [orderSupplier,setOrderSupplier]=useState('');
+  const [orderStatus,setOrderStatus]=useState('');
+  const [orderFrom,setOrderFrom]=useState('');
+  const [orderTo,setOrderTo]=useState('');
   const [visiblePurchaseCount, setVisiblePurchaseCount] = useState(12);
   const [visibleSupplierCount, setVisibleSupplierCount] = useState(12);
+  useEffect(()=>setVisiblePurchaseCount(12),[orderSupplier,orderStatus,orderFrom,orderTo,purchaseSearch]);
+  useEffect(()=>{setOrderSupplier('');setOrderStatus('');setOrderFrom('');setOrderTo('');setPurchaseSearch('');setSearchTerm('');setVisiblePurchaseCount(12);setVisibleSupplierCount(12);},[financialShopId,financialAuthToken]);
 
   // Suppliers validation
   const canModify = ['Super Admin', 'Store Manager', 'Inventory Staff'].includes(currentRole);
@@ -458,12 +465,13 @@ export default function SupplierPurchaseView({
     await submitSavedSupplierPayment(request);
   };
 
-  const visiblePurchaseOrders=purchaseOrders.filter(po=>[po.poNumber,po.supplierName,po.status]
+  const orderSupplierOptions=Array.from(new Map(purchaseOrders.map(po=>[po.supplierId,po.supplierName])).entries()).sort((a,b)=>a[1].localeCompare(b[1]));
+  const visiblePurchaseOrders=purchaseOrders.filter(po=>(!orderSupplier||po.supplierId===orderSupplier)&&(!orderStatus||po.status===orderStatus)&&inReportPeriod(po.date,orderFrom,orderTo)&&[po.poNumber,po.supplierName,po.status]
     .some(value=>String(value||'').toLowerCase().includes(purchaseSearch.trim().toLowerCase())));
   const procurementReport = ():BusinessReport => activeTab==='suppliers' ? {
  title:'Supplier directory',filename:'ars-suppliers',period:'Matching suppliers',headers:['Supplier','Company','Phone','Email','Address','Ordered excluding cancelled (LKR)','Payments (LKR)'],moneyColumns:[5,6],
  rows:filteredSuppliers.map(s=>[s.name,s.companyName,s.phone,s.email,s.address,purchaseOrders.filter(p=>p.supplierId===s.id&&p.status!=='Cancelled').reduce((a,p)=>a+p.total,0),supplierPayments.filter(p=>p.supplierId===s.id).reduce((a,p)=>a+p.amount,0)]),summary:[{label:'Matching suppliers',value:filteredSuppliers.length}]
- } : {title:'Purchase order register',filename:'ars-purchase-orders',period:'Matching purchase orders',headers:['Order','Date','Supplier','Lines','Amount (LKR)','Status'],moneyColumns:[4],rows:visiblePurchaseOrders.map(p=>[p.poNumber,reportDay(p.date),p.supplierName,p.items.length,p.total,p.status]),summary:[{label:'Orders',value:visiblePurchaseOrders.length},{label:'Non-cancelled order value (LKR)',value:visiblePurchaseOrders.filter(p=>p.status!=='Cancelled').reduce((a,p)=>a+p.total,0)}]};
+ } : {title:'Purchase order register',filename:'ars-purchase-orders',period:(orderFrom||'All dates')+' to '+(orderTo||'Latest')+' | '+(orderSupplier?orderSupplierOptions.find(([id])=>id===orderSupplier)?.[1]||orderSupplier:'All suppliers')+' | '+(orderStatus||'All statuses'),headers:['Order','Date','Supplier','Lines','Amount (LKR)','Status'],moneyColumns:[4],rows:visiblePurchaseOrders.map(p=>[p.poNumber,reportDay(p.date),p.supplierName,p.items.length,p.total,p.status]),summary:[{label:'Orders',value:visiblePurchaseOrders.length},{label:'Non-cancelled order value (LKR)',value:visiblePurchaseOrders.filter(p=>p.status!=='Cancelled').reduce((a,p)=>a+p.total,0)}]};
   return (
     <div className="space-y-3 motion-safe:animate-fade-in font-sans selection:bg-amber-100">
       {canViewReturns&&reconciliationOrder?.shopId===financialShopId&&reconciliationOrder&&createPortal(<div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3"><section role="dialog" aria-modal="true" aria-label="Supplier order ledger reconciliation" className="flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl"><header className="flex items-center justify-between bg-slate-900 px-4 py-3 text-white"><div><h3 className="font-bold">Supplier order ledger reconciliation</h3><p className="text-xs">{reconciliationOrder.poNumber} · {reconciliationOrder.supplierName}</p></div><button type="button" aria-label="Close reconciliation" onClick={()=>setReconciliationOrder(null)} className="p-2"><X className="h-5 w-5"/></button></header><div className="space-y-3 overflow-auto p-4">
@@ -546,32 +554,25 @@ export default function SupplierPurchaseView({
           <div className="overflow-x-auto"><table className="w-full text-left text-xs"><thead><tr><th>PO line ID</th><th>Base units returned</th><th>Inventory cost (LKR)</th><th>Supplier credit (LKR)</th></tr></thead><tbody>{entry.items.map(line=><tr key={line.itemId}><td>{line.itemId}</td><td>{line.baseQuantity}</td><td>{line.inventoryCost}</td><td>{line.supplierCredit}</td></tr>)}</tbody></table></div>
         </article>)}
       </section>}
-      {taxConfig && <ReportExportMenu report={procurementReport} settings={taxConfig}/>}
       {/* RENDER TAB 1: PURCHASE ORDER RECORDS */}
       {activeTab === 'purchases' && (
         <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 bg-white px-3 py-2 rounded-xl border border-slate-100 shadow-2xs">
-            <label className="flex-1 min-w-44">
-              <span className="sr-only">Find purchase orders</span>
+          <div className="space-y-3 bg-white p-3 rounded-xl border border-slate-100 shadow-2xs">
+            <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold text-slate-900">Purchase orders</h3>{canModify&&<button type="button" id="btn-trigger-po-create" onClick={()=>{setPoItems([]);setIsPOOpen(true);}} className="flex items-center gap-2 rounded-lg bg-[#182a45] px-4 py-2.5 text-sm font-semibold text-white"><Plus className="h-4 w-4"/>New purchase order</button>}</div>
+            <div className="flex flex-wrap items-end gap-2">
+            <label className="flex-1 min-w-44 text-xs font-semibold text-slate-600">Search
+              
               <input type="search" aria-label="Find purchase orders" value={purchaseSearch}
                 onChange={event=>{setPurchaseSearch(event.target.value);setVisiblePurchaseCount(12);}}
-                placeholder="Find PO, supplier or status..." className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"/>
+                placeholder="Find PO, supplier or status..." className="block w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"/>
             </label>
-            <span className="text-xs font-mono font-medium text-slate-500 uppercase">
-              {purchaseOrders.length} Procurement Tracks Logged
-            </span>
-            {canModify && (
-              <button
-                id="btn-trigger-po-create"
-                onClick={() => {
-                  setPoItems([]);
-                  setIsPOOpen(true);
-                }}
-                className="bg-slate-900 hover:bg-slate-950 text-slate-100 text-xs font-bold px-4 py-2.5 rounded-lg flex items-center gap-2 shadow-xs transition"
-              >
-                <Plus className="w-4 h-4" /> Draft Purchase Order
-              </button>
-            )}
+            <label className="text-xs font-semibold text-slate-600">Supplier<select aria-label="Filter purchase orders by supplier" value={orderSupplier} onChange={e=>setOrderSupplier(e.target.value)} className="block max-w-[220px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"><option value="">All suppliers</option>{orderSupplierOptions.map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>
+            <label className="text-xs font-semibold text-slate-600">Status<select aria-label="Filter purchase orders by status" value={orderStatus} onChange={e=>setOrderStatus(e.target.value)} className="block rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"><option value="">All statuses</option>{['Pending','Ordered','Partially Received','Received','Cancelled'].map(status=><option key={status}>{status}</option>)}</select></label>
+            <label className="text-xs font-semibold text-slate-600">From<input aria-label="Purchase order date from" type="date" value={orderFrom} max={orderTo||undefined} onChange={e=>setOrderFrom(e.target.value)} className="block rounded-lg border border-slate-200 px-3 py-2 text-sm"/></label>
+            <label className="text-xs font-semibold text-slate-600">To<input aria-label="Purchase order date to" type="date" value={orderTo} min={orderFrom||undefined} onChange={e=>setOrderTo(e.target.value)} className="block rounded-lg border border-slate-200 px-3 py-2 text-sm"/></label>
+            <button type="button" onClick={()=>{setPurchaseSearch('');setOrderSupplier('');setOrderStatus('');setOrderFrom('');setOrderTo('');setVisiblePurchaseCount(12);}} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600">Clear filters</button>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3"><div><strong className="text-sm text-slate-900">{visiblePurchaseOrders.length} matching orders</strong><p className="text-xs text-slate-600">Non-cancelled order value: {currencySymbol}{moneyValue(visiblePurchaseOrders.filter(po=>po.status!=='Cancelled').reduce((sum,po)=>sum+po.total,0))}</p></div>{taxConfig&&<ReportExportMenu report={procurementReport} settings={taxConfig}/>}</div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-[68dvh] overflow-y-auto overscroll-contain auto-rows-min">
@@ -625,23 +626,25 @@ export default function SupplierPurchaseView({
                       <div key={idx} className="flex justify-between font-mono">
                         <span className="text-slate-800 truncate max-w-[200px]">{it.productName}</span>
                         <span className="text-slate-600 shrink-0 select-all">
-                          {it.quantity} {it.sellingUnitLabel || 'units'} x {currencySymbol}{it.costPrice.toFixed(2)}
+                          {it.quantity} {it.sellingUnitLabel || 'units'} x {currencySymbol}{moneyValue(it.costPrice)}
                         </span>
                       </div>
                     ))}
                   </details>
 
+                  {canViewReturns&&<details className="rounded-lg border border-slate-200 p-2"><summary className="cursor-pointer text-xs font-semibold text-slate-700">Accounting &amp; return actions</summary><div className="mt-2 flex flex-wrap gap-2">
                   {canViewReturns&&po.shopId===financialShopId&&<button type="button" className="self-start rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700" onClick={()=>{setReconciliation(null);setReconciliationError('');setReconciliationLoading(true);setReconciliationOrder(po);}}>Ledger reconciliation</button>}
                   {canViewReturns&&['Received','Partially Received'].includes(po.status)&&<button type="button" className="self-start rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700" onClick={()=>{setReturnHistory([]);setReturnHistoryError('');setReturnHistoryLoading(true);setReturnHistoryOrder(po);}}>Purchase return history</button>}
 
                   {canPostReturn&&['Received','Partially Received'].includes(po.status)&&<button type="button" disabled={!!returnSaved||!returnStorageReady||returnBusy} className="self-start rounded-lg bg-slate-900 text-white px-3 py-2 text-xs disabled:opacity-50" onClick={()=>{setReturnOrder(po);setReturnDate(reportDay(new Date()));setReturnReason('');setReturnEvidence('');setReturnDraft({});}}>Record purchase return</button>}
+                  </div></details>}
                   {/* receipt trigger */}
                   <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
                     <div className="font-mono">
-                      <span className="text-slate-400 block text-[9px]">Grand Estimate</span>
-                      <span className="font-bold text-slate-950 text-sm">{currencySymbol}{po.total.toFixed(2)}</span>
+                      <span className="text-slate-400 block text-[9px]">Order value</span>
+                      <span className="font-bold text-slate-950 text-sm">{currencySymbol}{moneyValue(po.total)}</span>
                       <span className="text-[10px] text-slate-500 block mt-1">
-                        Paid: {currencySymbol}{paidForPo.toFixed(2)} | Order gap: <strong className={outstandingForPo > 0 ? 'text-rose-600' : 'text-emerald-600'}>{currencySymbol}{outstandingForPo.toFixed(2)}</strong>
+                        Paid: {currencySymbol}{moneyValue(paidForPo)} | Order gap: <strong className={outstandingForPo > 0 ? 'text-rose-600' : 'text-emerald-600'}>{currencySymbol}{moneyValue(outstandingForPo)}</strong>
                       </span>
                     </div>
 
@@ -658,10 +661,10 @@ export default function SupplierPurchaseView({
                         </span>
                       ) : isReceived ? (
                         <span className="text-emerald-600 font-semibold flex items-center gap-1 font-mono text-[10px]">
-                          <CheckCircle className="w-4 h-4" /> REPLENISHED INTO SHELF
+                          <CheckCircle className="w-4 h-4" /> Stock received
                         </span>
                       ) : (
-                        <span className="text-slate-400 text-[10px] font-mono leading-none">Draft Pending Staff check</span>
+                        <span className="text-slate-400 text-[10px] font-mono leading-none">Awaiting review</span>
                       )}
                     </div>
                   </div>
@@ -678,8 +681,8 @@ export default function SupplierPurchaseView({
             {visiblePurchaseOrders.length === 0 && (
               <div className="col-span-full py-16 text-center bg-white border border-dashed border-slate-200 rounded-xl text-slate-400">
                 <ShoppingCart className="w-9 h-9 mx-auto opacity-40 text-slate-500" />
-                <p className="text-xs font-semibold mt-2">Zero active purchase contracts logged</p>
-                <p className="text-[10px] text-slate-500 mt-1">Initiate rests by creating restock plans with suppliers</p>
+                <p className="text-xs font-semibold mt-2">No matching purchase orders</p>
+                <p className="text-[10px] text-slate-500 mt-1">Adjust your filters or create a purchase order.</p>
               </div>
             )}
           </div>
@@ -703,13 +706,14 @@ export default function SupplierPurchaseView({
               />
             </div>
 
+            {taxConfig&&<ReportExportMenu report={procurementReport} settings={taxConfig}/>}
             {canModify && (
               <button
                 id="btn-register-supplier"
                 onClick={() => setIsSupOpen(true)}
                 className="bg-slate-900 hover:bg-slate-950 text-slate-100 text-xs font-bold px-4 py-2 rounded-lg flex items-center gap-1.5 leading-none transition shadow-2xs"
               >
-                <Plus className="w-4 h-4" /> Register Supplier Company
+                <Plus className="w-4 h-4" /> New supplier
               </button>
             )}
           </div>
@@ -739,22 +743,22 @@ export default function SupplierPurchaseView({
 
                   <div className="mt-2 pt-2 border-t border-slate-50 space-y-2 text-xs font-mono text-slate-600">
                     <p>Phone: <span className="text-slate-800 select-all font-semibold">{sup.phone}</span></p>
-                    <p>Email: <span className="text-slate-800 select-all font-semibold truncate block">{sup.email}</span></p>
-                    <p>Address: <span className="text-slate-800 font-sans text-[11px] truncate block">{sup.address}</span></p>
+                    <p>Email: <span className="text-slate-800 select-all font-semibold break-all block">{sup.email}</span></p>
+                    <p>Address: <span className="text-slate-800 font-sans text-[11px] break-words block">{sup.address}</span></p>
                   </div>
 
                   <div className="mt-2 grid grid-cols-3 gap-2 text-[10px]">
                     <div className="rounded-lg bg-slate-50 border border-slate-100 p-2">
                       <p className="text-slate-400 uppercase font-semibold">Ordered</p>
-                      <p className="font-mono font-bold text-slate-900 mt-1">{currencySymbol}{stats.orderedTotal.toFixed(2)}</p>
+                      <p className="font-mono font-bold text-slate-900 mt-1">{currencySymbol}{moneyValue(stats.orderedTotal)}</p>
                     </div>
                     <div className="rounded-lg bg-emerald-50 border border-emerald-100 p-2">
                       <p className="text-emerald-600 uppercase font-semibold">Paid</p>
-                      <p className="font-mono font-bold text-emerald-700 mt-1">{currencySymbol}{stats.paidTotal.toFixed(2)}</p>
+                      <p className="font-mono font-bold text-emerald-700 mt-1">{currencySymbol}{moneyValue(stats.paidTotal)}</p>
                     </div>
                     <div className="rounded-lg bg-rose-50 border border-rose-100 p-2">
                       <p className="text-rose-500 font-semibold">Order gap (estimate)</p>
-                      <p className="font-mono font-bold text-rose-600 mt-1">{currencySymbol}{stats.outstanding.toFixed(2)}</p>
+                      <p className="font-mono font-bold text-rose-600 mt-1">{currencySymbol}{moneyValue(stats.outstanding)}</p>
                     </div>
                   </div>
 
@@ -766,7 +770,7 @@ export default function SupplierPurchaseView({
                         {recentPayments.map((payment) => (
                           <div key={payment.id} className="flex items-center justify-between gap-2 text-slate-600">
                             <span>{payment.date} • {payment.paymentMethod}</span>
-                            <strong className="text-emerald-700">{currencySymbol}{payment.amount.toFixed(2)}</strong>
+                            <strong className="text-emerald-700">{currencySymbol}{moneyValue(payment.amount)}</strong>
                             {financialEnabled&&financialAuthToken&&financialShopId&&<DisbursementVoucherActions kind="supplier" id={payment.id} authToken={financialAuthToken} shopId={financialShopId} /> }
                           </div>
                         ))}
