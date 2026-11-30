@@ -1,3 +1,4 @@
+import {assignCollection,collectionAssignments} from './backend/collectionAssignments';
 import {readOverdueCreditPolicy,setOverdueCreditPolicy} from './backend/receivableAging';
 import { homedir } from 'node:os';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
@@ -6393,6 +6394,21 @@ app.get('/api/representative/me',requireRole(['Cashier']),async(req,res)=>{
     if(!account)return res.status(404).json({error:'Assigned cash account unavailable.'});
     res.setHeader('Cache-Control','no-store');return res.json({...identity,balance:account.balance});
   }catch(error){console.error('Representative identity read failed',error);return res.status(500).json({error:'Unable to load your cash account.'});}
+});
+app.get('/api/collection-assignments',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
+ const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'Collection assignment access denied.'});
+ try{res.setHeader('Cache-Control','no-store');return res.json(await collectionAssignments(pool,scope.shopId));}catch(e){console.error('Collection assignments read failed',e);return res.status(503).json({error:'Collection assignments unavailable.'});}
+});
+app.post('/api/collection-assignments',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
+ const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'Collection assignment access denied.'});
+ if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
+ try{return res.json(await assignCollection(pool,scope.shopId,scope.recordedBy,req.body));}catch(e){const msg=e instanceof Error?e.message:'';if(['Invalid collection assignment.','Assignment request already used.','Customer not found in this branch.','Select a linked active sales representative.'].includes(msg))return res.status(409).json({error:msg});console.error('Assignment write failed',e);return res.status(503).json({error:'Assignment not confirmed. Retry the same request.'});}
+});
+app.get('/api/representative/collection-tasks',requireRole(['Cashier']),async(req,res)=>{
+ const scope=chequeShopAccess(req),auth=(req as AppRequest).authUser;
+ const user=db.users.find(u=>u.email.toLowerCase()===auth?.email.toLowerCase()&&u.role==='Cashier');
+ if(!scope||!user||!eligibleRepresentativeLogin(user,scope.shopId))return res.status(403).json({error:'Representative access denied.'});
+ try{const identity=await resolveRepresentativeFinancialIdentity(pool,scope.shopId,user.id);if(!identity)return res.status(403).json({error:'No assigned representative cash account.'});res.setHeader('Cache-Control','no-store');return res.json(await collectionAssignments(pool,scope.shopId,identity.employeeId));}catch(e){console.error('Collection tasks read failed',e);return res.status(503).json({error:'Collection tasks unavailable.'});}
 });
 app.get('/api/representative/collections',requireRole(['Cashier']),async(req,res)=>{
   const scope=chequeShopAccess(req);
