@@ -31,6 +31,13 @@ test('generated ARS workbook and PDF contain valid report data and branding',()=
  assert.ok(entries.get('xl/charts/chart1.xml').includes('1250.5'));
  assert.ok(entries.get('xl/drawings/_rels/drawing1.xml.rels').includes('../charts/chart1.xml'));
  assert.ok(entries.get('xl/worksheets/sheet1.xml').includes('RS Nextward'));
+ for(const name of ['xl/worksheets/sheet1.xml','xl/worksheets/sheet2.xml']){
+  const sheet=entries.get(name);
+  assert.ok(sheet.includes('<pageSetUpPr fitToPage="1"/>'));
+  assert.ok(sheet.includes('<pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/>'));
+ }
+ assert.ok(entries.get('xl/workbook.xml').includes('_xlnm.Print_Titles'));
+
  const pdf=await renderBusinessReportPdf({...report,rows:Array.from({length:120},(_,i)=>['Product '+i,i*100])},{name:'ARS Hardware',address:'Test address',phone:'Test phone'},null);
  assert.equal(pdf.subarray(0,5).toString(),'%PDF-');
  assert.ok((pdf.toString('latin1').match(/\\/Type \\/Page\\b/g)||[]).length>1);
