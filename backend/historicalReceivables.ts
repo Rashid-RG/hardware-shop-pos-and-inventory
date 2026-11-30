@@ -13,6 +13,11 @@ export async function initHistoricalReceivables(db:Pool|PoolClient){
  evidence TEXT NOT NULL,reviewed_by TEXT NOT NULL,reviewed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
  PRIMARY KEY(shop_id,id),FOREIGN KEY(shop_id,id) REFERENCES ars_historical_receivable_drafts(shop_id,id)
  );
+ CREATE TABLE IF NOT EXISTS ars_historical_receivable_activations (
+ shop_id TEXT NOT NULL,id TEXT NOT NULL,customer_id TEXT NOT NULL,opening_amount NUMERIC(12,2) NOT NULL CHECK(opening_amount>0),
+ evidence TEXT NOT NULL,activated_by TEXT NOT NULL,activated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ PRIMARY KEY(shop_id,id),FOREIGN KEY(shop_id,id) REFERENCES ars_historical_receivable_drafts(shop_id,id)
+ );
  CREATE UNIQUE INDEX IF NOT EXISTS ars_historical_receivable_bill_unique ON ars_historical_receivable_drafts(shop_id,customer_id,lower(bill_number));`);
 }
 const validDay=(v:unknown):v is string=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&v>='1900-01-01'&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
@@ -62,5 +67,34 @@ export async function reviewHistoricalReceivable(db:Pool,shopId:string,actor:str
  }
  await client.query('INSERT INTO ars_historical_receivable_reviews(shop_id,id,decision,evidence,reviewed_by) VALUES($1,$2,$3,$4,$5)',[shopId,id,decision,evidence,actor]);
  await client.query('COMMIT');return {id,replayed:false,posted:false};
+ }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
+}
+
+/** Activate verified opening debts only before GL cutover. Customer's recorded balance must exactly match existing invoice and historical debt balances. */
+export async function activateHistoricalReceivable(db:Pool,shopId:string,actor:string,id:string,input:any){
+ const evidence=typeof input?.evidence==='string'?input.evidence.trim():'';
+ if(!shopId||!actor||!/^[-a-zA-Z0-9_]{1,100}$/.test(id)||!evidence||evidence.length>500||input?.confirmNewDebt!==true)throw Error('Opening activation requires explicit confirmation and evidence.');
+ const client=await db.connect();
+ try{
+ await client.query('BEGIN');
+ const d=(await client.query("SELECT d.*,r.decision FROM ars_historical_receivable_drafts d JOIN ars_historical_receivable_reviews r ON r.shop_id=d.shop_id AND r.id=d.id WHERE d.shop_id=$1 AND d.id=$2 FOR UPDATE OF d",[shopId,id])).rows[0];
+ if(!d||d.decision!=='Verified')throw Error('Only verified historical bills can be activated.');
+ const old=(await client.query('SELECT * FROM ars_historical_receivable_activations WHERE shop_id=$1 AND id=$2',[shopId,id])).rows[0];
+ if(old){if(old.evidence!==evidence||old.activated_by!==actor)throw Error('Historical bill already activated.');await client.query('COMMIT');return {id,replayed:true};}
+ const gl=await client.query('SELECT posting_enabled FROM ars_gl_cutover WHERE shop_id=$1 FOR SHARE',[shopId]);
+ if(gl.rows[0]?.posting_enabled)throw Error('Accounting already active. Use an audited opening adjustment.');
+ const c=(await client.query('SELECT credit_balance FROM customers WHERE shop_id=$1 AND id=$2 FOR UPDATE',[shopId,d.customer_id])).rows[0];
+ if(!c)throw Error('Customer not found in this branch.');
+ if((await client.query('SELECT 1 FROM sales_transactions WHERE shop_id=$1 AND lower(invoice_number)=lower($2)',[shopId,d.bill_number])).rowCount)throw Error('Bill number already exists in sales.');
+ const reconciliation=(await client.query(`SELECT
+ COALESCE((SELECT SUM(t.total-COALESCE((SELECT SUM(p.amount) FROM customer_credit_payments p WHERE p.shop_id=t.shop_id AND p.customer_id=t.customer_id AND p.invoice_id=t.id),0)) FROM sales_transactions t WHERE t.shop_id=$1 AND t.customer_id=$2 AND t.payment_method='Credit Account' AND t.status='Completed'),0)
+ + COALESCE((SELECT SUM(opening_amount) FROM ars_historical_receivable_activations WHERE shop_id=$1 AND customer_id=$2),0) AS expected,
+ EXISTS(SELECT 1 FROM customer_credit_payments WHERE shop_id=$1 AND customer_id=$2 AND invoice_id IS NULL) AS unallocated`,[shopId,d.customer_id])).rows[0];
+ if(reconciliation.unallocated||Math.round(Number(reconciliation.expected)*100)!==Math.round(Number(c.credit_balance)*100))throw Error('Customer balance requires reconciliation before opening activation.');
+ const amount=(Math.round(Number(d.original_amount)*100)-Math.round(Number(d.previously_paid)*100))/100;
+ if(!validMoney(amount)||amount<=0||Number(c.credit_balance)+amount>9999999999.99)throw Error('Opening amount exceeds supported balance.');
+ await client.query('INSERT INTO ars_historical_receivable_activations(shop_id,id,customer_id,opening_amount,evidence,activated_by) VALUES($1,$2,$3,$4,$5,$6)',[shopId,id,d.customer_id,amount,evidence,actor]);
+ await client.query('UPDATE customers SET credit_balance=credit_balance+$1,updated_at=NOW() WHERE shop_id=$2 AND id=$3',[amount,shopId,d.customer_id]);
+ await client.query('COMMIT');return {id,replayed:false,openingAmount:amount};
  }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
 }
