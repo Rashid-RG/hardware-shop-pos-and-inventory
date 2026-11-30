@@ -137,3 +137,35 @@ test('readiness rejects a response body that stalls after headers',async()=>{
   await assert.rejects(verifyInstalledRelease('1.2.3',4123,server.address().port,{timeoutMs:200}));
  }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });
+
+
+test('readiness CLI distinguishes temporary unavailability from incorrect release identity',async()=>{
+ const {createServer}=await import('node:http');
+ const {execFile}=await import('node:child_process');
+ const {promisify}=await import('node:util');
+ const {fileURLToPath}=await import('node:url');
+ const run=promisify(execFile);
+ let mode='starting';
+ const server=createServer((_req,res)=>{
+  if(mode==='starting'){res.statusCode=503;res.end();return;}
+  res.end(JSON.stringify({ok:true,status:'ready',database:'reachable',sourceOfTruth:'normalized',buildVersion:mode==='wrong'?'9.9.9':'1.2.3',processId:4123}));
+ });
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const probe=()=>run(process.execPath,[fileURLToPath(new URL('../scripts/verify-installed-release-readiness.mjs',import.meta.url)),'1.2.3','4123',String(server.address().port)]);
+ try{
+  await assert.rejects(probe(),error=>error.code===2);
+  mode='wrong';await assert.rejects(probe(),error=>error.code===1);
+  mode='ready';await probe();
+ }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+});
+
+test('Windows launcher retries only temporary readiness and rechecks managed instance before opening',()=>{
+ const launcher=readFileSync(new URL('../scripts/start-local.ps1',import.meta.url),'utf8');
+ const block=launcher.slice(launcher.indexOf('$recordDigest=(Get-FileHash -LiteralPath $recordPath'));
+ assert.ok(block.includes('$readinessExit -ne 2'));
+ assert.ok(block.includes('$listeners[0].OwningProcess -ne $process.Id'));
+ assert.ok(block.includes('.Hash -cne $recordDigest'));
+ assert.ok(block.includes('$process.StartTime.ToUniversalTime().Ticks.ToString() -cne $record.startedUtc'));
+ assert.ok(block.indexOf('Managed POS identity changed')<block.indexOf('Open-ArsDesktopWindow'));
+ assert.doesNotMatch(block,/Stop-Process|Remove-Item -LiteralPath \$recordPath/);
+});
