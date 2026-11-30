@@ -58,7 +58,12 @@ async function main(){
   if(!readBoundFile(path,16384).equals(bytes))throw Error('Retained release selection differs.');
   await check();
   const selectionDigest=createHash('sha256').update(bytes).digest('hex').toUpperCase();
-  return {selection,selectionDigest,schema:1,kind:'windows-protected-switch-review',intentDigest,proposalDigest:initial.proposalDigest,receiptDigest:initial.receiptDigest,database:config.database,maintenanceLocksObserved:true,publicTableLocksObserved:true,activationAllowed:false,startupAllowed:false,rollbackAllowed:false,continuousExclusionVerified:false};
+  const powershell=join(process.env.SystemRoot||'','System32','WindowsPowerShell','v1.0','powershell.exe');
+  const {stdout}=await promisify(execFile)(powershell,['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',join(root,'scripts','prepare-windows-protected-transaction.ps1'),'-RecoveryId',recoveryId,'-SwitchId',initial.switchId,'-SelectionDigest',selectionDigest],{windowsHide:true,timeout:60000,signal:scope.signal,maxBuffer:65536});
+  const transaction=JSON.parse(stdout);
+  if(transaction.schema!==1||transaction.kind!=='windows-prepared-switch-transaction'||transaction.switchId!==initial.switchId||transaction.selectionDigest!==selectionDigest||transaction.phase!=='prepared'||!['journalDigest','pointerDigest'].every(k=>typeof transaction[k]==='string'&&/^[A-F0-9]{64}$/.test(transaction[k]))||!['activationAllowed','startupAllowed','rollbackAllowed'].every(k=>transaction[k]===false))throw Error('Prepared transaction mismatch.');
+  await check();
+  return {transaction,selection,selectionDigest,schema:1,kind:'windows-protected-switch-review',intentDigest,proposalDigest:initial.proposalDigest,receiptDigest:initial.receiptDigest,database:config.database,maintenanceLocksObserved:true,publicTableLocksObserved:true,activationAllowed:false,startupAllowed:false,rollbackAllowed:false,continuousExclusionVerified:false};
  }));
  // Locks have been released. This is historical observation, not authorization.
  console.log(JSON.stringify(result));
