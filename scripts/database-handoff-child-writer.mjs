@@ -5,7 +5,8 @@ import {createHandoffAuthorization} from './database-handoff-authorization.mjs';
 import {assertGateOwner,HANDOFF_CLASS} from './database-handoff-gate.mjs';
 import {waitForInstalledRelease} from './verify-installed-release-readiness.mjs';
 const fixture=fileURLToPath(new URL('./database-handoff-writer-child.mjs',import.meta.url));
-export async function rehearseChildWriter(coordinator,connection,keys,binding,{failAfterAcquisition=false,readiness}={}){
+export async function rehearseChildWriter(coordinator,connection,keys,binding,{failAfterAcquisition=false,readiness,beforeTransfer}={}){
+ if(beforeTransfer!==undefined&&typeof beforeTransfer!=='function')throw Error('Invalid rehearsal transfer callback.');
  if(readiness!==undefined&&(!readiness||!['actual','expected'].every(k=>typeof readiness[k]==='string'&&/^[0-9]+\.[0-9]+\.[0-9]+$/.test(readiness[k]))))throw Error('Invalid readiness fixture binding.');
  const u=new URL(connection);
  if(!['localhost','127.0.0.1'].includes(u.hostname)||u.pathname!=='/hardware_pos_ci'||!['postgres:','postgresql:'].includes(u.protocol)||u.search||u.hash)throw Error('Disposable database required.');
@@ -44,6 +45,12 @@ export async function rehearseChildWriter(coordinator,connection,keys,binding,{f
      if(phase==='proof'&&m.type==='proof'&&grant.consume(m.token,m.binding)){
       phase='holding';
       await assertGateOwner(coordinator,owner,{lockClass:HANDOFF_CLASS,lockId:keys.gateId});
+      if(beforeTransfer){
+       // Only release coordinator-held fixture leases after the private child proof.
+       await beforeTransfer();
+       await assertGateOwner(coordinator,owner,{lockClass:HANDOFF_CLASS,lockId:keys.gateId});
+       if(settled||!child.connected||child.exitCode!==null||child.signalCode!==null)throw Error('Child unavailable before transfer.');
+      }
       send({schema:1,type:'accepted',connection:u.toString(),keys,owner,...(readiness?{readinessVersion:readiness.actual}:{})});
      }else if(phase==='holding'&&m.type==='holding'){
       phase='verifying';
