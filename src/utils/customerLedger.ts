@@ -3,7 +3,7 @@ import type { Customer, CustomerCreditPayment, SalesTransaction } from '../types
 
 export type CustomerLedgerEntry = {
   id: string;
-  kind: 'Credit invoice' | 'Credit repayment' | 'Credit refund';
+  kind: 'Credit invoice' | 'Credit repayment' | 'Credit refund' | 'Historical opening';
   date: string;
   reference: string;
   details: string;
@@ -26,6 +26,8 @@ export const toCents = (value: number): number => {
 };
 const fromCents = (value: number) => value / 100;
 
+export type HistoricalOpening = { id:string; shopId:string; customerId:string; billNumber:string; activationDay:string; openingAmount:number };
+
 type PendingEntry = Omit<CustomerLedgerEntry, 'balance'>;
 
 /**
@@ -38,9 +40,18 @@ export function buildCustomerLedger(
   customer: Customer,
   invoices: SalesTransaction[],
   payments: CustomerCreditPayment[],
+  historicalOpenings: HistoricalOpening[] = [],
 ): CustomerLedger {
   const events: PendingEntry[] = [];
   const safeDate = (value: string | undefined) => String(value || '');
+  const seenOpenings=new Set<string>();
+  for(const opening of historicalOpenings){
+    if(opening.shopId!==customer.shopId||opening.customerId!==customer.id)continue;
+    const cents=toCents(opening.openingAmount);
+    if(cents<=0||seenOpenings.has(opening.id)||!/^\d{4}-\d{2}-\d{2}$/.test(opening.activationDay))throw Error('Invalid or duplicate historical opening.');
+    seenOpenings.add(opening.id);
+    events.push({id:'historical:'+opening.id,kind:'Historical opening',date:opening.activationDay,reference:opening.billNumber,details:'Verified opening debt activated',debit:fromCents(cents),credit:0});
+  }
   for (const invoice of invoices) {
     if (invoice.customerId !== customer.id || invoice.shopId !== customer.shopId) continue;
     if (invoice.paymentMethod !== 'Credit Account') continue;
@@ -76,7 +87,7 @@ export function buildCustomerLedger(
       id: 'payment:' + payment.id,
       kind: 'Credit repayment',
       date: safeDate(payment.date),
-      reference: payment.paymentMethod,
+      reference: payment.receiptSnapshot?.invoiceNumber || payment.paymentMethod,
       details: payment.note || 'Customer credit repayment',
       debit: 0, credit: fromCents(cents),
     });
@@ -85,7 +96,7 @@ export function buildCustomerLedger(
   // Stable sorting is necessary when older payment records have only a date.
   // Identical-day order is for presentation; it does not establish timestamps.
   const priority: Record<PendingEntry['kind'], number> = {
-    'Credit invoice': 0, 'Credit repayment': 1, 'Credit refund': 2,
+    'Historical opening': 0, 'Credit invoice': 1, 'Credit repayment': 2, 'Credit refund': 3,
   };
   events.sort((a, b) =>
     reportDay(a.date).localeCompare(reportDay(b.date))

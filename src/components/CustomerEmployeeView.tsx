@@ -671,7 +671,7 @@ export default function CustomerEmployeeView({
               </div>
               <div hidden={customerFileTab!=="ledger"} key={selectedCustomer.id}>
                 <CustomerLedgerPanel customer={selectedCustomer} settings={taxConfig}
-                  invoices={selectedInvoices} payments={selectedPayments} />
+                  invoices={selectedInvoices} payments={selectedPayments} authToken={['Super Admin','Store Manager'].includes(currentRole)?collectionAuthToken:undefined} shopId={collectionShopId} />
               </div>
               <section hidden={customerFileTab!=="activity"} className="rounded-xl border border-slate-200 bg-white p-3">
                 <div className="mb-3 flex flex-wrap items-start justify-between gap-2">

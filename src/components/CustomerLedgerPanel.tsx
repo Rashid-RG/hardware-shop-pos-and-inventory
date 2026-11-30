@@ -1,32 +1,51 @@
 import { ReportExportMenu } from './ReportExportMenu';
 import type { BusinessReport } from '../utils/businessReport';
 import { reportDay } from '../utils/reporting';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Customer, CustomerCreditPayment, SalesTransaction, StoreSettings } from '../types';
 import { buildCustomerLedger, filterCustomerLedger, toCents, customerStatementPeriod } from '../utils/customerLedger';
-import type { CustomerLedgerEntry } from '../utils/customerLedger';
+import type { CustomerLedgerEntry, HistoricalOpening } from '../utils/customerLedger';
 
 interface Props {
   settings: StoreSettings;
   customer: Customer;
   invoices: SalesTransaction[];
   payments: CustomerCreditPayment[];
+  authToken?:string;
+  shopId?:string;
 }
 
 const money = (amount: number) => 'Rs. ' + amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-export function CustomerLedgerPanel({ settings, customer, invoices, payments }: Props) {
+export function CustomerLedgerPanel({ settings, customer, invoices, payments, authToken, shopId }: Props) {
   const [search, setSearch] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [kind, setKind] = useState<'all' | CustomerLedgerEntry['kind']>('all');
+  const [historical,setHistorical]=useState<{scope:string;openings:HistoricalOpening[];error:string}|null>(null);
+  const [revision,setRevision]=useState(0);
+  const scope=JSON.stringify([authToken,shopId,customer.id,revision]);
+  const canLoad=!!authToken&&!!shopId&&shopId===customer.shopId;
+  useEffect(()=>{
+    if(!canLoad)return;
+    const controller=new AbortController();
+    fetch('/api/historical-receivables',{headers:{Authorization:'Bearer '+authToken,'X-Shop-Id':shopId!},cache:'no-store',signal:controller.signal}).then(async r=>{
+      const data=await r.json();
+      if(!r.ok||!Array.isArray(data))throw Error(data.error||'Historical opening records unavailable.');
+      const openings:HistoricalOpening[]=data.filter(x=>x.customer_id===customer.id&&x.activated_at).map(x=>({id:x.id,shopId:shopId!,customerId:x.customer_id,billNumber:x.bill_number,activationDay:x.activation_day,openingAmount:Number(x.opening_amount)}));
+      if(!controller.signal.aborted)setHistorical({scope,openings,error:''});
+    }).catch(error=>{if(!controller.signal.aborted)setHistorical({scope,openings:[],error:error.message});});
+    return()=>controller.abort();
+  },[scope,canLoad,customer.creditBalance,payments.length]);
+  const current=historical?.scope===scope?historical:null;
   const outcome = useMemo(() => {
     try {
-      return { ledger: buildCustomerLedger(customer, invoices, payments), error: '' };
+      return { ledger: buildCustomerLedger(customer, invoices, payments, current?.openings||[]), error: '' };
     } catch (error) {
       return { ledger: null, error: error instanceof Error ? error.message : 'Ledger data is invalid.' };
     }
-  }, [customer, invoices, payments]);
+  }, [customer, invoices, payments,current]);
 
+  if(canLoad&&(!current||current.error))return <section className="rounded-xl border bg-white p-4"><p role="status">{current?.error||'Loading verified historical opening debts…'}</p><button type="button" onClick={()=>setRevision(v=>v+1)} className="mt-2 rounded border px-3 py-2">Refresh statement</button></section>;
   if (!outcome.ledger) {
     return <section id="ars-customer-ledger" className="rounded-xl border border-red-200 bg-white p-4" role="alert">
       <h3 className="font-bold text-red-800">Customer statement cannot be verified</h3>
@@ -70,9 +89,9 @@ export function CustomerLedgerPanel({ settings, customer, invoices, payments }: 
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div>
         <h3 className="text-lg font-bold text-slate-900">Customer credit account statement</h3>
-        <p className="mt-1 text-xs text-slate-600">Credit invoices increase debt. Repayments and credit refunds reduce debt. Paid cash/bank invoices are not customer debt.</p>
+        <p className="mt-1 text-xs text-slate-600">Credit invoices and activated historical openings increase debt. Repayments and credit refunds reduce debt. Paid cash/bank invoices are not customer debt.</p>
       </div>
-      <div id="ars-credit-statement-export">{period?<ReportExportMenu report={report} settings={settings}/>:<p role="alert" className="text-xs text-rose-700">{periodError}</p>}</div>
+      <div id="ars-credit-statement-export">{canLoad&&<button type="button" onClick={()=>setRevision(v=>v+1)} className="mb-2 rounded border px-3 py-2 text-xs">Refresh statement</button>}{period?<ReportExportMenu report={report} settings={settings}/>:<p role="alert" className="text-xs text-rose-700">{periodError}</p>}</div>
     </div>
     {ledger.hasOpeningDifference && <div role="status" className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
       <strong>Historical difference: {money(ledger.openingBalance)}.</strong>
@@ -96,7 +115,7 @@ export function CustomerLedgerPanel({ settings, customer, invoices, payments }: 
         <select id="ars-credit-ledger-kind" value={kind} onChange={e=>setKind(e.target.value as typeof kind)}
           className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5 text-sm">
           <option value="all">All credit movements</option><option value="Credit invoice">Credit invoices</option>
-          <option value="Credit repayment">Repayments</option><option value="Credit refund">Refunds</option>
+          <option value="Historical opening">Historical opening debts</option><option value="Credit repayment">Repayments</option><option value="Credit refund">Refunds</option>
         </select>
       </label>
       <label className="text-xs font-semibold">From

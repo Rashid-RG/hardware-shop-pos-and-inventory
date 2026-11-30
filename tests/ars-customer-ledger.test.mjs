@@ -45,3 +45,11 @@ test('cross-shop records cannot enter the credit ledger',()=>{
 test('undated refunds cannot falsely claim a dated financial history',()=>{
   assert.throws(()=>buildCustomerLedger(customer,[invoice('A',1000,'2026-10-01',{status:'Refunded'})],[]),/Refund date missing/);
 });
+
+test('activated historical opening is a dated debit, not an unexplained difference',()=>{
+ const opening={id:'old1',shopId:'s1',customerId:'c1',billNumber:'OLD-001',activationDay:'2026-10-01',openingAmount:1000};
+ const ledger=buildCustomerLedger({...customer,creditBalance:750},[invoice('A',100,'2026-10-02')],[payment('p1',350,'2026-10-03')],[opening]);
+ assert.equal(ledger.openingBalance,0);assert.equal(ledger.entries[0].kind,'Historical opening');assert.equal(ledger.entries[0].reference,'OLD-001');assert.equal(ledger.closingBalance,750);assert.deepEqual(ledger.entries.map(x=>x.balance),[1000,1100,750]);
+ assert.throws(()=>buildCustomerLedger(customer,[],[],[opening,opening]),/duplicate historical opening/);
+ assert.equal(buildCustomerLedger(customer,[],[],[{...opening,shopId:'other'}]).entries.length,0);
+});
