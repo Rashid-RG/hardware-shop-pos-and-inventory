@@ -12,6 +12,9 @@ $prepared=Join-Path (Join-Path $state 'prepared-releases') $Version
 $marker=Join-Path $control 'maintenance.json'
 $proof=Join-Path $control 'maintenance-shutdown.json'
 function Assert-Maintenance {
+  $binding=Get-ArsInstalledLifecycleBinding $root $control
+  Assert-ArsAdapterDefaultControl $binding
+  try { $null=Assert-ArsInstalledLifecycleStopped $binding } catch { throw 'Matching verified maintenance shutdown evidence required.' }
   foreach ($path in @($control,$marker,$proof)) {
     $item=Get-Item -LiteralPath $path -Force
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected maintenance reparse point.' }
