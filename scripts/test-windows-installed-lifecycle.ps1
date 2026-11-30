@@ -38,6 +38,24 @@ try {
     $record[$change]=$original
   }
   [IO.File]::WriteAllText($done,($record|ConvertTo-Json))
+  # Use a real, currently running process only as read-only identity evidence.
+  $active=Get-Process -Id $PID
+  $activeRecord=@{schema=1;project=$project;pid=$PID;startedUtc=$active.StartTime.ToUniversalTime().Ticks.ToString();requestedAt=$record.requestedAt;shutdownVerified=$false;activationApproved=$false}
+  [IO.File]::WriteAllText($hold,($activeRecord|ConvertTo-Json))
+  $activeRecord.shutdownVerified=$true
+  $activeRecord.completedAt=$record.completedAt
+  [IO.File]::WriteAllText($done,($activeRecord|ConvertTo-Json))
+  $rejected=$false
+  try {$null=Assert-ArsInstalledLifecycleStopped $binding} catch {if ($_.Exception.Message -like '*process still active*') {$rejected=$true}}
+  if (-not $rejected) {throw 'Still-running process accepted as stopped.'}
+  # Restore the original fixture and confirm that matching evidence is accepted.
+  $record.shutdownVerified=$false
+  $record.Remove('completedAt')
+  [IO.File]::WriteAllText($hold,($record|ConvertTo-Json))
+  $record.shutdownVerified=$true
+  $record.completedAt='2026-01-01T00:01:00.0000000+00:00'
+  [IO.File]::WriteAllText($done,($record|ConvertTo-Json))
+  if ((Assert-ArsInstalledLifecycleStopped $binding) -ne $true) {throw 'Matching shutdown evidence rejected.'}
   [IO.File]::WriteAllText((Join-Path $control 'instance.json'),'{}')
   $rejected=$false
   try {$null=Assert-ArsInstalledLifecycleStopped $binding} catch {if ($_.Exception.Message -like '*Instance evidence*') {$rejected=$true}}
