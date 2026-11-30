@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Copy, DatabaseBackup, ShieldCheck, Cloud, HardDrive, RefreshCw } from 'lucide-react';
+import { Copy, DatabaseBackup, ShieldCheck, Cloud, HardDrive, RefreshCw, History, Settings, Search } from 'lucide-react';
 
 const backupScript = 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts/backup-local-postgres.ps1';
 
@@ -87,13 +87,26 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
   const [action, setAction] = useState('');
   const [verified, setVerified] = useState<Record<string,string>>({});
   const [historyMessage, setHistoryMessage] = useState('');
+  const [historySearch,setHistorySearch]=useState('');
+  const [historyFilter,setHistoryFilter]=useState('all');
+  const [historyLimit,setHistoryLimit]=useState(12);
+  const [historyLoading,setHistoryLoading]=useState(false);
+  React.useEffect(()=>setHistoryLimit(12),[historySearch,historyFilter]);
+  const filteredHistory=history.filter(row=>{
+    const matches=historyFilter==='all'||(historyFilter==='complete'&&row.complete)||(historyFilter==='incomplete'&&!row.complete)||(historyFilter==='verified'&&row.complete&&!!verified[row.name]);
+    return matches&&[row.name,new Date(row.createdAt).toLocaleString()].some(value=>value.toLowerCase().includes(historySearch.trim().toLowerCase()));
+  }).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||a.name.localeCompare(b.name));
+
   async function refreshHistory() {
+    setHistoryLoading(true);
     try {
       const response = await fetch('/api/backup/local-history', {headers: {Authorization: 'Bearer ' + authToken}});
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'History unavailable');
+      if(!Array.isArray(data.backups))throw Error('Invalid backup history response.');
       setHistory(data.backups); setHistoryError('');
     } catch (err) { setHistoryError(err instanceof Error ? err.message : 'History unavailable'); }
+    finally {setHistoryLoading(false);}
   }
   React.useEffect(() => { if (local?.enabled) void refreshHistory(); }, [local?.enabled, authToken]);
   async function verifySet(name: string) {
@@ -137,7 +150,7 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
     return () => { controller.abort(); clearInterval(timer); };
   }, [authToken]);
   async function runBackup() {
-    if (busy || !local?.enabled || local.running) return;
+    if (busy || cloudBusy || inspectionBusy || action || !local?.enabled || local.running) return;
     setBusy(true); setError(''); setResult(null);
     try {
       const response = await fetch('/api/backup/local-run', { method: 'POST', headers });
@@ -218,10 +231,13 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
   const card = 'min-w-0 space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm';
   return <div className="space-y-3 text-sm text-slate-700">
     {workspace!=='backup'&&workspace!=='advanced'&&!local?.enabled&&<p className="rounded border bg-white p-3 text-xs">Managed local backup is not available. Check the backup setup before using history or recovery.</p>}
-    <nav aria-label="Backup workspaces" className="flex flex-wrap gap-2 rounded-xl border border-slate-200 bg-white p-2">
-      {([['backup','Backup now'],['history','Backup history'],['recovery','Recovery test'],['advanced','Advanced setup']] as const).map(([id,label])=><button key={id} type="button" aria-pressed={workspace===id} onClick={()=>setWorkspace(id)} className={workspace===id?'rounded-lg bg-[#182a45] px-3 py-2 text-xs font-bold text-white':'rounded-lg px-3 py-2 text-xs font-semibold text-slate-600'}>{label}</button>)}
-      <span className="ml-auto self-center text-xs text-slate-500">{busy||cloudBusy||action||local?.running?'Operation in progress':local?.enabled?'Local backup enabled':'Local backup unavailable'}</span>
-    </nav>
+    <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+      <nav aria-label="Backup workspaces" className="flex gap-1 overflow-x-auto p-2">
+        {([['backup','Backup now',DatabaseBackup],['history','Backup history',History],['recovery','Recovery test',ShieldCheck],['advanced','Advanced setup',Settings]] as const).map(([id,label,Icon])=><button key={id} type="button" aria-pressed={workspace===id} onClick={()=>setWorkspace(id)} className={'flex min-w-fit flex-1 items-center justify-center gap-2 rounded-lg px-3 py-3 text-sm font-semibold '+(workspace===id?'bg-[#182a45] text-white':'text-slate-600 hover:bg-slate-100')}><Icon className="h-4 w-4 shrink-0" aria-hidden="true"/>{label}</button>)}
+      </nav>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50 px-3 py-2"><span role="status" className="flex items-center gap-2 text-xs font-semibold text-slate-700">{busy||cloudBusy||action||local?.running?<><RefreshCw className="h-4 w-4 motion-safe:animate-spin"/>Operation in progress</>:local===null?'Checking local backup service…':local.enabled?'Local backup enabled':'Local backup unavailable'}</span><span className="text-xs text-slate-600">{health?.lastVerifiedAt?'Cloud last verified: '+new Date(health.lastVerifiedAt).toLocaleString():'Cloud verification not confirmed'}</span></div>
+    </div>
+    {workspace!=='backup'&&workspace!=='recovery'&&health?.lockPresent&&<p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">A retained lock may indicate a running or interrupted backup. Do not remove it or force a retry. Open Recovery test to inspect the evidence.</p>}
     {(workspace==='backup'||workspace==='recovery')&&<section className="rounded-xl border border-slate-200 bg-white p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div><h3 className="font-bold text-slate-900">Encrypted backup health</h3>
@@ -245,7 +261,7 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
     <div className={workspace==='backup'?'grid gap-3 lg:grid-cols-3':'hidden'}>
       <section className="rounded-xl border border-slate-200 bg-white p-4 lg:col-span-2">
         <div className="flex items-start gap-3"><HardDrive className="h-6 w-6 text-amber-700"/><div className="flex-1"><h3 className="font-bold text-slate-900">Local database backup</h3><p className="mt-1 text-xs text-slate-600">Creates the database archive and available uploads, then verifies their checksums.</p></div></div>
-        <button type="button" disabled={busy || !!action || !local?.enabled || local.running} onClick={runBackup} className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg bg-amber-400 px-4 py-3 font-bold text-slate-900 disabled:cursor-not-allowed disabled:opacity-50"><DatabaseBackup size={18}/>{busy || local?.running ? 'Backup in progress…' : 'Back up now'}</button>
+        <button type="button" disabled={busy || cloudBusy || inspectionBusy || !!action || !local?.enabled || local.running} onClick={runBackup} className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg bg-amber-400 px-4 py-3 font-bold text-slate-900 disabled:cursor-not-allowed disabled:opacity-50"><DatabaseBackup size={18}/>{busy || local?.running ? 'Backup in progress…' : 'Back up now'}</button>
         {storage&&<div className={'mt-3 rounded-lg p-3 text-xs '+(storage.warning?'bg-amber-50 text-amber-900':'bg-slate-50 text-slate-700')}><strong>Backup storage</strong><p>{(storage.availableBytes/1073741824).toFixed(1)} GB free · {storage.archiveCount} database archives · {(storage.databaseArchiveBytes/1073741824).toFixed(2)} GB database dumps (uploads additional)</p>{storage.warning&&<p role="alert">Low disk space. Move verified backup copies to secure external storage or contact support. No archive is automatically deleted.</p>}</div>}
         {dailyLocal?.enabled&&<p className="mt-2 text-xs text-slate-600">Daily local backup: {dailyLocal.phase==='verified'?'Verified today':dailyLocal.phase==='failed'?'Failed — check database and disk space; retry scheduled':dailyLocal.phase==='running'?'Running':'Awaiting first daily check'}. Runs while the application server is available. {dailyLocal.verifiedAt?'Last checked '+new Date(dailyLocal.verifiedAt).toLocaleString():''}</p>}
         {!local?.enabled && <p className="mt-2 text-xs text-slate-600">{local ? 'The installed database binding could not be verified, or backups are explicitly disabled. Review installation configuration; do not bypass the safety check.' : 'Checking backup service availability…'}</p>}
@@ -258,15 +274,18 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
       {cloudMessage&&<p role="status" className="mt-2 text-xs">{cloudMessage}</p>}</section>
     </div>
     {local?.enabled && <section hidden={workspace!=='history'} className="rounded-xl border border-slate-200 bg-white p-3 space-y-3">
-      <div className="flex items-center justify-between gap-2"><div><h3 className="font-bold text-slate-900">Local backup history</h3><p className="text-xs text-slate-500">Backup sets retained on this database computer.</p></div><button type="button" onClick={refreshHistory} className="rounded-lg border px-3 py-2 text-xs font-semibold">Refresh</button></div>
+      <div className="flex items-center justify-between gap-2"><div><h3 className="font-bold text-slate-900">Local backup history</h3><p className="text-xs text-slate-500">Backup sets retained on this database computer.</p></div><button type="button" disabled={historyLoading} onClick={refreshHistory} className="rounded-lg border px-3 py-2 text-xs font-semibold disabled:opacity-50">{historyLoading?'Refreshing…':'Refresh'}</button></div>
       {historyError && <p role="alert" className="text-rose-700 text-xs">{historyError}</p>}
       {historyMessage && <p role="status" className="rounded-lg bg-slate-50 p-2 text-xs">{historyMessage}</p>}
-      {!history.length && !historyError && <p className="text-xs text-slate-500">No managed local backup sets found.</p>}
-      <div className="max-h-[65dvh] overflow-y-auto overscroll-contain space-y-2">{history.map(row => <div key={row.name} className="rounded-lg border p-3">
-        <div className="flex flex-wrap justify-between gap-2"><div className="min-w-0"><p className="font-semibold">{new Date(row.createdAt).toLocaleString()}</p><p className="break-all text-xs text-slate-500">{row.name}</p><p className="text-xs text-slate-600">{(row.bytes/1048576).toFixed(2)} MB database · {row.includesUploads?'Includes uploads':'Database only'}</p></div><span className="text-xs font-medium">{verified[row.name]?'Checksums verified this session':row.complete?'Files present · not yet verified':'Incomplete set'}</span></div>
-        <div className="mt-2 flex flex-wrap gap-2"><button type="button" disabled={!row.complete || busy || cloudBusy || !!action || local.running} onClick={()=>downloadPackage(row.name)} className="rounded bg-amber-400 px-3 py-1.5 text-xs font-semibold disabled:opacity-40">Download complete package</button><button type="button" disabled={!row.complete || busy || !!action || local.running} onClick={()=>verifySet(row.name)} className="rounded border px-3 py-1.5 text-xs font-semibold disabled:opacity-40">Verify set</button>
-        {[row.name,row.name+'.sha256',...(row.includesUploads?[row.name.slice(0,-5)+'-uploads.zip',row.name.slice(0,-5)+'-uploads.zip.sha256']:[])].map((member,i)=><button key={member} type="button" disabled={!row.complete || busy || !!action || local.running} onClick={()=>downloadSetMember(row.name,member)} className="rounded border px-3 py-1.5 text-xs disabled:opacity-40">{['Database','Database checksum','Uploads ZIP','Uploads checksum'][i]}</button>)}</div>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">{[['Retained sets',history.length],['Files present',history.filter(row=>row.complete).length],['Verified this session',history.filter(row=>row.complete&&verified[row.name]).length],['Incomplete sets',history.filter(row=>!row.complete).length]].map(([label,value])=><div key={label} className="rounded-lg border border-slate-200 bg-slate-50 p-3"><p className="text-xs text-slate-600">{label}</p><strong className="text-xl tabular-nums text-slate-900">{value}</strong></div>)}</div>
+      <div className="flex flex-wrap items-end gap-2"><label className="min-w-[180px] flex-1 text-xs font-semibold text-slate-600">Search archive<div className="relative"><Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400"/><input type="search" aria-label="Search backup history" value={historySearch} onChange={e=>setHistorySearch(e.target.value)} className="block w-full rounded-lg border border-slate-200 py-2 pl-9 pr-2 text-sm" placeholder="Archive name or date"/></div></label><label className="text-xs font-semibold text-slate-600">Status<select aria-label="Filter backup history" value={historyFilter} onChange={e=>setHistoryFilter(e.target.value)} className="block rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"><option value="all">All sets</option><option value="complete">Files present</option><option value="verified">Verified this session</option><option value="incomplete">Incomplete</option></select></label><button type="button" onClick={()=>{setHistorySearch('');setHistoryFilter('all');setHistoryLimit(12);}} className="rounded-lg border px-3 py-2 text-xs font-semibold">Clear filters</button></div>
+      {!filteredHistory.length&&!historyError&&!historyLoading&&<p className="py-6 text-center text-xs text-slate-500">{history.length?'No matching backup sets.':'No managed local backup sets found.'}</p>}
+      <div className="max-h-[65dvh] overflow-y-auto overscroll-contain space-y-2">{filteredHistory.slice(0,historyLimit).map(row => <div key={row.name} className="rounded-lg border p-3">
+        <div className="flex flex-wrap justify-between gap-2"><div className="min-w-0"><p className="font-semibold">{new Date(row.createdAt).toLocaleString()}</p><p className="break-all text-xs text-slate-500">{row.name}</p><p className="text-xs text-slate-600">{(row.bytes/1048576).toFixed(2)} MB database · {row.includesUploads?'Includes uploads':'Database only'}</p></div><span className="text-xs font-medium">{!row.complete?'Incomplete set':verified[row.name]?'Checksums verified this session':'Files present · not yet verified'}</span></div>
+        <div className="mt-2 flex flex-wrap gap-2"><button type="button" disabled={!row.complete || busy || cloudBusy || !!action || local.running} onClick={()=>downloadPackage(row.name)} className="rounded bg-amber-400 px-3 py-1.5 text-xs font-semibold disabled:opacity-40">Download complete package</button><button type="button" disabled={!row.complete || busy || cloudBusy || !!action || local.running} onClick={()=>verifySet(row.name)} className="rounded border px-3 py-1.5 text-xs font-semibold disabled:opacity-40">Verify set</button>
+        </div><details className="mt-2 rounded-lg border border-slate-100 bg-slate-50 p-2"><summary className="cursor-pointer text-xs font-semibold">Individual backup files</summary><div className="mt-2 flex flex-wrap gap-2">{[row.name,row.name+'.sha256',...(row.includesUploads?[row.name.slice(0,-5)+'-uploads.zip',row.name.slice(0,-5)+'-uploads.zip.sha256']:[])].map((member,i)=><button key={member} type="button" disabled={!row.complete || busy || cloudBusy || !!action || local.running} onClick={()=>downloadSetMember(row.name,member)} className="rounded border px-3 py-1.5 text-xs disabled:opacity-40">{['Database','Database checksum','Uploads ZIP','Uploads checksum'][i]}</button>)}</div></details>
       </div>)}</div>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3"><span className="text-xs text-slate-600">Showing {Math.min(historyLimit,filteredHistory.length)} of {filteredHistory.length} matching sets</span>{filteredHistory.length>historyLimit&&<button type="button" onClick={()=>setHistoryLimit(n=>n+12)} className="rounded-lg border px-3 py-2 text-xs font-semibold">Show 12 more backups</button>}</div>
     </section>}
     {local?.enabled && <section hidden={workspace!=='recovery'} className="rounded-xl border border-slate-200 bg-white p-3 space-y-3">
       <h3 className="font-bold text-slate-900">Recovery test wizard</h3>
