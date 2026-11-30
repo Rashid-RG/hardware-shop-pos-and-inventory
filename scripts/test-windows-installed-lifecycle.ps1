@@ -14,18 +14,29 @@ try {
   if (-not $rejected) {throw 'Wrong installed version accepted.'}
   $hold=Join-Path $control 'maintenance.json'
   $done=Join-Path $control 'maintenance-shutdown.json'
-  $record=@{schema=1;project=$project;pid=123;startedUtc='12345';shutdownVerified=$false;activationApproved=$false}
+  $record=@{schema=1;project=$project;pid=123;startedUtc='12345';requestedAt='2026-01-01T00:00:00.0000000+00:00';shutdownVerified=$false;activationApproved=$false}
   [IO.File]::WriteAllText($hold,($record|ConvertTo-Json))
   $rejected=$false
   try {Assert-ArsInstalledLifecycleStart $binding} catch {if ($_.Exception.Message -like '*Retained evidence*') {$rejected=$true}}
   if (-not $rejected) {throw 'Maintenance startup protection failed.'}
   $record.shutdownVerified=$true
+  $record.completedAt='2026-01-01T00:01:00.0000000+00:00'
   $record.pid=124
   [IO.File]::WriteAllText($done,($record|ConvertTo-Json))
   $rejected=$false
   try {$null=Assert-ArsInstalledLifecycleStopped $binding} catch {if ($_.Exception.Message -like '*evidence mismatch*') {$rejected=$true}}
   if (-not $rejected) {throw 'Conflicting shutdown identity accepted.'}
   $record.pid=123
+  [IO.File]::WriteAllText($done,($record|ConvertTo-Json))
+  foreach ($change in @('requestedAt','completedAt')) {
+    $original=$record[$change]
+    $record[$change]='2025-01-01T00:00:00.0000000+00:00'
+    [IO.File]::WriteAllText($done,($record|ConvertTo-Json))
+    $rejected=$false
+    try {$null=Assert-ArsInstalledLifecycleStopped $binding} catch {if ($_.Exception.Message -like '*evidence mismatch*') {$rejected=$true}}
+    if (-not $rejected) {throw "Conflicting shutdown timestamp accepted: $change"}
+    $record[$change]=$original
+  }
   [IO.File]::WriteAllText($done,($record|ConvertTo-Json))
   [IO.File]::WriteAllText((Join-Path $control 'instance.json'),'{}')
   $rejected=$false
