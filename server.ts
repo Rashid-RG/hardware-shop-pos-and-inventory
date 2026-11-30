@@ -237,6 +237,12 @@ app.use((_req, res, next) => {
   res.setHeader('Cache-Control', 'no-store');
   return res.status(503).json({ ok: false, status: 'maintenance', error: 'Application is shutting down. Retry only after checking the original transaction status.' });
 });
+// Controlled test startup is a readiness-only candidate, never a billing server.
+app.use((req,res,next)=>{
+  if(!nativeHandoffRequested()||(req.method==='GET'&&req.path==='/api/ready'))return next();
+  res.setHeader('Cache-Control','no-store');
+  return res.status(503).json({ok:false,status:'maintenance',error:'Protected startup verification in progress.'});
+});
 app.use(express.json({ limit: '2mb' }));
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -321,6 +327,19 @@ const acquireSingleWriterLease = async () => {
       nativeCoordinator=await receiveNativeStartupHandoff(client,buildPackage.version);
       // The test child may not continue if its private coordinator disappears.
       process.once('disconnect',()=>process.exit(1));
+      // IPC alone cannot prove the coordinator still holds its database gate.
+      // This hard-stop watchdog is restricted to the disposable CI child.
+      const owner=nativeCoordinator;
+      let checking=false;
+      const watchdog=setInterval(async()=>{
+        if(checking)return;
+        checking=true;
+        const deadline=setTimeout(()=>process.exit(1),5000);
+        try{await assertNativeCoordinatorGate(client,owner);}
+        catch{process.exit(1);}
+        finally{clearTimeout(deadline);checking=false;}
+      },250);
+      watchdog.unref();
     }else{
       const gate = await client.query<{ acquired: boolean }>(
         'SELECT pg_try_advisory_lock($1::integer, $2::integer) AS acquired',
@@ -8887,7 +8906,7 @@ async function startServer() {
     console.log(`Server fully functional on http://${listenHost}:${actualPort}`);
   });
 
-  if (IS_PRODUCTION && listenHost === '127.0.0.1') {
+  if (!nativeCoordinator && IS_PRODUCTION && listenHost === '127.0.0.1') {
     const platform = process.platform === 'win32' ? 'windows' : 'linux-mint';
     const state = platform === 'windows'
       ? (process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'RS Nextward', 'ARS Distributor'))
@@ -8900,7 +8919,7 @@ async function startServer() {
   }
 
   let reportWork:Promise<void>|null=null;
-  const reportTick=()=>{if(shutdownRequested||!databaseWriteHealthy||reportWork)return;reportWork=runOutstandingSchedules(pool).then(()=>dailyInstalledLocalBackup()).then(()=>dailyInstalledCloudBackup()).then(()=>runWhatsAppReminders(pool,()=>!shutdownRequested&&databaseWriteHealthy)).catch(e=>console.error('Outstanding schedule failed',e)).finally(()=>{reportWork=null;});};
+  const reportTick=()=>{if(nativeCoordinator||shutdownRequested||!databaseWriteHealthy||reportWork)return;reportWork=runOutstandingSchedules(pool).then(()=>dailyInstalledLocalBackup()).then(()=>dailyInstalledCloudBackup()).then(()=>runWhatsAppReminders(pool,()=>!shutdownRequested&&databaseWriteHealthy)).catch(e=>console.error('Outstanding schedule failed',e)).finally(()=>{reportWork=null;});};
   const outstandingReportTimer=setInterval(reportTick,60000);
   outstandingReportTimer.unref();
   reportTick();
