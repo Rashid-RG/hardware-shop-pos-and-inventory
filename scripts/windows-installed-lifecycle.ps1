@@ -124,7 +124,7 @@ function Get-ArsCancellationProofRecovery($Binding) {
   if (Test-Path -LiteralPath $proof) {throw 'Shutdown proof already exists.'}
   Assert-ArsAdapterPlainPath $hold
   $holdHash=(Get-FileHash -LiteralPath $hold -Algorithm SHA256).Hash
-  $matches=@()
+  $verifiedArchives=@()
   $archives=@(Get-ChildItem -LiteralPath $Binding.control -Force -Directory | Where-Object {$_.Name -cmatch '^cancelled-[a-f0-9]{32}$'})
   foreach ($archive in $archives) {
     if ($archive.Attributes -band [IO.FileAttributes]::ReparsePoint) {continue}
@@ -142,11 +142,11 @@ function Get-ArsCancellationProofRecovery($Binding) {
       if ((Get-FileHash -LiteralPath $savedHold -Algorithm SHA256).Hash -cne $holdHash -or (Get-FileHash -LiteralPath $savedProof -Algorithm SHA256).Hash -cne $r.proofDigest) {continue}
       $digest=Assert-ArsPreActivationCancellation $Binding $savedProof
       if ($digest -cne ($holdHash+':'+$r.proofDigest)) {continue}
-      $matches+= [pscustomobject]@{archive=$archive.FullName;proof=$savedProof;digest=$digest;receiptDigest=(Get-FileHash -LiteralPath $receipt -Algorithm SHA256).Hash}
+      $verifiedArchives+= [pscustomobject]@{archive=$archive.FullName;proof=$savedProof;digest=$digest;receiptDigest=(Get-FileHash -LiteralPath $receipt -Algorithm SHA256).Hash}
     } catch {continue}
   }
-  if ($matches.Count -ne 1) {throw 'No unique verified cancellation archive. Maintenance remains active.'}
-  return $matches[0]
+  if ($verifiedArchives.Count -ne 1) {throw 'No unique verified cancellation archive. Maintenance remains active.'}
+  return $verifiedArchives[0]
 }
 
 function Restore-ArsCancellationProof($Binding,$Reviewed,[string]$Confirmation) {
