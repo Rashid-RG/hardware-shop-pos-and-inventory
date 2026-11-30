@@ -5,6 +5,7 @@ const url=new URL(process.env.DATABASE_URL||'postgresql://invalid/invalid');
 if(!['localhost','127.0.0.1'].includes(url.hostname)||url.port!=='5432'||url.pathname!=='/hardware_pos_ci')throw Error('Refusing test outside isolated CI database');
 const {pool,initDbTables,addCustomerCreditPayment,insertSupplierPayment,insertSupplier}=await import('../backend/db.ts');
 const {initFinancialAccounts,createFinancialAccount,registerFinancialOpeningBalance,listFinancialAccounts,registerCustomerCheque,transitionCustomerCheque,registerSupplierCheque,transitionSupplierCheque}=await import('../backend/financialAccounts.ts');
+const {readOverdueCreditPolicy,setOverdueCreditPolicy,enforceOverdueCreditPolicy}=await import('../backend/receivableAging.ts');
 const {registerHistoricalReceivable,reviewHistoricalReceivable,activateHistoricalReceivable,collectHistoricalReceivable,listHistoricalReceivables}=await import('../backend/historicalReceivables.ts');
 const {registerHistoricalPayable,reviewHistoricalPayable,activateHistoricalPayable,settleHistoricalPayable,listHistoricalPayables}=await import('../backend/historicalPayables.ts');
 test('historical bill activation, pending cheque reservations, cancellation, clearance and replay',async()=>{
@@ -56,5 +57,11 @@ test('historical bill activation, pending cheque reservations, cancellation, cle
  assert.equal(await supplierOutstanding(),100);assert.equal(await bankBalance(),500);
  assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM ars_historical_payable_payments WHERE shop_id=$1 AND bill_id=$2',[shopId,sBill])).rows[0].n,1);
  assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM ars_historical_receivable_payments WHERE shop_id=$1 AND bill_id=$2',[shopId,cBill])).rows[0].n,1);
+ assert.equal((await readOverdueCreditPolicy(pool,shopId)).blockOverdue,false);
+ const yesterday=new Date(day+'T00:00:00Z');yesterday.setUTCDate(yesterday.getUTCDate()-1);const oldDay=yesterday.toISOString().slice(0,10);
+ const overdueId=id();await registerHistoricalReceivable(pool,shopId,actor,{...draft,id:overdueId,customerId,billNumber:'OLD-OVERDUE',billDate:oldDay,dueDate:oldDay});await reviewHistoricalReceivable(pool,shopId,actor,overdueId,review);await activateHistoricalReceivable(pool,shopId,actor,overdueId,activation);
+ const check=async()=>{const db=await pool.connect();try{await db.query('BEGIN');await enforceOverdueCreditPolicy(db,shopId,customerId);}finally{await db.query('ROLLBACK');db.release();}};
+ await check();await setOverdueCreditPolicy(pool,shopId,actor,true,'CI policy');await assert.rejects(check(),/Credit sale blocked/);await setOverdueCreditPolicy(pool,shopId,actor,false,'CI disable');await check();
+ assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM ars_overdue_credit_policy_history WHERE shop_id=$1',[shopId])).rows[0].n,2);
  }finally{await pool.end();}
 });

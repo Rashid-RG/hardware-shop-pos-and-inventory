@@ -10,3 +10,20 @@ export function buildOutstandingActions<T extends Bill>({asOf,bills,accounts,cus
  const sum=(rows:T[])=>Math.round(rows.reduce((n,b)=>n+b.outstanding,0)*100)/100;
  return {overdue,today,dueSoon,overdueAmount:sum(overdue),todayAmount:sum(today),tasks:[...overdue,...today].sort((a,b)=>a.invoice_day.localeCompare(b.invoice_day)||a.id.localeCompare(b.id)),incomingDue:incoming.filter(c=>c.status==='Received'&&c.dueDate<=addCalendarDays(asOf,1)),outgoingDue:outgoing.filter(c=>c.status==='Issued'&&c.dueDate<=addCalendarDays(asOf,1)),overLimit:customers.filter(c=>Number(c.creditLimit)>0&&Number(c.creditBalance)>=Number(c.creditLimit))};
 }
+
+/** A preview, never a posting operation. Use integer cents and exclude unreconciled accounts. */
+export function previewOldestFirst<T extends Bill>(bills:T[],customerId:string,amount:number,accounts:Account[]){
+ if(!Number.isFinite(amount)||amount<=0||!Number.isSafeInteger(Math.round(amount*100))||Math.abs(amount*100-Math.round(amount*100))>0.00001)throw Error('Enter a positive amount with at most two decimals.');
+ if(!accounts.some(a=>a.id===customerId&&a.difference===0&&a.unallocated_payments===0))throw Error('Reconcile this customer account first.');
+ const eligible=bills.filter(b=>b.customer_id===customerId&&b.outstanding>0&&b.bucket!=='Review').sort((a,b)=>a.invoice_day.localeCompare(b.invoice_day)||a.id.localeCompare(b.id));
+ let remaining=Math.round(amount*100);const allocations=[];
+ for(const bill of eligible){const cents=Math.min(remaining,Math.round(bill.outstanding*100));if(cents<=0)break;allocations.push({bill,amount:cents/100,balanceAfter:(Math.round(bill.outstanding*100)-cents)/100});remaining-=cents;}
+ return {allocations,unallocated:remaining/100};
+}
+export function dueDateForecast<T extends Bill>(asOf:string,bills:T[],accounts:Account[]){
+ const reconciled=new Set(accounts.filter(a=>a.difference===0&&a.unallocated_payments===0).map(a=>a.id));
+ const rows=bills.filter(b=>b.outstanding>0&&b.bucket!=='Review'&&reconciled.has(b.customer_id));
+ const sum=(r:T[])=>Math.round(r.reduce((n,b)=>n+b.outstanding,0)*100)/100;
+ const next7=addCalendarDays(asOf,7),next30=addCalendarDays(asOf,30);
+ return {overdue:sum(rows.filter(b=>b.due_date&&b.due_date<asOf)),next7:sum(rows.filter(b=>b.due_date&&b.due_date>=asOf&&b.due_date<=next7)),days8to30:sum(rows.filter(b=>b.due_date&&b.due_date>next7&&b.due_date<=next30)),later:sum(rows.filter(b=>b.due_date&&b.due_date>next30)),unknown:sum(rows.filter(b=>!b.due_date))};
+}
