@@ -28,6 +28,9 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
+      - name: Early Windows installed lifecycle syntax and shutdown evidence checks
+        shell: powershell
+        run: ./scripts/test-windows-installed-lifecycle.ps1
       - run: npm ci
       - run: npm run build
       - name: Smart download manager regression tests
