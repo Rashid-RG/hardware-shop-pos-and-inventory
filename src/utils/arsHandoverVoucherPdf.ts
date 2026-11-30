@@ -1,11 +1,10 @@
-import {rsNextwardLogoBuffer,rsNextwardPrintWidth} from './rsNextwardPrintLogo.ts';
+import {finishArsDocumentPages} from './arsDocumentPageFooter.ts';
 import PDFDocument from 'pdfkit';
 import { arsPrintLogoPath,isArsPrintBrand,arsDisplayName } from './arsPrintLogo.ts';
-import { invoiceFooter } from './invoiceFooter.ts';
 export type HandoverVoucher={id:string;amount:number;employeeName:string;fromAccount:string;toAccount:string;requestedAt:string;confirmedAt:string;effectiveDate:string;confirmedBy:string;requestNote?:string;decisionNote?:string};
 export function renderArsHandoverVoucherPdf(v:HandoverVoucher,shopName:string,logo:Buffer|null,contact?:{address?:string;phone?:string;email?:string}):Promise<Buffer>{
  return new Promise((resolve,reject)=>{
-  const doc=new PDFDocument({size:'A4',margin:40,info:{Title:'Confirmed cash handover '+v.id,Author:arsDisplayName(shopName)}});
+  const doc=new PDFDocument({size:'A4',margins:{top:40,left:40,right:40,bottom:85},bufferPages:true,info:{Title:'Confirmed cash handover '+v.id,Author:arsDisplayName(shopName)}});
   const chunks:Buffer[]=[];doc.on('data',(c:Buffer)=>chunks.push(c));doc.on('error',reject);doc.on('end',()=>resolve(Buffer.concat(chunks)));
   const w=doc.page.width-80;
   doc.fillColor('#000000').strokeColor('#000000');
@@ -24,8 +23,6 @@ export function renderArsHandoverVoucherPdf(v:HandoverVoucher,shopName:string,lo
   rule();doc.font('Helvetica').fontSize(10).text('Representative signature: __________________',40,doc.y,{width:w}).moveDown(1.5);
   doc.text('Receiving officer signature: __________________',40,doc.y,{width:w}).moveDown(1.5);
   doc.fontSize(9).text('Internal transfer only. Not a customer payment or sales invoice.',40,doc.y,{width:w,align:'center'}).moveDown(.5);
-  if(doc.y+42>doc.page.height-40)doc.addPage();
-    doc.font('Helvetica-Bold').fontSize(8).text(invoiceFooter.credit,40,doc.y,{width:w,align:'right'});
-    doc.image(rsNextwardLogoBuffer(),doc.page.width-40-rsNextwardPrintWidth,doc.y+4,{width:rsNextwardPrintWidth});doc.end();
+  finishArsDocumentPages(doc,arsDisplayName(shopName));
  });
 }
