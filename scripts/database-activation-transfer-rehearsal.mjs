@@ -9,12 +9,12 @@ import {prepareHandoffRecord} from './database-handoff-record.mjs';
 import {appendHandoffStage,recordHandoffClosure,inspectHandoffClosure} from './database-handoff-lifecycle.mjs';
 import {assertGateOwner,HANDOFF_CLASS} from './database-handoff-gate.mjs';
 import {rehearseChildWriter} from './database-handoff-child-writer.mjs';
-export async function rehearseActivationTransfer(connection,binding,{failCandidate=false,retainJournal=false,verifyReadiness=false,wrongCandidate=false,protectedStage}={}){
+export async function rehearseActivationTransfer(connection,binding,{failCandidate=false,retainJournal=false,verifyReadiness=false,wrongCandidate=false,protectedStage,rollbackReleaseDigest}={}){
  const url=new URL(connection);
  if(!['localhost','127.0.0.1'].includes(url.hostname)||url.pathname!=='/hardware_pos_ci'||!['postgres:','postgresql:'].includes(url.protocol)||url.search||url.hash)throw Error('Disposable CI database required.');
  if(!['releaseDigest','runtimeDigest','maintenanceDigest'].every(k=>typeof binding?.[k]==='string'&&/^[a-f0-9]{64}$/.test(binding[k])))throw Error('Verified fixture binding required.');
  if(typeof retainJournal!=='boolean'||typeof failCandidate!=='boolean'||typeof verifyReadiness!=='boolean'||typeof wrongCandidate!=='boolean'||(wrongCandidate&&(!verifyReadiness||failCandidate)))throw Error('Invalid rehearsal options.');
- if(protectedStage!==undefined&&(typeof protectedStage!=='function'||process.platform!=='win32'||process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||connection!=='postgresql://postgres@127.0.0.1:55432/hardware_pos_ci'||!verifyReadiness||!wrongCandidate))throw Error('Native protected rollback CI fixture required.');
+ if(protectedStage!==undefined&&(typeof protectedStage!=='function'||process.platform!=='win32'||process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||connection!=='postgresql://postgres@127.0.0.1:55432/hardware_pos_ci'||!verifyReadiness||!wrongCandidate||typeof rollbackReleaseDigest!=='string'||!/^[a-f0-9]{64}$/.test(rollbackReleaseDigest)||rollbackReleaseDigest===binding.releaseDigest))throw Error('Native protected rollback CI fixture required.');
  // Only allocate a disposable journal, never accept an installed control path.
  const journal=retainJournal?await mkdtemp(join(tmpdir(),'ars-activation-rehearsal-')):null;
  if(journal)await prepareHandoffRecord(journal,binding,'PREPARE HANDOFF');
@@ -86,14 +86,15 @@ export async function rehearseActivationTransfer(connection,binding,{failCandida
    const expected=purpose==='candidate'?'1.0.1':'1.0.0';
    const mismatch=wrongCandidate&&purpose==='candidate';
    await assertCoordinatorLeases();
-   await nativeStage(purpose+'-selected',{expected,releaseDigest:binding.releaseDigest});
+   const selectedBinding={...binding,releaseDigest:protectedStage&&purpose==='rollback'?rollbackReleaseDigest:binding.releaseDigest,purpose};
+   await nativeStage(purpose+'-selected',{expected,releaseDigest:selectedBinding.releaseDigest});
    let authenticatedTransfer=false;
    const beforeTransfer=async()=>{
     if(authenticatedTransfer)throw Error('Transfer callback repeated.');
     await check();await assertWaiting();await releaseWriterLeases();
     await check();await assertWaiting();authenticatedTransfer=true;
    };
-   const result=await rehearseChildWriter(coordinator,url.toString(),{gateId,writerId,fenceId},{...binding,purpose},{beforeTransfer,failAfterAcquisition:failCandidate&&purpose==='candidate',...(verifyReadiness?{readiness:{expected,actual:mismatch?'9.9.9':expected}}:{})});
+   const result=await rehearseChildWriter(coordinator,url.toString(),{gateId,writerId,fenceId},selectedBinding,{beforeTransfer,failAfterAcquisition:failCandidate&&purpose==='candidate',...(verifyReadiness?{readiness:{expected,actual:mismatch?'9.9.9':expected}}:{})});
    if(!authenticatedTransfer)throw Error('Authenticated coordinator transfer not observed.');
    if(verifyReadiness){
     if(result.readinessVerified!==!mismatch||result.readinessMismatchObserved!==mismatch)throw Error('Unexpected protected readiness result.');
