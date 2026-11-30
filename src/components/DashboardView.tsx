@@ -1,5 +1,5 @@
 import { reportDay, lineRevenue, saleProfit } from '../utils/reporting';
-import React from 'react';
+import React,{useEffect,useState} from 'react';
 import {
   TrendingUp,
   AlertTriangle,
@@ -51,13 +51,15 @@ export default function DashboardView({
   taxConfig,
   onNavigateToTab,
 }: DashboardViewProps) {
+  const [clock,setClock]=useState(()=>new Date());
+  useEffect(()=>{const tick=()=>setClock(new Date());const timer=setInterval(tick,1000);window.addEventListener('focus',tick);return()=>{clearInterval(timer);window.removeEventListener('focus',tick);};},[]);
   const currencySymbol = 'Rs.';
   // Metric Calculations
   const completedSales = transactions.filter(t => t.status !== 'Refunded');
   const totalRevenue = completedSales.reduce((sum, t) => sum + t.total, 0);
 
   // Compute the current Sri Lanka business date rather than a demo date.
-  const todayStr = reportDay(new Date());
+  const todayStr = reportDay(clock);
   const todayTransactions = completedSales.filter(t => reportDay(t.date) === todayStr);
   const todayRevenue = todayTransactions.reduce((sum, t) => sum + t.total, 0);
 
@@ -134,7 +136,7 @@ export default function DashboardView({
         </div>
         <div id="timestamp-tag" className="flex items-center gap-2 text-xs font-semibold bg-white/10 text-slate-100 px-3 py-2 rounded-xl border border-white/15">
           <Calendar className="w-3.5 h-3.5 text-slate-400" />
-          <span>{new Intl.DateTimeFormat('en-LK', { timeZone: 'Asia/Colombo', dateStyle: 'medium', timeStyle: 'short' }).format(new Date())}</span>
+          <span>{new Intl.DateTimeFormat('en-LK', { timeZone: 'Asia/Colombo', dateStyle: 'medium', timeStyle: 'short' }).format(clock)}</span>
         </div>
       </div>
 
@@ -316,7 +318,7 @@ export default function DashboardView({
         <div className="bg-white p-3 rounded-xl border border-slate-200/70 shadow-sm flex flex-col justify-between">
           <div>
             <h4 className="font-medium text-slate-900 text-sm">Department Sales Breakdown</h4>
-            <p className="text-[11px] text-slate-400">Sales volume percentage across hardware categories.</p>
+            <p className="text-[11px] text-slate-400">Sales volume percentage across product categories.</p>
           </div>
           <div className="h-40 my-2 flex items-center justify-center">
             {categoryData.length > 0 ? (
