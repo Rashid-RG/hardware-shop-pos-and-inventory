@@ -16,7 +16,7 @@ const ImportShipmentView = lazy(() => import('./components/ImportShipmentView'))
 const PartnerCapitalView = lazy(() => import('./components/PartnerCapitalView'));
 const PayrollPreparationPanel = lazy(() => import('./components/PayrollPreparationPanel'));
 const BackupRecoveryView = lazy(() => import('./components/BackupRecoveryView'));
-const OutstandingsView = lazy(() => import('./components/OutstandingsView'));
+const OutstandingsView = lazy(() => import('./components/OutstandingWorkspace'));
 const CustomerEmployeeView = lazy(() => import('./components/CustomerEmployeeView'));
 const AccountingSettingsView = lazy(() => import('./components/AccountingSettingsView'));
 const DBAdminView = lazy(() => import('./components/DBAdminView'));
@@ -1439,7 +1439,7 @@ export default function App() {
 
               {activeTab === 'my-collections' && currentRole === 'Cashier' && <MyCollectionsView owner={authUser.email} authToken={sessionToken} shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} onOpenCustomers={()=>setActiveTab('customers')} />}
               {activeTab === 'payroll' && currentRole === 'Super Admin' && <PayrollPreparationPanel authToken={sessionToken} owner={authUser.email} shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} employees={employees}/>}
-              {activeTab==='outstandings' && ['Super Admin','Store Manager'].includes(currentRole) && <OutstandingsView key={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} authToken={sessionToken} shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} settings={taxConfig} role={currentRole} customers={customers} onCollect={(customerId,invoiceId)=>{setOutstandingCollection({customerId,invoiceId});setActiveTab('customers');}}/>}
+              {activeTab==='outstandings' && ['Super Admin','Store Manager'].includes(currentRole) && <OutstandingsView key={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} authToken={sessionToken} shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} settings={taxConfig} role={currentRole} customers={customers} owner={authUser.email} transactions={transactions} purchaseOrders={purchaseOrders} payments={customerCreditPayments} onRefresh={handleRefreshDb} onCollect={(customerId,invoiceId)=>{setOutstandingCollection({customerId,invoiceId});setActiveTab('customers');}}/>}
               {(activeTab === 'customers' || activeTab === 'staff') && (
                 <CustomerEmployeeView
                   taxConfig={taxConfig}
