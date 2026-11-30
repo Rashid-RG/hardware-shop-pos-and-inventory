@@ -31,7 +31,7 @@ import { initPartialReceivingTables, receivePartialOrder } from './backend/parti
 import { initLandedCostTables, previewLandedCost, approveLandedCost } from './backend/landedCost';
 import { inventoryValuation, inventoryCostHistory } from './backend/inventoryValuation';
 import { initReceivableAging, receivableAging, registerInvoiceDueDate } from './backend/receivableAging';
-import {initHistoricalReceivables,listHistoricalReceivables,registerHistoricalReceivable,reviewHistoricalReceivable} from './backend/historicalReceivables';
+import {initHistoricalReceivables,listHistoricalReceivables,registerHistoricalReceivable,reviewHistoricalReceivable,activateHistoricalReceivable} from './backend/historicalReceivables';
 import { initPayableAging, supplierPayableAging, registerSupplierDueDate } from './backend/payableAging';
 import { financialPosition } from './backend/financialPosition';
 import { openingReconciliation } from './backend/openingReconciliation';
@@ -7016,6 +7016,16 @@ app.post('/api/historical-receivables/:id/review',requireRole(['Super Admin']),a
  if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
  try{const result=await reviewHistoricalReceivable(pool,scope.shopId,scope.recordedBy,req.params.id,req.body);return res.status(result.replayed?200:201).json(result);}
  catch(error){const message=error instanceof Error?error.message:'';if(['Invalid historical review.','Historical bill not found.','Historical bill already reviewed.','Customer not found in this branch.','Bill number already exists in sales.'].includes(message))return res.status(409).json({error:message});return res.status(503).json({error:'Historical review could not be confirmed. Retry the same decision.'});}
+});
+app.post('/api/historical-receivables/:id/activate',requireRole(['Super Admin']),async(req,res)=>{
+ const scope=chequeShopAccess(req);
+ if(!scope)return res.status(403).json({error:'Historical activation access denied.'});
+ if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
+ try{
+  const result=await activateHistoricalReceivable(pool,scope.shopId,scope.recordedBy,req.params.id,req.body);
+  try{const refreshed=await loadStateFromNormalized();if(!refreshed)throw Error('State reload failed');db=refreshed;}catch(error){databaseWriteHealthy=false;console.error('Historical activation committed but refresh failed; writes disabled',error);}
+  return res.status(result.replayed?200:201).json(result);
+ }catch(error){const message=error instanceof Error?error.message:'';if(['Opening activation requires explicit confirmation and evidence.','Only verified historical bills can be activated.','Historical bill already activated.','Accounting already active. Use an audited opening adjustment.','Customer not found in this branch.','Bill number already exists in sales.','Customer balance requires reconciliation before opening activation.','Opening amount exceeds supported balance.'].includes(message))return res.status(409).json({error:message});console.error('Historical activation failed',error);return res.status(503).json({error:'Activation could not be confirmed. Retry the same evidence.'});}
 });
 app.get('/api/receivable-aging',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
  const scope=chequeShopAccess(req);
