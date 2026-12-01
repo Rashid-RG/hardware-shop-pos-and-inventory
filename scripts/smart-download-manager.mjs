@@ -43,10 +43,24 @@ export async function downloadVerified({url, sha256, sha512, cacheDir, name, onP
   } catch(error) { if(error.code!=='ENOENT') throw error; }
   // Private per-invocation partial file; retain only across bounded retries.
   // A strong ETag is required before requesting continuation of a response.
+  // An excluded Windows TCP port can deny bind even to an ordinary user.
+  // A private partial never shares the persistent journal or partial path.
+  // The final cache publication is still atomic and digest checked.
+  let lock;
+  if(persistent){
+    const legacyLock=target+'.partial.lock';
+    try {await lstat(legacyLock);throw new Error('Legacy download lock exists; close older Setup and contact support');}
+    catch(error){if(error.code!=='ENOENT')throw error;}
+    try {lock=await acquireDownloadLock(expected+'-'+name);}
+    catch(error){
+      if(error.code!=='EACCES')throw error;
+      persistent=false;
+      onProgress({state:'private-download',reason:'persistent-lock-access-denied'});
+    }
+  }
   const partial=persistent?target+'.partial':target+'.'+randomUUID()+'.partial';
   const journal=partial+'.json';
-  const lockPath=partial+'.lock';
-  let lock, retain=false, received=0, validator=null, knownTotal=null;
+  let retain=false, received=0, validator=null, knownTotal=null;
   const remove=async file=>unlink(file).catch(error=>{if(error.code!=='ENOENT')throw error;});
   const reset=async()=>{await remove(partial);if(persistent)await remove(journal);received=0;validator=null;knownTotal=null;};
   const checkpoint=async()=>{
@@ -57,13 +71,6 @@ export async function downloadVerified({url, sha256, sha512, cacheDir, name, onP
       await rename(temp,journal);
     }finally{await remove(temp);}
   };
-  if(persistent){
-    // Older development builds used file locks. Never remove one automatically:
-    // a previous executable might still own it.
-    try {await lstat(lockPath);throw new Error('Legacy download lock exists; close older Setup and contact support');}
-    catch(error){if(error.code!=='ENOENT')throw error;}
-    lock=await acquireDownloadLock(expected+'-'+name);
-  }
   try {
     if(persistent){
       try{

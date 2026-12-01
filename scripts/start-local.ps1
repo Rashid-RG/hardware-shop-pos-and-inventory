@@ -392,8 +392,14 @@ if ($DesktopLaunch) {
     if ($process.HasExited) { throw 'ARS application exited before it became ready. Contact RS Nextward support.' }
     # Only a temporary unavailable/503 response may be retried. A wrong
     # release, wrong PID or malformed response is an immediate failure.
-    & node (Join-Path $scriptDir 'verify-installed-release-readiness.mjs') $version $process.Id *> $null
-    $readinessExit=$LASTEXITCODE
+    # Windows PowerShell 5.1 promotes native stderr to terminating errors
+    # with Stop, even for the verifier's deliberate retryable exit code 2.
+    $savedReadinessPreference=$ErrorActionPreference
+    try {
+      $ErrorActionPreference='Continue'
+      & node (Join-Path $scriptDir 'verify-installed-release-readiness.mjs') $version $process.Id *> $null
+      $readinessExit=$LASTEXITCODE
+    } finally { $ErrorActionPreference=$savedReadinessPreference }
     if ($readinessExit -eq 0) {
       $process.Refresh()
       $listeners=@(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue)

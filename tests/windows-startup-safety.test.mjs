@@ -353,3 +353,9 @@ test('Windows encrypted Drive backup resolves external storage before status and
  assert.match(drive,/--download/);
  assert.match(scheduler,/External runtime scheduling is disabled/);
 });
+
+test('desktop readiness retries native stderr in Windows PowerShell without ignoring fatal identities',()=>{
+ const loop=launcher.slice(launcher.indexOf('$deadline = [Diagnostics.Stopwatch]::StartNew()'));
+ assert.match(loop,/\$ErrorActionPreference='Continue'[\s\S]*verify-installed-release-readiness\.mjs[\s\S]*\$readinessExit=\$LASTEXITCODE[\s\S]*finally \{ \$ErrorActionPreference=\$savedReadinessPreference \}/);
+ assert.match(loop,/if \(\$readinessExit -ne 2\) \{ throw/);
+});

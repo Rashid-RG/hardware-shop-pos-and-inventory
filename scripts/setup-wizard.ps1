@@ -175,7 +175,7 @@ try {
  . (Join-Path $PSScriptRoot 'windows-desktop-registration.ps1')
  . (Join-Path $PSScriptRoot 'windows-setup-stage.ps1')
  $offlineEdition=(Test-Path -LiteralPath (Join-Path $root 'installer-runtime/offline-npm')) -and (Test-Path -LiteralPath (Join-Path $root 'installer-runtime/offline-postgres'))
- $welcomeMessage='Thank you for choosing RS Nextward.'+"\r\n\r\n"
+ $welcomeMessage='Thank you for choosing RS Nextward.'+"`r`n`r`n"
  if ($offlineEdition) {
   $welcomeMessage+='Welcome to ARS Distributors offline setup. Application dependencies and PostgreSQL are included. Windows prerequisites may still require internet access, administrator permission or a restart.'
  } else {
@@ -309,7 +309,9 @@ try {
  else { Write-ArsDesktopRegistration $root $state $desktop $programs }
  if ($recovery -and (Test-Path -LiteralPath (Join-Path $state 'installation-identity.json'))) { [void](Review-ArsInstallationIdentity $root $state) }
  else { Write-ArsInstallationIdentity $root $state }
- . (Join-Path $PSScriptRoot 'windows-fresh-permanent-runtime.ps1')
+ # Use the verified installed package, not the temporary extraction directory.
+ Set-ArsProgress 4 'Verifying installation and registering permanent runtime...'
+ . (Join-Path $root 'scripts/windows-fresh-permanent-runtime.ps1')
  [void](Initialize-ArsFreshPermanentRuntime $root $state $script:setupAttemptId)
  Write-ArsSetupCheckpoint 'registration-ready'
  Write-ArsSetupCheckpoint 'completed'

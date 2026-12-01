@@ -78,7 +78,7 @@ function Add-ArsSetupButton($form,[string]$label,[int]$x,[string]$result) {
   $button.BackColor=[Drawing.Color]::FromArgb(24,51,79)
   $button.ForeColor=[Drawing.Color]::White
  }
- $button.SetBounds($x,362,132,36)
+ $button.SetBounds($x,362,132,48)
  $button.DialogResult=[Windows.Forms.DialogResult]$result
  $form.Controls.Add($button)
  $button

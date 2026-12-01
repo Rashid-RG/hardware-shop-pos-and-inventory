@@ -93,8 +93,8 @@ function Initialize-ArsFreshPermanentRuntime([string]$Project,[string]$State,[st
   try {
    $env:ARS_RUNTIME_ROOT=$runtime
    $null=Get-ArsWindowsRuntimeRoot $Project
-   & (Join-Path $PSScriptRoot 'windows-database-binding.ps1') -Register -Confirmation 'REGISTER DATABASE' | Out-Null
-   & (Join-Path $PSScriptRoot 'windows-database-binding.ps1') | Out-Null
+   & (Join-Path $Project 'scripts/windows-database-binding.ps1') -Register -Confirmation 'REGISTER DATABASE' | Out-Null
+   & (Join-Path $Project 'scripts/windows-database-binding.ps1') | Out-Null
   } finally {$env:ARS_RUNTIME_ROOT=$saved}
   $record=[ordered]@{schema=1;kind='windows-fresh-runtime-registration';attempt=$Attempt;project=$Project;runtime=$runtime;desktopSid=$sid.Value;originalConfigurationRetained=$true;databaseBindingDigest=(Get-FileHash -LiteralPath $binding -Algorithm SHA256).Hash.ToLowerInvariant();installationIdentityDigest=(Get-FileHash -LiteralPath (Join-Path $State 'installation-identity.json') -Algorithm SHA256).Hash.ToLowerInvariant();activationAllowed=$false}
   $stream=[IO.File]::Open($receipt,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
