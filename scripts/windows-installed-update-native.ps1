@@ -1,0 +1,113 @@
+# Private synchronous Windows native lifecycle host. The SAME owning
+# PowerShell thread holds the existing launcher mutex for every command.
+# Never selects releases, restores a database or removes maintenance markers.
+param([Parameter(Mandatory=$true)][string]$SessionToken)
+$ErrorActionPreference='Stop'
+if ($SessionToken -cnotmatch '^[a-f0-9]{64}$' -or -not [Console]::IsInputRedirected -or -not [Console]::IsOutputRedirected) {throw 'Private native lifecycle channel required.'}
+$toolProject=Split-Path -Parent $PSScriptRoot
+$state=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor'
+$control=Join-Path $state 'desktop-control'
+. (Join-Path $PSScriptRoot 'windows-installed-lifecycle.ps1')
+. (Join-Path $PSScriptRoot 'windows-runtime-paths.ps1')
+Assert-ArsAdapterPlainPath $toolProject
+Assert-ArsAdapterPlainPath $control
+$mutex=New-Object System.Threading.Mutex($false,'Local\ARSDistributorPOSLauncher')
+$owned=$false
+function Read-NativeRecord([string]$file) {
+  Assert-ArsAdapterPlainPath $file
+  $item=Get-Item -LiteralPath $file -Force
+  if ($item.PSIsContainer -or $item.Length -lt 1 -or $item.Length -gt 65536) {throw 'Invalid native lifecycle record.'}
+  Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+}
+function Send-NativeResult($id,$value) {
+  [Console]::WriteLine(([ordered]@{schema=1;token=$SessionToken;id=$id;result=$value}|ConvertTo-Json -Compress -Depth 5))
+}
+function Assert-NativeStopped {
+  if (Test-Path -LiteralPath (Join-Path $control 'instance.json')) {throw 'Managed instance evidence remains.'}
+  if (@(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue).Count) {throw 'POS port still listening.'}
+  $holdPath=Join-Path $control 'maintenance.json'
+  $donePath=Join-Path $control 'maintenance-shutdown.json'
+  # During terminal marker closure the original proof may have been archived.
+  # The shared closure checks the exact archived bytes separately.
+  if ((Test-Path -LiteralPath $holdPath) -and (Test-Path -LiteralPath $donePath)) {
+    $hold=Read-NativeRecord $holdPath
+    $binding=Get-ArsInstalledLifecycleBinding $hold.project $control
+    $null=Assert-ArsInstalledLifecycleStopped $binding
+  }
+  $true
+}
+function Assert-NativeHold($request) {
+  if ($request.updateId -cnotmatch '^[a-f0-9]{32}$' -or $request.previous -cnotmatch '^[a-f0-9]{64}$' -or $request.candidate -cnotmatch '^[a-f0-9]{64}$' -or $request.previous -ceq $request.candidate) {throw 'Invalid native update binding.'}
+  $hold=Read-NativeRecord (Join-Path $control 'installed-update-pending.json')
+  if ($hold.schema -ne 1 -or $hold.kind -cne 'installed-update-pending' -or $hold.activationAllowed -isnot [bool] -or $hold.activationAllowed -or $hold.id -cne $request.updateId -or $hold.previous -cne $request.previous -or $hold.candidate -cne $request.candidate) {throw 'Bound durable update hold required.'}
+}
+function Get-NativeReady($request) {
+  $receipt=Read-NativeRecord (Join-Path $control 'installed-operational-release.json')
+  if ($receipt.kind -cne 'installed-cold-restart-authorization' -or $receipt.release.project -ine $request.project -or $receipt.release.version -cne $request.version -or $receipt.release.digest -cne $request.digest -or $receipt.release.serverDigest -cne $request.serverDigest) {throw 'Authorized release does not match restart request.'}
+  $instancePath=Join-Path $control 'instance.json'
+  $record=Read-NativeRecord $instancePath
+  $hash=(Get-FileHash -LiteralPath $instancePath -Algorithm SHA256).Hash
+  if ($record.schema -ne 1 -or $record.project -ine $request.project -or $record.pid -lt 1) {throw 'Unexpected managed instance.'}
+  $process=Get-Process -Id ([int]$record.pid) -ErrorAction Stop
+  $listeners=@(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue)
+  if ($process.ProcessName -ine 'node' -or $process.StartTime.ToUniversalTime().Ticks.ToString() -cne $record.startedUtc -or $listeners.Count -ne 1 -or $listeners[0].OwningProcess -ne $process.Id) {throw 'Managed process identity differs.'}
+  & node (Join-Path $PSScriptRoot 'verify-installed-release-readiness.mjs') $request.version $process.Id *> $null
+  if ($LASTEXITCODE -ne 0) {throw 'Selected POS readiness not verified.'}
+  $process.Refresh()
+  if ($process.HasExited -or (Get-FileHash -LiteralPath $instancePath -Algorithm SHA256).Hash -cne $hash -or (Get-FileHash -LiteralPath (Join-Path $request.project 'dist/server.cjs') -Algorithm SHA256).Hash -ine $request.serverDigest) {throw 'Selected instance changed during readiness verification.'}
+  [ordered]@{verified=$true;pid=$process.Id;version=$request.version;digest=$request.digest}
+}
+try {
+  try {$owned=$mutex.WaitOne(0)} catch [System.Threading.AbandonedMutexException] {$owned=$true;throw 'Abandoned native update requires authenticated recovery.'}
+  if (-not $owned) {throw 'Another startup or maintenance operation is active.'}
+  Send-NativeResult 0 ([ordered]@{locked=$true})
+  $last=0
+  while ($null -ne ($line=[Console]::ReadLine())) {
+    if ($line.Length -gt 65536) {throw 'Native request exceeds limit.'}
+    $request=$line|ConvertFrom-Json
+    if ($request.schema -ne 1 -or $request.token -cne $SessionToken -or $request.id -ne ($last+1)) {throw 'Invalid private native request.'}
+    $last=$request.id
+    switch -CaseSensitive ($request.action) {
+      'assert-mutex' {$result=[ordered]@{locked=$true}}
+      'assert-stopped' {$result=[ordered]@{stopped=(Assert-NativeStopped)}}
+      'shutdown' {
+        Assert-NativeHold $request
+        $binding=New-ArsInstalledLifecycle $request.project $control $request.version
+        if ($request.recover -eq $true) {
+          $null=Assert-ArsInstalledLifecycleStopped $binding
+        } else {
+          if ($request.recover -ne $false) {throw 'Explicit shutdown mode required.'}
+          # The existing DPAPI/named-pipe helper independently validates exact
+          # process and port ownership and drains the running POS. It prompts
+          # for operator consent; no forced termination or database shutdown.
+          & (Join-Path $binding.project 'scripts/stop-local.ps1') -DesktopLaunch -Maintenance *> $null
+          $null=Assert-ArsInstalledLifecycleStopped $binding
+        }
+        Assert-NativeHold $request
+        $result=[ordered]@{stopped=(Assert-NativeStopped)}
+      }
+      'restart' {
+        if ($request.digest -cnotmatch '^[a-f0-9]{64}$' -or $request.serverDigest -cnotmatch '^[a-f0-9]{64}$') {throw 'Invalid selected release.'}
+        $null=New-ArsInstalledLifecycle $request.project $control $request.version
+        $receipt=Read-NativeRecord (Join-Path $control 'installed-operational-release.json')
+        if ($receipt.release.digest -cne $request.digest -or $receipt.release.project -ine $request.project -or $receipt.release.serverDigest -cne $request.serverDigest -or $receipt.release.version -cne $request.version) {throw 'Restart receipt mismatch.'}
+        # Re-enter the existing mutex on this SAME thread. The ordinary
+        # launcher checks retained markers, pointer and permanent runtime.
+        # A recovered already-running instance must pass exact verification.
+        if (-not (Test-Path -LiteralPath (Join-Path $control 'instance.json'))) {
+          $null=Assert-NativeStopped
+          & (Join-Path $PSScriptRoot 'start-local.ps1') -DesktopLaunch *> $null
+        }
+        $result=Get-NativeReady $request
+      }
+      default {throw 'Unknown native lifecycle operation.'}
+    }
+    Send-NativeResult $last $result
+  }
+} catch {
+  [Console]::Error.WriteLine('Windows native lifecycle operation blocked. Retained maintenance evidence was not cleared by this host.')
+  exit 1
+} finally {
+  if ($owned) {$mutex.ReleaseMutex()}
+  $mutex.Dispose()
+}

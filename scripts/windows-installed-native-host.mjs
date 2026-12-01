@@ -1,0 +1,81 @@
+// Windows native lifecycle client. No arbitrary command execution: the
+// fixed private PowerShell worker owns the real named launcher mutex.
+import {spawn} from 'node:child_process';
+import {randomBytes} from 'node:crypto';
+import {join,isAbsolute} from 'node:path';
+import {lstat,realpath} from 'node:fs/promises';
+const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+const idOk=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v);
+const versionOk=v=>typeof v==='string'&&/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(v);
+const same=(a,b)=>a.toLowerCase()===b.toLowerCase();
+export function createWindowsNativeHost({loc,toolProject}={}){
+ if(process.platform!=='win32'||loc?.platform!=='win32'||typeof toolProject!=='string'||!isAbsolute(toolProject))throw Error('Installed Windows native host required.');
+ let worker,channel,entered=false;
+ async function start(){
+  const script=join(toolProject,'scripts','windows-installed-update-native.ps1');
+  if(!same(await realpath(toolProject),toolProject)||!same(await realpath(script),script)||!(await lstat(script)).isFile())throw Error('Invalid native host source.');
+  const root=process.env.SystemRoot;
+  if(!root||!isAbsolute(root))throw Error('Windows system directory unavailable.');
+  const exe=join(root,'System32','WindowsPowerShell','v1.0','powershell.exe');
+  if(!(await lstat(exe)).isFile())throw Error('Native PowerShell unavailable.');
+  const token=randomBytes(32).toString('hex');
+  const child=spawn(exe,['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',script,'-SessionToken',token],{cwd:toolProject,windowsHide:true,stdio:['pipe','pipe','pipe']});
+  worker=child;
+  let pending,buffer='',failure,seq=0;
+  const fail=error=>{if(!failure)failure=error;if(pending){const p=pending;pending=null;clearTimeout(p.timer);p.reject(failure);}child.stdin.destroy();};
+  const exit=new Promise(resolve=>child.once('close',(code,signal)=>{fail(Error('Native Windows host closed.'));resolve({code,signal});}));
+  child.once('error',fail);child.stdin.on('error',fail);child.stderr.resume();
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data',chunk=>{
+   if(failure)return;
+   buffer+=chunk;
+   if(buffer.length>65536){fail(Error('Native host response exceeds limit.'));return;}
+   let newline;
+   while((newline=buffer.indexOf('\n'))>=0){
+    const line=buffer.slice(0,newline).trim();buffer=buffer.slice(newline+1);
+    try{
+     const r=JSON.parse(line);
+     if(!pending||r?.schema!==1||r.token!==token||r.id!==pending.id||!r.result||typeof r.result!=='object')throw Error('Native response binding mismatch.');
+     const p=pending;pending=null;clearTimeout(p.timer);p.resolve(r.result);
+    }catch(error){fail(error);return;}
+   }
+  });
+  const receive=(id,timeout)=>new Promise((resolve,reject)=>{
+   if(failure||pending){reject(failure||Error('Concurrent native operation.'));return;}
+   pending={id,resolve,reject,timer:setTimeout(()=>fail(Error('Native Windows operation timed out.')),timeout)};
+  });
+  channel={
+   async request(action,args={},timeout=30000){
+    if(failure)throw failure;
+    const id=++seq,response=receive(id,timeout);
+    child.stdin.write(JSON.stringify({schema:1,token,id,action,...args})+'\n',error=>{if(error)fail(error);});
+    return response;
+   },
+   async close(){
+    // EOF releases the mutex only when the owner has finished its current
+    // native operation. Do not kill an in-progress graceful shutdown.
+    child.stdin.end();
+    let timer;try{return await Promise.race([exit,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Native mutex release unconfirmed.')),30000);})]);}finally{clearTimeout(timer);}
+   }
+  };
+  const ready=await receive(0,30000);if(ready.locked!==true)throw Error('Native Windows mutex unavailable.');
+ }
+ const call=(...args)=>{if(!entered||!channel)throw Error('Native mutex scope unavailable.');return channel.request(...args);};
+ return Object.freeze({
+  async withMutex(work){
+   if(entered||worker||typeof work!=='function')throw Error('Native Windows scope already used.');
+   try{await start();entered=true;return await work();}
+   finally{entered=false;if(channel)await channel.close();channel=undefined;worker=undefined;}
+  },
+  async assertMutex(){return entered&&(await call('assert-mutex')).locked===true;},
+  async ensureMaintenanceShutdown({intent,previous,recover}){
+   if(!idOk(intent?.id)||!hex(intent.previous)||!hex(intent.candidate)||previous?.digest!==intent.previous||!versionOk(previous.version)||!isAbsolute(previous.project)||typeof recover!=='boolean')throw Error('Bound Windows shutdown required.');
+   return (await call('shutdown',{updateId:intent.id,previous:intent.previous,candidate:intent.candidate,project:previous.project,version:previous.version,recover},300000)).stopped===true;
+  },
+  async assertStopped(){return (await call('assert-stopped')).stopped===true;},
+  async restartAndVerify(release){
+   if(!hex(release?.digest)||!hex(release.serverDigest)||!versionOk(release.version)||!isAbsolute(release.project))throw Error('Bound Windows restart required.');
+   return call('restart',{project:release.project,version:release.version,digest:release.digest,serverDigest:release.serverDigest},360000);
+  }
+ });
+}
