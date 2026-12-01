@@ -8,7 +8,7 @@ if (!['127.0.0.1', 'localhost'].includes(connection.hostname) || connection.path
   throw new Error('Refusing integration test outside local hardware_pos_ci database');
 }
 
-const { pool, initDbTables, checkoutTransaction, refundTransaction, archiveProduct } = await import('../backend/db.ts');
+const { pool, initDbTables, checkoutTransaction, refundTransaction, archiveProduct, addCustomerCreditPayment } = await import('../backend/db.ts');
 
 test('real PostgreSQL checkout commits exact variant, credit and invoice atomically', async () => {
   const suffix = randomUUID();
@@ -236,7 +236,7 @@ test('real PostgreSQL checkout commits exact variant, credit and invoice atomica
     await pool.query("INSERT INTO ars_financial_accounts(id,shop_id,name,kind,created_by) VALUES($1,$3,$1,'Office Cash','CI'),($2,$3,$2,'Bank','CI')",[mixedCash,mixedBank,shopId]);
     const mixed={...tx(2,'ci-mixed-'+suffix),customerId:mixedCustomer,customerName:'CI Mixed Customer'};
     const immediate=[{method:'Cash',accountId:mixedCash,amount:30},{method:'Bank Transfer',accountId:mixedBank,amount:40}];
-    const pending=[{...chequeRows[0],chequeNumber:'mixed-'+suffix,amount:100}];
+    const pending=[{...chequeRows[0],chequeNumber:'mixed-'+suffix,amount:60,dueDate:businessDate},{...chequeRows[1],chequeNumber:'mixed-bounce-'+suffix,amount:40,dueDate:businessDate}];
     const mixRequest={actor:'CI Manager',fingerprint:'ci-mixed-'+suffix};
     const mixedPost=(invoice,payments,cheques,request=mixRequest)=>checkoutTransaction(invoice,'Store Manager','CI Shop',undefined,undefined,request,undefined,undefined,cheques,payments);
     await assert.rejects(()=>mixedPost(mixed,[...immediate.slice(0,1),{...immediate[1],accountId:'missing-account'}],pending),/active matching mixed payment account/);
@@ -253,6 +253,35 @@ test('real PostgreSQL checkout commits exact variant, credit and invoice atomica
     assert.equal(Number((await pool.query("SELECT sum(m.amount) AS total FROM ars_financial_movements m JOIN customer_credit_payments p ON p.shop_id=m.shop_id AND p.id=m.source_id WHERE p.invoice_id=$1",[mixed.id])).rows[0].total),70);
     assert.equal(Number((await pool.query("SELECT sum(amount) AS total FROM ars_customer_cheques WHERE invoice_id=$1 AND status='Received'",[mixed.id])).rows[0].total),100);
     await assert.rejects(()=>refundTransaction(mixed.id,shopId,'CI mixed payment return','CI Manager','Store Manager'),/Reconcile customer payments/);
+    // Collections may use uncovered debt but must preserve both cheque commitments.
+    const mixedBalance=async()=>Number((await pool.query('SELECT credit_balance FROM customers WHERE id=$1',[mixedCustomer])).rows[0].credit_balance);
+    const mixedMovements=async()=>Number((await pool.query("SELECT sum(m.amount) AS total FROM ars_financial_movements m JOIN customer_credit_payments p ON p.shop_id=m.shop_id AND p.id=m.source_id WHERE p.invoice_id=$1",[mixed.id])).rows[0].total);
+    const collection=(id,amount)=>({id,shopId,customerId:mixedCustomer,customerName:'CI Mixed Customer',invoiceId:mixed.id,amount,date:businessDate,paymentMethod:'Cash',createdBy:'CI Manager'});
+    await assert.rejects(()=>addCustomerCreditPayment(collection('ci-conflict-'+suffix,30.01),true,mixedCash),/pending customer cheques/);
+    assert.equal(await mixedBalance(),130);assert.equal(await mixedMovements(),70);
+    await addCustomerCreditPayment(collection('ci-uncovered-'+suffix,30),true,mixedCash);
+    assert.equal(await mixedBalance(),100);assert.equal(await mixedMovements(),100);
+    const clearId='checkout-cheque-'+mixed.id+'-0',bounceId='checkout-cheque-'+mixed.id+'-1';
+    const event=(chequeId,nextStatus,extra={})=>({shopId,chequeId,eventId:'ci-'+nextStatus+'-'+chequeId,nextStatus,effectiveDate:businessDate,recordedBy:'CI Manager',...extra});
+    for(const id of [clearId,bounceId])await transitionCustomerCheque(pool,event(id,'Deposited',{depositAccountId:mixedBank}));
+    assert.equal(await mixedBalance(),100);assert.equal(await mixedMovements(),100);
+    const bounced=event(bounceId,'Bounced',{note:'CI bank returned cheque'});
+    assert.equal((await transitionCustomerCheque(pool,bounced)).replayed,false);
+    assert.equal((await transitionCustomerCheque(pool,bounced)).replayed,true);
+    assert.equal(await mixedBalance(),100);assert.equal(await mixedMovements(),100);
+    const clearance=(id,amount)=>addCustomerCreditPayment({...collection('cpay-cheque-'+id,amount),paymentMethod:'Cheque'},true,mixedBank,{chequeId:id,eventId:'ci-clear-'+id,recordedBy:'CI Manager'});
+    await assert.rejects(()=>clearance(bounceId,40),/Only deposited cheques/);
+    const receipts=await Promise.all([clearance(clearId,60),clearance(clearId,60)]);
+    assert.deepEqual(receipts[0],receipts[1]);assert.equal(receipts[0].balanceAfter,40);
+    assert.equal(await mixedBalance(),40);assert.equal(await mixedMovements(),160);
+    assert.equal((await pool.query("SELECT count(*)::int AS count FROM ars_customer_cheque_events WHERE cheque_id=$1 AND next_status='Cleared'",[clearId])).rows[0].count,1);
+    assert.equal((await pool.query('SELECT status FROM ars_customer_cheques WHERE id=$1',[bounceId])).rows[0].status,'Bounced');
+    assert.equal((await pool.query('SELECT payment_status FROM sales_transactions WHERE id=$1',[mixed.id])).rows[0].payment_status,'PARTIALLY PAID');
+    await addCustomerCreditPayment(collection('ci-after-bounce-'+suffix,40),true,mixedCash);
+    assert.equal(await mixedBalance(),0);assert.equal(await mixedMovements(),200);
+    const settled=(await pool.query('SELECT payment_status,wholesale_meta FROM sales_transactions WHERE id=$1',[mixed.id])).rows[0];
+    assert.equal(settled.payment_status,'PAID');
+    assert.deepEqual(settled.wholesale_meta.checkoutPaymentSummary,mixedInvoice.wholesale_meta.checkoutPaymentSummary);
     // The committed mixed sale retains its two-unit stock deduction for the archive check.
     // Historical invoices and returned stock must survive archiving a SKU.
     await assert.rejects(

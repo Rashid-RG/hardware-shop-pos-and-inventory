@@ -1437,6 +1437,20 @@ export const addCustomerCreditPayment = async (p: CustomerCreditPayment, replayS
       const linked=await client.query('SELECT 1 FROM customer_credit_payments WHERE shop_id=$1 AND customer_id=$2 AND invoice_id IS NOT NULL LIMIT 1',[p.shopId,p.customerId]);
       if(linked.rowCount)throw Error('Select an invoice for this customer payment.');
     }
+    // The customer row is locked: cheque registration uses the same lock. Preserve
+    // pending commitments; the cheque being cleared consumes its own reservation.
+    const reserved=(await client.query(`SELECT COALESCE(SUM(amount),0) AS customer_reserved,
+      COALESCE(SUM(amount) FILTER (WHERE invoice_id=$3),0) AS invoice_reserved,
+      COALESCE(SUM(amount) FILTER (WHERE historical_bill_id=$4),0) AS historical_reserved
+      FROM ars_customer_cheques WHERE shop_id=$1 AND customer_id=$2
+      AND status IN ('Received','Deposited') AND ($5::text IS NULL OR id<>$5)`,
+      [p.shopId,p.customerId,p.invoiceId||null,historicalBillId||null,chequeClearance?.chequeId||null])).rows[0];
+    const paidNow=Math.round(p.amount*100),customerReserved=Math.round(Number(reserved.customer_reserved)*100);
+    const linkedReserved=Math.round(Number(historical?reserved.historical_reserved:reserved.invoice_reserved)*100);
+    if(Math.round(outstanding*100)-paidNow<customerReserved||
+      ((p.invoiceId||historical)&&invoiceTotalCents-invoicePaidCents-paidNow<linkedReserved)||
+      (!p.invoiceId&&!historical&&!chequeClearance&&customerReserved>0))
+      throw Error('Payment conflicts with pending customer cheques. Resolve the cheques or collect only the uncovered balance.');
     const receiptSnapshot=(p.invoiceId||historical)?{invoiceNumber,invoiceTotal:invoiceTotalCents/100,previousPayments:invoicePaidCents/100,balanceAfter:(invoiceTotalCents-invoicePaidCents-Math.round(p.amount*100))/100}:{balanceAfter:(Math.round(outstanding*100)-Math.round(p.amount*100))/100};
     await client.query(
       `INSERT INTO customer_credit_payments (id, shop_id, customer_id, customer_name, amount, date, payment_method, note, created_by, invoice_id, receipt_snapshot)

@@ -125,8 +125,8 @@ export async function collectHistoricalReceivable(db:Pool,shopId:string,actor:st
  const paid=(await client.query('SELECT COALESCE(SUM(p.amount),0) AS paid FROM ars_historical_receivable_payments h JOIN customer_credit_payments p ON p.shop_id=h.shop_id AND p.id=h.payment_id WHERE h.shop_id=$1 AND h.bill_id=$2',[shopId,billId])).rows[0];
  const cents=Math.round(amount*100),opening=Math.round(Number(d.opening_amount)*100),collected=Math.round(Number(paid.paid)*100);
  if(cents>opening-collected||cents>Math.round(Number(customer.credit_balance)*100))throw Error('Payment exceeds historical outstanding balance.');
- const reserved=(await client.query("SELECT COALESCE(SUM(amount),0) AS total FROM ars_customer_cheques WHERE shop_id=$1 AND historical_bill_id=$2 AND status IN ('Received','Deposited')",[shopId,billId])).rows[0];
- if(opening-collected-cents<Math.round(Number(reserved.total)*100))throw Error('Payment conflicts with pending historical cheques.');
+ const reserved=(await client.query("SELECT COALESCE(SUM(amount) FILTER (WHERE historical_bill_id=$2),0) AS total, COALESCE(SUM(amount),0) AS customer_total FROM ars_customer_cheques WHERE shop_id=$1 AND customer_id=$3 AND status IN ('Received','Deposited')",[shopId,billId,d.customer_id])).rows[0];
+ if(opening-collected-cents<Math.round(Number(reserved.total)*100)||Math.round(Number(customer.credit_balance)*100)-cents<Math.round(Number(reserved.customer_total)*100))throw Error('Payment conflicts with pending historical cheques.');
  const account=(await client.query('SELECT kind FROM ars_financial_accounts WHERE shop_id=$1 AND id=$2 AND active FOR UPDATE',[shopId,accountId])).rows[0];
  if(!account||(method==='Cash'?account.kind!=='Office Cash':account.kind!=='Bank'))throw Error('Select an active matching receiving account.');
  const receipt={invoiceNumber:d.bill_number,invoiceTotal:Number(d.original_amount),previousPayments:(Math.round(Number(d.previously_paid)*100)+collected)/100,balanceAfter:(opening-collected-cents)/100};
