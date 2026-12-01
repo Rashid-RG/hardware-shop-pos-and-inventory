@@ -57,6 +57,18 @@ test('real PostgreSQL transition scope and durable rollback coordinator',{timeou
     });
     transfers++;running=target;await blocked();
     assert.equal(await locks(rival,1),false);assert.equal(await locks(rival,3),false);
+    await scope.allowChildInitialization(async authenticated=>{
+     assert.equal(authenticated.pid,(await identity(child)).pid);
+     await blocked();
+     assert.equal((await child.query('SELECT pg_advisory_unlock(1642958133,3) AS released')).rows[0].released,true);
+     // A separate application connection can now hold the transaction fence
+     // shared while the authenticated child still owns the writer.
+     await child.query('BEGIN');
+     assert.equal((await child.query('SELECT pg_try_advisory_xact_lock_shared(1642958133,3) AS acquired')).rows[0].acquired,true);
+     await child.query('ROLLBACK');
+     return true;
+    });
+    await blocked();assert.equal(await locks(rival,1),false);
     return {pid:process.pid,digest:target};
    },
    async verifyReadiness(receipt){return receipt.digest===running&&running===binding.previous;},

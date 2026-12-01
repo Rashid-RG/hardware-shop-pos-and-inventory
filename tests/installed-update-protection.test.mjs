@@ -65,3 +65,42 @@ test('missing durable maintenance hold blocks before lock acquisition',async()=>
  await assert.rejects(fixture(c,async()=>assert.fail('work called'),{assertMaintenanceHold:async()=>false}),/maintenance hold unavailable/);
  assert.deepEqual(c.events,[]);
 });
+
+test('initialization requires independently observed exclusive fence before acknowledgement',async()=>{
+ const c=new Client();
+ await fixture(c,async scope=>{
+  await scope.transferToChild(binding,accept(c));
+  await scope.allowChildInitialization(async child=>{
+   assert.equal(child.pid,300);assert.equal(c.locks.get(1),300);assert.equal(c.locks.get(3),300);assert.equal(c.locks.get(2),100);
+   c.locks.delete(3);return true;
+  });
+  assert.equal(await scope.assertActive(),true);
+  await scope.reclaimAfterStop();
+  assert.equal(await scope.assertActive(),true);
+ });
+ assert.ok(!c.events.includes('unlock:2'));
+});
+test('premature fence loss prevents initialization acknowledgement',async()=>{
+ const c=new Client();
+ await assert.rejects(fixture(c,async scope=>{
+  await scope.transferToChild(binding,accept(c));
+  c.locks.delete(3);
+  await scope.allowChildInitialization(async()=>assert.fail('premature acknowledgement'));
+ }),/ownership not verified/);
+});
+test('writer loss during initialization invalidates protection',async()=>{
+ const c=new Client();
+ await assert.rejects(fixture(c,async scope=>{
+  await scope.transferToChild(binding,accept(c));
+  await scope.allowChildInitialization(async()=>{c.locks.delete(3);return true;});
+  c.locks.delete(1);
+  await scope.assertActive();
+ }),/ownership not verified/);
+});
+test('failed acknowledgement never grants initialization',async()=>{
+ const c=new Client();
+ await assert.rejects(fixture(c,async scope=>{
+  await scope.transferToChild(binding,accept(c));
+  await scope.allowChildInitialization(async()=>false);
+ }),/acknowledgement unconfirmed/);
+});

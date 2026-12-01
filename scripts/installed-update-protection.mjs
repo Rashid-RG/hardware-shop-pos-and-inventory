@@ -23,10 +23,10 @@ export async function withInstalledUpdateProtection(client,expected,{assertMaint
   ensure();
  };
  const all=async()=>{await gate();await assertMaintenanceOwner(client,owner);ensure();};
- const childLocks=async()=>{
+ const childLocks=async(requireFence=true)=>{
   await gate();
   if(!child)throw Error('Missing authenticated child identity.');
-  for(const lockId of lockIds)await assertGateOwner(client,child,{lockClass:HANDOFF_CLASS,lockId});
+  for(const lockId of requireFence?lockIds:[WRITER_ID])await assertGateOwner(client,child,{lockClass:HANDOFF_CLASS,lockId});
   ensure();
  };
  const verify=async()=>{
@@ -35,6 +35,7 @@ export async function withInstalledUpdateProtection(client,expected,{assertMaint
   try{
    if(phase==='coordinator')await all();
    else if(phase==='child')await childLocks();
+   else if(phase==='child-initializing')await childLocks(false);
    else throw Error('Update writer ownership uncertain.');
    return true;
   }catch(error){lose();throw error;}finally{checking=false;}
@@ -73,8 +74,23 @@ export async function withInstalledUpdateProtection(client,expected,{assertMaint
      await childLocks();phase='child';return true;
     }catch(error){lose();throw error;}finally{transferring=false;}
    },
+   // Only after the coordinator has independently observed BOTH child locks
+   // may the authenticated transport acknowledge startup. The child's
+   // exclusive fence must then be released for its normal fenced transactions.
+   // Retain gate and writer checks throughout; no business activation granted.
+   async allowChildInitialization(acknowledge){
+    if(transferring||checking||phase!=='child'||typeof acknowledge!=='function')throw Error('Invalid child initialization request.');
+    transferring=true;
+    try{
+     await childLocks();
+     if(await acknowledge(child)!==true)throw Error('Child initialization acknowledgement unconfirmed.');
+     await childLocks(false);
+     phase='child-initializing';
+     return true;
+    }catch(error){lose();throw error;}finally{transferring=false;}
+   },
    async reclaimAfterStop(){
-    if(transferring||checking||phase!=='child')throw Error('Invalid update reclaim request.');
+    if(transferring||checking||!['child','child-initializing'].includes(phase))throw Error('Invalid update reclaim request.');
     transferring=true;
     try{
      // The child may already be stopped: verify the gate, not the exited
