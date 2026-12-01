@@ -11,6 +11,31 @@ const same=(a,b)=>a.toLowerCase()===b.toLowerCase();
 export function createWindowsNativeHost({loc,toolProject}={}){
  if(process.platform!=='win32'||loc?.platform!=='win32'||typeof toolProject!=='string'||!isAbsolute(toolProject))throw Error('Installed Windows native host required.');
  let worker,channel,entered=false,tail=Promise.resolve();
+ async function reviewRelease(project,version,role){
+  if(!entered||!isAbsolute(project)||!versionOk(version)||!['previous','candidate'].includes(role))throw Error('Bound native release review required.');
+  if((await call('assert-mutex')).locked!==true)throw Error('Native mutex unavailable.');
+  const script=join(toolProject,'scripts','review-windows-installed-release.ps1'),root=process.env.SystemRoot;
+  if(!root||!isAbsolute(root)||!same(await realpath(toolProject),toolProject)||!same(await realpath(script),script)||!(await lstat(script)).isFile())throw Error('Invalid release review source.');
+  const exe=join(root,'System32','WindowsPowerShell','v1.0','powershell.exe');
+  if(!(await lstat(exe)).isFile())throw Error('Native PowerShell unavailable.');
+  // A long hash/signature scan must not occupy the mutex owner's RPC queue.
+  // The independent worker has no service/selection/DB mutation commands.
+  const result=await new Promise((resolve,reject)=>{
+   const child=spawn(exe,['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',script,'-Project',project,'-Version',version,'-Role',role],{cwd:toolProject,windowsHide:true,stdio:['ignore','pipe','pipe']});
+   let output=[],bytes=0,failed=false;
+   const timer=setTimeout(()=>{failed=true;child.kill();},300000);
+   child.stdout.on('data',chunk=>{bytes+=chunk.length;if(bytes>65536){failed=true;child.kill();}else output.push(chunk);});
+   child.stderr.resume();
+   child.once('error',error=>{clearTimeout(timer);reject(error);});
+   child.once('close',(code,signal)=>{
+    clearTimeout(timer);
+    if(failed||code!==0||signal){reject(Error('Read-only native release review failed.'));return;}
+    try{resolve(JSON.parse(Buffer.concat(output).toString('utf8').replace(/^\uFEFF/,'')));}catch{reject(Error('Invalid native release review response.'));}
+   });
+  });
+  if(!entered||(await call('assert-mutex')).locked!==true)throw Error('Native mutex lost during release review.');
+  return result;
+ }
  async function start(){
   const script=join(toolProject,'scripts','windows-installed-update-native.ps1');
   if(!same(await realpath(toolProject),toolProject)||!same(await realpath(script),script)||!(await lstat(script)).isFile())throw Error('Invalid native host source.');
@@ -80,7 +105,7 @@ export function createWindowsNativeHost({loc,toolProject}={}){
   async assertStopped(){return (await call('assert-stopped')).stopped===true;},
   async assertNativeService(){return (await call('assert-service')).verified===true;},
   async observeNativeDatabase(){return call('database-identity',{},60000);},
-  async reviewNativeRelease(project,version,role){return call('release-review',{project,version,role},300000);},
+  async reviewNativeRelease(project,version,role){return reviewRelease(project,version,role);},
   async prepareCompatibilityImages(previous,candidate,prepare){
    if(typeof prepare!=='boolean'||![previous,candidate].every(r=>hex(r?.digest)&&hex(r.serverDigest)&&versionOk(r.version)&&isAbsolute(r.project)))throw Error('Bound compatibility image request required.');
    return call('compatibility-images',{previous,candidate,prepare},1200000);

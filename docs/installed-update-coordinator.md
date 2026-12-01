@@ -159,3 +159,7 @@ An empty journal with retained shutdown evidence, no later update evidence and n
 ### Desktop recovery execution wiring
 
 The Windows recovery dialog and Mint shared progress flow pass only the retained recovery ID and separate explicit consent. Both verify operational result mode and preserve the compiled acceptance lock. No arbitrary database restore or release path is exposed. Native installed execution remains unverified.
+
+## Consolidated integration review: Windows heartbeat scheduling
+
+Long read-only release provenance scans now execute in a separate fixed PowerShell worker, with actual mutex verification before and after. They no longer occupy the serialized native lifecycle RPC queue needed by the protection heartbeat. The worker exposes no selection, startup, shutdown or database mutation command; release and executable identity checks are unchanged. This avoids a known false-abort path without extending the database heartbeat timeout. Native concurrency still requires Windows acceptance testing.

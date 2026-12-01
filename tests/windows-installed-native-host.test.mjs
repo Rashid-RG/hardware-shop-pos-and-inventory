@@ -13,3 +13,13 @@ test('native host is not available on unsupported platforms or arbitrary relativ
  assert.throws(()=>createWindowsNativeHost({loc:{platform:'linux'},toolProject:'/fixture'}),/Installed Windows/);
  assert.throws(()=>createWindowsNativeHost({loc:{platform:'win32'},toolProject:'relative'}),/Installed Windows/);
 });
+
+test('long release integrity review does not occupy the native mutex RPC queue',()=>{
+ const host=readFileSync(new URL('../scripts/windows-installed-native-host.mjs',import.meta.url),'utf8');
+ const worker=readFileSync(new URL('../scripts/review-windows-installed-release.ps1',import.meta.url),'utf8');
+ assert.match(host,/return reviewRelease\(project,version,role\)/);
+ assert.doesNotMatch(host,/return call\('release-review'/);
+ assert.match(host,/Native mutex lost during release review/);
+ assert.match(worker,/Get-ArsInstalledReleaseReview/);
+ assert.doesNotMatch(worker,/Stop-Process|Start-Process|Restore|Remove-Item|ReleaseMutex/);
+});
