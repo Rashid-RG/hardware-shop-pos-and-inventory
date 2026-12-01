@@ -117,3 +117,19 @@ test('idle wait does not cancel active download and shutdown rejects further ope
   assert.equal(updater.start('1.2.0'),false);
  }finally{finish();await updater.stop();await rm(state,{recursive:true,force:true});}
 });
+
+test('Mint one-click retries signed isolated staging without a second download or Windows build',async t=>{
+ const state=await mkdtemp(join(tmpdir(),'ars-mint-one-click-'));const calls=[];let fail=true;
+ const updater=createDesktopDownload({state,platform:'linux-mint',currentVersion:'1.0.0',
+  configReader:async()=>({feed:'fixture',trust:'fixture'}),
+  download:async({expectedVersion})=>{calls.push('download');return {available:true,version:expectedVersion};},
+  stage:async()=>{calls.push('stage');if(fail)throw Error('fixture');return {phase:'build-staged'};},
+  build:async()=>assert.fail('Mint must not invoke Windows build')});
+ t.after(async()=>{await updater.stop();await rm(state,{recursive:true,force:true});});
+ assert.equal(updater.prepareOneClick('1.1.0'),true);await updater.waitForIdle();
+ assert.equal(updater.status().phase,'stage-failed');fail=false;
+ assert.equal(updater.prepareOneClick('1.1.0'),true);await updater.waitForIdle();
+ assert.equal(updater.status().phase,'build-staged');assert.deepEqual(calls,['download','stage','stage']);
+ assert.notEqual(updater.status().activationApproved,true);assert.equal(updater.status().backupAt,undefined);
+ assert.equal(updater.prepareOneClick('1.1.0'),false);
+});

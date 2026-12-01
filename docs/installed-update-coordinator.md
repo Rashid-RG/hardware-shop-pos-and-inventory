@@ -19,3 +19,15 @@ The internal installed-update-protection module acquires gate, writer and fence 
 ## Commit observation and uncertainty
 
 The terminal archive is now reopened with a short-lived commit observation guard that checks the authenticated child writer and transition gate for each protected read. The guard expires when the read returns; it does not authorize journal mutation, startup, or activation. The real PostgreSQL rehearsal uses this guard instead of an unconditional observation callback during the live commit. The engine also rejects nonconsecutive durable revisions, terminal pointer mismatches, and changed terminal evidence. From the first attempt to persist the committing phase, an uncertain acknowledgement is treated as an incident, never a reason to automatically reverse the pointer. Installed Windows and Mint activation, durable maintenance-hold closure, and physical acceptance are still required.
+
+## Continuous observation and archive identity
+
+The normal POS writer now receives an idle-time ownership heartbeat, in addition to its transaction fences and pre-commit checks. Session end, failed ownership query, or heartbeat timeout fail closed and retain writer-loss reconciliation evidence; the watcher continues during the business pool drain until lease release. This does not make a remote connection failure atomic with a previously transmitted COMMIT and does not exclude external SQL clients. The journal additionally binds its opened archive directory identity, rejecting even a byte-for-byte replacement at the same path. A caught commit-read observation error permanently invalidates the active protection scope.
+
+## Protected transaction composition
+
+The shared transaction entry now composes the platform mutex, bound maintenance hold, durable journal, PostgreSQL transition protection, and lifecycle engine. Fresh preparation and interrupted recovery are distinct; unrecognized, terminal, or uncertain archives are rejected before quiescing a running application. A retained journal must keep its exact binding and revision across shutdown. Backup and release compatibility verification are required within the acquired database protection. The entry explicitly returns no activation grant because actual Windows and Mint authenticated operational closure and launcher wiring remain unavailable. No automatic restore is allowed.
+
+## Final backup binding and cross-platform preparation
+
+Fresh transactions now accept a release intent without a backup digest. A platform adapter must create a verified final stopped-database backup under the acquired PostgreSQL protection, then the coordinator binds its digest to the immutable journal. A preflight digest cannot be supplied as the fresh final backup. Existing/recovery transactions retain the original backup binding. The database connection contract is checked before quiescing. Linux Mint now uses the same one-click download-and-prepare route as Windows, with its native signed staging/build worker; this is preparation only, not live activation.

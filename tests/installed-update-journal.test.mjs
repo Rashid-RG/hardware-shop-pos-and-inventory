@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm,writeFile,readFile,appendFile} from 'node:fs/promises';
+import {mkdtemp,rm,writeFile,readFile,appendFile,rename,mkdir,copyFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {openInstalledUpdateJournal} from '../scripts/installed-update-journal.mjs';
@@ -74,4 +74,12 @@ test('shared coordinator recovers persisted interrupted update using fresh journ
  assert.deepEqual(await coordinateInstalledUpdate(adapter,{confirmation:'INSTALL VERIFIED UPDATE',recover:true}),{status:'rolled-back',digest:binding.previous});
  assert.deepEqual(events,['stop',binding.previous]);
  assert.equal((await j.readJournal()).phase,'rolled-back');
+});
+
+test('open journal rejects a replacement directory even with identical records',async t=>{
+ const f=await fixture(t),original=f.root+'-original';
+ t.after(()=>rm(original,{recursive:true,force:true}));
+ await rename(f.root,original);await mkdir(f.root);
+ await copyFile(join(original,'update-stage-0001.json'),join(f.root,'update-stage-0001.json'));
+ await assert.rejects(f.journal.readJournal(),/directory changed/);
 });

@@ -24,3 +24,12 @@ test('dedicated writer session remains held until business pool drains',()=>{
  assert.ok(shutdown.indexOf('await pool.end()')<shutdown.indexOf('await releaseSingleWriterLease()'));
  assert.match(shutdown,/Writer loss during pool drain/);
 });
+
+test('idle writer monitoring fails closed and continues through pool drain',()=>{
+ const start=source.slice(source.indexOf('const startWriterLeaseWatchdog'),source.indexOf('const acquireSingleWriterLease'));
+ assert.match(start,/pg_locks/);assert.match(start,/pid=pg_backend_pid\(\)/);assert.match(start,/Writer heartbeat timed out/);assert.match(start,/if\(checking\|\|singleWriterLease!==client/);
+ assert.match(source,/client\.on\('end',\(\)=>\{connectionLost=true;flagWriterLeaseLoss/);
+ assert.match(source,/startWriterLeaseWatchdog\(client\)/);
+ const release=source.slice(source.indexOf('const releaseSingleWriterLease'),source.indexOf('const assertWriterBeforeCommit'));
+ assert.ok(release.indexOf('stopWriterLeaseWatchdog()')<release.indexOf('singleWriterLease = null'));
+});

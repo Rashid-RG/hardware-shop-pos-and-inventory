@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {withInstalledUpdateProtection} from '../scripts/installed-update-protection.mjs';
 import {openInstalledUpdateJournal} from '../scripts/installed-update-journal.mjs';
 import {coordinateInstalledUpdate} from '../scripts/installed-update-coordinator.mjs';
+import {runProtectedInstalledUpdate} from '../scripts/installed-update-transaction.mjs';
 const connection=process.env.DATABASE_URL;
 const binding={schema:1,id:'d'.repeat(32),previous:'a'.repeat(64),candidate:'b'.repeat(64),backup:'c'.repeat(64)};
 test('real PostgreSQL transition scope and durable rollback coordinator',{timeout:30000},async()=>{
@@ -96,6 +97,63 @@ test('real PostgreSQL transition scope and durable rollback coordinator',{timeou
   // Read after closure using the fixture's observation callback; never grants startup.
   const reopened=await openInstalledUpdateJournal(root,async()=>true);
   assert.equal((await reopened.readJournal()).phase,'rolled-back');
+ }finally{
+  if(child)await child.end().catch(()=>{});
+  await rival.end();await rm(root,{recursive:true,force:true});
+ }
+});
+
+// This additional test uses actual PostgreSQL advisory leases and the actual
+// journal/composition entry. The backup receipt and process operations are
+// fixtures: this is not a live installed Windows/Mint acceptance test.
+test('composed fresh transaction binds final backup after quiescence and rolls back under the same gate',{timeout:30000},async()=>{
+ assert.equal(connection,'postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci');
+ const options={connectionString:connection,connectionTimeoutMillis:3000,query_timeout:3000,options:'-c default_transaction_read_only=on'};
+ const coordinator=new pg.Client(options),rival=new pg.Client(options);
+ const root=await mkdtemp(join(tmpdir(),'ars-composed-update-'));
+ const {backup,...intent}=binding;
+ let child=null,selected=intent.previous,mutex=false,stopped=false,running=null;
+ const order=[];
+ const locks=async(c,id)=>(await c.query('SELECT pg_try_advisory_lock(1642958133,$1::integer) AS acquired',[id])).rows[0].acquired;
+ const identity=async c=>(await c.query("SELECT current_database() AS database,system_identifier::text AS \"systemIdentifier\",(SELECT oid::text FROM pg_database WHERE datname=current_database()) AS \"databaseOid\",pg_backend_pid() AS pid,backend_start::text AS started FROM pg_control_system(),pg_stat_activity WHERE pid=pg_backend_pid()")).rows[0];
+ const blocked=async()=>assert.equal(await locks(rival,2),false);
+ try{
+  await rival.connect();const expected=await identity(rival);
+  const platform={
+   async withMutex(work){assert.equal(mutex,false);mutex=true;try{return await work();}finally{mutex=false;}},
+   async assertMutex(){return mutex;},
+   async assertMaintenanceHold(b){return mutex&&b.id===intent.id&&b.previous===intent.previous&&b.candidate===intent.candidate;},
+   async quiesceExisting(b){assert.equal(b.backup,undefined);stopped=true;order.push('quiesced');return true;},
+   async createFinalBackup(b,scope){assert.equal(stopped,true);assert.equal(b.backup,undefined);await scope.assertActive();await blocked();order.push('final-backup');return {digest:backup,verified:true,quiesced:true};},
+   async verifyBackup(j,scope){await scope.assertActive();assert.equal(j.backup,backup);return true;},
+   async verifyReleases(j,scope){await scope.assertActive();return j.previous===intent.previous&&j.candidate===intent.candidate;},
+   async authenticateChild(b,fixed){assert.equal(fixed.backup,backup);const actual=await identity(child);return {...actual,authenticated:true,pid:b.pid,digest:b.digest,backendPid:actual.pid};},
+   async verifyChildStopped(){return child===null;},
+   async selectedDigest(){return selected;},
+   async stopAndVerify(j,scope){if(child){await child.end();child=null;running=null;await scope.reclaimAfterStop();}await blocked();return true;},
+   async selectRelease(from,to,j){assert.equal(j.backup,backup);assert.equal(selected,from);assert.equal(child,null);await blocked();selected=to;order.push(to);return true;},
+   async startProtected(target,j,scope){
+    assert.equal(selected,target);child=new pg.Client(options);await child.connect();
+    await scope.transferToChild({pid:process.pid,digest:target},async()=>{await blocked();assert.equal(await locks(child,1),true);assert.equal(await locks(child,3),true);return true;});
+    await scope.allowChildInitialization(async()=>{const r=await child.query('SELECT pg_advisory_unlock(1642958133,3) AS released');return r.rows[0].released;});
+    running=target;return {pid:process.pid,digest:target};
+   },
+   async verifyReadiness(receipt){return receipt.digest===running&&running===intent.previous;},
+   async commitOperational(receipt,before,phase,scope,store){
+    assert.equal(phase,'rolled-back');assert.equal(receipt.digest,intent.previous);
+    await store.appendJournal(before,{...before,phase});
+    const terminal=await store.readJournal();
+    const proof=await scope.verifyChildCommit({before,terminal,readJournal:async guard=>(await openInstalledUpdateJournal(root,guard)).readJournal(),selectedDigest:async()=>selected,verifyReadiness:async auth=>auth.pid===(await identity(child)).pid&&running===intent.previous});
+    assert.equal(proof.activationAllowed,false);
+    await child.end();child=null;running=null;await scope.reclaimAfterStop();return true;
+   }
+  };
+  const outcome=await runProtectedInstalledUpdate({client:coordinator,expected,archivePath:root,binding:intent,platform,confirmation:'INSTALL VERIFIED UPDATE',prepare:true});
+  assert.deepEqual(outcome,{status:'rolled-back',digest:intent.previous,activationAllowed:false});
+  assert.deepEqual(order,['quiesced','final-backup',intent.candidate,intent.previous]);
+  const journal=await openInstalledUpdateJournal(root,async()=>true);
+  assert.equal((await journal.readJournal()).backup,backup);assert.equal((await journal.readJournal()).phase,'rolled-back');
+  assert.equal(mutex,false);assert.equal(await locks(rival,2),true);
  }finally{
   if(child)await child.end().catch(()=>{});
   await rival.end();await rm(root,{recursive:true,force:true});

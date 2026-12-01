@@ -111,6 +111,7 @@ export async function withInstalledUpdateProtection(client,expected,{assertMaint
        if(!reading||guardBusy||phase!=='child-initializing'||!transferring)throw Error('Commit journal observation scope unavailable.');
        guardBusy=true;
        try{await childLocks(false);if(!reading)throw Error('Commit journal observation expired.');return true;}
+       catch(error){lose();throw error;}
        finally{guardBusy=false;}
       };
       let actual;

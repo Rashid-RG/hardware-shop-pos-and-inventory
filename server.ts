@@ -310,6 +310,35 @@ const DATABASE_HANDOFF_GATE_ID = 2;
 const DATABASE_TRANSACTION_FENCE_ID = 3;
 let singleWriterLease: Client | null = null;
 let startupGateHeld = false;
+let writerLeaseWatchdog: ReturnType<typeof setInterval> | null = null;
+
+const flagWriterLeaseLoss = (client:Client, error:unknown) => {
+  if(singleWriterLease!==client)return;
+  databaseWriteHealthy=false;
+  interruptedWriteRequiresReview=true;
+  try { recordWriterLoss(runtimePaths.root); }
+  catch (recordError) { console.error('Writer loss evidence could not be persisted. Do not restart before reconciliation.', recordError); }
+  console.error('Dedicated writer ownership unavailable; reconciliation required.',error);
+};
+const stopWriterLeaseWatchdog=()=>{
+  if(writerLeaseWatchdog!==null){clearInterval(writerLeaseWatchdog);writerLeaseWatchdog=null;}
+};
+const startWriterLeaseWatchdog=(client:Client)=>{
+  stopWriterLeaseWatchdog();
+  let checking=false;
+  writerLeaseWatchdog=setInterval(async()=>{
+    if(checking||singleWriterLease!==client||interruptedWriteRequiresReview)return;
+    checking=true;
+    const deadline=setTimeout(()=>flagWriterLeaseLoss(client,Error('Writer heartbeat timed out.')),5000);
+    deadline.unref();
+    try{
+      const result=await client.query<{owned:boolean}>("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid=$2::oid AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()) AS owned",[SINGLE_WRITER_LOCK_CLASS,SINGLE_WRITER_LOCK_ID]);
+      if(result.rows[0]?.owned!==true)flagWriterLeaseLoss(client,Error('Writer heartbeat ownership not verified.'));
+    }catch(error){flagWriterLeaseLoss(client,error);}
+    finally{clearTimeout(deadline);checking=false;}
+  },2000);
+  writerLeaseWatchdog.unref();
+};
 let nativeCoordinator: Awaited<ReturnType<typeof receiveNativeStartupHandoff>> | null = null;
 
 const acquireSingleWriterLease = async () => {
@@ -324,6 +353,7 @@ const acquireSingleWriterLease = async () => {
     catch (recordError) { console.error('Writer loss recovery evidence could not be persisted. Do not restart before reconciliation.', recordError); }
     console.error('Hardware POS single-writer lease connection lost; requests blocked and operator reconciliation required.', error);
   });
+  client.on('end',()=>{connectionLost=true;flagWriterLeaseLoss(client,Error('Dedicated writer session ended.'));});
   try {
     await client.connect();
     if(nativeHandoffRequested()){
@@ -379,7 +409,9 @@ const acquireSingleWriterLease = async () => {
     await assertNativeChildWriter(client,nativeCoordinator,false);
     // Keep the transition gate until schema initialization and hydration finish.
     if (connectionLost) throw new Error('Writer lease connection lost during startup.');
+    startWriterLeaseWatchdog(client);
   } catch (error) {
+    stopWriterLeaseWatchdog();
     singleWriterLease = null;
     startupGateHeld = false;
     await client.end();
@@ -412,6 +444,7 @@ const finishStartupTransition = async () => {
 };
 
 const releaseSingleWriterLease = async () => {
+  stopWriterLeaseWatchdog();
   if (!singleWriterLease) return;
   const client = singleWriterLease;
   singleWriterLease = null;
@@ -433,7 +466,7 @@ const assertWriterBeforeCommit = async () => {
   const result = await lease.query<{ owned: boolean }>(
     "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid=$2::oid AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()) AS owned",
     [SINGLE_WRITER_LOCK_CLASS, SINGLE_WRITER_LOCK_ID]
-  );
+  ).catch(error=>{flagWriterLeaseLoss(lease,error);throw error;});
   if (result.rows[0]?.owned !== true || singleWriterLease !== lease || !databaseWriteHealthy || interruptedWriteRequiresReview) {
     databaseWriteHealthy = false;
     interruptedWriteRequiresReview = true;
@@ -2973,7 +3006,7 @@ app.post('/api/desktop-update/download',requireRole(['Super Admin']),(req,res)=>
 });
 app.post('/api/desktop-update/prepare-one-click',requireRole(['Super Admin']),(req,res)=>{
  if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
- if(process.platform!=='win32'||shutdownRequested||!desktopUpdateDownload||!desktopUpdateMonitor)return res.status(503).json({error:'Windows update preparation unavailable.'});
+ if(!['win32','linux'].includes(process.platform)||shutdownRequested||!desktopUpdateDownload||!desktopUpdateMonitor)return res.status(503).json({error:'Desktop update preparation unavailable.'});
  const offer=desktopUpdateMonitor.status() as {state:string;version?:string};
  if(offer.state!=='available'||typeof offer.version!=='string'||req.body?.version!==offer.version)return res.status(409).json({error:'Check for updates and review the offered version first.'});
  if(!desktopUpdateDownload.prepareOneClick(offer.version))return res.status(409).json({error:'Update preparation is already running or completed.'});

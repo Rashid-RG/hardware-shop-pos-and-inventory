@@ -30,9 +30,9 @@ function allowed(from,to,prior){
  return true;
 }
 async function directory(path){
- const root=resolve(path),actual=await realpath(root);
- if(!(await lstat(root)).isDirectory()||(process.platform==='win32'?actual.toLowerCase()!==root.toLowerCase():actual!==root))throw Error('Invalid update journal directory.');
- return root;
+ const root=resolve(path),actual=await realpath(root),stat=await lstat(root,{bigint:true});
+ if(!stat.isDirectory()||(process.platform==='win32'?actual.toLowerCase()!==root.toLowerCase():actual!==root))throw Error('Invalid update journal directory.');
+ return Object.freeze({root,dev:stat.dev,ino:stat.ino,birthtimeNs:stat.birthtimeNs});
 }
 async function snapshot(path){
  const before=await lstat(path);
@@ -77,8 +77,12 @@ async function write(root,record){
 }
 export async function openInstalledUpdateJournal(path,assertProtected){
  if(typeof assertProtected!=='function')throw Error('Protected journal scope required.');
- const root=await directory(path);
- const check=async()=>{if(await assertProtected()!==true)throw Error('Update journal protection unavailable.');if(await directory(root)!==root)throw Error('Update journal directory changed.');};
+ const identity=await directory(path),root=identity.root;
+ const check=async()=>{
+  if(await assertProtected()!==true)throw Error('Update journal protection unavailable.');
+  const actual=await directory(root);
+  if(['root','dev','ino','birthtimeNs'].some(k=>actual[k]!==identity[k]))throw Error('Update journal directory changed.');
+ };
  const read=async()=>{await check();const state=await inspect(root);await check();return state;};
  return Object.freeze({
   readJournal:read,
@@ -95,6 +99,7 @@ export async function openInstalledUpdateJournal(path,assertProtected){
    await check();
    const again=await inspect(root);
    if(again.revision!==current.revision||again.sequence!==current.sequence)throw Error('Update journal changed before advancement.');
+   await check();
    await write(root,{schema:1,...Object.fromEntries(names.map(k=>[k,current[k]])),phase:next.phase,sequence:current.sequence+1,previousRevision:current.revision,createdAt:new Date().toISOString(),activationAllowed:false});
    const after=await read();
    if(after.sequence!==current.sequence+1||after.phase!==next.phase||!same(after,current))throw Error('Update journal advancement not verified.');

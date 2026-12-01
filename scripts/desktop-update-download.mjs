@@ -82,11 +82,12 @@ export function createDesktopDownload({state,project=process.cwd(),platform,curr
    controller=new AbortController();status={phase:'checking-signature',version,receivedBytes:0,totalBytes:null,bytesPerSecond:0};
    active=perform(version,controller.signal).finally(()=>{active=null;controller=null;});return true;
   },
-  // Windows-only: one approved signed offer, one operation from download
-  // through isolated build preparation. No backup, shutdown or activation.
+  // One approved signed offer through isolated build preparation on Windows
+  // or Mint. No backup, shutdown or activation.
   prepareOneClick(version){
-   if(stopped||platform!=='windows'||active||!isNewer(currentVersion,version))return false;
-   const resumable=['verified','stage-failed','source-staged','build-failed'];
+   if(stopped||!['windows','linux-mint'].includes(platform)||active||!isNewer(currentVersion,version))return false;
+   const windows=platform==='windows';
+   const resumable=windows?['verified','stage-failed','source-staged','build-failed']:['verified','stage-failed'];
    const resume=status.version===version&&resumable.includes(status.phase);
    if(status.version===version&&['build-staged','backup-ready','backup-failed'].includes(status.phase))return false;
    if(resume&&!status.bundleFolder)return false;
@@ -102,11 +103,10 @@ export function createDesktopDownload({state,project=process.cwd(),platform,curr
       const config=await configReader(state);signal.throwIfAborted();
       if(!config)throw Error('Trusted feed unavailable.');
       const result=await stage({state,project,platform,version,bundle:status.bundleFolder,trust:config.trust});
-      if(result?.phase!=='source-staged')throw Error('Invalid Windows source staging receipt.');
-      applyPreparationReceipt(result,'source-staged');
+      applyPreparationReceipt(result,windows?'source-staged':'build-staged');
      }catch{status={...status,phase:'stage-failed'};return;}
     }
-    if(signal.aborted||!['source-staged','build-failed'].includes(status.phase))return;
+    if(!windows||signal.aborted||!['source-staged','build-failed'].includes(status.phase))return;
     status={...status,phase:'building'};
     try{
      const result=await build({state,project,version});

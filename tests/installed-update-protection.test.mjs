@@ -176,3 +176,13 @@ test('writer loss during a guarded terminal archive read invalidates commit',asy
   await scope.verifyChildCommit(evidence);
  }),/ownership not verified/);
 });
+
+test('a swallowed observation error still irrevocably invalidates the scope',async()=>{
+ const c=new Client();
+ await assert.rejects(fixture(c,async scope=>{
+  await initialized(c,scope);
+  const evidence=commitFixture();
+  evidence.readJournal=async guard=>{c.locks.delete(1);await assert.rejects(guard(),/ownership not verified/);c.locks.set(1,300);return evidence.terminal;};
+  await scope.verifyChildCommit(evidence);
+ }),/protection lost/);
+});
