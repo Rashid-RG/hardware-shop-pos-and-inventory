@@ -7,3 +7,7 @@ Platform adapters must supply independently verified, continuously held transiti
 A failed candidate is stopped before pointer reversal. An interrupted nonterminal transaction recovers the previous release, not the candidate. Unconfirmed shutdown, unknown pointers, protection loss and uncertain operational commit retain blocking evidence. No automatic recovery from an uncertain commit is authorized.
 
 The unit tests use synthetic adapters and are not evidence of installed acceptance, continuous PostgreSQL exclusion, or power-loss durability. The existing platform-specific safety tests remain required.
+
+## Durable transaction journal
+
+The shared engine can now use the append-only journal in scripts/installed-update-journal.mjs. It binds the update ID, both release digests and recovery backup digest to sequential SHA-256-linked records. The adapter must supply an exclusive protection callback. The recovery archive must be a dedicated empty directory at initialization, never a business database or uploads directory. Partial files, inconsistent transitions and stale revisions are blocking evidence. On POSIX the file and parent directory are flushed; Windows directory durability remains an acceptance requirement. Journal records explicitly do not grant activation. The existing platform startup markers must remain in place. A new test exercises the coordinator against an actual temporary journal after reopening the interrupted transaction; actual process, backup and database adapters remain required.

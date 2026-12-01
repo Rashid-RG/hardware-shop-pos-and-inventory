@@ -5,6 +5,7 @@ const terminal=new Set(['completed','rolled-back']);
 const digest=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const valid=x=>x?.schema===1&&typeof x.id==='string'&&/^[a-f0-9]{32}$/.test(x.id)&&digest(x.previous)&&digest(x.candidate)&&x.previous!==x.candidate&&digest(x.backup)&&phases.has(x.phase);
 const same=(a,b)=>valid(a)&&valid(b)&&['id','previous','candidate','backup'].every(k=>a[k]===b[k]);
+const sameRevision=(a,b)=>same(a,b)&&a.phase===b.phase&&a.revision===b.revision;
 const requireTrue=(value,message)=>{if(value!==true)throw Error(message);};
 export async function coordinateInstalledUpdate(adapter,{confirmation,recover=false}={}){
  if(confirmation!=='INSTALL VERIFIED UPDATE')throw Error('Explicit update authorization required.');
@@ -19,7 +20,7 @@ export async function coordinateInstalledUpdate(adapter,{confirmation,recover=fa
   const verify=async()=>{
    await check();
    const current=await adapter.readJournal();
-   if(!same(journal,current)||current.phase!==journal.phase)throw Error('Update journal changed.');
+   if(!sameRevision(journal,current))throw Error('Update journal changed.');
    requireTrue(await adapter.verifyBackup(journal),'Verified recovery backup required.');
    requireTrue(await adapter.verifyReleases(journal),'Release identity or compatibility mismatch.');
    await check();
@@ -29,8 +30,8 @@ export async function coordinateInstalledUpdate(adapter,{confirmation,recover=fa
    const next=Object.freeze({...journal,phase});
    requireTrue(await adapter.appendJournal(journal,next),'Durable journal advancement failed.');
    const persisted=await adapter.readJournal();
-   if(!same(next,persisted)||persisted.phase!==phase)throw Error('Durable journal verification failed.');
-   journal=next;await check();
+   if(!same(next,persisted)||persisted.phase!==phase||(journal.revision!==undefined&&(!digest(persisted.revision)||persisted.revision===journal.revision)))throw Error('Durable journal verification failed.');
+   journal=Object.freeze({...persisted});await check();
   };
   const selected=async()=>{await check();const value=await adapter.selectedDigest();if(![journal.previous,journal.candidate].includes(value))throw Error('Unknown active release.');return value;};
   const stop=async()=>{await check();requireTrue(await adapter.stopAndVerify(),'Application shutdown unconfirmed.');await check();};
