@@ -99,3 +99,7 @@ The isolated Mint restore worker has a separate installed-final mode. It verifie
 Windows isolated rehearsal now supports the same installed-final receipt contract, with exact previous and candidate executable checks, immutable dependency image identities, local Docker-only execution, and an exclusive flushed native result. The existing restore and rollback compatibility checks are preserved. The native final mode is not yet an activation entry point.
 
 The shared final compatibility host now invokes the platform-specific rehearsal under the protected coordinator scope, binds the exact stopped backup and both release identities, independently compares restored core row counts to the stopped backup fingerprints, and retains a flushed verification receipt. Windows still requires trusted pinned Linux dependency images for both versions. Full host entry-point wiring and installed acceptance remain pending. No live restore is authorized.
+
+## Native entry composition
+
+The internal entry composes lifecycle, registered database configuration, signed release descriptors and final compatibility host under a single native mutex. The read-only review rejects retained incidents and missing compatibility prerequisites before a new hold is created. Public activation remains disconnected. Windows automatic dependency-image provisioning, permanent runtime readiness, Mint candidate runtime links and installed acceptance remain required. Configuration identity rather than a second database connection is checked inside the table-fenced backup.

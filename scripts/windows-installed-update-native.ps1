@@ -70,6 +70,14 @@ try {
     switch -CaseSensitive ($request.action) {
       'assert-mutex' {$result=[ordered]@{locked=$true}}
       'assert-stopped' {$result=[ordered]@{stopped=(Assert-NativeStopped)}}
+      'assert-service' {
+        foreach ($file in @('start-local.ps1','resolve-installed-operational-release.mjs')) {Assert-ArsAdapterPlainPath (Join-Path $PSScriptRoot $file)}
+        $source=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'start-local.ps1') -Raw
+        foreach ($marker in @('installed-update-pending.json','installed-selected-release.json','resolve-installed-operational-release.mjs')) {
+          if (-not $source.Contains($marker)) {throw 'Stable launcher upgrade required.'}
+        }
+        $result=[ordered]@{verified=$true}
+      }
       'release-review' {
         . (Join-Path $PSScriptRoot 'windows-installed-release-review.ps1')
         $result=Get-ArsInstalledReleaseReview $request.project $request.version $request.role $state

@@ -64,6 +64,7 @@ export async function createInstalledDatabaseHost({loc,native,Client,parseEnv}={
  }
  return Object.freeze({
   expected,createClient,
+  async assertConfiguration(){await unchanged();return true;},
   async verifyDatabase(){
    if(await native.assertMutex()!==true)throw Error('Native database observation requires the update mutex.');
    await unchanged();

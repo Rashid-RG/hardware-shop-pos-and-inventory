@@ -1,0 +1,56 @@
+// Compose the installed coordinator while retaining ONE native mutex.
+import {installedStartupLocations} from './installed-startup-evidence.mjs';
+import {createInstalledDatabaseHost} from './installed-database-host.mjs';
+import {createInstalledReleaseHost} from './installed-release-host.mjs';
+import {createFinalCompatibilityHost} from './installed-final-compatibility.mjs';
+import {orchestrateInstalledUpdate} from './installed-update-orchestrator.mjs';
+import {assertFreshCoordinatorPreflight,resolveCurrentInstalledRelease,validateCompatibilityPrerequisites} from './installed-coordinator-preflight.mjs';
+import {createWindowsNativeHost} from './windows-installed-native-host.mjs';
+import {createMintNativeHost} from './mint-installed-native-host.mjs';
+import {realpath} from 'node:fs/promises';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import pg from 'pg';
+import dotenv from 'dotenv';
+export async function runNativeCoordinator({candidateVersion,confirmation,reviewOnly=true,mintFds,windowsImages,onProgress=()=>{}}={}){
+ if(!/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/.test(candidateVersion||'')||typeof reviewOnly!=='boolean'||typeof onProgress!=='function'||(!reviewOnly&&confirmation!=='INSTALL VERIFIED UPDATE'))throw Error('Explicit managed candidate and approval required.');
+ const loc=installedStartupLocations(),toolProject=await realpath(fileURLToPath(new URL('../',import.meta.url)));
+ const native=process.platform==='win32'?createWindowsNativeHost({loc,toolProject}):createMintNativeHost({loc,toolProject,fds:mintFds});
+ return native.withMutex(async()=>{
+  const progress=stage=>onProgress(Object.freeze({schema:1,stage}));
+  await progress('checking-prerequisites');await assertFreshCoordinatorPreflight(loc);
+  const current=await resolveCurrentInstalledRelease(loc,toolProject,native.assertMutex);
+  if(await native.assertNativeService()!==true)throw Error('Installed service or launcher verification failed.');
+  const database=await createInstalledDatabaseHost({loc,native,Client:pg.Client,parseEnv:dotenv.parse});
+  if(await database.verifyDatabase()!==true)throw Error('Installed database identity unverified.');
+  await progress('checking-release-pair');
+  const releaseHost=createInstalledReleaseHost({loc,native,previousProject:current.project,previousVersion:current.version,candidateVersion});
+  const {previous,candidate}=await releaseHost.resolvePair();
+  validateCompatibilityPrerequisites(loc.platform,windowsImages);
+  // No second database connection is opened inside the table-fenced backup.
+  const assertInstallation=async()=>await native.assertMutex()===true&&await database.assertConfiguration()===true;
+  const verifyFinalCompatibility=createFinalCompatibilityHost({loc,toolProject,native,releaseHost,mintFds,windowsImages});
+  const host=Object.freeze({...native,...database,...releaseHost,assertInstallation,verifyFinalCompatibility,
+   async withMutex(work){if(await native.assertMutex()!==true)throw Error('Native mutex lost.');return work();}
+  });
+  if(reviewOnly){
+   await progress('preflight-reviewed');
+   return {schema:1,kind:'installed-coordinator-preflight',previous,candidate,preflightPassed:true,activationAllowed:false,operationalReady:false};
+  }
+  // Internal integration only. Do not connect public activation until the
+  // native prerequisites and actual installed acceptance have passed.
+  const old=process.env.ARS_RUNTIME_ROOT;
+  if(loc.platform==='win32'&&old!==undefined&&old.toLowerCase()!==loc.runtime.toLowerCase())throw Error('Unrecognized runtime override.');
+  try{
+   if(loc.platform==='win32')process.env.ARS_RUNTIME_ROOT=loc.runtime;
+   return await orchestrateInstalledUpdate({loc,host,previous,candidate,expected:database.expected,confirmation,onProgress});
+  }finally{if(old===undefined)delete process.env.ARS_RUNTIME_ROOT;else process.env.ARS_RUNTIME_ROOT=old;}
+ });
+}
+// Public CLI is intentionally read-only.
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+ try{
+  if(process.argv.length!==4||process.argv[2]!=='--review')throw Error('Only installed coordinator review is enabled.');
+  const result=await runNativeCoordinator({candidateVersion:process.argv[3],reviewOnly:true,mintFds:process.platform==='linux'?[3,4]:undefined});
+  console.log(JSON.stringify(result));
+ }catch{console.error('Installed coordinator review blocked. No activation authorized.');process.exitCode=1;}
+}

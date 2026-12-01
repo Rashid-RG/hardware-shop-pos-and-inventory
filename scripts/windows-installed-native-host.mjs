@@ -78,6 +78,7 @@ export function createWindowsNativeHost({loc,toolProject}={}){
    return (await call('shutdown',{updateId:intent.id,previous:intent.previous,candidate:intent.candidate,project:previous.project,version:previous.version,recover},300000)).stopped===true;
   },
   async assertStopped(){return (await call('assert-stopped')).stopped===true;},
+  async assertNativeService(){return (await call('assert-service')).verified===true;},
   async observeNativeDatabase(){return call('database-identity',{},60000);},
   async reviewNativeRelease(project,version,role){return call('release-review',{project,version,role},300000);},
   async restartAndVerify(release){
