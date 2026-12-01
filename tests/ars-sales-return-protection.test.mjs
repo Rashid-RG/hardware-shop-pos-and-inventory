@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {assertNoPriorPartialSalesReturn,assertNoPendingCustomerChequesForPartialReturn} from '../backend/salesReturnProtection.ts';
 const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
 const mock=(rowCount)=>({query:async(sql,args)=>{assert.deepEqual(args,['shop-1','ref-1']);assert.match(sql,/shop_id=\$1/);return {rowCount};}});
-test('full refund and new cheque fail closed after a partial return',async()=>{
+test('full refund fails closed after a partial return',async()=>{
  await assert.rejects(assertNoPriorPartialSalesReturn(mock(1),'shop-1','ref-1'),/partial sales return/);
  await assertNoPriorPartialSalesReturn(mock(0),'shop-1','ref-1');
 });
@@ -21,6 +21,8 @@ test('transaction guards precede stock or cheque writes',()=>{
  assert.ok(full.indexOf('await assertNoPriorPartialSalesReturn')<full.indexOf('const itemsRes'));
  assert.ok(partial.indexOf('await reconcileReturnReceivable')<partial.indexOf('await assertNoPendingCustomerChequesForPartialReturn'));
  assert.ok(partial.indexOf('await assertNoPendingCustomerChequesForPartialReturn')<partial.indexOf('await postJournal'));
- assert.ok(cheque.indexOf('FOR UPDATE')<cheque.indexOf('await assertNoPriorPartialSalesReturn'));
- assert.ok(cheque.indexOf('await assertNoPriorPartialSalesReturn')<cheque.indexOf('INSERT INTO ars_customer_cheques'));
+ assert.ok(cheque.indexOf('FOR UPDATE')<cheque.indexOf('await readInvoiceReturnReduction'));
+ assert.ok(cheque.indexOf('await readInvoiceReturnReduction')<cheque.indexOf('INSERT INTO ars_customer_cheques'));
+ assert.match(cheque,/invoiceReceivableCents\(/);
+ assert.match(cheque,/invoiceRemainingCents===undefined\|\|Math\.round\(Number\(pending\.rows\[0\]\.invoice_total\)\*100\)\+Math\.round\(amount\*100\)>invoiceRemainingCents/);
 });

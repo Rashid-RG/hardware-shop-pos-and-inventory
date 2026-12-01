@@ -1,4 +1,4 @@
-import {assertNoPriorPartialSalesReturn} from './salesReturnProtection';
+import {readInvoiceReturnReduction,invoiceReceivableCents} from './returnAwareReceivables';
 import { postFinancialJournal } from './financialJournalPosting';
 import { initLandedCostTables } from './landedCost';
 import { initImportExpenseReconciliation } from './importExpenseReconciliation';
@@ -388,13 +388,15 @@ export async function registerCustomerChequeInTransaction(client:PoolClient,inpu
       if(p.shop_id!==shopId||p.customer_id!==customerId||(p.invoice_id||null)!==(invoiceId||null)||(p.historical_bill_id||null)!==(historicalBillId||null)||p.cheque_number!==chequeNumber||p.issuing_bank!==issuingBank||p.drawer_name!==drawerName||Number(p.amount)!==amount||p.received_day!==receivedDate||p.due_day!==dueDate||p.recorded_by!==recordedBy||(p.note||null)!==note)throw Error('Cheque request identifier already used for different details.');
       return {id,replayed:true};
     }
+    let invoiceRemainingCents:number|undefined;
     if(invoiceId){
       const invoice=await client.query("SELECT total FROM sales_transactions WHERE id=$1 AND shop_id=$2 AND customer_id=$3 AND payment_method='Credit Account' AND status='Completed' FOR UPDATE",[invoiceId,shopId,customerId]);
       if(!invoice.rowCount)throw Error('Select a valid customer credit invoice.');
-      // Existing cheque allocation uses original totals, not partial-return reductions.
-      await assertNoPriorPartialSalesReturn(client,shopId,invoiceId);
-      const paid=await client.query('SELECT COALESCE(SUM(amount),0) AS paid FROM customer_credit_payments WHERE shop_id=$1 AND invoice_id=$2',[shopId,invoiceId]);
-      if(Math.round(amount*100)>Math.round(Number(invoice.rows[0].total)*100)-Math.round(Number(paid.rows[0].paid)*100))throw Error('Cheque exceeds invoice outstanding balance.');
+      const returned=await readInvoiceReturnReduction(client,shopId,customerId,invoiceId,receivedDate);
+      const paid=await client.query('SELECT COALESCE(SUM(amount),0) AS paid FROM customer_credit_payments WHERE shop_id=$1 AND invoice_id=$2 AND customer_id=$3',[shopId,invoiceId,customerId]);
+      if((await client.query('SELECT 1 FROM customer_credit_payments WHERE shop_id=$1 AND invoice_id=$2 AND customer_id<>$3 LIMIT 1',[shopId,invoiceId,customerId])).rowCount)throw Error('Invoice receivable requires reconciliation.');
+      invoiceRemainingCents=invoiceReceivableCents(Math.round(Number(invoice.rows[0].total)*100),Math.round(Number(paid.rows[0].paid)*100),returned);
+      if(Math.round(amount*100)>invoiceRemainingCents)throw Error('Cheque exceeds invoice outstanding balance.');
     }
     if(historicalBillId){
       const a=(await client.query('SELECT opening_amount FROM ars_historical_receivable_activations WHERE shop_id=$1 AND id=$2 AND customer_id=$3 FOR UPDATE',[shopId,historicalBillId,customerId])).rows[0];
@@ -404,11 +406,15 @@ export async function registerCustomerChequeInTransaction(client:PoolClient,inpu
     }
     const customer=await client.query('SELECT credit_balance FROM customers WHERE shop_id=$1 AND id=$2 FOR UPDATE',[shopId,customerId]);
     if(!customer.rowCount||Math.round(amount*100)>Math.round(Number(customer.rows[0].credit_balance)*100))throw Error('Cheque exceeds customer outstanding balance or customer is unavailable.');
+    if(!historicalBillId){
+      const hasReturns=(await client.query('SELECT 1 FROM ars_gl_sales_returns WHERE shop_id=$1 AND customer_id=$2 LIMIT 1',[shopId,customerId])).rowCount;
+      if(hasReturns&&!invoiceId)throw Error('Select an invoice for this customer cheque.');
+      if(hasReturns&&(await client.query('SELECT 1 FROM customer_credit_payments p WHERE p.shop_id=$1 AND p.customer_id=$2 AND p.invoice_id IS NULL AND NOT EXISTS(SELECT 1 FROM ars_historical_receivable_payments h WHERE h.shop_id=p.shop_id AND h.payment_id=p.id) LIMIT 1',[shopId,customerId])).rowCount)throw Error('Historical unallocated collections require reconciliation before cheque registration.');
+    }
     const pending=await client.query("SELECT COALESCE(SUM(amount),0) AS total, COALESCE(SUM(amount) FILTER (WHERE invoice_id=$3),0) AS invoice_total FROM ars_customer_cheques WHERE shop_id=$1 AND customer_id=$2 AND status IN ('Received','Deposited')",[shopId,customerId,invoiceId||null]);
     if(Math.round((Number(pending.rows[0].total)+amount)*100)>Math.round(Number(customer.rows[0].credit_balance)*100))throw Error('Pending cheques plus this cheque exceed customer outstanding balance.');
     if(invoiceId){
-      const remaining=await client.query("SELECT s.total-COALESCE((SELECT SUM(p.amount) FROM customer_credit_payments p WHERE p.shop_id=s.shop_id AND p.invoice_id=s.id),0) AS balance FROM sales_transactions s WHERE s.id=$1 AND s.shop_id=$2",[invoiceId,shopId]);
-      if(Math.round((Number(pending.rows[0].invoice_total)+amount)*100)>Math.round(Number(remaining.rows[0].balance)*100))throw Error('Pending cheques plus this cheque exceed invoice outstanding balance.');
+      if(invoiceRemainingCents===undefined||Math.round(Number(pending.rows[0].invoice_total)*100)+Math.round(amount*100)>invoiceRemainingCents)throw Error('Pending cheques plus this cheque exceed invoice outstanding balance.');
     }
     const duplicate=await client.query("SELECT 1 FROM ars_customer_cheques WHERE shop_id=$1 AND customer_id=$2 AND lower(issuing_bank)=lower($3) AND lower(cheque_number)=lower($4) AND status NOT IN ('Cancelled','Returned','Bounced')",[shopId,customerId,issuingBank,chequeNumber]);
     if(duplicate.rowCount)throw Error('Cheque already registered for this customer.');
@@ -418,9 +424,16 @@ export async function registerCustomerChequeInTransaction(client:PoolClient,inpu
     return {id,replayed:false};
 }
 export async function listCustomerCheques(db:Pool|PoolClient,shopId:string){
-  const result=await db.query(`SELECT c.id,c.customer_id AS "customerId",u.name AS "customerName",c.invoice_id AS "invoiceId",c.historical_bill_id AS "historicalBillId",d.bill_number AS "historicalBillNumber",c.cheque_number AS "chequeNumber",c.issuing_bank AS "issuingBank",c.drawer_name AS "drawerName",c.amount,c.received_date::text AS "receivedDate",c.due_date::text AS "dueDate",c.status,c.deposit_account_id AS "depositAccountId",c.note
-    FROM ars_customer_cheques c LEFT JOIN customers u ON u.id=c.customer_id AND u.shop_id=c.shop_id LEFT JOIN ars_historical_receivable_drafts d ON d.shop_id=c.shop_id AND d.id=c.historical_bill_id WHERE c.shop_id=$1 ORDER BY c.due_date,c.id`,[shopId]);
-  return result.rows.map(r=>({...r,amount:Number(r.amount)}));
+  const result=await db.query(`SELECT c.id,c.customer_id AS "customerId",u.name AS "customerName",c.invoice_id AS "invoiceId",c.historical_bill_id AS "historicalBillId",d.bill_number AS "historicalBillNumber",c.cheque_number AS "chequeNumber",c.issuing_bank AS "issuingBank",c.drawer_name AS "drawerName",c.amount,c.received_date::text AS "receivedDate",c.due_date::text AS "dueDate",c.status,c.deposit_account_id AS "depositAccountId",c.note,
+    CASE WHEN f.n=0 THEN 0 WHEN c.status='Cleared' AND f.n=1 AND f.amount=c.amount AND f.account_matches AND p.id IS NOT NULL AND p.payment_method='Cheque' AND p.amount=c.amount AND p.customer_id=c.customer_id AND p.invoice_id IS NOT DISTINCT FROM c.invoice_id AND s.status='Refunded' THEN f.amount ELSE NULL END AS "refundedAmount",
+    CASE WHEN f.n=1 THEN f.day ELSE NULL END AS "refundDate",
+    CASE WHEN f.n>0 AND NOT COALESCE(c.status='Cleared' AND f.n=1 AND f.amount=c.amount AND f.account_matches AND p.id IS NOT NULL AND p.payment_method='Cheque' AND p.amount=c.amount AND p.customer_id=c.customer_id AND p.invoice_id IS NOT DISTINCT FROM c.invoice_id AND s.status='Refunded',false) THEN true WHEN c.status='Cleared' AND s.status='Refunded' AND f.n=0 THEN true ELSE false END AS "refundReviewRequired"
+    FROM ars_customer_cheques c LEFT JOIN customers u ON u.id=c.customer_id AND u.shop_id=c.shop_id LEFT JOIN ars_historical_receivable_drafts d ON d.shop_id=c.shop_id AND d.id=c.historical_bill_id
+    LEFT JOIN customer_credit_payments p ON p.shop_id=c.shop_id AND p.id=c.payment_id
+    LEFT JOIN sales_transactions s ON s.shop_id=c.shop_id AND s.id=c.invoice_id
+    LEFT JOIN LATERAL(SELECT count(*) AS n,COALESCE(-SUM(m.amount),0) AS amount,MAX(m.effective_date)::text AS day,bool_and(m.account_id=c.deposit_account_id AND m.amount<0) AS account_matches FROM ars_financial_movements m WHERE m.shop_id=c.shop_id AND m.source_id=c.payment_id AND m.movement_kind='Invoice Refund')f ON true
+    WHERE c.shop_id=$1 ORDER BY c.due_date,c.id`,[shopId]);
+  return result.rows.map(r=>({...r,amount:Number(r.amount),refundedAmount:r.refundedAmount===null?null:Number(r.refundedAmount)}));
 }
 
 type PreClearanceStatus='Deposited'|'Bounced'|'Cancelled'|'Returned';

@@ -1,10 +1,10 @@
 import type {PoolClient} from 'pg';
 
-/** Caller holds the original invoice row lock. Full reversals and legacy cheque
- * allocation cannot safely operate on already partially returned invoices. */
+/** Caller holds the original invoice row lock. Full reversals cannot safely
+ * restore all original stock after a partial return. */
 export async function assertNoPriorPartialSalesReturn(client:PoolClient,shopId:string,invoiceId:string){
  const result=await client.query('SELECT 1 FROM ars_gl_sales_returns WHERE shop_id=$1 AND invoice_id=$2 LIMIT 1',[shopId,invoiceId]);
- if(result.rowCount)throw Error('Invoice has a partial sales return. Reconcile remaining stock and receivables before a full refund or new cheque.');
+ if(result.rowCount)throw Error('Invoice has a partial sales return. Reconcile remaining stock and receivables before a full refund.');
 }
 
 /** Caller holds the customer row lock. Pending cheques reserve customer debt;
