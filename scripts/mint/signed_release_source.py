@@ -52,7 +52,7 @@ def verify_signed_source(staged, expected_sha256):
             raise ValueError("Signed release lacks package.json.")
 
     generated = {"dist", "node_modules"}
-    evidence = {ARCHIVE_NAME, ".ars-release-manifest.json", ".ars-release-manifest.sig"}
+    evidence = {ARCHIVE_NAME, ".ars-release-manifest.json", ".ars-release-manifest.sig", ".ars-prepared-fingerprint.json"}
     runtime = {".env.local", "uploads", "backups"}
     for directory, dirs, files in os.walk(staged, followlinks=False):
         folder = Path(directory)

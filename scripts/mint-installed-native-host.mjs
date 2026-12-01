@@ -36,6 +36,7 @@ export function createMintNativeHost({loc,toolProject,fds}={}){
   async assertMutex(){return entered&&await verifyLocks();},
   async assertNativeService(){return (await run(['assert-service'])).verified===true;},
   async observeNativeDatabase(){return run(['database-identity'],60000);},
+  async reviewNativeRelease(project,version,role){return run(['release-review','--project',project,'--version',version,'--role',role],300000);},
   async ensureMaintenanceShutdown({intent,previous,recover}){
    if(!entered||!idOk(intent?.id)||!hex(intent.previous)||!hex(intent.candidate)||previous?.digest!==intent.previous)throw Error('Bound native shutdown required.');
    return (await run(['shutdown','--id',intent.id,'--previous',intent.previous,'--candidate',intent.candidate,'--project',previous.project,...(recover?['--recover']:[])])).stopped===true;

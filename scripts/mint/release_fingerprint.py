@@ -5,7 +5,7 @@ from pathlib import Path
 import stat
 import json
 
-def fingerprint(root, runtime=None):
+def fingerprint(root, runtime=None, *, exclude_preparation_receipt=False):
     root=Path(root).resolve(strict=True)
     h=hashlib.sha256()
     for directory,dirs,files in os.walk(root,followlinks=False):
@@ -14,6 +14,10 @@ def fingerprint(root, runtime=None):
         for name in sorted(dirs+files):
             p=Path(directory)/name
             rel=p.relative_to(root).as_posix()
+            if exclude_preparation_receipt and rel == '.ars-prepared-fingerprint.json':
+                if not stat.S_ISREG(p.lstat().st_mode):
+                    raise ValueError('Invalid prepared fingerprint record.')
+                continue
             if runtime is not None and rel in (".env.local","uploads","backups"):
                 target=Path(runtime)/rel
                 if not p.is_symlink() or target.is_symlink() or p.resolve(strict=True)!=target.resolve(strict=True):

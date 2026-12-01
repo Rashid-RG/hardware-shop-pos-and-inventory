@@ -70,6 +70,10 @@ try {
     switch -CaseSensitive ($request.action) {
       'assert-mutex' {$result=[ordered]@{locked=$true}}
       'assert-stopped' {$result=[ordered]@{stopped=(Assert-NativeStopped)}}
+      'release-review' {
+        . (Join-Path $PSScriptRoot 'windows-installed-release-review.ps1')
+        $result=Get-ArsInstalledReleaseReview $request.project $request.version $request.role $state
+      }
       'database-identity' {
         $oldRuntime=$env:ARS_RUNTIME_ROOT
         try {

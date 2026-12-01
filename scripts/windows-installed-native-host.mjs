@@ -79,6 +79,7 @@ export function createWindowsNativeHost({loc,toolProject}={}){
   },
   async assertStopped(){return (await call('assert-stopped')).stopped===true;},
   async observeNativeDatabase(){return call('database-identity',{},60000);},
+  async reviewNativeRelease(project,version,role){return call('release-review',{project,version,role},300000);},
   async restartAndVerify(release){
    if(!hex(release?.digest)||!hex(release.serverDigest)||!versionOk(release.version)||!isAbsolute(release.project))throw Error('Bound Windows restart required.');
    return call('restart',{project:release.project,version:release.version,digest:release.digest,serverDigest:release.serverDigest},360000);

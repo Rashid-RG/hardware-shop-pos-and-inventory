@@ -107,19 +107,23 @@ def restart(project,version):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action",choices=("assert-mutex","assert-stopped","shutdown","restart","assert-service","database-identity"))
+    parser.add_argument("action",choices=("assert-mutex","assert-stopped","shutdown","restart","assert-service","database-identity","release-review"))
     parser.add_argument("--id")
     parser.add_argument("--previous")
     parser.add_argument("--candidate")
     parser.add_argument("--project")
     parser.add_argument("--version")
     parser.add_argument("--recover",action="store_true")
+    parser.add_argument("--role",choices=("previous","candidate"))
     args=parser.parse_args()
     if os.geteuid()==0 or STATE.resolve(strict=True)!=STATE:
         raise ValueError("Installed desktop user required.")
     fds=tuple(int(v) for v in os.environ.get("ARS_MINT_LOCK_FDS","").split(","))
     verify_inherited_locks(STATE,fds)
     if args.action=="assert-mutex": result={"locked":True}
+    elif args.action=="release-review":
+        from installed_release_review import review
+        result=review(STATE,args.project,args.role,args.version)
     elif args.action=="database-identity":
         # Registration's observation routine is read-only and compares the
         # host TCP connection with the actual local Docker volume.

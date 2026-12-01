@@ -13,6 +13,8 @@ import sys
 import tarfile
 import tempfile
 from signed_release_source import ARCHIVE_NAME, MAX_BYTES, extract_verified, verify_signed_source
+from release_fingerprint import fingerprint
+from switch_journal import sync_dir
 
 STATE = Path.home() / ".local" / "share" / "ars-hardware"
 TRUST = STATE / "release-signing-public.pem"
@@ -77,7 +79,17 @@ def stage(manifest, signature, archive):
             shutil.copyfile(work/"manifest.sig", source/".ars-release-manifest.sig")
             (work/"release.tar.gz").rename(source/ARCHIVE_NAME)
             verify_signed_source(source, data["sha256"])
+            # The generated build is not itself publisher-signed. Retain its
+            # locally observed exact fingerprint before publishing the staged tree.
+            receipt=source/".ars-prepared-fingerprint.json"
+            record={"schema":1,"kind":"mint-prepared-build","version":version,"archiveDigest":data["sha256"],"digest":fingerprint(source,exclude_preparation_receipt=True),"serverDigest":digest(source/"dist/server.cjs"),"activationAllowed":False}
+            with receipt.open("x") as stream:
+                json.dump(record,stream,sort_keys=True)
+                stream.flush()
+                os.fsync(stream.fileno())
+            sync_dir(source)
             source.rename(target)
+            sync_dir(STAGING)
             print("Verified staged release:", target)
             print("Active installation and database were not changed.")
 
