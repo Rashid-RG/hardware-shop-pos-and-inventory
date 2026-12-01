@@ -229,6 +229,29 @@ test('real PostgreSQL checkout commits exact variant, credit and invoice atomica
     for(const index of [0,1])await transitionCustomerCheque(pool,{shopId,chequeId:'checkout-cheque-'+multi.id+'-'+index,eventId:'ci-cancel-'+multi.id+'-'+index,nextStatus:'Cancelled',effectiveDate:businessDate,recordedBy:'CI Manager',note:'CI cancellation before refund'});
     await refundTransaction(multi.id,shopId,'CI cancelled cheques return','CI Manager','Store Manager');
     assert.equal(Number((await pool.query('SELECT credit_balance FROM customers WHERE id=$1',[chequeCustomer])).rows[0].credit_balance),0);
+    // Internal mixed checkout: full sale debt, immediate linked payments and pending cheque.
+    const mixedCustomer='ci-mixed-customer-'+suffix;
+    await pool.query("INSERT INTO customers(id,shop_id,name,loyalty_balance,purchase_count,credit_limit,credit_balance) VALUES($1,$2,'CI Mixed Customer',0,0,150,0)",[mixedCustomer,shopId]);
+    const mixedCash='ci-mixed-cash-'+suffix,mixedBank='ci-mixed-bank-'+suffix;
+    await pool.query("INSERT INTO ars_financial_accounts(id,shop_id,name,kind,created_by) VALUES($1,$3,$1,'Office Cash','CI'),($2,$3,$2,'Bank','CI')",[mixedCash,mixedBank,shopId]);
+    const mixed={...tx(2,'ci-mixed-'+suffix),customerId:mixedCustomer,customerName:'CI Mixed Customer'};
+    const immediate=[{method:'Cash',accountId:mixedCash,amount:30},{method:'Bank Transfer',accountId:mixedBank,amount:40}];
+    const pending=[{...chequeRows[0],chequeNumber:'mixed-'+suffix,amount:100}];
+    const mixRequest={actor:'CI Manager',fingerprint:'ci-mixed-'+suffix};
+    const mixedPost=(invoice,payments,cheques,request=mixRequest)=>checkoutTransaction(invoice,'Store Manager','CI Shop',undefined,undefined,request,undefined,undefined,cheques,payments);
+    await assert.rejects(()=>mixedPost(mixed,[...immediate.slice(0,1),{...immediate[1],accountId:'missing-account'}],pending),/active matching mixed payment account/);
+    assert.equal((await pool.query('SELECT id FROM sales_transactions WHERE id=$1',[mixed.id])).rowCount,0);
+    assert.equal((await pool.query('SELECT id FROM customer_credit_payments WHERE invoice_id=$1',[mixed.id])).rowCount,0);
+    assert.equal(Number((await pool.query('SELECT credit_balance FROM customers WHERE id=$1',[mixedCustomer])).rows[0].credit_balance),0);
+    const mixedResult=await Promise.all([mixedPost(mixed,immediate,pending),mixedPost(mixed,immediate,pending)]);
+    assert.deepEqual(mixedResult.map(r=>r.replayed).sort(),[false,true]);
+    assert.equal(Number((await pool.query('SELECT credit_balance FROM customers WHERE id=$1',[mixedCustomer])).rows[0].credit_balance),130);
+    assert.equal((await pool.query('SELECT payment_status FROM sales_transactions WHERE id=$1',[mixed.id])).rows[0].payment_status,'PARTIALLY PAID');
+    assert.deepEqual((await pool.query("SELECT payment_method,amount::text FROM customer_credit_payments WHERE invoice_id=$1 ORDER BY payment_method",[mixed.id])).rows,[{payment_method:'Bank Transfer',amount:'40.00'},{payment_method:'Cash',amount:'30.00'}]);
+    assert.equal(Number((await pool.query("SELECT sum(m.amount) AS total FROM ars_financial_movements m JOIN customer_credit_payments p ON p.shop_id=m.shop_id AND p.id=m.source_id WHERE p.invoice_id=$1",[mixed.id])).rows[0].total),70);
+    assert.equal(Number((await pool.query("SELECT sum(amount) AS total FROM ars_customer_cheques WHERE invoice_id=$1 AND status='Received'",[mixed.id])).rows[0].total),100);
+    await assert.rejects(()=>refundTransaction(mixed.id,shopId,'CI mixed payment return','CI Manager','Store Manager'),/Reconcile customer payments/);
+    // The committed mixed sale retains its two-unit stock deduction for the archive check.
     // Historical invoices and returned stock must survive archiving a SKU.
     await assert.rejects(
       () => archiveProduct(productId, 'other-shop', 'CI Manager', 'Super Admin'),
@@ -237,7 +260,7 @@ test('real PostgreSQL checkout commits exact variant, credit and invoice atomica
     await archiveProduct(productId, shopId, 'CI Manager', 'Super Admin');
     const archived = await pool.query('SELECT status, quantity FROM products WHERE id=$1', [productId]);
     assert.equal(archived.rows[0].status, 'Inactive');
-    assert.equal(Number(archived.rows[0].quantity), 10);
+    assert.equal(Number(archived.rows[0].quantity), 8);
     const preservedItems = await pool.query(
       'SELECT COUNT(*)::int AS count FROM sales_transaction_items WHERE transaction_id=$1', [first]
     );

@@ -14,6 +14,8 @@ import { initPositionRegisters } from './positionRegisters';
 import { initGeneralLedger } from './generalLedger';
 import { postInvoiceJournal } from './salesPosting';
 import {registerCustomerChequeInTransaction} from './financialAccounts';
+import {normalizeImmediateCheckoutPayments,planMixedCheckout,type ImmediateCheckoutPayment} from '../src/utils/mixedCheckout';
+import {recordImmediateCheckoutPayments} from './mixedCheckout';
 import {normalizeCheckoutCheque,normalizeCheckoutCheques,planChequeAllocation,type CheckoutCheque,type CheckoutChequeAllocation} from '../src/utils/checkoutCheque';
 import { baseQuantity, sellingTierRate } from '../src/utils/unitConversion';
 import { deductSharedSale, restoreSharedSale, type SharedSaleSnapshot } from './sharedStock';
@@ -1702,7 +1704,7 @@ export const updateStoreSettings = async (s: StoreSettings) => {
  * 5) Update Customer credit/loyalty balances.
  * 6) Write ActivityLogs.
  */
-export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: string, activeShopName: string, quotationId?: string, financialPayment?:{destinationAccountId:string;recordedBy:string;effectiveDate:string}, request?:{fingerprint:string;actor:string}, creditTerms?:{dueDate:string;evidence:string;recordedBy:string}, checkoutCheque?:CheckoutCheque, checkoutCheques?:CheckoutChequeAllocation[]) => {
+export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: string, activeShopName: string, quotationId?: string, financialPayment?:{destinationAccountId:string;recordedBy:string;effectiveDate:string}, request?:{fingerprint:string;actor:string}, creditTerms?:{dueDate:string;evidence:string;recordedBy:string}, checkoutCheque?:CheckoutCheque, checkoutCheques?:CheckoutChequeAllocation[], immediatePayments?:ImmediateCheckoutPayment[]) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -1717,6 +1719,15 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
     }
     if(checkoutCheque&&checkoutCheques)throw Error('Choose one checkout cheque format.');
     if((checkoutCheque||checkoutCheques)&&(!request||!['Super Admin','Store Manager'].includes(cashierRole)||financialPayment||quotationId||tx.paymentMethod!=='Credit Account'||tx.paymentStatus!=='CREDIT SALE'||!tx.shopId||!tx.customerId||tx.customerId==='cust-walkin'||!Number.isFinite(tx.total)||tx.total<=0))throw Error('Direct cheque requires a protected manager-authorized credit invoice.');
+    let mixedPlan:ReturnType<typeof planMixedCheckout>|undefined;
+    let normalizedImmediate:ImmediateCheckoutPayment[]|undefined;
+    if(immediatePayments!==undefined){
+      if(!request||!['Super Admin','Store Manager'].includes(cashierRole)||financialPayment||quotationId||checkoutCheque||tx.paymentMethod!=='Credit Account'||tx.paymentStatus!=='CREDIT SALE'||!tx.shopId||!tx.customerId||tx.customerId==='cust-walkin')throw Error('Protected manager-authorized mixed credit invoice required.');
+      const day=(await client.query("SELECT ($1::timestamptz AT TIME ZONE 'Asia/Colombo')::date::text AS day",[tx.date])).rows[0].day;
+      normalizedImmediate=normalizeImmediateCheckoutPayments(immediatePayments);
+      const rows=checkoutCheques?normalizeCheckoutCheques(checkoutCheques,day):[];
+      mixedPlan=planMixedCheckout(tx.total,normalizedImmediate,rows);
+    }
     if (quotationId) {
       // Hold the quote row lock through the sale commit to make conversion
       // exactly once even with simultaneous customer-service requests.
@@ -1923,8 +1934,13 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
         const creditLimit = Number(customer.credit_limit || 0);
 
         if (tx.paymentMethod === 'Credit Account') {
+          if(mixedPlan){
+            if(!Number.isFinite(currentCredit)||currentCredit<0||!Number.isFinite(creditLimit)||creditLimit<=0)throw Error('Verified positive credit limit and nonnegative balance required for mixed checkout.');
+            if((await client.query("SELECT 1 FROM customer_credit_payments p WHERE p.shop_id=$1 AND p.customer_id=$2 AND p.invoice_id IS NULL LIMIT 1",[tx.shopId,tx.customerId])).rowCount)throw Error('Historical unallocated collections require reconciliation before mixed checkout.');
+            if((await client.query("SELECT 1 FROM ars_customer_cheques WHERE shop_id=$1 AND customer_id=$2 AND status IN ('Received','Deposited') LIMIT 1",[tx.shopId,tx.customerId])).rowCount)throw Error('Resolve existing pending cheques before mixed checkout.');
+          }
           await enforceOverdueCreditPolicy(client,tx.shopId!,tx.customerId);
-          if (creditLimit > 0 && Math.round((currentCredit + tx.total) * 100) > Math.round(creditLimit * 100)) {
+          if (creditLimit > 0 && Math.round(currentCredit * 100) + (mixedPlan?mixedPlan.outstandingCents:Math.round(tx.total*100)) > Math.round(creditLimit * 100)) {
             throw new Error(`Credit limit exceeded. Outstanding: Rs.${currentCredit.toFixed(2)}, limit: Rs.${creditLimit.toFixed(2)}`);
           }
           await client.query(
@@ -1937,7 +1953,7 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
             [Math.floor(tx.total / 10), tx.customerId]
           );
         }
-      }
+      }else if(mixedPlan)throw Error('Customer not found for mixed checkout.');
     }
 
     if(creditTerms){
@@ -1948,10 +1964,16 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
       await client.query('INSERT INTO ars_invoice_due_dates(shop_id,invoice_id,due_date,evidence,recorded_by) VALUES($1,$2,$3,$4,$5)',[tx.shopId,tx.id,dueDate,evidence,recordedBy]);
     }
 
+    if(mixedPlan&&normalizedImmediate){
+      const receiptDay=(await client.query("SELECT ($1::timestamptz AT TIME ZONE 'Asia/Colombo')::date::text AS day",[tx.date])).rows[0].day;
+      // Journal the full original receivable before linked cash/bank collections.
+      await postInvoiceJournal(client,tx.shopId!,tx.id,request!.actor);
+      await recordImmediateCheckoutPayments(client,{shopId:tx.shopId!,invoiceId:tx.id,customerId:tx.customerId!,actor:request!.actor,day:receiptDay,payments:normalizedImmediate});
+    }
     if(checkoutCheque||checkoutCheques){
       const receiptDay=(await client.query("SELECT ($1::timestamptz AT TIME ZONE 'Asia/Colombo')::date::text AS day",[tx.date])).rows[0].day;
       const rows=checkoutCheques?normalizeCheckoutCheques(checkoutCheques,receiptDay):[{...normalizeCheckoutCheque(checkoutCheque,receiptDay),amount:tx.total}];
-      planChequeAllocation(tx.total,rows);
+      if(!mixedPlan)planChequeAllocation(tx.total,rows);
       for(const [index,details] of rows.entries()){
         const registration=await registerCustomerChequeInTransaction(client,{...details,id:'checkout-cheque-'+tx.id+(checkoutCheques?'-'+index:''),shopId:tx.shopId!,customerId:tx.customerId!,invoiceId:tx.id,receivedDate:receiptDay,recordedBy:request!.actor});
         if(registration.replayed)throw Error('Unexpected existing checkout cheque. Reconcile invoice.');
@@ -1994,7 +2016,7 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
       if(converted.rowCount!==1)throw new Error('Quotation was already converted.');
     }
     // Accounting is inactive by default. If a cutover is ever enabled, journal failures roll back the entire invoice.
-    if(tx.shopId)await postInvoiceJournal(client,tx.shopId,tx.id,request?.actor||financialPayment?.recordedBy||'');
+    if(tx.shopId&&!mixedPlan)await postInvoiceJournal(client,tx.shopId,tx.id,request?.actor||financialPayment?.recordedBy||'');
     if(request)await client.query('INSERT INTO ars_invoice_requests(id,shop_id,actor,fingerprint) VALUES($1,$2,$3,$4)',[tx.id,tx.shopId,request.actor,request.fingerprint]);
     await client.query('COMMIT');return {replayed:false};
   } catch (error) {
