@@ -29,3 +29,13 @@ test('save-only and save-print share guarded checkout and retain printing choice
  assert.match(pos,/paymentMethod !== 'Credit Account' && !await confirmation\.ask/);
  assert.doesNotMatch(pos,/window\.confirm\(/);
 });
+
+test('combined selling-unit picker uses explicit quantities, shared limits and native modal keyboard handling',()=>{
+ assert.match(pos,/setPickerQuantities\(initialSellingUnitQuantities\(product.sharedStockUnits,unit.id\)\)/);
+ assert.match(pos,/sharedUnitSelectionLimit\(pickerProduct.sharedStockUnits!,pickerProduct.quantity,pickerExisting,pickerQuantities,u.id\)/);
+ assert.match(pos,/<dialog ref=\{unitPickerDialog\}/);
+ assert.match(pos,/dialog.showModal\(\)/);
+ assert.match(pos,/onCancel=\{event=>\{event.preventDefault\(\);setUnitPickerProductId\(null\);\}\}/);
+ assert.match(pos,/onSubmit=\{event=>\{event.preventDefault\(\);if\(pickerPlan\)addSelectedUnits\(\);\}\}/);
+ assert.match(pos,/type="submit" disabled=\{!pickerPlan\|\|isSubmitting\|\|checkoutUncertain\}/);
+});

@@ -110,3 +110,24 @@ export function legacyTierIssues(config:SharedStockUnits,legacyUnitId:string,who
   if(dealer!==0&&(!unit||unit.dealerPrice!==dealer))issues.push('Preserve the existing dealer price on the selected current stock unit ('+dealer+').');
   return issues;
 }
+
+/** The per-unit limit includes the existing cart and all other selections in this dialog. */
+export function sharedUnitSelectionLimit(config:SharedStockUnits,stock:number,
+ existing:readonly {unitId:string;quantity:number}[],selected:Readonly<Record<string,string>>,unitId:string):number{
+ try{
+  validateSharedStock(config);
+  const find=(id:string)=>{const unit=config.units.find(u=>u.id===id);if(!unit)throw Error('Unknown selling unit.');return unit;};
+  const target=find(unitId);
+  const demands=existing.map(line=>({quantity:line.quantity,baseUnits:find(line.unitId).baseUnits}));
+  for(const unit of config.units){
+   if(unit.id===unitId)continue;
+   const raw=selected[unit.id]??'';
+   demands.push({quantity:raw.trim()===''?0:Number(raw),baseUnits:unit.baseUnits});
+  }
+  return availableSellingUnits(deductSharedStock(stock,demands),target.baseUnits);
+ }catch{return 0;}
+}
+/** Multiple units require an explicit quantity: a box-only sale must never include a default piece. */
+export function initialSellingUnitQuantities(config:SharedStockUnits,availableUnitId:string):Record<string,string>{
+ return config.units.length===1&&config.units[0].id===availableUnitId?{[availableUnitId]:'1'}:{};
+}

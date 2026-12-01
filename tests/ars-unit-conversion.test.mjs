@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validateSharedStock, baseQuantity, availableSellingUnits, deductSharedStock, restoreSharedStock, planSharedUnitAddition, openingSharedQuantity, sellingTierRate, legacyTierIssues } from '../src/utils/unitConversion.ts';
+import { validateSharedStock, baseQuantity, availableSellingUnits, deductSharedStock, restoreSharedStock, planSharedUnitAddition, openingSharedQuantity, sellingTierRate, legacyTierIssues, sharedUnitSelectionLimit, initialSellingUnitQuantities } from '../src/utils/unitConversion.ts';
 const config={baseUnit:'Piece',units:[{id:'piece',label:'Piece',baseUnits:1,sellingPrice:500},{id:'box',label:'Box',baseUnits:12,sellingPrice:5400}]};
 test('mixed packaging uses a single stock balance',()=>{
   validateSharedStock(config);
@@ -49,4 +49,20 @@ test('configured tiers are explicit, validated and preserve legacy unit prices',
  const plan=planSharedUnitAddition(priced,120,[],[{unitId:'box',quantity:'1',rate:'',tier:'wholesale'}],true);
  assert.equal(plan.total,5000);assert.equal(plan.remaining,108);
  assert.throws(()=>planSharedUnitAddition(priced,120,[],[{unitId:'box',quantity:'1',rate:'4900',tier:'dealer'}],true),/not both/);
+});
+
+test('combined picker starts without an accidental default piece and computes cross-unit limits',()=>{
+ assert.deepEqual(initialSellingUnitQuantities(config,'piece'),{});
+ assert.deepEqual(initialSellingUnitQuantities({...config,units:[config.units[0]]},'piece'),{piece:'1'});
+ const existing=[{unitId:'box',quantity:1},{unitId:'piece',quantity:2}];
+ const max=(selected,unitId)=>sharedUnitSelectionLimit(config,40,existing,selected,unitId);
+ assert.equal(max({box:'2'},'piece'),2);
+ assert.equal(max({piece:'3'},'box'),1);
+ assert.equal(max({piece:'26'},'box'),0);
+ assert.equal(max({piece:'-1'},'box'),0);
+ assert.equal(max({piece:'1.5'},'box'),0);
+ assert.equal(max({piece:'2',box:'99'},'box'),2);
+ const boxOnly=planSharedUnitAddition(config,40,existing,[{unitId:'box',quantity:'1',rate:''},{unitId:'piece',quantity:'',rate:''}],false);
+ assert.deepEqual(boxOnly.lines.map(x=>[x.unit.id,x.quantity]),[['box',1]]);
+ assert.equal(boxOnly.remaining,14);
 });

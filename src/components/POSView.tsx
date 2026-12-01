@@ -11,7 +11,7 @@ import { sanitizeImageSrc } from '../utils/sanitizeImageSrc';
 import { invoiceTotals, roundMoney } from '../utils/invoiceTotals';
 import {normalizeImmediateCheckoutPayments,planMixedCheckout,readCheckoutPaymentSummary,type ImmediateCheckoutPayment} from '../utils/mixedCheckout';
 import { checkoutChequeDraftError } from '../utils/checkoutCheque';
-import { planSharedUnitAddition, type SellingPriceTier } from '../utils/unitConversion';
+import { planSharedUnitAddition, sharedUnitSelectionLimit, initialSellingUnitQuantities, type SellingPriceTier } from '../utils/unitConversion';
 import React, { useState, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -185,6 +185,7 @@ export default function POSView({
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [selectedVariantByProduct, setSelectedVariantByProduct] = useState<Record<string, string>>({});
   const [unitPickerProductId, setUnitPickerProductId] = useState<string | null>(null);
+  const unitPickerDialog=React.useRef<HTMLDialogElement>(null);
   const [pickerQuantities, setPickerQuantities] = useState<Record<string,string>>({});
   const [pickerRates, setPickerRates] = useState<Record<string,string>>({});
   const [pickerTiers,setPickerTiers]=useState<Record<string,SellingPriceTier>>({});
@@ -657,11 +658,19 @@ export default function POSView({
     const unit = units.find(u=>u.baseUnits===1 && availableToAdd(product, undefined, cart, u.id)>0) || units.find(u=>availableToAdd(product, undefined, cart, u.id)>0);
     if (!unit) { notify.warning(product.name + ': no more stock available to add.'); return false; }
     setUnitPickerProductId(product.id);
-    setPickerQuantities({[unit.id]:'1'});
+    setPickerQuantities(initialSellingUnitQuantities(product.sharedStockUnits,unit.id));
     setPickerRates({});setPickerTiers({}); setPickerPriceReason('');
     return true;
   };
   const pickerProduct = products.find(p=>p.id===unitPickerProductId);
+  useEffect(()=>{
+    const dialog=unitPickerDialog.current;
+    if(!dialog)return;
+    const previousFocus=document.activeElement instanceof HTMLElement?document.activeElement:null;
+    dialog.showModal();
+    return ()=>{if(dialog.open)dialog.close();if(previousFocus?.isConnected)previousFocus.focus();};
+  },[pickerProduct?.id]);
+  const pickerExisting=cart.filter(line=>line.product.id===pickerProduct?.id).map(line=>({unitId:line.sellingUnitId||'',quantity:line.quantity}));
   const makePickerPlan = () => {
     if (!pickerProduct?.sharedStockUnits || pickerProduct.variants?.length) throw Error('Invalid shared selling-unit configuration.');
     const existing = cart.filter(line=>line.product.id===pickerProduct.id);
@@ -679,7 +688,7 @@ export default function POSView({
   let pickerError='';
   if(pickerProduct)try{pickerPlan=makePickerPlan();}catch(error){pickerError=error instanceof Error?error.message:String(error);}
   const addSelectedUnits = () => {
-    if(!pickerProduct)return;
+    if(!pickerProduct||isSubmitting||checkoutUncertain||checkoutLock.current)return;
     try {
       const plan=makePickerPlan();
       let next:CartItem[]=[...cart];
@@ -1966,15 +1975,15 @@ export default function POSView({
       </div>
 
       {pickerProduct?.sharedStockUnits && createPortal(
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-4">
-          <section role="dialog" aria-modal="true" aria-label="Choose selling units" className="flex w-full max-w-2xl max-h-[90dvh] flex-col overflow-hidden rounded-2xl bg-white shadow-xl">
+        <dialog ref={unitPickerDialog} aria-modal="true" aria-label="Choose selling units" onCancel={event=>{event.preventDefault();setUnitPickerProductId(null);}} className="m-auto w-[min(92vw,42rem)] max-h-[90dvh] overflow-hidden rounded-2xl bg-white p-0 shadow-xl backdrop:bg-slate-950/60">
+          <form noValidate onSubmit={event=>{event.preventDefault();if(pickerPlan)addSelectedUnits();}} className="flex max-h-[90dvh] flex-col overflow-hidden">
             <header className="shrink-0 flex items-start justify-between bg-[#182a45] p-4 text-white"><div><p className="text-xs font-semibold text-amber-300">ARS DISTRIBUTORS · SELLING UNITS</p><h3 className="mt-1 text-lg font-bold">{pickerProduct.name}</h3><p className="text-xs text-slate-300">{pickerProduct.sku} · Enter Box and Piece quantities together.</p></div><button type="button" aria-label="Close selling unit selection" onClick={()=>setUnitPickerProductId(null)}><X className="h-5 w-5"/></button></header>
             <div className="min-h-0 flex-1 overflow-y-auto space-y-3 p-4">
-              <div className="rounded-lg bg-slate-100 p-3 text-sm">Stock is shared across all selling units. Quantities already in the draft are reserved in this calculation.</div>
-              <div className="grid gap-2 sm:grid-cols-2">{pickerProduct.sharedStockUnits.units.map((u,index)=>{
-                const available=availableToAdd(pickerProduct,undefined,cart,u.id);
+              <div className="rounded-lg bg-slate-100 p-3 text-sm">Enter only the quantities needed. Box and Piece share one stock balance; limits update as you type.</div>
+              <div className="grid gap-2 sm:grid-cols-2">{[...pickerProduct.sharedStockUnits.units].sort((a,b)=>b.baseUnits-a.baseUnits).map((u,index)=>{
+                const available=sharedUnitSelectionLimit(pickerProduct.sharedStockUnits!,pickerProduct.quantity,pickerExisting,pickerQuantities,u.id);
                 return <div key={u.id} className="rounded-xl border border-slate-200 p-3 space-y-2">
-                  <div><strong>{u.label}</strong><p className="text-xs text-slate-600">{u.baseUnits} {pickerProduct.sharedStockUnits?.baseUnit} per unit · {available} available</p><p className="font-semibold">{formatMoney(u.sellingPrice)}</p></div>
+                  <div><strong>{u.label}</strong><p className="text-xs text-slate-600">{u.baseUnits} {pickerProduct.sharedStockUnits?.baseUnit} per unit · {available} available for this selection</p><p className="font-semibold">{formatMoney(u.sellingPrice)}</p></div>
                   <label className="block text-sm font-semibold">Quantity ({u.label})<input autoFocus={index===0} type="number" min="0" max={available} step="1" value={pickerQuantities[u.id] ?? ''} placeholder="0" onChange={e=>setPickerQuantities(old=>({...old,[u.id]:e.target.value}))} className="mt-1 w-full rounded-lg border p-2"/></label>
                   <div className="flex gap-1">{[1,2,5].filter(q=>q<=available).map(q=><button key={q} type="button" onClick={()=>setPickerQuantities(old=>({...old,[u.id]:String(q)}))} className="rounded border px-2 py-1 text-xs">{q}</button>)}<button type="button" onClick={()=>setPickerQuantities(old=>({...old,[u.id]:'0'}))} className="rounded border px-2 py-1 text-xs">Clear</button></div>
                   {isAdminSeller&&(u.wholesalePrice!==undefined||u.dealerPrice!==undefined)&&<label className="block text-xs font-semibold">Price tier<select value={pickerTiers[u.id]??'standard'} onChange={e=>{setPickerTiers(old=>({...old,[u.id]:e.target.value as SellingPriceTier}));setPickerRates(old=>({...old,[u.id]:''}));}} className="mt-1 w-full rounded-lg border p-2"><option value="standard">Standard · {formatMoney(u.sellingPrice)}</option>{u.wholesalePrice!==undefined&&<option value="wholesale">Wholesale · {formatMoney(u.wholesalePrice)}</option>}{u.dealerPrice!==undefined&&<option value="dealer">Dealer · {formatMoney(u.dealerPrice)}</option>}</select></label>}
@@ -1986,9 +1995,9 @@ export default function POSView({
               {pickerError&&<p role="alert" className="text-sm text-rose-700">{pickerError}</p>}
               {pickerPlan&&<div className="rounded-lg bg-slate-100 p-3 text-sm space-y-1"><p>Stock deduction: <strong>{pickerPlan.required} {pickerProduct.sharedStockUnits.baseUnit}</strong></p><p>Remaining after addition: <strong>{pickerPlan.remaining} {pickerProduct.sharedStockUnits.baseUnit}</strong></p></div>}
             </div>
-            <footer className="shrink-0 border-t p-3 bg-white space-y-2"><div className="flex justify-between font-semibold"><span>Line subtotal before discounts</span><strong>{formatMoney(pickerPlan?.total ?? 0)}</strong></div><button type="button" disabled={!pickerPlan} onClick={addSelectedUnits} className="w-full rounded-lg bg-amber-400 p-3 font-bold disabled:opacity-40">Add to invoice{pickerPlan?' · '+pickerPlan.lines.length+' unit line(s)':''}</button><p className="text-xs text-slate-500">Each selling unit is recorded on a separate invoice line.</p></footer>
-          </section>
-        </div>, document.body
+            <footer className="shrink-0 border-t p-3 bg-white space-y-2"><div className="flex justify-between font-semibold"><span>Line subtotal before discounts</span><strong>{formatMoney(pickerPlan?.total ?? 0)}</strong></div><button type="submit" disabled={!pickerPlan||isSubmitting||checkoutUncertain} className="w-full rounded-lg bg-amber-400 p-3 font-bold disabled:opacity-40">Add to invoice{pickerPlan?' · '+pickerPlan.lines.length+' unit line(s)':''}</button><p className="text-xs text-slate-500">Each selling unit is recorded on a separate invoice line. Enter to add · Esc to cancel.</p></footer>
+          </form>
+        </dialog>, document.body
       )}
 
       {priceLine && isAdminSeller && createPortal(
