@@ -36,7 +36,7 @@ export function classifyRecoveryPhase(phase,hasCold){
  if(terminal.has(phase))return hasCold?'restart-closure-review':'manual-review';
  return 'manual-review';
 }
-export async function inspectInstalledRecovery(loc,assertMutex){
+export async function inspectInstalledRecovery(loc,assertMutex,{includeBinding=false}={}){
  if(!loc||!['win32','linux'].includes(loc.platform)||typeof assertMutex!=='function')throw Error('Native recovery review required.');
  const check=async()=>{if(await assertMutex()!==true)throw Error('Native recovery mutex unavailable.');return true;};
  await check();for(const p of [loc.state,loc.control,loc.runtime])await directory(p);
@@ -96,5 +96,5 @@ export async function inspectInstalledRecovery(loc,assertMutex){
  }else if((await readdir(journalPath)).length)throw Error('Recovery journal appeared during review.');
  if(await exists(coldPath)!==hasCold)throw Error('Recovery restart evidence changed.');
  await check();
- return report(classifyRecoveryPhase(phase,hasCold),{id:h.id,phase,previousVersion:s.previous.version,candidateVersion:s.candidate.version,backupReceiptMatched:!!backup,fullBackupVerified:false,processExitVerified:false});
+ return report(classifyRecoveryPhase(phase,hasCold),{id:h.id,phase,previousVersion:s.previous.version,candidateVersion:s.candidate.version,backupReceiptMatched:!!backup,fullBackupVerified:false,processExitVerified:false,...(includeBinding?{binding:Object.freeze({id:h.id,previous:Object.freeze({...s.previous}),candidate:Object.freeze({...s.candidate}),database:Object.freeze({...s.database}),journalRevision:j?.revision??null,holdDigest:hash(hold.raw)})}:{})});
 }

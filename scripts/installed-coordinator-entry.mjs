@@ -10,27 +10,39 @@ import {createMintNativeHost} from './mint-installed-native-host.mjs';
 import {realpath} from 'node:fs/promises';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {executeActivationCommand} from './installed-activation-command.mjs';
+import {inspectInstalledRecovery} from './installed-recovery-review.mjs';
+import {requireRecoverableBinding,assertRecoveryPair,assertSameRecoveryReview} from './installed-recovery-entry-binding.mjs';
 import {installedActivationEnabled,installedActivationBlocker} from './installed-activation-policy.mjs';
 import pg from 'pg';
 import dotenv from 'dotenv';
-export async function runNativeCoordinator({candidateVersion,confirmation,reviewOnly=true,mintFds,windowsImages,onProgress=()=>{}}={}){
- if(!/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/.test(candidateVersion||'')||typeof reviewOnly!=='boolean'||typeof onProgress!=='function'||(!reviewOnly&&confirmation!=='INSTALL VERIFIED UPDATE'))throw Error('Explicit managed candidate and approval required.');
+export async function runNativeCoordinator({candidateVersion,recoveryId,confirmation,reviewOnly=true,mintFds,windowsImages,onProgress=()=>{}}={}){
+ const recovering=recoveryId!==undefined;
+ if((recovering?(!/^[a-f0-9]{32}$/.test(recoveryId)||candidateVersion!==undefined||reviewOnly):!/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/.test(candidateVersion||''))||typeof reviewOnly!=='boolean'||typeof onProgress!=='function'||(!reviewOnly&&confirmation!==(recovering?'RECOVER VERIFIED UPDATE':'INSTALL VERIFIED UPDATE')))throw Error('Explicit managed candidate or recovery approval required.');
  if(!reviewOnly&&!installedActivationEnabled)throw Error(installedActivationBlocker);
  const loc=installedStartupLocations(),toolProject=await realpath(fileURLToPath(new URL('../',import.meta.url)));
  const native=process.platform==='win32'?createWindowsNativeHost({loc,toolProject}):createMintNativeHost({loc,toolProject,fds:mintFds});
  return native.withMutex(async()=>{
   const progress=stage=>onProgress(Object.freeze({schema:1,stage}));
-  await progress('checking-prerequisites');await assertFreshCoordinatorPreflight(loc);
-  const current=await resolveCurrentInstalledRelease(loc,toolProject,native.assertMutex);
+  await progress('checking-prerequisites');
+  let recoveryReview,recoveryBinding,current;
+  if(recovering){
+   recoveryReview=await inspectInstalledRecovery(loc,native.assertMutex,{includeBinding:true});
+   recoveryBinding=requireRecoverableBinding(recoveryReview,recoveryId);
+   current=recoveryBinding.previous;candidateVersion=recoveryBinding.candidate.version;
+  }else{
+   await assertFreshCoordinatorPreflight(loc);
+   current=await resolveCurrentInstalledRelease(loc,toolProject,native.assertMutex);
+  }
   if(await native.assertNativeService()!==true)throw Error('Installed service or launcher verification failed.');
   const database=await createInstalledDatabaseHost({loc,native,Client:pg.Client,parseEnv:dotenv.parse});
   if(await database.verifyDatabase()!==true)throw Error('Installed database identity unverified.');
   await progress('checking-release-pair');
   const releaseHost=createInstalledReleaseHost({loc,native,previousProject:current.project,previousVersion:current.version,candidateVersion});
   const {previous,candidate}=await releaseHost.resolvePair();
+  if(recovering)assertRecoveryPair(recoveryBinding,{previous,candidate},database.expected);
   if(loc.platform==='win32'){
    await progress(reviewOnly?'checking-compatibility-images':'preparing-compatibility-images');
-   const prepared=await native.prepareCompatibilityImages(previous,candidate,!reviewOnly);
+   const prepared=await native.prepareCompatibilityImages(previous,candidate,!reviewOnly&&!recovering);
    validateCompatibilityPrerequisites(loc.platform,prepared);
    if(windowsImages&&(windowsImages.previous!==prepared.previous||windowsImages.candidate!==prepared.candidate))throw Error('Externally supplied dependency image does not match retained preparation.');
    windowsImages=prepared;
@@ -46,13 +58,14 @@ export async function runNativeCoordinator({candidateVersion,confirmation,review
    await progress('preflight-reviewed');
    return {schema:1,kind:'installed-coordinator-preflight',previous,candidate,preflightPassed:true,activationAllowed:false,operationalReady:false};
   }
+  if(recovering)assertSameRecoveryReview(recoveryReview,await inspectInstalledRecovery(loc,native.assertMutex,{includeBinding:true}));
   // Internal integration only. Do not connect public activation until the
   // native prerequisites and actual installed acceptance have passed.
   const old=process.env.ARS_RUNTIME_ROOT;
   if(loc.platform==='win32'&&old!==undefined&&old.toLowerCase()!==loc.runtime.toLowerCase())throw Error('Unrecognized runtime override.');
   try{
    if(loc.platform==='win32')process.env.ARS_RUNTIME_ROOT=loc.runtime;
-   return await orchestrateInstalledUpdate({loc,host,previous,candidate,expected:database.expected,toolProject,confirmation,onProgress});
+   return await orchestrateInstalledUpdate({loc,host,previous,candidate,expected:database.expected,toolProject,confirmation:'INSTALL VERIFIED UPDATE',recoveryId,onProgress});
   }finally{if(old===undefined)delete process.env.ARS_RUNTIME_ROOT;else process.env.ARS_RUNTIME_ROOT=old;}
  });
 }

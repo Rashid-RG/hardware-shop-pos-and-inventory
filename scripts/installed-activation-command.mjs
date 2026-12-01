@@ -24,7 +24,8 @@ export function parseActivationCommand(args){
  if(args.length===1&&args[0]==='--capabilities')return {mode:'capabilities'};
  if(args.length===2&&args[0]==='--review'&&version(args[1]))return {mode:'review',candidateVersion:args[1]};
  if(args.length===4&&args[0]==='--install'&&version(args[1])&&args[2]==='--confirmation'&&args[3]==='INSTALL VERIFIED UPDATE')return {mode:'install',candidateVersion:args[1],confirmation:args[3]};
- throw Error('Exact candidate version and explicit desktop installation approval required.');
+ if(args.length===4&&args[0]==='--recover'&&/^[a-f0-9]{32}$/.test(args[1])&&args[2]==='--confirmation'&&args[3]==='RECOVER VERIFIED UPDATE')return {mode:'recover',recoveryId:args[1],confirmation:args[3]};
+ throw Error('Exact candidate version or recovery ID and explicit desktop approval required.');
 }
 export async function executeActivationCommand(args,{run,emit,mintFds}={}){
  const command=parseActivationCommand(args);
@@ -32,8 +33,8 @@ export async function executeActivationCommand(args,{run,emit,mintFds}={}){
  if(command.mode==='capabilities'){
   emit({schema:1,type:'capabilities',installationEnabled:installedActivationEnabled,reason:installedActivationBlocker});return;
  }
- if(command.mode==='install'&&!installedActivationEnabled)throw Error(installedActivationBlocker);
- const result=await run({candidateVersion:command.candidateVersion,confirmation:command.confirmation,reviewOnly:command.mode==='review',mintFds,onProgress(event){
+ if(['install','recover'].includes(command.mode)&&!installedActivationEnabled)throw Error(installedActivationBlocker);
+ const result=await run({candidateVersion:command.candidateVersion,recoveryId:command.recoveryId,confirmation:command.confirmation,reviewOnly:command.mode==='review',mintFds,onProgress(event){
   const label=Object.hasOwn(activationStages,event?.stage)?activationStages[event.stage]:null;
   if(!label)throw Error('Unknown native update stage.');
   emit({schema:1,type:'progress',stage:event.stage,label});
@@ -42,7 +43,7 @@ export async function executeActivationCommand(args,{run,emit,mintFds}={}){
   if(result?.preflightPassed!==true||result.activationAllowed!==false||result.operationalReady!==false)throw Error('Preflight result unverified.');
   emit({schema:1,type:'result',mode:'review',preflightPassed:true,operationalReady:false});
  }else{
-  if(result?.operationalReady!==true||!['completed','rolled-back'].includes(result.status)||!version(result.version)||!Number.isSafeInteger(result.pid)||result.pid<1||!/^[a-f0-9]{32}$/.test(result.id||'')||!/^[a-f0-9]{64}$/.test(result.digest||'')||(result.status==='completed'&&result.version!==command.candidateVersion))throw Error('Operational restart result unverified.');
-  emit({schema:1,type:'result',mode:'install',status:result.status,version:result.version,operationalReady:true});
+  if(result?.operationalReady!==true||!['completed','rolled-back'].includes(result.status)||!version(result.version)||!Number.isSafeInteger(result.pid)||result.pid<1||!/^[a-f0-9]{32}$/.test(result.id||'')||!/^[a-f0-9]{64}$/.test(result.digest||'')||(command.mode==='install'&&result.status==='completed'&&result.version!==command.candidateVersion)||(command.mode==='recover'&&result.id!==command.recoveryId))throw Error('Operational restart result unverified.');
+  emit({schema:1,type:'result',mode:command.mode,status:result.status,version:result.version,operationalReady:true});
  }
 }

@@ -14,7 +14,7 @@ def main():
     version=r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})"
     if len(args)==1 and re.fullmatch(version,args[0]):
         args=["--review",args[0]]
-    if not (args in (["--capabilities"],["--recovery-review"]) or (len(args)==2 and args[0]=="--review" and re.fullmatch(version,args[1])) or (len(args)==4 and args[0]=="--install" and re.fullmatch(version,args[1]) and args[2:]==["--confirmation","INSTALL VERIFIED UPDATE"])):
+    if not (args in (["--capabilities"],["--recovery-review"]) or (len(args)==2 and args[0]=="--review" and re.fullmatch(version,args[1])) or (len(args)==4 and args[0]=="--install" and re.fullmatch(version,args[1]) and args[2:]==["--confirmation","INSTALL VERIFIED UPDATE"]) or (len(args)==4 and args[0]=="--recover" and re.fullmatch(r"[a-f0-9]{32}",args[1]) and args[2:]==["--confirmation","RECOVER VERIFIED UPDATE"])):
         raise ValueError("Exact managed candidate and approval required.")
     state=Path.home()/".local/share/ars-hardware"
     project=Path(__file__).resolve().parents[2]
