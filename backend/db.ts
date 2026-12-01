@@ -18,6 +18,7 @@ import { postInvoiceJournal } from './salesPosting';
 import {registerCustomerChequeInTransaction} from './financialAccounts';
 import {normalizeImmediateCheckoutPayments,planMixedCheckout,checkoutPaymentSummary,type ImmediateCheckoutPayment} from '../src/utils/mixedCheckout';
 import {recordImmediateCheckoutPayments} from './mixedCheckout';
+import {refundOriginalMixedCollections} from './mixedCheckoutRefund';
 import {normalizeCheckoutCheque,normalizeCheckoutCheques,planChequeAllocation,type CheckoutCheque,type CheckoutChequeAllocation} from '../src/utils/checkoutCheque';
 import { baseQuantity, sellingTierRate } from '../src/utils/unitConversion';
 import { deductSharedSale, restoreSharedSale, type SharedSaleSnapshot } from './sharedStock';
@@ -2073,7 +2074,7 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
  * 6) Mark status as Refunded.
  * 7) Write ActivityLogs.
  */
-export const refundTransaction = async (txId: string, shopId: string, reason: string, cashierName: string, cashierRole: string) => {
+export const refundTransaction = async (txId: string, shopId: string, reason: string, cashierName: string, cashierRole: string, refundFundsConfirmed = false) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -2158,12 +2159,16 @@ export const refundTransaction = async (txId: string, shopId: string, reason: st
         const total = Number(tx.total);
         const loyalty = Math.floor(total / 10);
         if (tx.payment_method === 'Credit Account') {
+          const mixedRefund=await refundOriginalMixedCollections(client,{shopId,invoice:tx,actor:cashierName,reason,confirmed:refundFundsConfirmed});
+          if(!mixedRefund){
           const payments=await client.query('SELECT 1 FROM customer_credit_payments WHERE shop_id=$1 AND customer_id=$2 AND (invoice_id=$3 OR invoice_id IS NULL) LIMIT 1',[shopId,tx.customer_id,txId]);
           if(payments.rowCount)throw Error('Reconcile customer payments before refunding this credit invoice.');
+          }
+          const debtToCancel=mixedRefund?mixedRefund.outstandingCents/100:total;
           const pendingCheques=await client.query("SELECT 1 FROM ars_customer_cheques WHERE shop_id=$1 AND customer_id=$2 AND (invoice_id=$3 OR (invoice_id IS NULL AND historical_bill_id IS NULL)) AND status IN ('Received','Deposited') LIMIT 1",[shopId,tx.customer_id,txId]);
           if(pendingCheques.rowCount)throw Error('Resolve pending customer cheques before refunding this credit invoice.');
           const outstanding = Number(customerRes.rows[0].credit_balance);
-          if (!Number.isFinite(outstanding) || outstanding + 0.005 < total) {
+          if (!Number.isFinite(outstanding) || outstanding + 0.005 < debtToCancel) {
             throw new Error('Credit balance is below this invoice total. Reconcile customer payments before refunding.');
           }
           await client.query(
@@ -2172,7 +2177,7 @@ export const refundTransaction = async (txId: string, shopId: string, reason: st
                  loyalty_balance = GREATEST(0, loyalty_balance - $1),
                  credit_balance = credit_balance - $2, updated_at = NOW()
              WHERE id = $3 AND shop_id = $4`,
-            [loyalty, total, tx.customer_id, shopId]
+            [loyalty, debtToCancel, tx.customer_id, shopId]
           );
         } else {
           await client.query(

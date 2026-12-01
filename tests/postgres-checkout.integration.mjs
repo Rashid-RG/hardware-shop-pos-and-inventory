@@ -252,7 +252,7 @@ test('real PostgreSQL checkout commits exact variant, credit and invoice atomica
     assert.deepEqual((await pool.query("SELECT payment_method,amount::text FROM customer_credit_payments WHERE invoice_id=$1 ORDER BY payment_method",[mixed.id])).rows,[{payment_method:'Bank Transfer',amount:'40.00'},{payment_method:'Cash',amount:'30.00'}]);
     assert.equal(Number((await pool.query("SELECT sum(m.amount) AS total FROM ars_financial_movements m JOIN customer_credit_payments p ON p.shop_id=m.shop_id AND p.id=m.source_id WHERE p.invoice_id=$1",[mixed.id])).rows[0].total),70);
     assert.equal(Number((await pool.query("SELECT sum(amount) AS total FROM ars_customer_cheques WHERE invoice_id=$1 AND status='Received'",[mixed.id])).rows[0].total),100);
-    await assert.rejects(()=>refundTransaction(mixed.id,shopId,'CI mixed payment return','CI Manager','Store Manager'),/Reconcile customer payments/);
+    await assert.rejects(()=>refundTransaction(mixed.id,shopId,'CI mixed payment return','CI Manager','Store Manager'),/Resolve pending customer cheques/);
     // Collections may use uncovered debt but must preserve both cheque commitments.
     const mixedBalance=async()=>Number((await pool.query('SELECT credit_balance FROM customers WHERE id=$1',[mixedCustomer])).rows[0].credit_balance);
     const mixedMovements=async()=>Number((await pool.query("SELECT sum(m.amount) AS total FROM ars_financial_movements m JOIN customer_credit_payments p ON p.shop_id=m.shop_id AND p.id=m.source_id WHERE p.invoice_id=$1",[mixed.id])).rows[0].total);
@@ -282,6 +282,23 @@ test('real PostgreSQL checkout commits exact variant, credit and invoice atomica
     const settled=(await pool.query('SELECT payment_status,wholesale_meta FROM sales_transactions WHERE id=$1',[mixed.id])).rows[0];
     assert.equal(settled.payment_status,'PAID');
     assert.deepEqual(settled.wholesale_meta.checkoutPaymentSummary,mixedInvoice.wholesale_meta.checkoutPaymentSummary);
+    await assert.rejects(()=>refundTransaction(mixed.id,shopId,'CI later collections','CI Manager','Store Manager',true),/Reconcile customer payments/);
+    // A separate original-only mixed sale can be refunded after its cheque is cancelled.
+    const freshCustomer='ci-refund-customer-'+suffix;
+    await pool.query("INSERT INTO customers(id,shop_id,name,loyalty_balance,purchase_count,credit_limit,credit_balance) VALUES($1,$2,'CI Refund Customer',0,0,150,0)",[freshCustomer,shopId]);
+    const fresh={...tx(1,'ci-mixed-refund-'+suffix),customerId:freshCustomer,customerName:'CI Refund Customer'};
+    const freshImmediate=[{method:'Cash',accountId:mixedCash,amount:20},{method:'Bank Transfer',accountId:mixedBank,amount:10}];
+    const freshCheque=[{...pending[0],chequeNumber:'refund-'+suffix,amount:30}];
+    const stockBeforeFresh=Number((await pool.query('SELECT quantity FROM products WHERE id=$1',[productId])).rows[0].quantity);
+    await mixedPost(fresh,freshImmediate,freshCheque,{actor:'CI Manager',fingerprint:'ci-mixed-refund-'+suffix});
+    await assert.rejects(()=>refundTransaction(fresh.id,shopId,'CI pending cheque','CI Manager','Store Manager',true),/Resolve pending customer cheques/);
+    await transitionCustomerCheque(pool,event('checkout-cheque-'+fresh.id+'-0','Cancelled',{note:'CI cheque returned before refund'}));
+    await assert.rejects(()=>refundTransaction(fresh.id,shopId,'CI no confirmation','CI Manager','Store Manager'),/Confirm/);
+    await refundTransaction(fresh.id,shopId,'CI confirmed original funds refunded','CI Manager','Store Manager',true);
+    assert.equal(Number((await pool.query('SELECT credit_balance FROM customers WHERE id=$1',[freshCustomer])).rows[0].credit_balance),0);
+    assert.equal(Number((await pool.query('SELECT quantity FROM products WHERE id=$1',[productId])).rows[0].quantity),stockBeforeFresh);
+    assert.deepEqual((await pool.query("SELECT m.amount::text FROM ars_financial_movements m JOIN customer_credit_payments p ON p.shop_id=m.shop_id AND p.id=m.source_id WHERE p.invoice_id=$1 AND m.movement_kind='Invoice Refund' ORDER BY m.amount",[fresh.id])).rows.map(r=>r.amount),['-20.00','-10.00']);
+    await assert.rejects(()=>refundTransaction(fresh.id,shopId,'CI duplicate','CI Manager','Store Manager',true),/already been refunded/);
     // The committed mixed sale retains its two-unit stock deduction for the archive check.
     // Historical invoices and returned stock must survive archiving a SKU.
     await assert.rejects(
