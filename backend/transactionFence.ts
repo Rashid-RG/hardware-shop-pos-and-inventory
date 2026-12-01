@@ -1,5 +1,6 @@
 // Register only on the main server pool. Independent test pools remain unaffected.
-export function installTransactionFence(pool: import('pg').Pool, beforeWrite: () => Promise<void>, acquireFence: (client: import('pg').PoolClient) => Promise<void>) {
+export function installTransactionFence(pool: import('pg').Pool, beforeWrite: () => Promise<void>, acquireFence: (client: import('pg').PoolClient) => Promise<void>, verifyFence: (query: (sql: string, values: number[]) => Promise<import('pg').QueryResult>) => Promise<void>) {
+  if (typeof verifyFence !== 'function') throw new Error('Transaction-local fence verifier required.');
   const states = new WeakMap<import('pg').PoolClient, { active: boolean; uncertain: boolean; boundary: boolean; pending: number }>();
   pool.on('connect', (client) => {
     const state = { active: false, uncertain: false, boundary: false, pending: 0 };
@@ -39,6 +40,7 @@ export function installTransactionFence(pool: import('pg').Pool, beforeWrite: ()
         if (state.uncertain) throw new Error('Uncertain transaction session must be discarded.');
         if (sql === 'COMMIT') {
           if (!state.active) throw new Error('Commit without admitted transaction.');
+          await verifyFence((sql, values) => original(sql, values));
           await beforeWrite();
           try {
             const result = await original('COMMIT');

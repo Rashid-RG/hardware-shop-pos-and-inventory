@@ -7,14 +7,14 @@ const source=readFileSync(new URL('../backend/transactionFence.ts',import.meta.u
 const {installTransactionFence}=await import('data:text/javascript;base64,'+Buffer.from(transformSync(source,{loader:'ts',format:'esm'}).code).toString('base64'));
 function fixture(){
  const pool=new EventEmitter(), calls=[], released=[];
- const flags={admission:false,check:false,commit:false,rollback:false,wrongCommand:false};
+ const flags={admission:false,check:false,commit:false,rollback:false,wrongCommand:false,fenceLost:false};
  const client={query:async sql=>{
    calls.push(sql);
    if((sql==='COMMIT'&&flags.commit)||(sql==='ROLLBACK'&&flags.rollback))throw Error('connection failure');
    return {command:sql==='COMMIT'&&flags.wrongCommand?'ROLLBACK':sql};
  },release:err=>released.push(err)};
  pool.connect=callback=>{if(callback){callback(undefined,client);return;}return Promise.resolve(client);};
- installTransactionFence(pool,async()=>{calls.push('check');if(flags.check)throw Error('lost');},async()=>{calls.push('fence');if(flags.admission)throw Error('lost');});
+ installTransactionFence(pool,async()=>{calls.push('check');if(flags.check)throw Error('lost');},async()=>{calls.push('fence');if(flags.admission)throw Error('lost');},async()=>{if(flags.fenceLost)throw Error('Transaction fence ownership not verified');});
  pool.emit('connect',client);pool.emit('acquire',client);
  return {client,flags,calls,released,pool};
 }
@@ -88,7 +88,7 @@ test('no statement can race with admission or commit checks',async()=>{
  const client={query:async sql=>{calls.push(sql);return {command:sql};},release:()=>{}};
  pool.connect=()=>Promise.resolve(client);
  let saved;
- installTransactionFence(pool,()=>commitCheck,async c=>{saved=c;await c.query('FENCE');await admission;});pool.emit('connect',client);await pool.connect();
+ installTransactionFence(pool,()=>commitCheck,async c=>{saved=c;await c.query('FENCE');await admission;},async()=>{});pool.emit('connect',client);await pool.connect();
  const begin=client.query('BEGIN');
  await assert.rejects(client.query('UPDATE products SET stock=0'),/admitted fenced/);
  admit();await begin;
@@ -98,4 +98,10 @@ test('no statement can race with admission or commit checks',async()=>{
  await assert.rejects(client.query('ROLLBACK'),/boundary already in progress/);
  commit();await finish;
  assert.deepEqual(calls,['BEGIN','FENCE','COMMIT']);client.release();
+});
+
+test('missing transaction-local fence blocks COMMIT before writer verification',async()=>{
+ const {client,pool,flags,calls,released}=fixture();await pool.connect();await client.query('BEGIN');flags.fenceLost=true;
+ await assert.rejects(client.query('COMMIT'),/fence ownership not verified/);
+ assert.deepEqual(calls,['BEGIN','fence']);await client.query('ROLLBACK');client.release();assert.deepEqual(released,[undefined]);
 });

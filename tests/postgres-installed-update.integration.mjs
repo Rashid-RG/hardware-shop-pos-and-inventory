@@ -167,3 +167,31 @@ test('composed fresh transaction binds final backup after quiescence and rolls b
   await rival.end();await rm(root,{recursive:true,force:true});
  }
 });
+
+// An admitted transaction retains its fence even when the dedicated writer
+// disconnects. Replacement maintenance cannot pass until that transaction drains.
+test('real PostgreSQL fence survives writer disconnect and blocks replacement until drain',{timeout:15000},async()=>{
+ assert.equal(connection,'postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci');
+ const options={connectionString:connection,connectionTimeoutMillis:3000,query_timeout:3000,options:'-c default_transaction_read_only=on'};
+ const writer=new pg.Client(options),transaction=new pg.Client(options),rival=new pg.Client(options);
+ const {verifyTransactionFenceOwnership}=await import('../backend/transactionFenceOwnership.mjs');
+ const lock=async(c,id)=>(await c.query('SELECT pg_try_advisory_lock(1642958133,$1::integer) AS acquired',[id])).rows[0].acquired;
+ let writerClosed=false;
+ try{
+  await writer.connect();await transaction.connect();await rival.connect();
+  assert.equal(await lock(writer,1),true);
+  await transaction.query('BEGIN');
+  assert.equal((await transaction.query('SELECT pg_try_advisory_xact_lock_shared(1642958133,3) AS acquired')).rows[0].acquired,true);
+  await verifyTransactionFenceOwnership((sql,values)=>transaction.query(sql,values));
+  await writer.end();writerClosed=true;
+  assert.equal(await lock(rival,2),true);assert.equal(await lock(rival,1),true);
+  assert.equal(await lock(rival,3),false,'surviving transaction blocks exclusive maintenance fence');
+  await verifyTransactionFenceOwnership((sql,values)=>transaction.query(sql,values));
+  await transaction.query('ROLLBACK');
+  await assert.rejects(verifyTransactionFenceOwnership((sql,values)=>transaction.query(sql,values)),/ownership not verified/);
+  assert.equal(await lock(rival,3),true);
+ }finally{
+  if(!writerClosed)await writer.end().catch(()=>{});
+  await transaction.end().catch(()=>{});await rival.end().catch(()=>{});
+ }
+});

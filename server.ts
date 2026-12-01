@@ -10,6 +10,7 @@ import {createDesktopDownload} from './scripts/desktop-update-download.mjs';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
 import buildPackage from './package.json';
 import { installTransactionFence } from './backend/transactionFence';
+import { verifyTransactionFenceOwnership } from './backend/transactionFenceOwnership.mjs';
 import {payrollAccountingOverview} from './backend/payrollAccountingOverview';
 import {reconcileSalaryPayable} from './backend/salaryPayableReconciliation';
 import {reconcileStatutoryControls} from './backend/statutoryControlReconciliation';
@@ -343,7 +344,7 @@ const startWriterLeaseWatchdog=(client:Client)=>{
 let nativeCoordinator: Awaited<ReturnType<typeof receiveNativeStartupHandoff>> | null = null;
 
 const acquireSingleWriterLease = async () => {
-  const client = new Client({ connectionString: process.env.DATABASE_URL });
+  const client = new Client({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis:5000, query_timeout:5000, keepAlive:true });
   let connectionLost = false;
   client.on('error', (error) => {
     connectionLost = true;
@@ -486,7 +487,7 @@ const acquireTransactionFence = async (client: PoolClient) => {
   if (result.rows[0]?.acquired !== true) throw new Error('Database transaction fence unavailable.');
   await assertWriterBeforeCommit();
 };
-installTransactionFence(pool, assertWriterBeforeCommit, acquireTransactionFence);
+installTransactionFence(pool, assertWriterBeforeCommit, acquireTransactionFence, verifyTransactionFenceOwnership);
 const LOGIN_ATTEMPT_LIMIT = 5;
 const LOGIN_LOCK_WINDOW_MS = 15 * 60 * 1000;
 const loginAttempts = new Map<string, { failedCount: number; lockUntil: number }>();
