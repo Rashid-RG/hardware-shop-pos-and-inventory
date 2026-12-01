@@ -14,6 +14,7 @@ function Get-ArsNetworkReceivedBytes {
 # Run long, fixed setup commands while the graphical thread pumps messages.
 # No arbitrary shell text, no secret-bearing command arguments, no forced cancellation.
 function Invoke-ArsSetupStage([string]$stage) {
+ if ($script:arsOfflineOnly -and $stage -in @('prerequisite-node','prerequisite-docker','prerequisite-webview')) {throw 'Online prerequisite stage blocked by offline setup policy.'}
  $processInfo=New-Object Diagnostics.ProcessStartInfo
  $processInfo.WorkingDirectory=$root
  if ($stage -in @('prepare-downloads','dependencies','build','prepare-postgres')) {
@@ -31,6 +32,11 @@ function Invoke-ArsSetupStage([string]$stage) {
   'prerequisite-docker' {
    $processInfo.FileName=(Get-Command winget.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Path
    $processInfo.Arguments='install --id Docker.DockerDesktop --exact --source winget --interactive'
+   $processInfo.CreateNoWindow=$false
+  }
+  'prerequisite-webview' {
+   $processInfo.FileName=(Get-Command winget.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Path
+   $processInfo.Arguments='install --id Microsoft.EdgeWebView2Runtime --exact --source winget --interactive'
    $processInfo.CreateNoWindow=$false
   }
   'prepare-downloads' {
@@ -69,17 +75,27 @@ function Invoke-ArsSetupStage([string]$stage) {
  $activity=switch ($stage) {
   'prerequisite-node' { 'Downloading and installing Node.js' }
   'prerequisite-docker' { 'Downloading and installing Docker Desktop' }
+  'prerequisite-webview' { 'Downloading and installing Microsoft WebView2 Runtime' }
   'prepare-downloads' { 'Downloading and verifying individual application packages' }
   'dependencies' { 'Installing application packages from verified cache where available' }
   'build' { 'Preparing application files' }
   'prepare-postgres' { 'Verifying bundled PostgreSQL image if present' }
   'database' { 'Downloading PostgreSQL if needed and checking database readiness' }
  }
+ if ($script:arsOfflineOnly) {
+  $activity=switch ($stage) {
+   'prepare-downloads' {'Verifying bundled application packages'}
+   'dependencies' {'Installing locked packages from local cache'}
+   'prepare-postgres' {'Verifying and loading bundled PostgreSQL'}
+   'database' {'Starting bundled PostgreSQL without pulling images'}
+   default {$activity}
+  }
+ }
  $script:progressText.Text=$activity
  # Compose 2.24 supports plain progress output, but not a guaranteed byte telemetry API.
  # Measure actual received bytes on active physical network interfaces instead.
  # This is explicitly computer-wide traffic, not a claimed per-package download size.
- $measureNetwork=$stage -in @('dependencies','database','prerequisite-node','prerequisite-docker')
+ $measureNetwork=(-not $script:arsOfflineOnly) -and $stage -in @('dependencies','database','prerequisite-node','prerequisite-docker','prerequisite-webview')
  $baseline=$null
  $lastBytes=$null
  $lastSample=0.0
@@ -160,12 +176,14 @@ function Invoke-ArsSetupStage([string]$stage) {
    $reason=switch ($stage) {
     'prerequisite-node' { 'Node.js installation did not finish. Check the publisher installer and internet connection.' }
     'prerequisite-docker' { 'Docker Desktop installation did not finish. Check the publisher installer and restart Windows if requested.' }
+    'prerequisite-webview' { 'Microsoft WebView2 installation did not finish. Check the publisher installer.' }
     'prepare-downloads' { 'Verified package preparation failed. Check the connection and retry without bypassing verification.' }
     'dependencies' { 'Application dependencies could not be downloaded or installed. Check your internet connection and available disk space.' }
     'build' { 'Application preparation failed. Contact RS Nextward support before retrying.' }
     'prepare-postgres' { 'Bundled PostgreSQL verification failed. Contact RS Nextward support.' }
     'database' { 'PostgreSQL preparation did not finish. Check Docker Desktop is running in Linux mode. Do not purge data or delete containers.' }
    }
+   if ($script:arsOfflineOnly -and $stage -in @('prepare-downloads','dependencies')) {$reason='Offline package verification or installation failed. Check the signed installation media and disk space; do not bypass verification.'}
    if ($postgresError) {
     $detail=$postgresError.GetAwaiter().GetResult()
     $detail=($detail -split '\r?\n' | Where-Object { $_ -match '^Error: ' } | Select-Object -First 1)

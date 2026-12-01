@@ -1,9 +1,9 @@
 # Build Windows-specific payload from the validated pilot ZIP. No installation.
-param([Parameter(Mandatory=$true)][string]$SourceZip,[Parameter(Mandatory=$true)][string]$OutputZip,[string]$InternalDockerPayload,[switch]$ConfirmAuthorizedInternalUse)
+param([Parameter(Mandatory=$true)][string]$SourceZip,[Parameter(Mandatory=$true)][string]$OutputZip,[string]$InternalDockerPayload,[string]$InternalWebViewPayload,[switch]$ConfirmAuthorizedInternalUse)
 $ErrorActionPreference='Stop'
 $hosted=($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted')
-if ($InternalDockerPayload) {
- if ($hosted -or -not $ConfirmAuthorizedInternalUse) {throw 'Docker Desktop bundling is restricted to authorized internal release workstations.'}
+if ($InternalDockerPayload -or $InternalWebViewPayload) {
+ if ($hosted -or -not $ConfirmAuthorizedInternalUse -or -not $InternalDockerPayload -or -not $InternalWebViewPayload) {throw 'Complete Docker and WebView2 media required on an authorized internal release workstation.'}
 } elseif (-not $hosted) {throw 'Hosted packaging runner required for standard packaging.'}
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -43,6 +43,12 @@ try {
    Copy-Item -LiteralPath (Join-Path (Join-Path $InternalDockerPayload 'installer-runtime') $file) -Destination (Join-Path $runtime $file)
   }
   [void](Get-ArsOfflineDockerInstaller $temp)
+  . (Join-Path $PSScriptRoot 'windows-offline-webview.ps1')
+  if (-not (Get-ArsOfflineWebViewInstaller $InternalWebViewPayload)) {throw 'Verified standalone WebView2 installer required for internal offline media.'}
+  foreach ($file in @('webview2-standalone-windows-x64.exe','webview2-standalone-windows-x64.sha256')) {
+   Copy-Item -LiteralPath (Join-Path (Join-Path $InternalWebViewPayload 'installer-runtime') $file) -Destination (Join-Path $runtime $file)
+  }
+  [void](Get-ArsOfflineWebViewInstaller $temp)
  }
  [IO.File]::Copy($source,$output,$false)
  $archive=[IO.Compression.ZipFile]::Open($output,[IO.Compression.ZipArchiveMode]::Update)
@@ -74,7 +80,7 @@ try {
   $runtimeFiles=@('node-windows-x64.msi','node-windows-x64.sha256')
   if ($InternalDockerPayload) {
    if (-not $archive.GetEntry($prefix+'installer-runtime/offline-npm/offline-bundle.sig') -or -not $archive.GetEntry($prefix+'installer-runtime/offline-postgres/offline-bundle.sig')) {throw 'Internal offline archive must include both signed dependency bundles.'}
-   $runtimeFiles+=@('docker-desktop-windows-x64.exe','docker-desktop-windows-x64.sha256')
+   $runtimeFiles+=@('docker-desktop-windows-x64.exe','docker-desktop-windows-x64.sha256','webview2-standalone-windows-x64.exe','webview2-standalone-windows-x64.sha256')
   }
   foreach ($name in $runtimeFiles) {
    $nodeRelative='installer-runtime/'+$name

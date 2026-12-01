@@ -174,10 +174,14 @@ try {
  . (Join-Path $PSScriptRoot 'windows-setup-ui.ps1')
  . (Join-Path $PSScriptRoot 'windows-desktop-registration.ps1')
  . (Join-Path $PSScriptRoot 'windows-setup-stage.ps1')
- $offlineEdition=(Test-Path -LiteralPath (Join-Path $root 'installer-runtime/offline-npm')) -and (Test-Path -LiteralPath (Join-Path $root 'installer-runtime/offline-postgres'))
+ $hasOfflineNpm=Test-Path -LiteralPath (Join-Path $root 'installer-runtime/offline-npm')
+ $hasOfflinePostgres=Test-Path -LiteralPath (Join-Path $root 'installer-runtime/offline-postgres')
+ if ($hasOfflineNpm -ne $hasOfflinePostgres) {throw 'Incomplete offline installation media. Both signed dependency bundles are required.'}
+ $offlineEdition=$hasOfflineNpm -and $hasOfflinePostgres
+ $script:arsOfflineOnly=$offlineEdition
  $welcomeMessage='Thank you for choosing RS Nextward.'+"`r`n`r`n"
  if ($offlineEdition) {
-  $welcomeMessage+='Welcome to ARS Distributors offline setup. Application dependencies and PostgreSQL are included. Windows prerequisites may still require internet access, administrator permission or a restart.'
+  $welcomeMessage+='Welcome to ARS Distributors offline setup. Application dependencies and PostgreSQL are included. Setup will not use online package downloads. Missing Windows prerequisites require verified bundled installers or separate preparation. Administrator permission or a restart may be required.'
  } else {
   $welcomeMessage+='Welcome to ARS Distributors online setup. Setup checks Node.js and Docker Desktop and downloads missing requirements when needed. Keep your internet connection available.'
  }
@@ -218,10 +222,19 @@ try {
  }
  . (Join-Path $PSScriptRoot 'windows-desktop-window.ps1')
  if (-not (Test-ArsDesktopRuntime $root)) {
-  if (-not (Show-ArsSetupPage 'Windows desktop runtime' 'ARS uses its own native window. Microsoft Edge WebView2 Runtime is required. Setup can install the Microsoft runtime using Windows Package Manager.' 'Install runtime')) { return }
-  $winget=Get-Command winget.exe -CommandType Application -ErrorAction Stop
-  & $winget.Source install --id Microsoft.EdgeWebView2Runtime --exact --source winget
-  if ($LASTEXITCODE -ne 0 -or -not (Test-ArsDesktopRuntime $root)) {throw 'Microsoft WebView2 Runtime installation was not confirmed. Reopen Setup after installing the runtime.'}
+  . (Join-Path $PSScriptRoot 'windows-offline-webview.ps1')
+  $webview=Get-ArsOfflineWebViewInstaller $root
+  if ($webview) {
+   if (-not (Show-ArsSetupPage 'Windows desktop runtime' 'Install the verified bundled Microsoft WebView2 standalone runtime. Administrator permission may be required.' 'Install runtime')) { return }
+   Set-ArsProgress 0 'Installing bundled Microsoft WebView2 Runtime...'
+   Invoke-ArsOfflineWebViewInstall $root
+  } elseif ($script:arsOfflineOnly) {
+   throw 'Offline setup needs Microsoft WebView2 Runtime already installed or its verified standalone installer bundled in the media. No online download attempted.'
+  } else {
+   if (-not (Show-ArsSetupPage 'Windows desktop runtime' 'ARS uses its own native window. Microsoft Edge WebView2 Runtime is required. Setup can install the Microsoft runtime using Windows Package Manager.' 'Install runtime')) { return }
+   Invoke-ArsSetupStage 'prerequisite-webview'
+  }
+  if (-not (Test-ArsDesktopRuntime $root)) {throw 'Microsoft WebView2 Runtime installation was not confirmed. Reopen Setup after installing the runtime.'}
  }
  Assert-Fresh
  . (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')

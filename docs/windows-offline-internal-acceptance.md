@@ -1,0 +1,9 @@
+# Windows internal offline installation acceptance
+
+The offline edition uses both signed npm and PostgreSQL dependency bundles. It must not silently fall back to Windows Package Manager. A missing vendor prerequisite blocks setup before creating a business database.
+
+Build the internal installer on the owner-authorized Windows packaging workstation. The packaging workstation may need internet for the pinned SDK and Node MSI; the target installation is separate. Use the verified source ZIP with its SHA-256 sidecar, owner-signed dependency media, and legally authorized Docker Desktop and Microsoft Evergreen standalone x64 WebView2 installers. Place each vendor installer and its independently checked lowercase SHA-256 digest (digest only) in the respective payload root's installer-runtime folder. WebView2 filenames: webview2-standalone-windows-x64.exe and webview2-standalone-windows-x64.sha256. Use the full standalone installer, not the bootstrapper.
+
+Run package-windows-internal-offline.ps1 with SourceZip, DockerPayload, WebViewPayload, OutputDirectory and ConfirmAuthorizedInternalUse. Do not publish the resulting unsigned internal acceptance EXE. Publisher signature verification remains required even when disconnected. WSL, virtualization, OS servicing prerequisites, publisher license acceptance and restart may require separate preparation; missing OS components must not be represented as installed. No credential or business data migration is performed.
+
+Acceptance on a disposable Windows host: disconnect networking; verify setup does not call online prerequisite stages; install from media; complete any required restart; verify native desktop, database and local billing; create and restore a test backup; verify data after reboot. Test missing and invalid media and retained recovery checkpoints separately. No production activation or signing approval is implied by this development change.

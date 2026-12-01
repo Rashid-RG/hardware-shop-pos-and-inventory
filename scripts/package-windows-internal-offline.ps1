@@ -1,5 +1,5 @@
 # Owner workstation only. Produces an unsigned internal acceptance EXE.
-param([Parameter(Mandatory=$true)][string]$SourceZip,[Parameter(Mandatory=$true)][string]$DockerPayload,[Parameter(Mandatory=$true)][string]$OutputDirectory,[switch]$ConfirmAuthorizedInternalUse)
+param([Parameter(Mandatory=$true)][string]$SourceZip,[Parameter(Mandatory=$true)][string]$DockerPayload,[Parameter(Mandatory=$true)][string]$WebViewPayload,[Parameter(Mandatory=$true)][string]$OutputDirectory,[switch]$ConfirmAuthorizedInternalUse)
 $ErrorActionPreference='Stop'
 if (-not $ConfirmAuthorizedInternalUse -or $env:GITHUB_ACTIONS -eq 'true') {throw 'Authorized local internal use only.'}
 $zip=(Get-Item -LiteralPath $SourceZip).FullName
@@ -11,7 +11,7 @@ $temp=Join-Path ([IO.Path]::GetTempPath()) ('ars-offline-native-'+[guid]::NewGui
 [void][IO.Directory]::CreateDirectory($temp)
 try {
  $payload=Join-Path $temp 'payload.zip'
- & (Join-Path $PSScriptRoot 'package-windows-supervisor.ps1') -SourceZip $zip -OutputZip $payload -InternalDockerPayload $DockerPayload -ConfirmAuthorizedInternalUse
+ & (Join-Path $PSScriptRoot 'package-windows-supervisor.ps1') -SourceZip $zip -OutputZip $payload -InternalDockerPayload $DockerPayload -InternalWebViewPayload $WebViewPayload -ConfirmAuthorizedInternalUse
  $exe=Join-Path $temp 'ARS-Distributors-Internal-Offline-Setup.exe'
  & (Join-Path $PSScriptRoot 'build-windows-overlay.ps1') -Payload $payload -Exe $exe
  $destination=Join-Path $out ([IO.Path]::GetFileName($exe))

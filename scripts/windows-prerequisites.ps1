@@ -140,11 +140,13 @@ function Install-ArsMissingPrerequisites {
  if ($plan.Node -eq 'missing') { $offlineNode=Get-ArsOfflineNodeInstaller $root }
  $offlineDocker=$null
  if ($plan.Docker -eq 'missing') { $offlineDocker=Get-ArsOfflineDockerInstaller $root }
+ if ($script:arsOfflineOnly -and (($plan.Node -eq 'missing' -and -not $offlineNode) -or ($plan.Docker -eq 'missing' -and -not $offlineDocker))) {throw 'Offline setup requires all missing prerequisites to be present as verified bundled installers. No online download attempted.'}
  if (-not $plan.WinGet -and (($plan.Node -eq 'missing' -and -not $offlineNode) -or ($plan.Docker -eq 'missing' -and -not $offlineDocker))) { throw 'Windows Package Manager is unavailable. Install Microsoft App Installer, then reopen Setup.' }
  $missing=@()
  if ($plan.Node -eq 'missing') { $missing+='Node.js 22' }
  if ($plan.Docker -eq 'missing') { $missing+='Docker Desktop' }
- $message='Setup can prepare the following missing prerequisites using verified bundled installers where available or Windows Package Manager: '+($missing -join ', ')+'. Publisher installers may request permission, license acceptance or restart. Continue?'
+ $sourceDescription=if ($script:arsOfflineOnly) {'verified bundled installers only'} else {'verified bundled installers where available or Windows Package Manager'}
+ $message='Setup can prepare the following missing prerequisites using '+$sourceDescription+': '+($missing -join ', ')+'. Publisher installers may request permission, license acceptance or restart. Continue?'
  if ([System.Windows.Forms.MessageBox]::Show($message,$title,'YesNo','Question') -ne 'Yes') { return $false }
  # Explicit source and exact IDs; no hash bypass or blanket license acceptance.
  if ($plan.Node -eq 'missing') {
