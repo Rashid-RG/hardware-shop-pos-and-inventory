@@ -705,6 +705,17 @@ export async function financialCashFlow(db:Pool|PoolClient,shopId:string,fromDat
  return {fromDate,toDate,opening:Number(row.opening),closing:Number(row.closing),groups,operating:net(['Invoice Payment','Invoice Refund','Customer Collection','Customer Advance','Supplier Payment','Expense']),openingRegistrations:net(['Opening Balance']),netTransfers:net(['Transfer In','Transfer Out']),adjustments:net(['Adjustment'])};
 }
 
+export function summarizeReturnAwareProfit(input:{fromDate:string;toDate:string;sales:number;refunds:number;invoiceCost:number;expenses:number;capitalizedImportExpenses:number;missing:number;affected:number;undatedRefunds:number;partialReturns:number;partialReturnCost:number;returnReviewCount:number}){
+ const {invoiceCost,...rest}=input;
+ const cents=(n:number)=>{const c=Math.round(n*100);if(!Number.isSafeInteger(c)||Math.abs(n*100-c)>0.001)throw Error('Profit report amount requires reconciliation.');return c;};
+ const netCents=cents(input.sales)-cents(input.refunds)-cents(input.partialReturns);
+ const costCents=cents(invoiceCost)-cents(input.partialReturnCost);
+ const expenseCents=cents(input.expenses);
+ if(![netCents,costCents,netCents-costCents,netCents-costCents-expenseCents].every(Number.isSafeInteger))throw Error('Profit report exceeds supported amount range.');
+ const complete=input.missing===0&&input.undatedRefunds===0&&input.returnReviewCount===0;
+ return {...rest,netSales:netCents/100,knownCost:costCents/100,complete,grossProfit:complete?(netCents-costCents)/100:null,operatingEstimate:complete?(netCents-costCents-expenseCents)/100:null};
+}
+
 /** Historical invoice economics, with refunds recognized on the recorded refund day.
  * Missing or ambiguous zero-cost snapshots prevent publication of a profit figure.
  */
@@ -722,6 +733,34 @@ export async function financialProfitReport(db:Pool|PoolClient,shopId:string,fro
  FROM events e LEFT JOIN sales_transaction_items i ON i.transaction_id=e.id
  LEFT JOIN LATERAL (SELECT corrected_cost FROM ars_invoice_cost_corrections WHERE shop_id=$1 AND transaction_id=e.id AND item_id=i.id AND original_cost=i.cost_price ORDER BY revision DESC LIMIT 1) c ON TRUE
  GROUP BY e.id,e.sign,e.revenue
+ ), return_history AS (
+ SELECT r.*,t.status AS invoice_status,t.customer_id AS invoice_customer,
+ (t.date AT TIME ZONE 'Asia/Colombo')::date AS invoice_day,t.total AS invoice_total,t.tax AS invoice_tax,
+ j.id AS verified_journal,o.id AS verified_original,
+ COALESCE(l.n,0) AS line_count,l.revenue AS line_revenue,l.tax AS line_tax,l.cost AS line_cost,
+ EXISTS(SELECT 1 FROM ars_gl_journals v WHERE v.shop_id=r.shop_id AND v.source_kind='Reversal' AND v.source_id IN (r.journal_id,r.original_journal_id) AND v.posting_date<=$3::date) AS reversed,
+ SUM(r.net_revenue) OVER(PARTITION BY r.invoice_id) AS cumulative_revenue,
+ SUM(r.tax) OVER(PARTITION BY r.invoice_id) AS cumulative_tax,
+ SUM(r.inventory_cost) OVER(PARTITION BY r.invoice_id) AS cumulative_cost,
+ (SELECT COALESCE(SUM(i.cost_price*i.quantity),0) FROM sales_transaction_items i WHERE i.transaction_id=r.invoice_id) AS original_cost
+ FROM ars_gl_sales_returns r
+ LEFT JOIN sales_transactions t ON t.shop_id=r.shop_id AND t.id=r.invoice_id
+ LEFT JOIN ars_gl_journals j ON j.shop_id=r.shop_id AND j.id=r.journal_id AND j.source_kind='SalesReturn' AND j.source_id=r.id AND j.posting_date=r.return_date
+ LEFT JOIN ars_gl_journals o ON o.shop_id=r.shop_id AND o.id=r.original_journal_id AND o.source_kind='Sale' AND o.source_id=r.invoice_id AND o.posting_date=(t.date AT TIME ZONE 'Asia/Colombo')::date
+ LEFT JOIN LATERAL(SELECT count(*) AS n,SUM(net_revenue) AS revenue,SUM(tax) AS tax,SUM(inventory_cost) AS cost FROM ars_gl_sales_return_lines l WHERE l.shop_id=r.shop_id AND l.return_id=r.id)l ON TRUE
+ WHERE r.shop_id=$1 AND r.return_date<=$3::date
+ ), checked_returns AS (
+ SELECT h.*,COALESCE(invoice_status='Completed' AND invoice_customer=customer_id AND invoice_day<=return_date
+ AND verified_journal IS NOT NULL AND verified_original IS NOT NULL AND NOT reversed
+ AND line_count>0 AND line_revenue=net_revenue AND line_tax=tax AND line_cost=inventory_cost
+ AND cumulative_revenue<=invoice_total-invoice_tax AND cumulative_tax<=invoice_tax AND cumulative_cost<=original_cost
+ AND NOT EXISTS(SELECT 1 FROM ars_invoice_cost_corrections c WHERE c.shop_id=h.shop_id AND c.transaction_id=h.invoice_id),false) AS valid
+ FROM return_history h
+ ), partial AS (
+ SELECT COALESCE(SUM(net_revenue) FILTER(WHERE valid AND return_date >= $2::date),0) AS revenue,
+ COALESCE(SUM(inventory_cost) FILTER(WHERE valid AND return_date >= $2::date),0) AS cost,
+ COUNT(*) FILTER(WHERE NOT valid) AS review_count
+ FROM checked_returns
  ), expense AS (
  SELECT COALESCE(SUM(e.amount-COALESCE(l.amount,0)),0) AS amount,COALESCE(SUM(l.amount),0) AS capitalized
  FROM manual_expenses e LEFT JOIN ars_import_expense_links l ON l.shop_id=e.shop_id AND l.expense_id=e.id AND l.amount=e.amount
@@ -735,14 +774,16 @@ export async function financialProfitReport(db:Pool|PoolClient,shopId:string,fro
  COALESCE(SUM(sign*cost),0) AS cost,
  COALESCE(SUM(missing),0) AS missing,
  COUNT(*) FILTER(WHERE missing>0) AS affected,
+ (SELECT revenue FROM partial) AS partial_returns,
+ (SELECT cost FROM partial) AS partial_return_cost,
+ (SELECT review_count FROM partial) AS return_review_count,
  (SELECT amount FROM expense) AS expenses,
  (SELECT capitalized FROM expense) AS capitalized_import_expenses,
  (SELECT COUNT(*) FROM sales_transactions WHERE shop_id=$1 AND status='Refunded' AND refunded_at IS NULL AND (date AT TIME ZONE 'Asia/Colombo')::date <= $3::date) AS undated_refunds
  FROM costs`,[shopId,fromDate,toDate]);
  const r=result.rows[0],sales=Number(r.sales),refunds=Number(r.refunds),knownCost=Number(r.cost),expenses=Number(r.expenses),missing=Number(r.missing),affected=Number(r.affected),undatedRefunds=Number(r.undated_refunds);
- const round=(n:number)=>Math.round(n*100)/100;
- const netSales=round(sales-refunds),complete=missing===0&&undatedRefunds===0;
- return {fromDate,toDate,sales,refunds,netSales,knownCost,expenses,capitalizedImportExpenses:Number(r.capitalized_import_expenses),missing,affected,undatedRefunds,complete,grossProfit:complete?round(netSales-knownCost):null,operatingEstimate:complete?round(netSales-knownCost-expenses):null};
+ const partialReturns=Number(r.partial_returns),partialReturnCost=Number(r.partial_return_cost),returnReviewCount=Number(r.return_review_count);
+ return summarizeReturnAwareProfit({fromDate,toDate,sales,refunds,invoiceCost:knownCost,expenses,capitalizedImportExpenses:Number(r.capitalized_import_expenses),missing,affected,undatedRefunds,partialReturns,partialReturnCost,returnReviewCount});
 }
 
 /** Append-only historical costing correction; never modifies invoice or inventory records. */
