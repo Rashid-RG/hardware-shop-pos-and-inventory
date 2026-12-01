@@ -95,3 +95,5 @@ Native review now binds exact release descriptors to publisher-authenticated sou
 ## Mint final backup compatibility worker
 
 The isolated Mint restore worker has a separate installed-final mode. It verifies both inherited native locks, the pinned final-backup receipt and exact candidate executable, performs the existing disconnected forward and backward rehearsal, and retains an exclusive native result outside the pinned backup directory. Legacy rehearsal paths are retained. The shared compatibility host and Windows equivalent remain necessary before activation.
+
+Windows isolated rehearsal now supports the same installed-final receipt contract, with exact previous and candidate executable checks, immutable dependency image identities, local Docker-only execution, and an exclusive flushed native result. The existing restore and rollback compatibility checks are preserved. The native final mode is not yet an activation entry point.
