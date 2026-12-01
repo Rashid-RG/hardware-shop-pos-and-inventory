@@ -1,11 +1,12 @@
 # Read-only integration plan. The prepared copy is never selected as live runtime here.
-param()
+param([switch]$PublishedCopy)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'windows-prepared-fingerprint.ps1')
 $root=Split-Path -Parent $PSScriptRoot
 $state=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor'
 $control=Join-Path $state 'desktop-control'
 $copy=Join-Path $state 'runtime-prepared'
+if ($PublishedCopy) {$copy=Join-Path $state 'runtime'}
 $mutex=New-Object System.Threading.Mutex($false,'Local\ARSDistributorPOSLauncher')
 $owns=$false
 function Read-PlainJson([string]$Path) {

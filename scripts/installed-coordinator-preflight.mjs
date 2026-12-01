@@ -16,7 +16,7 @@ export async function assertFreshCoordinatorPreflight(loc){
   const path=join(loc.state,'runtime-registration.json'),st=await lstat(path);
   if(!st.isFile()||st.size<1||st.size>65536||!same(await realpath(path),path))throw Error('Permanent Windows runtime registration required.');
   const r=JSON.parse(await readFile(path,'utf8'));
-  if(r.schema!==1||r.kind!=='windows-fresh-runtime-registration'||r.activationAllowed!==false||typeof r.runtime!=='string'||!same(r.runtime,loc.runtime)||r.originalConfigurationRetained!==true)throw Error('Permanent Windows runtime registration mismatch.');
+  if(r.schema!==1||!['windows-fresh-runtime-registration','windows-migrated-runtime-registration'].includes(r.kind)||r.activationAllowed!==false||typeof r.runtime!=='string'||!same(r.runtime,loc.runtime)||r.originalConfigurationRetained!==true)throw Error('Permanent Windows runtime registration mismatch.');
  }
  if((await readdir(loc.control)).some(n=>blockers.includes(n.toLowerCase())||/^(runtime-switch-pending-|journal-history-|handoff-stage-|handoff-closure)/i.test(n)))throw Error('Existing maintenance evidence requires recovery before new update.');
  try{await lstat(join(loc.runtime,'.ars-writer-loss.json'));throw Error('Writer reconciliation required.');}catch(e){if(e.code!=='ENOENT')throw e;}

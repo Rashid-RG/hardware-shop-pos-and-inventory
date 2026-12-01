@@ -14,7 +14,7 @@ function Get-ArsRegisteredPermanentRuntime([string]$Project,[string]$State) {
   if ($item.PSIsContainer -or $item.Length -lt 1 -or $item.Length -gt 65536) {throw 'Invalid permanent runtime evidence.'}
  }
  $record=Get-Content -LiteralPath $receipt -Raw|ConvertFrom-Json
- if ($record.schema -ne 1 -or $record.kind -cne 'windows-fresh-runtime-registration' -or $record.project -ine $Project -or $record.runtime -ine $runtime -or $record.desktopSid -cne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -or $record.originalConfigurationRetained -ne $true -or $record.activationAllowed -isnot [bool] -or $record.activationAllowed -or $record.databaseBindingDigest -cne (Get-FileHash -LiteralPath $binding -Algorithm SHA256).Hash.ToLowerInvariant() -or $record.installationIdentityDigest -cne (Get-FileHash -LiteralPath $identity -Algorithm SHA256).Hash.ToLowerInvariant()) {throw 'Permanent runtime registration mismatch.'}
+ if ($record.schema -ne 1 -or $record.kind -cnotin @('windows-fresh-runtime-registration','windows-migrated-runtime-registration') -or $record.project -ine $Project -or $record.runtime -ine $runtime -or $record.desktopSid -cne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -or $record.originalConfigurationRetained -ne $true -or $record.activationAllowed -isnot [bool] -or $record.activationAllowed -or $record.databaseBindingDigest -cne (Get-FileHash -LiteralPath $binding -Algorithm SHA256).Hash.ToLowerInvariant() -or $record.installationIdentityDigest -cne (Get-FileHash -LiteralPath $identity -Algorithm SHA256).Hash.ToLowerInvariant()) {throw 'Permanent runtime registration mismatch.'}
  $saved=$env:ARS_RUNTIME_ROOT
  try {
   $env:ARS_RUNTIME_ROOT=$runtime
