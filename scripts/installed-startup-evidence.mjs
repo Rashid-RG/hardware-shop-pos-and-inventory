@@ -106,5 +106,12 @@ export function captureInstalledStartupEvidence(loc,{id,attempt,project,runtime,
   validateAttempt(record,loc,inventory(loc));return true;
  };
  assertCurrent();
- return Object.freeze({record:Object.freeze(record),assertCurrent});
+ async function verifySelectedJournal(assertProtected){
+  assertCurrent();
+  const store=await openInstalledUpdateJournal(path.join(archive(loc,id),'journal'),assertProtected);
+  const actual=await store.readJournal();
+  if(actual.phase!==(attempt==='candidate'?'candidate-selected':'previous-selected')||actual.revision!==record.revision||!compare(actual,record,[...holdKeys,'backup']))throw Error('Installed startup journal changed before authentication.');
+  assertCurrent();return true;
+ }
+ return Object.freeze({record:Object.freeze(record),assertCurrent,verifySelectedJournal});
 }

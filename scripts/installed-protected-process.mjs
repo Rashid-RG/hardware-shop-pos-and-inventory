@@ -164,5 +164,6 @@ export async function launchInstalledProtectedProcess(options){
  if(evidence.record.releaseDigest!==options.digest||evidence.record.owner.pid!==options.scope.owner.pid||evidence.record.owner.started!==options.scope.owner.started||options.port!==3000)throw Error('Installed process authorization mismatch.');
  for(const key of ['database','databaseOid','systemIdentifier'])if(evidence.record.database[key]!==options.expected[key])throw Error('Installed process database binding mismatch.');
  const verify=options.verifyRelease;
+ await evidence.verifySelectedJournal(options.scope.assertActive);
  return launchProtectedProcess({...options,environment:{...options.environment,NODE_ENV:'production',ARS_LISTEN_HOST:'127.0.0.1',PORT:'3000',ARS_RUNTIME_ROOT:loc.runtime,ARS_INSTALLED_PROTECTED_STARTUP:'1',ARS_INSTALLED_UPDATE_ID:options.id,ARS_INSTALLED_UPDATE_ATTEMPT:options.attempt},verifyRelease:async binding=>evidence.assertCurrent()===true&&await verify(binding)===true});
 }
