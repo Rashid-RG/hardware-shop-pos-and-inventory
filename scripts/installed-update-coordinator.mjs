@@ -95,6 +95,14 @@ export async function coordinateInstalledUpdate(adapter,{confirmation,recover=fa
    }
   }
   try{
+   // The failed process may have already exited. A trusted adapter can
+   // recover its writer only under the original continuously held gate.
+   // Full protection is mandatory again before reading or changing evidence.
+   if(typeof adapter.prepareRollback==='function'){
+    if(protection.signal?.aborted)throw Error('Update protection lost.');
+    requireTrue(await adapter.prepareRollback(journal,protection),'Failed candidate recovery unconfirmed.');
+    await check();
+   }
    await verify();await stop();
    await record('rollback-required');
    await select(journal.previous);await record('previous-selected');

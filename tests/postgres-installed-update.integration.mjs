@@ -138,7 +138,15 @@ test('composed fresh transaction binds final backup after quiescence and rolls b
     await scope.allowChildInitialization(async()=>{const r=await child.query('SELECT pg_advisory_unlock(1642958133,3) AS released');return r.rows[0].released;});
     running=target;return {pid:process.pid,digest:target};
    },
-   async verifyReadiness(receipt){return receipt.digest===running&&running===intent.previous;},
+   async verifyReadiness(receipt){
+    if(running===intent.candidate){
+     // Real loss of the candidate PostgreSQL writer session before commit.
+     await child.end();child=null;running=null;
+     throw Error('Candidate exited during protected readiness.');
+    }
+    return receipt.digest===running&&running===intent.previous;
+   },
+   async stopFailedChild(auth,j){assert.equal(auth.digest,intent.candidate);assert.equal(j.phase,'candidate-selected');await blocked();return child===null&&running===null;},
    async verifyCommitReadiness(auth,receipt,terminal){
     assert.equal(terminal.phase,'rolled-back');assert.equal(receipt.digest,intent.previous);
     await blocked();return auth.pid===(await identity(child)).pid&&running===intent.previous;

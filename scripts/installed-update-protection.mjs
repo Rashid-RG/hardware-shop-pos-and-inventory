@@ -1,7 +1,7 @@
 // Internal PostgreSQL transition scope for installed coordinator adapters.
 // Never grants startup authority. Caller must retain platform mutex and durable
 // maintenance evidence; only an authenticated process adapter may use transfer.
-import {acquireHandoffGate,acquireMaintenanceTransactionFence,assertMaintenanceOwner,assertGateOwner,HANDOFF_CLASS,HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID} from './database-handoff-gate.mjs';
+import {acquireHandoffGate,acquireMaintenanceTransactionFence,assertMaintenanceOwner,assertGateOwner,GateOwnershipError,HANDOFF_CLASS,HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID} from './database-handoff-gate.mjs';
 const lockIds=[WRITER_ID,TRANSACTION_FENCE_ID];
 const supported=['hardware_pos','hardware_pos_ars','hardware_pos_ci'];
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
@@ -31,6 +31,7 @@ export async function withInstalledUpdateProtection(client,expected,{assertMaint
  };
  const verify=async()=>{
   if(checking||transferring)throw Error('Update protection transition in progress.');
+  if(phase==='child-recovery-required')throw Error('Failed protected child requires verified shutdown and reclaim.');
   checking=true;
   try{
    if(phase==='coordinator')await all();
@@ -38,7 +39,15 @@ export async function withInstalledUpdateProtection(client,expected,{assertMaint
    else if(['child-initializing','child-commit-verified'].includes(phase))await childLocks(false);
    else throw Error('Update writer ownership uncertain.');
    return true;
-  }catch(error){lose();throw error;}finally{checking=false;}
+  }catch(error){
+   // Only a definitive absent lease observation before committing can be
+   // recovered. A query error, lost gate, failed hold, or uncertain commit
+   // irrevocably invalidates this scope.
+   if(error instanceof GateOwnershipError&&['child','child-initializing'].includes(phase)&&!abort.signal.aborted){
+    try{await gate();phase='child-recovery-required';}catch{lose();}
+   }else lose();
+   throw error;
+  }finally{checking=false;}
  };
  const acquire=async id=>{
   const r=await client.query('SELECT pg_try_advisory_lock($1::integer,$2::integer) AS acquired',[HANDOFF_CLASS,id]);
@@ -125,6 +134,23 @@ export async function withInstalledUpdateProtection(client,expected,{assertMaint
      await verifyEvidence();await verifyEvidence();
      phase='child-commit-verified';
      return Object.freeze({id:terminal.id,revision:terminal.revision,digest:target,processPid:child.processPid,status:terminal.phase,activationAllowed:false});
+    }catch(error){lose();throw error;}finally{transferring=false;}
+   },
+   // Recovery-only operation. No journal or pointer mutations may occur until
+   // the exact child is stopped and both database leases are reclaimed.
+   async recoverFailedCandidate(stop){
+    if(transferring||checking||typeof stop!=='function')throw Error('Invalid failed candidate recovery request.');
+    if(phase==='coordinator'){await verify();return false;}
+    if(!['child','child-initializing','child-recovery-required'].includes(phase))throw Error('Failed candidate cannot be recovered in this phase.');
+    transferring=true;
+    try{
+     await gate();
+     if(await stop(child)!==true)throw Error('Failed candidate shutdown unconfirmed.');
+     await gate();
+     if(await verifyChildStopped(child)!==true)throw Error('Child shutdown unconfirmed.');
+     await gate();phase='reclaiming';
+     for(const id of lockIds){await acquire(id);await gate();}
+     await all();child=undefined;phase='coordinator';return true;
     }catch(error){lose();throw error;}finally{transferring=false;}
    },
    async reclaimAfterStop(){

@@ -15,7 +15,7 @@ const recoveryPhases=new Set(['switching','candidate-selected','candidate-ready'
 const requireTrue=(x,msg)=>{if(x!==true)throw Error(msg);};
 export async function runProtectedInstalledUpdate({client,expected,archivePath,binding,platform,confirmation,recover=false,prepare=false}={}){
  if(confirmation!=='INSTALL VERIFIED UPDATE'||!validIntent(binding)||(prepare?binding.backup!==undefined:!hex(binding.backup))||typeof archivePath!=='string'||!archivePath||typeof recover!=='boolean'||typeof prepare!=='boolean'||(recover&&prepare))throw Error('Explicit bound update transaction authorization required.');
- const methods=['withMutex','assertMutex','assertMaintenanceHold','quiesceExisting','authenticateChild','verifyChildStopped','verifyBackup','verifyReleases','selectedDigest','stopAndVerify','selectRelease','startProtected','verifyReadiness','verifyCommitReadiness','stopProtectedChild'];
+ const methods=['withMutex','assertMutex','assertMaintenanceHold','quiesceExisting','authenticateChild','verifyChildStopped','verifyBackup','verifyReleases','selectedDigest','stopAndVerify','selectRelease','startProtected','verifyReadiness','verifyCommitReadiness','stopProtectedChild','stopFailedChild'];
  if(!platform||!methods.every(k=>typeof platform[k]==='function'))throw Error('Trusted installed update platform adapter required.');
  if(prepare&&typeof platform.createFinalBackup!=='function')throw Error('Protected final backup creator required.');
  const intent=Object.freeze({schema:1,...Object.fromEntries(intentKeys.map(k=>[k,binding[k]]))});
@@ -86,6 +86,14 @@ export async function runProtectedInstalledUpdate({client,expected,archivePath,b
      verifyBackup:j=>platform.verifyBackup(j,scope),
      verifyReleases:j=>platform.verifyReleases(j,scope),
      selectedDigest:()=>platform.selectedDigest(fixed,scope),
+     async prepareRollback(j){
+      // Keep the original gate; a failed candidate is not proof that its
+      // transactions are drained. The scope independently checks stopped
+      // identity and reacquires writer/fence before any journal mutation.
+      await hold();
+      await scope.recoverFailedCandidate(child=>platform.stopFailedChild(child,j));
+      await guard();return true;
+     },
      stopAndVerify:()=>platform.stopAndVerify(fixed,scope),
      selectRelease:(from,to,j)=>platform.selectRelease(from,to,j,scope),
      startProtected:(target,j)=>platform.startProtected(target,j,scope),

@@ -186,3 +186,31 @@ test('a swallowed observation error still irrevocably invalidates the scope',asy
   await scope.verifyChildCommit(evidence);
  }),/protection lost/);
 });
+
+test('candidate exit with gate intact can reclaim only after independently verified shutdown',async()=>{
+ const c=new Client();await fixture(c,async scope=>{
+  await initialized(c,scope);c.locks.delete(1);
+  await assert.rejects(scope.assertActive(),/ownership not verified/);
+  assert.equal(scope.signal.aborted,false);
+  await assert.rejects(scope.assertActive(),/requires verified shutdown/);
+  assert.equal(await scope.recoverFailedCandidate(async child=>{assert.equal(child.processPid,binding.pid);assert.equal(c.locks.get(2),100);return true;}),true);
+  assert.equal(await scope.assertActive(),true);assert.equal(c.locks.get(2),100);
+ });
+});
+test('candidate failure after losing gate cannot stop or reclaim through recovery callback',async()=>{
+ const c=new Client();await assert.rejects(fixture(c,async scope=>{
+  await initialized(c,scope);c.locks.delete(2);
+  await assert.rejects(scope.assertActive(),/ownership not verified/);
+  assert.equal(scope.signal.aborted,true);
+  await scope.recoverFailedCandidate(async()=>assert.fail('stop without gate'));
+ }),/protection lost/);
+});
+test('candidate recovery refuses unconfirmed exit and surviving transactions',async()=>{
+ for(const scenario of ['unconfirmed','fence']){
+  const c=new Client();await assert.rejects(fixture(c,async scope=>{
+   await initialized(c,scope);c.locks.delete(1);
+   await scope.recoverFailedCandidate(async()=>true);
+  },{verifyChildStopped:async()=>{if(scenario==='unconfirmed')return false;c.locks.set(3,999);return true;}}),scenario==='unconfirmed'?/shutdown unconfirmed/:/lease|fence unavailable/);
+  assert.ok(!c.events.includes('unlock:2'));
+ }
+});

@@ -81,3 +81,11 @@ test('terminal evidence changed during post-commit verification never reports su
  await assert.rejects(coordinateInstalledUpdate(f.adapter,approved),/completion evidence changed/);
  assert.ok(!f.events.includes('rollback-required'));
 });
+
+test('candidate recovery callback runs before journal verification, not after commit uncertainty',async()=>{
+ const f=fixture({failCandidate:true});let calls=0;
+ f.adapter.prepareRollback=async j=>{calls++;assert.equal(j.phase,'candidate-selected');return true;};
+ assert.equal((await coordinateInstalledUpdate(f.adapter,approved)).status,'rolled-back');assert.equal(calls,1);
+ const u=fixture({failCommit:true});u.adapter.prepareRollback=async()=>assert.fail('uncertain commit');
+ await assert.rejects(coordinateInstalledUpdate(u.adapter,approved),/uncertain commit/);
+});

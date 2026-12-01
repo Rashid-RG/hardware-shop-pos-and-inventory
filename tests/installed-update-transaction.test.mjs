@@ -19,7 +19,7 @@ async function fixture(t){
   async verifyBackup(){assert.fail('unexpected backup');},async verifyReleases(){assert.fail('unexpected releases');},
   async selectedDigest(){assert.fail('unexpected selection');},async stopAndVerify(){assert.fail('unexpected stop');},
   async selectRelease(){assert.fail('unexpected switch');},async startProtected(){assert.fail('unexpected startup');},
-  async verifyReadiness(){assert.fail('unexpected readiness');},async verifyCommitReadiness(){assert.fail('unexpected commit readiness');},async stopProtectedChild(){assert.fail('unexpected child shutdown');}
+  async verifyReadiness(){assert.fail('unexpected readiness');},async verifyCommitReadiness(){assert.fail('unexpected commit readiness');},async stopProtectedChild(){assert.fail('unexpected child shutdown');},async stopFailedChild(){assert.fail('unexpected failed child shutdown');}
  };
  const args={archivePath,platform,binding,confirmation,client:{connect(){},end(){},query(){},on(){},off(){}},expected:{database:'hardware_pos_ci',databaseOid:'12345',systemIdentifier:'1234567890123456789'}};
  platform.createFinalBackup=async()=>assert.fail('unexpected backup creation');

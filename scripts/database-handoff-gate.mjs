@@ -21,13 +21,15 @@ export async function captureGateOwner(client){
  await assertGateOwner(client,owner);
  return Object.freeze(owner);
 }
+export class GateOwnershipError extends Error {}
 export async function assertGateOwner(client,owner,{lockClass=HANDOFF_CLASS,lockId=HANDOFF_ID}={}){
  if(!Number.isSafeInteger(owner?.pid)||owner.pid<=0||typeof owner.started!=='string'||!owner.started||owner.started.length>128)throw Error('Invalid coordinator identity.');
  const result=await client.query(
   "SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE l.locktype='advisory' AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND l.classid=$1::oid AND l.objid=$2::oid AND l.objsubid=2 AND l.mode='ExclusiveLock' AND l.granted AND l.pid=$3::integer AND a.backend_start=$4::timestamptz AND a.datname=current_database()) AS owned",
   [lockClass,lockId,owner.pid,owner.started]
  );
- if(result.rows[0]?.owned!==true)throw Error('Coordinator gate ownership not verified.');
+ if(result.rows.length!==1||typeof result.rows[0]?.owned!=='boolean')throw Error('Invalid database ownership observation.');
+ if(result.rows[0].owned!==true)throw new GateOwnershipError('Coordinator gate ownership not verified.');
 }
 
 export const TRANSACTION_FENCE_ID=3;
