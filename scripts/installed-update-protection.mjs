@@ -3,6 +3,7 @@
 // maintenance evidence; only an authenticated process adapter may use transfer.
 import {acquireHandoffGate,acquireMaintenanceTransactionFence,assertMaintenanceOwner,assertGateOwner,GateOwnershipError,HANDOFF_CLASS,HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID} from './database-handoff-gate.mjs';
 import {startProtectionHeartbeat,observeStableProtection} from './protection-heartbeat.mjs';
+import {ProtectedChildTransportError} from './protected-child-transport-error.mjs';
 const lockIds=[WRITER_ID,TRANSACTION_FENCE_ID];
 const supported=['hardware_pos','hardware_pos_ars','hardware_pos_ci'];
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
@@ -50,6 +51,17 @@ export async function withInstalledUpdateProtection(client,expected,{assertMaint
    throw error;
   }finally{checking=false;}
  };
+ // Only private transport exceptions after authenticated handoff can enter
+ // recovery. Never relabel SQL errors, malformed proof or failed unlocks.
+ const invokeChild=async callback=>{
+  try{return await callback(child);}
+  catch(error){
+   if(error instanceof ProtectedChildTransportError&&!abort.signal.aborted){
+    try{await gate();phase='child-recovery-required';}catch{lose();}
+   }
+   throw error;
+  }
+ };
  const acquire=async id=>{
   const r=await client.query('SELECT pg_try_advisory_lock($1::integer,$2::integer) AS acquired',[HANDOFF_CLASS,id]);
   if(r.rows[0]?.acquired!==true)throw Error('Update writer or fence unavailable.');
@@ -95,9 +107,9 @@ export async function withInstalledUpdateProtection(client,expected,{assertMaint
      await all();phase='transferring';
      for(const id of [TRANSACTION_FENCE_ID,WRITER_ID]){await release(id);await gate();}
      // No gate unlock here. Accept must wait for verified child acquisition.
-     if(await accept(child)!==true)throw Error('Child transfer unconfirmed.');
+     if(await invokeChild(accept)!==true)throw Error('Child transfer unconfirmed.');
      await childLocks();phase='child';return true;
-    }catch(error){lose();throw error;}finally{transferring=false;}
+    }catch(error){if(phase!=='child-recovery-required')lose();throw error;}finally{transferring=false;}
    },
    // Only after the coordinator has independently observed BOTH child locks
    // may the authenticated transport acknowledge startup. The child's
@@ -108,11 +120,11 @@ export async function withInstalledUpdateProtection(client,expected,{assertMaint
     transitionEpoch++;transferring=true;
     try{
      await childLocks();
-     if(await acknowledge(child)!==true)throw Error('Child initialization acknowledgement unconfirmed.');
+     if(await invokeChild(acknowledge)!==true)throw Error('Child initialization acknowledgement unconfirmed.');
      await childLocks(false);
      phase='child-initializing';
      return true;
-    }catch(error){lose();throw error;}finally{transferring=false;}
+    }catch(error){if(phase!=='child-recovery-required')lose();throw error;}finally{transferring=false;}
    },
    // Verify a durable terminal journal while the authenticated child still
    // owns the writer and the coordinator retains the gate. This is evidence

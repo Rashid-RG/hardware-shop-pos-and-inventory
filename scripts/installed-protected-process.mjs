@@ -3,6 +3,7 @@
 // authorize production startup. The caller supplies trusted release and
 // database observations. Installed mode requires a separately persisted attempt.
 import {fork} from 'node:child_process';
+import {ProtectedChildTransportError} from './protected-child-transport-error.mjs';
 import {createHash,randomBytes} from 'node:crypto';
 import {open,lstat,realpath} from 'node:fs/promises';
 import {constants} from 'node:fs';
@@ -36,9 +37,9 @@ function inbox(child,signal){
   else fail(Error('Unexpected protected process message backlog.'));
  };
  child.on('message',message);
- child.once('error',fail);
- child.once('disconnect',()=>fail(Error('Protected process disconnected.')));
- const exited=new Promise(resolve=>child.once('exit',(code,signal)=>{exit={code,signal};fail(Error('Protected process exited.'));resolve(exit);}));
+ child.once('error',error=>fail(new ProtectedChildTransportError('Protected process transport error.',error)));
+ child.once('disconnect',()=>fail(new ProtectedChildTransportError('Protected process disconnected.')));
+ const exited=new Promise(resolve=>child.once('exit',(code,signal)=>{exit={code,signal};fail(new ProtectedChildTransportError('Protected process exited.'));resolve(exit);}));
  const aborted=()=>{
   fail(Error('Protected process protection cancelled.'));
   // The exact private child must not continue after loss of the parent gate.
@@ -50,6 +51,7 @@ function inbox(child,signal){
  if(signal.aborted)aborted();
  return {
   alive:()=>!failed&&!exit&&child.connected,
+  failure:()=>failed,
   exit:()=>exit,
   exited,
   async receive(timeoutMs){
@@ -58,12 +60,12 @@ function inbox(child,signal){
    if(queue.length)return queue.shift();
    let timer;
    try{return await new Promise((resolve,reject)=>{
-    waiting={resolve,reject};timer=setTimeout(()=>fail(Error('Protected process message timed out.')),timeoutMs);
+    waiting={resolve,reject};timer=setTimeout(()=>fail(new ProtectedChildTransportError('Protected process message timed out.')),timeoutMs);
    });}finally{clearTimeout(timer);}
   },
   async send(value){
-   if(failed||!child.connected)throw failed||Error('Protected process disconnected.');
-   await new Promise((resolve,reject)=>child.send(value,error=>error?reject(error):resolve()));
+   if(failed||!child.connected)throw failed||new ProtectedChildTransportError('Protected process disconnected.');
+   await new Promise((resolve,reject)=>child.send(value,error=>error?reject(new ProtectedChildTransportError('Protected process send failed.',error)):resolve()));
    if(failed)throw failed;
   },
   close(){signal.removeEventListener('abort',aborted);child.off('message',message);}
@@ -92,7 +94,7 @@ export async function launchProtectedProcess({project,version,digest,serverDiges
  const token=randomBytes(32).toString('hex');
  let session,phase='starting',closed=false;
  const binding=Object.freeze({pid:child.pid,digest});
- const alive=()=>{if(!channel.alive())throw Error('Protected process no longer alive.');};
+ const alive=()=>{if(!channel.alive())throw channel.failure()||new ProtectedChildTransportError('Protected process no longer alive.');};
  const matching=(m,type)=>m?.schema===1&&m.type===type&&m.pid===child.pid&&m.version===version&&m.digest===serverDigest;
  const verifySession=async()=>{
   const actual=await observeSession(session.pid);
