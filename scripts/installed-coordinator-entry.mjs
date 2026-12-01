@@ -25,6 +25,13 @@ export async function runNativeCoordinator({candidateVersion,confirmation,review
   await progress('checking-release-pair');
   const releaseHost=createInstalledReleaseHost({loc,native,previousProject:current.project,previousVersion:current.version,candidateVersion});
   const {previous,candidate}=await releaseHost.resolvePair();
+  if(loc.platform==='win32'){
+   await progress(reviewOnly?'checking-compatibility-images':'preparing-compatibility-images');
+   const prepared=await native.prepareCompatibilityImages(previous,candidate,!reviewOnly);
+   validateCompatibilityPrerequisites(loc.platform,prepared);
+   if(windowsImages&&(windowsImages.previous!==prepared.previous||windowsImages.candidate!==prepared.candidate))throw Error('Externally supplied dependency image does not match retained preparation.');
+   windowsImages=prepared;
+  }
   validateCompatibilityPrerequisites(loc.platform,windowsImages);
   // No second database connection is opened inside the table-fenced backup.
   const assertInstallation=async()=>await native.assertMutex()===true&&await database.assertConfiguration()===true;

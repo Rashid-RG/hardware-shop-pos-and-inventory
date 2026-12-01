@@ -103,3 +103,7 @@ The shared final compatibility host now invokes the platform-specific rehearsal 
 ## Native entry composition
 
 The internal entry composes lifecycle, registered database configuration, signed release descriptors and final compatibility host under a single native mutex. The read-only review rejects retained incidents and missing compatibility prerequisites before a new hold is created. Public activation remains disconnected. Windows automatic dependency-image provisioning, permanent runtime readiness, Mint candidate runtime links and installed acceptance remain required. Configuration identity rather than a second database connection is checked inside the table-fenced backup.
+
+## Windows dependency-image preparation
+
+The native entry now verifies or automatically prepares immutable Linux dependency images for the exact previous and candidate release before creating the maintenance hold. It uses the existing local Node 22 and PostgreSQL images, a disposable package-only container, no live mounts, disabled npm lifecycle scripts, exact copied package hashes and an offline dependency probe. Each image is retained with a release-bound receipt. Read-only review does not create missing images; missing local base images, unavailable npm dependencies, changed receipts, or failed probes block the update before billing stops. This is not a trusted publisher signature on a locally built image. Docker and installed Windows acceptance have not been executed. Permanent runtime mapping remains outstanding.

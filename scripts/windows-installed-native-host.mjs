@@ -81,6 +81,10 @@ export function createWindowsNativeHost({loc,toolProject}={}){
   async assertNativeService(){return (await call('assert-service')).verified===true;},
   async observeNativeDatabase(){return call('database-identity',{},60000);},
   async reviewNativeRelease(project,version,role){return call('release-review',{project,version,role},300000);},
+  async prepareCompatibilityImages(previous,candidate,prepare){
+   if(typeof prepare!=='boolean'||![previous,candidate].every(r=>hex(r?.digest)&&hex(r.serverDigest)&&versionOk(r.version)&&isAbsolute(r.project)))throw Error('Bound compatibility image request required.');
+   return call('compatibility-images',{previous,candidate,prepare},1200000);
+  },
   async restartAndVerify(release){
    if(!hex(release?.digest)||!hex(release.serverDigest)||!versionOk(release.version)||!isAbsolute(release.project))throw Error('Bound Windows restart required.');
    return call('restart',{project:release.project,version:release.version,digest:release.digest,serverDigest:release.serverDigest},360000);

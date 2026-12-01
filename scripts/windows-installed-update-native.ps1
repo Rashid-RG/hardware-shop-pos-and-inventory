@@ -78,6 +78,11 @@ try {
         }
         $result=[ordered]@{verified=$true}
       }
+      'compatibility-images' {
+        if ($request.prepare -isnot [bool]) {throw 'Explicit preparation mode required.'}
+        . (Join-Path $PSScriptRoot 'windows-compatibility-images.ps1')
+        $result=Get-ArsCompatibilityImages $request.previous $request.candidate $request.prepare $state
+      }
       'release-review' {
         . (Join-Path $PSScriptRoot 'windows-installed-release-review.ps1')
         $result=Get-ArsInstalledReleaseReview $request.project $request.version $request.role $state
