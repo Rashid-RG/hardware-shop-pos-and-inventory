@@ -86,10 +86,12 @@ def review_installed_interruption(project):
         if description is None:raise ValueError("Unknown recovery state.")
         phase=report.get("phase","Not recorded")
         notice(description+"\n\nJournal phase: "+str(phase)+"\nNo release, database or maintenance evidence was changed.")
+        if report.get("state") in ("preparation-retry-review","protected-rollback-review","restart-closure-review") and re.fullmatch(r"[a-f0-9]{32}",report.get("id") or ""):
+            installed_activation(project,recovery_id=report["id"])
     except (OSError,ValueError,subprocess.SubprocessError):
         notice("Installed update recovery review unavailable. Retain all maintenance evidence and contact RS Nextward support.",True)
 
-def installed_activation(project):
+def installed_activation(project,recovery_id=None):
     """Native progress remains visible when the browser POS is unavailable."""
     wrapper=project/"scripts/mint/review-installed-coordinator.py"
     command=["/usr/bin/python3","-E","-s","-B",str(wrapper)]
@@ -103,13 +105,22 @@ def installed_activation(project):
     if not enabled:
         notice("Live installation remains locked pending installed acceptance. You may continue preparing signed releases.")
         return
-    version=select_version()
-    if not version or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",version):return
-    if dialog("--question","--no-markup","--text="+("Install verified version "+version+"? Finish all current invoices first. Billing will temporarily stop for the final protected backup, isolated compatibility tests and restart. Do not shut down this computer.")).returncode!=0:return
+    if recovery_id is not None:
+        if not re.fullmatch(r"[a-f0-9]{32}",recovery_id):return
+        mode="recover"
+        args=["--recover",recovery_id,"--confirmation","RECOVER VERIFIED UPDATE"]
+        prompt="Recover the retained update? The coordinator will reverify the stopped process, database, backups and exact releases. No business database restore is authorized. Do not shut down this computer."
+    else:
+        version=select_version()
+        if not version or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",version):return
+        mode="install"
+        args=["--install",version,"--confirmation","INSTALL VERIFIED UPDATE"]
+        prompt="Install verified version "+version+"? Finish all current invoices first. Billing will temporarily stop for the final protected backup, isolated compatibility tests and restart. Do not shut down this computer."
+    if dialog("--question","--no-markup","--text="+prompt).returncode!=0:return
     progress=subprocess.Popen(["zenity","--progress","--pulsate","--no-cancel","--auto-close","--title="+TITLE,"--text=Checking update prerequisites. Do not shut down."],stdin=subprocess.PIPE,text=True)
     result=None
     try:
-        with subprocess.Popen(command+["--install",version,"--confirmation","INSTALL VERIFIED UPDATE"],cwd=project,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True) as worker:
+        with subprocess.Popen(command+args,cwd=project,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True) as worker:
             for line in worker.stdout:
                 try:event=json.loads(line)
                 except ValueError:continue
@@ -127,7 +138,7 @@ def installed_activation(project):
             except OSError:pass
         if progress.poll() is None:progress.terminate()
         progress.wait()
-    if code==0 and result and result.get("mode")=="install" and result.get("operationalReady") is True and result.get("status") in ("completed","rolled-back"):
+    if code==0 and result and result.get("mode")==mode and result.get("operationalReady") is True and result.get("status") in ("completed","rolled-back"):
         notice(("Update installed: " if result["status"]=="completed" else "Previous version recovered: ")+str(result["version"])+"\nBilling readiness verified.")
     else:
         notice("Update did not report verified operational readiness. Check maintenance and recovery evidence before starting the POS.",True)

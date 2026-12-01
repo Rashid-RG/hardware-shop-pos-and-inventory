@@ -155,3 +155,7 @@ Every installed private child is assigned a durable spawn record bound to the re
 ## Interrupted preparation retry
 
 An empty journal with retained shutdown evidence, no later update evidence and no outstanding backup incident locks may be classified for protected retry. Native shutdown, original release selection and database protection must be independently verified. Incomplete final/native backup directories are preserved in unique history directories before a fresh backup. A verified final backup and compatibility rehearsal are required before previous-version-only recovery. Missing shutdown evidence, compatibility evidence or ambiguous backup incidents remain manual review. The desktop review displays the new classification; graphical recovery execution still requires integration. The acceptance lock remains disabled for live activation and recovery. Native worker exit and physical interruption testing are still required.
+
+### Desktop recovery execution wiring
+
+The Windows recovery dialog and Mint shared progress flow pass only the retained recovery ID and separate explicit consent. Both verify operational result mode and preserve the compiled acceptance lock. No arbitrary database restore or release path is exposed. Native installed execution remains unverified.
