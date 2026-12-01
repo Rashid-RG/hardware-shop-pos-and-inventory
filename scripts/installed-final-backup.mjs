@@ -96,8 +96,8 @@ export async function verifyPinnedFinalBackup({folder,binding,expected,scope}){
 }
 // Actual installed worker dispatch. Platform owns native mutex, shutdown and
 // permanent storage mapping; no new database session is acquired here.
-export function createInstalledFinalBackup({client,expected,project,runtime,archiveRoot,assertStopped,verifyInstallation}={}){
- if(!client||expected?.database!=='hardware_pos_ars'||![project,runtime,archiveRoot].every(p=>typeof p==='string'&&isAbsolute(p))||![assertStopped,verifyInstallation].every(f=>typeof f==='function'))throw Error('Verified installed backup context required.');
+export function createInstalledFinalBackup({client,expected,project,toolProject=project,runtime,archiveRoot,assertStopped,verifyInstallation}={}){
+ if(!client||expected?.database!=='hardware_pos_ars'||![project,toolProject,runtime,archiveRoot].every(p=>typeof p==='string'&&isAbsolute(p))||![assertStopped,verifyInstallation].every(f=>typeof f==='function'))throw Error('Verified installed backup context required.');
  const folder=join(archiveRoot,'final-backup');
  return Object.freeze({
   async createFinalBackup(intent,scope){
@@ -121,7 +121,7 @@ export function createInstalledFinalBackup({client,expected,project,runtime,arch
     }else if(process.platform==='win32'){
      if(!same(process.env.ARS_RUNTIME_ROOT||'',runtime))throw Error('Windows backup must use the permanent runtime.');
      const worker=join(archiveRoot,'native-backup');await mkdir(worker,{mode:0o700});
-     archive=(await runVerifiedInstalledWindowsBackup(client,protectedScope,{root:project,destination:worker})).archive;
+     archive=(await runVerifiedInstalledWindowsBackup(client,protectedScope,{root:toolProject,destination:worker})).archive;
     }else throw Error('Unsupported installed backup platform.');
     assertFingerprintMatch(tables,await fingerprintPublicTables(client));
     await check(protectedScope);

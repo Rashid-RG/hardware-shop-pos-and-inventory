@@ -22,7 +22,7 @@ async function readJson(p){
  const f=await open(p,'r');try{const s=await f.stat(),raw=await f.readFile(),z=await lstat(p);if(raw.length!==a.size||['ino','dev','size','mtimeMs','ctimeMs'].some(k=>a[k]!==s[k]||a[k]!==z[k]))throw Error('Installed evidence changed.');return JSON.parse(raw.toString('utf8').replace(/^\uFEFF/,''));}finally{await f.close();}
 }
 async function writeJson(p,v){const fd=await open(p,'wx',0o600);try{await fd.writeFile(JSON.stringify(v)+'\n');await fd.sync();}finally{await fd.close();}if(process.platform!=='win32'){const parent=await open(resolve(p,'..'),'r');try{await parent.sync();}finally{await parent.close();}}}
-export async function orchestrateInstalledUpdate({loc,host,previous,candidate,expected,confirmation,recoveryId,onProgress=()=>{}}={}){
+export async function orchestrateInstalledUpdate({loc,host,previous,candidate,expected,toolProject=previous?.project,confirmation,recoveryId,onProgress=()=>{}}={}){
  if(confirmation!=='INSTALL VERIFIED UPDATE'||!['win32','linux'].includes(loc?.platform)||expected?.database!=='hardware_pos_ars'||!/^\d{1,10}$/.test(expected.databaseOid)||!/^\d{1,20}$/.test(expected.systemIdentifier)||typeof onProgress!=='function'||!host||!['withMutex','assertMutex','assertInstallation','verifyRelease','ensureMaintenanceShutdown','assertStopped','createClient','observeSession','environmentForRelease','verifyFinalCompatibility','restartAndVerify'].every(k=>typeof host[k]==='function'))throw Error('Trusted installed update host required.');
  for(const r of [previous,candidate])if(!r||!hex(r.digest)||!hex(r.serverDigest)||typeof r.project!=='string'||typeof r.version!=='string')throw Error('Bound installed release pair required.');
  if(previous.digest===candidate.digest||previous.project===candidate.project||previous.version===candidate.version||recoveryId!==undefined&&!idOk(recoveryId))throw Error('Invalid installed update binding.');
@@ -60,7 +60,7 @@ export async function orchestrateInstalledUpdate({loc,host,previous,candidate,ex
   const client=host.createClient();
   const stopped=async()=>await host.assertStopped()===true;
   const verifyInstall=async()=>await host.assertInstallation(previous,candidate)===true;
-  const makeBackup=()=>createInstalledFinalBackup({client,expected,project:previous.project,runtime:loc.runtime,archiveRoot,assertStopped:stopped,verifyInstallation:verifyInstall});
+  const makeBackup=()=>createInstalledFinalBackup({client,expected,project:previous.project,toolProject,runtime:loc.runtime,archiveRoot,assertStopped:stopped,verifyInstallation:verifyInstall});
   backup=makeBackup();
   const hold=async b=>{
    await mutex();

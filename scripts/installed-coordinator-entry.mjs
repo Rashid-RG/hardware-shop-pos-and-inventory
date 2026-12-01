@@ -49,7 +49,7 @@ export async function runNativeCoordinator({candidateVersion,confirmation,review
   if(loc.platform==='win32'&&old!==undefined&&old.toLowerCase()!==loc.runtime.toLowerCase())throw Error('Unrecognized runtime override.');
   try{
    if(loc.platform==='win32')process.env.ARS_RUNTIME_ROOT=loc.runtime;
-   return await orchestrateInstalledUpdate({loc,host,previous,candidate,expected:database.expected,confirmation,onProgress});
+   return await orchestrateInstalledUpdate({loc,host,previous,candidate,expected:database.expected,toolProject,confirmation,onProgress});
   }finally{if(old===undefined)delete process.env.ARS_RUNTIME_ROOT;else process.env.ARS_RUNTIME_ROOT=old;}
  });
 }
