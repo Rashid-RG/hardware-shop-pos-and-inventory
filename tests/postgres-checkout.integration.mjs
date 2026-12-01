@@ -282,7 +282,7 @@ test('real PostgreSQL checkout commits exact variant, credit and invoice atomica
     const settled=(await pool.query('SELECT payment_status,wholesale_meta FROM sales_transactions WHERE id=$1',[mixed.id])).rows[0];
     assert.equal(settled.payment_status,'PAID');
     assert.deepEqual(settled.wholesale_meta.checkoutPaymentSummary,mixedInvoice.wholesale_meta.checkoutPaymentSummary);
-    await assert.rejects(()=>refundTransaction(mixed.id,shopId,'CI later collections','CI Manager','Store Manager',true),/Reconcile customer payments/);
+    await assert.rejects(()=>refundTransaction(mixed.id,shopId,'CI later collections','CI Manager','Store Manager',true),/reconcile cleared cheques|Reconcile customer payments/);
     // A separate original-only mixed sale can be refunded after its cheque is cancelled.
     const freshCustomer='ci-refund-customer-'+suffix;
     await pool.query("INSERT INTO customers(id,shop_id,name,loyalty_balance,purchase_count,credit_limit,credit_balance) VALUES($1,$2,'CI Refund Customer',0,0,150,0)",[freshCustomer,shopId]);

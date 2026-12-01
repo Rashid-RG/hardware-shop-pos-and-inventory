@@ -44,7 +44,13 @@ export async function refundOriginalMixedCollections(c:PoolClient,input:{shopId:
  const config=(await c.query('SELECT posting_enabled,cutover_date::text AS day FROM ars_gl_cutover WHERE shop_id=$1 FOR SHARE',[shopId])).rows[0];
  const originalJournal=(await c.query("SELECT id FROM ars_gl_journals WHERE shop_id=$1 AND source_kind='Sale' AND source_id=$2",[shopId,invoiceId])).rows[0];
  if(!!config?.posting_enabled!==!!originalJournal)throw Error('Original sale accounting state requires reconciliation.');
- if(config?.posting_enabled)await reconcileOriginalSale(c,shopId,invoiceId,day);
+ if(config?.posting_enabled){
+  const original=await reconcileOriginalSale(c,shopId,invoiceId,day);
+  const ar=(await c.query("SELECT a.code FROM ars_gl_account_mappings m JOIN ars_gl_accounts a ON a.shop_id=m.shop_id AND a.code=m.account_code WHERE m.shop_id=$1 AND m.mapping_kind='receivables' AND m.source_id='control' AND a.kind='Asset' AND a.active FOR SHARE OF a",[shopId])).rows[0];
+  if(!ar)throw Error('Original sale receivables mapping requires reconciliation.');
+  const lines=(await c.query('SELECT debit::text,credit::text FROM ars_gl_lines WHERE shop_id=$1 AND journal_id=$2 AND account_code=$3',[shopId,original.journalId,ar.code])).rows;
+  if(lines.reduce((sum,line)=>sum+moneyCents(line.debit)-moneyCents(line.credit),0n)!==original.total)throw Error('Original mixed invoice receivable journal requires reconciliation.');
+ }
  const movements=[];
  for(const p of payments){
   const rows=(await c.query("SELECT account_id,amount::text,effective_date::text AS day FROM ars_financial_movements WHERE shop_id=$1 AND source_id=$2 AND movement_kind='Customer Collection'",[shopId,p.id])).rows;
