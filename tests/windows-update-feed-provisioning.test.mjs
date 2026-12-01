@@ -1,0 +1,26 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,copyFile,writeFile,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {provisionWindowsUpdateFeed} from '../scripts/provision-windows-update-feed.mjs';
+test('provisioning requires exact approved publication and never overwrites another feed',async()=>{
+ const state=await mkdtemp(join(tmpdir(),'ars-provision-'));
+ const version='1.1.0',commit='a'.repeat(40),confirmation='PROVISION VERIFIED WINDOWS FEED';
+ let calls=0;
+ const verifyPublication=async()=>{calls++;return {version,commit,signaturesVerified:true,archivesVerified:true,statusVerified:true};};
+ const args={state,version,commit,confirmation,verifyPublication};
+ try{
+  await copyFile(new URL('../release-trust/release-signing-public.pem',import.meta.url),join(state,'release-signing-public.pem'));
+  await assert.rejects(()=>provisionWindowsUpdateFeed({...args,confirmation:''}),/owner-approved/);
+  await assert.rejects(()=>provisionWindowsUpdateFeed({...args,verifyPublication:async()=>({version,commit})}),/incomplete/);
+  await assert.rejects(()=>readFile(join(state,'release-feed-url.txt')),/ENOENT/);
+  assert.equal((await provisionWindowsUpdateFeed(args)).activationAllowed,false);
+  assert.equal((await readFile(join(state,'release-feed-url.txt'),'utf8')).trim(),'https://ars-distributors-updates.onrender.com/windows/');
+  await provisionWindowsUpdateFeed(args);
+  await writeFile(join(state,'release-feed-url.txt'),'https://other.invalid/windows/');
+  await assert.rejects(()=>provisionWindowsUpdateFeed(args),/differs/);
+  assert.equal(calls,2);
+  assert.equal(await readFile(join(state,'release-feed-url.txt'),'utf8'),'https://other.invalid/windows/');
+ }finally{await rm(state,{recursive:true,force:true});}
+});

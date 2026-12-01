@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import {setTimeout as delay} from 'node:timers/promises';
 import test from 'node:test';
-import {startDesktopUpdateMonitor} from '../scripts/desktop-update-monitor.mjs';
+import {startDesktopUpdateMonitor,inspectDesktopFeedConfig,readDesktopFeedConfig,checkDesktopFeed} from '../scripts/desktop-update-monitor.mjs';
+import {mkdtemp,writeFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {generateKeyPairSync} from 'node:crypto';
 
 test('desktop feed check recovers from offline status and stops with the POS', {timeout: 3000}, async () => {
  let calls = 0;
@@ -36,4 +40,22 @@ test('manual checks coalesce with background checks and respect cooldown', {time
   release();await Promise.all([first,second]);assert.equal(monitor.details().state,'current');assert.ok(monitor.details().checkedAt);
   await monitor.checkNow();assert.equal(calls,1);
  }finally{monitor.stop();}
+});
+
+test('missing feed and trust are distinguished without network requests',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ars-feed-config-'));
+ try{
+  assert.equal((await inspectDesktopFeedConfig(dir)).issue,'missing-trust');
+  const {publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
+  await writeFile(join(dir,'release-signing-public.pem'),publicKey.export({type:'spki',format:'pem'}));
+  assert.deepEqual(await checkDesktopFeed(dir,dir,'windows','1.0.0'),{state:'unconfigured',configurationIssue:'missing-feed'});
+  assert.equal(await readDesktopFeedConfig(dir),null);
+  await writeFile(join(dir,'release-feed-url.txt'),'http://example.invalid/windows/');
+  assert.equal((await inspectDesktopFeedConfig(dir)).issue,'invalid-feed');
+  await assert.rejects(()=>readDesktopFeedConfig(dir),/Invalid desktop update/);
+  await writeFile(join(dir,'release-feed-url.txt'),'https://example.invalid/windows/');
+  assert.equal((await readDesktopFeedConfig(dir)).feed,'https://example.invalid/windows/');
+  await writeFile(join(dir,'release-signing-public.pem'),'not a key');
+  assert.equal((await inspectDesktopFeedConfig(dir)).issue,'invalid-trust');
+ }finally{await rm(dir,{recursive:true,force:true});}
 });

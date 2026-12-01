@@ -248,3 +248,13 @@ node scripts/verify-published-update-feed.mjs \
   https://ars-distributors-updates.onrender.com/ APPROVED_VERSION \
   /path/to/release-signing-public.pem APPROVED_APPLICATION_COMMIT
 ```
+
+### Windows installed feed provisioning
+
+After the owner approves and publishes the exact signed release, run from the installed Windows application directory:
+
+```powershell
+node scripts/provision-windows-update-feed.mjs APPROVED_VERSION APPROVED_APPLICATION_COMMIT 'PROVISION VERIFIED WINDOWS FEED'
+```
+
+The command checks the installed public-key fingerprint and verifies the published status and both signed archives against the approved commit before creating the Windows feed configuration. It never replaces a different existing feed or key, and grants no live activation. Offline setup does not require contacting the feed. A failed verification leaves an unconfigured installation able to continue local billing. Actual publication and installed verification remain required.

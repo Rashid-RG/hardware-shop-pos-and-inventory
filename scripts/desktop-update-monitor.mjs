@@ -1,30 +1,37 @@
 import {execFile} from 'node:child_process';
 import {lstat, readFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import {createPublicKey} from 'node:crypto';
 import {promisify} from 'node:util';
 
 const run = promisify(execFile);
 
+export async function inspectDesktopFeedConfig(state) {
+ const feedFile=join(state,'release-feed-url.txt'),trust=join(state,'release-signing-public.pem');
+ const entries=await Promise.all([feedFile,trust].map(async path=>{
+  try{return await lstat(path);}catch(error){if(error.code==='ENOENT')return null;throw error;}
+ }));
+ if(!entries[1])return {issue:'missing-trust'};
+ if(!entries[0])return {issue:'missing-feed'};
+ if(entries.some(entry=>!entry.isFile()||entry.isSymbolicLink()||entry.size<1)||entries[0].size>2048||entries[1].size>65536)return {issue:'invalid-config'};
+ const feed=(await readFile(feedFile,'utf8')).trim();
+ try{
+  const url=new URL(feed);
+  if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash||!url.pathname.endsWith('/'))return {issue:'invalid-feed'};
+ }catch{return {issue:'invalid-feed'};}
+ try{createPublicKey(await readFile(trust));}catch{return {issue:'invalid-trust'};}
+ return {config:{feed,trust}};
+}
 export async function readDesktopFeedConfig(state) {
- const feedFile = join(state, 'release-feed-url.txt');
- const trust = join(state, 'release-signing-public.pem');
- let entries;
- try {
-  entries = await Promise.all([lstat(feedFile), lstat(trust)]);
- } catch (error) {
-  if (error.code === 'ENOENT') return null;
-  throw error;
- }
- if (entries.some(entry => !entry.isFile()) || entries[0].size > 2048 || entries[1].size > 65536) {
-  throw Error('Invalid desktop update configuration.');
- }
- const feed = (await readFile(feedFile, 'utf8')).trim();
- return {feed,trust};
+ const result=await inspectDesktopFeedConfig(state);
+ if(result.config)return result.config;
+ if(result.issue==='missing-feed'||result.issue==='missing-trust')return null;
+ throw Error('Invalid desktop update configuration.');
 }
 export async function checkDesktopFeed(state, project, platform, version, signal) {
- const config=await readDesktopFeedConfig(state);
- if(!config)return {state:'unconfigured'};
- const {feed,trust}=config;
+ const inspected=await inspectDesktopFeedConfig(state);
+ if(!inspected.config)return {state:'unconfigured',configurationIssue:inspected.issue};
+ const {feed,trust}=inspected.config;
  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
   ['path', 'systemroot', 'windir', 'temp', 'tmp', 'node_extra_ca_certs'].includes(key.toLowerCase())));
  const {stdout} = await run(process.execPath, [
