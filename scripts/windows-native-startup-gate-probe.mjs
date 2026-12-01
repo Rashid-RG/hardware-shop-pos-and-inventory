@@ -169,6 +169,7 @@ try{
  assert.equal(digest,purpose==='candidate'?candidateDigest:old);
  const token=randomBytes(32).toString('hex');
  candidate=fork(executable,[],{cwd:switching&&purpose==='candidate'?releaseRoot:process.cwd(),execArgv:[],env:{...process.env,...(switching?{ARS_RUNTIME_ROOT:runtimeRoot}:{}),ARS_CI_PROTECTED_STARTUP:'1'},stdio:['ignore','ignore','pipe','ipc'],windowsHide:true});
+ let childSession;
  let errorText='';candidate.stderr.on('data',b=>{errorText=(errorText+b.toString()).slice(-8000);});
  candidate.on('error',()=>{});
  exit=observeExit(candidate);exit.catch(()=>{});
@@ -191,7 +192,14 @@ try{
      return;
     }
     assert.equal(phase,'proof');phase='transferring';
-    assert.deepEqual(m,{schema:1,type:'proof',token,pid:candidate.pid,version,digest});
+    const {session,...proof}=m;
+    assert.deepEqual(proof,{schema:1,type:'proof',token,pid:candidate.pid,version,digest});
+    assert.ok(Number.isSafeInteger(session?.pid)&&session.pid>0&&session.pid!==owner.pid);
+    const observed=(await coordinator.query("SELECT pid,backend_start::text AS started,datname AS database,(SELECT oid::text FROM pg_database WHERE datname=current_database()) AS \"databaseOid\" FROM pg_stat_activity WHERE pid=$1 AND datname=current_database()",[session.pid])).rows;
+    assert.equal(observed.length,1);
+    assert.deepEqual(session,observed[0]);
+    childSession=Object.freeze({...session});
+    await assertCoordinatorProtection('authenticated child database session');
     trace('private proof verified');
     await assertGate();
     for(const id of [3,1])assert.equal((await coordinator.query('SELECT pg_advisory_unlock(1642958133,$1::integer) AS released',[id])).rows[0].released,true);
@@ -208,6 +216,8 @@ try{
   trace('candidate rejected by version check');
  }else await waitForInstalledRelease(version,candidate.pid,{port:30123,timeoutMs:90000,assertActive:assertGate});
  assert.equal((await contender.query('SELECT pg_try_advisory_lock(1642958133,1) AS acquired')).rows[0].acquired,false,'Actual candidate owns writer');
+ const boundWriter=(await coordinator.query("SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE l.locktype='advisory' AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND l.classid=1642958133 AND l.objid=1 AND l.objsubid=2 AND l.mode='ExclusiveLock' AND l.granted AND l.pid=$1::integer AND a.backend_start=$2::timestamptz AND a.datname=current_database()) AS owned",[childSession.pid,childSession.started])).rows[0];
+ assert.equal(boundWriter.owned,true,'Ready writer must be the authenticated child session');
  await assertGate();
  // Candidate readiness must never expose business routes or admit mutations.
  for(const [url,method] of [['/','GET'],['/api/products','GET'],['/api/desktop-update/check','POST']]){
