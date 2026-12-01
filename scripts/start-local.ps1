@@ -54,11 +54,14 @@ $externalRuntime=$null -ne [Environment]::GetEnvironmentVariable('ARS_RUNTIME_RO
 if ($externalRuntime -and -not $managedSelection) {
   throw 'External runtime startup is disabled until stable database binding and activation are verified.'
 }
-if (-not (Test-Path -LiteralPath $configPath)) {
-  if ($managedSelection) {throw 'Managed permanent configuration missing.'}
-  Write-Host '.env.local not found. Creating it from .env.example...'
-  Copy-Item '.env.example' '.env.local'
-  Write-Host '.env.local created. Configure JWT_SECRET before shop use. Create administrator through first-time setup.'
+if ($managedSelection) {
+  if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) {throw 'Managed permanent configuration missing.'}
+} else {
+  if (-not (Test-Path '.env.local')) {
+    Write-Host '.env.local not found. Creating it from .env.example...'
+    Copy-Item '.env.example' '.env.local'
+    Write-Host '.env.local created. Configure JWT_SECRET before shop use. Create administrator through first-time setup.'
+  }
 }
 
 function Get-DatabaseUrlFromEnvFile {

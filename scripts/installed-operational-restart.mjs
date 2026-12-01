@@ -145,9 +145,9 @@ export async function inspectOperationalRelease(loc,assertProtected){
 export async function assertOperationalStartup(client,{project,runtime,version,serverPath}){
  if(!['win32','linux'].includes(process.platform))return;
  const loc=installedStartupLocations(),check=async()=>{
-  const locks=await client.query("SELECT count(DISTINCT objid)::int AS count FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=1642958133 AND objid IN (1,2) AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()");
-  // At entry gate-only; at listener boundary both gate and writer are held.
-  if(![1,2].includes(locks.rows[0]?.count))throw Error('Ordinary startup protection unavailable.');
+  const locks=await client.query("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=1642958133 AND objid=2 AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()) AS owned");
+  // The startup gate itself must be held at both checks.
+  if(locks.rows.length!==1||locks.rows[0]?.owned!==true)throw Error('Ordinary startup protection unavailable.');
   return true;
  };
  const r=await inspectOperationalRelease(loc,check);

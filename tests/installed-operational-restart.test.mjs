@@ -1,0 +1,65 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import {EventEmitter} from 'node:events';
+import {openInstalledUpdateJournal} from '../scripts/installed-update-journal.mjs';
+import {prepareInstalledStartupHold} from '../scripts/installed-startup-evidence.mjs';
+import {retainColdRestartAuthorization,finalizeInstalledRestart,inspectOperationalRelease} from '../scripts/installed-operational-restart.mjs';
+const intent={schema:1,id:'d'.repeat(32),previous:'a'.repeat(64),candidate:'b'.repeat(64)},backup='c'.repeat(64),expected={database:'hardware_pos_ars',databaseOid:'12345',systemIdentifier:'1234567890123456789'};
+class Client extends EventEmitter{
+ async connect(){}
+ async end(){this.emit('end');}
+ async query(sql){
+  if(sql.includes('pg_control_system'))return {rows:[expected]};
+  if(sql.includes('pg_try_advisory_lock'))return {rows:[{acquired:true}]};
+  if(sql.includes('count(DISTINCT objid)'))return {rows:[{pid:300,started:'owner',database:expected.database,database_oid:expected.databaseOid,locks:3}]};
+  if(sql.includes('current_database() AS name'))return {rows:[{name:expected.database}]};
+  throw Error('Unexpected query '+sql);
+ }
+}
+async function fixture(t){
+ const state=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ars-operational-restart-')));t.after(()=>fs.rmSync(state,{recursive:true,force:true}));
+ const loc={state,control:state,runtime:path.join(state,'runtime'),platform:'win32'};
+ const previous={project:path.join(state,'old'),version:'1.0.0',digest:intent.previous,serverDigest:'e'.repeat(64)},release={project:path.join(state,'prepared-releases','2.0.0'),version:'2.0.0',digest:intent.candidate,serverDigest:'f'.repeat(64)};
+ const folder=path.join(state,'installed-update-recovery',intent.id);
+ for(const d of [previous.project,release.project,loc.runtime,path.join(folder,'journal')])fs.mkdirSync(d,{recursive:true});
+ const put=(p,r)=>fs.writeFileSync(p,JSON.stringify(r));
+ put(path.join(state,'installed-selected-release.json'),{schema:1,kind:'installed-release-pointer',...release,activationAllowed:false});
+ put(path.join(folder,'release-binding.json'),{schema:1,kind:'installed-release-binding',id:intent.id,previous,candidate:release,activationAllowed:false});
+ put(path.join(state,'database-binding.json'),{schema:1,activationAllowed:false,...expected,volume:'ars-windows-pilot_pilot_pgdata',port:5433});
+ fs.writeFileSync(path.join(loc.runtime,'.env.local'),'fixture');
+ for(const n of ['maintenance.json','maintenance-shutdown.json'])fs.writeFileSync(path.join(state,n),n);
+ prepareInstalledStartupHold(loc,intent,'INSTALL VERIFIED UPDATE');
+ const scope={owner:{pid:100,started:'old-owner',database:expected.database,databaseOid:expected.databaseOid},signal:new AbortController().signal,assertActive:async()=>true};
+ const store=await openInstalledUpdateJournal(path.join(folder,'journal'),scope.assertActive);
+ let journal=await store.initialize({...intent,backup},'PREPARE VERIFIED UPDATE JOURNAL');
+ for(const phase of ['switching','candidate-selected','candidate-ready','committing','completed']){await store.appendJournal(journal,{...journal,phase});journal=await store.readJournal();}
+ const proof={id:intent.id,revision:journal.revision,status:journal.phase,digest:release.digest,processPid:4321,activationAllowed:false};
+ const args={loc,id:intent.id,expected,assertMutex:async()=>true,assertStopped:async()=>true,verifyRelease:async()=>true,verifyBackup:async()=>true,confirmation:'RESTART VERIFIED INSTALLED RELEASE'};
+ return {state,loc,folder,args,receipt:()=>retainColdRestartAuthorization(loc,{journal,proof,scope,release,assertStopped:async()=>true}),finalize:extra=>finalizeInstalledRestart({...args,client:new Client(),...extra})};
+}
+test('terminal restart retains the exact markers and only then permits selected release',async t=>{
+ const f=await fixture(t);
+ await assert.rejects(inspectOperationalRelease(f.loc,async()=>true),/no operational authorization/);
+ await f.receipt();await assert.rejects(f.finalize({verifyBackup:async()=>false}),/backup unavailable/);
+ assert.ok(fs.existsSync(path.join(f.state,'installed-update-pending.json')));
+ const result=await f.finalize();assert.equal(result.status,'restart-authorized');assert.equal(result.operationalReady,false);
+ assert.equal(fs.existsSync(path.join(f.state,'installed-update-pending.json')),false);
+ for(const n of ['maintenance.json','maintenance-shutdown.json','installed-update-pending.json'])assert.ok(fs.existsSync(path.join(f.folder,'closed-'+n)));
+ assert.equal((await inspectOperationalRelease(f.loc,async()=>true)).release.digest,intent.candidate);
+ assert.equal((await f.finalize()).operationalReady,false);
+});
+test('interrupted marker closure resumes only from exact retained evidence',async t=>{
+ const f=await fixture(t);await f.receipt();
+ const marker=path.join(f.state,'maintenance-shutdown.json'),saved=path.join(f.folder,'closed-maintenance-shutdown.json');
+ fs.copyFileSync(marker,saved);fs.unlinkSync(marker);
+ fs.appendFileSync(saved,'changed');
+ await assert.rejects(f.finalize(),/evidence changed/);
+ assert.ok(fs.existsSync(path.join(f.state,'installed-update-pending.json')));
+ fs.writeFileSync(saved,'maintenance-shutdown.json');
+ assert.equal((await f.finalize()).status,'restart-authorized');
+ fs.writeFileSync(path.join(f.state,'repair-interrupted.json'),'incident');
+ await assert.rejects(inspectOperationalRelease(f.loc,async()=>true),/Unrelated recovery/);
+});
