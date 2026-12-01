@@ -14,7 +14,7 @@ export function renderArsHandoverVoucherPdf(v:HandoverVoucher,shopName:string,lo
   doc.font('Helvetica').fontSize(9).text([contact?.address,contact?.phone,contact?.email].filter(Boolean).join(' | '),110,66,{width:w-70});
   doc.y=Math.max(doc.y+12,110);
   const rule=()=>{const y=doc.y;doc.moveTo(40,y).lineTo(40+w,y).lineWidth(0.7).stroke();doc.y=y+12;};
-  const field=(label:string,value:string)=>{const y=doc.y;doc.font('Helvetica-Bold').fontSize(10).text(label,40,y,{width:145});const left=doc.y;doc.font('Helvetica').text(value,195,y,{width:w-155});doc.y=Math.max(left,doc.y)+8;};
+  const field=(label:string,value:string)=>{doc.font('Helvetica-Bold').fontSize(10);const lh=doc.heightOfString(label,{width:145});doc.font('Helvetica');const vh=doc.heightOfString(value,{width:w-155});const height=Math.max(lh,vh);if(doc.y+height+8>doc.page.height-85)doc.addPage();const y=doc.y;doc.font('Helvetica-Bold').text(label,40,y,{width:145});doc.font('Helvetica').text(value,195,y,{width:w-155});doc.y=y+height+8;};
   rule();doc.font('Helvetica-Bold').fontSize(17).text('CASH HANDOVER VOUCHER',40,doc.y,{width:w,align:'center'}).moveDown(.5);
   doc.fontSize(11).text('CONFIRMED - INTERNAL CASH TRANSFER',40,doc.y,{width:w,align:'center'}).moveDown();
   field('Voucher reference',v.id);field('Representative',v.employeeName);field('From account',v.fromAccount);field('Received into',v.toAccount);field('Requested at',v.requestedAt);field('Confirmed at',v.confirmedAt);field('Business date',v.effectiveDate);field('Confirmed by',v.confirmedBy);

@@ -1,7 +1,7 @@
 import PDFDocument from 'pdfkit';
 import type {monthlyPayrollReport} from './monthlyPayrollReport';
 import {arsPrintLogoPath,isArsPrintBrand,arsDisplayName} from '../src/utils/arsPrintLogo';
-import {rsNextwardLogoBuffer,rsNextwardPrintWidth} from '../src/utils/rsNextwardPrintLogo';
+import {finishArsDocumentPages} from '../src/utils/arsDocumentPageFooter.ts';
 
 type Report=Awaited<ReturnType<typeof monthlyPayrollReport>>;
 type Company={name:string;address:string;phone:string};
@@ -54,14 +54,7 @@ export function renderMonthlyPayrollPdf(r:Report,company:Company):Promise<Buffer
  y+=8;
  }
  if(!r.rows.length){ensure(20);text('No posted payroll for this month.',left,y,w,9);}
- const pages=doc.bufferedPageRange();
- for(let i=0;i<pages.count;i++){
- doc.switchToPage(pages.start+i);const fy=doc.page.height-65;line(fy-6);
- text('Confidential | Page '+(i+1)+' of '+pages.count,left,fy,w-110,8);
- text('Powered by RS Nextward',right-112,fy,112,7,false,'right');
- doc.image(rsNextwardLogoBuffer(),right-rsNextwardPrintWidth,fy+12,{width:rsNextwardPrintWidth});
- }
- doc.end();
+ finishArsDocumentPages(doc,arsDisplayName(company.name)+' | Confidential',36);
  }catch(e){doc.destroy();reject(e);}
  });
 }

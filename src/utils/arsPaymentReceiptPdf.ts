@@ -20,7 +20,7 @@ export function renderArsPaymentReceiptPdf(payment:CustomerCreditPayment,shopNam
     doc.font('Helvetica').fontSize(9).text([contact?.address,contact?.phone,contact?.email].filter(Boolean).join(' | '),110,66,{width:width-70});
     doc.y=Math.max(doc.y+12,110);
     const rule=()=>{const y=doc.y;doc.moveTo(40,y).lineTo(40+width,y).lineWidth(0.7).stroke();doc.y=y+12;};
-    const field=(label:string,value:string,bold=false)=>{doc.font(bold?'Helvetica-Bold':'Helvetica').fontSize(bold?13:10).text(label+':',40,doc.y,{width:width,continued:false});doc.moveUp();const y=doc.y;doc.text(value,205,y,{width:width-165,align:'right'});doc.moveDown(0.6);};
+    const field=(label:string,value:string,bold=false)=>{doc.font(bold?'Helvetica-Bold':'Helvetica').fontSize(bold?12:10);const labelWidth=width*.44,valueWidth=width-labelWidth-10;const h=Math.max(doc.heightOfString(label+':',{width:labelWidth}),doc.heightOfString(value,{width:valueWidth}));if(doc.y+h+7>doc.page.height-85)doc.addPage();const y=doc.y;doc.text(label+':',40,y,{width:labelWidth});doc.text(value,50+labelWidth,y,{width:valueWidth,align:'right'});doc.y=y+h+7;};
     rule();
     doc.font('Helvetica-Bold').fontSize(18).text('PAYMENT RECEIPT',40,doc.y,{width,align:'center'}).moveDown();
     field('Receipt reference',payment.id);
