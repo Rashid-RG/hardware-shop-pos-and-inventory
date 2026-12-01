@@ -16,3 +16,11 @@ test('checkout cheque remains a credit invoice and uses the existing registratio
  assert.match(ui,/The invoice remains fully outstanding until payments clear/);
  assert.match(ui,/chequeSelected,chequeRows,multipleChequeAmounts/);
 });
+
+test('billing uses shared cheque validation and active payment selection is non-destructive',()=>{
+ const ui=read('src/components/POSView.tsx');
+ assert.match(ui,/checkoutChequeDraftError\(chequeAllocations,creditToday,newOutstanding,multipleChequeAmounts\)/);
+ assert.match(ui,/aria-pressed=\{isSel\}/);
+ assert.match(ui,/if\(isSel\)return;[^\n]*\n\s*setMixedSelected/);
+ assert.match(ui,/notify.warning\(chequeError\|\|/);
+});

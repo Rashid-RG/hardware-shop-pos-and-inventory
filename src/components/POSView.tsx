@@ -10,6 +10,7 @@ import { billingLayoutPreference, billingShortcut } from '../utils/billingWorksp
 import { sanitizeImageSrc } from '../utils/sanitizeImageSrc';
 import { invoiceTotals, roundMoney } from '../utils/invoiceTotals';
 import {normalizeImmediateCheckoutPayments,planMixedCheckout,readCheckoutPaymentSummary,type ImmediateCheckoutPayment} from '../utils/mixedCheckout';
+import { checkoutChequeDraftError } from '../utils/checkoutCheque';
 import { planSharedUnitAddition, type SellingPriceTier } from '../utils/unitConversion';
 import React, { useState, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
@@ -836,8 +837,8 @@ export default function POSView({
   const newOutstanding=mixedCheckout?(mixedPlan?mixedPlan.outstandingCents/100:Math.max(0,roundMoney(total-immediatePreview))):total;
   const chequeCreditRemainder=roundMoney(newOutstanding-chequePendingCents/100);
   const invalidMixed=mixedCheckout&&(!mixedPlan||!!mixedError);
-  const chequeKeys=chequeRows.map(row=>JSON.stringify([row.issuingBank.trim().toLowerCase(),row.chequeNumber.trim().toLowerCase()]));
-  const invalidCheque=directCheque&&(chequeRows.length===0||(!multipleChequeAmounts&&chequeRows.length!==1)||chequeAllocations.some(row=>!row.chequeNumber.trim()||!row.issuingBank.trim()||!row.drawerName.trim()||!row.dueDate||row.dueDate<creditToday||!Number.isFinite(row.amount)||row.amount<=0||Math.abs(row.amount*100-Math.round(row.amount*100))>0.001)||new Set(chequeKeys).size!==chequeKeys.length||chequeCreditRemainder<0);
+  const chequeError=directCheque?checkoutChequeDraftError(chequeAllocations,creditToday,newOutstanding,multipleChequeAmounts):'';
+  const invalidCheque=directCheque&&Boolean(chequeError);
 
   const creditLimit = Number(selectedCustomer.creditLimit || 0);
   const currentCreditBalance = Number(selectedCustomer.creditBalance || 0);
@@ -1359,7 +1360,7 @@ export default function POSView({
     if (paymentMethod === 'Credit Account' && !creditAccountAllowed) { notify.warning('Customer credit limit must cover this invoice.'); return; }
     if(invalidCreditTerms){notify.warning('Enter a valid agreed due date and payment agreement reference, or leave both blank.');return;}
     if(invalidMixed){notify.warning(mixedError||'Check mixed payment amounts and receiving accounts.');return;}
-    if(directCheque&&(invalidCheque||total<=0)){notify.warning('Enter valid cheque details for the positive invoice total.');return;}
+    if(directCheque&&(invalidCheque||total<=0)){notify.warning(chequeError||'Enter valid cheque details for the positive invoice total.');return;}
     if(mixedCheckout&&mixedPlan&&!await confirmation.ask({title:'Confirm mixed-payment invoice',message:'Confirm that the listed cash and bank funds have actually been received. Pending cheques remain outstanding until cleared. Invoice, receipts and cheques will be saved together.',confirmLabel:printAfterSave?'Save & print':'Save invoice',facts:[...immediateAllocations.map(row=>({label:row.method+' · '+(invoiceAccounts.find(a=>a.id===row.accountId)?.name||''),value:formatMoney(row.amount)})),{label:'Pending cheques',value:formatMoney(mixedPlan.pendingCents/100)},{label:'Other credit',value:formatMoney(mixedPlan.otherCreditCents/100)},{label:'Outstanding at issue',value:formatMoney(mixedPlan.outstandingCents/100)}]}))return;
     if(directCheque&&!mixedCheckout&&!await confirmation.ask({title:'Register pending cheques and invoice',message:'Pending cheques are not cleared funds. All cheques and the invoice are recorded together; the full invoice remains outstanding until payments clear.',confirmLabel:printAfterSave?'Save & print':'Save invoice',facts:[{label:'Number of cheques',value:String(chequeRows.length)},{label:'Pending cheque total',value:formatMoney(chequePendingCents/100)},{label:'Other credit',value:formatMoney(chequeCreditRemainder)},{label:'Total outstanding',value:formatMoney(total)}]}))return;
     if(needsInvoiceAccount&&(!selectedInvoiceAccount||invoiceAccountsLoading||total<=0)){notify.warning('Select an active receiving account for the paid invoice.');return;}
@@ -2263,8 +2264,10 @@ export default function POSView({
                 <button
                   key={pm.id}
                   id={`paymethod-${pm.id.replace(/\s+/g, '-').toLowerCase()}`}
+                  aria-pressed={isSel}
                   disabled={isSubmitting||checkoutUncertain}
                   onClick={() => {
+                    if(isSel)return; // Re-selecting the active arrangement must not erase entered cheque details.
                     setMixedSelected(pm.id==='Mixed');
                     setChequeSelected(pm.id==='Cheque');
                     if(pm.id==='Mixed'){setMultipleChequeAmounts(true);setChequeRows([blankCheque()]);}
@@ -2298,7 +2301,7 @@ export default function POSView({
           <label className="flex items-center gap-2"><input type="checkbox" disabled={mixedCheckout} checked={multipleChequeAmounts} onChange={e=>{const enabled=e.target.checked;setMultipleChequeAmounts(enabled);if(!enabled)setChequeRows(old=>[{...old[0],amount:''}]);else setChequeRows(old=>old.map((row,i)=>({...row,amount:i===0&&!row.amount?total.toFixed(2):row.amount})));}}/>Enter individual cheque amounts / remaining credit</label>
           {chequeRows.map((row,index)=><section key={index} className="rounded-lg border p-2 space-y-2"><div className="flex justify-between items-center"><strong>Cheque {index+1}</strong>{chequeRows.length>1&&<button type="button" className="text-rose-700" onClick={()=>setChequeRows(old=>old.filter((_,i)=>i!==index))}>Remove</button>}</div><div className="grid grid-cols-2 gap-2">{([{key:'chequeNumber',label:'Cheque number',max:80},{key:'issuingBank',label:'Issuing bank',max:120},{key:'drawerName',label:'Drawer name',max:160}] as const).map(field=><label key={field.key} className="block font-medium">{field.label} *<input required maxLength={field.max} value={row[field.key]} onChange={e=>setChequeRows(old=>old.map((r,i)=>i===index?{...r,[field.key]:e.target.value}:r))} className="w-full rounded border p-2"/></label>)}<label>Cheque date *<input required type="date" min={creditToday} max="9999-12-31" value={row.dueDate} onChange={e=>setChequeRows(old=>old.map((r,i)=>i===index?{...r,dueDate:e.target.value}:r))} className="w-full rounded border p-2"/></label>{multipleChequeAmounts?<label>Amount (LKR) *<input type="number" min="0.01" step="0.01" required value={row.amount} onChange={e=>setChequeRows(old=>old.map((r,i)=>i===index?{...r,amount:e.target.value}:r))} className="w-full rounded border p-2"/></label>:<p>Amount: <strong>{formatMoney(total)}</strong></p>}<label>Note<input maxLength={500} value={row.note} onChange={e=>setChequeRows(old=>old.map((r,i)=>i===index?{...r,note:e.target.value}:r))} className="w-full rounded border p-2"/></label></div></section>)}
           {multipleChequeAmounts&&<button type="button" disabled={chequeRows.length>=20} className="rounded border px-3 py-2" onClick={()=>setChequeRows(old=>[...old,blankCheque()])}>+ Add cheque</button>}
-          <p>Pending cheques: <strong>{formatMoney(chequePendingCents/100)}</strong></p><p>Other credit: <strong>{formatMoney(chequeCreditRemainder)}</strong></p>{invalidCheque&&<p role="alert" className="text-rose-700">Check cheque details, dates, duplicate numbers and amounts.</p>}</fieldset>}
+          <p>Pending cheques: <strong>{formatMoney(chequePendingCents/100)}</strong></p><p>Other credit: <strong>{formatMoney(chequeCreditRemainder)}</strong></p>{invalidCheque&&<p role="alert" className="text-rose-700">{chequeError}</p>}</fieldset>}
           {needsInvoiceAccount&&<div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2 text-xs"><label className="block font-semibold" htmlFor="invoice-financial-account">Received into *</label><select id="invoice-financial-account" required value={invoiceAccountId} disabled={invoiceAccountsLoading||isSubmitting||checkoutUncertain} onChange={e=>setInvoiceAccountId(e.target.value)} className="w-full rounded border border-slate-300 p-2"><option value="">{invoiceAccountsLoading?'Loading accounts…':'Select receiving account'}</option>{matchingInvoiceAccounts.map(a=><option key={a.id} value={a.id}>{a.name} · {formatMoney(a.balance)}</option>)}</select>{invoiceAccountsError&&<p role="alert" className="text-red-700">{invoiceAccountsError}</p>}{!invoiceAccountsLoading&&!invoiceAccountsError&&!matchingInvoiceAccounts.length&&<p className="text-amber-800">Create a matching account in Accounting first, or choose Pay later if payment has not been received.</p>}{selectedInvoiceAccount&&<p>Estimated balance after receipt: <strong>{formatMoney(selectedInvoiceAccount.balance+total)}</strong></p>}</div>}
                         {paymentMethod === 'Credit Account' && (
                 <div role="status" className={`mb-3 rounded-lg border px-3 py-2 text-xs ${creditAccountAllowed?'border-amber-200 bg-amber-50 text-amber-900':'border-rose-200 bg-rose-50 text-rose-800'}`}>

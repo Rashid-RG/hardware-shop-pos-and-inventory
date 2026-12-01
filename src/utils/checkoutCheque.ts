@@ -35,3 +35,14 @@ export function planChequeAllocation(total:number,cheques:CheckoutChequeAllocati
  if(pendingCents>totalCents)throw Error('Cheque amounts exceed the invoice total.');
  return {pendingCents,otherCreditCents:totalCents-pendingCents,outstandingCents:totalCents};
 }
+
+/** Validate the billing form with the same rules used by the checkout API. */
+export function checkoutChequeDraftError(input:unknown,receivedDate:string,outstanding:number,multipleAmounts:boolean):string{
+ try{
+  const rows=normalizeCheckoutCheques(input,receivedDate);
+  if(!multipleAmounts&&rows.length!==1)throw Error('Enter one cheque for full-invoice payment.');
+  const allocation=planChequeAllocation(outstanding,rows);
+  if(!multipleAmounts&&allocation.otherCreditCents!==0)throw Error('Full-invoice cheque must cover the outstanding amount.');
+  return '';
+ }catch(error){return error instanceof Error?error.message:'Enter valid checkout cheque details.';}
+}
