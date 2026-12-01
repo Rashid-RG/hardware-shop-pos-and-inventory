@@ -15,7 +15,7 @@ import { initGeneralLedger } from './generalLedger';
 import { postInvoiceJournal } from './salesPosting';
 import { baseQuantity } from '../src/utils/unitConversion';
 import { deductSharedSale, restoreSharedSale, type SharedSaleSnapshot } from './sharedStock';
-import { getLegacyReturnFactor } from './packagingDrafts';
+import { getLegacyReturnFactor, parsePackagingDraft, sharedStockActivationEnabled } from './packagingDrafts';
 import bcrypt from 'bcryptjs';
 import { DATABASE_URL, DB_STATE_KEY } from './config';
 import {
@@ -1113,6 +1113,17 @@ export const createProductWithIntake = async (
   if (!Number.isSafeInteger(product.quantity) || product.quantity < 0) {
     throw new Error('Initial stock must be a nonnegative whole number.');
   }
+  // Only new products may enter this path with active packaging. No history can be rewritten.
+  const shared=product.sharedStockUnits===undefined?null:parsePackagingDraft(product.sharedStockUnits);
+  if(shared){
+    if(!sharedStockActivationEnabled()||!['Super Admin','Store Manager'].includes(role))throw Error('Manager authorization and enabled shared stock are required.');
+    if(product.variants?.length||product.status==='Inactive'||shared.units.filter(u=>u.baseUnits===1).length!==1)throw Error('An active product with exactly one base unit and no independent variants is required.');
+    if(Number(product.wholesalePrice||0)!==0||Number(product.dealerPrice||0)!==0)throw Error('Legacy wholesale or dealer rates cannot be used for new shared stock.');
+    if(shared.units.some(u=>u.sellingPrice>9999999999.99||Math.abs(u.sellingPrice*100-Math.round(u.sellingPrice*100))>0.00001)||
+      shared.units.find(u=>u.baseUnits===1)!.sellingPrice!==product.sellingPrice)throw Error('Base selling price must match the product price and all prices must fit currency precision.');
+    if(!Number.isFinite(product.costPrice)||product.costPrice<0||product.costPrice>9999999999.99||Math.abs(product.costPrice*100-Math.round(product.costPrice*100))>0.00001)throw Error('Invalid base buying cost.');
+    if(product.quantity>2147483647)throw Error('Opening stock exceeds the supported range.');
+  }
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -1122,8 +1133,8 @@ export const createProductWithIntake = async (
        (id, shop_id, name, sku, barcode, qr_code, internal_code, image_url,
         images_json, brand, category, cost_price, selling_price, wholesale_price,
         dealer_price, quantity, reorder_level, warranty, description,
-        long_description, location, status, variants_json)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23::jsonb)`,
+        long_description, location, status, variants_json, shared_stock_units)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23::jsonb,$24::jsonb)`,
       [product.id, product.shopId, product.name, product.sku, product.barcode || null,
        product.qrCode || null, product.internalCode || null, product.imageUrl || null,
        JSON.stringify(product.images || []), product.brand, product.category,
@@ -1131,7 +1142,7 @@ export const createProductWithIntake = async (
        product.dealerPrice || 0, product.quantity, product.reorderLevel,
        product.warranty, product.description, product.longDescription || null,
        product.location || null, product.status || 'Active',
-       JSON.stringify(product.variants || [])]
+       JSON.stringify(product.variants || []),shared?JSON.stringify(shared):null]
     );
     if (product.quantity > 0) {
       await client.query(
@@ -1147,7 +1158,7 @@ export const createProductWithIntake = async (
        (id, shop_id, date, user_name, role, action, details)
        VALUES ($1,$2,NOW(),$3,$4,'Added Product',$5)`,
       ['product-created-' + product.id, product.shopId, createdBy, role,
-       `Added ${product.name} (SKU: ${product.sku}) to ${shopName}.`]
+       `Added ${product.name} (SKU: ${product.sku}) to ${shopName}.`+(shared?' Shared stock: '+JSON.stringify(shared)+'; opening base quantity '+product.quantity+'.':'')]
     );
     await client.query('COMMIT');
   } catch (error) {

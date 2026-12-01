@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { Product, ProductVariant, Role } from '../types';
 import { previewLegacyPackaging } from '../utils/legacyPackagingConversion';
-import { validateSharedStock, type SharedStockUnits } from '../utils/unitConversion';
+import { openingSharedQuantity, validateSharedStock, type SharedStockUnits } from '../utils/unitConversion';
 import { sanitizeImageSrc } from '../utils/sanitizeImageSrc';
 
 interface ProductManagementViewProps {
@@ -257,6 +257,11 @@ export default function ProductManagementView({
   };
 
   const [newProductMultipleUnits,setNewProductMultipleUnits]=useState(false);
+  const [newBoxFactor,setNewBoxFactor]=useState('');
+  const [newBoxPrice,setNewBoxPrice]=useState('');
+  const [newBoxCount,setNewBoxCount]=useState(0);
+  let newOpeningStock:number|null=null;
+  if(newProductMultipleUnits)try{newOpeningStock=openingSharedQuantity(newBoxCount,quantity,Number(newBoxFactor));}catch{/* Show invalid configuration until corrected. */}
   const [packagingProduct, setPackagingProduct] = useState<Product | null>(null);
   const [packaging, setPackaging] = useState<SharedStockUnits>({baseUnit:'Piece', units:[]});
   const [legacyUnitId,setLegacyUnitId]=useState('');
@@ -502,7 +507,7 @@ export default function ProductManagementView({
   // Open form for adding
   const handleOpenAdd = () => {
     setEditingProduct(null);
-    setNewProductMultipleUnits(false);
+    setNewProductMultipleUnits(false);setNewBoxFactor('');setNewBoxPrice('');setNewBoxCount(0);
     setShowAdvancedProduct(false);
     const generatedCode = 'ARS-' + crypto.randomUUID().slice(0, 12).toUpperCase();
     setName('');
@@ -624,7 +629,20 @@ export default function ProductManagementView({
       ? cleanedVariants.reduce((sum, variant) => sum + (Number(variant.quantity) || 0), 0)
       : Number(quantity || 0);
 
-    if (!editingProduct && newProductMultipleUnits && (totalVariantQty !== 0 || hasVariants || hasSimpleAttributes)) { notify.warning('Multiple-unit products must start with zero stock and no independent variants. Receive stock after configuring packaging.'); return; }
+    let newSharedStock:SharedStockUnits|undefined;
+    if(!editingProduct && newProductMultipleUnits){
+      if(!canActivatePackaging || variants.length || hasVariants || hasSimpleAttributes || status==='Inactive'){
+        notify.warning('An authorized manager must register an active shared-stock product without independent variants.');return;
+      }
+      if(newOpeningStock===null || newBoxPrice.trim()==='' || !Number.isFinite(Number(newBoxPrice)) || Number(newBoxPrice)<0){
+        notify.warning('Enter valid pieces per box, box selling price and opening quantities.');return;
+      }
+      newSharedStock={baseUnit:'Piece',units:[
+        {id:crypto.randomUUID(),label:'Piece',baseUnits:1,sellingPrice:Number(sellingPrice)},
+        {id:crypto.randomUUID(),label:'Box',baseUnits:Number(newBoxFactor),sellingPrice:Number(newBoxPrice)}
+      ]};
+      try{validateSharedStock(newSharedStock);}catch(error){notify.warning(String(error));return;}
+    }
     setIsSubmitting(true);
 
     const finalVariants = hasVariants 
@@ -658,7 +676,8 @@ export default function ProductManagementView({
       sellingPrice: Number(primaryVariant?.sellingPrice ?? sellingPrice),
       wholesalePrice: Number(primaryVariant?.wholesalePrice ?? editingProduct?.wholesalePrice ?? 0),
       dealerPrice: Number(primaryVariant?.dealerPrice ?? editingProduct?.dealerPrice ?? 0),
-      quantity: totalVariantQty,
+      quantity: newSharedStock ? newOpeningStock! : totalVariantQty,
+      ...(newSharedStock?{sharedStockUnits:newSharedStock}:{}),
       reorderLevel: Number(primaryVariant?.reorderLevel ?? reorderLevel),
       warranty,
       description,
@@ -673,8 +692,7 @@ export default function ProductManagementView({
       if (editingProduct) {
         await onEditProduct(editingProduct.id, { ...payload, reason: 'Modified catalog specifications' });
       } else {
-        const created=await onAddProduct(payload);
-        if(newProductMultipleUnits){setIsFormOpen(false);await openPackaging(created);notify.success('Product created. Configure its selling units before receiving stock.');return;}
+        await onAddProduct(payload);
       }
       notify.success(editingProduct ? 'Product updated successfully.' : 'Product saved and ready for billing.');
       setIsFormOpen(false);
@@ -913,7 +931,7 @@ export default function ProductManagementView({
                       >
                         {p.quantity} {p.sharedStockUnits?.baseUnit || ""} {isOut ? 'OUT' : isLow ? 'LOW' : 'OK'}
                       </span>
-                      {p.sharedStockUnits?.units.filter(unit=>Number.isSafeInteger(unit.baseUnits)&&unit.baseUnits>1).map(unit=><span key={unit.id} className="block text-[10px] text-slate-600">{Math.floor(p.quantity/unit.baseUnits)} {unit.label} equivalents + {p.quantity%unit.baseUnits} {p.sharedStockUnits?.baseUnit}</span>)}
+                      {p.sharedStockUnits?.units.filter(unit=>Number.isSafeInteger(unit.baseUnits)&&unit.baseUnits>1).map(unit=><span key={unit.id} className="block text-[10px] text-slate-600">{Math.floor(p.quantity/unit.baseUnits)} {unit.label} + {p.quantity%unit.baseUnits} {p.sharedStockUnits?.baseUnit}</span>)}
                       {expandedProduct===p.id && <span className="block text-[9px] text-slate-500">Reorder: {p.reorderLevel}</span>}
                     </td>
                     {showCatalogMetrics && <td className="px-2.5 py-2 text-center text-slate-500 tabular-nums text-[10px]">
@@ -1039,8 +1057,9 @@ export default function ProductManagementView({
                        <strong>No product code to remember.</strong> ARS creates a code for you. Use More product options when you have a barcode or special specifications.
                      </div>
 
+                    {!editingProduct&&canActivatePackaging&&<div className="col-span-2 rounded-lg border border-slate-200 p-3"><label className="block font-semibold mb-1">Selling units<select className="mt-1 w-full rounded border p-2" value={newProductMultipleUnits?'multiple':'single'} onChange={e=>{setNewProductMultipleUnits(e.target.value==='multiple');setQuantity(0);setNewBoxCount(0);}}><option value="single">Single unit</option><option value="multiple">Box &amp; Piece — shared inventory</option></select></label>{newProductMultipleUnits&&<p className="text-xs text-slate-600">Enter per-piece prices and opening boxes or loose pieces. No separate activation is needed for a new product.</p>}</div>}
                     <div>
-                      <label className="block text-slate-500 font-semibold mb-1">Buying cost ({currencySymbol})</label>
+                      <label className="block text-slate-500 font-semibold mb-1">Buying cost{!editingProduct&&newProductMultipleUnits?' per piece':''} ({currencySymbol})</label>
                       <input
                         id="input-prod-cost"
                         type="number"
@@ -1053,7 +1072,7 @@ export default function ProductManagementView({
                     </div>
 
                     <div>
-                      <label className="block text-slate-500 font-semibold mb-1">Selling price ({currencySymbol})</label>
+                      <label className="block text-slate-500 font-semibold mb-1">Selling price{!editingProduct&&newProductMultipleUnits?' per piece':''} ({currencySymbol})</label>
                       <input
                         id="input-prod-sell"
                         type="number"
@@ -1066,7 +1085,7 @@ export default function ProductManagementView({
                     </div>
 
                     <div>
-                      <label className="block text-slate-500 font-semibold mb-1">{editingProduct ? "Current stock quantity" : "Opening stock quantity"}</label>
+                      <label className="block text-slate-500 font-semibold mb-1">{editingProduct ? "Current stock quantity" : newProductMultipleUnits ? "Opening loose pieces" : "Opening stock quantity"}</label>
                       <input
                         id="input-prod-qty"
                         type="number"
@@ -1077,6 +1096,13 @@ export default function ProductManagementView({
                       />
                     </div>
 
+                    {!editingProduct&&newProductMultipleUnits&&<div className="col-span-2 rounded-xl border border-slate-200 bg-slate-50 p-3 grid grid-cols-2 gap-2">
+                      <label className="text-xs font-semibold">Pieces per box<input type="number" min="2" step="1" required value={newBoxFactor} onChange={e=>setNewBoxFactor(e.target.value)} placeholder="e.g. 100" className="mt-1 w-full rounded border p-2"/></label>
+                      <label className="text-xs font-semibold">Box selling price ({currencySymbol})<input type="number" min="0" step="0.01" required value={newBoxPrice} onChange={e=>setNewBoxPrice(e.target.value)} className="mt-1 w-full rounded border p-2"/></label>
+                      <label className="text-xs font-semibold">Opening boxes<input type="number" min="0" step="1" value={newBoxCount} onChange={e=>setNewBoxCount(Number(e.target.value))} className="mt-1 w-full rounded border p-2"/></label>
+                      <div className="text-xs text-slate-700 self-center">Buying cost per box <strong className="block">{currencySymbol}{(costPrice*(Number(newBoxFactor)||0)).toFixed(2)}</strong></div>
+                      {newOpeningStock===null?<p className="col-span-2 text-xs text-amber-800" role="status">Enter a valid box size and whole opening quantities.</p>:<div className="col-span-2 rounded-lg bg-white p-2 text-xs space-y-1" role="status"><p>Opening stock: <strong>{newOpeningStock} pieces</strong></p><p>Inventory value: <strong>{currencySymbol}{(newOpeningStock*costPrice).toFixed(2)}</strong></p></div>}
+                    </div>}
                   </>
 
                 <div className="col-span-2 rounded-xl border border-slate-200 bg-white p-3 flex flex-wrap items-center gap-3">
@@ -1441,7 +1467,7 @@ export default function ProductManagementView({
               </div>
 
               {/* Status Warning if quantity is lower than reorder level */}
-              {variants.length === 0 && quantity <= reorderLevel && (
+              {variants.length === 0 && (newProductMultipleUnits ? newOpeningStock!==null&&newOpeningStock<=reorderLevel : quantity<=reorderLevel) && (
                 <div className="bg-amber-50 border border-amber-200 rounded p-3 flex items-start gap-2 text-slate-700">
                   <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
                   <p className="text-[11px]">
@@ -1450,7 +1476,6 @@ export default function ProductManagementView({
                 </div>
               )}
 
-              {!editingProduct && <div className="mx-4 my-2 rounded-lg border border-slate-200 p-3"><label className="block font-semibold mb-2">Selling unit model</label><select className="w-full rounded border p-2" value={newProductMultipleUnits?'multiple':'single'} onChange={e=>setNewProductMultipleUnits(e.target.value==='multiple')}><option value="single">Single unit — fixed stock unit</option><option value="multiple">Multiple units — Box / Piece / Carton</option></select>{newProductMultipleUnits && <p className="mt-2 text-amber-800">Save with zero initial stock and no independent variants. The packaging window opens next.</p>}</div>}
               {editingProduct && <div className="px-4 py-2"><button type="button" disabled={packagingBusy || isSubmitting} onClick={()=>openPackaging(editingProduct)} className="rounded border border-indigo-200 px-3 py-2 text-xs font-semibold text-indigo-700">Configure selling units</button></div>}
               {/* Submitting buttons */}
               <div className="shrink-0 border-t border-slate-200 bg-white px-4 py-3 sm:px-5 flex gap-3">
@@ -1467,7 +1492,7 @@ export default function ProductManagementView({
                   disabled={isSubmitting || isUploadingImage}
                   className="flex-1 py-2.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-xs transition"
                 >
-                  {isSubmitting ? 'Saving product...' : editingProduct ? 'Save Changes' : newProductMultipleUnits ? 'Save & Configure Units' : 'Save Product & Finish'}
+                  {isSubmitting ? 'Saving product...' : editingProduct ? 'Save Changes' : 'Save Product & Finish'}
                 </button>
               </div>
             </form>

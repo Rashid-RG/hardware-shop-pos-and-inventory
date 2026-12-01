@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validateSharedStock, baseQuantity, availableSellingUnits, deductSharedStock, restoreSharedStock, planSharedUnitAddition } from '../src/utils/unitConversion.ts';
+import { validateSharedStock, baseQuantity, availableSellingUnits, deductSharedStock, restoreSharedStock, planSharedUnitAddition, openingSharedQuantity } from '../src/utils/unitConversion.ts';
 const config={baseUnit:'Piece',units:[{id:'piece',label:'Piece',baseUnits:1,sellingPrice:500},{id:'box',label:'Box',baseUnits:12,sellingPrice:5400}]};
 test('mixed packaging uses a single stock balance',()=>{
   validateSharedStock(config);
@@ -31,4 +31,10 @@ test('multi-unit selection rejects invalid quantities, duplicate units and unaut
  assert.throws(()=>plan([{unitId:'piece',quantity:'1',rate:'300'}]),/authorized/);
  assert.throws(()=>plan([{unitId:'piece',quantity:'1',rate:''},{unitId:'piece',quantity:'1',rate:''}]),/Duplicate/);
  assert.equal(plan([{unitId:'piece',quantity:'2',rate:'300'}],true).total,600);
+});
+
+test('opening box and piece quantities use one bounded base-unit balance',()=>{
+ assert.equal(openingSharedQuantity(40,20,100),4020);
+ assert.equal(openingSharedQuantity(0,0,12),0);
+ for(const args of [[-1,0,12],[0,1.5,12],[1,0,1],[2147483647,0,2]])assert.throws(()=>openingSharedQuantity(...args));
 });

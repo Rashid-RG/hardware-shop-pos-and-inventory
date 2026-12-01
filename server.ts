@@ -5040,6 +5040,16 @@ app.post('/api/products', requireRole(['Super Admin', 'Store Manager', 'Inventor
   const authUser = (req as AppRequest).authUser;
   const { activeShopId, activeShopName } = getActiveShopContext(db, req);
   const normalizedPayload = normalizeIncomingProduct(req.body);
+  if(req.body?.sharedStockUnits!==undefined){
+    if(!['Super Admin','Store Manager'].includes(authUser?.role||''))return res.status(403).json({error:'Manager authorization required for shared stock.'});
+    if(!sharedStockActivationEnabled())return res.status(409).json({error:'Shared-stock activation is disabled by system configuration.'});
+    try{
+      if(typeof req.body.quantity!=='number'||!Number.isSafeInteger(req.body.quantity)||req.body.quantity<0||req.body.quantity>2147483647||
+         typeof req.body.costPrice!=='number'||!Number.isFinite(req.body.costPrice)||
+         typeof req.body.sellingPrice!=='number'||!Number.isFinite(req.body.sellingPrice))throw Error('Enter valid opening stock and base prices.');
+      normalizedPayload.sharedStockUnits=parsePackagingDraft(req.body.sharedStockUnits);
+    }catch(error){return res.status(400).json({error:(error as Error).message});}
+  }
   const payloadError = validateProductPayload(normalizedPayload);
   if (payloadError) {
     return res.status(400).json({ error: payloadError });

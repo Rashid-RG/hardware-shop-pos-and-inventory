@@ -445,7 +445,7 @@ export default function App() {
     });
     if (!res.ok) {
       const err = await res.json();
-      throw new Error(err.message || 'Failed to add product');
+      throw new Error(err.error || err.message || 'Failed to add product');
     }
     const created: Product = await res.json();
     await handleRefreshDb();

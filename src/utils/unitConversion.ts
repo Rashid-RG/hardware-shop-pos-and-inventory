@@ -79,3 +79,11 @@ export function planSharedUnitAddition(config: SharedStockUnits, stock: number,
   if(!Number.isSafeInteger(Math.round(total*100)))throw Error('Invoice amount exceeds supported range.');
   return {lines,available,remaining,required:available-remaining,total};
 }
+
+/** New products start with one canonical base-unit balance. No existing stock is converted. */
+export function openingSharedQuantity(boxes:number,pieces:number,baseUnitsPerBox:number):number {
+  if(!Number.isSafeInteger(baseUnitsPerBox)||baseUnitsPerBox<2)throw Error('Enter at least two whole pieces per box.');
+  const total=baseQuantity(boxes,baseUnitsPerBox)+baseQuantity(pieces,1);
+  if(!Number.isSafeInteger(total)||total>2147483647)throw Error('Opening stock exceeds the supported range.');
+  return total;
+}

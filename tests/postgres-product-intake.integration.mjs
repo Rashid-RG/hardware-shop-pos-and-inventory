@@ -74,6 +74,19 @@ test('product registration saves stock and audit atomically and rolls back dupli
     assert.equal(rejectedProduct.rowCount, 0);
     assert.equal(rejectedLogs.rowCount, 0);
     assert.equal(rejectedAudit.rowCount, 0);
+
+    const sharedId='ci-shared-new-'+uid;
+    const shared={...fixture(sharedId),sku:'CI-SHARED-'+uid,barcode:'CI-SHARED-'+uid,variants:undefined,
+      wholesalePrice:0,dealerPrice:0,quantity:120,sharedStockUnits:{baseUnit:'Piece',units:[
+        {id:'piece',label:'Piece',baseUnits:1,sellingPrice:35},{id:'box',label:'Box',baseUnits:12,sellingPrice:400}]}};
+    await assert.rejects(()=>createProductWithIntake(shared,'CI Staff','Inventory Staff','CI Shop'),/Manager authorization/);
+    assert.equal((await pool.query('SELECT id FROM products WHERE id=$1',[sharedId])).rowCount,0);
+    await createProductWithIntake(shared,'CI Manager','Store Manager','CI Shop');
+    const sharedRow=(await pool.query('SELECT quantity,shared_stock_units FROM products WHERE id=$1',[sharedId])).rows[0];
+    assert.equal(Number(sharedRow.quantity),120);
+    assert.deepEqual(sharedRow.shared_stock_units,shared.sharedStockUnits);
+    assert.equal(Number((await pool.query("SELECT quantity FROM stock_logs WHERE product_id=$1 AND type='Stock In'",[sharedId])).rows[0].quantity),120);
+    assert.equal((await pool.query('SELECT id FROM activity_logs WHERE id=$1',['product-created-'+sharedId])).rowCount,1);
   } finally {
     await pool.end();
   }
