@@ -4,6 +4,15 @@ import {join,isAbsolute} from 'node:path';
 const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
 const version=v=>typeof v==='string'&&/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/.test(v);
 const blockers=['installed-update-pending.json','maintenance.json','maintenance-shutdown.json','maintenance-hold.json','activation.json','handoff-pending.json','runtime-switch-intent.json','runtime-switch-journal.json','runtime-active.json','release-selection.json','repair-interrupted.json','runtime-activation-interrupted.json','runtime-previous.json','runtime-failed-candidate.json','switch-journal.json','runtime-migration-interrupted.json'];
+// Read-only checks are repeated immediately before a fresh hold is published.
+// Do not remove locks: they may be evidence of a live or interrupted backup.
+export async function assertNoPendingBackupOperation(loc){
+ const folder=join(loc.runtime,'backups');
+ if(!same(await realpath(folder),folder)||!(await lstat(folder)).isDirectory())throw Error('Permanent backup storage not ready.');
+ const blocked=new Set(['.ars-local-backup.lock','.ars-drive-backup.lock','.ars-drive-recovery.lock']);
+ if((await readdir(folder)).some(n=>blocked.has(n.toLowerCase())))throw Error('Backup or recovery operation requires review before stopping billing.');
+ return true;
+}
 export async function assertFreshCoordinatorPreflight(loc){
  if(!loc||!['win32','linux'].includes(loc.platform)||![loc.state,loc.control,loc.runtime].every(p=>typeof p==='string'&&isAbsolute(p)))throw Error('Installed coordinator paths required.');
  for(const p of [loc.state,loc.control,loc.runtime,join(loc.runtime,'uploads'),join(loc.runtime,'backups')]){
@@ -20,6 +29,7 @@ export async function assertFreshCoordinatorPreflight(loc){
  }
  if((await readdir(loc.control)).some(n=>blockers.includes(n.toLowerCase())||/^(runtime-switch-pending-|journal-history-|handoff-stage-|handoff-closure)/i.test(n)))throw Error('Existing maintenance evidence requires recovery before new update.');
  try{await lstat(join(loc.runtime,'.ars-writer-loss.json'));throw Error('Writer reconciliation required.');}catch(e){if(e.code!=='ENOENT')throw e;}
+ await assertNoPendingBackupOperation(loc);
  return true;
 }
 export async function resolveCurrentInstalledRelease(loc,toolProject,assertMutex){

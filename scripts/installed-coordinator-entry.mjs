@@ -59,6 +59,14 @@ export async function runNativeCoordinator({candidateVersion,recoveryId,confirma
    return {schema:1,kind:'installed-coordinator-preflight',previous,candidate,preflightPassed:true,activationAllowed:false,operationalReady:false};
   }
   if(recovering)assertSameRecoveryReview(recoveryReview,await inspectInstalledRecovery(loc,native.assertMutex,{includeBinding:true}));
+  else{
+   // Image preparation and signed-source scans can take minutes. Do not
+   // rely on the earlier clean-state observation to stop the POS.
+   await assertFreshCoordinatorPreflight(loc);
+   const latest=await resolveCurrentInstalledRelease(loc,toolProject,native.assertMutex);
+   if(latest.project!==current.project||latest.version!==current.version)throw Error('Current installed release changed during preparation.');
+   if(await database.verifyDatabase()!==true)throw Error('Installed database identity changed during preparation.');
+  }
   // Internal integration only. Do not connect public activation until the
   // native prerequisites and actual installed acceptance have passed.
   const old=process.env.ARS_RUNTIME_ROOT;

@@ -163,3 +163,7 @@ The Windows recovery dialog and Mint shared progress flow pass only the retained
 ## Consolidated integration review: Windows heartbeat scheduling
 
 Long read-only release provenance scans now execute in a separate fixed PowerShell worker, with actual mutex verification before and after. They no longer occupy the serialized native lifecycle RPC queue needed by the protection heartbeat. The worker exposes no selection, startup, shutdown or database mutation command; release and executable identity checks are unchanged. This avoids a known false-abort path without extending the database heartbeat timeout. Native concurrency still requires Windows acceptance testing.
+
+## Fresh update pre-shutdown revalidation
+
+Fresh preparation rejects retained local backup, Drive backup and Drive recovery locks without removing them. The native entry rechecks permanent storage, recovery evidence, current release and registered database after expensive image preparation. The orchestrator repeats the read-only checks immediately before publishing a new maintenance hold, preserving any abandoned archive. These observations are not a shared lock with external backup workers; final stopped backup and database protection remain mandatory. The live activation policy stays disabled pending physical Windows and Mint acceptance.

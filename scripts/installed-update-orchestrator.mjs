@@ -13,6 +13,7 @@ import {retainColdRestartAuthorization,finalizeInstalledRestart,inspectOperation
 import {openInstalledUpdateJournal} from './installed-update-journal.mjs';
 import {assertPriorProtectedProcessesExited} from './installed-process-recovery.mjs';
 import {inspectEmptyPreparation,retainInterruptedPreparation} from './installed-preparation-recovery.mjs';
+import {assertFreshCoordinatorPreflight} from './installed-coordinator-preflight.mjs';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const idOk=x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x);
 const same=(a,b)=>!!a&&!!b&&['project','version','digest','serverDigest'].every(k=>a[k]===b[k]);
@@ -41,10 +42,15 @@ export async function orchestrateInstalledUpdate({loc,host,previous,candidate,ex
   required(await host.assertInstallation(previous,candidate),'Installed identity or permanent runtime invalid.');
   required(await verifyRelease(previous)&&await verifyRelease(candidate),'Installed release integrity invalid.');
   if(!recoveryId){
+   await mutex();
+   await assertFreshCoordinatorPreflight(loc);
    if(await exists(pending))throw Error('Interrupted update requires recovery.');
    await mkdir(root,{mode:0o700,recursive:true});await plain(root);await mkdir(archiveRoot,{mode:0o700});await mkdir(journalPath,{mode:0o700});
    await writeJson(join(archiveRoot,'orchestration.json'),{schema:1,id,previous,candidate,database:expected,activationAllowed:false});
-   await mutex();prepareInstalledStartupHold(loc,intent,confirmation);
+   // Recheck after creating the archive, before publishing the startup hold.
+   // Any abandoned empty archive is retained, never overwritten.
+   await mutex();await assertFreshCoordinatorPreflight(loc);
+   prepareInstalledStartupHold(loc,intent,confirmation);
   }else{
    await plain(archiveRoot);await plain(journalPath);
    const saved=await readJson(join(archiveRoot,'orchestration.json'));

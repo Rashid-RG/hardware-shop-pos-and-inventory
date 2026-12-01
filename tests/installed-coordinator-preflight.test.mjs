@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {mkdtemp,mkdir,writeFile,symlink,rm,realpath} from 'node:fs/promises';import {join} from 'node:path';import {tmpdir} from 'node:os';import {assertFreshCoordinatorPreflight,resolveCurrentInstalledRelease,validateCompatibilityPrerequisites} from '../scripts/installed-coordinator-preflight.mjs';
+import test from 'node:test';import assert from 'node:assert/strict';import {mkdtemp,mkdir,writeFile,readFile,symlink,rm,realpath} from 'node:fs/promises';import {join} from 'node:path';import {tmpdir} from 'node:os';import {assertFreshCoordinatorPreflight,assertNoPendingBackupOperation,resolveCurrentInstalledRelease,validateCompatibilityPrerequisites} from '../scripts/installed-coordinator-preflight.mjs';
 async function fixture(){
  const root=await realpath(await mkdtemp(join(tmpdir(),'ars-preflight-'))),state=join(root,'state'),runtime=join(state,'runtime'),project=join(root,'release');
  for(const p of [state,runtime,join(runtime,'uploads'),join(runtime,'backups'),project])await mkdir(p);
@@ -25,4 +25,19 @@ test('Windows images must be pinned before activation can begin',()=>{
  assert.equal(validateCompatibilityPrerequisites('linux'),true);
  assert.equal(validateCompatibilityPrerequisites('win32',{candidate:'sha256:'+'a'.repeat(64),previous:'sha256:'+'b'.repeat(64)}),true);
  assert.throws(()=>validateCompatibilityPrerequisites('win32',{candidate:'node:22'}),/before stopping billing/);
+});
+
+test('fresh preparation blocks each live or retained backup lock without deleting evidence',{skip:process.platform==='win32'},async()=>{
+ const {root,loc}=await fixture();try{
+  assert.equal(await assertFreshCoordinatorPreflight(loc),true);
+  for(const name of ['.ars-local-backup.lock','.ars-drive-backup.lock','.ars-drive-recovery.lock','.ARS-DRIVE-BACKUP.LOCK']){
+   const lock=join(loc.runtime,'backups',name);
+   await writeFile(lock,'retain');
+   await assert.rejects(assertNoPendingBackupOperation(loc),/Backup or recovery operation/);
+   await assert.rejects(assertFreshCoordinatorPreflight(loc),/before stopping billing/);
+   assert.equal(await readFile(lock,'utf8'),'retain');
+   await rm(lock);
+  }
+  assert.equal(await assertFreshCoordinatorPreflight(loc),true);
+ }finally{await rm(root,{recursive:true,force:true});}
 });
