@@ -29,3 +29,25 @@ test('normal closure cancels outstanding observation deadline without false loss
  await Promise.race([ready,sleep(100).then(()=>{throw Error('heartbeat did not begin');})]);
  h.stop();await sleep(50);assert.equal(loss,0);
 });
+
+import {observeStableProtection} from '../scripts/protection-heartbeat.mjs';
+test('stable coordinator heartbeat observes all leases, not merely the gate',async()=>{
+ const calls=[];
+ const args={observeGate:async()=>{calls.push('gate');return true;},snapshot:()=>({epoch:1,leases:[1,3]}),observeLease:async id=>{calls.push(id);},isMissing:()=>false};
+ assert.equal(await observeStableProtection(args),true);assert.deepEqual(calls,['gate',1,3]);
+ await assert.rejects(observeStableProtection({...args,observeLease:async()=>{throw Error('writer lost');}}),/writer lost/);
+});
+test('transition during lease observation ignores only definitive stale absence',async()=>{
+ const missing=Error('lease absent');let epoch=1;
+ const args={observeGate:async()=>true,snapshot:()=>({epoch,leases:[1,3]}),isMissing:e=>e===missing,observeLease:async()=>{epoch++;throw missing;}};
+ assert.equal(await observeStableProtection(args),true);
+ await assert.rejects(observeStableProtection({...args,observeLease:async()=>{epoch++;throw Error('database query failed');}}),/query failed/);
+ await assert.rejects(observeStableProtection({...args,observeLease:async()=>{throw missing;}}),/lease absent/);
+});
+test('gate loss never becomes a stale ownership observation during handoff',async()=>{
+ let observed=0;
+ assert.equal(await observeStableProtection({observeGate:async()=>false,snapshot:()=>null,observeLease:async()=>{observed++;},isMissing:()=>true}),false);
+ assert.equal(observed,0);
+ assert.equal(await observeStableProtection({observeGate:async()=>true,snapshot:()=>null,observeLease:async()=>{observed++;},isMissing:()=>true}),true);
+ assert.equal(observed,0);
+});

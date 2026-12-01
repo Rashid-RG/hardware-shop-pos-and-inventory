@@ -28,3 +28,21 @@ export function startProtectionHeartbeat({observe,onLoss,intervalMs=2000,timeout
  schedule();
  return Object.freeze({stop});
 }
+
+// Observe additional leases only when the transition epoch is stable.
+// Gate observation is unconditional. A definitive absent lease during a
+// concurrent authorized transfer is stale; a query failure is never stale.
+export async function observeStableProtection({observeGate,snapshot,observeLease,isMissing}){
+ if(await observeGate()!==true)return false;
+ const initial=snapshot();
+ if(!initial)return true;
+ for(const lease of initial.leases){
+  try{await observeLease(lease);}
+  catch(error){
+   if(isMissing(error)&&snapshot()?.epoch!==initial.epoch)return true;
+   throw error;
+  }
+  if(snapshot()?.epoch!==initial.epoch)return true;
+ }
+ return true;
+}

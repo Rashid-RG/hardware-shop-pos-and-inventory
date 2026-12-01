@@ -2,14 +2,14 @@
 // Never grants startup authority. Caller must retain platform mutex and durable
 // maintenance evidence; only an authenticated process adapter may use transfer.
 import {acquireHandoffGate,acquireMaintenanceTransactionFence,assertMaintenanceOwner,assertGateOwner,GateOwnershipError,HANDOFF_CLASS,HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID} from './database-handoff-gate.mjs';
-import {startProtectionHeartbeat} from './protection-heartbeat.mjs';
+import {startProtectionHeartbeat,observeStableProtection} from './protection-heartbeat.mjs';
 const lockIds=[WRITER_ID,TRANSACTION_FENCE_ID];
 const supported=['hardware_pos','hardware_pos_ars','hardware_pos_ci'];
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 export async function withInstalledUpdateProtection(client,expected,{assertMaintenanceHold,authenticateChild,verifyChildStopped,work}){
  if(!supported.includes(expected?.database)||typeof expected.databaseOid!=='string'||!/^\d{1,10}$/.test(expected.databaseOid)||typeof expected.systemIdentifier!=='string'||!/^\d{1,20}$/.test(expected.systemIdentifier)||typeof client?.connect!=='function'||typeof client?.end!=='function'||typeof client?.release==='function'||![assertMaintenanceHold,authenticateChild,verifyChildStopped,work].every(f=>typeof f==='function'))throw Error('Dedicated update protection and bound maintenance evidence required.');
  const abort=new AbortController();
- let owner,active=false,phase='initial',child,transferring=false,checking=false,heartbeat;
+ let owner,active=false,phase='initial',child,transferring=false,checking=false,heartbeat,transitionEpoch=0;
  const lose=()=>{abort.abort();};
  client.on('error',lose);client.on('end',lose);
  const ensure=()=>{if(!active||abort.signal.aborted)throw Error('Update protection lost.');};
@@ -68,12 +68,23 @@ export async function withInstalledUpdateProtection(client,expected,{assertMaint
   // The gate is required in every phase, including writer transfer. Do not
   // use the non-reentrant stage verifier here: it would race legitimate
   // ownership transitions. PostgreSQL serializes queries on this session.
-  heartbeat=startProtectionHeartbeat({observe:async()=>{await gate();return true;},onLoss:lose});
+  heartbeat=startProtectionHeartbeat({
+   observe:()=>observeStableProtection({
+    observeGate:async()=>{await gate();return true;},
+    // Before commit a failed child is recoverable under the intact gate.
+    // Its exact writer is checked at each protected stage and by its own
+    // watchdog. Stable coordinator ownership and post-commit child ownership
+    // must instead fail closed even while the foreground stage is idle.
+    snapshot:()=>transferring?null:phase==='coordinator'?{epoch:transitionEpoch,leases:lockIds.map(lockId=>({owner,lockId}))}:phase==='child-commit-verified'?{epoch:transitionEpoch,leases:[{owner:child,lockId:WRITER_ID}]}:null,
+    observeLease:lease=>assertGateOwner(client,lease.owner,{lockClass:HANDOFF_CLASS,lockId:lease.lockId}),
+    isMissing:error=>error instanceof GateOwnershipError
+   }),onLoss:lose
+  });
   const scope=Object.freeze({
    signal:abort.signal,owner,assertActive:verify,
    async transferToChild(binding,accept){
     if(transferring||checking||phase!=='coordinator'||typeof accept!=='function'||!Number.isSafeInteger(binding?.pid)||binding.pid<1||!hex(binding.digest))throw Error('Invalid update transfer request.');
-    transferring=true;
+    transitionEpoch++;transferring=true;
     try{
      await all();
      // The trusted transport must prove the exact child process and its
@@ -94,7 +105,7 @@ export async function withInstalledUpdateProtection(client,expected,{assertMaint
    // Retain gate and writer checks throughout; no business activation granted.
    async allowChildInitialization(acknowledge){
     if(transferring||checking||phase!=='child'||typeof acknowledge!=='function')throw Error('Invalid child initialization request.');
-    transferring=true;
+    transitionEpoch++;transferring=true;
     try{
      await childLocks();
      if(await acknowledge(child)!==true)throw Error('Child initialization acknowledgement unconfirmed.');
@@ -108,7 +119,7 @@ export async function withInstalledUpdateProtection(client,expected,{assertMaint
    // for the subsequent operational activation protocol, NOT a live grant.
    async verifyChildCommit({before,terminal,readJournal,selectedDigest,verifyReadiness}={}){
     if(transferring||checking||phase!=='child-initializing'||![readJournal,selectedDigest,verifyReadiness].every(f=>typeof f==='function'))throw Error('Invalid protected commit request.');
-    transferring=true;
+    transitionEpoch++;transferring=true;
     try{
      const keys=['id','previous','candidate','backup'];
      if(before?.schema!==1||terminal?.schema!==1||before.phase!=='committing'||!['completed','rolled-back'].includes(terminal.phase)||typeof before.id!=='string'||!/^[a-f0-9]{32}$/.test(before.id)||![before.previous,before.candidate,before.backup,before.revision,terminal.revision].every(hex)||before.previous===before.candidate||before.revision===terminal.revision||!Number.isSafeInteger(before.sequence)||before.sequence<1||terminal.sequence!==before.sequence+1||!keys.every(k=>before[k]===terminal[k]))throw Error('Invalid durable commit evidence.');
@@ -147,7 +158,7 @@ export async function withInstalledUpdateProtection(client,expected,{assertMaint
     if(transferring||checking||typeof stop!=='function')throw Error('Invalid failed candidate recovery request.');
     if(phase==='coordinator'){await verify();return false;}
     if(!['child','child-initializing','child-recovery-required'].includes(phase))throw Error('Failed candidate cannot be recovered in this phase.');
-    transferring=true;
+    transitionEpoch++;transferring=true;
     try{
      await gate();
      if(await stop(child)!==true)throw Error('Failed candidate shutdown unconfirmed.');
@@ -160,7 +171,7 @@ export async function withInstalledUpdateProtection(client,expected,{assertMaint
    },
    async reclaimAfterStop(){
     if(transferring||checking||!['child','child-initializing','child-commit-verified'].includes(phase))throw Error('Invalid update reclaim request.');
-    transferring=true;
+    transitionEpoch++;transferring=true;
     try{
      // The child may already be stopped: verify the gate, not the exited
      // child's locks. The authenticated adapter must confirm termination.
