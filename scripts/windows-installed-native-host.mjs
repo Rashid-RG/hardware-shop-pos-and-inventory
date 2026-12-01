@@ -10,7 +10,7 @@ const versionOk=v=>typeof v==='string'&&/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.te
 const same=(a,b)=>a.toLowerCase()===b.toLowerCase();
 export function createWindowsNativeHost({loc,toolProject}={}){
  if(process.platform!=='win32'||loc?.platform!=='win32'||typeof toolProject!=='string'||!isAbsolute(toolProject))throw Error('Installed Windows native host required.');
- let worker,channel,entered=false;
+ let worker,channel,entered=false,tail=Promise.resolve();
  async function start(){
   const script=join(toolProject,'scripts','windows-installed-update-native.ps1');
   if(!same(await realpath(toolProject),toolProject)||!same(await realpath(script),script)||!(await lstat(script)).isFile())throw Error('Invalid native host source.');
@@ -60,12 +60,17 @@ export function createWindowsNativeHost({loc,toolProject}={}){
   };
   const ready=await receive(0,30000);if(ready.locked!==true)throw Error('Native Windows mutex unavailable.');
  }
- const call=(...args)=>{if(!entered||!channel)throw Error('Native mutex scope unavailable.');return channel.request(...args);};
+ const call=(...args)=>{
+  if(!entered||!channel)throw Error('Native mutex scope unavailable.');
+  // The heartbeat and foreground stage may both inspect the native mutex.
+  // Keep the owner-thread protocol strictly sequential.
+  const task=tail.then(()=>channel.request(...args));tail=task.catch(()=>{});return task;
+ };
  return Object.freeze({
   async withMutex(work){
    if(entered||worker||typeof work!=='function')throw Error('Native Windows scope already used.');
    try{await start();entered=true;return await work();}
-   finally{entered=false;if(channel)await channel.close();channel=undefined;worker=undefined;}
+   finally{entered=false;await tail;if(channel)await channel.close();channel=undefined;worker=undefined;}
   },
   async assertMutex(){return entered&&(await call('assert-mutex')).locked===true;},
   async ensureMaintenanceShutdown({intent,previous,recover}){
@@ -73,6 +78,7 @@ export function createWindowsNativeHost({loc,toolProject}={}){
    return (await call('shutdown',{updateId:intent.id,previous:intent.previous,candidate:intent.candidate,project:previous.project,version:previous.version,recover},300000)).stopped===true;
   },
   async assertStopped(){return (await call('assert-stopped')).stopped===true;},
+  async observeNativeDatabase(){return call('database-identity',{},60000);},
   async restartAndVerify(release){
    if(!hex(release?.digest)||!hex(release.serverDigest)||!versionOk(release.version)||!isAbsolute(release.project))throw Error('Bound Windows restart required.');
    return call('restart',{project:release.project,version:release.version,digest:release.digest,serverDigest:release.serverDigest},360000);

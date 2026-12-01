@@ -70,6 +70,15 @@ try {
     switch -CaseSensitive ($request.action) {
       'assert-mutex' {$result=[ordered]@{locked=$true}}
       'assert-stopped' {$result=[ordered]@{stopped=(Assert-NativeStopped)}}
+      'database-identity' {
+        $oldRuntime=$env:ARS_RUNTIME_ROOT
+        try {
+          $env:ARS_RUNTIME_ROOT=Join-Path $state 'runtime'
+          $raw=@(& (Join-Path $PSScriptRoot 'preview-windows-docker-binding.ps1'))
+          $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+          if ($result.databaseIdentityVerified -ne $true -or $result.activationAllowed -ne $false) {throw 'Database identity unavailable.'}
+        } finally {$env:ARS_RUNTIME_ROOT=$oldRuntime}
+      }
       'shutdown' {
         Assert-NativeHold $request
         $binding=New-ArsInstalledLifecycle $request.project $control $request.version

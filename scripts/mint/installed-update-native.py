@@ -107,7 +107,7 @@ def restart(project,version):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action",choices=("assert-mutex","assert-stopped","shutdown","restart","assert-service"))
+    parser.add_argument("action",choices=("assert-mutex","assert-stopped","shutdown","restart","assert-service","database-identity"))
     parser.add_argument("--id")
     parser.add_argument("--previous")
     parser.add_argument("--candidate")
@@ -120,6 +120,14 @@ def main():
     fds=tuple(int(v) for v in os.environ.get("ARS_MINT_LOCK_FDS","").split(","))
     verify_inherited_locks(STATE,fds)
     if args.action=="assert-mutex": result={"locked":True}
+    elif args.action=="database-identity":
+        # Registration's observation routine is read-only and compares the
+        # host TCP connection with the actual local Docker volume.
+        import importlib.util
+        spec=importlib.util.spec_from_file_location('ars_database_binding',Path(__file__).with_name('database-binding.py'))
+        module=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        result=module.inspect()
     elif args.action=="assert-service":
         assert_service(); result={"verified":True}
     elif args.action=="assert-stopped":
