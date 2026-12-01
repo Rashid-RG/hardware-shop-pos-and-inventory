@@ -52,7 +52,10 @@ export async function recordPartialSalesReturn(db:Pool,i:Input){
  await restorePartialSaleStock(c,{shopId:i.shopId,returnId:i.id,invoiceLineIndex:x.lineIndex,productId:row.product_id,variantId:row.variant_id,sellingUnitId:row.selling_unit_id,unitsPerSaleUnit:factor,returnedBaseQuantity:x.baseQuantity,actor:i.actor});
  await c.query('INSERT INTO ars_gl_sales_return_lines(shop_id,return_id,invoice_line_index,product_id,variant_id,selling_unit_id,selling_unit_label,sold_quantity,units_per_sale_unit,returned_base_quantity,net_revenue,tax,inventory_cost) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)',[i.shopId,i.id,x.lineIndex,row.product_id,row.variant_id,row.selling_unit_id,row.selling_unit_label,row.quantity,factor,x.baseQuantity,decimal(a.revenue),decimal(a.tax),decimal(a.cost)]);
  }
- if(applied>0n)await c.query('UPDATE customers SET credit_balance=credit_balance-$1 WHERE shop_id=$2 AND id=$3',[decimal(applied),i.shopId,original.customerId]);
+ if(applied>0n){
+ await c.query('UPDATE customers SET credit_balance=credit_balance-$1,updated_at=NOW() WHERE shop_id=$2 AND id=$3',[decimal(applied),i.shopId,original.customerId]);
+ await c.query('UPDATE sales_transactions SET payment_status=$1 WHERE shop_id=$2 AND id=$3',[original.outstandingReceivable===applied?'PAID':'PARTIALLY PAID',i.shopId,i.invoiceId]);
+ }
  await c.query('COMMIT');return {id:i.id,replayed:false};
  }catch(error){await c.query('ROLLBACK');throw error;}finally{c.release();}
 }

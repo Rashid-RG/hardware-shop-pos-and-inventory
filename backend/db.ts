@@ -1,5 +1,6 @@
 import {postPurchaseReceipt,postSaleRefund} from './purchaseJournal';
 import {assertNoPriorPartialSalesReturn} from './salesReturnProtection';
+import {readInvoiceReturnReduction, invoiceReceivableCents} from './returnAwareReceivables';
 import { postFinancialJournal } from './financialJournalPosting';
 import { Pool, PoolClient, types } from 'pg';
 import { purchaseVariant } from './purchaseVariant';
@@ -1428,6 +1429,7 @@ export const addCustomerCreditPayment = async (p: CustomerCreditPayment, replayS
       throw new Error('Payment exceeds the customer outstanding credit balance.');
     }
     let invoicePaidCents=0;
+    let invoiceReturnCents=0;
     if(historical){
       const paid=(await client.query('SELECT COALESCE(SUM(p.amount),0) AS paid FROM ars_historical_receivable_payments h JOIN customer_credit_payments p ON p.shop_id=h.shop_id AND p.id=h.payment_id WHERE h.shop_id=$1 AND h.bill_id=$2',[p.shopId,historicalBillId])).rows[0];
       invoicePaidCents=Math.round(Number(paid.paid)*100)+Math.round(Number(historical.previously_paid)*100);
@@ -1438,11 +1440,12 @@ export const addCustomerCreditPayment = async (p: CustomerCreditPayment, replayS
       if(unallocated.rowCount)throw Error('Historical unallocated payments require reconciliation before invoice-specific collection.');
       const allocated=await client.query('SELECT COALESCE(SUM(amount),0) AS paid FROM customer_credit_payments WHERE shop_id=$1 AND customer_id=$2 AND invoice_id=$3',[p.shopId,p.customerId,p.invoiceId]);
       invoicePaidCents=Math.round(Number(allocated.rows[0].paid)*100);
-      if(!Number.isSafeInteger(invoiceTotalCents)||!Number.isSafeInteger(invoicePaidCents)||Math.round(p.amount*100)>invoiceTotalCents-invoicePaidCents)throw Error('Payment exceeds the invoice outstanding balance.');
+      invoiceReturnCents=await readInvoiceReturnReduction(client,p.shopId,p.customerId,p.invoiceId,p.date);
+      if(Math.round(p.amount*100)>invoiceReceivableCents(invoiceTotalCents,invoicePaidCents,invoiceReturnCents))throw Error('Payment exceeds the invoice outstanding balance.');
     }else{
       if((await client.query('SELECT 1 FROM ars_historical_receivable_activations WHERE shop_id=$1 AND customer_id=$2 LIMIT 1',[p.shopId,p.customerId])).rowCount)throw Error('Select a historical bill or invoice for this customer payment.');
       const linked=await client.query('SELECT 1 FROM customer_credit_payments WHERE shop_id=$1 AND customer_id=$2 AND invoice_id IS NOT NULL LIMIT 1',[p.shopId,p.customerId]);
-      if(linked.rowCount)throw Error('Select an invoice for this customer payment.');
+      if(linked.rowCount||(await client.query('SELECT 1 FROM ars_gl_sales_returns WHERE shop_id=$1 AND customer_id=$2 LIMIT 1',[p.shopId,p.customerId])).rowCount)throw Error('Select an invoice for this customer payment.');
     }
     // The customer row is locked: cheque registration uses the same lock. Preserve
     // pending commitments; the cheque being cleared consumes its own reservation.
@@ -1455,10 +1458,10 @@ export const addCustomerCreditPayment = async (p: CustomerCreditPayment, replayS
     const paidNow=Math.round(p.amount*100),customerReserved=Math.round(Number(reserved.customer_reserved)*100);
     const linkedReserved=Math.round(Number(historical?reserved.historical_reserved:reserved.invoice_reserved)*100);
     if(Math.round(outstanding*100)-paidNow<customerReserved||
-      ((p.invoiceId||historical)&&invoiceTotalCents-invoicePaidCents-paidNow<linkedReserved)||
+      ((p.invoiceId||historical)&&invoiceTotalCents-invoicePaidCents-invoiceReturnCents-paidNow<linkedReserved)||
       (!p.invoiceId&&!historical&&!chequeClearance&&customerReserved>0))
       throw Error('Payment conflicts with pending customer cheques. Resolve the cheques or collect only the uncovered balance.');
-    const receiptSnapshot=(p.invoiceId||historical)?{invoiceNumber,invoiceTotal:invoiceTotalCents/100,previousPayments:invoicePaidCents/100,balanceAfter:(invoiceTotalCents-invoicePaidCents-Math.round(p.amount*100))/100}:{balanceAfter:(Math.round(outstanding*100)-Math.round(p.amount*100))/100};
+    const receiptSnapshot=(p.invoiceId||historical)?{invoiceNumber,invoiceTotal:invoiceTotalCents/100,previousPayments:invoicePaidCents/100,...(invoiceReturnCents?{returnReduction:invoiceReturnCents/100}:{}),balanceAfter:(invoiceTotalCents-invoicePaidCents-invoiceReturnCents-Math.round(p.amount*100))/100}:{balanceAfter:(Math.round(outstanding*100)-Math.round(p.amount*100))/100};
     await client.query(
       `INSERT INTO customer_credit_payments (id, shop_id, customer_id, customer_name, amount, date, payment_method, note, created_by, invoice_id, receipt_snapshot)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)`,
@@ -1477,7 +1480,7 @@ export const addCustomerCreditPayment = async (p: CustomerCreditPayment, replayS
        `Customer ${result.rows[0].name} paid Rs.${p.amount.toFixed(2)} towards credit.`]
     );
     if(p.invoiceId){
-      const settled=invoicePaidCents+Math.round(p.amount*100)===invoiceTotalCents;
+      const settled=invoicePaidCents+invoiceReturnCents+Math.round(p.amount*100)===invoiceTotalCents;
       await client.query('UPDATE sales_transactions SET payment_status=$1 WHERE id=$2 AND shop_id=$3',[settled?'PAID':'PARTIALLY PAID',p.invoiceId,p.shopId]);
     }
     if(destinationAccountId){

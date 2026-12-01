@@ -17,18 +17,21 @@ export async function receivableAging(db:Pool|PoolClient,shopId:string){
  ), payments AS (
  SELECT p.customer_id,p.invoice_id,SUM(p.amount) AS paid,MAX(p.date)::text AS last_payment_date
  FROM customer_credit_payments p WHERE p.shop_id=$1 AND NOT EXISTS(SELECT 1 FROM ars_historical_receivable_payments h WHERE h.shop_id=p.shop_id AND h.payment_id=p.id) GROUP BY p.customer_id,p.invoice_id
+ ), returns AS (
+ SELECT customer_id,invoice_id,SUM(receivable_reduction) AS reduction FROM ars_gl_sales_returns WHERE shop_id=$1 GROUP BY customer_id,invoice_id
  ), invoices AS (
  SELECT 'Sale'::text AS source,t.id,t.invoice_number,t.customer_id,t.customer_name,t.cashier_name AS recorded_sales_by,p.last_payment_date,
  (t.date AT TIME ZONE 'Asia/Colombo')::date AS invoice_day,
  d.due_date,d.evidence AS due_date_evidence,d.recorded_by AS due_date_recorded_by,t.total,COALESCE(p.paid,0) AS paid,
- t.total-COALESCE(p.paid,0) AS outstanding
+ COALESCE(r.reduction,0) AS return_reduction,t.total-COALESCE(p.paid,0)-COALESCE(r.reduction,0) AS outstanding
  FROM sales_transactions t
  LEFT JOIN payments p ON p.invoice_id=t.id AND p.customer_id=t.customer_id
+ LEFT JOIN returns r ON r.invoice_id=t.id AND r.customer_id=t.customer_id
  LEFT JOIN ars_invoice_due_dates d ON d.shop_id=t.shop_id AND d.invoice_id=t.id
  WHERE t.shop_id=$1 AND t.payment_method='Credit Account' AND t.status='Completed'
  ), historical AS (
  SELECT 'Historical'::text AS source,a.id,d.bill_number AS invoice_number,a.customer_id,c.name AS customer_name,a.activated_by AS recorded_sales_by,p.last_payment_date,
- d.bill_date AS invoice_day,d.due_date,d.evidence AS due_date_evidence,a.activated_by AS due_date_recorded_by,a.opening_amount AS total,COALESCE(p.paid,0) AS paid,a.opening_amount-COALESCE(p.paid,0) AS outstanding
+ d.bill_date AS invoice_day,d.due_date,d.evidence AS due_date_evidence,a.activated_by AS due_date_recorded_by,a.opening_amount AS total,COALESCE(p.paid,0) AS paid,0 AS return_reduction,a.opening_amount-COALESCE(p.paid,0) AS outstanding
  FROM ars_historical_receivable_activations a JOIN ars_historical_receivable_drafts d ON d.shop_id=a.shop_id AND d.id=a.id
  LEFT JOIN customers c ON c.shop_id=a.shop_id AND c.id=a.customer_id
  LEFT JOIN LATERAL (SELECT SUM(cp.amount) AS paid,MAX(cp.date)::text AS last_payment_date FROM ars_historical_receivable_payments h JOIN customer_credit_payments cp ON cp.shop_id=h.shop_id AND cp.id=h.payment_id WHERE h.shop_id=a.shop_id AND h.bill_id=a.id) p ON TRUE
@@ -55,7 +58,7 @@ export async function receivableAging(db:Pool|PoolClient,shopId:string){
  COALESCE((SELECT jsonb_agg(lines ORDER BY invoice_day,id) FROM lines),'[]'::jsonb) AS invoices,
  COALESCE((SELECT jsonb_agg(a ORDER BY name,id) FROM (SELECT *,recorded_balance-invoice_balance-historical_balance AS difference FROM accounts WHERE recorded_balance<>0 OR invoice_balance<>0 OR historical_balance<>0 OR unallocated_payments<>0) a),'[]'::jsonb) AS customers`,[shopId]);
  const r=result.rows[0];
- const invoices=r.invoices.map((i:any)=>({...i,total:Number(i.total),paid:Number(i.paid),outstanding:Number(i.outstanding)}));
+ const invoices=r.invoices.map((i:any)=>({...i,total:Number(i.total),paid:Number(i.paid),return_reduction:Number(i.return_reduction),outstanding:Number(i.outstanding)}));
  const customers=r.customers.map((c:any)=>({...c,recorded_balance:Number(c.recorded_balance),invoice_balance:Number(c.invoice_balance),historical_balance:Number(c.historical_balance),unallocated_payments:Number(c.unallocated_payments),difference:Number(c.difference)}));
  const buckets=['Not overdue','1–30','31–60','61–90','90+','No due date','Review'].map(bucket=>({bucket,amount:Math.round(invoices.filter((i:any)=>i.bucket===bucket).reduce((n:number,i:any)=>n+i.outstanding,0)*100)/100}));
  const sum=(rows:any[],field:string)=>Math.round(rows.reduce((n,r)=>n+r[field],0)*100)/100;
@@ -104,7 +107,7 @@ export async function enforceOverdueCreditPolicy(db:PoolClient,shopId:string,cus
  SELECT 1 FROM sales_transactions t JOIN ars_invoice_due_dates d ON d.shop_id=t.shop_id AND d.invoice_id=t.id
  WHERE t.shop_id=$1 AND t.customer_id=$2 AND t.payment_method='Credit Account' AND t.status='Completed'
  AND d.due_date<(NOW() AT TIME ZONE 'Asia/Colombo')::date
- AND t.total>COALESCE((SELECT SUM(p.amount) FROM customer_credit_payments p WHERE p.shop_id=t.shop_id AND p.invoice_id=t.id AND p.customer_id=t.customer_id),0)
+ AND t.total>COALESCE((SELECT SUM(p.amount) FROM customer_credit_payments p WHERE p.shop_id=t.shop_id AND p.invoice_id=t.id AND p.customer_id=t.customer_id),0)+COALESCE((SELECT SUM(r.receivable_reduction) FROM ars_gl_sales_returns r WHERE r.shop_id=t.shop_id AND r.invoice_id=t.id AND r.customer_id=t.customer_id),0)
  UNION ALL
  SELECT 1 FROM ars_historical_receivable_activations a JOIN ars_historical_receivable_drafts d ON d.shop_id=a.shop_id AND d.id=a.id
  WHERE a.shop_id=$1 AND a.customer_id=$2 AND d.due_date<(NOW() AT TIME ZONE 'Asia/Colombo')::date

@@ -1,6 +1,7 @@
 import type {Pool,PoolClient} from 'pg';
 import {postFinancialJournal} from './financialJournalPosting';
 import {createHash} from 'node:crypto';
+import {invoiceReceivableCents} from './returnAwareReceivables';
 export async function initFifoCollections(db:Pool|PoolClient){
  await db.query(`CREATE TABLE IF NOT EXISTS ars_fifo_collections(shop_id TEXT NOT NULL,request_id TEXT NOT NULL,actor TEXT NOT NULL,input JSONB NOT NULL,result JSONB NOT NULL,recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),PRIMARY KEY(shop_id,request_id))`);
 }
@@ -22,14 +23,15 @@ export async function postFifoCollection(db:Pool,shopId:string,actor:string,inpu
  if(!customer)throw Error('Customer not found.');
  if((await c.query("SELECT 1 FROM ars_customer_cheques WHERE shop_id=$1 AND customer_id=$2 AND status IN ('Received','Deposited') LIMIT 1",[shopId,customerId])).rowCount)throw Error('Resolve pending customer cheques before FIFO allocation.');
  if((await c.query('SELECT 1 FROM customer_credit_payments p WHERE shop_id=$1 AND customer_id=$2 AND invoice_id IS NULL AND NOT EXISTS(SELECT 1 FROM ars_historical_receivable_payments h WHERE h.shop_id=p.shop_id AND h.payment_id=p.id) LIMIT 1',[shopId,customerId])).rowCount)throw Error('Reconcile customer account before FIFO allocation.');
- const rows=(await c.query(`SELECT 'Sale' AS source,t.id,t.invoice_number,(t.date AT TIME ZONE 'Asia/Colombo')::date::text AS day,t.total,COALESCE(p.paid,0) AS paid,0 AS previously_paid
+ const rows=(await c.query(`SELECT 'Sale' AS source,t.id,t.invoice_number,(t.date AT TIME ZONE 'Asia/Colombo')::date::text AS day,t.total,COALESCE(p.paid,0) AS paid,0 AS previously_paid,COALESCE(r.reduction,0) AS return_reduction,r.last_return_day
  FROM sales_transactions t LEFT JOIN LATERAL(SELECT SUM(amount) AS paid FROM customer_credit_payments WHERE shop_id=t.shop_id AND customer_id=t.customer_id AND invoice_id=t.id)p ON TRUE
+ LEFT JOIN LATERAL(SELECT SUM(receivable_reduction) AS reduction,MAX(return_date)::text AS last_return_day FROM ars_gl_sales_returns WHERE shop_id=t.shop_id AND customer_id=t.customer_id AND invoice_id=t.id)r ON TRUE
  WHERE t.shop_id=$1 AND t.customer_id=$2 AND t.payment_method='Credit Account' AND t.status='Completed'
  UNION ALL
- SELECT 'Historical',a.id,d.bill_number,d.bill_date::text,d.original_amount,COALESCE(p.paid,0),d.previously_paid
+ SELECT 'Historical',a.id,d.bill_number,d.bill_date::text,d.original_amount,COALESCE(p.paid,0),d.previously_paid,0,NULL::text
  FROM ars_historical_receivable_activations a JOIN ars_historical_receivable_drafts d ON d.shop_id=a.shop_id AND d.id=a.id
  LEFT JOIN LATERAL(SELECT SUM(cp.amount) AS paid FROM ars_historical_receivable_payments h JOIN customer_credit_payments cp ON cp.shop_id=h.shop_id AND cp.id=h.payment_id WHERE h.shop_id=a.shop_id AND h.bill_id=a.id)p ON TRUE
- WHERE a.shop_id=$1 AND a.customer_id=$2`,[shopId,customerId])).rows.map(x=>({...x,remaining:cents(x.total)-cents(x.paid)-cents(x.previously_paid)}));
+ WHERE a.shop_id=$1 AND a.customer_id=$2`,[shopId,customerId])).rows.map(x=>({...x,remaining:invoiceReceivableCents(cents(x.total),cents(x.paid)+cents(x.previously_paid),cents(x.return_reduction))}));
  if(rows.some(x=>x.remaining<0)||rows.reduce((n,x)=>n+x.remaining,0)!==cents(customer.credit_balance))throw Error('Reconcile customer account before FIFO allocation.');
  let remaining=cents(amount);if(remaining>cents(customer.credit_balance))throw Error('FIFO amount exceeds outstanding.');
  const plan=[];for(const row of rows.filter(x=>x.remaining>0).sort((a,b)=>a.day.localeCompare(b.day)||a.id.localeCompare(b.id))){if(!remaining)break;const paid=Math.min(remaining,row.remaining);plan.push({row,paid});remaining-=paid;}
@@ -37,10 +39,11 @@ export async function postFifoCollection(db:Pool,shopId:string,actor:string,inpu
  const account=(await c.query('SELECT kind FROM ars_financial_accounts WHERE shop_id=$1 AND id=$2 AND active FOR UPDATE',[shopId,accountId])).rows[0];
  if(!account||account.kind!==(method==='Cash'?'Office Cash':'Bank'))throw Error('Select an active matching receiving account.');
  const day=(await c.query("SELECT (NOW() AT TIME ZONE 'Asia/Colombo')::date::text AS day")).rows[0].day;
+ if(plan.some(({row})=>row.last_return_day&&row.last_return_day>day))throw Error('Collection date precedes a posted sales return.');
  const receipts=[];
  for(const [i,{row,paid}] of plan.entries()){
  const id='fifo-'+createHash('sha256').update(JSON.stringify([shopId,requestId,i])).digest('hex');
- const receipt={invoiceNumber:row.invoice_number,invoiceTotal:Number(row.total),previousPayments:(cents(row.paid)+cents(row.previously_paid))/100,balanceAfter:(row.remaining-paid)/100};
+ const receipt={invoiceNumber:row.invoice_number,invoiceTotal:Number(row.total),previousPayments:(cents(row.paid)+cents(row.previously_paid))/100,...(cents(row.return_reduction)?{returnReduction:cents(row.return_reduction)/100}:{}),balanceAfter:(row.remaining-paid)/100};
  await c.query('INSERT INTO customer_credit_payments(id,shop_id,customer_id,customer_name,amount,date,payment_method,note,created_by,invoice_id,receipt_snapshot) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb)',[id,shopId,customerId,customer.name,paid/100,day,method,'FIFO collection '+requestId,actor,row.source==='Sale'?row.id:null,JSON.stringify(receipt)]);
  if(row.source==='Historical')await c.query('INSERT INTO ars_historical_receivable_payments(shop_id,bill_id,payment_id) VALUES($1,$2,$3)',[shopId,row.id,id]);
  else await c.query('UPDATE sales_transactions SET payment_status=$1 WHERE shop_id=$2 AND id=$3',[row.remaining===paid?'PAID':'PARTIALLY PAID',shopId,row.id]);

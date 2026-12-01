@@ -33,6 +33,7 @@ export function renderArsPaymentReceiptPdf(payment:CustomerCreditPayment,shopNam
     const snapshot=payment.receiptSnapshot;
     if(snapshot?.invoiceTotal!==undefined)field('Invoice total',money(snapshot.invoiceTotal));
     if(snapshot?.previousPayments!==undefined)field('Previous payments',money(snapshot.previousPayments));
+    if(snapshot?.returnReduction)field('Sales return credit',money(snapshot.returnReduction));
     field('Amount received',money(payment.amount),true);
     if(snapshot)field(payment.invoiceId?'Invoice balance after payment':'Account balance after payment',money(snapshot.balanceAfter),true);
     else doc.font('Helvetica').fontSize(10).text('Historical balance at collection was not recorded.',40,doc.y,{width}).moveDown();
