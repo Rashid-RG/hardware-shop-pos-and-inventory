@@ -1,4 +1,4 @@
-import {chequeAmountCents,type CheckoutChequeAllocation} from './checkoutCheque';
+import {chequeAmountCents,type CheckoutChequeAllocation} from './checkoutCheque.ts';
 export type ImmediateCheckoutPayment={method:'Cash'|'Bank Transfer';accountId:string;amount:number};
 export function normalizeImmediateCheckoutPayments(input:unknown):ImmediateCheckoutPayment[]{
  if(!Array.isArray(input)||input.length<1||input.length>2)throw Error('Select one or two immediate payment methods.');

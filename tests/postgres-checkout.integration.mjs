@@ -246,7 +246,9 @@ test('real PostgreSQL checkout commits exact variant, credit and invoice atomica
     const mixedResult=await Promise.all([mixedPost(mixed,immediate,pending),mixedPost(mixed,immediate,pending)]);
     assert.deepEqual(mixedResult.map(r=>r.replayed).sort(),[false,true]);
     assert.equal(Number((await pool.query('SELECT credit_balance FROM customers WHERE id=$1',[mixedCustomer])).rows[0].credit_balance),130);
-    assert.equal((await pool.query('SELECT payment_status FROM sales_transactions WHERE id=$1',[mixed.id])).rows[0].payment_status,'PARTIALLY PAID');
+    const mixedInvoice=(await pool.query('SELECT payment_status,wholesale_meta FROM sales_transactions WHERE id=$1',[mixed.id])).rows[0];
+    assert.equal(mixedInvoice.payment_status,'PARTIALLY PAID');
+    assert.deepEqual(mixedInvoice.wholesale_meta.checkoutPaymentSummary,{cash:30,bankTransfer:40,pendingCheques:100,otherCredit:30,outstandingAtIssue:130});
     assert.deepEqual((await pool.query("SELECT payment_method,amount::text FROM customer_credit_payments WHERE invoice_id=$1 ORDER BY payment_method",[mixed.id])).rows,[{payment_method:'Bank Transfer',amount:'40.00'},{payment_method:'Cash',amount:'30.00'}]);
     assert.equal(Number((await pool.query("SELECT sum(m.amount) AS total FROM ars_financial_movements m JOIN customer_credit_payments p ON p.shop_id=m.shop_id AND p.id=m.source_id WHERE p.invoice_id=$1",[mixed.id])).rows[0].total),70);
     assert.equal(Number((await pool.query("SELECT sum(amount) AS total FROM ars_customer_cheques WHERE invoice_id=$1 AND status='Received'",[mixed.id])).rows[0].total),100);

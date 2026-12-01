@@ -159,3 +159,22 @@ for(const count of [20,30,50]){
   }
  });
 }
+
+test('mixed-payment continuous invoice preserves original allocation on reprints and all rows',async()=>{
+ const items=Array.from({length:50},(_,i)=>({productId:'internal-'+i,variantSku:'MP-'+(1000+i),productName:'Steel bolts',sellingUnitLabel:'Piece',quantity:1,sellingPrice:2000}));
+ const tx={invoiceNumber:'MIXED-TEST',date:'2026-12-02T08:00:00Z',customerName:'Trade buyer',salesRepName:'Sales rep',paymentMethod:'Credit Account',paymentStatus:'PARTIALLY PAID',subtotal:100000,total:100000,items,wholesaleMeta:{checkoutPaymentSummary:{cash:20000,bankTransfer:10000,pendingCheques:50000,otherCredit:20000,outstandingAtIssue:70000}}};
+ const render=invoice=>renderArsInvoicePdf(invoice,'ARS Distributors',{copyType:'Original Copy',printSequence:1,watermarkText:'ORIGINAL COPY'},null,undefined,undefined,'ARS-240x270');
+ const pages=pageTexts(await render(tx));
+ const later=pageTexts(await render({...tx,paymentStatus:'PAID'}));
+ assert.ok(pages.length>1);
+ assert.deepEqual(pages.join(' ').match(/MP-\d+/g),items.map(i=>i.variantSku));
+ const labels=['Cash at Issue','Bank at Issue','Pending Cheques','Other Credit','Due at Issue'];
+ pages.forEach((page,index)=>{
+  assert.ok(page.includes('CUSTOMER INVOICE'));
+  assert.ok(page.includes('Powered by RS Nextward'));
+  assert.ok(page.includes('Page '+(index+1)+' of '+pages.length));
+  for(const label of labels)assert.equal(page.includes(label),index===pages.length-1,label);
+ });
+ const final=pages.at(-1).replace(/\s+/g,' '),reprint=later.at(-1).replace(/\s+/g,' ');
+ for(const value of ['Cash at Issue Rs. 20,000.00','Bank at Issue Rs. 10,000.00','Pending Cheques Rs. 50,000.00','Other Credit Rs. 20,000.00','Due at Issue Rs. 70,000.00']){assert.ok(final.includes(value),value);assert.ok(reprint.includes(value),value);}
+});
