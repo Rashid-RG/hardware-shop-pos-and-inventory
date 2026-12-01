@@ -4075,7 +4075,7 @@ async function dailyInstalledCloudBackup(){
  finally{manualBackupRunning=false;}
 }
 // Fresh connection only: local operator, verified installed host, no replacement.
-function cloudWizardAvailable(req:Request){
+function cloudWizardAvailable(req:express.Request){
  return ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&installedBackupMode()&&process.platform==='win32'&&databaseWriteHealthy&&!shutdownRequested&&!interruptedWriteRequiresReview;
 }
 app.get('/api/backup/cloud-setup',requireRole(['Super Admin']),async(req,res)=>{
