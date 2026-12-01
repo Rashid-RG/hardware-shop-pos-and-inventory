@@ -201,6 +201,34 @@ test('real PostgreSQL checkout commits exact variant, credit and invoice atomica
     const flow=await financialCashFlow(pool,shopId,'2026-01-01','2099-12-31');
     assert.equal(flow.netTransfers,0);
     assert.equal(flow.closing,flow.opening+flow.operating+flow.openingRegistrations+flow.netTransfers+flow.adjustments);
+    // A separate customer isolates the cheque tests from the earlier credit fixtures.
+    const chequeCustomer='ci-cheque-customer-'+suffix;
+    await pool.query("INSERT INTO customers(id,shop_id,name,loyalty_balance,purchase_count,credit_limit,credit_balance) VALUES($1,$2,'CI Cheque Customer',0,0,1000,0)",[chequeCustomer,shopId]);
+    const chequeTx=id=>({...tx(2,id),customerId:chequeCustomer,customerName:'CI Cheque Customer'});
+    const chequeRequest={actor:'CI Manager',fingerprint:'ci-multi-cheque-'+suffix};
+    const chequeRows=[{chequeNumber:'0001-'+suffix,issuingBank:'CI Bank',drawerName:'CI Trade',dueDate:'2099-12-31',amount:100},{chequeNumber:'0002-'+suffix,issuingBank:'CI Bank',drawerName:'CI Trade',dueDate:'2099-12-31',amount:50}];
+    const postCheques=(invoice,rows,request=chequeRequest)=>checkoutTransaction(invoice,'Store Manager','CI Shop',undefined,undefined,request,undefined,undefined,rows);
+    const multi=chequeTx('ci-cheque-tx-'+suffix);
+    const saved=await Promise.all([postCheques(multi,chequeRows),postCheques(multi,chequeRows)]);
+    assert.deepEqual(saved.map(r=>r.replayed).sort(),[false,true]);
+    const registered=await pool.query("SELECT amount::text,status,due_date::text AS day FROM ars_customer_cheques WHERE shop_id=$1 AND invoice_id=$2 ORDER BY cheque_number",[shopId,multi.id]);
+    assert.deepEqual(registered.rows,[{amount:'100.00',status:'Received',day:'2099-12-31'},{amount:'50.00',status:'Received',day:'2099-12-31'}]);
+    assert.equal(Number((await pool.query('SELECT credit_balance FROM customers WHERE id=$1',[chequeCustomer])).rows[0].credit_balance),200);
+    assert.equal((await pool.query('SELECT id FROM ars_financial_movements WHERE shop_id=$1 AND source_id=$2',[shopId,multi.id])).rowCount,0);
+    const failed=chequeTx('ci-cheque-rejected-'+suffix);
+    const firstNew={...chequeRows[0],chequeNumber:'new-'+suffix};
+    const quantityBefore=Number((await pool.query('SELECT quantity FROM products WHERE id=$1',[productId])).rows[0].quantity);
+    await assert.rejects(()=>postCheques(failed,[firstNew,chequeRows[1]],{...chequeRequest,fingerprint:'ci-failed-cheque'}),/Cheque already registered/);
+    assert.equal((await pool.query('SELECT id FROM sales_transactions WHERE id=$1',[failed.id])).rowCount,0);
+    assert.equal((await pool.query('SELECT id FROM ars_customer_cheques WHERE shop_id=$1 AND invoice_id=$2',[shopId,failed.id])).rowCount,0);
+    assert.equal(Number((await pool.query('SELECT quantity FROM products WHERE id=$1',[productId])).rows[0].quantity),quantityBefore);
+    assert.equal(Number((await pool.query('SELECT credit_balance FROM customers WHERE id=$1',[chequeCustomer])).rows[0].credit_balance),200);
+    await assert.rejects(()=>refundTransaction(multi.id,shopId,'CI pending cheque return','CI Manager','Store Manager'),/Resolve pending customer cheques/);
+    const {transitionCustomerCheque}=await import('../backend/financialAccounts.ts');
+    const businessDate=(await pool.query("SELECT (NOW() AT TIME ZONE 'Asia/Colombo')::date::text AS day")).rows[0].day;
+    for(const index of [0,1])await transitionCustomerCheque(pool,{shopId,chequeId:'checkout-cheque-'+multi.id+'-'+index,eventId:'ci-cancel-'+multi.id+'-'+index,nextStatus:'Cancelled',effectiveDate:businessDate,recordedBy:'CI Manager',note:'CI cancellation before refund'});
+    await refundTransaction(multi.id,shopId,'CI cancelled cheques return','CI Manager','Store Manager');
+    assert.equal(Number((await pool.query('SELECT credit_balance FROM customers WHERE id=$1',[chequeCustomer])).rows[0].credit_balance),0);
     // Historical invoices and returned stock must survive archiving a SKU.
     await assert.rejects(
       () => archiveProduct(productId, 'other-shop', 'CI Manager', 'Super Admin'),
