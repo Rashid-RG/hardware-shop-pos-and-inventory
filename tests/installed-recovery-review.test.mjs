@@ -18,7 +18,7 @@ async function fixture(t){
  await writeFile(join(state,'database-binding.json'),JSON.stringify({...db,activationAllowed:false}));
  const saved={schema:1,id,previous:{project:join(state,'old'),version:'1.0.0',digest:previous,serverDigest:'d'.repeat(64)},candidate:{project:join(state,'staged-releases','2.0.0'),version:'2.0.0',digest:candidate,serverDigest:'e'.repeat(64)},database:db,activationAllowed:false};
  await writeFile(join(folder,'orchestration.json'),JSON.stringify(saved));
- const backup=JSON.stringify({schema:1,id,previous,candidate,quiesced:true,activationAllowed:false});
+ const backup=JSON.stringify({schema:1,kind:'installed-final-stopped-backup',id,previous,candidate,database:db,quiesced:true,activationAllowed:false});
  await writeFile(join(folder,'final-backup','final-backup.json'),backup);
  const binding={schema:1,id,previous,candidate,backup:createHash('sha256').update(backup).digest('hex')};
  return {loc:{platform:'linux',state,control:state,runtime},folder,journalPath,holdPath,binding};

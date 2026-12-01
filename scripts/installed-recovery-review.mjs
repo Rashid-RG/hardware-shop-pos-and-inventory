@@ -80,7 +80,7 @@ export async function inspectInstalledRecovery(loc,assertMutex){
   if(!equal(j,h,bindingKeys))throw Error('Recovery journal binding mismatch.');
   phase=j.phase;
   backup=await snapshot(join(folder,'final-backup','final-backup.json'),16*1024*1024);
-  if(hash(backup.raw)!==j.backup||!equal(backup.value,h,bindingKeys)||backup.value.quiesced!==true||backup.value.activationAllowed!==false)throw Error('Recovery final backup receipt mismatch.');
+  if(hash(backup.raw)!==j.backup||backup.value.schema!==1||backup.value.kind!=='installed-final-stopped-backup'||!equal(backup.value.database,s.database,dbKeys)||!equal(backup.value,h,bindingKeys)||backup.value.quiesced!==true||backup.value.activationAllowed!==false)throw Error('Recovery final backup receipt mismatch.');
  }
  if(hasCold){
   cold=await snapshot(coldPath);const c=cold.value;

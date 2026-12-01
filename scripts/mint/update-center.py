@@ -65,6 +65,29 @@ def execute_command(project,command):
         notice("Preparation failed. Existing data was not deliberately removed.\nContact RS Nextward with local log: "+log.name,True)
     return result.returncode==0
 
+def review_installed_interruption(project):
+    """Do not let the ordinary cancellation path clear an installed update."""
+    command=["/usr/bin/python3","-E","-s","-B",str(project/"scripts/mint/review-installed-coordinator.py"),"--recovery-review"]
+    try:
+        result=subprocess.run(command,cwd=project,capture_output=True,text=True,timeout=90,check=True)
+        report=json.loads(result.stdout)
+        if report.get("schema")!=1 or report.get("kind")!="installed-recovery-review" or report.get("recoveryAuthorized") is not False or report.get("activationAllowed") is not False or report.get("operationalReady") is not False:
+            raise ValueError("Invalid recovery review.")
+        descriptions={
+            "preparation-interrupted":"Update preparation was interrupted before a verified switch. Retain the original release and backup evidence.",
+            "protected-rollback-review":"A pre-commit release switch was interrupted. Verify process exit, backup, release identities and database protection before rollback.",
+            "restart-closure-review":"A terminal journal and restart receipt are retained. Verify the exact authorized release before completing closure.",
+            "published-restart-review":"A restart receipt was published. Current operational readiness has not been verified by this review.",
+            "manual-review":"Recovery evidence requires RS Nextward support. Automatic restart and rollback are not authorized.",
+            "no-pending-update":"No pending installed update was found. This is not a billing readiness check."
+        }
+        description=descriptions.get(report.get("state"))
+        if description is None:raise ValueError("Unknown recovery state.")
+        phase=report.get("phase","Not recorded")
+        notice(description+"\n\nJournal phase: "+str(phase)+"\nNo release, database or maintenance evidence was changed.")
+    except (OSError,ValueError,subprocess.SubprocessError):
+        notice("Installed update recovery review unavailable. Retain all maintenance evidence and contact RS Nextward support.",True)
+
 def installed_activation(project):
     """Native progress remains visible when the browser POS is unavailable."""
     wrapper=project/"scripts/mint/review-installed-coordinator.py"
@@ -599,12 +622,15 @@ def main():
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         while True:
             project=(STATE/"project").resolve(strict=True)
+            if os.path.lexists(STATE/"installed-update-pending.json"):
+                review_installed_interruption(project)
+                return
             if os.path.lexists(STATE/"switch-journal.json"):
                 if not resume_interrupted_selection():
                     offline_release_center(project)
                 return
             choice=dialog("--list","--no-markup","--text="+status(project),"--column=Action","--width=640","--height=420",
-                          "Check for signed updates","Prepare signed release","Install prepared update","Prepare online recovery backup","Test isolated database restoration","Test software compatibility","View activation readiness","Activation Review Center","Offline Release Center","Runtime Migration Center","Stop POS and prepare protected backup","Cancel maintenance and resume POS","Rehearse disaster recovery","Google Drive backup setup","Download encrypted Drive backup","View cloud backup status","View backup history","View recovery reports","Open Recovery Center","Register healthy database identity","Open local recovery archive folder","Close")
+                          "Check for signed updates","Prepare signed release","Install prepared update","Review interrupted installed update","Prepare online recovery backup","Test isolated database restoration","Test software compatibility","View activation readiness","Activation Review Center","Offline Release Center","Runtime Migration Center","Stop POS and prepare protected backup","Cancel maintenance and resume POS","Rehearse disaster recovery","Google Drive backup setup","Download encrypted Drive backup","View cloud backup status","View backup history","View recovery reports","Open Recovery Center","Register healthy database identity","Open local recovery archive folder","Close")
             if choice.returncode!=0 or choice.stdout.strip()=="Close": return
             action=choice.stdout.strip()
             if action=="Check for signed updates":
@@ -620,6 +646,8 @@ def main():
                     files.append(selected)
                 if len(files)==3 and dialog("--question","--no-markup","--text=Verify and prepare this release? Internet may be required. The running POS will not be replaced.").returncode==0:
                     execute(project,"stage-update.py",*files)
+            elif action=="Review interrupted installed update":
+                review_installed_interruption(project)
             elif action=="Install prepared update":
                 installed_activation(project)
             elif action=="Prepare online recovery backup":

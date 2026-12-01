@@ -61,7 +61,16 @@ function Get-ArsMaintenanceSummary {
  ) -join [Environment]::NewLine
 }
 try {
+ $installedControl=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor\desktop-control'
+ if (Test-Path -LiteralPath (Join-Path $installedControl 'installed-update-pending.json')) {
+  & (Join-Path $PSScriptRoot 'show-windows-installed-recovery-review.ps1')
+  return
+ }
  while (Show-ArsSetupPage 'Maintenance Center' (Get-ArsMaintenanceSummary) 'Maintenance tools') {
+  if ([Windows.Forms.MessageBox]::Show('Review interrupted installed software update?',$title,'YesNo','Question') -eq 'Yes') {
+   & (Join-Path $PSScriptRoot 'show-windows-installed-recovery-review.ps1')
+   continue
+  }
   if ([Windows.Forms.MessageBox]::Show('Open the prepared software update installer?',$title,'YesNo','Question') -eq 'Yes') {
    & (Join-Path $PSScriptRoot 'show-windows-installed-update.ps1')
    continue
