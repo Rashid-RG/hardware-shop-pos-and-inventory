@@ -43,7 +43,7 @@ const holdKeys=['id','previous','candidate'];
 function validHold(h){return h?.schema===1&&h.kind==='installed-update-pending'&&idOk(h.id)&&hex(h.previous)&&hex(h.candidate)&&h.previous!==h.candidate&&h.activationAllowed===false;}
 function compare(a,b,keys){return keys.every(k=>a[k]===b[k]);}
 const blocked=['activation.json','handoff-pending.json','runtime-switch-intent.json','runtime-switch-journal.json','runtime-active.json','release-selection.json','repair-interrupted.json','runtime-activation-interrupted.json','runtime-previous.json','runtime-failed-candidate.json','switch-journal.json','runtime-migration-interrupted.json'];
-function inventory(loc){
+export function observeInstalledStartupInventory(loc){
  plain(loc.state,true);plain(loc.control,true);plain(loc.runtime,true);
  for(const name of blocked)if(present(path.join(loc.control,name)))throw Error('Unrelated recovery evidence blocks protected startup.');
  if(fs.readdirSync(loc.control).some(n=>/^(runtime-switch-pending-|journal-history-|handoff-stage-|handoff-closure)/i.test(n)))throw Error('Unrelated recovery evidence blocks protected startup.');
@@ -83,7 +83,7 @@ function validateAttempt(a,loc,observed){
 export async function recordInstalledStartupAttempt(loc,{scope,journal,project,version,serverDigest,releaseDigest,attempt,verifyRelease}){
  if(!scope?.owner||typeof scope.assertActive!=='function'||typeof verifyRelease!=='function'||!['candidate','previous'].includes(attempt))throw Error('Protected installed startup scope required.');
  const check=async()=>{if(await scope.assertActive()!==true||scope.signal?.aborted)throw Error('Installed startup protection lost.');};
- await check();const observed=inventory(loc);
+ await check();const observed=observeInstalledStartupInventory(loc);
  const folder=archive(loc,observed.hold.id);
  const store=await openInstalledUpdateJournal(path.join(folder,'journal'),async()=>{await check();return true;});
  const actual=await store.readJournal();
@@ -91,7 +91,7 @@ export async function recordInstalledStartupAttempt(loc,{scope,journal,project,v
  if(actual.phase!==wanted||actual.revision!==journal?.revision||!compare(actual,observed.hold,holdKeys)||actual[attempt]!==releaseDigest)throw Error('Selected release journal mismatch.');
  if(await verifyRelease({project,version,digest:releaseDigest,serverDigest})!==true)throw Error('Unverified installed release.');
  const record={schema:1,kind:'installed-protected-startup',...Object.fromEntries(holdKeys.map(k=>[k,actual[k]])),backup:actual.backup,revision:actual.revision,attempt,releaseDigest,serverDigest,project,version,runtime:loc.runtime,owner:{pid:scope.owner.pid,started:scope.owner.started},database:observed.database,holdDigest:observed.holdDigest,maintenance:observed.maintenance,databaseBindingDigest:observed.databaseBindingDigest,runtimeConfigDigest:observed.runtimeConfigDigest,activationAllowed:false};
- validateAttempt(record,loc,inventory(loc));await assertInstalledSelection(loc,{project,version,digest:releaseDigest,serverDigest});await check();
+ validateAttempt(record,loc,observeInstalledStartupInventory(loc));await assertInstalledSelection(loc,{project,version,digest:releaseDigest,serverDigest});await check();
  writeNew(path.join(folder,'protected-'+attempt+'.json'),record);
  await check();return Object.freeze(record);
 }
@@ -100,11 +100,11 @@ export async function recordInstalledStartupAttempt(loc,{scope,journal,project,v
 export function captureInstalledStartupEvidence(loc,{id,attempt,project,runtime,version,serverDigest}){
  if(!['candidate','previous'].includes(attempt)||!idOk(id))throw Error('Invalid installed startup request.');
  const file=path.join(archive(loc,id),'protected-'+attempt+'.json');
- const raw=snapshot(file),record=validateAttempt(parsed(raw),loc,inventory(loc));
+ const raw=snapshot(file),record=validateAttempt(parsed(raw),loc,observeInstalledStartupInventory(loc));
  if(record.id!==id||record.attempt!==attempt||!samePath(record.project,project)||!samePath(record.runtime,runtime)||record.version!==version||record.serverDigest!==serverDigest)throw Error('Installed startup executable or context mismatch.');
  const assertCurrent=()=>{
   if(snapshot(file).digest!==raw.digest)throw Error('Installed startup authorization changed.');
-  validateAttempt(record,loc,inventory(loc));return true;
+  validateAttempt(record,loc,observeInstalledStartupInventory(loc));return true;
  };
  assertCurrent();
  async function verifySelectedJournal(assertProtected){

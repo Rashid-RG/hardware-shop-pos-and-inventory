@@ -79,6 +79,7 @@ export async function runProtectedInstalledUpdate({client,expected,archivePath,b
      const current=assertBinding(await store.readJournal());
      if(current.revision!==initial.revision||current.sequence!==initial.sequence)throw Error('Update journal changed during shutdown.');
     }
+    let restartProof;
     const adapter={
      withProtection:work=>work(scope),
      readJournal:async()=>assertBinding(await store.readJournal()),
@@ -124,11 +125,18 @@ export async function runProtectedInstalledUpdate({client,expected,archivePath,b
       await guard();
       const current=assertBinding(await store.readJournal());
       if(current.revision!==terminal.revision||current.sequence!==terminal.sequence||await platform.selectedDigest(fixed,scope)!==target)throw Error('Terminal state changed before protected restart boundary.');
-      await guard();
+      await guard();restartProof=proof;
       return true;
      }
     };
-    return coordinateInstalledUpdate(adapter,{confirmation,recover});
+    const coordinated=await coordinateInstalledUpdate(adapter,{confirmation,recover});
+    if(typeof platform.retainRestartAuthorization==='function'){
+     await guard();const terminal=assertBinding(await store.readJournal());
+     if(!restartProof||terminal.revision!==restartProof.revision||coordinated.digest!==restartProof.digest)throw Error('Authenticated restart boundary missing.');
+     requireTrue(await platform.retainRestartAuthorization(terminal,restartProof,scope),'Durable restart authorization unavailable.');
+     await guard();
+    }
+    return coordinated;
    }
   });
  });

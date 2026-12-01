@@ -31,16 +31,31 @@ if (Test-Path -LiteralPath $maintenancePath) {
   throw 'ARS is in retained maintenance mode. Do not restart until recovery or update preparation has been reviewed.'
 }
 
-# Resolve external configuration explicitly, but keep external startup gated until
-# the existing Docker volume identity and activation protocol are verified.
+# Resolve the durable selected release using the original launcher while
+# retaining the launcher mutex. An arbitrary external runtime remains blocked.
+$managedSelection=$false
+if ($DesktopLaunch) {
+  $resolver=Join-Path $scriptDir 'resolve-installed-operational-release.mjs'
+  if (Test-Path -LiteralPath (Join-Path $controlPath 'installed-selected-release.json')) {
+    $raw=@(& node $resolver)
+    if ($LASTEXITCODE -ne 0) {throw 'Selected installed release could not be verified.'}
+    $selected=($raw -join "`n") | ConvertFrom-Json
+    if ($selected.managed -ne $true -or $selected.project -isnot [string] -or $selected.runtime -isnot [string]) {throw 'Invalid installed release selection.'}
+    if ((Get-FileHash -LiteralPath (Join-Path $selected.project 'dist/server.cjs') -Algorithm SHA256).Hash -ine $selected.serverDigest) {throw 'Selected executable changed.'}
+    Set-Location -LiteralPath $selected.project
+    $env:ARS_RUNTIME_ROOT=$selected.runtime
+    $managedSelection=$true
+  }
+}
 . (Join-Path $scriptDir 'windows-runtime-paths.ps1')
 $runtimeRoot=Get-ArsWindowsRuntimeRoot (Get-Location).Path
 $configPath=Join-Path $runtimeRoot '.env.local'
 $externalRuntime=$null -ne [Environment]::GetEnvironmentVariable('ARS_RUNTIME_ROOT','Process')
-if ($externalRuntime) {
+if ($externalRuntime -and -not $managedSelection) {
   throw 'External runtime startup is disabled until stable database binding and activation are verified.'
 }
-if (-not (Test-Path '.env.local')) {
+if (-not (Test-Path -LiteralPath $configPath)) {
+  if ($managedSelection) {throw 'Managed permanent configuration missing.'}
   Write-Host '.env.local not found. Creating it from .env.example...'
   Copy-Item '.env.example' '.env.local'
   Write-Host '.env.local created. Configure JWT_SECRET before shop use. Create administrator through first-time setup.'
@@ -107,7 +122,7 @@ function Wait-ForDockerCompose([int]$timeoutSeconds = 180) {
 }
 
 function Try-StartDockerCompose {
-  if ($externalRuntime) { throw 'Release-relative Docker startup is prohibited with external runtime.' }
+  if ($externalRuntime -and (-not $managedSelection -or -not $windowsPilot)) { throw 'Release-relative Docker startup is prohibited with external runtime.' }
   if ($windowsPilot) {
     # Start only the already provisioned container. Never create or replace a database on launch.
     try {
@@ -319,6 +334,11 @@ if ($DesktopLaunch) {
   # Desktop business use runs only a prepared production build, never a development server.
   if (-not (Test-Path 'dist/server.cjs' -PathType Leaf) -or -not (Test-Path 'dist/index.html' -PathType Leaf)) {
     throw 'Production build is missing. Run npm run build during approved installation or update preparation.'
+  }
+  if ($managedSelection) {
+    # dotenv must load the exact permanent credentials, not inherited values.
+    Remove-Item Env:DATABASE_URL -ErrorAction SilentlyContinue
+    Remove-Item Env:JWT_SECRET -ErrorAction SilentlyContinue
   }
   $env:NODE_ENV = 'production'
   $env:ARS_LISTEN_HOST = '127.0.0.1'

@@ -73,6 +73,7 @@ import path from 'path';
 import fs from 'fs';
 import { resolveRuntimePaths, assertExternalRuntimeConfiguration } from './backend/runtimePaths';
 import { assertOrdinaryStartupAllowed, assertNoWriterLoss, recordWriterLoss } from './backend/maintenanceStartupGuard';
+import {assertOperationalStartup} from './scripts/installed-operational-restart.mjs';
 import { nativeHandoffRequested, receiveNativeStartupHandoff, assertNativeCoordinatorGate, assertNativeChildWriter, confirmNativeWriterTransfer, installedHandoffRequested, assertInstalledStartupStillBound } from './backend/nativeStartupHandoff';
 import { execFile } from 'node:child_process';
 import { createHash, createHmac, randomInt, randomUUID, timingSafeEqual, randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
@@ -384,6 +385,7 @@ const acquireSingleWriterLease = async () => {
     // Inspect durable local evidence while holding the startup transition gate.
     if(installedHandoffRequested())assertInstalledStartupStillBound();else assertOrdinaryStartupAllowed();
     assertNoWriterLoss(runtimePaths.root);
+    if(!nativeHandoffRequested())await assertOperationalStartup(client,{project:process.cwd(),runtime:runtimePaths.root,version:buildPackage.version,serverPath:process.argv[1]});
     const result = await client.query<{ acquired: boolean }>(
       'SELECT pg_try_advisory_lock($1::integer, $2::integer) AS acquired',
       [SINGLE_WRITER_LOCK_CLASS, SINGLE_WRITER_LOCK_ID]
@@ -438,6 +440,7 @@ const finishStartupTransition = async () => {
   if(ownership.rows[0]?.owned!==true||singleWriterLease!==client||!databaseWriteHealthy||interruptedWriteRequiresReview)throw Error('Startup transition ownership not verified.');
   if(installedHandoffRequested())assertInstalledStartupStillBound();else assertOrdinaryStartupAllowed();
   assertNoWriterLoss(runtimePaths.root);
+  await assertOperationalStartup(client,{project:process.cwd(),runtime:runtimePaths.root,version:buildPackage.version,serverPath:process.argv[1]});
   const released=await client.query<{released:boolean}>('SELECT pg_advisory_unlock($1::integer,$2::integer) AS released',[SINGLE_WRITER_LOCK_CLASS,DATABASE_HANDOFF_GATE_ID]);
   if(released.rows[0]?.released!==true||singleWriterLease!==client||!databaseWriteHealthy||interruptedWriteRequiresReview)throw Error('Startup transition release not verified.');
   startupGateHeld=false;
