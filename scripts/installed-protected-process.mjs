@@ -69,6 +69,11 @@ function inbox(child,signal){
   close(){signal.removeEventListener('abort',aborted);child.off('message',message);}
  };
 }
+// Failure before an authenticated handle is returned must not erase a
+// possibly running child. Only a real exit event is accepted as proof.
+export class ProtectedChildExitUnconfirmedError extends Error {
+ constructor(cause){super('Protected process authentication failed and shutdown is unconfirmed.',{cause});this.name='ProtectedChildExitUnconfirmedError';}
+}
 export async function launchProtectedProcess({project,version,digest,serverDigest,environment,expected,scope,observeSession,verifyRelease,port=3000,timeoutMs=20000}={}){
  if(typeof project!=='string'||!isAbsolute(project)||!versionOk(version)||!hex(digest)||!hex(serverDigest)||!expected?.database||!/^\d{1,10}$/.test(expected.databaseOid)||!/^\d{1,20}$/.test(expected.systemIdentifier)||!scope?.signal||typeof scope.assertActive!=='function'||![observeSession,verifyRelease].every(f=>typeof f==='function')||!environment||typeof environment!=='object'||Array.isArray(environment)||environment.ARS_LISTEN_HOST!=='127.0.0.1'||environment.PORT!==String(port)||!Number.isInteger(port)||port<1||port>65535||!Number.isSafeInteger(timeoutMs)||timeoutMs<100||timeoutMs>60000)throw Error('Bound protected process configuration required.');
  const root=resolve(project),entry=join(root,'dist','server.cjs');
@@ -156,7 +161,7 @@ export async function launchProtectedProcess({project,version,digest,serverDiges
   });
  }catch(error){
   // Retain the caller's maintenance hold if exit cannot be verified.
-  try{await stop();}catch(stopError){throw Error('Protected process authentication failed and shutdown is unconfirmed.',{cause:stopError});}
+  try{await stop();}catch(stopError){throw new ProtectedChildExitUnconfirmedError(stopError);}
   throw error;
  }
 }

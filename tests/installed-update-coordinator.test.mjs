@@ -89,3 +89,23 @@ test('candidate recovery callback runs before journal verification, not after co
  const u=fixture({failCommit:true});u.adapter.prepareRollback=async()=>assert.fail('uncertain commit');
  await assert.rejects(coordinateInstalledUpdate(u.adapter,approved),/uncertain commit/);
 });
+
+test('candidate startup failure with uncertain process exit never reverses pointer',async()=>{
+ const f=fixture();
+ let uncertain=false;
+ f.adapter.startProtected=async()=>{uncertain=true;throw Error('Protected process authentication failed and shutdown is unconfirmed.');};
+ f.adapter.stopAndVerify=async()=>!uncertain;
+ await assert.rejects(coordinateInstalledUpdate(f.adapter,approved),/shutdown unconfirmed/);
+ assert.equal(f.state().pointer,candidate);
+ assert.equal(f.state().journal.phase,'manual-recovery-required');
+ assert.ok(!f.events.includes('rollback-required'));
+});
+test('previous version startup failure retains manual recovery instead of claiming rollback success',async()=>{
+ const f=fixture({failCandidate:true});
+ const start=f.adapter.startProtected;
+ f.adapter.startProtected=async target=>{if(target===old)throw Error('Previous readiness unavailable.');return start(target);};
+ await assert.rejects(coordinateInstalledUpdate(f.adapter,approved),/Previous readiness unavailable/);
+ assert.equal(f.state().pointer,old);
+ assert.equal(f.state().journal.phase,'manual-recovery-required');
+ assert.ok(!f.events.includes('rolled-back'));
+});
