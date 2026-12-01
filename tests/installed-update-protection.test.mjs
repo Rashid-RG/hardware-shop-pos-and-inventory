@@ -1,0 +1,67 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
+import {withInstalledUpdateProtection} from '../scripts/installed-update-protection.mjs';
+const expected={database:'hardware_pos_ci',databaseOid:'12345',systemIdentifier:'1234567890123456789'};
+const binding={pid:200,digest:'a'.repeat(64)};
+class Client extends EventEmitter{
+ constructor(){super();this.locks=new Map();this.events=[];this.closed=false;}
+ async connect(){}
+ async end(){this.closed=true;this.emit('end');this.locks.clear();}
+ async query(sql,args){
+  if(sql.includes('pg_control_system'))return {rows:[{database:expected.database,database_oid:expected.databaseOid,system_identifier:expected.systemIdentifier}]};
+  if(sql.includes('pg_try_advisory_lock')){const id=args[1],ok=!this.locks.has(id);if(ok)this.locks.set(id,100);this.events.push('lock:'+id);return {rows:[{acquired:ok}]};}
+  if(sql.includes('pg_advisory_unlock')){const id=args[1],ok=this.locks.get(id)===100;if(ok)this.locks.delete(id);this.events.push('unlock:'+id);return {rows:[{released:ok}]};}
+  if(sql.includes('count(DISTINCT objid)'))return {rows:[{pid:100,started:'owner',database:expected.database,database_oid:expected.databaseOid,locks:[...this.locks.values()].filter(x=>x===100).length}]};
+  if(sql.includes('AS owned'))return {rows:[{owned:this.locks.get(args[1])===args[2]&&args[3]===(args[2]===100?'owner':'child')}]};
+  throw Error('Unexpected SQL');
+ }
+}
+function fixture(client,work,overrides={}){
+ return withInstalledUpdateProtection(client,expected,{
+  assertMaintenanceHold:async()=>true,
+  authenticateChild:async b=>({authenticated:true,pid:b.pid,digest:b.digest,...expected,backendPid:300,started:'child'}),
+  verifyChildStopped:async()=>{client.locks.delete(1);client.locks.delete(3);return true;},
+  work,...overrides
+ });
+}
+const accept=c=>async()=>{assert.equal(c.locks.get(2),100);assert.equal(c.locks.has(1),false);assert.equal(c.locks.has(3),false);c.locks.set(1,300);c.locks.set(3,300);return true;};
+test('transition gate remains held across two authenticated transfers and reclaim',async()=>{
+ const c=new Client();
+ await fixture(c,async scope=>{
+  for(let i=0;i<2;i++){
+   assert.equal(await scope.assertActive(),true);
+   await scope.transferToChild(binding,accept(c));
+   assert.equal(await scope.assertActive(),true);
+   await scope.reclaimAfterStop();
+   assert.equal(await scope.assertActive(),true);
+   assert.equal(c.locks.get(2),100);
+  }
+ });
+ assert.deepEqual(c.events.slice(0,3),['lock:2','lock:1','lock:3']);
+ assert.ok(!c.events.includes('unlock:2'));assert.equal(c.closed,true);
+});
+test('wrong child proof cannot release writer or fence',async()=>{
+ const c=new Client();
+ await assert.rejects(fixture(c,scope=>scope.transferToChild(binding,async()=>assert.fail('accept called')),{authenticateChild:async()=>({authenticated:false})}),/authentication/);
+ assert.ok(!c.events.some(x=>x.startsWith('unlock:')));
+});
+test('unconfirmed child shutdown never reacquires or completes',async()=>{
+ const c=new Client();
+ await assert.rejects(fixture(c,async scope=>{await scope.transferToChild(binding,accept(c));await scope.reclaimAfterStop();},{verifyChildStopped:async()=>false}),/shutdown unconfirmed/);
+ assert.deepEqual(c.events.filter(x=>x==='lock:1'),['lock:1']);
+});
+test('lost transition gate blocks subsequent steps',async()=>{
+ const c=new Client();
+ await assert.rejects(fixture(c,async scope=>{await scope.transferToChild(binding,accept(c));c.locks.delete(2);await scope.assertActive();}),/ownership not verified/);
+ assert.equal(c.closed,true);
+});
+test('protected child cannot be treated as completed operational startup',async()=>{
+ const c=new Client();
+ await assert.rejects(fixture(c,scope=>scope.transferToChild(binding,accept(c))),/operational commit unavailable/);
+});
+test('missing durable maintenance hold blocks before lock acquisition',async()=>{
+ const c=new Client();
+ await assert.rejects(fixture(c,async()=>assert.fail('work called'),{assertMaintenanceHold:async()=>false}),/maintenance hold unavailable/);
+ assert.deepEqual(c.events,[]);
+});
