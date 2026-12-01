@@ -1,0 +1,156 @@
+// Private child transport shared by the installed Windows and Mint adapters.
+// This transport does not select a release, remove a maintenance marker, or
+// authorize production startup. The caller supplies trusted release and
+// database observations; the current server endpoint is a CI-only fixture.
+import {fork} from 'node:child_process';
+import {createHash,randomBytes} from 'node:crypto';
+import {open,lstat,realpath} from 'node:fs/promises';
+import {constants} from 'node:fs';
+import {isAbsolute,resolve,join} from 'node:path';
+import {verifyInstalledRelease,waitForInstalledRelease} from './verify-installed-release-readiness.mjs';
+const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const versionOk=x=>typeof x==='string'&&/^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/.test(x);
+const samePath=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
+const equalSession=(a,b)=>!!a&&!!b&&['pid','started','database','databaseOid'].every(k=>a[k]===b[k]);
+async function executableDigest(path){
+ const st=await lstat(path);
+ if(!st.isFile()||st.size<1||st.size>256*1024*1024||!samePath(await realpath(path),path))throw Error('Invalid protected server executable.');
+ const file=await open(path,constants.O_RDONLY|(constants.O_NOFOLLOW??0));
+ try{
+  const before=await file.stat();
+  if(before.ino!==st.ino||before.dev!==st.dev||before.size!==st.size)throw Error('Protected server changed.');
+  const hash=createHash('sha256');
+  for await(const chunk of file.createReadStream({autoClose:false}))hash.update(chunk);
+  const after=await file.stat(),current=await lstat(path);
+  if([after,current].some(x=>!x.isFile()||['dev','ino','size','mtimeMs','ctimeMs'].some(k=>x[k]!==before[k])))throw Error('Protected server changed.');
+  return hash.digest('hex');
+ }finally{await file.close();}
+}
+function inbox(child,signal){
+ let queue=[],waiting,failed,exit;
+ const fail=error=>{if(!failed)failed=error;if(waiting){const reject=waiting.reject;waiting=null;reject(failed);}};
+ const message=raw=>{
+  if(failed)return;
+  if(waiting){const resolve=waiting.resolve;waiting=null;resolve(raw);}
+  else if(queue.length<1)queue.push(raw);
+  else fail(Error('Unexpected protected process message backlog.'));
+ };
+ child.on('message',message);
+ child.once('error',fail);
+ child.once('disconnect',()=>fail(Error('Protected process disconnected.')));
+ const exited=new Promise(resolve=>child.once('exit',(code,signal)=>{exit={code,signal};fail(Error('Protected process exited.'));resolve(exit);}));
+ const aborted=()=>fail(Error('Protected process protection cancelled.'));
+ signal.addEventListener('abort',aborted,{once:true});
+ if(signal.aborted)aborted();
+ return {
+  alive:()=>!failed&&!exit&&child.connected,
+  exit:()=>exit,
+  exited,
+  async receive(timeoutMs){
+   if(failed)throw failed;
+   if(waiting)throw Error('Concurrent protected process receive.');
+   if(queue.length)return queue.shift();
+   let timer;
+   try{return await new Promise((resolve,reject)=>{
+    waiting={resolve,reject};timer=setTimeout(()=>fail(Error('Protected process message timed out.')),timeoutMs);
+   });}finally{clearTimeout(timer);}
+  },
+  async send(value){
+   if(failed||!child.connected)throw failed||Error('Protected process disconnected.');
+   await new Promise((resolve,reject)=>child.send(value,error=>error?reject(error):resolve()));
+   if(failed)throw failed;
+  },
+  close(){signal.removeEventListener('abort',aborted);child.off('message',message);}
+ };
+}
+export async function launchProtectedProcess({project,version,digest,serverDigest,environment,expected,scope,observeSession,verifyRelease,port=3000,timeoutMs=20000}={}){
+ if(typeof project!=='string'||!isAbsolute(project)||!versionOk(version)||!hex(digest)||!hex(serverDigest)||!expected?.database||!/^\d{1,10}$/.test(expected.databaseOid)||!/^\d{1,20}$/.test(expected.systemIdentifier)||!scope?.signal||typeof scope.assertActive!=='function'||![observeSession,verifyRelease].every(f=>typeof f==='function')||!environment||typeof environment!=='object'||Array.isArray(environment)||environment.ARS_LISTEN_HOST!=='127.0.0.1'||environment.PORT!==String(port)||!Number.isInteger(port)||port<1||port>65535||!Number.isSafeInteger(timeoutMs)||timeoutMs<100||timeoutMs>60000)throw Error('Bound protected process configuration required.');
+ const root=resolve(project),entry=join(root,'dist','server.cjs');
+ if(!samePath(await realpath(root),root)||!(await lstat(root)).isDirectory())throw Error('Invalid protected release directory.');
+ const checkRelease=async()=>{
+  await scope.assertActive();
+  if(scope.signal.aborted||await verifyRelease({project:root,version,digest,serverDigest})!==true||await executableDigest(entry)!==serverDigest)throw Error('Protected release identity mismatch.');
+  await scope.assertActive();
+ };
+ await checkRelease();
+ // Never inherit arbitrary NODE_OPTIONS, preload flags or a parent's IPC
+ // channel configuration. The trusted caller constructs the environment.
+ if(Object.keys(environment).some(k=>/^(NODE_OPTIONS|NODE_CHANNEL_FD|NODE_UNIQUE_ID|NODE_PATH)$/i.test(k)))throw Error('Unsafe protected process environment.');
+ const child=fork(entry,[],{cwd:root,env:{...environment},execArgv:[],stdio:['ignore','ignore','ignore','ipc'],windowsHide:true});
+ const channel=inbox(child,scope.signal);
+ const token=randomBytes(32).toString('hex');
+ let session,phase='starting',closed=false;
+ const binding=Object.freeze({pid:child.pid,digest});
+ const alive=()=>{if(!channel.alive())throw Error('Protected process no longer alive.');};
+ const matching=(m,type)=>m?.schema===1&&m.type===type&&m.pid===child.pid&&m.version===version&&m.digest===serverDigest;
+ const verifySession=async()=>{
+  const actual=await observeSession(session.pid);
+  if(!equalSession(session,actual)||actual.systemIdentifier!==expected.systemIdentifier)throw Error('Protected process database session mismatch.');
+ };
+ const stop=async()=>{
+  if(closed)return !!channel.exit();
+  // This child is a readiness-only process and has never admitted billing.
+  // Disconnect its authenticated private channel; the backend terminates on
+  // disconnect. Do not kill arbitrary PIDs or stop PostgreSQL.
+  if(child.connected)child.disconnect();
+  let timer;
+  try{
+   await Promise.race([channel.exited,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Protected child exit unconfirmed.')),timeoutMs);})]);
+   closed=true;channel.close();return true;
+  }finally{clearTimeout(timer);}
+ };
+ try{
+  const ready=await channel.receive(timeoutMs);
+  if(!matching(ready,'ready-for-challenge'))throw Error('Protected process release challenge mismatch.');
+  await checkRelease();alive();
+  await channel.send({schema:1,type:'challenge',token,pid:child.pid,version,digest:serverDigest});
+  const proof=await channel.receive(timeoutMs);
+  if(!matching(proof,'proof')||proof.token!==token)throw Error('Protected process authentication failed.');
+  session=Object.freeze({...proof.session});
+  if(!Number.isSafeInteger(session.pid)||session.pid<1||session.pid===scope.owner.pid||typeof session.started!=='string'||!session.started||session.started.length>128||session.database!==expected.database||session.databaseOid!==expected.databaseOid)throw Error('Invalid protected child session.');
+  await verifySession();await checkRelease();alive();phase='authenticated';
+  return Object.freeze({
+   binding,
+   async authenticate(request){
+    if(phase!=='authenticated'||request?.pid!==binding.pid||request.digest!==binding.digest)throw Error('Protected child authentication binding mismatch.');
+    alive();await verifySession();alive();
+    return Object.freeze({authenticated:true,pid:binding.pid,digest,backendPid:session.pid,started:session.started,database:session.database,databaseOid:session.databaseOid,systemIdentifier:expected.systemIdentifier});
+   },
+   async accept(auth){
+    if(phase!=='authenticated'||auth?.pid!==session.pid||auth.started!==session.started||auth.processPid!==binding.pid||auth.digest!==digest)throw Error('Protected child transfer binding mismatch.');
+    phase='transferring';alive();
+    await channel.send({schema:1,type:'accepted',token,owner:{pid:scope.owner.pid,started:scope.owner.started}});
+    const acquired=await channel.receive(timeoutMs);
+    if(acquired?.schema!==1||acquired.type!=='writer-acquired'||acquired.token!==token||!equalSession(acquired.session,session))throw Error('Protected writer acknowledgement mismatch.');
+    await verifySession();alive();phase='writer-acquired';return true;
+   },
+   async acknowledge(auth){
+    if(phase!=='writer-acquired'||auth?.pid!==session.pid||auth.started!==session.started||auth.processPid!==binding.pid||auth.digest!==digest)throw Error('Protected initialization binding mismatch.');
+    await verifySession();alive();await channel.send({schema:1,type:'writer-confirmed',token});phase='initializing';return true;
+   },
+   async ready(){
+    if(phase!=='initializing'&&phase!=='ready')throw Error('Protected process initialization not confirmed.');
+    await waitForInstalledRelease(version,binding.pid,{port,timeoutMs:Math.min(300000,timeoutMs*5),signal:scope.signal,assertActive:async()=>{alive();await checkRelease();}});
+    alive();phase='ready';return Object.freeze({pid:binding.pid,digest});
+   },
+   // Commit verifier is already inside the non-reentrant protection scope.
+   async verifyCommitReadiness(auth,receipt){
+    if(phase!=='ready'||auth?.pid!==session.pid||auth.started!==session.started||auth.processPid!==binding.pid||receipt?.pid!==binding.pid||receipt.digest!==digest)return false;
+    alive();await verifySession();if(await executableDigest(entry)!==serverDigest)return false;
+    await verifyInstalledRelease(version,binding.pid,port,{signal:scope.signal});
+    alive();return true;
+   },
+   async stop(receipt){
+    if(receipt?.pid!==binding.pid||receipt.digest!==digest)throw Error('Protected process stop identity mismatch.');
+    return stop();
+   },
+   async stopped(auth){
+    return auth?.processPid===binding.pid&&auth.pid===session.pid&&auth.started===session.started&&auth.digest===digest&&!!channel.exit();
+   }
+  });
+ }catch(error){
+  // Retain the caller's maintenance hold if exit cannot be verified.
+  try{await stop();}catch(stopError){throw Error('Protected process authentication failed and shutdown is unconfirmed.',{cause:stopError});}
+  throw error;
+ }
+}
