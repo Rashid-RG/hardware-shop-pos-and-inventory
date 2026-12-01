@@ -10,3 +10,28 @@ export function normalizeCheckoutCheque(input:unknown,receivedDate:string):Check
  if(row.note!==undefined&&(typeof row.note!=='string'||row.note.trim().length>500))throw Error('Enter valid checkout cheque details.');
  return {chequeNumber:field('chequeNumber',80),issuingBank:field('issuingBank',120),drawerName:field('drawerName',160),dueDate:row.dueDate,note:typeof row.note==='string'?row.note.trim()||undefined:undefined};
 }
+
+export type CheckoutChequeAllocation=CheckoutCheque&{amount:number};
+export function chequeAmountCents(amount:unknown):number{
+ if(typeof amount!=='number'||!Number.isFinite(amount)||amount<=0||amount>9999999999.99||Math.abs(amount*100-Math.round(amount*100))>0.001)throw Error('Enter positive cheque amounts with at most two decimal places.');
+ return Math.round(amount*100);
+}
+export function normalizeCheckoutCheques(input:unknown,receivedDate:string):CheckoutChequeAllocation[]{
+ if(!Array.isArray(input)||input.length<1||input.length>20)throw Error('Enter between one and twenty cheques.');
+ const seen=new Set<string>();
+ return input.map(raw=>{
+  if(!raw||typeof raw!=='object'||Array.isArray(raw))throw Error('Enter valid checkout cheque details.');
+  const {amount,...details}=raw;
+  chequeAmountCents(amount);
+  const row=normalizeCheckoutCheque(details,receivedDate);
+  const identity=JSON.stringify([row.issuingBank.toLowerCase(),row.chequeNumber.toLowerCase()]);
+  if(seen.has(identity))throw Error('Duplicate cheque in this invoice.');
+  seen.add(identity);
+  return {...row,amount};
+ });
+}
+export function planChequeAllocation(total:number,cheques:CheckoutChequeAllocation[]){
+ const totalCents=chequeAmountCents(total),pendingCents=cheques.reduce((sum,row)=>sum+chequeAmountCents(row.amount),0);
+ if(pendingCents>totalCents)throw Error('Cheque amounts exceed the invoice total.');
+ return {pendingCents,otherCreditCents:totalCents-pendingCents,outstandingCents:totalCents};
+}

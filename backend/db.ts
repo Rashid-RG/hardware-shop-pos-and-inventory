@@ -14,7 +14,7 @@ import { initPositionRegisters } from './positionRegisters';
 import { initGeneralLedger } from './generalLedger';
 import { postInvoiceJournal } from './salesPosting';
 import {registerCustomerChequeInTransaction} from './financialAccounts';
-import {normalizeCheckoutCheque,type CheckoutCheque} from '../src/utils/checkoutCheque';
+import {normalizeCheckoutCheque,normalizeCheckoutCheques,planChequeAllocation,type CheckoutCheque,type CheckoutChequeAllocation} from '../src/utils/checkoutCheque';
 import { baseQuantity, sellingTierRate } from '../src/utils/unitConversion';
 import { deductSharedSale, restoreSharedSale, type SharedSaleSnapshot } from './sharedStock';
 import { getLegacyReturnFactor, parsePackagingDraft, sharedStockActivationEnabled } from './packagingDrafts';
@@ -1702,7 +1702,7 @@ export const updateStoreSettings = async (s: StoreSettings) => {
  * 5) Update Customer credit/loyalty balances.
  * 6) Write ActivityLogs.
  */
-export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: string, activeShopName: string, quotationId?: string, financialPayment?:{destinationAccountId:string;recordedBy:string;effectiveDate:string}, request?:{fingerprint:string;actor:string}, creditTerms?:{dueDate:string;evidence:string;recordedBy:string}, checkoutCheque?:CheckoutCheque) => {
+export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: string, activeShopName: string, quotationId?: string, financialPayment?:{destinationAccountId:string;recordedBy:string;effectiveDate:string}, request?:{fingerprint:string;actor:string}, creditTerms?:{dueDate:string;evidence:string;recordedBy:string}, checkoutCheque?:CheckoutCheque, checkoutCheques?:CheckoutChequeAllocation[]) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -1715,7 +1715,8 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
         await client.query('COMMIT');return {replayed:true};
       }
     }
-    if(checkoutCheque&&(!request||!['Super Admin','Store Manager'].includes(cashierRole)||financialPayment||quotationId||tx.paymentMethod!=='Credit Account'||tx.paymentStatus!=='CREDIT SALE'||!tx.shopId||!tx.customerId||tx.customerId==='cust-walkin'||!Number.isFinite(tx.total)||tx.total<=0))throw Error('Direct cheque requires a protected manager-authorized credit invoice.');
+    if(checkoutCheque&&checkoutCheques)throw Error('Choose one checkout cheque format.');
+    if((checkoutCheque||checkoutCheques)&&(!request||!['Super Admin','Store Manager'].includes(cashierRole)||financialPayment||quotationId||tx.paymentMethod!=='Credit Account'||tx.paymentStatus!=='CREDIT SALE'||!tx.shopId||!tx.customerId||tx.customerId==='cust-walkin'||!Number.isFinite(tx.total)||tx.total<=0))throw Error('Direct cheque requires a protected manager-authorized credit invoice.');
     if (quotationId) {
       // Hold the quote row lock through the sale commit to make conversion
       // exactly once even with simultaneous customer-service requests.
@@ -1947,12 +1948,15 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
       await client.query('INSERT INTO ars_invoice_due_dates(shop_id,invoice_id,due_date,evidence,recorded_by) VALUES($1,$2,$3,$4,$5)',[tx.shopId,tx.id,dueDate,evidence,recordedBy]);
     }
 
-    if(checkoutCheque){
+    if(checkoutCheque||checkoutCheques){
       const receiptDay=(await client.query("SELECT ($1::timestamptz AT TIME ZONE 'Asia/Colombo')::date::text AS day",[tx.date])).rows[0].day;
-      const details=normalizeCheckoutCheque(checkoutCheque,receiptDay);
-      const registration=await registerCustomerChequeInTransaction(client,{...details,id:'checkout-cheque-'+tx.id,shopId:tx.shopId!,customerId:tx.customerId!,invoiceId:tx.id,amount:tx.total,receivedDate:receiptDay,recordedBy:request!.actor});
-      if(registration.replayed)throw Error('Unexpected existing checkout cheque. Reconcile invoice.');
-      // The entire amount remains a receivable until bank clearance.
+      const rows=checkoutCheques?normalizeCheckoutCheques(checkoutCheques,receiptDay):[{...normalizeCheckoutCheque(checkoutCheque,receiptDay),amount:tx.total}];
+      planChequeAllocation(tx.total,rows);
+      for(const [index,details] of rows.entries()){
+        const registration=await registerCustomerChequeInTransaction(client,{...details,id:'checkout-cheque-'+tx.id+(checkoutCheques?'-'+index:''),shopId:tx.shopId!,customerId:tx.customerId!,invoiceId:tx.id,receivedDate:receiptDay,recordedBy:request!.actor});
+        if(registration.replayed)throw Error('Unexpected existing checkout cheque. Reconcile invoice.');
+      }
+      // Pending cheques and uncovered credit remain receivables until actually paid.
     }
 
     // 5) Log activity

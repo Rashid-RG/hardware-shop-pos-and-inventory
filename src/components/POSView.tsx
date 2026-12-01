@@ -226,13 +226,16 @@ export default function POSView({
   const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'Credit Card' | 'Debit Card' | 'QR Code' | 'Bank Transfer' | 'Mobile Wallet' | 'Credit Account'>('Credit Account');
   const managerFinancialPosting=['Super Admin','Store Manager'].includes(currentRole);
   const [chequeSelected,setChequeSelected]=useState<boolean>(managerFinancialPosting&&restoredDraft?.chequeSelected===true);
-  const [chequeDetails,setChequeDetails]=useState<{chequeNumber:string;issuingBank:string;drawerName:string;dueDate:string;note:string}>(()=>({chequeNumber:'',issuingBank:'',drawerName:'',dueDate:'',note:'',...restoredDraft?.chequeDetails}));
+  type ChequeDraft={chequeNumber:string;issuingBank:string;drawerName:string;dueDate:string;note:string;amount:string};
+  const blankCheque=():ChequeDraft=>({chequeNumber:'',issuingBank:'',drawerName:'',dueDate:'',note:'',amount:''});
+  const [chequeRows,setChequeRows]=useState<ChequeDraft[]>(()=>Array.isArray(restoredDraft?.chequeRows)&&restoredDraft.chequeRows.length>0&&restoredDraft.chequeRows.length<=20?restoredDraft.chequeRows:[{...blankCheque(),...restoredDraft?.chequeDetails}]);
+  const [multipleChequeAmounts,setMultipleChequeAmounts]=useState<boolean>(restoredDraft?.multipleChequeAmounts===true);
   const directCheque=managerFinancialPosting&&paymentMethod==='Credit Account'&&chequeSelected;
   const [creditDueDate,setCreditDueDate]=useState<string>(typeof restoredDraft?.creditDueDate==='string'?restoredDraft.creditDueDate:'');
   const [creditEvidence,setCreditEvidence]=useState<string>(typeof restoredDraft?.creditEvidence==='string'?restoredDraft.creditEvidence:'');
   const creditToday=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Colombo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
   const activeCreditTerms=managerFinancialPosting&&paymentMethod==='Credit Account';
-  const invalidCheque=directCheque&&(!chequeDetails.chequeNumber.trim()||!chequeDetails.issuingBank.trim()||!chequeDetails.drawerName.trim()||!chequeDetails.dueDate||chequeDetails.dueDate<creditToday);
+
   const invalidCreditTerms=activeCreditTerms&&Boolean(creditDueDate||creditEvidence.trim())&&(!creditDueDate||creditDueDate<creditToday||!creditEvidence.trim()||creditEvidence.trim().length>500);
   const [invoiceAccounts,setInvoiceAccounts]=useState<{id:string;name:string;kind:string;active:boolean;balance:number}[]>([]);
   const [invoiceAccountId,setInvoiceAccountId]=useState('');
@@ -269,14 +272,14 @@ export default function POSView({
       if (cart.length === 0 && !requestBody) sessionStorage.removeItem(draftKey);
       else sessionStorage.setItem(draftKey, JSON.stringify({
         cart, customer: selectedCustomer, repId: selectedSalesRepId,
-        discountMode, discountInput, creditDueDate, creditEvidence, chequeSelected,chequeDetails, wholesaleMeta: wholesaleMetaDraft, pending, requestBody:pending?requestBody:null, printAfterSave,
+        discountMode, discountInput, creditDueDate, creditEvidence, chequeSelected,chequeRows,multipleChequeAmounts, wholesaleMeta: wholesaleMetaDraft, pending, requestBody:pending?requestBody:null, printAfterSave,
       }));
       return true;
     } catch { return false; }
   };
   useEffect(() => {
     setDraftSaved(persistDraft());
-  }, [draftKey, cart, selectedCustomer, selectedSalesRepId, discountMode, discountInput, wholesaleMetaDraft, creditDueDate,creditEvidence,chequeSelected,chequeDetails,checkoutUncertain,pendingCheckoutBody,pendingPrint]);
+  }, [draftKey, cart, selectedCustomer, selectedSalesRepId, discountMode, discountInput, wholesaleMetaDraft, creditDueDate,creditEvidence,chequeSelected,chequeRows,multipleChequeAmounts,checkoutUncertain,pendingCheckoutBody,pendingPrint]);
   const [barcodeBuffer, setBarcodeBuffer] = useState('');
   const [barcodeNotification, setBarcodeNotification] = useState<{ msg: string; type: 'ok' | 'err' } | null>(null);
   const [lastScannedItem, setLastScannedItem] = useState<{ label: string; code: string } | null>(null);
@@ -338,7 +341,7 @@ export default function POSView({
       try{if(draftKey)sessionStorage.removeItem(draftKey);}catch{notify.error('Unable to clear the saved draft.');return;}
       setCart([]);setSelectedCustomer({id:'',name:'',phone:'',email:'',address:'',loyaltyBalance:0,purchaseCount:0});
       setSelectedSalesRepId('');setBillingCustomerName('');setBillingCustomerPhone('');setBillingCustomerAddress('');
-      setDiscountMode('amount');setDiscountInput('0');setPaymentMethod('Credit Account');setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeDetails({chequeNumber:'',issuingBank:'',drawerName:'',dueDate:'',note:''});setPendingPrint(true);
+      setDiscountMode('amount');setDiscountInput('0');setPaymentMethod('Credit Account');setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeRows([blankCheque()]);setMultipleChequeAmounts(false);setPendingPrint(true);
       setWholesaleMetaDraft({transportCharges:'',deliveryCharges:'',warrantyInformation:'',dispatchMethod:'',vehicleNumber:'',deliveryNoteNumber:'',batchNumber:'',supplierReference:'',deliveryStatus:''});
       setIsReviewOpen(false);setReceiptModel(null);setEditingDescriptionKey(null);setDescriptionDraft('');
       setDraftCustomerId('');setDraftRepId('');setCustomerSearch('');setSetupDialog('customer');
@@ -807,6 +810,11 @@ export default function POSView({
       ? subtotal * Math.min(100, normalizedDiscountInput) / 100
       : normalizedDiscountInput));
   const { tax, total } = invoiceTotals(subtotal, taxConfig.taxRate, cashDiscount);
+  const chequeAllocations=chequeRows.map(({amount,...details})=>({...details,amount:multipleChequeAmounts?Number(amount):total}));
+  const chequePendingCents=chequeAllocations.reduce((sum,row)=>sum+Math.round(row.amount*100),0);
+  const chequeCreditRemainder=(Math.round(total*100)-chequePendingCents)/100;
+  const chequeKeys=chequeRows.map(row=>JSON.stringify([row.issuingBank.trim().toLowerCase(),row.chequeNumber.trim().toLowerCase()]));
+  const invalidCheque=directCheque&&(chequeRows.length===0||(!multipleChequeAmounts&&chequeRows.length!==1)||chequeAllocations.some(row=>!row.chequeNumber.trim()||!row.issuingBank.trim()||!row.drawerName.trim()||!row.dueDate||row.dueDate<creditToday||!Number.isFinite(row.amount)||row.amount<=0||Math.abs(row.amount*100-Math.round(row.amount*100))>0.001)||new Set(chequeKeys).size!==chequeKeys.length||chequeCreditRemainder<0);
 
   const creditLimit = Number(selectedCustomer.creditLimit || 0);
   const currentCreditBalance = Number(selectedCustomer.creditBalance || 0);
@@ -1327,7 +1335,7 @@ export default function POSView({
     if (paymentMethod === 'Credit Account' && !creditAccountAllowed) { notify.warning('Customer credit limit must cover this invoice.'); return; }
     if(invalidCreditTerms){notify.warning('Enter a valid agreed due date and payment agreement reference, or leave both blank.');return;}
     if(directCheque&&(invalidCheque||total<=0)){notify.warning('Enter valid cheque details for the positive invoice total.');return;}
-    if(directCheque&&!await confirmation.ask({title:'Register pending cheque and invoice',message:'This cheque is not cleared money. The full invoice remains outstanding until bank clearance. Both invoice and cheque will be recorded together.',confirmLabel:printAfterSave?'Save & print':'Save invoice',facts:[{label:'Cheque number',value:chequeDetails.chequeNumber},{label:'Issuing bank',value:chequeDetails.issuingBank},{label:'Due date',value:chequeDetails.dueDate},{label:'Cheque amount',value:formatMoney(total)}]}))return;
+    if(directCheque&&!await confirmation.ask({title:'Register pending cheques and invoice',message:'Pending cheques are not cleared funds. All cheques and the invoice are recorded together; the full invoice remains outstanding until payments clear.',confirmLabel:printAfterSave?'Save & print':'Save invoice',facts:[{label:'Number of cheques',value:String(chequeRows.length)},{label:'Pending cheque total',value:formatMoney(chequePendingCents/100)},{label:'Other credit',value:formatMoney(chequeCreditRemainder)},{label:'Total outstanding',value:formatMoney(total)}]}))return;
     if(needsInvoiceAccount&&(!selectedInvoiceAccount||invoiceAccountsLoading||total<=0)){notify.warning('Select an active receiving account for the paid invoice.');return;}
     if (paymentMethod !== 'Credit Account' && !await confirmation.ask({title:'Confirm payment received',message:'Confirm that full payment has already been received. Otherwise choose Pay later.',confirmLabel:printAfterSave?'Confirm & print':'Confirm & save',facts:[{label:'Amount received',value:formatMoney(total)},{label:'Payment method',value:paymentMethod},...(selectedInvoiceAccount?[{label:'Receiving account',value:selectedInvoiceAccount.name}]:[])]})) return;
     const requestBody=JSON.stringify({requestId:crypto.randomUUID(),
@@ -1338,7 +1346,7 @@ export default function POSView({
           customerAddress: (billingCustomerAddress || '').trim() || undefined,
           salesRepId: selectedSalesRepId,
           paymentMethod: paymentMethod,
-          checkoutCheque:directCheque?chequeDetails:undefined,
+          checkoutCheques:directCheque?chequeAllocations:undefined,
           destinationAccountId:needsInvoiceAccount?selectedInvoiceAccount?.id:undefined,
           creditTerms:activeCreditTerms&&creditDueDate?{dueDate:creditDueDate,evidence:creditEvidence.trim()}:undefined,
           paymentStatus: paymentMethod === 'Credit Account'
@@ -1439,7 +1447,7 @@ export default function POSView({
         setCart([]);
         setDiscountMode('amount');
         setDiscountInput('0');
-        setPaymentMethod('Credit Account');setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeDetails({chequeNumber:'',issuingBank:'',drawerName:'',dueDate:'',note:''});
+        setPaymentMethod('Credit Account');setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeRows([blankCheque()]);setMultipleChequeAmounts(false);
         onRefreshDb(); // Reload stock amounts parent state
       } else {
         // Keep the exact request until confirmed or manually reconciled; a retry must never create a new ID.
@@ -2082,7 +2090,7 @@ export default function POSView({
                   if(setupDialog === 'customer'){
                     const buyer=customers.find(c=>c.id===draftCustomerId && c.shopId===taxConfig.activeShopId && c.id!=='cust-walkin');
                     if(!buyer)return;
-                    if(buyer.id!==selectedCustomer.id){setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeDetails({chequeNumber:'',issuingBank:'',drawerName:'',dueDate:'',note:''});}
+                    if(buyer.id!==selectedCustomer.id){setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeRows([blankCheque()]);setMultipleChequeAmounts(false);}
                     setSelectedCustomer(buyer);
                   } else {
                     if(!activeSalesReps.some(rep=>rep.id===draftRepId))return;
@@ -2247,7 +2255,12 @@ export default function POSView({
           </div>
 
 
-          {directCheque&&<fieldset disabled={isSubmitting||checkoutUncertain} className="rounded-xl border border-slate-200 bg-white p-3 space-y-2 text-xs"><legend className="font-semibold px-1">Pending cheque details</legend><p>Cheque amount: <strong>{formatMoney(total)}</strong> · No bank funds until cleared.</p><div className="grid grid-cols-2 gap-2">{([{key:'chequeNumber',label:'Cheque number',max:80},{key:'issuingBank',label:'Issuing bank',max:120},{key:'drawerName',label:'Drawer name',max:160}] as const).map(field=><label key={field.key} className="block font-medium">{field.label} *<input required maxLength={field.max} value={chequeDetails[field.key]} onChange={e=>setChequeDetails(old=>({...old,[field.key]:e.target.value}))} className="w-full rounded border p-2"/></label>)}<label>Cheque due date *<input required type="date" min={creditToday} max="9999-12-31" value={chequeDetails.dueDate} onChange={e=>setChequeDetails(old=>({...old,dueDate:e.target.value}))} className="w-full rounded border p-2"/></label></div><p>Received date: {creditToday}</p><label>Note<input maxLength={500} value={chequeDetails.note} onChange={e=>setChequeDetails(old=>({...old,note:e.target.value}))} className="w-full rounded border p-2"/></label></fieldset>}
+          {directCheque&&<fieldset disabled={isSubmitting||checkoutUncertain} className="rounded-xl border border-slate-200 bg-white p-3 space-y-2 text-xs"><legend className="font-semibold px-1">Pending cheque details</legend>
+          <p>No bank funds until cleared. Received date: {creditToday}</p>
+          <label className="flex items-center gap-2"><input type="checkbox" checked={multipleChequeAmounts} onChange={e=>{const enabled=e.target.checked;setMultipleChequeAmounts(enabled);if(!enabled)setChequeRows(old=>[{...old[0],amount:''}]);else setChequeRows(old=>old.map((row,i)=>({...row,amount:i===0&&!row.amount?total.toFixed(2):row.amount})));}}/>Enter individual cheque amounts / remaining credit</label>
+          {chequeRows.map((row,index)=><section key={index} className="rounded-lg border p-2 space-y-2"><div className="flex justify-between items-center"><strong>Cheque {index+1}</strong>{chequeRows.length>1&&<button type="button" className="text-rose-700" onClick={()=>setChequeRows(old=>old.filter((_,i)=>i!==index))}>Remove</button>}</div><div className="grid grid-cols-2 gap-2">{([{key:'chequeNumber',label:'Cheque number',max:80},{key:'issuingBank',label:'Issuing bank',max:120},{key:'drawerName',label:'Drawer name',max:160}] as const).map(field=><label key={field.key} className="block font-medium">{field.label} *<input required maxLength={field.max} value={row[field.key]} onChange={e=>setChequeRows(old=>old.map((r,i)=>i===index?{...r,[field.key]:e.target.value}:r))} className="w-full rounded border p-2"/></label>)}<label>Cheque date *<input required type="date" min={creditToday} max="9999-12-31" value={row.dueDate} onChange={e=>setChequeRows(old=>old.map((r,i)=>i===index?{...r,dueDate:e.target.value}:r))} className="w-full rounded border p-2"/></label>{multipleChequeAmounts?<label>Amount (LKR) *<input type="number" min="0.01" step="0.01" required value={row.amount} onChange={e=>setChequeRows(old=>old.map((r,i)=>i===index?{...r,amount:e.target.value}:r))} className="w-full rounded border p-2"/></label>:<p>Amount: <strong>{formatMoney(total)}</strong></p>}<label>Note<input maxLength={500} value={row.note} onChange={e=>setChequeRows(old=>old.map((r,i)=>i===index?{...r,note:e.target.value}:r))} className="w-full rounded border p-2"/></label></div></section>)}
+          {multipleChequeAmounts&&<button type="button" disabled={chequeRows.length>=20} className="rounded border px-3 py-2" onClick={()=>setChequeRows(old=>[...old,blankCheque()])}>+ Add cheque</button>}
+          <p>Pending cheques: <strong>{formatMoney(chequePendingCents/100)}</strong></p><p>Other credit: <strong>{formatMoney(chequeCreditRemainder)}</strong></p>{invalidCheque&&<p role="alert" className="text-rose-700">Check cheque details, dates, duplicate numbers and amounts.</p>}</fieldset>}
           {needsInvoiceAccount&&<div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2 text-xs"><label className="block font-semibold" htmlFor="invoice-financial-account">Received into *</label><select id="invoice-financial-account" required value={invoiceAccountId} disabled={invoiceAccountsLoading||isSubmitting||checkoutUncertain} onChange={e=>setInvoiceAccountId(e.target.value)} className="w-full rounded border border-slate-300 p-2"><option value="">{invoiceAccountsLoading?'Loading accounts…':'Select receiving account'}</option>{matchingInvoiceAccounts.map(a=><option key={a.id} value={a.id}>{a.name} · {formatMoney(a.balance)}</option>)}</select>{invoiceAccountsError&&<p role="alert" className="text-red-700">{invoiceAccountsError}</p>}{!invoiceAccountsLoading&&!invoiceAccountsError&&!matchingInvoiceAccounts.length&&<p className="text-amber-800">Create a matching account in Accounting first, or choose Pay later if payment has not been received.</p>}{selectedInvoiceAccount&&<p>Estimated balance after receipt: <strong>{formatMoney(selectedInvoiceAccount.balance+total)}</strong></p>}</div>}
                         {paymentMethod === 'Credit Account' && (
                 <div role="status" className={`mb-3 rounded-lg border px-3 py-2 text-xs ${creditAccountAllowed?'border-amber-200 bg-amber-50 text-amber-900':'border-rose-200 bg-rose-50 text-rose-800'}`}>
@@ -2326,7 +2339,7 @@ export default function POSView({
             </div>
 
             <div className="rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-700">
-              {directCheque?<><strong>Pending cheque: {formatMoney(total)}</strong><p className="mt-1">The invoice remains fully outstanding until the cheque clears. Manage deposit and clearance in Outstandings → Cheques.</p></>:paymentMethod==='Credit Account' ? <><strong>Payment due: {formatMoney(total)}</strong><p className="mt-1">Issue the invoice now and record payments later in the customer account. No cash is collected at this step.</p></> : <><strong>Paid in full: {formatMoney(total)}</strong><p className="mt-1">Select this arrangement only if the full amount has already been received.</p></>}
+              {directCheque?<><strong>Pending cheques: {formatMoney(chequePendingCents/100)}</strong><p>Other credit: {formatMoney(chequeCreditRemainder)}</p><p className="mt-1">The invoice remains fully outstanding until payments clear. Manage deposit and clearance in Outstandings → Cheques.</p></>:paymentMethod==='Credit Account' ? <><strong>Payment due: {formatMoney(total)}</strong><p className="mt-1">Issue the invoice now and record payments later in the customer account. No cash is collected at this step.</p></> : <><strong>Paid in full: {formatMoney(total)}</strong><p className="mt-1">Select this arrangement only if the full amount has already been received.</p></>}
             </div>
           </div>
 

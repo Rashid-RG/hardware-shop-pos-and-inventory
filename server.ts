@@ -3,7 +3,7 @@ import {initOutstandingReports,outstandingSchedule,setOutstandingSchedule,readOu
 import {initCollectionAssignments} from './backend/collectionAssignments';
 import {initFifoCollections} from './backend/fifoCollections';
 import {initCustomerAdvances} from './backend/customerAdvances';
-import {normalizeCheckoutCheque,type CheckoutCheque} from './src/utils/checkoutCheque';
+import {normalizeCheckoutCheque,normalizeCheckoutCheques,planChequeAllocation,type CheckoutCheque,type CheckoutChequeAllocation} from './src/utils/checkoutCheque';
 import {postFifoCollection} from './backend/fifoCollections';
 import {assignCollection,collectionAssignments} from './backend/collectionAssignments';
 import {readOverdueCreditPolicy,setOverdueCreditPolicy} from './backend/receivableAging';
@@ -5217,11 +5217,13 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
   }
 
   let checkoutCheque:CheckoutCheque|undefined;
-  if(req.body.checkoutCheque!==undefined){
+  let checkoutCheques:CheckoutChequeAllocation[]|undefined;
+  if(req.body.checkoutCheque!==undefined&&req.body.checkoutCheques!==undefined)return res.status(400).json({error:'Choose one checkout cheque format.'});
+  if(req.body.checkoutCheque!==undefined||req.body.checkoutCheques!==undefined){
     const scope=chequeShopAccess(req),auth=(req as AppRequest).authUser;
     if(!request||!scope||scope.shopId!==activeShopId||!auth||!['Super Admin','Store Manager'].includes(auth.role))return res.status(403).json({error:'Direct cheque billing requires manager authorization.'});
     if(paymentMethod!=='Credit Account'||financialPayment)return res.status(400).json({error:'A pending cheque must be recorded as customer credit, not cleared funds.'});
-    try{checkoutCheque=normalizeCheckoutCheque(req.body.checkoutCheque,reportDay(new Date()));}catch(error){return res.status(400).json({error:(error as Error).message});}
+    try{if(req.body.checkoutCheques!==undefined)checkoutCheques=normalizeCheckoutCheques(req.body.checkoutCheques,reportDay(new Date()));else checkoutCheque=normalizeCheckoutCheque(req.body.checkoutCheque,reportDay(new Date()));}catch(error){return res.status(400).json({error:(error as Error).message});}
   }
   if(creditTerms&&creditTerms.dueDate<reportDay(new Date()))return res.status(400).json({error:'Due date cannot precede the invoice date.'});
 
@@ -5432,7 +5434,8 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
   }
 
   if(financialPayment&&(normalizedPaymentStatus!=='PAID'||total<=0))return res.status(400).json({error:'Financial account posting requires a positive fully paid invoice.'});
-  if(checkoutCheque&&total<=0)return res.status(400).json({error:'Direct cheque billing requires a positive invoice total.'});
+  if((checkoutCheque||checkoutCheques)&&total<=0)return res.status(400).json({error:'Direct cheque billing requires a positive invoice total.'});
+  if(checkoutCheques){try{planChequeAllocation(total,checkoutCheques);}catch(error){return res.status(400).json({error:(error as Error).message});}}
 
   // A configured positive customer credit limit is enforced BEFORE stock changes.
   // Zero/absent legacy limits remain unrestricted until an owner sets a policy.
@@ -5480,7 +5483,7 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
   // the affected rows and commits everything together, or rolls back all of it.
   // Do not call saveDb() here: it rewrites all normalized tables.
   try {
-    const result=await checkoutTransaction(tx, (req as AppRequest).authUser?.role || 'Cashier', activeShopName, undefined, financialPayment,request,creditTerms,checkoutCheque);
+    const result=await checkoutTransaction(tx, (req as AppRequest).authUser?.role || 'Cashier', activeShopName, undefined, financialPayment,request,creditTerms,checkoutCheque,checkoutCheques);
     if(result.replayed){
       const saved=await loadStateFromNormalized();
       const existing=saved?.transactions.find(t=>t.id===txId&&t.shopId===activeShopId);
@@ -5489,7 +5492,7 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
     }
   } catch (error) {
     if(error instanceof Error&&['Only fully paid cash or bank invoices can post immediate funds.','Select an active invoice payment account matching the payment method.'].includes(error.message))return res.status(409).json({error:error.message});
-    if(checkoutCheque&&error instanceof Error&&['Cheque already registered for this customer.','Pending cheques plus this cheque exceed customer outstanding balance.','Pending cheques plus this cheque exceed invoice outstanding balance.','Cheque exceeds invoice outstanding balance.','Cheque exceeds customer outstanding balance or customer is unavailable.','Direct cheque requires a protected manager-authorized credit invoice.','Cheque date must be on or after the receipt date.','Enter valid checkout cheque details.'].includes(error.message))return res.status(409).json({error:error.message});
+    if((checkoutCheque||checkoutCheques)&&error instanceof Error&&['Duplicate cheque in this invoice.','Cheque amounts exceed the invoice total.','Enter positive cheque amounts with at most two decimal places.','Cheque already registered for this customer.','Pending cheques plus this cheque exceed customer outstanding balance.','Pending cheques plus this cheque exceed invoice outstanding balance.','Cheque exceeds invoice outstanding balance.','Cheque exceeds customer outstanding balance or customer is unavailable.','Direct cheque requires a protected manager-authorized credit invoice.','Cheque date must be on or after the receipt date.','Enter valid checkout cheque details.'].includes(error.message))return res.status(409).json({error:error.message});
     if(error instanceof Error&&error.message.startsWith('Credit sale blocked:'))return res.status(409).json({error:error.message});
     if(error instanceof Error&&error.message==='Invoice request identifier already used for different details.')return res.status(409).json({error:error.message});
     console.error('Checkout database transaction failed:', error);
