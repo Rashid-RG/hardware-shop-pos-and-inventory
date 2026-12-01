@@ -21,7 +21,7 @@ const safe = (value: unknown, fallback = '-') => String(value ?? '').trim() || f
 
 function invoiceUnit(item: SalesTransaction['items'][number]): string {return savedSaleUnit(item) || '—';}
 
-/** Render the approved compact ARS A4 document; no printed signature graphic. */
+/** Render the approved ARS invoice; continuous forms repeat the full header and fixed footer. */
 export const renderArsInvoicePdf = async (
   tx: SalesTransaction,
   shopName: string,
@@ -105,8 +105,12 @@ export const renderArsInvoicePdf = async (
   // The tractor-feed physical test clipped the first header lines. Leave
   // additional top-of-form clearance on continuous paper, including continuations.
   const headerOffset = continuous ? mm(12) : 0;
+  const itemBottom=footerY-6;
+  const finalItemBottom=footerY-summaryHeight;
   const header = (continued:boolean) => {
-    if(continued){
+    // A4 retains its compact continuation design. Tractor-feed invoices repeat
+    // the complete first-page header at the same coordinates on every sheet.
+    if(continued&&!continuous){
       text(shopName,left,19+headerOffset,260,13,true);
       text(title+' (CONTINUED)',300,19+headerOffset,269,10,true,'right');
       text(tx.invoiceNumber,left,37+headerOffset,260,10,true);
@@ -150,6 +154,7 @@ export const renderArsInvoicePdf = async (
     tableTop=header(continued);
     headings.forEach((name,i)=>text(name,cols[i]+3,tableTop+4,cols[i+1]-cols[i]-6,8.5,true,alignments[i]));
     bodyStart=tableTop+17;
+    if(bodyStart>=itemBottom)throw Error('Invoice header exceeds printable area. Shorten company or customer contact details.');
     line(left,bodyStart,right,bodyStart);
     return bodyStart;
   };
@@ -158,21 +163,36 @@ export const renderArsInvoicePdf = async (
     const gross=Number(item.quantity)*Number(item.sellingPrice);
     const discount=Math.min(gross,Math.max(0,gross*Number(item.discount||0)/100+Number(item.discountAmount||0)));
     const values=[String(index+1),safe(item.variantSku),safe(item.productName),String(item.invoiceDescription||'').trim(),invoiceUnit(item),String(item.quantity),formatMoney(Number(item.sellingPrice)),...(hasDiscount?[discount?formatMoney(discount):'-']:[]),formatMoney(gross-discount)];
-    const height=Math.max(13,Math.ceil(Math.max(...values.map((v,i)=>doc.font(i===values.length-1?'Helvetica-Bold':'Helvetica').fontSize(rowFont).heightOfString(v,{width:pw(cols[i+1]-cols[i]-6)}))))+3);
-    return {values,height};
+    // Keep code and monetary fields on a single line when possible; long
+    // values still wrap rather than being clipped or silently abbreviated.
+    const padding=continuous?2:3;
+    const fontSizes=values.map((value,i)=>{
+      if(!continuous||![1,5,6,values.length-1,...(hasDiscount?[7]:[])].includes(i))return rowFont;
+      doc.font(i===values.length-1?'Helvetica-Bold':'Helvetica').fontSize(rowFont);
+      const measured=doc.widthOfString(value);
+      const space=pw(cols[i+1]-cols[i]-padding*2);
+      return measured>space?Math.max(8,Math.min(rowFont,rowFont*space/measured)):rowFont;
+    });
+    const height=Math.max(13,Math.ceil(Math.max(...values.map((v,i)=>doc.font(i===values.length-1?'Helvetica-Bold':'Helvetica').fontSize(fontSizes[i]).heightOfString(v,{width:pw(cols[i+1]-cols[i]-padding*2)}))))+3);
+    return {values,height,fontSizes,padding};
   });
   let y=tableStart(false);
-  rows.forEach(({values,height},index)=>{
-    // Keep room for totals on the last page; use a compact continuation header.
-    const limit=index===rows.length-1?footerY-summaryHeight:footerY-6;
+  rows.forEach(({values,height,fontSizes,padding},index)=>{
+    // Move the last row to a fresh page when that also accommodates totals.
+    // An unusually tall row that cannot share a page with totals gets its
+    // own printable page; totals then occupy a clearly identified final page.
+    const last=index===rows.length-1;
+    const fitsWithSummaryOnFresh=continuous?bodyStart+height<=finalItemBottom:true;
+    const limit=last&&fitsWithSummaryOnFresh?finalItemBottom:itemBottom;
     if(y+height>limit&&y>bodyStart){closeTable(y);doc.addPage();y=tableStart(true);}
-    if(y+height>footerY-6)throw Error('Invoice item text is too long for a single page.');
-    values.forEach((value,i)=>doc.font(i===values.length-1?'Helvetica-Bold':'Helvetica').fontSize(rowFont).fillColor(ink)
-      .text(value,px(cols[i]+3),y+1.5,{width:pw(cols[i+1]-cols[i]-6),align:alignments[i]}));
+    if(y+height>itemBottom)throw Error('Invoice item text is too long for a single page.');
+    values.forEach((value,i)=>doc.font(i===values.length-1?'Helvetica-Bold':'Helvetica').fontSize(fontSizes[i]).fillColor(ink)
+      .text(value,px(cols[i]+padding),y+1.5,{width:pw(cols[i+1]-cols[i]-padding*2),align:alignments[i]}));
     y+=height;
   });
   closeTable(y);
-  if(y+summaryHeight>footerY){doc.addPage();y=header(true);}
+  if(y+summaryHeight>footerY){doc.addPage();y=header(true);if(continuous){text('Invoice totals — continued',left,y,width,10,true);y+=15;}}
+  if(y+summaryHeight>footerY)throw Error('Invoice summary exceeds printable area. Shorten company or customer contact details.');
   const top=y+9;
   outline(left,top,264,summaryBoxHeight);
   text('Notes',left+8,top+5,248,10,true);
@@ -220,6 +240,7 @@ export const renderArsInvoicePdf = async (
     doc.switchToPage(range.start + page);
     line(left, footerY, right, footerY);
     text('Printed by ' + shopName + '.', left, footerY+6, 363, 10, true);
+    // Fixed footer regions do not depend on the number or height of rows.
     doc.font('Helvetica').fontSize(8).fillColor(ink).text(invoiceFooter.goods + ' ' + invoiceFooter.thanks,
       px(left), footerY+20, {width: pw(355)});
     text(`Page ${page+1} of ${range.count}`, left, footerY+44, 110, 7);

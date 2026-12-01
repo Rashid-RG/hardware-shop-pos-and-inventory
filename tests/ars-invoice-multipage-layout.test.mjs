@@ -127,3 +127,35 @@ test('continuous invoice adds top clearance while retaining the custom paper and
  assert.equal(pageTexts(continuous).length,1);
  for(const label of ['TOP-CLEARANCE','Prepared By','Powered by RS Nextward','Page 1 of 1'])assert.ok(pageTexts(continuous)[0].includes(label),label);
 });
+
+for(const count of [20,30,50]){
+ test('continuous invoice repeats full header and fixed footer for '+count+' lines',async()=>{
+  const items=Array.from({length:count},(_,i)=>({productId:'internal-'+i,variantSku:'FX-'+(1000+i),productName:'Steel bolts',invoiceDescription:'Standard hardware',sellingUnitLabel:i%2?'Box':'Piece',quantity:1,sellingPrice:100,discount:i%2?10:0}));
+  const pdf=await renderArsInvoicePdf({invoiceNumber:'FIXED-HEADER-TEST',date:'2026-11-25T08:00:00Z',customerName:'Test Trade Customer',customerAddress:'Test Customer Address',customerPhone:'077 123 4567',salesRepName:'Test Sales Rep',paymentMethod:'Credit Account',creditDueDate:'2026-12-25',subtotal:count*95,total:count*95,items},'ARS Distributors',{},null,{companyLegalName:'ARS Distributors'},{address:'Test Company Address',phone:'076 013 0922'},'ARS-240x270');
+  const pages=pageTexts(pdf);
+  assert.ok(pages.length>=1);
+  if(count===50)assert.ok(pages.length>1);
+  const all=pages.join(' ');
+  assert.deepEqual(all.match(/FX-\d+/g),items.map(i=>i.variantSku));
+  pages.forEach((page,index)=>{
+   for(const label of ['ARS Distributors','CUSTOMER INVOICE','FIXED-HEADER-TEST','Test Company Address','076 013 0922','Test Trade Customer','Test Customer Address','077 123 4567','Test Sales Rep','Due Date','25/12/2026','Powered by RS Nextward','Page '+(index+1)+' of '+pages.length])assert.ok(page.includes(label),label);
+   assert.equal(page.includes('Prepared By'),index===pages.length-1);
+   assert.equal(page.includes('Balance Due'),index===pages.length-1);
+  });
+  const streams=Array.from(pdf.toString('latin1').matchAll(/\bstream\r?\n([\s\S]*?)\r?\nendstream/g),entry=>{try{return inflateSync(Buffer.from(entry[1],'latin1')).toString('latin1');}catch{return '';}}).filter(s=>/\bBT\b/.test(s)&&/\bTJ\b/.test(s));
+  function coordinates(label){
+   return streams.map(stream=>{
+    for(const run of stream.matchAll(/1 0 0 1 ([-\d.]+) ([-\d.]+) Tm\s*(?:\/[^\r\n]+ Tf\s*)?\[([^\]]*)\]\s*TJ/g)){
+     const value=Array.from(run[3].matchAll(/<([\da-f]+)>/gi),part=>Buffer.from(part[1],'hex').toString('latin1')).join('');
+     if(value===label)return [Number(run[1]),Number(run[2])];
+    }
+    throw Error('Missing fixed coordinate: '+label);
+   });
+  }
+  for(const label of ['CUSTOMER INVOICE','Powered by RS Nextward']){
+   const points=coordinates(label);
+   assert.equal(points.length,pages.length);
+   for(const point of points)assert.deepEqual(point,points[0],label+' must remain fixed on each page');
+  }
+ });
+}
