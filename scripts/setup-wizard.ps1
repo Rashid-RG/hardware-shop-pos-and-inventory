@@ -309,6 +309,8 @@ try {
  else { Write-ArsDesktopRegistration $root $state $desktop $programs }
  if ($recovery -and (Test-Path -LiteralPath (Join-Path $state 'installation-identity.json'))) { [void](Review-ArsInstallationIdentity $root $state) }
  else { Write-ArsInstallationIdentity $root $state }
+ . (Join-Path $PSScriptRoot 'windows-fresh-permanent-runtime.ps1')
+ [void](Initialize-ArsFreshPermanentRuntime $root $state $script:setupAttemptId)
  Write-ArsSetupCheckpoint 'registration-ready'
  Write-ArsSetupCheckpoint 'completed'
  Set-ArsProgress 5 'Setup steps completed.'

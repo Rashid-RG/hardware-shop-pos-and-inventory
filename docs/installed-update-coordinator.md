@@ -111,3 +111,7 @@ The native entry now verifies or automatically prepares immutable Linux dependen
 ## Mint permanent release mapping
 
 Staged Mint releases now link configuration, uploads and backups to the registered permanent runtime after all build subprocesses exit. The common validator refuses conflicting or missing links and release review and native service use it. The fingerprint excludes verified runtime links. Existing unmapped staged releases need re-staging. Legacy data is not migrated automatically.
+
+## Fresh Windows permanent runtime registration
+
+Fresh Windows setup now creates its private permanent runtime and registers the existing physical Docker database before the completed setup checkpoint. The original installer configuration is preserved. Registration requires a verified incomplete database-ready setup attempt, no existing live listener, no business uploads/backups, and no unrelated control evidence. The desktop launcher verifies the receipt and starts from the permanent runtime even before the first managed update. Incomplete copies block startup rather than overwriting credentials. Existing Windows installations with business data are deliberately not migrated by this path; they require a separately verified offline migration, and legacy maintenance/backup command compatibility must be reviewed. These changes are not Windows acceptance-tested.

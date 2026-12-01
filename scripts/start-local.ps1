@@ -34,6 +34,8 @@ if (Test-Path -LiteralPath $maintenancePath) {
 # Resolve the durable selected release using the original launcher while
 # retaining the launcher mutex. An arbitrary external runtime remains blocked.
 $managedSelection=$false
+$statePath=Split-Path -Parent $controlPath
+$runtimeRegistration=Join-Path $statePath 'runtime-registration.json'
 if ($DesktopLaunch) {
   $resolver=Join-Path $scriptDir 'resolve-installed-operational-release.mjs'
   if (Test-Path -LiteralPath (Join-Path $controlPath 'installed-selected-release.json')) {
@@ -45,6 +47,12 @@ if ($DesktopLaunch) {
     Set-Location -LiteralPath $selected.project
     $env:ARS_RUNTIME_ROOT=$selected.runtime
     $managedSelection=$true
+  } elseif (Test-Path -LiteralPath $runtimeRegistration) {
+    . (Join-Path $scriptDir 'windows-fresh-permanent-runtime.ps1')
+    $env:ARS_RUNTIME_ROOT=Get-ArsRegisteredPermanentRuntime (Get-Location).Path $statePath
+    $managedSelection=$true
+  } elseif ((Test-Path -LiteralPath (Join-Path $statePath 'runtime')) -or ((Test-Path -LiteralPath $statePath) -and @(Get-ChildItem -LiteralPath $statePath -Force | Where-Object {$_.Name -like '.fresh-runtime-*'}).Count)) {
+    throw 'Unfinished permanent runtime registration. No startup authorized.'
   }
 }
 . (Join-Path $scriptDir 'windows-runtime-paths.ps1')
@@ -330,6 +338,10 @@ if ($portProcess) {
 $dbUrl = Get-DatabaseUrlFromEnvFile
 if (-not (Test-PostgresAuth $dbUrl)) {
   throw 'PostgreSQL authentication failed. Confirm DATABASE_URL credentials and Windows port (Docker Compose default: 5433).'
+}
+if ($managedSelection) {
+  # Recheck the registered physical database before launching the server.
+  & (Join-Path $scriptDir 'windows-database-binding.ps1') | Out-Null
 }
 Write-Host 'Database connection verified. Starting application...'
 Write-Host 'Open http://localhost:3000 after the server reports ready.'
