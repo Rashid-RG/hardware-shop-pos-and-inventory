@@ -151,6 +151,10 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci
         run: node --test tests/postgres-maintenance-lock.integration.mjs
+      - name: Installed update protection and durable coordinator (isolated PostgreSQL)
+        env:
+          DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci
+        run: node --test tests/postgres-installed-update.integration.mjs
   application-validation:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
