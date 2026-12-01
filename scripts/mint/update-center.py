@@ -74,6 +74,7 @@ def review_installed_interruption(project):
         if report.get("schema")!=1 or report.get("kind")!="installed-recovery-review" or report.get("recoveryAuthorized") is not False or report.get("activationAllowed") is not False or report.get("operationalReady") is not False:
             raise ValueError("Invalid recovery review.")
         descriptions={
+            "preparation-retry-review":"Retained preparation can be reviewed for a fresh protected backup. Incomplete backup evidence will be retained.",
             "preparation-interrupted":"Update preparation was interrupted before a verified switch. Retain the original release and backup evidence.",
             "protected-rollback-review":"A pre-commit release switch was interrupted. Verify process exit, backup, release identities and database protection before rollback.",
             "restart-closure-review":"A terminal journal and restart receipt are retained. Verify the exact authorized release before completing closure.",

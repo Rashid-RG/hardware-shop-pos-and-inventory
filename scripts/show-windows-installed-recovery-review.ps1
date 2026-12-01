@@ -26,6 +26,7 @@ try {
  $report=$output|ConvertFrom-Json
  if ($report.schema -ne 1 -or $report.kind -cne 'installed-recovery-review' -or $report.recoveryAuthorized -isnot [bool] -or $report.recoveryAuthorized -or $report.activationAllowed -isnot [bool] -or $report.activationAllowed -or $report.operationalReady -isnot [bool] -or $report.operationalReady) {throw 'Invalid recovery review.'}
  $text=switch -CaseSensitive ($report.state) {
+  'preparation-retry-review' {'Retained preparation can be reviewed for a fresh protected backup. Incomplete backup evidence will be retained.'}
   'preparation-interrupted' {'Update preparation was interrupted before a verified switch. Retain the original release and backup evidence.'}
   'protected-rollback-review' {'A pre-commit release switch was interrupted. Verify exact process exit, backup, release identities and database protection before rollback.'}
   'restart-closure-review' {'A terminal journal and restart receipt are retained. Verify the exact authorized release before completing closure.'}
