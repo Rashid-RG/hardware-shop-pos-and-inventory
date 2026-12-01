@@ -74,6 +74,12 @@ export async function runProtectedInstalledUpdate({client,expected,archivePath,b
     }
     requireTrue(await platform.verifyBackup(fixed,scope),'Verified recovery backup required.');
     await guard();
+    // Installed orchestration requires a compatibility rehearsal bound to
+    // the exact final backup. Keep the journal empty on rehearsal failure.
+    if(typeof platform.verifyFinalCompatibility==='function'){
+     requireTrue(await platform.verifyFinalCompatibility(fixed,scope),'Final backup compatibility rehearsal failed.');
+     await guard();
+    }
     if(prepare)await store.initialize(fixed,'PREPARE VERIFIED UPDATE JOURNAL');
     else{
      const current=assertBinding(await store.readJournal());
