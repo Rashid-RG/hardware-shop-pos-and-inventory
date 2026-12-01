@@ -9,6 +9,7 @@ import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog'
 import { billingLayoutPreference, billingShortcut } from '../utils/billingWorkspace';
 import { sanitizeImageSrc } from '../utils/sanitizeImageSrc';
 import { invoiceTotals, roundMoney } from '../utils/invoiceTotals';
+import {normalizeImmediateCheckoutPayments,planMixedCheckout,readCheckoutPaymentSummary,type ImmediateCheckoutPayment} from '../utils/mixedCheckout';
 import { planSharedUnitAddition, type SellingPriceTier } from '../utils/unitConversion';
 import React, { useState, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
@@ -230,7 +231,14 @@ export default function POSView({
   const blankCheque=():ChequeDraft=>({chequeNumber:'',issuingBank:'',drawerName:'',dueDate:'',note:'',amount:''});
   const [chequeRows,setChequeRows]=useState<ChequeDraft[]>(()=>Array.isArray(restoredDraft?.chequeRows)&&restoredDraft.chequeRows.length>0&&restoredDraft.chequeRows.length<=20?restoredDraft.chequeRows:[{...blankCheque(),...restoredDraft?.chequeDetails}]);
   const [multipleChequeAmounts,setMultipleChequeAmounts]=useState<boolean>(restoredDraft?.multipleChequeAmounts===true);
+  const [mixedSelected,setMixedSelected]=useState<boolean>(managerFinancialPosting&&restoredDraft?.mixedSelected===true);
+  const [mixedCash,setMixedCash]=useState<string>(typeof restoredDraft?.mixedCash==='string'?restoredDraft.mixedCash:'');
+  const [mixedBank,setMixedBank]=useState<string>(typeof restoredDraft?.mixedBank==='string'?restoredDraft.mixedBank:'');
+  const [mixedCashAccount,setMixedCashAccount]=useState<string>(typeof restoredDraft?.mixedCashAccount==='string'?restoredDraft.mixedCashAccount:'');
+  const [mixedBankAccount,setMixedBankAccount]=useState<string>(typeof restoredDraft?.mixedBankAccount==='string'?restoredDraft.mixedBankAccount:'');
+  const mixedCheckout=managerFinancialPosting&&paymentMethod==='Credit Account'&&mixedSelected;
   const directCheque=managerFinancialPosting&&paymentMethod==='Credit Account'&&chequeSelected;
+  const resetMixed=()=>{setMixedSelected(false);setMixedCash('');setMixedBank('');setMixedCashAccount('');setMixedBankAccount('');};
   const [creditDueDate,setCreditDueDate]=useState<string>(typeof restoredDraft?.creditDueDate==='string'?restoredDraft.creditDueDate:'');
   const [creditEvidence,setCreditEvidence]=useState<string>(typeof restoredDraft?.creditEvidence==='string'?restoredDraft.creditEvidence:'');
   const creditToday=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Colombo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
@@ -246,14 +254,14 @@ export default function POSView({
   const selectedInvoiceAccount=matchingInvoiceAccounts.find(a=>a.id===invoiceAccountId);
   useEffect(()=>{
     setInvoiceAccountId('');setInvoiceAccounts([]);setInvoiceAccountsError('');
-    if(!needsInvoiceAccount){setInvoiceAccountsLoading(false);return;}
+    if(!needsInvoiceAccount&&!mixedCheckout){setInvoiceAccountsLoading(false);return;}
     const controller=new AbortController();setInvoiceAccountsLoading(true);
     authFetch('/api/financial-accounts',{signal:controller.signal,cache:'no-store'}).then(async r=>{
       const data=await r.json();if(!r.ok||!Array.isArray(data))throw Error(data.error||'Unable to load financial accounts.');
       if(!controller.signal.aborted)setInvoiceAccounts(data);
     }).catch(e=>{if(!controller.signal.aborted)setInvoiceAccountsError(e.message);}).finally(()=>{if(!controller.signal.aborted)setInvoiceAccountsLoading(false);});
     return ()=>controller.abort();
-  },[needsInvoiceAccount,paymentMethod,authFetch]);
+  },[needsInvoiceAccount,mixedCheckout,paymentMethod,authFetch]);
   const [wholesaleMetaDraft, setWholesaleMetaDraft] = useState({
     transportCharges: '',
     deliveryCharges: '',
@@ -272,14 +280,14 @@ export default function POSView({
       if (cart.length === 0 && !requestBody) sessionStorage.removeItem(draftKey);
       else sessionStorage.setItem(draftKey, JSON.stringify({
         cart, customer: selectedCustomer, repId: selectedSalesRepId,
-        discountMode, discountInput, creditDueDate, creditEvidence, chequeSelected,chequeRows,multipleChequeAmounts, wholesaleMeta: wholesaleMetaDraft, pending, requestBody:pending?requestBody:null, printAfterSave,
+        discountMode, discountInput, creditDueDate, creditEvidence, chequeSelected,chequeRows,multipleChequeAmounts,mixedSelected,mixedCash,mixedBank,mixedCashAccount,mixedBankAccount, wholesaleMeta: wholesaleMetaDraft, pending, requestBody:pending?requestBody:null, printAfterSave,
       }));
       return true;
     } catch { return false; }
   };
   useEffect(() => {
     setDraftSaved(persistDraft());
-  }, [draftKey, cart, selectedCustomer, selectedSalesRepId, discountMode, discountInput, wholesaleMetaDraft, creditDueDate,creditEvidence,chequeSelected,chequeRows,multipleChequeAmounts,checkoutUncertain,pendingCheckoutBody,pendingPrint]);
+  }, [draftKey, cart, selectedCustomer, selectedSalesRepId, discountMode, discountInput, wholesaleMetaDraft, creditDueDate,creditEvidence,chequeSelected,chequeRows,multipleChequeAmounts,mixedSelected,mixedCash,mixedBank,mixedCashAccount,mixedBankAccount,checkoutUncertain,pendingCheckoutBody,pendingPrint]);
   const [barcodeBuffer, setBarcodeBuffer] = useState('');
   const [barcodeNotification, setBarcodeNotification] = useState<{ msg: string; type: 'ok' | 'err' } | null>(null);
   const [lastScannedItem, setLastScannedItem] = useState<{ label: string; code: string } | null>(null);
@@ -341,7 +349,7 @@ export default function POSView({
       try{if(draftKey)sessionStorage.removeItem(draftKey);}catch{notify.error('Unable to clear the saved draft.');return;}
       setCart([]);setSelectedCustomer({id:'',name:'',phone:'',email:'',address:'',loyaltyBalance:0,purchaseCount:0});
       setSelectedSalesRepId('');setBillingCustomerName('');setBillingCustomerPhone('');setBillingCustomerAddress('');
-      setDiscountMode('amount');setDiscountInput('0');setPaymentMethod('Credit Account');setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeRows([blankCheque()]);setMultipleChequeAmounts(false);setPendingPrint(true);
+      setDiscountMode('amount');setDiscountInput('0');setPaymentMethod('Credit Account');setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeRows([blankCheque()]);setMultipleChequeAmounts(false);resetMixed();setPendingPrint(true);
       setWholesaleMetaDraft({transportCharges:'',deliveryCharges:'',warrantyInformation:'',dispatchMethod:'',vehicleNumber:'',deliveryNoteNumber:'',batchNumber:'',supplierReference:'',deliveryStatus:''});
       setIsReviewOpen(false);setReceiptModel(null);setEditingDescriptionKey(null);setDescriptionDraft('');
       setDraftCustomerId('');setDraftRepId('');setCustomerSearch('');setSetupDialog('customer');
@@ -812,19 +820,34 @@ export default function POSView({
   const { tax, total } = invoiceTotals(subtotal, taxConfig.taxRate, cashDiscount);
   const chequeAllocations=chequeRows.map(({amount,...details})=>({...details,amount:multipleChequeAmounts?Number(amount):total}));
   const chequePendingCents=chequeAllocations.reduce((sum,row)=>sum+Math.round(row.amount*100),0);
-  const chequeCreditRemainder=(Math.round(total*100)-chequePendingCents)/100;
+  const immediateCandidates=[{method:'Cash' as const,accountId:mixedCashAccount,amount:Number(mixedCash||0)},{method:'Bank Transfer' as const,accountId:mixedBankAccount,amount:Number(mixedBank||0)}];
+  let immediateAllocations:ImmediateCheckoutPayment[]=[];
+  let mixedPlan:ReturnType<typeof planMixedCheckout>|undefined;
+  let mixedError='';
+  const immediatePreview=immediateCandidates.reduce((n,row)=>n+(Number.isFinite(row.amount)?Math.round(row.amount*100):0),0)/100;
+  if(mixedCheckout){
+    try{
+      if(immediateCandidates.some(row=>!Number.isFinite(row.amount)||row.amount<0))throw Error('Enter nonnegative cash and bank amounts.');
+      immediateAllocations=normalizeImmediateCheckoutPayments(immediateCandidates.filter(row=>row.amount>0));
+      if(invoiceAccountsLoading||immediateAllocations.some(row=>!invoiceAccounts.some(a=>a.active&&a.id===row.accountId&&a.kind===(row.method==='Cash'?'Office Cash':'Bank'))))throw Error('Select active receiving accounts for each amount.');
+      mixedPlan=planMixedCheckout(total,immediateAllocations,directCheque?chequeAllocations:[]);
+    }catch(error){mixedError=error instanceof Error?error.message:'Invalid mixed payment.';}
+  }
+  const newOutstanding=mixedCheckout?(mixedPlan?mixedPlan.outstandingCents/100:Math.max(0,roundMoney(total-immediatePreview))):total;
+  const chequeCreditRemainder=roundMoney(newOutstanding-chequePendingCents/100);
+  const invalidMixed=mixedCheckout&&(!mixedPlan||!!mixedError);
   const chequeKeys=chequeRows.map(row=>JSON.stringify([row.issuingBank.trim().toLowerCase(),row.chequeNumber.trim().toLowerCase()]));
   const invalidCheque=directCheque&&(chequeRows.length===0||(!multipleChequeAmounts&&chequeRows.length!==1)||chequeAllocations.some(row=>!row.chequeNumber.trim()||!row.issuingBank.trim()||!row.drawerName.trim()||!row.dueDate||row.dueDate<creditToday||!Number.isFinite(row.amount)||row.amount<=0||Math.abs(row.amount*100-Math.round(row.amount*100))>0.001)||new Set(chequeKeys).size!==chequeKeys.length||chequeCreditRemainder<0);
 
   const creditLimit = Number(selectedCustomer.creditLimit || 0);
   const currentCreditBalance = Number(selectedCustomer.creditBalance || 0);
-  const projectedCreditBalance = currentCreditBalance + total;
+  const projectedCreditBalance = roundMoney(currentCreditBalance + newOutstanding);
   const creditExceeded = paymentMethod === 'Credit Account' && projectedCreditBalance > creditLimit;
   const creditAccountAllowed = selectedCustomer.id !== 'cust-walkin' && creditLimit > 0 && !creditExceeded;
 
   const resolvePaymentStatus = (tx: SalesTransaction) => {
     if (tx.status === 'Refunded') return 'CANCELLED';
-    if (tx.paymentMethod === 'Credit Account') return 'CREDIT SALE';
+    if (tx.paymentMethod === 'Credit Account') return tx.paymentStatus==='PAID'||tx.paymentStatus==='PARTIALLY PAID'?tx.paymentStatus:'CREDIT SALE';
     const paidAmount = Number(tx.cashReceived ?? tx.total);
     if (paidAmount <= 0) return 'UNPAID';
     if (paidAmount < Number(tx.total || 0)) return 'PARTIALLY PAID';
@@ -835,11 +858,12 @@ export default function POSView({
   const receiptOutstandingBalance = Number(receiptCustomerRecord?.creditBalance || 0);
   const receiptCreditLimit = Number(receiptCustomerRecord?.creditLimit || 0);
   const receiptAvailableCredit = Math.max(0, receiptCreditLimit - receiptOutstandingBalance);
+  const receiptPaymentArrangement=receiptModel?readCheckoutPaymentSummary(receiptModel.wholesaleMeta?.checkoutPaymentSummary,receiptModel.total):undefined;
   const receiptCurrentPayment = receiptModel
-    ? (receiptModel.paymentMethod === 'Credit Account' ? 0 : Number(receiptModel.cashReceived ?? receiptModel.total))
+    ? (receiptPaymentArrangement?receiptPaymentArrangement.cash+receiptPaymentArrangement.bankTransfer:receiptModel.paymentMethod === 'Credit Account' ? 0 : Number(receiptModel.cashReceived ?? receiptModel.total))
     : 0;
   const receiptRemainingBalance = receiptModel
-    ? Math.max(0, receiptOutstandingBalance + Number(receiptModel.total || 0) - receiptCurrentPayment)
+    ? (receiptPaymentArrangement?receiptPaymentArrangement.outstandingAtIssue:Math.max(0, receiptOutstandingBalance + Number(receiptModel.total || 0) - receiptCurrentPayment))
     : 0;
   const receiptPaymentStatus = receiptModel ? resolvePaymentStatus(receiptModel) : 'PAID';
   const receiptPaymentStatusClass = receiptPaymentStatus === 'PAID'
@@ -1334,8 +1358,10 @@ export default function POSView({
     }
     if (paymentMethod === 'Credit Account' && !creditAccountAllowed) { notify.warning('Customer credit limit must cover this invoice.'); return; }
     if(invalidCreditTerms){notify.warning('Enter a valid agreed due date and payment agreement reference, or leave both blank.');return;}
+    if(invalidMixed){notify.warning(mixedError||'Check mixed payment amounts and receiving accounts.');return;}
     if(directCheque&&(invalidCheque||total<=0)){notify.warning('Enter valid cheque details for the positive invoice total.');return;}
-    if(directCheque&&!await confirmation.ask({title:'Register pending cheques and invoice',message:'Pending cheques are not cleared funds. All cheques and the invoice are recorded together; the full invoice remains outstanding until payments clear.',confirmLabel:printAfterSave?'Save & print':'Save invoice',facts:[{label:'Number of cheques',value:String(chequeRows.length)},{label:'Pending cheque total',value:formatMoney(chequePendingCents/100)},{label:'Other credit',value:formatMoney(chequeCreditRemainder)},{label:'Total outstanding',value:formatMoney(total)}]}))return;
+    if(mixedCheckout&&mixedPlan&&!await confirmation.ask({title:'Confirm mixed-payment invoice',message:'Confirm that the listed cash and bank funds have actually been received. Pending cheques remain outstanding until cleared. Invoice, receipts and cheques will be saved together.',confirmLabel:printAfterSave?'Save & print':'Save invoice',facts:[...immediateAllocations.map(row=>({label:row.method+' · '+(invoiceAccounts.find(a=>a.id===row.accountId)?.name||''),value:formatMoney(row.amount)})),{label:'Pending cheques',value:formatMoney(mixedPlan.pendingCents/100)},{label:'Other credit',value:formatMoney(mixedPlan.otherCreditCents/100)},{label:'Outstanding at issue',value:formatMoney(mixedPlan.outstandingCents/100)}]}))return;
+    if(directCheque&&!mixedCheckout&&!await confirmation.ask({title:'Register pending cheques and invoice',message:'Pending cheques are not cleared funds. All cheques and the invoice are recorded together; the full invoice remains outstanding until payments clear.',confirmLabel:printAfterSave?'Save & print':'Save invoice',facts:[{label:'Number of cheques',value:String(chequeRows.length)},{label:'Pending cheque total',value:formatMoney(chequePendingCents/100)},{label:'Other credit',value:formatMoney(chequeCreditRemainder)},{label:'Total outstanding',value:formatMoney(total)}]}))return;
     if(needsInvoiceAccount&&(!selectedInvoiceAccount||invoiceAccountsLoading||total<=0)){notify.warning('Select an active receiving account for the paid invoice.');return;}
     if (paymentMethod !== 'Credit Account' && !await confirmation.ask({title:'Confirm payment received',message:'Confirm that full payment has already been received. Otherwise choose Pay later.',confirmLabel:printAfterSave?'Confirm & print':'Confirm & save',facts:[{label:'Amount received',value:formatMoney(total)},{label:'Payment method',value:paymentMethod},...(selectedInvoiceAccount?[{label:'Receiving account',value:selectedInvoiceAccount.name}]:[])]})) return;
     const requestBody=JSON.stringify({requestId:crypto.randomUUID(),
@@ -1347,6 +1373,8 @@ export default function POSView({
           salesRepId: selectedSalesRepId,
           paymentMethod: paymentMethod,
           checkoutCheques:directCheque?chequeAllocations:undefined,
+          immediatePayments:mixedCheckout?immediateAllocations:undefined,
+          immediatePaymentConfirmed:mixedCheckout?true:undefined,
           destinationAccountId:needsInvoiceAccount?selectedInvoiceAccount?.id:undefined,
           creditTerms:activeCreditTerms&&creditDueDate?{dueDate:creditDueDate,evidence:creditEvidence.trim()}:undefined,
           paymentStatus: paymentMethod === 'Credit Account'
@@ -1447,7 +1475,7 @@ export default function POSView({
         setCart([]);
         setDiscountMode('amount');
         setDiscountInput('0');
-        setPaymentMethod('Credit Account');setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeRows([blankCheque()]);setMultipleChequeAmounts(false);
+        setPaymentMethod('Credit Account');setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeRows([blankCheque()]);setMultipleChequeAmounts(false);resetMixed();
         onRefreshDb(); // Reload stock amounts parent state
       } else {
         // Keep the exact request until confirmed or manually reconciled; a retry must never create a new ID.
@@ -2090,7 +2118,7 @@ export default function POSView({
                   if(setupDialog === 'customer'){
                     const buyer=customers.find(c=>c.id===draftCustomerId && c.shopId===taxConfig.activeShopId && c.id!=='cust-walkin');
                     if(!buyer)return;
-                    if(buyer.id!==selectedCustomer.id){setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeRows([blankCheque()]);setMultipleChequeAmounts(false);}
+                    if(buyer.id!==selectedCustomer.id){setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeRows([blankCheque()]);setMultipleChequeAmounts(false);resetMixed();}
                     setSelectedCustomer(buyer);
                   } else {
                     if(!activeSalesReps.some(rep=>rep.id===draftRepId))return;
@@ -2227,18 +2255,20 @@ export default function POSView({
               { id: 'Credit Card', label: 'Card', icon: CreditCard },
               { id: 'QR Code', label: 'QR Pay', icon: QrCode },
               { id: 'Bank Transfer', label: 'Bank transfer', icon: DollarSign },
-              ...(managerFinancialPosting?[{id:'Cheque',label:'Cheque',icon:BookUser}]:[]),
-            ].filter(pm=>!managerFinancialPosting||['Credit Account','Cash','Bank Transfer','Cheque'].includes(pm.id)).map((pm) => {
+              ...(managerFinancialPosting?[{id:'Cheque',label:'Cheque',icon:BookUser},{id:'Mixed',label:'Mixed payment',icon:DollarSign}]:[]),
+            ].filter(pm=>!managerFinancialPosting||['Credit Account','Cash','Bank Transfer','Cheque','Mixed'].includes(pm.id)).map((pm) => {
               const Icon = pm.icon;
-              const isSel = pm.id==='Cheque'?directCheque:paymentMethod===pm.id&&!directCheque;
+              const isSel = pm.id==='Mixed'?mixedCheckout:pm.id==='Cheque'?directCheque&&!mixedCheckout:paymentMethod===pm.id&&!directCheque&&!mixedCheckout;
               return (
                 <button
                   key={pm.id}
                   id={`paymethod-${pm.id.replace(/\s+/g, '-').toLowerCase()}`}
                   disabled={isSubmitting||checkoutUncertain}
                   onClick={() => {
+                    setMixedSelected(pm.id==='Mixed');
                     setChequeSelected(pm.id==='Cheque');
-                    setPaymentMethod(pm.id==='Cheque'?'Credit Account':pm.id as any);
+                    if(pm.id==='Mixed'){setMultipleChequeAmounts(true);setChequeRows([blankCheque()]);}
+                    setPaymentMethod(pm.id==='Cheque'||pm.id==='Mixed'?'Credit Account':pm.id as any);
 
                   }}
                   className={`py-1.5 rounded-lg text-xs font-sans font-medium flex items-center justify-center gap-1 border transition-all ${
@@ -2255,9 +2285,17 @@ export default function POSView({
           </div>
 
 
+          {mixedCheckout&&<fieldset disabled={isSubmitting||checkoutUncertain} className="rounded-xl border border-slate-200 bg-white p-3 space-y-2 text-xs"><legend className="font-semibold px-1">Confirmed immediate payments</legend>
+            <div className="grid grid-cols-2 gap-2"><label>Cash received (LKR)<input type="number" min="0" step="0.01" value={mixedCash} onChange={e=>setMixedCash(e.target.value)} className="w-full rounded border p-2"/></label><label>Bank transfer (LKR)<input type="number" min="0" step="0.01" value={mixedBank} onChange={e=>setMixedBank(e.target.value)} className="w-full rounded border p-2"/></label></div>
+            {Number(mixedCash)>0&&<label className="block">Cash receiving account *<select value={mixedCashAccount} onChange={e=>setMixedCashAccount(e.target.value)} className="w-full rounded border p-2"><option value="">Select cash account</option>{invoiceAccounts.filter(a=>a.active&&a.kind==='Office Cash').map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label>}
+            {Number(mixedBank)>0&&<label className="block">Bank receiving account *<select value={mixedBankAccount} onChange={e=>setMixedBankAccount(e.target.value)} className="w-full rounded border p-2"><option value="">Select bank account</option>{invoiceAccounts.filter(a=>a.active&&a.kind==='Bank').map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label>}
+            {invoiceAccountsLoading&&<p>Loading receiving accounts…</p>}{invoiceAccountsError&&<p role="alert" className="text-rose-700">{invoiceAccountsError}</p>}
+            <label className="flex items-center gap-2"><input type="checkbox" checked={chequeSelected} onChange={e=>{setChequeSelected(e.target.checked);setMultipleChequeAmounts(true);}}/>Include pending cheques</label>
+            <p>Immediate funds: <strong>{formatMoney(immediatePreview)}</strong></p><p>Outstanding at issue: <strong>{formatMoney(newOutstanding)}</strong></p>{invalidMixed&&<p role="alert" className="text-rose-700">{mixedError}</p>}
+          </fieldset>}
           {directCheque&&<fieldset disabled={isSubmitting||checkoutUncertain} className="rounded-xl border border-slate-200 bg-white p-3 space-y-2 text-xs"><legend className="font-semibold px-1">Pending cheque details</legend>
           <p>No bank funds until cleared. Received date: {creditToday}</p>
-          <label className="flex items-center gap-2"><input type="checkbox" checked={multipleChequeAmounts} onChange={e=>{const enabled=e.target.checked;setMultipleChequeAmounts(enabled);if(!enabled)setChequeRows(old=>[{...old[0],amount:''}]);else setChequeRows(old=>old.map((row,i)=>({...row,amount:i===0&&!row.amount?total.toFixed(2):row.amount})));}}/>Enter individual cheque amounts / remaining credit</label>
+          <label className="flex items-center gap-2"><input type="checkbox" disabled={mixedCheckout} checked={multipleChequeAmounts} onChange={e=>{const enabled=e.target.checked;setMultipleChequeAmounts(enabled);if(!enabled)setChequeRows(old=>[{...old[0],amount:''}]);else setChequeRows(old=>old.map((row,i)=>({...row,amount:i===0&&!row.amount?total.toFixed(2):row.amount})));}}/>Enter individual cheque amounts / remaining credit</label>
           {chequeRows.map((row,index)=><section key={index} className="rounded-lg border p-2 space-y-2"><div className="flex justify-between items-center"><strong>Cheque {index+1}</strong>{chequeRows.length>1&&<button type="button" className="text-rose-700" onClick={()=>setChequeRows(old=>old.filter((_,i)=>i!==index))}>Remove</button>}</div><div className="grid grid-cols-2 gap-2">{([{key:'chequeNumber',label:'Cheque number',max:80},{key:'issuingBank',label:'Issuing bank',max:120},{key:'drawerName',label:'Drawer name',max:160}] as const).map(field=><label key={field.key} className="block font-medium">{field.label} *<input required maxLength={field.max} value={row[field.key]} onChange={e=>setChequeRows(old=>old.map((r,i)=>i===index?{...r,[field.key]:e.target.value}:r))} className="w-full rounded border p-2"/></label>)}<label>Cheque date *<input required type="date" min={creditToday} max="9999-12-31" value={row.dueDate} onChange={e=>setChequeRows(old=>old.map((r,i)=>i===index?{...r,dueDate:e.target.value}:r))} className="w-full rounded border p-2"/></label>{multipleChequeAmounts?<label>Amount (LKR) *<input type="number" min="0.01" step="0.01" required value={row.amount} onChange={e=>setChequeRows(old=>old.map((r,i)=>i===index?{...r,amount:e.target.value}:r))} className="w-full rounded border p-2"/></label>:<p>Amount: <strong>{formatMoney(total)}</strong></p>}<label>Note<input maxLength={500} value={row.note} onChange={e=>setChequeRows(old=>old.map((r,i)=>i===index?{...r,note:e.target.value}:r))} className="w-full rounded border p-2"/></label></div></section>)}
           {multipleChequeAmounts&&<button type="button" disabled={chequeRows.length>=20} className="rounded border px-3 py-2" onClick={()=>setChequeRows(old=>[...old,blankCheque()])}>+ Add cheque</button>}
           <p>Pending cheques: <strong>{formatMoney(chequePendingCents/100)}</strong></p><p>Other credit: <strong>{formatMoney(chequeCreditRemainder)}</strong></p>{invalidCheque&&<p role="alert" className="text-rose-700">Check cheque details, dates, duplicate numbers and amounts.</p>}</fieldset>}
@@ -2270,7 +2308,7 @@ export default function POSView({
                 </div>
               )}
 
-          {activeCreditTerms&&<fieldset disabled={isSubmitting||checkoutUncertain} className="rounded-xl border border-slate-200 p-3 space-y-2 text-xs"><legend className="font-semibold px-1">Agreed payment terms (optional)</legend><label className="block font-semibold" htmlFor="credit-due-date">Payment due date</label><input id="credit-due-date" type="date" min={creditToday} max="9999-12-31" value={creditDueDate} onChange={e=>{setCreditDueDate(e.target.value);if(!e.target.value)setCreditEvidence('');}} className="w-full rounded border border-slate-300 p-2"/><label className="block font-semibold" htmlFor="credit-evidence">Payment agreement reference {creditDueDate?'*':''}</label><input id="credit-evidence" value={creditEvidence} maxLength={500} disabled={!creditDueDate||isSubmitting||checkoutUncertain} onChange={e=>setCreditEvidence(e.target.value)} placeholder="Agreed with customer / order reference" className="w-full rounded border border-slate-300 p-2"/><p className="text-slate-500">Leave blank if no due date has been agreed. No money is collected now.</p>{invalidCreditTerms&&<p role="alert" className="text-rose-700">Enter a valid due date and agreement reference.</p>}</fieldset>}
+          {activeCreditTerms&&<fieldset disabled={isSubmitting||checkoutUncertain} className="rounded-xl border border-slate-200 p-3 space-y-2 text-xs"><legend className="font-semibold px-1">Agreed payment terms (optional)</legend><label className="block font-semibold" htmlFor="credit-due-date">Payment due date</label><input id="credit-due-date" type="date" min={creditToday} max="9999-12-31" value={creditDueDate} onChange={e=>{setCreditDueDate(e.target.value);if(!e.target.value)setCreditEvidence('');}} className="w-full rounded border border-slate-300 p-2"/><label className="block font-semibold" htmlFor="credit-evidence">Payment agreement reference {creditDueDate?'*':''}</label><input id="credit-evidence" value={creditEvidence} maxLength={500} disabled={!creditDueDate||isSubmitting||checkoutUncertain} onChange={e=>setCreditEvidence(e.target.value)} placeholder="Agreed with customer / order reference" className="w-full rounded border border-slate-300 p-2"/><p className="text-slate-500">Leave blank if no due date has been agreed. {mixedCheckout?'Terms apply to the remaining debt.':'No money is collected now.'}</p>{invalidCreditTerms&&<p role="alert" className="text-rose-700">Enter a valid due date and agreement reference.</p>}</fieldset>}
 
           <div className="space-y-1.5 text-xs text-slate-600 font-sans">
             <div className="flex justify-between">
@@ -2339,7 +2377,7 @@ export default function POSView({
             </div>
 
             <div className="rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-700">
-              {directCheque?<><strong>Pending cheques: {formatMoney(chequePendingCents/100)}</strong><p>Other credit: {formatMoney(chequeCreditRemainder)}</p><p className="mt-1">The invoice remains fully outstanding until payments clear. Manage deposit and clearance in Outstandings → Cheques.</p></>:paymentMethod==='Credit Account' ? <><strong>Payment due: {formatMoney(total)}</strong><p className="mt-1">Issue the invoice now and record payments later in the customer account. No cash is collected at this step.</p></> : <><strong>Paid in full: {formatMoney(total)}</strong><p className="mt-1">Select this arrangement only if the full amount has already been received.</p></>}
+              {mixedCheckout?<><strong>Actual funds received: {formatMoney(immediatePreview)}</strong><p>Pending cheques: {formatMoney(directCheque?chequePendingCents/100:0)}</p><p>Other credit: {formatMoney(directCheque?chequeCreditRemainder:newOutstanding)}</p><p>Outstanding at issue: <strong>{formatMoney(newOutstanding)}</strong></p></>:directCheque?<><strong>Pending cheques: {formatMoney(chequePendingCents/100)}</strong><p>Other credit: {formatMoney(chequeCreditRemainder)}</p><p className="mt-1">The invoice remains fully outstanding until payments clear. Manage deposit and clearance in Outstandings → Cheques.</p></>:paymentMethod==='Credit Account' ? <><strong>Payment due: {formatMoney(total)}</strong><p className="mt-1">Issue the invoice now and record payments later in the customer account. No cash is collected at this step.</p></> : <><strong>Paid in full: {formatMoney(total)}</strong><p className="mt-1">Select this arrangement only if the full amount has already been received.</p></>}
             </div>
           </div>
 
@@ -2351,12 +2389,12 @@ export default function POSView({
                         {/* Checkout Submit Trigger */}
           <div className="flex flex-wrap items-center gap-2">
           <button type="button" id="pos-save-only-trigger"
-            disabled={cart.length === 0 || isSubmitting || checkoutUncertain || !!currentStockIssue || invalidCreditTerms || invalidCheque || (directCheque&&total<=0) || (paymentMethod === 'Credit Account' && !creditAccountAllowed) || (needsInvoiceAccount&&(!selectedInvoiceAccount||invoiceAccountsLoading||total<=0))}
+            disabled={cart.length === 0 || isSubmitting || checkoutUncertain || !!currentStockIssue || invalidCreditTerms || invalidCheque || invalidMixed || (directCheque&&total<=0) || (paymentMethod === 'Credit Account' && !creditAccountAllowed) || (needsInvoiceAccount&&(!selectedInvoiceAccount||invoiceAccountsLoading||total<=0))}
             onClick={()=>void handleCheckout(false)}
             className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-900 disabled:opacity-40">Save invoice</button>
           <button
             id="pos-pay-trigger" type="button"
-            disabled={cart.length === 0 || isSubmitting || checkoutUncertain || !!currentStockIssue || invalidCreditTerms || invalidCheque || (directCheque&&total<=0) || (paymentMethod === 'Credit Account' && !creditAccountAllowed) || (needsInvoiceAccount&&(!selectedInvoiceAccount||invoiceAccountsLoading||total<=0))}
+            disabled={cart.length === 0 || isSubmitting || checkoutUncertain || !!currentStockIssue || invalidCreditTerms || invalidCheque || invalidMixed || (directCheque&&total<=0) || (paymentMethod === 'Credit Account' && !creditAccountAllowed) || (needsInvoiceAccount&&(!selectedInvoiceAccount||invoiceAccountsLoading||total<=0))}
             onClick={()=>void handleCheckout(true)}
             className={`w-full sm:w-auto px-5 py-2.5 rounded-lg text-sm font-sans font-bold transition flex items-center justify-center gap-2 shadow-sm ${
               cart.length === 0 || isSubmitting || checkoutUncertain || (paymentMethod === 'Credit Account' && !creditAccountAllowed)
@@ -2452,8 +2490,9 @@ export default function POSView({
                           <p className="flex justify-between"><span>Current Invoice Amount</span><strong>{formatMoney(receiptModel.total)}</strong></p>
                           <p className="flex justify-between"><span>Available Credit Limit</span><strong>{formatMoney(receiptAvailableCredit)}</strong></p>
                           <p className="flex justify-between"><span>Credit Limit</span><strong>{formatMoney(receiptCreditLimit)}</strong></p>
-                          <p className="flex justify-between"><span>Current Payment</span><strong>{formatMoney(receiptCurrentPayment)}</strong></p>
-                          <p className="flex justify-between"><span>Remaining Balance</span><strong>{formatMoney(receiptRemainingBalance)}</strong></p>
+                          <p className="flex justify-between"><span>{receiptPaymentArrangement?'Received at issue':'Current Payment'}</span><strong>{formatMoney(receiptCurrentPayment)}</strong></p>
+                          {receiptPaymentArrangement&&<><p className="flex justify-between"><span>Cash at issue</span><strong>{formatMoney(receiptPaymentArrangement.cash)}</strong></p><p className="flex justify-between"><span>Bank at issue</span><strong>{formatMoney(receiptPaymentArrangement.bankTransfer)}</strong></p><p className="flex justify-between"><span>Pending cheques at issue</span><strong>{formatMoney(receiptPaymentArrangement.pendingCheques)}</strong></p><p className="flex justify-between"><span>Other credit at issue</span><strong>{formatMoney(receiptPaymentArrangement.otherCredit)}</strong></p></>}
+                          <p className="flex justify-between"><span>{receiptPaymentArrangement?'Invoice balance at issue':'Remaining Balance'}</span><strong>{formatMoney(receiptRemainingBalance)}</strong></p>
                         </div>
                         <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-[11px]">
                           <p className="font-semibold uppercase tracking-wide text-slate-700 mb-1">Business Information</p>

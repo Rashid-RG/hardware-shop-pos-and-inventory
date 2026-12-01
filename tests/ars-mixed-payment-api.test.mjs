@@ -18,3 +18,15 @@ test('API verifies protected mixed payment and persists only server-derived orig
  assert.match(db,/savedWholesaleMeta=\{\.\.\.tx.wholesaleMeta,checkoutPaymentSummary:checkoutPaymentSummary/);
  assert.match(db,/if\(mixedPlan\)tx.paymentStatus='PARTIALLY PAID'/);
 });
+
+test('mixed billing confirms immediate funds, shows issue balances, and preserves ordinary invoices',()=>{
+ const ui=read('src/components/POSView.tsx'),pdf=read('src/utils/arsInvoicePdf.ts');
+ assert.match(ui,/immediatePaymentConfirmed:mixedCheckout\?true:undefined/);
+ assert.match(ui,/const invalidMixed=mixedCheckout/);
+ assert.match(ui,/Confirm mixed-payment invoice/);
+ assert.match(ui,/Mixed payment/);
+ assert.match(ui,/Invoice balance at issue/);
+ assert.match(pdf,/readCheckoutPaymentSummary\(tx.wholesaleMeta\?\.checkoutPaymentSummary,tx.total\)/);
+ assert.match(pdf,/paymentArrangement\?5/);
+ for(const label of ['Cash at Issue','Bank at Issue','Pending Cheques','Other Credit','Due at Issue'])assert.ok(pdf.includes(label));
+});

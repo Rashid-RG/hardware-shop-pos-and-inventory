@@ -3,6 +3,7 @@ import {rsNextwardLogoBuffer,rsNextwardPrintWidth} from './rsNextwardPrintLogo.t
 import { arsPrintLogoPath, isArsPrintBrand, arsDisplayName } from './arsPrintLogo.ts';
 import PDFDocument from 'pdfkit';
 import { invoiceFooter } from './invoiceFooter.ts';
+import {readCheckoutPaymentSummary} from './mixedCheckout.ts';
 import type { SalesTransaction, InvoiceCompanyMeta } from '../types';
 
 type InvoiceMeta = {
@@ -90,7 +91,8 @@ export const renderArsInvoicePdf = async (
   const footerY = continuous ? pageHeight - mm(31) : 768;
   const showDiscount = Number(tx.discountAmount || 0) !== 0;
   const showTax = Number(tx.tax || 0) !== 0;
-  const summaryBoxHeight = Math.max(70, 8 + 22 + 16 * (1 + Number(showDiscount) + Number(showTax) + (tx.paymentMethod === 'Cash' ? 0 : 2)));
+  const paymentArrangement=readCheckoutPaymentSummary(tx.wholesaleMeta?.checkoutPaymentSummary,tx.total);
+  const summaryBoxHeight = Math.max(70, 8 + 22 + 16 * (1 + Number(showDiscount) + Number(showTax) + (paymentArrangement?5:tx.paymentMethod === 'Cash' ? 0 : 2)));
   // Reserve the final-page signature area and handwriting space above it.
   const signatureY = footerY - 44;
   const summaryHeight = 9 + summaryBoxHeight + 72;
@@ -209,7 +211,9 @@ export const renderArsInvoicePdf = async (
     ...(showDiscount ? [[discountLabel, formatMoney(tx.discountAmount || 0)]] : []),
     ...(showTax ? [['Tax (' + taxRate.toLocaleString('en-US', {minimumFractionDigits:1}) + '%)', formatMoney(tx.tax || 0)]] : []),
     ['Total', formatMoney(tx.total)],
-    ...(tx.paymentMethod === 'Cash'
+    ...(paymentArrangement?[
+      ['Cash at Issue',formatMoney(paymentArrangement.cash)],['Bank at Issue',formatMoney(paymentArrangement.bankTransfer)],['Pending Cheques',formatMoney(paymentArrangement.pendingCheques)],['Other Credit',formatMoney(paymentArrangement.otherCredit)],['Due at Issue',formatMoney(paymentArrangement.outstandingAtIssue)]
+    ]:tx.paymentMethod === 'Cash'
       ? []
       : [['Amount Paid', knownPaid == null ? 'Not recorded' : formatMoney(knownPaid)], ['Balance Due', knownPaid == null ? 'Not recorded' : formatMoney(Math.max(0, tx.total - knownPaid))]]),
   ];
@@ -217,7 +221,7 @@ export const renderArsInvoicePdf = async (
   let summaryY = top + 4;
   summary.forEach(([name, amount]) => {
     const isTotal = name === 'Total';
-    const emphasized = isTotal || name === 'Amount Paid' || name === 'Balance Due';
+    const emphasized = isTotal || name === 'Amount Paid' || name === 'Balance Due' || name === 'Due at Issue';
     const rowHeight = isTotal ? 22 : 16;
     if (isTotal) {
       line(304, summaryY, 569, summaryY);
