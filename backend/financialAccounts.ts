@@ -1,3 +1,4 @@
+import {assertNoPriorPartialSalesReturn} from './salesReturnProtection';
 import { postFinancialJournal } from './financialJournalPosting';
 import { initLandedCostTables } from './landedCost';
 import { initImportExpenseReconciliation } from './importExpenseReconciliation';
@@ -390,6 +391,8 @@ export async function registerCustomerChequeInTransaction(client:PoolClient,inpu
     if(invoiceId){
       const invoice=await client.query("SELECT total FROM sales_transactions WHERE id=$1 AND shop_id=$2 AND customer_id=$3 AND payment_method='Credit Account' AND status='Completed' FOR UPDATE",[invoiceId,shopId,customerId]);
       if(!invoice.rowCount)throw Error('Select a valid customer credit invoice.');
+      // Existing cheque allocation uses original totals, not partial-return reductions.
+      await assertNoPriorPartialSalesReturn(client,shopId,invoiceId);
       const paid=await client.query('SELECT COALESCE(SUM(amount),0) AS paid FROM customer_credit_payments WHERE shop_id=$1 AND invoice_id=$2',[shopId,invoiceId]);
       if(Math.round(amount*100)>Math.round(Number(invoice.rows[0].total)*100)-Math.round(Number(paid.rows[0].paid)*100))throw Error('Cheque exceeds invoice outstanding balance.');
     }

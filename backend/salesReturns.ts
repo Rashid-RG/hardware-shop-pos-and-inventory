@@ -6,6 +6,7 @@ import {allocateOriginalInvoiceLines} from './salesReturnAllocation';
 import {allocateSalesReturn,buildSalesReturnJournal} from './salesReturnJournal';
 import {restorePartialSaleStock} from './salesReturnStock';
 import {postJournal} from './ledgerPosting';
+import {assertNoPendingCustomerChequesForPartialReturn} from './salesReturnProtection';
 
 type Input={shopId:string;id:string;invoiceId:string;date:string;actor:string;reason:string;evidence:string;items:{lineIndex:number;baseQuantity:number}[]};
 export async function recordPartialSalesReturn(db:Pool,i:Input){
@@ -25,6 +26,9 @@ export async function recordPartialSalesReturn(db:Pool,i:Input){
  const cut=(await c.query('SELECT posting_enabled,cutover_date::text AS day FROM ars_gl_cutover WHERE shop_id=$1 FOR SHARE',[i.shopId])).rows[0];
  if(!cut?.posting_enabled||i.date<cut.day)throw Error('Active accounting required for sales returns.');
  const original=await reconcileReturnReceivable(c,i.shopId,i.invoiceId,i.date);
+ // Reconciliation holds both the invoice and customer locks. Do not reduce
+ // balances reserved by uncleared cheques until return-aware allocation is integrated.
+ await assertNoPendingCustomerChequesForPartialReturn(c,i.shopId,original.customerId);
  const allocations=allocateOriginalInvoiceLines({subtotal:String(original.invoice.subtotal),discountAmount:String(original.invoice.discount_amount),tax:original.invoice.tax_text,total:original.invoice.total_text,lines:original.items.map(x=>({quantity:Number(x.quantity),sellingPrice:String(x.selling_price),discountPercent:String(x.discount),discountAmount:String(x.discount_amount),costPerSellingUnit:x.cost_text}))});
  const previous=(await c.query('SELECT l.invoice_line_index,sum(l.returned_base_quantity)::text AS qty FROM ars_gl_sales_return_lines l JOIN ars_gl_sales_returns h ON h.shop_id=l.shop_id AND h.id=l.return_id WHERE h.shop_id=$1 AND h.invoice_id=$2 GROUP BY l.invoice_line_index',[i.shopId,i.invoiceId])).rows;
  let revenue=0n,tax=0n,cost=0n;

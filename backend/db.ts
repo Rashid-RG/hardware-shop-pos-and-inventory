@@ -1,4 +1,5 @@
 import {postPurchaseReceipt,postSaleRefund} from './purchaseJournal';
+import {assertNoPriorPartialSalesReturn} from './salesReturnProtection';
 import { postFinancialJournal } from './financialJournalPosting';
 import { Pool, PoolClient, types } from 'pg';
 import { purchaseVariant } from './purchaseVariant';
@@ -2082,6 +2083,9 @@ export const refundTransaction = async (txId: string, shopId: string, reason: st
     if (!txRes.rowCount) throw new Error('Transaction not found in this shop.');
     const tx = txRes.rows[0];
     if (tx.status === 'Refunded') throw new Error('Transaction has already been refunded.');
+    // The full-refund path restores all original stock and reverses the entire journal.
+    // Never run it after a partial return has already restored some of that stock.
+    await assertNoPriorPartialSalesReturn(client,shopId,txId);
 
     const itemsRes = await client.query(
       'SELECT * FROM sales_transaction_items WHERE transaction_id = $1 ORDER BY id',
