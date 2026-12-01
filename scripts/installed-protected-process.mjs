@@ -39,7 +39,13 @@ function inbox(child,signal){
  child.once('error',fail);
  child.once('disconnect',()=>fail(Error('Protected process disconnected.')));
  const exited=new Promise(resolve=>child.once('exit',(code,signal)=>{exit={code,signal};fail(Error('Protected process exited.'));resolve(exit);}));
- const aborted=()=>fail(Error('Protected process protection cancelled.'));
+ const aborted=()=>{
+  fail(Error('Protected process protection cancelled.'));
+  // The exact private child must not continue after loss of the parent gate.
+  // The receiver also watches the real gate; disconnect is not used as
+  // termination proof. A later recovery must verify actual child exit.
+  try{if(child.connected)child.disconnect();}catch{}
+ };
  signal.addEventListener('abort',aborted,{once:true});
  if(signal.aborted)aborted();
  return {

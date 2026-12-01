@@ -2,13 +2,14 @@
 // Never grants startup authority. Caller must retain platform mutex and durable
 // maintenance evidence; only an authenticated process adapter may use transfer.
 import {acquireHandoffGate,acquireMaintenanceTransactionFence,assertMaintenanceOwner,assertGateOwner,GateOwnershipError,HANDOFF_CLASS,HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID} from './database-handoff-gate.mjs';
+import {startProtectionHeartbeat} from './protection-heartbeat.mjs';
 const lockIds=[WRITER_ID,TRANSACTION_FENCE_ID];
 const supported=['hardware_pos','hardware_pos_ars','hardware_pos_ci'];
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 export async function withInstalledUpdateProtection(client,expected,{assertMaintenanceHold,authenticateChild,verifyChildStopped,work}){
  if(!supported.includes(expected?.database)||typeof expected.databaseOid!=='string'||!/^\d{1,10}$/.test(expected.databaseOid)||typeof expected.systemIdentifier!=='string'||!/^\d{1,20}$/.test(expected.systemIdentifier)||typeof client?.connect!=='function'||typeof client?.end!=='function'||typeof client?.release==='function'||![assertMaintenanceHold,authenticateChild,verifyChildStopped,work].every(f=>typeof f==='function'))throw Error('Dedicated update protection and bound maintenance evidence required.');
  const abort=new AbortController();
- let owner,active=false,phase='initial',child,transferring=false,checking=false;
+ let owner,active=false,phase='initial',child,transferring=false,checking=false,heartbeat;
  const lose=()=>{abort.abort();};
  client.on('error',lose);client.on('end',lose);
  const ensure=()=>{if(!active||abort.signal.aborted)throw Error('Update protection lost.');};
@@ -64,6 +65,10 @@ export async function withInstalledUpdateProtection(client,expected,{assertMaint
   owner=await assertMaintenanceOwner(client);
   if(owner.database!==expected.database||owner.databaseOid!==expected.databaseOid)throw Error('Update database binding mismatch.');
   active=true;phase='coordinator';await verify();
+  // The gate is required in every phase, including writer transfer. Do not
+  // use the non-reentrant stage verifier here: it would race legitimate
+  // ownership transitions. PostgreSQL serializes queries on this session.
+  heartbeat=startProtectionHeartbeat({observe:async()=>{await gate();return true;},onLoss:lose});
   const scope=Object.freeze({
    signal:abort.signal,owner,assertActive:verify,
    async transferToChild(binding,accept){
@@ -174,7 +179,7 @@ export async function withInstalledUpdateProtection(client,expected,{assertMaint
   if(phase!=='coordinator')throw Error('Protected child still owns the writer; operational commit unavailable.');
   return result;
  }finally{
-  active=false;lose();
+  heartbeat?.stop();active=false;lose();
   try{await client.end();}finally{client.off('error',lose);client.off('end',lose);}
  }
 }
