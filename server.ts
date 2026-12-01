@@ -11,6 +11,7 @@ import {readOverdueCreditPolicy,setOverdueCreditPolicy} from './backend/receivab
 import { homedir } from 'node:os';
 import {createDesktopDownload} from './scripts/desktop-update-download.mjs';
 import {resolveBackupRclone} from './scripts/backup-rclone.mjs';
+import {freshDriveSetupStatus,configureFreshDrive} from './scripts/drive-setup.mjs';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
 import buildPackage from './package.json';
 import { installTransactionFence } from './backend/transactionFence';
@@ -4073,6 +4074,29 @@ async function dailyInstalledCloudBackup(){
  try{await installedCloudRun();}catch(e){console.error('Installed cloud backup failed; retained archive or recovery evidence available.',e);}
  finally{manualBackupRunning=false;}
 }
+// Fresh connection only: local operator, verified installed host, no replacement.
+function cloudWizardAvailable(req:Request){
+ return ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&installedBackupMode()&&process.platform==='win32'&&databaseWriteHealthy&&!shutdownRequested&&!interruptedWriteRequiresReview;
+}
+app.get('/api/backup/cloud-setup',requireRole(['Super Admin']),async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ if(!cloudWizardAvailable(req))return res.json({available:false,message:'Connect Google Drive on the installed Windows database computer.'});
+ try{return res.json(await freshDriveSetupStatus(process.cwd(),backupRoot));}
+ catch{return res.json({available:false,message:'Backup utility or configuration requires support review.'});}
+});
+app.post('/api/backup/cloud-setup',requireRole(['Super Admin']),async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ if(!cloudWizardAvailable(req))return res.status(403).json({error:'Local verified Windows installation required.'});
+ if(manualBackupRunning)return res.status(409).json({error:'Another backup operation is running.'});
+ if(req.body?.confirmation!=='SAVED RECOVERY KEYS'||typeof req.body?.password!=='string'||typeof req.body?.salt!=='string'||! /^[a-f0-9]{64}$/.test(req.body.password)||! /^[a-f0-9]{64}$/.test(req.body.salt)||req.body.password===req.body.salt)return res.status(400).json({error:'Save both generated recovery keys before connecting.'});
+ manualBackupRunning=true;
+ try{
+  if(await readInstalledCloudSchedule())return res.status(409).json({error:'Existing schedule requires review before a fresh connection.'});
+  await configureFreshDrive({project:process.cwd(),backupRoot,password:req.body.password,salt:req.body.salt,stillAllowed:()=>cloudWizardAvailable(req)});
+  return res.json({success:true});
+ }catch{return res.status(409).json({error:'Connection not completed. Check the Google browser authorization, existing backup folder or configuration. No existing settings were overwritten.'});}
+ finally{manualBackupRunning=false;}
+});
 app.get('/api/backup/cloud-readiness', requireRole(['Super Admin']), async (_req, res) => {
   res.set('Cache-Control', 'no-store');
   if (!manualBackupAvailable()) return res.json({ ready: false, installed: null, configured: false, checked:false, scheduleAvailable:false });
