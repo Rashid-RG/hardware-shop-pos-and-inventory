@@ -107,3 +107,7 @@ The internal entry composes lifecycle, registered database configuration, signed
 ## Windows dependency-image preparation
 
 The native entry now verifies or automatically prepares immutable Linux dependency images for the exact previous and candidate release before creating the maintenance hold. It uses the existing local Node 22 and PostgreSQL images, a disposable package-only container, no live mounts, disabled npm lifecycle scripts, exact copied package hashes and an offline dependency probe. Each image is retained with a release-bound receipt. Read-only review does not create missing images; missing local base images, unavailable npm dependencies, changed receipts, or failed probes block the update before billing stops. This is not a trusted publisher signature on a locally built image. Docker and installed Windows acceptance have not been executed. Permanent runtime mapping remains outstanding.
+
+## Mint permanent release mapping
+
+Staged Mint releases now link configuration, uploads and backups to the registered permanent runtime after all build subprocesses exit. The common validator refuses conflicting or missing links and release review and native service use it. The fingerprint excludes verified runtime links. Existing unmapped staged releases need re-staging. Legacy data is not migrated automatically.

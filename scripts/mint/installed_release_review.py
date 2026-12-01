@@ -7,7 +7,7 @@ import re
 import stat
 from signed_release_source import verify_publisher_source
 from release_fingerprint import fingerprint
-from installation_identity import observe
+from installed_runtime_mapping import verify_links
 
 HEX=re.compile(r"[a-f0-9]{64}")
 def read_record(p):
@@ -33,6 +33,7 @@ def review(state,project,role,version):
     if read_record(project/"package.json").get("version")!=version:
         raise ValueError("Release version mismatch.")
     runtime=state/"runtime"
+    verify_links(project,runtime)
     server=sha(project/"dist/server.cjs")
     sha(project/"dist/index.html")
     if role=="candidate" or project==state/"staged-releases"/version:

@@ -18,6 +18,7 @@ from maintenance_backup import stopped, check_database_clients
 from resume_maintenance import active_process, wait_for_current_release
 from startup_guard import startup_allowed, migration_mapping_valid
 from switch_journal import sync_dir
+from installed_runtime_mapping import verify_links
 
 STATE = Path.home()/".local/share/ars-hardware"
 UNIT = "ars-hardware.service"
@@ -31,10 +32,7 @@ def plain_project(project):
     p=Path(project)
     if not p.is_absolute() or p.resolve(strict=True)!=p or not p.is_dir() or p.stat().st_uid!=os.getuid():
         raise ValueError("Invalid managed release directory.")
-    for name in (".env.local","uploads","backups"):
-        member=p/name
-        if not member.is_symlink() or member.resolve(strict=True)!=STATE/"runtime"/name:
-            raise ValueError("Permanent storage mapping mismatch.")
+    verify_links(p,STATE/"runtime")
     return p
 
 def assert_service():

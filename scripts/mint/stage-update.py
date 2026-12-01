@@ -15,6 +15,7 @@ import tempfile
 from signed_release_source import ARCHIVE_NAME, MAX_BYTES, extract_verified, verify_signed_source
 from release_fingerprint import fingerprint
 from switch_journal import sync_dir
+from installed_runtime_mapping import verify_links, map_new_release
 
 STATE = Path.home() / ".local" / "share" / "ars-hardware"
 TRUST = STATE / "release-signing-public.pem"
@@ -43,6 +44,8 @@ def stage(manifest, signature, archive):
     STAGING.mkdir(parents=True, exist_ok=True, mode=0o700)
     with (STATE / "update.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        runtime=STATE/"runtime"
+        verify_links((STATE/"project").resolve(strict=True),runtime)
         with tempfile.TemporaryDirectory(prefix="verify-", dir=STAGING) as tmp:
             work = Path(tmp)
             # Verify private copies to avoid changes to the supplied files after verification.
@@ -79,10 +82,13 @@ def stage(manifest, signature, archive):
             shutil.copyfile(work/"manifest.sig", source/".ars-release-manifest.sig")
             (work/"release.tar.gz").rename(source/ARCHIVE_NAME)
             verify_signed_source(source, data["sha256"])
+            # Map only after all build subprocesses have exited.
+            map_new_release(source,runtime)
+            verify_signed_source(source,data["sha256"])
             # The generated build is not itself publisher-signed. Retain its
             # locally observed exact fingerprint before publishing the staged tree.
             receipt=source/".ars-prepared-fingerprint.json"
-            record={"schema":1,"kind":"mint-prepared-build","version":version,"archiveDigest":data["sha256"],"digest":fingerprint(source,exclude_preparation_receipt=True),"serverDigest":digest(source/"dist/server.cjs"),"activationAllowed":False}
+            record={"schema":1,"kind":"mint-prepared-build","version":version,"archiveDigest":data["sha256"],"digest":fingerprint(source,runtime,exclude_preparation_receipt=True),"serverDigest":digest(source/"dist/server.cjs"),"activationAllowed":False}
             with receipt.open("x") as stream:
                 json.dump(record,stream,sort_keys=True)
                 stream.flush()
@@ -90,6 +96,9 @@ def stage(manifest, signature, archive):
             sync_dir(source)
             source.rename(target)
             sync_dir(STAGING)
+            verify_links(target,runtime)
+            if fingerprint(target,runtime,exclude_preparation_receipt=True)!=record["digest"]:
+                raise ValueError("Published build or runtime mapping changed.")
             print("Verified staged release:", target)
             print("Active installation and database were not changed.")
 
