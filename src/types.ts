@@ -131,6 +131,7 @@ export interface CartItem {
   variantBarcode?: string;
   unitPrice?: number;
   customUnitPrice?: number;
+  priceTier?: 'wholesale'|'dealer';
   priceOverrideReason?: string;
   unitCostPrice?: number;
 }
@@ -163,7 +164,7 @@ export interface SalesTransaction {
     variantBarcode?: string;
     quantity: number;
     sellingPrice: number;
-    priceOverride?: { standardPrice: number; reason: string };
+    priceOverride?: { standardPrice: number; reason: string; tier?:'wholesale'|'dealer' };
     costPrice?: number;
     discount: number;
     discountAmount?: number;

@@ -4,7 +4,10 @@ export interface SellingUnit {
   label: string;
   baseUnits: number;
   sellingPrice: number;
+  wholesalePrice?: number;
+  dealerPrice?: number;
 }
+export type SellingPriceTier = 'standard'|'wholesale'|'dealer';
 export interface SharedStockUnits {
   baseUnit: string;
   units: SellingUnit[];
@@ -17,6 +20,7 @@ export function validateSharedStock(config: SharedStockUnits): void {
     ids.add(unit.id);
     if (!Number.isSafeInteger(unit.baseUnits) || unit.baseUnits <= 0) throw new Error('Conversion must be a positive whole number.');
     if (!Number.isFinite(unit.sellingPrice) || unit.sellingPrice < 0) throw new Error('Invalid selling price.');
+    for(const price of [unit.wholesalePrice,unit.dealerPrice])if(price!==undefined&&(!Number.isFinite(price)||price<=0||price>1_000_000_000||Math.abs(price*100-Math.round(price*100))>0.00001))throw Error('Optional tier prices must be positive and have at most two decimals.');
   }
   if (!config.units.some(unit => unit.baseUnits === 1)) throw new Error('A base selling unit is required.');
 }
@@ -52,7 +56,7 @@ export function restoreSharedStock(stock: number, quantity: number, savedFactor:
  */
 export function planSharedUnitAddition(config: SharedStockUnits, stock: number,
   existing: readonly {unitId:string;quantity:number}[],
-  selected: readonly {unitId:string;quantity:string;rate:string}[],
+  selected: readonly {unitId:string;quantity:string;rate:string;tier?:SellingPriceTier}[],
   canOverride: boolean) {
   validateSharedStock(config);
   const ids=new Set<string>();
@@ -66,12 +70,14 @@ export function planSharedUnitAddition(config: SharedStockUnits, stock: number,
     const quantity=entry.quantity.trim()===''?0:Number(entry.quantity);
     if(!Number.isSafeInteger(quantity)||quantity<0)throw Error('Enter whole non-negative quantities.');
     if(quantity===0)return [];
+    const tier=entry.tier??'standard';
+    if(tier!=='standard'&&(!canOverride||entry.rate.trim()!==''))throw Error('Select an authorized tier or a custom rate, not both.');
     const custom=entry.rate.trim()!=='';
-    const rate=custom?Number(entry.rate):unit.sellingPrice;
+    const rate=custom?Number(entry.rate):sellingTierRate(unit,tier);
     if(custom&&(!canOverride||!Number.isFinite(rate)||rate<=0||rate>1_000_000_000||Math.round(rate*100)/100!==rate))throw Error('Enter an authorized valid invoice rate.');
     const amount=Math.round(rate*quantity*100)/100;
     if(!Number.isSafeInteger(Math.round(amount*100)))throw Error('Invoice amount exceeds supported range.');
-    return [{unit,quantity,rate,custom,amount}];
+    return [{unit,quantity,rate,custom,tier,amount}];
   });
   if(!lines.length)throw Error('Enter at least one quantity.');
   const remaining=deductSharedStock(available,lines.map(line=>({quantity:line.quantity,baseUnits:line.unit.baseUnits})));
@@ -86,4 +92,21 @@ export function openingSharedQuantity(boxes:number,pieces:number,baseUnitsPerBox
   const total=baseQuantity(boxes,baseUnitsPerBox)+baseQuantity(pieces,1);
   if(!Number.isSafeInteger(total)||total>2147483647)throw Error('Opening stock exceeds the supported range.');
   return total;
+}
+
+/** Never silently substitute another price tier when the requested tier is unavailable. */
+export function sellingTierRate(unit: SellingUnit,tier: unknown):number {
+  if(tier==='standard'||tier===undefined)return unit.sellingPrice;
+  if(tier!=='wholesale'&&tier!=='dealer')throw Error('Unknown price tier.');
+  const price=tier==='wholesale'?unit.wholesalePrice:unit.dealerPrice;
+  if(typeof price!=='number'||!Number.isFinite(price)||price<=0||price>1_000_000_000||Math.abs(price*100-Math.round(price*100))>0.00001)throw Error('Selected price tier is not configured.');
+  return price;
+}
+/** Legacy rates belong to the explicitly verified legacy unit, not an inferred piece price. */
+export function legacyTierIssues(config:SharedStockUnits,legacyUnitId:string,wholesale:number,dealer:number):string[]{
+  const unit=config.units.find(u=>u.id===legacyUnitId);
+  const issues:string[]=[];
+  if(wholesale!==0&&(!unit||unit.wholesalePrice!==wholesale))issues.push('Preserve the existing wholesale price on the selected current stock unit ('+wholesale+').');
+  if(dealer!==0&&(!unit||unit.dealerPrice!==dealer))issues.push('Preserve the existing dealer price on the selected current stock unit ('+dealer+').');
+  return issues;
 }

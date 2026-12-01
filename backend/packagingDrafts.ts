@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { randomUUID } from 'node:crypto';
 import { previewLegacyPackaging } from '../src/utils/legacyPackagingConversion';
-import { validateSharedStock, type SharedStockUnits } from '../src/utils/unitConversion';
+import { legacyTierIssues, validateSharedStock, type SharedStockUnits } from '../src/utils/unitConversion';
 
 // Draft only: never changes inventory mode or enables selling-unit transactions.
 export async function initPackagingDrafts(pool: Pool) {
@@ -38,7 +38,13 @@ export function parsePackagingDraft(raw: unknown): SharedStockUnits {
         typeof unit.label !== 'string' || unit.label.length > 40 ||
         typeof unit.baseUnits !== 'number' || unit.baseUnits > 2147483647 ||
         typeof unit.sellingPrice !== 'number') throw new Error('Invalid selling unit fields.');
-    return { id: unit.id.trim(), label: unit.label.trim(), baseUnits: unit.baseUnits, sellingPrice: unit.sellingPrice };
+    const tiers: {wholesalePrice?:number;dealerPrice?:number}={};
+    for(const key of ['wholesalePrice','dealerPrice'] as const){
+      if(unit[key]===undefined)continue;
+      if(typeof unit[key]!=='number')throw Error('Invalid tier price.');
+      tiers[key]=unit[key];
+    }
+    return { id: unit.id.trim(), label: unit.label.trim(), baseUnits: unit.baseUnits, sellingPrice: unit.sellingPrice,...tiers };
   }) };
   validateSharedStock(config);
   if (new Set(config.units.map(unit => unit.label.toLowerCase())).size !== config.units.length)
@@ -77,7 +83,7 @@ export async function savePackagingDraft(pool: Pool, shopId: string, productId: 
 /** Conservative first-release eligibility. No inventory or history is modified. */
 export async function checkPackagingActivation(pool: Pool | PoolClient, shopId: string, productId: string) {
   const result = await pool.query(`
-    SELECT p.quantity,p.status,p.variants_json,p.shared_stock_units,d.configuration,
+    SELECT p.quantity,p.status,p.variants_json,p.shared_stock_units,p.wholesale_price,p.dealer_price,d.configuration,
       EXISTS(SELECT 1 FROM sales_transaction_items s WHERE s.product_id=p.id) AS has_sales,
       EXISTS(SELECT 1 FROM purchase_order_items i WHERE i.product_id=p.id) AS has_purchases,
       EXISTS(SELECT 1 FROM stock_logs l WHERE l.product_id=p.id) AS has_stock_history,
@@ -92,6 +98,7 @@ export async function checkPackagingActivation(pool: Pool | PoolClient, shopId: 
   if (row.status==='Inactive') reasons.push('Product is inactive.');
   if (Number(row.quantity)!==0) reasons.push('Existing stock requires a separate conversion and reconciliation.');
   if (row.variants_json?.length) reasons.push('Independent variants cannot be converted automatically.');
+  if(Number(row.wholesale_price||0)!==0||Number(row.dealer_price||0)!==0)reasons.push('Existing wholesale and dealer prices require explicit stock-unit reconciliation.');
   if (row.has_sales || row.has_purchases || row.has_stock_history || row.has_quotes) reasons.push('Existing transaction or stock history requires manual reconciliation.');
   if (!row.configuration) reasons.push('Save a packaging draft first.');
   else {
@@ -115,7 +122,7 @@ export async function activatePackaging(pool: Pool, shopId: string, productId: s
     const eligibility=await checkPackagingActivation(client,shopId,productId);
     if (!eligibility.eligible || !draft.rowCount) throw new Error(eligibility.reasons.join(' ') || 'Packaging draft required.');
     const config=parsePackagingDraft(draft.rows[0].configuration);
-    await client.query('UPDATE products SET shared_stock_units=$1::jsonb,updated_at=NOW() WHERE id=$2 AND shop_id=$3',[JSON.stringify(config),productId,shopId]);
+    await client.query('UPDATE products SET shared_stock_units=$1::jsonb,updated_at=NOW(),selling_price=$4,wholesale_price=$5,dealer_price=$6 WHERE id=$2 AND shop_id=$3',[JSON.stringify(config),productId,shopId,config.units.find(u=>u.baseUnits===1)!.sellingPrice,config.units.find(u=>u.baseUnits===1)!.wholesalePrice||0,config.units.find(u=>u.baseUnits===1)!.dealerPrice||0]);
     await client.query(`INSERT INTO activity_logs(id,shop_id,date,user_name,role,action,details)
       VALUES($1,$2,NOW(),$3,$4,'Activated Shared Stock',$5)`,
       ['packaging-'+randomUUID(),shopId,actor,role,'Activated base unit '+config.baseUnit+' for '+productId+'; stock unchanged.']);
@@ -130,7 +137,7 @@ export async function updatePackagingPrices(pool: Pool, shopId: string, productI
   if (!['Super Admin','Store Manager'].includes(role)) throw new Error('Manager authorization required.');
   const before=parsePackagingDraft(expected), after=parsePackagingDraft(proposed);
   const canonical=(config:SharedStockUnits)=>JSON.stringify({baseUnit:config.baseUnit,units:[...config.units].sort((a,b)=>a.id.localeCompare(b.id))});
-  const structure=(config:SharedStockUnits)=>canonical({...config,units:config.units.map(u=>({...u,sellingPrice:0}))});
+  const structure=(config:SharedStockUnits)=>canonical({...config,units:config.units.map(u=>({id:u.id,label:u.label,baseUnits:u.baseUnits,sellingPrice:0}))});
   if(structure(before)!==structure(after))throw new Error('Only selling prices may be changed.');
   if(after.units.some(u=>u.sellingPrice>9999999999.99 || Math.abs(u.sellingPrice*100-Math.round(u.sellingPrice*100))>0.00001))throw new Error('Prices must fit the currency range and have at most two decimal places.');
   const client=await pool.connect();
@@ -141,8 +148,8 @@ export async function updatePackagingPrices(pool: Pool, shopId: string, productI
     if(!row?.shared_stock_units || row.status==='Inactive')throw new Error('Active shared-stock product required.');
     const current=parsePackagingDraft(row.shared_stock_units);
     if(canonical(current)!==canonical(before))throw new Error('Packaging prices changed. Reload before saving.');
-    await client.query('UPDATE products SET shared_stock_units=$1::jsonb, selling_price=$2,updated_at=NOW() WHERE id=$3 AND shop_id=$4',[JSON.stringify(after),after.units.find(u=>u.baseUnits===1)!.sellingPrice,productId,shopId]);
-    await client.query(`INSERT INTO activity_logs(id,shop_id,date,user_name,role,action,details) VALUES($1,$2,NOW(),$3,$4,'Updated Packaging Prices',$5)`,['packaging-price-'+randomUUID(),shopId,actor,role,JSON.stringify({productId,before:current.units.map(u=>({id:u.id,price:u.sellingPrice})),after:after.units.map(u=>({id:u.id,price:u.sellingPrice}))})]);
+    await client.query('UPDATE products SET shared_stock_units=$1::jsonb, selling_price=$2,updated_at=NOW(),wholesale_price=$5,dealer_price=$6 WHERE id=$3 AND shop_id=$4',[JSON.stringify(after),after.units.find(u=>u.baseUnits===1)!.sellingPrice,productId,shopId,after.units.find(u=>u.baseUnits===1)!.wholesalePrice||0,after.units.find(u=>u.baseUnits===1)!.dealerPrice||0]);
+    await client.query(`INSERT INTO activity_logs(id,shop_id,date,user_name,role,action,details) VALUES($1,$2,NOW(),$3,$4,'Updated Packaging Prices',$5)`,['packaging-price-'+randomUUID(),shopId,actor,role,JSON.stringify({productId,before:current.units,after:after.units})]);
     await client.query('COMMIT');return after;
   }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
 }
@@ -176,7 +183,10 @@ export async function convertLegacyPackaging(pool: Pool, shopId: string, product
     if(orders.rows.some(o=>o.shop_id!==shopId || !['Received','Cancelled'].includes(o.status)))
       throw Error('Complete or cancel outstanding purchase orders before converting stock. Partially received orders must be reconciled first.');
     if(p.has_quotes)throw Error('Historical quotations require a separate reconciliation workflow.');
-    if(Number(p.wholesale_price||0)!==0||Number(p.dealer_price||0)!==0)throw Error('Reconcile existing wholesale and dealer price tiers before conversion.');
+    const legacyWholesale=Number(p.wholesale_price||0),legacyDealer=Number(p.dealer_price||0);
+    if((legacyWholesale!==0||legacyDealer!==0)&&(expected.wholesalePrice!==legacyWholesale||expected.dealerPrice!==legacyDealer))throw Error('Existing price tiers changed or were not reviewed. Reload before conversion.');
+    const tierIssues=legacyTierIssues(config,request.legacyUnitId,legacyWholesale,legacyDealer);
+    if(tierIssues.length)throw Error(tierIssues.join(' '));
     const snapshot={quantity:Number(p.quantity),reorderLevel:Number(p.reorder_level),costPrice:Number(p.cost_price),sellingPrice:Number(p.selling_price)};
     if(Object.entries(snapshot).some(([key,value])=>expected[key]!==value))throw Error('Product stock or prices changed. Reload before conversion.');
     const draft=await client.query('SELECT configuration FROM ars_packaging_drafts WHERE product_id=$1 AND shop_id=$2 FOR UPDATE',[productId,shopId]);
@@ -201,8 +211,8 @@ export async function convertLegacyPackaging(pool: Pool, shopId: string, product
     }
     const base=config.units.find(u=>u.baseUnits===1)!;
     if(base.sellingPrice>9999999999.99 || Math.abs(base.sellingPrice*100-Math.round(base.sellingPrice*100))>0.00001)throw Error('Base selling price exceeds currency precision.');
-    await client.query('UPDATE products SET quantity=$1,reorder_level=$2,cost_price=$3,selling_price=$4,shared_stock_units=$5::jsonb,updated_at=NOW() WHERE id=$6 AND shop_id=$7',[preview.newQuantity,preview.newReorderLevel,preview.newCostPrice,base.sellingPrice,JSON.stringify(config),productId,shopId]);
-    await client.query(`INSERT INTO activity_logs(id,shop_id,date,user_name,role,action,details) VALUES($1,$2,NOW(),$3,$4,'Converted Legacy Packaging',$5)`,['packaging-convert-'+randomUUID(),shopId,actor,role,JSON.stringify({productId,...preview,configuration:config,closedPurchaseOrders:orders.rows.map(o=>({id:o.id,status:o.status}))})]);
+    await client.query('UPDATE products SET quantity=$1,reorder_level=$2,cost_price=$3,selling_price=$4,shared_stock_units=$5::jsonb,updated_at=NOW(),wholesale_price=$8,dealer_price=$9 WHERE id=$6 AND shop_id=$7',[preview.newQuantity,preview.newReorderLevel,preview.newCostPrice,base.sellingPrice,JSON.stringify(config),productId,shopId,base.wholesalePrice||0,base.dealerPrice||0]);
+    await client.query(`INSERT INTO activity_logs(id,shop_id,date,user_name,role,action,details) VALUES($1,$2,NOW(),$3,$4,'Converted Legacy Packaging',$5)`,['packaging-convert-'+randomUUID(),shopId,actor,role,JSON.stringify({productId,...preview,configuration:config,previousPriceTiers:{wholesale:legacyWholesale,dealer:legacyDealer},closedPurchaseOrders:orders.rows.map(o=>({id:o.id,status:o.status}))})]);
     await client.query('COMMIT');
     return preview;
   }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}

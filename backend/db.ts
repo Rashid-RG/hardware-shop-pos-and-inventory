@@ -13,7 +13,7 @@ import { initPayableAging } from './payableAging';
 import { initPositionRegisters } from './positionRegisters';
 import { initGeneralLedger } from './generalLedger';
 import { postInvoiceJournal } from './salesPosting';
-import { baseQuantity } from '../src/utils/unitConversion';
+import { baseQuantity, sellingTierRate } from '../src/utils/unitConversion';
 import { deductSharedSale, restoreSharedSale, type SharedSaleSnapshot } from './sharedStock';
 import { getLegacyReturnFactor, parsePackagingDraft, sharedStockActivationEnabled } from './packagingDrafts';
 import bcrypt from 'bcryptjs';
@@ -1760,7 +1760,8 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
         const unit = dbProduct.shared_stock_units?.units?.find((u:any)=>u.id===item.sellingUnitId);
         const variant = variantsList.find(v=>v.id===item.variantId);
         const currentPrice = Number(unit?.sellingPrice ?? variant?.sellingPrice ?? dbProduct.selling_price);
-        if (quotationId || !request || !['Super Admin','Store Manager'].includes(cashierRole) || !Number.isFinite(item.sellingPrice) || item.sellingPrice<=0 || item.sellingPrice>1_000_000_000 || Math.round(item.sellingPrice*100)/100!==item.sellingPrice || typeof override.reason!=='string' || !override.reason.trim() || override.reason.length>250 || !Number.isFinite(currentPrice) || Math.round(currentPrice*100)!==Math.round(override.standardPrice*100)) throw Error('Custom price authorization or catalog price changed.');
+        if (quotationId || !request || !['Super Admin','Store Manager'].includes(cashierRole) || !Number.isFinite(item.sellingPrice) || item.sellingPrice<=0 || item.sellingPrice>1_000_000_000 || Math.round(item.sellingPrice*100)/100!==item.sellingPrice || typeof override.reason!=='string' || override.reason.length>250 || !Number.isFinite(currentPrice) || Math.round(currentPrice*100)!==Math.round(override.standardPrice*100)) throw Error('Custom price authorization or catalog price changed.');
+        if(override.tier!==undefined&&(!unit||!['wholesale','dealer'].includes(override.tier)||sellingTierRate(unit,override.tier)!==item.sellingPrice))throw Error('Configured price tier changed. Reload product.');
       }
       let stockOut = item.quantity;
       const requestedUnit = (item as typeof item & { sellingUnitId?: string }).sellingUnitId;
@@ -1938,7 +1939,7 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
       if (!item.priceOverride) continue;
       await client.query(
         "INSERT INTO activity_logs (id, shop_id, date, user_name, role, action, details) VALUES ($1,$2,NOW(),$3,$4,'Invoice Price Override',$5)",
-        ['price-'+tx.id+'-'+index,tx.shopId,request?.actor||tx.cashierName,cashierRole,JSON.stringify({invoice:tx.invoiceNumber,productId:item.productId,unit:item.sellingUnitLabel||item.variantUnit,standardPrice:item.priceOverride.standardPrice,customPrice:item.sellingPrice,reason:item.priceOverride.reason})]);
+        ['price-'+tx.id+'-'+index,tx.shopId,request?.actor||tx.cashierName,cashierRole,JSON.stringify({invoice:tx.invoiceNumber,productId:item.productId,unit:item.sellingUnitLabel||item.variantUnit,standardPrice:item.priceOverride.standardPrice,customPrice:item.sellingPrice,reason:item.priceOverride.reason,tier:item.priceOverride.tier})]);
     }
 
     if(financialPayment){

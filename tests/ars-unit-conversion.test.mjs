@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validateSharedStock, baseQuantity, availableSellingUnits, deductSharedStock, restoreSharedStock, planSharedUnitAddition, openingSharedQuantity } from '../src/utils/unitConversion.ts';
+import { validateSharedStock, baseQuantity, availableSellingUnits, deductSharedStock, restoreSharedStock, planSharedUnitAddition, openingSharedQuantity, sellingTierRate, legacyTierIssues } from '../src/utils/unitConversion.ts';
 const config={baseUnit:'Piece',units:[{id:'piece',label:'Piece',baseUnits:1,sellingPrice:500},{id:'box',label:'Box',baseUnits:12,sellingPrice:5400}]};
 test('mixed packaging uses a single stock balance',()=>{
   validateSharedStock(config);
@@ -37,4 +37,16 @@ test('opening box and piece quantities use one bounded base-unit balance',()=>{
  assert.equal(openingSharedQuantity(40,20,100),4020);
  assert.equal(openingSharedQuantity(0,0,12),0);
  for(const args of [[-1,0,12],[0,1.5,12],[1,0,1],[2147483647,0,2]])assert.throws(()=>openingSharedQuantity(...args));
+});
+
+test('configured tiers are explicit, validated and preserve legacy unit prices',()=>{
+ const priced={...config,units:config.units.map(u=>u.id==='box'?{...u,wholesalePrice:5000,dealerPrice:4800}:u)};
+ assert.equal(sellingTierRate(priced.units[1],'wholesale'),5000);
+ assert.throws(()=>sellingTierRate(priced.units[0],'dealer'),/not configured/);
+ assert.deepEqual(legacyTierIssues(priced,'box',5000,4800),[]);
+ assert.equal(legacyTierIssues(priced,'piece',5000,4800).length,2);
+ assert.throws(()=>planSharedUnitAddition(priced,120,[],[{unitId:'box',quantity:'1',rate:'',tier:'wholesale'}],false),/authorized/);
+ const plan=planSharedUnitAddition(priced,120,[],[{unitId:'box',quantity:'1',rate:'',tier:'wholesale'}],true);
+ assert.equal(plan.total,5000);assert.equal(plan.remaining,108);
+ assert.throws(()=>planSharedUnitAddition(priced,120,[],[{unitId:'box',quantity:'1',rate:'4900',tier:'dealer'}],true),/not both/);
 });

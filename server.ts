@@ -35,7 +35,7 @@ import { renderArsPaymentReceiptPdf } from './src/utils/arsPaymentReceiptPdf';
 import { purchaseVariant } from './backend/purchaseVariant';
 import { parsePackagingDraft, initPackagingDrafts, activatePackaging, checkPackagingActivation, getPackagingDraft, savePackagingDraft, updatePackagingPrices, convertLegacyPackaging, listLegacyInvoiceLines, sharedStockActivationEnabled } from './backend/packagingDrafts';
 import { initSharedStockSchema } from './backend/sharedStock';
-import { baseQuantity } from './src/utils/unitConversion';
+import { baseQuantity, sellingTierRate } from './src/utils/unitConversion';
 import { initPartialReceivingTables, receivePartialOrder } from './backend/partialReceiving';
 import { initLandedCostTables, previewLandedCost, approveLandedCost } from './backend/landedCost';
 import { inventoryValuation, inventoryCostHistory } from './backend/inventoryValuation';
@@ -5302,15 +5302,20 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
     const discountPct = Math.min(100, Math.max(0, Number(item.discount) || 0));
     const standardUnitPrice = sellingUnit ? sellingUnit.sellingPrice : targetVariant ? Number(targetVariant.sellingPrice || 0) : Number(dbProduct.sellingPrice || 0);
     let unitSellingPrice = standardUnitPrice;
-    let priceOverride: { standardPrice: number; reason: string } | undefined;
-    if (item.customUnitPrice !== undefined || item.priceOverrideReason !== undefined) {
+    let priceOverride: { standardPrice: number; reason: string; tier?:'wholesale'|'dealer' } | undefined;
+    if (item.customUnitPrice !== undefined || item.priceOverrideReason !== undefined || item.priceTier !== undefined) {
       const role = (req as AppRequest).authUser?.role;
       if (!request || !['Super Admin','Store Manager'].includes(role || '')) return res.status(403).json({error:'Custom pricing requires manager authorization.'});
       const price = item.customUnitPrice;
       const reason = typeof item.priceOverrideReason === 'string' ? item.priceOverrideReason.trim() : '';
       if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0 || price > 1_000_000_000 || roundMoney(price) !== price || (item.priceOverrideReason !== undefined && typeof item.priceOverrideReason !== 'string') || reason.length > 250) return res.status(400).json({error:'Enter a valid custom unit price. Optional reason must be at most 250 characters.'});
       unitSellingPrice = price;
-      priceOverride = { standardPrice: standardUnitPrice, reason };
+      if(item.priceTier!==undefined){
+        if(!sellingUnit||!['wholesale','dealer'].includes(item.priceTier))return res.status(400).json({error:'Invalid configured price tier.'});
+        try{if(sellingTierRate(sellingUnit,item.priceTier)!==price)throw Error('Configured price changed. Reload product.');}
+        catch(error){return res.status(409).json({error:(error as Error).message});}
+      }
+      priceOverride = { standardPrice: standardUnitPrice, reason,...(item.priceTier!==undefined?{tier:item.priceTier}:{}) };
     }
     const unitCostPrice = sellingUnit ? roundMoney(Number(dbProduct.costPrice) * sellingUnit.baseUnits) : targetVariant ? Number(targetVariant.costPrice || 0) : Number(dbProduct.costPrice || 0);
     const baseItemCost = unitSellingPrice * quantity;

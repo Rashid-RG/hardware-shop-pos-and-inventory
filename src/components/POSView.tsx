@@ -7,7 +7,7 @@ import { invoiceFooter } from '../utils/invoiceFooter';
 import { notify } from '../utils/notifications';
 import { sanitizeImageSrc } from '../utils/sanitizeImageSrc';
 import { invoiceTotals, roundMoney } from '../utils/invoiceTotals';
-import { planSharedUnitAddition } from '../utils/unitConversion';
+import { planSharedUnitAddition, type SellingPriceTier } from '../utils/unitConversion';
 import React, { useState, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -178,6 +178,7 @@ export default function POSView({
   const [unitPickerProductId, setUnitPickerProductId] = useState<string | null>(null);
   const [pickerQuantities, setPickerQuantities] = useState<Record<string,string>>({});
   const [pickerRates, setPickerRates] = useState<Record<string,string>>({});
+  const [pickerTiers,setPickerTiers]=useState<Record<string,SellingPriceTier>>({});
   const [priceEditKey, setPriceEditKey] = useState<string | null>(null);
   const [priceDraft, setPriceDraft] = useState('');
   const [priceReason, setPriceReason] = useState('');
@@ -630,7 +631,7 @@ export default function POSView({
     if (!unit) { notify.warning(product.name + ': no more stock available to add.'); return false; }
     setUnitPickerProductId(product.id);
     setPickerQuantities({[unit.id]:'1'});
-    setPickerRates({}); setPickerPriceReason('');
+    setPickerRates({});setPickerTiers({}); setPickerPriceReason('');
     return true;
   };
   const pickerProduct = products.find(p=>p.id===unitPickerProductId);
@@ -639,10 +640,10 @@ export default function POSView({
     const existing = cart.filter(line=>line.product.id===pickerProduct.id);
     const plan=planSharedUnitAddition(pickerProduct.sharedStockUnits,pickerProduct.quantity,
       existing.map(line=>({unitId:line.sellingUnitId || '',quantity:line.quantity})),
-      pickerProduct.sharedStockUnits.units.map(u=>({unitId:u.id,quantity:pickerQuantities[u.id] ?? '',rate:pickerRates[u.id] ?? ''})),isAdminSeller);
+      pickerProduct.sharedStockUnits.units.map(u=>({unitId:u.id,quantity:pickerQuantities[u.id] ?? '',rate:pickerRates[u.id] ?? '',tier:pickerTiers[u.id]??'standard'})),isAdminSeller);
     for(const line of plan.lines){
       const prior=existing.find(item=>item.sellingUnitId===line.unit.id);
-      if(prior && (prior.customUnitPrice ?? prior.unitPrice ?? line.unit.sellingPrice)!==line.rate)
+      if(prior && ((prior.customUnitPrice ?? prior.unitPrice ?? line.unit.sellingPrice)!==line.rate || (prior.priceTier??'standard')!==line.tier))
         throw Error('This unit already has a different invoice rate. Edit the existing line first.');
     }
     return plan;
@@ -659,7 +660,8 @@ export default function POSView({
         const prior=next.find(item=>item.product.id===pickerProduct.id&&item.sellingUnitId===line.unit.id);
         next=prior?next.map(item=>item===prior?{...item,quantity:item.quantity+line.quantity}:item):[...next,{
           product:pickerProduct,quantity:line.quantity,discount:0,sellingUnitId:line.unit.id,variantUnit:line.unit.label,
-          unitPrice:line.unit.sellingPrice,customUnitPrice:line.custom?line.rate:undefined,
+          unitPrice:line.unit.sellingPrice,customUnitPrice:line.custom||line.tier!=='standard'?line.rate:undefined,
+          priceTier:line.tier==='standard'?undefined:line.tier,
           priceOverrideReason:line.custom?pickerPriceReason.trim():undefined,
           unitCostPrice:roundMoney(pickerProduct.costPrice*line.unit.baseUnits),
           invoiceDescription:String(pickerProduct.description || pickerProduct.longDescription || '').trim().slice(0,250)
@@ -708,7 +710,7 @@ export default function POSView({
       notify.warning('This selling unit is already on the invoice. Adjust its quantity separately.'); return;
     }
     const next = cart.map(entry=>entry===item?{...entry,product,sellingUnitId:unit.id,variantUnit:unit.label,
-      unitPrice:unit.sellingPrice,customUnitPrice:undefined,priceOverrideReason:undefined,unitCostPrice:Math.round(product.costPrice*unit.baseUnits*100)/100,discount:0,discountAmount:0}:entry);
+      unitPrice:unit.sellingPrice,customUnitPrice:undefined,priceTier:undefined,priceOverrideReason:undefined,unitCostPrice:Math.round(product.costPrice*unit.baseUnits*100)/100,discount:0,discountAmount:0}:entry);
     if (!fitsSharedStock(product,next)) { notify.warning('Insufficient shared stock for this unit.'); return; }
     setCart(next);
   };
@@ -1877,7 +1879,8 @@ export default function POSView({
                   <div><strong>{u.label}</strong><p className="text-xs text-slate-600">{u.baseUnits} {pickerProduct.sharedStockUnits?.baseUnit} per unit · {available} available</p><p className="font-semibold">{formatMoney(u.sellingPrice)}</p></div>
                   <label className="block text-sm font-semibold">Quantity ({u.label})<input autoFocus={index===0} type="number" min="0" max={available} step="1" value={pickerQuantities[u.id] ?? ''} placeholder="0" onChange={e=>setPickerQuantities(old=>({...old,[u.id]:e.target.value}))} className="mt-1 w-full rounded-lg border p-2"/></label>
                   <div className="flex gap-1">{[1,2,5].filter(q=>q<=available).map(q=><button key={q} type="button" onClick={()=>setPickerQuantities(old=>({...old,[u.id]:String(q)}))} className="rounded border px-2 py-1 text-xs">{q}</button>)}<button type="button" onClick={()=>setPickerQuantities(old=>({...old,[u.id]:'0'}))} className="rounded border px-2 py-1 text-xs">Clear</button></div>
-                  {isAdminSeller&&<label className="block text-xs font-semibold">Custom rate (optional)<input type="number" min="0.01" step="0.01" value={pickerRates[u.id] ?? ''} placeholder={String(u.sellingPrice)} onChange={e=>setPickerRates(old=>({...old,[u.id]:e.target.value}))} className="mt-1 w-full rounded-lg border p-2"/></label>}
+                  {isAdminSeller&&(u.wholesalePrice!==undefined||u.dealerPrice!==undefined)&&<label className="block text-xs font-semibold">Price tier<select value={pickerTiers[u.id]??'standard'} onChange={e=>{setPickerTiers(old=>({...old,[u.id]:e.target.value as SellingPriceTier}));setPickerRates(old=>({...old,[u.id]:''}));}} className="mt-1 w-full rounded-lg border p-2"><option value="standard">Standard · {formatMoney(u.sellingPrice)}</option>{u.wholesalePrice!==undefined&&<option value="wholesale">Wholesale · {formatMoney(u.wholesalePrice)}</option>}{u.dealerPrice!==undefined&&<option value="dealer">Dealer · {formatMoney(u.dealerPrice)}</option>}</select></label>}
+                  {isAdminSeller&&<label className="block text-xs font-semibold">Custom rate (optional)<input type="number" min="0.01" step="0.01" value={pickerRates[u.id] ?? ''} placeholder={String(u.sellingPrice)} onChange={e=>{setPickerRates(old=>({...old,[u.id]:e.target.value}));setPickerTiers(old=>({...old,[u.id]:'standard'}));}} className="mt-1 w-full rounded-lg border p-2"/></label>}
                   <p className="text-sm font-semibold text-right">{formatMoney(pickerPlan?.lines.find(line=>line.unit.id===u.id)?.amount ?? 0)}</p>
                 </div>;
               })}</div>
@@ -1894,7 +1897,7 @@ export default function POSView({
         <div className="fixed inset-0 z-[125] flex items-center justify-center bg-slate-950/60 p-4">
           <section role="dialog" aria-modal="true" aria-label="Edit invoice rate" className="w-full max-w-md rounded-2xl bg-white shadow-xl overflow-hidden">
             <header className="bg-[#182a45] p-4 text-white"><div className="flex justify-between"><p className="text-xs font-bold text-amber-300">ARS DISTRIBUTORS · INVOICE PRICING</p><button type="button" aria-label="Close" onClick={()=>setPriceEditKey(null)}><X className="h-5 w-5"/></button></div><h3 className="mt-2 text-lg font-bold">Edit selling rate</h3><p className="text-sm text-slate-300">{priceLine.product.name} · {priceLine.variantUnit || 'Unit'}</p></header>
-            <div className="space-y-3 p-4"><p className="text-sm">Standard rate: <strong>{formatMoney(priceLine.unitPrice ?? priceLine.product.sellingPrice)}</strong></p><label className="block text-sm font-semibold">Agreed price per unit<input autoFocus type="number" min="0.01" step="0.01" value={priceDraft} onChange={e=>setPriceDraft(e.target.value)} className="mt-1 w-full rounded-lg border p-3"/></label><label className="block text-sm font-semibold">Reason (optional)<input value={priceReason} maxLength={250} onChange={e=>setPriceReason(e.target.value)} className="mt-1 w-full rounded-lg border p-3" placeholder="Customer negotiated price"/></label><div className="rounded-xl bg-slate-100 p-3 text-sm flex justify-between"><span>Line subtotal before discounts</span><strong>{formatMoney((Number(priceDraft)||0)*priceLine.quantity)}</strong></div><p className="text-xs text-slate-500">Catalog price remains unchanged. Changes are recorded in the invoice audit.</p><button type="button" disabled={!validCustomPrice(priceDraft,priceReason)} onClick={()=>{setCart(old=>old.map(line=>getCartKey(line)===priceEditKey?{...line,customUnitPrice:Number(priceDraft),priceOverrideReason:priceReason.trim()}:line));setPriceEditKey(null);}} className="w-full rounded-lg bg-amber-400 p-3 font-bold disabled:opacity-40">Apply custom rate</button><button type="button" onClick={()=>{setCart(old=>old.map(line=>getCartKey(line)===priceEditKey?{...line,customUnitPrice:undefined,priceOverrideReason:undefined}:line));setPriceEditKey(null);}} className="w-full rounded-lg border p-2 text-sm">Restore standard rate</button></div>
+            <div className="space-y-3 p-4"><p className="text-sm">Standard rate: <strong>{formatMoney(priceLine.unitPrice ?? priceLine.product.sellingPrice)}</strong></p><label className="block text-sm font-semibold">Agreed price per unit<input autoFocus type="number" min="0.01" step="0.01" value={priceDraft} onChange={e=>setPriceDraft(e.target.value)} className="mt-1 w-full rounded-lg border p-3"/></label><label className="block text-sm font-semibold">Reason (optional)<input value={priceReason} maxLength={250} onChange={e=>setPriceReason(e.target.value)} className="mt-1 w-full rounded-lg border p-3" placeholder="Customer negotiated price"/></label><div className="rounded-xl bg-slate-100 p-3 text-sm flex justify-between"><span>Line subtotal before discounts</span><strong>{formatMoney((Number(priceDraft)||0)*priceLine.quantity)}</strong></div><p className="text-xs text-slate-500">Catalog price remains unchanged. Changes are recorded in the invoice audit.</p><button type="button" disabled={!validCustomPrice(priceDraft,priceReason)} onClick={()=>{setCart(old=>old.map(line=>getCartKey(line)===priceEditKey?{...line,customUnitPrice:Number(priceDraft),priceTier:undefined,priceOverrideReason:priceReason.trim()}:line));setPriceEditKey(null);}} className="w-full rounded-lg bg-amber-400 p-3 font-bold disabled:opacity-40">Apply custom rate</button><button type="button" onClick={()=>{setCart(old=>old.map(line=>getCartKey(line)===priceEditKey?{...line,customUnitPrice:undefined,priceTier:undefined,priceOverrideReason:undefined}:line));setPriceEditKey(null);}} className="w-full rounded-lg border p-2 text-sm">Restore standard rate</button></div>
           </section>
         </div>,document.body
       )}
