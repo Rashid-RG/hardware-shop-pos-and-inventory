@@ -370,13 +370,13 @@ const acquireSingleWriterLease = async () => {
     if (fence.rows[0]?.acquired !== true) throw new Error('Outstanding fenced database transaction. Startup blocked.');
     // Protected CI startup independently verifies both child-owned leases
     // before releasing the exclusive fence for initialization transactions.
-    if(nativeCoordinator)await assertNativeChildWriter(client,nativeCoordinator,true);
+    await assertNativeChildWriter(client,nativeCoordinator,true);
     const fenceRelease = await client.query<{ released: boolean }>(
       'SELECT pg_advisory_unlock($1::integer, $2::integer) AS released',
       [SINGLE_WRITER_LOCK_CLASS, DATABASE_TRANSACTION_FENCE_ID]
     );
     if (fenceRelease.rows[0]?.released !== true) throw new Error('Transaction fence release not verified.');
-    if(nativeCoordinator)await assertNativeChildWriter(client,nativeCoordinator,false);
+    await assertNativeChildWriter(client,nativeCoordinator,false);
     // Keep the transition gate until schema initialization and hydration finish.
     if (connectionLost) throw new Error('Writer lease connection lost during startup.');
   } catch (error) {

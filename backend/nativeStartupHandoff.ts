@@ -8,10 +8,11 @@ type ChildSession={pid:number;started:string;database:string;databaseOid:string}
 async function readChildSession(client:Client):Promise<ChildSession>{
  const r=await client.query<ChildSession>("SELECT pg_backend_pid() AS pid, backend_start::text AS started, current_database() AS database, (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS \"databaseOid\" FROM pg_stat_activity WHERE pid=pg_backend_pid()");
  const row=r.rows[0];
- if(r.rows.length!==1||!Number.isSafeInteger(row?.pid)||row.pid<1||typeof row.started!=='string'||!row.started||row.database!=='ars_native_ci'||!/^\\d{1,10}$/.test(row.databaseOid))throw Error('Native child database identity unavailable.');
+ if(r.rows.length!==1||!Number.isSafeInteger(row?.pid)||row.pid<1||typeof row.started!=='string'||!row.started||row.database!=='ars_native_ci'||!/^\d{1,10}$/.test(row.databaseOid))throw Error('Native child database identity unavailable.');
  return Object.freeze({...row});
 }
-export async function assertNativeChildWriter(client:Client,owner:Owner,requireFence:boolean){
+export async function assertNativeChildWriter(client:Client,owner:Owner|null,requireFence:boolean):Promise<void>{
+ if(!owner)return;
  await assertNativeCoordinatorGate(client,owner);
  const r=await client.query<{owned:boolean}>(
   "SELECT count(DISTINCT objid)=$1::integer AS owned FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=1642958133 AND objid=ANY($2::oid[]) AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()",
