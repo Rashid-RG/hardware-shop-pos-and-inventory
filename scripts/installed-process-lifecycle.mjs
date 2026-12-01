@@ -23,7 +23,7 @@ export function createInstalledProcessLifecycle({expected,resolveRelease,verifyR
   async startProtected(target,journal,scope){
    if(transition||active||uncertainExit||!hex(target)||!scope?.signal||typeof scope.assertActive!=='function')throw Error('Protected child already exists or startup invalid.');
    const attempt=journal?.phase==='candidate-selected'&&journal.candidate===target?'candidate':journal?.phase==='previous-selected'&&journal.previous===target?'previous':null;
-   if(!attempt)throw Error('Selected journal phase required for protected child.');
+   if(!attempt||!hex(journal.revision))throw Error('Selected journal phase and revision required for protected child.');
    transition=true;
    try{
     const release=await resolveRelease(target,journal);
@@ -33,7 +33,7 @@ export function createInstalledProcessLifecycle({expected,resolveRelease,verifyR
     const environment=await environmentForRelease(release);
     await recordAttempt(locations(),{scope,journal,project:release.project,version:release.version,serverDigest:release.serverDigest,releaseDigest:target,attempt,verifyRelease:verify});
     try{
-     active=await launch({...release,id:journal.id,attempt,expected,scope,observeSession,environment,verifyRelease:verify,port:3000});
+     active=await launch({...release,id:journal.id,attempt,revision:journal.revision,expected,scope,observeSession,environment,verifyRelease:verify,port:3000});
     }catch(error){
      // The transport may have spawned a process before authentication.
      // A missing handle is not a verified stop when its cleanup failed.

@@ -17,8 +17,8 @@ async function fixture(t){
  const store=await openInstalledUpdateJournal(journalPath,scope.assertActive);let j=await store.initialize({...intent,backup},'PREPARE VERIFIED UPDATE JOURNAL');
  for(const phase of ['switching','candidate-selected']){await store.appendJournal(j,{...j,phase});j=await store.readJournal();}
  const args={scope,journal:j,project,version:'1.2.3',serverDigest,releaseDigest:intent.candidate,attempt:'candidate',verifyRelease:async()=>true};
- const request={id:intent.id,attempt:'candidate',project,runtime:loc.runtime,version:'1.2.3',serverDigest};
- return {loc,args,request};
+ const request={id:intent.id,attempt:'candidate',revision:j.revision,project,runtime:loc.runtime,version:'1.2.3',serverDigest};
+ return {loc,args,request,store};
 }
 test('selected durable attempt binds the exact installed context and fails closed on changed hold',async t=>{
  const f=await fixture(t);await recordInstalledStartupAttempt(f.loc,f.args);const e=captureInstalledStartupEvidence(f.loc,f.request);assert.equal(e.assertCurrent(),true);
@@ -31,4 +31,30 @@ test('attempt is not granted by an environment flag, wrong release or unrelated 
  assert.throws(()=>captureInstalledStartupEvidence(f.loc,{...f.request,serverDigest:'f'.repeat(64)}),/context mismatch/);
  fs.writeFileSync(path.join(f.loc.state,'repair-interrupted.json'),'partial');
  assert.throws(()=>captureInstalledStartupEvidence(f.loc,f.request),/Unrelated recovery evidence/);
+});
+
+test('repeated rollback attempts preserve earlier authorization and bind a new journal revision',async t=>{
+ const f=await fixture(t);
+ const oldProject=path.join(f.loc.state,'old');fs.mkdirSync(oldProject);
+ const pointer=path.join(f.loc.state,'installed-selected-release.json');
+ fs.writeFileSync(pointer,JSON.stringify({schema:1,kind:'installed-release-pointer',project:oldProject,version:'1.0.0',digest:intent.previous,serverDigest,activationAllowed:false}));
+ let j=f.args.journal;
+ async function advance(phase){await f.store.appendJournal(j,{...j,phase});j=await f.store.readJournal();}
+ await advance('rollback-required');await advance('previous-selected');
+ const args={...f.args,journal:j,project:oldProject,version:'1.0.0',releaseDigest:intent.previous,attempt:'previous'};
+ const request={...f.request,project:oldProject,version:'1.0.0',attempt:'previous',revision:j.revision};
+ await recordInstalledStartupAttempt(f.loc,args);
+ const folder=path.join(f.loc.state,'installed-update-recovery',intent.id),first=path.join(folder,'protected-previous-'+j.revision+'.json');
+ const bytes=fs.readFileSync(first);
+ const prior=captureInstalledStartupEvidence(f.loc,request);
+ await assert.rejects(recordInstalledStartupAttempt(f.loc,args),/EEXIST/);
+ await advance('rollback-required');await advance('previous-selected');
+ const retry={...args,journal:j,scope:{...args.scope,owner:{pid:200,started:'new-owner'}}};
+ await recordInstalledStartupAttempt(f.loc,retry);
+ const current=captureInstalledStartupEvidence(f.loc,{...request,revision:j.revision});
+ assert.equal(current.record.owner.pid,200);
+ assert.deepEqual(fs.readFileSync(first),bytes);
+ await assert.rejects(prior.verifySelectedJournal(async()=>true),/journal changed/);
+ assert.equal(await current.verifySelectedJournal(async()=>true),true);
+ assert.throws(()=>captureInstalledStartupEvidence(f.loc,{...request,revision:'../escape'}),/revision required/);
 });

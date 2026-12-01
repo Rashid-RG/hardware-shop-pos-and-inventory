@@ -84,7 +84,7 @@ export async function receiveNativeStartupHandoff(client:Client,version:string):
   const loc=installedStartupLocations();
   const url=new URL(process.env.DATABASE_URL||'');
   if(url.protocol!=='postgresql:'||url.hostname!=='127.0.0.1'||url.port!==(loc.platform==='win32'?'5433':'5434')||url.pathname!=='/hardware_pos_ars'||url.username!=='ars')throw Error('Managed local database required.');
-  installedEvidence=captureInstalledStartupEvidence(loc,{id:process.env.ARS_INSTALLED_UPDATE_ID,attempt:process.env.ARS_INSTALLED_UPDATE_ATTEMPT,project:process.cwd(),runtime:process.env.ARS_RUNTIME_ROOT,version,serverDigest:digest});
+  installedEvidence=captureInstalledStartupEvidence(loc,{id:process.env.ARS_INSTALLED_UPDATE_ID,attempt:process.env.ARS_INSTALLED_UPDATE_ATTEMPT,revision:process.env.ARS_INSTALLED_UPDATE_REVISION,project:process.cwd(),runtime:process.env.ARS_RUNTIME_ROOT,version,serverDigest:digest});
   await assertNativeCoordinatorGate(client,installedEvidence.record.owner);
   await installedEvidence.verifySelectedJournal(async()=>{await assertNativeCoordinatorGate(client,installedEvidence!.record.owner);return true;});
  }else assertFixture();

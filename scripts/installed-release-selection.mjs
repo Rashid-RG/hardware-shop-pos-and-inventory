@@ -122,7 +122,15 @@ export async function createInstalledReleaseSelection({loc,intent,previous,candi
    };
    await validate();
    const stage=join(archiveRoot,'pointer-'+String(journal.sequence).padStart(4,'0')+'.json');
-   await writeNew(stage,{schema:1,kind:'installed-release-selection-intent',id:intent.id,revision:journal.revision,from,to,activationAllowed:false});
+   const intentRecord={schema:1,kind:'installed-release-selection-intent',id:intent.id,revision:journal.revision,from,to,activationAllowed:false};
+   // A crash after flushing intent but before rename may leave an exact
+   // record for this revision. Reuse only identical bytes, never overwrite.
+   try{await writeNew(stage,intentRecord);}
+   catch(error){
+    if(error.code!=='EEXIST')throw error;
+    const retained=await readRecord(stage);
+    if(!retained.raw.equals(Buffer.from(JSON.stringify(intentRecord)+'\n')))throw Error('Retained selection intent differs.');
+   }
    await validate();
    if(loc.platform==='linux'){
     const pointer=join(loc.state,'project'),temporary=join(loc.state,'.installed-project-'+randomUUID());

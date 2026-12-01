@@ -71,6 +71,10 @@ function archive(loc,id){
  const folder=path.join(loc.state,'installed-update-recovery',id);
  plain(folder,true);return folder;
 }
+function attemptFile(folder,attempt,revision){
+ if(!['candidate','previous'].includes(attempt)||!hex(revision))throw Error('Exact startup attempt revision required.');
+ return path.join(folder,'protected-'+attempt+'-'+revision+'.json');
+}
 function validateAttempt(a,loc,observed){
  if(a?.schema!==1||a.kind!=='installed-protected-startup'||a.activationAllowed!==false||!compare(a,observed.hold,holdKeys)||!hex(a.backup)||!hex(a.revision)||!hex(a.serverDigest)||!hex(a.releaseDigest)||!['candidate','previous'].includes(a.attempt)||a.releaseDigest!==a[a.attempt]||typeof a.version!=='string'||!/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(a.version)||!Number.isSafeInteger(a.owner?.pid)||a.owner.pid<1||typeof a.owner.started!=='string'||!a.owner.started||a.owner.started.length>128||!a.database||!compare(a.database,observed.database,['database','databaseOid','systemIdentifier'])||a.holdDigest!==observed.holdDigest||a.databaseBindingDigest!==observed.databaseBindingDigest||a.runtimeConfigDigest!==observed.runtimeConfigDigest||JSON.stringify(a.maintenance)!==JSON.stringify(observed.maintenance))throw Error('Installed startup authorization binding mismatch.');
  plain(a.project,true);
@@ -92,16 +96,18 @@ export async function recordInstalledStartupAttempt(loc,{scope,journal,project,v
  if(await verifyRelease({project,version,digest:releaseDigest,serverDigest})!==true)throw Error('Unverified installed release.');
  const record={schema:1,kind:'installed-protected-startup',...Object.fromEntries(holdKeys.map(k=>[k,actual[k]])),backup:actual.backup,revision:actual.revision,attempt,releaseDigest,serverDigest,project,version,runtime:loc.runtime,owner:{pid:scope.owner.pid,started:scope.owner.started},database:observed.database,holdDigest:observed.holdDigest,maintenance:observed.maintenance,databaseBindingDigest:observed.databaseBindingDigest,runtimeConfigDigest:observed.runtimeConfigDigest,activationAllowed:false};
  validateAttempt(record,loc,observeInstalledStartupInventory(loc));await assertInstalledSelection(loc,{project,version,digest:releaseDigest,serverDigest});await check();
- writeNew(path.join(folder,'protected-'+attempt+'.json'),record);
+ // Each selected journal revision gets its own immutable authorization.
+ // A repeated attempt at the SAME revision is deliberately rejected.
+ writeNew(attemptFile(folder,attempt,actual.revision),record);
  await check();return Object.freeze(record);
 }
 // The child loads this once, then checks that the exact evidence remains
 // unchanged throughout its readiness-only lifetime.
-export function captureInstalledStartupEvidence(loc,{id,attempt,project,runtime,version,serverDigest}){
+export function captureInstalledStartupEvidence(loc,{id,attempt,revision,project,runtime,version,serverDigest}){
  if(!['candidate','previous'].includes(attempt)||!idOk(id))throw Error('Invalid installed startup request.');
- const file=path.join(archive(loc,id),'protected-'+attempt+'.json');
+ const file=attemptFile(archive(loc,id),attempt,revision);
  const raw=snapshot(file),record=validateAttempt(parsed(raw),loc,observeInstalledStartupInventory(loc));
- if(record.id!==id||record.attempt!==attempt||!samePath(record.project,project)||!samePath(record.runtime,runtime)||record.version!==version||record.serverDigest!==serverDigest)throw Error('Installed startup executable or context mismatch.');
+ if(record.id!==id||record.attempt!==attempt||record.revision!==revision||!samePath(record.project,project)||!samePath(record.runtime,runtime)||record.version!==version||record.serverDigest!==serverDigest)throw Error('Installed startup executable or context mismatch.');
  const assertCurrent=()=>{
   if(snapshot(file).digest!==raw.digest)throw Error('Installed startup authorization changed.');
   validateAttempt(record,loc,observeInstalledStartupInventory(loc));return true;

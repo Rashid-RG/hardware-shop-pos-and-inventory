@@ -37,3 +37,19 @@ for(const platform of ['win32',...(process.platform==='linux'?['linux']:[])]){
   f.mutex(false);await assert.rejects(resumed.selectRelease(intent.candidate,intent.previous,rollback),/protection lost/);
  });
 }
+
+test('exact retained switch intent may resume before rename but altered intent blocks',async t=>{
+ for(const tampered of [false,true]){
+  const f=await fixture(t,'win32'),j=await f.advance('switching');
+  const name='pointer-'+String(j.sequence).padStart(4,'0')+'.json';
+  const intentRecord={schema:1,kind:'installed-release-selection-intent',id:intent.id,revision:j.revision,from:intent.previous,to:tampered?intent.previous:intent.candidate,activationAllowed:false};
+  await writeFile(join(f.args.archiveRoot,name),JSON.stringify(intentRecord)+'\n',{flag:'wx'});
+  if(tampered){
+   await assert.rejects(f.adapter.selectRelease(intent.previous,intent.candidate,j),/intent differs/);
+   assert.equal(await f.adapter.selectedDigest(),intent.previous);
+  }else{
+   assert.equal(await f.adapter.selectRelease(intent.previous,intent.candidate,j),true);
+   assert.equal(await f.adapter.selectedDigest(),intent.candidate);
+  }
+ }
+});
