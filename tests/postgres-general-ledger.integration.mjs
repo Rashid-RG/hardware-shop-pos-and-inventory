@@ -306,6 +306,11 @@ test('supplier refund posting is atomic, scoped and replay safe',{timeout:60000}
  assert.equal(reconciliationAfter.advance,'0.00');
  assert.equal(reconciliationAfter.payable,'0.00');
  assert.equal(reconciliationAfter.operationallyReconciled,false);
+ assert.equal(reconciliationAfter.coverage.unpostedReturns,0);
+ assert.equal(reconciliationAfter.coverage.unpostedRefunds,0);
+ assert.equal(reconciliationAfter.coverage.refundMovementCountMismatch,0);
+ assert.equal(reconciliationAfter.coverage.refundMovementDetailMismatch,0);
+ assert.equal(reconciliationAfter.coverage.reversedJournals,0);
  await assert.rejects(()=>supplierReconciliation(pool,'shop-b','po'),/Purchase order not found/);
  assert.deepEqual((await pool.query('SELECT count(*)::int AS n,sum(amount)::text AS total FROM ars_gl_supplier_refunds')).rows[0],{n:2,total:'200.00'});
  assert.deepEqual((await pool.query("SELECT count(*)::int AS n,sum(amount)::text AS total FROM ars_financial_movements WHERE movement_kind='Supplier Return Refund'")).rows[0],{n:2,total:'200.00'});
