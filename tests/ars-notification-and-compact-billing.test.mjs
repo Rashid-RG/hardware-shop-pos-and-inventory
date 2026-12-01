@@ -29,3 +29,17 @@ test('ARS checkout emphasizes workflow steps and real saved-invoice success',()=
   assert.match(source,/Save Invoice & Print A4/);
   assert.match(source,/notify.success\(`Invoice \$\{completedTx.invoiceNumber\} saved/);
 });
+
+test('stock conversion, activation and archive require branded explicit confirmation',()=>{
+ const source=read('src/components/ProductManagementView.tsx');
+ const dialog=read('src/components/ConfirmationDialog.tsx');
+ assert.doesNotMatch(source,/window\.confirm\(/);
+ assert.match(source,/if\(!await confirmation\.ask\(\{title:'Confirm stock conversion'/);
+ assert.match(source,/if\(!await confirmation\.ask\(\{title:'Activate shared stock'/);
+ assert.match(source,/if \(await confirmation\.ask\(\{title:'Remove product from catalogue'/);
+ assert.match(dialog,/dialog\.showModal\(\)/);
+ assert.match(dialog,/onCancel=\{event=>\{event\.preventDefault\(\);onDecision\(false\);\}\}/);
+ assert.match(dialog,/autoFocus type="button"/);
+ assert.match(dialog,/onClick=\{\(\)=>onDecision\(true\)\}/);
+ assert.match(dialog,/resolve\?\.\(false\)/);
+});

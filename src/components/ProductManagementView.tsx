@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { notify } from '../utils/notifications';
+import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog';
 import {
   Plus,
   Edit2,
@@ -44,6 +45,7 @@ export default function ProductManagementView({
   onAddCategory,
   canManageCategories=false,
 }: ProductManagementViewProps) {
+  const confirmation=useConfirmationDialog();
   const currencySymbol = 'Rs. ';
   const moneyValue=(value:number)=>value.toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2});
   const unitOptions = ['Piece', 'Liter', 'Milliliter', 'Kilogram', 'Gram', 'Meter', 'Feet', 'Roll', 'Box', 'Bag', 'Pack', 'Set', 'Square Feet', 'Square Meter'];
@@ -314,7 +316,7 @@ export default function ProductManagementView({
   };
   const activateSavedPackaging = async () => {
     if(!packagingProduct || packagingBusy || !canActivatePackaging || !packagingEligibility?.eligible || !packagingEligibility.pilotEnabled || savedPackaging!==JSON.stringify(packaging))return;
-    if(!window.confirm('Activate the saved packaging configuration? Stock will remain unchanged; packaging factors cannot be edited after activation.'))return;
+    if(!await confirmation.ask({title:'Activate shared stock',message:'Stock will remain unchanged. Packaging factors cannot be edited after activation.',confirmLabel:'Activate shared stock',facts:[{label:'Product',value:packagingProduct.name},{label:'Base unit',value:packaging.baseUnit}]}))return;
     setPackagingBusy(true);
     try{const response=await authFetch('/api/products/'+encodeURIComponent(packagingProduct.id)+'/packaging-activate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirmed:true})});const body=await response.json();if(!response.ok)throw Error(body.error);notify.success('Shared stock activated. Reloading product data.');window.location.reload();}
     catch(error){notify.error(String(error));}finally{setPackagingBusy(false);setPackagingEligibility(null);}
@@ -338,7 +340,14 @@ export default function ProductManagementView({
   const convertExistingPackaging=async()=>{
     const preview=conversionPreview?.result;
     if(!packagingProduct || packagingProduct.sharedStockUnits || packagingBusy || !canActivatePackaging || !packagingEligibility?.pilotEnabled || !preview?.eligible || !historyComplete || savedPackaging!==JSON.stringify(packaging))return;
-    if(!window.confirm('Convert '+preview.oldQuantity+' '+preview.legacyUnit+' to '+preview.newQuantity+' '+preview.baseUnit+'? Confirm the current stock unit and inventory value are correct. This changes the inventory unit permanently.'))return;
+    if(!await confirmation.ask({title:'Confirm stock conversion',message:'Confirm the existing stock unit and inventory value are correct. This permanently changes the inventory unit. Historical invoice values are preserved.',confirmLabel:'Confirm conversion',facts:[
+      {label:'Product',value:packagingProduct.name},
+      {label:'Current stock',value:preview.oldQuantity+' '+preview.legacyUnit},
+      {label:'Converted stock',value:preview.newQuantity+' '+preview.baseUnit},
+      {label:'Inventory value before',value:currencySymbol+moneyValue(preview.valueBefore)},
+      {label:'Inventory value after',value:currencySymbol+moneyValue(preview.valueAfter)},
+      {label:'Historical invoices reviewed',value:String(historyLines?.length||0)+' / '+String(historyLines?.length||0)}
+    ]}))return;
     setPackagingBusy(true);
     try{
       const expected={quantity:packagingProduct.quantity,reorderLevel:packagingProduct.reorderLevel,costPrice:packagingProduct.costPrice,sellingPrice:packagingProduct.sellingPrice};
@@ -711,7 +720,7 @@ export default function ProductManagementView({
       return;
     }
 
-    if (window.confirm(`Are you absolutely sure you want to permanently delete "${label}" from directory?`)) {
+    if (await confirmation.ask({title:'Remove product from catalogue',message:'This archives the product so it cannot be selected for new sales. Existing invoice and stock history remain protected.',confirmLabel:'Archive product',destructive:true,facts:[{label:'Product',value:label}]})) {
       try {
         await onDeleteProduct(id);
       } catch (err) {
@@ -774,7 +783,7 @@ export default function ProductManagementView({
   // Access flags
   const canModify = ['Super Admin', 'Store Manager', 'Inventory Staff'].includes(currentRole);
 
-  const catalogModalOpen = isFormOpen || !!packagingProduct || (isCategoryModalOpen && canManageCategories);
+  const catalogModalOpen = isFormOpen || !!packagingProduct || !!confirmation.request || (isCategoryModalOpen && canManageCategories);
   useEffect(() => {
     if (!catalogModalOpen) return;
     const bodyOverflow = document.body.style.overflow;
@@ -985,6 +994,7 @@ export default function ProductManagementView({
         </div>
       </div>
 
+      {confirmation.request&&<ConfirmationDialog request={confirmation.request} onDecision={confirmation.settle}/>}
       {/* FORM MODAL PANEL (DRAWER overlay style) */}
       {isFormOpen && createPortal(
         <div id="product-modal-root" className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 z-[100]">

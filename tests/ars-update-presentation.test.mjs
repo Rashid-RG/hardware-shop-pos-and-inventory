@@ -38,7 +38,8 @@ test('update UI preserves explicit preflight consent and protects against stale 
  assert.match(ui,/generation.current\+\+/);
  assert.match(ui,/if\(lock.current\|\|error\)return/);
  assert.match(ui,/CREATE PREFLIGHT BACKUP/);
- assert.match(ui,/window.confirm\('Create a verified preflight recovery backup/);
+ assert.match(ui,/if\(await confirmation\.ask\(\{title:'Create pre-update backup'/);
+ assert.match(ui,/\)\)void downloadAction\(false,false,false,true\)/);
  assert.match(ui,/Live update activation is not enabled/);
  assert.match(ui,/A preflight backup does not replace the final stopped-database backup/);
 });
