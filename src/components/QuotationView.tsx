@@ -114,12 +114,10 @@ export default function QuotationView({
 
   const addItem = (product: Product) => {
     if(product.sharedStockUnits){setUnitProduct(product);setUnitQuantities({});setProdSearch('');return;}
-    const unit = product.sharedStockUnits?.units.find(u=>u.baseUnits===1);
-    if (product.sharedStockUnits && !unit) {notify.warning('Product has no base selling unit.');return;}
     setQuoteItems((prev) => {
-      const existing = prev.find((i) => i.productId === product.id && i.sellingUnitId === unit?.id);
-      if (existing) return prev.map((i) => i.productId === product.id && i.sellingUnitId === unit?.id ? { ...i, quantity: i.quantity + 1 } : i);
-      return [...prev, { productId: product.id, productName: product.name, quantity: 1, sellingPrice: unit?.sellingPrice ?? product.sellingPrice, discount: 0, sellingUnitId:unit?.id,sellingUnitLabel:unit?.label,baseUnitsPerSaleUnit:unit?.baseUnits }];
+      const existing = prev.find((i) => i.productId === product.id && !i.sellingUnitId);
+      if (existing) return prev.map((i) => i === existing ? { ...i, quantity: Math.min(1_000_000_000,i.quantity + 1) } : i);
+      return [...prev, { productId: product.id, productName: product.name, quantity: 1, sellingPrice: product.sellingPrice, discount: 0 }];
     });
     setProdSearch('');
   };
@@ -154,6 +152,7 @@ export default function QuotationView({
 
   const handleSave = async () => {
     if (!selectedCustomer?.id) return notify.warning('Select a registered wholesale customer shop first.');
+    if (unitProduct) return notify.warning('Add or cancel the pending selling-unit selection before saving.');
     if (quoteItems.length === 0) return notify.warning('Add at least one product to the quote.');
     setIsSaving(true);
     try {
@@ -172,6 +171,7 @@ export default function QuotationView({
       });
       setIsComposing(false);
       setQuoteItems([]);
+      setUnitProduct(null);setUnitQuantities({});
       setSelectedCustomer(null);
       setQuoteNotes('');
       setQuoteDiscount(0);

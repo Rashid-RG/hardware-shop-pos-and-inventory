@@ -63,3 +63,9 @@ test('quotation tiers require manager authorization and locked saved quote and c
  assert.match(ui,/Confirm full cash payment has been received/);
  assert.doesNotMatch(ui,/\bconfirm\(/);
 });
+
+test('quotation unit selection must finish before saving and single-unit products remain supported',()=>{
+ const ui=readFileSync(new URL('../src/components/QuotationView.tsx',import.meta.url),'utf8');
+ assert.match(ui,/if \(unitProduct\) return notify.warning/);
+ assert.match(ui,/sellingPrice: product.sellingPrice, discount: 0/);
+});
