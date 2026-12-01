@@ -93,12 +93,13 @@ export async function finalizeInstalledRestart({loc,id,client,expected,assertMut
    }
   };
   await verifyEvidence();
+  // A resumed closure is not exempt from release/backup verification.
+  if(await verifyRelease(r.release,guard)!==true||await verifyBackup(r.journal,guard)!==true)throw Error('Verified restart release or backup unavailable.');
+  await verifyEvidence();
   if(!exists(global)){
    if(!exists(published)||!read(published).raw.equals(receipt.raw)||names.some(n=>exists(path.join(loc.control,n))))throw Error('Unrecognized interrupted restart closure.');
    return {status:'restart-authorized',digest:r.release.digest,operationalReady:false};
   }
-  if(await verifyRelease(r.release,guard)!==true||await verifyBackup(r.journal,guard)!==true)throw Error('Verified restart release or backup unavailable.');
-  await verifyEvidence();
   for(const n of names){const live=path.join(loc.control,n);if(exists(live))retain(retained(n),read(live).raw);else if(read(retained(n)).digest!==wanted(n))throw Error('Retained marker mismatch.');}
   await verifyEvidence();
   // Retain the previous permanent receipt before replacing it. During

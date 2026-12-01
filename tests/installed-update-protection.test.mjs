@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {withInstalledUpdateProtection} from '../scripts/installed-update-protection.mjs';
+import {ProtectedChildTransportError} from '../scripts/protected-child-transport-error.mjs';
 const expected={database:'hardware_pos_ci',databaseOid:'12345',systemIdentifier:'1234567890123456789'};
 const binding={pid:200,digest:'a'.repeat(64)};
 class Client extends EventEmitter{
@@ -213,4 +214,53 @@ test('candidate recovery refuses unconfirmed exit and surviving transactions',as
   },{verifyChildStopped:async()=>{if(scenario==='unconfirmed')return false;c.locks.set(3,999);return true;}}),scenario==='unconfirmed'?/shutdown unconfirmed/:/lease|fence unavailable/);
   assert.ok(!c.events.includes('unlock:2'));
  }
+});
+
+test('private transport failure during transfer can reclaim only after exact stopped proof',async()=>{
+ const c=new Client();await fixture(c,async scope=>{
+  await assert.rejects(scope.transferToChild(binding,async child=>{
+   assert.equal(child.processPid,binding.pid);c.locks.set(1,300);c.locks.set(3,300);
+   throw new ProtectedChildTransportError('IPC disconnected');
+  }),/IPC disconnected/);
+  assert.equal(scope.signal.aborted,false);
+  await assert.rejects(scope.assertActive(),/requires verified shutdown/);
+  assert.equal(await scope.recoverFailedCandidate(async child=>{
+   assert.equal(child.processPid,binding.pid);assert.equal(c.locks.get(2),100);return true;
+  }),true);
+  assert.equal(await scope.assertActive(),true);
+ });
+ assert.ok(!c.events.includes('unlock:2'));
+});
+test('private transport failure during initialization can recover under the same gate',async()=>{
+ const c=new Client();await fixture(c,async scope=>{
+  await scope.transferToChild(binding,accept(c));
+  await assert.rejects(scope.allowChildInitialization(async()=>{
+   c.locks.delete(3);throw new ProtectedChildTransportError('IPC timeout');
+  }),/IPC timeout/);
+  assert.equal(scope.signal.aborted,false);
+  assert.equal(await scope.recoverFailedCandidate(async()=>true),true);
+  assert.equal(await scope.assertActive(),true);
+ });
+});
+test('SQL failure, lost gate and false acknowledgement never grant transport recovery',async()=>{
+ for(const scenario of ['sql','gate','false']){
+  const c=new Client();
+  await assert.rejects(fixture(c,async scope=>{
+   await assert.rejects(scope.transferToChild(binding,async()=>{
+    if(scenario==='false')return false;
+    if(scenario==='gate'){c.locks.delete(2);throw new ProtectedChildTransportError('IPC disconnected');}
+    throw Error('SQL observation failed');
+   }));
+   assert.equal(scope.signal.aborted,true);
+   await scope.recoverFailedCandidate(async()=>assert.fail('stop callback invoked after protection loss'));
+  }),/protection lost/);
+ }
+});
+test('transport recovery never reclaims if exact stopped proof is missing',async()=>{
+ const c=new Client();
+ await assert.rejects(fixture(c,async scope=>{
+  await assert.rejects(scope.transferToChild(binding,async()=>{throw new ProtectedChildTransportError('IPC disconnected');}));
+  await scope.recoverFailedCandidate(async()=>true);
+ },{verifyChildStopped:async()=>false}),/shutdown unconfirmed/);
+ assert.deepEqual(c.events.filter(x=>x==='lock:1'),['lock:1']);
 });
