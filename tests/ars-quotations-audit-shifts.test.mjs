@@ -17,7 +17,7 @@ test('quotation creation and status updates never rewrite other tables',()=>{
   assert.doesNotMatch(quotes,/await saveDb\(\)/);
 });
 test('quote conversion locks accepted quote and commits conversion with checkout stock changes',()=>{
-  assert.match(quotes,/await checkoutTransaction\(tx,auth\?\.role\|\|'Cashier',activeShopName,q\.id\)/);
+  assert.match(quotes,/await checkoutTransaction\(tx,auth.role,activeShopName,q\.id,financialPayment,request,creditTerms\)/);
   assert.match(checkout,/FROM quotations WHERE id=\$1 AND shop_id=\$2 FOR UPDATE/);
   assert.match(checkout,/valid_until < \(NOW\(\) AT TIME ZONE 'Asia\/Colombo'\)::date AS is_expired/);
   assert.match(checkout,/saved\.status!=='Accepted'/);
@@ -60,7 +60,7 @@ test('quotation tiers require manager authorization and locked saved quote and c
  const ui=readFileSync(new URL('../src/components/QuotationView.tsx',import.meta.url),'utf8');
  assert.match(ui,/Add selected units/);
  assert.match(ui,/Quotations do not reserve stock/);
- assert.match(ui,/Confirm full cash payment has been received/);
+ assert.match(ui,/Confirm full payment has been received/);
  assert.doesNotMatch(ui,/\bconfirm\(/);
 });
 
@@ -68,4 +68,17 @@ test('quotation unit selection must finish before saving and single-unit product
  const ui=readFileSync(new URL('../src/components/QuotationView.tsx',import.meta.url),'utf8');
  assert.match(ui,/if \(unitProduct\) return notify.warning/);
  assert.match(ui,/sellingPrice: product.sellingPrice, discount: 0/);
+});
+
+test('quotation conversion explicitly posts matching funds or agreed credit terms with manager authorization',()=>{
+ assert.match(server,/app.post\('\/api\/quotations\/:id\/convert',requireRole\(\['Super Admin','Store Manager'\]\)/);
+ assert.match(quotes,/req.body\?\.paymentConfirmed!==true/);
+ assert.match(quotes,/financialPayment=\{destinationAccountId,recordedBy:scope.recordedBy,effectiveDate:day\}/);
+ assert.match(quotes,/creditTerms=\{dueDate:terms.dueDate,evidence:terms.evidence.trim\(\),recordedBy:request.actor\}/);
+ assert.match(quotes,/id:'tx-quote-'\+createHash/);
+ assert.match(checkout,/Agreed credit terms required for quotation conversion/);
+ assert.match(checkout,/Confirmed receiving account required for quotation conversion/);
+ assert.match(checkout,/saved.discount_amount/);
+ assert.match(checkout,/'Invoice Payment'/);
+ assert.match(checkout,/INSERT INTO ars_invoice_due_dates/);
 });

@@ -7954,7 +7954,7 @@ app.put('/api/quotations/:id/status',requireRole(['Super Admin','Store Manager',
   res.json(changed);
 });
 
-app.post('/api/quotations/:id/convert',requireRole(['Super Admin','Store Manager','Cashier']),async(req,res)=>{
+app.post('/api/quotations/:id/convert',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
   if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery is required.'});
   const {activeShopId,activeShopName}=getActiveShopContext(db,req);
   const auth=(req as AppRequest).authUser;
@@ -7967,9 +7967,24 @@ app.post('/api/quotations/:id/convert',requireRole(['Super Admin','Store Manager
     employee.id===String(req.body?.salesRepId||'') && employee.shopId===activeShopId);
   if(!salesRep||!salesRep.name?.trim())
     return res.status(400).json({error:'Select a registered Sales Representative before invoicing.'});
-  const paymentMethod=String(req.body?.paymentMethod||'Bank Transfer');
+  const scope=chequeShopAccess(req);
+  if(!scope||scope.shopId!==activeShopId||!auth||!['Super Admin','Store Manager'].includes(auth.role))return res.status(403).json({error:'Manager authorization required for quotation payment.'});
+  const paymentMethod=req.body?.paymentMethod;
   if(!['Cash','Bank Transfer','Credit Account'].includes(paymentMethod))
-    return res.status(400).json({error:'Unsupported quotation payment method.'});
+    return res.status(400).json({error:'Select a quotation payment method.'});
+  const request={actor:scope.recordedBy,fingerprint:createHash('sha256').update(JSON.stringify([q.id,req.body])).digest('hex')};
+  let financialPayment:{destinationAccountId:string;recordedBy:string;effectiveDate:string}|undefined;
+  let creditTerms:{dueDate:string;evidence:string;recordedBy:string}|undefined;
+  const day=reportDay(new Date());
+  if(paymentMethod==='Credit Account'){
+    const terms=req.body?.creditTerms;
+    if(req.body?.destinationAccountId!==undefined||!terms||typeof terms.dueDate!=='string'||typeof terms.evidence!=='string'||!terms.evidence.trim()||terms.evidence.trim().length>500||!/^\d{4}-\d{2}-\d{2}$/.test(terms.dueDate)||!Number.isFinite(Date.parse(terms.dueDate))||new Date(terms.dueDate).toISOString().slice(0,10)!==terms.dueDate||terms.dueDate<day)return res.status(400).json({error:'Enter valid agreed credit terms without a receiving account.'});
+    creditTerms={dueDate:terms.dueDate,evidence:terms.evidence.trim(),recordedBy:request.actor};
+  }else{
+    const destinationAccountId=req.body?.destinationAccountId;
+    if(req.body?.paymentConfirmed!==true||req.body?.creditTerms!==undefined||typeof destinationAccountId!=='string'||!destinationAccountId.trim()||destinationAccountId.length>200||!Number.isFinite(q.total)||q.total<=0)return res.status(400).json({error:'Confirm full payment and select an active receiving account.'});
+    financialPayment={destinationAccountId,recordedBy:scope.recordedBy,effectiveDate:day};
+  }
   const items:SalesTransaction['items']=[];
   for(const line of q.items){
     const product=db.products.find(p=>p.id===line.productId&&p.shopId===activeShopId);
@@ -7988,7 +8003,7 @@ app.post('/api/quotations/:id/convert',requireRole(['Super Admin','Store Manager
     items.push({...line,quotationPriceTier:line.priceTier,variantSku:product.sku,variantUnit:unit?.label,costPrice:roundMoney((product.costPrice||0)*(unit?.baseUnits ?? 1))});
   }
   const tx:SalesTransaction={
-    id:'tx-'+randomUUID(),shopId:activeShopId,
+    id:'tx-quote-'+createHash('sha256').update(JSON.stringify([activeShopId,q.id])).digest('hex'),shopId:activeShopId,
     invoiceNumber:'',
     date:new Date().toISOString(),customerId:customer.id,customerName:customer.name,
     customerPhone:customer.phone||undefined,customerAddress:customer.address||undefined,
@@ -8001,7 +8016,7 @@ app.post('/api/quotations/:id/convert',requireRole(['Super Admin','Store Manager
     status:'Completed'
   };
   try{
-    await checkoutTransaction(tx,auth?.role||'Cashier',activeShopName,q.id);
+    await checkoutTransaction(tx,auth.role,activeShopName,q.id,financialPayment,request,creditTerms);
   }catch(error){
     return res.status(409).json({error:(error as Error).message||'Quotation conversion failed.'});
   }

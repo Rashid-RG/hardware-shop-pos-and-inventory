@@ -1721,6 +1721,12 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
         [quotationId,tx.shopId]);
       if(!quote.rowCount)throw new Error('Quotation not found in this branch.');
       const saved=quote.rows[0];
+      if(request){
+        if(!['Super Admin','Store Manager'].includes(cashierRole))throw Error('Manager authorization required for quotation payment.');
+        if(tx.paymentMethod==='Credit Account'){
+          if(financialPayment||!creditTerms)throw Error('Agreed credit terms required for quotation conversion.');
+        }else if(!financialPayment||creditTerms||financialPayment.recordedBy!==request.actor)throw Error('Confirmed receiving account required for quotation conversion.');
+      }
       if(saved.status!=='Accepted'||saved.converted_to_tx_id)
         throw new Error('Only an accepted, unconverted quotation may be invoiced.');
       // An accepted quotation does not override its stated validity.
@@ -1728,6 +1734,9 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
       if(saved.is_expired) throw new Error('Quotation validity has expired. Issue a new approved quotation.');
       const savedItems=Array.isArray(saved.items)?saved.items:[];
       if(savedItems.length!==tx.items.length||Math.round(Number(saved.total)*100)!==Math.round(tx.total*100)||
+         Math.round(Number(saved.subtotal)*100)!==Math.round(tx.subtotal*100)||
+         Math.round(Number(saved.tax)*100)!==Math.round(tx.tax*100)||
+         Math.round(Number(saved.discount_amount)*100)!==Math.round(tx.discountAmount*100)||
          saved.customer_id!==tx.customerId||
          savedItems.some((row:any,i:number)=>row.productId!==tx.items[i].productId||
            Number(row.quantity)!==tx.items[i].quantity||

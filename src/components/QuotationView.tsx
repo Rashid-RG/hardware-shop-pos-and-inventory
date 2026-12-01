@@ -69,6 +69,7 @@ export default function QuotationView({
   const authFetch = (url: string, init?: RequestInit) => {
     const headers = new Headers(init?.headers || {});
     headers.set('Authorization', `Bearer ${authToken}`);
+    if(taxConfig.activeShopId)headers.set('X-Shop-Id',taxConfig.activeShopId);
     if (!headers.has('Content-Type') && init?.body) headers.set('Content-Type', 'application/json');
     return fetch(url, { ...init, headers }).then(async response => {
       if (!response.ok) {
@@ -98,6 +99,23 @@ export default function QuotationView({
   const [isSaving, setIsSaving] = useState(false);
   const [convertingId, setConvertingId] = useState<string | null>(null);
   const [selectedSalesRepId, setSelectedSalesRepId] = useState('');
+  const [paymentMethod,setPaymentMethod]=useState<'Cash'|'Bank Transfer'|'Credit Account'>('Cash');
+  const [accounts,setAccounts]=useState<{id:string;name:string;kind:string;active:boolean}[]>([]);
+  const [accountId,setAccountId]=useState('');
+  const [dueDate,setDueDate]=useState('');
+  const [creditEvidence,setCreditEvidence]=useState('');
+  const [accountError,setAccountError]=useState('');
+  const [accountsLoading,setAccountsLoading]=useState(false);
+  React.useEffect(()=>{
+    setAccounts([]);setAccountId('');setSelectedSalesRepId('');setDueDate('');setCreditEvidence('');setAccountError('');
+    if(!canSelectPriceTier||!taxConfig.activeShopId){setAccountsLoading(false);return;}
+    const controller=new AbortController();
+    setAccountsLoading(true);
+    authFetch('/api/financial-accounts',{signal:controller.signal,cache:'no-store'}).then(r=>r.json()).then(rows=>{if(!Array.isArray(rows))throw Error('Invalid account list.');if(!controller.signal.aborted)setAccounts(rows);}).catch(error=>{if(!controller.signal.aborted)setAccountError(error.message);}).finally(()=>{if(!controller.signal.aborted)setAccountsLoading(false);});
+    return()=>controller.abort();
+  },[authToken,taxConfig.activeShopId,canSelectPriceTier]);
+  const receivingAccounts=accounts.filter(a=>a.active&&a.kind===(paymentMethod==='Cash'?'Office Cash':'Bank'));
+  const selectedAccount=receivingAccounts.find(a=>a.id===accountId);
   const activeSalesReps=employees.filter(rep=>rep.shopId===taxConfig.activeShopId && rep.name.trim());
 
   const taxRate = activeShopProfile?.taxRate ?? taxConfig.taxRate;
@@ -200,14 +218,20 @@ export default function QuotationView({
       return;
     }
     if(convertingId)return;
-    if(q.items.some(item=>item.priceTier)&&!canSelectPriceTier){notify.warning('A manager must convert a quotation with negotiated price tiers.');return;}
-    if (!await confirmation.ask({title:'Convert quotation to paid cash invoice',message:'Confirm full cash payment has been received. This posts a sale and reduces stock. If payment has not been received, do not continue.',confirmLabel:'Confirm paid cash sale',facts:[{label:'Quotation',value:q.quoteNumber},{label:'Customer',value:q.customerName},{label:'Amount received',value:'Rs. '+q.total.toFixed(2)}]})) return;
+    if(!canSelectPriceTier){notify.warning('A manager must authorize quotation conversion and payment.');return;}
+    const credit=paymentMethod==='Credit Account';
+    if(credit&&(!dueDate||dueDate<reportDay(new Date())||!creditEvidence.trim())){notify.warning('Enter agreed credit due date and evidence.');return;}
+    if(!credit&&(!selectedAccount||accountsLoading||q.total<=0)){notify.warning('Select an active receiving account for a positive paid invoice.');return;}
+    const payload={paymentMethod,salesRepId:selectedSalesRepId,...(credit?{creditTerms:{dueDate,evidence:creditEvidence.trim()}}:{destinationAccountId:accountId,paymentConfirmed:true})};
+    if (!await confirmation.ask({title:credit?'Convert quotation to credit invoice':'Convert quotation to paid invoice',message:credit?'Confirm the agreed credit terms. This posts a sale, reduces stock and increases the customer outstanding balance.':'Confirm full payment has been received. This posts a sale, reduces stock and records the funds in the selected account.',confirmLabel:credit?'Confirm credit sale':'Confirm paid sale',facts:[{label:'Quotation',value:q.quoteNumber},{label:'Customer',value:q.customerName},{label:credit?'Amount due':'Amount received',value:'Rs. '+q.total.toFixed(2)},{label:'Payment method',value:paymentMethod},credit?{label:'Due date',value:dueDate}:{label:'Receiving account',value:selectedAccount!.name}]})) return;
     setConvertingId(q.id);
     try {
-      await authFetch(`/api/quotations/${q.id}/convert`, { method: 'POST', body: JSON.stringify({ paymentMethod: 'Cash', salesRepId: selectedSalesRepId }) });
+      await authFetch(`/api/quotations/${q.id}/convert`, { method: 'POST', body: JSON.stringify(payload) });
+      notify.success('Quotation converted to invoice.');
       onRefreshDb();
     } catch(error) {
-      notify.warning(error instanceof Error ? error.message : 'Quotation could not be converted.');
+      notify.warning(error instanceof Error ? error.message : 'Quotation could not be converted. Check invoice history before retrying.');
+      onRefreshDb();
     } finally {
       setConvertingId(null);
     }
@@ -268,6 +292,11 @@ export default function QuotationView({
                 {activeSalesReps.map(rep=><option key={rep.id} value={rep.id}>{rep.name}</option>)}
               </select>
               {activeSalesReps.length===0&&<span className="ml-2 text-rose-700">Register Sales Representatives in Staff first.</span>}
+              {canSelectPriceTier?<div className="mt-2 flex flex-wrap items-end gap-2">
+                <label>Payment method<select disabled={!!convertingId} value={paymentMethod} onChange={e=>{setPaymentMethod(e.target.value as typeof paymentMethod);setAccountId('');}} className="ml-2 rounded border p-2"><option>Cash</option><option>Bank Transfer</option><option>Credit Account</option></select></label>
+                {paymentMethod==='Credit Account'?<><label>Due date<input type="date" min={reportDay(new Date())} value={dueDate} disabled={!!convertingId} onChange={e=>setDueDate(e.target.value)} className="ml-2 rounded border p-2"/></label><label>Agreed terms / evidence<input value={creditEvidence} maxLength={500} disabled={!!convertingId} onChange={e=>setCreditEvidence(e.target.value)} placeholder="Agreed payment terms" className="ml-2 rounded border p-2"/></label></>:<label>Receiving account<select disabled={accountsLoading||!!convertingId} value={accountId} onChange={e=>setAccountId(e.target.value)} className="ml-2 rounded border p-2"><option value="">{accountsLoading?'Loading accounts…':'Select account'}</option>{receivingAccounts.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label>}
+                {accountError&&paymentMethod!=='Credit Account'&&<p role="alert" className="text-rose-700">{accountError}</p>}
+              </div>:<p className="mt-2 text-slate-600">A manager must convert quotations into invoices.</p>}
             </caption>
             
             <thead className="sticky top-0 z-10 bg-slate-50 text-slate-400 text-[10px] uppercase tracking-wider">
@@ -308,7 +337,7 @@ export default function QuotationView({
                       {q.status === 'Accepted' && (
                         <button
                           onClick={() => handleConvert(q)}
-                          disabled={convertingId === q.id}
+                          disabled={!!convertingId||!canSelectPriceTier||!selectedSalesRepId||(paymentMethod==='Credit Account'?(!dueDate||!creditEvidence.trim()):!selectedAccount||accountsLoading)}
                           title="Convert to Sale"
                           className="p-1.5 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded transition"
                         >
