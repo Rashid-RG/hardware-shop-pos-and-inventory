@@ -73,7 +73,7 @@ export async function coordinateInstalledUpdate(adapter,{confirmation,recover=fa
   if(terminal.has(journal.phase))throw Error('Completed transaction must use normal verified startup.');
   if(journal.phase==='manual-recovery-required'||journal.phase==='committing')throw Error('Uncertain commit or incident requires authenticated review.');
   if(!recover&&journal.phase!=='prepared')throw Error('Interrupted update requires recovery.');
-  if(recover&&journal.phase==='prepared')throw Error('Prepared update requires fresh installation approval.');
+  if(recover&&journal.phase==='prepared'&&await selected()!==journal.previous)throw Error('Prepared recovery pointer mismatch.');
   await verify();
   if(!recover){
    if(await selected()!==journal.previous)throw Error('Prepared pointer mismatch.');

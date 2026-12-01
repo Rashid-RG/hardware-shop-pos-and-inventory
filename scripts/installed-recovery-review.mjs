@@ -31,7 +31,7 @@ async function snapshot(p,limit=65536){
 }
 export function classifyRecoveryPhase(phase,hasCold){
  if(phase==='empty')return hasCold?'manual-review':'preparation-interrupted';
- if(phase==='prepared')return hasCold?'manual-review':'preparation-interrupted';
+ if(phase==='prepared')return hasCold?'manual-review':'protected-rollback-review';
  if(recoverable.has(phase))return hasCold?'manual-review':'protected-rollback-review';
  if(terminal.has(phase))return hasCold?'restart-closure-review':'manual-review';
  return 'manual-review';

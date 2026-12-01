@@ -11,7 +11,7 @@ const names=['id','previous','candidate','backup'];
 const valid=r=>r?.schema===1&&typeof r.id==='string'&&/^[a-f0-9]{32}$/.test(r.id)&&[r.previous,r.candidate,r.backup].every(hex)&&r.previous!==r.candidate;
 const same=(a,b)=>valid(a)&&valid(b)&&names.every(k=>a[k]===b[k]);
 const transitions={
- prepared:['switching','manual-recovery-required'],
+ prepared:['switching','rollback-required','manual-recovery-required'],
  switching:['candidate-selected','rollback-required','manual-recovery-required'],
  'candidate-selected':['candidate-ready','rollback-required','manual-recovery-required'],
  'candidate-ready':['committing','rollback-required','manual-recovery-required'],

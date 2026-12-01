@@ -11,6 +11,7 @@ import {createInstalledProcessLifecycle} from './installed-process-lifecycle.mjs
 import {runProtectedInstalledUpdate} from './installed-update-transaction.mjs';
 import {retainColdRestartAuthorization,finalizeInstalledRestart,inspectOperationalRelease} from './installed-operational-restart.mjs';
 import {openInstalledUpdateJournal} from './installed-update-journal.mjs';
+import {assertPriorProtectedProcessesExited} from './installed-process-recovery.mjs';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const idOk=x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x);
 const same=(a,b)=>!!a&&!!b&&['project','version','digest','serverDigest'].every(k=>a[k]===b[k]);
@@ -53,10 +54,11 @@ export async function orchestrateInstalledUpdate({loc,host,previous,candidate,ex
   if(recoveryId&&!hasCold){
    const store=await openInstalledUpdateJournal(journalPath,mutex),j=await store.readJournal();
    if(j.id!==id||j.previous!==intent.previous||j.candidate!==intent.candidate||!hex(j.backup))throw Error('Recovery journal binding mismatch.');
-   if(!['switching','candidate-selected','candidate-ready','rollback-required','previous-selected','previous-ready'].includes(j.phase))throw Error('Uncertain terminal or prepared update requires authenticated review.');
+   if(!['prepared','switching','candidate-selected','candidate-ready','rollback-required','previous-selected','previous-ready'].includes(j.phase))throw Error('Uncertain terminal or prepared update requires authenticated review.');
    binding={...intent,backup:j.backup};recover=true;
   }
-  let backup,selection,observed;
+  if(recoveryId&&!hasCold)await assertPriorProtectedProcessesExited({folder:archiveRoot,intent,assertProtected:mutex});
+  let backup,selection,observed,priorProcessesVerified=false;
   const client=host.createClient();
   const stopped=async()=>await host.assertStopped()===true;
   const verifyInstall=async()=>await host.assertInstallation(previous,candidate)===true;
@@ -96,6 +98,10 @@ export async function orchestrateInstalledUpdate({loc,host,previous,candidate,ex
      return hold(intent);
     },
     async verifyReleases(b,scope){
+     if(recover&&!priorProcessesVerified){
+      await assertPriorProtectedProcessesExited({folder:archiveRoot,intent,assertProtected:async()=>await mutex()&&await scope.assertActive()});
+      priorProcessesVerified=true;
+     }
      if(!await verifyRelease(previous)||!await verifyRelease(candidate)||!await verifyInstall())return false;
      await getSelection(scope);
      return true;

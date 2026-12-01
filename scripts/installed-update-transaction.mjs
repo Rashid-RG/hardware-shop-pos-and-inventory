@@ -11,7 +11,7 @@ const keys=[...intentKeys,'backup'];
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const validIntent=x=>x?.schema===1&&typeof x.id==='string'&&/^[a-f0-9]{32}$/.test(x.id)&&[x.previous,x.candidate].every(hex)&&x.previous!==x.candidate;
 const validDatabase=(client,expected)=>typeof client?.connect==='function'&&typeof client?.end==='function'&&typeof client?.release!=='function'&&typeof client?.query==='function'&&typeof client?.on==='function'&&typeof client?.off==='function'&&['hardware_pos','hardware_pos_ars','hardware_pos_ci'].includes(expected?.database)&&typeof expected.databaseOid==='string'&&/^\d{1,10}$/.test(expected.databaseOid)&&typeof expected.systemIdentifier==='string'&&/^\d{1,20}$/.test(expected.systemIdentifier);
-const recoveryPhases=new Set(['switching','candidate-selected','candidate-ready','rollback-required','previous-selected','previous-ready']);
+const recoveryPhases=new Set(['prepared','switching','candidate-selected','candidate-ready','rollback-required','previous-selected','previous-ready']);
 const requireTrue=(x,msg)=>{if(x!==true)throw Error(msg);};
 export async function runProtectedInstalledUpdate({client,expected,archivePath,binding,platform,confirmation,recover=false,prepare=false}={}){
  if(confirmation!=='INSTALL VERIFIED UPDATE'||!validIntent(binding)||(prepare?binding.backup!==undefined:!hex(binding.backup))||typeof archivePath!=='string'||!archivePath||typeof recover!=='boolean'||typeof prepare!=='boolean'||(recover&&prepare))throw Error('Explicit bound update transaction authorization required.');

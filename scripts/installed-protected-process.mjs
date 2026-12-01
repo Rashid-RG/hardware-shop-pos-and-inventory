@@ -3,6 +3,7 @@
 // authorize production startup. The caller supplies trusted release and
 // database observations. Installed mode requires a separately persisted attempt.
 import {fork} from 'node:child_process';
+import {retainProtectedSpawn} from './installed-process-recovery.mjs';
 import {ProtectedChildTransportError} from './protected-child-transport-error.mjs';
 import {createHash,randomBytes} from 'node:crypto';
 import {open,lstat,realpath} from 'node:fs/promises';
@@ -76,8 +77,8 @@ function inbox(child,signal){
 export class ProtectedChildExitUnconfirmedError extends Error {
  constructor(cause){super('Protected process authentication failed and shutdown is unconfirmed.',{cause});this.name='ProtectedChildExitUnconfirmedError';}
 }
-export async function launchProtectedProcess({project,version,digest,serverDigest,environment,expected,scope,observeSession,verifyRelease,port=3000,timeoutMs=20000}={}){
- if(typeof project!=='string'||!isAbsolute(project)||!versionOk(version)||!hex(digest)||!hex(serverDigest)||!expected?.database||!/^\d{1,10}$/.test(expected.databaseOid)||!/^\d{1,20}$/.test(expected.systemIdentifier)||!scope?.signal||typeof scope.assertActive!=='function'||![observeSession,verifyRelease].every(f=>typeof f==='function')||!environment||typeof environment!=='object'||Array.isArray(environment)||environment.ARS_LISTEN_HOST!=='127.0.0.1'||environment.PORT!==String(port)||!Number.isInteger(port)||port<1||port>65535||!Number.isSafeInteger(timeoutMs)||timeoutMs<100||timeoutMs>60000)throw Error('Bound protected process configuration required.');
+export async function launchProtectedProcess({project,version,digest,serverDigest,environment,expected,scope,observeSession,verifyRelease,onSpawn=async()=>true,port=3000,timeoutMs=20000}={}){
+ if(typeof project!=='string'||!isAbsolute(project)||!versionOk(version)||!hex(digest)||!hex(serverDigest)||!expected?.database||!/^\d{1,10}$/.test(expected.databaseOid)||!/^\d{1,20}$/.test(expected.systemIdentifier)||!scope?.signal||typeof scope.assertActive!=='function'||![observeSession,verifyRelease,onSpawn].every(f=>typeof f==='function')||!environment||typeof environment!=='object'||Array.isArray(environment)||environment.ARS_LISTEN_HOST!=='127.0.0.1'||environment.PORT!==String(port)||!Number.isInteger(port)||port<1||port>65535||!Number.isSafeInteger(timeoutMs)||timeoutMs<100||timeoutMs>60000)throw Error('Bound protected process configuration required.');
  const root=resolve(project),entry=join(root,'dist','server.cjs');
  if(!samePath(await realpath(root),root)||!(await lstat(root)).isDirectory())throw Error('Invalid protected release directory.');
  const checkRelease=async()=>{
@@ -113,6 +114,7 @@ export async function launchProtectedProcess({project,version,digest,serverDiges
   }finally{clearTimeout(timer);}
  };
  try{
+  if(await onSpawn(binding)!==true)throw Error('Durable protected spawn evidence unavailable.');
   const ready=await channel.receive(timeoutMs);
   if(!matching(ready,'ready-for-challenge'))throw Error('Protected process release challenge mismatch.');
   await checkRelease();alive();
@@ -178,5 +180,5 @@ export async function launchInstalledProtectedProcess(options){
  for(const key of ['database','databaseOid','systemIdentifier'])if(evidence.record.database[key]!==options.expected[key])throw Error('Installed process database binding mismatch.');
  const verify=options.verifyRelease;
  await evidence.verifySelectedJournal(options.scope.assertActive);
- return launchProtectedProcess({...options,environment:{...options.environment,NODE_ENV:'production',ARS_LISTEN_HOST:'127.0.0.1',PORT:'3000',ARS_RUNTIME_ROOT:loc.runtime,ARS_INSTALLED_PROTECTED_STARTUP:'1',ARS_INSTALLED_UPDATE_ID:options.id,ARS_INSTALLED_UPDATE_ATTEMPT:options.attempt,ARS_INSTALLED_UPDATE_REVISION:options.revision},verifyRelease:async binding=>evidence.assertCurrent()===true&&await verify(binding)===true});
+ return launchProtectedProcess({...options,onSpawn:binding=>retainProtectedSpawn({folder:join(loc.state,'installed-update-recovery',options.id),intent:evidence.record,role:options.attempt,revision:options.revision,pid:binding.pid,scope:options.scope}),environment:{...options.environment,NODE_ENV:'production',ARS_LISTEN_HOST:'127.0.0.1',PORT:'3000',ARS_RUNTIME_ROOT:loc.runtime,ARS_INSTALLED_PROTECTED_STARTUP:'1',ARS_INSTALLED_UPDATE_ID:options.id,ARS_INSTALLED_UPDATE_ATTEMPT:options.attempt,ARS_INSTALLED_UPDATE_REVISION:options.revision},verifyRelease:async binding=>evidence.assertCurrent()===true&&await verify(binding)===true});
 }
