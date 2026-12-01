@@ -11,6 +11,7 @@ async function fixture(t){
  fs.writeFileSync(path.join(state,'database-binding.json'),JSON.stringify({schema:1,activationAllowed:false,database:'hardware_pos_ars',databaseOid:'12345',systemIdentifier:'1234567890123456789',port:5433,volume:'ars-windows-pilot_pilot_pgdata'}));
  prepareInstalledStartupHold(loc,intent,'INSTALL VERIFIED UPDATE');
  const project=path.join(state,'prepared-releases','1.2.3');fs.mkdirSync(project,{recursive:true});
+ fs.writeFileSync(path.join(state,'installed-selected-release.json'),JSON.stringify({schema:1,kind:'installed-release-pointer',project,version:'1.2.3',digest:intent.candidate,serverDigest,activationAllowed:false}));
  const journalPath=path.join(state,'installed-update-recovery',intent.id,'journal');fs.mkdirSync(journalPath,{recursive:true});
  const scope={owner:{pid:100,started:'owner'},signal:new AbortController().signal,assertActive:async()=>true};
  const store=await openInstalledUpdateJournal(journalPath,scope.assertActive);let j=await store.initialize({...intent,backup},'PREPARE VERIFIED UPDATE JOURNAL');

@@ -6,6 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {createHash} from 'node:crypto';
 import {openInstalledUpdateJournal} from './installed-update-journal.mjs';
+import {assertInstalledSelection} from './installed-release-selection.mjs';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const idOk=x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x);
 const samePath=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
@@ -90,7 +91,7 @@ export async function recordInstalledStartupAttempt(loc,{scope,journal,project,v
  if(actual.phase!==wanted||actual.revision!==journal?.revision||!compare(actual,observed.hold,holdKeys)||actual[attempt]!==releaseDigest)throw Error('Selected release journal mismatch.');
  if(await verifyRelease({project,version,digest:releaseDigest,serverDigest})!==true)throw Error('Unverified installed release.');
  const record={schema:1,kind:'installed-protected-startup',...Object.fromEntries(holdKeys.map(k=>[k,actual[k]])),backup:actual.backup,revision:actual.revision,attempt,releaseDigest,serverDigest,project,version,runtime:loc.runtime,owner:{pid:scope.owner.pid,started:scope.owner.started},database:observed.database,holdDigest:observed.holdDigest,maintenance:observed.maintenance,databaseBindingDigest:observed.databaseBindingDigest,runtimeConfigDigest:observed.runtimeConfigDigest,activationAllowed:false};
- validateAttempt(record,loc,inventory(loc));await check();
+ validateAttempt(record,loc,inventory(loc));await assertInstalledSelection(loc,{project,version,digest:releaseDigest,serverDigest});await check();
  writeNew(path.join(folder,'protected-'+attempt+'.json'),record);
  await check();return Object.freeze(record);
 }
@@ -108,6 +109,7 @@ export function captureInstalledStartupEvidence(loc,{id,attempt,project,runtime,
  assertCurrent();
  async function verifySelectedJournal(assertProtected){
   assertCurrent();
+  await assertInstalledSelection(loc,{project:record.project,version:record.version,digest:record.releaseDigest,serverDigest:record.serverDigest});
   const store=await openInstalledUpdateJournal(path.join(archive(loc,id),'journal'),assertProtected);
   const actual=await store.readJournal();
   if(actual.phase!==(attempt==='candidate'?'candidate-selected':'previous-selected')||actual.revision!==record.revision||!compare(actual,record,[...holdKeys,'backup']))throw Error('Installed startup journal changed before authentication.');
