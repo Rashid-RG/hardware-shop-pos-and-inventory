@@ -32,14 +32,14 @@ export function assertOrdinaryStartupAllowed() {
     const base = process.env.LOCALAPPDATA;
     if (!base || !path.isAbsolute(base)) throw new Error('Local maintenance location unavailable. Startup blocked.');
     assertNoMaintenanceEvidence(path.join(base, 'RS Nextward', 'ARS Distributor', 'desktop-control'), [
-      'maintenance.json', 'maintenance-shutdown.json', 'activation.json', 'handoff-pending.json',
+      'maintenance.json', 'maintenance-shutdown.json', 'activation.json', 'handoff-pending.json', 'installed-update-pending.json',
       'runtime-switch-intent.json', 'runtime-switch-journal.json', 'runtime-active.json', 'release-selection.json', 'repair-interrupted.json',
       'runtime-activation-interrupted.json', 'runtime-previous.json', 'runtime-failed-candidate.json',
       'switch-journal.json', 'runtime-migration-interrupted.json',
     ], /^(?:runtime-switch-pending-|journal-history-|handoff-stage-|handoff-closure)/i);
   } else if (process.platform === 'linux') {
     assertNoMaintenanceEvidence(path.join(os.homedir(), '.local', 'share', 'ars-hardware'), [
-      'maintenance-hold.json', 'handoff-pending.json', 'runtime-switch-intent.json',
+      'maintenance-hold.json', 'handoff-pending.json', 'installed-update-pending.json', 'runtime-switch-intent.json',
       'runtime-migration-interrupted.json', 'runtime-activation-interrupted.json', 'switch-journal.json', 'repair-interrupted.json',
     ]);
   }

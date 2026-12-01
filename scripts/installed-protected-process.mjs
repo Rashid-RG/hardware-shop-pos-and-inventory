@@ -1,7 +1,7 @@
 // Private child transport shared by the installed Windows and Mint adapters.
 // This transport does not select a release, remove a maintenance marker, or
 // authorize production startup. The caller supplies trusted release and
-// database observations; the current server endpoint is a CI-only fixture.
+// database observations. Installed mode requires a separately persisted attempt.
 import {fork} from 'node:child_process';
 import {createHash,randomBytes} from 'node:crypto';
 import {open,lstat,realpath} from 'node:fs/promises';
@@ -153,4 +153,16 @@ export async function launchProtectedProcess({project,version,digest,serverDiges
   try{await stop();}catch(stopError){throw Error('Protected process authentication failed and shutdown is unconfirmed.',{cause:stopError});}
   throw error;
  }
+}
+
+// Production-specific wrapper: no browser-provided paths or generic startup
+// flag can authorize a child. The verified attempt must already be durable.
+export async function launchInstalledProtectedProcess(options){
+ const {installedStartupLocations,captureInstalledStartupEvidence}=await import('./installed-startup-evidence.mjs');
+ const loc=installedStartupLocations();
+ const evidence=captureInstalledStartupEvidence(loc,{id:options.id,attempt:options.attempt,project:options.project,runtime:loc.runtime,version:options.version,serverDigest:options.serverDigest});
+ if(evidence.record.releaseDigest!==options.digest||evidence.record.owner.pid!==options.scope.owner.pid||evidence.record.owner.started!==options.scope.owner.started||options.port!==3000)throw Error('Installed process authorization mismatch.');
+ for(const key of ['database','databaseOid','systemIdentifier'])if(evidence.record.database[key]!==options.expected[key])throw Error('Installed process database binding mismatch.');
+ const verify=options.verifyRelease;
+ return launchProtectedProcess({...options,environment:{...options.environment,NODE_ENV:'production',ARS_LISTEN_HOST:'127.0.0.1',PORT:'3000',ARS_RUNTIME_ROOT:loc.runtime,ARS_INSTALLED_PROTECTED_STARTUP:'1',ARS_INSTALLED_UPDATE_ID:options.id,ARS_INSTALLED_UPDATE_ATTEMPT:options.attempt},verifyRelease:async binding=>evidence.assertCurrent()===true&&await verify(binding)===true});
 }

@@ -1,15 +1,25 @@
-// Real server handoff in the disposable native Windows CI environment only.
-// Ordinary maintenance-marker checks remain mandatory. Not a production bypass.
+// Private readiness-only startup. The original CI fixture is kept separate.
+// Installed mode additionally requires bound retained maintenance evidence.
 import type { Client } from 'pg';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { captureInstalledStartupEvidence, installedStartupLocations } from '../scripts/installed-startup-evidence.mjs';
+let installedEvidence: ReturnType<typeof captureInstalledStartupEvidence>|null=null;
+export function installedHandoffRequested(){return process.env.ARS_INSTALLED_PROTECTED_STARTUP==='1';}
+export function assertInstalledStartupStillBound(){if(!installedEvidence)throw Error('Installed startup evidence unavailable.');installedEvidence.assertCurrent();}
 type Owner={pid:number;started:string};
 type Grant=Owner & {token:string};
 type ChildSession={pid:number;started:string;database:string;databaseOid:string};
 async function readChildSession(client:Client):Promise<ChildSession>{
  const r=await client.query<ChildSession>("SELECT pg_backend_pid() AS pid, backend_start::text AS started, current_database() AS database, (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS \"databaseOid\" FROM pg_stat_activity WHERE pid=pg_backend_pid()");
  const row=r.rows[0];
- if(r.rows.length!==1||!Number.isSafeInteger(row?.pid)||row.pid<1||typeof row.started!=='string'||!row.started||row.database!=='ars_native_ci'||!/^\d{1,10}$/.test(row.databaseOid))throw Error('Native child database identity unavailable.');
+ if(r.rows.length!==1||!Number.isSafeInteger(row?.pid)||row.pid<1||typeof row.started!=='string'||!row.started||row.database!==(installedEvidence?installedEvidence.record.database.database:'ars_native_ci')||!/^\d{1,10}$/.test(row.databaseOid))throw Error('Native child database identity unavailable.');
+ if(installedEvidence){
+  const wanted=installedEvidence.record.database;
+  const identity=await client.query<{system_identifier:string}>("SELECT system_identifier::text AS system_identifier FROM pg_control_system()");
+  if(row.databaseOid!==wanted.databaseOid||identity.rows.length!==1||identity.rows[0].system_identifier!==wanted.systemIdentifier)throw Error('Installed child database cluster mismatch.');
+  assertInstalledStartupStillBound();
+ }
  return Object.freeze({...row});
 }
 export async function assertNativeChildWriter(client:Client,owner:Owner|null,requireFence:boolean):Promise<void>{
@@ -53,21 +63,30 @@ export async function confirmNativeWriterTransfer(client:Client,grant:Grant|null
  if(JSON.stringify(actual)!==JSON.stringify(session))throw Error('Native writer session changed.');
 }
 export function nativeHandoffRequested(){
- return process.env.ARS_CI_PROTECTED_STARTUP==='1';
+ return process.env.ARS_CI_PROTECTED_STARTUP==='1'||installedHandoffRequested();
 }
 function assertFixture(){
  if(process.platform!=='win32'||process.env.ARS_NATIVE_CI!=='disposable-windows-runner'||process.env.DATABASE_URL!=='postgresql://restore_admin@127.0.0.1:55433/ars_native_ci'||process.env.PORT!=='30123'||process.env.ARS_LISTEN_HOST!=='127.0.0.1'||typeof process.send!=='function'||!process.connected)throw Error('Disposable native startup handoff required.');
 }
 export async function assertNativeCoordinatorGate(client:Client,owner:Owner){
+ if(installedEvidence){if(owner.pid!==installedEvidence.record.owner.pid||owner.started!==installedEvidence.record.owner.started)throw Error('Installed coordinator identity mismatch.');assertInstalledStartupStillBound();}
  const result=await client.query<{owned:boolean}>(
   "SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE l.locktype='advisory' AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND l.classid=1642958133 AND l.objid=2 AND l.objsubid=2 AND l.mode='ExclusiveLock' AND l.granted AND l.pid=$1::integer AND a.backend_start=$2::timestamptz AND a.datname=current_database()) AS owned",
   [owner.pid,owner.started]);
  if(result.rows[0]?.owned!==true||!process.connected)throw Error('Native coordinator gate unavailable.');
+ if(installedEvidence)assertInstalledStartupStillBound();
 }
 export async function receiveNativeStartupHandoff(client:Client,version:string):Promise<Grant>{
- assertFixture();
  // Only the private parent IPC channel can supply a challenge or acceptance.
  const digest=createHash('sha256').update(readFileSync(process.argv[1])).digest('hex');
+ if(installedHandoffRequested()){
+  if(process.env.ARS_CI_PROTECTED_STARTUP!==undefined||process.env.NODE_ENV!=='production'||process.env.PORT!=='3000'||process.env.ARS_LISTEN_HOST!=='127.0.0.1'||typeof process.send!=='function'||!process.connected||!process.env.ARS_RUNTIME_ROOT)throw Error('Private installed protected startup required.');
+  const loc=installedStartupLocations();
+  const url=new URL(process.env.DATABASE_URL||'');
+  if(url.protocol!=='postgresql:'||url.hostname!=='127.0.0.1'||url.port!==(loc.platform==='win32'?'5433':'5434')||url.pathname!=='/hardware_pos_ars'||url.username!=='ars')throw Error('Managed local database required.');
+  installedEvidence=captureInstalledStartupEvidence(loc,{id:process.env.ARS_INSTALLED_UPDATE_ID,attempt:process.env.ARS_INSTALLED_UPDATE_ATTEMPT,project:process.cwd(),runtime:process.env.ARS_RUNTIME_ROOT,version,serverDigest:digest});
+  await assertNativeCoordinatorGate(client,installedEvidence.record.owner);
+ }else assertFixture();
  const session=await readChildSession(client);
  return new Promise((resolve,reject)=>{
   let token:string|undefined,owner:Owner|undefined,phase='challenge',settled=false;

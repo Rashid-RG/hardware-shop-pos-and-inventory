@@ -73,7 +73,7 @@ import path from 'path';
 import fs from 'fs';
 import { resolveRuntimePaths, assertExternalRuntimeConfiguration } from './backend/runtimePaths';
 import { assertOrdinaryStartupAllowed, assertNoWriterLoss, recordWriterLoss } from './backend/maintenanceStartupGuard';
-import { nativeHandoffRequested, receiveNativeStartupHandoff, assertNativeCoordinatorGate, assertNativeChildWriter, confirmNativeWriterTransfer } from './backend/nativeStartupHandoff';
+import { nativeHandoffRequested, receiveNativeStartupHandoff, assertNativeCoordinatorGate, assertNativeChildWriter, confirmNativeWriterTransfer, installedHandoffRequested, assertInstalledStartupStillBound } from './backend/nativeStartupHandoff';
 import { execFile } from 'node:child_process';
 import { createHash, createHmac, randomInt, randomUUID, timingSafeEqual, randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
 import jwt from 'jsonwebtoken';
@@ -382,7 +382,7 @@ const acquireSingleWriterLease = async () => {
       startupGateHeld = true;
     }
     // Inspect durable local evidence while holding the startup transition gate.
-    assertOrdinaryStartupAllowed();
+    if(installedHandoffRequested())assertInstalledStartupStillBound();else assertOrdinaryStartupAllowed();
     assertNoWriterLoss(runtimePaths.root);
     const result = await client.query<{ acquired: boolean }>(
       'SELECT pg_try_advisory_lock($1::integer, $2::integer) AS acquired',
@@ -426,7 +426,7 @@ const finishStartupTransition = async () => {
   if(client&&nativeCoordinator){
     await assertNativeCoordinatorGate(client,nativeCoordinator);
     await assertWriterBeforeCommit();
-    assertOrdinaryStartupAllowed();
+    if(installedHandoffRequested())assertInstalledStartupStillBound();else assertOrdinaryStartupAllowed();
     assertNoWriterLoss(runtimePaths.root);
     return;
   }
@@ -436,7 +436,7 @@ const finishStartupTransition = async () => {
     [SINGLE_WRITER_LOCK_CLASS]
   );
   if(ownership.rows[0]?.owned!==true||singleWriterLease!==client||!databaseWriteHealthy||interruptedWriteRequiresReview)throw Error('Startup transition ownership not verified.');
-  assertOrdinaryStartupAllowed();
+  if(installedHandoffRequested())assertInstalledStartupStillBound();else assertOrdinaryStartupAllowed();
   assertNoWriterLoss(runtimePaths.root);
   const released=await client.query<{released:boolean}>('SELECT pg_advisory_unlock($1::integer,$2::integer) AS released',[SINGLE_WRITER_LOCK_CLASS,DATABASE_HANDOFF_GATE_ID]);
   if(released.rows[0]?.released!==true||singleWriterLease!==client||!databaseWriteHealthy||interruptedWriteRequiresReview)throw Error('Startup transition release not verified.');
@@ -8935,7 +8935,7 @@ async function startServer() {
   if (interruptedWriteRequiresReview || !singleWriterLease) throw new Error('Writer lease unavailable before listener startup.');
   // Recheck actual PostgreSQL ownership after schema initialization and hydration.
   await assertWriterBeforeCommit();
-  assertOrdinaryStartupAllowed();
+  if(installedHandoffRequested())assertInstalledStartupStillBound();else assertOrdinaryStartupAllowed();
   assertNoWriterLoss(runtimePaths.root);
   await finishStartupTransition();
   const listenHost = process.env.ARS_LISTEN_HOST || '0.0.0.0';
