@@ -46,7 +46,7 @@ export default function FinancialReconciliationPanel({authToken,shopId,owner}:{a
   const variance=account&&valid?Math.round(amount*100-account.balance*100)/100:null;
   const visible=rows.filter(r=>(!accountFilter||r.accountId===accountFilter)&&(filter==='All'||(filter==='Matched'?r.variance===0:filter==='Shortage'?r.variance<0:r.variance>0)));
   function start(){setAccountId('');setObserved('');setReference('');setNote('');setError('');setMessage('');setVersion(v=>v+1);setOpen(true);}
-  async function send(request:Request){
+  async function send(request:Request,retrying:boolean){
     if(lock.current)return;
     lock.current=true;setBusy(true);setError('');setMessage('');
     try{
@@ -54,9 +54,10 @@ export default function FinancialReconciliationPanel({authToken,shopId,owner}:{a
       const data=await r.json();
       if(!r.ok){
         // Only clear requests rejected by validation before a commit. Ambiguous responses retain the original identifier.
-        if(r.status===400||(r.status===409&&['Invalid reconciliation details.','Select an active cash or bank account in this shop.','Counted cash cannot be negative.','Explain the discrepancy before saving.','New reconciliations must use the current business date.'].includes(data.error))){localStorage.removeItem(key);setPending(null);}
-        throw Error(data.error||'Unable to confirm reconciliation.');
+        if(!retrying&&(r.status===400||(r.status===409&&['Invalid reconciliation details.','Select an active cash or bank account in this shop.','Counted cash cannot be negative.','Explain the discrepancy before saving.','New reconciliations must use the current business date.'].includes(data.error)))){localStorage.removeItem(key);setPending(null);}
+        throw Error((data.error||'Unable to confirm reconciliation.')+(retrying?' Original request retained for reconciliation.':''));
       }
+      if(data.id!=='reconcile-'+request.requestId||typeof data.observedAmount!=='number'||typeof data.expectedAmount!=='number'||typeof data.variance!=='number'||![data.observedAmount,data.expectedAmount,data.variance].every(Number.isFinite)||Math.round(data.observedAmount*100)!==Math.round(request.observedAmount*100)||Math.round(data.variance*100)!==Math.round(data.observedAmount*100)-Math.round(data.expectedAmount*100))throw Error('Reconciliation confirmation does not match the saved request. Retry the exact request.');
       localStorage.removeItem(key);setPending(null);setOpen(false);setVersion(v=>v+1);
       setMessage('Reconciliation saved. Recorded difference: Rs. '+money(Number(data.variance))+'. No ledger adjustment made.');
     }catch(e){setError(e instanceof Error?e.message:'Unable to confirm reconciliation. Retry the saved request.');}
@@ -67,13 +68,13 @@ export default function FinancialReconciliationPanel({authToken,shopId,owner}:{a
     if(!account||!valid||!reference.trim()||(variance!==0&&!note.trim()))return setError('Select an account, enter a valid actual balance and reference, and explain any discrepancy.');
     const request={requestId:crypto.randomUUID(),accountId,effectiveDate:today,observedAmount:amount,reference:reference.trim(),note:note.trim()};
     try{localStorage.setItem(key,JSON.stringify(request));}catch{return setError('Cannot safely preserve reconciliation request.');}
-    setPending(request);await send(request);
+    setPending(request);await send(request,false);
   }
   return <section className="rounded-xl border bg-white p-4 space-y-4">
     <div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="text-lg font-semibold">Financial reconciliation</h3><p className="text-xs text-slate-500">Compare counted cash or bank balances with recorded funds. No automatic adjustment.</p></div><div className="flex gap-2"><button type="button" className="rounded border px-3 py-2 text-sm" disabled={loading||busy} onClick={()=>setVersion(v=>v+1)}>Refresh</button><button type="button" className={btn} disabled={loading||busy||!ready||!!pending||!eligible.length} onClick={start}>New reconciliation</button></div></div>
     <div className="grid grid-cols-2 md:grid-cols-4 gap-2">{[{label:'Recorded checks',value:rows.length},{label:'Matched',value:rows.filter(r=>r.variance===0).length},{label:'Shortages',value:rows.filter(r=>r.variance<0).length},{label:'Surpluses',value:rows.filter(r=>r.variance>0).length}].map(x=><div key={x.label} className="rounded-lg border p-3"><span className="block text-xs text-slate-500">{x.label}</span><strong className="text-lg">{x.value}</strong></div>)}</div>
     <p className="text-xs text-slate-500">Counts cover the latest 500 checks, not unresolved balances. Repeated checks may describe the same discrepancy.</p>
-    {pending&&<div className="rounded border border-amber-300 bg-amber-50 p-3 text-sm"><strong>Unconfirmed reconciliation</strong><p>{pending.effectiveDate} · {pending.reference} · Rs. {money(pending.observedAmount)}</p><button type="button" className={btn} disabled={busy} onClick={()=>void send(pending)}>Retry exact request</button></div>}
+    {pending&&<div className="rounded border border-amber-300 bg-amber-50 p-3 text-sm"><strong>Unconfirmed reconciliation</strong><p className="text-xs">Do not create a replacement comparison until the original request is confirmed.</p><p>{pending.effectiveDate} · {pending.reference} · Rs. {money(pending.observedAmount)}</p><button type="button" className={btn} disabled={busy} onClick={()=>void send(pending,true)}>Retry exact request</button></div>}
     {message&&<p role="status" className="text-sm text-emerald-700">{message}</p>}{error&&!open&&<p role="alert" className="text-sm text-red-700">{error}</p>}
     <div className="flex flex-wrap gap-2"><select aria-label="Filter account" className="rounded border p-2 text-sm" value={accountFilter} onChange={e=>setAccountFilter(e.target.value)}><option value="">All accounts</option>{accounts.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select><select aria-label="Filter discrepancy" className="rounded border p-2 text-sm" value={filter} onChange={e=>setFilter(e.target.value)}>{['All','Matched','Shortage','Surplus'].map(s=><option key={s}>{s}</option>)}</select></div>
     {loading?<p>Loading reconciliation history…</p>:<div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="bg-slate-50"><tr>{['Date / account','Expected (LKR)','Actual (LKR)','Difference (LKR)','Reference / explanation','Recorded by'].map(h=><th key={h} className="p-2">{h}</th>)}</tr></thead><tbody>{visible.map(r=><tr key={r.id} className="border-t"><td className="p-2">{r.effectiveDate}<div className="font-medium">{r.accountName}</div></td><td className="p-2 tabular-nums">{money(r.expectedAmount)}</td><td className="p-2 tabular-nums">{money(r.observedAmount)}</td><td className={'p-2 font-semibold '+(r.variance===0?'text-emerald-700':'text-red-700')}>{money(r.variance)}</td><td className="p-2 break-words">{r.reference}<div className="text-xs text-slate-600">{r.note}</div></td><td className="p-2">{r.recordedBy}</td></tr>)}</tbody></table>{!visible.length&&<p className="p-3 text-sm text-slate-500">No matching reconciliation records.</p>}</div>}
