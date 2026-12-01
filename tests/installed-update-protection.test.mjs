@@ -104,3 +104,48 @@ test('failed acknowledgement never grants initialization',async()=>{
   await scope.allowChildInitialization(async()=>false);
  }),/acknowledgement unconfirmed/);
 });
+
+function commitFixture(overrides={}){
+ const before={schema:1,id:'d'.repeat(32),previous:'b'.repeat(64),candidate:binding.digest,backup:'c'.repeat(64),phase:'committing',prior:'candidate-ready',sequence:5,revision:'e'.repeat(64)};
+ const terminal={...before,phase:'completed',prior:'committing',sequence:6,revision:'f'.repeat(64)};
+ return {before,terminal,readJournal:async()=>terminal,selectedDigest:async()=>binding.digest,verifyReadiness:async c=>c.processPid===binding.pid,...overrides};
+}
+async function initialized(c,scope){
+ await scope.transferToChild(binding,accept(c));
+ await scope.allowChildInitialization(async()=>{c.locks.delete(3);return true;});
+}
+test('durable child commit is verified while writer and gate remain held, without granting activation',async()=>{
+ const c=new Client();
+ await fixture(c,async scope=>{
+  await initialized(c,scope);
+  const evidence=await scope.verifyChildCommit(commitFixture());
+  assert.equal(evidence.activationAllowed,false);
+  assert.equal(evidence.status,'completed');assert.equal(evidence.digest,binding.digest);
+  assert.equal(c.locks.get(2),100);assert.equal(c.locks.get(1),300);
+  assert.equal(await scope.assertActive(),true);
+  await scope.reclaimAfterStop();
+ });
+});
+test('commit evidence cannot authorize a different selected release',async()=>{
+ const c=new Client();
+ await assert.rejects(fixture(c,async scope=>{
+  await initialized(c,scope);
+  await scope.verifyChildCommit(commitFixture({selectedDigest:async()=> 'b'.repeat(64)}));
+ }),/selection mismatch/);
+});
+test('a changed terminal journal prevents commit confirmation',async()=>{
+ const c=new Client();
+ await assert.rejects(fixture(c,async scope=>{
+  await initialized(c,scope);
+  const evidence=commitFixture();let reads=0;
+  evidence.readJournal=async()=>++reads===1?evidence.terminal:{...evidence.terminal,revision:'9'.repeat(64)};
+  await scope.verifyChildCommit(evidence);
+ }),/journal not verified/);
+});
+test('verified terminal evidence alone does not allow operational child to remain running',async()=>{
+ const c=new Client();
+ await assert.rejects(fixture(c,async scope=>{
+  await initialized(c,scope);
+  await scope.verifyChildCommit(commitFixture());
+ }),/operational commit unavailable/);
+});

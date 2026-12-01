@@ -35,7 +35,7 @@ export async function withInstalledUpdateProtection(client,expected,{assertMaint
   try{
    if(phase==='coordinator')await all();
    else if(phase==='child')await childLocks();
-   else if(phase==='child-initializing')await childLocks(false);
+   else if(['child-initializing','child-commit-verified'].includes(phase))await childLocks(false);
    else throw Error('Update writer ownership uncertain.');
    return true;
   }catch(error){lose();throw error;}finally{checking=false;}
@@ -89,8 +89,33 @@ export async function withInstalledUpdateProtection(client,expected,{assertMaint
      return true;
     }catch(error){lose();throw error;}finally{transferring=false;}
    },
+   // Verify a durable terminal journal while the authenticated child still
+   // owns the writer and the coordinator retains the gate. This is evidence
+   // for the subsequent operational activation protocol, NOT a live grant.
+   async verifyChildCommit({before,terminal,readJournal,selectedDigest,verifyReadiness}={}){
+    if(transferring||checking||phase!=='child-initializing'||![readJournal,selectedDigest,verifyReadiness].every(f=>typeof f==='function'))throw Error('Invalid protected commit request.');
+    transferring=true;
+    try{
+     const keys=['id','previous','candidate','backup'];
+     if(before?.schema!==1||terminal?.schema!==1||before.phase!=='committing'||!['completed','rolled-back'].includes(terminal.phase)||typeof before.id!=='string'||!/^[a-f0-9]{32}$/.test(before.id)||![before.previous,before.candidate,before.backup,before.revision,terminal.revision].every(hex)||before.previous===before.candidate||before.revision===terminal.revision||!Number.isSafeInteger(before.sequence)||before.sequence<1||terminal.sequence!==before.sequence+1||!keys.every(k=>before[k]===terminal[k]))throw Error('Invalid durable commit evidence.');
+     const target=terminal.phase==='completed'?before.candidate:before.previous;
+     const prior=terminal.phase==='completed'?'candidate-ready':'previous-ready';
+     if(child.digest!==target||before.prior!==prior||terminal.prior!=='committing')throw Error('Commit release binding mismatch.');
+     const verifyEvidence=async()=>{
+      await childLocks(false);
+      const actual=await readJournal();
+      if(actual?.schema!==1||actual.phase!==terminal.phase||actual.revision!==terminal.revision||actual.sequence!==terminal.sequence||actual.prior!=='committing'||!keys.every(k=>actual[k]===terminal[k]))throw Error('Durable terminal journal not verified.');
+      if(await selectedDigest()!==target)throw Error('Committed release selection mismatch.');
+      if(await verifyReadiness(child)!==true)throw Error('Committed child readiness unverified.');
+      await childLocks(false);
+     };
+     await verifyEvidence();await verifyEvidence();
+     phase='child-commit-verified';
+     return Object.freeze({id:terminal.id,revision:terminal.revision,digest:target,processPid:child.processPid,status:terminal.phase,activationAllowed:false});
+    }catch(error){lose();throw error;}finally{transferring=false;}
+   },
    async reclaimAfterStop(){
-    if(transferring||checking||!['child','child-initializing'].includes(phase))throw Error('Invalid update reclaim request.');
+    if(transferring||checking||!['child','child-initializing','child-commit-verified'].includes(phase))throw Error('Invalid update reclaim request.');
     transferring=true;
     try{
      // The child may already be stopped: verify the gate, not the exited

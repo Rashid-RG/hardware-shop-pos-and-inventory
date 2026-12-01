@@ -75,8 +75,20 @@ test('real PostgreSQL transition scope and durable rollback coordinator',{timeou
    async commitOperational(receipt,before,phase){
     // This is a read-only integration fixture, not a real operational commit.
     assert.equal(receipt.digest,binding.previous);assert.equal(phase,'rolled-back');
+    assert.equal(await store.appendJournal(before,{...before,phase}),true);
+    const terminal=await store.readJournal();
+    // Journal reads here are protected by the live scope. Capture independent
+    // read-only evidence through the archive reader while the commit verifier
+    // itself holds and checks the transition gate and child writer.
+    const archive=await openInstalledUpdateJournal(root,async()=>true);
+    const proof=await scope.verifyChildCommit({before,terminal,
+     readJournal:()=>archive.readJournal(),
+     selectedDigest:async()=>selected,
+     verifyReadiness:async authenticated=>authenticated.pid===(await identity(child)).pid&&running===receipt.digest
+    });
+    assert.equal(proof.activationAllowed,false);
     await child.end();child=null;running=null;await scope.reclaimAfterStop();
-    await blocked();return store.appendJournal(before,{...before,phase});
+    await blocked();return true;
    }
   };
   const result=await coordinateInstalledUpdate(adapter,{confirmation:'INSTALL VERIFIED UPDATE'});
