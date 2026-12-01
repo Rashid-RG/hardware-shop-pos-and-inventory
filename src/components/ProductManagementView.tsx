@@ -348,7 +348,9 @@ export default function ProductManagementView({
       {label:'Converted stock',value:preview.newQuantity+' '+preview.baseUnit},
       {label:'Inventory value before',value:currencySymbol+moneyValue(preview.valueBefore)},
       {label:'Inventory value after',value:currencySymbol+moneyValue(preview.valueAfter)},
-      {label:'Historical invoices reviewed',value:String(historyLines?.length||0)+' / '+String(historyLines?.length||0)}
+      {label:'Historical invoices reviewed',value:String(historyLines?.length||0)+' / '+String(historyLines?.length||0)},
+      ...(packagingProduct.wholesalePrice?[{label:'Preserved legacy wholesale rate',value:currencySymbol+moneyValue(packagingProduct.wholesalePrice)+' / '+preview.legacyUnit}]:[]),
+      ...(packagingProduct.dealerPrice?[{label:'Preserved legacy dealer rate',value:currencySymbol+moneyValue(packagingProduct.dealerPrice)+' / '+preview.legacyUnit}]:[])
     ]}))return;
     setPackagingBusy(true);
     try{
@@ -1535,7 +1537,7 @@ export default function ProductManagementView({
             </div>
             <button type="button" disabled={packagingBusy || !!packagingProduct.sharedStockUnits || packaging.units.length>=30} className="border rounded p-2 text-sm" onClick={()=>setPackaging(old=>({...old,units:[...old.units,{id:crypto.randomUUID(),label:'Box',baseUnits:12,sellingPrice:0}]}))}>+ Add selling unit</button>
             </fieldset>
-            {!packagingProduct.sharedStockUnits && (packagingProduct.quantity>0 || (historyLines?.length || 0)>0) && <section className="rounded-lg border border-slate-300 p-3 space-y-2">
+            {!packagingProduct.sharedStockUnits && (packagingProduct.quantity>0 || Number(packagingProduct.wholesalePrice||0)!==0 || Number(packagingProduct.dealerPrice||0)!==0 || (historyLines?.length || 0)>0) && <section className="rounded-lg border border-slate-300 p-3 space-y-2">
               <h4 className="font-semibold text-sm">Existing stock conversion preview</h4>
               <p className="text-xs text-slate-600">Select the unit represented by the current inventory. Review the calculation before confirming conversion. Historical sales require individual verification. Purchases, quotations and independent variants remain protected.</p>
               <label className="block text-xs">Current stock unit<select className="w-full border rounded p-2" value={legacyUnitId} onChange={e=>setLegacyUnitId(e.target.value)}><option value="">Select current unit explicitly</option>{packaging.units.map(u=><option key={u.id} value={u.id}>{u.label} ({u.baseUnits} base units)</option>)}</select></label>

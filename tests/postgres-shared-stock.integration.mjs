@@ -45,7 +45,14 @@ test('shared packaging activation, purchase, mixed sale and rollback against Pos
   const originalPO=(await pool.query('SELECT * FROM purchase_order_items WHERE purchase_order_id=$1',[oldPo])).rows;
   await assert.rejects(()=>convertLegacyPackaging(pool,shop,legacy,'CI Manager','Store Manager',request),/every historical invoice/);
   const historicalRequest={...request,historicalUnits:originalLines.map(line=>({saleItemId:String(line.id),unitId:'box'}))};
-  const conversion=await convertLegacyPackaging(pool,shop,legacy,'CI Manager','Store Manager',historicalRequest);
+  // Existing negotiated prices are never discarded or guessed during conversion.
+  await pool.query('UPDATE products SET wholesale_price=5000,dealer_price=4800 WHERE id=$1',[legacy]);
+  await assert.rejects(()=>convertLegacyPackaging(pool,shop,legacy,'CI Manager','Store Manager',historicalRequest),/not reviewed/);
+  const tierExpected={...historicalRequest.expected,wholesalePrice:5000,dealerPrice:4800};
+  await assert.rejects(()=>convertLegacyPackaging(pool,shop,legacy,'CI Manager','Store Manager',{...historicalRequest,expected:tierExpected}),/Preserve the existing wholesale/);
+  const reconciledConfig={...config,units:config.units.map(u=>u.id==='box'?{...u,wholesalePrice:5000,dealerPrice:4800}:u)};
+  await savePackagingDraft(pool,shop,legacy,'CI Manager',reconciledConfig);
+  const conversion=await convertLegacyPackaging(pool,shop,legacy,'CI Manager','Store Manager',{...historicalRequest,expected:tierExpected,configuration:reconciledConfig});
   assert.deepEqual((await pool.query('SELECT * FROM sales_transaction_items WHERE transaction_id=$1',[legacyInvoice])).rows,originalLines);
   assert.deepEqual((await pool.query('SELECT * FROM purchase_order_items WHERE purchase_order_id=$1',[oldPo])).rows,originalPO);
 
@@ -53,7 +60,7 @@ test('shared packaging activation, purchase, mixed sale and rollback against Pos
   const converted=await legacyRow();
   assert.deepEqual([Number(converted.quantity),Number(converted.reorder_level),Number(converted.cost_price),Number(converted.selling_price)],[240,60,300,500]);
   assert.equal(Number(converted.quantity)*Number(converted.cost_price),72000);
-  assert.deepEqual(converted.shared_stock_units,config);
+  assert.deepEqual(converted.shared_stock_units,reconciledConfig);
   await assert.rejects(()=>convertLegacyPackaging(pool,shop,legacy,'CI Manager','Store Manager',request),/not eligible/);
   const convertedAudit=await pool.query("SELECT details FROM activity_logs WHERE shop_id=$1 AND action='Converted Legacy Packaging'",[shop]);
   assert.equal(convertedAudit.rowCount,1);

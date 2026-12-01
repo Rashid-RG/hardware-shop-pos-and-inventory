@@ -5073,6 +5073,10 @@ app.post('/api/products', requireRole(['Super Admin', 'Store Manager', 'Inventor
   try {
     await createProductWithIntake(newProduct, authUser?.name || 'System',
       authUser?.role || 'Inventory Staff', activeShopName);
+    if(newProduct.sharedStockUnits){
+      const base=newProduct.sharedStockUnits.units.find(u=>u.baseUnits===1)!;
+      newProduct.wholesalePrice=base.wholesalePrice||0;newProduct.dealerPrice=base.dealerPrice||0;
+    }
   } catch (error) {
     return res.status(409).json({ error: (error as Error).message });
   }

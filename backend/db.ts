@@ -1138,8 +1138,8 @@ export const createProductWithIntake = async (
       [product.id, product.shopId, product.name, product.sku, product.barcode || null,
        product.qrCode || null, product.internalCode || null, product.imageUrl || null,
        JSON.stringify(product.images || []), product.brand, product.category,
-       product.costPrice, product.sellingPrice, product.wholesalePrice || 0,
-       product.dealerPrice || 0, product.quantity, product.reorderLevel,
+       product.costPrice, product.sellingPrice, shared ? shared.units.find(u=>u.baseUnits===1)!.wholesalePrice||0 : product.wholesalePrice || 0,
+       shared ? shared.units.find(u=>u.baseUnits===1)!.dealerPrice||0 : product.dealerPrice || 0, product.quantity, product.reorderLevel,
        product.warranty, product.description, product.longDescription || null,
        product.location || null, product.status || 'Active',
        JSON.stringify(product.variants || []),shared?JSON.stringify(shared):null]
