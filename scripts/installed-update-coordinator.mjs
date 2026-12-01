@@ -5,7 +5,8 @@ const terminal=new Set(['completed','rolled-back']);
 const digest=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const valid=x=>x?.schema===1&&typeof x.id==='string'&&/^[a-f0-9]{32}$/.test(x.id)&&digest(x.previous)&&digest(x.candidate)&&x.previous!==x.candidate&&digest(x.backup)&&phases.has(x.phase);
 const same=(a,b)=>valid(a)&&valid(b)&&['id','previous','candidate','backup'].every(k=>a[k]===b[k]);
-const sameRevision=(a,b)=>same(a,b)&&a.phase===b.phase&&a.revision===b.revision;
+const sameRevision=(a,b)=>same(a,b)&&a.phase===b.phase&&a.revision===b.revision&&a.sequence===b.sequence;
+const advanced=(before,after)=>before.revision===undefined&&before.sequence===undefined?after.revision===undefined&&after.sequence===undefined:digest(before.revision)&&digest(after.revision)&&before.revision!==after.revision&&Number.isSafeInteger(before.sequence)&&before.sequence>0&&after.sequence===before.sequence+1;
 const requireTrue=(value,message)=>{if(value!==true)throw Error(message);};
 export async function coordinateInstalledUpdate(adapter,{confirmation,recover=false}={}){
  if(confirmation!=='INSTALL VERIFIED UPDATE')throw Error('Explicit update authorization required.');
@@ -30,7 +31,7 @@ export async function coordinateInstalledUpdate(adapter,{confirmation,recover=fa
    const next=Object.freeze({...journal,phase});
    requireTrue(await adapter.appendJournal(journal,next),'Durable journal advancement failed.');
    const persisted=await adapter.readJournal();
-   if(!same(next,persisted)||persisted.phase!==phase||(journal.revision!==undefined&&(!digest(persisted.revision)||persisted.revision===journal.revision)))throw Error('Durable journal verification failed.');
+   if(!same(next,persisted)||persisted.phase!==phase||!advanced(journal,persisted))throw Error('Durable journal verification failed.');
    journal=Object.freeze({...persisted});await check();
   };
   const selected=async()=>{await check();const value=await adapter.selectedDigest();if(![journal.previous,journal.candidate].includes(value))throw Error('Unknown active release.');return value;};
@@ -57,7 +58,11 @@ export async function coordinateInstalledUpdate(adapter,{confirmation,recover=fa
    requireTrue(await adapter.commitOperational(receipt,journal,phase,protection),'Operational commit not confirmed.');
    await check();
    const final=await adapter.readJournal();
-   if(!same(journal,final)||final.phase!==phase)throw Error('Operational completion not durable.');
+   if(!same(journal,final)||final.phase!==phase||!advanced(journal,final))throw Error('Operational completion not durable.');
+   if(await selected()!==receipt.digest)throw Error('Committed release selection changed.');
+   await check();
+   if(!sameRevision(final,await adapter.readJournal()))throw Error('Operational completion evidence changed.');
+   await check();
    return {status:phase,digest:receipt.digest};
   };
   const incident=async()=>{
@@ -74,13 +79,17 @@ export async function coordinateInstalledUpdate(adapter,{confirmation,recover=fa
    if(await selected()!==journal.previous)throw Error('Prepared pointer mismatch.');
    await stop();
    await record('switching');
+   let commitAttempted=false;
    try{
     await select(journal.candidate);await record('candidate-selected');
     const receipt=await start(journal.candidate);await record('candidate-ready');
+    // Once committing is attempted, persistence may have succeeded even if
+    // its acknowledgement fails. Never enter automatic rollback from here.
+    commitAttempted=true;
     await record('committing');
     return await publish(receipt,'completed');
    }catch(error){
-    if(journal.phase==='committing'){await incident();throw error;}
+    if(commitAttempted||journal.phase==='committing'){await incident();throw error;}
     // A failed candidate must be stopped and independently verified before
     // any pointer reversal. No automatic database restore is permitted.
    }

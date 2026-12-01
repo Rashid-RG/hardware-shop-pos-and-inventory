@@ -149,3 +149,30 @@ test('verified terminal evidence alone does not allow operational child to remai
   await scope.verifyChildCommit(commitFixture());
  }),/operational commit unavailable/);
 });
+
+test('commit archive receives a live observation guard that expires after each read',async()=>{
+ const c=new Client();let retained,reads=0;
+ await fixture(c,async scope=>{
+  await initialized(c,scope);
+  const evidence=commitFixture();
+  evidence.readJournal=async guard=>{
+   if(retained)await assert.rejects(retained(),/observation scope unavailable/);
+   assert.equal(await guard(),true);retained=guard;reads++;
+   assert.equal(c.locks.get(2),100);assert.equal(c.locks.get(1),300);
+   return evidence.terminal;
+  };
+  await scope.verifyChildCommit(evidence);
+  assert.equal(reads,2);
+  await assert.rejects(retained(),/observation scope unavailable/);
+  await scope.reclaimAfterStop();
+ });
+});
+test('writer loss during a guarded terminal archive read invalidates commit',async()=>{
+ const c=new Client();
+ await assert.rejects(fixture(c,async scope=>{
+  await initialized(c,scope);
+  const evidence=commitFixture();
+  evidence.readJournal=async guard=>{await guard();c.locks.delete(1);await guard();return evidence.terminal;};
+  await scope.verifyChildCommit(evidence);
+ }),/ownership not verified/);
+});

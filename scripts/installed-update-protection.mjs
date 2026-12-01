@@ -103,7 +103,19 @@ export async function withInstalledUpdateProtection(client,expected,{assertMaint
      if(child.digest!==target||before.prior!==prior||terminal.prior!=='committing')throw Error('Commit release binding mismatch.');
      const verifyEvidence=async()=>{
       await childLocks(false);
-      const actual=await readJournal();
+      // A normal scope.assertActive() is deliberately non-reentrant during
+      // transfer/commit. Supply a short-lived, read-only observation guard
+      // instead of asking the archive reader to bypass protection.
+      let reading=true,guardBusy=false;
+      const assertCommitReadActive=async()=>{
+       if(!reading||guardBusy||phase!=='child-initializing'||!transferring)throw Error('Commit journal observation scope unavailable.');
+       guardBusy=true;
+       try{await childLocks(false);if(!reading)throw Error('Commit journal observation expired.');return true;}
+       finally{guardBusy=false;}
+      };
+      let actual;
+      try{actual=await readJournal(assertCommitReadActive);}
+      finally{reading=false;}
       if(actual?.schema!==1||actual.phase!==terminal.phase||actual.revision!==terminal.revision||actual.sequence!==terminal.sequence||actual.prior!=='committing'||!keys.every(k=>actual[k]===terminal[k]))throw Error('Durable terminal journal not verified.');
       if(await selectedDigest()!==target)throw Error('Committed release selection mismatch.');
       if(await verifyReadiness(child)!==true)throw Error('Committed child readiness unverified.');

@@ -53,3 +53,31 @@ test('missing approval and interrupted non-recovery request are rejected without
  await assert.rejects(coordinateInstalledUpdate(f.adapter,approved),/requires recovery/);
  assert.deepEqual(f.events,[]);
 });
+
+test('lost committing acknowledgement never starts automatic rollback',async()=>{
+ const f=fixture();const append=f.adapter.appendJournal;
+ f.adapter.appendJournal=async(before,next)=>{
+  if(next.phase==='committing')throw Error('commit journal acknowledgement lost');
+  return append(before,next);
+ };
+ await assert.rejects(coordinateInstalledUpdate(f.adapter,approved),/acknowledgement lost/);
+ assert.equal(f.state().pointer,candidate);
+ assert.equal(f.state().journal.phase,'manual-recovery-required');
+ assert.equal(f.events.filter(x=>x==='stop').length,1);
+ assert.ok(!f.events.includes('rollback-required'));
+});
+test('terminal commit with a changed selected pointer is not success or rollback authorization',async()=>{
+ const f=fixture();const commit=f.adapter.commitOperational;let committed=false;
+ f.adapter.commitOperational=async(...args)=>{const result=await commit(...args);committed=true;return result;};
+ const selected=f.adapter.selectedDigest;
+ f.adapter.selectedDigest=async()=>committed?old:selected();
+ await assert.rejects(coordinateInstalledUpdate(f.adapter,approved),/selection changed/);
+ assert.equal(f.events.filter(x=>x==='stop').length,1);
+ assert.ok(!f.events.includes('rollback-required'));
+});
+test('terminal evidence changed during post-commit verification never reports success',async()=>{
+ const f=fixture();const read=f.adapter.readJournal;let terminalReads=0;
+ f.adapter.readJournal=async()=>{const j=await read();if(j.phase==='completed'&&++terminalReads>1)return {...j,phase:'rolled-back'};return j;};
+ await assert.rejects(coordinateInstalledUpdate(f.adapter,approved),/completion evidence changed/);
+ assert.ok(!f.events.includes('rollback-required'));
+});
