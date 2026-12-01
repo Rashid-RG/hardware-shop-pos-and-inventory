@@ -165,6 +165,8 @@ export interface SalesTransaction {
     quantity: number;
     sellingPrice: number;
     priceOverride?: { standardPrice: number; reason: string; tier?:'wholesale'|'dealer' };
+    /** Validated against the accepted quotation and locked catalogue row during conversion. */
+    quotationPriceTier?: 'wholesale'|'dealer';
     costPrice?: number;
     discount: number;
     discountAmount?: number;
@@ -294,6 +296,7 @@ export interface SupplierPayment {
 }
 
 export interface QuotationItem {
+  priceTier?: 'wholesale'|'dealer';
   sellingUnitId?: string;
   sellingUnitLabel?: string;
   baseUnitsPerSaleUnit?: number;

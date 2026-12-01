@@ -1734,7 +1734,8 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
            Number(row.sellingPrice)!==tx.items[i].sellingPrice||
            (row.sellingUnitId??null)!==(tx.items[i].sellingUnitId??null)||
            (row.baseUnitsPerSaleUnit??null)!==(tx.items[i].baseUnitsPerSaleUnit??null)||
-           (row.sellingUnitLabel??null)!==(tx.items[i].sellingUnitLabel??null)))
+           (row.sellingUnitLabel??null)!==(tx.items[i].sellingUnitLabel??null)||
+           (row.priceTier??null)!==(tx.items[i].quotationPriceTier??null)||Number(row.discount??0)!==Number(tx.items[i].discount??0)||Number(row.discountAmount??0)!==Number(tx.items[i].discountAmount??0)))
         throw new Error('Quotation was modified. Reload it before converting.');
     }
 
@@ -1763,13 +1764,20 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
         if (quotationId || !request || !['Super Admin','Store Manager'].includes(cashierRole) || !Number.isFinite(item.sellingPrice) || item.sellingPrice<=0 || item.sellingPrice>1_000_000_000 || Math.round(item.sellingPrice*100)/100!==item.sellingPrice || typeof override.reason!=='string' || override.reason.length>250 || !Number.isFinite(currentPrice) || Math.round(currentPrice*100)!==Math.round(override.standardPrice*100)) throw Error('Custom price authorization or catalog price changed.');
         if(override.tier!==undefined&&(!unit||!['wholesale','dealer'].includes(override.tier)||sellingTierRate(unit,override.tier)!==item.sellingPrice))throw Error('Configured price tier changed. Reload product.');
       }
+      let quoteTierPrice:number|undefined;
+      if(item.quotationPriceTier!==undefined){
+        const unit=dbProduct.shared_stock_units?.units?.find((u:any)=>u.id===item.sellingUnitId);
+        if(!quotationId||item.priceOverride||!unit||!['Super Admin','Store Manager'].includes(cashierRole)||!['wholesale','dealer'].includes(item.quotationPriceTier))throw Error('Unauthorized quotation price tier.');
+        quoteTierPrice=sellingTierRate(unit,item.quotationPriceTier);
+        if(quoteTierPrice!==item.sellingPrice)throw Error('Quotation price tier changed. Issue a new quotation.');
+      }
       let stockOut = item.quantity;
       const requestedUnit = (item as typeof item & { sellingUnitId?: string }).sellingUnitId;
       if (dbProduct.shared_stock_units || requestedUnit) {
         if (!requestedUnit || item.variantId || !tx.shopId) throw new Error('Shared stock requires an explicit selling unit and direct sale.');
         const snapshot = await deductSharedSale(client, tx.shopId, item.productId, requestedUnit, item.quantity);
         // Totals have already been calculated. Reject stale or untrusted prices rather than rewriting them.
-        if (Math.round((item.priceOverride?.standardPrice ?? item.sellingPrice) * 100) !== Math.round(snapshot.sellingPrice * 100)) throw new Error('Selling-unit price changed. Reload product.');
+        if (quoteTierPrice===undefined && Math.round((item.priceOverride?.standardPrice ?? item.sellingPrice) * 100) !== Math.round(snapshot.sellingPrice * 100)) throw new Error('Selling-unit price changed. Reload product.');
         if (quotationId && (snapshot.baseUnitsPerSaleUnit!==item.baseUnitsPerSaleUnit || snapshot.sellingUnitLabel!==item.sellingUnitLabel)) throw new Error('Quotation packaging changed. Issue a new quotation.');
         item.costPrice = snapshot.costPrice;
         item.variantUnit = snapshot.sellingUnitLabel;
@@ -1936,6 +1944,9 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
     );
 
     for (const [index,item] of tx.items.entries()) {
+      if(item.quotationPriceTier){
+        await client.query("INSERT INTO activity_logs (id, shop_id, date, user_name, role, action, details) VALUES ($1,$2,NOW(),$3,$4,'Quotation Price Tier',$5)",['quote-tier-'+tx.id+'-'+index,tx.shopId,tx.cashierName,cashierRole,JSON.stringify({quotationId,invoice:tx.invoiceNumber,productId:item.productId,unit:item.sellingUnitLabel,tier:item.quotationPriceTier,price:item.sellingPrice})]);
+      }
       if (!item.priceOverride) continue;
       await client.query(
         "INSERT INTO activity_logs (id, shop_id, date, user_name, role, action, details) VALUES ($1,$2,NOW(),$3,$4,'Invoice Price Override',$5)",

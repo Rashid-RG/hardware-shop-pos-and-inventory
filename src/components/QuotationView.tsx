@@ -5,6 +5,8 @@ import { ReportExportMenu } from './ReportExportMenu';
 import type { BusinessReport } from '../utils/businessReport';
 import { invoiceTotals, roundMoney } from '../utils/invoiceTotals';
 import { notify } from '../utils/notifications';
+import { sellingTierRate, type SellingPriceTier } from '../utils/unitConversion';
+import {ConfirmationDialog,useConfirmationDialog} from './ConfirmationDialog';
 import React, { useState, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -31,6 +33,7 @@ interface QuotationViewProps {
   quotations: Quotation[];
   taxConfig: StoreSettings;
   cashierName: string;
+  canSelectPriceTier: boolean;
   authToken: string;
   onRefreshDb: () => void;
 }
@@ -52,10 +55,12 @@ export default function QuotationView({
   quotations,
   taxConfig,
   cashierName,
+  canSelectPriceTier,
   authToken,
   onRefreshDb,
 }: QuotationViewProps) {
   const currencySymbol = 'Rs.';
+  const confirmation=useConfirmationDialog();
   const activeShopProfile = (taxConfig.shopProfiles || []).find((s) => s.id === taxConfig.activeShopId) || taxConfig.shopProfiles?.[0];
   const shopName = arsDisplayName(activeShopProfile?.name || taxConfig.storeName);
   const shopAddress = activeShopProfile?.address || '';
@@ -88,6 +93,8 @@ export default function QuotationView({
   const [quoteNotes, setQuoteNotes] = useState(initialDraft?.notes ?? '');
   const [validUntil, setValidUntil] = useState('');
   const [prodSearch, setProdSearch] = useState('');
+  const [unitProduct,setUnitProduct]=useState<Product|null>(null);
+  const [unitQuantities,setUnitQuantities]=useState<Record<string,string>>({});
   const [isSaving, setIsSaving] = useState(false);
   const [convertingId, setConvertingId] = useState<string | null>(null);
   const [selectedSalesRepId, setSelectedSalesRepId] = useState('');
@@ -106,6 +113,7 @@ export default function QuotationView({
   );
 
   const addItem = (product: Product) => {
+    if(product.sharedStockUnits){setUnitProduct(product);setUnitQuantities({});setProdSearch('');return;}
     const unit = product.sharedStockUnits?.units.find(u=>u.baseUnits===1);
     if (product.sharedStockUnits && !unit) {notify.warning('Product has no base selling unit.');return;}
     setQuoteItems((prev) => {
@@ -116,6 +124,20 @@ export default function QuotationView({
     setProdSearch('');
   };
 
+  const addSelectedQuoteUnits=()=>{
+    if(!unitProduct?.sharedStockUnits)return;
+    const units=unitProduct.sharedStockUnits.units;
+    const selected=units.map(unit=>({unit,quantity:Number(unitQuantities[unit.id]||0)}));
+    if(selected.some(row=>!Number.isSafeInteger(row.quantity)||row.quantity<0||row.quantity>1_000_000_000)||!selected.some(row=>row.quantity>0)){notify.warning('Enter whole quantities for at least one selling unit.');return;}
+    const next=[...quoteItems];
+    for(const {unit,quantity} of selected.filter(row=>row.quantity>0)){
+      const idx=next.findIndex(item=>item.productId===unitProduct.id&&item.sellingUnitId===unit.id&&!item.priceTier&&item.sellingPrice===unit.sellingPrice&&item.discount===0&&!item.discountAmount);
+      if(idx>=0){if(next[idx].quantity+quantity>1_000_000_000){notify.warning('Quantity exceeds allowed range.');return;}next[idx]={...next[idx],quantity:next[idx].quantity+quantity};}
+      else next.push({productId:unitProduct.id,productName:unitProduct.name,quantity,sellingPrice:unit.sellingPrice,discount:0,sellingUnitId:unit.id,sellingUnitLabel:unit.label,baseUnitsPerSaleUnit:unit.baseUnits});
+    }
+    if(next.length>100){notify.warning('A quotation supports at most 100 lines.');return;}
+    setQuoteItems(next);setUnitProduct(null);
+  };
   const updateItem = (idx: number, patch: Partial<QuotationItem>) => {
     setQuoteItems((prev) => prev.map((item, i) => i === idx ? { ...item, ...patch } : item));
   };
@@ -177,7 +199,9 @@ export default function QuotationView({
       notify.warning('Select the Sales Representative responsible for this invoice.');
       return;
     }
-    if (!confirm(`Convert quote ${q.quoteNumber} to a sale? This will reduce stock.`)) return;
+    if(convertingId)return;
+    if(q.items.some(item=>item.priceTier)&&!canSelectPriceTier){notify.warning('A manager must convert a quotation with negotiated price tiers.');return;}
+    if (!await confirmation.ask({title:'Convert quotation to paid cash invoice',message:'Confirm full cash payment has been received. This posts a sale and reduces stock. If payment has not been received, do not continue.',confirmLabel:'Confirm paid cash sale',facts:[{label:'Quotation',value:q.quoteNumber},{label:'Customer',value:q.customerName},{label:'Amount received',value:'Rs. '+q.total.toFixed(2)}]})) return;
     setConvertingId(q.id);
     try {
       await authFetch(`/api/quotations/${q.id}/convert`, { method: 'POST', body: JSON.stringify({ paymentMethod: 'Cash', salesRepId: selectedSalesRepId }) });
@@ -190,7 +214,7 @@ export default function QuotationView({
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm('Delete this quotation?')) return;
+    if (!await confirmation.ask({title:'Delete quotation',message:'Only an unconverted draft or expired quotation may be removed. No sale is reversed.',confirmLabel:'Delete quotation',destructive:true})) return;
     try {
       await authFetch(`/api/quotations/${id}`, { method: 'DELETE' });
       onRefreshDb();
@@ -209,6 +233,7 @@ export default function QuotationView({
 
   return (
     <div className="space-y-3">
+      {confirmation.request&&<ConfirmationDialog request={confirmation.request} onDecision={confirmation.settle}/>}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-2">
         <span className="px-2 text-xs font-semibold text-slate-600">{displayed.length} matching quotations</span>
         <button type="button" onClick={()=>setIsComposing(true)} className="flex items-center gap-1.5 rounded-lg bg-[#182a45] px-3 py-2 text-xs font-bold text-white"><Plus className="h-4 w-4"/>New Quote</button>
@@ -356,6 +381,7 @@ export default function QuotationView({
                   </div>
                 )}
               </div>
+              {unitProduct?.sharedStockUnits&&<section className="rounded-xl border p-3 space-y-2"><div className="flex justify-between"><strong>{unitProduct.name}</strong><button type="button" onClick={()=>setUnitProduct(null)}>Cancel</button></div><p className="text-xs text-slate-500">Enter Box and Piece quantities together. Quotations do not reserve stock; availability is checked when invoicing.</p><div className="grid grid-cols-2 gap-2">{unitProduct.sharedStockUnits.units.map(unit=><label key={unit.id} className="text-xs">{unit.label} ({unit.baseUnits}) · Rs. {unit.sellingPrice.toFixed(2)}<input type="number" min="0" step="1" value={unitQuantities[unit.id]||''} onChange={e=>setUnitQuantities(old=>({...old,[unit.id]:e.target.value}))} placeholder="0" className="block w-full rounded border p-2"/></label>)}</div><button type="button" onClick={addSelectedQuoteUnits} className="w-full rounded bg-[#182a45] p-2 text-xs font-bold text-white">Add selected units</button></section>}
               {/* Items table */}
               {quoteItems.length > 0 && (
                 <div className="border border-slate-100 rounded-lg overflow-hidden">
@@ -365,12 +391,13 @@ export default function QuotationView({
                     </thead>
                     <tbody className="divide-y divide-slate-50">
                       {quoteItems.map((item, idx) => {
-                        const lineTotal = item.sellingPrice * item.quantity * (1 - item.discount / 100);
+                        const lineTotal = item.sellingPrice * item.quantity * (1 - item.discount / 100)-(item.discountAmount||0);
+                        const selectedUnit=products.find(p=>p.id===item.productId)?.sharedStockUnits?.units.find(u=>u.id===item.sellingUnitId);
                         return (
                           <tr key={idx}>
-                            <td className="px-3 py-2 font-medium text-slate-800">{item.productName}{products.find(p=>p.id===item.productId)?.sharedStockUnits && <select aria-label="Quotation U/M" value={item.sellingUnitId || ''} onChange={e=>{const unit=products.find(p=>p.id===item.productId)?.sharedStockUnits?.units.find(u=>u.id===e.target.value);if(unit)updateItem(idx,{sellingUnitId:unit.id,sellingUnitLabel:unit.label,baseUnitsPerSaleUnit:unit.baseUnits,sellingPrice:unit.sellingPrice,discount:0,discountAmount:0});}} className="block border rounded p-1 text-xs"><option value="">Select U/M</option>{products.find(p=>p.id===item.productId)?.sharedStockUnits?.units.map(u=><option key={u.id} value={u.id}>{u.label} ({u.baseUnits})</option>)}</select>}</td>
+                            <td className="px-3 py-2 font-medium text-slate-800">{item.productName}{products.find(p=>p.id===item.productId)?.sharedStockUnits && <select aria-label="Quotation U/M" value={item.sellingUnitId || ''} onChange={e=>{const unit=products.find(p=>p.id===item.productId)?.sharedStockUnits?.units.find(u=>u.id===e.target.value);if(unit)updateItem(idx,{sellingUnitId:unit.id,sellingUnitLabel:unit.label,baseUnitsPerSaleUnit:unit.baseUnits,sellingPrice:unit.sellingPrice,priceTier:undefined,discount:0,discountAmount:0});}} className="block border rounded p-1 text-xs"><option value="">Select U/M</option>{products.find(p=>p.id===item.productId)?.sharedStockUnits?.units.map(u=><option key={u.id} value={u.id}>{u.label} ({u.baseUnits})</option>)}</select>}</td>
                             <td className="px-3 py-2"><input type="number" min="1" value={item.quantity} onChange={(e) => updateItem(idx, { quantity: Math.max(1, Number(e.target.value)) })} className="w-14 border border-slate-200 rounded px-1 py-0.5 text-center outline-none" /></td>
-                            <td className="px-3 py-2 font-mono text-slate-700">Rs.{item.sellingPrice.toFixed(2)}</td>
+                            <td className="px-3 py-2 font-mono text-slate-700">Rs.{item.sellingPrice.toFixed(2)}{canSelectPriceTier&&selectedUnit&&(selectedUnit.wholesalePrice!==undefined||selectedUnit.dealerPrice!==undefined)&&<select aria-label="Quotation price tier" value={item.priceTier||'standard'} onChange={e=>{const tier=e.target.value as SellingPriceTier;try{updateItem(idx,{priceTier:tier==='standard'?undefined:tier,sellingPrice:sellingTierRate(selectedUnit,tier),discount:0,discountAmount:0});}catch(error){notify.warning(String(error));}}} className="block rounded border p-1 text-xs"><option value="standard">Standard</option>{selectedUnit.wholesalePrice!==undefined&&<option value="wholesale">Wholesale</option>}{selectedUnit.dealerPrice!==undefined&&<option value="dealer">Dealer</option>}</select>}</td>
                             <td className="px-3 py-2"><input type="number" min="0" max="100" value={item.discount} onChange={(e) => updateItem(idx, { discount: Math.min(100, Number(e.target.value)) })} className="w-14 border border-slate-200 rounded px-1 py-0.5 text-center outline-none" /></td>
                             <td className="px-3 py-2 text-right font-mono font-bold text-slate-900">Rs.{lineTotal.toFixed(2)}</td>
                             <td className="px-3 py-2"><button onClick={() => removeItem(idx)} className="text-rose-400 hover:text-rose-600"><X className="w-3 h-3" /></button></td>

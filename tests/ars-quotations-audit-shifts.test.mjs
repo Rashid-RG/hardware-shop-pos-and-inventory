@@ -48,3 +48,18 @@ test('email and WhatsApp share audit no longer rewrite business data',()=>{
   assert.match(shares,/recordInvoiceShareAudit/);
   assert.doesNotMatch(shares,/await saveDb\(\)/);
 });
+
+test('quotation tiers require manager authorization and locked saved quote and current rate checks',()=>{
+ assert.match(quotes,/sellingTierRate\(unit,raw.priceTier\)!==unitPrice/);
+ assert.match(quotes,/sellingTierRate\(unit,line.priceTier\)!==line.sellingPrice/);
+ assert.match(checkout,/\(row.priceTier\?\?null\)!==\(tx.items\[i\].quotationPriceTier\?\?null\)/);
+ assert.match(checkout,/!quotationId\|\|item.priceOverride\|\|!unit/);
+ assert.match(checkout,/quoteTierPrice=sellingTierRate\(unit,item.quotationPriceTier\)/);
+ assert.match(checkout,/quoteTierPrice!==item.sellingPrice/);
+ assert.match(checkout,/'Quotation Price Tier'/);
+ const ui=readFileSync(new URL('../src/components/QuotationView.tsx',import.meta.url),'utf8');
+ assert.match(ui,/Add selected units/);
+ assert.match(ui,/Quotations do not reserve stock/);
+ assert.match(ui,/Confirm full cash payment has been received/);
+ assert.doesNotMatch(ui,/\bconfirm\(/);
+});

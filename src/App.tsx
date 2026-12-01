@@ -1486,6 +1486,7 @@ export default function App() {
                   quotations={quotations}
                   taxConfig={taxConfig}
                   cashierName={currentUser}
+                  canSelectPriceTier={['Super Admin','Store Manager'].includes(currentRole)}
                   authToken={sessionToken}
                   onRefreshDb={handleRefreshDb}
                 />
