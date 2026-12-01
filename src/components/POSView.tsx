@@ -5,6 +5,7 @@ import type { BusinessReport } from '../utils/businessReport';
 import { arsPrintLogoUrl, isArsPrintBrand, arsDisplayName } from '../utils/arsPrintLogo';
 import { invoiceFooter } from '../utils/invoiceFooter';
 import { notify } from '../utils/notifications';
+import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog';
 import { billingLayoutPreference, billingShortcut } from '../utils/billingWorkspace';
 import { sanitizeImageSrc } from '../utils/sanitizeImageSrc';
 import { invoiceTotals, roundMoney } from '../utils/invoiceTotals';
@@ -202,6 +203,8 @@ export default function POSView({
   const [checkoutUncertain, setCheckoutUncertain] = useState<boolean>(Boolean(restoredDraft?.pending));
   const [pendingCheckoutBody,setPendingCheckoutBody]=useState<string|null>(typeof restoredDraft?.requestBody==='string'?restoredDraft.requestBody:null);
   const checkoutLock=React.useRef(false);
+  const confirmation=useConfirmationDialog();
+  const [pendingPrint,setPendingPrint]=useState<boolean>(restoredDraft?.printAfterSave!==false);
   const [draftSaved, setDraftSaved] = useState(false);
   // Customer & Cart states
   // Never silently assign an invoice to the first customer in the database.
@@ -256,20 +259,20 @@ export default function POSView({
     deliveryStatus: '',
     ...restoredDraft?.wholesaleMeta,
   });
-  const persistDraft = (pending = checkoutUncertain, requestBody = pendingCheckoutBody) => {
+  const persistDraft = (pending = checkoutUncertain, requestBody = pendingCheckoutBody, printAfterSave=pendingPrint) => {
     if (!draftKey) return false;
     try {
       if (cart.length === 0 && !requestBody) sessionStorage.removeItem(draftKey);
       else sessionStorage.setItem(draftKey, JSON.stringify({
         cart, customer: selectedCustomer, repId: selectedSalesRepId,
-        discountMode, discountInput, creditDueDate, creditEvidence, wholesaleMeta: wholesaleMetaDraft, pending, requestBody:pending?requestBody:null,
+        discountMode, discountInput, creditDueDate, creditEvidence, wholesaleMeta: wholesaleMetaDraft, pending, requestBody:pending?requestBody:null, printAfterSave,
       }));
       return true;
     } catch { return false; }
   };
   useEffect(() => {
     setDraftSaved(persistDraft());
-  }, [draftKey, cart, selectedCustomer, selectedSalesRepId, discountMode, discountInput, wholesaleMetaDraft, creditDueDate,creditEvidence,checkoutUncertain,pendingCheckoutBody]);
+  }, [draftKey, cart, selectedCustomer, selectedSalesRepId, discountMode, discountInput, wholesaleMetaDraft, creditDueDate,creditEvidence,checkoutUncertain,pendingCheckoutBody,pendingPrint]);
   const [barcodeBuffer, setBarcodeBuffer] = useState('');
   const [barcodeNotification, setBarcodeNotification] = useState<{ msg: string; type: 'ok' | 'err' } | null>(null);
   const [lastScannedItem, setLastScannedItem] = useState<{ label: string; code: string } | null>(null);
@@ -294,7 +297,7 @@ export default function POSView({
     if (root) root.inert = true;
     document.getElementById('pos-review-dialog')?.focus();
     const trapFocus = (event: KeyboardEvent) => {
-      if (event.key !== 'Tab') return;
+      if (event.key !== 'Tab' || document.querySelector('dialog[open]')) return;
       const dialog = document.getElementById('pos-review-dialog');
       if (!dialog) return;
       const controls = Array.from(dialog.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex="0"]')).filter(el => el.getClientRects().length > 0);
@@ -315,7 +318,7 @@ export default function POSView({
   useEffect(() => {
     if (!isReviewOpen || isSubmitting) return;
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setIsReviewOpen(false);
+      if (event.key === 'Escape' && !document.querySelector('dialog[open]')) setIsReviewOpen(false);
     };
     document.addEventListener('keydown', closeOnEscape);
     return () => document.removeEventListener('keydown', closeOnEscape);
@@ -324,13 +327,14 @@ export default function POSView({
   const [draftCustomerId, setDraftCustomerId] = useState('');
   const [draftRepId, setDraftRepId] = useState('');
   useEffect(() => {
-    const startNewInvoice=()=>{
-      if(isSubmitting || checkoutUncertain){notify.warning('Resolve the current checkout before starting a new invoice.');return;}
-      if(cart.length && !window.confirm('Discard the current unpaid invoice draft and start a new invoice?'))return;
+    const startNewInvoice=async()=>{
+      if(isSubmitting || checkoutUncertain || checkoutLock.current){notify.warning('Resolve the current checkout before starting a new invoice.');return;}
+      if(document.querySelector('[aria-modal="true"],dialog[open]'))return;
+      if(cart.length && !await confirmation.ask({title:'Start a new invoice',message:'Discard the current unpaid invoice draft? No sale will be posted.',confirmLabel:'Discard draft',destructive:true,facts:[{label:'Draft lines',value:String(cart.length)}]}))return;
       try{if(draftKey)sessionStorage.removeItem(draftKey);}catch{notify.error('Unable to clear the saved draft.');return;}
       setCart([]);setSelectedCustomer({id:'',name:'',phone:'',email:'',address:'',loyaltyBalance:0,purchaseCount:0});
       setSelectedSalesRepId('');setBillingCustomerName('');setBillingCustomerPhone('');setBillingCustomerAddress('');
-      setDiscountMode('amount');setDiscountInput('0');setPaymentMethod('Credit Account');setCreditDueDate('');setCreditEvidence('');
+      setDiscountMode('amount');setDiscountInput('0');setPaymentMethod('Credit Account');setCreditDueDate('');setCreditEvidence('');setPendingPrint(true);
       setWholesaleMetaDraft({transportCharges:'',deliveryCharges:'',warrantyInformation:'',dispatchMethod:'',vehicleNumber:'',deliveryNoteNumber:'',batchNumber:'',supplierReference:'',deliveryStatus:''});
       setIsReviewOpen(false);setReceiptModel(null);setEditingDescriptionKey(null);setDescriptionDraft('');
       setDraftCustomerId('');setDraftRepId('');setCustomerSearch('');setSetupDialog('customer');
@@ -1304,8 +1308,8 @@ export default function POSView({
   };
 
   // Process core checkout
-  const handleCheckout = async () => {
-    if (cart.length === 0 || isSubmitting || checkoutUncertain) return;
+  const handleCheckout = async (printAfterSave=true) => {
+    if (cart.length === 0 || isSubmitting || checkoutUncertain || checkoutLock.current) return;
     const issue = stockIssue(cart);
     if (issue) { notify.warning(issue); setIsReviewOpen(false); return; }
     if (!selectedCustomer.id || !customers.some((customer) => customer.id === selectedCustomer.id && customer.id !== 'cust-walkin' && customer.shopId === taxConfig.activeShopId)) {
@@ -1319,7 +1323,7 @@ export default function POSView({
     if (paymentMethod === 'Credit Account' && !creditAccountAllowed) { notify.warning('Customer credit limit must cover this invoice.'); return; }
     if(invalidCreditTerms){notify.warning('Enter a valid agreed due date and payment agreement reference, or leave both blank.');return;}
     if(needsInvoiceAccount&&(!selectedInvoiceAccount||invoiceAccountsLoading||total<=0)){notify.warning('Select an active receiving account for the paid invoice.');return;}
-    if (paymentMethod !== 'Credit Account' && !window.confirm('Confirm full payment of '+formatMoney(total)+' has already been received. Otherwise choose Pay later.')) return;
+    if (paymentMethod !== 'Credit Account' && !await confirmation.ask({title:'Confirm payment received',message:'Confirm that full payment has already been received. Otherwise choose Pay later.',confirmLabel:printAfterSave?'Confirm & print':'Confirm & save',facts:[{label:'Amount received',value:formatMoney(total)},{label:'Payment method',value:paymentMethod},...(selectedInvoiceAccount?[{label:'Receiving account',value:selectedInvoiceAccount.name}]:[])]})) return;
     const requestBody=JSON.stringify({requestId:crypto.randomUUID(),
           cartItems: cart,
           customerId: selectedCustomer.id,
@@ -1352,18 +1356,19 @@ export default function POSView({
           cashReceived: paymentMethod === 'Cash' ? total : undefined,
 
     });
-    if (!persistDraft(true,requestBody)) {
+    if (!persistDraft(true,requestBody,printAfterSave)) {
       notify.error('Unable to protect this invoice draft. Check browser storage before checkout.');
       return;
     }
+    setPendingPrint(printAfterSave);
     setPendingCheckoutBody(requestBody);
-    await submitCheckout(requestBody);
+    await submitCheckout(requestBody,printAfterSave);
   };
-  const submitCheckout=async(requestBody:string)=>{
+  const submitCheckout=async(requestBody:string,printAfterSave=pendingPrint)=>{
     if(checkoutLock.current)return;
     checkoutLock.current=true;
     setCheckoutUncertain(true);
-    const printWindow = createPrintWindow();
+    const printWindow = printAfterSave?createPrintWindow():null;
     setIsSubmitting(true);
 
     try {
@@ -1402,7 +1407,8 @@ export default function POSView({
         setIsReviewOpen(false);
         setReceiptModel(txWithQr);
         notify.success(`Invoice ${completedTx.invoiceNumber} saved for ${completedTx.customerName}.`);
-        setSelectedCopyType('Duplicate Copy');
+        setSelectedCopyType(printAfterSave?'Duplicate Copy':'Original Copy');
+        if(printAfterSave){
         try {
           const printAudit = await logInvoicePrint(txWithQr, 'Original Copy');
           await loadInvoicePrintHistory(txWithQr);
@@ -1419,6 +1425,7 @@ export default function POSView({
           await printReceiptInvoice(txWithQr, printWindow);
           notify.warning('Sale saved, but print audit log failed. Printed without tracked copy label.');
         }
+        }else{void loadInvoicePrintHistory(txWithQr);}
         // Require an explicit representative for each new invoice; another rep may handle the next sale.
         setSelectedSalesRepId('');
         // Clear active cart states
@@ -1469,7 +1476,7 @@ export default function POSView({
     window.addEventListener('keydown',handler);return()=>window.removeEventListener('keydown',handler);
   });
   const addSingleSearchResult=(event:React.KeyboardEvent<HTMLInputElement>)=>{
-    if(event.key!=='Enter'||event.isComposing||event.repeat||!searchTerm.trim()||filteredProducts.length!==1||isSubmitting||checkoutUncertain)return;
+    if(event.key!=='Enter'||event.nativeEvent.isComposing||event.repeat||!searchTerm.trim()||filteredProducts.length!==1||isSubmitting||checkoutUncertain)return;
     const product=filteredProducts[0];
     if((product.variants?.length||0)>1)return;
     event.preventDefault();
@@ -1477,6 +1484,7 @@ export default function POSView({
   };
   return (
     <div className="flex flex-col gap-3 min-h-0 select-none motion-safe:animate-fade-in">
+      {confirmation.request&&<ConfirmationDialog request={confirmation.request} onDecision={confirmation.settle}/>}
       {/* Mobile view selector (visible only on lg:hidden) */}
       <div className="lg:hidden flex border border-slate-200 bg-white rounded-xl p-1 shadow-2xs shrink-0">
         <button
@@ -1765,8 +1773,8 @@ export default function POSView({
           {checkoutUncertain && !isSubmitting && <div role="alert" className="mb-2 rounded-lg border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">
             Previous checkout outcome is uncertain. Retry the original protected request, or reconcile it in Sales Reports.
             <div className="mt-1 flex flex-wrap gap-2">
-              {pendingCheckoutBody?<button type="button" className="underline font-semibold" onClick={()=>void submitCheckout(pendingCheckoutBody)}>Retry exact invoice</button>:<button type="button" className="underline font-semibold" onClick={() => { if (window.confirm('Confirm you checked Sales Reports and this invoice was NOT saved.')) setCheckoutUncertain(false); }}>Invoice not saved — resume</button>}
-              <button type="button" className="underline font-semibold" onClick={() => { if (window.confirm('Discard this draft after confirming the sale was already saved?')) { setPendingCheckoutBody(null); setCart([]); setCheckoutUncertain(false); } }}>Already saved — discard draft</button>
+              {pendingCheckoutBody?<button type="button" className="underline font-semibold" onClick={()=>void submitCheckout(pendingCheckoutBody)}>Retry exact invoice</button>:<button type="button" className="underline font-semibold" onClick={async() => { if (await confirmation.ask({title:'Resume unpaid draft',message:'Confirm you checked Sales Reports and this invoice was NOT saved.',confirmLabel:'Resume draft'})) setCheckoutUncertain(false); }}>Invoice not saved — resume</button>}
+              <button type="button" className="underline font-semibold" onClick={async() => { if (await confirmation.ask({title:'Discard reconciled draft',message:'Confirm the sale was already saved before discarding this draft. No new sale is posted.',confirmLabel:'Discard draft',destructive:true})) { setPendingCheckoutBody(null); setCart([]); setCheckoutUncertain(false); } }}>Already saved — discard draft</button>
             </div>
           </div>}
           {/* Cart Header */}
@@ -2317,10 +2325,15 @@ export default function POSView({
               <button type="button" onClick={() => setIsReviewOpen(false)} disabled={isSubmitting}
                 className="rounded-lg border border-slate-200 px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">Back to invoice</button>
                         {/* Checkout Submit Trigger */}
+          <div className="flex flex-wrap items-center gap-2">
+          <button type="button" id="pos-save-only-trigger"
+            disabled={cart.length === 0 || isSubmitting || checkoutUncertain || !!currentStockIssue || invalidCreditTerms || (paymentMethod === 'Credit Account' && !creditAccountAllowed) || (needsInvoiceAccount&&(!selectedInvoiceAccount||invoiceAccountsLoading||total<=0))}
+            onClick={()=>void handleCheckout(false)}
+            className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-900 disabled:opacity-40">Save invoice</button>
           <button
             id="pos-pay-trigger" type="button"
             disabled={cart.length === 0 || isSubmitting || checkoutUncertain || !!currentStockIssue || invalidCreditTerms || (paymentMethod === 'Credit Account' && !creditAccountAllowed) || (needsInvoiceAccount&&(!selectedInvoiceAccount||invoiceAccountsLoading||total<=0))}
-            onClick={handleCheckout}
+            onClick={()=>void handleCheckout(true)}
             className={`w-full sm:w-auto px-5 py-2.5 rounded-lg text-sm font-sans font-bold transition flex items-center justify-center gap-2 shadow-sm ${
               cart.length === 0 || isSubmitting || checkoutUncertain || (paymentMethod === 'Credit Account' && !creditAccountAllowed)
                 ? 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200'
@@ -2334,11 +2347,11 @@ export default function POSView({
               </>
             ) : (
               <>
-                Save Invoice & Print A4 ({formatMoney(total)})
+                Save & print ({formatMoney(total)})
               </>
             )}
           </button>
-
+          </div>
             </footer>
           </section>
         </div>, document.body
@@ -2346,7 +2359,7 @@ export default function POSView({
 
       {/* RECEIPT DIALOG MODAL ON CHECKOUT SUCCESS */}
         {receiptModel && (
-          <div id="receipt-modal-backdrop" className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-fade-in">
+          <div id="receipt-modal-backdrop" role="dialog" aria-modal="true" aria-label="Saved invoice preview" className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-fade-in">
             <div className="bg-white rounded-xl shadow-2xl p-6 w-full max-w-2xl border border-slate-100 font-sans relative flex flex-col justify-between max-h-[95vh]">
               {/* Dismiss button */}
               <button

@@ -19,3 +19,13 @@ test('shortcuts route only to guarded UI controls and ignore composition and rep
  assert.match(pos,/if\(\(product.variants\?\.length\|\|0\)>1\)return/);
  assert.match(pos,/document.querySelector\('\[aria-modal="true"\],dialog\[open\]'\)/);
 });
+
+test('save-only and save-print share guarded checkout and retain printing choice on exact retry',()=>{
+ assert.match(pos,/persistDraft\(true,requestBody,printAfterSave\)/);
+ assert.match(pos,/printAfterSave\?createPrintWindow\(\):null/);
+ assert.match(pos,/submitCheckout=async\(requestBody:string,printAfterSave=pendingPrint\)/);
+ assert.match(pos,/restoredDraft\?\.printAfterSave!==false/);
+ assert.match(pos,/if\(printAfterSave\)\{/);
+ assert.match(pos,/paymentMethod !== 'Credit Account' && !await confirmation\.ask/);
+ assert.doesNotMatch(pos,/window\.confirm\(/);
+});

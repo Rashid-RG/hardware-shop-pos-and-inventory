@@ -27,7 +27,8 @@ test('review requires same registered customer and representative as server-side
 test('failed or cancelled review cannot mark an invoice as saved',()=>{
   assert.match(pos,/Final review · no invoice saved yet/);
   assert.match(pos,/onClick=\{\(\) => setIsReviewOpen\(false\)\}/);
-  assert.match(pos,/onClick=\{handleCheckout\}/);
+  assert.match(pos,/onClick=\{\(\)=>void handleCheckout\(true\)\}/);
+  assert.match(pos,/onClick=\{\(\)=>void handleCheckout\(false\)\}/);
   assert.match(pos,/disabled=\{cart.length === 0 \|\| isSubmitting \|\|/);
 });
 test('empty state distinguishes missing catalog records from filtering',()=>{
@@ -42,7 +43,7 @@ test('wholesale invoices default to credit and do not require retail cash tender
   assert.match(pos,/label: 'Pay later'/);
   assert.doesNotMatch(pos,/id="pos-cash-received-input"|Cash received is less than the bill total|Exact cash/);
   assert.match(pos,/paymentMethod === 'Credit Account' && !creditAccountAllowed/);
-  assert.match(pos,/paymentMethod !== 'Credit Account' && !window\.confirm/);
+  assert.match(pos,/paymentMethod !== 'Credit Account' && !await confirmation\.ask/);
   assert.match(pos,/cashReceived: paymentMethod === 'Cash' \? total : undefined/);
   assert.match(pos,/paymentStatus: paymentMethod === 'Credit Account'\s*\? 'CREDIT SALE'\s*:\s*'PAID'/);
   assert.match(pos,/No cash is collected at this step/);
