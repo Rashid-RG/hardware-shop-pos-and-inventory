@@ -366,20 +366,26 @@ export async function transitionSupplierCheque(db:Pool,input:{shopId:string;cheq
 }
 
 export async function registerCustomerCheque(db:Pool,input:ChequeRegistration){
+ const client=await db.connect();
+ try{
+  await client.query('BEGIN');
+  const result=await registerCustomerChequeInTransaction(client,input);
+  await client.query('COMMIT');return result;
+ }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
+}
+/** Caller owns the transaction; any failure must roll back the whole invoice. */
+export async function registerCustomerChequeInTransaction(client:PoolClient,input:ChequeRegistration){
   const {id,shopId,customerId,invoiceId,historicalBillId,amount,receivedDate,dueDate,recordedBy}=input;
   const chequeNumber=input.chequeNumber.trim(),issuingBank=input.issuingBank.trim(),drawerName=input.drawerName.trim(),note=input.note?.trim()||null;
   if((invoiceId&&historicalBillId)||!id||!shopId||!customerId||!recordedBy||!chequeNumber||chequeNumber.length>80||!issuingBank||issuingBank.length>120||!drawerName||drawerName.length>160||
     !Number.isFinite(amount)||amount<=0||amount>999999999999.99||Math.abs(amount*100-Math.round(amount*100))>0.001||
     !validChequeDay(receivedDate)||!validChequeDay(dueDate)||(note&&note.length>500))throw Error('Invalid cheque details.');
-  const client=await db.connect();
-  try{
-    await client.query('BEGIN');
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[id]);
     const prior=await client.query('SELECT *,received_date::text AS received_day,due_date::text AS due_day FROM ars_customer_cheques WHERE id=$1',[id]);
     if(prior.rowCount){
       const p=prior.rows[0];
       if(p.shop_id!==shopId||p.customer_id!==customerId||(p.invoice_id||null)!==(invoiceId||null)||(p.historical_bill_id||null)!==(historicalBillId||null)||p.cheque_number!==chequeNumber||p.issuing_bank!==issuingBank||p.drawer_name!==drawerName||Number(p.amount)!==amount||p.received_day!==receivedDate||p.due_day!==dueDate||p.recorded_by!==recordedBy||(p.note||null)!==note)throw Error('Cheque request identifier already used for different details.');
-      await client.query('COMMIT');return {id,replayed:true};
+      return {id,replayed:true};
     }
     if(invoiceId){
       const invoice=await client.query("SELECT total FROM sales_transactions WHERE id=$1 AND shop_id=$2 AND customer_id=$3 AND payment_method='Credit Account' AND status='Completed' FOR UPDATE",[invoiceId,shopId,customerId]);
@@ -406,8 +412,7 @@ export async function registerCustomerCheque(db:Pool,input:ChequeRegistration){
     await client.query(`INSERT INTO ars_customer_cheques(id,shop_id,customer_id,invoice_id,cheque_number,issuing_bank,drawer_name,amount,received_date,due_date,recorded_by,note,historical_bill_id)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,[id,shopId,customerId,invoiceId||null,chequeNumber,issuingBank,drawerName,amount,receivedDate,dueDate,recordedBy,note,historicalBillId||null]);
     await client.query("INSERT INTO ars_customer_cheque_events(id,shop_id,cheque_id,next_status,effective_date,recorded_by,note) VALUES($1,$2,$3,'Received',$4,$5,$6)",[id+'-received',shopId,id,receivedDate,recordedBy,note]);
-    await client.query('COMMIT');return {id,replayed:false};
-  }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
+    return {id,replayed:false};
 }
 export async function listCustomerCheques(db:Pool|PoolClient,shopId:string){
   const result=await db.query(`SELECT c.id,c.customer_id AS "customerId",u.name AS "customerName",c.invoice_id AS "invoiceId",c.historical_bill_id AS "historicalBillId",d.bill_number AS "historicalBillNumber",c.cheque_number AS "chequeNumber",c.issuing_bank AS "issuingBank",c.drawer_name AS "drawerName",c.amount,c.received_date::text AS "receivedDate",c.due_date::text AS "dueDate",c.status,c.deposit_account_id AS "depositAccountId",c.note

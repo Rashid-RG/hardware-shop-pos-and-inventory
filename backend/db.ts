@@ -13,6 +13,8 @@ import { initPayableAging } from './payableAging';
 import { initPositionRegisters } from './positionRegisters';
 import { initGeneralLedger } from './generalLedger';
 import { postInvoiceJournal } from './salesPosting';
+import {registerCustomerChequeInTransaction} from './financialAccounts';
+import {normalizeCheckoutCheque,type CheckoutCheque} from '../src/utils/checkoutCheque';
 import { baseQuantity, sellingTierRate } from '../src/utils/unitConversion';
 import { deductSharedSale, restoreSharedSale, type SharedSaleSnapshot } from './sharedStock';
 import { getLegacyReturnFactor, parsePackagingDraft, sharedStockActivationEnabled } from './packagingDrafts';
@@ -1700,7 +1702,7 @@ export const updateStoreSettings = async (s: StoreSettings) => {
  * 5) Update Customer credit/loyalty balances.
  * 6) Write ActivityLogs.
  */
-export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: string, activeShopName: string, quotationId?: string, financialPayment?:{destinationAccountId:string;recordedBy:string;effectiveDate:string}, request?:{fingerprint:string;actor:string}, creditTerms?:{dueDate:string;evidence:string;recordedBy:string}) => {
+export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: string, activeShopName: string, quotationId?: string, financialPayment?:{destinationAccountId:string;recordedBy:string;effectiveDate:string}, request?:{fingerprint:string;actor:string}, creditTerms?:{dueDate:string;evidence:string;recordedBy:string}, checkoutCheque?:CheckoutCheque) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -1713,6 +1715,7 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
         await client.query('COMMIT');return {replayed:true};
       }
     }
+    if(checkoutCheque&&(!request||!['Super Admin','Store Manager'].includes(cashierRole)||financialPayment||quotationId||tx.paymentMethod!=='Credit Account'||tx.paymentStatus!=='CREDIT SALE'||!tx.shopId||!tx.customerId||tx.customerId==='cust-walkin'||!Number.isFinite(tx.total)||tx.total<=0))throw Error('Direct cheque requires a protected manager-authorized credit invoice.');
     if (quotationId) {
       // Hold the quote row lock through the sale commit to make conversion
       // exactly once even with simultaneous customer-service requests.
@@ -1944,6 +1947,14 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
       await client.query('INSERT INTO ars_invoice_due_dates(shop_id,invoice_id,due_date,evidence,recorded_by) VALUES($1,$2,$3,$4,$5)',[tx.shopId,tx.id,dueDate,evidence,recordedBy]);
     }
 
+    if(checkoutCheque){
+      const receiptDay=(await client.query("SELECT ($1::timestamptz AT TIME ZONE 'Asia/Colombo')::date::text AS day",[tx.date])).rows[0].day;
+      const details=normalizeCheckoutCheque(checkoutCheque,receiptDay);
+      const registration=await registerCustomerChequeInTransaction(client,{...details,id:'checkout-cheque-'+tx.id,shopId:tx.shopId!,customerId:tx.customerId!,invoiceId:tx.id,amount:tx.total,receivedDate:receiptDay,recordedBy:request!.actor});
+      if(registration.replayed)throw Error('Unexpected existing checkout cheque. Reconcile invoice.');
+      // The entire amount remains a receivable until bank clearance.
+    }
+
     // 5) Log activity
     const activityId = 'act-' + tx.id;
     await client.query(
@@ -2084,6 +2095,8 @@ export const refundTransaction = async (txId: string, shopId: string, reason: st
         if (tx.payment_method === 'Credit Account') {
           const payments=await client.query('SELECT 1 FROM customer_credit_payments WHERE shop_id=$1 AND customer_id=$2 AND (invoice_id=$3 OR invoice_id IS NULL) LIMIT 1',[shopId,tx.customer_id,txId]);
           if(payments.rowCount)throw Error('Reconcile customer payments before refunding this credit invoice.');
+          const pendingCheques=await client.query("SELECT 1 FROM ars_customer_cheques WHERE shop_id=$1 AND customer_id=$2 AND (invoice_id=$3 OR (invoice_id IS NULL AND historical_bill_id IS NULL)) AND status IN ('Received','Deposited') LIMIT 1",[shopId,tx.customer_id,txId]);
+          if(pendingCheques.rowCount)throw Error('Resolve pending customer cheques before refunding this credit invoice.');
           const outstanding = Number(customerRes.rows[0].credit_balance);
           if (!Number.isFinite(outstanding) || outstanding + 0.005 < total) {
             throw new Error('Credit balance is below this invoice total. Reconcile customer payments before refunding.');
