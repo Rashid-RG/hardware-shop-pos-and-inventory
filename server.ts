@@ -2990,17 +2990,17 @@ const desktopUpdateDetails=()=>({
  download:desktopUpdateDownload?.status()||null,
  ...(desktopUpdateMonitor?.details()||{state:'unconfigured',checkedAt:null,checking:false,intervalMs:null})
 });
-app.get('/api/desktop-update/details',requireRole(['Super Admin']),(req,res)=>{
+app.get('/api/desktop-update/details',requireAuth,requireRole(['Super Admin']),(req,res)=>{
  if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
  res.set('Cache-Control','no-store').json(desktopUpdateDetails());
 });
-app.post('/api/desktop-update/check',requireRole(['Super Admin']),async(req,res)=>{
+app.post('/api/desktop-update/check',requireAuth,requireRole(['Super Admin']),async(req,res)=>{
  if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
  if(shutdownRequested)return res.status(503).json({error:'Maintenance in progress.'});
  await desktopUpdateMonitor?.checkNow();
  res.set('Cache-Control','no-store').json(desktopUpdateDetails());
 });
-app.post('/api/desktop-update/download',requireRole(['Super Admin']),(req,res)=>{
+app.post('/api/desktop-update/download',requireAuth,requireRole(['Super Admin']),(req,res)=>{
  if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
  if(shutdownRequested||!desktopUpdateDownload||!desktopUpdateMonitor)return res.status(503).json({error:'Desktop update service unavailable.'});
  const offer=desktopUpdateMonitor.status() as {state:string;version?:string};
@@ -3008,7 +3008,7 @@ app.post('/api/desktop-update/download',requireRole(['Super Admin']),(req,res)=>
  if(!desktopUpdateDownload.start(offer.version))return res.status(409).json({error:'A download is already running or verified.'});
  res.set('Cache-Control','no-store').status(202).json(desktopUpdateDetails());
 });
-app.post('/api/desktop-update/prepare-one-click',requireRole(['Super Admin']),(req,res)=>{
+app.post('/api/desktop-update/prepare-one-click',requireAuth,requireRole(['Super Admin']),(req,res)=>{
  if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
  if(!['win32','linux'].includes(process.platform)||shutdownRequested||!desktopUpdateDownload||!desktopUpdateMonitor)return res.status(503).json({error:'Desktop update preparation unavailable.'});
  const offer=desktopUpdateMonitor.status() as {state:string;version?:string};
@@ -3016,19 +3016,19 @@ app.post('/api/desktop-update/prepare-one-click',requireRole(['Super Admin']),(r
  if(!desktopUpdateDownload.prepareOneClick(offer.version))return res.status(409).json({error:'Update preparation is already running or completed.'});
  res.set('Cache-Control','no-store').status(202).json(desktopUpdateDetails());
 });
-app.post('/api/desktop-update/prepare',requireRole(['Super Admin']),(req,res)=>{
+app.post('/api/desktop-update/prepare',requireAuth,requireRole(['Super Admin']),(req,res)=>{
  if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
  if(shutdownRequested||!desktopUpdateDownload)return res.status(503).json({error:'Desktop update service unavailable.'});
  if(typeof req.body?.version!=='string'||!desktopUpdateDownload.prepare(req.body.version))return res.status(409).json({error:'A verified download is required, or preparation is already running.'});
  res.set('Cache-Control','no-store').status(202).json(desktopUpdateDetails());
 });
-app.post('/api/desktop-update/prepare-build',requireRole(['Super Admin']),(req,res)=>{
+app.post('/api/desktop-update/prepare-build',requireAuth,requireRole(['Super Admin']),(req,res)=>{
  if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
  if(shutdownRequested||!desktopUpdateDownload)return res.status(503).json({error:'Desktop update service unavailable.'});
  if(typeof req.body?.version!=='string'||!desktopUpdateDownload.prepareBuild(req.body.version))return res.status(409).json({error:'Verified Windows source staging is required.'});
  res.set('Cache-Control','no-store').status(202).json(desktopUpdateDetails());
 });
-app.post('/api/desktop-update/preflight-backup',requireRole(['Super Admin']),(req,res)=>{
+app.post('/api/desktop-update/preflight-backup',requireAuth,requireRole(['Super Admin']),(req,res)=>{
  if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
  if(shutdownRequested||!desktopUpdateDownload||!databaseWriteHealthy||!installedBackupMode())return res.status(503).json({error:'Verified installed database required.'});
  if(manualBackupRunning)return res.status(409).json({error:'Another backup operation is running.'});
@@ -3060,7 +3060,7 @@ app.post('/api/desktop-update/preflight-backup',requireRole(['Super Admin']),(re
  if(!started){manualBackupRunning=false;return res.status(409).json({error:'Prepare the exact release build before creating its backup.'});}
  res.set('Cache-Control','no-store').status(202).json(desktopUpdateDetails());
 });
-app.post('/api/desktop-update/cancel-download',requireRole(['Super Admin']),(req,res)=>{
+app.post('/api/desktop-update/cancel-download',requireAuth,requireRole(['Super Admin']),(req,res)=>{
  if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
  if(!desktopUpdateDownload?.cancel())return res.status(409).json({error:'No download is running.'});
  res.set('Cache-Control','no-store').status(202).json(desktopUpdateDetails());

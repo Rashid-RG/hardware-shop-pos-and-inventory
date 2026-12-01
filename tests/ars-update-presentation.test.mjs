@@ -42,3 +42,12 @@ test('update UI preserves explicit preflight consent and protects against stale 
  assert.match(ui,/Live update activation is not enabled/);
  assert.match(ui,/A preflight backup does not replace the final stopped-database backup/);
 });
+
+test('every privileged desktop update route authenticates before checking the role',()=>{
+ const server=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ for(const path of ['details','check','download','prepare-one-click','prepare','prepare-build','preflight-backup','cancel-download']){
+  const verb=path==='details'?'get':'post';
+  assert.ok(server.includes("app."+verb+"('/api/desktop-update/"+path+"',requireAuth,requireRole(['Super Admin']),"),path);
+ }
+ assert.match(server,/liveInstallationAvailable:false/);
+});
