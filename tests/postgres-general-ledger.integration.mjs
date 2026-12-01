@@ -505,3 +505,63 @@ test('customer advance allocation cannot exceed either available liability or in
  assert.deepEqual(planAdvanceAllocation(5000n,5000n,5000n),{advanceRemaining:0n,invoiceRemaining:0n});
  for(const args of [[0n,5000n,5000n],[5001n,5000n,8000n],[5001n,8000n,5000n],[-1n,5000n,5000n]])assert.throws(()=>planAdvanceAllocation(...args));
 });
+
+test('customer advance receipt and allocation are atomic, replay-safe and never duplicate cash', {timeout:60000},async()=>{
+ const {initCustomerAdvances,receiveCustomerAdvance,applyCustomerAdvance}=await import('../backend/customerAdvances.ts');
+ const {postJournal}=await import('../backend/ledgerPosting.ts');
+ const schema='customer_advance_ci_'+randomUUID().replaceAll('-','');
+ const admin=new pg.Client({connectionString:url.toString()});
+ await admin.connect();let pool;
+ try{
+ await admin.query('CREATE SCHEMA '+schema);
+ pool=new pg.Pool({connectionString:url.toString(),options:'-c search_path='+schema});
+ const shop='shop-a',day='2026-01-01';
+ await initGeneralLedger(pool);await initCustomerAdvances(pool);
+ await pool.query(`
+ CREATE TABLE customers(id TEXT PRIMARY KEY,shop_id TEXT,name TEXT,credit_balance NUMERIC(12,2),updated_at TIMESTAMPTZ);
+ CREATE TABLE ars_financial_accounts(id TEXT PRIMARY KEY,shop_id TEXT,kind TEXT,active BOOLEAN);
+ CREATE TABLE ars_financial_movements(id TEXT PRIMARY KEY,shop_id TEXT,account_id TEXT,amount NUMERIC(14,2),movement_kind TEXT,source_id TEXT,recorded_by TEXT,effective_date DATE,note TEXT);
+ CREATE TABLE sales_transactions(id TEXT PRIMARY KEY,shop_id TEXT,customer_id TEXT,total NUMERIC(12,2),invoice_number TEXT,date TIMESTAMPTZ,payment_method TEXT,status TEXT,payment_status TEXT);
+ CREATE TABLE customer_credit_payments(id TEXT PRIMARY KEY,shop_id TEXT,customer_id TEXT,customer_name TEXT,amount NUMERIC(12,2),date DATE,payment_method TEXT,note TEXT,created_by TEXT,invoice_id TEXT,receipt_snapshot JSONB);
+ CREATE TABLE ars_customer_cheques(shop_id TEXT,customer_id TEXT,status TEXT);
+ CREATE TABLE ars_historical_receivable_activations(shop_id TEXT,customer_id TEXT);
+ INSERT INTO customers VALUES('c1','shop-a','Trade customer',80,NOW()),('other','shop-b','Other',80,NOW());
+ INSERT INTO ars_financial_accounts VALUES('bank','shop-a','Bank',true),('foreign','shop-b','Bank',true);
+ INSERT INTO sales_transactions VALUES('inv','shop-a','c1',80,'CI-INV','2026-01-01T00:00:00Z','Credit Account','Completed','CREDIT SALE');
+ INSERT INTO ars_gl_accounts(shop_id,code,name,kind) VALUES('shop-a','1000','Bank','Asset'),('shop-a','1200','Receivables','Asset'),('shop-a','2100','Customer advances','Liability'),('shop-a','4000','Sales','Revenue');
+ INSERT INTO ars_gl_account_mappings(shop_id,mapping_kind,source_id,account_code,evidence,recorded_by) VALUES('shop-a','financialAccount','bank','1000','CI','CI'),('shop-a','receivables','control','1200','CI','CI'),('shop-a','customerCredits','control','2100','CI','CI');
+ `);
+ const common={postingDate:day,currentBusinessDate:day,evidence:'CI synthetic'};
+ const input={...common,id:'a1',amount:'50.00',customerId:'c1',accountId:'bank',reference:'CI-RECEIPT'};
+ const receive=x=>receiveCustomerAdvance(pool,shop,'CI',x),apply=x=>applyCustomerAdvance(pool,shop,'CI',x);
+ await assert.rejects(()=>receive(input),/Verified active accounting/);
+ await pool.query("INSERT INTO ars_gl_cutover(shop_id,cutover_date,evidence,approved_by,posting_enabled) VALUES($1,$2,'CI','CI',true)",[shop,day]);
+ const c=await pool.connect();
+ try{await c.query('BEGIN');await postJournal(c,{id:'sale:inv',shopId:shop,postingDate:day,sourceKind:'Sale',sourceId:'inv',description:'CI sale',actor:'CI',lines:[{accountCode:'1200',debit:'80.00',credit:'0.00'},{accountCode:'4000',debit:'0.00',credit:'80.00'}]});await c.query('COMMIT');}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
+ await assert.rejects(()=>receive({...input,accountId:'foreign'}),/Active receiving account/);
+ assert.equal((await receive(input)).replayed,false);
+ assert.equal((await receive(input)).replayed,true);
+ await assert.rejects(()=>receive({...input,amount:'49.00'}),/identifier already used/);
+ await assert.rejects(()=>receive({...input,id:'duplicate'}),e=>e.code==='23505');
+ const balance=async()=> (await pool.query("SELECT credit_balance::text AS balance FROM customers WHERE id='c1'")).rows[0].balance;
+ assert.equal(await balance(),'80.00');
+ const allocation={...common,id:'allocation',advanceId:'a1',invoiceId:'inv',amount:'30.00',expectedAvailable:'50.00',expectedOutstanding:'80.00'};
+ await assert.rejects(()=>apply({...allocation,expectedAvailable:'49.00'}),/balance changed/);
+ await pool.query("INSERT INTO ars_customer_cheques VALUES('shop-a','c1','Received')");
+ await assert.rejects(()=>apply(allocation),/pending customer cheques/);
+ await pool.query("DELETE FROM ars_customer_cheques WHERE shop_id='shop-a'");
+ const parallel=await Promise.allSettled([apply(allocation),apply({...allocation,id:'competing'})]);
+ assert.equal(parallel.filter(r=>r.status==='fulfilled').length,1);
+ assert.equal(parallel.filter(r=>r.status==='rejected').length,1);
+ const winningId=parallel[0].status==='fulfilled'?'allocation':'competing';
+ assert.equal((await apply({...allocation,id:winningId})).replayed,true);
+ await assert.rejects(()=>apply({...allocation,id:winningId,expectedOutstanding:'79.00'}),/identifier already used/);
+ assert.equal(await balance(),'50.00');
+ assert.equal((await apply({...allocation,id:'rest',amount:'20.00',expectedAvailable:'20.00',expectedOutstanding:'50.00'})).replayed,false);
+ assert.equal(await balance(),'30.00');
+ assert.deepEqual((await pool.query("SELECT count(*)::int AS n,sum(amount)::text AS total FROM ars_financial_movements")).rows[0],{n:1,total:'50.00'});
+ assert.deepEqual((await pool.query("SELECT count(*)::int AS n,sum(amount)::text AS total FROM customer_credit_payments WHERE payment_method='Advance Allocation'")).rows[0],{n:2,total:'50.00'});
+ const ledger=(await pool.query("SELECT account_code,sum(debit-credit)::text AS net FROM ars_gl_lines WHERE shop_id=$1 GROUP BY account_code ORDER BY account_code",[shop])).rows;
+ assert.deepEqual(ledger,[{account_code:'1000',net:'50.00'},{account_code:'1200',net:'30.00'},{account_code:'2100',net:'0.00'},{account_code:'4000',net:'-80.00'}]);
+ }finally{if(pool)await pool.end();await admin.query('DROP SCHEMA IF EXISTS '+schema+' CASCADE');await admin.end();}
+});

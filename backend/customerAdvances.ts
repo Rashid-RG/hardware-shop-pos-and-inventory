@@ -15,6 +15,7 @@ export async function initCustomerAdvances(db:Pool|PoolClient){
  CREATE TABLE IF NOT EXISTS ars_gl_customer_advance_allocations(
  shop_id TEXT NOT NULL,id TEXT NOT NULL,advance_id TEXT NOT NULL,invoice_id TEXT NOT NULL,
  amount NUMERIC(12,2) NOT NULL CHECK(amount>0),posting_date DATE NOT NULL,evidence TEXT NOT NULL,
+ expected_available NUMERIC(12,2) NOT NULL CHECK(expected_available>=amount),expected_outstanding NUMERIC(12,2) NOT NULL CHECK(expected_outstanding>=amount),
  recorded_by TEXT NOT NULL,journal_id TEXT NOT NULL,payment_id TEXT NOT NULL UNIQUE,
  PRIMARY KEY(shop_id,id),UNIQUE(shop_id,journal_id),
  FOREIGN KEY(shop_id,advance_id) REFERENCES ars_gl_customer_advances(shop_id,id),
@@ -81,7 +82,7 @@ export async function applyCustomerAdvance(db:Pool,shop:string,actor:string,i:Co
  await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['customer-advance:'+shop]);
  const prior=(await c.query('SELECT *,posting_date::text AS day,amount::text AS value FROM ars_gl_customer_advance_allocations WHERE shop_id=$1 AND id=$2',[shop,i.id])).rows[0];
  if(prior){
- if(prior.advance_id!==i.advanceId||prior.invoice_id!==i.invoiceId||moneyCents(prior.value)!==n||prior.day!==i.postingDate||prior.evidence!==i.evidence||prior.recorded_by!==actor)throw Error('Advance allocation identifier already used.');
+ if(prior.advance_id!==i.advanceId||prior.invoice_id!==i.invoiceId||moneyCents(prior.value)!==n||moneyCents(String(prior.expected_available))!==expectedAvailable||moneyCents(String(prior.expected_outstanding))!==expectedOutstanding||prior.day!==i.postingDate||prior.evidence!==i.evidence||prior.recorded_by!==actor)throw Error('Advance allocation identifier already used.');
  await c.query('COMMIT');return {id:i.id,replayed:true};
  }
  await active(c,shop,i.postingDate,i.currentBusinessDate);
@@ -110,7 +111,7 @@ export async function applyCustomerAdvance(db:Pool,shop:string,actor:string,i:Co
  await c.query("INSERT INTO customer_credit_payments(id,shop_id,customer_id,customer_name,amount,date,payment_method,note,created_by,invoice_id,receipt_snapshot) VALUES($1,$2,$3,$4,$5,$6,'Advance Allocation',$7,$8,$9,$10::jsonb)",[payment,shop,advance.customer_id,customer.name,amount,i.postingDate,i.evidence,actor,i.invoiceId,JSON.stringify(receipt)]);
  await c.query('UPDATE customers SET credit_balance=credit_balance-$1,updated_at=NOW() WHERE shop_id=$2 AND id=$3',[amount,shop,advance.customer_id]);
  await c.query('UPDATE sales_transactions SET payment_status=$1 WHERE shop_id=$2 AND id=$3',[plan.invoiceRemaining===0n?'PAID':'PARTIALLY PAID',shop,i.invoiceId]);
- await c.query('INSERT INTO ars_gl_customer_advance_allocations(shop_id,id,advance_id,invoice_id,amount,posting_date,evidence,recorded_by,journal_id,payment_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',[shop,i.id,i.advanceId,i.invoiceId,amount,i.postingDate,i.evidence,actor,journal,payment]);
+ await c.query('INSERT INTO ars_gl_customer_advance_allocations(shop_id,id,advance_id,invoice_id,amount,posting_date,evidence,recorded_by,journal_id,payment_id,expected_available,expected_outstanding) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',[shop,i.id,i.advanceId,i.invoiceId,amount,i.postingDate,i.evidence,actor,journal,payment,decimal(expectedAvailable),decimal(expectedOutstanding)]);
  // No second financial movement: the funds were recorded when received.
  await c.query('COMMIT');return {id:i.id,replayed:false};
  }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
