@@ -5105,6 +5105,10 @@ app.put('/api/products/:id', requireRole(['Super Admin', 'Store Manager', 'Inven
   const authUser = (req as AppRequest).authUser;
   const current = db.products.find((p) => p.id === req.params.id && p.shopId === activeShopId);
   if (!current) return res.status(404).json({ error: 'Product not found in this shop' });
+  const expectedStockQuantity=req.body?.expectedStockQuantity;
+  const expectedVariantStock=req.body?.expectedVariantStock;
+  if(expectedStockQuantity!==undefined&&(!Number.isSafeInteger(expectedStockQuantity)||expectedStockQuantity<0))return res.status(400).json({error:'Invalid original stock quantity.'});
+  if(expectedVariantStock!==undefined&&(!Array.isArray(expectedVariantStock)||expectedVariantStock.some((v:any)=>!v||typeof v.id!=='string'||!Number.isSafeInteger(v.quantity)||v.quantity<0)||new Set(expectedVariantStock.map((v:any)=>v.id)).size!==expectedVariantStock.length))return res.status(400).json({error:'Invalid original variant stock.'});
   const normalized = normalizeIncomingProduct(req.body, current);
   const variantsProvided = Array.isArray(req.body?.variants);
   const validation = validateProductPayload(normalized);
@@ -5135,9 +5139,9 @@ app.put('/api/products/:id', requireRole(['Super Admin', 'Store Manager', 'Inven
     quantity,
   };
   try {
-    await updateProductWithAudit(updated, current.quantity,
+    await updateProductWithAudit(updated, expectedStockQuantity??current.quantity,
       authUser?.name || 'Supervisor', authUser?.role || 'Inventory Staff',
-      activeShopName, String(req.body?.reason || 'Manual Product Adjustment').slice(0, 300));
+      activeShopName, String(req.body?.reason || 'Manual Product Adjustment').slice(0, 300),expectedVariantStock);
   } catch (error) {
     return res.status(409).json({ error: (error as Error).message });
   }

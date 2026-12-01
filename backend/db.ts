@@ -1026,7 +1026,7 @@ const assertUniqueProductCodes = async (
 /** Atomically edit a single SKU, its stock ledger and its audit record. */
 export const updateProductWithAudit = async (
   product: Product, expectedQuantity: number, actor: string, role: string,
-  shopName: string, reason: string
+  shopName: string, reason: string, expectedVariantStock?:readonly {id:string;quantity:number}[]
 ) => {
   if (!product.shopId || !Number.isSafeInteger(product.quantity) || product.quantity < 0) {
     throw new Error('Invalid shop or product stock quantity.');
@@ -1054,6 +1054,12 @@ export const updateProductWithAudit = async (
     }
     const oldVariants: ProductVariant[] = Array.isArray(locked.rows[0].variants_json)
       ? locked.rows[0].variants_json : [];
+    if(expectedVariantStock&&(oldVariants.length!==expectedVariantStock.length||oldVariants.some(old=>!expectedVariantStock.some(v=>v.id===old.id&&v.quantity===old.quantity))))throw Error('Product variant stock changed since it was opened. Reload before editing.');
+    const activePackaging=locked.rows[0].shared_stock_units as Product['sharedStockUnits'];
+    if(activePackaging){
+      const base=activePackaging.units.find(u=>u.baseUnits===1);
+      if(!base||product.sellingPrice!==base.sellingPrice||Number(product.wholesalePrice||0)!==Number(base.wholesalePrice||0)||Number(product.dealerPrice||0)!==Number(base.dealerPrice||0))throw Error('Use Edit selling unit prices to change active packaging prices. Reload before editing.');
+    }
     if (oldVariants.length && !variants.length) {
       throw new Error('Cannot erase variants from an existing product. Use a dedicated migration.');
     }

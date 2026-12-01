@@ -45,3 +45,15 @@ test('stock conversion, activation and archive require branded explicit confirma
  assert.match(dialog,/onClick=\{\(\)=>onDecision\(true\)\}/);
  assert.match(dialog,/resolve\?\.\(false\)/);
 });
+
+test('product editor keeps original stock snapshots and directs shared pricing to protected workflow',()=>{
+ const source=read('src/components/ProductManagementView.tsx'),server=read('server.ts'),db=read('backend/db.ts');
+ assert.match(source,/expectedStockQuantity:editingProduct.quantity/);
+ assert.match(source,/expectedVariantStock:\(editingProduct.variants\|\|\[\]\).map/);
+ assert.match(source,/readOnly=\{!!editingProduct\?\.sharedStockUnits\}/);
+ assert.match(source,/disabled=\{newProductMultipleUnits\|\|!!editingProduct\?\.sharedStockUnits\}/);
+ assert.match(source,/\.\.\.existingSynthetic/);
+ assert.match(server,/expectedStockQuantity\?\?current.quantity/);
+ assert.match(db,/Product variant stock changed since it was opened/);
+ assert.match(db,/Use Edit selling unit prices to change active packaging prices/);
+});

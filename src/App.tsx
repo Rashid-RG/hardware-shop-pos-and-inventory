@@ -452,14 +452,14 @@ export default function App() {
     return created;
   };
 
-  const handleEditProduct = async (id: string, payload: Partial<Product> & { reason?: string; user?: string }) => {
+  const handleEditProduct = async (id: string, payload: Partial<Product> & { reason?: string; user?: string; expectedStockQuantity?: number; expectedVariantStock?: {id:string;quantity:number}[]; }) => {
     const res = await apiRequest(`/api/products/${id}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
       const err = await res.json();
-      throw new Error(err.message || 'Failed to modify product');
+      throw new Error(err.error || err.message || 'Failed to modify product');
     }
     await handleRefreshDb();
   };

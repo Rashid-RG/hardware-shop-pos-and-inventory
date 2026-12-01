@@ -28,7 +28,7 @@ interface ProductManagementViewProps {
   taxConfig?: { taxRate: number; storeName: string; currency: string; invoicePrefix: string; productCategories?: string[] };
   authToken: string;
   onAddProduct: (prodData: Omit<Product, 'id'>) => Promise<Product>;
-  onEditProduct: (id: string, prodData: Partial<Product> & { reason?: string; user?: string }) => Promise<void>;
+  onEditProduct: (id: string, prodData: Partial<Product> & { reason?: string; user?: string; expectedStockQuantity?: number; expectedVariantStock?: {id:string;quantity:number}[]; }) => Promise<void>;
   onDeleteProduct: (id: string) => Promise<void>;
   canManageCategories?: boolean;
   onAddCategory: (categoryName: string) => Promise<void>;
@@ -550,6 +550,7 @@ export default function ProductManagementView({
   // Open form for editing
   const handleOpenEdit = (p: Product) => {
     setEditingProduct(p);
+    setNewProductMultipleUnits(false);setNewBoxFactor('');setNewBoxPrice('');setNewBoxCount(0);setNewTierPrices({pieceWholesale:'',pieceDealer:'',boxWholesale:'',boxDealer:''});
     setShowAdvancedProduct(false); // Advanced fields remain accessible without overwhelming staff.
     setName(p.name);
     setSku(p.sku);
@@ -609,6 +610,7 @@ export default function ProductManagementView({
   // Submit product Form
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if(isSubmitting||isUploadingImage)return;
     const finalCategory = category.trim();
     if (!name.trim() || !sku.trim() || !barcode.trim()) {
       notify.warning('Enter a product name. Product codes are generated automatically.');
@@ -635,7 +637,9 @@ export default function ProductManagementView({
       .filter((variant) => variant.name && variant.sku && variant.barcode);
 
     const hasVariants = cleanedVariants.length > 0;
-    const hasSimpleAttributes = Object.keys(simpleProductAttributes).length > 0;
+    const cleanedSimpleAttributes=Object.fromEntries(Object.entries(simpleProductAttributes).filter(([,value])=>value.trim().length>0));
+    const hasSimpleAttributes = Object.keys(cleanedSimpleAttributes).length > 0;
+    const existingSynthetic=editingProduct&&hasSyntheticSingleVariant(editingProduct)?editingProduct.variants?.[0]:undefined;
 
     const primaryVariant = cleanedVariants[0];
     const totalVariantQty = hasVariants
@@ -660,11 +664,12 @@ export default function ProductManagementView({
 
     const finalVariants = hasVariants 
       ? cleanedVariants 
-      : (hasSimpleAttributes 
+      : (hasSimpleAttributes || existingSynthetic
           ? [
               createVariantDraft({
-                name: 'Default Variant',
-                unit: 'Piece',
+                ...existingSynthetic,
+                name: existingSynthetic?.name || 'Default Variant',
+                unit: existingSynthetic?.unit || 'Piece',
                 sku: sku,
                 barcode: barcode,
                 costPrice: Number(costPrice),
@@ -673,7 +678,7 @@ export default function ProductManagementView({
                 dealerPrice: Number(editingProduct?.dealerPrice || 0),
                 quantity: Number(quantity),
                 reorderLevel: Number(reorderLevel),
-                attributes: simpleProductAttributes,
+                attributes: cleanedSimpleAttributes,
               })
             ]
           : (editingProduct ? [] : undefined));
@@ -703,7 +708,7 @@ export default function ProductManagementView({
 
     try {
       if (editingProduct) {
-        await onEditProduct(editingProduct.id, { ...payload, reason: 'Modified catalog specifications' });
+        await onEditProduct(editingProduct.id, { ...payload, expectedStockQuantity:editingProduct.quantity, expectedVariantStock:(editingProduct.variants||[]).map(v=>({id:v.id,quantity:v.quantity})), reason: 'Modified catalog specifications' });
       } else {
         await onAddProduct(payload);
       }
@@ -1006,6 +1011,7 @@ export default function ProductManagementView({
             <button
               type="button"
               aria-label="Close product editor"
+              disabled={isSubmitting||isUploadingImage}
               onClick={() => setIsFormOpen(false)}
               className="absolute top-4 right-4 z-10 rounded-lg p-2 text-white hover:bg-white/10"
             >
@@ -1071,7 +1077,7 @@ export default function ProductManagementView({
                        <strong>No product code to remember.</strong> ARS creates a code for you. Use More product options when you have a barcode or special specifications.
                      </div>
 
-                    {!editingProduct&&canActivatePackaging&&<div className="col-span-2 rounded-lg border border-slate-200 p-3"><label className="block font-semibold mb-1">Selling units<select className="mt-1 w-full rounded border p-2" value={newProductMultipleUnits?'multiple':'single'} onChange={e=>{setNewProductMultipleUnits(e.target.value==='multiple');setQuantity(0);setNewBoxCount(0);}}><option value="single">Single unit</option><option value="multiple">Box &amp; Piece — shared inventory</option></select></label>{newProductMultipleUnits&&<p className="text-xs text-slate-600">Enter per-piece prices and opening boxes or loose pieces. No separate activation is needed for a new product.</p>}</div>}
+                    {!editingProduct&&canActivatePackaging&&<div className="col-span-2 rounded-lg border border-slate-200 p-3"><label className="block font-semibold mb-1">Selling units<select className="mt-1 w-full rounded border p-2" value={newProductMultipleUnits?'multiple':'single'} onChange={e=>{if(e.target.value==='single'&&newBoxCount>0){notify.warning('Clear opening boxes before switching to a single unit.');return;}setNewProductMultipleUnits(e.target.value==='multiple');}}><option value="single">Single unit</option><option value="multiple">Box &amp; Piece — shared inventory</option></select></label>{newProductMultipleUnits&&<p className="text-xs text-slate-600">Enter per-piece prices and opening boxes or loose pieces. No separate activation is needed for a new product.</p>}</div>}
                     <div>
                       <label className="block text-slate-500 font-semibold mb-1">Buying cost{!editingProduct&&newProductMultipleUnits?' per piece':''} ({currencySymbol})</label>
                       <input
@@ -1086,9 +1092,10 @@ export default function ProductManagementView({
                     </div>
 
                     <div>
-                      <label className="block text-slate-500 font-semibold mb-1">Selling price{!editingProduct&&newProductMultipleUnits?' per piece':''} ({currencySymbol})</label>
+                      <label className="block text-slate-500 font-semibold mb-1">Selling price{!editingProduct&&newProductMultipleUnits?' per piece':editingProduct?.sharedStockUnits?' per '+editingProduct.sharedStockUnits.baseUnit.toLowerCase():''} ({currencySymbol})</label>
                       <input
                         id="input-prod-sell"
+                        readOnly={!!editingProduct?.sharedStockUnits}
                         type="number"
                         step="0.01"
                         min="0"
@@ -1099,7 +1106,7 @@ export default function ProductManagementView({
                     </div>
 
                     <div>
-                      <label className="block text-slate-500 font-semibold mb-1">{editingProduct ? "Current stock quantity" : newProductMultipleUnits ? "Opening loose pieces" : "Opening stock quantity"}</label>
+                      <label className="block text-slate-500 font-semibold mb-1">{editingProduct ? `Current stock quantity${editingProduct.sharedStockUnits?" ("+editingProduct.sharedStockUnits.baseUnit+")":""}` : newProductMultipleUnits ? "Opening loose pieces" : "Opening stock quantity"}</label>
                       <input
                         id="input-prod-qty"
                         type="number"
@@ -1110,6 +1117,7 @@ export default function ProductManagementView({
                       />
                     </div>
 
+                    {editingProduct?.sharedStockUnits&&<div className="col-span-2 rounded-lg border bg-white p-3 text-xs"><p className="font-semibold">Active selling units</p>{editingProduct.sharedStockUnits.units.map(u=><div key={u.id} className="mt-1 flex justify-between"><span>{u.label} · {u.baseUnits} {editingProduct.sharedStockUnits?.baseUnit}</span><strong>{currencySymbol}{moneyValue(u.sellingPrice)}</strong></div>)}<p className="mt-2 text-slate-600">Use Edit selling unit prices below to change rates. Stock is stored in the base unit.</p></div>}
                     {!editingProduct&&newProductMultipleUnits&&<div className="col-span-2 rounded-xl border border-slate-200 bg-slate-50 p-3 grid grid-cols-2 gap-2">
                       <label className="text-xs font-semibold">Pieces per box<input type="number" min="2" step="1" required value={newBoxFactor} onChange={e=>setNewBoxFactor(e.target.value)} placeholder="e.g. 100" className="mt-1 w-full rounded border p-2"/></label>
                       <label className="text-xs font-semibold">Box selling price ({currencySymbol})<input type="number" min="0" step="0.01" required value={newBoxPrice} onChange={e=>setNewBoxPrice(e.target.value)} className="mt-1 w-full rounded border p-2"/></label>
@@ -1264,7 +1272,7 @@ export default function ProductManagementView({
                     </div>
 
                 {/* Category-Specific Attributes for Simple Product */}
-                {variants.length === 0 && (() => {
+                {!newProductMultipleUnits&&!editingProduct?.sharedStockUnits&&variants.length === 0 && (() => {
                   const categoryDetailFields = getCategoryDetailFields(category);
                   const hasCategoryTemplate = categoryDetailFields.length > 0;
                   if (!hasCategoryTemplate) return null;
@@ -1298,6 +1306,7 @@ export default function ProductManagementView({
                     </h4>
                     <button
                       type="button"
+                      disabled={newProductMultipleUnits||!!editingProduct?.sharedStockUnits}
                       onClick={addVariant}
                       className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
                     >
@@ -1491,11 +1500,12 @@ export default function ProductManagementView({
                 </div>
               )}
 
-              {editingProduct && <div className="px-4 py-2"><button type="button" disabled={packagingBusy || isSubmitting} onClick={()=>openPackaging(editingProduct)} className="rounded border border-indigo-200 px-3 py-2 text-xs font-semibold text-indigo-700">Configure selling units</button></div>}
+              {editingProduct && <div className="px-4 py-2"><button type="button" disabled={packagingBusy || isSubmitting} onClick={()=>openPackaging(editingProduct)} className="rounded border border-indigo-200 px-3 py-2 text-xs font-semibold text-indigo-700" >{editingProduct.sharedStockUnits?'Edit selling unit prices':'Configure selling units'}</button></div>}
               {/* Submitting buttons */}
               <div className="shrink-0 border-t border-slate-200 bg-white px-4 py-3 sm:px-5 flex gap-3">
                 <button
                   type="button"
+                  disabled={isSubmitting||isUploadingImage}
                   onClick={() => setIsFormOpen(false)}
                   className="flex-1 py-2.5 text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg "
                 >

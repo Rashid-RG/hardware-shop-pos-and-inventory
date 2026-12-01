@@ -60,6 +60,7 @@ test('product registration saves stock and audit atomically and rolls back dupli
         9, 'CI Manager', 'Store Manager', 'CI Shop', 'Variant replacement'),
       /Cannot remove or replace/
     );
+    await assert.rejects(()=>updateProductWithAudit(edited,9,'CI Manager','Store Manager','CI Shop','Stale variant snapshot',[{id:edited.variants[0].id,quantity:12}]),/variant stock changed/);
     const afterRejections = await pool.query('SELECT quantity FROM products WHERE id=$1', [firstId]);
     assert.equal(Number(afterRejections.rows[0].quantity), 9);
 
@@ -87,6 +88,12 @@ test('product registration saves stock and audit atomically and rolls back dupli
     assert.deepEqual(sharedRow.shared_stock_units,shared.sharedStockUnits);
     assert.equal(Number(sharedRow.wholesale_price),30);
     assert.equal(Number(sharedRow.dealer_price),25);
+    const activeShared={...shared,wholesalePrice:30,dealerPrice:25};
+    await assert.rejects(()=>updateProductWithAudit({...activeShared,sellingPrice:36},120,'CI Manager','Store Manager','CI Shop','Wrong price editor',[]),/Edit selling unit prices/);
+    await updateProductWithAudit({...activeShared,name:'Updated shared fitting'},120,'CI Manager','Store Manager','CI Shop','Metadata only',[]);
+    const sharedEdited=(await pool.query('SELECT name,quantity,selling_price,shared_stock_units FROM products WHERE id=$1',[sharedId])).rows[0];
+    assert.equal(sharedEdited.name,'Updated shared fitting');assert.equal(Number(sharedEdited.quantity),120);
+    assert.equal(Number(sharedEdited.selling_price),35);assert.deepEqual(sharedEdited.shared_stock_units,shared.sharedStockUnits);
     assert.equal(Number((await pool.query("SELECT quantity FROM stock_logs WHERE product_id=$1 AND type='Stock In'",[sharedId])).rows[0].quantity),120);
     assert.equal((await pool.query('SELECT id FROM activity_logs WHERE id=$1',['product-created-'+sharedId])).rowCount,1);
   } finally {
