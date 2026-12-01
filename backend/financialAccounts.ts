@@ -38,7 +38,7 @@ export async function initFinancialAccounts(db:Pool|PoolClient){
     -- Replace the original automatically named CHECK without altering existing movements.
     ALTER TABLE ars_financial_movements DROP CONSTRAINT IF EXISTS ars_financial_movements_movement_kind_check;
     ALTER TABLE ars_financial_movements ADD CONSTRAINT ars_financial_movements_movement_kind_check
-      CHECK(movement_kind IN ('Opening Balance','Customer Collection','Transfer In','Transfer Out','Supplier Payment','Expense','Adjustment','Invoice Payment','Invoice Refund','Import Creditor Payment','Supplier Return Refund','Import Charge Recovery','Partner Capital','Employee Advance','Salary Payment','Statutory Settlement'));
+      CHECK(movement_kind IN ('Opening Balance','Customer Collection','Transfer In','Transfer Out','Supplier Payment','Expense','Adjustment','Invoice Payment','Invoice Refund','Import Creditor Payment','Supplier Return Refund','Import Charge Recovery','Partner Capital','Employee Advance','Salary Payment','Statutory Settlement','Customer Advance'));
     CREATE UNIQUE INDEX IF NOT EXISTS ars_financial_invoice_movement_once ON ars_financial_movements(shop_id,movement_kind,source_id)
       WHERE movement_kind IN ('Invoice Payment','Invoice Refund');
     CREATE TABLE IF NOT EXISTS ars_representative_accounts (
@@ -681,7 +681,7 @@ export async function financialCashFlow(db:Pool|PoolClient,shopId:string,fromDat
  const row=result.rows[0];
  const groups=row.groups.map((g:any)=>({kind:g.kind,inflow:Number(g.inflow),outflow:Number(g.outflow),count:Number(g.count)}));
  const net=(kinds:string[])=>groups.filter((g:any)=>kinds.includes(g.kind)).reduce((s:number,g:any)=>s+g.inflow-g.outflow,0);
- return {fromDate,toDate,opening:Number(row.opening),closing:Number(row.closing),groups,operating:net(['Invoice Payment','Invoice Refund','Customer Collection','Supplier Payment','Expense']),openingRegistrations:net(['Opening Balance']),netTransfers:net(['Transfer In','Transfer Out']),adjustments:net(['Adjustment'])};
+ return {fromDate,toDate,opening:Number(row.opening),closing:Number(row.closing),groups,operating:net(['Invoice Payment','Invoice Refund','Customer Collection','Customer Advance','Supplier Payment','Expense']),openingRegistrations:net(['Opening Balance']),netTransfers:net(['Transfer In','Transfer Out']),adjustments:net(['Adjustment'])};
 }
 
 /** Historical invoice economics, with refunds recognized on the recorded refund day.

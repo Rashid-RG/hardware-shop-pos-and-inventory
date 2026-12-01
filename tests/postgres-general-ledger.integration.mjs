@@ -498,3 +498,10 @@ test('real PostgreSQL payroll controls: isolated schema, partial payment and ten
  assert.equal((await payrollAccountingOverview(pool,other)).checksPassed,true);
  }finally{if(pool)await pool.end();await admin.query('DROP SCHEMA IF EXISTS '+schema+' CASCADE');await admin.end();}
 });
+
+import {planAdvanceAllocation} from '../backend/customerAdvances.ts';
+test('customer advance allocation cannot exceed either available liability or invoice debt',()=>{
+ assert.deepEqual(planAdvanceAllocation(3000n,5000n,8000n),{advanceRemaining:2000n,invoiceRemaining:5000n});
+ assert.deepEqual(planAdvanceAllocation(5000n,5000n,5000n),{advanceRemaining:0n,invoiceRemaining:0n});
+ for(const args of [[0n,5000n,5000n],[5001n,5000n,8000n],[5001n,8000n,5000n],[-1n,5000n,5000n]])assert.throws(()=>planAdvanceAllocation(...args));
+});

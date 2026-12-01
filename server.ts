@@ -2,6 +2,7 @@ import {initWhatsAppReminders,listReminderQueue,saveReminderConsent,runWhatsAppR
 import {initOutstandingReports,outstandingSchedule,setOutstandingSchedule,readOutstandingSnapshot,runOutstandingSchedules} from './backend/outstandingReports';
 import {initCollectionAssignments} from './backend/collectionAssignments';
 import {initFifoCollections} from './backend/fifoCollections';
+import {initCustomerAdvances} from './backend/customerAdvances';
 import {postFifoCollection} from './backend/fifoCollections';
 import {assignCollection,collectionAssignments} from './backend/collectionAssignments';
 import {readOverdueCreditPolicy,setOverdueCreditPolicy} from './backend/receivableAging';
@@ -8962,6 +8963,7 @@ async function startServer() {
   await pool.query("CREATE TABLE IF NOT EXISTS ars_installed_cloud_schedule(id TEXT PRIMARY KEY CHECK(id='local'),enabled BOOLEAN NOT NULL DEFAULT FALSE,changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
   await initPositionRegisters(pool);
   await initGeneralLedger(pool);
+  await initCustomerAdvances(pool);
   await initSharedStockSchema(pool);
   await initArsProfitLedger(pool);
   await loadDb();
