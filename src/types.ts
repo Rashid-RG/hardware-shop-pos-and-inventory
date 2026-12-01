@@ -10,6 +10,8 @@ export type InvoiceCopyType =
   | 'Reprinted Invoice';
 
 export interface WholesaleInvoiceMeta {
+  /** Server-generated immutable amounts at issue, not current collection balances. */
+  checkoutPaymentSummary?: import('./utils/mixedCheckout').CheckoutPaymentSummary;
   /** Original whole-invoice discount entry, retained for audited reprints. */
   invoiceDiscountMode?: 'amount' | 'percent';
   invoiceDiscountPercent?: number;

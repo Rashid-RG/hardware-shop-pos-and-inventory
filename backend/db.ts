@@ -14,7 +14,7 @@ import { initPositionRegisters } from './positionRegisters';
 import { initGeneralLedger } from './generalLedger';
 import { postInvoiceJournal } from './salesPosting';
 import {registerCustomerChequeInTransaction} from './financialAccounts';
-import {normalizeImmediateCheckoutPayments,planMixedCheckout,type ImmediateCheckoutPayment} from '../src/utils/mixedCheckout';
+import {normalizeImmediateCheckoutPayments,planMixedCheckout,checkoutPaymentSummary,type ImmediateCheckoutPayment} from '../src/utils/mixedCheckout';
 import {recordImmediateCheckoutPayments} from './mixedCheckout';
 import {normalizeCheckoutCheque,normalizeCheckoutCheques,planChequeAllocation,type CheckoutCheque,type CheckoutChequeAllocation} from '../src/utils/checkoutCheque';
 import { baseQuantity, sellingTierRate } from '../src/utils/unitConversion';
@@ -1867,6 +1867,14 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
       tx.invoiceNumber = 'ARS-INV-' + year + '-' + allocated.rows[0].last_number;
     }
 
+    // The original payment arrangement is derived only from validated transaction inputs.
+    if(tx.wholesaleMeta?.checkoutPaymentSummary!==undefined)throw Error('Checkout payment summary is server-generated.');
+    let savedWholesaleMeta=tx.wholesaleMeta;
+    if(mixedPlan||checkoutCheque||checkoutCheques){
+      const day=(await client.query("SELECT ($1::timestamptz AT TIME ZONE 'Asia/Colombo')::date::text AS day",[tx.date])).rows[0].day;
+      const rows=checkoutCheques?normalizeCheckoutCheques(checkoutCheques,day):checkoutCheque?[{...normalizeCheckoutCheque(checkoutCheque,day),amount:tx.total}]:[];
+      savedWholesaleMeta={...tx.wholesaleMeta,checkoutPaymentSummary:checkoutPaymentSummary(tx.total,normalizedImmediate||[],rows)};
+    }
     // 2) Save main Transaction row
     await client.query(
       `INSERT INTO sales_transactions (id, shop_id, invoice_number, date, customer_id, customer_name, customer_phone, customer_address, cashier_name, subtotal, tax, discount_amount, total, cash_received, change_due, payment_method, payment_status, wholesale_meta, status, sales_rep_id, sales_rep_name)
@@ -1889,7 +1897,7 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
         tx.changeDue != null ? tx.changeDue : null,
         tx.paymentMethod,
         tx.paymentStatus || null,
-        tx.wholesaleMeta ? JSON.stringify(tx.wholesaleMeta) : null,
+        savedWholesaleMeta ? JSON.stringify(savedWholesaleMeta) : null,
         tx.salesRepId || null,
         tx.salesRepName || null,
       ]
@@ -1969,6 +1977,7 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
       // Journal the full original receivable before linked cash/bank collections.
       await postInvoiceJournal(client,tx.shopId!,tx.id,request!.actor);
       await recordImmediateCheckoutPayments(client,{shopId:tx.shopId!,invoiceId:tx.id,customerId:tx.customerId!,actor:request!.actor,day:receiptDay,payments:normalizedImmediate});
+
     }
     if(checkoutCheque||checkoutCheques){
       const receiptDay=(await client.query("SELECT ($1::timestamptz AT TIME ZONE 'Asia/Colombo')::date::text AS day",[tx.date])).rows[0].day;
@@ -2018,7 +2027,10 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
     // Accounting is inactive by default. If a cutover is ever enabled, journal failures roll back the entire invoice.
     if(tx.shopId&&!mixedPlan)await postInvoiceJournal(client,tx.shopId,tx.id,request?.actor||financialPayment?.recordedBy||'');
     if(request)await client.query('INSERT INTO ars_invoice_requests(id,shop_id,actor,fingerprint) VALUES($1,$2,$3,$4)',[tx.id,tx.shopId,request.actor,request.fingerprint]);
-    await client.query('COMMIT');return {replayed:false};
+    await client.query('COMMIT');
+    tx.wholesaleMeta=savedWholesaleMeta;
+    if(mixedPlan)tx.paymentStatus='PARTIALLY PAID';
+    return {replayed:false};
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;

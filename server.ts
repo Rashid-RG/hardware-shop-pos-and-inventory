@@ -4,6 +4,7 @@ import {initCollectionAssignments} from './backend/collectionAssignments';
 import {initFifoCollections} from './backend/fifoCollections';
 import {initCustomerAdvances} from './backend/customerAdvances';
 import {normalizeCheckoutCheque,normalizeCheckoutCheques,planChequeAllocation,type CheckoutCheque,type CheckoutChequeAllocation} from './src/utils/checkoutCheque';
+import {normalizeImmediateCheckoutPayments,planMixedCheckout,type ImmediateCheckoutPayment} from './src/utils/mixedCheckout';
 import {postFifoCollection} from './backend/fifoCollections';
 import {assignCollection,collectionAssignments} from './backend/collectionAssignments';
 import {readOverdueCreditPolicy,setOverdueCreditPolicy} from './backend/receivableAging';
@@ -5225,6 +5226,14 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
     if(paymentMethod!=='Credit Account'||financialPayment)return res.status(400).json({error:'A pending cheque must be recorded as customer credit, not cleared funds.'});
     try{if(req.body.checkoutCheques!==undefined)checkoutCheques=normalizeCheckoutCheques(req.body.checkoutCheques,reportDay(new Date()));else checkoutCheque=normalizeCheckoutCheque(req.body.checkoutCheque,reportDay(new Date()));}catch(error){return res.status(400).json({error:(error as Error).message});}
   }
+  if(wholesaleMeta&&typeof wholesaleMeta==='object'&&Object.prototype.hasOwnProperty.call(wholesaleMeta,'checkoutPaymentSummary'))return res.status(400).json({error:'Checkout payment summary is server-generated.'});
+  let immediatePayments:ImmediateCheckoutPayment[]|undefined;
+  if(req.body.immediatePayments!==undefined){
+    const scope=chequeShopAccess(req),auth=(req as AppRequest).authUser;
+    if(!request||!scope||scope.shopId!==activeShopId||!auth||!['Super Admin','Store Manager'].includes(auth.role))return res.status(403).json({error:'Mixed payment requires manager authorization.'});
+    if(paymentMethod!=='Credit Account'||financialPayment||checkoutCheque||req.body.immediatePaymentConfirmed!==true||cashReceived!==undefined)return res.status(400).json({error:'Confirm actual mixed-payment receipts and use the credit invoice workflow.'});
+    try{immediatePayments=normalizeImmediateCheckoutPayments(req.body.immediatePayments);}catch(error){return res.status(400).json({error:(error as Error).message});}
+  }else if(req.body.immediatePaymentConfirmed!==undefined)return res.status(400).json({error:'No mixed payment details supplied.'});
   if(creditTerms&&creditTerms.dueDate<reportDay(new Date()))return res.status(400).json({error:'Due date cannot precede the invoice date.'});
 
   // Sales Representative is explicitly selected from registered ARS staff.
@@ -5435,7 +5444,8 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
 
   if(financialPayment&&(normalizedPaymentStatus!=='PAID'||total<=0))return res.status(400).json({error:'Financial account posting requires a positive fully paid invoice.'});
   if((checkoutCheque||checkoutCheques)&&total<=0)return res.status(400).json({error:'Direct cheque billing requires a positive invoice total.'});
-  if(checkoutCheques){try{planChequeAllocation(total,checkoutCheques);}catch(error){return res.status(400).json({error:(error as Error).message});}}
+  let mixedPlan:ReturnType<typeof planMixedCheckout>|undefined;
+  try{if(immediatePayments)mixedPlan=planMixedCheckout(total,immediatePayments,checkoutCheques||[]);else if(checkoutCheques)planChequeAllocation(total,checkoutCheques);}catch(error){return res.status(400).json({error:(error as Error).message});}
 
   // A configured positive customer credit limit is enforced BEFORE stock changes.
   // Zero/absent legacy limits remain unrestricted until an owner sets a policy.
@@ -5445,7 +5455,8 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
     if (!Number.isFinite(outstanding) || outstanding < 0 || !Number.isFinite(limit) || limit < 0) {
       return res.status(400).json({ error: 'Customer credit account has invalid balances' });
     }
-    if (limit > 0 && Math.round((outstanding + total) * 100) > Math.round(limit * 100)) {
+    if(mixedPlan&&limit<=0)return res.status(409).json({error:'Configure a positive customer credit limit before mixed credit billing.'});
+    if (limit > 0 && Math.round(outstanding * 100)+(mixedPlan?mixedPlan.outstandingCents:Math.round(total*100)) > Math.round(limit * 100)) {
       return res.status(409).json({
         error: `Credit limit exceeded. Available credit: Rs.${Math.max(0, limit - outstanding).toFixed(2)}.`,
       });
@@ -5483,7 +5494,7 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
   // the affected rows and commits everything together, or rolls back all of it.
   // Do not call saveDb() here: it rewrites all normalized tables.
   try {
-    const result=await checkoutTransaction(tx, (req as AppRequest).authUser?.role || 'Cashier', activeShopName, undefined, financialPayment,request,creditTerms,checkoutCheque,checkoutCheques);
+    const result=await checkoutTransaction(tx, (req as AppRequest).authUser?.role || 'Cashier', activeShopName, undefined, financialPayment,request,creditTerms,checkoutCheque,checkoutCheques,immediatePayments);
     if(result.replayed){
       const saved=await loadStateFromNormalized();
       const existing=saved?.transactions.find(t=>t.id===txId&&t.shopId===activeShopId);
@@ -5493,6 +5504,7 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
   } catch (error) {
     if(error instanceof Error&&['Only fully paid cash or bank invoices can post immediate funds.','Select an active invoice payment account matching the payment method.'].includes(error.message))return res.status(409).json({error:error.message});
     if((checkoutCheque||checkoutCheques)&&error instanceof Error&&['Duplicate cheque in this invoice.','Cheque amounts exceed the invoice total.','Enter positive cheque amounts with at most two decimal places.','Cheque already registered for this customer.','Pending cheques plus this cheque exceed customer outstanding balance.','Pending cheques plus this cheque exceed invoice outstanding balance.','Cheque exceeds invoice outstanding balance.','Cheque exceeds customer outstanding balance or customer is unavailable.','Direct cheque requires a protected manager-authorized credit invoice.','Cheque date must be on or after the receipt date.','Enter valid checkout cheque details.'].includes(error.message))return res.status(409).json({error:error.message});
+    if(immediatePayments&&error instanceof Error&&['Protected manager-authorized mixed credit invoice required.','Verified positive credit limit and nonnegative balance required for mixed checkout.','Historical unallocated collections require reconciliation before mixed checkout.','Resolve existing pending cheques before mixed checkout.','Select an active matching mixed payment account.','Mixed payment exceeds permitted debt allocation.','Mixed payment customer balance changed.','Cheque amounts exceed remaining invoice debt.'].includes(error.message))return res.status(409).json({error:error.message});
     if(error instanceof Error&&error.message.startsWith('Credit sale blocked:'))return res.status(409).json({error:error.message});
     if(error instanceof Error&&error.message==='Invoice request identifier already used for different details.')return res.status(409).json({error:error.message});
     console.error('Checkout database transaction failed:', error);
