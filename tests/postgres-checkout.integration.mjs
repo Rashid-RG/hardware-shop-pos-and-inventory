@@ -282,7 +282,16 @@ test('real PostgreSQL checkout commits exact variant, credit and invoice atomica
     const settled=(await pool.query('SELECT payment_status,wholesale_meta FROM sales_transactions WHERE id=$1',[mixed.id])).rows[0];
     assert.equal(settled.payment_status,'PAID');
     assert.deepEqual(settled.wholesale_meta.checkoutPaymentSummary,mixedInvoice.wholesale_meta.checkoutPaymentSummary);
-    await assert.rejects(()=>refundTransaction(mixed.id,shopId,'CI later collections','CI Manager','Store Manager',true),/reconcile cleared cheques|Reconcile customer payments/);
+    await assert.rejects(()=>refundTransaction(mixed.id,shopId,'CI no review','CI Manager','Store Manager',true),/review changed/);
+    const clearedReview=await previewMixedInvoiceRefund(mixed.id,shopId,'CI Manager');
+    assert.equal(clearedReview.refundAmount,200);assert.equal(clearedReview.debtToCancel,0);
+    assert.deepEqual(clearedReview.destinations.map(d=>[d.method,d.amount,d.clearedChequeAmount]).sort(),[['Bank Transfer',100,60],['Cash',100,0]]);
+    await refundTransaction(mixed.id,shopId,'CI cleared cheque and later collections refund','CI Manager','Store Manager',true,clearedReview.reviewFingerprint);
+    assert.equal(await mixedBalance(),0);assert.equal(await mixedMovements(),0);
+    assert.equal((await pool.query('SELECT status FROM ars_customer_cheques WHERE id=$1',[clearId])).rows[0].status,'Cleared');
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM ars_customer_cheque_events WHERE cheque_id=$1',[clearId])).rows[0].n,3);
+    assert.equal((await pool.query("SELECT amount::text FROM ars_financial_movements WHERE shop_id=$1 AND source_id=$2 AND movement_kind='Invoice Refund'",[shopId,'cpay-cheque-'+clearId])).rows[0].amount,'-60.00');
+    await assert.rejects(()=>refundTransaction(mixed.id,shopId,'CI duplicate cheque refund','CI Manager','Store Manager',true,clearedReview.reviewFingerprint),/already been refunded/);
     // A separate original-only mixed sale can be refunded after its cheque is cancelled.
     const freshCustomer='ci-refund-customer-'+suffix;
     await pool.query("INSERT INTO customers(id,shop_id,name,loyalty_balance,purchase_count,credit_limit,credit_balance) VALUES($1,$2,'CI Refund Customer',0,0,150,0)",[freshCustomer,shopId]);
@@ -308,7 +317,7 @@ test('real PostgreSQL checkout commits exact variant, credit and invoice atomica
     assert.equal(Number((await pool.query('SELECT quantity FROM products WHERE id=$1',[productId])).rows[0].quantity),stockBeforeFresh);
     assert.deepEqual((await pool.query("SELECT m.amount::text FROM ars_financial_movements m JOIN customer_credit_payments p ON p.shop_id=m.shop_id AND p.id=m.source_id WHERE p.invoice_id=$1 AND m.movement_kind='Invoice Refund' ORDER BY m.amount",[fresh.id])).rows.map(r=>r.amount),['-20.00','-15.00','-10.00']);
     await assert.rejects(()=>refundTransaction(fresh.id,shopId,'CI duplicate','CI Manager','Store Manager',true),/already been refunded/);
-    // The committed mixed sale retains its two-unit stock deduction for the archive check.
+    // Both mixed invoices were refunded, restoring their original stock for the archive check.
     // Historical invoices and returned stock must survive archiving a SKU.
     await assert.rejects(
       () => archiveProduct(productId, 'other-shop', 'CI Manager', 'Super Admin'),
@@ -317,7 +326,7 @@ test('real PostgreSQL checkout commits exact variant, credit and invoice atomica
     await archiveProduct(productId, shopId, 'CI Manager', 'Super Admin');
     const archived = await pool.query('SELECT status, quantity FROM products WHERE id=$1', [productId]);
     assert.equal(archived.rows[0].status, 'Inactive');
-    assert.equal(Number(archived.rows[0].quantity), 8);
+    assert.equal(Number(archived.rows[0].quantity), 10);
     const preservedItems = await pool.query(
       'SELECT COUNT(*)::int AS count FROM sales_transaction_items WHERE transaction_id=$1', [first]
     );

@@ -75,7 +75,7 @@ export function buildCustomerLedger(
       const linked=payments.filter(p=>p.shopId===customer.shopId&&p.customerId===customer.id&&p.invoiceId===invoice.id);
       const verifiedImmediate=linked.filter(p=>['checkout-payment-'+invoice.id+'-0','checkout-payment-'+invoice.id+'-1'].includes(p.id)).reduce((n,p)=>n+toCents(p.amount),0);
       const collected=linked.reduce((n,p)=>n+toCents(p.amount),0);
-      if((immediate&&verifiedImmediate!==immediate)||collected>cents||linked.some(p=>!['Cash','Bank Transfer'].includes(p.paymentMethod)||toCents(p.amount)<=0||reportDay(p.date)>reportDay(invoice.refundedAt!)))throw Error('Refund payment history requires reconciliation.');
+      if((immediate&&verifiedImmediate!==immediate)||collected>cents||linked.some(p=>(!['Cash','Bank Transfer'].includes(p.paymentMethod)&&!(p.paymentMethod==='Cheque'&&p.id.startsWith('cpay-cheque-')))||toCents(p.amount)<=0||reportDay(p.date)>reportDay(invoice.refundedAt!)))throw Error('Refund payment history requires reconciliation.');
       events.push({
         id: 'refund:' + invoice.id,
         kind: 'Credit refund',

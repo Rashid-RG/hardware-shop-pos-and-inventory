@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {originalMixedRefundPlan,collectedCreditRefundPlan,groupRefundAccounts,refundReviewFingerprint} from '../backend/mixedCheckoutRefund.ts';
+import {originalMixedRefundPlan,collectedCreditRefundPlan,groupRefundAccounts,refundReviewFingerprint,verifyClearedRefundCheque} from '../backend/mixedCheckoutRefund.ts';
 const snapshot={cash:20,bankTransfer:10,pendingCheques:30,otherCredit:40,outstandingAtIssue:70};
 const payments=[{id:'checkout-payment-i-0',method:'Cash',amount:'20.00'},{id:'checkout-payment-i-1',method:'Bank Transfer',amount:'10.00'}];
 test('refund only original immediate funds and cancel remaining debt',()=>{
@@ -28,4 +28,18 @@ test('same-account refund checks aggregate funds and stale reviews differ',()=>{
  assert.notEqual(hash,refundReviewFingerprint('s','i',plan,rows.map(r=>r.id==='later'?{...r,accountId:'other'}:r)));
  assert.notEqual(hash,refundReviewFingerprint('other','i',plan,rows));
  assert.throws(()=>groupRefundAccounts([{...rows[0]},{...rows[1],accountId:'cash'}]),/methods/);
+});
+
+test('cleared cheque must reconcile exact receipt, invoice, dates and deposit history',()=>{
+ const p={id:'cpay-cheque-q',method:'Cheque',amount:'25.00',day:'2026-12-02'};
+ const q={id:'q',customer_id:'c',invoice_id:'i',historical_bill_id:null,status:'Cleared',payment_id:p.id,deposit_account_id:'bank',amount:p.amount,received_day:'2026-12-01',due_day:'2026-12-02'};
+ const events=[{id:'r',previous_status:null,next_status:'Received',day:'2026-12-01'},{id:'d',previous_status:'Received',next_status:'Deposited',day:'2026-12-02'},{id:'c',previous_status:'Deposited',next_status:'Cleared',day:'2026-12-02'}];
+ const evidence=verifyClearedRefundCheque(q,p,events,'c','i','2026-12-02');
+ assert.equal(evidence.accountId,'bank');
+ assert.deepEqual(collectedCreditRefundPlan('i',100,snapshot,[...payments,p],new Set([p.id])),{receivedCents:5500,outstandingCents:4500});
+ for(const changed of [{...q,status:'Bounced'},{...q,invoice_id:'other'},{...q,amount:'24.00'},{...q,payment_id:'other'},{...q,historical_bill_id:'h'}])assert.throws(()=>verifyClearedRefundCheque(changed,p,events,'c','i','2026-12-02'),/reconciliation/);
+ assert.throws(()=>verifyClearedRefundCheque(q,p,events.slice(1),'c','i','2026-12-02'),/reconciliation/);
+ assert.throws(()=>verifyClearedRefundCheque(q,p,events.map(e=>e.id==='d'?{...e,day:'2026-12-01'}:e),'c','i','2026-12-02'),/reconciliation/);
+ const groups=groupRefundAccounts([{...payments[1],accountId:'bank',day:p.day},{...p,accountId:'bank',chequeEvidence:evidence.evidence}]);
+ assert.deepEqual(groups,[{accountId:'bank',method:'Bank Transfer',amountCents:3500n,chequeCents:2500n}]);
 });

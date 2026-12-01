@@ -19,9 +19,9 @@ export function originalMixedRefundPlan(invoiceId:string,total:number,snapshot:u
  return {outstandingCents:Math.round(summary.outstandingAtIssue*100),receivedCents:Math.round(summary.cash*100)+Math.round(summary.bankTransfer*100)};
 }
 
-/** Verified original and later cash/bank collections. No cleared-cheque or
- * partial-return allocation is inferred. All monetary arithmetic uses cents. */
-export function collectedCreditRefundPlan(invoiceId:string,total:number,snapshot:unknown,payments:OriginalPayment[]){
+/** Verified original and later collections, including explicitly verified cleared cheques.
+ * No partial-return allocation is inferred. All monetary arithmetic uses cents. */
+export function collectedCreditRefundPlan(invoiceId:string,total:number,snapshot:unknown,payments:OriginalPayment[],verifiedChequePayments:ReadonlySet<string>=new Set()){
  const totalCents=Number(moneyCents(total.toFixed(2)));
  if(!Number.isFinite(total)||!Number.isSafeInteger(totalCents)||totalCents<=0||Math.abs(total*100-totalCents)>0.00001||!payments.length||payments.length>500)throw Error('Invoice payment history requires reconciliation.');
  const summary=snapshot===undefined?undefined:readCheckoutPaymentSummary(snapshot,total);
@@ -32,7 +32,7 @@ export function collectedCreditRefundPlan(invoiceId:string,total:number,snapshot
  const ids=new Set<string>();
  let received=0n;
  for(const p of payments){
-  if(!p.id||ids.has(p.id)||!['Cash','Bank Transfer'].includes(p.method))throw Error('Reconcile customer payments before refunding this credit invoice.');
+  if(!p.id||ids.has(p.id)||(!['Cash','Bank Transfer'].includes(p.method)&&!(p.method==='Cheque'&&verifiedChequePayments.has(p.id))))throw Error('Reconcile customer payments before refunding this credit invoice.');
   const amount=moneyCents(p.amount);
   if(amount<=0n)throw Error('Invoice payment history requires reconciliation.');
   ids.add(p.id);received+=amount;
@@ -40,17 +40,28 @@ export function collectedCreditRefundPlan(invoiceId:string,total:number,snapshot
  if(received>BigInt(totalCents))throw Error('Invoice payments exceed the original total.');
  return {receivedCents:Number(received),outstandingCents:totalCents-Number(received)};
 }
-type RefundMovement={id:string;method:string;amount:string;day:string;accountId:string;journalId?:string};
+type RefundMovement={id:string;method:string;amount:string;day:string;accountId:string;journalId?:string;chequeEvidence?:string[]};
+type ClearedCheque={id:string;customer_id:string;invoice_id:string|null;historical_bill_id:string|null;status:string;payment_id:string|null;deposit_account_id:string|null;amount:string;received_day:string;due_day:string};
+type ChequeEvent={id:string;previous_status:string|null;next_status:string;day:string};
+export function verifyClearedRefundCheque(cheque:ClearedCheque,payment:OriginalPayment&{day:string},events:ChequeEvent[],customerId:string,invoiceId:string,refundDay:string){
+ const fail=()=>{throw Error('Cleared cheque refund history requires reconciliation.');};
+ if(cheque.status!=='Cleared'||cheque.customer_id!==customerId||cheque.invoice_id!==invoiceId||cheque.historical_bill_id||!cheque.deposit_account_id||cheque.payment_id!==payment.id||payment.id!=='cpay-cheque-'+cheque.id||payment.method!=='Cheque'||moneyCents(cheque.amount)!==moneyCents(payment.amount)||moneyCents(payment.amount)<=0n)fail();
+ if(events.length!==3||new Set(events.map(e=>e.id)).size!==3)fail();
+ const received=events.find(e=>e.next_status==='Received'),deposited=events.find(e=>e.next_status==='Deposited'),cleared=events.find(e=>e.next_status==='Cleared');
+ if(!received||!deposited||!cleared||received.previous_status!==null||deposited.previous_status!=='Received'||cleared.previous_status!=='Deposited'||received.day!==cheque.received_day||deposited.day<cheque.received_day||deposited.day<cheque.due_day||cleared.day<deposited.day||cleared.day!==payment.day||cleared.day>refundDay)fail();
+ return {accountId:cheque.deposit_account_id!,evidence:[cheque.id,received!.id,deposited!.id,cleared!.id,cheque.received_day,cheque.due_day,deposited!.day,cleared!.day]};
+}
 export function refundReviewFingerprint(shopId:string,invoiceId:string,plan:{receivedCents:number;outstandingCents:number},movements:RefundMovement[]){
- const rows=[...movements].sort((a,b)=>a.id.localeCompare(b.id)).map(m=>[m.id,m.method,m.amount,m.day,m.accountId,m.journalId||null]);
+ const rows=[...movements].sort((a,b)=>a.id.localeCompare(b.id)).map(m=>[m.id,m.method,m.amount,m.day,m.accountId,m.journalId||null,m.chequeEvidence||null]);
  return createHash('sha256').update(JSON.stringify([shopId,invoiceId,plan.receivedCents,plan.outstandingCents,rows])).digest('hex');
 }
 export function groupRefundAccounts(movements:RefundMovement[]){
- const groups=new Map<string,{accountId:string;method:string;amountCents:bigint}>();
+ const groups=new Map<string,{accountId:string;method:string;amountCents:bigint;chequeCents:bigint}>();
  for(const m of movements){
   const prior=groups.get(m.accountId);
-  if(prior&&prior.method!==m.method)throw Error('Refund account methods require reconciliation.');
-  groups.set(m.accountId,{accountId:m.accountId,method:m.method,amountCents:(prior?.amountCents||0n)+moneyCents(m.amount)});
+  const method=m.method==='Cheque'?'Bank Transfer':m.method;
+  if(prior&&prior.method!==method)throw Error('Refund account methods require reconciliation.');
+  groups.set(m.accountId,{accountId:m.accountId,method,amountCents:(prior?.amountCents||0n)+moneyCents(m.amount),chequeCents:(prior?.chequeCents||0n)+(m.method==='Cheque'?moneyCents(m.amount):0n)});
  }
  return [...groups.values()].sort((a,b)=>a.accountId.localeCompare(b.accountId));
 }
@@ -66,12 +77,22 @@ export async function refundOriginalMixedCollections(c:PoolClient,input:{shopId:
  const day=(await c.query("SELECT (NOW() AT TIME ZONE 'Asia/Colombo')::date::text AS day")).rows[0].day;
  const saleDay=(await c.query("SELECT (date AT TIME ZONE 'Asia/Colombo')::date::text AS day FROM sales_transactions WHERE shop_id=$1 AND id=$2",[shopId,invoiceId])).rows[0].day;
  if(day<saleDay)throw Error('Refund date precedes the invoice.');
- const pending=(await c.query("SELECT 1 FROM ars_customer_cheques WHERE shop_id=$1 AND customer_id=$2 AND (invoice_id=$3 OR (invoice_id IS NULL AND historical_bill_id IS NULL)) AND status IN ('Received','Deposited','Cleared') LIMIT 1",[shopId,customerId,invoiceId])).rowCount;
- if(pending)throw Error('Resolve pending customer cheques or reconcile cleared cheques before refunding this credit invoice.');
+ const pending=(await c.query("SELECT 1 FROM ars_customer_cheques WHERE shop_id=$1 AND customer_id=$2 AND (invoice_id=$3 OR (invoice_id IS NULL AND historical_bill_id IS NULL)) AND status IN ('Received','Deposited') LIMIT 1",[shopId,customerId,invoiceId])).rowCount;
+ if(pending)throw Error('Resolve pending customer cheques before refunding this credit invoice.');
+ // Cleared status is terminal in the cheque state machine. Do not lock cheque
+ // rows after invoice/customer locks (clearance acquires those in reverse order).
+ const cleared=(await c.query("SELECT id,customer_id,invoice_id,historical_bill_id,status,payment_id,deposit_account_id,amount::text,received_date::text AS received_day,due_date::text AS due_day FROM ars_customer_cheques WHERE shop_id=$1 AND status='Cleared' AND (invoice_id=$2 OR (customer_id=$3 AND invoice_id IS NULL AND historical_bill_id IS NULL) OR payment_id=ANY($4::text[])) ORDER BY id",[shopId,invoiceId,customerId,payments.map(p=>p.id)])).rows as ClearedCheque[];
+ const verifiedCheques=new Map<string,{accountId:string;evidence:string[]}>();
+ for(const cheque of cleared){
+  const payment=payments.find(p=>p.id===cheque.payment_id);
+  if(!payment||verifiedCheques.has(payment.id))throw Error('Cleared cheque refund history requires reconciliation.');
+  const events=(await c.query('SELECT id,previous_status,next_status,effective_date::text AS day FROM ars_customer_cheque_events WHERE shop_id=$1 AND cheque_id=$2',[shopId,cheque.id])).rows;
+  verifiedCheques.set(payment.id,verifyClearedRefundCheque(cheque,payment,events,customerId,invoiceId,day));
+ }
  if((await c.query('SELECT 1 FROM customer_credit_payments WHERE shop_id=$1 AND customer_id=$2 AND invoice_id IS NULL LIMIT 1',[shopId,customerId])).rowCount)throw Error('Reconcile customer payments before refunding this credit invoice.');
  if(payments.some(p=>p.customer_id!==customerId||p.day<saleDay||p.day>day||(p.id.startsWith('checkout-payment-'+invoiceId+'-')&&p.day!==saleDay)))throw Error('Reconcile customer payments before refunding this credit invoice.');
- const plan=collectedCreditRefundPlan(invoiceId,Number(invoice.total),raw,payments);
- if(!confirmed&&!input.previewOnly)throw Error('Confirm refund of the original cash and bank amounts before recording this mixed invoice cancellation.');
+ const plan=collectedCreditRefundPlan(invoiceId,Number(invoice.total),raw,payments,new Set(verifiedCheques.keys()));
+ if(!confirmed&&!input.previewOnly)throw Error('Confirm refund of the verified cash and bank amounts before recording this invoice cancellation.');
  const exposure=(await c.query("SELECT credit_balance-COALESCE((SELECT SUM(amount) FROM ars_customer_cheques WHERE shop_id=$1 AND customer_id=$2 AND status IN ('Received','Deposited')),0)>=$3::numeric AS sufficient FROM customers WHERE shop_id=$1 AND id=$2",[shopId,customerId,plan.outstandingCents/100])).rows[0];
  if(!exposure?.sufficient)throw Error('Refund conflicts with other reserved customer debt.');
  if((await c.query("SELECT 1 FROM ars_financial_movements WHERE shop_id=$1 AND source_id=$2 AND movement_kind IN ('Invoice Payment','Invoice Refund') LIMIT 1",[shopId,invoiceId])).rowCount)throw Error('Mixed invoice financial movements require reconciliation.');
@@ -92,17 +113,19 @@ export async function refundOriginalMixedCollections(c:PoolClient,input:{shopId:
   const journal=(await c.query("SELECT id,posting_date::text AS day FROM ars_gl_journals WHERE shop_id=$1 AND source_kind='CustomerCollection' AND source_id=$2",[shopId,p.id])).rows[0];
   if(!!journal!==!!config?.posting_enabled||(journal&&journal.day!==p.day))throw Error('Original mixed payment journal requires reconciliation.');
   if((await c.query("SELECT 1 FROM ars_financial_movements WHERE shop_id=$1 AND source_id=$2 AND movement_kind='Invoice Refund'",[shopId,p.id])).rowCount)throw Error('Original payment already refunded.');
-  movements.push({...p,accountId:rows[0].account_id,journalId:journal?.id});
+  const cheque=verifiedCheques.get(p.id);
+  if(cheque&&cheque.accountId!==rows[0].account_id)throw Error('Cleared cheque deposit account requires reconciliation.');
+  movements.push({...p,accountId:rows[0].account_id,journalId:journal?.id,chequeEvidence:cheque?.evidence});
  }
  const reviewFingerprint=refundReviewFingerprint(shopId,invoiceId,plan,movements);
  if(!input.previewOnly&&input.expectedReview!==reviewFingerprint)throw Error('Refund review changed or is missing. Reconcile the amounts before recording.');
- const destinations:{accountId:string;method:string;accountName:string;amount:number}[]=[];
+ const destinations:{accountId:string;method:string;accountName:string;amount:number;clearedChequeAmount:number}[]=[];
  for(const group of groupRefundAccounts(movements)){
   const account=(await c.query('SELECT kind,name FROM ars_financial_accounts WHERE shop_id=$1 AND id=$2 AND active FOR UPDATE',[shopId,group.accountId])).rows[0];
   if(account?.kind!==(group.method==='Cash'?'Office Cash':'Bank'))throw Error('Original mixed payment account is inactive or changed.');
   const balance=(await c.query(`SELECT (SELECT COALESCE(SUM(amount),0) FROM ars_financial_movements WHERE shop_id=$1 AND account_id=$2 AND effective_date<=$4::date)-(SELECT COALESCE(SUM(amount),0) FROM ars_supplier_cheques WHERE shop_id=$1 AND bank_account_id=$2 AND status='Issued')-(SELECT COALESCE(SUM(amount),0) FROM ars_cash_handovers WHERE shop_id=$1 AND from_account_id=$2 AND status='Pending') >= $3::numeric AS sufficient`,[shopId,group.accountId,Number(group.amountCents)/100,day])).rows[0];
   if(!balance?.sufficient)throw Error('Insufficient recorded funds in the original mixed payment account.');
-  destinations.push({accountId:group.accountId,method:group.method,accountName:String(account.name),amount:Number(group.amountCents)/100});
+  destinations.push({accountId:group.accountId,method:group.method,accountName:String(account.name),amount:Number(group.amountCents)/100,clearedChequeAmount:Number(group.chequeCents)/100});
  }
  for(const m of movements){
   if(m.journalId){
@@ -114,7 +137,7 @@ export async function refundOriginalMixedCollections(c:PoolClient,input:{shopId:
  }
  if(input.previewOnly)return {...plan,destinations,reviewFingerprint};
  for(const m of movements){
-  await c.query("INSERT INTO ars_financial_movements(id,shop_id,account_id,amount,movement_kind,source_id,recorded_by,effective_date,note) VALUES($1,$2,$3,-$4::numeric,'Invoice Refund',$5,$6,$7,$8)",['invoice-out-'+m.id,shopId,m.accountId,m.amount,m.id,actor,day,reason||'Mixed invoice refund']);
+  await c.query("INSERT INTO ars_financial_movements(id,shop_id,account_id,amount,movement_kind,source_id,recorded_by,effective_date,note) VALUES($1,$2,$3,-$4::numeric,'Invoice Refund',$5,$6,$7,$8)",['invoice-out-'+m.id,shopId,m.accountId,m.amount,m.id,actor,day,m.method==='Cheque'?'Refund of cleared cheque collection '+m.id+(reason?' — '+reason:''):reason||'Mixed invoice refund']);
   if(m.journalId)await reverseJournal(c,{shopId,id:'refund-collection:'+m.id,originalId:m.journalId,postingDate:day,actor,reason:'Mixed invoice refund: '+invoiceId});
  }
  return {...plan,destinations,reviewFingerprint};
