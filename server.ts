@@ -5298,7 +5298,7 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
       if (!request || !['Super Admin','Store Manager'].includes(role || '')) return res.status(403).json({error:'Custom pricing requires manager authorization.'});
       const price = item.customUnitPrice;
       const reason = typeof item.priceOverrideReason === 'string' ? item.priceOverrideReason.trim() : '';
-      if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0 || price > 1_000_000_000 || roundMoney(price) !== price || !reason || reason.length > 250) return res.status(400).json({error:'Enter a valid custom unit price and reason.'});
+      if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0 || price > 1_000_000_000 || roundMoney(price) !== price || (item.priceOverrideReason !== undefined && typeof item.priceOverrideReason !== 'string') || reason.length > 250) return res.status(400).json({error:'Enter a valid custom unit price. Optional reason must be at most 250 characters.'});
       unitSellingPrice = price;
       priceOverride = { standardPrice: standardUnitPrice, reason };
     }

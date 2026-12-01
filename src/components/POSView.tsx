@@ -7,6 +7,7 @@ import { invoiceFooter } from '../utils/invoiceFooter';
 import { notify } from '../utils/notifications';
 import { sanitizeImageSrc } from '../utils/sanitizeImageSrc';
 import { invoiceTotals, roundMoney } from '../utils/invoiceTotals';
+import { planSharedUnitAddition } from '../utils/unitConversion';
 import React, { useState, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -175,12 +176,11 @@ export default function POSView({
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [selectedVariantByProduct, setSelectedVariantByProduct] = useState<Record<string, string>>({});
   const [unitPickerProductId, setUnitPickerProductId] = useState<string | null>(null);
-  const [unitPickerUnitId, setUnitPickerUnitId] = useState('');
-  const [unitPickerQty, setUnitPickerQty] = useState('1');
+  const [pickerQuantities, setPickerQuantities] = useState<Record<string,string>>({});
+  const [pickerRates, setPickerRates] = useState<Record<string,string>>({});
   const [priceEditKey, setPriceEditKey] = useState<string | null>(null);
   const [priceDraft, setPriceDraft] = useState('');
   const [priceReason, setPriceReason] = useState('');
-  const [pickerCustomPrice, setPickerCustomPrice] = useState('');
   const [pickerPriceReason, setPickerPriceReason] = useState('');
 
   // Drafts are tab-local and scoped to the authenticated operator and shop.
@@ -561,7 +561,7 @@ export default function POSView({
 
   // Handle adding a product (or variant) to register cart
   const addToCart = (product: Product, variant?: ProductVariant, sellingUnitId?: string, requestedQty = 1, customPrice?: number, reason?: string) => {
-    if (customPrice !== undefined && (!isAdminSeller || !Number.isFinite(customPrice) || customPrice <= 0 || customPrice > 1_000_000_000 || roundMoney(customPrice)!==customPrice || !reason?.trim() || reason.trim().length>250)) { notify.warning('Enter a valid custom price and reason.'); return false; }
+    if (customPrice !== undefined && (!isAdminSeller || !Number.isFinite(customPrice) || customPrice <= 0 || customPrice > 1_000_000_000 || roundMoney(customPrice)!==customPrice || (reason?.trim().length ?? 0)>250)) { notify.warning('Enter a valid custom price. Optional reason must be at most 250 characters.'); return false; }
     const latest = products.find(p => p.id === product.id);
     if (!latest) { notify.warning(product.name + ': product unavailable.'); return; }
     product = latest;
@@ -629,16 +629,48 @@ export default function POSView({
     const unit = units.find(u=>u.baseUnits===1 && availableToAdd(product, undefined, cart, u.id)>0) || units.find(u=>availableToAdd(product, undefined, cart, u.id)>0);
     if (!unit) { notify.warning(product.name + ': no more stock available to add.'); return false; }
     setUnitPickerProductId(product.id);
-    setUnitPickerUnitId(unit.id);
-    setUnitPickerQty('1');
-    setPickerCustomPrice(''); setPickerPriceReason('');
+    setPickerQuantities({[unit.id]:'1'});
+    setPickerRates({}); setPickerPriceReason('');
     return true;
   };
   const pickerProduct = products.find(p=>p.id===unitPickerProductId);
-  const pickerUnit = pickerProduct?.sharedStockUnits?.units.find(u=>u.id===unitPickerUnitId);
-  const pickerAvailable = pickerProduct && pickerUnit ? availableToAdd(pickerProduct, undefined, cart, pickerUnit.id) : 0;
+  const makePickerPlan = () => {
+    if (!pickerProduct?.sharedStockUnits || pickerProduct.variants?.length) throw Error('Invalid shared selling-unit configuration.');
+    const existing = cart.filter(line=>line.product.id===pickerProduct.id);
+    const plan=planSharedUnitAddition(pickerProduct.sharedStockUnits,pickerProduct.quantity,
+      existing.map(line=>({unitId:line.sellingUnitId || '',quantity:line.quantity})),
+      pickerProduct.sharedStockUnits.units.map(u=>({unitId:u.id,quantity:pickerQuantities[u.id] ?? '',rate:pickerRates[u.id] ?? ''})),isAdminSeller);
+    for(const line of plan.lines){
+      const prior=existing.find(item=>item.sellingUnitId===line.unit.id);
+      if(prior && (prior.customUnitPrice ?? prior.unitPrice ?? line.unit.sellingPrice)!==line.rate)
+        throw Error('This unit already has a different invoice rate. Edit the existing line first.');
+    }
+    return plan;
+  };
+  let pickerPlan: ReturnType<typeof makePickerPlan> | null=null;
+  let pickerError='';
+  if(pickerProduct)try{pickerPlan=makePickerPlan();}catch(error){pickerError=error instanceof Error?error.message:String(error);}
+  const addSelectedUnits = () => {
+    if(!pickerProduct)return;
+    try {
+      const plan=makePickerPlan();
+      let next:CartItem[]=[...cart];
+      for(const line of plan.lines){
+        const prior=next.find(item=>item.product.id===pickerProduct.id&&item.sellingUnitId===line.unit.id);
+        next=prior?next.map(item=>item===prior?{...item,quantity:item.quantity+line.quantity}:item):[...next,{
+          product:pickerProduct,quantity:line.quantity,discount:0,sellingUnitId:line.unit.id,variantUnit:line.unit.label,
+          unitPrice:line.unit.sellingPrice,customUnitPrice:line.custom?line.rate:undefined,
+          priceOverrideReason:line.custom?pickerPriceReason.trim():undefined,
+          unitCostPrice:roundMoney(pickerProduct.costPrice*line.unit.baseUnits),
+          invoiceDescription:String(pickerProduct.description || pickerProduct.longDescription || '').trim().slice(0,250)
+        }];
+      }
+      if(!fitsSharedStock(pickerProduct,next))throw Error('Insufficient shared stock.');
+      setCart(next);setUnitPickerProductId(null);
+    }catch(error){notify.warning(error instanceof Error?error.message:String(error));}
+  };
 
-  const validCustomPrice = (value:string, reason:string) => value.trim()!=='' && Number.isFinite(Number(value)) && Number(value)>0 && Number(value)<=1_000_000_000 && roundMoney(Number(value))===Number(value) && !!reason.trim() && reason.trim().length<=250;
+  const validCustomPrice = (value:string, reason:string) => value.trim()!=='' && Number.isFinite(Number(value)) && Number(value)>0 && Number(value)<=1_000_000_000 && roundMoney(Number(value))===Number(value) && reason.trim().length<=250;
   const priceLine = cart.find(item=>getCartKey(item)===priceEditKey);
   const openPriceEditor = (item:CartItem) => { if(!isAdminSeller) return; setPriceEditKey(getCartKey(item)); setPriceDraft(String(item.customUnitPrice ?? item.unitPrice ?? item.product.sellingPrice)); setPriceReason(item.priceOverrideReason || ''); };
   // A customer-specific description applies to this invoice line only.
@@ -1833,26 +1865,27 @@ export default function POSView({
         </div>
       </div>
 
-      {pickerProduct && pickerUnit && createPortal(
+      {pickerProduct?.sharedStockUnits && createPortal(
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-4">
-          <section role="dialog" aria-modal="true" aria-label="Choose selling unit" className="w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-2xl bg-white shadow-xl">
-            <header className="flex items-start justify-between bg-[#182a45] p-4 text-white rounded-t-2xl"><div><p className="text-xs font-semibold text-amber-300">ARS DISTRIBUTORS · SELLING UNITS</p><h3 className="mt-1 text-lg font-bold">{pickerProduct.name}</h3><p className="text-xs text-slate-300">Choose Box, Piece or another configured unit.</p></div><button type="button" aria-label="Close selling unit selection" onClick={()=>setUnitPickerProductId(null)}><X className="h-5 w-5"/></button></header>
-            <div className="space-y-3 p-4">
-              <div className="flex items-center gap-3"><BillingProductPhoto product={pickerProduct}/><div className="min-w-0"><p className="text-xs text-slate-500">Product code</p><p className="break-all text-sm font-semibold">{pickerProduct.sku}</p><p className="text-xs text-slate-500">Select an available selling unit below.</p></div></div>
-              <div className="grid grid-cols-2 gap-2">{pickerProduct.sharedStockUnits?.units.map(u=>{const remaining=availableToAdd(pickerProduct,undefined,cart,u.id);return <button key={u.id} type="button" aria-pressed={u.id===pickerUnit.id} disabled={remaining<1} onClick={()=>{setUnitPickerUnitId(u.id);setUnitPickerQty('1');setPickerCustomPrice('');setPickerPriceReason('');}} className={'rounded-xl border p-3 text-left disabled:opacity-40 '+(u.id===pickerUnit.id?'border-indigo-600 bg-indigo-50':'border-slate-200')}><strong className="block">{u.label}</strong><span className="block text-xs text-slate-500">{u.baseUnits} base units · {remaining} available</span><span className="block font-semibold">{formatMoney(u.sellingPrice)}</span></button>;})}</div>
-              <label className="block text-sm font-semibold">Quantity ({pickerUnit.label})<input autoFocus type="number" min="1" max={pickerAvailable} step="1" value={unitPickerQty} onChange={e=>setUnitPickerQty(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 p-3"/></label>
-              <div className="flex flex-wrap gap-2" aria-label="Quick quantity">
-                {[1, 2, 5, 10].filter(q=>q<=pickerAvailable).map(q=><button key={q} type="button" aria-pressed={Number(unitPickerQty)===q} onClick={()=>setUnitPickerQty(String(q))} className={'rounded-lg border px-3 py-2 text-sm font-semibold '+(Number(unitPickerQty)===q?'border-indigo-600 bg-indigo-50 text-indigo-800':'border-slate-200')}>{q}</button>)}
-                {pickerAvailable>0 && <button type="button" onClick={()=>setUnitPickerQty(String(pickerAvailable))} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold">Max ({pickerAvailable})</button>}
-              </div>
-              <p className="text-xs text-slate-600">Available to add: {pickerAvailable} {pickerUnit.label}. Stock is shared across all selling units.</p>
-              {Number.isSafeInteger(Number(unitPickerQty)) && Number(unitPickerQty)>0 && Number(unitPickerQty)<=pickerAvailable && <div className="flex items-center justify-between rounded-lg bg-slate-100 px-3 py-2 text-sm"><span>Line subtotal before discounts</span><strong>{formatMoney(Number(unitPickerQty)*(pickerCustomPrice.trim()!=='' && validCustomPrice(pickerCustomPrice,pickerPriceReason)?Number(pickerCustomPrice):pickerUnit.sellingPrice))}</strong></div>}
-              {(!Number.isSafeInteger(Number(unitPickerQty)) || Number(unitPickerQty)<1 || Number(unitPickerQty)>pickerAvailable) && <p role="alert" className="text-sm text-rose-700">Enter a whole quantity between 1 and {pickerAvailable}.</p>}
-              {isAdminSeller && <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2"><div className="flex justify-between text-sm"><strong>Invoice rate</strong><span>Standard: {formatMoney(pickerUnit.sellingPrice)}</span></div><label className="block text-xs font-semibold">Custom rate (optional)<input type="number" min="0.01" step="0.01" value={pickerCustomPrice} onChange={e=>setPickerCustomPrice(e.target.value)} placeholder={String(pickerUnit.sellingPrice)} className="mt-1 w-full rounded-lg border p-2"/></label>{pickerCustomPrice!=='' && <label className="block text-xs font-semibold">Reason for custom rate<input maxLength={250} value={pickerPriceReason} onChange={e=>setPickerPriceReason(e.target.value)} placeholder="Agreed wholesale price" className="mt-1 w-full rounded-lg border p-2"/></label>}<p className="text-xs text-slate-500">Applies only to this invoice.</p></div>}
-              <div className="flex justify-between rounded-xl bg-slate-900 p-3 text-white"><span>Line total</span><strong>{formatMoney(Math.max(0,Number(unitPickerQty)||0)*(pickerCustomPrice===''?pickerUnit.sellingPrice:Number(pickerCustomPrice)||0))}</strong></div>
-              <button type="button" disabled={!Number.isSafeInteger(Number(unitPickerQty)) || Number(unitPickerQty)<1 || Number(unitPickerQty)>pickerAvailable || (pickerCustomPrice!=="" && !validCustomPrice(pickerCustomPrice,pickerPriceReason))} onClick={()=>{if(addToCart(pickerProduct,undefined,pickerUnit.id,Number(unitPickerQty),pickerCustomPrice===""?undefined:Number(pickerCustomPrice),pickerPriceReason))setUnitPickerProductId(null);}} className="w-full rounded-lg bg-amber-400 p-3 font-bold disabled:opacity-40">Add to invoice</button>
-              <p className="text-xs text-slate-500">To sell another unit of the same item, select the product again. Each unit appears on a separate invoice line.</p>
+          <section role="dialog" aria-modal="true" aria-label="Choose selling units" className="flex w-full max-w-2xl max-h-[90dvh] flex-col overflow-hidden rounded-2xl bg-white shadow-xl">
+            <header className="shrink-0 flex items-start justify-between bg-[#182a45] p-4 text-white"><div><p className="text-xs font-semibold text-amber-300">ARS DISTRIBUTORS · SELLING UNITS</p><h3 className="mt-1 text-lg font-bold">{pickerProduct.name}</h3><p className="text-xs text-slate-300">{pickerProduct.sku} · Enter Box and Piece quantities together.</p></div><button type="button" aria-label="Close selling unit selection" onClick={()=>setUnitPickerProductId(null)}><X className="h-5 w-5"/></button></header>
+            <div className="min-h-0 flex-1 overflow-y-auto space-y-3 p-4">
+              <div className="rounded-lg bg-slate-100 p-3 text-sm">Stock is shared across all selling units. Quantities already in the draft are reserved in this calculation.</div>
+              <div className="grid gap-2 sm:grid-cols-2">{pickerProduct.sharedStockUnits.units.map((u,index)=>{
+                const available=availableToAdd(pickerProduct,undefined,cart,u.id);
+                return <div key={u.id} className="rounded-xl border border-slate-200 p-3 space-y-2">
+                  <div><strong>{u.label}</strong><p className="text-xs text-slate-600">{u.baseUnits} {pickerProduct.sharedStockUnits?.baseUnit} per unit · {available} available</p><p className="font-semibold">{formatMoney(u.sellingPrice)}</p></div>
+                  <label className="block text-sm font-semibold">Quantity ({u.label})<input autoFocus={index===0} type="number" min="0" max={available} step="1" value={pickerQuantities[u.id] ?? ''} placeholder="0" onChange={e=>setPickerQuantities(old=>({...old,[u.id]:e.target.value}))} className="mt-1 w-full rounded-lg border p-2"/></label>
+                  <div className="flex gap-1">{[1,2,5].filter(q=>q<=available).map(q=><button key={q} type="button" onClick={()=>setPickerQuantities(old=>({...old,[u.id]:String(q)}))} className="rounded border px-2 py-1 text-xs">{q}</button>)}<button type="button" onClick={()=>setPickerQuantities(old=>({...old,[u.id]:'0'}))} className="rounded border px-2 py-1 text-xs">Clear</button></div>
+                  {isAdminSeller&&<label className="block text-xs font-semibold">Custom rate (optional)<input type="number" min="0.01" step="0.01" value={pickerRates[u.id] ?? ''} placeholder={String(u.sellingPrice)} onChange={e=>setPickerRates(old=>({...old,[u.id]:e.target.value}))} className="mt-1 w-full rounded-lg border p-2"/></label>}
+                  <p className="text-sm font-semibold text-right">{formatMoney(pickerPlan?.lines.find(line=>line.unit.id===u.id)?.amount ?? 0)}</p>
+                </div>;
+              })}</div>
+              {isAdminSeller&&Object.values(pickerRates).some(rate=>rate.trim()!=='')&&<label className="block text-xs font-semibold">Reason for custom rate (optional)<input maxLength={250} value={pickerPriceReason} onChange={e=>setPickerPriceReason(e.target.value)} className="mt-1 w-full rounded-lg border p-2" placeholder="Customer agreed price"/></label>}
+              {pickerError&&<p role="alert" className="text-sm text-rose-700">{pickerError}</p>}
+              {pickerPlan&&<div className="rounded-lg bg-slate-100 p-3 text-sm space-y-1"><p>Stock deduction: <strong>{pickerPlan.required} {pickerProduct.sharedStockUnits.baseUnit}</strong></p><p>Remaining after addition: <strong>{pickerPlan.remaining} {pickerProduct.sharedStockUnits.baseUnit}</strong></p></div>}
             </div>
+            <footer className="shrink-0 border-t p-3 bg-white space-y-2"><div className="flex justify-between font-semibold"><span>Line subtotal before discounts</span><strong>{formatMoney(pickerPlan?.total ?? 0)}</strong></div><button type="button" disabled={!pickerPlan} onClick={addSelectedUnits} className="w-full rounded-lg bg-amber-400 p-3 font-bold disabled:opacity-40">Add to invoice{pickerPlan?' · '+pickerPlan.lines.length+' unit line(s)':''}</button><p className="text-xs text-slate-500">Each selling unit is recorded on a separate invoice line.</p></footer>
           </section>
         </div>, document.body
       )}
@@ -1861,7 +1894,7 @@ export default function POSView({
         <div className="fixed inset-0 z-[125] flex items-center justify-center bg-slate-950/60 p-4">
           <section role="dialog" aria-modal="true" aria-label="Edit invoice rate" className="w-full max-w-md rounded-2xl bg-white shadow-xl overflow-hidden">
             <header className="bg-[#182a45] p-4 text-white"><div className="flex justify-between"><p className="text-xs font-bold text-amber-300">ARS DISTRIBUTORS · INVOICE PRICING</p><button type="button" aria-label="Close" onClick={()=>setPriceEditKey(null)}><X className="h-5 w-5"/></button></div><h3 className="mt-2 text-lg font-bold">Edit selling rate</h3><p className="text-sm text-slate-300">{priceLine.product.name} · {priceLine.variantUnit || 'Unit'}</p></header>
-            <div className="space-y-3 p-4"><p className="text-sm">Standard rate: <strong>{formatMoney(priceLine.unitPrice ?? priceLine.product.sellingPrice)}</strong></p><label className="block text-sm font-semibold">Agreed price per unit<input autoFocus type="number" min="0.01" step="0.01" value={priceDraft} onChange={e=>setPriceDraft(e.target.value)} className="mt-1 w-full rounded-lg border p-3"/></label><label className="block text-sm font-semibold">Reason<input value={priceReason} maxLength={250} onChange={e=>setPriceReason(e.target.value)} className="mt-1 w-full rounded-lg border p-3" placeholder="Customer negotiated price"/></label><div className="rounded-xl bg-slate-100 p-3 text-sm flex justify-between"><span>Line subtotal before discounts</span><strong>{formatMoney((Number(priceDraft)||0)*priceLine.quantity)}</strong></div><p className="text-xs text-slate-500">Catalog price remains unchanged. Changes are recorded in the invoice audit.</p><button type="button" disabled={!validCustomPrice(priceDraft,priceReason)} onClick={()=>{setCart(old=>old.map(line=>getCartKey(line)===priceEditKey?{...line,customUnitPrice:Number(priceDraft),priceOverrideReason:priceReason.trim()}:line));setPriceEditKey(null);}} className="w-full rounded-lg bg-amber-400 p-3 font-bold disabled:opacity-40">Apply custom rate</button><button type="button" onClick={()=>{setCart(old=>old.map(line=>getCartKey(line)===priceEditKey?{...line,customUnitPrice:undefined,priceOverrideReason:undefined}:line));setPriceEditKey(null);}} className="w-full rounded-lg border p-2 text-sm">Restore standard rate</button></div>
+            <div className="space-y-3 p-4"><p className="text-sm">Standard rate: <strong>{formatMoney(priceLine.unitPrice ?? priceLine.product.sellingPrice)}</strong></p><label className="block text-sm font-semibold">Agreed price per unit<input autoFocus type="number" min="0.01" step="0.01" value={priceDraft} onChange={e=>setPriceDraft(e.target.value)} className="mt-1 w-full rounded-lg border p-3"/></label><label className="block text-sm font-semibold">Reason (optional)<input value={priceReason} maxLength={250} onChange={e=>setPriceReason(e.target.value)} className="mt-1 w-full rounded-lg border p-3" placeholder="Customer negotiated price"/></label><div className="rounded-xl bg-slate-100 p-3 text-sm flex justify-between"><span>Line subtotal before discounts</span><strong>{formatMoney((Number(priceDraft)||0)*priceLine.quantity)}</strong></div><p className="text-xs text-slate-500">Catalog price remains unchanged. Changes are recorded in the invoice audit.</p><button type="button" disabled={!validCustomPrice(priceDraft,priceReason)} onClick={()=>{setCart(old=>old.map(line=>getCartKey(line)===priceEditKey?{...line,customUnitPrice:Number(priceDraft),priceOverrideReason:priceReason.trim()}:line));setPriceEditKey(null);}} className="w-full rounded-lg bg-amber-400 p-3 font-bold disabled:opacity-40">Apply custom rate</button><button type="button" onClick={()=>{setCart(old=>old.map(line=>getCartKey(line)===priceEditKey?{...line,customUnitPrice:undefined,priceOverrideReason:undefined}:line));setPriceEditKey(null);}} className="w-full rounded-lg border p-2 text-sm">Restore standard rate</button></div>
           </section>
         </div>,document.body
       )}

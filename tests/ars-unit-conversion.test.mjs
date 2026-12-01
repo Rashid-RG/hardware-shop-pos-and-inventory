@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validateSharedStock, baseQuantity, availableSellingUnits, deductSharedStock, restoreSharedStock } from '../src/utils/unitConversion.ts';
+import { validateSharedStock, baseQuantity, availableSellingUnits, deductSharedStock, restoreSharedStock, planSharedUnitAddition } from '../src/utils/unitConversion.ts';
 const config={baseUnit:'Piece',units:[{id:'piece',label:'Piece',baseUnits:1,sellingPrice:500},{id:'box',label:'Box',baseUnits:12,sellingPrice:5400}]};
 test('mixed packaging uses a single stock balance',()=>{
   validateSharedStock(config);
@@ -17,4 +17,18 @@ test('reject invalid conversions and unsafe quantities',()=>{
   assert.throws(()=>baseQuantity(Number.MAX_SAFE_INTEGER,2));
   assert.throws(()=>validateSharedStock({...config,units:[config.units[1]]}));
   assert.throws(()=>validateSharedStock({...config,units:[config.units[0],config.units[0]]}));
+});
+
+test('one atomic selection plans box and pieces with individual prices and existing draft demand',()=>{
+ const result=planSharedUnitAddition(config,106,[],[{unitId:'box',quantity:'1',rate:'2800'},{unitId:'piece',quantity:'2',rate:'250'}],true);
+ assert.equal(result.required,14);assert.equal(result.remaining,92);assert.equal(result.total,3300);assert.equal(result.lines.length,2);
+ assert.throws(()=>planSharedUnitAddition(config,106,[{unitId:'box',quantity:8}],[{unitId:'piece',quantity:'11',rate:''}],false),/Insufficient/);
+ assert.equal(planSharedUnitAddition(config,106,[{unitId:'box',quantity:8}],[{unitId:'piece',quantity:'10',rate:''}],false).remaining,0);
+});
+test('multi-unit selection rejects invalid quantities, duplicate units and unauthorized custom prices',()=>{
+ const plan=(selected,allowed=false)=>planSharedUnitAddition(config,106,[],selected,allowed);
+ assert.throws(()=>plan([{unitId:'piece',quantity:'1.5',rate:''}]),/whole/);
+ assert.throws(()=>plan([{unitId:'piece',quantity:'1',rate:'300'}]),/authorized/);
+ assert.throws(()=>plan([{unitId:'piece',quantity:'1',rate:''},{unitId:'piece',quantity:'1',rate:''}]),/Duplicate/);
+ assert.equal(plan([{unitId:'piece',quantity:'2',rate:'300'}],true).total,600);
 });

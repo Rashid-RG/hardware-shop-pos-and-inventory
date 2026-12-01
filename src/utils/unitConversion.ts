@@ -46,3 +46,36 @@ export function restoreSharedStock(stock: number, quantity: number, savedFactor:
   baseQuantity(stock,1);
   return baseQuantity(stock + baseQuantity(quantity,savedFactor),1);
 }
+
+/** Plan one atomic draft addition across configured selling units.
+ * Prices are invoice-only. Existing draft demand is included before any line is changed.
+ */
+export function planSharedUnitAddition(config: SharedStockUnits, stock: number,
+  existing: readonly {unitId:string;quantity:number}[],
+  selected: readonly {unitId:string;quantity:string;rate:string}[],
+  canOverride: boolean) {
+  validateSharedStock(config);
+  const ids=new Set<string>();
+  const find=(id:string)=>{const unit=config.units.find(u=>u.id===id);if(!unit)throw Error('Selling unit is no longer available.');return unit;};
+  const current=existing.map(line=>{if(!Number.isSafeInteger(line.quantity)||line.quantity<1)throw Error('Invalid draft quantity.');return {quantity:line.quantity,baseUnits:find(line.unitId).baseUnits};});
+  const available=deductSharedStock(stock,current);
+  const lines=selected.flatMap(entry=>{
+    const unit=find(entry.unitId);
+    if(ids.has(entry.unitId))throw Error('Duplicate selling unit.');
+    ids.add(entry.unitId);
+    const quantity=entry.quantity.trim()===''?0:Number(entry.quantity);
+    if(!Number.isSafeInteger(quantity)||quantity<0)throw Error('Enter whole non-negative quantities.');
+    if(quantity===0)return [];
+    const custom=entry.rate.trim()!=='';
+    const rate=custom?Number(entry.rate):unit.sellingPrice;
+    if(custom&&(!canOverride||!Number.isFinite(rate)||rate<=0||rate>1_000_000_000||Math.round(rate*100)/100!==rate))throw Error('Enter an authorized valid invoice rate.');
+    const amount=Math.round(rate*quantity*100)/100;
+    if(!Number.isSafeInteger(Math.round(amount*100)))throw Error('Invoice amount exceeds supported range.');
+    return [{unit,quantity,rate,custom,amount}];
+  });
+  if(!lines.length)throw Error('Enter at least one quantity.');
+  const remaining=deductSharedStock(available,lines.map(line=>({quantity:line.quantity,baseUnits:line.unit.baseUnits})));
+  const total=Math.round(lines.reduce((sum,line)=>sum+line.amount,0)*100)/100;
+  if(!Number.isSafeInteger(Math.round(total*100)))throw Error('Invoice amount exceeds supported range.');
+  return {lines,available,remaining,required:available-remaining,total};
+}
