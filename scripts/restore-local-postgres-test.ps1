@@ -5,7 +5,9 @@ param(
   [string]$Container = 'hardware-pos-postgres',
   [string]$DbUser = 'postgres',
   [string]$TargetDatabase = '',
-  [string]$Confirmation = ''
+  [string]$Confirmation = '',
+  [string]$ExpectedSystemIdentifier,
+  [string]$ExpectedDatabaseOid
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -24,6 +26,19 @@ if ($activeDb -ceq 'hardware_pos_ars' -and $url.Port -eq 5433 -and $url.UserInfo
   if (-not $PSBoundParameters.ContainsKey('DbUser')) { $DbUser='ars' }
 }
 if ($activeDb -notmatch '^[a-zA-Z][a-zA-Z0-9_]*$') { throw 'Unsafe active database name.' }
+$clusterBound=$PSBoundParameters.ContainsKey('ExpectedSystemIdentifier') -or $PSBoundParameters.ContainsKey('ExpectedDatabaseOid')
+if ($clusterBound) {
+  if ($activeDb -cne 'hardware_pos_ars' -or $Container -cne 'ars-windows-pilot-postgres' -or $DbUser -cne 'ars' -or -not $ExpectedSystemIdentifier -or -not $ExpectedDatabaseOid) {throw 'Complete installed restore identity required.'}
+  . (Join-Path $PSScriptRoot 'windows-docker-cluster-identity.ps1')
+  $originalCluster=Confirm-ArsProtectedDockerCluster $activeDb $ExpectedSystemIdentifier $ExpectedDatabaseOid
+  $Container=$originalCluster.containerId
+}
+function Assert-RestoreCluster {
+  if ($clusterBound) {
+    $current=Confirm-ArsProtectedDockerCluster $activeDb $ExpectedSystemIdentifier $ExpectedDatabaseOid
+    if ($current.containerId -cne $originalCluster.containerId) {throw 'Installed restore container changed.'}
+  }
+}
 if (-not (Test-Path -LiteralPath $BackupFile -PathType Leaf)) { throw 'Backup archive not found.' }
 $file = Get-Item -LiteralPath $BackupFile
 if ($file.Extension -ne '.dump' -or $file.Length -lt 1024) { throw 'A valid .dump PostgreSQL archive is required.' }
@@ -40,8 +55,10 @@ if ($TargetDatabase -eq 'postgres' -or $TargetDatabase -eq 'template1' -or $Targ
 $confirm = if ($Confirmation) { $Confirmation } else { Read-Host "Restore into a NEW database '$TargetDatabase' (active database '$activeDb' will not be touched)? Type RESTORE TEST" }
 if ($confirm -cne 'RESTORE TEST') { throw 'Restore cancelled.' }
 
-docker info *> $null
-if ($LASTEXITCODE -ne 0) { throw 'Docker unavailable.' }
+$savedPreference=$ErrorActionPreference
+try {$ErrorActionPreference='Continue';docker info 2>$null | Out-Null;$dockerExit=$LASTEXITCODE}
+finally {$ErrorActionPreference=$savedPreference}
+if ($dockerExit -ne 0) { throw 'Docker unavailable.' }
 docker inspect $Container *> $null
 if ($LASTEXITCODE -ne 0) { throw 'Database container not found.' }
 # Guard against accidentally pointing Docker exec at a different database
@@ -63,9 +80,11 @@ try {
   if ($LASTEXITCODE -ne 0 -or (($remoteHash -split '\s+')[0] -ne $expected)) { throw 'Checksum failed inside Docker.' }
   docker exec $Container pg_restore --list $remote *> $null
   if ($LASTEXITCODE -ne 0) { throw 'Archive failed PostgreSQL integrity validation.' }
+  Assert-RestoreCluster
   docker exec $Container createdb -U $DbUser $TargetDatabase
   if ($LASTEXITCODE -ne 0) { throw 'Creating isolated restore database failed.' }
   $created = $true
+  Assert-RestoreCluster
   docker exec $Container pg_restore -U $DbUser --no-owner --no-acl --single-transaction --exit-on-error -d $TargetDatabase $remote
   if ($LASTEXITCODE -ne 0) { throw 'Restore failed. The isolated test database is retained for inspection.' }
   $tables = docker exec $Container psql -U $DbUser -d $TargetDatabase -tA -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public';"
@@ -80,7 +99,9 @@ try {
     [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $assetDir)
     Write-Host "Recovered upload files for inspection: $assetDir"
   }
+  Assert-RestoreCluster
   Write-Host "Verified isolated restore: $TargetDatabase" -ForegroundColor Green
+  Write-Output "ARS_RESTORE_TARGET=$TargetDatabase"
   Write-Host "Public tables verified: $(($tables | Out-String).Trim())"
   Write-Host "Active business database remains: $activeDb"
   Write-Warning 'This is a test restore. To recover a damaged business database, obtain specialist approval and prepare a separate documented cutover. Do not change DATABASE_URL automatically.'

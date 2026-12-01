@@ -47,3 +47,19 @@ test('backup navigation preserves confirmation and warnings across views',()=>{
  assert.match(ui,/This does not replace the working database/);
  assert.match(ui,/if \(busy \|\| cloudBusy \|\| inspectionBusy \|\| action \|\| !local\?\.enabled \|\| local.running\) return/);
 });
+
+test('installed recovery test verifies bound Docker cluster and reports structural issues without operational approval',()=>{
+ const restore=readFileSync(new URL('../scripts/restore-local-postgres-test.ps1',import.meta.url),'utf8');
+ assert.match(restore,/Confirm-ArsProtectedDockerCluster/);
+ assert.match(restore,/Assert-RestoreCluster\s+docker exec \$Container createdb/);
+ assert.match(restore,/Assert-RestoreCluster\s+docker exec \$Container pg_restore/);
+ assert.match(restore,/ARS_RESTORE_TARGET=/);
+ assert.match(server,/-ExpectedSystemIdentifier',restoreIdentity.system_identifier,'-ExpectedDatabaseOid',restoreIdentity.database_oid/);
+ assert.match(server,/observed.system_identifier!==restoreIdentity.system_identifier/);
+ assert.match(server,/operationalRecoveryAuthorized:false/);
+ assert.match(ui,/Shared-stock integrity/);
+ assert.match(ui,/Database-only archive/);
+ assert.match(ui,/operational recovery not authorized/);
+ assert.match(ui,/confirmation.ask/);
+ assert.doesNotMatch(ui,/window.confirm\(/);
+});

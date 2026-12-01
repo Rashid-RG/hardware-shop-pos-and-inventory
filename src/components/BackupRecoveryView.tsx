@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { ConfirmationDialog,useConfirmationDialog } from './ConfirmationDialog';
 import { Copy, DatabaseBackup, ShieldCheck, Cloud, HardDrive, RefreshCw, History, Settings, Search } from 'lucide-react';
 
 const backupScript = 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts/backup-local-postgres.ps1';
@@ -25,6 +26,7 @@ function Command({ command }: { command: string }) {
 }
 
 export default function BackupRecoveryView({ authToken }: { authToken: string }) {
+  const confirmation=useConfirmationDialog();
   const [dailyLocal,setDailyLocal]=useState<{enabled:boolean;phase:string;day:string;verifiedAt?:string;archive?:string}|null>(null);
   React.useEffect(()=>{const controller=new AbortController();const load=()=>fetch('/api/backup/daily-local-status',{headers:{Authorization:'Bearer '+authToken},cache:'no-store',signal:controller.signal}).then(async r=>{if(r.ok&&!controller.signal.aborted)setDailyLocal(await r.json());}).catch(()=>{});void load();const timer=window.setInterval(load,15000);return()=>{controller.abort();window.clearInterval(timer);};},[authToken]);
   const [local, setLocal] = useState<{enabled: boolean; running: boolean; platform: string; mode?:string|null; scheduleAvailable?:boolean} | null>(null);
@@ -36,7 +38,7 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
   const [cloudBusy,setCloudBusy] = useState(false);
   const [recoveryArchive,setRecoveryArchive] = useState('');
   const [recoveryConfirmation,setRecoveryConfirmation] = useState('');
-  const [recoveryResult,setRecoveryResult] = useState<{target:string;counts:{products:string;customers:string;sales:string}}|null>(null);
+  const [recoveryResult,setRecoveryResult] = useState<{target:string;counts:{products:string;customers:string;sales:string};packaging?:{status:string;invalidConfigurations?:number;invalidSaleSnapshots?:string;invalidPurchaseSnapshots?:string};includesUploads?:boolean;verifiedAt?:string}|null>(null);
   const [recoveryError,setRecoveryError] = useState('');
   async function recoverTest() {
     if (recoveryConfirmation !== 'RESTORE TEST' || !recoveryArchive || action) return;
@@ -58,7 +60,8 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
   }
   React.useEffect(()=>{void checkCloud();},[authToken,local?.enabled]);
   async function cloudAction(schedule:boolean,disable=false) {
-    if (schedule && !window.confirm(disable?'Disable automatic cloud backup? Local backups remain enabled.':'Enable encrypted daily backup at 8 PM Sri Lanka time while the POS server is running?')) return;
+    if (cloudBusy||busy||action||inspectionBusy||!local?.enabled||local.running) return;
+    if (schedule && !await confirmation.ask({title:disable?'Disable daily cloud backup':'Enable encrypted daily backup',message:disable?'Local backups remain enabled. Existing cloud copies are retained.':'Enable encrypted backup at 8 PM Sri Lanka time while the POS server is running?',confirmLabel:disable?'Disable schedule':'Enable schedule'})) return;
     setCloudBusy(true); setCloudMessage('');
     try {
       const response = await fetch('/api/backup/'+(schedule?'cloud-schedule':'cloud-run'),{method:'POST',headers:{Authorization:'Bearer '+authToken,'Content-Type':'application/json'},body:JSON.stringify(schedule?{confirmation:disable?'DISABLE DAILY BACKUP':'ENABLE DAILY BACKUP'}:{})});
@@ -230,6 +233,7 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
   const path = '"backups/' + archive + '"';
   const card = 'min-w-0 space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm';
   return <div className="space-y-3 text-sm text-slate-700">
+    {confirmation.request&&<ConfirmationDialog request={confirmation.request} onDecision={confirmation.settle}/>}
     {workspace!=='backup'&&workspace!=='advanced'&&!local?.enabled&&<p className="rounded border bg-white p-3 text-xs">Managed local backup is not available. Check the backup setup before using history or recovery.</p>}
     <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
       <nav aria-label="Backup workspaces" className="flex gap-1 overflow-x-auto p-2">
@@ -295,7 +299,7 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
       <button type="button" disabled={!recoveryArchive||recoveryConfirmation!=='RESTORE TEST'||!!action||busy||cloudBusy||local.running} onClick={recoverTest} className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white disabled:opacity-40">3. Run isolated recovery test</button>
       {action&&action===recoveryArchive&&<p role="status" className="text-xs">Backup operation in progress. Do not start another restore.</p>}
       {recoveryError&&<p role="alert" className="text-xs text-rose-700">{recoveryError}</p>}
-      {recoveryResult&&<div role="status" className="rounded-lg bg-emerald-50 p-3 text-xs text-emerald-900"><strong>Isolated recovery completed</strong><p className="break-all">{recoveryResult.target}</p><p>Products: {recoveryResult.counts.products} · Customers: {recoveryResult.counts.customers} · Sales: {recoveryResult.counts.sales}</p><p>Compare these counts with the original records and inspect recovered uploads before approving any recovery.</p></div>}
+      {recoveryResult&&<div role="status" className={'rounded-lg p-3 text-xs space-y-2 '+(recoveryResult.packaging?.status==='structural-check-passed'?'bg-emerald-50 text-emerald-900':'bg-amber-50 text-amber-900')}><strong>Isolated database restored — operational recovery not authorized</strong><p className="break-all">{recoveryResult.target}</p><p>Products: {recoveryResult.counts.products} · Customers: {recoveryResult.counts.customers} · Sales: {recoveryResult.counts.sales}</p><p>Shared-stock integrity: {recoveryResult.packaging?.status==='structural-check-passed'?'Structural checks passed':recoveryResult.packaging?.status==='invalid'?'Invalid configurations or historical selling-unit snapshots detected':'Not fully verified'}</p>{recoveryResult.packaging?.status==='invalid'&&<p role="alert">Do not use this backup for operational recovery until the reported integrity issues have been reviewed.</p>}<p>Uploads: {recoveryResult.includesUploads?'Included in the selected backup; inspect recovered files separately.':'Database-only archive; no uploaded-file coverage confirmed.'}</p><p>Compare restored counts, inventory value and accounting balances with the original records. This is not a production restore.</p></div>}
     </section>}
     <section hidden={workspace!=='advanced'} className="rounded-xl border border-slate-200 bg-white p-3"><h3 className="text-sm font-bold text-slate-800">Advanced setup, verification and recovery tools</h3>
     <div className="mt-4 space-y-4">

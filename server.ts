@@ -4147,10 +4147,12 @@ app.post('/api/backup/recovery-test', requireRole(['Super Admin']), async (req, 
     const name = String(req.body?.archive || '');
     await verifyManagedBackup(name);
     const archive = path.join(backupRoot, name);
+    const restoreIdentity=manualBackupMode()==='windows-installed'?await activeBackupIdentity():null;
     const stdout = process.platform === 'win32'
-      ? await runBackupTool('powershell.exe', ['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',path.resolve('scripts/restore-local-postgres-test.ps1'),'-BackupFile',archive,'-Confirmation','RESTORE TEST',...(manualBackupMode()==='windows-installed'?['-Container','ars-windows-pilot-postgres','-DbUser','ars']:[])])
+      ? await runBackupTool('powershell.exe', ['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',path.resolve('scripts/restore-local-postgres-test.ps1'),'-BackupFile',archive,'-Confirmation','RESTORE TEST',...(restoreIdentity?['-Container','ars-windows-pilot-postgres','-DbUser','ars','-ExpectedSystemIdentifier',restoreIdentity.system_identifier,'-ExpectedDatabaseOid',restoreIdentity.database_oid]:[])])
       : await runBackupTool('python3', [path.resolve('scripts/mint/backup.py'),'--restore',archive,'--confirmation','RESTORE TEST']);
-    const target = stdout.match(/ars_restore_test_[a-zA-Z0-9_]+/)?.[0];
+    const targets=process.platform==='win32'?Array.from(stdout.matchAll(/^ARS_RESTORE_TARGET=(ars_restore_test_[a-zA-Z0-9_]+)\r?$/gm),m=>m[1]):[];
+    const target = process.platform==='win32'?(targets.length===1?targets[0]:undefined):stdout.match(/ars_restore_test_[a-zA-Z0-9_]+/)?.[0];
     if (!target) throw new Error('Recovery database not reported');
     // Return counts from the isolated database, never the original application's credentials or configuration.
     const url = new URL(process.env.DATABASE_URL!);
@@ -4158,6 +4160,10 @@ app.post('/api/backup/recovery-test', requireRole(['Super Admin']), async (req, 
     url.pathname = '/' + target;
     const testPool = new Pool({connectionString:url.toString(), max:1, connectionTimeoutMillis:5000});
     try {
+      if(restoreIdentity){
+        const observed=(await testPool.query("SELECT current_database() AS database,system_identifier::text AS system_identifier FROM pg_catalog.pg_control_system()")).rows[0];
+        if(observed?.database!==target||observed.system_identifier!==restoreIdentity.system_identifier)throw Error('Isolated restore identity mismatch.');
+      }
       const counts = await testPool.query('SELECT (SELECT count(*)::text FROM public.products) AS products, (SELECT count(*)::text FROM public.customers) AS customers, (SELECT count(*)::text FROM public.sales_transactions) AS sales');
       // Older archives remain recoverable, but must not be represented as packaging-verified.
       const schema=await testPool.query(`
@@ -4189,7 +4195,7 @@ app.post('/api/backup/recovery-test', requireRole(['Super Admin']), async (req, 
       }else{
         packaging={status:'schema-incomplete',schema:shape};
       }
-      res.json({success:true, target, counts:counts.rows[0], packaging, verifiedAt:new Date().toISOString()});
+      res.json({success:true, target, counts:counts.rows[0], packaging, includesUploads:name.endsWith('-with-uploads.dump'), verifiedAt:new Date().toISOString(),operationalRecoveryAuthorized:false});
     } finally { await testPool.end(); }
   } catch { res.status(500).json({error:'Recovery test did not complete. An isolated test database may remain; the operational database connection was not switched.'}); }
   finally { manualBackupRunning = false; }
