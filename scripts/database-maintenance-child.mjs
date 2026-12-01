@@ -3,9 +3,10 @@
 // Callers must not use this for destructive operations.
 import {spawn} from 'node:child_process';
 
-export async function runMaintenanceChild(session,command,args,{cwd,timeoutMs=120000,maxOutput=65536,inheritedFd}={}){
+export async function runMaintenanceChild(session,command,args,{cwd,timeoutMs=120000,maxOutput=65536,inheritedFd,inheritedFds}={}){
  if(typeof session?.assertActive!=='function'||!session.signal||typeof command!=='string'||!command||!Array.isArray(args)||args.some(a=>typeof a!=='string')||typeof cwd!=='string'||!cwd||!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>1200000||!Number.isSafeInteger(maxOutput)||maxOutput<1||maxOutput>1048576)throw Error('Invalid maintenance child request.');
  if(inheritedFd!==undefined&&(process.platform!=='linux'||!Number.isInteger(inheritedFd)||inheritedFd<3))throw Error('Invalid inherited maintenance descriptor.');
+ if(inheritedFds!==undefined&&(process.platform!=='linux'||inheritedFd!==undefined||!Array.isArray(inheritedFds)||inheritedFds.length!==2||new Set(inheritedFds).size!==2||inheritedFds.some(fd=>!Number.isSafeInteger(fd)||fd<3)))throw Error('Invalid inherited maintenance descriptors.');
  await session.assertActive();
  if(session.signal.aborted)throw Error('Maintenance interrupted.');
  const output=await new Promise((resolve,reject)=>{
@@ -13,6 +14,7 @@ export async function runMaintenanceChild(session,command,args,{cwd,timeoutMs=12
   const grouped=process.platform==='linux';
   const stdio=['ignore','pipe','pipe'];
   if(inheritedFd!==undefined)stdio.push(inheritedFd);
+  if(inheritedFds!==undefined)stdio.push(...inheritedFds);
   const child=spawn(command,args,{cwd,shell:false,windowsHide:true,detached:grouped,stdio});
   function signalChild(signal){
    if(grouped&&Number.isSafeInteger(child.pid)&&child.pid>1){

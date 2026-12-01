@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Test a pinned recovery archive in a separate PostgreSQL instance; never restore live data."""
 import argparse
+import contextlib
 import datetime
 import fcntl
 import hashlib
@@ -43,27 +44,52 @@ def copy_isolated_candidate(staged, destination, runtime):
         raise ValueError("Candidate changed during isolated copy.")
     return expected
 
-def test(folder, compatibility=False, repair=None):
+def test(folder, compatibility=False, repair=None, *, installed=None):
     if os.geteuid()==0:
         raise ValueError("Run as the installed desktop user.")
     folder=folder.resolve(strict=True)
-    if folder.parent!=RECOVERY.resolve(strict=True):
-        raise ValueError("Select a pinned update recovery folder.")
-    with (STATE/"update.lock").open("a") as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        metadata=json.loads((folder/"recovery.json").read_text())
+    if installed is not None:
+        from installed_update_mutex import verify_inherited_locks
+        from repair_test_build import assert_local_docker
+        if repair is not None or not compatibility or installed.get("schema")!=1 or installed.get("activationAllowed") is not False or not re.fullmatch(r"[a-f0-9]{32}",installed["id"]) or folder!=STATE/"installed-update-recovery"/installed["id"]/"final-backup":
+            raise ValueError("Exact pinned installed backup required.")
+        verify_inherited_locks(STATE,(3,4))
+        assert_local_docker()
+        archive_root=folder.parent
+        context_path=archive_root/"compatibility-request.json"
+        if context_path.resolve(strict=True)!=context_path or json.loads(context_path.read_text())!=installed:
+            raise ValueError("Installed compatibility request changed.")
+        record_path=folder/"final-backup.json"
+        if record_path.resolve(strict=True)!=record_path or sha(record_path)!=installed["backup"]:
+            raise ValueError("Final backup receipt differs.")
+        final=json.loads(record_path.read_text())
+        if final.get("id")!=installed["id"] or final.get("previous")!=installed["previous"]["digest"] or final.get("candidate")!=installed["candidate"]["digest"] or final.get("quiesced") is not True or final.get("activationAllowed") is not False:
+            raise ValueError("Installed backup identity mismatch.")
+        metadata={"archive":final["archive"],"version":installed["candidate"]["version"],"previousProject":installed["previous"]["project"]}
+        lock_context=contextlib.nullcontext()
+    else:
+        if folder.parent!=RECOVERY.resolve(strict=True):
+            raise ValueError("Select a pinned update recovery folder.")
+        lock_context=(STATE/"update.lock").open("a")
+    with lock_context as lock:
+        if installed is None:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            metadata=json.loads((folder/"recovery.json").read_text())
         name=metadata.get("archive","")
         if not isinstance(name,str) or not re.fullmatch(r"ars-mint-\d{8}T\d{6}Z-[0-9a-f]{32}-(?:v2-)?(with-uploads|database-only)\.dump",name):
             raise ValueError("Invalid pinned archive name.")
         dump=folder/name
-        project=(STATE/"project").resolve(strict=True)
-        if str(project)!=metadata.get("previousProject"):
+        project=Path(installed["previous"]["project"]) if installed is not None else (STATE/"project").resolve(strict=True)
+        if project.resolve(strict=True)!=project or str(project)!=metadata.get("previousProject"):
             raise ValueError("Active installation changed since backup.")
         run([str(STATE/"node"),str(project/"scripts/verify-backup.mjs"),str(dump)])
         checksum=sha(dump)
         # Invalidate any prior result before beginning another test.
-        receipt=folder/"restore-test.json" if repair is None else repair/"repair-restore-test.json"
-        if repair is None:
+        receipt=folder.parent/"compatibility-native.json" if installed is not None else folder/"restore-test.json" if repair is None else repair/"repair-restore-test.json"
+        if installed is not None:
+            if os.path.lexists(receipt) or checksum!=installed["archiveSha256"]:
+                raise ValueError("Existing rehearsal evidence or archive mismatch.")
+        elif repair is None:
             receipt.unlink(missing_ok=True)
         elif os.path.lexists(receipt) or os.path.lexists(repair/"tested-build"):
             raise ValueError("Existing repair result or build must be retained.")
@@ -136,6 +162,9 @@ def test(folder, compatibility=False, repair=None):
                     candidate_temp=tempfile.TemporaryDirectory(prefix="ars-isolated-candidate-")
                     isolated=Path(candidate_temp.name)/"build"
                     build_fingerprint=copy_isolated_candidate(staged,isolated,STATE/"runtime")
+                    if installed is not None:
+                        if staged!=Path(installed["candidate"]["project"]) or fingerprint(isolated,exclude_preparation_receipt=True)!=installed["candidate"]["digest"] or sha(isolated/"dist/server.cjs")!=installed["candidate"]["serverDigest"]:
+                            raise ValueError("Isolated candidate differs from bound release.")
                 else:
                     from repair_test_build import build_candidate
                     candidate_temp,isolated,build_fingerprint=build_candidate(repair)
@@ -264,6 +293,8 @@ def test(folder, compatibility=False, repair=None):
                             if fingerprint(source)!=fingerprint(old/part):
                                 raise ValueError("Previous executable changed during copy.")
                         previous_build=fingerprint(old)
+                        if installed is not None and sha(old/"dist/server.cjs")!=installed["previous"]["serverDigest"]:
+                            raise ValueError("Isolated previous executable differs.")
                         if repair is not None:
                             prior=json.loads((folder/"restore-test.json").read_text())
                             if prior.get("previousBuildFingerprint")!=previous_build or prior.get("archiveSha256")!=checksum or prior.get("backwardStartupPassed") is not True:
@@ -333,7 +364,18 @@ def test(folder, compatibility=False, repair=None):
                 "testedAt":datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 "restoredRowCounts":counts,"restoreTestPassed":True,
                 "buildFingerprint":build_fingerprint,"previousBuildFingerprint":previous_build,"backwardStartupPassed":backward_result,"backwardReadsPassed":backward_reads,"backwardWritesPassed":backward_writes,"authenticatedReadsPassed":authenticated_reads,"authenticatedWritesPassed":authenticated_writes,"migrationCompatibilityPassed":compatibility_result,"activationApproved":False}
-        if repair is None:
+        if installed is not None:
+            verify_inherited_locks(STATE,(3,4))
+            if json.loads(context_path.read_text())!=installed or sha(record_path)!=installed["backup"] or sha(dump)!=installed["archiveSha256"]:
+                raise ValueError("Final compatibility evidence changed.")
+            result.update({"schema":1,"kind":"installed-final-compatibility-native","id":installed["id"],"backup":installed["backup"],"previous":installed["previous"],"candidate":installed["candidate"],"activationAllowed":False})
+            with receipt.open("x") as stream:
+                json.dump(result,stream,sort_keys=True)
+                stream.flush()
+                os.fsync(stream.fileno())
+            from switch_journal import sync_dir
+            sync_dir(receipt.parent)
+        elif repair is None:
             temporary=folder/(".restore-"+uuid.uuid4().hex)
             temporary.write_text(json.dumps(result,indent=2)+"\n")
             temporary.replace(receipt)
@@ -351,8 +393,15 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder",type=Path)
     parser.add_argument("--compatibility",action="store_true")
+    parser.add_argument("--installed-final",action="store_true")
     args=parser.parse_args()
     try:
-        test(args.folder,args.compatibility)
+        installed=None
+        if args.installed_final:
+            context=args.folder.parent/"compatibility-request.json"
+            if context.is_symlink() or not context.is_file() or not 0<context.stat().st_size<=65536:
+                raise ValueError("Invalid installed compatibility request.")
+            installed=json.loads(context.read_text())
+        test(args.folder,args.compatibility,installed=installed)
     except (OSError,ValueError,RuntimeError,subprocess.SubprocessError,zipfile.BadZipFile) as error:
         sys.exit("Restore test failed: "+str(error))

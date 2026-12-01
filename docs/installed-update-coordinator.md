@@ -91,3 +91,7 @@ Both native lifecycle hosts now expose read-only installed Docker database ident
 ## Installed release host
 
 Native review now binds exact release descriptors to publisher-authenticated source, the locally prepared build fingerprint and independent executable SHA-256. Mint staging writes a flushed build receipt before publishing the staged directory; older staged builds without a receipt must be staged again. Windows reviews all signed source files in the prepared tree and rejects unexpected source files or reparse points. The original installer is accepted as the previous release only if its retained installation identity still matches, not described as publisher-signed. These checks do not constitute a publisher signature on generated build output. Exact final-backup compatibility rehearsal and orchestration entry wiring remain required; no activation is enabled by this commit.
+
+## Mint final backup compatibility worker
+
+The isolated Mint restore worker has a separate installed-final mode. It verifies both inherited native locks, the pinned final-backup receipt and exact candidate executable, performs the existing disconnected forward and backward rehearsal, and retains an exclusive native result outside the pinned backup directory. Legacy rehearsal paths are retained. The shared compatibility host and Windows equivalent remain necessary before activation.
