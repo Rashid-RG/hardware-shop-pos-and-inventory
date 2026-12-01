@@ -62,6 +62,10 @@ function Get-ArsMaintenanceSummary {
 }
 try {
  while (Show-ArsSetupPage 'Maintenance Center' (Get-ArsMaintenanceSummary) 'Maintenance tools') {
+  if ([Windows.Forms.MessageBox]::Show('Open the prepared software update installer?',$title,'YesNo','Question') -eq 'Yes') {
+   & (Join-Path $PSScriptRoot 'show-windows-installed-update.ps1')
+   continue
+  }
   $control=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor\desktop-control'
   if (@(Get-ChildItem -LiteralPath $control -Force -ErrorAction SilentlyContinue | Where-Object Name -eq 'repair-interrupted.json').Count) {
    try {

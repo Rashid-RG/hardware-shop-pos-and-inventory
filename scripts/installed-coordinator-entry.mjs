@@ -9,10 +9,13 @@ import {createWindowsNativeHost} from './windows-installed-native-host.mjs';
 import {createMintNativeHost} from './mint-installed-native-host.mjs';
 import {realpath} from 'node:fs/promises';
 import {fileURLToPath,pathToFileURL} from 'node:url';
+import {executeActivationCommand} from './installed-activation-command.mjs';
+import {installedActivationEnabled,installedActivationBlocker} from './installed-activation-policy.mjs';
 import pg from 'pg';
 import dotenv from 'dotenv';
 export async function runNativeCoordinator({candidateVersion,confirmation,reviewOnly=true,mintFds,windowsImages,onProgress=()=>{}}={}){
  if(!/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/.test(candidateVersion||'')||typeof reviewOnly!=='boolean'||typeof onProgress!=='function'||(!reviewOnly&&confirmation!=='INSTALL VERIFIED UPDATE'))throw Error('Explicit managed candidate and approval required.');
+ if(!reviewOnly&&!installedActivationEnabled)throw Error(installedActivationBlocker);
  const loc=installedStartupLocations(),toolProject=await realpath(fileURLToPath(new URL('../',import.meta.url)));
  const native=process.platform==='win32'?createWindowsNativeHost({loc,toolProject}):createMintNativeHost({loc,toolProject,fds:mintFds});
  return native.withMutex(async()=>{
@@ -53,11 +56,13 @@ export async function runNativeCoordinator({candidateVersion,confirmation,review
   }finally{if(old===undefined)delete process.env.ARS_RUNTIME_ROOT;else process.env.ARS_RUNTIME_ROOT=old;}
  });
 }
-// Public CLI is intentionally read-only.
+// Structured native desktop protocol, never exposed to the browser server.
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+ const emit=event=>process.stdout.write(JSON.stringify(event)+'\n');
  try{
-  if(process.argv.length!==4||process.argv[2]!=='--review')throw Error('Only installed coordinator review is enabled.');
-  const result=await runNativeCoordinator({candidateVersion:process.argv[3],reviewOnly:true,mintFds:process.platform==='linux'?[3,4]:undefined});
-  console.log(JSON.stringify(result));
- }catch{console.error('Installed coordinator review blocked. No activation authorized.');process.exitCode=1;}
+  await executeActivationCommand(process.argv.slice(2),{run:runNativeCoordinator,emit,mintFds:process.platform==='linux'?[3,4]:undefined});
+ }catch{
+  emit({schema:1,type:'error',message:'Update operation blocked or failed. Review retained evidence before restarting.'});
+  process.exitCode=1;
+ }
 }

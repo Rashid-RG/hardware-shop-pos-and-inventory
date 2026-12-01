@@ -65,6 +65,49 @@ def execute_command(project,command):
         notice("Preparation failed. Existing data was not deliberately removed.\nContact RS Nextward with local log: "+log.name,True)
     return result.returncode==0
 
+def installed_activation(project):
+    """Native progress remains visible when the browser POS is unavailable."""
+    wrapper=project/"scripts/mint/review-installed-coordinator.py"
+    command=["/usr/bin/python3","-E","-s","-B",str(wrapper)]
+    try:
+        capability=subprocess.run(command+["--capabilities"],cwd=project,capture_output=True,text=True,timeout=30,check=True)
+        data=json.loads(capability.stdout)
+        enabled=data.get("schema")==1 and data.get("type")=="capabilities" and data.get("installationEnabled") is True
+    except (OSError,ValueError,subprocess.SubprocessError):
+        notice("Installed coordinator unavailable. No update started.",True)
+        return
+    if not enabled:
+        notice("Live installation remains locked pending installed acceptance. You may continue preparing signed releases.")
+        return
+    version=select_version()
+    if not version or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",version):return
+    if dialog("--question","--no-markup","--text="+("Install verified version "+version+"? Finish all current invoices first. Billing will temporarily stop for the final protected backup, isolated compatibility tests and restart. Do not shut down this computer.")).returncode!=0:return
+    progress=subprocess.Popen(["zenity","--progress","--pulsate","--no-cancel","--auto-close","--title="+TITLE,"--text=Checking update prerequisites. Do not shut down."],stdin=subprocess.PIPE,text=True)
+    result=None
+    try:
+        with subprocess.Popen(command+["--install",version,"--confirmation","INSTALL VERIFIED UPDATE"],cwd=project,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True) as worker:
+            for line in worker.stdout:
+                try:event=json.loads(line)
+                except ValueError:continue
+                if event.get("schema")!=1:continue
+                if event.get("type")=="progress" and isinstance(event.get("label"),str) and len(event["label"])<200:
+                    try:
+                        progress.stdin.write("# "+event["label"].replace("\n"," ").replace("\r"," ")+"\n")
+                        progress.stdin.flush()
+                    except (BrokenPipeError,OSError):pass
+                elif event.get("type")=="result":result=event
+            code=worker.wait()
+    finally:
+        if progress.stdin:
+            try:progress.stdin.close()
+            except OSError:pass
+        if progress.poll() is None:progress.terminate()
+        progress.wait()
+    if code==0 and result and result.get("mode")=="install" and result.get("operationalReady") is True and result.get("status") in ("completed","rolled-back"):
+        notice(("Update installed: " if result["status"]=="completed" else "Previous version recovered: ")+str(result["version"])+"\nBilling readiness verified.")
+    else:
+        notice("Update did not report verified operational readiness. Check maintenance and recovery evidence before starting the POS.",True)
+
 def check_signed_feed(project):
     feed_file=STATE/"release-feed-url.txt"
     trust=STATE/"release-signing-public.pem"
@@ -561,7 +604,7 @@ def main():
                     offline_release_center(project)
                 return
             choice=dialog("--list","--no-markup","--text="+status(project),"--column=Action","--width=640","--height=420",
-                          "Check for signed updates","Prepare signed release","Prepare online recovery backup","Test isolated database restoration","Test software compatibility","View activation readiness","Activation Review Center","Offline Release Center","Runtime Migration Center","Stop POS and prepare protected backup","Cancel maintenance and resume POS","Rehearse disaster recovery","Google Drive backup setup","Download encrypted Drive backup","View cloud backup status","View backup history","View recovery reports","Open Recovery Center","Register healthy database identity","Open local recovery archive folder","Close")
+                          "Check for signed updates","Prepare signed release","Install prepared update","Prepare online recovery backup","Test isolated database restoration","Test software compatibility","View activation readiness","Activation Review Center","Offline Release Center","Runtime Migration Center","Stop POS and prepare protected backup","Cancel maintenance and resume POS","Rehearse disaster recovery","Google Drive backup setup","Download encrypted Drive backup","View cloud backup status","View backup history","View recovery reports","Open Recovery Center","Register healthy database identity","Open local recovery archive folder","Close")
             if choice.returncode!=0 or choice.stdout.strip()=="Close": return
             action=choice.stdout.strip()
             if action=="Check for signed updates":
@@ -577,6 +620,8 @@ def main():
                     files.append(selected)
                 if len(files)==3 and dialog("--question","--no-markup","--text=Verify and prepare this release? Internet may be required. The running POS will not be replaced.").returncode==0:
                     execute(project,"stage-update.py",*files)
+            elif action=="Install prepared update":
+                installed_activation(project)
             elif action=="Prepare online recovery backup":
                 version=select_version()
                 if version and dialog("--question","--no-markup","--text=Create a verified recovery backup without stopping the POS? This is not approval to install an update.").returncode==0:
