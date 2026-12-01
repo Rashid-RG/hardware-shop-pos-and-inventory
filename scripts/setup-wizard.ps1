@@ -206,20 +206,10 @@ try {
  Set-ArsProgress 0 'Checking and preparing system prerequisites...'
  $prerequisitesReady=Install-ArsMissingPrerequisites
  if (-not $prerequisitesReady) { return }
- # Cloud backup is optional and must never prevent an offline installation.
- if (-not (Get-Command rclone.exe -CommandType Application -ErrorAction SilentlyContinue)) {
-  if (-not $offlineEdition -and (Get-Command winget.exe -CommandType Application -ErrorAction SilentlyContinue)) {
-   if ([System.Windows.Forms.MessageBox]::Show('Install rclone for optional encrypted Google Drive backup? This downloads the official package through Windows Package Manager. Google authorization and encryption setup are separate. Local billing and backups do not require it.',$title,'YesNo','Question') -eq 'Yes') {
-    try {
-     Set-ArsProgress 0 'Installing optional Google Drive backup utility...'
-     $winget=(Get-Command winget.exe -CommandType Application -ErrorAction Stop).Source
-     & $winget install --id Rclone.Rclone --exact --source winget
-     if ($LASTEXITCODE -ne 0) {throw 'rclone installation did not complete.'}
-     [void][System.Windows.Forms.MessageBox]::Show('Google Drive utility installation completed. Reopen the desktop application after setup so its PATH is refreshed. Connect your Google account from the backup setup instructions.',$title,'OK','Information')
-    } catch { [void][System.Windows.Forms.MessageBox]::Show('Optional rclone installation could not be confirmed. Local installation can continue; cloud backup can be configured later.',$title,'OK','Warning') }
-   }
-  }
- }
+ # Both native Windows installer editions carry the same release-verified tool.
+ Set-ArsProgress 0 'Checking bundled encrypted backup utility...'
+ . (Join-Path $PSScriptRoot 'windows-rclone-runtime.ps1')
+ [void](Get-ArsBundledRclone $root)
  . (Join-Path $PSScriptRoot 'windows-desktop-window.ps1')
  if (-not (Test-ArsDesktopRuntime $root)) {
   . (Join-Path $PSScriptRoot 'windows-offline-webview.ps1')
@@ -253,6 +243,7 @@ try {
  Assert-Fresh
  Set-ArsProgress 0 'Copying verified installation files...'
  Copy-ArsPilotRelease $root $destination
+ [void](Get-ArsBundledRclone $destination)
  $root=$destination
  Set-Location -LiteralPath $root
  Set-ArsProgress 0 'Verifying Docker connection after file copying...'

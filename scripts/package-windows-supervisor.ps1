@@ -36,6 +36,8 @@ try {
  [IO.File]::WriteAllText($checksum,$expected)
  . (Join-Path $PSScriptRoot 'windows-offline-node.ps1')
  [void](Get-ArsOfflineNodeInstaller $temp)
+ . (Join-Path $PSScriptRoot 'windows-bundle-rclone.ps1')
+ Add-ArsRclonePayload $runtime
  if ($InternalDockerPayload) {
   . (Join-Path $PSScriptRoot 'windows-offline-docker.ps1')
   [void](Get-ArsOfflineDockerInstaller $InternalDockerPayload)
@@ -77,7 +79,7 @@ try {
    $records | Add-Member -NotePropertyName $hostRelative -NotePropertyValue ([ordered]@{sha256=$hostHash;mode=420})
    [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$hostSource,($prefix+$hostRelative))
   }
-  $runtimeFiles=@('node-windows-x64.msi','node-windows-x64.sha256')
+  $runtimeFiles=@('node-windows-x64.msi','node-windows-x64.sha256','rclone-windows-x64/rclone.exe','rclone-windows-x64/COPYING','rclone-windows-x64/README.txt')
   if ($InternalDockerPayload) {
    if (-not $archive.GetEntry($prefix+'installer-runtime/offline-npm/offline-bundle.sig') -or -not $archive.GetEntry($prefix+'installer-runtime/offline-postgres/offline-bundle.sig')) {throw 'Internal offline archive must include both signed dependency bundles.'}
    $runtimeFiles+=@('docker-desktop-windows-x64.exe','docker-desktop-windows-x64.sha256','webview2-standalone-windows-x64.exe','webview2-standalone-windows-x64.sha256')

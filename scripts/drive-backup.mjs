@@ -6,6 +6,7 @@ import { tmpdir, homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { verifyBackup } from './verify-backup.mjs';
+import {resolveBackupRclone} from './backup-rclone.mjs';
 import { withDriveBackupLock } from './drive-backup-lock.mjs';
 import { inspectDriveBackupHealth } from './drive-backup-health.mjs';
 import { inspectInterruptedDriveBackup } from './drive-backup-recovery.mjs';
@@ -130,7 +131,8 @@ async function runDailyBackup(directory,existingArchive) {
     state.phase = 'upload';
     await writeHistory(state);
     await writeStatus(state);
-    await uploadSet(archive, async args => (await exec('rclone', args, { cwd: root })).stdout);
+    const rclone=await resolveBackupRclone(root);
+    await uploadSet(archive, async args => (await exec(rclone, args, { cwd: root,windowsHide:true })).stdout);
     state.phase = 'verified';
     state.verifiedAt = new Date().toISOString();
     state.finishedAt = state.verifiedAt;

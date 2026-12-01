@@ -4,7 +4,9 @@ $ErrorActionPreference = 'Stop'
 if ($null -ne [Environment]::GetEnvironmentVariable('ARS_RUNTIME_ROOT','Process')) { throw 'External runtime scheduling is disabled until a stable desktop launcher is configured.' }
 $root = Split-Path -Parent $PSScriptRoot
 $node = (Get-Command node.exe -CommandType Application).Source
-Get-Command rclone.exe -CommandType Application | Out-Null
+. (Join-Path $PSScriptRoot 'windows-rclone-runtime.ps1')
+if (Test-Path -LiteralPath (Join-Path $root 'installer-runtime/rclone-windows-x64')) { [void](Get-ArsBundledRclone $root) }
+else { Get-Command rclone.exe -CommandType Application -ErrorAction Stop | Out-Null }
 $name = 'ARS Hardware - Daily Drive Backup'
 $action = New-ScheduledTaskAction -Execute $node -Argument ('"' + (Join-Path $PSScriptRoot 'drive-backup.mjs') + '"') -WorkingDirectory $root
 $trigger = New-ScheduledTaskTrigger -Daily -At ([datetime]::Today.Add([timespan]::Parse($At)))

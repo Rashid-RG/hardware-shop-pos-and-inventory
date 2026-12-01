@@ -10,6 +10,7 @@ import {assignCollection,collectionAssignments} from './backend/collectionAssign
 import {readOverdueCreditPolicy,setOverdueCreditPolicy} from './backend/receivableAging';
 import { homedir } from 'node:os';
 import {createDesktopDownload} from './scripts/desktop-update-download.mjs';
+import {resolveBackupRclone} from './scripts/backup-rclone.mjs';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
 import buildPackage from './package.json';
 import { installTransactionFence } from './backend/transactionFence';
@@ -4076,7 +4077,7 @@ app.get('/api/backup/cloud-readiness', requireRole(['Super Admin']), async (_req
   res.set('Cache-Control', 'no-store');
   if (!manualBackupAvailable()) return res.json({ ready: false, installed: null, configured: false, checked:false, scheduleAvailable:false });
   try {
-    const types = await runBackupTool('rclone', ['listremotes', '--long']);
+    const types = await runBackupTool(await resolveBackupRclone(process.cwd()), ['listremotes', '--long']);
     const configured = /^ars-drive:\s+drive\s*$/m.test(types) && /^ars-encrypted:\s+crypt\s*$/m.test(types);
     res.json({ installed: true, configured, ready: configured, checked:true, scheduleAvailable:backupScheduleAvailable(),scheduled:installedBackupMode()?await readInstalledCloudSchedule():null });
   } catch { res.json({ installed: false, configured: false, ready: false, checked:true, scheduleAvailable:backupScheduleAvailable() }); }
@@ -4107,7 +4108,7 @@ app.post('/api/backup/cloud-schedule', requireRole(['Super Admin']), async (req,
   if (manualBackupRunning) return res.status(409).json({ error: 'Another backup operation is running.' });
   manualBackupRunning = true;
   try {
-    const types = await runBackupTool('rclone', ['listremotes', '--long']);
+    const types = await runBackupTool(await resolveBackupRclone(process.cwd()), ['listremotes', '--long']);
     if (!/^ars-drive:\s+drive\s*$/m.test(types) || !/^ars-encrypted:\s+crypt\s*$/m.test(types)) throw new Error('Configure remotes');
     if(installedBackupMode()){
       if(!databaseWriteHealthy)throw Error('Database recovery required.');
