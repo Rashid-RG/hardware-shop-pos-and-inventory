@@ -2074,6 +2074,23 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
  * 6) Mark status as Refunded.
  * 7) Write ActivityLogs.
  */
+/** Non-posting preflight; locks are released before the operator acts. Final posting revalidates. */
+export async function previewMixedInvoiceRefund(txId:string,shopId:string,actor:string){
+ const client=await pool.connect();
+ try{
+  await client.query('BEGIN');
+  const invoice=(await client.query('SELECT * FROM sales_transactions WHERE shop_id=$1 AND id=$2 FOR UPDATE',[shopId,txId])).rows[0];
+  if(!invoice||invoice.status!=='Completed'||invoice.payment_method!=='Credit Account')throw Error('Completed mixed invoice required.');
+  await assertNoPriorPartialSalesReturn(client,shopId,txId);
+  const customer=(await client.query('SELECT id FROM customers WHERE shop_id=$1 AND id=$2 FOR UPDATE',[shopId,invoice.customer_id])).rows[0];
+  if(!customer)throw Error('Customer account requires reconciliation.');
+  const plan=await refundOriginalMixedCollections(client,{shopId,invoice,actor,reason:'Refund preview',confirmed:false,previewOnly:true});
+  if(!plan)throw Error('Original mixed checkout payment required.');
+  await client.query('ROLLBACK');
+  return {invoiceId:txId,invoiceNumber:invoice.invoice_number,total:Number(invoice.total),refundAmount:plan.receivedCents/100,debtToCancel:plan.outstandingCents/100,destinations:plan.destinations};
+ }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
+}
+
 export const refundTransaction = async (txId: string, shopId: string, reason: string, cashierName: string, cashierRole: string, refundFundsConfirmed = false) => {
   const client = await pool.connect();
   try {

@@ -1462,6 +1462,7 @@ export default function App() {
                   collectionShopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'}
                   onAddCreditPayment={handleAddCreditPayment}
                   onFetchPaymentReceipt={fetchPaymentReceipt}
+                  onRefreshAfterRefund={handleRefreshDb}
                 />
               )}
 

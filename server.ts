@@ -70,7 +70,7 @@ import { initPositionRegisters, listPositionRegisters, recordPositionBalance, po
 import { listImportExpenseReview, linkImportExpense } from './backend/importExpenseReconciliation';
 import { initFinancialAccounts, listFinancialAccounts, createFinancialAccount, registerFinancialOpeningBalance, recordFinancialTransfer, registerCustomerCheque, listCustomerCheques, transitionCustomerCheque, registerSupplierCheque, listSupplierCheques, transitionSupplierCheque, recordFinancialReconciliation, listFinancialReconciliations, listFinancialMovements, recordPaidExpense, assignRepresentativeAccount, listRepresentativeAccounts, linkRepresentativeLogin, resolveRepresentativeFinancialIdentity, requestCashHandover, decideCashHandover, financialCashFlow, financialProfitReport, correctHistoricalInvoiceCost, type FinancialAccountKind } from './backend/financialAccounts';
 import { initArsProfitLedger, recordArsProfitAllocation, recordArsOwnershipAgreement } from './backend/partnerProfit';
-import { checkoutTransaction, refundTransaction, createPurchaseOrder, allocateTradeDocumentNumber, receivePurchaseOrder, updatePurchaseOrderStatus, updateCustomerCreditLimit, updateCustomerContact, addCustomerCreditPayment, insertSupplierPayment, insertSupplier, insertCustomer, createProductWithIntake, updateProductWithAudit, archiveProduct } from './backend/db';
+import { checkoutTransaction, refundTransaction, previewMixedInvoiceRefund, createPurchaseOrder, allocateTradeDocumentNumber, receivePurchaseOrder, updatePurchaseOrderStatus, updateCustomerCreditLimit, updateCustomerContact, addCustomerCreditPayment, insertSupplierPayment, insertSupplier, insertCustomer, createProductWithIntake, updateProductWithAudit, archiveProduct } from './backend/db';
 import { invoiceTotals, roundMoney } from './src/utils/invoiceTotals';
 import express from 'express';
 import path from 'path';
@@ -5926,6 +5926,15 @@ app.get(['/api/invoice-print-audit/export.csv', '/api/invoice-print-audit/export
   } catch (error) {
     res.status(400).json({ error: String(error).includes('fromDate') ? 'Invalid fromDate' : 'Invalid toDate' });
   }
+});
+
+app.get('/api/transactions/:id/mixed-refund-preview', requireRole(['Super Admin', 'Store Manager']), async (req,res)=>{
+ const {activeShopId}=getActiveShopContext(db,req);
+ const authUser=(req as AppRequest).authUser;
+ res.setHeader('Cache-Control','no-store');
+ if(!databaseWriteHealthy||interruptedWriteRequiresReview)return res.status(503).json({error:'Database protection is active; refund is unavailable.'});
+ try{return res.json(await previewMixedInvoiceRefund(req.params.id,activeShopId,authUser?.name||'Manager'));}
+ catch(error){return res.status(409).json({error:(error as Error).message||'Refund review unavailable.'});}
 });
 
 app.post('/api/transactions/:id/refund', requireRole(['Super Admin', 'Store Manager']), async (req, res) => {

@@ -22,6 +22,8 @@ import {
 } from 'lucide-react';
 import { Customer, Employee, Role, CustomerCreditPayment, SalesTransaction, StoreSettings } from '../types';
 import { CustomerLedgerPanel } from './CustomerLedgerPanel';
+import { MixedInvoiceRefundPanel } from './MixedInvoiceRefundPanel';
+import {readCheckoutPaymentSummary} from '../utils/mixedCheckout';
 import { CustomerReportsView } from './CustomerReportsView';
 
 
@@ -45,6 +47,7 @@ interface CustomerEmployeeViewProps {
   onSetCreditLimit: (customerId: string, creditLimit: number) => Promise<void>;
   onAddCreditPayment: (payload: PendingCollection) => Promise<CustomerCreditPayment>;
   onFetchPaymentReceipt: (paymentId:string)=>Promise<Blob>;
+  onRefreshAfterRefund?:()=>Promise<void>;
 }
 
 export default function CustomerEmployeeView({
@@ -65,6 +68,7 @@ export default function CustomerEmployeeView({
   collectionShopId,
   onAddCreditPayment,
   onFetchPaymentReceipt,
+  onRefreshAfterRefund,
 }: CustomerEmployeeViewProps) {
   const activeTab = viewMode;
   const [searchTerm, setSearchTerm] = useState('');
@@ -279,6 +283,7 @@ export default function CustomerEmployeeView({
     return {status:uncertain?'Reconciliation required':balance===0?'Paid':paid>0?'Partially paid':'Unpaid',paid,balance,uncertain};
   };
   const selectedCollectionSummary=selectedInvoice?invoiceCollectionSummary(selectedInvoice):null;
+  const selectedMixedSummary=selectedInvoice?readCheckoutPaymentSummary(selectedInvoice.wholesaleMeta?.checkoutPaymentSummary,selectedInvoice.total):undefined;
   const normalizedHistorySearch = customerHistorySearch.trim().toLowerCase();
   const historyRows = [
     ...(customerHistoryType === 'payments' ? [] : selectedInvoices.map((tx) => ({
@@ -764,6 +769,7 @@ export default function CustomerEmployeeView({
                       {!selectedCollectionSummary.uncertain&&selectedCollectionSummary.balance>0&&selectedInvoice.paymentMethod==='Credit Account'&&selectedCustomer&&<button type="button" onClick={()=>{setPaymentDraft(selectedCustomer);setPaymentInvoiceId(selectedInvoice.id);setPaymentAmount('');setPaymentMethod('Cash');setPaymentDate(reportDay(new Date()));setPaymentNote('');}} className="rounded bg-emerald-700 px-3 py-2 text-xs font-bold text-white">Record payment for this invoice</button>}</div>
                       {selectedCollectionSummary.uncertain?<p className="mt-2 text-xs text-amber-800">Older account payments have no invoice reference. Exact invoice balances require reconciliation.</p>:selectedInvoice.status!=='Refunded'&&<div className="mt-2 grid grid-cols-2 gap-2 text-sm"><p>Collected: <strong>{formatMoney(selectedCollectionSummary.paid)}</strong></p><p>Outstanding: <strong>{formatMoney(selectedCollectionSummary.balance)}</strong></p></div>}
                     </div>}
+                    {selectedInvoice.status==='Completed'&&selectedInvoice.paymentMethod==='Credit Account'&&selectedMixedSummary&&(selectedMixedSummary.cash>0||selectedMixedSummary.bankTransfer>0)&&destinationEnabled&&collectionAuthToken&&collectionShopId&&selectedInvoice.shopId===collectionShopId&&onRefreshAfterRefund&&<MixedInvoiceRefundPanel key={JSON.stringify([paymentDraftOwner,collectionShopId,selectedInvoice.id])} invoice={selectedInvoice} token={collectionAuthToken} shopId={collectionShopId} onRefresh={onRefreshAfterRefund}/>}
                   </section>
                 )}
                 <div className="mt-3 flex flex-wrap gap-2">
