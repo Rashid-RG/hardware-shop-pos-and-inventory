@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { basename, dirname, join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile, realpath, lstat } from 'node:fs/promises';
+import { basename, dirname, join, resolve, sep } from 'node:path';
+import { tmpdir, homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { verifyBackup } from './verify-backup.mjs';
@@ -75,7 +75,22 @@ async function writeHistory(state) {
 
 async function dailyBackup(existingArchive) {
   const directory = await resolveBackupDirectory();
-  return withDriveBackupLock(directory, async () => runDailyBackup(directory,existingArchive));
+  return withDriveBackupLock(directory, async canonical => {
+    const selected=await resolveBackupDirectory();
+    const current=await realpath(selected);
+    if(process.platform==='win32'?current.toLowerCase()!==canonical.toLowerCase():current!==canonical)throw Error('Backup runtime changed while acquiring the lock.');
+    if(process.platform==='linux'){
+      const state=join(homedir(),'.local','share','ars-hardware');
+      // Installed releases use permanent runtime links; legacy installed
+      // project backups are also subject to the same global hold.
+      const installed=canonical===join(state,'runtime','backups')||canonical.startsWith(state+sep);
+      if(installed){
+        try{await lstat(join(state,'installed-update-pending.json'));throw Error('Backup blocked by retained installed update evidence.');}
+        catch(error){if(error.code!=='ENOENT')throw error;}
+      }
+    }
+    return runDailyBackup(canonical,existingArchive);
+  });
 }
 
 async function runDailyBackup(directory,existingArchive) {

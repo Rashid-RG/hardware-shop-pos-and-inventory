@@ -1,6 +1,9 @@
 // Read-only prerequisites: never create a hold or stop the running POS.
 import {lstat,realpath,readdir,readFile} from 'node:fs/promises';
 import {join,isAbsolute} from 'node:path';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+const exec=promisify(execFile);
 const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
 const version=v=>typeof v==='string'&&/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/.test(v);
 const blockers=['installed-update-pending.json','maintenance.json','maintenance-shutdown.json','maintenance-hold.json','activation.json','handoff-pending.json','runtime-switch-intent.json','runtime-switch-journal.json','runtime-active.json','release-selection.json','repair-interrupted.json','runtime-activation-interrupted.json','runtime-previous.json','runtime-failed-candidate.json','switch-journal.json','runtime-migration-interrupted.json'];
@@ -11,6 +14,13 @@ export async function assertNoPendingBackupOperation(loc){
  if(!same(await realpath(folder),folder)||!(await lstat(folder)).isDirectory())throw Error('Permanent backup storage not ready.');
  const blocked=new Set(['.ars-local-backup.lock','.ars-drive-backup.lock','.ars-drive-recovery.lock']);
  if((await readdir(folder)).some(n=>blocked.has(n.toLowerCase())))throw Error('Backup or recovery operation requires review before stopping billing.');
+ // Mint keeps a persistent flock file; its existence alone is not an incident.
+ // Probe the existing inode without creating or deleting a file.
+ if(loc.platform==='linux'){
+  const probe="import os, sys, fcntl, stat\ntry:\n fd=os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)\nexcept FileNotFoundError:\n sys.exit(0)\ntry:\n st=os.fstat(fd)\n if not stat.S_ISREG(st.st_mode): sys.exit(2)\n fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n now=os.lstat(sys.argv[1])\n if (st.st_dev,st.st_ino)!=(now.st_dev,now.st_ino): sys.exit(2)\nfinally:\n os.close(fd)";
+  try{await exec('/usr/bin/python3',['-I','-B','-c',probe,join(folder,'.mint-backup.lock')],{timeout:5000,maxBuffer:4096});}
+  catch{throw Error('Mint backup lock is busy or cannot be verified before stopping billing.');}
+ }
  return true;
 }
 export async function assertFreshCoordinatorPreflight(loc){

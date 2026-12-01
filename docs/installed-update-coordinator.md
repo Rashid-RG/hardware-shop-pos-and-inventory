@@ -167,3 +167,7 @@ Long read-only release provenance scans now execute in a separate fixed PowerShe
 ## Fresh update pre-shutdown revalidation
 
 Fresh preparation rejects retained local backup, Drive backup and Drive recovery locks without removing them. The native entry rechecks permanent storage, recovery evidence, current release and registered database after expensive image preparation. The orchestrator repeats the read-only checks immediately before publishing a new maintenance hold, preserving any abandoned archive. These observations are not a shared lock with external backup workers; final stopped backup and database protection remain mandatory. The live activation policy stays disabled pending physical Windows and Mint acceptance.
+
+## Backup admission after update hold publication
+
+Updated Windows local and encrypted backup workers revalidate their runtime after acquiring their existing lock. Mint ordinary backup checks the installed hold after acquiring its native flock, and the encrypted worker checks the hold after acquiring its Drive lock. The coordinator probes the persistent Mint flock without creating or removing it and repeats backup observations after publishing the hold, before shutdown. This closes the ordinary updated-worker admission window; a conflicting operation leaves the hold and archive retained for review. Older workers, direct external SQL, and native acceptance remain outside this guarantee. No activation policy is changed.

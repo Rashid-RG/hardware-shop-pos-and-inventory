@@ -13,7 +13,7 @@ import {retainColdRestartAuthorization,finalizeInstalledRestart,inspectOperation
 import {openInstalledUpdateJournal} from './installed-update-journal.mjs';
 import {assertPriorProtectedProcessesExited} from './installed-process-recovery.mjs';
 import {inspectEmptyPreparation,retainInterruptedPreparation} from './installed-preparation-recovery.mjs';
-import {assertFreshCoordinatorPreflight} from './installed-coordinator-preflight.mjs';
+import {assertFreshCoordinatorPreflight,assertNoPendingBackupOperation} from './installed-coordinator-preflight.mjs';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const idOk=x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x);
 const same=(a,b)=>!!a&&!!b&&['project','version','digest','serverDigest'].every(k=>a[k]===b[k]);
@@ -101,6 +101,10 @@ export async function orchestrateInstalledUpdate({loc,host,previous,candidate,ex
     ...lifecycle,
     withMutex:fn=>fn(),assertMutex:mutex,assertMaintenanceHold:hold,
     async quiesceExisting(){
+     // The startup hold is already published. Updated ordinary backup
+     // workers recheck it after taking their own lock, so an earlier worker
+     // must either finish or remain visible here before POS shutdown.
+     await assertNoPendingBackupOperation(loc);
      required(await host.ensureMaintenanceShutdown({intent,previous,candidate,recover:recover||resumePreparation}),'Managed application shutdown unconfirmed.');
      required(await stopped(),'Managed POS still running.');
      observed=observeInstalledStartupInventory(loc);

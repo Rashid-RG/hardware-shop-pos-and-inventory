@@ -56,6 +56,9 @@ try {
   $localLock.Write($lockBytes,0,$lockBytes.Length)
   $localLock.Flush($true)
   Assert-NoBackupRecovery
+  # Recheck after acquiring the local lock; an update may have published its hold since the first resolution.
+  $recheckedRuntime=Get-ArsWindowsBackupRuntimeRoot $projectRoot -ProtectedMaintenance:$clusterBound
+  if ($recheckedRuntime -ine $runtimeRoot) {throw 'Backup runtime changed while acquiring the lock.'}
   $envFile = Join-Path $runtimeRoot '.env.local'
 if (-not (Test-Path -LiteralPath $envFile)) { throw 'Missing .env.local; refusing to guess the active database.' }
 $line = Get-Content -LiteralPath $envFile | Where-Object { $_ -match '^\s*DATABASE_URL\s*=' } | Select-Object -First 1

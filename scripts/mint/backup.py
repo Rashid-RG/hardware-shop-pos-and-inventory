@@ -179,6 +179,10 @@ def main():
     with (BACKUPS / '.mint-backup.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if args.protected_cluster is None:
+            state = Path.home() / '.local/share/ars-hardware'
+            actual = BACKUPS.resolve(strict=True)
+            if (actual == state / 'runtime/backups' or state in actual.parents) and os.path.lexists(state / 'installed-update-pending.json'):
+                raise ValueError('Backup blocked by retained installed update evidence.')
             subprocess.run(COMPOSE + ['up', '-d', '--wait', 'postgres'], cwd=ROOT, check=True)
         if args.restore:
             restore(args.restore.resolve(), args.confirmation)
