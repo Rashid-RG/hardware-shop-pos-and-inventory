@@ -26,7 +26,9 @@ test('ARS checkout emphasizes workflow steps and real saved-invoice success',()=
   const source=read('src/components/POSView.tsx');
   assert.match(source,/1 · Customer shop/);
   assert.match(source,/2 · Sales Representative/);
-  assert.match(source,/Save Invoice & Print A4/);
+  assert.match(source,/Save & print/);
+  assert.match(source,/id="pos-save-only-trigger"/);
+  assert.match(source,/id="pos-pay-trigger"/);
   assert.match(source,/notify.success\(`Invoice \$\{completedTx.invoiceNumber\} saved/);
 });
 
