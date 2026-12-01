@@ -7433,6 +7433,19 @@ app.post('/api/supplier-payable-aging/:purchaseOrderId/due-date',requireRole(['S
  try{const result=await registerSupplierDueDate(pool,{shopId:scope.shopId,purchaseOrderId:req.params.purchaseOrderId,dueDate,evidence,recordedBy:scope.recordedBy});return res.status(result.replayed?200:201).json(result);}
  catch(error){const message=error instanceof Error?error.message:'';if(['Valid supplier due date and evidence required.','Purchase order not found in this shop.','Supplier due date already registered. An audited amendment is required.','Only received purchase orders can receive verified payable terms.','Due date cannot precede the purchase order date.'].includes(message))return res.status(409).json({error:message});console.error('Supplier due date registration failed',error);return res.status(500).json({error:'Unable to confirm supplier due date. Retry the same details.'});}
 });
+app.get('/api/customer-return-history',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
+ const scope=chequeShopAccess(req);
+ if(!scope)return res.status(403).json({error:'Customer return history access denied.'});
+ res.setHeader('Cache-Control','no-store');
+ try{
+  const result=await pool.query(`SELECT COALESCE((SELECT jsonb_agg(jsonb_build_object('id',r.id,'shopId',r.shop_id,'customerId',r.customer_id,'invoiceId',r.invoice_id,'date',r.return_date::text,'reason',r.reason,'receivableReduction',r.receivable_reduction,'total',r.net_revenue+r.tax,'customerCredit',r.customer_credit) ORDER BY r.return_date,r.id) FROM ars_gl_sales_returns r JOIN ars_gl_journals j ON j.shop_id=r.shop_id AND j.id=r.journal_id AND j.source_kind='SalesReturn' AND j.source_id=r.id WHERE r.shop_id=$1),'[]'::jsonb) AS returns,
+  COALESCE((SELECT jsonb_agg(jsonb_build_object('id',m.id,'shopId',p.shop_id,'customerId',p.customer_id,'invoiceId',p.invoice_id,'paymentId',p.id,'date',m.effective_date::text,'amount',-m.amount) ORDER BY m.effective_date,m.id) FROM ars_financial_movements m JOIN customer_credit_payments p ON p.shop_id=m.shop_id AND p.id=m.source_id WHERE m.shop_id=$1 AND m.movement_kind='Invoice Refund'),'[]'::jsonb) AS refunds,
+  (SELECT count(*)::int FROM ars_gl_sales_returns WHERE shop_id=$1) AS return_count`,[scope.shopId]);
+  const row=result.rows[0];
+  if(!row||row.returns.length!==row.return_count)throw Error('Return journal history incomplete.');
+  return res.json({shopId:scope.shopId,returns:row.returns,refunds:row.refunds});
+ }catch(error){console.error('Customer return history unavailable',error);return res.status(503).json({error:'Customer return history requires reconciliation.'});}
+});
 app.get('/api/historical-receivables',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
  const scope=chequeShopAccess(req);
  if(!scope)return res.status(403).json({error:'Historical receivable access denied.'});

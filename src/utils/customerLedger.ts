@@ -1,10 +1,11 @@
 import { reportDay } from './reporting.ts';
 import {readCheckoutPaymentSummary} from './mixedCheckout.ts';
+import type {CustomerReturnHistory} from './customerReturnHistory.ts';
 import type { Customer, CustomerCreditPayment, SalesTransaction } from '../types';
 
 export type CustomerLedgerEntry = {
   id: string;
-  kind: 'Credit invoice' | 'Credit repayment' | 'Credit refund' | 'Historical opening';
+  kind: 'Credit invoice' | 'Credit repayment' | 'Credit refund' | 'Historical opening' | 'Sales return' | 'Collection refunded';
   date: string;
   reference: string;
   details: string;
@@ -42,6 +43,7 @@ export function buildCustomerLedger(
   invoices: SalesTransaction[],
   payments: CustomerCreditPayment[],
   historicalOpenings: HistoricalOpening[] = [],
+  returnHistory?: CustomerReturnHistory,
 ): CustomerLedger {
   const events: PendingEntry[] = [];
   const safeDate = (value: string | undefined) => String(value || '');
@@ -76,14 +78,27 @@ export function buildCustomerLedger(
       const verifiedImmediate=linked.filter(p=>['checkout-payment-'+invoice.id+'-0','checkout-payment-'+invoice.id+'-1'].includes(p.id)).reduce((n,p)=>n+toCents(p.amount),0);
       const collected=linked.reduce((n,p)=>n+toCents(p.amount),0);
       if((immediate&&verifiedImmediate!==immediate)||collected>cents||linked.some(p=>(!['Cash','Bank Transfer'].includes(p.paymentMethod)&&!(p.paymentMethod==='Cheque'&&p.id.startsWith('cpay-cheque-')))||toCents(p.amount)<=0||reportDay(p.date)>reportDay(invoice.refundedAt!)))throw Error('Refund payment history requires reconciliation.');
+      if(returnHistory){
+        const recorded=returnHistory.refunds.filter(r=>r.shopId===customer.shopId&&r.customerId===customer.id&&r.invoiceId===invoice.id);
+        if(recorded.length!==linked.length||linked.some(p=>!recorded.some(r=>r.paymentId===p.id&&toCents(r.amount)===toCents(p.amount)&&r.date===reportDay(invoice.refundedAt!))))throw Error('Refund movement history requires reconciliation.');
+        for(const r of recorded)events.push({id:'collection-refund:'+r.id,kind:'Collection refunded',date:r.date,reference:invoice.invoiceNumber,details:'Previously received funds returned',debit: r.amount,credit:0});
+      }
       events.push({
         id: 'refund:' + invoice.id,
         kind: 'Credit refund',
         date: safeDate(invoice.refundedAt),
         reference: invoice.invoiceNumber,
         details: (collected?'Remaining credit cancelled; verified collections refunded':'Credit invoice refunded') + (invoice.refundReason ? ': ' + invoice.refundReason : ''),
-        debit: 0, credit: fromCents(cents-collected),
+        debit: 0, credit: fromCents(returnHistory?cents:cents-collected),
       });
+    }
+  }
+  if(returnHistory){
+    for(const r of returnHistory.returns){
+      if(r.shopId!==customer.shopId||r.customerId!==customer.id)continue;
+      const invoice=invoices.find(i=>i.id===r.invoiceId&&i.shopId===r.shopId&&i.customerId===r.customerId);
+      if(!invoice||invoice.status!=='Completed'||invoice.paymentMethod!=='Credit Account'||reportDay(invoice.date)>r.date)throw Error('Sales return history requires reconciliation.');
+      if(r.receivableReduction>0)events.push({id:'sales-return:'+r.id,kind:'Sales return',date:r.date,reference:invoice.invoiceNumber,details:r.reason,debit:0,credit:r.receivableReduction});
     }
   }
   for (const payment of payments) {
@@ -103,7 +118,7 @@ export function buildCustomerLedger(
   // Stable sorting is necessary when older payment records have only a date.
   // Identical-day order is for presentation; it does not establish timestamps.
   const priority: Record<PendingEntry['kind'], number> = {
-    'Historical opening': 0, 'Credit invoice': 1, 'Credit repayment': 2, 'Credit refund': 3,
+    'Historical opening': 0, 'Credit invoice': 1, 'Credit repayment': 2, 'Sales return': 3, 'Collection refunded': 4, 'Credit refund': 5,
   };
   events.sort((a, b) =>
     reportDay(a.date).localeCompare(reportDay(b.date))

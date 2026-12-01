@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { Customer, Employee, Role, CustomerCreditPayment, SalesTransaction, StoreSettings } from '../types';
 import { CustomerLedgerPanel } from './CustomerLedgerPanel';
+import {useCustomerReturnHistory,invoiceReturnReduction} from '../utils/customerReturnHistory';
 import { MixedInvoiceRefundPanel } from './MixedInvoiceRefundPanel';
 import {readCheckoutPaymentSummary} from '../utils/mixedCheckout';
 import { CustomerReportsView } from './CustomerReportsView';
@@ -71,6 +72,7 @@ export default function CustomerEmployeeView({
   onRefreshAfterRefund,
 }: CustomerEmployeeViewProps) {
   const activeTab = viewMode;
+  const returnHistoryState=useCustomerReturnHistory(viewMode==='customers'&&['Super Admin','Store Manager'].includes(currentRole)?collectionAuthToken:undefined,collectionShopId,transactions,customerCreditPayments);
   const [searchTerm, setSearchTerm] = useState('');
   const [visibleCount, setVisibleCount] = useState(12);
   const [staffFileId,setStaffFileId]=useState<string|null>(null);
@@ -277,9 +279,10 @@ export default function CustomerEmployeeView({
       const paid=tx.paymentStatus==='UNPAID'?0:Math.min(total,Math.max(0,Number(tx.cashReceived??total)));
       return {status:paid>=total?'Paid':paid>0?'Partially paid':'Unpaid',paid,balance:Math.max(0,total-paid),uncertain:false};
     }
-    const uncertain=selectedPayments.some(p=>!p.invoiceId);
+    const uncertain=selectedPayments.some(p=>!p.invoiceId)||(['Super Admin','Store Manager'].includes(currentRole)&&!returnHistoryState.history);
     const paid=Math.round(selectedPayments.filter(p=>p.invoiceId===tx.id).reduce((sum,p)=>sum+Number(p.amount),0)*100)/100;
-    const balance=Math.max(0,Math.round((total-paid)*100)/100);
+    const returned=invoiceReturnReduction(tx,returnHistoryState.history);
+    const balance=Math.max(0,Math.round((total-paid-returned)*100)/100);
     return {status:uncertain?'Reconciliation required':balance===0?'Paid':paid>0?'Partially paid':'Unpaid',paid,balance,uncertain};
   };
   const selectedCollectionSummary=selectedInvoice?invoiceCollectionSummary(selectedInvoice):null;
@@ -294,7 +297,7 @@ export default function CustomerEmployeeView({
     ...(customerHistoryType === 'invoices' ? [] : selectedPayments.map((payment) => ({
       id: payment.id, type: 'Payment' as const, date: payment.date,
       reference: payment.invoiceId ? selectedInvoices.find(tx=>tx.id===payment.invoiceId)?.invoiceNumber || payment.invoiceId : payment.paymentMethod, description: payment.note || 'Credit repayment',
-      amount: Number(payment.amount || 0), status: 'Received',
+      amount: Number(payment.amount || 0), status: returnHistoryState.history?.refunds.some(r=>r.paymentId===payment.id&&r.shopId===payment.shopId&&r.customerId===payment.customerId)?'Refunded collection':'Received',
     }))),
   ].filter((row) => {
     const date = reportDay(row.date);
@@ -360,7 +363,7 @@ export default function CustomerEmployeeView({
 
   const collectionPayments=customerCreditPayments.filter(p=>p.customerId===paymentDraft?.id&&p.shopId===paymentDraft?.shopId);
   const hasUnallocatedCollections=collectionPayments.some(p=>!p.invoiceId);
-  const collectibleInvoices=transactions.filter(tx=>tx.customerId===paymentDraft?.id&&tx.shopId===paymentDraft?.shopId&&tx.paymentMethod==='Credit Account'&&tx.status==='Completed').map(tx=>({id:tx.id,number:tx.invoiceNumber,date:tx.date,balance:Math.round((Number(tx.total)-collectionPayments.filter(p=>p.invoiceId===tx.id).reduce((sum,p)=>sum+Number(p.amount),0))*100)/100})).filter(tx=>tx.balance>0);
+  const collectibleInvoices=transactions.filter(tx=>tx.customerId===paymentDraft?.id&&tx.shopId===paymentDraft?.shopId&&tx.paymentMethod==='Credit Account'&&tx.status==='Completed').map(tx=>({id:tx.id,number:tx.invoiceNumber,date:tx.date,balance:Math.round((Number(tx.total)-collectionPayments.filter(p=>p.invoiceId===tx.id).reduce((sum,p)=>sum+Number(p.amount),0)-invoiceReturnReduction(tx,returnHistoryState.history))*100)/100})).filter(tx=>tx.balance>0);
   const selectedCollectionInvoice=collectibleInvoices.find(tx=>tx.id===paymentInvoiceId);
   const collectionMaximum=Math.min(Number(paymentDraft?.creditBalance||0),hasUnallocatedCollections?Number(paymentDraft?.creditBalance||0):selectedCollectionInvoice?.balance||0);
 
@@ -636,7 +639,7 @@ export default function CustomerEmployeeView({
 
       {activeTab === 'customers' && isReportsOpen && (
         <CustomerReportsView customers={customers} settings={taxConfig} invoices={transactions}
-          payments={customerCreditPayments} onClose={() => setIsReportsOpen(false)} />
+          payments={customerCreditPayments} returnHistory={returnHistoryState.history} returnHistoryError={returnHistoryState.error} onClose={() => setIsReportsOpen(false)} />
       )}
 
       {activeTab === 'customers' && selectedCustomer && createPortal(
@@ -676,7 +679,7 @@ export default function CustomerEmployeeView({
               </div>
               <div hidden={customerFileTab!=="ledger"} key={selectedCustomer.id}>
                 <CustomerLedgerPanel customer={selectedCustomer} settings={taxConfig}
-                  invoices={selectedInvoices} payments={selectedPayments} authToken={['Super Admin','Store Manager'].includes(currentRole)?collectionAuthToken:undefined} shopId={collectionShopId} />
+                  invoices={selectedInvoices} payments={selectedPayments} authToken={['Super Admin','Store Manager'].includes(currentRole)?collectionAuthToken:undefined} shopId={collectionShopId} returnHistory={returnHistoryState.history} returnHistoryError={returnHistoryState.error} />
               </div>
               <section hidden={customerFileTab!=="activity"} className="rounded-xl border border-slate-200 bg-white p-3">
                 <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
@@ -767,7 +770,7 @@ export default function CustomerEmployeeView({
                     {selectedCollectionSummary&&<div className="mt-3 rounded-lg border border-slate-200 bg-white p-3">
                       <div className="flex flex-wrap items-center justify-between gap-2"><strong>Payment status: {selectedCollectionSummary.status}</strong>
                       {!selectedCollectionSummary.uncertain&&selectedCollectionSummary.balance>0&&selectedInvoice.paymentMethod==='Credit Account'&&selectedCustomer&&<button type="button" onClick={()=>{setPaymentDraft(selectedCustomer);setPaymentInvoiceId(selectedInvoice.id);setPaymentAmount('');setPaymentMethod('Cash');setPaymentDate(reportDay(new Date()));setPaymentNote('');}} className="rounded bg-emerald-700 px-3 py-2 text-xs font-bold text-white">Record payment for this invoice</button>}</div>
-                      {selectedCollectionSummary.uncertain?<p className="mt-2 text-xs text-amber-800">Older account payments have no invoice reference. Exact invoice balances require reconciliation.</p>:selectedInvoice.status!=='Refunded'&&<div className="mt-2 grid grid-cols-2 gap-2 text-sm"><p>Collected: <strong>{formatMoney(selectedCollectionSummary.paid)}</strong></p><p>Outstanding: <strong>{formatMoney(selectedCollectionSummary.balance)}</strong></p></div>}
+                      {selectedCollectionSummary.uncertain?<p className="mt-2 text-xs text-amber-800">Exact invoice balance requires reconciliation or verified return history. Refresh customer records.</p>:selectedInvoice.status!=='Refunded'&&<div className="mt-2 grid grid-cols-2 gap-2 text-sm"><p>Collected: <strong>{formatMoney(selectedCollectionSummary.paid)}</strong></p><p>Outstanding: <strong>{formatMoney(selectedCollectionSummary.balance)}</strong></p></div>}
                     </div>}
                     {selectedInvoice.status==='Completed'&&selectedInvoice.paymentMethod==='Credit Account'&&((selectedMixedSummary&&(selectedMixedSummary.cash>0||selectedMixedSummary.bankTransfer>0))||selectedPayments.some(p=>p.invoiceId===selectedInvoice.id))&&destinationEnabled&&collectionAuthToken&&collectionShopId&&selectedInvoice.shopId===collectionShopId&&onRefreshAfterRefund&&<MixedInvoiceRefundPanel key={JSON.stringify([paymentDraftOwner,collectionShopId,selectedInvoice.id])} invoice={selectedInvoice} token={collectionAuthToken} shopId={collectionShopId} onRefresh={onRefreshAfterRefund}/>}
                   </section>

@@ -5,6 +5,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Customer, CustomerCreditPayment, SalesTransaction, StoreSettings } from '../types';
 import { buildCustomerLedger, filterCustomerLedger, toCents, customerStatementPeriod } from '../utils/customerLedger';
 import type { CustomerLedgerEntry, HistoricalOpening } from '../utils/customerLedger';
+import type {CustomerReturnHistory} from '../utils/customerReturnHistory';
 
 interface Props {
   settings: StoreSettings;
@@ -13,10 +14,12 @@ interface Props {
   payments: CustomerCreditPayment[];
   authToken?:string;
   shopId?:string;
+  returnHistory?:CustomerReturnHistory;
+  returnHistoryError?:string;
 }
 
 const money = (amount: number) => 'Rs. ' + amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-export function CustomerLedgerPanel({ settings, customer, invoices, payments, authToken, shopId }: Props) {
+export function CustomerLedgerPanel({ settings, customer, invoices, payments, authToken, shopId, returnHistory, returnHistoryError }: Props) {
   const [search, setSearch] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
@@ -39,13 +42,14 @@ export function CustomerLedgerPanel({ settings, customer, invoices, payments, au
   const current=historical?.scope===scope?historical:null;
   const outcome = useMemo(() => {
     try {
-      return { ledger: buildCustomerLedger(customer, invoices, payments, current?.openings||[]), error: '' };
+      return { ledger: buildCustomerLedger(customer, invoices, payments, current?.openings||[], returnHistory), error: '' };
     } catch (error) {
       return { ledger: null, error: error instanceof Error ? error.message : 'Ledger data is invalid.' };
     }
-  }, [customer, invoices, payments,current]);
+  }, [customer, invoices, payments,current,returnHistory]);
 
   if(canLoad&&(!current||current.error))return <section className="rounded-xl border bg-white p-4"><p role="status">{current?.error||'Loading verified historical opening debts…'}</p><button type="button" onClick={()=>setRevision(v=>v+1)} className="mt-2 rounded border px-3 py-2">Refresh statement</button></section>;
+  if(canLoad&&!returnHistory)return <section className="rounded-xl border bg-white p-4"><p role="status">{returnHistoryError||'Loading posted sales returns and refund history…'}</p></section>;
   if (!outcome.ledger) {
     return <section id="ars-customer-ledger" className="rounded-xl border border-red-200 bg-white p-4" role="alert">
       <h3 className="font-bold text-red-800">Customer statement cannot be verified</h3>
@@ -89,7 +93,7 @@ export function CustomerLedgerPanel({ settings, customer, invoices, payments, au
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div>
         <h3 className="text-lg font-bold text-slate-900">Customer credit account statement</h3>
-        <p className="mt-1 text-xs text-slate-600">Credit invoices and activated historical openings increase debt. Repayments and credit refunds reduce debt. Paid cash/bank invoices are not customer debt.</p>
+        <p className="mt-1 text-xs text-slate-600">Credit invoices and activated historical openings increase debt. Repayments, sales returns and invoice cancellations reduce debt. Returned collections reverse their original debt reduction before cancellation. Paid cash/bank invoices are not customer debt.</p>
       </div>
       <div id="ars-credit-statement-export">{canLoad&&<button type="button" onClick={()=>setRevision(v=>v+1)} className="mb-2 rounded border px-3 py-2 text-xs">Refresh statement</button>}{period?<ReportExportMenu report={report} settings={settings}/>:<p role="alert" className="text-xs text-rose-700">{periodError}</p>}</div>
     </div>
@@ -115,7 +119,7 @@ export function CustomerLedgerPanel({ settings, customer, invoices, payments, au
         <select id="ars-credit-ledger-kind" value={kind} onChange={e=>setKind(e.target.value as typeof kind)}
           className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5 text-sm">
           <option value="all">All credit movements</option><option value="Credit invoice">Credit invoices</option>
-          <option value="Historical opening">Historical opening debts</option><option value="Credit repayment">Repayments</option><option value="Credit refund">Refunds</option>
+          <option value="Historical opening">Historical opening debts</option><option value="Credit repayment">Repayments</option><option value="Credit refund">Invoice cancellations</option><option value="Sales return">Sales returns</option><option value="Collection refunded">Refunded collections</option>
         </select>
       </label>
       <label className="text-xs font-semibold">From

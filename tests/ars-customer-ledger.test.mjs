@@ -53,3 +53,15 @@ test('activated historical opening is a dated debit, not an unexplained differen
  assert.throws(()=>buildCustomerLedger(customer,[],[],[opening,opening]),/duplicate historical opening/);
  assert.equal(buildCustomerLedger(customer,[],[],[{...opening,shopId:'other'}]).entries.length,0);
 });
+
+test('posted partial sales returns and actual refunded collections are dated separate movements',()=>{
+ const a=invoice('A',1000,'2026-10-01');
+ const b=invoice('B',300,'2026-10-02',{status:'Refunded',refundedAt:'2026-10-06'});
+ const p={...payment('p2',100,'2026-10-03'),invoiceId:'B'};
+ const history={shopId:'s1',returns:[{id:'r1',shopId:'s1',customerId:'c1',invoiceId:'A',date:'2026-10-04',reason:'Returned goods',total:200,receivableReduction:200,customerCredit:0}],refunds:[{id:'f1',shopId:'s1',customerId:'c1',invoiceId:'B',paymentId:'p2',date:'2026-10-06',amount:100}]};
+ const ledger=buildCustomerLedger({...customer,creditBalance:800},[a,b],[p],[],history);
+ assert.equal(ledger.openingBalance,0);
+ assert.deepEqual(ledger.entries.map(x=>x.kind),['Credit invoice','Credit invoice','Credit repayment','Sales return','Collection refunded','Credit refund']);
+ assert.equal(ledger.closingBalance,800);
+ assert.throws(()=>buildCustomerLedger({...customer,creditBalance:800},[a,b],[p],[],{...history,refunds:[]}),/Refund movement history/);
+});

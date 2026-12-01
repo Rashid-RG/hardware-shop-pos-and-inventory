@@ -3,6 +3,7 @@ import type { BusinessReport } from '../utils/businessReport';
 import { inReportPeriod, reportDay } from '../utils/reporting';
 import React, { useMemo, useState } from 'react';
 import { Customer, CustomerCreditPayment, SalesTransaction, StoreSettings } from '../types';
+import {invoiceReturnReduction,type CustomerReturnHistory} from '../utils/customerReturnHistory';
 
 interface Props {
   settings: StoreSettings;
@@ -10,11 +11,13 @@ interface Props {
   invoices: SalesTransaction[];
   payments: CustomerCreditPayment[];
   onClose: () => void;
+  returnHistory?:CustomerReturnHistory;
+  returnHistoryError?:string;
 }
 
 const currency = (amount: number) => 'Rs. ' + amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const cents = (amount: number) => Math.round((Number.isFinite(amount) ? amount : 0) * 100);
-export function CustomerReportsView({ settings, customers, invoices, payments, onClose }: Props) {
+export function CustomerReportsView({ settings, customers, invoices, payments, onClose, returnHistory, returnHistoryError }: Props) {
   const [search, setSearch] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
@@ -36,6 +39,8 @@ export function CustomerReportsView({ settings, customers, invoices, payments, o
       sales: active.reduce((sum, tx) => sum + cents(Number(tx.total)), 0) / 100,
       creditSales: credit.reduce((sum, tx) => sum + cents(Number(tx.total)), 0) / 100,
       repayments: ownPayment.reduce((sum, payment) => sum + cents(Number(payment.amount)), 0) / 100,
+      returned: (returnHistory?.returns||[]).filter(r=>r.shopId===customer.shopId&&r.customerId===customer.id&&inReportPeriod(r.date,from,to)).reduce((sum,r)=>sum+cents(r.total),0)/100,
+      refunded: (returnHistory?.refunds||[]).filter(r=>r.shopId===customer.shopId&&r.customerId===customer.id&&inReportPeriod(r.date,from,to)).reduce((sum,r)=>sum+cents(r.amount),0)/100,
       outstanding: Number(customer.creditBalance || 0),
     };
   }).filter(row => {
@@ -47,7 +52,7 @@ export function CustomerReportsView({ settings, customers, invoices, payments, o
         || (activityFilter === 'with-sales' && row.invoiceCount > 0)
         || (activityFilter === 'with-credit' && row.creditSales > 0)
         || (activityFilter === 'with-payments' && row.repayments > 0));
-  }), [customers, invoices, payments, search, from, to, balanceFilter, activityFilter]);
+  }), [customers, invoices, payments, search, from, to, balanceFilter, activityFilter,returnHistory]);
 
   const outstandingRows = [...rows].filter(row=>row.outstanding>0).sort((a,b)=>b.outstanding-a.outstanding||a.customer.name.localeCompare(b.customer.name));
   const positiveOutstanding = outstandingRows.reduce((sum,row)=>sum+cents(row.outstanding),0)/100;
@@ -59,9 +64,9 @@ export function CustomerReportsView({ settings, customers, invoices, payments, o
     const ownInvoices = invoices.filter(tx=>tx.customerId===row.customer.id&&tx.shopId===row.customer.shopId);
     const ownPayments = payments.filter(p=>p.customerId===row.customer.id&&p.shopId===row.customer.shopId);
     const credit = ownInvoices.filter(tx=>tx.paymentMethod==='Credit Account'&&tx.status==='Completed');
-    const balances = credit.map(tx=>({tx,balance:cents(Number(tx.total))-ownPayments.filter(p=>p.invoiceId===tx.id).reduce((sum,p)=>sum+cents(Number(p.amount)),0)}));
+    const balances = credit.map(tx=>({tx,balance:cents(Number(tx.total))-ownPayments.filter(p=>p.invoiceId===tx.id).reduce((sum,p)=>sum+cents(Number(p.amount)),0)-cents(invoiceReturnReduction(tx,returnHistory))}));
     const account = cents(row.outstanding);
-    const uncertain = ownPayments.some(p=>!p.invoiceId||!ownInvoices.some(tx=>tx.id===p.invoiceId)||!Number.isFinite(Number(p.amount))||Number(p.amount)<=0)
+    const uncertain = !returnHistory||ownPayments.some(p=>!p.invoiceId||!ownInvoices.some(tx=>tx.id===p.invoiceId)||!Number.isFinite(Number(p.amount))||Number(p.amount)<=0)
       || balances.some(b=>b.balance<0||!Number.isFinite(Number(b.tx.total)))
       || balances.reduce((sum,b)=>sum+b.balance,0)!==account;
     if(uncertain) buckets[6]=account;
@@ -96,7 +101,8 @@ export function CustomerReportsView({ settings, customers, invoices, payments, o
     creditSales: acc.creditSales + cents(row.creditSales),
     repayments: acc.repayments + cents(row.repayments),
     outstanding: acc.outstanding + cents(row.outstanding),
-  }), { sales: 0, creditSales: 0, repayments: 0, outstanding: 0 });
+    returned:acc.returned+cents(row.returned),refunded:acc.refunded+cents(row.refunded),
+  }), { sales: 0, creditSales: 0, repayments: 0, outstanding: 0,returned:0,refunded:0 });
 
   const report = (): BusinessReport => ({
     title: 'Customer activity and outstanding balances',
@@ -106,18 +112,19 @@ export function CustomerReportsView({ settings, customers, invoices, payments, o
       ['Customer report from', from || 'All dates', 'To', to || 'All dates'],
       ['Note', 'Sales and repayment figures reflect date filters; outstanding is the current account snapshot.'],
     ],
-    headers: ['Customer ID', 'Shop', 'Phone', 'Invoices', 'Refunded invoices', 'Net sales (LKR)', 'Credit sales (LKR)', 'Repayments (LKR)', 'Current outstanding (LKR)'],
+    headers: ['Customer ID', 'Shop', 'Phone', 'Invoices', 'Refunded invoices', 'Active invoice sales (LKR)', 'Credit sales (LKR)', 'Gross collections (LKR)', 'Sales returns (LKR)', 'Collection refunds (LKR)', 'Net collections (LKR)', 'Current outstanding (LKR)'],
     rows: rows.map(row => [row.customer.id, row.customer.name, row.customer.phone || '', row.invoiceCount,
-      row.refundedCount, row.sales, row.creditSales, row.repayments, row.outstanding]),
-    moneyColumns: [5, 6, 7, 8],
+      row.refundedCount, row.sales, row.creditSales, row.repayments,row.returned,row.refunded,row.repayments-row.refunded, row.outstanding]),
+    moneyColumns: [5, 6, 7, 8, 9, 10, 11],
     summary: [
       {label:'Net sales (LKR)', value:totals.sales / 100},
       {label:'Credit sales (LKR)', value:totals.creditSales / 100},
-      {label:'Repayments (LKR)', value:totals.repayments / 100},
+      {label:'Gross collections (LKR)', value:totals.repayments / 100},{label:'Sales returns (LKR)',value:totals.returned/100},{label:'Collection refunds (LKR)',value:totals.refunded/100},{label:'Net collections (LKR)',value:(totals.repayments-totals.refunded)/100},
       {label:'Current outstanding (LKR)', value:totals.outstanding / 100},
     ],
   });
 
+  if(!returnHistory)return <div role="dialog" className="fixed inset-0 z-40 bg-white p-6"><p role="status">{returnHistoryError||'Verified customer return history unavailable or loading.'}</p><button type="button" onClick={onClose} className="mt-3 rounded border p-2">Close reports</button></div>;
   return <div role="dialog" aria-modal="true" aria-label="Customer reporting workspace"
     id="ars-customer-reports" className="fixed inset-0 z-40 flex flex-col bg-slate-50">
     <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white p-4 sm:px-8">
@@ -167,13 +174,13 @@ export function CustomerReportsView({ settings, customers, invoices, payments, o
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"><span><strong>{outstandingRows.length}</strong> matching accounts owing · <strong className="text-rose-700">{currency(positiveOutstanding)}</strong> positive outstanding</span><button type="button" onClick={()=>{setBalanceFilter('outstanding');setActivityFilter('all');setFrom('');setTo('');setSearch('');}} className="rounded-lg border border-slate-300 px-3 py-2 font-semibold">View all outstanding accounts</button></div>
-        <p className="text-xs text-amber-800">Date filters apply to invoices and repayments. Outstanding balances are today's recorded balances, not historical as-of-date balances. Refunded invoices are excluded from net sales.</p>
+        <p className="text-xs text-amber-800">Date filters apply to invoices and repayments. Outstanding balances are today's recorded balances, not historical as-of-date balances. Refunded invoices are excluded from net sales (active invoice amounts before partial returns). Partial returns and collection refunds are separately reported by their own posting dates.</p>
         <details className="rounded-xl border border-slate-200 bg-white p-3"><summary className="cursor-pointer text-sm font-semibold">Receivables ageing · {today}</summary><p className="mt-2 text-xs text-slate-600">Based on agreed due dates and current balances, not historical date-filter snapshots. Accounts with unmatched payments or balances require reconciliation.</p><div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">{ageLabels.map((label,i)=><div key={label} className="rounded-lg border border-slate-200 p-2"><span className="block text-xs text-slate-500">{label}</span><strong className="text-sm">{currency(ageTotals[i])}</strong></div>)}</div></details>
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           {[
-            ['Net sales in period', totals.sales],
+            ['Active invoice sales', totals.sales],
             ['Credit sales in period', totals.creditSales],
-            ['Repayments in period', totals.repayments],
+            ['Gross collections in period', totals.repayments],['Sales returns in period',totals.returned],['Collection refunds in period',totals.refunded],['Net collections in period',totals.repayments-totals.refunded],
             ['Current outstanding', totals.outstanding],
           ].map(([label, amount]) => <div key={label} className="rounded-xl border border-slate-200 bg-white p-4">
             <p className="text-xs text-slate-600">{label}</p>
@@ -185,15 +192,15 @@ export function CustomerReportsView({ settings, customers, invoices, payments, o
             <thead className="sticky top-0 z-10 bg-slate-100 text-xs uppercase text-slate-600"><tr>
               <th className="p-3">Customer shop</th><th className="p-3">Phone</th>
               <th className="p-3 text-right">Invoices</th><th className="p-3 text-right">Refunded</th>
-              <th className="p-3 text-right">Net sales</th><th className="p-3 text-right">Credit sales</th>
-              <th className="p-3 text-right">Repayments</th><th className="p-3 text-right">Current outstanding</th>
+              <th className="p-3 text-right">Active invoice sales</th><th className="p-3 text-right">Credit sales</th>
+              <th className="p-3 text-right" >Gross collections</th><th className="p-3 text-right">Sales returns</th><th className="p-3 text-right">Collection refunds</th><th className="p-3 text-right">Net collections</th><th className="p-3 text-right">Current outstanding</th>
             </tr></thead>
             <tbody>{rows.map(row => <tr key={row.customer.id} className="border-t border-slate-100">
               <td className="p-3"><strong>{row.customer.name}</strong><p className="text-xs text-slate-500">{row.customer.id}</p></td>
               <td className="p-3">{row.customer.phone}</td><td className="p-3 text-right">{row.invoiceCount}</td>
               <td className="p-3 text-right">{row.refundedCount}</td><td className="p-3 text-right">{currency(row.sales)}</td>
               <td className="p-3 text-right">{currency(row.creditSales)}</td>
-              <td className="p-3 text-right">{currency(row.repayments)}</td>
+              <td className="p-3 text-right">{currency(row.repayments)}</td><td className="p-3 text-right">{currency(row.returned)}</td><td className="p-3 text-right">{currency(row.refunded)}</td><td className="p-3 text-right">{currency(row.repayments-row.refunded)}</td>
               <td className="p-3 text-right font-bold">{currency(row.outstanding)}</td>
             </tr>)}</tbody>
           </table>
