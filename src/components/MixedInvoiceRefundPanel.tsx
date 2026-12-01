@@ -1,8 +1,7 @@
 import React,{useRef,useState} from 'react';
 import type {SalesTransaction} from '../types';
-import {readCheckoutPaymentSummary} from '../utils/mixedCheckout';
 
-type Preview={invoiceId:string;invoiceNumber:string;total:number;refundAmount:number;debtToCancel:number;destinations:{method:string;accountName:string;amount:number}[]};
+type Preview={invoiceId:string;invoiceNumber:string;total:number;refundAmount:number;debtToCancel:number;reviewFingerprint:string;destinations:{accountId:string;method:string;accountName:string;amount:number}[]};
 const money=(n:number)=>'Rs. '+n.toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2});
 export function MixedInvoiceRefundPanel({invoice,token,shopId,onRefresh}:{invoice:SalesTransaction;token:string;shopId:string;onRefresh:()=>Promise<void>}){
  const [preview,setPreview]=useState<Preview|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[confirmed,setConfirmed]=useState(false),[reason,setReason]=useState(''),[outcome,setOutcome]=useState<'idle'|'recorded'|'uncertain'>('idle');
@@ -16,9 +15,8 @@ export function MixedInvoiceRefundPanel({invoice,token,shopId,onRefresh}:{invoic
    const response=await fetch(url+'/mixed-refund-preview',{headers,cache:'no-store'});
    const data=await response.json();
    if(!response.ok)throw Error(data.error||'Unable to check refund.');
-   const summary=readCheckoutPaymentSummary(invoice.wholesaleMeta?.checkoutPaymentSummary,invoice.total);
    const cents=(n:number)=>Math.round(n*100);
-   if(!summary||data.invoiceId!==invoice.id||data.invoiceNumber!==invoice.invoiceNumber||data.total!==invoice.total||cents(data.refundAmount)!==cents(summary.cash)+cents(summary.bankTransfer)||cents(data.debtToCancel)!==cents(summary.outstandingAtIssue)||!Array.isArray(data.destinations)||data.destinations.length<1||data.destinations.length>2||data.destinations.some((d:any)=>!['Cash','Bank Transfer'].includes(d.method)||typeof d.accountName!=='string'||!Number.isFinite(d.amount)||d.amount<=0)||new Set(data.destinations.map((d:any)=>d.method)).size!==data.destinations.length||data.destinations.some((d:any)=>cents(d.amount)!==cents(d.method==='Cash'?summary.cash:summary.bankTransfer))||data.destinations.reduce((n:number,d:any)=>n+cents(d.amount),0)!==cents(data.refundAmount))throw Error('Invoice refund details changed. Refresh customer records.');
+   if(data.invoiceId!==invoice.id||data.invoiceNumber!==invoice.invoiceNumber||data.total!==invoice.total||!Number.isFinite(data.refundAmount)||data.refundAmount<=0||!Number.isFinite(data.debtToCancel)||data.debtToCancel<0||cents(data.refundAmount)+cents(data.debtToCancel)!==cents(invoice.total)||typeof data.reviewFingerprint!=='string'||!/^[a-f0-9]{64}$/.test(data.reviewFingerprint)||!Array.isArray(data.destinations)||data.destinations.length<1||data.destinations.length>500||data.destinations.some((d:any)=>!['Cash','Bank Transfer'].includes(d.method)||typeof d.accountId!=='string'||!d.accountId||typeof d.accountName!=='string'||!Number.isFinite(d.amount)||d.amount<=0)||new Set(data.destinations.map((d:any)=>d.accountId)).size!==data.destinations.length||data.destinations.reduce((n:number,d:any)=>n+cents(d.amount),0)!==cents(data.refundAmount))throw Error('Invoice refund details changed. Refresh customer records.');
    setPreview(data);
   }catch(e){setError(e instanceof Error?e.message:'Unable to check refund.');}finally{lock.current=false;setBusy(false);}
  };
@@ -26,7 +24,7 @@ export function MixedInvoiceRefundPanel({invoice,token,shopId,onRefresh}:{invoic
   if(lock.current||!preview||!confirmed||outcome!=='idle')return;
   lock.current=true;setBusy(true);setError('');
   try{
-   const response=await fetch(url+'/refund',{method:'POST',headers,body:JSON.stringify({reason:reason.trim()||'Mixed invoice refund',refundFundsConfirmed:true})});
+   const response=await fetch(url+'/refund',{method:'POST',headers,body:JSON.stringify({reason:reason.trim()||'Mixed invoice refund',refundFundsConfirmed:true,refundReviewFingerprint:preview.reviewFingerprint})});
    const data=await response.json();
    if(response.ok&&data.id===invoice.id&&data.status==='Refunded'){setOutcome('recorded');setPreview(null);setConfirmed(false);try{await onRefresh();}catch{setError('Refund recorded. Refresh customer records to see updated balances.');}return;}
    // A rejected request is not an instruction to send money again. Require
@@ -36,11 +34,11 @@ export function MixedInvoiceRefundPanel({invoice,token,shopId,onRefresh}:{invoic
   finally{lock.current=false;setBusy(false);}
  };
  return <section className="mt-3 rounded-xl border border-slate-300 bg-white p-4" aria-label="Mixed invoice cancellation">
-  <h4 className="font-bold text-slate-900">Full mixed-payment refund</h4>
-  <p className="mt-1 text-xs text-slate-600">Original checkout funds only. Pending cheques and later collections must be resolved first. This records a refund; it does not transfer money.</p>
+  <h4 className="font-bold text-slate-900">Full collected-invoice refund</h4>
+  <p className="mt-1 text-xs text-slate-600">Verified original and later cash/bank collections. Pending or cleared cheques and unsupported payment methods require separate reconciliation. This records a refund; it does not transfer money.</p>
   {outcome==='idle'&&!preview&&<button type="button" disabled={busy} onClick={()=>void check()} className="mt-3 rounded-lg border px-3 py-2 text-sm font-semibold">{busy?'Checking…':'Check refund eligibility'}</button>}
   {preview&&outcome==='idle'&&<div className="mt-3 space-y-3">
-   <dl className="grid gap-2 rounded-lg bg-slate-50 p-3 text-sm">{preview.destinations.map(d=><div className="flex justify-between gap-2" key={d.method}><dt>{d.method} · {d.accountName}</dt><dd className="font-semibold">{money(d.amount)}</dd></div>)}<div className="flex justify-between border-t pt-2 font-bold"><dt>Actual funds to return</dt><dd>{money(preview.refundAmount)}</dd></div><div className="flex justify-between"><dt>Unpaid credit to cancel</dt><dd>{money(preview.debtToCancel)}</dd></div></dl>
+   <dl className="grid gap-2 rounded-lg bg-slate-50 p-3 text-sm">{preview.destinations.map(d=><div className="flex justify-between gap-2" key={d.accountId}><dt>{d.method} · {d.accountName}</dt><dd className="font-semibold">{money(d.amount)}</dd></div>)}<div className="flex justify-between border-t pt-2 font-bold"><dt>Actual funds to return</dt><dd>{money(preview.refundAmount)}</dd></div><div className="flex justify-between"><dt>Unpaid credit to cancel</dt><dd>{money(preview.debtToCancel)}</dd></div></dl>
    <p className="text-xs text-slate-600">This check is not a reservation or a guarantee of final posting. The server rechecks stock, funds, cheques and accounting when saving.</p>
    <label className="block text-sm">Reason (optional)<input maxLength={350} disabled={busy} value={reason} onChange={e=>setReason(e.target.value)} className="mt-1 block w-full rounded-lg border p-2"/></label>
    <label className="flex items-start gap-2 text-sm"><input type="checkbox" disabled={busy} checked={confirmed} onChange={e=>setConfirmed(e.target.checked)} className="mt-1"/><span>I confirm that these exact cash/bank amounts have actually been returned to the customer. Record the full invoice cancellation and restore stock.</span></label>

@@ -8,7 +8,7 @@ if (!['127.0.0.1', 'localhost'].includes(connection.hostname) || connection.path
   throw new Error('Refusing integration test outside local hardware_pos_ci database');
 }
 
-const { pool, initDbTables, checkoutTransaction, refundTransaction, archiveProduct, addCustomerCreditPayment } = await import('../backend/db.ts');
+const { pool, initDbTables, checkoutTransaction, refundTransaction, previewMixedInvoiceRefund, archiveProduct, addCustomerCreditPayment } = await import('../backend/db.ts');
 
 test('real PostgreSQL checkout commits exact variant, credit and invoice atomically', async () => {
   const suffix = randomUUID();
@@ -294,10 +294,19 @@ test('real PostgreSQL checkout commits exact variant, credit and invoice atomica
     await assert.rejects(()=>refundTransaction(fresh.id,shopId,'CI pending cheque','CI Manager','Store Manager',true),/Resolve pending customer cheques/);
     await transitionCustomerCheque(pool,event('checkout-cheque-'+fresh.id+'-0','Cancelled',{note:'CI cheque returned before refund'}));
     await assert.rejects(()=>refundTransaction(fresh.id,shopId,'CI no confirmation','CI Manager','Store Manager'),/Confirm/);
-    await refundTransaction(fresh.id,shopId,'CI confirmed original funds refunded','CI Manager','Store Manager',true);
+    const oldReview=await previewMixedInvoiceRefund(fresh.id,shopId,'CI Manager');
+    assert.equal(oldReview.refundAmount,30);assert.equal(oldReview.debtToCancel,70);
+    const later={...collection('ci-later-refund-'+suffix,15),customerId:freshCustomer,customerName:'CI Refund Customer',invoiceId:fresh.id};
+    await addCustomerCreditPayment(later,true,mixedCash);
+    await assert.rejects(()=>refundTransaction(fresh.id,shopId,'CI stale review','CI Manager','Store Manager',true,oldReview.reviewFingerprint),/review changed/);
+    assert.equal(Number((await pool.query('SELECT credit_balance FROM customers WHERE id=$1',[freshCustomer])).rows[0].credit_balance),55);
+    const review=await previewMixedInvoiceRefund(fresh.id,shopId,'CI Manager');
+    assert.equal(review.refundAmount,45);assert.equal(review.debtToCancel,55);
+    assert.deepEqual(review.destinations.map(d=>d.amount).sort((a,b)=>a-b),[10,35]);
+    await refundTransaction(fresh.id,shopId,'CI confirmed original and later funds refunded','CI Manager','Store Manager',true,review.reviewFingerprint);
     assert.equal(Number((await pool.query('SELECT credit_balance FROM customers WHERE id=$1',[freshCustomer])).rows[0].credit_balance),0);
     assert.equal(Number((await pool.query('SELECT quantity FROM products WHERE id=$1',[productId])).rows[0].quantity),stockBeforeFresh);
-    assert.deepEqual((await pool.query("SELECT m.amount::text FROM ars_financial_movements m JOIN customer_credit_payments p ON p.shop_id=m.shop_id AND p.id=m.source_id WHERE p.invoice_id=$1 AND m.movement_kind='Invoice Refund' ORDER BY m.amount",[fresh.id])).rows.map(r=>r.amount),['-20.00','-10.00']);
+    assert.deepEqual((await pool.query("SELECT m.amount::text FROM ars_financial_movements m JOIN customer_credit_payments p ON p.shop_id=m.shop_id AND p.id=m.source_id WHERE p.invoice_id=$1 AND m.movement_kind='Invoice Refund' ORDER BY m.amount",[fresh.id])).rows.map(r=>r.amount),['-20.00','-15.00','-10.00']);
     await assert.rejects(()=>refundTransaction(fresh.id,shopId,'CI duplicate','CI Manager','Store Manager',true),/already been refunded/);
     // The committed mixed sale retains its two-unit stock deduction for the archive check.
     // Historical invoices and returned stock must survive archiving a SKU.

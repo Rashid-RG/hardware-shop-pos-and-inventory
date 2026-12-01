@@ -5958,7 +5958,7 @@ app.post('/api/transactions/:id/refund', requireRole(['Super Admin', 'Store Mana
   // full-state save here; it would truncate invoice and stock history.
   try {
     await refundTransaction(tx.id, activeShopId, String(reason || 'Not provided'),
-      authUser?.name || 'Manager', authUser?.role || 'Store Manager', req.body?.refundFundsConfirmed === true);
+      authUser?.name || 'Manager', authUser?.role || 'Store Manager', req.body?.refundFundsConfirmed === true, req.body?.refundReviewFingerprint);
   } catch (error) {
     return res.status(409).json({ error: (error as Error).message || 'Refund could not be completed' });
   }

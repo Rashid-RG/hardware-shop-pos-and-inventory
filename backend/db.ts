@@ -2085,13 +2085,13 @@ export async function previewMixedInvoiceRefund(txId:string,shopId:string,actor:
   const customer=(await client.query('SELECT id FROM customers WHERE shop_id=$1 AND id=$2 FOR UPDATE',[shopId,invoice.customer_id])).rows[0];
   if(!customer)throw Error('Customer account requires reconciliation.');
   const plan=await refundOriginalMixedCollections(client,{shopId,invoice,actor,reason:'Refund preview',confirmed:false,previewOnly:true});
-  if(!plan)throw Error('Original mixed checkout payment required.');
+  if(!plan)throw Error('Verified invoice collections required.');
   await client.query('ROLLBACK');
-  return {invoiceId:txId,invoiceNumber:invoice.invoice_number,total:Number(invoice.total),refundAmount:plan.receivedCents/100,debtToCancel:plan.outstandingCents/100,destinations:plan.destinations};
+  return {invoiceId:txId,invoiceNumber:invoice.invoice_number,total:Number(invoice.total),refundAmount:plan.receivedCents/100,debtToCancel:plan.outstandingCents/100,destinations:plan.destinations,reviewFingerprint:plan.reviewFingerprint};
  }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }
 
-export const refundTransaction = async (txId: string, shopId: string, reason: string, cashierName: string, cashierRole: string, refundFundsConfirmed = false) => {
+export const refundTransaction = async (txId: string, shopId: string, reason: string, cashierName: string, cashierRole: string, refundFundsConfirmed = false, refundReviewFingerprint?:unknown) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -2176,7 +2176,7 @@ export const refundTransaction = async (txId: string, shopId: string, reason: st
         const total = Number(tx.total);
         const loyalty = Math.floor(total / 10);
         if (tx.payment_method === 'Credit Account') {
-          const mixedRefund=await refundOriginalMixedCollections(client,{shopId,invoice:tx,actor:cashierName,reason,confirmed:refundFundsConfirmed});
+          const mixedRefund=await refundOriginalMixedCollections(client,{shopId,invoice:tx,actor:cashierName,reason,confirmed:refundFundsConfirmed,expectedReview:refundReviewFingerprint});
           if(!mixedRefund){
           const payments=await client.query('SELECT 1 FROM customer_credit_payments WHERE shop_id=$1 AND customer_id=$2 AND (invoice_id=$3 OR invoice_id IS NULL) LIMIT 1',[shopId,tx.customer_id,txId]);
           if(payments.rowCount)throw Error('Reconcile customer payments before refunding this credit invoice.');

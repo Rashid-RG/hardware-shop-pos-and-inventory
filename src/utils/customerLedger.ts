@@ -72,15 +72,17 @@ export function buildCustomerLedger(
       }
       const summary=readCheckoutPaymentSummary(invoice.wholesaleMeta?.checkoutPaymentSummary,invoice.total);
       const immediate=summary?toCents(summary.cash)+toCents(summary.bankTransfer):0;
-      const verifiedImmediate=payments.filter(p=>p.shopId===customer.shopId&&p.customerId===customer.id&&p.invoiceId===invoice.id&&['checkout-payment-'+invoice.id+'-0','checkout-payment-'+invoice.id+'-1'].includes(p.id)).reduce((n,p)=>n+toCents(p.amount),0);
-      if(immediate&&verifiedImmediate!==immediate)throw Error('Mixed refund payment history requires reconciliation.');
+      const linked=payments.filter(p=>p.shopId===customer.shopId&&p.customerId===customer.id&&p.invoiceId===invoice.id);
+      const verifiedImmediate=linked.filter(p=>['checkout-payment-'+invoice.id+'-0','checkout-payment-'+invoice.id+'-1'].includes(p.id)).reduce((n,p)=>n+toCents(p.amount),0);
+      const collected=linked.reduce((n,p)=>n+toCents(p.amount),0);
+      if((immediate&&verifiedImmediate!==immediate)||collected>cents||linked.some(p=>!['Cash','Bank Transfer'].includes(p.paymentMethod)||toCents(p.amount)<=0||reportDay(p.date)>reportDay(invoice.refundedAt!)))throw Error('Refund payment history requires reconciliation.');
       events.push({
         id: 'refund:' + invoice.id,
         kind: 'Credit refund',
         date: safeDate(invoice.refundedAt),
         reference: invoice.invoiceNumber,
-        details: (immediate?'Remaining credit cancelled; original immediate funds refunded':'Credit invoice refunded') + (invoice.refundReason ? ': ' + invoice.refundReason : ''),
-        debit: 0, credit: fromCents(cents-immediate),
+        details: (collected?'Remaining credit cancelled; verified collections refunded':'Credit invoice refunded') + (invoice.refundReason ? ': ' + invoice.refundReason : ''),
+        debit: 0, credit: fromCents(cents-collected),
       });
     }
   }
