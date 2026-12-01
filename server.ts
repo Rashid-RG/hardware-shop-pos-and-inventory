@@ -3956,9 +3956,9 @@ app.get('/api/backup/local-history', requireRole(['Super Admin']), async (_req, 
     for (const name of entries.filter(name => managedBackupName.test(name))) {
       try {
         const {info} = await managedBackupFile(name);
-        let complete = false;
-        try { await backupCompanions(name); complete = true; } catch { /* incomplete sets remain visible */ }
-        backups.push({name, bytes: info.size, createdAt: info.mtime.toISOString(), complete, includesUploads: name.endsWith('-with-uploads.dump')});
+        let members:string[]=[];
+        try { members=await backupCompanions(name); } catch { /* incomplete sets remain visible */ }
+        backups.push({name, bytes: info.size, createdAt: info.mtime.toISOString(), complete:members.length>0, members, includesUploads: name.endsWith('-with-uploads.dump')});
       } catch { /* skip non-regular files */ }
     }
     backups.sort((a,b) => b.createdAt.localeCompare(a.createdAt));
@@ -3999,7 +3999,7 @@ app.get('/api/backup/local-download', requireRole(['Super Admin']), async (req, 
 // Installed local backups run independently of cloud connectivity. Existing archives
 // are preserved until a separately verified retention policy is available.
 let lastDailyLocalAttempt=0,lastDailyLocalDay='';
-let dailyLocalStatus:{phase:string;day:string;verifiedAt?:string;archive?:string}={phase:'not-run',day:''};
+let dailyLocalStatus:{phase:string;day:string;verifiedAt?:string;archive?:string;includesUploads?:boolean}={phase:'not-run',day:''};
 async function dailyInstalledLocalBackup(){
  const mode=manualBackupMode();
  if(!mode||mode==='legacy'||manualBackupRunning||shutdownRequested||!databaseWriteHealthy)return;
@@ -4009,10 +4009,10 @@ async function dailyInstalledLocalBackup(){
  try{
   const entries=await fs.promises.readdir(backupRoot);
   for(const name of entries.filter(n=>managedBackupName.test(n)).sort().reverse()){
-   try{const {info}=await managedBackupFile(name);if(reportDay(info.mtime)!==day)continue;await verifyManagedBackup(name);lastDailyLocalDay=day;dailyLocalStatus={phase:'verified',day,archive:name,verifiedAt:new Date().toISOString()};return;}catch{/* keep damaged evidence; try another archive */}
+   try{const {info}=await managedBackupFile(name);if(reportDay(info.mtime)!==day)continue;await verifyManagedBackup(name);lastDailyLocalDay=day;dailyLocalStatus={phase:'verified',day,archive:name,verifiedAt:new Date().toISOString(),includesUploads:name.endsWith('-with-uploads.dump')};return;}catch{/* keep damaged evidence; try another archive */}
   }
   dailyLocalStatus={phase:'running',day};
-  const result=await createVerifiedLocalBackup();lastDailyLocalDay=day;dailyLocalStatus={phase:'verified',day,archive:result.archive,verifiedAt:result.verifiedAt};
+  const result=await createVerifiedLocalBackup();lastDailyLocalDay=day;dailyLocalStatus={phase:'verified',day,archive:result.archive,verifiedAt:result.verifiedAt,includesUploads:result.archive.endsWith('-with-uploads.dump')};
  }catch(e){dailyLocalStatus={phase:'failed',day};console.error('Daily installed local backup failed',e);}
  finally{manualBackupRunning=false;}
 }

@@ -63,3 +63,12 @@ test('installed recovery test verifies bound Docker cluster and reports structur
  assert.match(ui,/confirmation.ask/);
  assert.doesNotMatch(ui,/window.confirm\(/);
 });
+
+test('backup history exposes exact verified-set companions including fingerprint manifests and daily upload coverage',()=>{
+ assert.match(server,/members=await backupCompanions\(name\)/);
+ assert.match(server,/complete:members.length>0, members/);
+ assert.match(ui,/row.members\?\?/);
+ assert.match(ui,/Integrity manifest/);
+ assert.match(ui,/Manifest checksum/);
+ assert.match(ui,/Database verified today — uploads not included/);
+});
