@@ -5,6 +5,7 @@ import type { BusinessReport } from '../utils/businessReport';
 import { arsPrintLogoUrl, isArsPrintBrand, arsDisplayName } from '../utils/arsPrintLogo';
 import { invoiceFooter } from '../utils/invoiceFooter';
 import { notify } from '../utils/notifications';
+import { billingLayoutPreference, billingShortcut } from '../utils/billingWorkspace';
 import { sanitizeImageSrc } from '../utils/sanitizeImageSrc';
 import { invoiceTotals, roundMoney } from '../utils/invoiceTotals';
 import { planSharedUnitAddition, type SellingPriceTier } from '../utils/unitConversion';
@@ -170,7 +171,12 @@ export default function POSView({
   }, [authToken, taxConfig.activeShopId]);
   // Search & Filter
   const [searchTerm, setSearchTerm] = useState('');
-  const [expandedInvoice, setExpandedInvoice] = useState(true);
+  const layoutKey=taxConfig.activeShopId&&draftOwner?'ars:billing-layout:v1:'+encodeURIComponent(draftOwner)+':'+encodeURIComponent(taxConfig.activeShopId):'';
+  const [billingLayout,setBillingLayout]=useState<'wholesale'|'grid'|'quick'>(()=>{try{return billingLayoutPreference(layoutKey?localStorage.getItem(layoutKey):null);}catch{return 'wholesale';}});
+  const expandedInvoice=billingLayout==='quick';
+  const wholesaleLayout=billingLayout==='wholesale';
+  const wideInvoice=expandedInvoice||wholesaleLayout;
+  useEffect(()=>{try{if(layoutKey)localStorage.setItem(layoutKey,billingLayout);}catch{/* Preference is optional. */}},[layoutKey,billingLayout]);
   const [showInvoiceProducts, setShowInvoiceProducts] = useState(false);
   const [activeMobileView, setActiveMobileView] = useState<'catalog' | 'cart'>('cart');
   const [selectedCategory, setSelectedCategory] = useState('All');
@@ -414,8 +420,8 @@ export default function POSView({
     const handler = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       const tagName = target?.tagName;
-      const isTypingField = tagName === 'INPUT' || tagName === 'TEXTAREA' || target?.isContentEditable;
-      if (isTypingField) {
+      const isTypingField = tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName==='SELECT' || target?.isContentEditable;
+      if (isTypingField || event.ctrlKey || event.altKey || event.metaKey || event.isComposing || isSubmitting || checkoutUncertain || document.querySelector('[aria-modal="true"],dialog[open]')) {
         return;
       }
 
@@ -432,7 +438,7 @@ export default function POSView({
           setBarcodeBuffer(scannedCode);
           const match = resolveScanMatch(scannedCode);
           if (match) {
-            openUnitPicker(match.product, match.variant);
+            if(!openUnitPicker(match.product, match.variant)){buffer='';return;}
             const label = match.variant ? `${match.product.name} (${match.variant.name})` : match.product.name;
             resetNotification(`Scanned: ${label}`, 'ok');
             setLastScannedItem({ label, code: scannedCode });
@@ -455,7 +461,7 @@ export default function POSView({
 
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [products, cart, selectedVariantByProduct]);
+  }, [products, cart, selectedVariantByProduct,isSubmitting,checkoutUncertain]);
 
   const getCartKey = (item: CartItem) => `${item.product.id}::${item.sellingUnitId ? 'unit:'+item.sellingUnitId : item.variantId || 'base'}`;
 
@@ -625,6 +631,7 @@ export default function POSView({
   // Display each unit independently; a full box can be unavailable while pieces remain.
   const sellingUnitAvailability = (product: Product) => (product.sharedStockUnits?.units || []).map(unit=>({unit,remaining:availableToAdd(product,undefined,cart,unit.id)}));
   const openUnitPicker = (product: Product, variant?: ProductVariant) => {
+    if(isSubmitting||checkoutUncertain||checkoutLock.current)return false;
     if (!product.sharedStockUnits) return addToCart(product, variant);
     const units = product.sharedStockUnits.units;
     const unit = units.find(u=>u.baseUnits===1 && availableToAdd(product, undefined, cart, u.id)>0) || units.find(u=>availableToAdd(product, undefined, cart, u.id)>0);
@@ -1439,13 +1446,42 @@ export default function POSView({
     }
   };
 
+  // Shortcuts share the ordinary UI controls; no global keyboard event posts a sale.
+  useEffect(()=>{
+    const handler=(event:KeyboardEvent)=>{
+      const action=billingShortcut(event);
+      if(!action||isSubmitting||checkoutUncertain||event.defaultPrevented)return;
+      const modal=document.querySelector('[aria-modal="true"],dialog[open]');
+      if(modal){
+        if(action==='review'&&isReviewOpen&&!document.querySelector('dialog[open]')){event.preventDefault();document.getElementById('pos-pay-trigger')?.focus();}
+        return;
+      }
+      const target=event.target as HTMLElement|null;
+      if(target?.closest('select,textarea,[contenteditable="true"]'))return;
+      if(action==='new'){event.preventDefault();window.dispatchEvent(new Event('ars:new-invoice'));return;}
+      const id=action==='search'?(expandedInvoice?'pos-invoice-product-search':'pos-search-input'):action==='customer'?'pos-open-customer':action==='representative'?'pos-open-representative':'pos-review-trigger';
+      const control=document.getElementById(id);
+      if(!control||!control.getClientRects().length)return;
+      event.preventDefault();
+      if(action==='search')control.focus();
+      else if(control instanceof HTMLButtonElement&&!control.disabled)control.click();
+    };
+    window.addEventListener('keydown',handler);return()=>window.removeEventListener('keydown',handler);
+  });
+  const addSingleSearchResult=(event:React.KeyboardEvent<HTMLInputElement>)=>{
+    if(event.key!=='Enter'||event.isComposing||event.repeat||!searchTerm.trim()||filteredProducts.length!==1||isSubmitting||checkoutUncertain)return;
+    const product=filteredProducts[0];
+    if((product.variants?.length||0)>1)return;
+    event.preventDefault();
+    if(openUnitPicker(product,getSelectedVariant(product))){setSearchTerm('');setShowInvoiceProducts(false);}
+  };
   return (
     <div className="flex flex-col gap-3 min-h-0 select-none motion-safe:animate-fade-in">
       {/* Mobile view selector (visible only on lg:hidden) */}
       <div className="lg:hidden flex border border-slate-200 bg-white rounded-xl p-1 shadow-2xs shrink-0">
         <button
           type="button"
-          onClick={() => { setExpandedInvoice(false); setActiveMobileView('catalog'); }}
+          onClick={() => { if(expandedInvoice)setBillingLayout('wholesale'); setActiveMobileView('catalog'); }}
           className={`flex-1 py-2 text-xs font-semibold rounded-lg transition-colors flex items-center justify-center gap-2 ${
             activeMobileView === 'catalog'
               ? 'bg-indigo-600 text-white shadow-xs'
@@ -1471,7 +1507,7 @@ export default function POSView({
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 flex-1 min-h-0 items-start">
         {/* Primary product workspace: 8 of 12 desktop columns */}
-        <div className={`lg:col-span-7 min-w-0 flex-col space-y-3 ${expandedInvoice ? 'hidden' : activeMobileView === 'catalog' ? 'flex' : 'hidden lg:flex'}`}>
+        <div className={`${wholesaleLayout?'lg:col-span-4':'lg:col-span-7'} min-w-0 flex-col space-y-3 ${expandedInvoice ? 'hidden' : activeMobileView === 'catalog' ? 'flex' : 'hidden lg:flex'}`}>
         {/* Search header bar */}
         <div className="bg-white px-3 py-2 rounded-xl border border-slate-100 flex flex-wrap gap-2 items-center justify-between">
           <div className="relative min-w-[190px] flex-1">
@@ -1482,6 +1518,7 @@ export default function POSView({
               placeholder="Find a product, SKU or barcode..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
+              onKeyDown={addSingleSearchResult}
               className="w-full pl-10 pr-4 py-2 bg-slate-50 text-slate-800 text-xs rounded-lg border border-slate-200 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 font-sans"
             />
             {searchTerm && (
@@ -1536,7 +1573,7 @@ export default function POSView({
         </div>
 
         {/* Dynamic Products Grid */}
-        <div id="pos-product-grid" className="grid grid-cols-2 sm:grid-cols-3 2xl:grid-cols-4 gap-2 auto-rows-min overflow-y-auto max-h-[min(72dvh,850px)] pr-1">
+        <div id="pos-product-grid" className={`grid gap-2 auto-rows-min overflow-y-auto max-h-[min(72dvh,850px)] pr-1 ${wholesaleLayout?'grid-cols-1':'grid-cols-2 sm:grid-cols-3 2xl:grid-cols-4'}`}>
           {filteredProducts.map((p) => {
             const selectedVariant = getSelectedVariant(p);
             const unitAvailability = sellingUnitAvailability(p);
@@ -1547,6 +1584,13 @@ export default function POSView({
             const isLowStock = (p.sharedStockUnits ? unitAvailability.reduce((max,row)=>Math.max(max,row.remaining*row.unit.baseUnits),0) : activeStock) <= activeReorderLevel;
             const isOut = activeStock <= 0;
 
+            if(wholesaleLayout)return <div key={p.id} id={`pos-product-${p.id}`} className="flex items-start gap-2 rounded-lg border border-slate-200 bg-white p-2 text-xs">
+              {sanitizeImageSrc(p.imageUrl)&&<BillingProductPhoto product={p} compact/>}
+              <div className="min-w-0 flex-1"><p className="font-semibold break-words text-slate-900">{p.name}</p><p className="break-all text-slate-500">{p.sku}</p>
+              {p.sharedStockUnits?<div className="mt-1 flex flex-wrap gap-x-2 gap-y-1">{unitAvailability.map(row=><span key={row.unit.id} className="text-slate-600">{row.unit.label}: <strong>{row.remaining}</strong> · {formatMoney(row.unit.sellingPrice)}</span>)}</div>:<p className="mt-1 text-slate-600">Available: {activeStock} · {formatMoney(activePrice)}</p>}
+              {!!p.variants?.length&&<select aria-label={'Variant for '+p.name} value={selectedVariant?.id||''} onChange={e=>setSelectedVariantByProduct(old=>({...old,[p.id]:e.target.value}))} className="mt-1 max-w-full rounded border p-1">{p.variants.map(v=><option key={v.id} value={v.id}>{v.name} ({v.unit})</option>)}</select>}
+              </div><button type="button" disabled={isOut||isSubmitting||checkoutUncertain} onClick={()=>openUnitPicker(p,selectedVariant)} className="shrink-0 rounded bg-[#182a45] px-3 py-2 font-semibold text-white disabled:opacity-40" aria-label={'Add '+p.name}>{isOut?'Out':'Add'}</button>
+            </div>;
             return (
               <div
                 key={p.id}
@@ -1649,8 +1693,9 @@ export default function POSView({
       </div>
 
       {/* Compact order summary: 4 of 12 desktop columns */}
-      <div className={`${expandedInvoice ? 'lg:col-span-12' : 'lg:col-span-5'} min-w-0 bg-white rounded-xl border border-slate-200 shadow-sm p-3 flex-col min-h-[400px] lg:h-[calc(100dvh-115px)] lg:min-h-[440px] lg:overflow-hidden ${expandedInvoice || activeMobileView === 'cart' ? 'flex' : 'hidden lg:flex'}`}>
+      <div className={`${expandedInvoice ? 'lg:col-span-12' : wholesaleLayout ? 'lg:col-span-8' : 'lg:col-span-5'} min-w-0 bg-white rounded-xl border border-slate-200 shadow-sm p-3 flex-col min-h-[400px] lg:h-[calc(100dvh-115px)] lg:min-h-[440px] lg:overflow-hidden ${expandedInvoice || activeMobileView === 'cart' ? 'flex' : 'hidden lg:flex'}`}>
         <div className="shrink-0">
+          <div className="hidden lg:flex flex-wrap gap-x-3 gap-y-1 pb-2 text-[10px] text-slate-500" aria-label="Billing keyboard shortcuts"><span>F2 Search</span><span>F3 Customer</span><span>F4 Representative</span><span>F8 Review</span><span>Ctrl+N New draft</span></div>
           {/* Active Operator Banner */}
           <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 mb-2 text-xs font-sans">
             <div>
@@ -1658,7 +1703,7 @@ export default function POSView({
               <p className="font-medium text-slate-800">Operator: <span className="text-indigo-600 font-semibold">{cashierName}</span></p>
             </div>
             <div className="p-1 px-2.5 bg-slate-50 rounded-md border border-slate-150 text-slate-600 text-[11px] font-mono">
-              <button type="button" aria-pressed={expandedInvoice} onClick={() => { setExpandedInvoice(v => !v); setSelectedCategory('All'); setSearchTerm(''); setShowInvoiceProducts(false); }} className="hidden lg:inline-flex font-semibold text-indigo-700 hover:underline">{expandedInvoice ? 'Quick billing' : 'Professional invoice'}</button>
+              <div role="group" aria-label="Billing layout" className="hidden lg:flex gap-1">{(['wholesale','grid','quick'] as const).map(mode=><button key={mode} type="button" aria-pressed={billingLayout===mode} onClick={()=>{setBillingLayout(mode);setActiveMobileView('cart');setShowInvoiceProducts(false);}} className={'rounded px-2 py-1 font-semibold '+(billingLayout===mode?'bg-[#182a45] text-white':'text-slate-600 hover:bg-slate-200')}>{({wholesale:'Wholesale',grid:'Product grid',quick:'Quick billing'})[mode]}</button>)}</div>
               <span className="lg:hidden">Invoice</span>
             </div>
           </div>
@@ -1677,6 +1722,7 @@ export default function POSView({
               <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">1 · Customer shop *</span>
               <span className="mt-0.5 block break-words text-xs font-semibold text-slate-900">{selectedCustomer.id && selectedCustomer.id !== 'cust-walkin' ? selectedCustomer.name : 'Choose customer shop'}</span>
               <span className="mt-0.5 block text-[10px] text-indigo-600">{selectedCustomer.id && selectedCustomer.id !== 'cust-walkin' ? 'Change shop' : 'Tap to select shop'} →</span>
+              {selectedCustomer.id&&selectedCustomer.id!=='cust-walkin'&&<span className="mt-1 block text-[10px] text-slate-600">Outstanding: {formatMoney(currentCreditBalance)} · Credit available: {formatMoney(Math.max(0,creditLimit-currentCreditBalance))}</span>}
             </button>
             <button type="button" id="pos-open-representative" onClick={() => {setDraftRepId(selectedSalesRepId);setSetupDialog('representative');}}
               className="min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5 text-left transition hover:border-indigo-300 hover:bg-indigo-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500">
@@ -1690,7 +1736,7 @@ export default function POSView({
               <input id="pos-invoice-product-search" aria-label="Find product for invoice" placeholder="Search product, SKU or barcode..." value={searchTerm}
                 onFocus={() => { setSelectedCategory('All'); setShowInvoiceProducts(true); }}
                 onChange={event => { setSearchTerm(event.target.value); setShowInvoiceProducts(true); }}
-                onKeyDown={event => { if (event.key === 'Escape') setShowInvoiceProducts(false); }}
+                onKeyDown={event => { if (event.key === 'Escape') setShowInvoiceProducts(false); else addSingleSearchResult(event); }}
                 className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-amber-500" />
               <button type="button" onClick={() => { setSelectedCategory('All'); setShowInvoiceProducts(v => !v); }} className="rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white">Browse</button>
               <button type="button" onClick={() => { setShowInvoiceProducts(false); setShowQRFeature(true); }} className="rounded-lg border border-slate-200 px-3 text-xs font-semibold"><QrCode className="inline h-4 w-4" /> Scan</button>
@@ -1724,9 +1770,9 @@ export default function POSView({
             </div>
           </div>}
           {/* Cart Header */}
-          <div className={`shrink-0 grid gap-2 text-xs font-semibold text-slate-600 border-b border-slate-200 pb-2 mb-2 ${expandedInvoice ? "lg:grid-cols-[minmax(0,1fr)_110px_105px_100px_75px_90px_115px]" : "grid-cols-1"}`}>
+          <div className={`shrink-0 grid gap-2 text-xs font-semibold text-slate-600 border-b border-slate-200 pb-2 mb-2 ${wideInvoice ? (wholesaleLayout ? "2xl:grid-cols-[minmax(0,1fr)_75px_80px_75px_55px_65px_95px]" : "lg:grid-cols-[minmax(0,1fr)_110px_105px_100px_75px_90px_115px]") : "grid-cols-1"}`}>
             <span>Invoice items · {cart.length} lines</span>
-            {expandedInvoice && <><span className="hidden lg:block text-center">U/M</span><span className="hidden lg:block text-right">Unit price</span><span className="hidden lg:block text-center">Quantity</span><span className="hidden lg:block text-center">Disc %</span><span className="hidden lg:block text-center">Disc Rs.</span><span className="hidden lg:block text-right">Line total</span></>}
+            {wideInvoice && <><span className={wholesaleLayout?'hidden 2xl:block text-center':'hidden lg:block text-center'}>U/M</span><span className={wholesaleLayout?"hidden 2xl:block text-right":"hidden lg:block text-right"}>Unit price</span><span className={wholesaleLayout?"hidden 2xl:block text-center":"hidden lg:block text-center"}>Quantity</span><span className={wholesaleLayout?"hidden 2xl:block text-center":"hidden lg:block text-center"}>Disc %</span><span className={wholesaleLayout?"hidden 2xl:block text-center":"hidden lg:block text-center"}>Disc Rs.</span><span className={wholesaleLayout?"hidden 2xl:block text-right":"hidden lg:block text-right"}>Line total</span></>}
           </div>
 
           {/* Cart Scroll list */}
@@ -1737,7 +1783,7 @@ export default function POSView({
               const pricing = getLinePricing(item);
 
               return (
-                <div key={lineKey} className={`grid gap-2 items-center border-b border-slate-100 py-1 text-xs font-sans ${expandedInvoice ? "lg:grid-cols-[minmax(0,1fr)_110px_105px_100px_75px_90px_115px]" : "grid-cols-1"}`}>
+                <div key={lineKey} className={`grid gap-2 items-center border-b border-slate-100 py-1 text-xs font-sans ${wideInvoice ? (wholesaleLayout ? "2xl:grid-cols-[minmax(0,1fr)_75px_80px_75px_55px_65px_95px]" : "lg:grid-cols-[minmax(0,1fr)_110px_105px_100px_75px_90px_115px]") : "grid-cols-1"}`}>
                   {/* description */}
                   <div className="min-w-0">
                     <p className="font-semibold text-slate-800 break-words" title={item.product.name}>
@@ -1754,7 +1800,7 @@ export default function POSView({
                       className="mt-1 block max-w-full break-words whitespace-normal text-left text-xs font-medium text-indigo-600 hover:underline">
                       {item.invoiceDescription ? `Description: ${item.invoiceDescription}` : '+ Add invoice description'}
                     </button>
-                    <div className={`flex items-center gap-1.5 text-xs text-slate-500 font-mono mt-0.5 ${expandedInvoice ? "lg:hidden" : ""}`}>
+                    <div className={`flex items-center gap-1.5 text-xs text-slate-500 font-mono mt-0.5 ${wideInvoice ? (wholesaleLayout?"2xl:hidden":"lg:hidden") : ""}`}>
                       <button type="button" disabled={!isAdminSeller} onClick={()=>openPriceEditor(item)} className="font-semibold text-indigo-700 disabled:text-slate-500">{formatMoney(basePrice)} / unit {isAdminSeller && "· Edit rate"}</button>{item.customUnitPrice!==undefined && <span className="text-amber-700">Custom</span>}
                       {pricing.percentDiscount > 0 && <span className="text-emerald-600">(-{pricing.percentDiscount}%)</span>}
                       {pricing.rupeeDiscount > 0 && <span className="text-emerald-600">(-{formatMoney(pricing.rupeeDiscount)})</span>}
@@ -1763,10 +1809,10 @@ export default function POSView({
                   </div>
 
                   <div className="min-w-0"><label className="block text-[10px] text-slate-500 lg:sr-only">U/M</label>{item.product.sharedStockUnits ? <select aria-label={`Shared selling unit for ${item.product.name}`} value={item.sellingUnitId || ''} onChange={e=>changeSharedSellingUnit(lineKey,e.target.value)} className="w-full rounded-md border border-slate-200 bg-white px-1 py-1.5 text-xs">{item.product.sharedStockUnits.units.map(u=><option key={u.id} value={u.id}>{u.label} ({u.baseUnits})</option>)}</select> : item.product.variants?.length ? <select aria-label={`Selling unit for ${item.product.name}`} value={item.variantId || ''} onChange={e=>changeCartVariant(lineKey,e.target.value)} className="w-full rounded-md border border-slate-200 bg-white px-1 py-1.5 text-xs"><option value="" disabled>Select unit</option>{item.product.variants.map(v=><option key={v.id} value={v.id}>{v.unit || v.name} · {v.name}</option>)}</select> : <span className="text-xs text-slate-600">{item.variantUnit && item.variantUnit !== 'Unit' ? item.variantUnit : inferUnitLabel(item.product.name)} <span className="block text-[10px] text-slate-400" title="Configure shared selling units in Product Catalog to enable Box/Piece conversion">Fixed U/M</span></span>}</div>
-                  {expandedInvoice && <div className="hidden lg:block text-right font-mono pt-2"><button type="button" disabled={!isAdminSeller} onClick={()=>openPriceEditor(item)} className="text-indigo-700 disabled:text-slate-700">{formatMoney(basePrice)}{isAdminSeller && <span className="block text-[10px]">Edit rate</span>}</button>{item.customUnitPrice!==undefined && <span className="block text-[10px] text-amber-700">Custom</span>}</div>}
+                  {wideInvoice && <div className={wholesaleLayout?"hidden 2xl:block text-right font-mono pt-2":"hidden lg:block text-right font-mono pt-2"}><button type="button" disabled={!isAdminSeller} onClick={()=>openPriceEditor(item)} className="text-indigo-700 disabled:text-slate-700">{formatMoney(basePrice)}{isAdminSeller && <span className="block text-[10px]">Edit rate</span>}</button>{item.customUnitPrice!==undefined && <span className="block text-[10px] text-amber-700">Custom</span>}</div>}
                   {/* selectors and quantities */}
-                  <div className={`flex flex-wrap items-center justify-between gap-2 min-w-0 ${expandedInvoice ? "lg:contents" : ""}`}>
-                    <div className={`flex items-center justify-center gap-1 bg-slate-50 border border-slate-200 rounded-md p-0.5 ${expandedInvoice ? "lg:bg-white lg:border-0" : ""}`}>
+                  <div className={`flex flex-wrap items-center justify-between gap-2 min-w-0 ${wideInvoice ? (wholesaleLayout?"2xl:contents":"lg:contents") : ""}`}>
+                    <div className={`flex items-center justify-center gap-1 bg-slate-50 border border-slate-200 rounded-md p-0.5 ${wideInvoice ? (wholesaleLayout?"2xl:bg-white 2xl:border-0":"lg:bg-white lg:border-0") : ""}`}>
                       <button
                         type="button"
                         aria-label={`Decrease quantity for ${item.product.name}`}
@@ -1798,7 +1844,7 @@ export default function POSView({
                       </button>
                     </div>
 
-                    <label className="flex flex-col gap-0.5 min-w-0"><span className={expandedInvoice ? "lg:sr-only" : "text-[10px] text-slate-500"}>Disc %</span><input
+                    <label className="flex flex-col gap-0.5 min-w-0"><span className={wideInvoice ? (wholesaleLayout?"2xl:sr-only":"lg:sr-only") : "text-[10px] text-slate-500"}>Disc %</span><input
                         type="number"
                         min="0"
                         max="100"
@@ -1807,7 +1853,7 @@ export default function POSView({
                         onChange={(e) => updateItemDiscount(lineKey, Number(e.target.value))}
                         className="w-full min-w-0 px-1 py-1 border border-slate-200 bg-white rounded text-xs text-slate-700 focus:outline-none"
                       /></label>
-                    <label className="flex flex-col gap-0.5 min-w-0"><span className={expandedInvoice ? "lg:sr-only" : "text-[10px] text-slate-500"}>Disc Rs.</span><input
+                    <label className="flex flex-col gap-0.5 min-w-0"><span className={wideInvoice ? (wholesaleLayout?"2xl:sr-only":"lg:sr-only") : "text-[10px] text-slate-500"}>Disc Rs.</span><input
                         type="number"
                         min="0"
                         step="0.01"
