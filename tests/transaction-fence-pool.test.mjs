@@ -67,3 +67,35 @@ test('repeatable read snapshot is admitted and commits without losing its isolat
  assert.deepEqual(calls,['BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY','fence','SELECT 1','check','COMMIT']);
  assert.deepEqual(released,[undefined]);
 });
+
+test('checked out clients cannot perform unfenced reads, writes or alternate transaction boundaries',async()=>{
+ const {client,pool,calls}=fixture();await pool.connect();
+ await assert.rejects(client.query('INSERT INTO sales VALUES (1)'),/admitted fenced/);
+ await assert.rejects(client.query({text:'SELECT 1'}),/admitted fenced/);
+ assert.deepEqual(calls,[]);
+ await client.query('BEGIN');
+ await assert.rejects(client.query('END'),/Unsupported transaction boundary/);
+ await assert.rejects(client.query({text:'COMMIT'}),/Unsupported transaction boundary/);
+ await client.query('ROLLBACK');
+ await assert.rejects(client.query('UPDATE sales SET amount=2'),/admitted fenced/);
+ assert.deepEqual(calls,['BEGIN','fence','ROLLBACK']);
+ client.release();
+});
+test('no statement can race with admission or commit checks',async()=>{
+ const pool=new EventEmitter(),calls=[];
+ let admit,commit;
+ const admission=new Promise(resolve=>{admit=resolve;}),commitCheck=new Promise(resolve=>{commit=resolve;});
+ const client={query:async sql=>{calls.push(sql);return {command:sql};},release:()=>{}};
+ pool.connect=()=>Promise.resolve(client);
+ let saved;
+ installTransactionFence(pool,()=>commitCheck,async c=>{saved=c;await c.query('FENCE');await admission;});pool.emit('connect',client);await pool.connect();
+ const begin=client.query('BEGIN');
+ await assert.rejects(client.query('UPDATE products SET stock=0'),/admitted fenced/);
+ admit();await begin;
+ await assert.rejects(saved.query('UNAUTHORIZED'),/scope expired/);
+ const finish=client.query('COMMIT');
+ await assert.rejects(client.query('DELETE FROM products'),/admitted fenced/);
+ await assert.rejects(client.query('ROLLBACK'),/boundary already in progress/);
+ commit();await finish;
+ assert.deepEqual(calls,['BEGIN','FENCE','COMMIT']);client.release();
+});
