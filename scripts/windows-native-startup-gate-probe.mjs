@@ -191,6 +191,17 @@ try{
      candidate.send({schema:1,type:'challenge',token,pid:candidate.pid,version,digest},error=>{if(error)reject(error);});
      return;
     }
+    if(phase==='writer-acquired'){
+     phase='confirming';
+     assert.deepEqual(m,{schema:1,type:'writer-acquired',token,session:childSession});
+     await assertGate();
+     const both=(await coordinator.query("SELECT count(DISTINCT l.objid)=2 AS owned FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE l.locktype='advisory' AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND l.classid=1642958133 AND l.objid IN (1,3) AND l.objsubid=2 AND l.mode='ExclusiveLock' AND l.granted AND l.pid=$1::integer AND a.backend_start=$2::timestamptz AND a.datname=current_database()",[childSession.pid,childSession.started])).rows[0];
+     assert.equal(both.owned,true,'Authenticated child must retain writer and exclusive transaction fence until acknowledgement');
+     await assertGate();
+     phase='confirmed';
+     candidate.send({schema:1,type:'writer-confirmed',token},error=>error?reject(error):resolve());
+     return;
+    }
     assert.equal(phase,'proof');phase='transferring';
     const {session,...proof}=m;
     assert.deepEqual(proof,{schema:1,type:'proof',token,pid:candidate.pid,version,digest});
@@ -204,7 +215,8 @@ try{
     await assertGate();
     for(const id of [3,1])assert.equal((await coordinator.query('SELECT pg_advisory_unlock(1642958133,$1::integer) AS released',[id])).rows[0].released,true);
     await assertGate();
-    candidate.send({schema:1,type:'accepted',token,owner},error=>error?reject(error):resolve());
+    phase='writer-acquired';
+    candidate.send({schema:1,type:'accepted',token,owner},error=>{if(error)reject(error);});
    }catch(error){reject(error);}
   });
  });

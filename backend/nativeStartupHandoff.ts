@@ -4,6 +4,7 @@ import type { Client } from 'pg';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 type Owner={pid:number;started:string};
+type Grant=Owner & {token:string};
 type ChildSession={pid:number;started:string;database:string;databaseOid:string};
 async function readChildSession(client:Client):Promise<ChildSession>{
  const r=await client.query<ChildSession>("SELECT pg_backend_pid() AS pid, backend_start::text AS started, current_database() AS database, (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS \"databaseOid\" FROM pg_stat_activity WHERE pid=pg_backend_pid()");
@@ -20,6 +21,37 @@ export async function assertNativeChildWriter(client:Client,owner:Owner|null,req
  if(r.rows[0]?.owned!==true)throw Error('Native child writer protection unavailable.');
  await assertNativeCoordinatorGate(client,owner);
 }
+// Keep the exclusive transaction fence until the parent independently observes
+// both child-owned locks. A private acknowledgement permits initialization,
+// not business traffic or operational activation.
+export async function confirmNativeWriterTransfer(client:Client,grant:Grant|null):Promise<void>{
+ if(!grant)return;
+ await assertNativeChildWriter(client,grant,true);
+ const session=await readChildSession(client);
+ await new Promise<void>((resolve,reject)=>{
+  let settled=false;
+  const finish=(error?:unknown)=>{
+   if(settled)return;settled=true;clearTimeout(timer);
+   process.off('message',receive);process.off('disconnect',disconnect);
+   if(error)reject(error);else resolve();
+  };
+  const disconnect=()=>finish(Error('Native writer transfer disconnected.'));
+  const timer=setTimeout(()=>finish(Error('Native writer transfer acknowledgement timed out.')),10000);
+  const receive=(raw:unknown)=>{
+   const m=raw as {schema?:number;type?:string;token?:string};
+   if(m?.schema!==1||m.type!=='writer-confirmed'||m.token!==grant.token){
+    finish(Error('Invalid native writer transfer acknowledgement.'));return;
+   }
+   finish();
+  };
+  process.on('message',receive);process.once('disconnect',disconnect);
+  if(!process.connected){disconnect();return;}
+  process.send!({schema:1,type:'writer-acquired',token:grant.token,session},error=>{if(error)finish(error);});
+ });
+ await assertNativeChildWriter(client,grant,true);
+ const actual=await readChildSession(client);
+ if(JSON.stringify(actual)!==JSON.stringify(session))throw Error('Native writer session changed.');
+}
 export function nativeHandoffRequested(){
  return process.env.ARS_CI_PROTECTED_STARTUP==='1';
 }
@@ -32,7 +64,7 @@ export async function assertNativeCoordinatorGate(client:Client,owner:Owner){
   [owner.pid,owner.started]);
  if(result.rows[0]?.owned!==true||!process.connected)throw Error('Native coordinator gate unavailable.');
 }
-export async function receiveNativeStartupHandoff(client:Client,version:string):Promise<Owner>{
+export async function receiveNativeStartupHandoff(client:Client,version:string):Promise<Grant>{
  assertFixture();
  // Only the private parent IPC channel can supply a challenge or acceptance.
  const digest=createHash('sha256').update(readFileSync(process.argv[1])).digest('hex');
@@ -42,7 +74,7 @@ export async function receiveNativeStartupHandoff(client:Client,version:string):
   const finish=(error?:unknown)=>{
    if(settled)return;settled=true;clearTimeout(timer);
    process.off('message',receive);process.off('disconnect',disconnect);
-   if(error||!owner)reject(error||Error('Missing native coordinator.'));else resolve(owner);
+   if(error||!owner||!token)reject(error||Error('Missing native coordinator.'));else resolve(Object.freeze({...owner,token}));
   };
   const disconnect=()=>finish(Error('Native coordinator disconnected.'));
   const timer=setTimeout(()=>finish(Error('Native startup handoff timed out.')),15000);

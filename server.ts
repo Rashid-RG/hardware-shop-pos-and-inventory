@@ -73,7 +73,7 @@ import path from 'path';
 import fs from 'fs';
 import { resolveRuntimePaths, assertExternalRuntimeConfiguration } from './backend/runtimePaths';
 import { assertOrdinaryStartupAllowed, assertNoWriterLoss, recordWriterLoss } from './backend/maintenanceStartupGuard';
-import { nativeHandoffRequested, receiveNativeStartupHandoff, assertNativeCoordinatorGate, assertNativeChildWriter } from './backend/nativeStartupHandoff';
+import { nativeHandoffRequested, receiveNativeStartupHandoff, assertNativeCoordinatorGate, assertNativeChildWriter, confirmNativeWriterTransfer } from './backend/nativeStartupHandoff';
 import { execFile } from 'node:child_process';
 import { createHash, createHmac, randomInt, randomUUID, timingSafeEqual, randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
 import jwt from 'jsonwebtoken';
@@ -370,7 +370,7 @@ const acquireSingleWriterLease = async () => {
     if (fence.rows[0]?.acquired !== true) throw new Error('Outstanding fenced database transaction. Startup blocked.');
     // Protected CI startup independently verifies both child-owned leases
     // before releasing the exclusive fence for initialization transactions.
-    await assertNativeChildWriter(client,nativeCoordinator,true);
+    await confirmNativeWriterTransfer(client,nativeCoordinator);
     const fenceRelease = await client.query<{ released: boolean }>(
       'SELECT pg_advisory_unlock($1::integer, $2::integer) AS released',
       [SINGLE_WRITER_LOCK_CLASS, DATABASE_TRANSACTION_FENCE_ID]
