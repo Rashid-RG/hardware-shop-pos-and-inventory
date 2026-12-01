@@ -2,5 +2,5 @@
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'windows-runtime-paths.ps1')
 $root=Split-Path -Parent $PSScriptRoot
-$runtime=Get-ArsWindowsRuntimeRoot $root
+$runtime=Get-ArsWindowsBackupRuntimeRoot $root
 Write-Output ('ARS_BACKUP_DIRECTORY='+(Join-Path $runtime 'backups'))

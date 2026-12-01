@@ -24,7 +24,7 @@ if ($clusterBound) {
 if ($Keep -lt 7 -or $Keep -gt 3650) { throw 'Keep must be between 7 and 3650 successful backups.' }
 $projectRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'windows-runtime-paths.ps1')
-$runtimeRoot = Get-ArsWindowsRuntimeRoot $projectRoot
+$runtimeRoot = Get-ArsWindowsBackupRuntimeRoot $projectRoot -ProtectedMaintenance:$clusterBound
 # All Windows callers (manual, scheduled and encrypted backup) share this runtime lock,
 # even when a caller selects a different archive destination.
 $lockDirectory=Join-Path $runtimeRoot 'backups'
