@@ -139,13 +139,13 @@ test('composed fresh transaction binds final backup after quiescence and rolls b
     running=target;return {pid:process.pid,digest:target};
    },
    async verifyReadiness(receipt){return receipt.digest===running&&running===intent.previous;},
-   async commitOperational(receipt,before,phase,scope,store){
-    assert.equal(phase,'rolled-back');assert.equal(receipt.digest,intent.previous);
-    await store.appendJournal(before,{...before,phase});
-    const terminal=await store.readJournal();
-    const proof=await scope.verifyChildCommit({before,terminal,readJournal:async guard=>(await openInstalledUpdateJournal(root,guard)).readJournal(),selectedDigest:async()=>selected,verifyReadiness:async auth=>auth.pid===(await identity(child)).pid&&running===intent.previous});
-    assert.equal(proof.activationAllowed,false);
-    await child.end();child=null;running=null;await scope.reclaimAfterStop();return true;
+   async verifyCommitReadiness(auth,receipt,terminal){
+    assert.equal(terminal.phase,'rolled-back');assert.equal(receipt.digest,intent.previous);
+    await blocked();return auth.pid===(await identity(child)).pid&&running===intent.previous;
+   },
+   async stopProtectedChild(receipt,terminal){
+    assert.equal(terminal.phase,'rolled-back');assert.equal(receipt.digest,running);
+    await blocked();await child.end();child=null;running=null;return true;
    }
   };
   const outcome=await runProtectedInstalledUpdate({client:coordinator,expected,archivePath:root,binding:intent,platform,confirmation:'INSTALL VERIFIED UPDATE',prepare:true});

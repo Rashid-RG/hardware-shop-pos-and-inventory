@@ -19,7 +19,7 @@ async function fixture(t){
   async verifyBackup(){assert.fail('unexpected backup');},async verifyReleases(){assert.fail('unexpected releases');},
   async selectedDigest(){assert.fail('unexpected selection');},async stopAndVerify(){assert.fail('unexpected stop');},
   async selectRelease(){assert.fail('unexpected switch');},async startProtected(){assert.fail('unexpected startup');},
-  async verifyReadiness(){assert.fail('unexpected readiness');},async commitOperational(){assert.fail('unexpected commit');}
+  async verifyReadiness(){assert.fail('unexpected readiness');},async verifyCommitReadiness(){assert.fail('unexpected commit readiness');},async stopProtectedChild(){assert.fail('unexpected child shutdown');}
  };
  const args={archivePath,platform,binding,confirmation,client:{connect(){},end(){},query(){},on(){},off(){}},expected:{database:'hardware_pos_ci',databaseOid:'12345',systemIdentifier:'1234567890123456789'}};
  platform.createFinalBackup=async()=>assert.fail('unexpected backup creation');
@@ -69,5 +69,12 @@ test('lost platform mutex or durable hold prevents shutdown',async t=>{
 test('invalid database adapter is rejected before stopping the existing application',async t=>{
  const f=await fixture(t);
  await assert.rejects(runProtectedInstalledUpdate({...f.args,client:null}),/dedicated database connection/);
+ assert.equal(f.stops(),0);
+});
+
+test('legacy platform commit callback cannot substitute for authenticated terminal readiness',async t=>{
+ const f=await fixture(t);delete f.args.platform.verifyCommitReadiness;
+ f.args.platform.commitOperational=async()=>true;
+ await assert.rejects(runProtectedInstalledUpdate(f.args),/Trusted installed update platform adapter required/);
  assert.equal(f.stops(),0);
 });

@@ -31,3 +31,7 @@ The shared transaction entry now composes the platform mutex, bound maintenance 
 ## Final backup binding and cross-platform preparation
 
 Fresh transactions now accept a release intent without a backup digest. A platform adapter must create a verified final stopped-database backup under the acquired PostgreSQL protection, then the coordinator binds its digest to the immutable journal. A preflight digest cannot be supplied as the fresh final backup. Existing/recovery transactions retain the original backup binding. The database connection contract is checked before quiescing. Linux Mint now uses the same one-click download-and-prepare route as Windows, with its native signed staging/build worker; this is preparation only, not live activation.
+
+## Shared protected completion boundary
+
+The composed transaction no longer delegates terminal journal persistence and commit verification to an arbitrary platform commit callback. It writes the exact terminal revision itself, independently verifies the authenticated child PID, database writer ownership, selected release and terminal journal, then stops that protected child and independently reacquires the writer and fence while the transition gate remains held. The final revision and selected release must still match after reclamation. Failure or ambiguous acknowledgement after committing is an incident, not automatic rollback permission. The retained maintenance hold still blocks ordinary startup; platform-specific operational closure and native installed restart remain necessary before enabling activation.

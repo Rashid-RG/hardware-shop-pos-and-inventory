@@ -15,7 +15,7 @@ const recoveryPhases=new Set(['switching','candidate-selected','candidate-ready'
 const requireTrue=(x,msg)=>{if(x!==true)throw Error(msg);};
 export async function runProtectedInstalledUpdate({client,expected,archivePath,binding,platform,confirmation,recover=false,prepare=false}={}){
  if(confirmation!=='INSTALL VERIFIED UPDATE'||!validIntent(binding)||(prepare?binding.backup!==undefined:!hex(binding.backup))||typeof archivePath!=='string'||!archivePath||typeof recover!=='boolean'||typeof prepare!=='boolean'||(recover&&prepare))throw Error('Explicit bound update transaction authorization required.');
- const methods=['withMutex','assertMutex','assertMaintenanceHold','quiesceExisting','authenticateChild','verifyChildStopped','verifyBackup','verifyReleases','selectedDigest','stopAndVerify','selectRelease','startProtected','verifyReadiness','commitOperational'];
+ const methods=['withMutex','assertMutex','assertMaintenanceHold','quiesceExisting','authenticateChild','verifyChildStopped','verifyBackup','verifyReleases','selectedDigest','stopAndVerify','selectRelease','startProtected','verifyReadiness','verifyCommitReadiness','stopProtectedChild'];
  if(!platform||!methods.every(k=>typeof platform[k]==='function'))throw Error('Trusted installed update platform adapter required.');
  if(prepare&&typeof platform.createFinalBackup!=='function')throw Error('Protected final backup creator required.');
  const intent=Object.freeze({schema:1,...Object.fromEntries(intentKeys.map(k=>[k,binding[k]]))});
@@ -90,7 +90,35 @@ export async function runProtectedInstalledUpdate({client,expected,archivePath,b
      selectRelease:(from,to,j)=>platform.selectRelease(from,to,j,scope),
      startProtected:(target,j)=>platform.startProtected(target,j,scope),
      verifyReadiness:(receipt,j)=>platform.verifyReadiness(receipt,j,scope),
-     commitOperational:(receipt,before,phase)=>platform.commitOperational(receipt,before,phase,scope,store)
+     async commitOperational(receipt,before,phase){
+      // The shared engine, not a platform callback, owns terminal persistence
+      // and the independently authenticated writer verification. No platform
+      // can report successful completion just by returning true.
+      await guard();
+      const target=phase==='completed'?fixed.candidate:phase==='rolled-back'?fixed.previous:null;
+      if(!target||receipt.digest!==target||before.phase!=='committing')throw Error('Protected commit target mismatch.');
+      requireTrue(await platform.verifyReadiness(receipt,before,scope),'Protected commit readiness unavailable.');
+      requireTrue(await store.appendJournal(before,{...before,phase}),'Durable terminal journal required.');
+      const terminal=assertBinding(await store.readJournal());
+      const proof=await scope.verifyChildCommit({before,terminal,
+       readJournal:async readGuard=>(await openInstalledUpdateJournal(archivePath,readGuard)).readJournal(),
+       selectedDigest:()=>platform.selectedDigest(fixed,scope),
+       verifyReadiness:async child=>child.processPid===receipt.pid&&child.digest===target&&await platform.verifyCommitReadiness(child,receipt,terminal)===true
+      });
+      if(proof.activationAllowed!==false||proof.digest!==target||proof.processPid!==receipt.pid||proof.revision!==terminal.revision||proof.id!==fixed.id)throw Error('Protected commit proof mismatch.');
+      // Cold restart boundary: first stop the protected process without
+      // releasing the coordinator gate, then reacquire writer and fence.
+      // Platform callback only stops the exact authenticated child; it must
+      // not reclaim the lease or remove the maintenance hold itself.
+      await guard();
+      requireTrue(await platform.stopProtectedChild(receipt,terminal),'Protected child shutdown unconfirmed.');
+      await scope.reclaimAfterStop();
+      await guard();
+      const current=assertBinding(await store.readJournal());
+      if(current.revision!==terminal.revision||current.sequence!==terminal.sequence||await platform.selectedDigest(fixed,scope)!==target)throw Error('Terminal state changed before protected restart boundary.');
+      await guard();
+      return true;
+     }
     };
     return coordinateInstalledUpdate(adapter,{confirmation,recover});
    }
