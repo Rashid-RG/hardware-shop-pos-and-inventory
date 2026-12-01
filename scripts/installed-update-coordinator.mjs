@@ -8,7 +8,7 @@ const same=(a,b)=>valid(a)&&valid(b)&&['id','previous','candidate','backup'].eve
 const sameRevision=(a,b)=>same(a,b)&&a.phase===b.phase&&a.revision===b.revision&&a.sequence===b.sequence;
 const advanced=(before,after)=>before.revision===undefined&&before.sequence===undefined?after.revision===undefined&&after.sequence===undefined:digest(before.revision)&&digest(after.revision)&&before.revision!==after.revision&&Number.isSafeInteger(before.sequence)&&before.sequence>0&&after.sequence===before.sequence+1;
 const requireTrue=(value,message)=>{if(value!==true)throw Error(message);};
-export async function coordinateInstalledUpdate(adapter,{confirmation,recover=false}={}){
+export async function coordinateInstalledUpdate(adapter,{confirmation,recover=false,recoverPrepared=false}={}){
  if(confirmation!=='INSTALL VERIFIED UPDATE')throw Error('Explicit update authorization required.');
  // Adapter must hold the platform mutex plus the continuously owned database
  // transition gate; a historical receipt or boolean is not a production grant.
@@ -73,7 +73,10 @@ export async function coordinateInstalledUpdate(adapter,{confirmation,recover=fa
   if(terminal.has(journal.phase))throw Error('Completed transaction must use normal verified startup.');
   if(journal.phase==='manual-recovery-required'||journal.phase==='committing')throw Error('Uncertain commit or incident requires authenticated review.');
   if(!recover&&journal.phase!=='prepared')throw Error('Interrupted update requires recovery.');
-  if(recover&&journal.phase==='prepared'&&await selected()!==journal.previous)throw Error('Prepared recovery pointer mismatch.');
+  if(recover&&journal.phase==='prepared'){
+   if(recoverPrepared!==true)throw Error('Prepared update requires fresh installation approval or authenticated recovery.');
+   if(await selected()!==journal.previous)throw Error('Prepared recovery pointer mismatch.');
+  }
   await verify();
   if(!recover){
    if(await selected()!==journal.previous)throw Error('Prepared pointer mismatch.');

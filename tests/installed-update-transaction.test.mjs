@@ -78,3 +78,11 @@ test('legacy platform commit callback cannot substitute for authenticated termin
  await assert.rejects(runProtectedInstalledUpdate(f.args),/Trusted installed update platform adapter required/);
  assert.equal(f.stops(),0);
 });
+
+test('prepared recovery requires separate approval and still refuses failed quiescence',async t=>{
+ const f=await fixture(t);
+ const before=await f.journal.readJournal();
+ await assert.rejects(runProtectedInstalledUpdate({...f.args,recover:true,recoverPrepared:true}),/shutdown unconfirmed/);
+ assert.equal(f.stops(),1);
+ assert.deepEqual(await f.journal.readJournal(),before);
+});

@@ -13,8 +13,8 @@ const validIntent=x=>x?.schema===1&&typeof x.id==='string'&&/^[a-f0-9]{32}$/.tes
 const validDatabase=(client,expected)=>typeof client?.connect==='function'&&typeof client?.end==='function'&&typeof client?.release!=='function'&&typeof client?.query==='function'&&typeof client?.on==='function'&&typeof client?.off==='function'&&['hardware_pos','hardware_pos_ars','hardware_pos_ci'].includes(expected?.database)&&typeof expected.databaseOid==='string'&&/^\d{1,10}$/.test(expected.databaseOid)&&typeof expected.systemIdentifier==='string'&&/^\d{1,20}$/.test(expected.systemIdentifier);
 const recoveryPhases=new Set(['prepared','switching','candidate-selected','candidate-ready','rollback-required','previous-selected','previous-ready']);
 const requireTrue=(x,msg)=>{if(x!==true)throw Error(msg);};
-export async function runProtectedInstalledUpdate({client,expected,archivePath,binding,platform,confirmation,recover=false,prepare=false}={}){
- if(confirmation!=='INSTALL VERIFIED UPDATE'||!validIntent(binding)||(prepare?binding.backup!==undefined:!hex(binding.backup))||typeof archivePath!=='string'||!archivePath||typeof recover!=='boolean'||typeof prepare!=='boolean'||(recover&&prepare))throw Error('Explicit bound update transaction authorization required.');
+export async function runProtectedInstalledUpdate({client,expected,archivePath,binding,platform,confirmation,recover=false,prepare=false,recoverPrepared=false}={}){
+ if(confirmation!=='INSTALL VERIFIED UPDATE'||!validIntent(binding)||(prepare?binding.backup!==undefined:!hex(binding.backup))||typeof archivePath!=='string'||!archivePath||typeof recover!=='boolean'||typeof prepare!=='boolean'||(recover&&prepare)||typeof recoverPrepared!=='boolean'||(recoverPrepared&&!recover))throw Error('Explicit bound update transaction authorization required.');
  const methods=['withMutex','assertMutex','assertMaintenanceHold','quiesceExisting','authenticateChild','verifyChildStopped','verifyBackup','verifyReleases','selectedDigest','stopAndVerify','selectRelease','startProtected','verifyReadiness','verifyCommitReadiness','stopProtectedChild','stopFailedChild'];
  if(!platform||!methods.every(k=>typeof platform[k]==='function'))throw Error('Trusted installed update platform adapter required.');
  if(prepare&&typeof platform.createFinalBackup!=='function')throw Error('Protected final backup creator required.');
@@ -48,7 +48,7 @@ export async function runProtectedInstalledUpdate({client,expected,archivePath,b
    if((await readdir(archivePath)).length!==0)throw Error('Fresh update archive must be empty.');
   }else{
    initial=assertBinding(await store.readJournal());
-   if(recover?!recoveryPhases.has(initial.phase):initial.phase!=='prepared')throw Error('Update journal requires authenticated review or fresh approval.');
+   if(recover?(!recoveryPhases.has(initial.phase)||(initial.phase==='prepared'&&!recoverPrepared)):initial.phase!=='prepared')throw Error('Update journal requires authenticated review or fresh approval.');
   }
   if(!validDatabase(client,expected))throw Error('Bound dedicated database connection required before shutdown.');
   // Do not stop an application on an unrecognized/terminal recovery request.
@@ -135,7 +135,7 @@ export async function runProtectedInstalledUpdate({client,expected,archivePath,b
       return true;
      }
     };
-    const coordinated=await coordinateInstalledUpdate(adapter,{confirmation,recover});
+    const coordinated=await coordinateInstalledUpdate(adapter,{confirmation,recover,recoverPrepared});
     if(typeof platform.retainRestartAuthorization==='function'){
      await guard();const terminal=assertBinding(await store.readJournal());
      if(!restartProof||terminal.revision!==restartProof.revision||coordinated.digest!==restartProof.digest)throw Error('Authenticated restart boundary missing.');

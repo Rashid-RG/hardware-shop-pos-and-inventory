@@ -109,3 +109,18 @@ test('previous version startup failure retains manual recovery instead of claimi
  assert.equal(f.state().journal.phase,'manual-recovery-required');
  assert.ok(!f.events.includes('rolled-back'));
 });
+
+test('authenticated prepared-state recovery starts only the previous version',async()=>{
+ const f=fixture();
+ await assert.rejects(coordinateInstalledUpdate(f.adapter,{...approved,recover:true}),/authenticated recovery/);
+ assert.deepEqual(f.events,[]);
+ assert.equal((await coordinateInstalledUpdate(f.adapter,{...approved,recover:true,recoverPrepared:true})).status,'rolled-back');
+ assert.ok(!f.events.includes('start:'+candidate));
+ assert.ok(!f.events.includes('switching'));
+ assert.equal(f.state().pointer,old);
+});
+test('prepared-state recovery rejects an unexpected selected candidate without mutation',async()=>{
+ const f=fixture({pointer:candidate});
+ await assert.rejects(coordinateInstalledUpdate(f.adapter,{...approved,recover:true,recoverPrepared:true}),/pointer mismatch/);
+ assert.deepEqual(f.events,[]);
+});

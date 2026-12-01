@@ -50,3 +50,12 @@ test('unrelated incident and missing mutex cannot authorize recovery',async t=>{
  await writeFile(join(f.loc.runtime,'.ars-writer-loss.json'),'{}');
  assert.equal((await inspectInstalledRecovery(f.loc,check)).state,'manual-review');
 });
+
+test('verified prepared journal is classified for protected previous-version recovery',async t=>{
+ const f=await fixture(t),store=await openInstalledUpdateJournal(f.journalPath,check);
+ await store.initialize(f.binding,'PREPARE VERIFIED UPDATE JOURNAL');
+ const report=await inspectInstalledRecovery(f.loc,check);
+ assert.equal(report.state,'protected-rollback-review');
+ assert.equal(report.phase,'prepared');
+ assert.equal(report.recoveryAuthorized,false);
+});

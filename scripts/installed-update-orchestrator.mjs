@@ -50,12 +50,12 @@ export async function orchestrateInstalledUpdate({loc,host,previous,candidate,ex
    if(saved.schema!==1||saved.id!==id||saved.activationAllowed!==false||!same(saved.previous,previous)||!same(saved.candidate,candidate)||['database','databaseOid','systemIdentifier'].some(k=>saved.database?.[k]!==expected[k]))throw Error('Interrupted update identity mismatch.');
   }
   const hasCold=await exists(join(archiveRoot,'cold-restart.json'));
-  let binding=intent,recover=false,prepare=!recoveryId;
+  let binding=intent,recover=false,prepare=!recoveryId,recoverPrepared=false;
   if(recoveryId&&!hasCold){
    const store=await openInstalledUpdateJournal(journalPath,mutex),j=await store.readJournal();
    if(j.id!==id||j.previous!==intent.previous||j.candidate!==intent.candidate||!hex(j.backup))throw Error('Recovery journal binding mismatch.');
    if(!['prepared','switching','candidate-selected','candidate-ready','rollback-required','previous-selected','previous-ready'].includes(j.phase))throw Error('Uncertain terminal or prepared update requires authenticated review.');
-   binding={...intent,backup:j.backup};recover=true;
+   binding={...intent,backup:j.backup};recover=true;recoverPrepared=j.phase==='prepared';
   }
   if(recoveryId&&!hasCold)await assertPriorProtectedProcessesExited({folder:archiveRoot,intent,assertProtected:mutex});
   let backup,selection,observed,priorProcessesVerified=false;
@@ -118,7 +118,7 @@ export async function orchestrateInstalledUpdate({loc,host,previous,candidate,ex
      return true;
     }
    };
-   result=await runProtectedInstalledUpdate({client,expected,archivePath:journalPath,binding,platform,confirmation,recover,prepare});
+   result=await runProtectedInstalledUpdate({client,expected,archivePath:journalPath,binding,platform,confirmation,recover,prepare,recoverPrepared});
   }else{
    // Terminal closure recovery never tries to reverse a potentially
    // committed release. Its exact retained authorization governs restart.
