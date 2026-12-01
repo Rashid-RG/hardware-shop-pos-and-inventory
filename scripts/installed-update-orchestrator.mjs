@@ -1,7 +1,7 @@
 // Single installed update transaction composition. Native host owns the OS
 // mutex for the complete operation; no web request can supply these adapters.
 // Safe failure retains all evidence. No destructive business DB restore.
-import {mkdir,lstat,realpath,readFile,open} from 'node:fs/promises';
+import {mkdir,lstat,realpath,readFile,open,readdir} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {prepareInstalledStartupHold,observeInstalledStartupInventory} from './installed-startup-evidence.mjs';
@@ -12,6 +12,7 @@ import {runProtectedInstalledUpdate} from './installed-update-transaction.mjs';
 import {retainColdRestartAuthorization,finalizeInstalledRestart,inspectOperationalRelease} from './installed-operational-restart.mjs';
 import {openInstalledUpdateJournal} from './installed-update-journal.mjs';
 import {assertPriorProtectedProcessesExited} from './installed-process-recovery.mjs';
+import {inspectEmptyPreparation,retainInterruptedPreparation} from './installed-preparation-recovery.mjs';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const idOk=x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x);
 const same=(a,b)=>!!a&&!!b&&['project','version','digest','serverDigest'].every(k=>a[k]===b[k]);
@@ -50,8 +51,11 @@ export async function orchestrateInstalledUpdate({loc,host,previous,candidate,ex
    if(saved.schema!==1||saved.id!==id||saved.activationAllowed!==false||!same(saved.previous,previous)||!same(saved.candidate,candidate)||['database','databaseOid','systemIdentifier'].some(k=>saved.database?.[k]!==expected[k]))throw Error('Interrupted update identity mismatch.');
   }
   const hasCold=await exists(join(archiveRoot,'cold-restart.json'));
-  let binding=intent,recover=false,prepare=!recoveryId,recoverPrepared=false;
-  if(recoveryId&&!hasCold){
+  let binding=intent,recover=false,prepare=!recoveryId,recoverPrepared=false,resumePreparation=false;
+  if(recoveryId&&!hasCold&&!(await readdir(journalPath)).length){
+   if(!await inspectEmptyPreparation(loc,archiveRoot))throw Error('Interrupted preparation requires authenticated manual review.');
+   resumePreparation=true;prepare=true;
+  }else if(recoveryId&&!hasCold){
    const store=await openInstalledUpdateJournal(journalPath,mutex),j=await store.readJournal();
    if(j.id!==id||j.previous!==intent.previous||j.candidate!==intent.candidate||!hex(j.backup))throw Error('Recovery journal binding mismatch.');
    if(!['prepared','switching','candidate-selected','candidate-ready','rollback-required','previous-selected','previous-ready'].includes(j.phase))throw Error('Uncertain terminal or prepared update requires authenticated review.');
@@ -76,7 +80,7 @@ export async function orchestrateInstalledUpdate({loc,host,previous,candidate,ex
   };
   let result;
   if(!hasCold){
-   await progress(recover?'recovering':'stopping-billing');
+   await progress(recover||resumePreparation?'recovering':'stopping-billing');
    const lifecycle=createInstalledProcessLifecycle({expected,resolveRelease,verifyRelease,observeSession:pid=>host.observeSession(pid),environmentForRelease:r=>host.environmentForRelease(r)});
    const getSelection=async scope=>{
     if(!selection)selection=await createInstalledReleaseSelection({loc,intent,previous,candidate,archiveRoot,scope,assertMutex:mutex,assertStopped:async()=>await lifecycle.noProtectedChild()&&await stopped(),verifyRelease,initialize:!recover});
@@ -91,14 +95,14 @@ export async function orchestrateInstalledUpdate({loc,host,previous,candidate,ex
     ...lifecycle,
     withMutex:fn=>fn(),assertMutex:mutex,assertMaintenanceHold:hold,
     async quiesceExisting(){
-     required(await host.ensureMaintenanceShutdown({intent,previous,candidate,recover}),'Managed application shutdown unconfirmed.');
+     required(await host.ensureMaintenanceShutdown({intent,previous,candidate,recover:recover||resumePreparation}),'Managed application shutdown unconfirmed.');
      required(await stopped(),'Managed POS still running.');
      observed=observeInstalledStartupInventory(loc);
      if(['database','databaseOid','systemIdentifier'].some(k=>observed.database[k]!==expected[k]))throw Error('Registered database identity mismatch.');
      return hold(intent);
     },
     async verifyReleases(b,scope){
-     if(recover&&!priorProcessesVerified){
+     if((recover||resumePreparation)&&!priorProcessesVerified){
       await assertPriorProtectedProcessesExited({folder:archiveRoot,intent,assertProtected:async()=>await mutex()&&await scope.assertActive()});
       priorProcessesVerified=true;
      }
@@ -106,7 +110,10 @@ export async function orchestrateInstalledUpdate({loc,host,previous,candidate,ex
      await getSelection(scope);
      return true;
     },
-    async createFinalBackup(b,scope){await progress('creating-final-backup');return backup.createFinalBackup(b,scope);},
+    async createFinalBackup(b,scope){
+     if(resumePreparation)await retainInterruptedPreparation({loc,folder:archiveRoot,scope,assertStopped:stopped,assertPrevious:async()=>await selection.selectedDigest()===previous.digest});
+     await progress('creating-final-backup');return backup.createFinalBackup(b,scope);
+    },
     verifyBackup:(b,s)=>backup.verifyBackup(b,s),verifyFinalCompatibility:compatibility,
     selectedDigest:()=>selection.selectedDigest(),
     stopAndVerify:async()=>await lifecycle.noProtectedChild()&&await stopped(),
@@ -118,7 +125,7 @@ export async function orchestrateInstalledUpdate({loc,host,previous,candidate,ex
      return true;
     }
    };
-   result=await runProtectedInstalledUpdate({client,expected,archivePath:journalPath,binding,platform,confirmation,recover,prepare,recoverPrepared});
+   result=await runProtectedInstalledUpdate({client,expected,archivePath:journalPath,binding,platform,confirmation,recover,prepare,recoverPrepared,resumePreparation});
   }else{
    // Terminal closure recovery never tries to reverse a potentially
    // committed release. Its exact retained authorization governs restart.

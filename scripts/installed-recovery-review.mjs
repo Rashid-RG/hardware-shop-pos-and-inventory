@@ -4,6 +4,7 @@ import {lstat,realpath,open,readdir} from 'node:fs/promises';
 import {join,isAbsolute} from 'node:path';
 import {createHash} from 'node:crypto';
 import {openInstalledUpdateJournal} from './installed-update-journal.mjs';
+import {inspectEmptyPreparation} from './installed-preparation-recovery.mjs';
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const idOk=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v);
 const samePath=(a,b)=>typeof a==='string'&&typeof b==='string'&&(process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b);
@@ -96,5 +97,7 @@ export async function inspectInstalledRecovery(loc,assertMutex,{includeBinding=f
  }else if((await readdir(journalPath)).length)throw Error('Recovery journal appeared during review.');
  if(await exists(coldPath)!==hasCold)throw Error('Recovery restart evidence changed.');
  await check();
- return report(classifyRecoveryPhase(phase,hasCold),{id:h.id,phase,previousVersion:s.previous.version,candidateVersion:s.candidate.version,backupReceiptMatched:!!backup,fullBackupVerified:false,processExitVerified:false,...(includeBinding?{binding:Object.freeze({id:h.id,previous:Object.freeze({...s.previous}),candidate:Object.freeze({...s.candidate}),database:Object.freeze({...s.database}),journalRevision:j?.revision??null,holdDigest:hash(hold.raw)})}:{})});
+ const state=phase==='empty'&&!hasCold&&await inspectEmptyPreparation(loc,folder)?'preparation-retry-review':classifyRecoveryPhase(phase,hasCold);
+ await check();
+ return report(state,{id:h.id,phase,previousVersion:s.previous.version,candidateVersion:s.candidate.version,backupReceiptMatched:!!backup,fullBackupVerified:false,processExitVerified:false,...(includeBinding?{binding:Object.freeze({id:h.id,previous:Object.freeze({...s.previous}),candidate:Object.freeze({...s.candidate}),database:Object.freeze({...s.database}),journalRevision:j?.revision??null,holdDigest:hash(hold.raw)})}:{})});
 }

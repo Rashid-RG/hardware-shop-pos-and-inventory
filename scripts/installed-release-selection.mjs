@@ -84,7 +84,9 @@ export async function createInstalledReleaseSelection({loc,intent,previous,candi
     await writeNew(pointer,pointerRecord(old));
    }
   }else await assertInstalledSelection(loc,old);
-  await check();await writeNew(bindingPath,binding);
+  await check();
+  try{await writeNew(bindingPath,binding);}
+  catch(error){if(error.code!=='EEXIST')throw error;await assertBinding();}
  }
  await assertBinding();
  const resolveRelease=digest=>{

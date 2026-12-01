@@ -7,7 +7,7 @@ const idOk=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v);
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 export function requireRecoverableBinding(review,id){
  const b=review?.binding;
- if(!idOk(id)||review?.schema!==1||review.kind!=='installed-recovery-review'||review.id!==id||review.activationAllowed!==false||review.recoveryAuthorized!==false||!['protected-rollback-review','restart-closure-review'].includes(review.state)||b?.id!==id||!hex(b.journalRevision)||!hex(b.holdDigest)||!b.previous||!b.candidate||!b.database)throw Error('Recovery phase or binding requires authenticated manual review.');
+ if(!idOk(id)||review?.schema!==1||review.kind!=='installed-recovery-review'||review.id!==id||review.activationAllowed!==false||review.recoveryAuthorized!==false||!['protected-rollback-review','restart-closure-review','preparation-retry-review'].includes(review.state)||b?.id!==id||(review.state==='preparation-retry-review'?(review.phase!=='empty'||b.journalRevision!==null):!hex(b.journalRevision))||!hex(b.holdDigest)||!b.previous||!b.candidate||!b.database)throw Error('Recovery phase or binding requires authenticated manual review.');
  return b;
 }
 export function assertRecoveryPair(binding,pair,expected){
