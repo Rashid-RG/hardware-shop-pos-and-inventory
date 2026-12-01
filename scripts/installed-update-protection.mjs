@@ -167,6 +167,7 @@ export async function withInstalledUpdateProtection(client,expected,{assertMaint
    // Recovery-only operation. No journal or pointer mutations may occur until
    // the exact child is stopped and both database leases are reclaimed.
    async recoverFailedCandidate(stop){
+    ensure();
     if(transferring||checking||typeof stop!=='function')throw Error('Invalid failed candidate recovery request.');
     if(phase==='coordinator'){await verify();return false;}
     if(!['child','child-initializing','child-recovery-required'].includes(phase))throw Error('Failed candidate cannot be recovered in this phase.');

@@ -11,7 +11,7 @@ test('dependency preparation uses exact local images and only package inputs',()
 });
 test('dependency preparation precedes orchestration and review is read-only',()=>{
  const entry=read('installed-coordinator-entry.mjs');
- assert.match(entry,/native.prepareCompatibilityImages\(previous,candidate,!reviewOnly\)/);
+ assert.match(entry,/native.prepareCompatibilityImages\(previous,candidate,!reviewOnly&&!recovering\)/);
  assert.ok(entry.indexOf('native.prepareCompatibilityImages')<entry.indexOf('return await orchestrateInstalledUpdate'));
  const source=read('windows-compatibility-images.ps1');
  assert.match(source,/if \(-not \$Prepare\) \{throw/);

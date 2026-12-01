@@ -235,17 +235,29 @@ test('transaction fence survives loss of writer and blocks replacement until rol
  }finally{for(const c of clients)await c.end().catch(()=>{});}
 });
 
+// Exercise actual transaction-scoped shared advisory ownership, not a no-op verifier.
+const fixtureFenceKey=[1642958133,903120017];
+async function acquireFixtureFence(client){
+ const q=await client.query('SELECT pg_try_advisory_xact_lock_shared($1::integer,$2::integer) AS acquired',fixtureFenceKey);
+ assert.equal(q.rows[0].acquired,true);
+}
+async function verifyFixtureFence(query){
+ const q=await query("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory' AND classid=$1::oid AND objid=$2::oid AND objsubid=2 AND mode='ShareLock' AND granted) AS owned",fixtureFenceKey);
+ assert.equal(q.rows[0].owned,true);
+}
+
 test('real pg pool checkout discards unfinished transaction and preserves query callbacks',{timeout:30000},async()=>{
  const {readFile}=await import('node:fs/promises');
  const {transformSync}=await import('esbuild');
  const source=await readFile(new URL('../backend/transactionFence.ts',import.meta.url),'utf8');
  const {installTransactionFence}=await import('data:text/javascript;base64,'+Buffer.from(transformSync(source,{loader:'ts',format:'esm'}).code).toString('base64'));
  const pool=new pg.Pool({connectionString:url.toString(),max:1,connectionTimeoutMillis:5000});
- installTransactionFence(pool,async()=>{},async()=>{});
+ installTransactionFence(pool,async()=>{},acquireFixtureFence,verifyFixtureFence);
  try{
   const first=await pool.connect();
-  const pid=(await first.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+  await assert.rejects(first.query('SELECT pg_backend_pid() AS pid'),/admitted fenced transaction/);
   await first.query('BEGIN');
+  const pid=(await first.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
   first.release();
   const result=await pool.query('SELECT pg_backend_pid() AS pid');
   assert.notEqual(result.rows[0].pid,pid);
@@ -265,7 +277,7 @@ test('standalone pool SQL is fenced and a rejected commit rolls back its write',
  const {installTransactionFence}=await import('data:text/javascript;base64,'+Buffer.from(transformSync(source,{loader:'ts',format:'esm'}).code).toString('base64'));
  const pool=new pg.Pool({connectionString:url.toString(),max:1,connectionTimeoutMillis:5000});
  let fail=false, admissions=0;
- installTransactionFence(pool,async()=>{if(fail)throw Error('simulated writer loss');},async()=>{admissions++;});
+ installTransactionFence(pool,async()=>{if(fail)throw Error('simulated writer loss');},async client=>{admissions++;await acquireFixtureFence(client);},verifyFixtureFence);
  try{
   await pool.query('CREATE TEMP TABLE ars_fence_fixture (n integer)');
   await pool.query('INSERT INTO ars_fence_fixture VALUES ($1)',[1]);
