@@ -5,7 +5,7 @@ import dotenv from 'dotenv';
 import {installedStartupLocations} from './installed-startup-evidence.mjs';
 import {createInstalledDatabaseHost} from './installed-database-host.mjs';
 import {createWindowsNativeHost} from './windows-installed-native-host.mjs';
-import {inspectWindowsRepairRuntime,assertNativeRepairRuntime} from './windows-repair-runtime-binding.mjs';
+import {inspectWindowsRepairRuntime,assertNativeRepairRuntime,assertRepairPlanRuntime} from './windows-repair-runtime-binding.mjs';
 import {reviewRepairUnderProtection} from './protected-repair-review.mjs';
 
 try {
@@ -19,12 +19,9 @@ try {
  const result=await native.withMutex(async()=>{
   const runtime=inspectWindowsRepairRuntime(loc,toolProject);
   assertNativeRepairRuntime(runtime,await native.observeRepairRuntime());
-  // The legacy preparation plan is not compatible with a permanent runtime.
-  // Do not read stale release-local credentials while that plan is being adapted.
-  if(runtime.mode!=='legacy')throw Error('Permanent runtime repair preparation requires its dedicated backup plan.');
   const database=await createInstalledDatabaseHost({
    loc:{...loc,runtime:runtime.runtime},
-   native:{assertMutex:native.assertMutex,observeNativeDatabase:native.observeRepairDatabase},
+   native:{assertMutex:native.assertMutex,observeNativeDatabase:runtime.mode==='permanent'?native.observeNativeDatabase:native.observeRepairDatabase},
    Client:pg.Client,parseEnv:dotenv.parse
   });
   await database.verifyDatabase();
@@ -37,6 +34,7 @@ try {
        (shutdownDigest!==undefined&&shutdownDigest!==observation.shutdownDigest)){
      throw Error('Managed shutdown or repair evidence changed.');
     }
+    assertRepairPlanRuntime(loc,toolProject,folder,observation.plan);
     shutdownDigest=observation.shutdownDigest;
     if(await native.assertMutex()!==true||await database.assertConfiguration()!==true){
      throw Error('Installed protection or configuration changed.');

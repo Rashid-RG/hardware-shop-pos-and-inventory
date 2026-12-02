@@ -199,6 +199,23 @@ test('registered permanent runtime uses registered storage and never the install
  assert.equal(local.mode,'permanent');
  assert.equal(assertNativeRepairRuntime(local,{schema:1,kind:'windows-repair-runtime-observation',...local,activationAllowed:false}),true);
  assert.throws(()=>assertNativeRepairRuntime(local,{schema:1,kind:'windows-repair-runtime-observation',...local,runtime:f.project,activationAllowed:false}),/binding mismatch/);
+ await assert.rejects(f.record(),/Registered repair plan runtime mismatch/);
+ // Bind the fixture to the exact retained registered-runtime backup.
+ const recoveryId='1.0.1-'+'c'.repeat(32);
+ const recoveryRoot=join(f.loc.state,'update-recovery');
+ await mkdir(recoveryRoot);await mkdir(join(recoveryRoot,recoveryId));
+ const save=async(p,v)=>{const raw=JSON.stringify(v);await writeFile(p,raw);return sha(raw);};
+ const configDigest=sha('SYNTHETIC=permanent');
+ const protectedBackupDigest=await save(join(recoveryRoot,recoveryId,'protected-final-backup.json'),{schema:1,kind:'windows-protected-final-backup',runtimeBinding:local,configDigest:configDigest.toUpperCase(),backupSetVerified:true,locksObserved:true,activationAllowed:false});
+ const runtimePlan={schema:1,kind:'windows-registered-repair-backup-plan',recoveryId,runtime,registrationDigest:local.registrationDigest,installationIdentityDigest:local.installationIdentityDigest,databaseBindingDigest:r.databaseBindingDigest,configurationDigest:configDigest,protectedBackupDigest,runtimeInventoryMatched:true,recoveryEvidenceMatched:true,registeredDatabaseBindingMatched:true,runtimeActivated:false,activationAllowed:false};
+ const backupObservationDigest=await save(join(f.folder,'backup-observation.json'),{schema:1,kind:'windows-repair-backup-observation',recoveryId,backupEvidenceMatched:true,activationAllowed:false,runtimeBinding:runtimePlan});
+ const rollbackPath=join(f.folder,'rollback-preparation.json'),planPath=join(f.folder,'activation-plan.json'),stagePath=join(f.folder,'native-staging-observation.json'),markerPath=join(f.control,'repair-interrupted.json');
+ const rollback=JSON.parse(await readFile(rollbackPath,'utf8'));
+ const rollbackReceiptDigest=await save(rollbackPath,{...rollback,runtimeBinding:runtimePlan});
+ const plan=JSON.parse(await readFile(planPath,'utf8'));
+ const planDigest=await save(planPath,{...plan,recoveryId,rollbackReceiptDigest,repairEvidenceDigests:{'backup-observation.json':backupObservationDigest},runtimeBinding:runtimePlan});
+ await save(stagePath,{...JSON.parse(await readFile(stagePath,'utf8')),planDigest});
+ await save(markerPath,{...JSON.parse(await readFile(markerPath,'utf8')),rollbackReceiptDigest});
  const attempt=await f.record();
  assert.equal(attempt.runtime,runtime);
  assert.equal(attempt.evidence.config,sha('SYNTHETIC=permanent'));

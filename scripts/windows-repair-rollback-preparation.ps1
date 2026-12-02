@@ -39,6 +39,10 @@ function Get-ArsRepairRollbackObservation([string]$project,[string]$folder) {
   if (($again | ConvertTo-Json -Depth 8 -Compress) -cne ($ready | ConvertTo-Json -Depth 8 -Compress) -or (Get-ArsPreparedFingerprint $dist).digest -cne $digest -or (Get-ArsRepairMetadataHash $recovery $name) -cne $previousHash -or ((Get-ArsRepairReviewBinding $project $state $folder)|ConvertTo-Json -Compress) -cne ($binding|ConvertTo-Json -Compress)) { throw 'Rollback evidence changed.' }
   foreach ($key in $hashes.Keys) { if ((Get-ArsRepairMetadataHash $folder $key) -cne $hashes[$key]) { throw 'Repair evidence changed.' } }
   $record=[ordered]@{schema=1;kind='windows-repair-rollback-preparation';recoveryId=$id;previousProject=$project;previousBuildDigest=$digest;previousDependencyImageId=$image;repairDependencyImageId=$test.dependencyImageId;archiveSha256=$test.archiveSha256;previousReceiptDigest=$previousHash;repairEvidenceDigests=$hashes;previousUpdateRollbackEvidenceMatched=$true;repairSpecificRollbackTested=$true;continuousExclusionVerified=$false;activationAllowed=$false;startupAllowed=$false;repairApplied=$false;rollbackAllowed=$false}
+  if ($null -ne $backup.runtimeBinding) {
+   Test-ArsRepairBackupPlan $backup.runtimeBinding $id
+   $record.runtimeBinding=$backup.runtimeBinding
+  }
   return $record
 }
 function Prepare-ArsRepairRollback([string]$project,[string]$folder) {

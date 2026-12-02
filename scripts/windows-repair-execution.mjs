@@ -8,6 +8,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {withInstalledUpdateProtection} from './installed-update-protection.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
 import {assertMaintenanceClusterMatch,readProtectedMaintenanceClusterIdentity} from './maintenance-cluster-identity.mjs';
+import {assertRepairPlanRuntime} from './windows-repair-runtime-binding.mjs';
 import {retainRepairCompletion} from './windows-repair-completion.mjs';
 import {retainProtectedRepairInterruption} from './protected-repair-interruption.mjs';
 import {assertRepairReadinessAdapter,executeRepairHandoffTransition} from './windows-repair-handoff-transition.mjs';
@@ -53,6 +54,8 @@ export async function runProtectedRepair({state,folder,native,database,recover})
     const shutdown=await Promise.all(shutdownPaths.map(snapshot));
     const {plan,candidateDigest}=await native.verifyRepairBuilds(folder,{recover});
     if(plan?.repairFolder!==folder||!hex(plan.previousBuildDigest)||!hex(candidateDigest)||plan.previousBuildDigest===candidateDigest||typeof plan.previousProject!=='string'||!isAbsolute(plan.previousProject))throw Error('Distinct verified repair builds and managed preparation required.');
+    const loc={platform:'win32',state,control};
+    assertRepairPlanRuntime(loc,plan.previousProject,folder,plan);
     const assertEvidence=await captureRepairExecutionEvidence(state,folder,plan);
     const stage=await snapshot(join(state,folder,'native-staging-observation.json'));
     if(stage.value?.schema!==1||stage.value.kind!=='windows-staged-repair-observation'||stage.value.repairFolder!==folder||stage.value.previousDigest!==plan.previousBuildDigest||stage.value.candidateDigest!==candidateDigest||stage.value.activationAllowed!==false||stage.value.startupAllowed!==false||stage.value.nativeStartupVerified!==false||stage.value.shutdownDigest!==shutdown.map(x=>x.digest.toUpperCase()).join(':'))throw Error('Staged repair shutdown binding mismatch.');
@@ -72,6 +75,7 @@ export async function runProtectedRepair({state,folder,native,database,recover})
     const assertHold=async()=>{
       if(await native.assertMutex()!==true||await database.assertConfiguration()!==true)throw Error('Repair protection unavailable.');
       await assertEvidence();
+      assertRepairPlanRuntime(loc,plan.previousProject,folder,plan);
       if((await snapshot(join(state,folder,'native-staging-observation.json'))).digest!==stage.digest)throw Error('Staged repair evidence changed.');
       for(let i=0;i<shutdownPaths.length;i++)if((await snapshot(shutdownPaths[i])).digest!==shutdown[i].digest)throw Error('Repair shutdown evidence changed.');
       if(original&&(await snapshot(marker)).digest!==original.digest)throw Error('Repair interruption evidence changed.');

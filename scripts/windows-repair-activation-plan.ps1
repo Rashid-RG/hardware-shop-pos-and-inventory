@@ -22,7 +22,13 @@ function New-ArsRepairActivationPlan($record,$observed,[string]$digest,[string]$
  foreach ($flag in @('activationAllowed','startupAllowed','repairApplied','rollbackAllowed','continuousExclusionVerified')) {
   if ($record.$flag -isnot [bool] -or $record.$flag) { throw 'Unexpected repair authorization.' }
  }
- [ordered]@{schema=1;kind='windows-repair-activation-plan';observationOnly=$true;repairFolder=$folder;rollbackReceiptDigest=$digest;recoveryId=$record.recoveryId;previousProject=$record.previousProject;previousBuildDigest=$record.previousBuildDigest;previousDependencyImageId=$record.previousDependencyImageId;repairDependencyImageId=$record.repairDependencyImageId;archiveSha256=$record.archiveSha256;repairEvidenceDigests=$record.repairEvidenceDigests;nativeHostRepairCertified=$false;continuousExclusionVerified=$false;fileSwitchAllowed=$false;activationAllowed=$false;startupAllowed=$false;repairApplied=$false;rollbackAllowed=$false}
+ $plan=[ordered]@{schema=1;kind='windows-repair-activation-plan';observationOnly=$true;repairFolder=$folder;rollbackReceiptDigest=$digest;recoveryId=$record.recoveryId;previousProject=$record.previousProject;previousBuildDigest=$record.previousBuildDigest;previousDependencyImageId=$record.previousDependencyImageId;repairDependencyImageId=$record.repairDependencyImageId;archiveSha256=$record.archiveSha256;repairEvidenceDigests=$record.repairEvidenceDigests;nativeHostRepairCertified=$false;continuousExclusionVerified=$false;fileSwitchAllowed=$false;activationAllowed=$false;startupAllowed=$false;repairApplied=$false;rollbackAllowed=$false}
+ if ($null -ne $record.runtimeBinding) {
+  Test-ArsRepairBackupPlan $record.runtimeBinding $record.recoveryId
+  if ($record.runtimeBinding.kind -cne 'windows-registered-repair-backup-plan') {throw 'Invalid registered repair plan.'}
+  $plan.runtimeBinding=$record.runtimeBinding
+ }
+ return $plan
 }
 function Confirm-ArsRepairActivationPlan([string]$project,[string]$folder) {
  $receipt=Join-Path $folder 'rollback-preparation.json'

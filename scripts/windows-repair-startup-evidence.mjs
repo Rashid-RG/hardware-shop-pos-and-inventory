@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash,randomBytes} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
-import {inspectWindowsRepairRuntime} from './windows-repair-runtime-binding.mjs';
+import {inspectWindowsRepairRuntime,assertRepairPlanRuntime} from './windows-repair-runtime-binding.mjs';
 import {buildDigest} from './windows-repair-build-switch.mjs';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const idOk=x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x);
@@ -49,6 +49,7 @@ function inventory(loc,project,id,archived=false){
  const marker=markerSnapshot('repair-interrupted.json'),m=parse(marker);
  const plan=snapshot(path.join(folder,'activation-plan.json')),p=parse(plan);
  const rollback=snapshot(path.join(folder,'rollback-preparation.json')),r=parse(rollback);
+ assertRepairPlanRuntime(loc,project,'repair-preparation-'+id,p);
  const stage=snapshot(path.join(folder,'native-staging-observation.json')),s=parse(stage);
  const binding=snapshot(path.join(loc.control,'database-binding.json')),b=parse(binding);
  const config=snapshot(path.join(runtimeBinding.runtime,'.env.local'));
