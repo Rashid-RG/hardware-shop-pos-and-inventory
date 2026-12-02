@@ -62,8 +62,9 @@ function Get-ArsRepairReadiness([string]$project,[string]$folder) {
   if ($test.previousBuildDigest -cne $prior.previousBuildDigest -or $test.previousDependencyImageId -cne $prior.previousDependencyImageId -or $test.archiveSha256 -cne $prior.archiveSha256) { throw 'Previous rollback identity mismatch.' }
   $meta=Get-Content -LiteralPath (Join-Path $recovery 'recovery.json') -Raw | ConvertFrom-Json
   if ($test.archiveSha256 -cne $meta.archiveSha256 -or $test.version -cne $meta.version) { throw 'Repair rehearsal archive mismatch.' }
-  $plan=(@(& (Join-Path $project 'scripts/plan-windows-runtime-activation.ps1') -RecoveryId $id) -join [Environment]::NewLine) | ConvertFrom-Json
+  $plan=Get-ArsRepairBackupPlan $project $id
   Test-ArsRepairBackupPlan $plan $id
+  Assert-ArsRepairBackupRuntime $backup $plan
   $image=@(& docker image inspect --format '{{.Id}}' $test.dependencyImageId)
   if ($LASTEXITCODE -ne 0 -or $image.Count -ne 1 -or $image[0] -cne $test.dependencyImageId) { throw 'Tested repair image unavailable.' }
   $label=@(& docker image inspect --format '{{index .Config.Labels "com.rsnextward.ars-lock-sha256"}}' $test.dependencyImageId)

@@ -32,12 +32,14 @@ function Invoke-ArsRepairRehearsal([string]$project,[string]$folder) {
   foreach ($name in @('recovery.json','rollback-compatibility-rehearsal.json')) {
    if ((Get-ArsRepairMetadataHash $recovery $name) -cne $obs.evidence.$name) { throw 'Backup evidence changed.' }
   }
-  $plan=(@(& (Join-Path $project 'scripts/plan-windows-runtime-activation.ps1') -RecoveryId $id) -join [Environment]::NewLine) | ConvertFrom-Json
+  $plan=Get-ArsRepairBackupPlan $project $id
   Test-ArsRepairBackupPlan $plan $id
+  Assert-ArsRepairBackupRuntime $obs $plan
   & (Join-Path $project 'scripts/rehearse-windows-update-container.ps1') -RecoveryId $id -CandidateStartup -RepairFolder $folder -RepairConfirmed
   if ((Get-ArsRepairMetadataHash $folder 'backup-observation.json') -cne $hash -or ((Get-ArsRepairReviewBinding $project $state $folder) | ConvertTo-Json -Compress) -cne ($binding | ConvertTo-Json -Compress)) { throw 'Repair evidence changed.' }
-  $plan=(@(& (Join-Path $project 'scripts/plan-windows-runtime-activation.ps1') -RecoveryId $id) -join [Environment]::NewLine) | ConvertFrom-Json
+  $plan=Get-ArsRepairBackupPlan $project $id
   Test-ArsRepairBackupPlan $plan $id
+  Assert-ArsRepairBackupRuntime $obs $plan
   $testHash=Get-ArsRepairMetadataHash $folder 'repair-restore-test.json'
   $result=Get-Content -LiteralPath (Join-Path $folder 'repair-restore-test.json') -Raw | ConvertFrom-Json
   foreach ($flag in @('offlineRestorePassed','candidateStartupPassed','authenticatedReadsPassed','authenticatedWritesPassed','historicalRowsCompared','backwardStartupPassed','backwardReadsPassed','backwardWritesPassed','candidateRestartPreserved','previousRestartPreserved','repairSpecificBackwardTested')) {
