@@ -4,7 +4,7 @@ import {mkdtemp,realpath,writeFile,readFile,rm,stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
-import {closeWriterLossIncident,rehearseWriterLossClosure,inspectWriterLossClosure,rehearseWriterLossRestart,authorizeWriterLossRestart,rehearseWriterLossRestartResult} from '../scripts/writer-loss-closure.mjs';
+import {closeWriterLossIncident,rehearseWriterLossClosure,inspectWriterLossClosure,rehearseWriterLossRestart,authorizeWriterLossRestart,rehearseWriterLossRestartResult,inspectInterruptedWriterRestart} from '../scripts/writer-loss-closure.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 async function fixture(t){
  const root=await realpath(await mkdtemp(join(tmpdir(),'ars-writer-closure-test-')));
@@ -100,5 +100,30 @@ test('restart result is durable, bound to new PID and never overwrites an earlie
  await assert.rejects(rehearseWriterLossRestartResult(f.root,auth,ready,async()=>false));
  const result=await rehearseWriterLossRestartResult(f.root,auth,ready,async()=>true);
  assert.equal(result.processId,456);assert.equal(result.readinessObserved,true);
- await assert.rejects(rehearseWriterLossRestartResult(f.root,auth,ready,async()=>true),{code:'EEXIST'});
+ const retained=await readFile(join(f.root,'writer-loss-closed',f.binding.incidentDigest,'restart-result.json'),'utf8');
+ await assert.rejects(rehearseWriterLossRestartResult(f.root,auth,ready,async()=>true));
+ assert.equal(await readFile(join(f.root,'writer-loss-closed',f.binding.incidentDigest,'restart-result.json'),'utf8'),retained);
+});
+
+test('restart authorization retains independent pending marker across power loss',async t=>{
+ const f=await fixture(t),release={project:f.root,version:'1.0.1',digest:f.binding.releaseDigest,serverDigest:'e'.repeat(64)};
+ assert.equal(inspectInterruptedWriterRestart(f.root).state,'no-restart-pending');
+ await rehearseWriterLossClosure(f.root,f.binding,f.scope,async()=>true,{retainStartupHold:true});
+ const auth=await rehearseWriterLossRestart(f.root,f.binding,release,123,f.scope,async()=>true);
+ const marker=join(f.root,'.ars-writer-restart-pending.json');
+ assert.ok(await stat(marker));
+ const report=inspectInterruptedWriterRestart(f.root);
+ assert.equal(report.state,'restart-pending-review');
+ assert.equal(report.startupAllowed,false);
+ assert.equal(report.recoveryAllowed,false);
+ const ready={verified:true,pid:456,version:release.version,digest:release.digest};
+ await assert.rejects(rehearseWriterLossRestartResult(f.root,auth,{...ready,pid:123},async()=>true));
+ assert.ok(await stat(marker));
+ const original=await readFile(marker,'utf8');
+ await rehearseWriterLossRestartResult(f.root,auth,ready,async()=>true);
+ await assert.rejects(stat(marker),{code:'ENOENT'});
+ await writeFile(marker,original);
+ assert.equal(inspectInterruptedWriterRestart(f.root).state,'restart-acknowledgement-interrupted');
+ await writeFile(marker,'not-json');
+ assert.equal(inspectInterruptedWriterRestart(f.root).state,'restart-pending-invalid');
 });

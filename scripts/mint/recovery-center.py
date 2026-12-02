@@ -173,7 +173,9 @@ def main():
     if status.get("startupAllowed") is not False or status.get("recoveryAllowed") is not False:
         raise ValueError("Unexpected closure status.")
     if status.get("state")!="no-closure-hold":
-        if status.get("state")=="closure-archive-matched":
+        if status.get("state") in ("restart-pending-review","restart-acknowledgement-interrupted","restart-pending-invalid"):
+            notice("A previous recovery restart was interrupted or cannot be verified. Do not launch another POS or delete recovery records. Contact RS Nextward support. Business data has not been restored.")
+        elif status.get("state")=="closure-archive-matched":
             notice("Recovery archive integrity matched. Startup remains locked pending independent restart authorization. Contact RS Nextward support.")
         else:
             notice("Interrupted or invalid recovery closure. Retain all evidence. Do not restart or restore the live database. Contact RS Nextward support.")

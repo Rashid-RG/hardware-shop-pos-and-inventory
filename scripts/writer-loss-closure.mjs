@@ -13,6 +13,7 @@ const holdName='.ars-writer-recovery-pending.json';
 const restartRecordName='restart-authorization.json';
 const nativeInstanceName='previous-instance.json';
 const restartResultName='restart-result.json';
+const restartPendingName='.ars-writer-restart-pending.json';
 const unchanged=(a,b)=>['dev','ino','size','mtimeMs','ctimeMs'].every(k=>a[k]===b[k]);
 function exists(p){try{fs.lstatSync(p);return true;}catch(e){if(e.code==='ENOENT')return false;throw e;}}
 function plain(p,dir){
@@ -51,7 +52,7 @@ async function closeEvidence(root,binding,scope,checks,{retainStartupHold=true}=
  const check=async(phase)=>{scope.signal.throwIfAborted();if(await scope.assertActive()!==true||await checks(binding,scope,phase)!==true)throw Error('Recovery protection unavailable.');scope.signal.throwIfAborted();};
  await check('before-archive');
  const hold=path.join(root,holdName);
- if(exists(hold))throw Error('Interrupted closure requires independent review.');
+ if(exists(hold)||exists(path.join(root,restartPendingName)))throw Error('Interrupted closure or restart requires independent review.');
  const inventory=Object.fromEntries([...required,...optional.filter(n=>exists(path.join(root,n)))].map(n=>[n,read(path.join(root,n))]));
  const incident=inventory[required[0]];
  if(incident.digest!==binding.incidentDigest||incident.record?.schema!==1||incident.record.reconciliationRequired!==true||!drainMatches(inventory[required[1]].record,incident.record,incident.digest)||inventory['.ars-authenticated-review.json'].digest!==binding.reviewDigest||inventory['.ars-reconciliation-evidence.json'].digest!==binding.reconciliationDigest)throw Error('Incident closure binding mismatch.');
@@ -194,6 +195,11 @@ async function prepareRestart(root,binding,release,pid,scope,assertProtected,ins
  scope.signal.throwIfAborted();
  if(await scope.assertActive()!==true)throw Error('Restart protection lost.');
  if(!read(hold).raw.equals(h.raw)||!read(receipt).raw.equals(raw)||inspectWriterLossClosure(root).state!=='closure-archive-matched')throw Error('Restart authorization changed.');
+ // Retain a second, independent startup blocker before removing the closure
+ // hold. A crash at any subsequent point must not permit ordinary startup.
+ const pending=path.join(root,restartPendingName),pendingRaw=Buffer.from(JSON.stringify({schema:1,kind:'writer-loss-restart-pending',incidentDigest:binding.incidentDigest,authorizationDigest:hash(raw),releaseDigest:release.digest,previousPid:pid,createdAt:new Date().toISOString(),startupAllowed:false,recoveryAllowed:false})+'\n');
+ retain(pending,pendingRaw);
+ if(await scope.assertActive()!==true||scope.signal.aborted||!read(pending).raw.equals(pendingRaw)||!read(hold).raw.equals(h.raw)||!read(receipt).raw.equals(raw))throw Error('Restart protection changed.');
  fs.unlinkSync(hold);syncDir(root);
  return Object.freeze({state:'restart-authorized',incidentDigest:binding.incidentDigest,authorizationDigest:hash(raw),previousPid:pid,release:{project:release.project,version:release.version,digest:release.digest,serverDigest:release.serverDigest},operationalReady:false});
 }
@@ -223,15 +229,51 @@ async function retainRestartResult(root,authorization,ready,assertMutex){
  plain(folder,true);
  const saved=read(path.join(folder,restartRecordName)),r=saved.record;
  if(saved.digest!==authorization.authorizationDigest||r.kind!=='writer-loss-restart-authorization'||r.binding.incidentDigest!==authorization.incidentDigest||r.previousPid!==authorization.previousPid||r.project!==authorization.release?.project||r.version!==authorization.release?.version||r.serverDigest!==authorization.release?.serverDigest||r.binding.releaseDigest!==authorization.release?.digest||ready?.verified!==true||ready.version!==r.version||ready.digest!==r.binding.releaseDigest||!Number.isSafeInteger(ready.pid)||ready.pid<1||ready.pid===r.previousPid)throw Error('Readiness does not match authorization.');
+ const pendingPath=path.join(root,restartPendingName),pending=read(pendingPath);
+ if(!matchesRestartPending(pending.record,r,saved.digest))throw Error('Bound restart pending record required.');
  const result={schema:1,kind:'writer-loss-restart-result',incidentDigest:authorization.incidentDigest,authorizationDigest:saved.digest,releaseDigest:ready.digest,version:ready.version,processId:ready.pid,recordedAt:new Date().toISOString(),readinessObserved:true,liveRestorePerformed:false};
  const raw=Buffer.from(JSON.stringify(result)+'\n');
  if(await assertMutex()!==true||read(path.join(folder,restartRecordName)).digest!==saved.digest)throw Error('Restart evidence changed.');
  retain(path.join(folder,restartResultName),raw);
- if(await assertMutex()!==true||!read(path.join(folder,restartResultName)).raw.equals(raw))throw Error('Restart acknowledgement unavailable.');
+ if(await assertMutex()!==true||!read(path.join(folder,restartResultName)).raw.equals(raw)||!read(pendingPath).raw.equals(pending.raw)||read(path.join(folder,restartRecordName)).digest!==saved.digest)throw Error('Restart acknowledgement unavailable.');
+ fs.unlinkSync(pendingPath);syncDir(root);
  return result;
 }
 export async function rehearseWriterLossRestartResult(root,authorization,ready,assertMutex){
  const canonical=fs.realpathSync(root),temp=fs.realpathSync(tmpdir());
  if(!same(path.dirname(canonical),temp)||!/^ars-writer-closure-test-[A-Za-z0-9]+$/.test(path.basename(canonical)))throw Error('Disposable closure fixture required.');
  return retainRestartResult(canonical,authorization,ready,assertMutex);
+}
+
+function matchesRestartPending(p,a,authorizationDigest){
+ return p?.schema===1&&p.kind==='writer-loss-restart-pending'&&hex(p.incidentDigest)&&p.incidentDigest===a?.binding?.incidentDigest&&hex(p.authorizationDigest)&&p.authorizationDigest===authorizationDigest&&hex(p.releaseDigest)&&p.releaseDigest===a?.binding?.releaseDigest&&Number.isSafeInteger(p.previousPid)&&p.previousPid>0&&p.previousPid===a.previousPid&&p.startupAllowed===false&&p.recoveryAllowed===false&&Number.isFinite(Date.parse(p.createdAt));
+}
+function matchesRestartResult(r,a,authorizationDigest){
+ return r?.schema===1&&r.kind==='writer-loss-restart-result'&&r.incidentDigest===a.binding.incidentDigest&&r.authorizationDigest===authorizationDigest&&r.releaseDigest===a.binding.releaseDigest&&r.version===a.version&&Number.isSafeInteger(r.processId)&&r.processId>0&&r.processId!==a.previousPid&&r.readinessObserved===true&&r.liveRestorePerformed===false&&Number.isFinite(Date.parse(r.recordedAt));
+}
+// Purely read-only. A completed historical acknowledgement never proves the
+// current process is ready, and a pending marker is never cleared here.
+export function inspectInterruptedWriterRestart(root){
+ try{
+  if(typeof root!=='string'||!path.isAbsolute(root))throw Error('Absolute managed runtime required.');
+  root=path.resolve(root);plain(root,true);
+  const pendingPath=path.join(root,restartPendingName);
+  if(!exists(pendingPath))return {state:'no-restart-pending',...notAuthorized};
+  const pending=read(pendingPath),p=pending.record;
+  if(!hex(p.incidentDigest)||!hex(p.authorizationDigest))throw Error('Invalid restart marker.');
+  const base=path.join(root,'writer-loss-closed'),folder=path.join(base,p.incidentDigest);
+  plain(base,true);plain(folder,true);
+  const auth=read(path.join(folder,restartRecordName)),a=auth.record,decision=read(path.join(folder,'closure-decision.json'));
+  if(!closureBindingValid(a.binding)||!restartRecordMatches(a,a.binding,decision.digest,a.holdDigest)||!matchesRestartPending(p,a,auth.digest)||!sameBinding(decision.record.binding,a.binding)||decision.record.kind!=='writer-loss-closure-decision'||decision.record.operationalReady!==false)throw Error('Pending restart binding mismatch.');
+  const names=Object.keys(decision.record.files??{});
+  if(!required.every(n=>names.includes(n))||names.some(n=>![...required,...optional].includes(n)||!hex(decision.record.files[n])))throw Error('Invalid restart archive.');
+  for(const n of names)if(read(path.join(folder,n)).digest!==decision.record.files[n])throw Error('Archived restart evidence changed.');
+  if(decision.record.files[required[0]]!==p.incidentDigest||decision.record.files['.ars-authenticated-review.json']!==a.binding.reviewDigest||decision.record.files['.ars-reconciliation-evidence.json']!==a.binding.reconciliationDigest)throw Error('Restart archive binding mismatch.');
+  if(a.instanceDigest!==null&&read(path.join(folder,nativeInstanceName)).digest!==a.instanceDigest)throw Error('Archived process evidence changed.');
+  const resultPath=path.join(folder,restartResultName);
+  const result=exists(resultPath)?read(resultPath):null;
+  if(result&&!matchesRestartResult(result.record,a,auth.digest))throw Error('Restart result changed.');
+  if(!read(pendingPath).raw.equals(pending.raw)||read(path.join(folder,restartRecordName)).digest!==auth.digest||read(path.join(folder,'closure-decision.json')).digest!==decision.digest||result&&read(resultPath).digest!==result.digest)throw Error('Restart evidence changed.');
+  return {state:result?'restart-acknowledgement-interrupted':'restart-pending-review',incidentDigest:p.incidentDigest,previousPid:p.previousPid,archiveIntegrityObserved:true,historicalReadinessObserved:!!result,...notAuthorized};
+ }catch{return {state:'restart-pending-invalid',...notAuthorized};}
 }

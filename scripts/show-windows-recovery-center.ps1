@@ -296,7 +296,9 @@ $refresh.Add_Click({
   $closure=($closureRaw -join [Environment]::NewLine)|ConvertFrom-Json
   if ($closure.startupAllowed -ne $false -or $closure.recoveryAllowed -ne $false) {throw 'Unexpected closure status.'}
   if ($closure.state -cne 'no-closure-hold') {
-   if ($closure.state -ceq 'closure-archive-matched') {
+   if ($closure.state -in @('restart-pending-review','restart-acknowledgement-interrupted','restart-pending-invalid')) {
+    $status.Text='A previous recovery restart was interrupted or cannot be verified. Do not launch another POS or delete recovery records. Contact RS Nextward support. Business data has not been restored.'
+   } elseif ($closure.state -ceq 'closure-archive-matched') {
     $status.Text='Recovery archive integrity matched. Startup is still locked pending independent restart authorization. Contact RS Nextward support.'
    } else {
     $status.Text='Interrupted or invalid recovery closure. All retained evidence must be reviewed. Do not restart, delete files or restore the live database. Contact RS Nextward support.'

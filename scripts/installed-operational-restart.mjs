@@ -59,7 +59,7 @@ export async function retainColdRestartAuthorization(loc,{journal,proof,scope,re
 }
 function unrelated(loc){
  const blocked=/^(?:activation\.json|handoff-pending\.json|runtime-switch-intent\.json|runtime-switch-journal\.json|runtime-active\.json|release-selection\.json|repair-interrupted\.json|runtime-activation-interrupted\.json|runtime-previous\.json|runtime-failed-candidate\.json|switch-journal\.json|runtime-migration-interrupted\.json|runtime-switch-pending-.*|journal-history-.*|handoff-stage-.*|handoff-closure.*)$/i;
- if(fs.readdirSync(loc.control).some(n=>blocked.test(n))||['.ars-writer-loss.json','.ars-writer-drain.json','.ars-writer-drain-request.json','.ars-writer-recovery-pending.json'].some(n=>exists(path.join(loc.runtime,n))))throw Error('Unrelated recovery incident blocks restart.');
+ if(fs.readdirSync(loc.control).some(n=>blocked.test(n))||['.ars-writer-loss.json','.ars-writer-drain.json','.ars-writer-drain-request.json','.ars-writer-recovery-pending.json', '.ars-writer-restart-pending.json'].some(n=>exists(path.join(loc.runtime,n))))throw Error('Unrelated recovery incident blocks restart.');
 }
 // Idempotent closure: a crash after any legacy marker removal can continue
 // only from its identical archived bytes. The global blocker is removed LAST.
