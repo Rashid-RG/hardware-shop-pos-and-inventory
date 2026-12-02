@@ -6,6 +6,8 @@ import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {buildDigest} from '../scripts/windows-repair-build-switch.mjs';
 import {recordRepairStartupAttempt,captureRepairStartupEvidence} from '../scripts/windows-repair-startup-evidence.mjs';
+import {retainRepairCompletion,inspectRepairCompletion} from '../scripts/windows-repair-completion.mjs';
+import {retainProtectedSpawn} from '../scripts/installed-process-recovery.mjs';
 import {windowsRepairExecutionEnabled} from '../scripts/windows-repair-startup-policy.mjs';
 const sha=x=>createHash('sha256').update(x).digest('hex');
 async function fixture(t){
@@ -80,4 +82,31 @@ test('readiness cannot proceed if the selected build changes after preparation',
 });
 test('repair execution policy remains disabled for this acceptance branch',()=>{
  assert.equal(windowsRepairExecutionEnabled,false);
+});
+
+test('completed repair is reverified without removing any maintenance evidence',async t=>{
+ const f=await fixture(t),a=await f.record();
+ // Reserve a synthetic PID that is absent on the test host. Never terminate a process.
+ let pid;
+ for(let i=2147483647;i>2147483600;i--){
+  try{process.kill(i,0);}catch(error){if(error.code==='ESRCH'){pid=i;break;}}
+ }
+ assert.ok(pid,'Fixture requires an absent process identifier');
+ await retainProtectedSpawn({folder:f.folder,intent:a,role:a.attempt,revision:a.revision,pid,scope:f.options.scope});
+ const receipt=await retainRepairCompletion({state:f.loc.state,binding:f.binding,status:'candidate-verified',readiness:{digest:a.releaseDigest,pid,attemptRevision:a.revision,businessTrafficAllowed:false},scope:f.options.scope,assertStopped:async()=>true});
+ const review=()=>inspectRepairCompletion({loc:f.loc,folder:'repair-preparation-'+f.binding.repairId,project:f.project,scope:f.options.scope,assertStopped:async()=>true,expected:a.database});
+ const before=await readFile(join(f.control,'repair-interrupted.json'));
+ const observed=await review();
+ assert.equal(observed.receiptDigest,receipt.receiptDigest);
+ assert.equal(observed.completionMatched,true);
+ assert.equal(observed.activationAllowed,false);
+ assert.equal(observed.businessTrafficAllowed,false);
+ assert.deepEqual(await readFile(join(f.control,'repair-interrupted.json')),before);
+ await writeFile(join(f.folder,'repair-completion-invalid.json'),'{}');
+ await assert.rejects(review(),/Ambiguous repair completion/);
+ assert.deepEqual(await readFile(join(f.control,'repair-interrupted.json')),before);
+});
+test('no completion record means no reopening authorization',async t=>{
+ const f=await fixture(t);
+ assert.equal(await inspectRepairCompletion({loc:f.loc,folder:'repair-preparation-'+f.binding.repairId,project:f.project,scope:f.options.scope,assertStopped:async()=>true,expected:f.binding}),null);
 });
