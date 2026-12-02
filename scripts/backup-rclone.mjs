@@ -56,5 +56,33 @@ export async function resolveBackupRcloneArgs(project){
  await protectManagedCredentials(project,'Verify');
  const config=join(folder,'rclone.conf'),receipt=await plain(config,false);
  if(receipt.size<1||receipt.size>1024*1024)throw Error('Managed credential file invalid.');
- return {exe,args:['--config',config]};
+ return {exe,args:['--config',config,...await managedConfigPasswordArgs(project,config)]};
+}
+
+export function managedPasswordCommand(project){
+ const script=join(resolve(project),'scripts','windows-cloud-config-password.ps1');
+ if(/["\r\n]/.test(script))throw Error('Invalid password helper path.');
+ return 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'+script+'" -Mode Read';
+}
+export function encryptedConfigHeader(text){
+ return typeof text==='string'&&text.split(/\r?\n/).map(s=>s.trim()).find(s=>s&&!s.startsWith('#'))==='RCLONE_ENCRYPT_V0:';
+}
+export async function managedConfigPasswordArgs(project,config){
+ const key=join(managedCredentialDirectory(),'config-password.dpapi');
+ let keyStat;
+ try{keyStat=await plain(key,false);}catch(e){if(e.code!=='ENOENT')throw e;}
+ const stat=await plain(config,false);
+ if(stat.size<1||stat.size>1024*1024)throw Error('Invalid managed configuration.');
+ const encrypted=encryptedConfigHeader(await readFile(config,'utf8'));
+ if(!keyStat){
+  if(encrypted)throw Error('Windows credential encryption key unavailable.');
+  return [];
+ }
+ if(!encrypted||keyStat.size<1||keyStat.size>65536)throw Error('Incomplete encrypted credential setup.');
+ return ['--password-command',managedPasswordCommand(project),'--ask-password=false'];
+}
+export async function prepareManagedConfigEncryption(project){
+ await protectManagedCredentials(project,'Verify');
+ try{await exec('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',join(resolve(project),'scripts','windows-cloud-config-password.ps1'),'-Mode','Create'],{cwd:project,windowsHide:true,timeout:30000,maxBuffer:65536});}
+ catch{throw Error('Windows credential encryption preparation failed.');}
 }
