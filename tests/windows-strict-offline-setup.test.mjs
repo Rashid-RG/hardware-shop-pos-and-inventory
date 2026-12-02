@@ -24,3 +24,28 @@ test('internal offline packaging includes checked standalone WebView2 media and 
  assert.match(webview,/Get-FileHash/);
  assert.match(wrapper,/ConfirmAuthorizedInternalUse/);
 });
+
+test('existing installation setup offers recovery navigation but cannot enter fresh installation',()=>{
+ const setup=read('setup-wizard.ps1');
+ const start=setup.indexOf('if (-not $recovery) {');
+ const end=setup.indexOf('$terms=Get-Content',start);
+ assert.ok(start>=0&&end>start);
+ const route=setup.slice(start,end);
+ assert.match(route,/Test-Path -LiteralPath \$existingState/);
+ assert.match(route,/Show Maintenance Center/);
+ assert.match(route,/Review-ArsInstallationIdentity \$installedProject \$existingState/);
+ assert.match(route,/Get-FileHash -LiteralPath \$recoveryEntry/);
+ assert.match(route,/Open Recovery Center/);
+ assert.match(route,/View recovery diagnostics/);
+ assert.match(route,/return\s+\}\s+Assert-FreshFiles/);
+ assert.doesNotMatch(route,/Remove-Item|Copy-Item|Set-Content|Invoke-ArsSetupStage|Prepare-ArsRepair|Register DATABASE/);
+ assert.match(setup,/Existing installation or recovery state detected\. Contact support/);
+});
+test('exact-package repair preserves live files and cannot grant activation',()=>{
+ const repair=read('windows-prepare-repair.ps1');
+ assert.match(repair,/Exact installed package and release identity required/);
+ assert.match(repair,/Copy-ArsPilotRelease \$source \$candidate/);
+ assert.match(repair,/backupVerified=\$false;activationAllowed=\$false;startupAllowed=\$false;repairApplied=\$false/);
+ assert.match(repair,/Unresolved maintenance evidence\. Repair preparation blocked/);
+ assert.doesNotMatch(repair,/Remove-Item|docker compose|Start-Process/);
+});
