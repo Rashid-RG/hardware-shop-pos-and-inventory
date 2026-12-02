@@ -41,7 +41,8 @@ test('legacy database enforces single server writer with PostgreSQL advisory lea
   assert.match(server, /pg_advisory_unlock\(\$1::integer, \$2::integer\)/);
   assert.match(server, /Another Hardware POS server already owns this database/);
   const startup = server.split('async function startServer() {')[1] || '';
-  assert.ok(startup.indexOf('await acquireSingleWriterLease()') < startup.indexOf('await initPostgres()'));
+  assert.ok(startup.indexOf('await acquireSingleWriterLease()') >= 0);
+  assert.ok(startup.indexOf('await runRecoverySchemaStage(database=>initPostgres(database))') > startup.indexOf('await acquireSingleWriterLease()'));
   assert.match(startup, /await releaseSingleWriterLease\(\)/);
   assert.match(server, /single-writer lease connection lost; requests blocked and operator reconciliation required/);
 });
