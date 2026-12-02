@@ -16,9 +16,7 @@ function Get-ArsBundledRclone([string]$ProjectRoot) {
   $file=Join-Path $root $member
   $record=$records.PSObject.Properties[$member]
   $info=Get-Item -LiteralPath $file -Force -ErrorAction Stop
-  if ($info.PSIsContainer -or ($info.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $info.Length -lt 1 -or $info.Length -gt 200MB -or -not $record -or $record.Value.sha256 -cnotmatch '^[a-f0-9]{64}
-}
- -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -cne $record.Value.sha256) {throw 'Bundled backup utility integrity verification failed.'}
+  if ($info.PSIsContainer -or ($info.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $info.Length -lt 1 -or $info.Length -gt 200MB -or -not $record -or $record.Value.sha256 -cnotmatch '^[a-f0-9]{64}$' -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -cne $record.Value.sha256) {throw 'Bundled backup utility integrity verification failed.'}
  }
  return $exe
 }

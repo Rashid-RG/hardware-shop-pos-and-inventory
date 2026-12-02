@@ -3,7 +3,7 @@ import type {SalesTransaction} from '../types';
 
 type Preview={invoiceId:string;invoiceNumber:string;total:number;refundAmount:number;debtToCancel:number;reviewFingerprint:string;destinations:{accountId:string;method:string;accountName:string;amount:number;clearedChequeAmount:number}[]};
 const money=(n:number)=>'Rs. '+n.toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2});
-export function MixedInvoiceRefundPanel({invoice,token,shopId,onRefresh}:{invoice:SalesTransaction;token:string;shopId:string;onRefresh:()=>Promise<void>}){
+export function MixedInvoiceRefundPanel({invoice,token,shopId,onRefresh}:{key?:string;invoice:SalesTransaction;token:string;shopId:string;onRefresh:()=>Promise<void>}){
  const [preview,setPreview]=useState<Preview|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[confirmed,setConfirmed]=useState(false),[reason,setReason]=useState(''),[outcome,setOutcome]=useState<'idle'|'recorded'|'uncertain'>('idle');
  const lock=useRef(false);
  const url='/api/transactions/'+encodeURIComponent(invoice.id);

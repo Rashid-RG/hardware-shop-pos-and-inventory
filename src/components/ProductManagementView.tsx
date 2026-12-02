@@ -637,7 +637,7 @@ export default function ProductManagementView({
       .filter((variant) => variant.name && variant.sku && variant.barcode);
 
     const hasVariants = cleanedVariants.length > 0;
-    const cleanedSimpleAttributes=Object.fromEntries(Object.entries(simpleProductAttributes).filter(([,value])=>value.trim().length>0));
+    const cleanedSimpleAttributes=Object.fromEntries(Object.entries(simpleProductAttributes as Record<string,string>).filter(([,value])=>typeof value==='string'&&value.trim().length>0));
     const hasSimpleAttributes = Object.keys(cleanedSimpleAttributes).length > 0;
     const existingSynthetic=editingProduct&&hasSyntheticSingleVariant(editingProduct)?editingProduct.variants?.[0]:undefined;
 

@@ -1991,7 +1991,7 @@ export default function POSView({
                   <p className="text-sm font-semibold text-right">{formatMoney(pickerPlan?.lines.find(line=>line.unit.id===u.id)?.amount ?? 0)}</p>
                 </div>;
               })}</div>
-              {isAdminSeller&&Object.values(pickerRates).some(rate=>rate.trim()!=='')&&<label className="block text-xs font-semibold">Reason for custom rate (optional)<input maxLength={250} value={pickerPriceReason} onChange={e=>setPickerPriceReason(e.target.value)} className="mt-1 w-full rounded-lg border p-2" placeholder="Customer agreed price"/></label>}
+              {isAdminSeller&&Object.values(pickerRates as Record<string,string>).some(rate=>typeof rate==='string'&&rate.trim()!=='')&&<label className="block text-xs font-semibold">Reason for custom rate (optional)<input maxLength={250} value={pickerPriceReason} onChange={e=>setPickerPriceReason(e.target.value)} className="mt-1 w-full rounded-lg border p-2" placeholder="Customer agreed price"/></label>}
               {pickerError&&<p role="alert" className="text-sm text-rose-700">{pickerError}</p>}
               {pickerPlan&&<div className="rounded-lg bg-slate-100 p-3 text-sm space-y-1"><p>Stock deduction: <strong>{pickerPlan.required} {pickerProduct.sharedStockUnits.baseUnit}</strong></p><p>Remaining after addition: <strong>{pickerPlan.remaining} {pickerProduct.sharedStockUnits.baseUnit}</strong></p></div>}
             </div>

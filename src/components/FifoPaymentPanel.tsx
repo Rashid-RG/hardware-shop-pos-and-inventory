@@ -3,7 +3,7 @@ type Allocation={id:string;source:string;amount:number};
 type Draft={requestId:string;customerId:string;accountId:string;method:string;amount:number;expected:Allocation[]};
 type Result={receipts:{id:string;invoiceNumber:string;amount:number}[];total:number;balanceAfter:number};
 const field='rounded border px-3 py-2 text-sm';
-export default function FifoPaymentPanel({authToken,shopId,owner,customerId,amount,expected,onPosted}:{authToken:string;shopId:string;owner:string;customerId:string;amount:number;expected:Allocation[];onPosted:()=>void}){
+export default function FifoPaymentPanel({authToken,shopId,owner,customerId,amount,expected,onPosted}:{key?:string;authToken:string;shopId:string;owner:string;customerId:string;amount:number;expected:Allocation[];onPosted:()=>void}){
  const [accounts,setAccounts]=useState<{id:string;name:string;kind:string;active:boolean}[]>([]),[method,setMethod]=useState('Cash'),[accountId,setAccount]=useState(''),[confirmed,setConfirmed]=useState(false),[pending,setPending]=useState<Draft|null>(null),[ready,setReady]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[result,setResult]=useState<Result|null>(null);
  const key='ars:fifo:'+JSON.stringify([owner,shopId]),headers={Authorization:'Bearer '+authToken,'X-Shop-Id':shopId},lock=useRef(false);
  useEffect(()=>{try{setPending(JSON.parse(localStorage.getItem(key)||'null'));setReady(true);}catch{setError('Saved collection unavailable. Posting disabled.');}},[key]);
