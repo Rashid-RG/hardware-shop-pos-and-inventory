@@ -23,7 +23,7 @@ export function CustomerReportsView({ settings, customers, invoices, payments, o
   const [to, setTo] = useState('');
   const [balanceFilter, setBalanceFilter] = useState<'all' | 'outstanding' | 'clear'>('all');
   const [activityFilter, setActivityFilter] = useState<'all' | 'with-sales' | 'with-credit' | 'with-payments'>('all');
-  const rows = useMemo(() => customers.filter(customer => customer.id !== 'cust-walkin').map(customer => {
+  const rows = useMemo(() => customers.filter(customer => customer.id !== 'cust-walkin'&&customer.shopId===returnHistory?.shopId).map(customer => {
     const ownInvoice = invoices.filter(tx =>
       tx.customerId === customer.id && tx.shopId === customer.shopId
       && inReportPeriod(tx.date, from, to));
@@ -51,7 +51,7 @@ export function CustomerReportsView({ settings, customers, invoices, payments, o
       && (activityFilter === 'all'
         || (activityFilter === 'with-sales' && row.invoiceCount > 0)
         || (activityFilter === 'with-credit' && row.creditSales > 0)
-        || (activityFilter === 'with-payments' && row.repayments > 0));
+        || (activityFilter === 'with-payments' && (row.repayments > 0||row.refunded>0)));
   }), [customers, invoices, payments, search, from, to, balanceFilter, activityFilter,returnHistory]);
 
   const outstandingRows = [...rows].filter(row=>row.outstanding>0).sort((a,b)=>b.outstanding-a.outstanding||a.customer.name.localeCompare(b.customer.name));
@@ -110,14 +110,14 @@ export function CustomerReportsView({ settings, customers, invoices, payments, o
     period: (from || 'All dates') + ' to ' + (to || 'today') + ' | Outstanding is the current account balance.',
     csvPreamble: [
       ['Customer report from', from || 'All dates', 'To', to || 'All dates'],
-      ['Note', 'Sales and repayment figures reflect date filters; outstanding is the current account snapshot.'],
+      ['Note', 'Active invoice sales exclude currently refunded invoices, before partial returns. Return and collection refund figures use their posting dates; outstanding is current.'],
     ],
     headers: ['Customer ID', 'Shop', 'Phone', 'Invoices', 'Refunded invoices', 'Active invoice sales (LKR)', 'Credit sales (LKR)', 'Gross collections (LKR)', 'Sales returns (LKR)', 'Collection refunds (LKR)', 'Net collections (LKR)', 'Current outstanding (LKR)'],
     rows: rows.map(row => [row.customer.id, row.customer.name, row.customer.phone || '', row.invoiceCount,
       row.refundedCount, row.sales, row.creditSales, row.repayments,row.returned,row.refunded,row.repayments-row.refunded, row.outstanding]),
     moneyColumns: [5, 6, 7, 8, 9, 10, 11],
     summary: [
-      {label:'Net sales (LKR)', value:totals.sales / 100},
+      {label:'Active invoice sales (LKR)', value:totals.sales / 100},
       {label:'Credit sales (LKR)', value:totals.creditSales / 100},
       {label:'Gross collections (LKR)', value:totals.repayments / 100},{label:'Sales returns (LKR)',value:totals.returned/100},{label:'Collection refunds (LKR)',value:totals.refunded/100},{label:'Net collections (LKR)',value:(totals.repayments-totals.refunded)/100},
       {label:'Current outstanding (LKR)', value:totals.outstanding / 100},
@@ -130,7 +130,7 @@ export function CustomerReportsView({ settings, customers, invoices, payments, o
     <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white p-4 sm:px-8">
       <div><p className="text-xs font-bold uppercase tracking-wide text-indigo-700">ARS Wholesale</p>
         <h2 className="text-xl font-bold text-slate-900">Customer reports</h2>
-        <p className="text-xs text-slate-500">See every matching shop and export all results. No preview-only limit.</p>
+        <p className="text-xs text-slate-500">See every matching customer in the active branch and export all results. No preview-only limit.</p>
       </div>
       <button type="button" onClick={onClose} className="rounded-lg border border-slate-300 px-4 py-3 text-sm font-bold">
         Close reports
@@ -174,7 +174,7 @@ export function CustomerReportsView({ settings, customers, invoices, payments, o
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"><span><strong>{outstandingRows.length}</strong> matching accounts owing · <strong className="text-rose-700">{currency(positiveOutstanding)}</strong> positive outstanding</span><button type="button" onClick={()=>{setBalanceFilter('outstanding');setActivityFilter('all');setFrom('');setTo('');setSearch('');}} className="rounded-lg border border-slate-300 px-3 py-2 font-semibold">View all outstanding accounts</button></div>
-        <p className="text-xs text-amber-800">Date filters apply to invoices and repayments. Outstanding balances are today's recorded balances, not historical as-of-date balances. Refunded invoices are excluded from net sales (active invoice amounts before partial returns). Partial returns and collection refunds are separately reported by their own posting dates.</p>
+        <p className="text-xs text-amber-800">Date filters apply to invoices and repayments. Outstanding balances are today's recorded balances, not historical as-of-date balances. Currently refunded invoices are excluded from active invoice sales, before partial returns. This is not historical net revenue. Partial returns and collection refunds are separately reported by their own posting dates.</p>
         <details className="rounded-xl border border-slate-200 bg-white p-3"><summary className="cursor-pointer text-sm font-semibold">Receivables ageing · {today}</summary><p className="mt-2 text-xs text-slate-600">Based on agreed due dates and current balances, not historical date-filter snapshots. Accounts with unmatched payments or balances require reconciliation.</p><div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">{ageLabels.map((label,i)=><div key={label} className="rounded-lg border border-slate-200 p-2"><span className="block text-xs text-slate-500">{label}</span><strong className="text-sm">{currency(ageTotals[i])}</strong></div>)}</div></details>
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           {[

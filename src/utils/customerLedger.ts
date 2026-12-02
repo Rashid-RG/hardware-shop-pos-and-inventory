@@ -98,6 +98,9 @@ export function buildCustomerLedger(
       if(r.shopId!==customer.shopId||r.customerId!==customer.id)continue;
       const invoice=invoices.find(i=>i.id===r.invoiceId&&i.shopId===r.shopId&&i.customerId===r.customerId);
       if(!invoice||invoice.status!=='Completed'||invoice.paymentMethod!=='Credit Account'||reportDay(invoice.date)>r.date)throw Error('Sales return history requires reconciliation.');
+      const prior=returnHistory.returns.filter(x=>x.shopId===r.shopId&&x.customerId===r.customerId&&x.invoiceId===r.invoiceId).reduce((sum,x)=>sum+toCents(x.receivableReduction),0);
+      const paid=payments.filter(p=>p.shopId===r.shopId&&p.customerId===r.customerId&&p.invoiceId===r.invoiceId).reduce((sum,p)=>sum+toCents(p.amount),0);
+      if(!Number.isSafeInteger(prior)||!Number.isSafeInteger(paid)||prior<0||paid<0||prior+paid>toCents(invoice.total))throw Error('Sales return history exceeds invoice receivable.');
       if(r.receivableReduction>0)events.push({id:'sales-return:'+r.id,kind:'Sales return',date:r.date,reference:invoice.invoiceNumber,details:r.reason,debit:0,credit:r.receivableReduction});
     }
   }

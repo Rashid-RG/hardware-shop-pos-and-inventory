@@ -89,7 +89,9 @@ export async function prepareManagedConfigEncryption(project){
 
 export async function recoveryOnlyConnection(){
  if(process.platform!=='win32')return false;
- const marker=join(managedCredentialDirectory(),'recovery-only.json');
+ const folder=managedCredentialDirectory();
+ try{await plain(folder,true);}catch(e){if(e.code==='ENOENT')return false;throw e;}
+ const marker=join(folder,'recovery-only.json');
  let stat;
  try{stat=await plain(marker,false);}catch(e){if(e.code==='ENOENT')return false;throw e;}
  if(stat.size<1||stat.size>4096)throw Error('Invalid recovery-only connection evidence.');
