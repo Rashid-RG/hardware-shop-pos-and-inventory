@@ -181,3 +181,35 @@ test('real maintenance table fence permits reads but excludes writes across stag
   if(created){const cleanup=await connect();try{await cleanup.query('DROP TABLE '+ident);}finally{await cleanup.end();}}
  }
 });
+
+test('maintenance fence cannot report success after the dedicated writer session is terminated', {timeout:60000}, async()=>{
+ const ident='"ars_fence_loss_ci_'+randomUUID().replaceAll('-','')+'"';
+ const setup=await connect();
+ let created=false;
+ try{
+  await setup.query('CREATE TABLE '+ident+' (id integer PRIMARY KEY)');
+  created=true;
+ }finally{await setup.end();}
+ let reachedProtectedStage=false,completed=false;
+ try{
+  const owner=new pg.Client({connectionString:expected,connectionTimeoutMillis:5000,query_timeout:10000});
+  await assert.rejects(withMaintenanceSession(owner,'hardware_pos_ci',session=>withMaintenanceTableFence(owner,session,async fence=>{
+   await fence.assertActive();
+   reachedProtectedStage=true;
+   const observer=await connect();
+   try{
+    const result=await observer.query('SELECT pg_terminate_backend($1::integer) AS terminated',[fence.owner.pid]);
+    assert.equal(result.rows[0].terminated,true);
+    for(let i=0;i<50&&!fence.signal.aborted;i++)await new Promise(resolve=>setTimeout(resolve,100));
+    await assert.rejects(fence.assertActive());
+    assert.equal(fence.signal.aborted,true);
+    // Even if a stage returns, the outer fence must reject completion.
+    return true;
+   }finally{await observer.end();}
+  })).then(()=>{completed=true;}));
+  assert.equal(reachedProtectedStage,true);
+  assert.equal(completed,false);
+ }finally{
+  if(created){const cleanup=await connect();try{await cleanup.query('DROP TABLE '+ident);}finally{await cleanup.end();}}
+ }
+});
