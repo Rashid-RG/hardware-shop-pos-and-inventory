@@ -52,7 +52,7 @@ def startup_allowed(root):
         if entry.exists() or entry.is_symlink():
             return False
     for location in (root/"runtime",root/"project"):
-        for name in (".ars-writer-loss.json",".ars-writer-drain.json"):
+        for name in (".ars-writer-loss.json",".ars-writer-drain.json",".ars-writer-drain-request.json"):
             entry=location/name
             if entry.exists() or entry.is_symlink():
                 return False

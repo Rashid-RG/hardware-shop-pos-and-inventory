@@ -116,6 +116,20 @@ def main():
     runtime=STATE/"runtime"
     if runtime.is_symlink() or runtime.resolve(strict=True)!=runtime or not runtime.is_dir():
         raise ValueError("Permanent runtime required.")
+    # Drain the exact protected service before collecting settled-session evidence.
+    # Legacy Mint builds may retain the incident beside the application instead.
+    incident_roots=[p for p in (runtime,project) if os.path.lexists(p/".ars-writer-loss.json")]
+    if len(incident_roots)>1:
+        notice("Multiple incident records require support review. No changes made.")
+        return
+    if incident_roots and not os.path.lexists(incident_roots[0]/".ars-writer-drain.json"):
+        if subprocess.run(["zenity","--question","--no-markup","--title="+TITLE,"--text=Stop the protected POS session for review? PostgreSQL stays running and all incident evidence is retained. This does not authorize restart."],check=False).returncode==0:
+            result=subprocess.run(["/usr/bin/python3","-E","-s","-B",str(project/"scripts/mint/incident-drain.py")],cwd=project,capture_output=True,text=True,timeout=190)
+            if result.returncode!=0:
+                notice("Protected session shutdown not verified. Do not force-stop PostgreSQL. Contact RS Nextward support.")
+                return
+            notice("Protected POS session closed. PostgreSQL remains running. Run diagnostics again to verify database activity. Restart remains blocked.")
+            return
     # Never derive expected identity from the database currently being investigated.
     binding=STATE/"database-binding.json"
     if binding.is_symlink() or not binding.is_file() or binding.stat().st_size>8192:

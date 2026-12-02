@@ -35,3 +35,9 @@ test('Mint administrator review uses password dialogs and stdin',()=>{
  assert.match(source,/input=payload/);
  assert.match(source,/VERIFY ADMIN REVIEW/);
 });
+
+test('Mint recovery offers protected drain without force stopping PostgreSQL',()=>{
+ assert.match(source,/incident-drain\.py/);
+ assert.match(source,/Stop the protected POS session for review/);
+ assert.match(source,/Restart remains blocked/);
+});

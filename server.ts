@@ -17,6 +17,7 @@ import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-u
 import { confirmIdleWriterHeartbeat } from './scripts/writer-heartbeat-recheck.mjs';
 import { inspectWriterLoss } from './scripts/writer-loss-inspection.mjs';
 import { drainIncidentSession, INCIDENT_DRAIN_EXIT } from './scripts/writer-loss-drain.mjs';
+import { inspectIncidentDrainRequest } from './scripts/writer-loss-drain-request.mjs';
 import buildPackage from './package.json';
 import { installTransactionFence } from './backend/transactionFence';
 import { verifyTransactionFenceOwnership } from './backend/transactionFenceOwnership.mjs';
@@ -9275,6 +9276,25 @@ async function startServer() {
     control.listen(controlPath);
   }
 
+  // Mint desktop uses a same-user, incident-bound file request; no process signals,
+  // HTTP authorization, force-stop, or normal-maintenance handoff.
+  if(process.platform==='linux'&&IS_PRODUCTION&&listenHost==='127.0.0.1'&&!nativeCoordinator){
+    const state=path.join(homedir(),'.local','share','ars-hardware');
+    let checkingDrain=false;
+    const timer=setInterval(async()=>{
+      if(checkingDrain||shutdownRequested||!interruptedWriteRequiresReview)return;
+      checkingDrain=true;
+      try{
+        const request=await inspectIncidentDrainRequest(state,process.cwd(),runtimePaths.root,process.pid);
+        if(request&&interruptedWriteRequiresReview&&!shutdownRequested){
+          clearInterval(timer);
+          shutdown('Mint desktop incident review',request.incidentDigest);
+        }
+      }catch(error){console.error('Incident drain request rejected; protection retained.');}
+      finally{checkingDrain=false;}
+    },2000);
+    timer.unref();
+  }
   // Repeated signals must not bypass the in-progress shutdown.
   process.on('SIGINT', () => shutdown('SIGINT'));
   process.on('SIGTERM', () => shutdown('SIGTERM'));
