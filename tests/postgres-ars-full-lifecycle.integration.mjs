@@ -133,7 +133,7 @@ test('ARS wholesale lifecycle: supplier PO, partial goods receipt, billing, repa
     await assert.rejects(()=>addCustomerCreditPayment(firstPayment),/duplicate key/);
     await assert.rejects(()=>addCustomerCreditPayment(linkedPayment('excess',301)),/exceeds/);
     await assert.rejects(()=>addCustomerCreditPayment(linkedPayment('unallocated',50,{invoiceId:undefined})),/Select an invoice/);
-    await assert.rejects(()=>refundTransaction(linkedInvoice,shopId,'CI refund before reconciliation','CI Manager','Store Manager'),/Reconcile customer payments/);
+    await assert.rejects(()=>refundTransaction(linkedInvoice,shopId,'CI refund before reconciliation','CI Manager','Store Manager'),/Confirm refund of the verified cash and bank amounts/);
     assert.deepEqual(await linkedState(),['PARTIALLY PAID',400,300]);
     const outcomes=await Promise.allSettled([addCustomerCreditPayment(linkedPayment('concurrent-a',200)),addCustomerCreditPayment(linkedPayment('concurrent-b',200))]);
     assert.equal(outcomes.filter(x=>x.status==='fulfilled').length,1);

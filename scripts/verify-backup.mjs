@@ -80,11 +80,10 @@ export async function verifyBackup(path, {signal} = {}) {
     : 'Database checksum matches. This older backup has no accompanying uploads archive here.';
 }
 
+// Keep the imported library compatible with the CommonJS server bundle.
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  try {
-    console.log(await verifyBackup(process.argv[2] || ''));
-  } catch (error) {
+  verifyBackup(process.argv[2] || '').then(message=>console.log(message)).catch(error=>{
     console.error('Backup verification failed:', error.message);
     process.exitCode = 1;
-  }
+  });
 }
