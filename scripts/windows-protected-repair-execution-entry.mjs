@@ -1,6 +1,7 @@
 // Internal installed repair entry. Production policy remains disabled.
-import {realpath,lstat} from 'node:fs/promises';
-import {join} from 'node:path';
+import {realpath} from 'node:fs/promises';
+import {isDeepStrictEqual} from 'node:util';
+import {inspectWindowsRepairRuntime,assertNativeRepairRuntime} from './windows-repair-runtime-binding.mjs';
 import {fileURLToPath} from 'node:url';
 import pg from 'pg';
 import dotenv from 'dotenv';
@@ -24,14 +25,26 @@ try{
  if(!['review-completion','prepare-restart'].includes(mode)&&!windowsRepairExecutionEnabled)throw Error(windowsRepairExecutionBlocker);
  if(process.platform!=='win32'||!/^repair-preparation-[a-f0-9]{32}$/.test(folder||'')||!['execute','recover','review-completion','prepare-restart','finalize-restart'].includes(mode)||(mode==='finalize-restart'?extra.length!==1||!/^[a-f0-9]{64}$/.test(extra[0]):extra.length!==0)||process.env.ARS_RUNTIME_ROOT!==undefined)throw Error('Managed repair request required.');
  const loc=installedStartupLocations(),toolProject=await realpath(fileURLToPath(new URL('../',import.meta.url)));
- // The legacy repair pipeline uses release-local configuration. Never
- // infer that layout when permanent runtime registration exists.
- for(const name of ['runtime-registration.json','runtime']){
-  try{await lstat(join(loc.state,name));throw Error('Permanent runtime requires its dedicated recovery workflow.');}
-  catch(error){if(error.code!=='ENOENT')throw error;}
- }
  const native=createWindowsNativeHost({loc,toolProject});
- const database=await createInstalledDatabaseHost({loc:{...loc,runtime:toolProject},native:{assertMutex:native.assertMutex,observeNativeDatabase:native.observeRepairDatabase},Client:pg.Client,parseEnv:dotenv.parse});
+ const runtime=inspectWindowsRepairRuntime(loc,toolProject);
+ // Permanent storage is independently identified, but the old preparation
+ // and backup receipts are legacy-only. Do not mutate those installations.
+ if(runtime.mode!=='legacy')throw Error('Permanent runtime requires its dedicated repair preparation and backup workflow.');
+ const assertRuntime=async()=>{
+  if(await native.assertMutex()!==true||!isDeepStrictEqual(inspectWindowsRepairRuntime(loc,toolProject),runtime))throw Error('Repair runtime mapping changed.');
+  assertNativeRepairRuntime(runtime,await native.observeRepairRuntime());
+  return true;
+ };
+ const originalDatabase=await createInstalledDatabaseHost({loc:{...loc,runtime:runtime.runtime},native:{assertMutex:native.assertMutex,observeNativeDatabase:native.observeRepairDatabase},Client:pg.Client,parseEnv:dotenv.parse});
+ const database=Object.freeze({...originalDatabase,
+  async verifyDatabase(){await assertRuntime();return originalDatabase.verifyDatabase();},
+  async assertConfiguration(){
+   // Lightweight stable mapping check on each protection heartbeat. The
+   // native SID and path observation runs before the database session.
+   if(!isDeepStrictEqual(inspectWindowsRepairRuntime(loc,toolProject),runtime))throw Error('Repair runtime mapping changed.');
+   return originalDatabase.assertConfiguration();
+  }
+ });
  if(['review-completion','prepare-restart','finalize-restart'].includes(mode)){
   const result=await native.withMutex(async()=>{
    if(await database.verifyDatabase()!==true||await native.assertStopped()!==true)throw Error('Repair completion review unavailable.');
