@@ -42,8 +42,8 @@ export async function verifyAdminReview(root,expected,input,confirmation){
  const auth=await revalidateAuthenticatedReview(root,expected,input.operator,input.reviewer);
  if(auth.state!=='credential-bound-review-matched')throw Error('Authenticated review unavailable.');
  const observation=await observeAuthenticatedHandoff(root,expected,input.operator,input.reviewer,'OBSERVE PROTECTED RECOVERY');
- if(observation.state!=='protected-review-observed'||observation.reviewDigest!==auth.reviewDigest||observation.evidenceDigest!==input.evidenceDigest||observation.startupAllowed!==false||observation.recoveryAllowed!==false)throw Error('Protected observation unavailable.');
- return {state:'protected-review-observed',distinctAccountsVerified:true,locksReleasedOnExit:true,...blocked};
+ if(observation.state!=='protected-review-observed'||observation.fullPublicTablesMatched!==true||observation.observationRetained!==true||!Number.isSafeInteger(observation.tableCount)||observation.tableCount<1||observation.reviewDigest!==auth.reviewDigest||observation.evidenceDigest!==input.evidenceDigest||observation.startupAllowed!==false||observation.recoveryAllowed!==false)throw Error('Protected observation unavailable.');
+ return {state:'protected-review-observed',distinctAccountsVerified:true,fullPublicTablesMatched:true,tableCount:observation.tableCount,observationRetained:true,locksReleasedOnExit:true,...blocked};
 }
 async function readInput(){
  const chunks=[];let size=0;

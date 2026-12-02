@@ -101,7 +101,7 @@ def verify_admin_review(project,runtime,saved):
     report=json.loads(result.stdout)
     if result.returncode!=0 or report.get("state")!="protected-review-observed" or report.get("startupAllowed") is not False or report.get("recoveryAllowed") is not False:
         raise ValueError("Administrator review unavailable.")
-    notice("Distinct administrators and protected review verified. Locks released after observation. Normal startup remains blocked.")
+    notice("Distinct administrators verified. Public database tables matched: "+str(report["tableCount"])+". Protected observation retained. Normal startup remains blocked.")
 
 def create_verified_backup(project,runtime,saved):
     progress=subprocess.Popen(["zenity","--progress","--pulsate","--no-cancel","--title="+TITLE,"--text=Creating and verifying a protected backup..."],stdin=subprocess.PIPE)

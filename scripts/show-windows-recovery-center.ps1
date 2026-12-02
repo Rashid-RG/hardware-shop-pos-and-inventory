@@ -211,7 +211,7 @@ $approval.Add_Click({
   if ($LASTEXITCODE -ne 0) {throw 'Review verification failed.'}
   $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
   if ($result.state -cne 'protected-review-observed' -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Protected review unavailable.'}
-  $status.Text='Distinct administrator credentials and protected review verified. Database locks were released after observation. Live recovery and startup remain blocked.'
+  $status.Text="Distinct administrator credentials verified. Public database tables matched: $($result.tableCount). Protected observation retained. Live recovery and startup remain blocked."
  } catch {$status.Text='Administrator review blocked or unavailable. Existing evidence retained. Contact RS Nextward support.'}
  finally {$credentials=$null;$payload=$null;$approval.Enabled=$true;$verifyReview.Enabled=$true;$review.Enabled=$true;$backupTest.Enabled=$true;$refresh.Enabled=$true;$activation.Enabled=$true}
 })

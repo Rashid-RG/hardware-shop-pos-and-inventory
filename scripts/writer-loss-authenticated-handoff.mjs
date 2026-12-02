@@ -1,14 +1,22 @@
 // Protected observation of a retained review. Never clears maintenance or starts POS.
 import {open,lstat,realpath} from 'node:fs/promises';
 import {resolve,isAbsolute,join} from 'node:path';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import dotenv from 'dotenv';
 import pg from 'pg';
 import {localConnectionConfig} from './writer-loss-offline-diagnostics.mjs';
 import {revalidateAuthenticatedReview} from './writer-loss-authenticated-review.mjs';
 import {inspectRecoveryReconciliation} from './writer-loss-reconciliation-summary.mjs';
 import {inspectReconciliationEvidence} from './writer-loss-reconciliation-evidence.mjs';
-import {HANDOFF_CLASS,HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID,assertGateOwner} from './database-handoff-gate.mjs';
+import {withMaintenanceSession} from './database-maintenance-session.mjs';
+import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
+import {fingerprintPublicTables,assertFingerprintMatch} from './uninstall-table-fingerprints.mjs';
+import {restoreForFullComparison,compareRestoredTables} from './writer-loss-full-compare.mjs';
+import {verifyIncidentBackup} from './writer-loss-backup.mjs';
+import {inspectWriterLoss} from './writer-loss-inspection.mjs';
+import {validDrain} from './writer-loss-final-backup.mjs';
+import {installedStartupLocations} from './installed-startup-evidence.mjs';
+import {validateInstalledDatabaseBinding} from './installed-database-host.mjs';
 const blocked={startupAllowed:false,recoveryAllowed:false,accountingVerified:false,continuousExclusionVerified:false,independenceVerified:false};
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const keys=['business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory'];
@@ -28,43 +36,104 @@ async function readConfig(root){
   return {digest:createHash('sha256').update(raw).digest('hex'),options:localConnectionConfig(dotenv.parse(raw).DATABASE_URL)};
  }finally{await f.close();}
 }
+const samePath=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
+async function evidenceFile(path,limit=65536){
+ const s=await lstat(path);
+ if(!s.isFile()||s.size<1||s.size>limit||!samePath(await realpath(path),path))throw Error('Invalid retained evidence.');
+ const f=await open(path,'r');
+ try{
+  const raw=await f.readFile(),after=await f.stat(),last=await lstat(path);
+  if(raw.length!==s.size||['dev','ino','size','mtimeMs','ctimeMs'].some(k=>s[k]!==after[k]||s[k]!==last[k]))throw Error('Retained evidence changed.');
+  return {raw,digest:createHash('sha256').update(raw).digest('hex'),record:JSON.parse(raw.toString('utf8').replace(/^\uFEFF/,''))};
+ }finally{await f.close();}
+}
+async function backupInventory(root,backup){
+ const stem=backup.archive.slice(0,-5);
+ const names=[backup.archive,backup.archive+'.sha256',stem+'-uploads.zip',stem+'-uploads.zip.sha256',...(backup.archive.includes('-v2-')?[stem+'.manifest.json',stem+'.manifest.json.sha256']:[])];
+ const result={};
+ for(const n of names){
+  const p=join(root,'backups',n),s=await lstat(p);
+  if(!s.isFile()||!samePath(await realpath(p),p))throw Error('Linked backup member.');
+  const f=await open(p,'r');
+  try{
+   const h=createHash('sha256');let length=0;
+   for await(const chunk of f.createReadStream({autoClose:false})){h.update(chunk);length+=chunk.length;}
+   const after=await f.stat(),last=await lstat(p);
+   if(length!==s.size||['dev','ino','size','mtimeMs','ctimeMs'].some(k=>s[k]!==after[k]||s[k]!==last[k]))throw Error('Backup member changed.');
+   result[n]=h.digest('hex');
+  }finally{await f.close();}
+ }
+ if(result[backup.archive]!==backup.archiveSha256)throw Error('Archive digest mismatch.');
+ return result;
+}
+export function sameBackupInventory(before,after){
+ return !!before&&!!after&&Object.keys(before).length>0&&Object.keys(before).length===Object.keys(after).length&&Object.keys(before).every(k=>hex(before[k])&&before[k]===after[k]);
+}
 export async function observeAuthenticatedHandoff(runtimeRoot,expected,operator,reviewer,confirmation){
  if(confirmation!=='OBSERVE PROTECTED RECOVERY')throw Error('Explicit confirmation required.');
- let client,lost=false;
  try{
-  if(typeof runtimeRoot!=='string'||!isAbsolute(runtimeRoot))throw Error('Absolute runtime required.');
-  const root=resolve(runtimeRoot),actual=await realpath(root),s=await lstat(root);
-  if(!s.isDirectory()||(process.platform==='win32'?actual.toLowerCase()!==root.toLowerCase():actual!==root))throw Error('Invalid runtime.');
+  if(typeof runtimeRoot!=='string'||!isAbsolute(runtimeRoot)||expected?.database!=='hardware_pos_ars'||! /^[0-9]{1,20}$/.test(expected?.systemIdentifier??'')||! /^[0-9]{1,10}$/.test(expected?.databaseOid??''))throw Error('Trusted installed identity required.');
+  const root=resolve(runtimeRoot),loc=installedStartupLocations();
+  if(!samePath(root,loc.runtime)||!samePath(await realpath(root),root)||!(await lstat(root)).isDirectory())throw Error('Registered permanent runtime required.');
+  const bindingPath=join(loc.control,'database-binding.json'),binding=await evidenceFile(bindingPath);
+  const registered=validateInstalledDatabaseBinding(loc.platform,binding.record);
+  const dbKeys=['database','systemIdentifier','databaseOid'];
+  if(dbKeys.some(k=>registered[k]!==expected[k]))throw Error('Registered database mismatch.');
   const config=await readConfig(root);
-  if(config.options.database!==expected?.database||! /^[0-9]{1,20}$/.test(expected?.systemIdentifier??'')||! /^[0-9]{1,10}$/.test(expected?.databaseOid??''))throw Error('Trusted identity required.');
-  client=new pg.Client(config.options);
-  client.on('error',()=>{lost=true;});
-  await client.connect();
-  const identity=await client.query("SELECT current_database() AS database,system_identifier::text AS system_identifier,(SELECT oid::text FROM pg_database WHERE datname=current_database()) AS database_oid,pg_backend_pid() AS pid,backend_start::text AS started,current_setting('default_transaction_read_only')='on' AS read_only FROM pg_control_system(),pg_stat_activity WHERE pid=pg_backend_pid()");
-  const owner=identity.rows[0];
-  if(identity.rows.length!==1||owner.database!==expected.database||owner.system_identifier!==expected.systemIdentifier||owner.database_oid!==expected.databaseOid||owner.read_only!==true)throw Error('Identity mismatch.');
-  const ids=[HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID];
-  for(const id of ids){
-   const r=await client.query('SELECT pg_try_advisory_lock($1::integer,$2::integer) AS acquired',[HANDOFF_CLASS,id]);
-   if(r.rows[0]?.acquired!==true)throw Error('Maintenance exclusion unavailable.');
-  }
-  const verify=async()=>{
-   if(lost)throw Error('Connection lost.');
-   for(const lockId of ids)await assertGateOwner(client,owner,{lockClass:HANDOFF_CLASS,lockId});
-   if(lost)throw Error('Connection lost.');
-  };
-  await verify();
-  const evidence=await inspectReconciliationEvidence(root);
+  if(config.options.database!==expected.database)throw Error('Configuration mismatch.');
+  const incident=await inspectWriterLoss(root),drainPath=join(root,'.ars-writer-drain.json'),drain=await evidenceFile(drainPath);
+  if(!validDrain(drain.record,incident))throw Error('Protected session drain required.');
+  const backup=await verifyIncidentBackup(root);
+  if(backup.state!=='archive-integrity-matched'||backup.incidentDigest!==incident.incidentDigest||!backup.uploadsIncluded)throw Error('Full incident backup required.');
+  const inventory=await backupInventory(root,backup);
   const review=await revalidateAuthenticatedReview(root,expected,operator,reviewer);
-  const current=await inspectRecoveryReconciliation(client,expected);
-  if(!matchesProtectedObservation(review,evidence,current))throw Error('Reconciliation or review changed.');
-  const finalEvidence=await inspectReconciliationEvidence(root);
-  const finalReview=await revalidateAuthenticatedReview(root,expected,operator,reviewer);
-  if(finalEvidence.evidenceDigest!==evidence.evidenceDigest||finalReview.reviewDigest!==review.reviewDigest||(await readConfig(root)).digest!==config.digest||!matchesProtectedObservation(finalReview,finalEvidence,current))throw Error('Review changed.');
-  const activity=await client.query("SELECT (SELECT count(*)::int FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND backend_type='client backend') AS others,(SELECT count(*)::int FROM pg_prepared_xacts WHERE database=current_database()) AS prepared,(SELECT rolsuper OR pg_has_role(current_user,'pg_read_all_stats','MEMBER') FROM pg_roles WHERE rolname=current_user) AS visible");
-  if(activity.rows.length!==1||activity.rows[0].others!==0||activity.rows[0].prepared!==0||activity.rows[0].visible!==true)throw Error('Database activity requires review.');
-  await verify();
-  return {state:'protected-review-observed',reviewDigest:review.reviewDigest,evidenceDigest:evidence.evidenceDigest,ownershipObservedBeforeAndAfter:true,otherSessionsObserved:0,preparedTransactionsObserved:0,sectionStatusesMatched:true,locksReleasedOnExit:true,...blocked};
+  const evidence=await inspectReconciliationEvidence(root);
+  if(review.state!=='credential-bound-review-matched'||evidence.state!=='evidence-matched')throw Error('Retained approval required.');
+  // Restore the exact reviewed archive into a disposable database before
+  // holding the live fence. No authority is inferred from that report alone.
+  const restored=await restoreForFullComparison(root,backup);
+  const client=new pg.Client({...config.options,query_timeout:60000,options:'-c statement_timeout=60000'});
+  return await withMaintenanceSession(client,expected.database,async session=>{
+   const verify=async()=>{
+    await session.assertActive();
+    const q=await client.query("SELECT current_database() AS database,system_identifier::text AS \"systemIdentifier\",(SELECT oid::text FROM pg_database WHERE datname=current_database()) AS \"databaseOid\" FROM pg_control_system()");
+    if(q.rows.length!==1||dbKeys.some(k=>q.rows[0][k]!==expected[k])||session.owner.databaseOid!==expected.databaseOid)throw Error('Cluster identity changed.');
+    if((await inspectWriterLoss(root)).incidentDigest!==incident.incidentDigest||(await evidenceFile(drainPath)).digest!==drain.digest||(await evidenceFile(bindingPath)).digest!==binding.digest||(await readConfig(root)).digest!==config.digest)throw Error('Recovery context changed.');
+    const currentBackup=await verifyIncidentBackup(root);
+    if(currentBackup.state!=='archive-integrity-matched'||currentBackup.incidentDigest!==incident.incidentDigest||currentBackup.archive!==backup.archive||currentBackup.archiveSha256!==backup.archiveSha256||!currentBackup.uploadsIncluded||!sameBackupInventory(inventory,await backupInventory(root,backup)))throw Error('Reviewed backup changed.');
+    await session.assertActive();
+   };
+   await verify();
+   return withMaintenanceTableFence(client,session,async fence=>{
+    // The exclusive advisory locks and SHARE table locks remain on this
+    // dedicated session while the independent read-only checks run.
+    const tables=await fingerprintPublicTables(client);
+    const comparison=compareRestoredTables(tables,restored.tableFingerprints,restored,backup);
+    await fence.assertActive();
+    const observer=new pg.Client(config.options);
+    observer.on('error',()=>{});
+    let current;
+    try{await observer.connect();current=await inspectRecoveryReconciliation(observer,expected);}
+    finally{await observer.end();}
+    const finalReview=await revalidateAuthenticatedReview(root,expected,operator,reviewer);
+    const finalEvidence=await inspectReconciliationEvidence(root);
+    if(finalReview.reviewDigest!==review.reviewDigest||finalEvidence.evidenceDigest!==evidence.evidenceDigest||!matchesProtectedObservation(finalReview,finalEvidence,current))throw Error('Independent review or reconciliation changed.');
+    await verify();await fence.assertActive();
+    assertFingerprintMatch(tables,await fingerprintPublicTables(client));
+    await client.query('SELECT pg_stat_clear_snapshot()');
+    const activity=await client.query("SELECT (SELECT count(*)::int FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND backend_type='client backend') AS others,(SELECT count(*)::int FROM pg_prepared_xacts WHERE database=current_database()) AS prepared,(SELECT rolsuper OR pg_has_role(current_user,'pg_read_all_stats','USAGE') FROM pg_roles WHERE rolname=current_user) AS visible");
+    if(activity.rows.length!==1||activity.rows[0].others!==0||activity.rows[0].prepared!==0||activity.rows[0].visible!==true)throw Error('Database activity requires review.');
+    await fence.assertActive();
+    const result={schema:1,state:'protected-review-observed',incidentDigest:incident.incidentDigest,reviewDigest:review.reviewDigest,evidenceDigest:evidence.evidenceDigest,backup:backup.archive,backupInventory:inventory,tableCount:comparison.tableCount,tableSetDigest:createHash('sha256').update(JSON.stringify(Object.entries(tables).sort(([a],[b])=>a<b?-1:a>b?1:0))).digest('hex'),fullPublicTablesMatched:true,ownershipObservedBeforeAndAfter:true,otherSessionsObserved:0,preparedTransactionsObserved:0,sectionStatusesMatched:true,locksReleasedOnExit:true,recordedAt:new Date().toISOString(),...blocked};
+    const folder=join(root,'writer-loss-evidence',incident.incidentDigest);
+    if(!(await lstat(folder)).isDirectory()||!samePath(await realpath(folder),folder))throw Error('Invalid recovery evidence directory.');
+    const target=join(folder,'protected-review-'+randomUUID()+'.json');
+    const fd=await open(target,'wx',0o600);
+    try{await fd.writeFile(JSON.stringify(result)+'\n');await fd.sync();}finally{await fd.close();}
+    if(process.platform!=='win32'){const d=await open(folder,'r');try{await d.sync();}finally{await d.close();}}
+    await fence.assertActive();
+    return {...result,observationRetained:true};
+   });
+  });
  }catch{return {state:'protected-review-unavailable',...blocked};}
- finally{if(client)await client.end().catch(()=>{});}
 }
