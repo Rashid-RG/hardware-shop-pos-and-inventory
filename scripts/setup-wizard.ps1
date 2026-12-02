@@ -238,7 +238,23 @@ try {
      }
      return
     }
-    [void](Show-ArsSetupPage 'Existing installation requires recovery' ($message+"`r`n`r`nThe maintenance shortcut is missing. Contact RS Nextward support for recovery of this installation. Do not uninstall or delete data.") 'Close')
+    # Diagnostics for a damaged or older installation must not execute its files.
+    # Display only presence of known evidence, not its contents or credentials.
+    $findings=@()
+    foreach ($name in @('installation-identity.json','runtime-registration.json','desktop-control\database-binding.json','desktop-control\instance.json','desktop-control\installed-update-pending.json','runtime\.ars-writer-loss.json','runtime\.ars-writer-cold-start.json')) {
+     $itemPath=Join-Path $existingState $name
+     try {
+      if (Test-Path -LiteralPath $itemPath) {
+       Assert-ArsPlainPath $itemPath
+       $item=Get-Item -LiteralPath $itemPath -Force
+       if ($item.PSIsContainer) {throw 'Unexpected directory.'}
+       $findings+=($name+' : present')
+      } else {$findings+=($name+' : not found')}
+     } catch {$findings+=($name+' : requires review')}
+    }
+    if (Show-ArsSetupPage 'Existing installation requires recovery' ($message+"`r`n`r`nThe installed Recovery Center could not be verified. You can view a read-only inventory of recovery evidence. No database connection, repair, restart or activation is performed.") 'View recovery diagnostics') {
+     [void](Show-ArsSetupPage 'Recovery evidence inventory' (($findings -join "`r`n")+"`r`n`r`nPresence does not establish validity. Share this screen with RS Nextward support. Do not uninstall or delete data.") 'Close')
+    }
    }
    return
   }
