@@ -70,3 +70,35 @@ export function captureWriterRecoveryStartupEvidence(loc,{incidentDigest,authori
  assertCurrent();
  return Object.freeze({record:Object.freeze(a),assertCurrent,async verifySelectedJournal(assertProtected){assertCurrent();if(await assertProtected()!==true)throw Error('Coordinator gate unavailable.');assertCurrent();return true;}});
 }
+
+// The first attempt is never silently superseded. An interrupted spawn
+// requires separate process/evidence review before another attempt.
+export function assertUnusedRecoveryStartup(loc,incidentDigest,authorizationDigest){
+ if(!writerLossClosureEnabled)throw Error(writerLossClosureBlocker);
+ const c=context(loc,incidentDigest,authorizationDigest);
+ if(fs.readdirSync(c.pending.folder).some(n=>/^(protected-startup-|startup-spawn-|startup-preflight-)/.test(n)))throw Error('Prior recovery startup requires review.');
+ c.pending.assertCurrent();return true;
+}
+export async function retainRecoveryStartupSpawn(loc,attempt,pid,scope){
+ if(!writerLossClosureEnabled)throw Error(writerLossClosureBlocker);
+ const a=attempt.record;
+ if(!Number.isSafeInteger(pid)||pid<1||!hex(attempt.attemptDigest)||scope.signal.aborted||await scope.assertActive()!==true)throw Error('Protected recovery spawn required.');
+ const e=captureWriterRecoveryStartupEvidence(loc,{...a,attemptDigest:attempt.attemptDigest});
+ if(e.record.owner.pid!==scope.owner.pid||e.record.owner.started!==scope.owner.started)throw Error('Spawn owner changed.');
+ const c=context(loc,a.incidentDigest,a.authorizationDigest);
+ const record={schema:1,kind:'writer-loss-startup-spawn',attemptDigest:attempt.attemptDigest,authorizationDigest:a.authorizationDigest,pid,activationAllowed:false};
+ retain(path.join(c.pending.folder,'startup-spawn-'+attempt.attemptDigest+'.json'),Buffer.from(JSON.stringify(record)+'\n'));
+ if(await scope.assertActive()!==true||scope.signal.aborted)throw Error('Spawn protection lost.');
+ return true;
+}
+export async function retainRecoveryStartupPreflight(loc,attempt,proof,scope){
+ if(!writerLossClosureEnabled)throw Error(writerLossClosureBlocker);
+ const a=attempt.record,c=context(loc,a.incidentDigest,a.authorizationDigest);
+ const e=captureWriterRecoveryStartupEvidence(loc,{...a,attemptDigest:attempt.attemptDigest});
+ const spawn=read(path.join(c.pending.folder,'startup-spawn-'+attempt.attemptDigest+'.json')),s=JSON.parse(spawn.raw.toString('utf8'));
+ if(e.record.owner.pid!==scope.owner.pid||e.record.owner.started!==scope.owner.started||scope.signal.aborted||await scope.assertActive()!==true||s.kind!=='writer-loss-startup-spawn'||s.attemptDigest!==attempt.attemptDigest||s.authorizationDigest!==a.authorizationDigest||s.pid!==proof?.pid||proof.digest!==a.releaseDigest||proof.privatePreflightVerified!==true||proof.businessTrafficAllowed!==false||proof.processExited!==true||proof.writerReclaimed!==true)throw Error('Verified stopped preflight required.');
+ const result={schema:1,kind:'writer-loss-startup-preflight',incidentDigest:a.incidentDigest,authorizationDigest:a.authorizationDigest,attemptDigest:attempt.attemptDigest,spawnDigest:spawn.digest,pid:s.pid,releaseDigest:a.releaseDigest,privatePreflightVerified:true,processExited:true,writerReclaimed:true,businessTrafficAllowed:false,operationalReady:false,recordedAt:new Date().toISOString()};
+ retain(path.join(c.pending.folder,'startup-preflight-'+attempt.attemptDigest+'.json'),Buffer.from(JSON.stringify(result)+'\n'));
+ if(await scope.assertActive()!==true||scope.signal.aborted)throw Error('Preflight protection lost.');
+ c.pending.assertCurrent();return result;
+}

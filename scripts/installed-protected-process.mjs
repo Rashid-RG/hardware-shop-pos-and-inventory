@@ -77,8 +77,9 @@ function inbox(child,signal){
 export class ProtectedChildExitUnconfirmedError extends Error {
  constructor(cause){super('Protected process authentication failed and shutdown is unconfirmed.',{cause});this.name='ProtectedChildExitUnconfirmedError';}
 }
-export async function launchProtectedProcess({project,version,digest,serverDigest,environment,expected,scope,observeSession,verifyRelease,onSpawn=async()=>true,port=3000,timeoutMs=20000}={}){
+export async function launchProtectedProcess({project,version,digest,serverDigest,environment,expected,scope,observeSession,verifyRelease,onSpawn=async()=>true,port=3000,timeoutMs=20000,incidentPreflight=false}={}){
  if(typeof project!=='string'||!isAbsolute(project)||!versionOk(version)||!hex(digest)||!hex(serverDigest)||!expected?.database||!/^\d{1,10}$/.test(expected.databaseOid)||!/^\d{1,20}$/.test(expected.systemIdentifier)||!scope?.signal||typeof scope.assertActive!=='function'||![observeSession,verifyRelease,onSpawn].every(f=>typeof f==='function')||!environment||typeof environment!=='object'||Array.isArray(environment)||environment.ARS_LISTEN_HOST!=='127.0.0.1'||environment.PORT!==String(port)||!Number.isInteger(port)||port<1||port>65535||!Number.isSafeInteger(timeoutMs)||timeoutMs<100||timeoutMs>60000)throw Error('Bound protected process configuration required.');
+ if(typeof incidentPreflight!=='boolean'||incidentPreflight!==(environment.ARS_INCIDENT_PROTECTED_STARTUP==='1'))throw Error('Protected process mode mismatch.');
  const root=resolve(project),entry=join(root,'dist','server.cjs');
  if(!samePath(await realpath(root),root)||!(await lstat(root)).isDirectory())throw Error('Invalid protected release directory.');
  const checkRelease=async()=>{
@@ -143,7 +144,15 @@ export async function launchProtectedProcess({project,version,digest,serverDiges
     if(phase!=='writer-acquired'||auth?.pid!==session.pid||auth.started!==session.started||auth.processPid!==binding.pid||auth.digest!==digest)throw Error('Protected initialization binding mismatch.');
     await verifySession();alive();await channel.send({schema:1,type:'writer-confirmed',token});phase='initializing';return true;
    },
+   async incidentReady(){
+    if(!incidentPreflight||phase!=='initializing')throw Error('Private incident preflight not requested.');
+    const m=await channel.receive(timeoutMs);
+    if(!matching(m,'incident-preflight-ready')||m.token!==token)throw Error('Private incident preflight identity mismatch.');
+    await verifySession();await checkRelease();alive();phase='incident-ready';
+    return Object.freeze({pid:binding.pid,digest,privatePreflightVerified:true,businessTrafficAllowed:false});
+   },
    async ready(){
+    if(incidentPreflight)throw Error('Incident preflight cannot certify operational readiness.');
     if(phase!=='initializing'&&phase!=='ready')throw Error('Protected process initialization not confirmed.');
     await waitForInstalledRelease(version,binding.pid,{port,timeoutMs:Math.min(300000,timeoutMs*5),signal:scope.signal,assertActive:async()=>{alive();await checkRelease();}});
     alive();phase='ready';return Object.freeze({pid:binding.pid,digest});

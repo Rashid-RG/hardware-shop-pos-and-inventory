@@ -9125,7 +9125,7 @@ async function startServer() {
     await pool.query('SELECT 1');
     await assertNativeChildWriter(singleWriterLease,nativeCoordinator,false);
     assertIncidentStartupStillBound();
-    process.send!({schema:1,type:'incident-preflight-ready',pid:process.pid,version:buildPackage.version});
+    process.send!({schema:1,type:'incident-preflight-ready',token:nativeCoordinator.token,pid:process.pid,version:buildPackage.version,digest:await import('node:crypto').then(({createHash})=>createHash('sha256').update(fs.readFileSync(process.argv[1])).digest('hex'))});
     // The private channel and coordinator-gate watchdog own this child's lifetime.
     return;
   }

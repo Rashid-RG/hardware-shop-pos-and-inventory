@@ -14,7 +14,7 @@ import {observeAuthenticatedHandoff,backupInventory} from './writer-loss-authent
 import {matchingReleaseReview} from './writer-loss-closure-binding.mjs';
 import {readSupportApprovalFile} from './writer-loss-support-review.mjs';
 import {writerLossClosureEnabled,writerLossClosureBlocker} from './writer-loss-closure-policy.mjs';
-import {recordWriterLossRestartResult} from './writer-loss-closure.mjs';
+import {runWriterRecoveryStartupPreflight} from './writer-loss-startup-coordinator.mjs';
 import {makeSupportRequest,supportBackupInventoryDigest} from './writer-loss-support-approval.mjs';
 import {inspectWriterLoss} from './writer-loss-inspection.mjs';
 import {verifyIncidentBackup} from './writer-loss-backup.mjs';
@@ -63,13 +63,10 @@ export async function verifyAdminReview(root,expected,input,confirmation){
  const observation=await observeAuthenticatedHandoff(root,expected,input.operator,input.reviewer,closing?'CLOSE VERIFIED WRITER INCIDENT':'OBSERVE PROTECTED RECOVERY',native);
  if(closing){
   if(observation.state!=='restart-authorized'||observation.startupHoldRetained!==false||observation.archiveIntegrityObserved!==true||observation.reviewDigest!==auth.reviewDigest||observation.evidenceDigest!==input.evidenceDigest||observation.startupAllowed!==false||observation.recoveryAllowed!==false)throw Error('Closure not verified.');
-  // The protected database session has ended. Keep the native mutex
-  // while the exact authorized release starts and readiness is checked.
-  if(await native.assertMutex()!==true)throw Error('Native restart ownership unavailable.');
-  const ready=await native.restartIncidentAndVerify(observation);
-  if(ready.verified!==true||ready.version!==observation.release.version||ready.digest!==observation.release.digest||!Number.isSafeInteger(ready.pid)||ready.pid<1||ready.pid===observation.previousPid||await native.assertMutex()!==true)throw Error('Restart readiness not verified.');
-  await recordWriterLossRestartResult(root,observation,ready,()=>native.assertMutex());
-  return {state:'incident-restarted',operationalReady:true,version:ready.version,processId:ready.pid,tableCount:observation.tableCount,liveRestorePerformed:false,restartResultRetained:true};
+  // Ordinary restart is prohibited until a separate operational handoff
+  // has been implemented and accepted. The pending marker stays in place.
+  const preflight=await runWriterRecoveryStartupPreflight({loc,native,authorization:observation});
+  return {state:'incident-startup-preflight-verified',privatePreflightVerified:preflight.privatePreflightVerified,writerReclaimed:preflight.writerReclaimed,processExited:preflight.processExited,tableCount:observation.tableCount,operationalReady:false,...blocked};
  }
  if(observation.state!=='protected-review-observed'||observation.fullPublicTablesMatched!==true||observation.observationRetained!==true||observation.nativeMutexObserved!==true||observation.releaseVerified!==true||observation.closureBindingPrepared!==true||!Number.isSafeInteger(observation.tableCount)||observation.tableCount<1||observation.reviewDigest!==auth.reviewDigest||observation.evidenceDigest!==input.evidenceDigest||observation.startupAllowed!==false||observation.recoveryAllowed!==false)throw Error('Protected observation unavailable.');
  return {state:'protected-review-observed',distinctAccountsVerified:true,fullPublicTablesMatched:true,tableCount:observation.tableCount,observationRetained:true,nativeMutexObserved:true,releaseVerified:true,closureBindingPrepared:true,locksReleasedOnExit:true,...blocked};
