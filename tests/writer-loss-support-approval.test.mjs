@@ -49,3 +49,19 @@ test('interrupted continuation approval binds fresh comparison and distinct sign
  assert.equal(verify(binding,a,now+60001).state,'interrupted-review-denied');
  assert.equal(verifyConfiguredInterruptedContinuation(r,a,binding).state,'support-trust-not-provisioned');
 });
+
+test('retained continuation receipt is deterministic, bound to the verified request and never authorizes replay',async()=>{
+ const {makeInterruptedContinuationRequest,interruptedContinuationRequestDigest,makeInterruptedReviewReceipt}=await import('../scripts/writer-loss-support-approval.mjs');
+ const h=c=>c.repeat(64);
+ const binding={incidentDigest:h('a'),coldStartDigest:h('b'),attemptDigest:h('c'),lastCheckpointDigest:h('d'),recordedStages:3,releaseDigest:h('e'),serverDigest:h('f'),configurationDigest:h('1'),databaseBindingDigest:h('2'),backupInventoryDigest:h('3'),tableSetDigest:h('4'),catalogDigest:h('5'),sequenceDigest:h('6'),uploadsDigest:h('7'),database:{database:'hardware_pos_ars',systemIdentifier:'123',databaseOid:'456'},selectedChecksMatched:true};
+ const request=makeInterruptedContinuationRequest(binding),requestDigest=interruptedContinuationRequestDigest(request);
+ const approval={schema:1,kind:'rs-nextward-interrupted-continuation-review',requestId:request.requestId,requestDigest,decision:'approve-selected-evidence-review',reviewReference:'REVIEW-1',issuedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+60000).toISOString(),signature:'YWJj',extra:'not retained'};
+ const verified={state:'interrupted-review-signature-matched',requestId:request.requestId,requestDigest,expiresAt:approval.expiresAt,startupAllowed:false,recoveryAllowed:false,automaticReplayAllowed:false,fullSchemaVerified:false};
+ const receipt=makeInterruptedReviewReceipt(request,approval,binding,verified);
+ assert.deepEqual(receipt,makeInterruptedReviewReceipt(request,approval,binding,verified));
+ assert.equal(receipt.automaticReplayAllowed,false);
+ assert.equal(receipt.approval.extra,undefined);
+ assert.throws(()=>makeInterruptedReviewReceipt(request,approval,{...binding,attemptDigest:h('9')},verified),/Verified interrupted/);
+ assert.throws(()=>makeInterruptedReviewReceipt(request,approval,binding,{...verified,recoveryAllowed:true}),/Verified interrupted/);
+ assert.notEqual(receipt.approvalDigest,makeInterruptedReviewReceipt(request,{...approval,signature:'ZGVm'},binding,verified).approvalDigest);
+});

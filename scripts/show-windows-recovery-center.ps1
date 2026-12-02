@@ -298,6 +298,42 @@ $freshBackup.Add_Click({
  } catch {$status.Text='Fresh backup verification unavailable or failed. Existing backups and incident evidence retained. Contact RS Nextward support.'}
  finally {$form.Enabled=$true}
 })
+$continuationImport=New-Object Windows.Forms.Button
+$continuationImport.Text='Import approval'
+$continuationImport.SetBounds(554,630,120,36)
+$form.Controls.Add($continuationImport)
+$continuationImport.Add_Click({
+ $form.Enabled=$false
+ try {
+  $context=Get-ArsRecoveryContext
+  $root=$context.root;$saved=$context.saved
+  $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+  $closureRaw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-closure-status.mjs') $root 2>$null)
+  if ($LASTEXITCODE -ne 0) {throw 'Recovery state unavailable.'}
+  $closure=($closureRaw -join [Environment]::NewLine)|ConvertFrom-Json
+  if ($closure.state -cne 'cold-start-initialization-interrupted' -or $closure.startupAllowed -ne $false -or $closure.recoveryAllowed -ne $false) {
+   $status.Text='An interrupted initialization review is not available for the current recovery state.'
+   return
+  }
+  $picker=New-Object Windows.Forms.OpenFileDialog
+  try {
+   $picker.Filter='Signed recovery review (*.json)|*.json'
+   $picker.CheckFileExists=$true;$picker.Multiselect=$false
+   if ($picker.ShowDialog($form) -ne [Windows.Forms.DialogResult]::OK) {return}
+   $chosen=[IO.Path]::GetFullPath($picker.FileName)
+  } finally {$picker.Dispose()}
+  if ([Windows.Forms.MessageBox]::Show('Verify the signed RS Nextward review against fresh protected database and backup observations? This saves review evidence only. It does not authorize billing, restart or restore.','Import interrupted recovery review','YesNo','Question') -ne 'Yes') {return}
+  $payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(([ordered]@{approvalPath=$chosen}|ConvertTo-Json -Compress)))
+  $status.Text='Verifying signed review and fresh protected comparison. Keep this window open.';$status.Refresh()
+  $raw=@($payload | & $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'VERIFY INTERRUPTED CONTINUATION REVIEW' 2>$null)
+  if ($LASTEXITCODE -ne 0) {throw 'Signed review unavailable.'}
+  $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+  $verified=$result.continuationReview
+  if ($result.incidentDigest -cne $closure.incidentDigest -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false -or $result.automaticReplayAllowed -ne $false -or $result.liveRestorePerformed -ne $false -or $null -eq $verified -or $verified.state -cne 'interrupted-review-signature-matched' -or $verified.receiptRetained -ne $true -or $verified.receiptDigest -cnotmatch '^[a-f0-9]{64}$' -or $verified.startupAllowed -ne $false -or $verified.recoveryAllowed -ne $false -or $verified.automaticReplayAllowed -ne $false -or $verified.fullSchemaVerified -ne $false) {throw 'Unexpected signed review result.'}
+  $status.Text='Signed review verified and retained. Selected integrity checks match. Full schema and recovery continuation verification remain required. Billing is still locked.'+[Environment]::NewLine+'Review reference: '+$verified.requestId
+ } catch {$status.Text='Signed review could not be verified or retained. The support signing key may not be provisioned, the review may have expired, or recovery evidence may have changed. Billing remains locked. Contact RS Nextward support.'}
+ finally {$form.Enabled=$true}
+})
 $refresh.Add_Click({
  $refresh.Enabled=$false
  $status.Text='Inspecting local database binding and incident evidence...'

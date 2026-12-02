@@ -29,10 +29,11 @@ import {processDefinitelyAbsent} from './installed-process-recovery.mjs';
 import {verifyBackup} from './verify-backup.mjs';
 import {restoreForFullComparison} from './writer-loss-full-compare.mjs';
 import {observeWindowsArchivedUploads} from './writer-loss-archive-uploads.mjs';
-import {makeSupportRequest,supportBackupInventoryDigest,makeInterruptedContinuationRequest,interruptedContinuationRequestDigest,verifyConfiguredInterruptedContinuation} from './writer-loss-support-approval.mjs';
+import {makeSupportRequest,supportBackupInventoryDigest,makeInterruptedContinuationRequest,interruptedContinuationRequestDigest,verifyConfiguredInterruptedContinuation,makeInterruptedReviewReceipt} from './writer-loss-support-approval.mjs';
 import {inspectWriterLoss} from './writer-loss-inspection.mjs';
 import {verifyIncidentBackup} from './writer-loss-backup.mjs';
 import {open} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
 import {offlineRecoveryDiagnostics} from './writer-loss-offline-diagnostics.mjs';
 import {settledReview} from './writer-loss-review-workflow.mjs';
 const blocked={startupAllowed:false,recoveryAllowed:false,accountingVerified:false,independenceVerified:false,continuousExclusionVerified:false};
@@ -250,6 +251,18 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
       await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
       continuationReview=verifyConfiguredInterruptedContinuation(request,approval,binding);
       if(continuationReview.state!=='interrupted-review-signature-matched')throw Error('Continuation review no longer valid.');
+      const receipt=makeInterruptedReviewReceipt(request,approval,binding,continuationReview);
+      const receiptPath=join(captured.folder,'continuation-review-'+request.requestId+'.json'),receiptRaw=JSON.stringify(receipt)+'\n';
+      // One immutable receipt per request. An interrupted write or conflicting
+      // signed response requires review, never replacement or deletion.
+      try{
+       const fd=await open(receiptPath,'wx',0o600);
+       try{await fd.writeFile(receiptRaw);await fd.sync();}finally{await fd.close();}
+      }catch(error){if(error.code!=='EEXIST')throw error;}
+      if(await readSupportApprovalFile(receiptPath)!==receiptRaw)throw Error('Conflicting retained continuation receipt.');
+      await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
+      if(await readSupportApprovalFile(file)!==raw||await readSupportApprovalFile(approvalPath)!==approvalRaw||await readSupportApprovalFile(receiptPath)!==receiptRaw||verifyConfiguredInterruptedContinuation(request,approval,binding).state!=='interrupted-review-signature-matched')throw Error('Continuation review evidence changed.');
+      continuationReview={...continuationReview,receiptRetained:true,receiptDigest:createHash('sha256').update(receiptRaw).digest('hex')};
      }else{
       const request=makeInterruptedContinuationRequest(binding);
       const file=join(captured.folder,'continuation-request-'+request.requestId+'.json');

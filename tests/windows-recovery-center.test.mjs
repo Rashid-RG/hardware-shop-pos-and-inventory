@@ -71,3 +71,12 @@ test('recovery center retains one complete support reference predicate and a sin
  assert.equal((source.match(/\$closure\.incidentDigest -cmatch '\^\[a-f0-9\]\{64\}\$'/g)||[]).length,1);
  assert.equal((source.match(/\$form\.ShowDialog\(/g)||[]).length,1);
 });
+
+test('graphical interrupted review import retains evidence without starting the POS',()=>{
+ const block=source.slice(source.indexOf('$continuationImport.Add_Click({'),source.indexOf('$refresh.Add_Click({'));
+ assert.match(block,/VERIFY INTERRUPTED CONTINUATION REVIEW/);
+ assert.match(block,/receiptRetained -ne \$true/);
+ assert.match(block,/automaticReplayAllowed -ne \$false/);
+ assert.match(block,/cold-start-initialization-interrupted/);
+ assert.doesNotMatch(block,/Start-Process|Remove-Item|COMPLETE VERIFIED RESTART ACKNOWLEDGEMENT|CLOSE SIGNED SUPPORT INCIDENT/);
+});

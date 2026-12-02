@@ -92,3 +92,13 @@ export function verifyConfiguredInterruptedContinuation(request,approval,binding
  if(!supportRecoveryPublicKey||!hex(supportRecoveryKeyFingerprint))return {state:'support-trust-not-provisioned',...continuationBlocked};
  return verifyInterruptedContinuationApproval(request,approval,binding,supportRecoveryPublicKey,supportRecoveryKeyFingerprint);
 }
+
+// Only a verified selected-evidence review may be retained. This deterministic
+// receipt contains the exact signed fields, not arbitrary imported properties.
+export function makeInterruptedReviewReceipt(request,approval,binding,verified){
+ if(verified?.state!=='interrupted-review-signature-matched'||verified.requestId!==request?.requestId||verified.requestDigest!==interruptedContinuationRequestDigest(request)||verified.expiresAt!==approval?.expiresAt||Object.keys(continuationBlocked).some(k=>verified[k]!==false)||!interruptedContinuationMatchesCurrent(request,binding)||approval.requestId!==request.requestId||approval.requestDigest!==verified.requestDigest)throw Error('Verified interrupted review required.');
+ const payload=interruptedContinuationApprovalPayload(approval);
+ if(typeof approval.signature!=='string'||! /^[A-Za-z0-9+/]+={0,2}$/.test(approval.signature))throw Error('Signed review evidence required.');
+ const signedApproval=Object.fromEntries(['schema','kind','requestId','requestDigest','decision','reviewReference','issuedAt','expiresAt','signature'].map(k=>[k,approval[k]]));
+ return {schema:1,kind:'rs-nextward-interrupted-review-receipt',requestId:request.requestId,requestDigest:verified.requestDigest,incidentDigest:binding.incidentDigest,coldStartDigest:binding.coldStartDigest,attemptDigest:binding.attemptDigest,approvalDigest:hash(JSON.stringify([payload.toString('base64'),approval.signature])),approval:signedApproval,...continuationBlocked};
+}
