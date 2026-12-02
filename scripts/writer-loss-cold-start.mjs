@@ -133,7 +133,7 @@ export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath
  const attempt=path.join(s.folder,'cold-start-attempt.json'),initialized=path.join(s.folder,'cold-start-initialized.json'),result=path.join(s.folder,'restart-result.json');
  if([attempt,initialized,result].some(exists)||stageInventory(s.folder).length||intentInventory(s.folder).length)throw Error('Interrupted cold startup requires independent review.');
  const assertCurrent=()=>{if(snapshot(loc).saved.digest!==s.saved.digest)throw Error('Cold-start binding changed.');return true;};
- let attemptDigest,stage=0,previousStageDigest;
+ let attemptDigest,stage=0,previousStageDigest,currentIntentDigest;
  const stageBinding=()=>({coldDigest:s.saved.digest,attemptDigest,pid,journal:journalVersion});
  return Object.freeze({record:Object.freeze(c),runtime:loc.runtime,assertCurrent,
   begin(){
@@ -150,15 +150,16 @@ export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath
    retain(path.join(s.folder,intentName(n)),raw);
    const observed=inspectColdStageProgress(s.folder,stageBinding());
    if(observed.pendingStage!==n||observed.pendingIntentDigest!==hash(raw))throw Error('Recovery stage intent not retained.');
+   currentIntentDigest=observed.pendingIntentDigest;
    assertCurrent();
   },
   recordStage(n){
    assertCurrent();
    if(!attemptDigest||read(attempt).digest!==attemptDigest||n!==stage+1||n>recoveryStageCount)throw Error('Invalid recovery stage boundary.');
    const progress=inspectColdStageProgress(s.folder,stageBinding());
-   if(progress.recordedStages!==stage||progress.lastDigest!==previousStageDigest||progress.pendingStage!==n||!hex(progress.pendingIntentDigest))throw Error('Recovery stage evidence changed.');
+   if(progress.recordedStages!==stage||progress.lastDigest!==previousStageDigest||progress.pendingStage!==n||!hex(currentIntentDigest)||progress.pendingIntentDigest!==currentIntentDigest)throw Error('Recovery stage evidence changed.');
    const raw=bytes({schema:1,kind:'writer-loss-cold-start-stage',coldStartDigest:s.saved.digest,attemptDigest,previousDigest:previousStageDigest,intentDigest:progress.pendingIntentDigest,processId:pid,stage:n,stageCount:recoveryStageCount,recordedAt:new Date().toISOString(),businessTrafficAllowed:false});
-   retain(path.join(s.folder,stageName(n)),raw);stage=n;previousStageDigest=hash(raw);assertCurrent();
+   retain(path.join(s.folder,stageName(n)),raw);stage=n;previousStageDigest=hash(raw);currentIntentDigest=undefined;assertCurrent();
   },
   recordInitialized(actualPid){
    assertCurrent();

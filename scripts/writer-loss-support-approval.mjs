@@ -58,11 +58,12 @@ const continuationBlocked={startupAllowed:false,recoveryAllowed:false,automaticR
 const continuationFields=['incidentDigest','coldStartDigest','attemptDigest','lastCheckpointDigest','releaseDigest','serverDigest','configurationDigest','databaseBindingDigest','backupInventoryDigest','tableSetDigest','catalogDigest','sequenceDigest','uploadsDigest'];
 function continuationBinding(b){
  if(!b||!continuationFields.every(k=>hex(b[k]))||!dbOk(b.database)||!Number.isSafeInteger(b.recordedStages)||b.recordedStages<0||b.recordedStages>21||b.selectedChecksMatched!==true)throw Error('Complete matched continuation evidence required.');
- return [ ...continuationFields.map(k=>b[k]),b.database.database,b.database.systemIdentifier,b.database.databaseOid,b.recordedStages,true ];
+ if(b.journalVersion!==2||!(b.pendingStage===null&&b.pendingIntentDigest===null||b.recordedStages<21&&b.pendingStage===b.recordedStages+1&&hex(b.pendingIntentDigest)))throw Error('Complete stage intent binding required.');
+ return [ ...continuationFields.map(k=>b[k]),b.database.database,b.database.systemIdentifier,b.database.databaseOid,b.recordedStages,b.journalVersion,b.pendingStage,b.pendingIntentDigest,true ];
 }
 export function makeInterruptedContinuationRequest(binding){
  continuationBinding(binding);
- return Object.freeze({schema:1,kind:'rs-nextward-interrupted-continuation-request',requestId:randomUUID(),binding:Object.freeze({...Object.fromEntries(continuationFields.map(k=>[k,binding[k]])),database:Object.freeze({...binding.database}),recordedStages:binding.recordedStages,selectedChecksMatched:true}),createdAt:new Date().toISOString(),...continuationBlocked});
+ return Object.freeze({schema:1,kind:'rs-nextward-interrupted-continuation-request',requestId:randomUUID(),binding:Object.freeze({...Object.fromEntries(continuationFields.map(k=>[k,binding[k]])),database:Object.freeze({...binding.database}),recordedStages:binding.recordedStages,journalVersion:binding.journalVersion,pendingStage:binding.pendingStage,pendingIntentDigest:binding.pendingIntentDigest,selectedChecksMatched:true}),createdAt:new Date().toISOString(),...continuationBlocked});
 }
 export function interruptedContinuationRequestDigest(r){
  if(r?.schema!==1||r.kind!=='rs-nextward-interrupted-continuation-request'||!uuid(r.requestId)||typeof r.createdAt!=='string'||!Number.isFinite(Date.parse(r.createdAt))||Object.keys(continuationBlocked).some(k=>r[k]!==false))throw Error('Invalid continuation request.');
