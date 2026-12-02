@@ -5,9 +5,10 @@ import {spawn,fork,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {join,resolve} from 'node:path';
 import {randomBytes,createHash,randomUUID} from 'node:crypto';
-import {readFile,mkdir,writeFile,rm,cp,readdir} from 'node:fs/promises';
+import {readFile,mkdir,writeFile,rm,cp,readdir,rename} from 'node:fs/promises';
 import {setTimeout as delay} from 'node:timers/promises';
 import {waitForInstalledRelease} from './verify-installed-release-readiness.mjs';
+import {buildDigest,switchRepairBuild} from './windows-repair-build-switch.mjs';
 if(process.platform!=='win32'||process.env.ARS_NATIVE_CI!=='disposable-windows-runner'||process.env.DATABASE_URL!=='postgresql://restore_admin@127.0.0.1:55433/ars_native_ci'||process.env.PORT!=='30123'||process.env.ARS_LISTEN_HOST!=='127.0.0.1')throw Error('Private Windows native startup fixture required.');
 const connectionString=process.env.DATABASE_URL;
 const trace=stage=>console.log('Native startup probe: '+stage);
@@ -78,7 +79,7 @@ try{
  const success=failure==='candidate-success';
  const switching=rollback||success;
  let candidateDigest=old;
- let receiptRaw;
+ let receiptRaw,repairBinding;
  if(switching){
   assert.equal(process.env.GITHUB_ACTIONS,'true');
   assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
@@ -103,6 +104,16 @@ try{
   await writeFile(candidateFile,bytes);
   candidateDigest=createHash('sha256').update(bytes).digest('hex');
   assert.notEqual(candidateDigest,old);
+  if(rollback){
+   // Exercise the production same-version repair switch on a disposable
+   // native project in addition to the existing pointer/journal rehearsal.
+   const active=join(releaseRoot,'dist');
+   const staged=join(releaseRoot,'.ars-repair-'+id+'-candidate');
+   await rename(active,staged);
+   await cp(resolve('dist'),active,{recursive:true,errorOnExist:true,force:false});
+   repairBinding={project:releaseRoot,repairId:id,previousDigest:await buildDigest(active),candidateDigest:await buildDigest(staged)};
+   assert.notEqual(repairBinding.previousDigest,repairBinding.candidateDigest);
+  }
   transactionRoot=join(process.env.RUNNER_TEMP,'ars-handoff-native-'+id);
   await mkdir(transactionRoot);
   receiptRaw=JSON.stringify({schema:1,kind:'windows-protected-release-selection',switchId:id,selection:{previousBuildDigest:old,candidateDigest,selectionVerified:true},activationAllowed:false,startupAllowed:false,rollbackAllowed:false,continuousExclusionVerified:false});
@@ -156,7 +167,23 @@ try{
   assert.equal(JSON.parse(await readFile(join(transactionRoot,'runtime-active.json'),'utf8')).digest,expectedDigest);
  };
  for(const purpose of rollback?['candidate','rollback']:['candidate']){
- const executable=switching&&purpose==='candidate'?candidateFile:previousFile;
+ const executable=repairBinding?candidateFile:switching&&purpose==='candidate'?candidateFile:previousFile;
+ if(repairBinding){
+  const protectedBinding={...repairBinding,assertProtected:async()=>{
+   await assertCoordinatorProtection('same-version repair filesystem move');
+   return true;
+  }};
+  if(purpose==='candidate'){
+   await assertCoordinatorProtection('interrupted repair first rename');
+   await rename(join(releaseRoot,'dist'),join(releaseRoot,'.ars-repair-'+repairBinding.repairId+'-previous'));
+   assert.equal(await switchRepairBuild({...protectedBinding,direction:'activate'}),'candidate');
+   assert.equal(await buildDigest(join(releaseRoot,'dist')),repairBinding.candidateDigest);
+  }else{
+   assert.equal(await switchRepairBuild({...protectedBinding,direction:'rollback'}),'previous');
+   assert.equal(await buildDigest(join(releaseRoot,'dist')),repairBinding.previousDigest);
+   assert.equal(await buildDigest(join(releaseRoot,'.ars-repair-'+repairBinding.repairId+'-candidate')),repairBinding.candidateDigest);
+  }
+ }
  const digest=createHash('sha256').update(await readFile(executable)).digest('hex');
  if(switching){
   if(purpose==='candidate'){
@@ -168,7 +195,7 @@ try{
  }
  assert.equal(digest,purpose==='candidate'?candidateDigest:old);
  const token=randomBytes(32).toString('hex');
- candidate=fork(executable,[],{cwd:switching&&purpose==='candidate'?releaseRoot:process.cwd(),execArgv:[],env:{...process.env,...(switching?{ARS_RUNTIME_ROOT:runtimeRoot}:{}),ARS_CI_PROTECTED_STARTUP:'1'},stdio:['ignore','ignore','pipe','ipc'],windowsHide:true});
+ candidate=fork(executable,[],{cwd:repairBinding||switching&&purpose==='candidate'?releaseRoot:process.cwd(),execArgv:[],env:{...process.env,...(switching?{ARS_RUNTIME_ROOT:runtimeRoot}:{}),ARS_CI_PROTECTED_STARTUP:'1'},stdio:['ignore','ignore','pipe','ipc'],windowsHide:true});
  let childSession;
  let errorText='';candidate.stderr.on('data',b=>{errorText=(errorText+b.toString()).slice(-8000);});
  candidate.on('error',()=>{});
@@ -352,7 +379,7 @@ try{
   // disposable CI transition; it does not clear any installed maintenance hold.
   await assertCoordinatorProtection('before ordinary recovered startup');
   for(const id of [3,1,2])assert.equal((await coordinator.query('SELECT pg_advisory_unlock(1642958133,$1::integer) AS released',[id])).rows[0].released,true);
-  candidate=spawn(process.execPath,[previousFile],{cwd:process.cwd(),env:{...process.env,ARS_RUNTIME_ROOT:runtimeRoot},stdio:['ignore','ignore','pipe'],windowsHide:true});
+  candidate=spawn(process.execPath,[repairBinding?candidateFile:previousFile],{cwd:repairBinding?releaseRoot:process.cwd(),env:{...process.env,ARS_RUNTIME_ROOT:runtimeRoot},stdio:['ignore','ignore','pipe'],windowsHide:true});
   let recoveryError='';
   candidate.stderr.on('data',b=>{recoveryError=(recoveryError+b.toString()).slice(-8000);});
   candidate.on('error',()=>{});
