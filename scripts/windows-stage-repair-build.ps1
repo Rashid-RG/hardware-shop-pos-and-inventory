@@ -122,3 +122,63 @@ function Confirm-ArsStagedRepairBuild([string]$project,[string]$folder) {
  if ((Read-ArsInterruptionFile $path) -cne $raw -or (Assert-ArsPreActivationCancellation $binding) -cne $shutdown -or (Get-FileHash -LiteralPath $planPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $planDigest -or (Get-FileHash -LiteralPath $node -Algorithm SHA256).Hash.ToLowerInvariant() -cne $record.nodeExecutableSha256) {throw 'Staging evidence changed.'}
  [ordered]@{plan=$plan;candidateDigest=$record.candidateDigest;nativeStartupVerified=$false;activationAllowed=$false}
 }
+
+
+# Interrupted repairs cannot use the ordinary pre-activation cancellation
+# path: dist may be absent between the two directory moves. Review the
+# retained pair without moving files, clearing holds or starting the POS.
+function Confirm-ArsInterruptedRepairBuild([string]$project,[string]$folder) {
+ $state=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor'
+ $name=Split-Path -Leaf $folder
+ if ((Split-Path -Parent $folder) -ine $state -or $name -cnotmatch '^repair-preparation-[a-f0-9]{32}$') {throw 'Managed interrupted repair folder required.'}
+ $control=Join-Path $state 'desktop-control'
+ $binding=Get-ArsInstalledLifecycleBinding $project $control
+ $null=Assert-ArsInstalledLifecycleStopped $binding
+ $blocked=@(Get-ChildItem -LiteralPath $control -Force -ErrorAction Stop | Where-Object {
+  $_.Name -in @('activation.json','handoff-pending.json','installed-update-pending.json','runtime-switch-intent.json','runtime-switch-journal.json','switch-journal.json','runtime-active.json','runtime-previous.json','runtime-failed-candidate.json','release-selection.json','runtime-activation-interrupted.json','runtime-migration-interrupted.json') -or
+  $_.Name -like 'runtime-switch-pending-*' -or $_.Name -like 'journal-history-*' -or $_.Name -like 'handoff-stage-*' -or $_.Name -like 'handoff-closure*'
+ })
+ if ($blocked.Count) {throw 'Unrelated maintenance evidence requires review.'}
+ $paths=@((Join-Path $control 'repair-interrupted.json'),(Join-Path $folder 'activation-plan.json'),(Join-Path $folder 'rollback-preparation.json'),(Join-Path $folder 'native-staging-observation.json'),(Join-Path $control 'maintenance.json'),(Join-Path $control 'maintenance-shutdown.json'),(Join-Path $control 'database-binding.json'))
+ $hashes=@{}
+ $records=@{}
+ foreach ($path in $paths) {
+  $hashes[$path]=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+  $records[$path]=(Read-ArsInterruptionFile $path)|ConvertFrom-Json
+ }
+ $marker=$records[$paths[0]]
+ Assert-ArsRepairInterruption $marker
+ $plan=$records[$paths[1]]
+ $receipt=$records[$paths[2]]
+ $stage=$records[$paths[3]]
+ $db=$records[$paths[6]]
+ $execution=$marker.executionBinding
+ $expectedPlan=New-ArsRepairActivationPlan $receipt $receipt $hashes[$paths[2]] $name
+ if (-not (Test-ArsRepairEqual $plan $expectedPlan) -or $marker.repairFolder -cne $name -or $marker.rollbackReceiptDigest -ine $hashes[$paths[2]] -or $execution.project -ine $project -or $plan.previousProject -ine $project -or $execution.previousDigest -cne $plan.previousBuildDigest -or $execution.candidateDigest -cnotmatch '^[a-f0-9]{64}$' -or $execution.candidateDigest -ceq $execution.previousDigest) {throw 'Interrupted repair identity mismatch.'}
+ if ($db.schema -ne 1 -or $db.activationAllowed -ne $false -or $db.database -cne 'hardware_pos_ars' -or $db.databaseOid -cne $execution.databaseOid -or $db.systemIdentifier -cne $execution.systemIdentifier -or $db.database -cne $execution.database) {throw 'Interrupted repair database binding mismatch.'}
+ $shutdown=$hashes[$paths[4]]+':'+$hashes[$paths[5]]
+ if ($null -ne $records[$paths[4]].purpose -or $null -ne $records[$paths[5]].purpose -or $stage.schema -ne 1 -or $stage.kind -cne 'windows-staged-repair-observation' -or $stage.repairFolder -cne $name -or $stage.project -ine $project -or $stage.previousDigest -cne $execution.previousDigest -or $stage.candidateDigest -cne $execution.candidateDigest -or $stage.planDigest -ine $hashes[$paths[1]] -or $stage.shutdownDigest -cne $shutdown -or $stage.testedImageId -cne $plan.repairDependencyImageId -or $stage.nativeSyntaxVerified -isnot [bool] -or -not $stage.nativeSyntaxVerified) {throw 'Interrupted staging evidence mismatch.'}
+ foreach ($flag in @('nativeStartupVerified','activationAllowed','startupAllowed','repairApplied','rollbackAllowed')) {if ($stage.$flag -isnot [bool] -or $stage.$flag) {throw 'Unexpected repair authorization.'}}
+ $prefix='.ars-repair-'+$name.Substring('repair-preparation-'.Length)
+ $builds=@((Join-Path $project 'dist'),(Join-Path $project ($prefix+'-candidate')),(Join-Path $project ($prefix+'-previous')))
+ $digests=@()
+ foreach ($build in $builds) {
+  $entry=@(Get-ChildItem -LiteralPath $project -Force -ErrorAction Stop | Where-Object Name -eq (Split-Path -Leaf $build))
+  if (-not $entry.Count) {$digests+= '';continue}
+  Assert-ArsPlainPath $build
+  if (-not $entry[0].PSIsContainer -or (Test-Path -LiteralPath (Join-Path $build '.ars-prepared-fingerprint.json'))) {throw 'Invalid retained repair build.'}
+  foreach ($file in @('server.cjs','index.html')) {if (-not (Test-Path -LiteralPath (Join-Path $build $file) -PathType Leaf)) {throw 'Incomplete retained repair build.'}}
+  $digests+=(Get-ArsPreparedFingerprint $build).digest
+ }
+ $position='unknown'
+ if ($digests[0] -ceq $execution.previousDigest -and $digests[1] -ceq $execution.candidateDigest -and $digests[2] -ceq '') {$position='previous'}
+ elseif ($digests[0] -ceq '' -and $digests[1] -ceq $execution.candidateDigest -and $digests[2] -ceq $execution.previousDigest) {$position='between'}
+ elseif ($digests[0] -ceq $execution.candidateDigest -and $digests[1] -ceq '' -and $digests[2] -ceq $execution.previousDigest) {$position='candidate'}
+ if ($position -ceq 'unknown') {throw 'Interrupted repair build inventory differs.'}
+ foreach ($path in $paths) {
+  Assert-ArsPlainPath $path
+  if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $hashes[$path]) {throw 'Interrupted repair evidence changed.'}
+ }
+ $null=Assert-ArsInstalledLifecycleStopped $binding
+ [ordered]@{plan=$plan;candidateDigest=$execution.candidateDigest;position=$position;nativeStartupVerified=$false;activationAllowed=$false;recoveryAllowed=$false}
+}
