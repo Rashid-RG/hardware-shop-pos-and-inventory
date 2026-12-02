@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {buildDigest} from '../scripts/windows-repair-build-switch.mjs';
 import {recordRepairStartupAttempt,captureRepairStartupEvidence} from '../scripts/windows-repair-startup-evidence.mjs';
+import {prepareRepairRestart} from '../scripts/windows-repair-restart-preparation.mjs';
 import {retainRepairCompletion,inspectRepairCompletion} from '../scripts/windows-repair-completion.mjs';
 import {retainProtectedSpawn} from '../scripts/installed-process-recovery.mjs';
 import {windowsRepairExecutionEnabled} from '../scripts/windows-repair-startup-policy.mjs';
@@ -101,6 +102,18 @@ test('completed repair is reverified without removing any maintenance evidence',
  assert.equal(observed.completionMatched,true);
  assert.equal(observed.activationAllowed,false);
  assert.equal(observed.businessTrafficAllowed,false);
+ assert.deepEqual(await readFile(join(f.control,'repair-interrupted.json')),before);
+ const prepare=()=>prepareRepairRestart({loc:f.loc,folder:'repair-preparation-'+f.binding.repairId,project:f.project,scope:f.options.scope,assertStopped:async()=>true,expected:a.database});
+ const prepared=await prepare();
+ assert.equal(prepared.archiveVerified,true);
+ assert.equal(prepared.startupAllowed,false);
+ assert.equal(prepared.businessTrafficAllowed,false);
+ assert.deepEqual(await prepare(),prepared,'retry preserves exact restart preparation');
+ for(const name of ['repair-interrupted.json','maintenance.json','maintenance-shutdown.json']){
+  assert.deepEqual(await readFile(join(f.folder,'restart-archived-'+name)),await readFile(join(f.control,name)));
+ }
+ await writeFile(join(f.folder,'restart-archived-maintenance.json'),'{}');
+ await assert.rejects(prepare(),/Retained repair restart archive differs/);
  assert.deepEqual(await readFile(join(f.control,'repair-interrupted.json')),before);
  await writeFile(join(f.folder,'repair-completion-invalid.json'),'{}');
  await assert.rejects(review(),/Ambiguous repair completion/);
