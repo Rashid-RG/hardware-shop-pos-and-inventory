@@ -80,3 +80,18 @@ test('graphical interrupted review import retains evidence without starting the 
  assert.match(block,/cold-start-initialization-interrupted/);
  assert.doesNotMatch(block,/Start-Process|Remove-Item|COMPLETE VERIFIED RESTART ACKNOWLEDGEMENT|CLOSE SIGNED SUPPORT INCIDENT/);
 });
+
+test('final graphical operational handoff requires explicit consent and verified receipt',()=>{
+ const b=source.slice(source.indexOf("} elseif ($closure.state -ceq 'interrupted-readiness-observation-required')"),source.indexOf("} elseif ($closure.state -ceq 'interrupted-readiness-attempt-incomplete')"));
+ assert.match(b,/\$closure.operationalReleaseAvailable -eq \$true/);
+ assert.match(b,/EXPORT OPERATIONAL RELEASE REQUEST/);
+ assert.match(b,/Windows.Forms.SaveFileDialog/);
+ assert.match(b,/Windows.Forms.OpenFileDialog/);
+ assert.match(b,/Activate verified POS/);
+ assert.match(b,/ACTIVATE VERIFIED OPERATIONAL RECOVERY/);
+ assert.match(b,/\$activated.businessTrafficAllowed -ne \$true/);
+ assert.match(b,/\$activated.operationalReady -ne \$true/);
+ assert.match(b,/\$activated.schemaReplayAllowed -ne \$false/);
+ assert.match(b,/\$activated.liveRestorePerformed -ne \$false/);
+ assert.doesNotMatch(b,/Start-Process|Remove-Item|Stop-Process/);
+});

@@ -388,6 +388,43 @@ $refresh.Add_Click({
      $observed=($observedRaw -join [Environment]::NewLine)|ConvertFrom-Json
      if ($observed.state -cne 'interrupted-readiness-observed' -or $observed.incidentDigest -cne $closure.incidentDigest -or $observed.pid -ne $closure.processId -or $observed.receiptRetained -ne $true -or $observed.receiptDigest -cnotmatch '^[a-f0-9]{64}$' -or $observed.businessBaselineMatched -ne $true -or $observed.expandedCatalogMatched -ne $true -or $observed.independentCatalogMatched -ne $true -or $observed.uploadsMatched -ne $true -or $observed.operationalReady -ne $false -or $observed.businessTrafficAllowed -ne $false -or $observed.startupAllowed -ne $false -or $observed.recoveryAllowed -ne $false) {throw 'Unexpected readiness-only observation.'}
      $status.Text='Readiness-only process and database receipts independently verified. Evidence retained. Billing remains locked pending operational authorization.'
+     if ($closure.operationalReleaseAvailable -eq $true) {
+      $choice=[Windows.Forms.MessageBox]::Show('Do you already have a signed operational release approval from RS Nextward? Choose Yes to import it, No to export a new request, or Cancel to leave billing locked.','Operational recovery authorization','YesNoCancel','Question')
+      if ($choice -eq 'No') {
+       $requestRaw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'EXPORT OPERATIONAL RELEASE REQUEST' 2>$null)
+       if ($LASTEXITCODE -ne 0) {throw 'Operational release request unavailable.'}
+       $request=($requestRaw -join [Environment]::NewLine)|ConvertFrom-Json
+       if ($request.state -cne 'operational-request-retained' -or $request.incidentDigest -cne $closure.incidentDigest -or $request.requestId -cnotmatch '^[a-f0-9-]{36}$' -or $request.requestDigest -cnotmatch '^[a-f0-9]{64}$' -or $request.businessTrafficAllowed -ne $false -or $request.startupAllowed -ne $false -or $request.recoveryAllowed -ne $false) {throw 'Unexpected operational request.'}
+       $sourcePath=Join-Path (Join-Path (Join-Path $root 'writer-loss-closed') $closure.incidentDigest) 'interrupted-operational-request.json'
+       if ($sourcePath -ine $request.file) {throw 'Unexpected retained operational request path.'}
+       $picker=New-Object Windows.Forms.SaveFileDialog
+       try {
+        $picker.Filter='Operational release request (*.json)|*.json'
+        $picker.FileName='ARS-operational-'+$request.requestId+'.json'
+        $picker.OverwritePrompt=$true
+        if ($picker.ShowDialog($form) -eq [Windows.Forms.DialogResult]::OK) {
+         [IO.File]::Copy($sourcePath,$picker.FileName,$false)
+         $status.Text='Operational release request exported. Send it to RS Nextward support. Billing remains locked.'
+        }
+       } finally {$picker.Dispose()}
+      } elseif ($choice -eq 'Yes') {
+       $picker=New-Object Windows.Forms.OpenFileDialog
+       try {
+        $picker.Filter='Signed operational release (*.json)|*.json'
+        $picker.CheckFileExists=$true;$picker.Multiselect=$false
+        if ($picker.ShowDialog($form) -ne [Windows.Forms.DialogResult]::OK) {return}
+        $approvalPath=[IO.Path]::GetFullPath($picker.FileName)
+       } finally {$picker.Dispose()}
+       if ([Windows.Forms.MessageBox]::Show('Verify the signed approval and fresh database evidence before releasing billing for this exact recovered POS session? No database restore or initialization replay will occur.','Activate verified POS','YesNo','Question') -ne 'Yes') {return}
+       $payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(([ordered]@{approvalPath=$approvalPath}|ConvertTo-Json -Compress)))
+       $status.Text='Verifying final operational release. Do not open another POS window or retry while verification is in progress.';$status.Refresh()
+       $activatedRaw=@($payload | & $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'ACTIVATE VERIFIED OPERATIONAL RECOVERY' 2>$null)
+       if ($LASTEXITCODE -ne 0) {throw 'Operational activation could not be confirmed. Do not retry automatically; contact RS Nextward support.'}
+       $activated=($activatedRaw -join [Environment]::NewLine)|ConvertFrom-Json
+       if ($activated.state -cne 'interrupted-operational-release-verified' -or $activated.incidentDigest -cne $closure.incidentDigest -or $activated.processId -ne $closure.processId -or $activated.receiptDigest -cnotmatch '^[a-f0-9]{64}$' -or $activated.operationalReady -ne $true -or $activated.businessTrafficAllowed -ne $true -or $activated.schemaReplayAllowed -ne $false -or $activated.liveRestorePerformed -ne $false) {throw 'Unexpected operational activation result. Contact support before retrying.'}
+       $status.Text='Verified operational recovery complete. Close this Recovery Center and open the ARS POS shortcut. The existing POS is ready for billing.'
+      }
+     }
     }
    } elseif ($closure.state -ceq 'interrupted-readiness-attempt-incomplete') {
     $status.Text='The readiness-only attempt did not retain completed initialization evidence. Do not launch another process. Contact RS Nextward support.'

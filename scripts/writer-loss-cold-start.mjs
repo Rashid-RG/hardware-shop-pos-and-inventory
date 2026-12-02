@@ -662,7 +662,7 @@ export async function activateInterruptedOperationalRelease(loc,native,confirmat
   retainIdentical(f.archive,s.saved.raw);
   retainIdentical(f.release,raw);
   await assertProtected();await current();
-  if(!read(f.release).raw.equals(raw)||!read(f.archive).raw.equals(s.saved.raw)||!read(s.marker).raw.equals(s.saved.raw)||await native.assertMutex()!==true)throw Error('Operational publication evidence changed.');
+  if(await native.assertMutex()!==true||!read(f.release).raw.equals(raw)||!read(f.archive).raw.equals(s.saved.raw)||!read(s.marker).raw.equals(s.saved.raw)||read(f.observation).digest!==o.digest||read(f.request).digest!==request.digest)throw Error('Operational publication evidence changed.');
   // Last irreversible step; original marker survives every earlier failure.
   fs.unlinkSync(s.marker);syncDir(loc.runtime);published=true;
  });
