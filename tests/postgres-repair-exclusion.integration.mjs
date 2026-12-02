@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,createHash} from 'node:crypto';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,realpathSync} from 'node:fs';
+import {mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
+import {realpath,mkdtemp,lstat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
@@ -29,7 +30,7 @@ test('repair coordinator excludes cooperating writers and ordinary table writes 
  const table='ars_repair_ci_'+randomUUID().replaceAll('-','');
  const ident='"'+table+'"';
  let fixtureCreated=false;
- const fixtureHome=realpathSync(mkdtempSync(join(tmpdir(),'ars-repair-ci-')));
+ const fixtureHome=await realpath(await mkdtemp(join(tmpdir(),'ars-repair-ci-')));
  const state=windows?join(fixtureHome,'RS Nextward','ARS Distributor'):join(fixtureHome,'.local','share','ars-hardware');
  const control=windows?join(state,'desktop-control'):state;
  const repairName='repair-preparation-'+randomUUID().replaceAll('-','');
@@ -277,7 +278,9 @@ test('protected repair coordinator verifies stable evidence without granting act
    readPlan:async()=>({...plan}),verifyEvidence:async()=>false
   }),/Repair evidence verification failed/);
   let reached=false;
-  const state=realpathSync(mkdtempSync(join(tmpdir(),'ars-protected-repair-ci-')));
+  // Use the same native asynchronous canonical path resolver as the
+  // production marker writer (realpathSync may retain Windows 8.3 aliases).
+  const state=await realpath(await mkdtemp(join(tmpdir(),'ars-protected-repair-ci-')));
   try{
    const control=join(state,'desktop-control'),folder=join(state,plan.repairFolder);
    mkdirSync(control,{mode:0o700});
@@ -287,6 +290,12 @@ test('protected repair coordinator verifies stable evidence without granting act
    writeFileSync(join(folder,'rollback-preparation.json'),raw,{flag:'wx',mode:0o600});
    const retainedPlan={...plan,rollbackReceiptDigest:createHash('sha256').update(raw).digest('hex')};
    const marker=join(control,'repair-interrupted.json');
+   // Verify the fixture itself satisfies the unchanged production path guard.
+   for(const p of [state,control,folder,join(folder,'rollback-preparation.json')]){
+    const observed=await realpath(p),stat=await lstat(p);
+    assert.equal(stat.isSymbolicLink(),false,'Fixture must not be linked: '+p);
+    assert.equal(windows?observed.toLowerCase():observed,windows?p.toLowerCase():p,'Fixture canonical path mismatch: '+p);
+   }
    await assert.rejects(review({
     readPlan:async()=>({...retainedPlan}),
     verifyEvidence:async(record,fence)=>{

@@ -8,7 +8,8 @@ const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a
 const flags=['activationAllowed','startupAllowed','repairApplied','rollbackAllowed'];
 async function plain(path,dir){
  const stat=await lstat(path);
- if(!(dir?stat.isDirectory():stat.isFile()&&stat.size>0&&stat.size<=65536)||!same(await realpath(path),path))throw Error('Invalid repair evidence path.');
+ if(!(dir?stat.isDirectory():stat.isFile()&&stat.size>0&&stat.size<=65536))throw Error('Invalid repair evidence path: unexpected member type or size.');
+ if(!same(await realpath(path),path))throw Error('Invalid repair evidence path: canonical path mismatch.');
  return stat;
 }
 export async function retainProtectedRepairInterruption(state,plan,scope,assertMutex,execution){

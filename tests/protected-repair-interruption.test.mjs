@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {access,mkdir,mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/promises';
+import {access,mkdir,mkdtemp,readFile,realpath,rm,writeFile,rename,symlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {retainProtectedRepairInterruption} from '../scripts/protected-repair-interruption.mjs';
@@ -65,4 +65,14 @@ test('execution marker binds the staged and previous builds to the protected dat
  await assert.rejects(access(marker),{code:'ENOENT'});
  await retainProtectedRepairInterruption(state,plan,scope,async()=>true,execution);
  assert.deepEqual(JSON.parse(await readFile(marker,'utf8')).executionBinding,execution);
+});
+
+test('protected repair marker refuses a linked repair preparation directory',async t=>{
+ const {state,plan,marker}=await fixture(t);
+ const folder=join(state,plan.repairFolder),moved=join(state,'retained-original');
+ await rename(folder,moved);
+ await symlink(moved,folder,process.platform==='win32'?'junction':'dir');
+ const scope={signal:new AbortController().signal,assertActive:async()=>true};
+ await assert.rejects(retainProtectedRepairInterruption(state,plan,scope,async()=>true),/Invalid repair evidence path/);
+ await assert.rejects(access(marker),{code:'ENOENT'});
 });
