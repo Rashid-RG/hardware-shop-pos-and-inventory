@@ -36,7 +36,7 @@ function retain(p,raw){
 const bytes=r=>Buffer.from(JSON.stringify(r)+'\n');
 const policy=()=>{if(!writerLossClosureEnabled)throw Error(writerLossClosureBlocker);};
 export function matchesColdStart(c,a,p){
- const catalogBound=c?.recoveryCatalog===undefined&&p?.recoveryCatalog===undefined||validRecoveryCatalog(c?.recoveryCatalog)&&validRecoveryCatalog(p?.recoveryCatalog)&&compareRecoveryCatalog(p.recoveryCatalog,c.recoveryCatalog)==='matched';
+ const catalogBound=c?.recoveryCatalog===undefined&&p?.recoveryCatalog===undefined||validRecoveryCatalog(c?.recoveryCatalog)&&validRecoveryCatalog(p?.recoveryCatalog)&&c.recoveryCatalog.profile===undefined&&p.recoveryCatalog.profile===undefined&&compareRecoveryCatalog(p.recoveryCatalog,c.recoveryCatalog)==='matched';
  const uploadsBound=c?.recoveryUploads===undefined&&p?.recoveryUploads===undefined||validRecoveryUploads(c?.recoveryUploads)&&validRecoveryUploads(p?.recoveryUploads)&&compareRecoveryUploads(p.recoveryUploads,c.recoveryUploads)==='matched';
  return uploadsBound&&catalogBound&& c?.schema===1&&c.kind==='writer-loss-cold-start'&&c.businessTrafficAllowed===false&&c.operationalReady===false&&c.incidentDigest===a?.binding?.incidentDigest&&c.releaseDigest===a.binding.releaseDigest&&c.serverDigest===a.serverDigest&&c.version===a.version&&same(c.project,a.project)&&c.authorizationDigest===p?.authorizationDigest&&c.pendingDigest===p.pendingDigest&&c.reviewDigest===p.reviewDigest&&c.attemptDigest===p.attemptDigest&&c.tableSetDigest===p.tableSetDigest&&c.tableCount===p.tableCount&&Number.isSafeInteger(c.tableCount)&&c.tableCount>0&&c.backupInventoryDigest===a.binding.finalBackupDigest&&dbKeys.every(k=>c.database?.[k]===a.binding.database[k]&&c.database[k]===p.database?.[k])&&p.kind==='writer-loss-operational-activation-prepared'&&p.incidentDigest===c.incidentDigest&&p.release?.digest===c.releaseDigest&&p.release?.serverDigest===c.serverDigest&&p.release?.version===c.version&&same(p.release?.project,c.project)&&p.childExited===true&&p.writerReclaimed===true&&p.operationalReady===false&&p.startupAllowed===false&&p.recoveryAllowed===false&&[c.incidentDigest,c.releaseDigest,c.serverDigest,c.authorizationDigest,c.pendingDigest,c.reviewDigest,c.attemptDigest,c.tableSetDigest,c.backupInventoryDigest,c.preparedDigest,c.configurationDigest,c.databaseBindingDigest].every(hex);
 }
@@ -456,7 +456,7 @@ function readinessPreparation(loc,s,digest){
  if(r.recoveryCatalog?.schema!==2)throw Error('Expanded pre-initialization catalog evidence required.');
  const prepared=read(path.join(s.folder,'interrupted-restart-prepared.json')),p=prepared.record();
  if(prepared.digest!==digest||p?.schema!==1||p.kind!=='rs-nextward-interrupted-restart-prepared'||p.originalProcessId!==captured.pid||p.originalAttemptDigest!==captured.attemptDigest||p.coldStartDigest!==captured.coldStartDigest||['incidentDigest','releaseDigest','serverDigest','configurationDigest','databaseBindingDigest'].some(k=>p[k]!==r[k])||['schemaReplayAllowed','startupAllowed','recoveryAllowed','automaticReplayAllowed','businessTrafficAllowed','fullSchemaVerified','processLaunched'].some(k=>p[k]!==false)||!hex(p.schemaReceiptDigest)||!hex(p.restoredCatalogDigest)||!hex(p.hydrationApprovalDigest)||!hex(p.hydrationReceiptDigest)||!hex(p.reviewReceiptDigest)||! /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(p.requestId??'')||!processDefinitelyAbsent(captured.pid))throw Error('Prepared interrupted restart differs.');
- const requestPath=path.join(s.folder,'continuation-request-'+p.requestId+'.json'),reviewPath=path.join(s.folder,'continuation-review-'+p.requestId+'.json'),hydrationPath=path.join(s.folder,'hydration-state-rehearsal-'+p.hydrationApprovalDigest+'.json');
+ const requestPath=path.join(s.folder,'continuation-request-'+p.requestId+'.json'),reviewPath=path.join(s.folder,'continuation-review-'+p.requestId+'.json'),hydrationPath=path.join(s.folder,'hydration-state-rehearsal-v2-'+p.hydrationApprovalDigest+'.json');
  const req=read(requestPath),rev=read(reviewPath),hydr=read(hydrationPath),request=req.record(),review=rev.record(),hydration=hydr.record(),b=request.binding;
  const progress=captured.progress;
  const plan=classifyInterruptedContinuation(progress,{state:'observed',totalStages:21,committedStages:21,receiptDigest:p.schemaReceiptDigest,pendingCommitObserved:progress?.pendingStage===21,automaticReplayAllowed:false});
@@ -464,7 +464,7 @@ function readinessPreparation(loc,s,digest){
  const reviewed=verifyConfiguredInterruptedContinuation(request,review.approval,b);
  if(reviewed.state!=='interrupted-review-signature-matched'||!rev.raw.equals(bytes(makeInterruptedReviewReceipt(request,review.approval,b,reviewed))))throw Error('Prepared review unavailable.');
  const signed=verifyConfiguredInterruptedHydration(request,hydration.signedApproval,b,rev.digest);
- if(signed.state!=='hydration-rehearsal-signature-matched'||signed.approvalDigest!==p.hydrationApprovalDigest||hydration.requestId!==p.requestId||hydration.requestDigest!==p.requestDigest||hydration.attemptDigest!==p.originalAttemptDigest||hydration.reviewReceiptDigest!==rev.digest||hydration.state!=='hydration-state-reconstruction-verified'||hydration.stateReconstructed!==true||hydration.queryCount!==18||!hex(hydration.observationDigest)||['applicationHydrated','startupAllowed','recoveryAllowed','automaticReplayAllowed'].some(k=>hydration[k]!==false))throw Error('Prepared reconstruction unavailable.');
+ if(signed.state!=='hydration-rehearsal-signature-matched'||signed.approvalDigest!==p.hydrationApprovalDigest||hydration.requestId!==p.requestId||hydration.requestDigest!==p.requestDigest||hydration.attemptDigest!==p.originalAttemptDigest||hydration.reviewReceiptDigest!==rev.digest||hydration.state!=='hydration-state-reconstruction-verified'||hydration.stateReconstructed!==true||hydration.queryCount!==18||hydration.observationVersion!==2||!hex(hydration.observationDigest)||['applicationHydrated','startupAllowed','recoveryAllowed','automaticReplayAllowed'].some(k=>hydration[k]!==false))throw Error('Prepared reconstruction unavailable.');
  const approval=verifyConfiguredRestartPreparation(request,p.signedApproval,b,{reviewReceiptDigest:rev.digest,hydrationApprovalDigest:signed.approvalDigest,hydrationReceiptDigest:hydr.digest,allTransactionsCommitted:true,stateReconstructed:true});
  if(approval.state!=='restart-preparation-signature-matched'||approval.approvalDigest!==p.approvalDigest)throw Error('Restart preparation signature unavailable.');
  captured.assertCurrent();
@@ -558,6 +558,8 @@ export async function observeInterruptedReadiness(loc,native,confirmation,observ
   if(receipts?.state!=='observed'||receipts.committedStages!==21||receipts.totalStages!==21||receipts.receiptDigest!==e.p.schemaReceiptDigest||receipts.automaticReplayAllowed!==false)throw Error('Original database receipts changed.');
   const again=readReadinessOnlyEvidence(loc,snapshot(loc),prepared.digest);
   if(again.attempt.digest!==binding.attemptDigest||again.initialized.digest!==binding.initializedDigest||await native.assertMutex()!==true)throw Error('Readiness observation evidence changed.');
+  const after=await native.observeInterruptedReadinessOnly(authorization,prepared.digest);
+  if(JSON.stringify(after)!==JSON.stringify(observed)||!matchesInterruptedReadinessProof(await verifyInstalledRelease(binding.version,binding.pid),binding)||await native.assertMutex()!==true)throw Error('Native process changed during baseline verification.');
   return {instanceDigest:observed.instanceDigest,startedUtc:observed.startedUtc};
  };
  const first=await fresh(),second=await fresh();
@@ -571,7 +573,7 @@ export async function observeInterruptedReadiness(loc,native,confirmation,observ
 }
 
 export function matchesPreparedHydrationObservation(observation,expectedDigest){
- return hex(expectedDigest)&&observation?.state==='hydration-state-reconstruction-verified'&&observation.queryCount===18&&observation.stateReconstructed===true&&observation.observationDigest===expectedDigest&&['applicationHydrated','startupAllowed','recoveryAllowed','automaticReplayAllowed'].every(k=>observation[k]===false);
+ return hex(expectedDigest)&&observation?.state==='hydration-state-reconstruction-verified'&&observation.queryCount===18&&observation.observationVersion===2&&observation.stateReconstructed===true&&observation.observationDigest===expectedDigest&&['applicationHydrated','startupAllowed','recoveryAllowed','automaticReplayAllowed'].every(k=>observation[k]===false);
 }
 
 

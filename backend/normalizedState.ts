@@ -1,7 +1,6 @@
 import type {QueryResult} from 'pg';
 import type {Product,ProductVariant,Supplier,Customer,Employee,SalesTransaction,PurchaseOrder,StockLog,ActivityLog,Role,StoreSettings,ManualExpense,UserAccount,SupplierPayment,Quotation,CashShift,CustomerCreditPayment,InvoicePrintLog,InvoiceCopyType} from '../src/types';
-import {createHash} from 'node:crypto';
-import {normalizedHydrationQueries} from '../scripts/normalized-hydration-queries.mjs';
+import {normalizedHydrationQueries,hydrationQueryEvidence,hydrationObservationDigest} from '../scripts/normalized-hydration-queries.mjs';
 
 export interface DBState {
   users: UserAccount[];
@@ -444,10 +443,11 @@ export const reconstructNormalizedState = (results:QueryResult<any>[]): DBState 
 export async function reconstructProtectedState(client:{query:(sql:string)=>Promise<QueryResult<any>>},assertProtected:()=>Promise<unknown>){
  if(typeof client?.query!=='function'||typeof assertProtected!=='function')throw Error('Protected state reconstruction required.');
  const rows:QueryResult<any>[]=[];
+ const evidence=[];
  for(const sql of normalizedHydrationQueries){
   await assertProtected();
   const r=await client.query(sql);
-  if(!Number.isSafeInteger(r?.rowCount)||Number(r.rowCount)<0||!Array.isArray(r.rows)||r.rows.length!==r.rowCount)throw Error('Invalid normalized observation.');
+  evidence.push(hydrationQueryEvidence(r));
   rows.push(r);
  }
  const state=reconstructNormalizedState(rows);
@@ -467,7 +467,7 @@ export async function reconstructProtectedState(client:{query:(sql:string)=>Prom
  }
  validate(state);
  await assertProtected();
- const observation=Object.freeze({state:'hydration-state-reconstruction-verified',queryCount:rows.length,stateReconstructed:true,observationDigest:createHash('sha256').update(JSON.stringify([normalizedHydrationQueries,rows.map(r=>r.rowCount)])).digest('hex'),applicationHydrated:false,startupAllowed:false,recoveryAllowed:false,automaticReplayAllowed:false});
+ const observation=Object.freeze({state:'hydration-state-reconstruction-verified',queryCount:rows.length,stateReconstructed:true,observationVersion:2,observationDigest:hydrationObservationDigest(evidence),applicationHydrated:false,startupAllowed:false,recoveryAllowed:false,automaticReplayAllowed:false});
  return {state,observation};
 }
 export async function rehearseReconstructedState(client:{query:(sql:string)=>Promise<QueryResult<any>>},assertProtected:()=>Promise<unknown>){

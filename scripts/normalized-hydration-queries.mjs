@@ -21,19 +21,40 @@ export const normalizedHydrationQueries=Object.freeze([
 ]);
 
 import {createHash} from 'node:crypto';
-// Rehearsal only: execute the same SELECTs, retain counts and no row contents.
+// Canonical type-aware encoding. Never retain individual row hashes.
+function canonical(value){
+ if(value===null)return ['null'];
+ if(value instanceof Date){if(!Number.isFinite(value.getTime()))throw Error('Invalid hydration date.');return ['date',value.toISOString()];}
+ if(Buffer.isBuffer(value))return ['bytes',value.toString('base64')];
+ if(Array.isArray(value))return ['array',value.map(canonical)];
+ if(typeof value==='object'&&(Object.getPrototypeOf(value)===Object.prototype||Object.getPrototypeOf(value)===null))return ['object',Object.keys(value).sort().map(k=>[k,canonical(value[k])])];
+ if(typeof value==='number'){if(!Number.isFinite(value))throw Error('Invalid hydration number.');return ['number',Object.is(value,-0)?'-0':String(value)];}
+ if(['string','boolean','bigint'].includes(typeof value))return [typeof value,String(value)];
+ throw Error('Unsupported hydration value.');
+}
+const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+export function hydrationQueryEvidence(result){
+ if(!Number.isSafeInteger(result?.rowCount)||result.rowCount<0||!Array.isArray(result.rows)||result.rows.length!==result.rowCount)throw Error('Invalid hydration query observation.');
+ // Equal ORDER BY keys may reorder, but duplicates and changed values
+ // must change the multiset digest.
+ return {rowCount:result.rowCount,rowsDigest:digest(result.rows.map(row=>digest(canonical(row))).sort())};
+}
+export function hydrationObservationDigest(evidence){
+ if(!Array.isArray(evidence)||evidence.length!==normalizedHydrationQueries.length||evidence.some(e=>!Number.isSafeInteger(e?.rowCount)||e.rowCount<0||typeof e.rowsDigest!=='string'||! /^[a-f0-9]{64}$/.test(e.rowsDigest)))throw Error('Incomplete hydration evidence.');
+ return digest(['ARS normalized hydration content v2',normalizedHydrationQueries,evidence.map(e=>[e.rowCount,e.rowsDigest])]);
+}
+// Rehearsal only: retain one combined digest and no row contents.
 // Must be called on the stopped-instance maintenance client's fenced transaction.
 export async function rehearseNormalizedHydration(client,assertProtected){
  if(typeof client?.query!=='function'||typeof assertProtected!=='function')throw Error('Protected hydration rehearsal required.');
- const counts=[];
+ const evidence=[];
  for(const sql of normalizedHydrationQueries){
   await assertProtected();
   const result=await client.query(sql);
-  if(!Number.isSafeInteger(result?.rowCount)||result.rowCount<0||!Array.isArray(result.rows)||result.rows.length!==result.rowCount)throw Error('Invalid hydration query observation.');
-  counts.push(result.rowCount);
+  evidence.push(hydrationQueryEvidence(result));
  }
  await assertProtected();
  // Same domain-data presence test as the actual normalized loader.
- if(![0,1,2,3,4,5,7].some(i=>counts[i]>0))throw Error('Existing normalized business state required.');
- return Object.freeze({state:'hydration-selects-verified',queryCount:counts.length,observationDigest:createHash('sha256').update(JSON.stringify([normalizedHydrationQueries,counts])).digest('hex'),applicationHydrated:false,startupAllowed:false,recoveryAllowed:false,automaticReplayAllowed:false});
+ if(![0,1,2,3,4,5,7].some(i=>evidence[i].rowCount>0))throw Error('Existing normalized business state required.');
+ return Object.freeze({state:'hydration-selects-verified',queryCount:evidence.length,observationVersion:2,observationDigest:hydrationObservationDigest(evidence),applicationHydrated:false,startupAllowed:false,recoveryAllowed:false,automaticReplayAllowed:false});
 }

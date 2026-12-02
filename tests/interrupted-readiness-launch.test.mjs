@@ -44,9 +44,9 @@ test('native readiness observation does not release the recovery hold',()=>{
 
 test('live readiness reconstruction must match the signed rehearsal and remain blocked',async()=>{
  const {matchesPreparedHydrationObservation}=await import('../scripts/writer-loss-cold-start.mjs');
- const digest='a'.repeat(64),observation={state:'hydration-state-reconstruction-verified',queryCount:18,stateReconstructed:true,observationDigest:digest,applicationHydrated:false,startupAllowed:false,recoveryAllowed:false,automaticReplayAllowed:false};
+ const digest='a'.repeat(64),observation={state:'hydration-state-reconstruction-verified',queryCount:18,observationVersion:2,stateReconstructed:true,observationDigest:digest,applicationHydrated:false,startupAllowed:false,recoveryAllowed:false,automaticReplayAllowed:false};
  assert.equal(matchesPreparedHydrationObservation(observation,digest),true);
- for(const patch of [{queryCount:17},{stateReconstructed:false},{observationDigest:'b'.repeat(64)},{applicationHydrated:true},{startupAllowed:true},{automaticReplayAllowed:true}])assert.equal(matchesPreparedHydrationObservation({...observation,...patch},digest),false);
+ for(const patch of [{queryCount:17},{observationVersion:1},{stateReconstructed:false},{observationDigest:'b'.repeat(64)},{applicationHydrated:true},{startupAllowed:true},{automaticReplayAllowed:true}])assert.equal(matchesPreparedHydrationObservation({...observation,...patch},digest),false);
  const s=readFileSync(new URL('../scripts/writer-loss-cold-start.mjs',import.meta.url),'utf8');
  assert.match(s,/!verified\|\|!hydrationVerified/);
 });

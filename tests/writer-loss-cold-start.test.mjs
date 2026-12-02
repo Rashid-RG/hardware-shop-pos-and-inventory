@@ -82,7 +82,8 @@ test('every recovery initialization stage has a protection boundary before the n
  const steps=sequence.split('  await assertRecoveryInitializationProtected();');
  assert.equal(steps.length,23);
  assert.equal(steps[0],'');
- assert.equal(steps.at(-1).trim(),'');
+ assert.equal(steps.at(-1).trim(),'}');
+ assert.match(block,/if\(recoveryColdStart\?\.rehydrationOnly\)\{[\s\S]*?reconstructProtectedState\(database,[\s\S]*?\}else\{\s*await assertRecoveryInitializationProtected\(\);/);
  for(const step of steps.slice(1,-2))assert.match(step.trim(),/^await runRecoverySchemaStage\(/);
  assert.match(steps.at(-2),/if\(recoveryColdStart\)[\s\S]*?loadStateFromNormalized\(database\)[\s\S]*?else await loadDb\(\)/);
  assert.match(sequence,/await loadDb\(\);\s*await assertRecoveryInitializationProtected\(\);/);

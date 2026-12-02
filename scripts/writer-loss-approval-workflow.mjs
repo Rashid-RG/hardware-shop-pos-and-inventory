@@ -339,11 +339,11 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
        let hydrationApproval=approval,priorHydrationRaw=null,priorHydrationPath=null;
        if(preparing){
         if(!/^[a-f0-9]{64}$/.test(approval.hydrationApprovalDigest??''))throw Error('Invalid retained hydration approval binding.');
-        priorHydrationPath=join(captured.folder,'hydration-state-rehearsal-'+approval.hydrationApprovalDigest+'.json');
+        priorHydrationPath=join(captured.folder,'hydration-state-rehearsal-v2-'+approval.hydrationApprovalDigest+'.json');
         priorHydrationRaw=await readSupportApprovalFile(priorHydrationPath);
         const prior=JSON.parse(priorHydrationRaw);
         hydrationApproval=prior.signedApproval;
-        if(prior.kind!=='rs-nextward-interrupted-hydration-rehearsal'||prior.requestId!==request.requestId||prior.attemptDigest!==captured.attemptDigest||prior.reviewReceiptDigest!==receiptDigest||prior.approvalDigest!==approval.hydrationApprovalDigest||prior.state!=='hydration-state-reconstruction-verified'||prior.stateReconstructed!==true||prior.applicationHydrated!==false||prior.startupAllowed!==false||prior.recoveryAllowed!==false||prior.automaticReplayAllowed!==false)throw Error('Verified reconstruction receipt required.');
+        if(prior.kind!=='rs-nextward-interrupted-hydration-rehearsal'||prior.requestId!==request.requestId||prior.attemptDigest!==captured.attemptDigest||prior.reviewReceiptDigest!==receiptDigest||prior.approvalDigest!==approval.hydrationApprovalDigest||prior.state!=='hydration-state-reconstruction-verified'||prior.stateReconstructed!==true||prior.observationVersion!==2||prior.applicationHydrated!==false||prior.startupAllowed!==false||prior.recoveryAllowed!==false||prior.automaticReplayAllowed!==false)throw Error('Verified reconstruction receipt required.');
        }
        const assertRehearsal=async()=>{
         await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
@@ -367,12 +367,12 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
        const selectObservation=await rehearseNormalizedHydration(client,assertRehearsal);
        const firstHydration=await rehearseReconstructedState(client,assertRehearsal);
        const secondHydration=await rehearseReconstructedState(client,assertRehearsal);
-       if(selectObservation.observationDigest!==firstHydration.observationDigest||secondHydration.stateReconstructed!==true||secondHydration.applicationHydrated!==false)throw Error('Hydration reconstruction differs from query observation.');
+       if(selectObservation.observationVersion!==2||firstHydration.observationVersion!==2||secondHydration.observationVersion!==2||selectObservation.observationDigest!==firstHydration.observationDigest||secondHydration.stateReconstructed!==true||secondHydration.applicationHydrated!==false)throw Error('Hydration reconstruction differs from query observation.');
        if(!matchingReleaseReview(release,await native.reviewNativeRelease(r.project,r.version,'previous'),r.project,r.version))throw Error('Hydration inspector release changed.');
        if(JSON.stringify(firstHydration)!==JSON.stringify(secondHydration)||JSON.stringify(await observeSchemaTransactionReceipts(client,captured.schemaReceipts))!==JSON.stringify(schemaReceipts))throw Error('Hydration rehearsal evidence changed.');
        await assertRehearsal();
        const record={schema:1,kind:'rs-nextward-interrupted-hydration-rehearsal',requestId:request.requestId,requestDigest:interruptedContinuationRequestDigest(request),attemptDigest:captured.attemptDigest,reviewReceiptDigest:receiptDigest,approvalDigest:signed.approvalDigest,signedApproval:Object.fromEntries(['schema','kind','requestId','requestDigest','reviewReceiptDigest','decision','issuedAt','expiresAt','signature'].map(k=>[k,hydrationApproval[k]])),...secondHydration};
-       const target=join(captured.folder,'hydration-state-rehearsal-'+signed.approvalDigest+'.json'),recordRaw=JSON.stringify(record)+'\n';
+       const target=join(captured.folder,'hydration-state-rehearsal-v2-'+signed.approvalDigest+'.json'),recordRaw=JSON.stringify(record)+'\n';
        if(preparing){
         if(priorHydrationRaw!==recordRaw)throw Error('Fresh reconstruction differs from retained rehearsal.');
         const evidence={reviewReceiptDigest:receiptDigest,hydrationApprovalDigest:signed.approvalDigest,hydrationReceiptDigest:createHash('sha256').update(recordRaw).digest('hex'),allTransactionsCommitted:true,stateReconstructed:true};
