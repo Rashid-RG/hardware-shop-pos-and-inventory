@@ -60,20 +60,54 @@ function Get-ArsMaintenanceSummary {
   'Diagnostics and isolated repair preparation. Repair activation and uninstall remain locked.'
  ) -join [Environment]::NewLine
 }
+# Use a single explicit action per selection; no cascading confirmation dialogs.
+function Show-ArsMaintenanceMenu {
+ $form=New-ArsSetupForm 'Maintenance Center'
+ try {
+  $form.ClientSize=New-Object Drawing.Size(640,590)
+  $summary=New-Object Windows.Forms.Label
+  $summary.SetBounds(26,130,586,135)
+  $summary.Text=Get-ArsMaintenanceSummary
+  $form.Controls.Add($summary)
+  $items=@(
+   @{id='update';label='Software updates'},
+   @{id='recovery';label='Review interrupted update'},
+   @{id='shutdown';label='Prepare maintenance shutdown'},
+   @{id='uninstall';label='Uninstall preview'},
+   @{id='repair-review';label='Review repair readiness'},
+   @{id='repair-new';label='Prepare repair files'},
+   @{id='repair-test';label='Test isolated repair'},
+   @{id='repair-backup';label='Review repair backup'}
+  )
+  for ($i=0;$i -lt $items.Count;$i++) {
+   $item=$items[$i]
+   $button=New-Object Windows.Forms.Button
+   $button.SetBounds((26+($i%2)*298),(270+[int][Math]::Floor($i/2)*57),286,48)
+   $button.Text=$item.label
+   $button.Tag=$item.id
+   $button.FlatStyle='Flat'
+   if ($item.id -ceq 'update') {$button.BackColor=[Drawing.Color]::FromArgb(24,51,79);$button.ForeColor=[Drawing.Color]::White}
+   $button.Add_Click({param($sender,$eventArgs) $parent=$sender.FindForm();$parent.Tag=[string]$sender.Tag;$parent.DialogResult=[Windows.Forms.DialogResult]::OK})
+   $form.Controls.Add($button)
+  }
+  $close=New-Object Windows.Forms.Button
+  $close.Text='Close';$close.SetBounds(482,514,128,48);$close.DialogResult='Cancel'
+  $form.Controls.Add($close);$form.CancelButton=$close;$form.ActiveControl=$close
+  if ($form.ShowDialog() -eq 'OK') {return [string]$form.Tag}
+  return 'close'
+ } finally {$form.Dispose()}
+}
 try {
  $installedControl=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor\desktop-control'
  if (Test-Path -LiteralPath (Join-Path $installedControl 'installed-update-pending.json')) {
   & (Join-Path $PSScriptRoot 'show-windows-installed-recovery-review.ps1')
   return
  }
- while (Show-ArsSetupPage 'Maintenance Center' (Get-ArsMaintenanceSummary) 'Maintenance tools') {
-  if ([Windows.Forms.MessageBox]::Show('Review interrupted installed software update?',$title,'YesNo','Question') -eq 'Yes') {
+ while ($true) {
+  # Recheck pending native update evidence before every normal action.
+  if (Test-Path -LiteralPath (Join-Path $installedControl 'installed-update-pending.json')) {
    & (Join-Path $PSScriptRoot 'show-windows-installed-recovery-review.ps1')
-   continue
-  }
-  if ([Windows.Forms.MessageBox]::Show('Open the prepared software update installer?',$title,'YesNo','Question') -eq 'Yes') {
-   & (Join-Path $PSScriptRoot 'show-windows-installed-update.ps1')
-   continue
+   break
   }
   $control=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor\desktop-control'
   if (@(Get-ChildItem -LiteralPath $control -Force -ErrorAction SilentlyContinue | Where-Object Name -eq 'repair-interrupted.json').Count) {
@@ -191,7 +225,18 @@ try {
    }
    break
   }
-  if ([Windows.Forms.MessageBox]::Show('Prepare a graceful POS shutdown for maintenance? Finish all billing first. PostgreSQL and business data will be retained.',$title,'YesNo','Question') -eq 'Yes') {
+  $action=Show-ArsMaintenanceMenu
+  if ($action -ceq 'close') {break}
+  if ($action -ceq 'update') {
+   & (Join-Path $PSScriptRoot 'show-windows-installed-update.ps1')
+   continue
+  }
+  if ($action -ceq 'recovery') {
+   & (Join-Path $PSScriptRoot 'show-windows-installed-recovery-review.ps1')
+   continue
+  }
+  if ($action -ceq 'shutdown') {
+   if ([Windows.Forms.MessageBox]::Show('Prepare a graceful POS shutdown for maintenance? Finish all billing first. PostgreSQL and business data will be retained.',$title,'YesNo','Question','Button2') -ne 'Yes') {continue}
    try {
     $binding=Get-ArsInstalledLifecycleBinding $root $control
     Stop-ArsInstalledLifecycle $binding
@@ -202,11 +247,11 @@ try {
    }
    break
   }
-  if ([Windows.Forms.MessageBox]::Show('Open the data-preserving Uninstall Wizard preview?',$title,'YesNo','Question') -eq 'Yes') {
+  if ($action -ceq 'uninstall') {
    Show-ArsUninstallPreview $root
    continue
   }
-  if ([Windows.Forms.MessageBox]::Show('Review completed repair readiness evidence?',$title,'YesNo','Question') -eq 'Yes') {
+  if ($action -ceq 'repair-review') {
    $picker=New-Object Windows.Forms.FolderBrowserDialog
    try {
     $picker.Description='Select completed managed repair preparation'
@@ -232,12 +277,8 @@ try {
    }
    continue
   }
-  $choice=[Windows.Forms.MessageBox]::Show('Prepare new repair files? Choose Yes. To review existing repair backup evidence, choose No.',$title,'YesNoCancel','Question')
-  if ($choice -eq 'Cancel') { continue }
-  if ($choice -eq 'No') {
-   $test=[Windows.Forms.MessageBox]::Show('Run isolated repair restoration rehearsal? Choose Yes. To review backup evidence first, choose No.',$title,'YesNoCancel','Question')
-   if ($test -eq 'Cancel') { continue }
-   if ($test -eq 'Yes') {
+  if ($action -cin @('repair-test','repair-backup')) {
+   if ($action -ceq 'repair-test') {
     $picker=New-Object Windows.Forms.FolderBrowserDialog
     try {
      $picker.Description='Select managed repair preparation folder'
@@ -272,6 +313,7 @@ try {
    }
    continue
   }
+  if ($action -cne 'repair-new') {continue}
   $picker=New-Object Windows.Forms.FolderBrowserDialog
   try {
    $picker.Description='Select extracted exact-version ARS installation package'

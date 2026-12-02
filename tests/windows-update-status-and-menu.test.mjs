@@ -1,0 +1,34 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,writeFile,readFile,rm,readdir} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {readWindowsUpdateStatus} from '../scripts/windows-update-status.mjs';
+test('native status reports unconfigured feed distinctly and does not create configuration or enable activation',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'ars-update-status-'));
+ try{
+  await writeFile(join(dir,'package.json'),'{"version":"1.0.0"}');
+  const check=async(state,project,platform,version)=>{assert.equal(state,dir);assert.equal(project,dir);assert.equal(platform,'windows');assert.equal(version,'1.0.0');return {state:'unconfigured',configurationIssue:'missing-feed',installationEnabled:true};};
+  assert.deepEqual(await readWindowsUpdateStatus({state:dir,project:dir,check}),{schema:1,type:'windows-update-status',installedVersion:'1.0.0',installationEnabled:false,state:'unconfigured',configurationIssue:'missing-feed'});
+  assert.deepEqual(await readdir(dir),['package.json']);
+  const read=async result=>readWindowsUpdateStatus({state:dir,project:dir,check:async()=>result});
+  assert.equal((await read({state:'available',version:'1.0.1'})).version,'1.0.1');
+  assert.equal((await read({state:'available',version:'1.0.0'})).state,'unavailable');
+  assert.equal((await read({state:'current'})).state,'current');
+  assert.equal((await readWindowsUpdateStatus({state:dir,project:dir,check:async()=>{throw Error('fixture');}})).state,'unavailable');
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('direct maintenance menu retains interruption review ahead of ordinary actions and explicit shutdown consent',async()=>{
+ const menu=await readFile(new URL('../scripts/windows-maintenance-center.ps1',import.meta.url),'utf8');
+ assert.match(menu,/function Show-ArsMaintenanceMenu/);
+ for(const id of ['update','recovery','shutdown','uninstall','repair-review','repair-new','repair-test','repair-backup'])assert.ok(menu.includes("id='"+id+"'"));
+ const flow=menu.slice(menu.indexOf('while ($true)'));
+ assert.ok(flow.indexOf('installed-update-pending.json')<flow.indexOf('$action=Show-ArsMaintenanceMenu'));
+ assert.ok(flow.indexOf('if ($interruption)')<flow.indexOf('$action=Show-ArsMaintenanceMenu'));
+ assert.match(flow,/if \(\$action -ceq 'shutdown'\) \{\s+if \(\[Windows.Forms.MessageBox\]::Show/);
+ assert.match(flow,/if \(\$action -cne 'repair-new'\) \{continue\}/);
+ const ui=await readFile(new URL('../scripts/show-windows-installed-update.ps1',import.meta.url),'utf8');
+ assert.ok(ui.indexOf('windows-update-status.mjs')<ui.indexOf('--capabilities'));
+ assert.match(ui,/if \(-not \$status.installationEnabled\)[\s\S]*?return/);
+ assert.match(ui,/No live installation was requested/);
+});
