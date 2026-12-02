@@ -31,20 +31,27 @@ const exists=p=>{try{fs.lstatSync(p);return true;}catch(e){if(e.code==='ENOENT')
 const blocked=['activation.json','handoff-pending.json','installed-update-pending.json','runtime-switch-intent.json','runtime-switch-journal.json','runtime-active.json','runtime-previous.json','runtime-failed-candidate.json','release-selection.json','runtime-activation-interrupted.json','runtime-migration-interrupted.json','switch-journal.json','instance.json'];
 const incidents=['.ars-writer-loss.json','.ars-writer-drain.json','.ars-writer-drain-request.json','.ars-writer-recovery-pending.json','.ars-writer-restart-pending.json','.ars-support-review.json','.ars-writer-cold-start.json'];
 const flags=['activationAllowed','startupAllowed','repairApplied','rollbackAllowed'];
-function inventory(loc,project,id){
+function inventory(loc,project,id,archived=false){
  if(loc.platform!=='win32'||!idOk(id)||!same(loc.control,path.join(loc.state,'desktop-control')))throw Error('Managed Windows repair required.');
  for(const dir of [loc.state,loc.control,project])plain(dir,true);
  const folder=path.join(loc.state,'repair-preparation-'+id);
  plain(folder,true);
  if(blocked.some(n=>exists(path.join(loc.control,n)))||fs.readdirSync(loc.control).some(n=>/^(runtime-switch-pending-|journal-history-|handoff-stage-|handoff-closure)/i.test(n))||incidents.some(n=>exists(path.join(project,n))))throw Error('Unrelated recovery evidence blocks repair startup.');
- const marker=snapshot(path.join(loc.control,'repair-interrupted.json')),m=parse(marker);
+ const markerSnapshot=name=>{
+  if(!archived)return snapshot(path.join(loc.control,name));
+  const retained=snapshot(path.join(folder,'restart-archived-'+name));
+  const live=path.join(loc.control,name);
+  if(exists(live)&&snapshot(live).digest!==retained.digest)throw Error('Live repair marker differs from restart archive.');
+  return retained;
+ };
+ const marker=markerSnapshot('repair-interrupted.json'),m=parse(marker);
  const plan=snapshot(path.join(folder,'activation-plan.json')),p=parse(plan);
  const rollback=snapshot(path.join(folder,'rollback-preparation.json')),r=parse(rollback);
  const stage=snapshot(path.join(folder,'native-staging-observation.json')),s=parse(stage);
  const binding=snapshot(path.join(loc.control,'database-binding.json')),b=parse(binding);
  const config=snapshot(path.join(project,'.env.local'));
  const pkg=snapshot(path.join(project,'package.json')),version=parse(pkg).version;
- const hold=snapshot(path.join(loc.control,'maintenance.json')),proof=snapshot(path.join(loc.control,'maintenance-shutdown.json'));
+ const hold=markerSnapshot('maintenance.json'),proof=markerSnapshot('maintenance-shutdown.json');
  const x=m.executionBinding;
  if(m.schema!==1||m.kind!=='windows-repair-interruption'||m.phase!=='pre-activation'||m.repairFolder!=='repair-preparation-'+id||flags.some(k=>m[k]!==false)||!same(x?.project,project)||!hex(x?.previousDigest)||!hex(x?.candidateDigest)||x.previousDigest===x.candidateDigest||m.rollbackReceiptDigest!==rollback.digest)throw Error('Repair hold binding mismatch.');
  if(p.schema!==1||p.kind!=='windows-repair-activation-plan'||p.observationOnly!==true||p.repairFolder!==m.repairFolder||!same(p.previousProject,project)||p.previousBuildDigest!==x.previousDigest||p.rollbackReceiptDigest?.toLowerCase()!==rollback.digest||[...flags,'fileSwitchAllowed','nativeHostRepairCertified','continuousExclusionVerified'].some(k=>p[k]!==false)||r.schema!==1||r.kind!=='windows-repair-rollback-preparation'||r.repairSpecificRollbackTested!==true||flags.some(k=>r[k]!==false))throw Error('Repair plan or rollback evidence mismatch.');
@@ -75,12 +82,12 @@ export async function recordRepairStartupAttempt(loc,{binding,target,serverDiges
  const retained=captureRepairStartupEvidence(loc,{id,role,revision,project,version:obs.version,serverDigest});
  await check();return retained.record;
 }
-export function captureRepairStartupEvidence(loc,{id,role,revision,project,version,serverDigest}){
- const obs=inventory(loc,project,id),file=attemptPath(obs.folder,role,revision),saved=snapshot(file),a=parse(saved);
+function captureEvidence(loc,{id,role,revision,project,version,serverDigest},archived){
+ const obs=inventory(loc,project,id,archived),file=attemptPath(obs.folder,role,revision),saved=snapshot(file),a=parse(saved);
  validate(a,obs,project,id,role,revision);
  if(a.version!==version||a.serverDigest!==serverDigest)throw Error('Repair executable identity mismatch.');
  const assertCurrent=()=>{
-  validate(a,inventory(loc,project,id),project,id,role,revision);
+  validate(a,inventory(loc,project,id,archived),project,id,role,revision);
   if(snapshot(file).digest!==saved.digest)throw Error('Repair startup authorization changed.');
   return true;
  };
@@ -91,3 +98,8 @@ export function captureRepairStartupEvidence(loc,{id,role,revision,project,versi
   assertCurrent();return true;
  }});
 }
+
+// Private startup never uses archived maintenance markers. The archived
+// view is only for validating a completed, stopped repair during closure.
+export function captureRepairStartupEvidence(loc,request){return captureEvidence(loc,request,false);}
+export function captureArchivedRepairEvidence(loc,request){return captureEvidence(loc,request,true);}

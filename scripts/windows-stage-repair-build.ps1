@@ -57,8 +57,8 @@ function Stage-ArsRepairBuild([string]$project,[string]$folder) {
   foreach ($pair in @(@{directory=$active;digest=$plan.previousBuildDigest},@{directory=$target;digest=$digest})) {
    Assert-ArsPlainPath $pair.directory
    if ((Get-ArsPreparedFingerprint $pair.directory).digest -cne $pair.digest) {throw 'Native repair build identity differs.'}
-   foreach ($name in @('server.cjs','index.html')) {
-    $file=Join-Path $pair.directory $name
+   foreach ($member in @('server.cjs','index.html')) {
+    $file=Join-Path $pair.directory $member
     Assert-ArsPlainPath $file
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {throw 'Native repair build incomplete.'}
    }
