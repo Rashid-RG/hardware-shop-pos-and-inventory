@@ -272,9 +272,11 @@ try {
      }
      continue
     }
-    if ([Windows.Forms.MessageBox]::Show('Prepare rollback evidence for the previous tested application? This does not apply a rollback.',$title,'YesNo','Question') -eq 'Yes') {
+    if ([Windows.Forms.MessageBox]::Show('Prepare rollback evidence and the protected activation plan for the previous tested application? This does not apply a repair or rollback.',$title,'YesNo','Question') -eq 'Yes') {
      $null=Prepare-ArsRepairRollback $root $folder
-     [void][Windows.Forms.MessageBox]::Show('Previous executable and existing rollback evidence matched. Isolated repair-specific backward compatibility evidence matched. Live activation remains locked.',$title,'OK','Information')
+     $null=Prepare-ArsRepairActivationPlan $root $folder
+     [void][Windows.Forms.MessageBox]::Show('Previous executable, isolated rollback evidence and protected activation plan verified. No live files have been switched. Live activation remains locked.',$title,'OK','Information')
+     continue
     }
     [void][Windows.Forms.MessageBox]::Show('Repair evidence, tested container image, native Node version and server syntax matched. Native dependency loading, Windows startup, writer exclusion and rollback are not certified. Activation remains locked.',$title,'OK','Information')
    } catch {
