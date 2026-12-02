@@ -37,7 +37,7 @@ test('existing installation setup offers recovery navigation but cannot enter fr
  assert.match(route,/Get-FileHash -LiteralPath \$recoveryEntry/);
  assert.match(route,/Open Recovery Center/);
  assert.match(route,/View recovery diagnostics/);
- assert.match(route,/return\s+\}\s+Assert-FreshFiles/);
+ assert.match(route,/return\s+\}\s+if \(\$registrationRecoveryBlocked\) \{throw 'Unresolved setup checkpoint blocks fresh installation\.'\}\s+Assert-FreshFiles/);
  assert.doesNotMatch(route,/Remove-Item|Copy-Item|Set-Content|Invoke-ArsSetupStage|Prepare-ArsRepair|Register DATABASE/);
  assert.match(setup,/Existing installation or recovery state detected\. Contact support/);
 });
@@ -48,4 +48,19 @@ test('exact-package repair preserves live files and cannot grant activation',()=
  assert.match(repair,/backupVerified=\$false;activationAllowed=\$false;startupAllowed=\$false;repairApplied=\$false/);
  assert.match(repair,/Unresolved maintenance evidence\. Repair preparation blocked/);
  assert.doesNotMatch(repair,/Remove-Item|docker compose|Start-Process/);
+});
+
+test('unverified registration checkpoints route to diagnostics and never permit fresh setup or execution',()=>{
+ const setup=read('setup-wizard.ps1');
+ const start=setup.indexOf('$registrationRecoveryBlocked=$false');
+ const end=setup.indexOf('$terms=Get-Content',start);
+ assert.ok(start>=0&&end>start);
+ const route=setup.slice(start,end);
+ assert.match(route,/try \{ \$recovery=Find-ArsRegistrationRecovery \$root \}\s+catch \{\s+\$registrationRecoveryBlocked=\$true/);
+ assert.match(route,/if \(-not \(Test-Path -LiteralPath \$existingState\)\) \{[\s\S]*?Show-ArsSetupPage 'Interrupted installation requires review'[\s\S]*?return/);
+ assert.match(route,/if \(-not \$registrationRecoveryBlocked -and \(Test-Path -LiteralPath \$maintenance -PathType Leaf\)\)/);
+ assert.match(route,/if \(\$registrationRecoveryBlocked\) \{throw 'Interrupted registration requires read-only review\.'\}/);
+ assert.match(route,/Only read-only review is available/);
+ assert.match(route,/if \(\$registrationRecoveryBlocked\) \{throw 'Unresolved setup checkpoint blocks fresh installation\.'\}\s+Assert-FreshFiles/);
+ assert.match(setup,/Recovery requires the same verified installer version/);
 });
