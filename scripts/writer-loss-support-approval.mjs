@@ -103,3 +103,25 @@ export function makeInterruptedReviewReceipt(request,approval,binding,verified){
  const signedApproval=Object.fromEntries(['schema','kind','requestId','requestDigest','decision','reviewReference','issuedAt','expiresAt','signature'].map(k=>[k,approval[k]]));
  return {schema:1,kind:'rs-nextward-interrupted-review-receipt',requestId:request.requestId,requestDigest:verified.requestDigest,incidentDigest:binding.incidentDigest,coldStartDigest:binding.coldStartDigest,attemptDigest:binding.attemptDigest,approvalDigest:hash(JSON.stringify([payload.toString('base64'),approval.signature])),approval:signedApproval,...continuationBlocked};
 }
+
+// A second, purpose-specific signature. The earlier selected-evidence review
+// is not an execution approval. Even this authorizes only a SELECT rehearsal.
+export function interruptedHydrationApprovalPayload(a){
+ if(a?.schema!==1||a.kind!=='rs-nextward-interrupted-hydration-approval'||!uuid(a.requestId)||!hex(a.requestDigest)||!hex(a.reviewReceiptDigest)||a.decision!=='approve-read-only-hydration-rehearsal'||typeof a.issuedAt!=='string'||typeof a.expiresAt!=='string'||!Number.isFinite(Date.parse(a.issuedAt))||!Number.isFinite(Date.parse(a.expiresAt)))throw Error('Invalid hydration rehearsal approval.');
+ return Buffer.from(JSON.stringify(['RS Nextward interrupted hydration rehearsal v1',a.schema,a.kind,a.requestId,a.requestDigest,a.reviewReceiptDigest,a.decision,a.issuedAt,a.expiresAt]),'utf8');
+}
+export function verifyInterruptedHydrationApproval(request,approval,binding,reviewReceiptDigest,publicKey,pin,now=Date.now()){
+ try{
+  const payload=interruptedHydrationApprovalPayload(approval);
+  if(!interruptedContinuationMatchesCurrent(request,binding)||approval.requestId!==request.requestId||approval.requestDigest!==interruptedContinuationRequestDigest(request)||!hex(reviewReceiptDigest)||approval.reviewReceiptDigest!==reviewReceiptDigest||!hex(pin)||typeof approval.signature!=='string'||approval.signature.length>1024||! /^[A-Za-z0-9+/]+={0,2}$/.test(approval.signature)||!Number.isFinite(now))throw Error('Hydration approval binding differs.');
+  const issue=Date.parse(approval.issuedAt),expiry=Date.parse(approval.expiresAt);
+  if(issue<Date.parse(request.createdAt)||issue>now||expiry<=now||expiry<=issue||expiry-issue>86400000)throw Error('Hydration approval expired.');
+  const key=createPublicKey(publicKey),signature=Buffer.from(approval.signature,'base64');
+  if(key.asymmetricKeyType!=='rsa'||key.asymmetricKeyDetails.modulusLength<3072||hash(key.export({type:'spki',format:'der'}))!==pin||signature.toString('base64')!==approval.signature||signature.length!==Math.ceil(key.asymmetricKeyDetails.modulusLength/8)||!verify('sha256',payload,{key,padding:constants.RSA_PKCS1_PSS_PADDING,saltLength:32},signature))throw Error('Untrusted hydration approval.');
+  return {state:'hydration-rehearsal-signature-matched',requestId:request.requestId,approvalDigest:hash(JSON.stringify([payload.toString('base64'),approval.signature])),...continuationBlocked};
+ }catch{return {state:'hydration-rehearsal-denied',...continuationBlocked};}
+}
+export function verifyConfiguredInterruptedHydration(request,approval,binding,reviewReceiptDigest){
+ if(!supportRecoveryPublicKey||!hex(supportRecoveryKeyFingerprint))return {state:'support-trust-not-provisioned',...continuationBlocked};
+ return verifyInterruptedHydrationApproval(request,approval,binding,reviewReceiptDigest,supportRecoveryPublicKey,supportRecoveryKeyFingerprint);
+}

@@ -21,6 +21,7 @@ import { inspectIncidentDrainRequest } from './scripts/writer-loss-drain-request
 import buildPackage from './package.json';
 import { installTransactionFence } from './backend/transactionFence';
 import { verifyTransactionFenceOwnership, runRecoverySchemaTransaction } from './backend/transactionFenceOwnership.mjs';
+import {normalizedHydrationQueries} from './scripts/normalized-hydration-queries.mjs';
 import {payrollAccountingOverview} from './backend/payrollAccountingOverview';
 import {reconcileSalaryPayable} from './backend/salaryPayableReconciliation';
 import {reconcileStatutoryControls} from './backend/statutoryControlReconciliation';
@@ -2501,24 +2502,24 @@ const loadStateFromNormalized = async (database:Pool|PoolClient=pool): Promise<D
     creditPaymentsRes,
     printLogsRes,
   ] = await Promise.all([
-    database.query('SELECT * FROM users ORDER BY email'),
-    database.query('SELECT * FROM products ORDER BY id'),
-    database.query('SELECT * FROM suppliers ORDER BY id'),
-    database.query('SELECT * FROM customers ORDER BY id'),
-    database.query('SELECT * FROM employees ORDER BY id'),
-    database.query('SELECT t.*, d.due_date::text AS credit_due_date FROM sales_transactions t LEFT JOIN ars_invoice_due_dates d ON d.shop_id=t.shop_id AND d.invoice_id=t.id ORDER BY t.date DESC'),
-    database.query('SELECT * FROM sales_transaction_items ORDER BY id DESC'),
-    database.query('SELECT * FROM purchase_orders ORDER BY date DESC'),
-    database.query('SELECT * FROM purchase_order_items ORDER BY id DESC'),
-    database.query('SELECT * FROM stock_logs ORDER BY date DESC'),
-    database.query('SELECT * FROM activity_logs ORDER BY date DESC'),
-    database.query(`SELECT * FROM store_settings WHERE id = 'default' LIMIT 1`),
-    database.query('SELECT * FROM manual_expenses ORDER BY date DESC'),
-    database.query('SELECT * FROM supplier_payments ORDER BY date DESC'),
-    database.query('SELECT * FROM quotations ORDER BY date DESC'),
-    database.query('SELECT * FROM cash_shifts ORDER BY opened_at DESC'),
-    database.query('SELECT * FROM customer_credit_payments ORDER BY date DESC'),
-    database.query('SELECT * FROM invoice_print_logs ORDER BY printed_at DESC'),
+    database.query(normalizedHydrationQueries[0]),
+    database.query(normalizedHydrationQueries[1]),
+    database.query(normalizedHydrationQueries[2]),
+    database.query(normalizedHydrationQueries[3]),
+    database.query(normalizedHydrationQueries[4]),
+    database.query(normalizedHydrationQueries[5]),
+    database.query(normalizedHydrationQueries[6]),
+    database.query(normalizedHydrationQueries[7]),
+    database.query(normalizedHydrationQueries[8]),
+    database.query(normalizedHydrationQueries[9]),
+    database.query(normalizedHydrationQueries[10]),
+    database.query(normalizedHydrationQueries[11]),
+    database.query(normalizedHydrationQueries[12]),
+    database.query(normalizedHydrationQueries[13]),
+    database.query(normalizedHydrationQueries[14]),
+    database.query(normalizedHydrationQueries[15]),
+    database.query(normalizedHydrationQueries[16]),
+    database.query(normalizedHydrationQueries[17]),
   ]);
 
   const hasAnyDomainData =

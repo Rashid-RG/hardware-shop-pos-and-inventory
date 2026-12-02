@@ -30,7 +30,8 @@ import {verifyBackup} from './verify-backup.mjs';
 import {restoreForFullComparison} from './writer-loss-full-compare.mjs';
 import {observeWindowsArchivedUploads} from './writer-loss-archive-uploads.mjs';
 import {classifyInterruptedContinuation,interruptedPlanDigest} from './interrupted-continuation-plan.mjs';
-import {makeSupportRequest,supportBackupInventoryDigest,makeInterruptedContinuationRequest,interruptedContinuationRequestDigest,verifyConfiguredInterruptedContinuation,makeInterruptedReviewReceipt} from './writer-loss-support-approval.mjs';
+import {rehearseNormalizedHydration} from './normalized-hydration-queries.mjs';
+import {makeSupportRequest,supportBackupInventoryDigest,makeInterruptedContinuationRequest,interruptedContinuationRequestDigest,verifyConfiguredInterruptedContinuation,makeInterruptedReviewReceipt,verifyConfiguredInterruptedHydration} from './writer-loss-support-approval.mjs';
 import {inspectWriterLoss} from './writer-loss-inspection.mjs';
 import {verifyIncidentBackup} from './writer-loss-backup.mjs';
 import {open} from 'node:fs/promises';
@@ -263,7 +264,7 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
     if(JSON.stringify(await observeSchemaTransactionReceipts(client,captured.schemaReceipts))!==JSON.stringify(schemaReceipts))throw Error('Schema transaction receipt observation changed.');
     const continuationPlan=classifyInterruptedContinuation(captured.progress,schemaReceipts);
     // No continuation request is made for changed, legacy or incomplete evidence.
-    let continuationRequest=null,continuationReview=null;
+    let continuationRequest=null,continuationReview=null,hydrationRehearsal=null;
     if(first.matches&&independent.liveRestoredTablesMatched&&selectedCatalogState==='matched'&&uploadsState==='matched'&&backupLiveUploadsMatched&&backupBaselineUploadsState==='matched'&&captured.progress?.journal===2&&schemaReceipts.state==='observed'&&schemaReceipts.totalStages===21&&continuationPlan.state!=='unresolved-stage-effects'){
      const binding={incidentDigest:r.incidentDigest,coldStartDigest:captured.coldStartDigest,attemptDigest:captured.attemptDigest,lastCheckpointDigest:captured.progress.lastDigest,recordedStages:captured.progress.recordedStages,journalVersion:captured.progress.journal,pendingStage:captured.progress.pendingStage,pendingIntentDigest:captured.progress.pendingIntentDigest,schemaReceiptDigest:schemaReceipts.receiptDigest,continuationPlanDigest:interruptedPlanDigest(continuationPlan),releaseDigest:r.releaseDigest,serverDigest:r.serverDigest,configurationDigest:r.configurationDigest,databaseBindingDigest:r.databaseBindingDigest,backupInventoryDigest:r.backupInventoryDigest,tableSetDigest:second.observedDigest,catalogDigest:secondCatalog.catalogDigest,sequenceDigest:secondCatalog.sequenceDigest,uploadsDigest:secondUploads.digest,database:r.database,selectedChecksMatched:true};
      await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
@@ -272,6 +273,32 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
       if(!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(approval?.requestId??''))throw Error('Invalid continuation request ID.');
       const file=join(captured.folder,'continuation-request-'+approval.requestId+'.json');
       const raw=await readSupportApprovalFile(file),request=JSON.parse(raw);
+      if(approval.kind==='rs-nextward-interrupted-hydration-approval'){
+       if(continuationPlan.state!=='all-transactions-committed-rehydrate-review'||schemaReceipts.committedStages!==21)throw Error('All initialization transactions must be committed.');
+       const receiptPath=join(captured.folder,'continuation-review-'+request.requestId+'.json');
+       const receiptRaw=await readSupportApprovalFile(receiptPath),receipt=JSON.parse(receiptRaw);
+       const reviewed=verifyConfiguredInterruptedContinuation(request,receipt.approval,binding);
+       if(reviewed.state!=='interrupted-review-signature-matched'||JSON.stringify(makeInterruptedReviewReceipt(request,receipt.approval,binding,reviewed))+'\n'!==receiptRaw)throw Error('Prior verified review receipt required.');
+       const receiptDigest=createHash('sha256').update(receiptRaw).digest('hex');
+       const assertRehearsal=async()=>{
+        await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
+        if(await readSupportApprovalFile(file)!==raw||await readSupportApprovalFile(receiptPath)!==receiptRaw||await readSupportApprovalFile(approvalPath)!==approvalRaw||verifyConfiguredInterruptedContinuation(request,receipt.approval,binding).state!=='interrupted-review-signature-matched')throw Error('Prior review evidence changed.');
+        const signed=verifyConfiguredInterruptedHydration(request,approval,binding,receiptDigest);
+        if(signed.state!=='hydration-rehearsal-signature-matched')throw Error('Separate hydration rehearsal approval required.');
+        return signed;
+       };
+       const signed=await assertRehearsal();
+       const firstHydration=await rehearseNormalizedHydration(client,assertRehearsal);
+       const secondHydration=await rehearseNormalizedHydration(client,assertRehearsal);
+       if(JSON.stringify(firstHydration)!==JSON.stringify(secondHydration)||JSON.stringify(await observeSchemaTransactionReceipts(client,captured.schemaReceipts))!==JSON.stringify(schemaReceipts))throw Error('Hydration rehearsal evidence changed.');
+       await assertRehearsal();
+       const record={schema:1,kind:'rs-nextward-interrupted-hydration-rehearsal',requestId:request.requestId,requestDigest:interruptedContinuationRequestDigest(request),attemptDigest:captured.attemptDigest,reviewReceiptDigest:receiptDigest,approvalDigest:signed.approvalDigest,...secondHydration};
+       const target=join(captured.folder,'hydration-rehearsal-'+signed.approvalDigest+'.json'),recordRaw=JSON.stringify(record)+'\n';
+       try{const fd=await open(target,'wx',0o600);try{await fd.writeFile(recordRaw);await fd.sync();}finally{await fd.close();}}catch(error){if(error.code!=='EEXIST')throw error;}
+       if(await readSupportApprovalFile(target)!==recordRaw)throw Error('Conflicting hydration rehearsal evidence.');
+       await assertRehearsal();
+       hydrationRehearsal={...record,receiptRetained:true,receiptDigest:createHash('sha256').update(recordRaw).digest('hex')};
+      }else{
       const verified=verifyConfiguredInterruptedContinuation(request,approval,binding);
       if(verified.state!=='interrupted-review-signature-matched'||await readSupportApprovalFile(file)!==raw||await readSupportApprovalFile(approvalPath)!==approvalRaw)throw Error('Independent continuation review unavailable.');
       await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
@@ -289,6 +316,7 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
       await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
       if(await readSupportApprovalFile(file)!==raw||await readSupportApprovalFile(approvalPath)!==approvalRaw||await readSupportApprovalFile(receiptPath)!==receiptRaw||verifyConfiguredInterruptedContinuation(request,approval,binding).state!=='interrupted-review-signature-matched')throw Error('Continuation review evidence changed.');
       continuationReview={...continuationReview,receiptRetained:true,receiptDigest:createHash('sha256').update(receiptRaw).digest('hex')};
+      }
      }else{
       const request=makeInterruptedContinuationRequest(binding);
       const file=join(captured.folder,'continuation-request-'+request.requestId+'.json');
@@ -299,8 +327,8 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
       continuationRequest={requestId:request.requestId,requestDigest:interruptedContinuationRequestDigest(request),file};
      }
     }
-    if(reviewing&&!continuationReview)throw Error('Fresh selected evidence does not match.');
-    return {continuationRequest,continuationReview,schemaReceipts,continuationPlan,state:first.matches?'interrupted-public-table-contents-match':'interrupted-public-table-contents-differ',incidentDigest:r.incidentDigest,reviewedTableCount:r.tableCount,observedTableCount:first.observedTableCount,tableContentsMatched:first.matches,selectedCatalogState,uploadsState,...independent,backupUploadArchiveChecked:true,backupLiveUploadsMatched,backupBaselineUploadsState,schemaAndSequencesVerified:false,automaticReplayAllowed:false,liveRestorePerformed:false,...blocked};
+    if(reviewing&&!continuationReview&&!hydrationRehearsal)throw Error('Fresh selected evidence does not match.');
+    return {continuationRequest,continuationReview,hydrationRehearsal,schemaReceipts,continuationPlan,state:first.matches?'interrupted-public-table-contents-match':'interrupted-public-table-contents-differ',incidentDigest:r.incidentDigest,reviewedTableCount:r.tableCount,observedTableCount:first.observedTableCount,tableContentsMatched:first.matches,selectedCatalogState,uploadsState,...independent,backupUploadArchiveChecked:true,backupLiveUploadsMatched,backupBaselineUploadsState,schemaAndSequencesVerified:false,automaticReplayAllowed:false,liveRestorePerformed:false,...blocked};
    });
   });
  });

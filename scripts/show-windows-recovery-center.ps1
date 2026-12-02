@@ -322,12 +322,18 @@ $continuationImport.Add_Click({
    if ($picker.ShowDialog($form) -ne [Windows.Forms.DialogResult]::OK) {return}
    $chosen=[IO.Path]::GetFullPath($picker.FileName)
   } finally {$picker.Dispose()}
-  if ([Windows.Forms.MessageBox]::Show('Verify the signed RS Nextward review against fresh protected database and backup observations? This saves review evidence only. It does not authorize billing, restart or restore.','Import interrupted recovery review','YesNo','Question') -ne 'Yes') {return}
+  if ([Windows.Forms.MessageBox]::Show('Verify the signed RS Nextward review against fresh protected database and backup observations? This saves review evidence, or performs a separately signed read-only hydration query rehearsal. It does not authorize billing, restart or restore.','Import interrupted recovery review','YesNo','Question') -ne 'Yes') {return}
   $payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(([ordered]@{approvalPath=$chosen}|ConvertTo-Json -Compress)))
   $status.Text='Verifying signed review and fresh protected comparison. Keep this window open.';$status.Refresh()
   $raw=@($payload | & $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'VERIFY INTERRUPTED CONTINUATION REVIEW' 2>$null)
   if ($LASTEXITCODE -ne 0) {throw 'Signed review unavailable.'}
   $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+  if ($null -ne $result.hydrationRehearsal) {
+   $h=$result.hydrationRehearsal
+   if ($result.incidentDigest -cne $closure.incidentDigest -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false -or $result.automaticReplayAllowed -ne $false -or $h.state -cne 'hydration-selects-verified' -or $h.queryCount -ne 18 -or $h.receiptRetained -ne $true -or $h.receiptDigest -cnotmatch '^[a-f0-9]{64}$' -or $h.applicationHydrated -ne $false -or $h.startupAllowed -ne $false -or $h.recoveryAllowed -ne $false -or $h.automaticReplayAllowed -ne $false) {throw 'Unexpected hydration rehearsal result.'}
+   $status.Text='All 18 business-data loading queries verified. Rehearsal receipt retained. No application was started or business data rewritten. Billing remains locked.'
+   return
+  }
   $verified=$result.continuationReview
   if ($result.incidentDigest -cne $closure.incidentDigest -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false -or $result.automaticReplayAllowed -ne $false -or $result.liveRestorePerformed -ne $false -or $null -eq $verified -or $verified.state -cne 'interrupted-review-signature-matched' -or $verified.receiptRetained -ne $true -or $verified.receiptDigest -cnotmatch '^[a-f0-9]{64}$' -or $verified.startupAllowed -ne $false -or $verified.recoveryAllowed -ne $false -or $verified.automaticReplayAllowed -ne $false -or $verified.fullSchemaVerified -ne $false) {throw 'Unexpected signed review result.'}
   $status.Text='Signed review verified and retained. Selected integrity checks match. Full schema and recovery continuation verification remain required. Billing is still locked.'+[Environment]::NewLine+'Review reference: '+$verified.requestId
