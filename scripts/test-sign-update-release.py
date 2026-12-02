@@ -214,6 +214,32 @@ class ReleaseSigningTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     feed.prepare(commit,"1.2.4",private,public,root/"wrong")
 
+    def test_pinned_windows_rclone_update_payload(self):
+        import hashlib
+        import zipfile
+        spec=importlib.util.spec_from_file_location("feed",Path(__file__).with_name("prepare-update-feed.py"))
+        feed=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(feed)
+        with tempfile.TemporaryDirectory() as tmp:
+            source=Path(tmp)/"publisher.zip"
+            with zipfile.ZipFile(source,"w") as archive:
+                archive.writestr("rclone-v1.2.3-windows-amd64/rclone.exe",b"MZfixture")
+                archive.writestr("rclone-v1.2.3-windows-amd64/README.txt",b"readme")
+            digest=hashlib.sha256(source.read_bytes()).hexdigest()
+            pin=f"$version='1.2.3'\n$expected='{digest}'\n".encode()
+            files=feed.windows_backup_payload(pin,source,b"license")
+            name="installer-runtime/rclone-windows-x64/rclone.exe"
+            self.assertEqual(files[name],b"MZfixture")
+            manifest=json.loads(files["PILOT-FILES.json"])
+            self.assertEqual(manifest[name]["sha256"],hashlib.sha256(files[name]).hexdigest())
+            with self.assertRaisesRegex(ValueError,"ZIP required"):
+                feed.windows_backup_payload(pin,None,b"license")
+            source.write_bytes(source.read_bytes()+b"tampered")
+            with self.assertRaisesRegex(ValueError,"checksum mismatch"):
+                feed.windows_backup_payload(pin,source,b"license")
+            for name in ("cloud-credentials/rclone.conf","config-password.dpapi","rclone.conf"):
+                self.assertFalse(feed.included(name))
+
     def test_retained_mint_publisher_source(self):
         from signed_release_source import verify_publisher_source
         with tempfile.TemporaryDirectory() as temporary:
