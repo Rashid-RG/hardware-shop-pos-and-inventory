@@ -21,6 +21,7 @@ test('ARS wholesale lifecycle: supplier PO, partial goods receipt, billing, repa
   const poId = 'ci-flow-po-' + suffix;
   const txId = 'ci-flow-sale-' + suffix;
   const date = new Date().toISOString();
+  const paymentDay = new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Colombo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(date));
   const readStock = async () => Number((await pool.query('SELECT quantity FROM products WHERE id=$1 AND shop_id=$2', [productId, shopId])).rows[0].quantity);
   const readDebt = async () => Number((await pool.query('SELECT credit_balance FROM customers WHERE id=$1 AND shop_id=$2', [customerId, shopId])).rows[0].credit_balance);
   try {
@@ -75,7 +76,7 @@ test('ARS wholesale lifecycle: supplier PO, partial goods receipt, billing, repa
     await assert.rejects(() => receipt('third-' + suffix, 1), /Order is not open for receiving/);
 
     const sale = {
-      id: txId, shopId, invoiceNumber: 'CI-FLOW-INV-' + suffix, date: new Date().toISOString(),
+      id: txId, shopId, invoiceNumber: 'CI-FLOW-INV-' + suffix, date,
       customerId, customerName: 'CI Registered Trade Shop', customerPhone: '0770000000',
       cashierName: 'CI Cashier', salesRepName: 'CI Representative',
       items: [{ productId, productName: 'ARS Trade Pipe',
@@ -97,7 +98,7 @@ test('ARS wholesale lifecycle: supplier PO, partial goods receipt, billing, repa
     const paymentId = 'ci-flow-payment-' + suffix;
     const payment = {
       id: paymentId, shopId, customerId, customerName: sale.customerName,
-      amount: 250, date: date.slice(0, 10), paymentMethod: 'Bank Transfer',
+      amount: 250, date: paymentDay, paymentMethod: 'Bank Transfer',
       note: 'CI customer settlement', createdBy: 'CI Manager',
     };
     await assert.rejects(() => addCustomerCreditPayment({ ...payment, id: 'ci-flow-wrong-' + suffix, shopId: wrongShop }), /Customer not found in this shop/);
