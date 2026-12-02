@@ -1,1 +1,1 @@
-{"product":"ARS Distributors","channel":"production","status":"awaiting-signed-release","platforms":["windows","linux-mint"]}
+{"channel": "production", "commit": "3a0f87e651e3b8837bbf0995b34e62e32906e423", "platforms": ["windows", "linux-mint"], "product": "ARS Distributors", "status": "published", "version": "1.0.1"}
