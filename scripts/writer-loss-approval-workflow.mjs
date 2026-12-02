@@ -11,6 +11,7 @@ import {inspectReconciliationEvidence} from './writer-loss-reconciliation-eviden
 import {inspectReviewDecision,recordReviewDecision} from './writer-loss-review-decision.mjs';
 import {verifyRecoveryCredentials,recordAuthenticatedReview,revalidateAuthenticatedReview} from './writer-loss-authenticated-review.mjs';
 import {observeAuthenticatedHandoff} from './writer-loss-authenticated-handoff.mjs';
+import {writerLossClosureEnabled,writerLossClosureBlocker} from './writer-loss-closure-policy.mjs';
 import {offlineRecoveryDiagnostics} from './writer-loss-offline-diagnostics.mjs';
 import {settledReview} from './writer-loss-review-workflow.mjs';
 const blocked={startupAllowed:false,recoveryAllowed:false,accountingVerified:false,independenceVerified:false,continuousExclusionVerified:false};
@@ -31,7 +32,9 @@ export async function inspectApproval(root,expected){
 }
 async function exists(path){try{await lstat(path);return true;}catch(e){if(e.code==='ENOENT')return false;throw e;}}
 export async function verifyAdminReview(root,expected,input,confirmation){
- if(confirmation!=='VERIFY ADMIN REVIEW'||!validApprovalInput(input)||!isAbsolute(root))throw Error('Explicit valid review required.');
+ const closing=confirmation==='CLOSE VERIFIED WRITER INCIDENT';
+ if((!closing&&confirmation!=='VERIFY ADMIN REVIEW')||!validApprovalInput(input)||!isAbsolute(root))throw Error('Explicit valid review required.');
+ if(closing&&!writerLossClosureEnabled)throw Error(writerLossClosureBlocker);
  root=resolve(root);
  const loc=installedStartupLocations(),toolProject=await realpath(fileURLToPath(new URL('../',import.meta.url)));
  if((loc.platform==='win32'?root.toLowerCase()!==loc.runtime.toLowerCase():root!==loc.runtime))throw Error('Installed runtime required.');
@@ -50,7 +53,11 @@ export async function verifyAdminReview(root,expected,input,confirmation){
  if(!await exists(join(root,'.ars-authenticated-review.json')))await recordAuthenticatedReview(root,expected,{decisionDigest:decision.decisionDigest,operator:input.operator,reviewer:input.reviewer},'RECORD AUTHENTICATED REVIEW');
  const auth=await revalidateAuthenticatedReview(root,expected,input.operator,input.reviewer);
  if(auth.state!=='credential-bound-review-matched')throw Error('Authenticated review unavailable.');
- const observation=await observeAuthenticatedHandoff(root,expected,input.operator,input.reviewer,'OBSERVE PROTECTED RECOVERY',native);
+ const observation=await observeAuthenticatedHandoff(root,expected,input.operator,input.reviewer,closing?'CLOSE VERIFIED WRITER INCIDENT':'OBSERVE PROTECTED RECOVERY',native);
+ if(closing){
+  if(observation.state!=='incident-closed-restart-pending'||observation.startupHoldRetained!==true||observation.archiveIntegrityObserved!==true||observation.reviewDigest!==auth.reviewDigest||observation.evidenceDigest!==input.evidenceDigest||observation.startupAllowed!==false||observation.recoveryAllowed!==false)throw Error('Closure not verified.');
+  return observation;
+ }
  if(observation.state!=='protected-review-observed'||observation.fullPublicTablesMatched!==true||observation.observationRetained!==true||observation.nativeMutexObserved!==true||observation.releaseVerified!==true||observation.closureBindingPrepared!==true||!Number.isSafeInteger(observation.tableCount)||observation.tableCount<1||observation.reviewDigest!==auth.reviewDigest||observation.evidenceDigest!==input.evidenceDigest||observation.startupAllowed!==false||observation.recoveryAllowed!==false)throw Error('Protected observation unavailable.');
  return {state:'protected-review-observed',distinctAccountsVerified:true,fullPublicTablesMatched:true,tableCount:observation.tableCount,observationRetained:true,nativeMutexObserved:true,releaseVerified:true,closureBindingPrepared:true,locksReleasedOnExit:true,...blocked};
  });
@@ -67,7 +74,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
   if(process.argv.length!==7)throw Error('Expected review arguments.');
   const [root,database,systemIdentifier,databaseOid,action]=process.argv.slice(2),expected={database,systemIdentifier,databaseOid};
   if(action==='INSPECT REVIEW APPROVAL')console.log(JSON.stringify(await inspectApproval(root,expected)));
-  else if(action==='VERIFY ADMIN REVIEW')console.log(JSON.stringify(await verifyAdminReview(root,expected,await readInput(),action)));
+  else if(['VERIFY ADMIN REVIEW','CLOSE VERIFIED WRITER INCIDENT'].includes(action))console.log(JSON.stringify(await verifyAdminReview(root,expected,await readInput(),action)));
   else throw Error('Invalid action.');
  }catch{console.error('Administrator review unavailable. No live recovery or startup authorized.');process.exitCode=1;}
 }

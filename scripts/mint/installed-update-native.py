@@ -114,8 +114,32 @@ def assert_incident_stopped(sha,pid):
         raise ValueError("Installed recovery startup guard upgrade required.")
     root=STATE/"runtime"
     marker=root/".ars-writer-loss.json"
+    drain_path=root/".ars-writer-drain.json"
+    if not os.path.lexists(marker) or not os.path.lexists(drain_path):
+        hold=read_record(root/".ars-writer-recovery-pending.json")
+        if hold.get("kind")!="writer-loss-closure-pending" or hold.get("incidentDigest")!=sha or hold.get("startupAllowed") is not False or hold.get("recoveryAllowed") is not False:
+            raise ValueError("Bound closure hold required.")
+        folder=root/"writer-loss-closed"/sha
+        if folder.resolve(strict=True)!=folder:
+            raise ValueError("Invalid closure archive.")
+        decision=read_record(folder/"closure-decision.json")
+        if decision.get("kind")!="writer-loss-closure-decision" or decision.get("binding",{}).get("incidentDigest")!=sha or decision.get("operationalReady") is not False:
+            raise ValueError("Bound closure decision required.")
+        for name in (".ars-writer-loss.json",".ars-writer-drain.json"):
+            copy=folder/name
+            read_record(copy)
+            wanted=decision.get("files",{}).get(name,"")
+            if not re.fullmatch(r"[a-f0-9]{64}",wanted) or hashlib.sha256(copy.read_bytes()).hexdigest()!=wanted:
+                raise ValueError("Archived process evidence differs.")
+            live=root/name
+            if os.path.lexists(live):
+                read_record(live)
+                if hashlib.sha256(live.read_bytes()).hexdigest()!=wanted:
+                    raise ValueError("Live process evidence differs.")
+        marker=folder/".ars-writer-loss.json"
+        drain_path=folder/".ars-writer-drain.json"
     incident=read_record(marker)
-    drain=read_record(root/".ars-writer-drain.json")
+    drain=read_record(drain_path)
     if hashlib.sha256(marker.read_bytes()).hexdigest()!=sha or incident.get("schema")!=1 or incident.get("reconciliationRequired") is not True or incident.get("pid")!=int(pid) or drain.get("kind")!="incident-session-drained" or drain.get("incidentDigest")!=sha or drain.get("pid")!=int(pid) or drain.get("poolDrained") is not True or drain.get("writerSessionClosed") is not True or drain.get("startupAllowed") is not False or drain.get("recoveryAllowed") is not False:
         raise ValueError("Incident and drain evidence mismatch.")
     fields="MainPID,ActiveState,SubState,ExecMainCode,ExecMainStatus,RestartPreventExitStatus,ControlPID"

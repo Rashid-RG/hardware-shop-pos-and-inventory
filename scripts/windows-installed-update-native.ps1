@@ -41,8 +41,26 @@ function Assert-NativeIncidentStopped($request) {
   . (Join-Path $PSScriptRoot 'windows-fresh-permanent-runtime.ps1')
   $runtime=Get-ArsRegisteredPermanentRuntime $toolProject $state
   $marker=Join-Path $runtime '.ars-writer-loss.json'
+  $drainPath=Join-Path $runtime '.ars-writer-drain.json'
+  if (-not (Test-Path -LiteralPath $marker) -or -not (Test-Path -LiteralPath $drainPath)) {
+    $hold=Read-NativeRecord (Join-Path $runtime '.ars-writer-recovery-pending.json')
+    if ($hold.kind -cne 'writer-loss-closure-pending' -or $hold.incidentDigest -cne $request.incidentDigest -or $hold.startupAllowed -ne $false -or $hold.recoveryAllowed -ne $false) {throw 'Bound closure hold required.'}
+    $folder=Join-Path (Join-Path $runtime 'writer-loss-closed') $request.incidentDigest
+    $decision=Read-NativeRecord (Join-Path $folder 'closure-decision.json')
+    if ($decision.kind -cne 'writer-loss-closure-decision' -or $decision.binding.incidentDigest -cne $request.incidentDigest -or $decision.operationalReady -ne $false) {throw 'Bound closure decision required.'}
+    foreach ($name in @('.ars-writer-loss.json','.ars-writer-drain.json')) {
+      $copy=Join-Path $folder $name
+      $null=Read-NativeRecord $copy
+      $wanted=$decision.files.$name
+      if ($wanted -cnotmatch '^[a-f0-9]{64}$' -or (Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash.ToLowerInvariant() -cne $wanted) {throw 'Archived process evidence differs.'}
+      $live=Join-Path $runtime $name
+      if ((Test-Path -LiteralPath $live) -and (Get-FileHash -LiteralPath $live -Algorithm SHA256).Hash.ToLowerInvariant() -cne $wanted) {throw 'Live process evidence differs.'}
+    }
+    $marker=Join-Path $folder '.ars-writer-loss.json'
+    $drainPath=Join-Path $folder '.ars-writer-drain.json'
+  }
   $incident=Read-NativeRecord $marker
-  $drain=Read-NativeRecord (Join-Path $runtime '.ars-writer-drain.json')
+  $drain=Read-NativeRecord $drainPath
   $instance=Read-NativeRecord (Join-Path $control 'instance.json')
   if ((Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash.ToLowerInvariant() -cne $request.incidentDigest -or $incident.schema -ne 1 -or $incident.reconciliationRequired -ne $true -or $incident.pid -ne $request.pid -or $drain.kind -cne 'incident-session-drained' -or $drain.incidentDigest -cne $request.incidentDigest -or $drain.pid -ne $request.pid -or $drain.poolDrained -ne $true -or $drain.writerSessionClosed -ne $true -or $drain.startupAllowed -ne $false -or $drain.recoveryAllowed -ne $false -or $instance.schema -ne 1 -or $instance.project -ine $toolProject -or $instance.pid -ne $request.pid) {throw 'Incident and managed process evidence mismatch.'}
   # Do not infer a normal shutdown, delete the instance record or kill a reused PID.

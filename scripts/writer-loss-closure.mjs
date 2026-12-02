@@ -45,14 +45,16 @@ function drainMatches(r,incident,sha){
 async function closeEvidence(root,binding,scope,checks,{retainStartupHold=true}={}){
  if(!closureBindingValid(binding)||!path.isAbsolute(root)||!scope?.signal||typeof scope.assertActive!=='function'||typeof checks!=='function')throw Error('Bound protected closure required.');
  root=path.resolve(root);plain(root,true);
- const check=async()=>{scope.signal.throwIfAborted();if(await scope.assertActive()!==true||await checks(binding,scope)!==true)throw Error('Recovery protection unavailable.');scope.signal.throwIfAborted();};
- await check();
+ const check=async(phase)=>{scope.signal.throwIfAborted();if(await scope.assertActive()!==true||await checks(binding,scope,phase)!==true)throw Error('Recovery protection unavailable.');scope.signal.throwIfAborted();};
+ await check('before-archive');
  const hold=path.join(root,holdName);
  if(exists(hold))throw Error('Interrupted closure requires independent review.');
  const inventory=Object.fromEntries([...required,...optional.filter(n=>exists(path.join(root,n)))].map(n=>[n,read(path.join(root,n))]));
  const incident=inventory[required[0]];
  if(incident.digest!==binding.incidentDigest||incident.record?.schema!==1||incident.record.reconciliationRequired!==true||!drainMatches(inventory[required[1]].record,incident.record,incident.digest)||inventory['.ars-authenticated-review.json'].digest!==binding.reviewDigest||inventory['.ars-reconciliation-evidence.json'].digest!==binding.reconciliationDigest)throw Error('Incident closure binding mismatch.');
  const names=Object.keys(inventory);
+ // Keep the original incident marker until last; the durable hold is retained throughout.
+ const removalOrder=names.filter(n=>n!==required[0]).concat(required[0]);
  const original=()=>{for(const n of names)if(!read(path.join(root,n)).raw.equals(inventory[n].raw))throw Error('Incident evidence changed.');};
  original();
  const base=path.join(root,'writer-loss-closed');
@@ -64,9 +66,9 @@ async function closeEvidence(root,binding,scope,checks,{retainStartupHold=true}=
  retain(hold,holdRaw);
  fs.mkdirSync(folder,{mode:0o700});syncDir(base);plain(folder,true);
  const verifyHold=()=>{if(!read(hold).raw.equals(holdRaw))throw Error('Closure hold changed.');};
- for(const n of names){await check();verifyHold();original();retain(path.join(folder,n),inventory[n].raw);}
+ for(const n of names){await check('copying');verifyHold();original();retain(path.join(folder,n),inventory[n].raw);}
  const archived=()=>{for(const n of names)if(!read(path.join(folder,n)).raw.equals(inventory[n].raw))throw Error('Archived incident evidence changed.');};
- archived();original();await check();verifyHold();
+ archived();original();await check('before-removal');verifyHold();
  const record={schema:1,kind:'writer-loss-closure-decision',binding:{...binding},files:Object.fromEntries(names.map(n=>[n,inventory[n].digest])),retainedAt:new Date().toISOString(),liveRestorePerformed:false,operationalReady:false};
  const decision=path.join(folder,'closure-decision.json');
  const decisionRaw=Buffer.from(JSON.stringify(record)+'\n');
@@ -75,12 +77,12 @@ async function closeEvidence(root,binding,scope,checks,{retainStartupHold=true}=
  // independent hold blocks startup even if the original incident is absent.
  // The adapter's post-archive checks must use the retained originals rather
  // than require the live files after they are moved.
- for(const n of names){
-  await check();verifyHold();archived();
+ for(const n of removalOrder){
+  await check('removing');verifyHold();archived();
   if(!read(decision).raw.equals(decisionRaw)||!read(path.join(root,n)).raw.equals(inventory[n].raw))throw Error('Closure evidence changed.');
   fs.unlinkSync(path.join(root,n));syncDir(root);
  }
- await check();verifyHold();archived();
+ await check('after-removal');verifyHold();archived();
  if(names.some(n=>exists(path.join(root,n)))||!read(decision).raw.equals(decisionRaw))throw Error('Closure incomplete.');
  // No async gap between final hold comparison and removal. Ordinary startup
  // must still acquire the database handoff gate held by the native caller.
