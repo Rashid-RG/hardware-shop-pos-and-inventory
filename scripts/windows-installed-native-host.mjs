@@ -119,6 +119,13 @@ export function createWindowsNativeHost({loc,toolProject}={}){
    if(typeof folder!=='string'||!/^repair-preparation-[a-f0-9]{32}$/.test(folder))throw Error('Managed repair folder required.');
    return call('repair-plan-review',{folder},300000);
   },
+  async verifyRepairBuilds(folder,{recover}={}){
+   if(typeof folder!=='string'||!/^repair-preparation-[a-f0-9]{32}$/.test(folder)||recover!==false)throw Error('Fresh staged repair review required.');
+   const result=await call('repair-staged-review',{folder,recover},300000);
+   if(result.plan?.repairFolder!==folder||result.plan.kind!=='windows-repair-activation-plan'||result.plan.observationOnly!==true||!hex(result.candidateDigest)||result.nativeStartupVerified!==false||result.activationAllowed!==false||
+      ['fileSwitchAllowed','startupAllowed','activationAllowed','repairApplied','rollbackAllowed','continuousExclusionVerified','nativeHostRepairCertified'].some(k=>result.plan[k]!==false))throw Error('Invalid staged repair review result.');
+   return Object.freeze({plan:result.plan,candidateDigest:result.candidateDigest});
+  },
   async reviewNativeRelease(project,version,role){return reviewRelease(project,version,role);},
   async prepareCompatibilityImages(previous,candidate,prepare){
    if(typeof prepare!=='boolean'||![previous,candidate].every(r=>hex(r?.digest)&&hex(r.serverDigest)&&versionOk(r.version)&&isAbsolute(r.project)))throw Error('Bound compatibility image request required.');
