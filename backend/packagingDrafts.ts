@@ -4,7 +4,7 @@ import { previewLegacyPackaging } from '../src/utils/legacyPackagingConversion';
 import { legacyTierIssues, validateSharedStock, type SharedStockUnits } from '../src/utils/unitConversion';
 
 // Draft only: never changes inventory mode or enables selling-unit transactions.
-export async function initPackagingDrafts(pool: Pool) {
+export async function initPackagingDrafts(pool: Pool|PoolClient) {
   await pool.query(`CREATE TABLE IF NOT EXISTS ars_packaging_drafts (
     shop_id TEXT NOT NULL,
     product_id TEXT NOT NULL REFERENCES products(id),

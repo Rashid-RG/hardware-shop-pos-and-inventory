@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 
 // An allocation is an approved accounting entry, NOT a bank transfer or a
 // calculation of distributable profits from unverified inventory valuations.
-export const initArsProfitLedger = async (pool:Pool)=>{
+export const initArsProfitLedger = async (pool:Pool|PoolClient)=>{
   await pool.query(`
     CREATE TABLE IF NOT EXISTS ars_partner_profit_allocations(
       id TEXT PRIMARY KEY,

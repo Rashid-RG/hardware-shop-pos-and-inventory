@@ -8,7 +8,7 @@ import { baseQuantity } from '../src/utils/unitConversion';
 import type { ProductVariant } from '../src/types';
 
 // Additive schema; does not rewrite legacy business tables.
-export const initPartialReceivingTables = async (pool: Pool) => {
+export const initPartialReceivingTables = async (pool: Pool|PoolClient) => {
   await initLandedCostTables(pool);
   await pool.query(`
     CREATE TABLE IF NOT EXISTS ars_receipt_batches (

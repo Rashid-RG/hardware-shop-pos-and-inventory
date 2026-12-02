@@ -20,7 +20,7 @@ import { drainIncidentSession, INCIDENT_DRAIN_EXIT } from './scripts/writer-loss
 import { inspectIncidentDrainRequest } from './scripts/writer-loss-drain-request.mjs';
 import buildPackage from './package.json';
 import { installTransactionFence } from './backend/transactionFence';
-import { verifyTransactionFenceOwnership } from './backend/transactionFenceOwnership.mjs';
+import { verifyTransactionFenceOwnership, runRecoverySchemaTransaction } from './backend/transactionFenceOwnership.mjs';
 import {payrollAccountingOverview} from './backend/payrollAccountingOverview';
 import {reconcileSalaryPayable} from './backend/salaryPayableReconciliation';
 import {reconcileStatutoryControls} from './backend/statutoryControlReconciliation';
@@ -1755,8 +1755,8 @@ const getActiveShopContext = (state: DBState, req?: express.Request) => {
   };
 };
 
-const initPostgres = async () => {
-  await pool.query(`
+const initPostgres = async (database:Pool|PoolClient=pool) => {
+  await database.query(`
     CREATE TABLE IF NOT EXISTS app_state (
       id TEXT PRIMARY KEY,
       state JSONB NOT NULL,
@@ -1764,7 +1764,7 @@ const initPostgres = async () => {
     );
   `);
 
-  await pool.query(`
+  await database.query(`
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
       email TEXT UNIQUE NOT NULL,
@@ -1981,7 +1981,7 @@ const initPostgres = async () => {
     );
   `);
 
-  await pool.query(`
+  await database.query(`
     ALTER TABLE products ADD COLUMN IF NOT EXISTS shop_id TEXT;
     ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS shop_id TEXT;
     ALTER TABLE customers ADD COLUMN IF NOT EXISTS shop_id TEXT;
@@ -2028,7 +2028,7 @@ const initPostgres = async () => {
   `);
 
   // New feature tables
-  await pool.query(`
+  await database.query(`
     CREATE TABLE IF NOT EXISTS supplier_payments (
       id TEXT PRIMARY KEY,
       shop_id TEXT,
@@ -2111,7 +2111,7 @@ const initPostgres = async () => {
 
   // New independent ARS wholesale tables. Never truncate, rewrite, or cascade
   // existing POS business data when creating import or partner records.
-  await pool.query(`
+  await database.query(`
     CREATE TABLE IF NOT EXISTS ars_import_shipments (
       id TEXT PRIMARY KEY,
       shop_id TEXT NOT NULL,
@@ -2169,7 +2169,7 @@ const initPostgres = async () => {
     CREATE INDEX IF NOT EXISTS ars_partner_capital_shop_idx ON ars_partner_capital_entries(shop_id,entry_date DESC);
   `);
 
-  await pool.query(`
+  await database.query(`
     UPDATE products SET shop_id = 'shop-main' WHERE shop_id IS NULL OR shop_id = '';
     ALTER TABLE products DROP CONSTRAINT IF EXISTS products_sku_key;
     DROP INDEX IF EXISTS products_sku_key;
@@ -9153,7 +9153,7 @@ async function startServer() {
   // Recovery initialization may already have committed a previous stage.
   // Stop at the next boundary if protection changes; never replay the attempt.
   let recoveryInitializationBoundary=0;
-  const assertRecoveryInitializationProtected=async()=>{
+  const assertRecoveryInitializationProtected=async(recordBoundary=true)=>{
     if(!recoveryColdStart)return;
     const lease=singleWriterLease;
     if(!lease||!startupGateHeld||shutdownRequested||!databaseWriteHealthy||interruptedWriteRequiresReview)throw Error('Recovery initialization protection unavailable.');
@@ -9168,53 +9168,58 @@ async function startServer() {
       throw Error('Recovery initialization ownership not verified.');
     }
     recoveryColdStart.assertCurrent();
+    if(!recordBoundary)return;
     if(recoveryInitializationBoundary>0)recoveryColdStart.recordStage(recoveryInitializationBoundary);
     recoveryInitializationBoundary++;
     if(recoveryInitializationBoundary<=21)recoveryColdStart.recordStageIntent(recoveryInitializationBoundary);
     recoveryColdStart.assertCurrent();
   };
+  const runRecoverySchemaStage=async(work:(database:Pool|PoolClient)=>Promise<unknown>)=>{
+    if(!recoveryColdStart){await work(pool);return;}
+    await runRecoverySchemaTransaction(pool,()=>assertRecoveryInitializationProtected(false),work);
+  };
   await assertRecoveryInitializationProtected();
-  await initPostgres();
+  await runRecoverySchemaStage(database=>initPostgres(database));
   await assertRecoveryInitializationProtected();
-  await pool.query(`CREATE TABLE IF NOT EXISTS ars_invoice_counter (
+  await runRecoverySchemaStage(database=>database.query(`CREATE TABLE IF NOT EXISTS ars_invoice_counter (
     id TEXT PRIMARY KEY, last_number BIGINT NOT NULL CHECK (last_number >= 10009)
-  )`);
+  )`));
   await assertRecoveryInitializationProtected();
-  await initPartialReceivingTables(pool);
+  await runRecoverySchemaStage(database=>initPartialReceivingTables(database));
   await assertRecoveryInitializationProtected();
-  await initLandedCostTables(pool);
+  await runRecoverySchemaStage(database=>initLandedCostTables(database));
   await assertRecoveryInitializationProtected();
-  await initPackagingDrafts(pool);
+  await runRecoverySchemaStage(database=>initPackagingDrafts(database));
   await assertRecoveryInitializationProtected();
-  await initFinancialAccounts(pool);
+  await runRecoverySchemaStage(database=>initFinancialAccounts(database));
   await assertRecoveryInitializationProtected();
-  await initReceivableAging(pool);
+  await runRecoverySchemaStage(database=>initReceivableAging(database));
   await assertRecoveryInitializationProtected();
-  await initHistoricalReceivables(pool);
+  await runRecoverySchemaStage(database=>initHistoricalReceivables(database));
   await assertRecoveryInitializationProtected();
-  await initHistoricalPayables(pool);
+  await runRecoverySchemaStage(database=>initHistoricalPayables(database));
   await assertRecoveryInitializationProtected();
-  await initPayableAging(pool);
+  await runRecoverySchemaStage(database=>initPayableAging(database));
   await assertRecoveryInitializationProtected();
-  await initCollectionAssignments(pool);
+  await runRecoverySchemaStage(database=>initCollectionAssignments(database));
   await assertRecoveryInitializationProtected();
-  await initFifoCollections(pool);
+  await runRecoverySchemaStage(database=>initFifoCollections(database));
   await assertRecoveryInitializationProtected();
-  await initOutstandingReports(pool);
+  await runRecoverySchemaStage(database=>initOutstandingReports(database));
   await assertRecoveryInitializationProtected();
-  await initWhatsAppReminders(pool);
+  await runRecoverySchemaStage(database=>initWhatsAppReminders(database));
   await assertRecoveryInitializationProtected();
-  await pool.query("CREATE TABLE IF NOT EXISTS ars_installed_cloud_schedule(id TEXT PRIMARY KEY CHECK(id='local'),enabled BOOLEAN NOT NULL DEFAULT FALSE,changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
+  await runRecoverySchemaStage(database=>database.query("CREATE TABLE IF NOT EXISTS ars_installed_cloud_schedule(id TEXT PRIMARY KEY CHECK(id='local'),enabled BOOLEAN NOT NULL DEFAULT FALSE,changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW())"));
   await assertRecoveryInitializationProtected();
-  await initPositionRegisters(pool);
+  await runRecoverySchemaStage(database=>initPositionRegisters(database));
   await assertRecoveryInitializationProtected();
-  await initGeneralLedger(pool);
+  await runRecoverySchemaStage(database=>initGeneralLedger(database));
   await assertRecoveryInitializationProtected();
-  await initCustomerAdvances(pool);
+  await runRecoverySchemaStage(database=>initCustomerAdvances(database));
   await assertRecoveryInitializationProtected();
-  await initSharedStockSchema(pool);
+  await runRecoverySchemaStage(database=>initSharedStockSchema(database));
   await assertRecoveryInitializationProtected();
-  await initArsProfitLedger(pool);
+  await runRecoverySchemaStage(database=>initArsProfitLedger(database));
   await assertRecoveryInitializationProtected();
   await loadDb();
   await assertRecoveryInitializationProtected();

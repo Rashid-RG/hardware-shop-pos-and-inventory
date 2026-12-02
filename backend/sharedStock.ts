@@ -3,7 +3,7 @@ import { baseQuantity, deductSharedStock, restoreSharedStock, type SharedStockUn
 import { parsePackagingDraft } from './packagingDrafts';
 
 // Additive schema. NULL keeps all historical invoice lines in their original stock mode.
-export async function initSharedStockSchema(pool: Pool) {
+export async function initSharedStockSchema(pool: Pool|PoolClient) {
   await pool.query(`
     ALTER TABLE products ADD COLUMN IF NOT EXISTS shared_stock_units JSONB;
     ALTER TABLE sales_transaction_items ADD COLUMN IF NOT EXISTS selling_unit_id TEXT;

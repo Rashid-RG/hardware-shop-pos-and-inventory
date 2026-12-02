@@ -72,7 +72,7 @@ test('business release uses strict acknowledgement and refuses invalid or changi
 
 test('every recovery initialization stage has a protection boundary before the next stage',()=>{
  const s=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
- const block=s.slice(s.indexOf('  const assertRecoveryInitializationProtected=async()=>'),s.indexOf('  if (!IS_PRODUCTION)',s.indexOf('  const assertRecoveryInitializationProtected=async()=>')));
+ const block=s.slice(s.indexOf('  const assertRecoveryInitializationProtected=async(recordBoundary=true)=>'),s.indexOf('  if (!IS_PRODUCTION)',s.indexOf('  const assertRecoveryInitializationProtected=async(recordBoundary=true)=>')));
  assert.match(block,/recoveryColdStart\.assertCurrent\(\)/);
  assert.match(block,/await assertWriterBeforeCommit\(\)/);
  assert.match(block,/objid IN \(1,2\)/);
@@ -83,7 +83,7 @@ test('every recovery initialization stage has a protection boundary before the n
  assert.equal(steps.length,23);
  assert.equal(steps[0],'');
  assert.equal(steps.at(-1).trim(),'');
- for(const step of steps.slice(1,-1))assert.match(step.trim(),/^await (?:init\w+\(|pool\.query\(|loadDb\()/);
+ for(const step of steps.slice(1,-1))assert.match(step.trim(),/^await (?:runRecoverySchemaStage\(|loadDb\()/);
  assert.match(sequence,/await loadDb\(\);\s*await assertRecoveryInitializationProtected\(\);/);
 });
 
@@ -259,9 +259,22 @@ test('write-ahead journal distinguishes a possibly started stage and binds its c
 });
 test('every stage is preceded by a durable intent after the prior completion',()=>{
  const s=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
- const start=s.indexOf('const assertRecoveryInitializationProtected=async()=>'),end=s.indexOf('await initPostgres()',start);
+ const start=s.indexOf('const assertRecoveryInitializationProtected=async(recordBoundary=true)=>'),end=s.indexOf('await runRecoverySchemaStage(database=>initPostgres(database))',start);
  const block=s.slice(start,end);
  assert.ok(block.indexOf('recordStage(recoveryInitializationBoundary)')<block.indexOf('recordStageIntent(recoveryInitializationBoundary)'));
  assert.match(block,/recoveryInitializationBoundary<=21/);
  assert.match(block,/recordStageIntent\(recoveryInitializationBoundary\);\s*recoveryColdStart.assertCurrent\(\)/);
+});
+
+test('recovery schema stages retain all boundaries and use the admitted client without changing ordinary startup',()=>{
+ const source=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const begin=source.indexOf('const runRecoverySchemaStage=async'),end=source.indexOf('await loadDb();',begin);
+ const block=source.slice(begin,end);
+ assert.equal((block.match(/await runRecoverySchemaStage\(/g)||[]).length,20);
+ assert.match(block,/if\(!recoveryColdStart\)\{await work\(pool\);return;\}/);
+ assert.match(block,/runRecoverySchemaTransaction\(pool,\(\)=>assertRecoveryInitializationProtected\(false\),work\)/);
+ assert.match(block,/ars_invoice_counter/);
+ const initializer=source.slice(source.indexOf('const initPostgres ='),source.indexOf('\n};',source.indexOf('const initPostgres =')));
+ assert.equal((initializer.match(/database\.query\(/g)||[]).length,6);
+ assert.doesNotMatch(initializer,/pool\.query\(/);
 });
