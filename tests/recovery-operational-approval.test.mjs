@@ -35,5 +35,5 @@ test('operational review is bound to exact native process and evidence, and neve
  assert.equal(check(observation,{...approval,decision:'approve-operational-release-review'}).state,'operational-review-denied');
  assert.equal(check(observation,approval,'b'.repeat(64)).state,'operational-review-denied');
  assert.equal(check(observation,approval,h,now+60001).state,'operational-review-denied');
- assert.equal(verifyConfiguredOperationalApproval(request,approval,observation,h).state,'support-trust-not-provisioned');
+ assert.equal(verifyConfiguredOperationalApproval(request,approval,observation,h).state,"operational-review-denied");
 });
