@@ -53,3 +53,16 @@ test('protected repair retains the startup block when protection is lost after p
  assert.equal(retained.phase,'pre-activation');
  for(const flag of ['startupAllowed','activationAllowed','repairApplied','rollbackAllowed'])assert.equal(retained[flag],false);
 });
+
+test('execution marker binds the staged and previous builds to the protected database',async t=>{
+ const {state,plan,marker}=await fixture(t);
+ const previousDigest='b'.repeat(64);
+ plan.previousProject=state;
+ plan.previousBuildDigest=previousDigest;
+ const scope={signal:new AbortController().signal,owner:{database:'hardware_pos_ars',databaseOid:'42'},assertActive:async()=>true};
+ const execution={project:state,previousDigest,candidateDigest:'c'.repeat(64),database:'hardware_pos_ars',databaseOid:'42',systemIdentifier:'12345'};
+ await assert.rejects(retainProtectedRepairInterruption(state,plan,scope,async()=>true,{...execution,databaseOid:'43'}),/Invalid repair execution binding/);
+ await assert.rejects(access(marker),{code:'ENOENT'});
+ await retainProtectedRepairInterruption(state,plan,scope,async()=>true,execution);
+ assert.deepEqual(JSON.parse(await readFile(marker,'utf8')).executionBinding,execution);
+});

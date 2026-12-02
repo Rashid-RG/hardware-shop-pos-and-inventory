@@ -11,7 +11,7 @@ async function plain(path,dir){
  if(!(dir?stat.isDirectory():stat.isFile()&&stat.size>0&&stat.size<=65536)||!same(await realpath(path),path))throw Error('Invalid repair evidence path.');
  return stat;
 }
-export async function retainProtectedRepairInterruption(state,plan,scope,assertMutex){
+export async function retainProtectedRepairInterruption(state,plan,scope,assertMutex,execution){
  if(typeof state!=='string'||!isAbsolute(state)||typeof scope?.assertActive!=='function'||!scope.signal||typeof assertMutex!=='function')throw Error('Protected repair scope required.');
  if(plan?.schema!==1||plan.kind!=='windows-repair-activation-plan'||plan.observationOnly!==true||typeof plan.repairFolder!=='string'||!/^repair-preparation-[a-f0-9]{32}$/.test(plan.repairFolder)||typeof plan.rollbackReceiptDigest!=='string'||! /^[a-fA-F0-9]{64}$/.test(plan.rollbackReceiptDigest)||[...flags,'fileSwitchAllowed','continuousExclusionVerified','nativeHostRepairCertified'].some(k=>plan[k]!==false))throw Error('Non-authorizing repair plan required.');
  const root=resolve(state),control=join(root,'desktop-control'),folder=join(root,plan.repairFolder);
@@ -32,7 +32,16 @@ export async function retainProtectedRepairInterruption(state,plan,scope,assertM
  await check();
  const digest=await readReceipt();
  const marker=join(control,'repair-interrupted.json');
- const bytes=Buffer.from(JSON.stringify({schema:1,kind:'windows-repair-interruption',phase:'pre-activation',repairFolder:plan.repairFolder,rollbackReceiptDigest:digest,createdAt:new Date().toISOString(),activationAllowed:false,startupAllowed:false,repairApplied:false,rollbackAllowed:false})+'\n');
+ let executionBinding;
+ if(execution!==undefined){
+  const {candidateDigest,previousDigest,project,database,databaseOid,systemIdentifier}=execution;
+  if(project!==plan.previousProject||!isAbsolute(project)||previousDigest!==plan.previousBuildDigest||
+     ![candidateDigest,previousDigest].every(v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v))||
+     database!==scope.owner?.database||String(scope.owner.databaseOid)!==databaseOid||
+     typeof systemIdentifier!=='string'||!/^\d{1,20}$/.test(systemIdentifier))throw Error('Invalid repair execution binding.');
+  executionBinding={candidateDigest,previousDigest,project,database,databaseOid,systemIdentifier};
+ }
+ const bytes=Buffer.from(JSON.stringify({schema:1,kind:'windows-repair-interruption',phase:'pre-activation',executionBinding,repairFolder:plan.repairFolder,rollbackReceiptDigest:digest,createdAt:new Date().toISOString(),activationAllowed:false,startupAllowed:false,repairApplied:false,rollbackAllowed:false})+'\n');
  await check();
  if(await readReceipt()!==digest)throw Error('Rollback receipt changed.');
  await check();
