@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import dotenv from 'dotenv';
 import pg from 'pg';
 import {localConnectionConfig} from './writer-loss-offline-diagnostics.mjs';
-import {verifyOfflineRecoveryPair} from './writer-loss-offline-auth.mjs';
+import {verifyOfflineRecoveryPair,verifyOfflineRecoveryOperator} from './writer-loss-offline-auth.mjs';
 import {inspectReviewDecision} from './writer-loss-review-decision.mjs';
 const blocked={startupAllowed:false,recoveryAllowed:false,accountingVerified:false,independenceVerified:false};
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -69,4 +69,17 @@ export async function revalidateAuthenticatedReview(runtimeRoot,expected,operato
   if(!matchesAuthenticatedReview(record,decision,pair)||digest(await readBounded(path,8192))!==digest(raw)||(await inspectReviewDecision(root)).decisionDigest!==decision.decisionDigest)throw Error('Review changed.');
   return {state:'credential-bound-review-matched',reviewDigest:digest(raw),freshCredentialsRequired:true,...blocked};
  }catch{return {state:'credential-bound-review-unavailable',freshCredentialsRequired:true,...blocked};}
+}
+
+export async function verifySupportOperator(runtimeRoot,expected,operator){
+ const root=await rootPath(runtimeRoot),path=join(root,'.env.local'),raw=await readBounded(path,65536),config=dotenv.parse(raw),options=localConnectionConfig(config.DATABASE_URL);
+ if(options.database!==expected?.database)throw Error('Database mismatch.');
+ const client=new pg.Client(options);
+ client.on('error',()=>{});
+ try{
+  await client.connect();
+  const result=await verifyOfflineRecoveryOperator(client,expected,config,operator);
+  if(result.state!=='single-admin-credential-verified'||result.distinctAccountsVerified!==false||digest(await readBounded(path,65536))!==digest(raw))throw Error('Support operator verification failed.');
+  return result;
+ }finally{await client.end().catch(()=>{});}
 }

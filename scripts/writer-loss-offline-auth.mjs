@@ -14,27 +14,32 @@ export function globalRecoveryPolicy(email,config){
  return true;
 }
 function credentialValid(c){return typeof c?.email==='string'&&normalized(c.email).length>0&&c.email.length<=254&&typeof c.password==='string'&&Buffer.byteLength(c.password,'utf8')>=1&&Buffer.byteLength(c.password,'utf8')<=72;}
-export async function verifyOfflineRecoveryPair(client,expected,config,operator,reviewer){
+async function verifyAccounts(client,expected,config,credentials){
+ const [operator,reviewer]=credentials;
  let begun=false;
  try{
-  if(!['hardware_pos','hardware_pos_ars','hardware_pos_ci'].includes(expected?.database)||!/^[0-9]{1,20}$/.test(expected?.systemIdentifier??'')||!/^[0-9]{1,10}$/.test(expected?.databaseOid??'')||!credentialValid(operator)||!credentialValid(reviewer)||normalized(operator.email)===normalized(reviewer.email)||!globalRecoveryPolicy(operator.email,config)||!globalRecoveryPolicy(reviewer.email,config))throw Error('Not eligible.');
+  if(!['hardware_pos','hardware_pos_ars','hardware_pos_ci'].includes(expected?.database)||!/^[0-9]{1,20}$/.test(expected?.systemIdentifier??'')||!/^[0-9]{1,10}$/.test(expected?.databaseOid??'')||![1,2].includes(credentials.length)||credentials.some(c=>!credentialValid(c)||!globalRecoveryPolicy(c.email,config))||(credentials.length===2&&normalized(operator.email)===normalized(reviewer.email)))throw Error('Not eligible.');
   // Also honor any stricter process-level scope; never use it to relax file policy.
-  if(!globalRecoveryPolicy(operator.email,process.env)||!globalRecoveryPolicy(reviewer.email,process.env))throw Error('Not eligible.');
+  if(credentials.some(c=>!globalRecoveryPolicy(c.email,process.env)))throw Error('Not eligible.');
   await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');begun=true;
   await client.query("SET LOCAL statement_timeout='5000ms'");
   const identity=await client.query("SELECT current_database() AS database,system_identifier::text AS system_identifier,(SELECT oid::text FROM pg_database WHERE datname=current_database()) AS database_oid,current_setting('transaction_read_only')='on' AS read_only,current_setting('transaction_isolation')='repeatable read' AS snapshot FROM pg_control_system()");
   const a=identity.rows[0];
   if(identity.rows.length!==1||a.database!==expected.database||a.system_identifier!==expected.systemIdentifier||a.database_oid!==expected.databaseOid||a.read_only!==true||a.snapshot!==true)throw Error('Identity mismatch.');
   const accounts=[];
-  for(const credential of [operator,reviewer]){
+  for(const credential of credentials){
    const result=await client.query("SELECT id,email,role,password_hash,updated_at::text AS revision FROM users WHERE lower(email)=$1 LIMIT 2",[normalized(credential.email)]);
    const row=result.rows[0];
    if(result.rows.length!==1||typeof row.id!=='string'||!row.id||normalized(row.email)!==normalized(credential.email)||row.role!=='Super Admin'||!globalRecoveryPolicy(row.email,config)||!globalRecoveryPolicy(row.email,process.env)||typeof row.revision!=='string'||! /^\$2[aby]\$(0[4-9]|1[0-4])\$[./A-Za-z0-9]{53}$/.test(row.password_hash??'')||!await bcrypt.compare(credential.password,row.password_hash))throw Error('Not eligible.');
    accounts.push({id:row.id,revisionDigest:createHash('sha256').update(JSON.stringify([row.id,row.email,row.role,row.revision,row.password_hash])).digest('hex')});
   }
-  if(accounts[0].id===accounts[1].id)throw Error('Distinct accounts required.');
+  if(accounts.length===2&&accounts[0].id===accounts[1].id)throw Error('Distinct accounts required.');
   await client.query('ROLLBACK');begun=false;
-  return {state:'distinct-admin-credentials-verified',operator:accounts[0],reviewer:accounts[1],credentialsVerified:true,distinctAccountsVerified:true,...blocked};
+  return accounts.length===2?{state:'distinct-admin-credentials-verified',operator:accounts[0],reviewer:accounts[1],credentialsVerified:true,distinctAccountsVerified:true,...blocked}:{state:'single-admin-credential-verified',operator:accounts[0],credentialsVerified:true,distinctAccountsVerified:false,...blocked};
  }catch{return {state:'offline-authentication-denied',credentialsVerified:false,distinctAccountsVerified:false,...blocked};}
  finally{if(begun)await client.query('ROLLBACK').catch(()=>{});}
 }
+
+export async function verifyOfflineRecoveryPair(client,expected,config,operator,reviewer){return verifyAccounts(client,expected,config,[operator,reviewer]);}
+// Only for generating a support request; does not satisfy dual-account approval.
+export async function verifyOfflineRecoveryOperator(client,expected,config,operator){return verifyAccounts(client,expected,config,[operator]);}

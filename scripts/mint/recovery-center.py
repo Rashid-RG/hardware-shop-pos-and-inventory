@@ -80,6 +80,25 @@ def verify_admin_review(project,runtime,saved):
     state=json.loads(result.stdout)
     if result.returncode!=0 or state.get("state")!="approval-review-ready" or state.get("startupAllowed") is not False or state.get("recoveryAllowed") is not False:
         raise ValueError("Review not ready.")
+    choice=subprocess.run(["zenity","--list","--title="+TITLE,"--text=Choose recovery review method","--column=Method","Two independent administrators","Request RS Nextward support"],capture_output=True,text=True,check=False)
+    if choice.returncode!=0:
+        return
+    if choice.stdout.strip()=="Request RS Nextward support":
+        email=subprocess.run(["zenity","--entry","--title="+TITLE,"--text=Administrator email"],capture_output=True,text=True,check=False)
+        if email.returncode!=0 or not email.stdout.strip():
+            return
+        password=subprocess.run(["zenity","--password","--title="+TITLE],capture_output=True,text=True,check=False)
+        if password.returncode!=0 or not password.stdout.rstrip("\n"):
+            return
+        payload=base64.b64encode(json.dumps({"operator":{"email":email.stdout.strip(),"password":password.stdout.rstrip("\n")},"evidenceDigest":state["evidenceDigest"]}).encode("utf-8")).decode("ascii")
+        result=subprocess.run(["/usr/bin/python3","-E","-s","-B",str(project/"scripts/mint/incident-admin-review.py"),str(runtime),saved["database"],saved["systemIdentifier"],saved["databaseOid"],"EXPORT SUPPORT RECOVERY REQUEST"],input=payload+"\n",cwd=project,capture_output=True,text=True,timeout=900)
+        report=json.loads(result.stdout)
+        if result.returncode!=0 or report.get("state")!="support-request-retained" or report.get("startupAllowed") is not False or report.get("recoveryAllowed") is not False:
+            raise ValueError("Support request unavailable.")
+        notice("Support request saved. Send only this JSON file to RS Nextward support:\n"+report["requestFile"]+"\nNo passwords or business records included. Restart remains blocked.")
+        return
+    if choice.stdout.strip()!="Two independent administrators":
+        return
     summary="\n".join(key+": "+str(value) for key,value in state["sections"].items())
     if subprocess.run(["zenity","--question","--no-markup","--title="+TITLE,"--text="+summary+"\n\nOnly continue after independent review of original records. No startup is authorized."],check=False).returncode!=0:
         return

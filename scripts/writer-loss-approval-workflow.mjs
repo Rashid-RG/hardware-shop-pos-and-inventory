@@ -9,10 +9,14 @@ import {lstat} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
 import {inspectReconciliationEvidence} from './writer-loss-reconciliation-evidence.mjs';
 import {inspectReviewDecision,recordReviewDecision} from './writer-loss-review-decision.mjs';
-import {verifyRecoveryCredentials,recordAuthenticatedReview,revalidateAuthenticatedReview} from './writer-loss-authenticated-review.mjs';
+import {verifyRecoveryCredentials,recordAuthenticatedReview,revalidateAuthenticatedReview,verifySupportOperator} from './writer-loss-authenticated-review.mjs';
 import {observeAuthenticatedHandoff} from './writer-loss-authenticated-handoff.mjs';
 import {writerLossClosureEnabled,writerLossClosureBlocker} from './writer-loss-closure-policy.mjs';
 import {recordWriterLossRestartResult} from './writer-loss-closure.mjs';
+import {makeSupportRequest} from './writer-loss-support-approval.mjs';
+import {inspectWriterLoss} from './writer-loss-inspection.mjs';
+import {verifyIncidentBackup} from './writer-loss-backup.mjs';
+import {open} from 'node:fs/promises';
 import {offlineRecoveryDiagnostics} from './writer-loss-offline-diagnostics.mjs';
 import {settledReview} from './writer-loss-review-workflow.mjs';
 const blocked={startupAllowed:false,recoveryAllowed:false,accountingVerified:false,independenceVerified:false,continuousExclusionVerified:false};
@@ -69,6 +73,37 @@ export async function verifyAdminReview(root,expected,input,confirmation){
  return {state:'protected-review-observed',distinctAccountsVerified:true,fullPublicTablesMatched:true,tableCount:observation.tableCount,observationRetained:true,nativeMutexObserved:true,releaseVerified:true,closureBindingPrepared:true,locksReleasedOnExit:true,...blocked};
  });
 }
+
+export async function prepareSupportRequest(root,expected,input,confirmation){
+ if(confirmation!=='EXPORT SUPPORT RECOVERY REQUEST'||!isAbsolute(root)||typeof input?.operator?.email!=='string'||typeof input?.operator?.password!=='string'||!/^[a-f0-9]{64}$/.test(input.evidenceDigest??''))throw Error('Explicit support request required.');
+ const loc=installedStartupLocations(),toolProject=await realpath(fileURLToPath(new URL('../',import.meta.url)));
+ root=resolve(root);
+ if((loc.platform==='win32'?root.toLowerCase()!==loc.runtime.toLowerCase():root!==loc.runtime))throw Error('Installed runtime required.');
+ const native=loc.platform==='win32'?createWindowsNativeHost({loc,toolProject}):createMintNativeHost({loc,toolProject,fds:(process.env.ARS_MINT_LOCK_FDS??'').split(',').map(Number)});
+ return native.withMutex(async()=>{
+  const incident=await inspectWriterLoss(root);
+  const check=async()=>{
+   if(await native.assertMutex()!==true||await native.assertIncidentStopped(incident)!==true)throw Error('Protected session drain required.');
+   const e=await inspectApproval(root,expected),b=await verifyIncidentBackup(root);
+   if(e.evidenceDigest!==input.evidenceDigest||b.state!=='archive-integrity-matched'||b.incidentDigest!==incident.incidentDigest||!b.uploadsIncluded)throw Error('Recovery evidence changed.');
+   return b;
+  };
+  const backup=await check();
+  const auth=await verifySupportOperator(root,expected,input.operator);
+  const after=await check();
+  if(after.archiveSha256!==backup.archiveSha256||after.archive!==backup.archive)throw Error('Backup changed.');
+  const request=makeSupportRequest({incidentDigest:incident.incidentDigest,evidenceDigest:input.evidenceDigest,archiveSha256:backup.archiveSha256,database:expected,operator:auth.operator});
+  const folder=join(root,'writer-loss-evidence',incident.incidentDigest);
+  const actual=await realpath(folder);
+  if(!(await lstat(folder)).isDirectory()||(loc.platform==='win32'?actual.toLowerCase()!==folder.toLowerCase():actual!==folder))throw Error('Invalid evidence directory.');
+  const file=join(folder,'support-request-'+request.requestId+'.json');
+  const fd=await open(file,'wx',0o600);
+  try{await fd.writeFile(JSON.stringify(request)+'\n');await fd.sync();}finally{await fd.close();}
+  if(loc.platform!=='win32'){const d=await open(folder,'r');try{await d.sync();}finally{await d.close();}}
+  await check();
+  return {state:'support-request-retained',requestFile:file,requestId:request.requestId,...blocked};
+ });
+}
 async function readInput(){
  const chunks=[];let size=0;
  for await(const chunk of process.stdin){size+=chunk.length;if(size>16384)throw Error('Input too large.');chunks.push(chunk);}
@@ -81,6 +116,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
   if(process.argv.length!==7)throw Error('Expected review arguments.');
   const [root,database,systemIdentifier,databaseOid,action]=process.argv.slice(2),expected={database,systemIdentifier,databaseOid};
   if(action==='INSPECT REVIEW APPROVAL')console.log(JSON.stringify(await inspectApproval(root,expected)));
+  else if(action==='EXPORT SUPPORT RECOVERY REQUEST')console.log(JSON.stringify(await prepareSupportRequest(root,expected,await readInput(),action)));
   else if(['VERIFY ADMIN REVIEW','CLOSE VERIFIED WRITER INCIDENT'].includes(action))console.log(JSON.stringify(await verifyAdminReview(root,expected,await readInput(),action)));
   else throw Error('Invalid action.');
  }catch{console.error('Administrator review unavailable. No live recovery or startup authorized.');process.exitCode=1;}

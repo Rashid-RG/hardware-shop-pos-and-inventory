@@ -166,11 +166,11 @@ $verifyReview.Add_Click({
  } catch {$status.Text='Review verification blocked or failed. Existing evidence is retained. Contact RS Nextward support.'}
  finally {$verifyReview.Enabled=$true;$review.Enabled=$true;$backupTest.Enabled=$true;$refresh.Enabled=$true;$activation.Enabled=$true}
 })
-function Read-ArsReviewCredentials {
+function Read-ArsReviewCredentials([switch]$SupportRequest) {
  $dialog=New-Object Windows.Forms.Form
  $dialog.Text='Independent administrator review';$dialog.ClientSize=New-Object Drawing.Size(490,340);$dialog.StartPosition='CenterParent';$dialog.FormBorderStyle='FixedDialog';$dialog.MaximizeBox=$false;$dialog.MinimizeBox=$false
  $inputs=@()
- $labels=@('Operator email','Operator password','Independent reviewer email','Reviewer password','Original records review reference')
+ $labels=if ($SupportRequest) {@('Operator email','Operator password')} else {@('Operator email','Operator password','Independent reviewer email','Reviewer password','Original records review reference')}
  try {
   for ($i=0;$i -lt $labels.Count;$i++) {
    $label=New-Object Windows.Forms.Label;$label.Text=$labels[$i];$label.SetBounds(20,(12+55*$i),450,18);$dialog.Controls.Add($label)
@@ -181,6 +181,7 @@ function Read-ArsReviewCredentials {
   $ok=New-Object Windows.Forms.Button;$ok.Text='Verify review';$ok.DialogResult=[Windows.Forms.DialogResult]::OK;$ok.SetBounds(230,295,115,30);$dialog.Controls.Add($ok);$dialog.AcceptButton=$ok
   $cancel=New-Object Windows.Forms.Button;$cancel.Text='Cancel';$cancel.DialogResult=[Windows.Forms.DialogResult]::Cancel;$cancel.SetBounds(355,295,115,30);$dialog.Controls.Add($cancel);$dialog.CancelButton=$cancel
   if ($dialog.ShowDialog($form) -ne [Windows.Forms.DialogResult]::OK) {return}
+  if ($SupportRequest) {return @{operator=@{email=$inputs[0].Text.Trim();password=$inputs[1].Text}}}
   return @{operator=@{email=$inputs[0].Text.Trim();password=$inputs[1].Text};reviewer=@{email=$inputs[2].Text.Trim();password=$inputs[3].Text};reference=$inputs[4].Text.Trim()}
  } finally {foreach ($input in $inputs) {$input.Clear()};$dialog.Dispose()}
 }
@@ -199,6 +200,20 @@ $approval.Add_Click({
   if ($LASTEXITCODE -ne 0) {throw 'Review unavailable.'}
   $state=($raw -join [Environment]::NewLine)|ConvertFrom-Json
   if ($state.state -cne 'approval-review-ready' -or $state.startupAllowed -ne $false -or $state.recoveryAllowed -ne $false) {throw 'Review not ready.'}
+  $choice=[Windows.Forms.MessageBox]::Show('Do you have two independent administrator accounts? Choose Yes for independent administrator review, No to prepare an RS Nextward support request, or Cancel. No option authorizes live recovery.','Recovery review method','YesNoCancel','Question')
+  if ($choice -eq 'Cancel') {return}
+  if ($choice -eq 'No') {
+   $credentials=Read-ArsReviewCredentials -SupportRequest
+   if ($null -eq $credentials) {return}
+   $credentials.evidenceDigest=$state.evidenceDigest
+   $payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($credentials|ConvertTo-Json -Depth 4 -Compress)))
+   $raw=@($payload | & $node $entry $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 'EXPORT SUPPORT RECOVERY REQUEST' 2>$null)
+   if ($LASTEXITCODE -ne 0) {throw 'Support request unavailable.'}
+   $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+   if ($result.state -cne 'support-request-retained' -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Unexpected support request.'}
+   $status.Text="Support request saved. Send only this JSON file to RS Nextward support: "+[Environment]::NewLine+$result.requestFile+[Environment]::NewLine+'No password or business records are included. Restart remains blocked.'
+   return
+  }
   $summary=@();foreach ($key in @('business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory')) {$summary+=($key+': '+$state.sections.$key)}
   $message=($summary -join [Environment]::NewLine)+[Environment]::NewLine+[Environment]::NewLine+'Only continue if an independent reviewer has checked the original records. This records an approval observation, not permission to restart.'
   if ([Windows.Forms.MessageBox]::Show($message,'Independent incident review','YesNo','Question') -ne 'Yes') {return}
