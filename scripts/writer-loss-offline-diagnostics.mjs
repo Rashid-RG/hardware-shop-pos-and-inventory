@@ -11,7 +11,7 @@ export function localConnectionConfig(value){
  const u=new URL(value);
  const port=Number(u.port);
  const database=u.pathname.slice(1);
- const allowed=(port===5433&&database==='hardware_pos')||(port===5434&&database==='hardware_pos_ars');
+ const allowed=(port===5433&&database==='hardware_pos')||([5433,5434].includes(port)&&database==='hardware_pos_ars');
  if(!allowed||!['postgres:','postgresql:'].includes(u.protocol)||!['127.0.0.1','localhost','[::1]'].includes(u.hostname)||u.search||u.hash||!u.username||!u.password)throw Error('Unsupported local database configuration.');
  return {host:u.hostname==='[::1]'?'::1':u.hostname,port,database,user:decodeURIComponent(u.username),password:decodeURIComponent(u.password),ssl:false,connectionTimeoutMillis:5000,query_timeout:5000,options:'-c default_transaction_read_only=on -c statement_timeout=5000'};
 }

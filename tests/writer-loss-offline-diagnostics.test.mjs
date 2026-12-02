@@ -7,7 +7,12 @@ import {localConnectionConfig,offlineRecoveryDiagnostics} from '../scripts/write
 test('offline diagnostics restrict database targets and require read-only options',()=>{
  const options=localConnectionConfig('postgresql://ars:fixture@127.0.0.1:5434/hardware_pos_ars');
  assert.match(options.options,/default_transaction_read_only=on/);
- for(const url of ['postgresql://ars:p@remote:5434/hardware_pos_ars','postgresql://ars:p@localhost:5432/hardware_pos','postgresql://ars:p@localhost:5433/hardware_pos_ci','postgresql://ars:p@localhost:5433/hardware_pos?sslmode=require'])assert.throws(()=>localConnectionConfig(url));
+ const windows=localConnectionConfig('postgresql://ars:fixture@127.0.0.1:5433/hardware_pos_ars');
+ assert.equal(windows.port,5433);
+ assert.equal(windows.database,'hardware_pos_ars');
+ assert.match(windows.options,/default_transaction_read_only=on/);
+ assert.equal(localConnectionConfig('postgresql://postgres:fixture@127.0.0.1:5433/hardware_pos').database,'hardware_pos');
+ for(const url of ['postgresql://ars:p@remote:5434/hardware_pos_ars','postgresql://ars:p@localhost:5432/hardware_pos','postgresql://ars:p@localhost:5433/hardware_pos_ci','postgresql://ars:p@localhost:5434/hardware_pos','postgresql://ars:p@localhost:5432/hardware_pos_ars','postgresql://ars:p@remote:5433/hardware_pos_ars','postgresql://ars:p@localhost:5433/hardware_pos?sslmode=require'])assert.throws(()=>localConnectionConfig(url));
 });
 test('offline diagnostics without incident or trusted identity never opens database connection',async()=>{
  const root=await mkdtemp(join(tmpdir(),'ars-offline-'));

@@ -53,15 +53,27 @@ $refresh.Add_Click({
  $status.Text='Inspecting local database binding and incident evidence...'
  $status.Refresh()
  try {
-  $root=Get-ArsWindowsRuntimeRoot (Split-Path -Parent $PSScriptRoot)
-  $control=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor\desktop-control'
+  $project=Split-Path -Parent $PSScriptRoot
+  $state=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor'
+  $control=Join-Path $state 'desktop-control'
+  $registration=Join-Path $state 'runtime-registration.json'
+  if ((Test-Path -LiteralPath $registration) -or (Test-Path -LiteralPath (Join-Path $state 'runtime'))) {
+   . (Join-Path $PSScriptRoot 'windows-fresh-permanent-runtime.ps1')
+   $root=Get-ArsRegisteredPermanentRuntime $project $state
+  } else {
+   $root=Get-ArsWindowsRuntimeRoot $project
+  }
   $binding=Join-Path $control 'database-binding.json'
-  $verified=(@(& (Join-Path $PSScriptRoot 'windows-database-binding.ps1')) -join [Environment]::NewLine) | ConvertFrom-Json
+  $previousRuntime=[Environment]::GetEnvironmentVariable('ARS_RUNTIME_ROOT','Process')
+  try {
+   if ($root -ine $project) {$env:ARS_RUNTIME_ROOT=$root}
+   $verified=(@(& (Join-Path $PSScriptRoot 'windows-database-binding.ps1')) -join [Environment]::NewLine) | ConvertFrom-Json
+  } finally {[Environment]::SetEnvironmentVariable('ARS_RUNTIME_ROOT',$previousRuntime,'Process')}
   if ($verified.schema -ne 1 -or $verified.bindingMatched -ne $true -or $verified.activationAllowed -ne $false) { throw 'Binding unavailable.' }
   $file=Get-Item -LiteralPath $binding -Force
   if ($file.PSIsContainer -or $file.Length -gt 8192 -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Invalid binding.' }
   $saved=Get-Content -LiteralPath $binding -Raw | ConvertFrom-Json
-  if ($saved.schema -ne 1 -or $saved.database -cne 'hardware_pos' -or $saved.systemIdentifier -cnotmatch '^[0-9]{1,20}$' -or $saved.databaseOid -cnotmatch '^[0-9]{1,10}$') { throw 'Invalid identity.' }
+  if ($saved.schema -ne 1 -or $saved.database -cnotin @('hardware_pos','hardware_pos_ars') -or $saved.port -ne 5433 -or $saved.systemIdentifier -cnotmatch '^[0-9]{1,20}$' -or $saved.databaseOid -cnotmatch '^[0-9]{1,10}$') { throw 'Invalid identity.' }
   $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
   $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-offline-diagnostics.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 2>$null)
   $data=($raw -join [Environment]::NewLine) | ConvertFrom-Json
