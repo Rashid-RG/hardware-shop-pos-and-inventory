@@ -9,10 +9,11 @@ import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs'
 import {assertRecoveryDatabaseIdle} from './recovery-activity-check.mjs';
 import {fingerprintPublicTables,fingerprintRecoveryCatalog,compareRecoveryCatalog,validRecoveryCatalog,fingerprintRecoveryUploads,compareRecoveryUploads,validRecoveryUploads} from './uninstall-table-fingerprints.mjs';
 import {verifyInstalledRelease} from './verify-installed-release-readiness.mjs';
-import {writerLossClosureEnabled,writerLossClosureBlocker,interruptedReadinessLaunchEnabled} from './writer-loss-closure-policy.mjs';
+import {writerLossClosureEnabled,writerLossClosureBlocker,interruptedReadinessLaunchEnabled,interruptedOperationalReleaseEnabled} from './writer-loss-closure-policy.mjs';
 import {supportBackupInventoryDigest,interruptedContinuationRequestDigest,verifyConfiguredInterruptedContinuation,makeInterruptedReviewReceipt,verifyConfiguredInterruptedHydration,verifyConfiguredRestartPreparation} from './writer-loss-support-approval.mjs';
 import {classifyInterruptedContinuation,interruptedPlanDigest} from './interrupted-continuation-plan.mjs';
 import {processDefinitelyAbsent} from './installed-process-recovery.mjs';
+import {makeOperationalApprovalRequest,operationalRequestDigest,operationalRequestMatchesObservation,verifyConfiguredOperationalApproval} from './recovery-operational-approval.mjs';
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const hash=v=>createHash('sha256').update(v).digest('hex');
 const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&(process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b);
@@ -292,7 +293,7 @@ export function inspectColdStart(loc){
    const preparation=read(path.join(s.folder,'interrupted-restart-prepared.json'));
    const evidence=readReadinessOnlyEvidence(loc,s,preparation.digest,{requireInitialized:false});
    if(!evidence.initialized)return {state:'interrupted-readiness-attempt-incomplete',...blocked,incidentDigest:s.c.incidentDigest};
-   return {state:'interrupted-readiness-observation-required',...blocked,observationAvailable:interruptedReadinessLaunchEnabled&&writerLossClosureEnabled,processId:evidence.pid,incidentDigest:s.c.incidentDigest};
+   return {state:'interrupted-readiness-observation-required',...blocked,observationAvailable:interruptedReadinessLaunchEnabled&&writerLossClosureEnabled,operationalReleaseAvailable:interruptedOperationalReleaseEnabled&&interruptedReadinessLaunchEnabled&&writerLossClosureEnabled,processId:evidence.pid,incidentDigest:s.c.incidentDigest};
   }
   const unchanged=(p,v)=>v?read(p).digest===v.digest:!exists(p);
   const stableObservation=()=>{
@@ -518,7 +519,10 @@ function captureReadinessOnlyRestart(loc,s,digest,pid){
    retain(initialized,raw);initializedDigest=hash(raw);assertCurrent();
   },
   readinessProof(){assertCurrent();if(!initializedDigest)throw Error('Readiness-only initialization unavailable.');return {recoveryColdStartDigest:s.saved.digest,recoveryStartupAttemptDigest:attemptDigest,recoveryReadinessOnly:true,recoveryPreparationDigest:digest,recoveryOriginalAttemptDigest:captured.attemptDigest,recoveryReadinessInitializedDigest:initializedDigest,businessTrafficAllowed:false,schemaReplayAllowed:false};},
-  businessReleased(_actualPid){return false;}
+  businessReleased(actualPid){
+   if(!interruptedOperationalReleaseEnabled||!verified||!hydrationVerified||actualPid!==pid||!attemptDigest||!initializedDigest)return false;
+   return verifyRetainedInterruptedRelease(loc,s,{pid,attemptDigest,initializedDigest,preparationDigest:digest,originalAttemptDigest:captured.attemptDigest});
+  }
  });
 }
 
@@ -597,4 +601,73 @@ export async function launchPreparedInterruptedReadiness(loc,native,confirmation
  const observed=await observeInterruptedReadiness(loc,native,'OBSERVE INTERRUPTED READINESS ONLY',observeDatabaseReceipts);
  if(observed.pid!==ready.pid||observed.preparationDigest!==preparationDigest||observed.businessTrafficAllowed!==false||observed.operationalReady!==false)throw Error('Launched readiness process differs.');
  return observed;
+}
+
+
+function retainIdentical(target,raw){
+ if(!exists(target))retain(target,raw);
+ if(!read(target).raw.equals(raw))throw Error('Conflicting immutable operational evidence.');
+}
+function operationalFiles(s){
+ return {request:path.join(s.folder,'interrupted-operational-request.json'),observation:path.join(s.folder,'interrupted-readiness-observation.json'),release:path.join(s.folder,'interrupted-operational-release.json'),archive:path.join(s.folder,'interrupted-readiness-cold-marker.json')};
+}
+function releaseRecord(s,request,observation,observationDigest,approval,approved){
+ if(approved?.state!=='operational-review-signature-matched'||!hex(approved.approvalDigest))throw Error('Signed operational release required.');
+ return {schema:1,kind:'writer-loss-interrupted-operational-release',incidentDigest:s.c.incidentDigest,coldStartDigest:s.saved.digest,releaseDigest:s.c.releaseDigest,version:s.c.version,pid:observation.pid,attemptDigest:observation.attemptDigest,initializedDigest:observation.initializedDigest,preparationDigest:observation.preparationDigest,originalAttemptDigest:observation.originalAttemptDigest,observationDigest,requestDigest:operationalRequestDigest(request),approvalDigest:approved.approvalDigest,signedApproval:Object.fromEntries(['schema','kind','requestId','requestDigest','observationDigest','decision','issuedAt','expiresAt','signature'].map(k=>[k,approval[k]])),schemaReplayAllowed:false,liveRestorePerformed:false};
+}
+// Invoked only by the same initialized backend process. A missing marker alone
+// is insufficient; a signed, exact, retained authorization must also match.
+function verifyRetainedInterruptedRelease(loc,s,expected){
+ try{
+  if(!interruptedOperationalReleaseEnabled||!interruptedReadinessLaunchEnabled||!writerLossClosureEnabled||exists(s.marker)||otherMarkers.some(n=>exists(path.join(loc.runtime,n))))return false;
+  const f=operationalFiles(s),archive=read(f.archive),release=read(f.release),request=read(f.request),observed=read(f.observation),o=observed.record(),r=release.record();
+  if(!archive.raw.equals(s.saved.raw)||o.incidentDigest!==s.c.incidentDigest||o.coldStartDigest!==s.saved.digest||o.releaseDigest!==s.c.releaseDigest||o.version!==s.c.version||['pid','attemptDigest','initializedDigest','preparationDigest','originalAttemptDigest'].some(k=>o[k]!==expected[k])||read(path.join(s.folder,'interrupted-readiness-attempt.json')).digest!==expected.attemptDigest||read(path.join(s.folder,'interrupted-readiness-initialized.json')).digest!==expected.initializedDigest||read(path.join(s.folder,'interrupted-restart-prepared.json')).digest!==expected.preparationDigest||read(path.join(loc.control,'instance.json')).digest!==o.instanceDigest||read(path.join(loc.runtime,'.env.local')).digest!==s.c.configurationDigest||read(path.join(loc.control,'database-binding.json')).digest!==s.c.databaseBindingDigest)return false;
+  const approved=verifyConfiguredOperationalApproval(request.record(),r.signedApproval,o,observed.digest);
+  if(approved.state!=='operational-review-signature-matched'||!release.raw.equals(bytes(releaseRecord(s,request.record(),o,observed.digest,r.signedApproval,approved))))return false;
+  return !exists(s.marker)&&!otherMarkers.some(n=>exists(path.join(loc.runtime,n)))&&Object.entries(f).every(([k,file])=>read(file).digest===({request,observation:observed,release,archive})[k].digest);
+ }catch{return false;}
+}
+export async function exportInterruptedOperationalRequest(loc,native,observeDatabaseReceipts){
+ if(!interruptedOperationalReleaseEnabled||!interruptedReadinessLaunchEnabled||!writerLossClosureEnabled)throw Error('Operational release disabled.');
+ const observed=await observeInterruptedReadiness(loc,native,'OBSERVE INTERRUPTED READINESS ONLY',observeDatabaseReceipts);
+ const s=snapshot(loc),f=operationalFiles(s),o=read(f.observation);
+ if(o.digest!==observed.receiptDigest||await native.assertMutex()!==true)throw Error('Operational observation changed.');
+ if(!exists(f.request))retain(f.request,bytes(makeOperationalApprovalRequest(o.record(),o.digest)));
+ const saved=read(f.request);
+ if(!operationalRequestMatchesObservation(saved.record(),o.record(),o.digest)||read(f.observation).digest!==o.digest||snapshot(loc).saved.digest!==s.saved.digest||await native.assertMutex()!==true)throw Error('Operational request differs.');
+ return {state:'operational-request-retained',incidentDigest:s.c.incidentDigest,requestId:saved.record().requestId,requestDigest:operationalRequestDigest(saved.record()),file:f.request,businessTrafficAllowed:false,startupAllowed:false,recoveryAllowed:false};
+}
+// The compiled gate remains off. When a verified release enables it, the
+// final callback must retain its database table locks through publication.
+export async function activateInterruptedOperationalRelease(loc,native,confirmation,approval,assertApproval,observeDatabaseReceipts){
+ if(!interruptedOperationalReleaseEnabled||!interruptedReadinessLaunchEnabled||!writerLossClosureEnabled)throw Error('Operational release disabled.');
+ if(confirmation!=='ACTIVATE VERIFIED OPERATIONAL RECOVERY'||typeof assertApproval!=='function'||typeof observeDatabaseReceipts!=='function'||await native.assertMutex()!==true)throw Error('Explicit operational recovery authorization required.');
+ const observed=await observeInterruptedReadiness(loc,native,'OBSERVE INTERRUPTED READINESS ONLY',observeDatabaseReceipts);
+ const s=snapshot(loc),c=s.c,f=operationalFiles(s),o=read(f.observation),request=read(f.request),prepared=read(path.join(s.folder,'interrupted-restart-prepared.json')),e=readReadinessOnlyEvidence(loc,s,prepared.digest),proof=o.record();
+ if(o.digest!==observed.receiptDigest)throw Error('Operational readiness observation changed.');
+ const authorization={state:'restart-authorized',incidentDigest:c.incidentDigest,authorizationDigest:c.authorizationDigest,release:{project:c.project,version:c.version,digest:c.releaseDigest,serverDigest:c.serverDigest}};
+ const current=async()=>{
+  if(await native.assertMutex()!==true||await assertApproval()!==true||snapshot(loc).saved.digest!==s.saved.digest||read(f.observation).digest!==o.digest||read(f.request).digest!==request.digest)throw Error('Operational approval context changed.');
+  const live=readReadinessOnlyEvidence(loc,snapshot(loc),prepared.digest),n=await native.observeInterruptedReadinessOnly(authorization,prepared.digest);
+  if(live.pid!==proof.pid||live.attempt.digest!==proof.attemptDigest||live.initialized.digest!==proof.initializedDigest||n.verified!==true||n.pid!==proof.pid||n.version!==proof.version||n.digest!==proof.releaseDigest||n.instanceDigest!==proof.instanceDigest||n.startedUtc!==proof.startedUtc||n.readinessOnly!==true||!matchesInterruptedReadinessProof(await verifyInstalledRelease(proof.version,proof.pid),proof))throw Error('Operational process changed.');
+  const approved=verifyConfiguredOperationalApproval(request.record(),approval,proof,o.digest);
+  if(approved.state!=='operational-review-signature-matched'||await native.assertMutex()!==true)throw Error('Independent operational signature required.');
+  return approved;
+ };
+ const approved=await current(),record=releaseRecord(s,request.record(),proof,o.digest,approval,approved),raw=bytes(record);
+ let published=false;
+ await observeDatabaseReceipts(c.database,e.captured.schemaReceipts,{record:c,restoredCatalogDigest:e.p.restoredCatalogDigest},async(receipts,assertProtected)=>{
+  if(typeof assertProtected!=='function'||receipts?.state!=='observed'||receipts.receiptDigest!==proof.schemaReceiptDigest||receipts.committedStages!==21||receipts.totalStages!==21||!['businessBaselineMatched','expandedCatalogMatched','independentCatalogMatched','uploadsMatched'].every(k=>receipts[k]===true))throw Error('Final protected baseline unavailable.');
+  await assertProtected();await current();
+  retainIdentical(f.archive,s.saved.raw);
+  retainIdentical(f.release,raw);
+  await assertProtected();await current();
+  if(!read(f.release).raw.equals(raw)||!read(f.archive).raw.equals(s.saved.raw)||!read(s.marker).raw.equals(s.saved.raw)||await native.assertMutex()!==true)throw Error('Operational publication evidence changed.');
+  // Last irreversible step; original marker survives every earlier failure.
+  fs.unlinkSync(s.marker);syncDir(loc.runtime);published=true;
+ });
+ if(!published)throw Error('Operational publication did not occur.');
+ const ready=await verifyInstalledRelease(proof.version,proof.pid,3000,{businessOnly:true});
+ if(ready.businessTrafficAllowed!==true||ready.operationalReady!==true)throw Error('Operational handoff requires support verification. Do not retry or restart automatically.');
+ return {state:'interrupted-operational-release-verified',incidentDigest:c.incidentDigest,processId:proof.pid,receiptDigest:hash(raw),businessTrafficAllowed:true,operationalReady:true,schemaReplayAllowed:false,liveRestorePerformed:false};
 }

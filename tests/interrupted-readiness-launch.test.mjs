@@ -17,7 +17,8 @@ test('readiness-only path never runs schema stages or releases billing',()=>{
  assert.doesNotMatch(b,/await loadDb\(|recordStageIntent|recordSchemaTransaction/);
  const c=readFileSync(new URL('../scripts/writer-loss-cold-start.mjs',import.meta.url),'utf8');
  const path=c.slice(c.indexOf('function captureReadinessOnlyRestart'),c.indexOf('// Native observation binds'));
- assert.match(path,/businessReleased\(_actualPid\)\{return false;\}/);
+ assert.match(path,/businessReleased\(actualPid\)\{\s*if\(!interruptedOperationalReleaseEnabled\|\|!verified\|\|!hydrationVerified[\s\S]*?return false;/);
+ assert.match(path,/return verifyRetainedInterruptedRelease/);
  assert.match(path,/recordStage:unavailable,recordStageIntent:unavailable,recordSchemaTransaction:unavailable/);
  assert.doesNotMatch(path,/unlinkSync|renameSync/);
 });
@@ -33,7 +34,7 @@ test('native acknowledgement requires exact readiness-only HTTP binding',async()
 });
 test('native readiness observation does not release the recovery hold',()=>{
  const c=readFileSync(new URL('../scripts/writer-loss-cold-start.mjs',import.meta.url),'utf8');
- const b=c.slice(c.indexOf('export async function observeInterruptedReadiness'));
+ const b=c.slice(c.indexOf('export async function observeInterruptedReadiness'),c.indexOf('export function matchesPreparedHydrationObservation'));
  assert.match(b,/observeInterruptedReadinessOnly/);
  assert.match(b,/observeDatabaseReceipts/);
  assert.match(b,/await fresh\(\),second=await fresh\(\)/);
@@ -55,7 +56,7 @@ test('graphical launch remains disabled and has no automatic retry or billing re
  const {launchPreparedInterruptedReadiness}=await import('../scripts/writer-loss-cold-start.mjs');
  await assert.rejects(launchPreparedInterruptedReadiness(),/disabled/);
  const c=readFileSync(new URL('../scripts/writer-loss-cold-start.mjs',import.meta.url),'utf8');
- const b=c.slice(c.indexOf('export async function launchPreparedInterruptedReadiness'));
+ const b=c.slice(c.indexOf('export async function launchPreparedInterruptedReadiness'),c.indexOf('function retainIdentical'));
  assert.equal((b.match(/await native\.launchInterruptedReadinessOnly/g)||[]).length,1);
  assert.match(b,/await observeInterruptedReadiness/);
  assert.doesNotMatch(b,/unlinkSync|renameSync/);
@@ -65,4 +66,19 @@ test('graphical launch remains disabled and has no automatic retry or billing re
  assert.match(native,/compareInterruptedPublicTables/);
  assert.match(native,/compareRecoveryCatalog/);
  assert.match(native,/compareRecoveryUploads/);
+});
+
+test('operational release is independently disabled and requires a protected final publication',async()=>{
+ const {interruptedOperationalReleaseEnabled}=await import('../scripts/writer-loss-closure-policy.mjs');
+ const {activateInterruptedOperationalRelease,exportInterruptedOperationalRequest}=await import('../scripts/writer-loss-cold-start.mjs');
+ assert.equal(interruptedOperationalReleaseEnabled,false);
+ await assert.rejects(activateInterruptedOperationalRelease(),/disabled/);
+ await assert.rejects(exportInterruptedOperationalRequest(),/disabled/);
+ const c=readFileSync(new URL('../scripts/writer-loss-cold-start.mjs',import.meta.url),'utf8');
+ const activation=c.slice(c.indexOf('export async function activateInterruptedOperationalRelease'));
+ assert.match(activation,/verifyConfiguredOperationalApproval/);
+ assert.match(activation,/await assertProtected\(\);await current\(\)/);
+ assert.ok(activation.indexOf('retainIdentical(f.archive')<activation.indexOf('fs.unlinkSync(s.marker)'));
+ assert.ok(activation.indexOf('retainIdentical(f.release')<activation.indexOf('fs.unlinkSync(s.marker)'));
+ assert.match(activation,/ready.businessTrafficAllowed!==true\|\|ready.operationalReady!==true/);
 });

@@ -17,7 +17,7 @@ import {writerLossClosureEnabled,writerLossClosureBlocker,interruptedReadinessLa
 import {supportRecoveryPublicKey,supportRecoveryKeyFingerprint} from './writer-loss-support-trust.mjs';
 import {runWriterRecoveryStartupPreflight} from './writer-loss-startup-coordinator.mjs';
 import {prepareWriterOperationalActivation} from './writer-loss-operational-preparation.mjs';
-import {completeRecoveryColdStart,resumeColdStartAcknowledgement,captureInterruptedColdComparison,compareInterruptedPublicTables,compareInterruptedRestore,observeSchemaTransactionReceipts,observeInterruptedReadiness,launchPreparedInterruptedReadiness} from './writer-loss-cold-start.mjs';
+import {completeRecoveryColdStart,resumeColdStartAcknowledgement,captureInterruptedColdComparison,compareInterruptedPublicTables,compareInterruptedRestore,observeSchemaTransactionReceipts,observeInterruptedReadiness,launchPreparedInterruptedReadiness,exportInterruptedOperationalRequest,activateInterruptedOperationalRelease} from './writer-loss-cold-start.mjs';
 import pg from 'pg';
 import dotenv from 'dotenv';
 import {createInstalledDatabaseHost} from './installed-database-host.mjs';
@@ -172,7 +172,7 @@ export async function resumeRecoveryAcknowledgement(root,confirmation){
 }
 // Independent registered database observation while the recovered server is
 // readiness-only. No writer lease acquisition or public business-table writes.
-async function observeNativeRecoveryReceipts(loc,native,expected,binding,baseline){
+async function observeNativeRecoveryReceipts(loc,native,expected,binding,baseline,publish){
  const database=await createInstalledDatabaseHost({loc,native,Client:pg.Client,parseEnv:dotenv.parse});
  if(Object.keys(expected).some(k=>database.expected[k]!==expected[k])||await native.assertMutex()!==true||await database.verifyDatabase()!==true)throw Error('Native receipt database identity differs.');
  const client=database.createClient();
@@ -219,7 +219,16 @@ async function observeNativeRecoveryReceipts(loc,native,expected,binding,baselin
   if(JSON.stringify(await observeSchemaTransactionReceipts(client,binding))!==JSON.stringify(first))throw Error('Native receipt evidence changed.');
   if(JSON.stringify(await compareBaseline())!==JSON.stringify(compared))throw Error('Native baseline observation changed.');
   await check();
-  return {...first,...compared};
+  const observation={...first,...compared};
+  if(publish!==undefined){
+   if(!baseline||typeof publish!=='function')throw Error('Final publication requires a protected baseline.');
+   await publish(observation,async()=>{
+    await check();
+    if(JSON.stringify(await observeSchemaTransactionReceipts(client,binding))!==JSON.stringify(first)||JSON.stringify(await compareBaseline())!==JSON.stringify(compared))throw Error('Final publication baseline changed.');
+    await check();
+   });
+  }
+  return observation;
  }finally{try{await client.query('ROLLBACK');}finally{await client.end();}}
 }
 export async function observeRecoveredReadiness(root,confirmation){
@@ -238,6 +247,18 @@ export async function launchRecoveredReadiness(root,confirmation,preparationDige
   const database=await createInstalledDatabaseHost({loc,native,Client:pg.Client,parseEnv:dotenv.parse});
   const verify=async expected=>Object.keys(expected).every(k=>database.expected[k]===expected[k])&&await database.verifyDatabase()===true;
   return launchPreparedInterruptedReadiness(loc,native,confirmation,preparationDigest,verify,(expected,binding,baseline)=>observeNativeRecoveryReceipts(loc,native,expected,binding,baseline));
+ });
+}
+export async function reviewOperationalRelease(root,confirmation,input={}){
+ const loc=installedStartupLocations(),toolProject=await realpath(fileURLToPath(new URL('../',import.meta.url)));
+ if(loc.platform!=='win32'||!isAbsolute(root)||resolve(root).toLowerCase()!==loc.runtime.toLowerCase())throw Error('Registered Windows recovery required.');
+ const native=createWindowsNativeHost({loc,toolProject});
+ const observe=(expected,binding,baseline,publish)=>observeNativeRecoveryReceipts(loc,native,expected,binding,baseline,publish);
+ return native.withMutex(async()=>{
+  if(confirmation==='EXPORT OPERATIONAL RELEASE REQUEST')return exportInterruptedOperationalRequest(loc,native,observe);
+  if(confirmation!=='ACTIVATE VERIFIED OPERATIONAL RECOVERY'||!isAbsolute(input.approvalPath))throw Error('Explicit signed operational release required.');
+  const raw=await readSupportApprovalFile(input.approvalPath),approval=JSON.parse(raw);
+  return activateInterruptedOperationalRelease(loc,native,confirmation,approval,async()=>await readSupportApprovalFile(input.approvalPath)===raw,observe);
  });
 }
 // Windows diagnostic only. No startup, marker removal, restore or replay.
@@ -440,6 +461,8 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
   if(process.argv.length!==7)throw Error('Expected review arguments.');
   const [root,database,systemIdentifier,databaseOid,action]=process.argv.slice(2),expected={database,systemIdentifier,databaseOid};
   if(action==='COMPLETE VERIFIED RESTART ACKNOWLEDGEMENT')console.log(JSON.stringify(await resumeRecoveryAcknowledgement(root,action)));
+  else if(action==='EXPORT OPERATIONAL RELEASE REQUEST')console.log(JSON.stringify(await reviewOperationalRelease(root,action)));
+  else if(action==='ACTIVATE VERIFIED OPERATIONAL RECOVERY')console.log(JSON.stringify(await reviewOperationalRelease(root,action,await readInput())));
   else if(action==='LAUNCH VERIFIED READINESS ONLY')console.log(JSON.stringify(await launchRecoveredReadiness(root,action,(await readInput()).preparationDigest)));
   else if(action==='OBSERVE INTERRUPTED READINESS ONLY')console.log(JSON.stringify(await observeRecoveredReadiness(root,action)));
   else if(action==='COMPARE INTERRUPTED INITIALIZATION')console.log(JSON.stringify(await compareInterruptedInitialization(root,expected,action)));

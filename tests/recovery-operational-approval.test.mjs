@@ -24,7 +24,7 @@ test('operational review is bound to exact native process and evidence, and neve
  for(const k of ['businessBaselineMatched','expandedCatalogMatched','independentCatalogMatched','uploadsMatched','readinessObserved'])observation[k]=true;
  for(const k of ['startupAllowed','recoveryAllowed','operationalReady','businessTrafficAllowed','schemaReplayAllowed','automaticReplayAllowed','fullSchemaVerified'])observation[k]=false;
  const request=makeOperationalApprovalRequest(observation,h),now=Date.parse(request.createdAt)+1000;
- const approval={schema:1,kind:'rs-nextward-operational-approval',decision:'approve-operational-release-review',requestId:request.requestId,requestDigest:operationalRequestDigest(request),observationDigest:h,issuedAt:new Date(now).toISOString(),expiresAt:new Date(now+60000).toISOString()};
+ const approval={schema:1,kind:'rs-nextward-operational-approval',decision:'approve-operational-release',requestId:request.requestId,requestDigest:operationalRequestDigest(request),observationDigest:h,issuedAt:new Date(now).toISOString(),expiresAt:new Date(now+60000).toISOString()};
  approval.signature=sign('sha256',operationalApprovalPayload(approval),{key:keys.privateKey,padding:constants.RSA_PKCS1_PSS_PADDING,saltLength:32}).toString('base64');
  const check=(o=observation,a=approval,d=h,at=now)=>verifyOperationalApproval(request,a,o,d,pem,pin,at);
  const result=check();
@@ -32,6 +32,7 @@ test('operational review is bound to exact native process and evidence, and neve
  assert.equal(result.businessTrafficAllowed,false);
  for(const patch of [{pid:4124},{instanceDigest:'b'.repeat(64)},{uploadsMatched:false},{fullSchemaVerified:true}])assert.equal(check({...observation,...patch}).state,'operational-review-denied');
  assert.equal(check(observation,{...approval,kind:'rs-nextward-interrupted-restart-preparation'}).state,'operational-review-denied');
+ assert.equal(check(observation,{...approval,decision:'approve-operational-release-review'}).state,'operational-review-denied');
  assert.equal(check(observation,approval,'b'.repeat(64)).state,'operational-review-denied');
  assert.equal(check(observation,approval,h,now+60001).state,'operational-review-denied');
  assert.equal(verifyConfiguredOperationalApproval(request,approval,observation,h).state,'support-trust-not-provisioned');

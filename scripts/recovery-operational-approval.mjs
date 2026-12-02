@@ -20,14 +20,17 @@ export function operationalRequestDigest(request){
  if(request?.schema!==1||request.kind!=='rs-nextward-operational-approval-request'||!uuid(request.requestId)||!hex(request.observationDigest)||!Array.isArray(request.binding)||request.binding.length!==fields.length+3||!request.binding.slice(0,fields.length).every(hex)||!Number.isFinite(Date.parse(request.createdAt))||!Object.keys(blocked).every(k=>request[k]===false))throw Error('Invalid operational request.');
  return hash(JSON.stringify([request.schema,request.kind,request.requestId,request.observationDigest,request.binding,request.createdAt]));
 }
+export function operationalRequestMatchesObservation(request,observation,digest){
+ try{return request.observationDigest===digest&&hex(operationalRequestDigest(request))&&JSON.stringify(request.binding)===JSON.stringify(observationBinding(observation));}catch{return false;}
+}
 export function operationalApprovalPayload(a){
- if(a?.schema!==1||a.kind!=='rs-nextward-operational-approval'||a.decision!=='approve-operational-release-review'||!uuid(a.requestId)||!hex(a.requestDigest)||!hex(a.observationDigest)||!Number.isFinite(Date.parse(a.issuedAt))||!Number.isFinite(Date.parse(a.expiresAt)))throw Error('Invalid operational approval.');
- return Buffer.from(JSON.stringify(['RS Nextward operational release review v1',a.schema,a.kind,a.requestId,a.requestDigest,a.observationDigest,a.decision,a.issuedAt,a.expiresAt]),'utf8');
+ if(a?.schema!==1||a.kind!=='rs-nextward-operational-approval'||a.decision!=='approve-operational-release'||!uuid(a.requestId)||!hex(a.requestDigest)||!hex(a.observationDigest)||!Number.isFinite(Date.parse(a.issuedAt))||!Number.isFinite(Date.parse(a.expiresAt)))throw Error('Invalid operational approval.');
+ return Buffer.from(JSON.stringify(['RS Nextward operational release authorization v1',a.schema,a.kind,a.requestId,a.requestDigest,a.observationDigest,a.decision,a.issuedAt,a.expiresAt]),'utf8');
 }
 export function verifyOperationalApproval(request,approval,observation,observationDigest,pem,pin,now=Date.now()){
  try{
   const payload=operationalApprovalPayload(approval);
-  if(approval.requestId!==request.requestId||approval.requestDigest!==operationalRequestDigest(request)||request.observationDigest!==observationDigest||approval.observationDigest!==observationDigest||JSON.stringify(request.binding)!==JSON.stringify(observationBinding(observation))||!hex(pin)||!Number.isFinite(now)||typeof approval.signature!=='string'||approval.signature.length>1024||!/^[A-Za-z0-9+/]+={0,2}$/.test(approval.signature))throw Error('Operational approval binding differs.');
+  if(approval.requestId!==request.requestId||approval.requestDigest!==operationalRequestDigest(request)||!operationalRequestMatchesObservation(request,observation,observationDigest)||approval.observationDigest!==observationDigest||!hex(pin)||!Number.isFinite(now)||typeof approval.signature!=='string'||approval.signature.length>1024||!/^[A-Za-z0-9+/]+={0,2}$/.test(approval.signature))throw Error('Operational approval binding differs.');
   const issue=Date.parse(approval.issuedAt),expiry=Date.parse(approval.expiresAt);
   if(issue<Date.parse(request.createdAt)||issue>now||expiry<=now||expiry<=issue||expiry-issue>86400000)throw Error('Operational approval expired.');
   const key=createPublicKey(pem),sig=Buffer.from(approval.signature,'base64');
