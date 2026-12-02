@@ -28,7 +28,10 @@ test('report shows all filtered customers and separates as-of outstanding from d
   }
   assert.match(reports, /rows\.map\(row =>/);
   assert.match(reports, /customer\.creditBalance/);
-  assert.match(reports, /Refunded invoices are excluded from net sales/);
+  assert.match(reports, /Currently refunded invoices are excluded from active invoice sales, before partial returns/);
+  assert.match(reports, /This is not historical net revenue/);
+  assert.match(reports, /Partial returns and collection refunds are separately reported by their own posting dates/);
+  assert.match(reports, /customer.shopId===returnHistory\?\.shopId/);
   assert.match(reports, /Outstanding balances are today's recorded balances/);
   assert.match(reports, /customerId === customer\.id && tx\.shopId === customer\.shopId/);
 });

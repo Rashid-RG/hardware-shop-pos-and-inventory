@@ -104,5 +104,23 @@ try {
   $sha=[Security.Cryptography.SHA256]::Create()
   try {$actual=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','').ToLowerInvariant()} finally {$sha.Dispose();$stream.Dispose()}
   if ($actual -cne $hash) {throw 'Embedded supervisor checksum mismatch.'}
+  # Read back the final embedded ZIP and the exact emitted manifest. Checking
+  # the build directory alone would not detect a packaging omission.
+  $embeddedManifest=$check.GetEntry($prefix+'PILOT-FILES.json')
+  if (-not $embeddedManifest -or $embeddedManifest.Length -gt 16777216) {throw 'Embedded package manifest missing or invalid.'}
+  $reader=New-Object IO.StreamReader($embeddedManifest.Open())
+  try {$embeddedRecords=$reader.ReadToEnd()|ConvertFrom-Json} finally {$reader.Dispose()}
+  foreach ($name in @('rclone.exe','COPYING','README.txt')) {
+   $member='installer-runtime/rclone-windows-x64/'+$name
+   $matches=@($check.Entries | Where-Object {$_.FullName -ceq ($prefix+$member)})
+   $record=$embeddedRecords.PSObject.Properties[$member]
+   if ($matches.Count -ne 1 -or $matches[0].Length -lt 1 -or $matches[0].Length -gt 200MB -or -not $record -or $record.Value.sha256 -cnotmatch '^[a-f0-9]{64}
+} finally {Remove-Item -LiteralPath $temp -Recurse -Force}
+) {throw 'Embedded backup utility inventory mismatch.'}
+   $stream=$matches[0].Open()
+   $sha=[Security.Cryptography.SHA256]::Create()
+   try {$actual=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','').ToLowerInvariant()} finally {$sha.Dispose();$stream.Dispose()}
+   if ($actual -cne $record.Value.sha256) {throw 'Embedded backup utility checksum mismatch.'}
+  }
  } finally {$check.Dispose()}
 } finally {Remove-Item -LiteralPath $temp -Recurse -Force}

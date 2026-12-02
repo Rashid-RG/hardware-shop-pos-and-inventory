@@ -99,6 +99,8 @@ function Find-ArsRegistrationRecovery([string]$media) {
   if ((Get-FileHash -LiteralPath $installed).Hash -ine $entry.Value.sha256) { throw 'Installed package differs from recovery media.' }
  }
  foreach ($name in @('.env.local','dist/server.cjs','dist/index.html')) { Assert-ArsPlainPath (Join-Path $project $name) }
+ . (Join-Path $PSScriptRoot 'windows-rclone-runtime.ps1')
+ [void](Get-ArsBundledRclone $project)
  return $record
 }
 function Assert-ArsRecoveryDatabase {
