@@ -384,6 +384,16 @@ $refresh.Add_Click({
        if ($comparison.schemaReceipts.pendingCommitObserved -eq $true) {$status.Text+=[Environment]::NewLine+'The unfinished filesystem checkpoint has a matching database commit receipt. Do not replay it.'}
       } elseif ($comparison.schemaReceipts.state -ceq 'legacy-unavailable') {$status.Text+=[Environment]::NewLine+'Database-side commit receipts are unavailable for this older attempt.'}
       else {throw 'Unexpected database receipt evidence.'}
+      if ($comparison.continuationPlan.startupAllowed -ne $false -or $comparison.continuationPlan.recoveryAllowed -ne $false -or $comparison.continuationPlan.automaticReplayAllowed -ne $false -or $comparison.continuationPlan.fullSchemaVerified -ne $false) {throw 'Unexpected continuation plan.'}
+      switch -CaseSensitive ($comparison.continuationPlan.state) {
+       'legacy-evidence-unavailable' {$status.Text+=[Environment]::NewLine+'Older journal: independent support investigation required.'}
+       'unresolved-stage-effects' {$status.Text+=[Environment]::NewLine+'Unfinished stage has no matching commit receipt. Do not repeat it. Support must reconcile possible side effects.'}
+       'all-transactions-committed-rehydrate-review' {$status.Text+=[Environment]::NewLine+'All 21 transactions have receipts. A separately verified read-only hydration and restart plan is required.'}
+       'committed-stage-checkpoint-review' {$status.Text+=[Environment]::NewLine+'A committed stage is missing its filesystem completion. Preserve it; support must verify the checkpoint.'}
+       'initialization-not-entered-review' {$status.Text+=[Environment]::NewLine+'No stage intent or receipt recorded. A new-attempt safety review is required.'}
+       'recorded-boundary-review' {$status.Text+=[Environment]::NewLine+'Recorded stage boundary found. Support must verify the remaining operations.'}
+       default {throw 'Unknown continuation observation.'}
+      }
       switch -CaseSensitive ($comparison.selectedCatalogState) {
        'matched' {$status.Text+=[Environment]::NewLine+'Selected schema definitions and sequence values match the pre-initialization baseline.'}
        'different' {$status.Text+=[Environment]::NewLine+'Selected schema definitions or sequence values differ. Support review required.'}
