@@ -114,6 +114,7 @@ export function createWindowsNativeHost({loc,toolProject}={}){
   },
   async assertNativeService(){return (await call('assert-service')).verified===true;},
   async observeNativeDatabase(){return call('database-identity',{},60000);},
+  async observeRepairRuntime(){return call('repair-runtime-identity',{},60000);},
   async observeRepairDatabase(){return call('repair-database-identity',{},60000);},
   async reviewRepairPlan(folder){
    if(typeof folder!=='string'||!/^repair-preparation-[a-f0-9]{32}$/.test(folder))throw Error('Managed repair folder required.');

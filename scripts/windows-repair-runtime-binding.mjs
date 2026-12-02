@@ -1,0 +1,58 @@
+// Read-only runtime identity for same-version Windows repair. A permanent
+// registration is not permission to use the leftover release-local .env.
+import fs from 'node:fs';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&(process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b);
+const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const stable=(a,b)=>['dev','ino','size','mtimeMs','ctimeMs'].every(k=>a[k]===b[k]);
+function exists(p){try{fs.lstatSync(p);return true;}catch(e){if(e.code==='ENOENT')return false;throw e;}}
+function plain(p,directory=false){
+ if(!path.isAbsolute(p)||!same(path.resolve(p),p)||!same(fs.realpathSync(p),p))throw Error('Invalid repair runtime path.');
+ const st=fs.lstatSync(p);
+ if(directory?!st.isDirectory():!st.isFile()||st.nlink!==1)throw Error('Invalid repair runtime member.');
+ return st;
+}
+function snapshot(p){
+ const st=plain(p);
+ if(st.size<1||st.size>65536)throw Error('Invalid repair runtime evidence size.');
+ const fd=fs.openSync(p,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW??0));
+ try{
+  if(!stable(st,fs.fstatSync(fd)))throw Error('Repair runtime evidence replaced.');
+  const raw=fs.readFileSync(fd);
+  if(raw.length!==st.size||!stable(st,fs.fstatSync(fd))||!stable(st,plain(p)))throw Error('Repair runtime evidence changed.');
+  return {digest:createHash('sha256').update(raw).digest('hex'),record:JSON.parse(raw.toString('utf8').replace(/^\uFEFF/,''))};
+ }finally{fs.closeSync(fd);}
+}
+export function inspectWindowsRepairRuntime(loc,project){
+ if(loc?.platform!=='win32'||!path.isAbsolute(loc.state||'')||!same(loc.control,path.join(loc.state,'desktop-control')))throw Error('Managed Windows repair runtime required.');
+ for(const p of [loc.state,loc.control,project])plain(p,true);
+ // Versioned installed updates have their own signed release-selection
+ // protocol. Do not reinterpret a selected release as same-version repair.
+ for(const name of ['installed-selected-release.json','installed-operational-release.json','installed-update-pending.json']){
+  if(exists(path.join(loc.control,name)))throw Error('Managed release selection requires its dedicated recovery workflow.');
+ }
+ const registration=path.join(loc.state,'runtime-registration.json'),runtime=path.join(loc.state,'runtime');
+ if(fs.readdirSync(loc.state).some(n=>/^(?:\.fresh-runtime-|\.migration-runtime-)/i.test(n)))throw Error('Incomplete runtime registration requires recovery.');
+ if(!exists(registration)){
+  if(exists(runtime))throw Error('Incomplete runtime registration requires recovery.');
+  plain(path.join(project,'.env.local'));
+  return Object.freeze({mode:'legacy',runtime:project});
+ }
+ plain(runtime,true);
+ const relative=path.relative(project,runtime),reverse=path.relative(runtime,project);
+ const outside=r=>r==='..'||r.startsWith('..'+path.sep)||path.isAbsolute(r);
+ if(!outside(relative)||!outside(reverse))throw Error('Repair runtime overlaps the application.');
+ for(const n of ['uploads','backups'])plain(path.join(runtime,n),true);
+ plain(path.join(runtime,'.env.local'));
+ const reg=snapshot(registration),identity=snapshot(path.join(loc.state,'installation-identity.json')),binding=snapshot(path.join(loc.control,'database-binding.json'));
+ const r=reg.record,i=identity.record;
+ if(r?.schema!==1||!['windows-fresh-runtime-registration','windows-migrated-runtime-registration'].includes(r.kind)||!same(r.project,project)||!same(r.runtime,runtime)||typeof r.desktopSid!=='string'||!/^S-1-\d+(?:-\d+)+$/.test(r.desktopSid)||r.originalConfigurationRetained!==true||r.activationAllowed!==false||!hex(r.databaseBindingDigest)||r.databaseBindingDigest!==binding.digest||r.installationIdentityDigest!==identity.digest||i?.schema!==1||i.kind!=='windows-installation-identity-observation'||!same(i.installation,project)||i.desktopSid!==r.desktopSid||i.runtimeExcluded!==true||i.applicationRemovalAllowed!==false||i.databaseDeletionAllowed!==false)throw Error('Permanent repair runtime registration mismatch.');
+ return Object.freeze({mode:'permanent',runtime,registrationDigest:reg.digest,installationIdentityDigest:identity.digest});
+}
+// The native mutex owner independently validates the current Windows SID,
+// registered path and Docker identity. JS evidence alone is not native proof.
+export function assertNativeRepairRuntime(local,native){
+ if(!local||native?.schema!==1||native.kind!=='windows-repair-runtime-observation'||native.activationAllowed!==false||native.mode!==local.mode||!same(native.runtime,local.runtime)||(local.mode==='permanent'&&(native.registrationDigest!==local.registrationDigest||native.installationIdentityDigest!==local.installationIdentityDigest)))throw Error('Native repair runtime binding mismatch.');
+ return true;
+}

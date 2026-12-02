@@ -5,6 +5,7 @@ import dotenv from 'dotenv';
 import {installedStartupLocations} from './installed-startup-evidence.mjs';
 import {createInstalledDatabaseHost} from './installed-database-host.mjs';
 import {createWindowsNativeHost} from './windows-installed-native-host.mjs';
+import {inspectWindowsRepairRuntime,assertNativeRepairRuntime} from './windows-repair-runtime-binding.mjs';
 import {reviewRepairUnderProtection} from './protected-repair-review.mjs';
 
 try {
@@ -16,9 +17,13 @@ try {
  const toolProject=await realpath(fileURLToPath(new URL('../',import.meta.url)));
  const native=createWindowsNativeHost({loc,toolProject});
  const result=await native.withMutex(async()=>{
-  // This repair plan is bound to the original installation and its configuration.
+  const runtime=inspectWindowsRepairRuntime(loc,toolProject);
+  assertNativeRepairRuntime(runtime,await native.observeRepairRuntime());
+  // The legacy preparation plan is not compatible with a permanent runtime.
+  // Do not read stale release-local credentials while that plan is being adapted.
+  if(runtime.mode!=='legacy')throw Error('Permanent runtime repair preparation requires its dedicated backup plan.');
   const database=await createInstalledDatabaseHost({
-   loc:{...loc,runtime:toolProject},
+   loc:{...loc,runtime:runtime.runtime},
    native:{assertMutex:native.assertMutex,observeNativeDatabase:native.observeRepairDatabase},
    Client:pg.Client,parseEnv:dotenv.parse
   });

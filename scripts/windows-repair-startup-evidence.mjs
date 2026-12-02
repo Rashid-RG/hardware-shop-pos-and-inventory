@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash,randomBytes} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
+import {inspectWindowsRepairRuntime} from './windows-repair-runtime-binding.mjs';
 import {buildDigest} from './windows-repair-build-switch.mjs';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const idOk=x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x);
@@ -34,9 +35,10 @@ const flags=['activationAllowed','startupAllowed','repairApplied','rollbackAllow
 function inventory(loc,project,id,archived=false){
  if(loc.platform!=='win32'||!idOk(id)||!same(loc.control,path.join(loc.state,'desktop-control')))throw Error('Managed Windows repair required.');
  for(const dir of [loc.state,loc.control,project])plain(dir,true);
+ const runtimeBinding=inspectWindowsRepairRuntime(loc,project);
  const folder=path.join(loc.state,'repair-preparation-'+id);
  plain(folder,true);
- if(blocked.some(n=>exists(path.join(loc.control,n)))||fs.readdirSync(loc.control).some(n=>/^(runtime-switch-pending-|journal-history-|handoff-stage-|handoff-closure)/i.test(n))||incidents.some(n=>exists(path.join(project,n))))throw Error('Unrelated recovery evidence blocks repair startup.');
+ if(blocked.some(n=>exists(path.join(loc.control,n)))||fs.readdirSync(loc.control).some(n=>/^(runtime-switch-pending-|journal-history-|handoff-stage-|handoff-closure)/i.test(n))||[project,runtimeBinding.runtime].some(root=>incidents.some(n=>exists(path.join(root,n)))))throw Error('Unrelated recovery evidence blocks repair startup.');
  const markerSnapshot=name=>{
   if(!archived)return snapshot(path.join(loc.control,name));
   const retained=snapshot(path.join(folder,'restart-archived-'+name));
@@ -49,7 +51,7 @@ function inventory(loc,project,id,archived=false){
  const rollback=snapshot(path.join(folder,'rollback-preparation.json')),r=parse(rollback);
  const stage=snapshot(path.join(folder,'native-staging-observation.json')),s=parse(stage);
  const binding=snapshot(path.join(loc.control,'database-binding.json')),b=parse(binding);
- const config=snapshot(path.join(project,'.env.local'));
+ const config=snapshot(path.join(runtimeBinding.runtime,'.env.local'));
  const pkg=snapshot(path.join(project,'package.json')),version=parse(pkg).version;
  const hold=markerSnapshot('maintenance.json'),proof=markerSnapshot('maintenance-shutdown.json');
  const x=m.executionBinding;
@@ -57,14 +59,14 @@ function inventory(loc,project,id,archived=false){
  if(p.schema!==1||p.kind!=='windows-repair-activation-plan'||p.observationOnly!==true||p.repairFolder!==m.repairFolder||!same(p.previousProject,project)||p.previousBuildDigest!==x.previousDigest||p.rollbackReceiptDigest?.toLowerCase()!==rollback.digest||[...flags,'fileSwitchAllowed','nativeHostRepairCertified','continuousExclusionVerified'].some(k=>p[k]!==false)||r.schema!==1||r.kind!=='windows-repair-rollback-preparation'||r.repairSpecificRollbackTested!==true||flags.some(k=>r[k]!==false))throw Error('Repair plan or rollback evidence mismatch.');
  if(s.schema!==1||s.kind!=='windows-staged-repair-observation'||s.repairFolder!==m.repairFolder||!same(s.project,project)||s.previousDigest!==x.previousDigest||s.candidateDigest!==x.candidateDigest||s.planDigest!==plan.digest||s.shutdownDigest!==hold.digest.toUpperCase()+':'+proof.digest.toUpperCase()||s.testedImageId!==p.repairDependencyImageId||s.nativeSyntaxVerified!==true||s.nativeStartupVerified!==false||flags.some(k=>s[k]!==false))throw Error('Native repair staging mismatch.');
  if(b.schema!==1||b.activationAllowed!==false||b.database!=='hardware_pos_ars'||String(b.port)!=='5433'||b.volume!=='ars-windows-pilot_pilot_pgdata'||dbKeys.some(k=>b[k]!==x[k])||typeof b.databaseOid!=='string'||!/^\d{1,10}$/.test(b.databaseOid)||typeof b.systemIdentifier!=='string'||!/^\d{1,20}$/.test(b.systemIdentifier)||typeof version!=='string'||!/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(version))throw Error('Repair database or version binding mismatch.');
- return {folder,version,previous:x.previousDigest,candidate:x.candidateDigest,database:Object.fromEntries(dbKeys.map(k=>[k,b[k]])),evidence:{marker:marker.digest,plan:plan.digest,rollback:rollback.digest,stage:stage.digest,hold:hold.digest,proof:proof.digest,binding:binding.digest,config:config.digest,package:pkg.digest}};
+ return {folder,version,runtime:runtimeBinding.runtime,previous:x.previousDigest,candidate:x.candidateDigest,database:Object.fromEntries(dbKeys.map(k=>[k,b[k]])),evidence:{marker:marker.digest,plan:plan.digest,rollback:rollback.digest,stage:stage.digest,hold:hold.digest,proof:proof.digest,binding:binding.digest,config:config.digest,package:pkg.digest,...(runtimeBinding.mode==='permanent'?{registration:runtimeBinding.registrationDigest,installationIdentity:runtimeBinding.installationIdentityDigest}:{})}};
 }
 function attemptPath(folder,role,revision){
  if(!['candidate','previous'].includes(role)||!hex(revision))throw Error('Invalid repair startup attempt.');
  return path.join(folder,'protected-'+role+'-'+revision+'.json');
 }
 function validate(a,obs,project,id,role,revision){
- if(a?.schema!==1||a.kind!=='installed-protected-startup'||a.mode!=='windows-repair'||a.id!==id||a.attempt!==role||a.revision!==revision||!same(a.project,project)||!same(a.runtime,project)||a.version!==obs.version||a.previous!==obs.previous||a.candidate!==obs.candidate||a.releaseDigest!==obs[role]||!hex(a.serverDigest)||!isDeepStrictEqual(a.database,obs.database)||!isDeepStrictEqual(a.evidence,obs.evidence)||!Number.isSafeInteger(a.owner?.pid)||a.owner.pid<1||typeof a.owner.started!=='string'||!a.owner.started||a.owner.started.length>128||a.activationAllowed!==false||a.businessTrafficAllowed!==false)throw Error('Repair startup attempt mismatch.');
+ if(a?.schema!==1||a.kind!=='installed-protected-startup'||a.mode!=='windows-repair'||a.id!==id||a.attempt!==role||a.revision!==revision||!same(a.project,project)||!same(a.runtime,obs.runtime)||a.version!==obs.version||a.previous!==obs.previous||a.candidate!==obs.candidate||a.releaseDigest!==obs[role]||!hex(a.serverDigest)||!isDeepStrictEqual(a.database,obs.database)||!isDeepStrictEqual(a.evidence,obs.evidence)||!Number.isSafeInteger(a.owner?.pid)||a.owner.pid<1||typeof a.owner.started!=='string'||!a.owner.started||a.owner.started.length>128||a.activationAllowed!==false||a.businessTrafficAllowed!==false)throw Error('Repair startup attempt mismatch.');
 }
 export async function recordRepairStartupAttempt(loc,{binding,target,serverDigest,scope,assertNative}){
  if(!scope?.signal||typeof scope.assertActive!=='function'||typeof assertNative!=='function'||!hex(serverDigest))throw Error('Protected repair startup required.');
@@ -74,7 +76,7 @@ export async function recordRepairStartupAttempt(loc,{binding,target,serverDiges
  const role=target===obs.candidate?'candidate':target===obs.previous?'previous':null;
  if(!role||binding.previousDigest!==obs.previous||binding.candidateDigest!==obs.candidate||dbKeys.some(k=>binding[k]!==obs.database[k])||scope.owner.database!==obs.database.database||scope.owner.databaseOid!==obs.database.databaseOid||await buildDigest(path.join(project,'dist'))!==target)throw Error('Selected repair build mismatch.');
  const revision=randomBytes(32).toString('hex');
- const a={schema:1,kind:'installed-protected-startup',mode:'windows-repair',id,attempt:role,revision,project,runtime:project,version:obs.version,previous:obs.previous,candidate:obs.candidate,releaseDigest:target,serverDigest,owner:{pid:scope.owner.pid,started:scope.owner.started},database:obs.database,evidence:obs.evidence,activationAllowed:false,businessTrafficAllowed:false};
+ const a={schema:1,kind:'installed-protected-startup',mode:'windows-repair',id,attempt:role,revision,project,runtime:obs.runtime,version:obs.version,previous:obs.previous,candidate:obs.candidate,releaseDigest:target,serverDigest,owner:{pid:scope.owner.pid,started:scope.owner.started},database:obs.database,evidence:obs.evidence,activationAllowed:false,businessTrafficAllowed:false};
  validate(a,obs,project,id,role,revision);
  await check();
  const file=attemptPath(obs.folder,role,revision),fd=fs.openSync(file,'wx',0o600);
@@ -82,10 +84,10 @@ export async function recordRepairStartupAttempt(loc,{binding,target,serverDiges
  const retained=captureRepairStartupEvidence(loc,{id,role,revision,project,version:obs.version,serverDigest});
  await check();return retained.record;
 }
-function captureEvidence(loc,{id,role,revision,project,version,serverDigest},archived){
+function captureEvidence(loc,{id,role,revision,project,runtime,version,serverDigest},archived){
  const obs=inventory(loc,project,id,archived),file=attemptPath(obs.folder,role,revision),saved=snapshot(file),a=parse(saved);
  validate(a,obs,project,id,role,revision);
- if(a.version!==version||a.serverDigest!==serverDigest)throw Error('Repair executable identity mismatch.');
+ if(a.version!==version||a.serverDigest!==serverDigest||(runtime!==undefined&&!same(runtime,a.runtime)))throw Error('Repair executable identity mismatch.');
  const assertCurrent=()=>{
   validate(a,inventory(loc,project,id,archived),project,id,role,revision);
   if(snapshot(file).digest!==saved.digest)throw Error('Repair startup authorization changed.');

@@ -34,7 +34,8 @@ export function createWindowsRepairProcessLifecycle({loc,native,database}){
    const attempt=await recordRepairStartupAttempt(loc,{binding,target,serverDigest,scope,assertNative});
    const evidence=captureRepairStartupEvidence(loc,{id:attempt.id,role:attempt.attempt,revision:attempt.revision,project,version:attempt.version,serverDigest});
    const env=await database.environmentForRelease();
-   delete env.ARS_RUNTIME_ROOT; // this repair pathway is bound to the original release-local configuration
+   if(env.ARS_RUNTIME_ROOT!==attempt.runtime)throw Error('Protected repair runtime differs from the verified database configuration.');
+   if(attempt.runtime===project)delete env.ARS_RUNTIME_ROOT;
    const verifyRelease=async release=>evidence.assertCurrent()===true&&await assertNative()===true&&release.digest===target&&release.serverDigest===serverDigest&&await buildDigest(join(project,'dist'))===target;
    try{
     active=await launchProtectedProcess({project,version:attempt.version,digest:target,serverDigest,expected:database.expected,scope,port:3000,observeSession:database.observeSession,verifyRelease,

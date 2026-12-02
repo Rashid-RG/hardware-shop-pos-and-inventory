@@ -151,6 +151,23 @@ try {
           if ($result.databaseIdentityVerified -ne $true -or $result.activationAllowed -ne $false) {throw 'Database identity unavailable.'}
         } finally {$env:ARS_RUNTIME_ROOT=$oldRuntime}
       }
+      'repair-runtime-identity' {
+        if (Test-Path Env:ARS_RUNTIME_ROOT) {throw 'Unexpected repair runtime override.'}
+        foreach ($name in @('installed-selected-release.json','installed-operational-release.json','installed-update-pending.json')) {
+          if (Test-Path -LiteralPath (Join-Path $control $name)) {throw 'Managed release selection requires dedicated recovery.'}
+        }
+        if (@(Get-ChildItem -LiteralPath $state -Force | Where-Object {$_.Name -like '.fresh-runtime-*' -or $_.Name -like '.migration-runtime-*'}).Count) {throw 'Incomplete runtime registration.'}
+        $registration=Join-Path $state 'runtime-registration.json'
+        if (Test-Path -LiteralPath $registration) {
+          . (Join-Path $PSScriptRoot 'windows-fresh-permanent-runtime.ps1')
+          $runtime=Get-ArsRegisteredPermanentRuntime $toolProject $state
+          $result=[ordered]@{schema=1;kind='windows-repair-runtime-observation';mode='permanent';runtime=$runtime;registrationDigest=(Get-FileHash -LiteralPath $registration -Algorithm SHA256).Hash.ToLowerInvariant();installationIdentityDigest=(Get-FileHash -LiteralPath (Join-Path $state 'installation-identity.json') -Algorithm SHA256).Hash.ToLowerInvariant();activationAllowed=$false}
+        } else {
+          if (Test-Path -LiteralPath (Join-Path $state 'runtime')) {throw 'Incomplete runtime registration.'}
+          Assert-ArsAdapterPlainPath (Join-Path $toolProject '.env.local')
+          $result=[ordered]@{schema=1;kind='windows-repair-runtime-observation';mode='legacy';runtime=$toolProject;activationAllowed=$false}
+        }
+      }
       'repair-database-identity' {
         if (Test-Path Env:ARS_RUNTIME_ROOT) {throw 'Unexpected repair runtime override.'}
         $raw=@(& (Join-Path $PSScriptRoot 'preview-windows-docker-binding.ps1'))
