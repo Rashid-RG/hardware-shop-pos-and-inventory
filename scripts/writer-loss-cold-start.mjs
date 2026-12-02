@@ -79,6 +79,25 @@ export function assertUnattemptedColdLaunch(loc,authorizationDigest){
  if(!hex(authorizationDigest)||s.c.authorizationDigest!==authorizationDigest||['cold-start-attempt.json','cold-start-initialized.json','restart-result.json'].some(n=>exists(path.join(s.folder,n)))||read(path.join(s.c.project,'dist','server.cjs'),256*1024*1024).digest!==s.c.serverDigest)throw Error('Cold launch is not eligible.');
  return true;
 }
+const recoveryStageCount=21;
+const stageName=n=>'cold-start-stage-'+String(n).padStart(2,'0')+'.json';
+// Diagnostic checkpoints only. Never evidence that a later stage did not commit.
+export function inspectColdStageProgress(folder,{coldDigest,attemptDigest,pid}){
+ if(!hex(coldDigest)||!hex(attemptDigest)||!Number.isSafeInteger(pid)||pid<1)throw Error('Invalid stage binding.');
+ const names=fs.readdirSync(folder).filter(n=>n.startsWith('cold-start-stage-')).sort();
+ if(names.length>recoveryStageCount)throw Error('Invalid stage inventory.');
+ let previous=attemptDigest;
+ const observed=[];
+ for(let j=0;j<names.length;j++){
+  const n=j+1,name=stageName(n);
+  if(names[j]!==name)throw Error('Noncontiguous stage evidence.');
+  const saved=read(path.join(folder,name)),v=saved.record();
+  if(v?.schema!==1||v.kind!=='writer-loss-cold-start-stage'||v.coldStartDigest!==coldDigest||v.attemptDigest!==attemptDigest||v.previousDigest!==previous||v.processId!==pid||v.stage!==n||v.stageCount!==recoveryStageCount||v.businessTrafficAllowed!==false||!Number.isFinite(Date.parse(v.recordedAt)))throw Error('Invalid stage evidence.');
+  observed.push({name,digest:saved.digest});previous=saved.digest;
+ }
+ if(JSON.stringify(fs.readdirSync(folder).filter(n=>n.startsWith('cold-start-stage-')).sort())!==JSON.stringify(names)||observed.some(v=>read(path.join(folder,v.name)).digest!==v.digest))throw Error('Stage evidence changed.');
+ return {recordedStages:names.length,totalStages:recoveryStageCount,lastDigest:previous};
+}
 export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath,pid}){
  const marker=path.join(loc.runtime,coldName);
  if(!exists(marker))return null;
@@ -89,16 +108,27 @@ export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath
  const attempt=path.join(s.folder,'cold-start-attempt.json'),initialized=path.join(s.folder,'cold-start-initialized.json'),result=path.join(s.folder,'restart-result.json');
  if([attempt,initialized,result].some(exists))throw Error('Interrupted cold startup requires independent review.');
  const assertCurrent=()=>{if(snapshot(loc).saved.digest!==s.saved.digest)throw Error('Cold-start binding changed.');return true;};
- let attemptDigest;
+ let attemptDigest,stage=0,previousStageDigest;
+ const stageBinding=()=>({coldDigest:s.saved.digest,attemptDigest,pid});
  return Object.freeze({record:Object.freeze(c),assertCurrent,
   begin(){
    assertCurrent();
-   const raw=bytes({schema:1,kind:'writer-loss-cold-start-attempt',coldStartDigest:s.saved.digest,processId:pid,recordedAt:new Date().toISOString(),businessTrafficAllowed:false});
-   retain(attempt,raw);attemptDigest=hash(raw);assertCurrent();
+   const raw=bytes({schema:1,kind:'writer-loss-cold-start-attempt',coldStartDigest:s.saved.digest,processId:pid,recordedAt:new Date().toISOString(),businessTrafficAllowed:false,stageCount:recoveryStageCount});
+   retain(attempt,raw);attemptDigest=hash(raw);previousStageDigest=attemptDigest;assertCurrent();
+  },
+  recordStage(n){
+   assertCurrent();
+   if(!attemptDigest||read(attempt).digest!==attemptDigest||n!==stage+1||n>recoveryStageCount)throw Error('Invalid recovery stage boundary.');
+   const progress=inspectColdStageProgress(s.folder,stageBinding());
+   if(progress.recordedStages!==stage||progress.lastDigest!==previousStageDigest)throw Error('Recovery stage evidence changed.');
+   const raw=bytes({schema:1,kind:'writer-loss-cold-start-stage',coldStartDigest:s.saved.digest,attemptDigest,previousDigest:previousStageDigest,processId:pid,stage:n,stageCount:recoveryStageCount,recordedAt:new Date().toISOString(),businessTrafficAllowed:false});
+   retain(path.join(s.folder,stageName(n)),raw);stage=n;previousStageDigest=hash(raw);assertCurrent();
   },
   recordInitialized(actualPid){
    assertCurrent();
    if(actualPid!==pid||!attemptDigest||read(attempt).digest!==attemptDigest)throw Error('Cold-start attempt mismatch.');
+   const progress=inspectColdStageProgress(s.folder,stageBinding());
+   if(stage!==recoveryStageCount||progress.recordedStages!==stage||progress.lastDigest!==previousStageDigest)throw Error('Recovery initialization checkpoints incomplete.');
    retain(initialized,bytes({schema:1,kind:'writer-loss-cold-start-initialized',coldStartDigest:s.saved.digest,attemptDigest,processId:pid,version:c.version,releaseDigest:c.releaseDigest,businessTrafficAllowed:false,recordedAt:new Date().toISOString()}));
    assertCurrent();
   },
@@ -182,7 +212,10 @@ export function inspectColdStart(loc){
   if(v.schema!==1||v.kind!=='writer-loss-cold-start-attempt'||v.coldStartDigest!==s.saved.digest||v.businessTrafficAllowed!==false||!Number.isSafeInteger(v.processId)||v.processId<1)throw Error('Invalid cold-start attempt.');
   if(!exists(iPath)){
    if(exists(rPath))throw Error('Orphaned acknowledgement.');
-   return {state:'cold-start-initialization-interrupted',...blocked};
+   const progress=v.stageCount===recoveryStageCount?inspectColdStageProgress(s.folder,{coldDigest:s.saved.digest,attemptDigest:a.digest,pid:v.processId}):null;
+   if(v.stageCount!==undefined&&v.stageCount!==recoveryStageCount)throw Error('Invalid stage count.');
+   if(snapshot(loc).saved.digest!==s.saved.digest||read(aPath).digest!==a.digest||exists(iPath)||exists(rPath))throw Error('Interrupted startup evidence changed.');
+   return {state:'cold-start-initialization-interrupted',...blocked,progressKnown:progress!==null,recordedStages:progress?.recordedStages??null,totalStages:progress?.totalStages??null};
   }
   const i=read(iPath),iv=i.record();
   if(!matchesColdInitialization(v,iv,s.saved.digest,a.digest,v.processId,s.c.version,s.c.releaseDigest))throw Error('Invalid initialized record.');

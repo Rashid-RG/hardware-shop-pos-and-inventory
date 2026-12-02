@@ -321,7 +321,13 @@ $refresh.Add_Click({
      if ($completed.state -cne 'incident-restarted' -or $completed.operationalReady -ne $true) {throw 'Readiness not verified.'}
      $status.Text='Recovery completed. The verified POS is ready for normal billing.'
     }
-   } elseif ($closure.state -in @('cold-start-not-attempted','cold-start-initialization-interrupted','cold-start-invalid')) {
+   } elseif ($closure.state -ceq 'cold-start-initialization-interrupted') {
+    $status.Text='Database initialization was interrupted. Billing remains locked. Do not restart or restore the database.'
+    if ($closure.progressKnown -eq $true -and $closure.totalStages -eq 21 -and $closure.recordedStages -ge 0 -and $closure.recordedStages -le 21) {
+     $status.Text+=[Environment]::NewLine+"Recorded initialization checkpoints: $($closure.recordedStages) of 21."
+    } else {$status.Text+=[Environment]::NewLine+'Initialization checkpoint history is unavailable.'}
+    $status.Text+=[Environment]::NewLine+'The last unrecorded operation may have committed. Keep all evidence and contact RS Nextward support for verification.'
+   } elseif ($closure.state -in @('cold-start-not-attempted','cold-start-invalid')) {
     $status.Text='Recovery startup has not been completed. Retain all evidence and contact RS Nextward support. Do not restart or restore the database.'
    } elseif ($closure.state -in @('restart-pending-review','restart-acknowledgement-interrupted','restart-pending-invalid')) {
     $status.Text='A previous recovery restart was interrupted or cannot be verified. Do not launch another POS or delete recovery records. Contact RS Nextward support. Business data has not been restored.'

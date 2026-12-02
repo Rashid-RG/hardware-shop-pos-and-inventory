@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {matchesColdStart,authorizeRecoveryColdStart,completeRecoveryColdStart,matchesColdReadiness,matchesColdAcknowledgement,matchesColdInitialization,resumeColdStartAcknowledgement} from '../scripts/writer-loss-cold-start.mjs';
+import {readFileSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {createHash} from 'node:crypto';
+import {resolve,join} from 'node:path';
+import {matchesColdStart,authorizeRecoveryColdStart,completeRecoveryColdStart,matchesColdReadiness,matchesColdAcknowledgement,matchesColdInitialization,inspectColdStageProgress,resumeColdStartAcknowledgement} from '../scripts/writer-loss-cold-start.mjs';
 const h=c=>c.repeat(64),project=resolve('fixture'),database={database:'hardware_pos_ars',systemIdentifier:'123',databaseOid:'456'};
 const release={project,version:'1.0.1',digest:h('a'),serverDigest:h('b')};
 const a={project,version:release.version,serverDigest:release.serverDigest,binding:{incidentDigest:h('c'),releaseDigest:release.digest,finalBackupDigest:h('d'),database}};
@@ -83,4 +85,35 @@ test('every recovery initialization stage has a protection boundary before the n
  assert.equal(steps.at(-1).trim(),'');
  for(const step of steps.slice(1,-1))assert.match(step.trim(),/^await (?:init\w+\(|pool\.query\(|loadDb\()/);
  assert.match(sequence,/await loadDb\(\);\s*await assertRecoveryInitializationProtected\(\);/);
+});
+
+test('stage history is contiguous and digest-bound, never an authorization',()=>{
+ const folder=mkdtempSync(join(tmpdir(),'ars-cold-stages-'));
+ const binding={coldDigest:h('a'),attemptDigest:h('b'),pid:456};
+ const record=(stage,previousDigest,overrides={})=>{
+  const raw=JSON.stringify({schema:1,kind:'writer-loss-cold-start-stage',coldStartDigest:binding.coldDigest,attemptDigest:binding.attemptDigest,previousDigest,processId:binding.pid,stage,stageCount:21,recordedAt:new Date().toISOString(),businessTrafficAllowed:false,...overrides})+'\n';
+  writeFileSync(join(folder,'cold-start-stage-'+String(stage).padStart(2,'0')+'.json'),raw);
+  return createHash('sha256').update(raw).digest('hex');
+ };
+ try{
+  assert.equal(inspectColdStageProgress(folder,binding).recordedStages,0);
+  const first=record(1,binding.attemptDigest);
+  assert.equal(inspectColdStageProgress(folder,binding).recordedStages,1);
+  record(3,first);
+  assert.throws(()=>inspectColdStageProgress(folder,binding),/Noncontiguous/);
+  rmSync(join(folder,'cold-start-stage-03.json'));
+  record(2,first,{businessTrafficAllowed:true});
+  assert.throws(()=>inspectColdStageProgress(folder,binding),/Invalid stage evidence/);
+  record(2,first);
+  assert.equal(inspectColdStageProgress(folder,binding).recordedStages,2);
+  record(1,binding.attemptDigest,{recordedAt:'2025-01-01T00:00:00Z'});
+  assert.throws(()=>inspectColdStageProgress(folder,binding),/Invalid stage evidence/);
+ }finally{rmSync(folder,{recursive:true,force:true});}
+});
+test('recovery progress is recorded only after stage protection and never enables replay',()=>{
+ const s=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const gui=readFileSync(new URL('../scripts/show-windows-recovery-center.ps1',import.meta.url),'utf8');
+ assert.match(s,/recoveryColdStart\.assertCurrent\(\);\s*if\(recoveryInitializationBoundary>0\)recoveryColdStart\.recordStage/);
+ assert.match(gui,/Recorded initialization checkpoints/);
+ assert.match(gui,/last unrecorded operation may have committed/);
 });

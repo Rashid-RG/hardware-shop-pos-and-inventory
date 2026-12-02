@@ -9152,6 +9152,7 @@ async function startServer() {
   }
   // Recovery initialization may already have committed a previous stage.
   // Stop at the next boundary if protection changes; never replay the attempt.
+  let recoveryInitializationBoundary=0;
   const assertRecoveryInitializationProtected=async()=>{
     if(!recoveryColdStart)return;
     const lease=singleWriterLease;
@@ -9167,6 +9168,8 @@ async function startServer() {
       throw Error('Recovery initialization ownership not verified.');
     }
     recoveryColdStart.assertCurrent();
+    if(recoveryInitializationBoundary>0)recoveryColdStart.recordStage(recoveryInitializationBoundary);
+    recoveryInitializationBoundary++;
   };
   await assertRecoveryInitializationProtected();
   await initPostgres();
