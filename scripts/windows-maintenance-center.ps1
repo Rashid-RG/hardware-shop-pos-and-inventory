@@ -160,7 +160,22 @@ try {
     $null=Review-ArsRepairInterruption
     $marker=(Read-ArsInterruptionFile (Join-Path $control 'repair-interrupted.json'))|ConvertFrom-Json
     Assert-ArsRepairInterruption $marker
-    Invoke-ArsProtectedRepairAction (Join-Path (Split-Path -Parent $control) $marker.repairFolder) 'recover'
+    $folder=Join-Path (Split-Path -Parent $control) $marker.repairFolder
+    Assert-ArsAdapterPlainPath $folder
+    $completed=@(Get-ChildItem -LiteralPath $folder -Force -ErrorAction Stop | Where-Object Name -like 'repair-completion-*')
+    if ($completed.Count) {
+     $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+     $entry=Join-Path $PSScriptRoot 'windows-protected-repair-execution-entry.mjs'
+     Assert-ArsAdapterPlainPath $node
+     Assert-ArsAdapterPlainPath $entry
+     $raw=@(& $node $entry $marker.repairFolder 'review-completion')
+     if ($LASTEXITCODE -ne 0 -or $raw.Count -ne 1) {throw 'Protected completion review blocked.'}
+     $review=$raw[0]|ConvertFrom-Json
+     if ($review.schema -ne 1 -or $review.kind -cne 'windows-repair-completion-review' -or $review.completionMatched -ne $true -or $review.maintenanceRetained -ne $true -or $review.activationAllowed -ne $false -or $review.startupAllowed -ne $false -or $review.businessTrafficAllowed -ne $false) {throw 'Invalid repair completion review.'}
+     [void][Windows.Forms.MessageBox]::Show('The selected application and completed repair records match. Billing remains stopped pending verified restart. No rollback was performed.',$title,'OK','Information')
+    } else {
+     Invoke-ArsProtectedRepairAction $folder 'recover'
+    }
    } catch {
     [void][Windows.Forms.MessageBox]::Show('Interruption evidence could not be verified. Marker retained. No startup or rollback performed.',$title,'OK','Error')
    }

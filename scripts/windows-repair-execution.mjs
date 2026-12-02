@@ -1,7 +1,7 @@
 // Private native coordinator. The installed host must independently verify the
 // staged image, shutdown proof, and native readiness of each exact build.
 import {join,isAbsolute,resolve} from 'node:path';
-import {open,realpath,lstat} from 'node:fs/promises';
+import {open,realpath,lstat,readdir} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
@@ -58,6 +58,9 @@ export async function runProtectedRepair({state,folder,native,database,recover})
     if(stage.value?.schema!==1||stage.value.kind!=='windows-staged-repair-observation'||stage.value.repairFolder!==folder||stage.value.previousDigest!==plan.previousBuildDigest||stage.value.candidateDigest!==candidateDigest||stage.value.activationAllowed!==false||stage.value.startupAllowed!==false||stage.value.nativeStartupVerified!==false||stage.value.shutdownDigest!==shutdown.map(x=>x.digest.toUpperCase()).join(':'))throw Error('Staged repair shutdown binding mismatch.');
     const binding=Object.freeze({project:plan.previousProject,previousDigest:plan.previousBuildDigest,candidateDigest,
       database:identity.database,databaseOid:identity.databaseOid,systemIdentifier:identity.systemIdentifier,repairId:folder.slice('repair-preparation-'.length)});
+    // Completed repair is a distinct lifecycle phase. Never treat a durable
+    // completion as permission to roll back automatically on re-entry.
+    if((await readdir(join(state,folder))).some(name=>name.startsWith('repair-completion-')))throw Error('Repair completion exists; use protected completion review.');
     let original=recover?await snapshot(marker):null;
     const validateMarker=record=>{
       const {repairId,...executionBinding}=binding;

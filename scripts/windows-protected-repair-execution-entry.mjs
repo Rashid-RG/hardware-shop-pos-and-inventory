@@ -1,5 +1,6 @@
 // Internal installed repair entry. Production policy remains disabled.
-import {realpath} from 'node:fs/promises';
+import {realpath,lstat} from 'node:fs/promises';
+import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import pg from 'pg';
 import dotenv from 'dotenv';
@@ -7,6 +8,10 @@ import {installedStartupLocations} from './installed-startup-evidence.mjs';
 import {createInstalledDatabaseHost} from './installed-database-host.mjs';
 import {createWindowsNativeHost} from './windows-installed-native-host.mjs';
 import {createWindowsRepairProcessLifecycle} from './windows-repair-process-lifecycle.mjs';
+import {inspectRepairCompletion} from './windows-repair-completion.mjs';
+import {withMaintenanceSession} from './database-maintenance-session.mjs';
+import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
+import {assertMaintenanceClusterMatch,readProtectedMaintenanceClusterIdentity} from './maintenance-cluster-identity.mjs';
 import {runProtectedRepair} from './windows-repair-execution.mjs';
 import {windowsRepairExecutionEnabled,windowsRepairExecutionBlocker} from './windows-repair-startup-policy.mjs';
 try{
@@ -14,16 +19,37 @@ try{
  if(folder==='--status'&&mode===undefined&&!extra.length){
   process.stdout.write(JSON.stringify({schema:1,kind:'windows-repair-execution-policy',enabled:windowsRepairExecutionEnabled,blocker:windowsRepairExecutionEnabled?null:windowsRepairExecutionBlocker})+'\n');
  }else{
- if(!windowsRepairExecutionEnabled)throw Error(windowsRepairExecutionBlocker);
- if(process.platform!=='win32'||!/^repair-preparation-[a-f0-9]{32}$/.test(folder||'')||!['execute','recover'].includes(mode)||extra.length||process.env.ARS_RUNTIME_ROOT!==undefined)throw Error('Managed repair request required.');
+ if(mode!=='review-completion'&&!windowsRepairExecutionEnabled)throw Error(windowsRepairExecutionBlocker);
+ if(process.platform!=='win32'||!/^repair-preparation-[a-f0-9]{32}$/.test(folder||'')||!['execute','recover','review-completion'].includes(mode)||extra.length||process.env.ARS_RUNTIME_ROOT!==undefined)throw Error('Managed repair request required.');
  const loc=installedStartupLocations(),toolProject=await realpath(fileURLToPath(new URL('../',import.meta.url)));
+ // The legacy repair pipeline uses release-local configuration. Never
+ // infer that layout when permanent runtime registration exists.
+ for(const name of ['runtime-registration.json','runtime']){
+  try{await lstat(join(loc.state,name));throw Error('Permanent runtime requires its dedicated recovery workflow.');}
+  catch(error){if(error.code!=='ENOENT')throw error;}
+ }
  const native=createWindowsNativeHost({loc,toolProject});
  const database=await createInstalledDatabaseHost({loc:{...loc,runtime:toolProject},native:{assertMutex:native.assertMutex,observeNativeDatabase:native.observeRepairDatabase},Client:pg.Client,parseEnv:dotenv.parse});
+ if(mode==='review-completion'){
+  const result=await native.withMutex(async()=>{
+   if(await database.verifyDatabase()!==true||await native.assertStopped()!==true)throw Error('Repair completion review unavailable.');
+   const client=database.createClient();
+   return withMaintenanceSession(client,database.expected.database,session=>withMaintenanceTableFence(client,session,async scope=>{
+    assertMaintenanceClusterMatch(database.expected,await readProtectedMaintenanceClusterIdentity(client,scope));
+    const reviewed=await inspectRepairCompletion({loc,folder,project:toolProject,scope,expected:database.expected,
+     assertStopped:async()=>await native.assertMutex()===true&&await database.assertConfiguration()===true&&await native.assertStopped()===true});
+    if(!reviewed)throw Error('No completed repair to review.');
+    return reviewed;
+   }));
+  });
+  process.stdout.write(JSON.stringify(result)+'\n');
+ }else{
  const lifecycle=createWindowsRepairProcessLifecycle({loc,native,database});
  const result=await runProtectedRepair({state:loc.state,folder,native:{...native,...lifecycle},database,recover:mode==='recover'});
  process.stdout.write(JSON.stringify({schema:1,kind:'windows-protected-repair-execution',...result})+'\n');
  }
+ }
 }catch(error){
- process.stderr.write((!windowsRepairExecutionEnabled?windowsRepairExecutionBlocker:'Repair blocked; retain all maintenance evidence.')+'\n');
+ process.stderr.write((!windowsRepairExecutionEnabled&&process.argv[3]!=='review-completion'?windowsRepairExecutionBlocker:'Repair blocked; retain all maintenance evidence.')+'\n');
  process.exitCode=1;
 }

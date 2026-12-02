@@ -1,10 +1,12 @@
 // Durable protected readiness observation. This is NOT permission to
 // remove maintenance evidence, restore the database or open billing.
-import {open,lstat,realpath,readFile} from 'node:fs/promises';
+import {open,lstat,realpath,readdir} from 'node:fs/promises';
 import {join,isAbsolute,resolve} from 'node:path';
 import {createHash,randomBytes} from 'node:crypto';
 import {buildDigest} from './windows-repair-build-switch.mjs';
 import {isDeepStrictEqual} from 'node:util';
+import {captureRepairStartupEvidence} from './windows-repair-startup-evidence.mjs';
+import {assertPriorProtectedProcessesExited} from './installed-process-recovery.mjs';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
 const stable=(a,b)=>['dev','ino','size','mtimeMs','ctimeMs'].every(k=>a[k]===b[k]);
@@ -52,4 +54,48 @@ export async function retainRepairCompletion({state,binding,status,readiness,sco
  const saved=await read(receipt);
  if(!isDeepStrictEqual(saved.value,result))throw Error('Repair completion receipt changed.');
  return Object.freeze({status,receiptDigest:saved.digest,maintenanceRetained:true,activationAllowed:false,businessTrafficAllowed:false});
+}
+
+
+// Completion is not interruption. Once a verified selection has been
+// recorded, a generic recovery request must not undo that selection.
+// This review deliberately leaves every live maintenance record intact.
+export async function inspectRepairCompletion({loc,folder,project,scope,assertStopped,expected}={}){
+ if(loc?.platform!=='win32'||typeof folder!=='string'||!/^repair-preparation-[a-f0-9]{32}$/.test(folder)||!isAbsolute(project||'')||!scope?.signal||typeof scope.assertActive!=='function'||typeof assertStopped!=='function'||expected?.database!=='hardware_pos_ars')throw Error('Protected repair completion review required.');
+ const check=async()=>{
+  if(scope.signal.aborted||await scope.assertActive()!==true||await assertStopped()!==true||scope.signal.aborted)throw Error('Repair completion review protection lost.');
+  return true;
+ };
+ await check();
+ const root=join(loc.state,folder),id=folder.slice('repair-preparation-'.length);
+ if(!same(await realpath(root),root)||!(await lstat(root)).isDirectory())throw Error('Invalid repair completion directory.');
+ const inventory=async()=>(await readdir(root)).filter(n=>n.startsWith('repair-completion-')).sort();
+ const names=await inventory();
+ if(!names.length)return null;
+ if(names.length!==1||!/^repair-completion-[a-f0-9]{64}\.json$/.test(names[0]))throw Error('Ambiguous repair completion requires support review.');
+ const receiptPath=join(root,names[0]),receipt=await read(receiptPath),r=receipt.value;
+ if(r?.schema!==1||r.kind!=='windows-repair-protected-completion'||r.repairId!==id||!same(r.project,project)||!['candidate','previous'].includes(r.role)||r.status!==r.role+'-verified'||!hex(r.previousDigest)||!hex(r.candidateDigest)||r.previousDigest===r.candidateDigest||r.selectedDigest!==(r.role==='candidate'?r.candidateDigest:r.previousDigest)||r.maintenanceRetained!==true||r.writerReclaimed!==true||r.activationAllowed!==false||r.startupAllowed!==false||r.businessTrafficAllowed!==false||!Number.isSafeInteger(r.readiness?.pid)||r.readiness.pid<1||!hex(r.readiness.attemptRevision)||!hex(r.readiness.serverDigest)||!['database','databaseOid','systemIdentifier'].every(k=>expected[k]===r.database?.[k]))throw Error('Invalid repair completion receipt.');
+ const revision=r.readiness.attemptRevision;
+ const attempt=join(root,'protected-'+r.role+'-'+revision+'.json');
+ const spawn=join(root,'spawn-'+r.role+'-'+revision+'.json');
+ const paths={
+  marker:join(loc.control,'repair-interrupted.json'),plan:join(root,'activation-plan.json'),
+  rollback:join(root,'rollback-preparation.json'),stage:join(root,'native-staging-observation.json'),
+  hold:join(loc.control,'maintenance.json'),shutdown:join(loc.control,'maintenance-shutdown.json'),
+  binding:join(loc.control,'database-binding.json'),attempt,spawn
+ };
+ if(!r.evidence||Object.keys(r.evidence).length!==Object.keys(paths).length||Object.keys(paths).some(k=>!hex(r.evidence[k])))throw Error('Incomplete repair completion inventory.');
+ const verify=async()=>{
+  await check();
+  for(const [k,p] of Object.entries(paths))if((await read(p)).digest!==r.evidence[k])throw Error('Repair completion evidence changed.');
+  const a=(await read(attempt)).value,s=(await read(spawn)).value;
+  if(a.mode!=='windows-repair'||a.releaseDigest!==r.selectedDigest||a.previous!==r.previousDigest||a.candidate!==r.candidateDigest||a.serverDigest!==r.readiness.serverDigest||s.pid!==r.readiness.pid||s.attemptDigest!==r.evidence.attempt||s.releaseDigest!==r.selectedDigest)throw Error('Repair completion process binding mismatch.');
+  const captured=captureRepairStartupEvidence(loc,{id,role:r.role,revision,project,version:a.version,serverDigest:a.serverDigest});
+  await captured.verifySelectedJournal(check);
+  await assertPriorProtectedProcessesExited({folder:root,intent:{id,previous:r.previousDigest,candidate:r.candidateDigest},assertProtected:check});
+  if((await read(receiptPath)).digest!==receipt.digest||!isDeepStrictEqual(await inventory(),names))throw Error('Repair completion receipt changed.');
+  await check();
+ };
+ await verify();
+ return Object.freeze({schema:1,kind:'windows-repair-completion-review',status:r.status,receiptDigest:receipt.digest,selectedDigest:r.selectedDigest,completionMatched:true,maintenanceRetained:true,activationAllowed:false,startupAllowed:false,businessTrafficAllowed:false});
 }
