@@ -132,12 +132,13 @@ try {
         $result=[ordered]@{plan=$plan;shutdownDigest=$before}
       }
       'repair-staged-review' {
-        if ($request.folder -isnot [string] -or $request.folder -cnotmatch '^repair-preparation-[a-f0-9]{32}$' -or $request.recover -isnot [bool] -or $request.recover) {throw 'Fresh staged repair review required. Interrupted repair requires separate recovery.'}
+        if ($request.folder -isnot [string] -or $request.folder -cnotmatch '^repair-preparation-[a-f0-9]{32}$' -or $request.recover -isnot [bool] ) {throw 'Explicit managed repair review required.'}
         $null=Assert-NativeStopped
         $folder=Join-Path $state $request.folder
         Assert-ArsAdapterPlainPath $folder
         . (Join-Path $PSScriptRoot 'windows-stage-repair-build.ps1')
-        $result=Confirm-ArsStagedRepairBuild $toolProject $folder
+        if ($request.recover) {$result=Confirm-ArsInterruptedRepairBuild $toolProject $folder}
+        else {$result=Confirm-ArsStagedRepairBuild $toolProject $folder}
         $null=Assert-NativeStopped
         if ($result.plan.repairFolder -cne $request.folder -or $result.nativeStartupVerified -ne $false -or $result.activationAllowed -ne $false) {throw 'Unexpected staged repair result.'}
       }
