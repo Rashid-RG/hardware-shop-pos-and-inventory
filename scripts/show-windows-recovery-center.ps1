@@ -143,6 +143,29 @@ $review.Add_Click({
  } catch {$status.Text='Review preparation blocked or failed. Existing evidence is retained. Contact RS Nextward support.'}
  finally {$review.Enabled=$true;$backupTest.Enabled=$true;$refresh.Enabled=$true;$activation.Enabled=$true}
 })
+$verifyReview=New-Object Windows.Forms.Button
+$verifyReview.Text='Verify review and backup'
+$verifyReview.SetBounds(286,630,258,36)
+$form.Controls.Add($verifyReview)
+$verifyReview.Add_Click({
+ $verifyReview.Enabled=$false;$review.Enabled=$false;$backupTest.Enabled=$false;$refresh.Enabled=$false;$activation.Enabled=$false
+ try {
+  $context=Get-ArsRecoveryContext
+  $saved=$context.saved
+  if ([Windows.Forms.MessageBox]::Show('Verify the retained incident review, run its isolated restore test if needed, and retain reconciliation evidence? No live restore or restart is authorized.','ARS incident review','YesNo','Question') -ne 'Yes') {return}
+  $status.Text='Verifying review, backup and reconciliation. Keep this window open.';$status.Refresh()
+  $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+  $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-review-workflow.mjs') $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 'VERIFY INCIDENT REVIEW' 2>$null)
+  if ($LASTEXITCODE -ne 0) {throw 'Review verification failed.'}
+  $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+  if ($result.state -cne 'review-evidence-ready' -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Unexpected review result.'}
+  $lines=@('Isolated restore receipt verified.','Recovery review request retained.','Reconciliation snapshot retained.','')
+  foreach ($key in @('business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory')) {$lines+=($key+': '+$result.sections.$key)}
+  $lines+='';$lines+='Independent authorization and safe restart remain required.'
+  $status.Text=$lines -join [Environment]::NewLine
+ } catch {$status.Text='Review verification blocked or failed. Existing evidence is retained. Contact RS Nextward support.'}
+ finally {$verifyReview.Enabled=$true;$review.Enabled=$true;$backupTest.Enabled=$true;$refresh.Enabled=$true;$activation.Enabled=$true}
+})
 $refresh.Add_Click({
  $refresh.Enabled=$false
  $status.Text='Inspecting local database binding and incident evidence...'

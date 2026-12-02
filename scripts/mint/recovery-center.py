@@ -61,6 +61,19 @@ def prepare_review(project,runtime,saved):
         raise ValueError("Review preparation failed.")
     notice("Incident review evidence retained. Independent review and formal isolated restore receipt remain required. Normal startup is not authorized.")
 
+def verify_review(project,runtime,saved):
+    progress=subprocess.Popen(["zenity","--progress","--pulsate","--no-cancel","--title="+TITLE,"--text=Verifying retained review and isolated restore..."],stdin=subprocess.PIPE)
+    try:
+        result=subprocess.run([str(STATE/"node"),str(project/"scripts/writer-loss-review-workflow.mjs"),str(runtime),saved["database"],str(saved["systemIdentifier"]),str(saved["databaseOid"]),"VERIFY INCIDENT REVIEW"],cwd=project,capture_output=True,text=True,timeout=3600)
+        report=json.loads(result.stdout)
+        if result.returncode!=0 or report.get("state")!="review-evidence-ready" or report.get("startupAllowed") is not False or report.get("recoveryAllowed") is not False:
+            raise ValueError("Review verification failed.")
+    finally:
+        if progress.poll() is None: progress.terminate()
+        progress.wait()
+    sections=report.get("sections",{})
+    notice("Isolated restore receipt and reconciliation evidence retained.\n\n"+"\n".join(key+": "+str(value) for key,value in sections.items())+"\n\nIndependent authorization and safe restart remain required.")
+
 def main():
     if os.geteuid()==0:
         raise ValueError("Run as desktop user.")
@@ -95,6 +108,10 @@ def main():
         progress.wait()
     notice(message)
     diagnostic=json.loads(result.stdout)
+    if diagnostic.get("checks",{}).get("evidenceIntegrityMatched") is True:
+        if subprocess.run(["zenity","--question","--no-markup","--title="+TITLE,"--text=Verify the retained incident review and isolated backup restore, then retain reconciliation evidence? No live restore or restart is authorized."],check=False).returncode==0:
+            verify_review(project,runtime,saved)
+            return
     if diagnostic.get("checks",{}).get("databaseIdentityMatched") is True and diagnostic.get("checks",{}).get("noDatabaseActivityObserved") is True:
         if subprocess.run(["zenity","--question","--no-markup","--title="+TITLE,"--text=Prepare an incident review using actual business records? This will not authorize recovery or startup."],check=False).returncode==0:
             prepare_review(project,runtime,saved)

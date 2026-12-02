@@ -30,3 +30,10 @@ test('Windows recovery has a single diagnostics handler and a guarded review pre
  assert.match(source,/writer-loss-prepare-review\.mjs/);
  assert.match(source,/PREPARE INCIDENT REVIEW/);
 });
+
+test('graphical verification retains review evidence without enabling startup',()=>{
+ assert.match(source,/Verify review and backup/);
+ assert.match(source,/writer-loss-review-workflow\.mjs/);
+ assert.match(source,/VERIFY INCIDENT REVIEW/);
+ assert.match(source,/result\.state -cne 'review-evidence-ready'/);
+});

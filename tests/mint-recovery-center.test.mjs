@@ -23,3 +23,9 @@ test('Mint review preparation requires settled session and actual operator findi
  assert.match(source,/PREPARE INCIDENT REVIEW/);
  assert.match(source,/--entry/);
 });
+
+test('Mint verifies retained incident review graphically',()=>{
+ assert.match(source,/writer-loss-review-workflow\.mjs/);
+ assert.match(source,/VERIFY INCIDENT REVIEW/);
+ assert.match(source,/evidenceIntegrityMatched.*is True/);
+});
