@@ -37,3 +37,10 @@ test('graphical verification retains review evidence without enabling startup',(
  assert.match(source,/VERIFY INCIDENT REVIEW/);
  assert.match(source,/result\.state -cne 'review-evidence-ready'/);
 });
+
+test('Windows administrator review masks passwords and sends credentials through stdin',()=>{
+ assert.match(source,/UseSystemPasswordChar=\$true/);
+ assert.match(source,/\$payload \| & \$node \$entry/);
+ assert.match(source,/VERIFY ADMIN REVIEW/);
+ assert.match(source,/protected-review-observed/);
+});

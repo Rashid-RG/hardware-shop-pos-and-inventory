@@ -29,3 +29,9 @@ test('Mint verifies retained incident review graphically',()=>{
  assert.match(source,/VERIFY INCIDENT REVIEW/);
  assert.match(source,/evidenceIntegrityMatched.*is True/);
 });
+
+test('Mint administrator review uses password dialogs and stdin',()=>{
+ assert.match(source,/--password/);
+ assert.match(source,/input=payload/);
+ assert.match(source,/VERIFY ADMIN REVIEW/);
+});

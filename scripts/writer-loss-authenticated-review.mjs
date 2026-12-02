@@ -45,6 +45,11 @@ async function verify(root,expected,operator,reviewer){
   return pair;
  }finally{await client.end().catch(()=>{});}
 }
+// Preflight credentials before writing any acceptance record.
+export async function verifyRecoveryCredentials(runtimeRoot,expected,operator,reviewer){
+ const root=await rootPath(runtimeRoot);
+ return verify(root,expected,operator,reviewer);
+}
 export async function recordAuthenticatedReview(runtimeRoot,expected,input,confirmation){
  if(confirmation!=='RECORD AUTHENTICATED REVIEW'||!hex(input?.decisionDigest))throw Error('Explicit decision confirmation required.');
  const root=await rootPath(runtimeRoot),decision=await inspectReviewDecision(root);

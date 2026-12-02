@@ -46,6 +46,6 @@ export async function inspectReviewDecision(runtimeRoot){
   }finally{await f.close();}
   const record=JSON.parse(bytes.toString('utf8')),evidence=await inspectReconciliationEvidence(root),last=await lstat(path);
   if(last.dev!==s.dev||last.ino!==s.ino||last.size!==s.size||last.mtimeMs!==s.mtimeMs||last.ctimeMs!==s.ctimeMs||!matchesReviewDecision(record,evidence))throw Error('Decision stale.');
-  return {state:'review-decision-matched',decision:record.decision,decisionDigest:createHash('sha256').update(bytes).digest('hex'),recordedAt:record.recordedAt,attestationOnly:true,...blocked};
+  return {state:'review-decision-matched',decision:record.decision,reviewer:record.reviewer,reference:record.reference,decisionDigest:createHash('sha256').update(bytes).digest('hex'),recordedAt:record.recordedAt,attestationOnly:true,...blocked};
  }catch{return {state:'review-decision-invalid-or-stale',...blocked};}
 }

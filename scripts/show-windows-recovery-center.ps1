@@ -6,7 +6,7 @@ Add-Type -AssemblyName System.Drawing
 . (Join-Path $PSScriptRoot 'windows-runtime-paths.ps1')
 $form=New-Object Windows.Forms.Form
 $form.Text='ARS Distributor | RS Nextward'
-$form.ClientSize=New-Object Drawing.Size(700,680)
+$form.ClientSize=New-Object Drawing.Size(700,735)
 $form.StartPosition='CenterScreen'
 $form.FormBorderStyle='FixedDialog'
 $form.MaximizeBox=$false
@@ -37,7 +37,7 @@ $refresh.SetBounds(26,570,170,36)
 $form.Controls.Add($refresh)
 $close=New-Object Windows.Forms.Button
 $close.Text='Close'
-$close.SetBounds(554,630,120,36)
+$close.SetBounds(554,685,120,36)
 $form.Controls.Add($close)
 $activation=New-Object Windows.Forms.Button
 $activation.Text='Activation review'
@@ -165,6 +165,55 @@ $verifyReview.Add_Click({
   $status.Text=$lines -join [Environment]::NewLine
  } catch {$status.Text='Review verification blocked or failed. Existing evidence is retained. Contact RS Nextward support.'}
  finally {$verifyReview.Enabled=$true;$review.Enabled=$true;$backupTest.Enabled=$true;$refresh.Enabled=$true;$activation.Enabled=$true}
+})
+function Read-ArsReviewCredentials {
+ $dialog=New-Object Windows.Forms.Form
+ $dialog.Text='Independent administrator review';$dialog.ClientSize=New-Object Drawing.Size(490,340);$dialog.StartPosition='CenterParent';$dialog.FormBorderStyle='FixedDialog';$dialog.MaximizeBox=$false;$dialog.MinimizeBox=$false
+ $inputs=@()
+ $labels=@('Operator email','Operator password','Independent reviewer email','Reviewer password','Original records review reference')
+ try {
+  for ($i=0;$i -lt $labels.Count;$i++) {
+   $label=New-Object Windows.Forms.Label;$label.Text=$labels[$i];$label.SetBounds(20,(12+55*$i),450,18);$dialog.Controls.Add($label)
+   $input=New-Object Windows.Forms.TextBox;$input.SetBounds(20,(32+55*$i),450,24);$input.MaxLength=254
+   if ($i -in @(1,3)) {$input.UseSystemPasswordChar=$true;$input.MaxLength=72}
+   $dialog.Controls.Add($input);$inputs+= $input
+  }
+  $ok=New-Object Windows.Forms.Button;$ok.Text='Verify review';$ok.DialogResult=[Windows.Forms.DialogResult]::OK;$ok.SetBounds(230,295,115,30);$dialog.Controls.Add($ok);$dialog.AcceptButton=$ok
+  $cancel=New-Object Windows.Forms.Button;$cancel.Text='Cancel';$cancel.DialogResult=[Windows.Forms.DialogResult]::Cancel;$cancel.SetBounds(355,295,115,30);$dialog.Controls.Add($cancel);$dialog.CancelButton=$cancel
+  if ($dialog.ShowDialog($form) -ne [Windows.Forms.DialogResult]::OK) {return}
+  return @{operator=@{email=$inputs[0].Text.Trim();password=$inputs[1].Text};reviewer=@{email=$inputs[2].Text.Trim();password=$inputs[3].Text};reference=$inputs[4].Text.Trim()}
+ } finally {foreach ($input in $inputs) {$input.Clear()};$dialog.Dispose()}
+}
+$approval=New-Object Windows.Forms.Button
+$approval.Text='Verify administrator review'
+$approval.SetBounds(26,685,310,36)
+$form.Controls.Add($approval)
+$approval.Add_Click({
+ $approval.Enabled=$false;$verifyReview.Enabled=$false;$review.Enabled=$false;$backupTest.Enabled=$false;$refresh.Enabled=$false;$activation.Enabled=$false
+ $credentials=$null;$payload=$null
+ try {
+  $context=Get-ArsRecoveryContext;$saved=$context.saved
+  $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+  $entry=Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs'
+  $raw=@(& $node $entry $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 'INSPECT REVIEW APPROVAL' 2>$null)
+  if ($LASTEXITCODE -ne 0) {throw 'Review unavailable.'}
+  $state=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+  if ($state.state -cne 'approval-review-ready' -or $state.startupAllowed -ne $false -or $state.recoveryAllowed -ne $false) {throw 'Review not ready.'}
+  $summary=@();foreach ($key in @('business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory')) {$summary+=($key+': '+$state.sections.$key)}
+  $message=($summary -join [Environment]::NewLine)+[Environment]::NewLine+[Environment]::NewLine+'Only continue if an independent reviewer has checked the original records. This records an approval observation, not permission to restart.'
+  if ([Windows.Forms.MessageBox]::Show($message,'Independent incident review','YesNo','Question') -ne 'Yes') {return}
+  $credentials=Read-ArsReviewCredentials
+  if ($null -eq $credentials) {return}
+  $credentials.evidenceDigest=$state.evidenceDigest
+  $payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($credentials|ConvertTo-Json -Depth 4 -Compress)))
+  $status.Text='Verifying distinct administrator accounts and protected review...';$status.Refresh()
+  $raw=@($payload | & $node $entry $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 'VERIFY ADMIN REVIEW' 2>$null)
+  if ($LASTEXITCODE -ne 0) {throw 'Review verification failed.'}
+  $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+  if ($result.state -cne 'protected-review-observed' -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Protected review unavailable.'}
+  $status.Text='Distinct administrator credentials and protected review verified. Database locks were released after observation. Live recovery and startup remain blocked.'
+ } catch {$status.Text='Administrator review blocked or unavailable. Existing evidence retained. Contact RS Nextward support.'}
+ finally {$credentials=$null;$payload=$null;$approval.Enabled=$true;$verifyReview.Enabled=$true;$review.Enabled=$true;$backupTest.Enabled=$true;$refresh.Enabled=$true;$activation.Enabled=$true}
 })
 $refresh.Add_Click({
  $refresh.Enabled=$false

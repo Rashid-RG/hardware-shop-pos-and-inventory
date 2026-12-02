@@ -74,6 +74,35 @@ def verify_review(project,runtime,saved):
     sections=report.get("sections",{})
     notice("Isolated restore receipt and reconciliation evidence retained.\n\n"+"\n".join(key+": "+str(value) for key,value in sections.items())+"\n\nIndependent authorization and safe restart remain required.")
 
+def verify_admin_review(project,runtime,saved):
+    command=[str(STATE/"node"),str(project/"scripts/writer-loss-approval-workflow.mjs"),str(runtime),saved["database"],str(saved["systemIdentifier"]),str(saved["databaseOid"])]
+    result=subprocess.run(command+["INSPECT REVIEW APPROVAL"],cwd=project,capture_output=True,text=True,timeout=900)
+    state=json.loads(result.stdout)
+    if result.returncode!=0 or state.get("state")!="approval-review-ready" or state.get("startupAllowed") is not False or state.get("recoveryAllowed") is not False:
+        raise ValueError("Review not ready.")
+    summary="\n".join(key+": "+str(value) for key,value in state["sections"].items())
+    if subprocess.run(["zenity","--question","--no-markup","--title="+TITLE,"--text="+summary+"\n\nOnly continue after independent review of original records. No startup is authorized."],check=False).returncode!=0:
+        return
+    credentials={}
+    for role in ("operator","reviewer"):
+        email=subprocess.run(["zenity","--entry","--title="+TITLE,"--text="+role+" email"],capture_output=True,text=True,check=False)
+        if email.returncode!=0 or not email.stdout.strip():
+            return
+        password=subprocess.run(["zenity","--password","--title="+TITLE+" | "+role],capture_output=True,text=True,check=False)
+        if password.returncode!=0 or not password.stdout.rstrip("\n"):
+            return
+        credentials[role]={"email":email.stdout.strip(),"password":password.stdout.rstrip("\n")}
+    reference=subprocess.run(["zenity","--entry","--title="+TITLE,"--text=Independent original records review reference (no passwords or customer details)"],capture_output=True,text=True,check=False)
+    if reference.returncode!=0 or not reference.stdout.strip():
+        return
+    credentials.update(reference=reference.stdout.strip(),evidenceDigest=state["evidenceDigest"])
+    payload=base64.b64encode(json.dumps(credentials,ensure_ascii=False).encode("utf-8")).decode("ascii")
+    result=subprocess.run(command+["VERIFY ADMIN REVIEW"],input=payload+"\n",cwd=project,capture_output=True,text=True,timeout=900)
+    report=json.loads(result.stdout)
+    if result.returncode!=0 or report.get("state")!="protected-review-observed" or report.get("startupAllowed") is not False or report.get("recoveryAllowed") is not False:
+        raise ValueError("Administrator review unavailable.")
+    notice("Distinct administrators and protected review verified. Locks released after observation. Normal startup remains blocked.")
+
 def main():
     if os.geteuid()==0:
         raise ValueError("Run as desktop user.")
@@ -108,6 +137,10 @@ def main():
         progress.wait()
     notice(message)
     diagnostic=json.loads(result.stdout)
+    if diagnostic.get("checks",{}).get("restoreReceiptMatched") is True:
+        if subprocess.run(["zenity","--question","--no-markup","--title="+TITLE,"--text=Verify independent administrator review? No restart is authorized."],check=False).returncode==0:
+            verify_admin_review(project,runtime,saved)
+            return
     if diagnostic.get("checks",{}).get("evidenceIntegrityMatched") is True:
         if subprocess.run(["zenity","--question","--no-markup","--title="+TITLE,"--text=Verify the retained incident review and isolated backup restore, then retain reconciliation evidence? No live restore or restart is authorized."],check=False).returncode==0:
             verify_review(project,runtime,saved)
