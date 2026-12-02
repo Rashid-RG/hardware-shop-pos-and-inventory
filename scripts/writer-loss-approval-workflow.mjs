@@ -89,7 +89,7 @@ export async function verifyAdminReview(root,expected,input,confirmation){
   const prepared=await prepareWriterOperationalActivation({loc,native,authorization:observation,preflight});
   if(prepared.state!=='operational-cold-start-authorized'||await native.assertMutex()!==true)throw Error('Cold-start authorization unavailable.');
   const ready=await native.restartIncidentAndVerify(observation);
-  const completed=await completeRecoveryColdStart(loc,observation,ready,()=>native.assertMutex(),()=>native.observeIncidentReady(observation));
+  const completed=await completeRecoveryColdStart(loc,observation,ready,()=>native.assertMutex(),()=>native.observeIncidentReady(observation),(expected,binding)=>observeNativeRecoveryReceipts(loc,native,expected,binding));
   return {state:'incident-restarted',privatePreflightVerified:true,writerReclaimed:true,processExited:true,tableCount:prepared.tableCount,processId:completed.processId,version:completed.version,operationalReady:true,liveRestorePerformed:false,restartResultRetained:true};
  }
  if(observation.state!=='protected-review-observed'||observation.fullPublicTablesMatched!==true||observation.observationRetained!==true||observation.nativeMutexObserved!==true||observation.releaseVerified!==true||observation.closureBindingPrepared!==true||!Number.isSafeInteger(observation.tableCount)||observation.tableCount<1||observation.reviewDigest!==auth.reviewDigest||observation.evidenceDigest!==input.evidenceDigest||observation.startupAllowed!==false||observation.recoveryAllowed!==false)throw Error('Protected observation unavailable.');
@@ -151,7 +151,7 @@ export async function importSupportApproval(root,expected,input,confirmation){
    const prepared=await prepareWriterOperationalActivation({loc,native,authorization:observation,preflight});
    if(prepared.state!=='operational-cold-start-authorized'||await native.assertMutex()!==true)throw Error('Cold-start authorization unavailable.');
    const ready=await native.restartIncidentAndVerify(observation);
-   const completed=await completeRecoveryColdStart(loc,observation,ready,()=>native.assertMutex(),()=>native.observeIncidentReady(observation));
+   const completed=await completeRecoveryColdStart(loc,observation,ready,()=>native.assertMutex(),()=>native.observeIncidentReady(observation),(expected,binding)=>observeNativeRecoveryReceipts(loc,native,expected,binding));
    return {state:'incident-restarted',operationalReady:true,processId:completed.processId,version:completed.version,tableCount:prepared.tableCount,liveRestorePerformed:false,restartResultRetained:true};
   }
   if(observation.state!=='protected-support-review-observed'||observation.supportApprovalRetained!==true||observation.fullPublicTablesMatched!==true||observation.nativeMutexObserved!==true||observation.releaseVerified!==true||observation.evidenceDigest!==input.evidenceDigest||observation.startupAllowed!==false||observation.recoveryAllowed!==false)throw Error('Protected support review unavailable.');
@@ -164,9 +164,31 @@ export async function resumeRecoveryAcknowledgement(root,confirmation){
  if((loc.platform==='win32'?resolve(root).toLowerCase()!==loc.runtime.toLowerCase():resolve(root)!==loc.runtime))throw Error('Registered runtime required.');
  const native=loc.platform==='win32'?createWindowsNativeHost({loc,toolProject}):createMintNativeHost({loc,toolProject,fds:(process.env.ARS_MINT_LOCK_FDS??'').split(',').map(Number)});
  return native.withMutex(async()=>{
-  const result=await resumeColdStartAcknowledgement(loc,native,confirmation);
+  const result=await resumeColdStartAcknowledgement(loc,native,confirmation,(expected,binding)=>observeNativeRecoveryReceipts(loc,native,expected,binding));
   return {state:'incident-restarted',operationalReady:true,processId:result.processId,version:result.version,liveRestorePerformed:false,restartResultRetained:true};
  });
+}
+// Independent registered database observation while the recovered server is
+// readiness-only. No writer lease acquisition or public business-table writes.
+async function observeNativeRecoveryReceipts(loc,native,expected,binding){
+ const database=await createInstalledDatabaseHost({loc,native,Client:pg.Client,parseEnv:dotenv.parse});
+ if(Object.keys(expected).some(k=>database.expected[k]!==expected[k])||await native.assertMutex()!==true||await database.verifyDatabase()!==true)throw Error('Native receipt database identity differs.');
+ const client=database.createClient();
+ try{
+  await client.connect();
+  await client.query('BEGIN');
+  const check=async()=>{
+   if(await native.assertMutex()!==true||await database.assertConfiguration()!==true)throw Error('Native receipt scope changed.');
+   const q=await client.query("SELECT current_database() AS database,system_identifier::text AS \"systemIdentifier\",(SELECT oid::text FROM pg_database WHERE datname=current_database()) AS \"databaseOid\" FROM pg_control_system()");
+   if(q.rows.length!==1||Object.keys(expected).some(k=>q.rows[0][k]!==expected[k]))throw Error('Receipt database identity changed.');
+  };
+  await check();
+  const first=await observeSchemaTransactionReceipts(client,binding);
+  await check();
+  if(JSON.stringify(await observeSchemaTransactionReceipts(client,binding))!==JSON.stringify(first))throw Error('Native receipt evidence changed.');
+  await check();
+  return first;
+ }finally{try{await client.query('ROLLBACK');}finally{await client.end();}}
 }
 // Windows diagnostic only. No startup, marker removal, restore or replay.
 export async function compareInterruptedInitialization(root,expected,confirmation,approvalPath){
@@ -240,7 +262,7 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
     if(JSON.stringify(await observeSchemaTransactionReceipts(client,captured.schemaReceipts))!==JSON.stringify(schemaReceipts))throw Error('Schema transaction receipt observation changed.');
     // No continuation request is made for changed, legacy or incomplete evidence.
     let continuationRequest=null,continuationReview=null;
-    if(first.matches&&independent.liveRestoredTablesMatched&&selectedCatalogState==='matched'&&uploadsState==='matched'&&backupLiveUploadsMatched&&backupBaselineUploadsState==='matched'&&captured.progress?.journal===2&&schemaReceipts.state==='observed'){
+    if(first.matches&&independent.liveRestoredTablesMatched&&selectedCatalogState==='matched'&&uploadsState==='matched'&&backupLiveUploadsMatched&&backupBaselineUploadsState==='matched'&&captured.progress?.journal===2&&schemaReceipts.state==='observed'&&schemaReceipts.totalStages===21){
      const binding={incidentDigest:r.incidentDigest,coldStartDigest:captured.coldStartDigest,attemptDigest:captured.attemptDigest,lastCheckpointDigest:captured.progress.lastDigest,recordedStages:captured.progress.recordedStages,journalVersion:captured.progress.journal,pendingStage:captured.progress.pendingStage,pendingIntentDigest:captured.progress.pendingIntentDigest,schemaReceiptDigest:schemaReceipts.receiptDigest,releaseDigest:r.releaseDigest,serverDigest:r.serverDigest,configurationDigest:r.configurationDigest,databaseBindingDigest:r.databaseBindingDigest,backupInventoryDigest:r.backupInventoryDigest,tableSetDigest:second.observedDigest,catalogDigest:secondCatalog.catalogDigest,sequenceDigest:secondCatalog.sequenceDigest,uploadsDigest:secondUploads.digest,database:r.database,selectedChecksMatched:true};
      await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
      if((await realpath(captured.folder)).toLowerCase()!==captured.folder.toLowerCase()||!(await lstat(captured.folder)).isDirectory())throw Error('Invalid continuation evidence directory.');

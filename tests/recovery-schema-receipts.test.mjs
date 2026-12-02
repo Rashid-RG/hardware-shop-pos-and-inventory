@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {appendSchemaTransactionReceipt,observeSchemaTransactionReceipts} from '../scripts/writer-loss-cold-start.mjs';
 const h=c=>c.repeat(64);
-const binding={attemptDigest:h('a'),coldDigest:h('b'),pid:123,completedStages:0,pendingStage:1,intents:[h('c')]};
+const binding={attemptDigest:h('a'),coldDigest:h('b'),pid:123,receiptVersion:2,completedStages:0,pendingStage:1,intents:[h('c')]};
 function client(){
  let present=false;const rows=[],sql=[];
  return {rows,sql,async query(q,p){
@@ -31,4 +31,15 @@ test('database receipt observes committed intent without allowing replay',async(
  assert.equal((await observeSchemaTransactionReceipts(c,next)).committedStages,2);
  await assert.rejects(observeSchemaTransactionReceipts(client(),next),/conflict/);
  assert.equal((await observeSchemaTransactionReceipts(c,null)).state,'legacy-unavailable');
+});
+
+test('receipt format distinguishes legacy 20-stage and new 21-stage coverage',async()=>{
+ const c=client();
+ for(let n=1;n<=21;n++){
+  const b={...binding,completedStages:n-1,pendingStage:n,intents:Array.from({length:n},()=>h('c'))};
+  await appendSchemaTransactionReceipt(c,b,n);
+  const result=await observeSchemaTransactionReceipts(c,b);
+  assert.equal(result.committedStages,n);assert.equal(result.totalStages,21);
+ }
+ await assert.rejects(observeSchemaTransactionReceipts(c,{...binding,receiptVersion:1,completedStages:20,pendingStage:21,intents:Array(20).fill(h('c'))}),/chain differs/);
 });

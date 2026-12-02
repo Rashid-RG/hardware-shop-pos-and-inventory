@@ -83,7 +83,8 @@ test('every recovery initialization stage has a protection boundary before the n
  assert.equal(steps.length,23);
  assert.equal(steps[0],'');
  assert.equal(steps.at(-1).trim(),'');
- for(const step of steps.slice(1,-1))assert.match(step.trim(),/^await (?:runRecoverySchemaStage\(|loadDb\()/);
+ for(const step of steps.slice(1,-2))assert.match(step.trim(),/^await runRecoverySchemaStage\(/);
+ assert.match(steps.at(-2),/if\(recoveryColdStart\)[\s\S]*?loadStateFromNormalized\(database\)[\s\S]*?else await loadDb\(\)/);
  assert.match(sequence,/await loadDb\(\);\s*await assertRecoveryInitializationProtected\(\);/);
 });
 
@@ -268,7 +269,7 @@ test('every stage is preceded by a durable intent after the prior completion',()
 
 test('recovery schema stages retain all boundaries and use the admitted client without changing ordinary startup',()=>{
  const source=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
- const begin=source.indexOf('const runRecoverySchemaStage=async'),end=source.indexOf('await loadDb();',begin);
+ const begin=source.indexOf('const runRecoverySchemaStage=async'),end=source.indexOf('  if(recoveryColdStart){',begin);
  const block=source.slice(begin,end);
  assert.equal((block.match(/await runRecoverySchemaStage\(/g)||[]).length,20);
  assert.match(block,/if\(!recoveryColdStart\)\{await work\(pool\);return;\}/);
@@ -288,4 +289,25 @@ test('completed schema transaction receipts are verified before listener startup
  assert.match(cold,/observed.committedStages!==schemaStageCount/);
  assert.match(cold,/schemaReceiptDigest:verifiedSchemaReceiptDigest/);
  assert.match(cold,/!hex\(verifiedSchemaReceiptDigest\)/);
+});
+
+test('recovery hydration cannot rewrite normalized data or seed a database',()=>{
+ const source=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const start=source.indexOf('  if(recoveryColdStart){\n    await runRecoverySchemaStage(async database=>');
+ const end=source.indexOf('  await assertRecoveryInitializationProtected();',start);
+ const block=source.slice(start,end);
+ assert.match(block,/loadStateFromNormalized\(database\)/);
+ assert.match(block,/if\(!normalized\)throw Error/);
+ assert.doesNotMatch(block,/syncNormalizedFromState|saveStateToNormalized|getCleanBusinessState/);
+ assert.match(block,/else await loadDb\(\)/);
+});
+test('native acknowledgement independently compares complete transaction receipts before removing marker',()=>{
+ const cold=readFileSync(new URL('../scripts/writer-loss-cold-start.mjs',import.meta.url),'utf8');
+ const body=cold.slice(cold.indexOf('export async function completeRecoveryColdStart'),cold.indexOf('export function matchesColdAttempt'));
+ assert.match(body,/observeDatabaseReceipts\(c.database,receiptBinding\)/);
+ assert.match(body,/receipts.receiptDigest!==i.schemaReceiptDigest/);
+ assert.ok(body.indexOf('await fresh();')<body.indexOf('fs.unlinkSync(s.marker)'));
+ const bridge=readFileSync(new URL('../scripts/writer-loss-approval-workflow.mjs',import.meta.url),'utf8');
+ assert.match(bridge,/async function observeNativeRecoveryReceipts/);
+ assert.match(bridge,/database.verifyDatabase\(\)/);
 });

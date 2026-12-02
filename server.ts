@@ -2480,7 +2480,7 @@ const saveStateToNormalized = async (client: PoolClient, state: DBState) => {
   }
 };
 
-const loadStateFromNormalized = async (): Promise<DBState | null> => {
+const loadStateFromNormalized = async (database:Pool|PoolClient=pool): Promise<DBState | null> => {
   const [
     usersRes,
     productsRes,
@@ -2501,24 +2501,24 @@ const loadStateFromNormalized = async (): Promise<DBState | null> => {
     creditPaymentsRes,
     printLogsRes,
   ] = await Promise.all([
-    pool.query('SELECT * FROM users ORDER BY email'),
-    pool.query('SELECT * FROM products ORDER BY id'),
-    pool.query('SELECT * FROM suppliers ORDER BY id'),
-    pool.query('SELECT * FROM customers ORDER BY id'),
-    pool.query('SELECT * FROM employees ORDER BY id'),
-    pool.query('SELECT t.*, d.due_date::text AS credit_due_date FROM sales_transactions t LEFT JOIN ars_invoice_due_dates d ON d.shop_id=t.shop_id AND d.invoice_id=t.id ORDER BY t.date DESC'),
-    pool.query('SELECT * FROM sales_transaction_items ORDER BY id DESC'),
-    pool.query('SELECT * FROM purchase_orders ORDER BY date DESC'),
-    pool.query('SELECT * FROM purchase_order_items ORDER BY id DESC'),
-    pool.query('SELECT * FROM stock_logs ORDER BY date DESC'),
-    pool.query('SELECT * FROM activity_logs ORDER BY date DESC'),
-    pool.query(`SELECT * FROM store_settings WHERE id = 'default' LIMIT 1`),
-    pool.query('SELECT * FROM manual_expenses ORDER BY date DESC'),
-    pool.query('SELECT * FROM supplier_payments ORDER BY date DESC'),
-    pool.query('SELECT * FROM quotations ORDER BY date DESC'),
-    pool.query('SELECT * FROM cash_shifts ORDER BY opened_at DESC'),
-    pool.query('SELECT * FROM customer_credit_payments ORDER BY date DESC'),
-    pool.query('SELECT * FROM invoice_print_logs ORDER BY printed_at DESC'),
+    database.query('SELECT * FROM users ORDER BY email'),
+    database.query('SELECT * FROM products ORDER BY id'),
+    database.query('SELECT * FROM suppliers ORDER BY id'),
+    database.query('SELECT * FROM customers ORDER BY id'),
+    database.query('SELECT * FROM employees ORDER BY id'),
+    database.query('SELECT t.*, d.due_date::text AS credit_due_date FROM sales_transactions t LEFT JOIN ars_invoice_due_dates d ON d.shop_id=t.shop_id AND d.invoice_id=t.id ORDER BY t.date DESC'),
+    database.query('SELECT * FROM sales_transaction_items ORDER BY id DESC'),
+    database.query('SELECT * FROM purchase_orders ORDER BY date DESC'),
+    database.query('SELECT * FROM purchase_order_items ORDER BY id DESC'),
+    database.query('SELECT * FROM stock_logs ORDER BY date DESC'),
+    database.query('SELECT * FROM activity_logs ORDER BY date DESC'),
+    database.query(`SELECT * FROM store_settings WHERE id = 'default' LIMIT 1`),
+    database.query('SELECT * FROM manual_expenses ORDER BY date DESC'),
+    database.query('SELECT * FROM supplier_payments ORDER BY date DESC'),
+    database.query('SELECT * FROM quotations ORDER BY date DESC'),
+    database.query('SELECT * FROM cash_shifts ORDER BY opened_at DESC'),
+    database.query('SELECT * FROM customer_credit_payments ORDER BY date DESC'),
+    database.query('SELECT * FROM invoice_print_logs ORDER BY printed_at DESC'),
   ]);
 
   const hasAnyDomainData =
@@ -9225,7 +9225,13 @@ async function startServer() {
   await assertRecoveryInitializationProtected();
   await runRecoverySchemaStage(database=>initArsProfitLedger(database));
   await assertRecoveryInitializationProtected();
-  await loadDb();
+  if(recoveryColdStart){
+    await runRecoverySchemaStage(async database=>{
+      const normalized=await loadStateFromNormalized(database);
+      if(!normalized)throw Error('Recovery requires existing normalized data; automatic seed or mirror rewrite prohibited.');
+      db=normalized;
+    });
+  }else await loadDb();
   await assertRecoveryInitializationProtected();
 
   if (!IS_PRODUCTION) {
