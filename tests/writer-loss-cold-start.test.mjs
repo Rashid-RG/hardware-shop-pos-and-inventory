@@ -37,3 +37,12 @@ test('interrupted acknowledgement requires the same live startup attempt and res
 test('continuation remains disabled before native access',async()=>{
  await assert.rejects(resumeColdStartAcknowledgement(),/awaits native/);
 });
+
+test('default backend guard blocks cold startup and only the captured binding is used for recovery',()=>{
+ const guard=readFileSync(new URL('../backend/maintenanceStartupGuard.ts',import.meta.url),'utf8');
+ const server=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ assert.match(guard,/assertNoWriterLoss[\s\S]*?\.ars-writer-cold-start\.json/);
+ assert.match(server,/else if\(recoveryColdStart\)recoveryColdStart\.assertCurrent\(\);else assertNoWriterLoss/);
+ assert.match(server,/coldAuthorizationDigest:recoveryColdStart\?\.record\.authorizationDigest/);
+ assert.match(server,/Recovery requires the installed local production listener/);
+});

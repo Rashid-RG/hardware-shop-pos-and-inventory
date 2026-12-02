@@ -9,6 +9,7 @@ import {openInstalledUpdateJournal} from './installed-update-journal.mjs';
 import {assertInstalledSelection} from './installed-release-selection.mjs';
 import {observeInstalledStartupInventory,installedStartupLocations} from './installed-startup-evidence.mjs';
 import {withMaintenanceSession} from './database-maintenance-session.mjs';
+import {inspectRecoveryColdRelease} from './writer-loss-cold-start.mjs';
 const hash=raw=>createHash('sha256').update(raw).digest('hex');
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const idOk=x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x);
@@ -57,9 +58,16 @@ export async function retainColdRestartAuthorization(loc,{journal,proof,scope,re
  if(await assertStopped()!==true)throw Error('Protected process restarted.');
  await check();retain(path.join(folder,'cold-restart.json'),raw);await check();return Object.freeze(record);
 }
-function unrelated(loc){
+function unrelated(loc,coldAuthorizationDigest){
+ assertColdMarker(loc,coldAuthorizationDigest);
  const blocked=/^(?:activation\.json|handoff-pending\.json|runtime-switch-intent\.json|runtime-switch-journal\.json|runtime-active\.json|release-selection\.json|repair-interrupted\.json|runtime-activation-interrupted\.json|runtime-previous\.json|runtime-failed-candidate\.json|switch-journal\.json|runtime-migration-interrupted\.json|runtime-switch-pending-.*|journal-history-.*|handoff-stage-.*|handoff-closure.*)$/i;
- if(fs.readdirSync(loc.control).some(n=>blocked.test(n))||['.ars-writer-loss.json','.ars-writer-drain.json','.ars-writer-drain-request.json','.ars-writer-recovery-pending.json', '.ars-writer-restart-pending.json'].some(n=>exists(path.join(loc.runtime,n))))throw Error('Unrelated recovery incident blocks restart.');
+ if(fs.readdirSync(loc.control).some(n=>blocked.test(n))||['.ars-writer-loss.json','.ars-writer-drain.json','.ars-writer-drain-request.json','.ars-writer-recovery-pending.json', '.ars-writer-restart-pending.json','.ars-support-review.json'].some(n=>exists(path.join(loc.runtime,n))))throw Error('Unrelated recovery incident blocks restart.');
+}
+function assertColdMarker(loc,digest){
+ const present=exists(path.join(loc.runtime,'.ars-writer-cold-start.json'));
+ if(!present&&digest===undefined)return null;
+ if(!present||digest===undefined)throw Error('Unrelated recovery incident blocks restart.');
+ return inspectRecoveryColdRelease(loc,digest);
 }
 // Idempotent closure: a crash after any legacy marker removal can continue
 // only from its identical archived bytes. The global blocker is removed LAST.
@@ -128,7 +136,8 @@ export async function finalizeInstalledRestart({loc,id,client,expected,assertMut
 }
 // Ordinary startup must use the exact authorized selected release. The old
 // installation without a managed pointer/receipt retains its legacy path.
-export async function inspectOperationalRelease(loc,assertProtected){
+export async function inspectOperationalRelease(loc,assertProtected,coldAuthorizationDigest){
+ const cold=assertColdMarker(loc,coldAuthorizationDigest);
  const p=path.join(loc.control,operational);
  if(!exists(p)){
   if(loc.platform==='win32'&&exists(path.join(loc.control,'installed-selected-release.json')))throw Error('Selected release has no operational authorization.');
@@ -137,13 +146,15 @@ export async function inspectOperationalRelease(loc,assertProtected){
  const raw=read(p),r=receiptValid(raw.record(),loc);
  const folder=archive(loc,r.id);
  if(!read(path.join(folder,'cold-restart.json')).raw.equals(raw.raw))throw Error('Operational restart receipt differs.');
- unrelated(loc);
+ unrelated(loc,coldAuthorizationDigest);
+ if(cold&&(!samePath(cold.project,r.release.project)||!equal(cold,r.release,['version','digest','serverDigest'])||!equal(cold.database,r.database,dbKeys)))throw Error('Cold-start release differs from operational selection.');
  for(const n of [...markerNames(loc),globalHold])if(exists(path.join(loc.control,n)))throw Error('Installed restart closure incomplete.');
  await verifyTerminal(loc,r,assertProtected);
  if(!read(p).raw.equals(raw.raw))throw Error('Operational release changed.');
+ assertColdMarker(loc,coldAuthorizationDigest);
  return r;
 }
-export async function assertOperationalStartup(client,{project,runtime,version,serverPath}){
+export async function assertOperationalStartup(client,{project,runtime,version,serverPath,coldAuthorizationDigest}){
  if(!['win32','linux'].includes(process.platform))return;
  const loc=installedStartupLocations(),check=async()=>{
   const locks=await client.query("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=1642958133 AND objid=2 AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()) AS owned");
@@ -151,7 +162,7 @@ export async function assertOperationalStartup(client,{project,runtime,version,s
   if(locks.rows.length!==1||locks.rows[0]?.owned!==true)throw Error('Ordinary startup protection unavailable.');
   return true;
  };
- const r=await inspectOperationalRelease(loc,check);
+ const r=await inspectOperationalRelease(loc,check,coldAuthorizationDigest);
  if(!r)return;
  const actualProject=fs.realpathSync(project),actualRuntime=fs.realpathSync(runtime);
  if(!samePath(actualProject,r.release.project)||version!==r.release.version||!samePath(serverPath,path.join(actualProject,'dist','server.cjs')))throw Error('Unauthorized installed release startup.');

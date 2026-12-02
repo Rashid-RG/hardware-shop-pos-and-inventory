@@ -56,7 +56,7 @@ if ($RecoveryAuthorizationDigest) {
 if ($DesktopLaunch) {
   $resolver=Join-Path $scriptDir 'resolve-installed-operational-release.mjs'
   if (Test-Path -LiteralPath (Join-Path $controlPath 'installed-selected-release.json')) {
-    $raw=@(& node $resolver)
+    $raw=if ($RecoveryAuthorizationDigest) {@(& node $resolver $RecoveryAuthorizationDigest)} else {@(& node $resolver)}
     if ($LASTEXITCODE -ne 0) {throw 'Selected installed release could not be verified.'}
     $selected=($raw -join "`n") | ConvertFrom-Json
     if ($selected.managed -ne $true -or $selected.project -isnot [string] -or $selected.runtime -isnot [string]) {throw 'Invalid installed release selection.'}

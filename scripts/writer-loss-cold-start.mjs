@@ -64,6 +64,14 @@ function snapshot(loc){
  if(read(path.join(folder,'startup-preflight-'+c.attemptDigest+'.json')).digest!==p.record().preflightDigest)throw Error('Preflight receipt changed.');
  return {marker,saved,c,folder};
 }
+// Release resolution is not activation. The retained marker is validated
+// even when a verified initialization attempt is already underway.
+export function inspectRecoveryColdRelease(loc,authorizationDigest){
+ policy();
+ const s=snapshot(loc);
+ if(!hex(authorizationDigest)||s.c.authorizationDigest!==authorizationDigest||read(path.join(s.c.project,'dist','server.cjs'),256*1024*1024).digest!==s.c.serverDigest)throw Error('Cold-start release binding differs.');
+ return Object.freeze({project:s.c.project,version:s.c.version,digest:s.c.releaseDigest,serverDigest:s.c.serverDigest,database:s.c.database,runtime:loc.runtime});
+}
 export function assertUnattemptedColdLaunch(loc,authorizationDigest){
  policy();
  const s=snapshot(loc);

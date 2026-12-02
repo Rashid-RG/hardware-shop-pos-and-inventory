@@ -63,3 +63,15 @@ test('interrupted marker closure resumes only from exact retained evidence',asyn
  fs.writeFileSync(path.join(f.state,'repair-interrupted.json'),'incident');
  await assert.rejects(inspectOperationalRelease(f.loc,async()=>true),/Unrelated recovery/);
 });
+
+test('cold recovery and signed support markers block ordinary installed release resolution',async t=>{
+ const f=await fixture(t);await f.receipt();await f.finalize();
+ const cold=path.join(f.loc.runtime,'.ars-writer-cold-start.json');
+ fs.writeFileSync(cold,'{}');
+ await assert.rejects(inspectOperationalRelease(f.loc,async()=>true),/Unrelated recovery/);
+ await assert.rejects(inspectOperationalRelease(f.loc,async()=>true,'a'.repeat(64)),/awaits native/);
+ fs.unlinkSync(cold);
+ await assert.rejects(inspectOperationalRelease(f.loc,async()=>true,'a'.repeat(64)),/Unrelated recovery/);
+ fs.writeFileSync(path.join(f.loc.runtime,'.ars-support-review.json'),'{}');
+ await assert.rejects(inspectOperationalRelease(f.loc,async()=>true),/Unrelated recovery/);
+});
