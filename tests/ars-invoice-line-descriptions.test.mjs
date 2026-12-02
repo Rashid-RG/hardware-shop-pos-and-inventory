@@ -34,5 +34,5 @@ test('server accepts only bounded text, defaults to saved product data and saves
   assert.match(server,/ALTER TABLE sales_transaction_items ADD COLUMN IF NOT EXISTS invoice_description TEXT/);
   assert.match(db,/item\.invoiceDescription \?\? null/);
   assert.match(db,/invoiceDescription: item\.invoice_description \?\? undefined/);
-  assert.match(server,/invoiceDescription: item\.invoice_description \?\? undefined/);
+  assert.match(readFileSync(new URL('../backend/normalizedState.ts',import.meta.url),'utf8'),/invoiceDescription: item\.invoice_description \?\? undefined/);
 });
