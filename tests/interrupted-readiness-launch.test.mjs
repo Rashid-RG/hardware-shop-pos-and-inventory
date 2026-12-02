@@ -82,3 +82,23 @@ test('operational release is independently disabled and requires a protected fin
  assert.ok(activation.indexOf('retainIdentical(f.release')<activation.indexOf('fs.unlinkSync(s.marker)'));
  assert.match(activation,/ready.businessTrafficAllowed!==true\|\|ready.operationalReady!==true/);
 });
+
+test('operational publication retains evidence and never retries after uncertain readiness',()=>{
+ const source=readFileSync(new URL('../scripts/writer-loss-cold-start.mjs',import.meta.url),'utf8');
+ const b=source.slice(source.indexOf('export async function activateInterruptedOperationalRelease'));
+ const unlink=b.indexOf('fs.unlinkSync(s.marker)');
+ assert.ok(unlink>0);
+ assert.equal((b.match(/fs\.unlinkSync\(s\.marker\)/g)||[]).length,1);
+ for(const evidence of ['retainIdentical(f.archive,s.saved.raw)','retainIdentical(f.release,raw)','await assertProtected();await current();','read(s.marker).raw.equals(s.saved.raw)']){
+  assert.ok(b.indexOf(evidence)>=0&&b.indexOf(evidence)<unlink,evidence);
+ }
+ const after=b.slice(unlink);
+ assert.match(after,/if\(!published\)throw Error/);
+ assert.match(after,/businessOnly:true/);
+ assert.match(after,/Do not retry or restart automatically/);
+ assert.doesNotMatch(after,/launchInterruptedReadinessOnly|restartIncidentAndVerify|retain\(s\.marker/);
+ const guard=source.slice(source.indexOf('function verifyRetainedInterruptedRelease'),source.indexOf('export async function exportInterruptedOperationalRequest'));
+ assert.match(guard,/archive\.raw\.equals\(s\.saved\.raw\)/);
+ assert.match(guard,/verifyConfiguredOperationalApproval/);
+ assert.match(guard,/catch\{return false;\}/);
+});
