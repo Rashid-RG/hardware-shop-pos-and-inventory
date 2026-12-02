@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 STATE=Path.home()/".local/share/ars-hardware"
-TITLE="ARS Distributor | RS Nextward Recovery Center"
+TITLE="ARS Distributors | RS Nextward Recovery Center"
 LABELS={
     "incidentRetained":"Incident evidence retained",
     "evidenceIntegrityMatched":"Evidence integrity",
@@ -101,11 +101,18 @@ def verify_admin_review(project,runtime,saved):
                 return
             data["approvalPath"]=chosen.stdout.rstrip("\n")
             action="IMPORT SUPPORT RECOVERY APPROVAL"
+            if state.get("supportActivationAvailable") is True and subprocess.run(["zenity","--question","--no-markup","--title="+TITLE,"--text=Perform protected recovery and restart after all checks? No live database restore will be performed. Choose No to verify only."],check=False).returncode==0:
+                action="CLOSE SIGNED SUPPORT INCIDENT"
         elif method.stdout.strip()!="Create support request":
             return
         payload=base64.b64encode(json.dumps(data).encode("utf-8")).decode("ascii")
         result=subprocess.run(["/usr/bin/python3","-E","-s","-B",str(project/"scripts/mint/incident-admin-review.py"),str(runtime),saved["database"],saved["systemIdentifier"],saved["databaseOid"],action],input=payload+"\n",cwd=project,capture_output=True,text=True,timeout=900)
         report=json.loads(result.stdout)
+        if action=="CLOSE SIGNED SUPPORT INCIDENT":
+            if result.returncode!=0 or report.get("state")!="incident-restarted" or report.get("operationalReady") is not True or report.get("restartResultRetained") is not True or report.get("liveRestorePerformed") is not False:
+                raise ValueError("Recovery readiness not verified.")
+            notice("Recovery completed. The verified POS is ready for normal billing.")
+            return
         if action=="IMPORT SUPPORT RECOVERY APPROVAL":
             if result.returncode!=0 or report.get("state")!="protected-support-review-observed" or report.get("supportApprovalRetained") is not True or report.get("startupAllowed") is not False or report.get("recoveryAllowed") is not False:
                 raise ValueError("Support approval unavailable.")
@@ -133,9 +140,17 @@ def verify_admin_review(project,runtime,saved):
     if reference.returncode!=0 or not reference.stdout.strip():
         return
     credentials.update(reference=reference.stdout.strip(),evidenceDigest=state["evidenceDigest"])
+    action="VERIFY ADMIN REVIEW"
+    if state.get("dualAdminActivationAvailable") is True and subprocess.run(["zenity","--question","--no-markup","--title="+TITLE,"--text=Perform protected recovery and restart after verifying both administrators and all database checks? No live database restore will be performed. Choose No to verify only."],check=False).returncode==0:
+        action="CLOSE VERIFIED WRITER INCIDENT"
     payload=base64.b64encode(json.dumps(credentials,ensure_ascii=False).encode("utf-8")).decode("ascii")
-    result=subprocess.run(["/usr/bin/python3","-E","-s","-B",str(project/"scripts/mint/incident-admin-review.py"),str(runtime),saved["database"],str(saved["systemIdentifier"]),str(saved["databaseOid"])],input=payload+"\n",cwd=project,capture_output=True,text=True,timeout=3600)
+    result=subprocess.run(["/usr/bin/python3","-E","-s","-B",str(project/"scripts/mint/incident-admin-review.py"),str(runtime),saved["database"],str(saved["systemIdentifier"]),str(saved["databaseOid"]),action],input=payload+"\n",cwd=project,capture_output=True,text=True,timeout=3600)
     report=json.loads(result.stdout)
+    if action=="CLOSE VERIFIED WRITER INCIDENT":
+        if result.returncode!=0 or report.get("state")!="incident-restarted" or report.get("operationalReady") is not True or report.get("restartResultRetained") is not True or report.get("liveRestorePerformed") is not False:
+            raise ValueError("Recovery readiness not verified.")
+        notice("Recovery completed. The verified POS is ready for normal billing.")
+        return
     if result.returncode!=0 or report.get("state")!="protected-review-observed" or report.get("startupAllowed") is not False or report.get("recoveryAllowed") is not False:
         raise ValueError("Administrator review unavailable.")
     notice("Distinct administrators verified. Public database tables matched: "+str(report["tableCount"])+". Protected observation retained. Normal startup remains blocked.")
@@ -228,8 +243,13 @@ def main():
     notice(message)
     diagnostic=json.loads(result.stdout)
     if diagnostic.get("checks",{}).get("restoreReceiptMatched") is True:
-        if subprocess.run(["zenity","--question","--no-markup","--title="+TITLE,"--text=Verify independent administrator review? No restart is authorized."],check=False).returncode==0:
-            verify_admin_review(project,runtime,saved)
+        readiness=subprocess.run([str(STATE/"node"),str(project/"scripts/writer-loss-approval-workflow.mjs"),str(runtime),saved["database"],str(saved["systemIdentifier"]),str(saved["databaseOid"]),"INSPECT REVIEW APPROVAL"],cwd=project,capture_output=True,text=True,timeout=900)
+        if readiness.returncode==0:
+            state=json.loads(readiness.stdout)
+            if state.get("state")!="approval-review-ready" or state.get("startupAllowed") is not False or state.get("recoveryAllowed") is not False:
+                raise ValueError("Unexpected approval readiness.")
+            if subprocess.run(["zenity","--question","--no-markup","--title="+TITLE,"--text=Continue to administrator or signed support review?"],check=False).returncode==0:
+                verify_admin_review(project,runtime,saved)
             return
     if diagnostic.get("checks",{}).get("evidenceIntegrityMatched") is True:
         if subprocess.run(["zenity","--question","--no-markup","--title="+TITLE,"--text=Verify the retained incident review and isolated backup restore, then retain reconciliation evidence? No live restore or restart is authorized."],check=False).returncode==0:

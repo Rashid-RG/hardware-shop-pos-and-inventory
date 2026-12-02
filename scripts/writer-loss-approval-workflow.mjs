@@ -14,6 +14,7 @@ import {observeAuthenticatedHandoff,backupInventory} from './writer-loss-authent
 import {matchingReleaseReview} from './writer-loss-closure-binding.mjs';
 import {readSupportApprovalFile} from './writer-loss-support-review.mjs';
 import {writerLossClosureEnabled,writerLossClosureBlocker} from './writer-loss-closure-policy.mjs';
+import {supportRecoveryPublicKey,supportRecoveryKeyFingerprint} from './writer-loss-support-trust.mjs';
 import {runWriterRecoveryStartupPreflight} from './writer-loss-startup-coordinator.mjs';
 import {prepareWriterOperationalActivation} from './writer-loss-operational-preparation.mjs';
 import {completeRecoveryColdStart,resumeColdStartAcknowledgement} from './writer-loss-cold-start.mjs';
@@ -33,11 +34,15 @@ export function validApprovalInput(x){
  const valid=c=>typeof c?.email==='string'&&normalize(c.email).length>0&&c.email.length<=160&&typeof c.password==='string'&&Buffer.byteLength(c.password,'utf8')>=1&&Buffer.byteLength(c.password,'utf8')<=72;
  return !!(valid(x?.operator)&&valid(x?.reviewer)&&normalize(x.operator.email)!==normalize(x.reviewer.email)&&typeof x.reference==='string'&&x.reference===x.reference.trim()&&x.reference.length>0&&x.reference.length<=240&&!/[\x00-\x1f\x7f]/.test(x.reference)&&/^[a-f0-9]{64}$/.test(x.evidenceDigest??''));
 }
+export function recoveryReviewCapabilities(){
+ const supportTrustConfigured=typeof supportRecoveryPublicKey==='string'&&supportRecoveryPublicKey.length>0&&/^[a-f0-9]{64}$/.test(supportRecoveryKeyFingerprint??'');
+ return {dualAdminActivationAvailable:writerLossClosureEnabled===true,supportActivationAvailable:writerLossClosureEnabled===true&&supportTrustConfigured,supportTrustConfigured};
+}
 export async function inspectApproval(root,expected){
  if(typeof root!=='string'||!isAbsolute(root))throw Error('Absolute runtime required.');
  const e=await inspectReconciliationEvidence(root),r=await offlineRecoveryDiagnostics(root,expected);
  if(!acceptableEvidence(e,r))throw Error('Independent review not ready.');
- return {state:'approval-review-ready',evidenceDigest:e.evidenceDigest,sections:e.sections,...blocked};
+ return {state:'approval-review-ready',evidenceDigest:e.evidenceDigest,sections:e.sections,...recoveryReviewCapabilities(),...blocked};
 }
 async function exists(path){try{await lstat(path);return true;}catch(e){if(e.code==='ENOENT')return false;throw e;}}
 export async function verifyAdminReview(root,expected,input,confirmation){

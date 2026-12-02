@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {acceptableEvidence,validApprovalInput,verifyAdminReview} from '../scripts/writer-loss-approval-workflow.mjs';
+import {acceptableEvidence,validApprovalInput,verifyAdminReview,recoveryReviewCapabilities,importSupportApproval} from '../scripts/writer-loss-approval-workflow.mjs';
 const sections=Object.fromEntries(['business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory'].map(k=>[k,'selected-checks-match']));
 const evidence={state:'evidence-matched',evidenceDigest:'a'.repeat(64),allSectionsAvailable:true,sections};
 const report={startupAllowed:false,recoveryAllowed:false,checks:{incidentRetained:true,databaseIdentityMatched:true,noDatabaseActivityObserved:true,evidenceIntegrityMatched:true,restoreReceiptMatched:true},reconciliation:{consistentAcrossSections:true,sections}};
@@ -16,3 +16,11 @@ test('distinct credentials and bounded reference required',()=>{
  assert.equal(validApprovalInput({...x,reference:''}),false);
 });
 test('incorrect confirmation rejects before accessing runtime',async()=>{await assert.rejects(verifyAdminReview('/missing',{},null,'START POS'));});
+
+test('graphical live recovery actions are unavailable before acceptance and trust provisioning',async()=>{
+ const capabilities=recoveryReviewCapabilities();
+ assert.equal(capabilities.dualAdminActivationAvailable,false);
+ assert.equal(capabilities.supportActivationAvailable,false);
+ assert.equal(capabilities.supportTrustConfigured,false);
+ await assert.rejects(importSupportApproval('/missing',{},null,'CLOSE SIGNED SUPPORT INCIDENT'),/awaits native/);
+});

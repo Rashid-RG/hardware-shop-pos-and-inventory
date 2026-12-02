@@ -5,7 +5,7 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 . (Join-Path $PSScriptRoot 'windows-runtime-paths.ps1')
 $form=New-Object Windows.Forms.Form
-$form.Text='ARS Distributor | RS Nextward'
+$form.Text='ARS Distributors | RS Nextward'
 $form.ClientSize=New-Object Drawing.Size(700,735)
 $form.StartPosition='CenterScreen'
 $form.FormBorderStyle='FixedDialog'
@@ -18,16 +18,16 @@ $title.Font=New-Object Drawing.Font('Segoe UI',20,[Drawing.FontStyle]::Bold)
 $title.SetBounds(24,18,590,42)
 $form.Controls.Add($title)
 $sub=New-Object Windows.Forms.Label
-$sub.Text='ARS Distributor  |  RS Nextward  |  Diagnostics and isolated backup test'
+$sub.Text='ARS Distributors  |  RS Nextward  |  Guided incident recovery'
 $sub.ForeColor=[Drawing.Color]::DimGray
 $sub.SetBounds(26,64,590,25)
 $form.Controls.Add($sub)
 $status=New-Object Windows.Forms.Label
-$status.Text='Ready to inspect retained recovery evidence.'
+$status.Text='Start with Run diagnostics. Follow the recommended step shown here. Existing business data and backups are retained.'
 $status.SetBounds(26,102,650,420)
 $form.Controls.Add($status)
 $notice=New-Object Windows.Forms.Label
-$notice.Text='Recovery and normal startup are not authorized by this screen.'
+$notice.Text='Normal billing remains blocked until all required recovery checks pass.'
 $notice.ForeColor=[Drawing.Color]::DarkRed
 $notice.SetBounds(26,526,650,40)
 $form.Controls.Add($notice)
@@ -176,6 +176,8 @@ function Read-ArsReviewCredentials([switch]$SupportRequest) {
    $label=New-Object Windows.Forms.Label;$label.Text=$labels[$i];$label.SetBounds(20,(12+55*$i),450,18);$dialog.Controls.Add($label)
    $input=New-Object Windows.Forms.TextBox;$input.SetBounds(20,(32+55*$i),450,24);$input.MaxLength=254
    if ($i -in @(1,3)) {$input.UseSystemPasswordChar=$true;$input.MaxLength=72}
+   elseif ($i -eq 4) {$input.MaxLength=240}
+   else {$input.MaxLength=160}
    $dialog.Controls.Add($input);$inputs+= $input
   }
   $ok=New-Object Windows.Forms.Button;$ok.Text='Verify review';$ok.DialogResult=[Windows.Forms.DialogResult]::OK;$ok.SetBounds(230,295,115,30);$dialog.Controls.Add($ok);$dialog.AcceptButton=$ok
@@ -186,7 +188,7 @@ function Read-ArsReviewCredentials([switch]$SupportRequest) {
  } finally {foreach ($input in $inputs) {$input.Clear()};$dialog.Dispose()}
 }
 $approval=New-Object Windows.Forms.Button
-$approval.Text='Verify administrator review'
+$approval.Text='Administrator / support review'
 $approval.SetBounds(26,685,310,36)
 $form.Controls.Add($approval)
 $approval.Add_Click({
@@ -200,7 +202,7 @@ $approval.Add_Click({
   if ($LASTEXITCODE -ne 0) {throw 'Review unavailable.'}
   $state=($raw -join [Environment]::NewLine)|ConvertFrom-Json
   if ($state.state -cne 'approval-review-ready' -or $state.startupAllowed -ne $false -or $state.recoveryAllowed -ne $false) {throw 'Review not ready.'}
-  $choice=[Windows.Forms.MessageBox]::Show('Do you have two independent administrator accounts? Choose Yes for independent administrator review, No to prepare an RS Nextward support request, or Cancel. No option authorizes live recovery.','Recovery review method','YesNoCancel','Question')
+  $choice=[Windows.Forms.MessageBox]::Show('Do you have two independent administrator accounts? Yes: independent administrator review. No: RS Nextward support. Cancel: return. Review alone does not authorize billing.','Recovery review method','YesNoCancel','Question')
   if ($choice -eq 'Cancel') {return}
   if ($choice -eq 'No') {
    $credentials=Read-ArsReviewCredentials -SupportRequest
@@ -217,11 +219,18 @@ $approval.Add_Click({
      $credentials.approvalPath=$picker.FileName
     } finally {$picker.Dispose()}
     $action='IMPORT SUPPORT RECOVERY APPROVAL'
+    if ($state.supportActivationAvailable -eq $true -and [Windows.Forms.MessageBox]::Show('Perform protected recovery and restart after verifying the signed approval and all database checks? No live database restore will be performed. Choose No to verify only.','Final recovery confirmation','YesNo','Warning') -eq 'Yes') {$action='CLOSE SIGNED SUPPORT INCIDENT'}
    }
    $payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($credentials|ConvertTo-Json -Depth 4 -Compress)))
+   $status.Text='Verifying support recovery evidence. Keep this window open.';$status.Refresh()
    $raw=@($payload | & $node $entry $context.root $saved.database $saved.systemIdentifier $saved.databaseOid $action 2>$null)
    if ($LASTEXITCODE -ne 0) {throw 'Support request unavailable.'}
    $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+   if ($action -ceq 'CLOSE SIGNED SUPPORT INCIDENT') {
+    if ($result.state -cne 'incident-restarted' -or $result.operationalReady -ne $true -or $result.restartResultRetained -ne $true -or $result.liveRestorePerformed -ne $false) {throw 'Recovery readiness not verified.'}
+    $status.Text='Recovery completed. The verified POS is ready for normal billing.'
+    return
+   }
    if ($action -ceq 'IMPORT SUPPORT RECOVERY APPROVAL') {
     if ($result.state -cne 'protected-support-review-observed' -or $result.supportApprovalRetained -ne $true -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Support approval not verified.'}
     $status.Text="Signed support review verified. Public tables matched: $($result.tableCount). Restart remains blocked."
@@ -238,10 +247,17 @@ $approval.Add_Click({
   if ($null -eq $credentials) {return}
   $credentials.evidenceDigest=$state.evidenceDigest
   $payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($credentials|ConvertTo-Json -Depth 4 -Compress)))
+  $action='VERIFY ADMIN REVIEW'
+  if ($state.dualAdminActivationAvailable -eq $true -and [Windows.Forms.MessageBox]::Show('Perform protected recovery and restart after verifying both administrators and all database checks? No live database restore will be performed. Choose No to verify only.','Final recovery confirmation','YesNo','Warning') -eq 'Yes') {$action='CLOSE VERIFIED WRITER INCIDENT'}
   $status.Text='Verifying distinct administrator accounts and protected review...';$status.Refresh()
-  $raw=@($payload | & $node $entry $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 'VERIFY ADMIN REVIEW' 2>$null)
+  $raw=@($payload | & $node $entry $context.root $saved.database $saved.systemIdentifier $saved.databaseOid $action 2>$null)
   if ($LASTEXITCODE -ne 0) {throw 'Review verification failed.'}
   $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+  if ($action -ceq 'CLOSE VERIFIED WRITER INCIDENT') {
+   if ($result.state -cne 'incident-restarted' -or $result.operationalReady -ne $true -or $result.restartResultRetained -ne $true -or $result.liveRestorePerformed -ne $false) {throw 'Recovery readiness not verified.'}
+   $status.Text='Recovery completed. The verified POS is ready for normal billing.'
+   return
+  }
   if ($result.state -cne 'protected-review-observed' -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Protected review unavailable.'}
   $status.Text="Distinct administrator credentials verified. Public database tables matched: $($result.tableCount). Protected observation retained. Live recovery and startup remain blocked."
  } catch {$status.Text='Administrator review blocked or unavailable. Existing evidence retained. Contact RS Nextward support.'}
@@ -335,6 +351,18 @@ $refresh.Add_Click({
    $value=[string]$data.reconciliation.sections.$key
    $label=if ($states.ContainsKey($value)) {$states[$value]} else {'Not inspected'}
    $lines+=($sections[$key]+': '+$label)
+  }
+  $lines+=''
+  if ($data.checks.databaseIdentityMatched -ne $true) {$lines+='Next: Contact RS Nextward support. Database identity is not verified.'}
+  elseif ($data.checks.noDatabaseActivityObserved -ne $true) {$lines+='Next: Stop POS for review, then run diagnostics again.'}
+  elseif ($data.checks.evidenceIntegrityMatched -ne $true) {$lines+='Next: Create verified backup, then Prepare incident review.'}
+  else {
+   $approvalRaw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'INSPECT REVIEW APPROVAL' 2>$null)
+   if ($LASTEXITCODE -eq 0) {
+    $approvalState=($approvalRaw -join [Environment]::NewLine)|ConvertFrom-Json
+    if ($approvalState.state -ceq 'approval-review-ready' -and $approvalState.startupAllowed -eq $false -and $approvalState.recoveryAllowed -eq $false) {$lines+='Next: Administrator / support review.'}
+    else {$lines+='Next: Verify review and backup.'}
+   } else {$lines+='Next: Verify review and backup.'}
   }
   $lines+='External evidence and operator approval remain required.'
   $status.Text=$lines -join [Environment]::NewLine
