@@ -24,7 +24,7 @@ import {createInstalledDatabaseHost} from './installed-database-host.mjs';
 import {withMaintenanceSession} from './database-maintenance-session.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
 import {assertRecoveryDatabaseIdle} from './recovery-activity-check.mjs';
-import {fingerprintPublicTables} from './uninstall-table-fingerprints.mjs';
+import {fingerprintPublicTables,fingerprintRecoveryCatalog,compareRecoveryCatalog} from './uninstall-table-fingerprints.mjs';
 import {processDefinitelyAbsent} from './installed-process-recovery.mjs';
 import {makeSupportRequest,supportBackupInventoryDigest} from './writer-loss-support-approval.mjs';
 import {inspectWriterLoss} from './writer-loss-inspection.mjs';
@@ -197,13 +197,17 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
    return withMaintenanceTableFence(client,session,async fence=>{
     await fence.assertActive();await assertRecoveryDatabaseIdle(client);
     const first=compareInterruptedPublicTables(r,await fingerprintPublicTables(client));
+    const firstCatalog=await fingerprintRecoveryCatalog(client);
     await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
     const second=compareInterruptedPublicTables(r,await fingerprintPublicTables(client));
+    const secondCatalog=await fingerprintRecoveryCatalog(client);
+    if(compareRecoveryCatalog(firstCatalog,secondCatalog)!=='matched')throw Error('Catalog observation changed.');
+    const selectedCatalogState=compareRecoveryCatalog(r.recoveryCatalog,secondCatalog);
     if(JSON.stringify(first)!==JSON.stringify(second))throw Error('Public table comparison changed.');
     await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
     if(!matchingReleaseReview(release,await native.reviewNativeRelease(r.project,r.version,'previous'),r.project,r.version))throw Error('Release changed.');
     await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
-    return {state:first.matches?'interrupted-public-table-contents-match':'interrupted-public-table-contents-differ',incidentDigest:r.incidentDigest,reviewedTableCount:r.tableCount,observedTableCount:first.observedTableCount,tableContentsMatched:first.matches,schemaAndSequencesVerified:false,automaticReplayAllowed:false,liveRestorePerformed:false,...blocked};
+    return {state:first.matches?'interrupted-public-table-contents-match':'interrupted-public-table-contents-differ',incidentDigest:r.incidentDigest,reviewedTableCount:r.tableCount,observedTableCount:first.observedTableCount,tableContentsMatched:first.matches,selectedCatalogState,schemaAndSequencesVerified:false,automaticReplayAllowed:false,liveRestorePerformed:false,...blocked};
    });
   });
  });

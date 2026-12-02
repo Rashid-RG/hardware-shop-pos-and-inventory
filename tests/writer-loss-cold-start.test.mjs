@@ -189,3 +189,10 @@ test('interrupted comparison is protected and grants no replay permission',()=>{
  assert.equal((b.match(/await fingerprintPublicTables\(client\)/g)||[]).length,2);
  assert.doesNotMatch(b,/restartIncidentAndVerify|unlink|restoreBackup|recordInitialized/);
 });
+
+test('cold-start binding rejects altered selected catalog and sequence baseline',()=>{
+ const catalog={schema:1,catalogDigest:h('a'),sequenceDigest:h('b'),catalogCount:12,sequenceCount:1};
+ assert.equal(matchesColdStart({...c,recoveryCatalog:catalog},a,{...p,recoveryCatalog:catalog}),true);
+ assert.equal(matchesColdStart({...c,recoveryCatalog:{...catalog,sequenceDigest:h('c')}},a,{...p,recoveryCatalog:catalog}),false);
+ assert.equal(matchesColdStart(c,a,{...p,recoveryCatalog:catalog}),false);
+});

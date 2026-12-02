@@ -335,10 +335,16 @@ $refresh.Add_Click({
      else {
       $comparison=($comparisonRaw -join [Environment]::NewLine)|ConvertFrom-Json
       if ($comparison.incidentDigest -cne $closure.incidentDigest -or $comparison.startupAllowed -ne $false -or $comparison.recoveryAllowed -ne $false -or $comparison.automaticReplayAllowed -ne $false -or $comparison.liveRestorePerformed -ne $false -or $comparison.schemaAndSequencesVerified -ne $false) {throw 'Unexpected comparison result.'}
-      if ($comparison.state -ceq 'interrupted-public-table-contents-match' -and $comparison.tableContentsMatched -eq $true) {$status.Text+=[Environment]::NewLine+'Reviewed public table contents match. Schema and sequences still require verification.'}
+      if ($comparison.state -ceq 'interrupted-public-table-contents-match' -and $comparison.tableContentsMatched -eq $true) {$status.Text+=[Environment]::NewLine+'Reviewed public table contents match.'}
       elseif ($comparison.state -ceq 'interrupted-public-table-contents-differ' -and $comparison.tableContentsMatched -eq $false) {$status.Text+=[Environment]::NewLine+'Public table contents differ. Independent reconciliation is required.'}
       else {throw 'Invalid comparison result.'}
-      $status.Text+=[Environment]::NewLine+'Billing remains locked; no restart or restore was performed.'
+      switch -CaseSensitive ($comparison.selectedCatalogState) {
+       'matched' {$status.Text+=[Environment]::NewLine+'Selected schema definitions and sequence values match the pre-initialization baseline.'}
+       'different' {$status.Text+=[Environment]::NewLine+'Selected schema definitions or sequence values differ. Support review required.'}
+       'baseline-unavailable' {$status.Text+=[Environment]::NewLine+'No retained schema and sequence baseline is available for this incident.'}
+       default {throw 'Unexpected catalog comparison result.'}
+      }
+      $status.Text+=[Environment]::NewLine+'Full schema verification remains outstanding. Billing remains locked; no restart or restore was performed.'
      }
     }
    } elseif ($closure.state -ceq 'cold-start-not-attempted') {

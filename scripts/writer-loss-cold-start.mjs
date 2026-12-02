@@ -7,7 +7,7 @@ import {validClosureInventory} from './writer-loss-closure.mjs';
 import {assertMaintenanceOwner} from './database-handoff-gate.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
 import {assertRecoveryDatabaseIdle} from './recovery-activity-check.mjs';
-import {fingerprintPublicTables} from './uninstall-table-fingerprints.mjs';
+import {fingerprintPublicTables,fingerprintRecoveryCatalog,compareRecoveryCatalog,validRecoveryCatalog} from './uninstall-table-fingerprints.mjs';
 import {verifyInstalledRelease} from './verify-installed-release-readiness.mjs';
 import {writerLossClosureEnabled,writerLossClosureBlocker} from './writer-loss-closure-policy.mjs';
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -33,7 +33,8 @@ function retain(p,raw){
 const bytes=r=>Buffer.from(JSON.stringify(r)+'\n');
 const policy=()=>{if(!writerLossClosureEnabled)throw Error(writerLossClosureBlocker);};
 export function matchesColdStart(c,a,p){
- return c?.schema===1&&c.kind==='writer-loss-cold-start'&&c.businessTrafficAllowed===false&&c.operationalReady===false&&c.incidentDigest===a?.binding?.incidentDigest&&c.releaseDigest===a.binding.releaseDigest&&c.serverDigest===a.serverDigest&&c.version===a.version&&same(c.project,a.project)&&c.authorizationDigest===p?.authorizationDigest&&c.pendingDigest===p.pendingDigest&&c.reviewDigest===p.reviewDigest&&c.attemptDigest===p.attemptDigest&&c.tableSetDigest===p.tableSetDigest&&c.tableCount===p.tableCount&&Number.isSafeInteger(c.tableCount)&&c.tableCount>0&&c.backupInventoryDigest===a.binding.finalBackupDigest&&dbKeys.every(k=>c.database?.[k]===a.binding.database[k]&&c.database[k]===p.database?.[k])&&p.kind==='writer-loss-operational-activation-prepared'&&p.incidentDigest===c.incidentDigest&&p.release?.digest===c.releaseDigest&&p.release?.serverDigest===c.serverDigest&&p.release?.version===c.version&&same(p.release?.project,c.project)&&p.childExited===true&&p.writerReclaimed===true&&p.operationalReady===false&&p.startupAllowed===false&&p.recoveryAllowed===false&&[c.incidentDigest,c.releaseDigest,c.serverDigest,c.authorizationDigest,c.pendingDigest,c.reviewDigest,c.attemptDigest,c.tableSetDigest,c.backupInventoryDigest,c.preparedDigest,c.configurationDigest,c.databaseBindingDigest].every(hex);
+ const catalogBound=c?.recoveryCatalog===undefined&&p?.recoveryCatalog===undefined||validRecoveryCatalog(c?.recoveryCatalog)&&validRecoveryCatalog(p?.recoveryCatalog)&&compareRecoveryCatalog(p.recoveryCatalog,c.recoveryCatalog)==='matched';
+ return catalogBound&& c?.schema===1&&c.kind==='writer-loss-cold-start'&&c.businessTrafficAllowed===false&&c.operationalReady===false&&c.incidentDigest===a?.binding?.incidentDigest&&c.releaseDigest===a.binding.releaseDigest&&c.serverDigest===a.serverDigest&&c.version===a.version&&same(c.project,a.project)&&c.authorizationDigest===p?.authorizationDigest&&c.pendingDigest===p.pendingDigest&&c.reviewDigest===p.reviewDigest&&c.attemptDigest===p.attemptDigest&&c.tableSetDigest===p.tableSetDigest&&c.tableCount===p.tableCount&&Number.isSafeInteger(c.tableCount)&&c.tableCount>0&&c.backupInventoryDigest===a.binding.finalBackupDigest&&dbKeys.every(k=>c.database?.[k]===a.binding.database[k]&&c.database[k]===p.database?.[k])&&p.kind==='writer-loss-operational-activation-prepared'&&p.incidentDigest===c.incidentDigest&&p.release?.digest===c.releaseDigest&&p.release?.serverDigest===c.serverDigest&&p.release?.version===c.version&&same(p.release?.project,c.project)&&p.childExited===true&&p.writerReclaimed===true&&p.operationalReady===false&&p.startupAllowed===false&&p.recoveryAllowed===false&&[c.incidentDigest,c.releaseDigest,c.serverDigest,c.authorizationDigest,c.pendingDigest,c.reviewDigest,c.attemptDigest,c.tableSetDigest,c.backupInventoryDigest,c.preparedDigest,c.configurationDigest,c.databaseBindingDigest].every(hex);
 }
 export async function authorizeRecoveryColdStart(loc,pending,authorization,prepared,scope,assertProtected){
  policy();
@@ -41,8 +42,8 @@ export async function authorizeRecoveryColdStart(loc,pending,authorization,prepa
  await check();pending.assertCurrent();
  const a=pending.record,p=read(path.join(pending.folder,'operational-activation-prepared.json')),marker=path.join(loc.runtime,pendingName),saved=read(marker);
  if(authorization.authorizationDigest!==prepared.authorizationDigest||saved.digest!==pending.pendingDigest||!p.raw.equals(bytes(prepared)))throw Error('Prepared authorization changed.');
- const cold={schema:1,kind:'writer-loss-cold-start',incidentDigest:authorization.incidentDigest,authorizationDigest:authorization.authorizationDigest,pendingDigest:saved.digest,preparedDigest:p.digest,releaseDigest:a.binding.releaseDigest,serverDigest:a.serverDigest,project:a.project,version:a.version,database:a.binding.database,reviewDigest:prepared.reviewDigest,attemptDigest:prepared.attemptDigest,tableSetDigest:prepared.tableSetDigest,tableCount:prepared.tableCount,backupInventoryDigest:a.binding.finalBackupDigest,configurationDigest:read(path.join(loc.runtime,'.env.local')).digest,databaseBindingDigest:read(path.join(loc.control,'database-binding.json')).digest,businessTrafficAllowed:false,operationalReady:false};
- if(!matchesColdStart(cold,a,prepared))throw Error('Invalid cold-start binding.');
+ const cold={schema:1,kind:'writer-loss-cold-start',incidentDigest:authorization.incidentDigest,authorizationDigest:authorization.authorizationDigest,pendingDigest:saved.digest,preparedDigest:p.digest,releaseDigest:a.binding.releaseDigest,serverDigest:a.serverDigest,project:a.project,version:a.version,database:a.binding.database,reviewDigest:prepared.reviewDigest,attemptDigest:prepared.attemptDigest,tableSetDigest:prepared.tableSetDigest,tableCount:prepared.tableCount,recoveryCatalog:prepared.recoveryCatalog,backupInventoryDigest:a.binding.finalBackupDigest,configurationDigest:read(path.join(loc.runtime,'.env.local')).digest,databaseBindingDigest:read(path.join(loc.control,'database-binding.json')).digest,businessTrafficAllowed:false,operationalReady:false};
+ if(!validRecoveryCatalog(cold.recoveryCatalog)||!matchesColdStart(cold,a,prepared))throw Error('Invalid cold-start binding.');
  retain(path.join(pending.folder,'archived-restart-pending.json'),saved.raw);
  const live=path.join(loc.runtime,coldName),raw=bytes(cold);
  retain(live,raw);
@@ -171,6 +172,8 @@ export async function verifyRecoveryColdStartDatabase(client,start,healthy){
   if(q.rows.length!==1||dbKeys.some(k=>q.rows[0][k]!==start.record.database[k]))throw Error('Cold-start database differs.');
   const tables=await fingerprintPublicTables(client),entries=Object.entries(tables).sort(([a],[b])=>a<b?-1:a>b?1:0);
   if(entries.length!==start.record.tableCount||hash(JSON.stringify(entries))!==start.record.tableSetDigest)throw Error('Reviewed database changed before cold startup.');
+  await fence.assertActive();await assertRecoveryDatabaseIdle(client);
+  if(compareRecoveryCatalog(start.record.recoveryCatalog,await fingerprintRecoveryCatalog(client))!=='matched')throw Error('Pre-initialization catalog or sequence evidence differs.');
   await fence.assertActive();await assertRecoveryDatabaseIdle(client);start.begin();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
  });
  await check();
