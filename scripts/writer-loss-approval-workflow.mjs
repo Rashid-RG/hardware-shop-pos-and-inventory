@@ -17,7 +17,7 @@ import {writerLossClosureEnabled,writerLossClosureBlocker,interruptedReadinessLa
 import {supportRecoveryPublicKey,supportRecoveryKeyFingerprint} from './writer-loss-support-trust.mjs';
 import {runWriterRecoveryStartupPreflight} from './writer-loss-startup-coordinator.mjs';
 import {prepareWriterOperationalActivation} from './writer-loss-operational-preparation.mjs';
-import {completeRecoveryColdStart,resumeColdStartAcknowledgement,captureInterruptedColdComparison,compareInterruptedPublicTables,compareInterruptedRestore,observeSchemaTransactionReceipts,observeInterruptedReadiness} from './writer-loss-cold-start.mjs';
+import {completeRecoveryColdStart,resumeColdStartAcknowledgement,captureInterruptedColdComparison,compareInterruptedPublicTables,compareInterruptedRestore,observeSchemaTransactionReceipts,observeInterruptedReadiness,launchPreparedInterruptedReadiness} from './writer-loss-cold-start.mjs';
 import pg from 'pg';
 import dotenv from 'dotenv';
 import {createInstalledDatabaseHost} from './installed-database-host.mjs';
@@ -172,7 +172,7 @@ export async function resumeRecoveryAcknowledgement(root,confirmation){
 }
 // Independent registered database observation while the recovered server is
 // readiness-only. No writer lease acquisition or public business-table writes.
-async function observeNativeRecoveryReceipts(loc,native,expected,binding){
+async function observeNativeRecoveryReceipts(loc,native,expected,binding,baseline){
  const database=await createInstalledDatabaseHost({loc,native,Client:pg.Client,parseEnv:dotenv.parse});
  if(Object.keys(expected).some(k=>database.expected[k]!==expected[k])||await native.assertMutex()!==true||await database.verifyDatabase()!==true)throw Error('Native receipt database identity differs.');
  const client=database.createClient();
@@ -185,11 +185,41 @@ async function observeNativeRecoveryReceipts(loc,native,expected,binding){
    if(q.rows.length!==1||Object.keys(expected).some(k=>q.rows[0][k]!==expected[k]))throw Error('Receipt database identity changed.');
   };
   await check();
+  // The readiness-only app owns the writer lease and cannot serve billing.
+  // Do not acquire its writer lease or terminate it. Lock every public table
+  // in SHARE mode to exclude table writes during these read-only scans.
+  const tablesSql="SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename COLLATE \"C\"";
+  let tableInventory=null;
+  if(baseline){
+   if(baseline.record?.recoveryCatalog?.schema!==2||! /^[a-f0-9]{64}$/.test(baseline.restoredCatalogDigest??''))throw Error('Expanded signed baseline required.');
+   const {rows}=await client.query(tablesSql);
+   if(!rows.length||rows.some(r=>typeof r.tablename!=='string'||!r.tablename))throw Error('Public table inventory unavailable.');
+   tableInventory=JSON.stringify(rows);
+   await client.query('LOCK TABLE '+rows.map(r=>'public."'+r.tablename.replaceAll('"','""')+'"').join(',')+' IN SHARE MODE NOWAIT');
+  }
+  const compareBaseline=async()=>{
+   if(!baseline)return {};
+   await check();
+   if(JSON.stringify((await client.query(tablesSql)).rows)!==tableInventory)throw Error('Native table inventory changed.');
+   const held=await client.query("SELECT count(DISTINCT c.oid)::int AS count FROM pg_locks l JOIN pg_class c ON c.oid=l.relation JOIN pg_namespace n ON n.oid=c.relnamespace WHERE l.pid=pg_backend_pid() AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND l.locktype='relation' AND l.mode='ShareLock' AND l.granted AND n.nspname='public' AND c.relkind IN ('r','p')");
+   if(held.rows?.length!==1||held.rows[0].count!==JSON.parse(tableInventory).length)throw Error('Native public table fence lost.');
+   const r=baseline.record;
+   const businessBaselineMatched=compareInterruptedPublicTables(r,await fingerprintPublicTables(client)).matches;
+   const catalog=await fingerprintRecoveryCatalog(client,{schema:2}),portable=await fingerprintRecoveryCatalog(client,{schema:2,portable:true});
+   const expandedCatalogMatched=compareRecoveryCatalog(r.recoveryCatalog,catalog)==='matched';
+   const independentCatalogMatched=portable.catalogDigest===baseline.restoredCatalogDigest&&portable.sequenceDigest===r.recoveryCatalog.sequenceDigest;
+   const uploadsMatched=compareRecoveryUploads(r.recoveryUploads,await fingerprintRecoveryUploads(join(loc.runtime,'uploads'),{assertActive:check}))==='matched';
+   await check();
+   if(!businessBaselineMatched||!expandedCatalogMatched||!independentCatalogMatched||!uploadsMatched)throw Error('Native reviewed baseline differs.');
+   return {businessBaselineMatched,expandedCatalogMatched,independentCatalogMatched,uploadsMatched};
+  };
   const first=await observeSchemaTransactionReceipts(client,binding);
+  const compared=await compareBaseline();
   await check();
   if(JSON.stringify(await observeSchemaTransactionReceipts(client,binding))!==JSON.stringify(first))throw Error('Native receipt evidence changed.');
+  if(JSON.stringify(await compareBaseline())!==JSON.stringify(compared))throw Error('Native baseline observation changed.');
   await check();
-  return first;
+  return {...first,...compared};
  }finally{try{await client.query('ROLLBACK');}finally{await client.end();}}
 }
 export async function observeRecoveredReadiness(root,confirmation){
@@ -197,7 +227,18 @@ export async function observeRecoveredReadiness(root,confirmation){
  const loc=installedStartupLocations(),toolProject=await realpath(fileURLToPath(new URL('../',import.meta.url)));
  if(loc.platform!=='win32'||!isAbsolute(root)||resolve(root).toLowerCase()!==loc.runtime.toLowerCase()||confirmation!=='OBSERVE INTERRUPTED READINESS ONLY')throw Error('Registered Windows observation required.');
  const native=createWindowsNativeHost({loc,toolProject});
- return native.withMutex(()=>observeInterruptedReadiness(loc,native,confirmation,(expected,binding)=>observeNativeRecoveryReceipts(loc,native,expected,binding)));
+ return native.withMutex(()=>observeInterruptedReadiness(loc,native,confirmation,(expected,binding,baseline)=>observeNativeRecoveryReceipts(loc,native,expected,binding,baseline)));
+}
+export async function launchRecoveredReadiness(root,confirmation,preparationDigest){
+ if(!writerLossClosureEnabled||!interruptedReadinessLaunchEnabled)throw Error('Readiness launch disabled.');
+ const loc=installedStartupLocations(),toolProject=await realpath(fileURLToPath(new URL('../',import.meta.url)));
+ if(loc.platform!=='win32'||!isAbsolute(root)||resolve(root).toLowerCase()!==loc.runtime.toLowerCase()||confirmation!=='LAUNCH VERIFIED READINESS ONLY')throw Error('Registered Windows launch required.');
+ const native=createWindowsNativeHost({loc,toolProject});
+ return native.withMutex(async()=>{
+  const database=await createInstalledDatabaseHost({loc,native,Client:pg.Client,parseEnv:dotenv.parse});
+  const verify=async expected=>Object.keys(expected).every(k=>database.expected[k]===expected[k])&&await database.verifyDatabase()===true;
+  return launchPreparedInterruptedReadiness(loc,native,confirmation,preparationDigest,verify,(expected,binding,baseline)=>observeNativeRecoveryReceipts(loc,native,expected,binding,baseline));
+ });
 }
 // Windows diagnostic only. No startup, marker removal, restore or replay.
 export async function compareInterruptedInitialization(root,expected,confirmation,approvalPath){
@@ -399,6 +440,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
   if(process.argv.length!==7)throw Error('Expected review arguments.');
   const [root,database,systemIdentifier,databaseOid,action]=process.argv.slice(2),expected={database,systemIdentifier,databaseOid};
   if(action==='COMPLETE VERIFIED RESTART ACKNOWLEDGEMENT')console.log(JSON.stringify(await resumeRecoveryAcknowledgement(root,action)));
+  else if(action==='LAUNCH VERIFIED READINESS ONLY')console.log(JSON.stringify(await launchRecoveredReadiness(root,action,(await readInput()).preparationDigest)));
   else if(action==='OBSERVE INTERRUPTED READINESS ONLY')console.log(JSON.stringify(await observeRecoveredReadiness(root,action)));
   else if(action==='COMPARE INTERRUPTED INITIALIZATION')console.log(JSON.stringify(await compareInterruptedInitialization(root,expected,action)));
   else if(action==='VERIFY INTERRUPTED CONTINUATION REVIEW')console.log(JSON.stringify(await compareInterruptedInitialization(root,expected,action,(await readInput()).approvalPath)));

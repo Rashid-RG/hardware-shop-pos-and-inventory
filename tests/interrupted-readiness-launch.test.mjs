@@ -50,3 +50,19 @@ test('live readiness reconstruction must match the signed rehearsal and remain b
  const s=readFileSync(new URL('../scripts/writer-loss-cold-start.mjs',import.meta.url),'utf8');
  assert.match(s,/!verified\|\|!hydrationVerified/);
 });
+
+test('graphical launch remains disabled and has no automatic retry or billing release',async()=>{
+ const {launchPreparedInterruptedReadiness}=await import('../scripts/writer-loss-cold-start.mjs');
+ await assert.rejects(launchPreparedInterruptedReadiness(),/disabled/);
+ const c=readFileSync(new URL('../scripts/writer-loss-cold-start.mjs',import.meta.url),'utf8');
+ const b=c.slice(c.indexOf('export async function launchPreparedInterruptedReadiness'));
+ assert.equal((b.match(/await native\.launchInterruptedReadinessOnly/g)||[]).length,1);
+ assert.match(b,/await observeInterruptedReadiness/);
+ assert.doesNotMatch(b,/unlinkSync|renameSync/);
+ const workflow=readFileSync(new URL('../scripts/writer-loss-approval-workflow.mjs',import.meta.url),'utf8');
+ const native=workflow.slice(workflow.indexOf('async function observeNativeRecoveryReceipts'),workflow.indexOf('export async function observeRecoveredReadiness'));
+ assert.match(native,/IN SHARE MODE NOWAIT/);
+ assert.match(native,/compareInterruptedPublicTables/);
+ assert.match(native,/compareRecoveryCatalog/);
+ assert.match(native,/compareRecoveryUploads/);
+});

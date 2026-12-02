@@ -312,6 +312,12 @@ export function inspectColdStart(loc){
    stableObservation();
    if(progress&&JSON.stringify(inspectColdStageProgress(s.folder,binding))!==JSON.stringify(progress))throw Error('Stage evidence changed.');
    stableObservation();
+   if(exists(path.join(s.folder,'interrupted-restart-prepared.json'))&&writerLossClosureEnabled&&interruptedReadinessLaunchEnabled){
+    const preparation=read(path.join(s.folder,'interrupted-restart-prepared.json'));
+    assertPreparedReadinessLaunch(loc,s.c.authorizationDigest,preparation.digest);
+    stableObservation();
+    return {state:'interrupted-readiness-launch-prepared',...blocked,launchAvailable:true,preparationDigest:preparation.digest,incidentDigest:s.c.incidentDigest};
+   }
    return {state:'cold-start-initialization-interrupted',...blocked,progressKnown:progress!==null,recordedStages:progress?.recordedStages??null,totalStages:progress?.totalStages??null,stageIntentKnown:progress?.journal===journalVersion,pendingStage:progress?.pendingStage??null,incidentDigest:s.c.incidentDigest,initializationCompletionVerified:false};
   }
   const iv=i.record();
@@ -547,7 +553,8 @@ export async function observeInterruptedReadiness(loc,native,confirmation,observ
   if(observed?.verified!==true||observed.pid!==binding.pid||observed.version!==binding.version||observed.digest!==c.releaseDigest||observed.readinessOnly!==true||!hex(observed.instanceDigest)||typeof observed.startedUtc!=='string'||!/^\d{15,20}$/.test(observed.startedUtc))throw Error('Native readiness-only process differs.');
   const proof=await verifyInstalledRelease(binding.version,binding.pid);
   if(!matchesInterruptedReadinessProof(proof,binding))throw Error('Readiness-only HTTP proof differs.');
-  const receipts=await observeDatabaseReceipts(c.database,e.captured.schemaReceipts);
+  const receipts=await observeDatabaseReceipts(c.database,e.captured.schemaReceipts,{record:c,restoredCatalogDigest:e.p.restoredCatalogDigest});
+  if(receipts?.businessBaselineMatched!==true||receipts?.expandedCatalogMatched!==true||receipts?.independentCatalogMatched!==true||receipts?.uploadsMatched!==true)throw Error('Native business or schema baseline verification unavailable.');
   if(receipts?.state!=='observed'||receipts.committedStages!==21||receipts.totalStages!==21||receipts.receiptDigest!==e.p.schemaReceiptDigest||receipts.automaticReplayAllowed!==false)throw Error('Original database receipts changed.');
   const again=readReadinessOnlyEvidence(loc,snapshot(loc),prepared.digest);
   if(again.attempt.digest!==binding.attemptDigest||again.initialized.digest!==binding.initializedDigest||await native.assertMutex()!==true)throw Error('Readiness observation evidence changed.');
@@ -555,7 +562,7 @@ export async function observeInterruptedReadiness(loc,native,confirmation,observ
  };
  const first=await fresh(),second=await fresh();
  if(JSON.stringify(first)!==JSON.stringify(second))throw Error('Native process identity changed.');
- const record={schema:1,kind:'writer-loss-interrupted-readiness-observation',incidentDigest:c.incidentDigest,releaseDigest:c.releaseDigest,...binding,...second,schemaReceiptDigest:e.p.schemaReceiptDigest,readinessObserved:true,startupAllowed:false,recoveryAllowed:false,operationalReady:false,businessTrafficAllowed:false,schemaReplayAllowed:false,automaticReplayAllowed:false,fullSchemaVerified:false};
+ const record={schema:1,kind:'writer-loss-interrupted-readiness-observation',incidentDigest:c.incidentDigest,releaseDigest:c.releaseDigest,...binding,...second,schemaReceiptDigest:e.p.schemaReceiptDigest,tableSetDigest:c.tableSetDigest,catalogDigest:c.recoveryCatalog.catalogDigest,restoredCatalogDigest:e.p.restoredCatalogDigest,sequenceDigest:c.recoveryCatalog.sequenceDigest,uploadsDigest:c.recoveryUploads.digest,businessBaselineMatched:true,expandedCatalogMatched:true,independentCatalogMatched:true,uploadsMatched:true,readinessObserved:true,startupAllowed:false,recoveryAllowed:false,operationalReady:false,businessTrafficAllowed:false,schemaReplayAllowed:false,automaticReplayAllowed:false,fullSchemaVerified:false};
  const target=path.join(s.folder,'interrupted-readiness-observation.json'),raw=bytes(record);
  if(!exists(target))retain(target,raw);
  if(!read(target).raw.equals(raw))throw Error('Conflicting readiness observation.');
@@ -565,4 +572,27 @@ export async function observeInterruptedReadiness(loc,native,confirmation,observ
 
 export function matchesPreparedHydrationObservation(observation,expectedDigest){
  return hex(expectedDigest)&&observation?.state==='hydration-state-reconstruction-verified'&&observation.queryCount===18&&observation.stateReconstructed===true&&observation.observationDigest===expectedDigest&&['applicationHydrated','startupAllowed','recoveryAllowed','automaticReplayAllowed'].every(k=>observation[k]===false);
+}
+
+
+// Launch only the exact signed preparation under the native mutex. Failure
+// never retries a partially launched process and never removes the cold hold.
+export async function launchPreparedInterruptedReadiness(loc,native,confirmation,preparationDigest,verifyDatabase,observeDatabaseReceipts){
+ if(!writerLossClosureEnabled||!interruptedReadinessLaunchEnabled)throw Error('Interrupted readiness launch disabled.');
+ if(confirmation!=='LAUNCH VERIFIED READINESS ONLY'||!hex(preparationDigest)||typeof verifyDatabase!=='function'||typeof observeDatabaseReceipts!=='function'||await native.assertMutex()!==true||await native.assertNativeService()!==true)throw Error('Explicit protected readiness launch required.');
+ const s=snapshot(loc),c=s.c;
+ const check=async()=>{
+  if(await native.assertMutex()!==true||await native.assertStopped()!==true||await verifyDatabase(c.database)!==true)throw Error('Registered stopped readiness launch unavailable.');
+  const release=await native.reviewNativeRelease(c.project,c.version,'previous');
+  if(release?.schema!==1||release.activationAllowed!==false||!same(release.project,c.project)||release.version!==c.version||release.digest!==c.releaseDigest||release.serverDigest!==c.serverDigest||!['signed-source-and-local-build','retained-initial-installation'].includes(release.provenance))throw Error('Prepared launch release differs.');
+  if(await native.assertMutex()!==true||await native.assertStopped()!==true||snapshot(loc).saved.digest!==s.saved.digest)throw Error('Readiness launch context changed.');
+  assertPreparedReadinessLaunch(loc,c.authorizationDigest,preparationDigest);
+ };
+ await check();
+ const authorization={state:'restart-authorized',incidentDigest:c.incidentDigest,authorizationDigest:c.authorizationDigest,release:{project:c.project,version:c.version,digest:c.releaseDigest,serverDigest:c.serverDigest}};
+ const ready=await native.launchInterruptedReadinessOnly(authorization,preparationDigest);
+ if(ready?.verified!==true||ready.version!==c.version||ready.digest!==c.releaseDigest||!Number.isSafeInteger(ready.pid)||ready.pid<1)throw Error('Readiness launch not verified. Do not retry.');
+ const observed=await observeInterruptedReadiness(loc,native,'OBSERVE INTERRUPTED READINESS ONLY',observeDatabaseReceipts);
+ if(observed.pid!==ready.pid||observed.preparationDigest!==preparationDigest||observed.businessTrafficAllowed!==false||observed.operationalReady!==false)throw Error('Launched readiness process differs.');
+ return observed;
 }

@@ -369,13 +369,24 @@ $refresh.Add_Click({
      if ($completed.state -cne 'incident-restarted' -or $completed.operationalReady -ne $true) {throw 'Readiness not verified.'}
      $status.Text='Recovery completed. The verified POS is ready for normal billing.'
     }
+   } elseif ($closure.state -ceq 'interrupted-readiness-launch-prepared') {
+    $status.Text='A signed readiness-only launch is prepared. Billing remains locked.'
+    if ($closure.launchAvailable -eq $true -and $closure.preparationDigest -cmatch '^[a-f0-9]{64}$' -and [Windows.Forms.MessageBox]::Show('Start the verified POS in readiness-only mode? Completed schema operations will not be repeated and billing will remain locked.','Start protected recovery','YesNo','Question') -eq 'Yes') {
+     $payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(([ordered]@{preparationDigest=$closure.preparationDigest}|ConvertTo-Json -Compress)))
+     $status.Text='Verifying retained approval and starting protected readiness-only POS. Do not start another instance.';$status.Refresh()
+     $raw=@($payload | & $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'LAUNCH VERIFIED READINESS ONLY' 2>$null)
+     if ($LASTEXITCODE -ne 0) {throw 'Protected launch unavailable or interrupted. Do not retry before support verifies the current process.'}
+     $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+     if ($result.state -cne 'interrupted-readiness-observed' -or $result.incidentDigest -cne $closure.incidentDigest -or $result.preparationDigest -cne $closure.preparationDigest -or $result.receiptRetained -ne $true -or $result.businessBaselineMatched -ne $true -or $result.expandedCatalogMatched -ne $true -or $result.independentCatalogMatched -ne $true -or $result.uploadsMatched -ne $true -or $result.businessTrafficAllowed -ne $false -or $result.operationalReady -ne $false) {throw 'Unexpected protected launch result.'}
+     $status.Text='Protected POS started and reviewed database evidence independently verified. Billing remains locked pending operational authorization.'
+    }
    } elseif ($closure.state -ceq 'interrupted-readiness-observation-required') {
     $status.Text='A readiness-only process has been recorded. Billing remains locked. Do not start another instance.'
     if ($closure.observationAvailable -eq $true -and [Windows.Forms.MessageBox]::Show('Independently verify the existing readiness-only process and its original database receipts? No restart or billing activation will occur.','Verify recovery process','YesNo','Question') -eq 'Yes') {
      $observedRaw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'OBSERVE INTERRUPTED READINESS ONLY' 2>$null)
      if ($LASTEXITCODE -ne 0) {throw 'Readiness-only observation unavailable.'}
      $observed=($observedRaw -join [Environment]::NewLine)|ConvertFrom-Json
-     if ($observed.state -cne 'interrupted-readiness-observed' -or $observed.incidentDigest -cne $closure.incidentDigest -or $observed.pid -ne $closure.processId -or $observed.receiptRetained -ne $true -or $observed.receiptDigest -cnotmatch '^[a-f0-9]{64}$' -or $observed.operationalReady -ne $false -or $observed.businessTrafficAllowed -ne $false -or $observed.startupAllowed -ne $false -or $observed.recoveryAllowed -ne $false) {throw 'Unexpected readiness-only observation.'}
+     if ($observed.state -cne 'interrupted-readiness-observed' -or $observed.incidentDigest -cne $closure.incidentDigest -or $observed.pid -ne $closure.processId -or $observed.receiptRetained -ne $true -or $observed.receiptDigest -cnotmatch '^[a-f0-9]{64}$' -or $observed.businessBaselineMatched -ne $true -or $observed.expandedCatalogMatched -ne $true -or $observed.independentCatalogMatched -ne $true -or $observed.uploadsMatched -ne $true -or $observed.operationalReady -ne $false -or $observed.businessTrafficAllowed -ne $false -or $observed.startupAllowed -ne $false -or $observed.recoveryAllowed -ne $false) {throw 'Unexpected readiness-only observation.'}
      $status.Text='Readiness-only process and database receipts independently verified. Evidence retained. Billing remains locked pending operational authorization.'
     }
    } elseif ($closure.state -ceq 'interrupted-readiness-attempt-incomplete') {
