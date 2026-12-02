@@ -20,7 +20,7 @@ test('new preflight never bypasses a retained hold or writer-loss incident',{ski
  await writeFile(join(loc.control,'installed-update-pending.json'),'{}');
  await assert.rejects(assertFreshCoordinatorPreflight(loc),/maintenance evidence/);
  await rm(join(loc.control,'installed-update-pending.json'));await writeFile(join(loc.runtime,'.ars-writer-loss.json'),'{}');
- await assert.rejects(assertFreshCoordinatorPreflight(loc),/reconciliation/);
+ await assert.rejects(assertFreshCoordinatorPreflight(loc),/Writer recovery or activation requires review/);
  }finally{await rm(root,{recursive:true,force:true});}
 });
 test('Windows images must be pinned before activation can begin',()=>{
