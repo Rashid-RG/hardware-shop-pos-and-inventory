@@ -33,7 +33,7 @@ $notice.SetBounds(26,526,650,40)
 $form.Controls.Add($notice)
 $refresh=New-Object Windows.Forms.Button
 $refresh.Text='Run diagnostics'
-$refresh.SetBounds(26,570,170,36)
+$refresh.SetBounds(26,570,145,36)
 $form.Controls.Add($refresh)
 $close=New-Object Windows.Forms.Button
 $close.Text='Close'
@@ -41,7 +41,7 @@ $close.SetBounds(554,685,120,36)
 $form.Controls.Add($close)
 $activation=New-Object Windows.Forms.Button
 $activation.Text='Activation review'
-$activation.SetBounds(208,570,180,36)
+$activation.SetBounds(179,570,145,36)
 $form.Controls.Add($activation)
 $activation.Add_Click({
  try { & (Join-Path $PSScriptRoot 'show-windows-activation-review.ps1') }
@@ -74,7 +74,7 @@ function Get-ArsRecoveryContext {
 }
 $backupTest=New-Object Windows.Forms.Button
 $backupTest.Text='Test backup'
-$backupTest.SetBounds(398,570,145,36)
+$backupTest.SetBounds(332,570,145,36)
 $form.Controls.Add($backupTest)
 $backupTest.Add_Click({
  $backupTest.Enabled=$false;$refresh.Enabled=$false;$activation.Enabled=$false
@@ -230,6 +230,25 @@ $drain.Add_Click({
   $status.Text='Protected POS session closed. PostgreSQL remains running. Run diagnostics to confirm database activity before preparing reconciliation. No startup authorized.'
  } catch {$status.Text='Protected session shutdown not verified. Do not force-stop PostgreSQL. Contact RS Nextward support.'}
  finally {$drain.Enabled=$true}
+})
+$freshBackup=New-Object Windows.Forms.Button
+$freshBackup.Text='Create verified backup'
+$freshBackup.SetBounds(485,570,189,36)
+$form.Controls.Add($freshBackup)
+$freshBackup.Add_Click({
+ $form.Enabled=$false
+ try {
+  $context=Get-ArsRecoveryContext;$saved=$context.saved
+  if ([Windows.Forms.MessageBox]::Show('Create a fresh protected backup and compare every public database table after an isolated restore? The POS must be stopped for incident review. Existing backups are retained. No live restore or startup will be performed.','ARS incident review','YesNo','Question') -ne 'Yes') {return}
+  $status.Text='Creating a protected backup and verifying every database table. Keep this window open.';$status.Refresh()
+  $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+  $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-final-backup.mjs') $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 'CREATE VERIFIED INCIDENT BACKUP' 2>$null)
+  if ($LASTEXITCODE -ne 0) {throw 'Backup preparation failed.'}
+  $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+  if ($result.state -cne 'fresh-incident-backup-verified' -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Unexpected backup verification result.'}
+  $status.Text="Fresh backup verified: $($result.archive)"+[Environment]::NewLine+"Public tables matched: $($result.tableCount)"+[Environment]::NewLine+'Choose this backup when preparing the incident review. Normal startup remains blocked.'
+ } catch {$status.Text='Fresh backup verification unavailable or failed. Existing backups and incident evidence retained. Contact RS Nextward support.'}
+ finally {$form.Enabled=$true}
 })
 $refresh.Add_Click({
  $refresh.Enabled=$false

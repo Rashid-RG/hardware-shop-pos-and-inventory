@@ -23,7 +23,7 @@ export function compareRestoredTables(live,restored,report,backup){
  assertFingerprintMatch(live,restored);
  return {state:'all-public-table-fingerprints-matched',tableCount:Object.keys(live).length,...blocked};
 }
-async function configSnapshot(root){
+export async function configSnapshot(root){
  const p=join(root,'.env.local'),s=await lstat(p);
  if(!s.isFile()||s.size<1||s.size>65536||!same(await realpath(p),p))throw Error('Invalid retained database configuration.');
  const f=await open(p,'r');
@@ -33,13 +33,8 @@ async function configSnapshot(root){
   return {digest:hash(raw),options:localConnectionConfig(dotenv.parse(raw).DATABASE_URL)};
  }finally{await f.close();}
 }
-export async function compareIncidentBackup(root,expected,confirmation){
- if(confirmation!=='COMPARE VERIFIED INCIDENT BACKUP'||typeof root!=='string'||!isAbsolute(root)||expected?.database!=='hardware_pos_ars'||! /^\d{1,20}$/.test(expected.systemIdentifier??'')||! /^\d{1,10}$/.test(expected.databaseOid??''))throw Error('Explicit installed database comparison required.');
- root=resolve(root);
- if(!same(await realpath(root),root)||!(await lstat(root)).isDirectory())throw Error('Invalid permanent runtime.');
- const incident=await inspectWriterLoss(root),backup=await verifyIncidentBackup(root),config=await configSnapshot(root);
- if(incident.state!=='reconciliation-required'||backup.state!=='archive-integrity-matched'||backup.incidentDigest!==incident.incidentDigest||!backup.uploadsIncluded||config.options.database!==expected.database)throw Error('Incident-bound full backup required.');
- // Restore first; no original database connection or lock is needed in the temporary instance.
+// Separate instance restore, with optional full public table fingerprints.
+export async function restoreForFullComparison(root,backup){
  let report;
  if(process.platform==='win32')report=await runWindowsIsolatedRestore(root,backup,{includeFingerprints:true});
  else if(process.platform==='linux'){
@@ -48,6 +43,15 @@ export async function compareIncidentBackup(root,expected,confirmation){
   if(lines.length!==1)throw Error('Unique isolated restore report required.');
   report=JSON.parse(lines[0].slice('ARS_RESTORE_REPORT='.length));
  }else throw Error('Unsupported recovery platform.');
+ return report;
+}
+export async function compareIncidentBackup(root,expected,confirmation){
+ if(confirmation!=='COMPARE VERIFIED INCIDENT BACKUP'||typeof root!=='string'||!isAbsolute(root)||expected?.database!=='hardware_pos_ars'||! /^\d{1,20}$/.test(expected.systemIdentifier??'')||! /^\d{1,10}$/.test(expected.databaseOid??''))throw Error('Explicit installed database comparison required.');
+ root=resolve(root);
+ if(!same(await realpath(root),root)||!(await lstat(root)).isDirectory())throw Error('Invalid permanent runtime.');
+ const incident=await inspectWriterLoss(root),backup=await verifyIncidentBackup(root),config=await configSnapshot(root);
+ if(incident.state!=='reconciliation-required'||backup.state!=='archive-integrity-matched'||backup.incidentDigest!==incident.incidentDigest||!backup.uploadsIncluded||config.options.database!==expected.database)throw Error('Incident-bound full backup required.');
+ const report=await restoreForFullComparison(root,backup);
  // SHARE locks require a read-write transaction mode; only SELECT, LOCK,
  // SET LOCAL, cursor operations and ROLLBACK are used on the live cluster.
  const client=new pg.Client({...config.options,query_timeout:60000,options:'-c statement_timeout=60000'});

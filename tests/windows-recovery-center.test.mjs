@@ -44,3 +44,9 @@ test('Windows administrator review masks passwords and sends credentials through
  assert.match(source,/VERIFY ADMIN REVIEW/);
  assert.match(source,/protected-review-observed/);
 });
+
+test('graphical final backup does not grant recovery',()=>{
+ assert.match(source,/Create verified backup/);
+ assert.match(source,/writer-loss-final-backup\.mjs/);
+ assert.match(source,/CREATE VERIFIED INCIDENT BACKUP/);
+});

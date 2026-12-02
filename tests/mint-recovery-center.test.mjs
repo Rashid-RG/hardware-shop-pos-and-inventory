@@ -41,3 +41,8 @@ test('Mint recovery offers protected drain without force stopping PostgreSQL',()
  assert.match(source,/Stop the protected POS session for review/);
  assert.match(source,/Restart remains blocked/);
 });
+
+test('Mint offers fresh protected backup and full comparison',()=>{
+ assert.match(source,/writer-loss-final-backup\.mjs/);
+ assert.match(source,/CREATE VERIFIED INCIDENT BACKUP/);
+});

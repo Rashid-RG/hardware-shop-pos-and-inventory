@@ -103,6 +103,18 @@ def verify_admin_review(project,runtime,saved):
         raise ValueError("Administrator review unavailable.")
     notice("Distinct administrators and protected review verified. Locks released after observation. Normal startup remains blocked.")
 
+def create_verified_backup(project,runtime,saved):
+    progress=subprocess.Popen(["zenity","--progress","--pulsate","--no-cancel","--title="+TITLE,"--text=Creating and verifying a protected backup..."],stdin=subprocess.PIPE)
+    try:
+        result=subprocess.run([str(STATE/"node"),str(project/"scripts/writer-loss-final-backup.mjs"),str(runtime),saved["database"],str(saved["systemIdentifier"]),str(saved["databaseOid"]),"CREATE VERIFIED INCIDENT BACKUP"],cwd=project,capture_output=True,text=True,timeout=3600)
+        report=json.loads(result.stdout)
+        if result.returncode!=0 or report.get("state")!="fresh-incident-backup-verified" or report.get("startupAllowed") is not False or report.get("recoveryAllowed") is not False:
+            raise ValueError("Fresh backup verification failed.")
+    finally:
+        if progress.poll() is None: progress.terminate()
+        progress.wait()
+    notice("Fresh backup verified: "+report["archive"]+"\nPublic tables matched: "+str(report["tableCount"])+"\nChoose this archive when preparing the incident review. No startup authorized.")
+
 def main():
     if os.geteuid()==0:
         raise ValueError("Run as desktop user.")
@@ -160,6 +172,9 @@ def main():
             verify_review(project,runtime,saved)
             return
     if diagnostic.get("checks",{}).get("databaseIdentityMatched") is True and diagnostic.get("checks",{}).get("noDatabaseActivityObserved") is True:
+        if subprocess.run(["zenity","--question","--no-markup","--title="+TITLE,"--text=Create a fresh protected backup and compare every public database table in an isolated restore? Existing backups will be retained. No startup authorized."],check=False).returncode==0:
+            create_verified_backup(project,runtime,saved)
+            return
         if subprocess.run(["zenity","--question","--no-markup","--title="+TITLE,"--text=Prepare an incident review using actual business records? This will not authorize recovery or startup."],check=False).returncode==0:
             prepare_review(project,runtime,saved)
             return
