@@ -1,0 +1,62 @@
+name: Verify signed ARS feed transfer 1.0.1
+on:
+  push:
+    branches: ['codex/ars-feed-transfer-1.0.1']
+    paths: ['transfer/ready.json']
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Reassemble exact publication and verify signed assets
+        shell: bash
+        env:
+          EXPECTED_BASE: f27ef00e774d2bc6fd55fdcb197acb7ae8abaca2
+          EXPECTED_PUBLICATION: b568a6743530a69fbd49e8a07f2bdad9baac8dd6
+          EXPECTED_APPLICATION: 3a0f87e651e3b8837bbf0995b34e62e32906e423
+        run: |
+          set -euo pipefail
+          git fetch origin "$EXPECTED_APPLICATION"
+          python3 - <<'PY'
+          import hashlib, json, pathlib, subprocess, os
+          base, pub, app = (os.environ[x] for x in ('EXPECTED_BASE','EXPECTED_PUBLICATION','EXPECTED_APPLICATION'))
+          def git(*args, **kw):
+              return subprocess.check_output(['git', *args], **kw)
+          root = pathlib.Path('transfer')
+          record = json.loads((root/'ready.json').read_text())
+          assert record['publication'] == pub and record['base'] == base
+          count = record['count']
+          assert type(count) is int and 1 <= count <= 32
+          names = [f'part-{i:03d}' for i in range(count)]
+          assert {p.name for p in root.iterdir()} == set(names + ['ready.json'])
+          data = b''.join((root/name).read_bytes() for name in names)
+          assert len(data) <= 64*1024*1024
+          assert hashlib.sha256(data).hexdigest() == record['sha256']
+          git('index-pack','--strict','--stdin',input=data)
+          assert git('rev-list','--parents','-n','1',pub).decode().split() == [pub,base]
+          expected = {'feed/status.json'} | {f'feed/{p}/{n}' for p,a in [('windows','release.zip'),('linux-mint','release.tar.gz')] for n in [a,'manifest.json','manifest.sig']}
+          assert set(git('diff','--name-only',base,pub).decode().splitlines()) == expected
+          import tempfile
+          with tempfile.TemporaryDirectory() as temp:
+              temp = pathlib.Path(temp)
+              key = temp/'key.pem'
+              key.write_bytes(git('show',app+':release-trust/release-signing-public.pem'))
+              der = subprocess.check_output(['openssl','pkey','-pubin','-in',str(key),'-outform','DER'])
+              assert hashlib.sha256(der).hexdigest() == '5585a52128cf936b283116885a9c6f47555827ea1f092e9e82651ef77a0a9fb6'
+              status = json.loads(git('show',pub+':feed/status.json'))
+              assert status == {'product':'ARS Distributors','channel':'production','status':'published','version':'1.0.1','commit':app,'platforms':['windows','linux-mint']}
+              for platform, archive in [('windows','release.zip'),('linux-mint','release.tar.gz')]:
+                  for name in [archive,'manifest.json','manifest.sig']:
+                      (temp/name).write_bytes(git('show',f'{pub}:feed/{platform}/{name}'))
+                  subprocess.run(['openssl','dgst','-sha256','-verify',str(key),'-signature',str(temp/'manifest.sig'),str(temp/'manifest.json')],check=True)
+                  manifest=json.loads((temp/'manifest.json').read_bytes())
+                  for k,v in {'product':'ARS Distributor','version':'1.0.1','platform':platform,'commit':app,'sha256':hashlib.sha256((temp/archive).read_bytes()).hexdigest()}.items():
+                      assert manifest[k]==v
+          print('Exact publication commit, file inventory, signatures and checksums verified.')
+          PY
+          git push origin "$EXPECTED_PUBLICATION:refs/heads/codex/ars-verified-feed-1.0.1"
