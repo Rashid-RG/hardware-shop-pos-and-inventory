@@ -1,7 +1,10 @@
 import {execFile} from 'node:child_process';
-import {lstat,mkdir,mkdtemp,link,rm,appendFile,realpath} from 'node:fs/promises';
-import {resolve,dirname,relative,isAbsolute,sep} from 'node:path';
+import {lstat,mkdir,mkdtemp,link,rm,appendFile,realpath,readFile,writeFile,rename,readdir} from 'node:fs/promises';
+import {resolve,dirname,relative,isAbsolute,sep,join} from 'node:path';
 import {homedir} from 'node:os';
+import {createHash} from 'node:crypto';
+import {verifyBackup} from './verify-backup.mjs';
+import {recoveryMembers} from './cloud-recovery-download.mjs';
 import {resolveBackupRclone,managedCredentialDirectory,protectManagedCredentials} from './backup-rclone.mjs';
 import {withDriveBackupLock} from './drive-backup-lock.mjs';
 
@@ -79,8 +82,108 @@ export async function configureFreshDrive({project,backupRoot,password,salt,stil
   // Atomic no-replace publication on the same volume. No existing config is
   // renamed, truncated, merged or removed even in a concurrent setup race.
   const stat=await lstat(config);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>1024*1024)throw Error('Invalid generated configuration.');
+  const settings=await readConfiguration(ctx.exe,config);
+  const accountId=await googleAccountId(settings);
+  await writeFile(resolve(parent,'connection-binding.json'),JSON.stringify({schema:1,accountId,settingsHash:configurationHash(settings)}),{flag:'wx',mode:0o600});
   await link(config,resolve(parent,'rclone.conf'));
   await protectManagedCredentials(project,'Verify');
  }finally{await rm(stage,{recursive:true,force:true}).catch(()=>{});}
+ });
+}
+
+const idPattern=/^[A-Za-z0-9_-]{5,200}$/;
+async function readSmall(file,max=1024*1024){
+ const s=await lstat(file);
+ if(!s.isFile()||s.isSymbolicLink()||s.size<1||s.size>max)throw Error('Invalid managed connection evidence.');
+ return readFile(file,'utf8');
+}
+async function readConfiguration(exe,config){
+ // Output contains credentials; never log or return it to the HTTP client.
+ const data=JSON.parse(await run(exe,['--config',config,'config','dump']));
+ if(!data||Object.keys(data).sort().join(',')!=='ars-drive,ars-encrypted'||data['ars-drive']?.type!=='drive'||data['ars-drive']?.scope!=='drive'||data['ars-encrypted']?.type!=='crypt'||data['ars-encrypted']?.remote!=='ars-drive:ARS-Backups'||typeof data['ars-encrypted']?.password!=='string'||typeof data['ars-encrypted']?.password2!=='string')throw Error('Managed connection settings require review.');
+ return data;
+}
+export function configurationHash(settings){
+ const entries=Object.keys(settings).sort().map(name=>[name,Object.entries(settings[name]).filter(([k])=>!(name==='ars-drive'&&k==='token')).sort(([a],[b])=>a.localeCompare(b))]);
+ return createHash('sha256').update(JSON.stringify(entries)).digest('hex');
+}
+async function googleAccountId(settings){
+ const token=JSON.parse(settings['ars-drive'].token||'{}');
+ if(typeof token.access_token!=='string'||!token.access_token||/[\r\n]/.test(token.access_token))throw Error('Google authorization not available.');
+ const response=await fetch('https://www.googleapis.com/drive/v3/about?fields=user(permissionId,me)',{headers:{Authorization:'Bearer '+token.access_token},redirect:'error',signal:AbortSignal.timeout(15000)});
+ if(!response.ok)throw Error('Google identity verification failed.');
+ const data=await response.json();
+ if(data?.user?.me!==true||typeof data.user.permissionId!=='string'||!idPattern.test(data.user.permissionId))throw Error('Google identity unavailable.');
+ return data.user.permissionId;
+}
+export function replaceManagedDriveToken(raw,token){
+ if(typeof raw!=='string'||typeof token!=='string'||/[\r\n]/.test(token))throw Error('Invalid token refresh.');
+ const parsed=JSON.parse(token);
+ if(typeof parsed.access_token!=='string'||!parsed.access_token||typeof parsed.refresh_token!=='string'||!parsed.refresh_token)throw Error('Incomplete Google token.');
+ const sections=raw.split(/(?=^\[[^\r\n]+\]\r?$)/m);
+ const drive=sections.filter(s=>/^\[ars-drive\]\r?\n/.test(s));
+ if(drive.length!==1||drive[0].split(/^token[ \t]*=.*$/m).length!==2)throw Error('Original Google token record requires review.');
+ return sections.map(s=>s===drive[0]?s.replace(/^token[ \t]*=.*$/m,()=> 'token = '+token):s).join('');
+}
+async function reconnectContext(project){
+ if(process.platform!=='win32'||Object.keys(process.env).some(k=>k.toUpperCase().startsWith('RCLONE_')))throw Error('Managed Windows connection required.');
+ const exe=await resolveBackupRclone(project);
+ if(!isAbsolute(exe))throw Error('Verified backup utility required.');
+ const parent=managedCredentialDirectory();
+ await protectManagedCredentials(project,'Verify');
+ const config=join(parent,'rclone.conf');
+ const binding=JSON.parse(await readSmall(join(parent,'connection-binding.json'),65536));
+ const original=await readSmall(config);
+ const settings=await readConfiguration(exe,config);
+ if(binding.schema!==1||!idPattern.test(binding.accountId||'')||binding.settingsHash!==configurationHash(settings))throw Error('Original account or encryption binding requires review.');
+ return {exe,parent,config,binding,original};
+}
+export async function managedReconnectStatus(project){
+ try{await reconnectContext(project);return {available:true,message:'Reconnect the same Google account without changing encryption keys.'};}
+ catch{return {available:false,message:'Original account binding is unavailable or inconsistent. Existing settings are retained; contact support.'};}
+}
+async function verifyPriorCloudCopy(exe,config,root,stage){
+ const statusFile=join(root,'drive-status.json'),history=join(root,'drive-history');
+ if(await absent(statusFile)&&await absent(history)){
+  const dirs=await run(exe,['--config',config,'lsf','ars-drive:','--dirs-only','--max-depth','1']);
+  if(dirs.split(/\r?\n/).some(n=>n.trim().replace(/\/$/,'').toLowerCase()==='ars-backups'))throw Error('Existing cloud folder has no local verification evidence.');
+  return;
+ }
+ const info=await lstat(history);
+ if(!info.isDirectory()||info.isSymbolicLink())throw Error('Invalid backup history.');
+ const candidates=[];
+ for(const file of (await readdir(history)).filter(n=>/^[a-f0-9-]{36}\.json$/.test(n))){
+  const record=JSON.parse(await readSmall(join(history,file),65536));
+  if(record.phase==='verified'&&record.attemptId+'.json'===file&&typeof record.archive==='string'&&record.archive.endsWith('.dump')&&Number.isFinite(Date.parse(record.verifiedAt))&&Date.parse(record.verifiedAt)<=Date.now())candidates.push(record);
+ }
+ candidates.sort((a,b)=>Date.parse(b.verifiedAt)-Date.parse(a.verifiedAt));
+ const previous=candidates[0];
+ if(!previous)throw Error('No previously verified cloud backup available.');
+ const stem=previous.archive.slice(0,-5),files=recoveryMembers(stem);
+ await verifyBackup(join(root,files[0]));
+ const list=join(stage,'verified-members.txt');
+ await writeFile(list,files.join('\n')+'\n',{flag:'wx'});
+ // Read-only comparison; never upload, delete or repair a remote during reconnect.
+ await run(exe,['--config',config,'check',root,'ars-encrypted:daily/'+stem,'--crypt-remote','ars-drive:ARS-Backups','--files-from-raw',list,'--download'],undefined,1800000);
+}
+export async function reconnectManagedDrive({project,backupRoot,stillAllowed}){
+ return withDriveBackupLock(backupRoot,async root=>{
+  if(!stillAllowed())throw Error('Host protection changed.');
+  const ctx=await reconnectContext(project),stage=await mkdtemp(join(ctx.parent,'.ars-reconnect-'));
+  try{
+   const fresh=join(stage,'fresh.conf'),candidate=join(stage,'candidate.conf');
+   await run(ctx.exe,['--config',fresh,'config','create','ars-drive','drive','scope','drive','config_is_local','true','config_change_team_drive','false','--no-output'],undefined,300000);
+   const data=JSON.parse(await run(ctx.exe,['--config',fresh,'config','dump']));
+   if(await googleAccountId(data)!==ctx.binding.accountId)throw Error('A different Google account was authorized.');
+   await writeFile(candidate,replaceManagedDriveToken(ctx.original,data['ars-drive'].token),{flag:'wx',mode:0o600});
+   if(configurationHash(await readConfiguration(ctx.exe,candidate))!==ctx.binding.settingsHash)throw Error('Encryption settings changed.');
+   await verifyPriorCloudCopy(ctx.exe,candidate,root,stage);
+   const finalSettings=await readConfiguration(ctx.exe,candidate);
+   if(configurationHash(finalSettings)!==ctx.binding.settingsHash||await googleAccountId(finalSettings)!==ctx.binding.accountId)throw Error('Connection identity changed.');
+   await protectManagedCredentials(project,'Verify');
+   if(!stillAllowed()||await readSmall(ctx.config)!==ctx.original||await resolveBackupRclone(project)!==ctx.exe)throw Error('Original connection changed.');
+   // Replace only the managed config after all checks; failure retains original.
+   await rename(candidate,ctx.config);
+  }finally{await rm(stage,{recursive:true,force:true}).catch(()=>{});}
  });
 }

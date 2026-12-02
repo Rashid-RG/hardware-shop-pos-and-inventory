@@ -11,7 +11,7 @@ import {readOverdueCreditPolicy,setOverdueCreditPolicy} from './backend/receivab
 import { homedir } from 'node:os';
 import {createDesktopDownload} from './scripts/desktop-update-download.mjs';
 import {resolveBackupRcloneArgs} from './scripts/backup-rclone.mjs';
-import {freshDriveSetupStatus,configureFreshDrive} from './scripts/drive-setup.mjs';
+import {freshDriveSetupStatus,configureFreshDrive,managedReconnectStatus,reconnectManagedDrive} from './scripts/drive-setup.mjs';
 import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified,verifiedDownloadedRecovery,listDownloadedRecoveryCopies} from './scripts/cloud-recovery-download.mjs';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
 import buildPackage from './package.json';
@@ -4083,6 +4083,22 @@ async function dailyInstalledCloudBackup(){
 function cloudWizardAvailable(req:express.Request){
  return ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&installedBackupMode()&&process.platform==='win32'&&databaseWriteHealthy&&!shutdownRequested&&!interruptedWriteRequiresReview;
 }
+app.get('/api/backup/cloud-reconnect',requireRole(['Super Admin']),async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ if(!cloudWizardAvailable(req))return res.json({available:false,message:'Reconnect on the installed Windows database computer.'});
+ return res.json(await managedReconnectStatus(process.cwd()));
+});
+app.post('/api/backup/cloud-reconnect',requireRole(['Super Admin']),async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ if(!cloudWizardAvailable(req)||req.body?.confirmation!=='RECONNECT SAME ACCOUNT')return res.status(403).json({error:'Confirm reconnection on the installed Windows database computer.'});
+ if(manualBackupRunning)return res.status(409).json({error:'Another backup operation is running.'});
+ manualBackupRunning=true;
+ try{
+  await reconnectManagedDrive({project:process.cwd(),backupRoot,stillAllowed:()=>cloudWizardAvailable(req)});
+  return res.json({success:true});
+ }catch{return res.status(409).json({error:'Reconnection not confirmed. Use the original Google account and retain the last verified local backup. Existing settings were not replaced.'});}
+ finally{manualBackupRunning=false;}
+});
 app.get('/api/backup/cloud-setup',requireRole(['Super Admin']),async(req,res)=>{
  res.set('Cache-Control','no-store');
  if(!cloudWizardAvailable(req))return res.json({available:false,message:'Connect Google Drive on the installed Windows database computer.'});
