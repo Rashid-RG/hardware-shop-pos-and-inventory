@@ -88,6 +88,8 @@ const stageInventory=folder=>fs.readdirSync(folder).filter(n=>n.startsWith('cold
 const intentName=n=>'cold-start-intent-'+String(n).padStart(2,'0')+'.json';
 const intentInventory=folder=>fs.readdirSync(folder).filter(n=>n.startsWith('cold-start-intent-')).sort();
 const journalVersion=2;
+const transactionReceiptVersion=1;
+const schemaStageCount=20;
 // Diagnostic checkpoints only. Never evidence that a later stage did not commit.
 export function inspectColdStageProgress(folder,{coldDigest,attemptDigest,pid,journal=1}){
  if(![1,journalVersion].includes(journal))throw Error('Unsupported recovery journal.');
@@ -120,7 +122,7 @@ export function inspectColdStageProgress(folder,{coldDigest,attemptDigest,pid,jo
 export function assertCompletedColdStageChain(folder,a,i,binding){
  if(a?.stageCount!==recoveryStageCount||i?.stageCount!==recoveryStageCount||!hex(i.lastStageDigest))throw Error('Recovery initialization checkpoint binding missing.');
  const progress=inspectColdStageProgress(folder,{...binding,journal:a.journalVersion??1});
- if(a.journalVersion!==i.journalVersion||progress.pendingStage||progress.recordedStages!==recoveryStageCount||progress.lastDigest!==i.lastStageDigest)throw Error('Recovery initialization checkpoint binding differs.');
+ if(a.journalVersion!==i.journalVersion||a.transactionReceiptVersion!==i.transactionReceiptVersion||progress.pendingStage||progress.recordedStages!==recoveryStageCount||progress.lastDigest!==i.lastStageDigest)throw Error('Recovery initialization checkpoint binding differs.');
  return progress;
 }
 export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath,pid}){
@@ -138,7 +140,7 @@ export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath
  return Object.freeze({record:Object.freeze(c),runtime:loc.runtime,assertCurrent,
   begin(){
    assertCurrent();
-   const raw=bytes({schema:1,kind:'writer-loss-cold-start-attempt',coldStartDigest:s.saved.digest,processId:pid,recordedAt:new Date().toISOString(),businessTrafficAllowed:false,stageCount:recoveryStageCount,journalVersion});
+   const raw=bytes({schema:1,kind:'writer-loss-cold-start-attempt',coldStartDigest:s.saved.digest,processId:pid,recordedAt:new Date().toISOString(),businessTrafficAllowed:false,stageCount:recoveryStageCount,journalVersion,transactionReceiptVersion});
    retain(attempt,raw);attemptDigest=hash(raw);previousStageDigest=attemptDigest;assertCurrent();
   },
   recordStageIntent(n){
@@ -151,6 +153,15 @@ export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath
    const observed=inspectColdStageProgress(s.folder,stageBinding());
    if(observed.pendingStage!==n||observed.pendingIntentDigest!==hash(raw))throw Error('Recovery stage intent not retained.');
    currentIntentDigest=observed.pendingIntentDigest;
+   assertCurrent();
+  },
+  async recordSchemaTransaction(client,n){
+   assertCurrent();
+   if(!attemptDigest||n!==stage+1||n>schemaStageCount||read(attempt).digest!==attemptDigest)throw Error('Invalid schema receipt boundary.');
+   const progress=inspectColdStageProgress(s.folder,stageBinding());
+   if(progress.pendingStage!==n||progress.pendingIntentDigest!==currentIntentDigest||progress.recordedStages!==stage||progress.lastDigest!==previousStageDigest)throw Error('Schema receipt intent changed.');
+   const evidence=collectSchemaReceiptBinding(s.folder,stageBinding(),progress);
+   await appendSchemaTransactionReceipt(client,evidence,n);
    assertCurrent();
   },
   recordStage(n){
@@ -166,7 +177,7 @@ export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath
    if(actualPid!==pid||!attemptDigest||read(attempt).digest!==attemptDigest)throw Error('Cold-start attempt mismatch.');
    const progress=inspectColdStageProgress(s.folder,stageBinding());
    if(stage!==recoveryStageCount||progress.pendingStage!==null||progress.recordedStages!==stage||progress.lastDigest!==previousStageDigest)throw Error('Recovery initialization checkpoints incomplete.');
-   retain(initialized,bytes({schema:1,kind:'writer-loss-cold-start-initialized',coldStartDigest:s.saved.digest,attemptDigest,processId:pid,version:c.version,releaseDigest:c.releaseDigest,stageCount:recoveryStageCount,journalVersion,lastStageDigest:progress.lastDigest,businessTrafficAllowed:false,recordedAt:new Date().toISOString()}));
+   retain(initialized,bytes({schema:1,kind:'writer-loss-cold-start-initialized',coldStartDigest:s.saved.digest,attemptDigest,processId:pid,version:c.version,releaseDigest:c.releaseDigest,stageCount:recoveryStageCount,journalVersion,transactionReceiptVersion,lastStageDigest:progress.lastDigest,businessTrafficAllowed:false,recordedAt:new Date().toISOString()}));
    assertCurrent();
   },
   readinessProof(){
@@ -239,7 +250,7 @@ export async function completeRecoveryColdStart(loc,authorization,ready,assertMu
 
 // Shared strict binding for the retained attempt and initialized process.
 export function matchesColdAttempt(a,coldDigest,pid){
- return hex(coldDigest)&&Number.isSafeInteger(pid)&&pid>0&&a?.schema===1&&a.kind==='writer-loss-cold-start-attempt'&&a.coldStartDigest===coldDigest&&a.processId===pid&&a.businessTrafficAllowed===false&&typeof a.recordedAt==='string'&&Number.isFinite(Date.parse(a.recordedAt))&&(a.stageCount===undefined||a.stageCount===recoveryStageCount)&&(a.journalVersion===undefined||a.journalVersion===journalVersion&&a.stageCount===recoveryStageCount);
+ return hex(coldDigest)&&Number.isSafeInteger(pid)&&pid>0&&a?.schema===1&&a.kind==='writer-loss-cold-start-attempt'&&a.coldStartDigest===coldDigest&&a.processId===pid&&a.businessTrafficAllowed===false&&typeof a.recordedAt==='string'&&Number.isFinite(Date.parse(a.recordedAt))&&(a.stageCount===undefined||a.stageCount===recoveryStageCount)&&(a.journalVersion===undefined||a.journalVersion===journalVersion&&a.stageCount===recoveryStageCount)&&(a.transactionReceiptVersion===undefined||a.transactionReceiptVersion===transactionReceiptVersion&&a.journalVersion===journalVersion);
 }
 export function matchesColdInitialization(a,i,coldDigest,attemptDigest,pid,version,releaseDigest){
  return matchesColdAttempt(a,coldDigest,pid)&&hex(attemptDigest)&&hex(releaseDigest)&&typeof version==='string'&&version.length>0&&i?.schema===1&&i.kind==='writer-loss-cold-start-initialized'&&i.coldStartDigest===coldDigest&&i.attemptDigest===attemptDigest&&i.processId===pid&&i.version===version&&i.releaseDigest===releaseDigest&&i.businessTrafficAllowed===false&&Number.isFinite(Date.parse(i.recordedAt));
@@ -294,6 +305,7 @@ export function captureInterruptedColdComparison(loc){
  const binding={coldDigest:s.saved.digest,attemptDigest:a.digest,pid:v.processId,journal:v.journalVersion??1};
  const progress=()=>v.stageCount===recoveryStageCount?inspectColdStageProgress(s.folder,binding):null;
  const initial=progress();
+ const schemaReceipts=v.transactionReceiptVersion===transactionReceiptVersion?collectSchemaReceiptBinding(s.folder,binding,initial):null;
  const authorization=read(path.join(s.folder,'restart-authorization.json')).record();
  const reviewPath=path.join(loc.runtime,'writer-loss-evidence',s.c.incidentDigest,authorization.protectedReview.name);
  const review=read(reviewPath);
@@ -305,7 +317,7 @@ export function captureInterruptedColdComparison(loc){
   return true;
  };
  assertCurrent();
- return Object.freeze({record:Object.freeze(s.c),coldStartDigest:s.saved.digest,attemptDigest:a.digest,pid:v.processId,backup,progress:initial&&Object.freeze(initial),folder:s.folder,assertCurrent});
+ return Object.freeze({record:Object.freeze(s.c),coldStartDigest:s.saved.digest,attemptDigest:a.digest,pid:v.processId,backup,progress:initial&&Object.freeze(initial),schemaReceipts,folder:s.folder,assertCurrent});
 }
 // The archive identity comes exclusively from the digest-bound protected review.
 export function interruptedBackupBinding(record,review){
@@ -342,4 +354,59 @@ export async function resumeColdStartAcknowledgement(loc,native,confirmation){
  const ready=await observe();
  if(ready.pid!==state.processId)throw Error('Initialized process no longer running.');
  return completeRecoveryColdStart(loc,authorization,ready,()=>native.assertMutex(),observe);
+}
+
+
+// Attempt-specific namespace, never a public business table. A receipt is
+// inserted on the SAME admitted transaction client as the schema operation.
+// No missing receipt is treated as proof of rollback or authority to replay.
+function receiptNamespace(attemptDigest){
+ if(!hex(attemptDigest))throw Error('Invalid schema receipt attempt.');
+ return 'ars_recovery_'+attemptDigest.slice(0,48);
+}
+function collectSchemaReceiptBinding(folder,binding,progress){
+ if(!progress||progress.journal!==journalVersion)throw Error('Schema receipt journal unavailable.');
+ const count=Math.min(schemaStageCount,progress.recordedStages+(progress.pendingStage===null?0:1));
+ const intents=Object.freeze(Array.from({length:count},(_,i)=>read(path.join(folder,intentName(i+1))).digest));
+ if(JSON.stringify(inspectColdStageProgress(folder,binding))!==JSON.stringify(progress))throw Error('Schema receipt intents changed.');
+ return Object.freeze({attemptDigest:binding.attemptDigest,coldDigest:binding.coldDigest,pid:binding.pid,completedStages:Math.min(schemaStageCount,progress.recordedStages),pendingStage:progress.pendingStage,intents});
+}
+function validateSchemaReceiptBinding(b){
+ if(!hex(b?.attemptDigest)||!hex(b.coldDigest)||!Number.isSafeInteger(b.pid)||b.pid<1||!Number.isSafeInteger(b.completedStages)||b.completedStages<0||b.completedStages>schemaStageCount||!Array.isArray(b.intents)||b.intents.some(x=>!hex(x))||!(b.pendingStage===null||Number.isSafeInteger(b.pendingStage)&&b.pendingStage>=1&&b.pendingStage<=21&&Math.min(b.pendingStage-1,schemaStageCount)===b.completedStages)||b.intents.length!==Math.min(schemaStageCount,b.completedStages+(b.pendingStage===null?0:1)))throw Error('Invalid schema receipt binding.');
+}
+async function readSchemaReceiptRows(client,b,{lock=false}={}){
+ validateSchemaReceiptBinding(b);
+ const ns=receiptNamespace(b.attemptDigest),table=ns+'.stage_receipts';
+ const q=await client.query("SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname=$1) AS present",[ns]);
+ if(q.rows?.length!==1||typeof q.rows[0].present!=='boolean')throw Error('Schema receipt namespace unavailable.');
+ if(!q.rows[0].present)return null;
+ const relation=await client.query("SELECT c.relkind,c.relpersistence,c.relhastriggers,c.relhasrules,c.relrowsecurity,c.relforcerowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname='stage_receipts'",[ns]);
+ const r=relation.rows?.[0];
+ if(relation.rows?.length!==1||r.relkind!=='r'||r.relpersistence!=='p'||r.relhastriggers!==false||r.relhasrules!==false||r.relrowsecurity!==false||r.relforcerowsecurity!==false)throw Error('Unexpected schema receipt relation.');
+ if(lock)await client.query('LOCK TABLE '+table+' IN SHARE MODE NOWAIT');
+ const result=await client.query('SELECT stage,attempt_digest,cold_digest,intent_digest,process_id FROM '+table+' ORDER BY stage LIMIT 21');
+ const rows=result.rows;
+ if(!Array.isArray(rows)||rows.length>schemaStageCount||rows.some((r,i)=>r.stage!==i+1||r.attempt_digest!==b.attemptDigest||r.cold_digest!==b.coldDigest||r.intent_digest!==b.intents[i]||r.process_id!==b.pid))throw Error('Schema transaction receipt chain differs.');
+ return rows;
+}
+export async function appendSchemaTransactionReceipt(client,b,n){
+ validateSchemaReceiptBinding(b);
+ if(n!==b.completedStages+1||n!==b.pendingStage||n>schemaStageCount)throw Error('Invalid schema transaction receipt stage.');
+ const ns=receiptNamespace(b.attemptDigest),table=ns+'.stage_receipts';
+ const previous=await readSchemaReceiptRows(client,b);
+ if(n===1){
+  if(previous!==null)throw Error('Unexpected existing schema receipt namespace.');
+  await client.query('CREATE SCHEMA '+ns);
+  await client.query('CREATE TABLE '+table+' (stage INTEGER PRIMARY KEY CHECK(stage BETWEEN 1 AND 20),attempt_digest TEXT NOT NULL,cold_digest TEXT NOT NULL,intent_digest TEXT NOT NULL,process_id INTEGER NOT NULL)');
+ }else if(previous?.length!==n-1)throw Error('Previous schema transaction receipt missing.');
+ const inserted=await client.query('INSERT INTO '+table+'(stage,attempt_digest,cold_digest,intent_digest,process_id) VALUES($1,$2,$3,$4,$5)',[n,b.attemptDigest,b.coldDigest,b.intents[n-1],b.pid]);
+ if(inserted.rowCount!==1||(await readSchemaReceiptRows(client,b))?.length!==n)throw Error('Schema transaction receipt not recorded.');
+}
+export async function observeSchemaTransactionReceipts(client,b){
+ if(!b)return {state:'legacy-unavailable',committedStages:null,receiptDigest:null,pendingCommitObserved:false,automaticReplayAllowed:false};
+ const rows=await readSchemaReceiptRows(client,b,{lock:true});
+ const count=rows?.length??0;
+ if(count<b.completedStages||count>b.intents.length||rows!==null&&count===0)throw Error('Schema transaction receipts conflict with filesystem journal.');
+ const pendingCommitObserved=b.pendingStage!==null&&b.pendingStage<=schemaStageCount&&count===b.pendingStage;
+ return {state:'observed',committedStages:count,receiptDigest:hash(JSON.stringify(rows)),pendingCommitObserved,automaticReplayAllowed:false};
 }

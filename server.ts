@@ -9176,7 +9176,11 @@ async function startServer() {
   };
   const runRecoverySchemaStage=async(work:(database:Pool|PoolClient)=>Promise<unknown>)=>{
     if(!recoveryColdStart){await work(pool);return;}
-    await runRecoverySchemaTransaction(pool,()=>assertRecoveryInitializationProtected(false),work);
+    await runRecoverySchemaTransaction(pool,()=>assertRecoveryInitializationProtected(false),async database=>{
+      await work(database);
+      await assertRecoveryInitializationProtected(false);
+      await recoveryColdStart!.recordSchemaTransaction(database,recoveryInitializationBoundary);
+    });
   };
   await assertRecoveryInitializationProtected();
   await runRecoverySchemaStage(database=>initPostgres(database));

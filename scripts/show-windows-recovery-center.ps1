@@ -379,6 +379,11 @@ $refresh.Add_Click({
       if ($comparison.state -ceq 'interrupted-public-table-contents-match' -and $comparison.tableContentsMatched -eq $true) {$status.Text+=[Environment]::NewLine+'Reviewed public table contents match.'}
       elseif ($comparison.state -ceq 'interrupted-public-table-contents-differ' -and $comparison.tableContentsMatched -eq $false) {$status.Text+=[Environment]::NewLine+'Public table contents differ. Independent reconciliation is required.'}
       else {throw 'Invalid comparison result.'}
+      if ($comparison.schemaReceipts.state -ceq 'observed' -and $comparison.schemaReceipts.committedStages -ge 0 -and $comparison.schemaReceipts.committedStages -le 20 -and $comparison.schemaReceipts.automaticReplayAllowed -eq $false) {
+       $status.Text+=[Environment]::NewLine+"Database-side schema commit receipts: $($comparison.schemaReceipts.committedStages) of 20."
+       if ($comparison.schemaReceipts.pendingCommitObserved -eq $true) {$status.Text+=[Environment]::NewLine+'The unfinished filesystem checkpoint has a matching database commit receipt. Do not replay it.'}
+      } elseif ($comparison.schemaReceipts.state -ceq 'legacy-unavailable') {$status.Text+=[Environment]::NewLine+'Database-side commit receipts are unavailable for this older attempt.'}
+      else {throw 'Unexpected database receipt evidence.'}
       switch -CaseSensitive ($comparison.selectedCatalogState) {
        'matched' {$status.Text+=[Environment]::NewLine+'Selected schema definitions and sequence values match the pre-initialization baseline.'}
        'different' {$status.Text+=[Environment]::NewLine+'Selected schema definitions or sequence values differ. Support review required.'}

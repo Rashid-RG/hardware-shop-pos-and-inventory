@@ -17,7 +17,7 @@ import {writerLossClosureEnabled,writerLossClosureBlocker} from './writer-loss-c
 import {supportRecoveryPublicKey,supportRecoveryKeyFingerprint} from './writer-loss-support-trust.mjs';
 import {runWriterRecoveryStartupPreflight} from './writer-loss-startup-coordinator.mjs';
 import {prepareWriterOperationalActivation} from './writer-loss-operational-preparation.mjs';
-import {completeRecoveryColdStart,resumeColdStartAcknowledgement,captureInterruptedColdComparison,compareInterruptedPublicTables,compareInterruptedRestore} from './writer-loss-cold-start.mjs';
+import {completeRecoveryColdStart,resumeColdStartAcknowledgement,captureInterruptedColdComparison,compareInterruptedPublicTables,compareInterruptedRestore,observeSchemaTransactionReceipts} from './writer-loss-cold-start.mjs';
 import pg from 'pg';
 import dotenv from 'dotenv';
 import {createInstalledDatabaseHost} from './installed-database-host.mjs';
@@ -216,6 +216,7 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
    await check();
    return withMaintenanceTableFence(client,session,async fence=>{
     await fence.assertActive();await assertRecoveryDatabaseIdle(client);
+    const schemaReceipts=await observeSchemaTransactionReceipts(client,captured.schemaReceipts);
     const first=compareInterruptedPublicTables(r,await fingerprintPublicTables(client));
     const firstCatalog=await fingerprintRecoveryCatalog(client);
     const uploadOptions={signal:fence.signal,assertActive:()=>fence.assertActive()};
@@ -236,10 +237,11 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
     await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
     if(!matchingReleaseReview(release,await native.reviewNativeRelease(r.project,r.version,'previous'),r.project,r.version))throw Error('Release changed.');
     await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
+    if(JSON.stringify(await observeSchemaTransactionReceipts(client,captured.schemaReceipts))!==JSON.stringify(schemaReceipts))throw Error('Schema transaction receipt observation changed.');
     // No continuation request is made for changed, legacy or incomplete evidence.
     let continuationRequest=null,continuationReview=null;
-    if(first.matches&&independent.liveRestoredTablesMatched&&selectedCatalogState==='matched'&&uploadsState==='matched'&&backupLiveUploadsMatched&&backupBaselineUploadsState==='matched'&&captured.progress?.journal===2){
-     const binding={incidentDigest:r.incidentDigest,coldStartDigest:captured.coldStartDigest,attemptDigest:captured.attemptDigest,lastCheckpointDigest:captured.progress.lastDigest,recordedStages:captured.progress.recordedStages,journalVersion:captured.progress.journal,pendingStage:captured.progress.pendingStage,pendingIntentDigest:captured.progress.pendingIntentDigest,releaseDigest:r.releaseDigest,serverDigest:r.serverDigest,configurationDigest:r.configurationDigest,databaseBindingDigest:r.databaseBindingDigest,backupInventoryDigest:r.backupInventoryDigest,tableSetDigest:second.observedDigest,catalogDigest:secondCatalog.catalogDigest,sequenceDigest:secondCatalog.sequenceDigest,uploadsDigest:secondUploads.digest,database:r.database,selectedChecksMatched:true};
+    if(first.matches&&independent.liveRestoredTablesMatched&&selectedCatalogState==='matched'&&uploadsState==='matched'&&backupLiveUploadsMatched&&backupBaselineUploadsState==='matched'&&captured.progress?.journal===2&&schemaReceipts.state==='observed'){
+     const binding={incidentDigest:r.incidentDigest,coldStartDigest:captured.coldStartDigest,attemptDigest:captured.attemptDigest,lastCheckpointDigest:captured.progress.lastDigest,recordedStages:captured.progress.recordedStages,journalVersion:captured.progress.journal,pendingStage:captured.progress.pendingStage,pendingIntentDigest:captured.progress.pendingIntentDigest,schemaReceiptDigest:schemaReceipts.receiptDigest,releaseDigest:r.releaseDigest,serverDigest:r.serverDigest,configurationDigest:r.configurationDigest,databaseBindingDigest:r.databaseBindingDigest,backupInventoryDigest:r.backupInventoryDigest,tableSetDigest:second.observedDigest,catalogDigest:secondCatalog.catalogDigest,sequenceDigest:secondCatalog.sequenceDigest,uploadsDigest:secondUploads.digest,database:r.database,selectedChecksMatched:true};
      await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
      if((await realpath(captured.folder)).toLowerCase()!==captured.folder.toLowerCase()||!(await lstat(captured.folder)).isDirectory())throw Error('Invalid continuation evidence directory.');
      if(reviewing){
@@ -274,7 +276,7 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
      }
     }
     if(reviewing&&!continuationReview)throw Error('Fresh selected evidence does not match.');
-    return {continuationRequest,continuationReview,state:first.matches?'interrupted-public-table-contents-match':'interrupted-public-table-contents-differ',incidentDigest:r.incidentDigest,reviewedTableCount:r.tableCount,observedTableCount:first.observedTableCount,tableContentsMatched:first.matches,selectedCatalogState,uploadsState,...independent,backupUploadArchiveChecked:true,backupLiveUploadsMatched,backupBaselineUploadsState,schemaAndSequencesVerified:false,automaticReplayAllowed:false,liveRestorePerformed:false,...blocked};
+    return {continuationRequest,continuationReview,schemaReceipts,state:first.matches?'interrupted-public-table-contents-match':'interrupted-public-table-contents-differ',incidentDigest:r.incidentDigest,reviewedTableCount:r.tableCount,observedTableCount:first.observedTableCount,tableContentsMatched:first.matches,selectedCatalogState,uploadsState,...independent,backupUploadArchiveChecked:true,backupLiveUploadsMatched,backupBaselineUploadsState,schemaAndSequencesVerified:false,automaticReplayAllowed:false,liveRestorePerformed:false,...blocked};
    });
   });
  });
