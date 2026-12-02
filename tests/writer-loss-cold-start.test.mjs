@@ -132,7 +132,7 @@ test('diagnostics recheck both present and absent records and retained stage pro
  const body=source.slice(source.indexOf('export function inspectColdStart('),source.indexOf('export async function resumeColdStartAcknowledgement'));
  assert.match(body,/v\?read\(p\)\.digest===v\.digest:!exists\(p\)/);
  assert.match(body,/!unchanged\(aPath,a\)\|\|!unchanged\(iPath,i\)\|\|!unchanged\(rPath,r\)/);
- assert.equal((body.match(/stableObservation\(\);/g)||[]).length,4);
+ assert.equal((body.match(/stableObservation\(\);/g)||[]).length,5);
  assert.match(body,/JSON.stringify\(inspectColdStageProgress\(s.folder,binding\)\)/);
  assert.match(body,/initializationCompletionVerified:false/);
  assert.match(body,/resumeAvailable:false/);
