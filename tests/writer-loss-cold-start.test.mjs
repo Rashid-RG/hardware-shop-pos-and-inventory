@@ -113,7 +113,7 @@ test('stage history is contiguous and digest-bound, never an authorization',()=>
 test('recovery progress is recorded only after stage protection and never enables replay',()=>{
  const s=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
  const gui=readFileSync(new URL('../scripts/show-windows-recovery-center.ps1',import.meta.url),'utf8');
- assert.match(s,/recoveryColdStart\.assertCurrent\(\);\s*if\(recoveryInitializationBoundary>0\)recoveryColdStart\.recordStage/);
+ assert.match(s,/recoveryColdStart\.assertCurrent\(\);\s*if\(!recordBoundary\)return;\s*if\(recoveryInitializationBoundary>0\)recoveryColdStart\.recordStage/);
  assert.match(gui,/Recorded initialization checkpoints/);
  assert.match(gui,/last unrecorded operation may have committed/);
 });
@@ -272,9 +272,20 @@ test('recovery schema stages retain all boundaries and use the admitted client w
  const block=source.slice(begin,end);
  assert.equal((block.match(/await runRecoverySchemaStage\(/g)||[]).length,20);
  assert.match(block,/if\(!recoveryColdStart\)\{await work\(pool\);return;\}/);
- assert.match(block,/runRecoverySchemaTransaction\(pool,\(\)=>assertRecoveryInitializationProtected\(false\),work\)/);
+ assert.match(block,/runRecoverySchemaTransaction\(pool,\(\)=>assertRecoveryInitializationProtected\(false\),async database=>\{\s*await work\(database\);\s*await assertRecoveryInitializationProtected\(false\);\s*await recoveryColdStart!\.recordSchemaTransaction\(database,recoveryInitializationBoundary\);\s*\}\)/);
  assert.match(block,/ars_invoice_counter/);
  const initializer=source.slice(source.indexOf('const initPostgres ='),source.indexOf('\n};',source.indexOf('const initPostgres =')));
  assert.equal((initializer.match(/database\.query\(/g)||[]).length,6);
  assert.doesNotMatch(initializer,/pool\.query\(/);
+});
+
+test('completed schema transaction receipts are verified before listener startup and bound to initialization',()=>{
+ const source=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const at=source.indexOf('database=>recoveryColdStart!.verifySchemaTransactions(database)');
+ assert.ok(at>source.indexOf('await loadDb();',source.indexOf('const runRecoverySchemaStage=async')));
+ assert.ok(at<source.indexOf('await finishStartupTransition();',at));
+ const cold=readFileSync(new URL('../scripts/writer-loss-cold-start.mjs',import.meta.url),'utf8');
+ assert.match(cold,/observed.committedStages!==schemaStageCount/);
+ assert.match(cold,/schemaReceiptDigest:verifiedSchemaReceiptDigest/);
+ assert.match(cold,/!hex\(verifiedSchemaReceiptDigest\)/);
 });

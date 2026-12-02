@@ -122,7 +122,7 @@ export function inspectColdStageProgress(folder,{coldDigest,attemptDigest,pid,jo
 export function assertCompletedColdStageChain(folder,a,i,binding){
  if(a?.stageCount!==recoveryStageCount||i?.stageCount!==recoveryStageCount||!hex(i.lastStageDigest))throw Error('Recovery initialization checkpoint binding missing.');
  const progress=inspectColdStageProgress(folder,{...binding,journal:a.journalVersion??1});
- if(a.journalVersion!==i.journalVersion||a.transactionReceiptVersion!==i.transactionReceiptVersion||progress.pendingStage||progress.recordedStages!==recoveryStageCount||progress.lastDigest!==i.lastStageDigest)throw Error('Recovery initialization checkpoint binding differs.');
+ if(a.journalVersion!==i.journalVersion||a.transactionReceiptVersion!==i.transactionReceiptVersion||a.transactionReceiptVersion===transactionReceiptVersion&&!hex(i.schemaReceiptDigest)||progress.pendingStage||progress.recordedStages!==recoveryStageCount||progress.lastDigest!==i.lastStageDigest)throw Error('Recovery initialization checkpoint binding differs.');
  return progress;
 }
 export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath,pid}){
@@ -135,7 +135,7 @@ export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath
  const attempt=path.join(s.folder,'cold-start-attempt.json'),initialized=path.join(s.folder,'cold-start-initialized.json'),result=path.join(s.folder,'restart-result.json');
  if([attempt,initialized,result].some(exists)||stageInventory(s.folder).length||intentInventory(s.folder).length)throw Error('Interrupted cold startup requires independent review.');
  const assertCurrent=()=>{if(snapshot(loc).saved.digest!==s.saved.digest)throw Error('Cold-start binding changed.');return true;};
- let attemptDigest,stage=0,previousStageDigest,currentIntentDigest;
+ let attemptDigest,stage=0,previousStageDigest,currentIntentDigest,verifiedSchemaReceiptDigest;
  const stageBinding=()=>({coldDigest:s.saved.digest,attemptDigest,pid,journal:journalVersion});
  return Object.freeze({record:Object.freeze(c),runtime:loc.runtime,assertCurrent,
   begin(){
@@ -172,12 +172,21 @@ export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath
    const raw=bytes({schema:1,kind:'writer-loss-cold-start-stage',coldStartDigest:s.saved.digest,attemptDigest,previousDigest:previousStageDigest,intentDigest:progress.pendingIntentDigest,processId:pid,stage:n,stageCount:recoveryStageCount,recordedAt:new Date().toISOString(),businessTrafficAllowed:false});
    retain(path.join(s.folder,stageName(n)),raw);stage=n;previousStageDigest=hash(raw);currentIntentDigest=undefined;assertCurrent();
   },
+  async verifySchemaTransactions(client){
+   assertCurrent();
+   if(!attemptDigest||stage!==recoveryStageCount||read(attempt).digest!==attemptDigest)throw Error('Completed initialization required for schema receipt verification.');
+   const progress=inspectColdStageProgress(s.folder,stageBinding());
+   const observed=await observeSchemaTransactionReceipts(client,collectSchemaReceiptBinding(s.folder,stageBinding(),progress));
+   if(progress.recordedStages!==recoveryStageCount||progress.pendingStage!==null||observed.committedStages!==schemaStageCount||!hex(observed.receiptDigest))throw Error('Completed schema transaction receipts missing.');
+   assertCurrent();
+   verifiedSchemaReceiptDigest=observed.receiptDigest;
+  },
   recordInitialized(actualPid){
    assertCurrent();
-   if(actualPid!==pid||!attemptDigest||read(attempt).digest!==attemptDigest)throw Error('Cold-start attempt mismatch.');
+   if(actualPid!==pid||!attemptDigest||!hex(verifiedSchemaReceiptDigest)||read(attempt).digest!==attemptDigest)throw Error('Cold-start attempt mismatch.');
    const progress=inspectColdStageProgress(s.folder,stageBinding());
    if(stage!==recoveryStageCount||progress.pendingStage!==null||progress.recordedStages!==stage||progress.lastDigest!==previousStageDigest)throw Error('Recovery initialization checkpoints incomplete.');
-   retain(initialized,bytes({schema:1,kind:'writer-loss-cold-start-initialized',coldStartDigest:s.saved.digest,attemptDigest,processId:pid,version:c.version,releaseDigest:c.releaseDigest,stageCount:recoveryStageCount,journalVersion,transactionReceiptVersion,lastStageDigest:progress.lastDigest,businessTrafficAllowed:false,recordedAt:new Date().toISOString()}));
+   retain(initialized,bytes({schema:1,kind:'writer-loss-cold-start-initialized',coldStartDigest:s.saved.digest,attemptDigest,processId:pid,version:c.version,releaseDigest:c.releaseDigest,stageCount:recoveryStageCount,journalVersion,transactionReceiptVersion,schemaReceiptDigest:verifiedSchemaReceiptDigest,lastStageDigest:progress.lastDigest,businessTrafficAllowed:false,recordedAt:new Date().toISOString()}));
    assertCurrent();
   },
   readinessProof(){

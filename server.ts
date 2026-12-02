@@ -9248,6 +9248,7 @@ async function startServer() {
   await assertWriterBeforeCommit();
   if(installedHandoffRequested())assertInstalledStartupStillBound();else assertOrdinaryStartupAllowed();
   if(incidentHandoffRequested())assertIncidentStartupStillBound();else if(recoveryColdStart)recoveryColdStart.assertCurrent();else assertNoWriterLoss(runtimePaths.root);
+  if(recoveryColdStart)await runRecoverySchemaTransaction(pool,()=>assertRecoveryInitializationProtected(false),database=>recoveryColdStart!.verifySchemaTransactions(database));
   await finishStartupTransition();
   const listenHost = process.env.ARS_LISTEN_HOST || '0.0.0.0';
   const server = app.listen(PORT, listenHost, () => {
