@@ -36,6 +36,20 @@ function Assert-NativeStopped {
   }
   $true
 }
+function Assert-NativeIncidentStopped($request) {
+  if ($request.incidentDigest -cnotmatch '^[a-f0-9]{64}$' -or $request.pid -isnot [long] -and $request.pid -isnot [int] -or $request.pid -lt 1 -or $request.pid -gt [int]::MaxValue) {throw 'Invalid incident identity.'}
+  . (Join-Path $PSScriptRoot 'windows-fresh-permanent-runtime.ps1')
+  $runtime=Get-ArsRegisteredPermanentRuntime $toolProject $state
+  $marker=Join-Path $runtime '.ars-writer-loss.json'
+  $incident=Read-NativeRecord $marker
+  $drain=Read-NativeRecord (Join-Path $runtime '.ars-writer-drain.json')
+  $instance=Read-NativeRecord (Join-Path $control 'instance.json')
+  if ((Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash.ToLowerInvariant() -cne $request.incidentDigest -or $incident.schema -ne 1 -or $incident.reconciliationRequired -ne $true -or $incident.pid -ne $request.pid -or $drain.kind -cne 'incident-session-drained' -or $drain.incidentDigest -cne $request.incidentDigest -or $drain.pid -ne $request.pid -or $drain.poolDrained -ne $true -or $drain.writerSessionClosed -ne $true -or $drain.startupAllowed -ne $false -or $drain.recoveryAllowed -ne $false -or $instance.schema -ne 1 -or $instance.project -ine $toolProject -or $instance.pid -ne $request.pid) {throw 'Incident and managed process evidence mismatch.'}
+  # Do not infer a normal shutdown, delete the instance record or kill a reused PID.
+  if (Get-Process -Id ([int]$request.pid) -ErrorAction SilentlyContinue) {throw 'Original process identifier is still in use.'}
+  if (@(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue).Count) {throw 'POS listener remains.'}
+  [ordered]@{stopped=$true;incidentDigest=$request.incidentDigest;pid=$request.pid;startupAllowed=$false;recoveryAllowed=$false}
+}
 function Assert-NativeHold($request) {
   if ($request.updateId -cnotmatch '^[a-f0-9]{32}$' -or $request.previous -cnotmatch '^[a-f0-9]{64}$' -or $request.candidate -cnotmatch '^[a-f0-9]{64}$' -or $request.previous -ceq $request.candidate) {throw 'Invalid native update binding.'}
   $hold=Read-NativeRecord (Join-Path $control 'installed-update-pending.json')
@@ -70,6 +84,7 @@ try {
     switch -CaseSensitive ($request.action) {
       'assert-mutex' {$result=[ordered]@{locked=$true}}
       'assert-stopped' {$result=[ordered]@{stopped=(Assert-NativeStopped)}}
+      'assert-incident-stopped' {$result=Assert-NativeIncidentStopped $request}
       'assert-service' {
         foreach ($file in @('start-local.ps1','resolve-installed-operational-release.mjs')) {Assert-ArsAdapterPlainPath (Join-Path $PSScriptRoot $file)}
         $source=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'start-local.ps1') -Raw

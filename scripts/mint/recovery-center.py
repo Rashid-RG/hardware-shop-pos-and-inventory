@@ -97,7 +97,7 @@ def verify_admin_review(project,runtime,saved):
         return
     credentials.update(reference=reference.stdout.strip(),evidenceDigest=state["evidenceDigest"])
     payload=base64.b64encode(json.dumps(credentials,ensure_ascii=False).encode("utf-8")).decode("ascii")
-    result=subprocess.run(command+["VERIFY ADMIN REVIEW"],input=payload+"\n",cwd=project,capture_output=True,text=True,timeout=900)
+    result=subprocess.run(["/usr/bin/python3","-E","-s","-B",str(project/"scripts/mint/incident-admin-review.py"),str(runtime),saved["database"],str(saved["systemIdentifier"]),str(saved["databaseOid"])],input=payload+"\n",cwd=project,capture_output=True,text=True,timeout=3600)
     report=json.loads(result.stdout)
     if result.returncode!=0 or report.get("state")!="protected-review-observed" or report.get("startupAllowed") is not False or report.get("recoveryAllowed") is not False:
         raise ValueError("Administrator review unavailable.")

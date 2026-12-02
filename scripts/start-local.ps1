@@ -60,7 +60,8 @@ $runtimeRoot=Get-ArsWindowsRuntimeRoot (Get-Location).Path
 $configPath=Join-Path $runtimeRoot '.env.local'
 $writerIncident=Join-Path $runtimeRoot '.ars-writer-loss.json'
 if ($DesktopLaunch -and ((Test-Path -LiteralPath $writerIncident) -or (Test-Path -LiteralPath (Join-Path $runtimeRoot '.ars-writer-drain.json')) -or (Test-Path -LiteralPath (Join-Path $runtimeRoot '.ars-writer-drain-request.json')) -or (Test-Path -LiteralPath (Join-Path $runtimeRoot '.ars-writer-recovery-pending.json')))) {
-  # Existing recovery evidence must never trigger a second POS startup.
+  # The modal recovery center owns no launcher mutex; its workers acquire it independently.
+  if ($ownsLaunch) {$launchMutex.ReleaseMutex();$ownsLaunch=$false}
   & (Join-Path $scriptDir 'show-windows-recovery-center.ps1')
   return
 }

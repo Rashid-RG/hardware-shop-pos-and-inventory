@@ -42,6 +42,11 @@ export function createMintNativeHost({loc,toolProject,fds}={}){
    return (await run(['shutdown','--id',intent.id,'--previous',intent.previous,'--candidate',intent.candidate,'--project',previous.project,...(recover?['--recover']:[])])).stopped===true;
   },
   async assertStopped(){return (await run(['assert-stopped'],30000)).stopped===true;},
+  async assertIncidentStopped(incident){
+   if(!entered||!hex(incident?.incidentDigest)||!Number.isSafeInteger(incident.pid)||incident.pid<1)throw Error('Bound incident required.');
+   const r=await run(['assert-incident-stopped','--incident-digest',incident.incidentDigest,'--incident-pid',String(incident.pid)],30000);
+   return r.stopped===true&&r.incidentDigest===incident.incidentDigest&&r.pid===incident.pid&&r.startupAllowed===false&&r.recoveryAllowed===false;
+  },
   async restartAndVerify(release){
    if(!entered||!hex(release?.digest))throw Error('Bound native restart required.');
    const ready=await run(['restart','--project',release.project,'--version',release.version],360000);

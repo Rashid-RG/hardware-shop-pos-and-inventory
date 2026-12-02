@@ -103,6 +103,11 @@ export function createWindowsNativeHost({loc,toolProject}={}){
    return (await call('shutdown',{updateId:intent.id,previous:intent.previous,candidate:intent.candidate,project:previous.project,version:previous.version,recover},300000)).stopped===true;
   },
   async assertStopped(){return (await call('assert-stopped')).stopped===true;},
+  async assertIncidentStopped(incident){
+   if(!hex(incident?.incidentDigest)||!Number.isSafeInteger(incident.pid)||incident.pid<1)throw Error('Bound incident required.');
+   const r=await call('assert-incident-stopped',{incidentDigest:incident.incidentDigest,pid:incident.pid});
+   return r.stopped===true&&r.incidentDigest===incident.incidentDigest&&r.pid===incident.pid&&r.startupAllowed===false&&r.recoveryAllowed===false;
+  },
   async assertNativeService(){return (await call('assert-service')).verified===true;},
   async observeNativeDatabase(){return call('database-identity',{},60000);},
   async reviewNativeRelease(project,version,role){return reviewRelease(project,version,role);},

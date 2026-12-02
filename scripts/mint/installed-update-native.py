@@ -6,6 +6,8 @@ This helper does not select releases, clear holds, or restore databases.
 """
 import argparse
 import datetime
+import hashlib
+import socket
 import json
 import os
 from pathlib import Path
@@ -103,9 +105,35 @@ def restart(project,version):
         raise ValueError("Selected service process changed.")
     return {"verified":True,"pid":final[0],"version":version}
 
+def assert_incident_stopped(sha,pid):
+    if not re.fullmatch(r"[a-f0-9]{64}",sha or "") or not re.fullmatch(r"[1-9][0-9]{0,9}",pid or ""):
+        raise ValueError("Bound incident required.")
+    assert_service()
+    guard=STATE/"update-tools/startup_guard.py"
+    if ".ars-writer-recovery-pending.json" not in guard.read_text():
+        raise ValueError("Installed recovery startup guard upgrade required.")
+    root=STATE/"runtime"
+    marker=root/".ars-writer-loss.json"
+    incident=read_record(marker)
+    drain=read_record(root/".ars-writer-drain.json")
+    if hashlib.sha256(marker.read_bytes()).hexdigest()!=sha or incident.get("schema")!=1 or incident.get("reconciliationRequired") is not True or incident.get("pid")!=int(pid) or drain.get("kind")!="incident-session-drained" or drain.get("incidentDigest")!=sha or drain.get("pid")!=int(pid) or drain.get("poolDrained") is not True or drain.get("writerSessionClosed") is not True or drain.get("startupAllowed") is not False or drain.get("recoveryAllowed") is not False:
+        raise ValueError("Incident and drain evidence mismatch.")
+    fields="MainPID,ActiveState,SubState,ExecMainCode,ExecMainStatus,RestartPreventExitStatus,ControlPID"
+    raw=subprocess.check_output(["systemctl","--user","show",UNIT,"--property="+fields],text=True,timeout=15)
+    values=dict(line.split("=",1) for line in raw.splitlines() if "=" in line)
+    if values.get("MainPID")!="0" or values.get("ControlPID")!="0" or values.get("ActiveState") not in ("failed","inactive") or values.get("ExecMainCode")!="1" or values.get("ExecMainStatus")!="23" or values.get("RestartPreventExitStatus")!="23" or Path("/proc",pid).exists():
+        raise ValueError("Protected service exit not confirmed.")
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        if probe.connect_ex(("127.0.0.1",3000))==0:
+            raise ValueError("POS listener remains.")
+    return {"stopped":True,"incidentDigest":sha,"pid":int(pid),"startupAllowed":False,"recoveryAllowed":False}
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action",choices=("assert-mutex","assert-stopped","shutdown","restart","assert-service","database-identity","release-review"))
+    parser.add_argument("action",choices=("assert-mutex","assert-stopped","assert-incident-stopped","shutdown","restart","assert-service","database-identity","release-review"))
+    parser.add_argument("--incident-digest")
+    parser.add_argument("--incident-pid")
     parser.add_argument("--id")
     parser.add_argument("--previous")
     parser.add_argument("--candidate")
@@ -132,6 +160,8 @@ def main():
         result=module.inspect()
     elif args.action=="assert-service":
         assert_service(); result={"verified":True}
+    elif args.action=="assert-incident-stopped":
+        result=assert_incident_stopped(args.incident_digest,args.incident_pid)
     elif args.action=="assert-stopped":
         stopped(); result={"stopped":True}
     elif args.action=="shutdown":

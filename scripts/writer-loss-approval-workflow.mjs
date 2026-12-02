@@ -1,5 +1,10 @@
 // GUI review bridge. No live clearance or application startup.
 import {isAbsolute,resolve,join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {realpath} from 'node:fs/promises';
+import {installedStartupLocations} from './installed-startup-evidence.mjs';
+import {createWindowsNativeHost} from './windows-installed-native-host.mjs';
+import {createMintNativeHost} from './mint-installed-native-host.mjs';
 import {lstat} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
 import {inspectReconciliationEvidence} from './writer-loss-reconciliation-evidence.mjs';
@@ -28,6 +33,10 @@ async function exists(path){try{await lstat(path);return true;}catch(e){if(e.cod
 export async function verifyAdminReview(root,expected,input,confirmation){
  if(confirmation!=='VERIFY ADMIN REVIEW'||!validApprovalInput(input)||!isAbsolute(root))throw Error('Explicit valid review required.');
  root=resolve(root);
+ const loc=installedStartupLocations(),toolProject=await realpath(fileURLToPath(new URL('../',import.meta.url)));
+ if((loc.platform==='win32'?root.toLowerCase()!==loc.runtime.toLowerCase():root!==loc.runtime))throw Error('Installed runtime required.');
+ const native=loc.platform==='win32'?createWindowsNativeHost({loc,toolProject}):createMintNativeHost({loc,toolProject,fds:(process.env.ARS_MINT_LOCK_FDS??'').split(',').map(Number)});
+ return native.withMutex(async()=>{
  const check=async()=>{const e=await inspectApproval(root,expected);if(e.evidenceDigest!==input.evidenceDigest)throw Error('Evidence changed.');};
  await check();
  const pair=await verifyRecoveryCredentials(root,expected,input.operator,input.reviewer);
@@ -41,9 +50,10 @@ export async function verifyAdminReview(root,expected,input,confirmation){
  if(!await exists(join(root,'.ars-authenticated-review.json')))await recordAuthenticatedReview(root,expected,{decisionDigest:decision.decisionDigest,operator:input.operator,reviewer:input.reviewer},'RECORD AUTHENTICATED REVIEW');
  const auth=await revalidateAuthenticatedReview(root,expected,input.operator,input.reviewer);
  if(auth.state!=='credential-bound-review-matched')throw Error('Authenticated review unavailable.');
- const observation=await observeAuthenticatedHandoff(root,expected,input.operator,input.reviewer,'OBSERVE PROTECTED RECOVERY');
- if(observation.state!=='protected-review-observed'||observation.fullPublicTablesMatched!==true||observation.observationRetained!==true||!Number.isSafeInteger(observation.tableCount)||observation.tableCount<1||observation.reviewDigest!==auth.reviewDigest||observation.evidenceDigest!==input.evidenceDigest||observation.startupAllowed!==false||observation.recoveryAllowed!==false)throw Error('Protected observation unavailable.');
- return {state:'protected-review-observed',distinctAccountsVerified:true,fullPublicTablesMatched:true,tableCount:observation.tableCount,observationRetained:true,locksReleasedOnExit:true,...blocked};
+ const observation=await observeAuthenticatedHandoff(root,expected,input.operator,input.reviewer,'OBSERVE PROTECTED RECOVERY',native);
+ if(observation.state!=='protected-review-observed'||observation.fullPublicTablesMatched!==true||observation.observationRetained!==true||observation.nativeMutexObserved!==true||!Number.isSafeInteger(observation.tableCount)||observation.tableCount<1||observation.reviewDigest!==auth.reviewDigest||observation.evidenceDigest!==input.evidenceDigest||observation.startupAllowed!==false||observation.recoveryAllowed!==false)throw Error('Protected observation unavailable.');
+ return {state:'protected-review-observed',distinctAccountsVerified:true,fullPublicTablesMatched:true,tableCount:observation.tableCount,observationRetained:true,nativeMutexObserved:true,locksReleasedOnExit:true,...blocked};
+ });
 }
 async function readInput(){
  const chunks=[];let size=0;

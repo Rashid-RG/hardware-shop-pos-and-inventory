@@ -69,7 +69,7 @@ async function backupInventory(root,backup){
 export function sameBackupInventory(before,after){
  return !!before&&!!after&&Object.keys(before).length>0&&Object.keys(before).length===Object.keys(after).length&&Object.keys(before).every(k=>hex(before[k])&&before[k]===after[k]);
 }
-export async function observeAuthenticatedHandoff(runtimeRoot,expected,operator,reviewer,confirmation){
+export async function observeAuthenticatedHandoff(runtimeRoot,expected,operator,reviewer,confirmation,native){
  if(confirmation!=='OBSERVE PROTECTED RECOVERY')throw Error('Explicit confirmation required.');
  try{
   if(typeof runtimeRoot!=='string'||!isAbsolute(runtimeRoot)||expected?.database!=='hardware_pos_ars'||! /^[0-9]{1,20}$/.test(expected?.systemIdentifier??'')||! /^[0-9]{1,10}$/.test(expected?.databaseOid??''))throw Error('Trusted installed identity required.');
@@ -83,6 +83,8 @@ export async function observeAuthenticatedHandoff(runtimeRoot,expected,operator,
   if(config.options.database!==expected.database)throw Error('Configuration mismatch.');
   const incident=await inspectWriterLoss(root),drainPath=join(root,'.ars-writer-drain.json'),drain=await evidenceFile(drainPath);
   if(!validDrain(drain.record,incident))throw Error('Protected session drain required.');
+  const checkNative=async()=>{if(!native||await native.assertMutex()!==true||await native.assertIncidentStopped(incident)!==true||await native.assertMutex()!==true)throw Error('Native stopped-session protection unavailable.');};
+  await checkNative();
   const backup=await verifyIncidentBackup(root);
   if(backup.state!=='archive-integrity-matched'||backup.incidentDigest!==incident.incidentDigest||!backup.uploadsIncluded)throw Error('Full incident backup required.');
   const inventory=await backupInventory(root,backup);
@@ -95,7 +97,7 @@ export async function observeAuthenticatedHandoff(runtimeRoot,expected,operator,
   const client=new pg.Client({...config.options,query_timeout:60000,options:'-c statement_timeout=60000'});
   return await withMaintenanceSession(client,expected.database,async session=>{
    const verify=async()=>{
-    await session.assertActive();
+    await checkNative();await session.assertActive();
     const q=await client.query("SELECT current_database() AS database,system_identifier::text AS \"systemIdentifier\",(SELECT oid::text FROM pg_database WHERE datname=current_database()) AS \"databaseOid\" FROM pg_control_system()");
     if(q.rows.length!==1||dbKeys.some(k=>q.rows[0][k]!==expected[k])||session.owner.databaseOid!==expected.databaseOid)throw Error('Cluster identity changed.');
     if((await inspectWriterLoss(root)).incidentDigest!==incident.incidentDigest||(await evidenceFile(drainPath)).digest!==drain.digest||(await evidenceFile(bindingPath)).digest!==binding.digest||(await readConfig(root)).digest!==config.digest)throw Error('Recovery context changed.');
@@ -131,8 +133,8 @@ export async function observeAuthenticatedHandoff(runtimeRoot,expected,operator,
     const fd=await open(target,'wx',0o600);
     try{await fd.writeFile(JSON.stringify(result)+'\n');await fd.sync();}finally{await fd.close();}
     if(process.platform!=='win32'){const d=await open(folder,'r');try{await d.sync();}finally{await d.close();}}
-    await fence.assertActive();
-    return {...result,observationRetained:true};
+    await checkNative();await fence.assertActive();
+    return {...result,observationRetained:true,nativeMutexObserved:true};
    });
   });
  }catch{return {state:'protected-review-unavailable',...blocked};}
