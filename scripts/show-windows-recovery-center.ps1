@@ -328,7 +328,7 @@ $refresh.Add_Click({
     } else {$status.Text+=[Environment]::NewLine+'Initialization checkpoint history is unavailable.'}
     $status.Text+=[Environment]::NewLine+'The last unrecorded operation may have committed. Keep all evidence and contact RS Nextward support for verification.'
     if ($closure.incidentDigest -cmatch '^[a-f0-9]{64}$') {$status.Text+=[Environment]::NewLine+'Support reference: '+$closure.incidentDigest}
-    if ([Windows.Forms.MessageBox]::Show('Compare current database contents with an isolated restore of the retained backup? The live database is read-only. No live restore or restart will occur.','Compare interrupted preparation','YesNo','Question') -eq 'Yes') {
+    if ([Windows.Forms.MessageBox]::Show('Compare current database contents with an isolated restore of the retained backup? If selected checks match, a local support review request will be saved. No live restore or restart will occur.','Compare interrupted preparation','YesNo','Question') -eq 'Yes') {
      $status.Text+=[Environment]::NewLine+'Verifying the isolated backup and protected live data...';$status.Refresh()
      $comparisonRaw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'COMPARE INTERRUPTED INITIALIZATION' 2>$null)
      if ($LASTEXITCODE -ne 0) {$status.Text+=[Environment]::NewLine+'Comparison unavailable. The previous POS must be fully stopped and its retained evidence verified. Contact support.'}
@@ -359,6 +359,24 @@ $refresh.Add_Click({
        'different' {$status.Text+=[Environment]::NewLine+'Uploaded file inventory differs. Support review required.'}
        'baseline-unavailable' {$status.Text+=[Environment]::NewLine+'No retained uploaded-file baseline is available for this incident.'}
        default {throw 'Unexpected upload comparison result.'}
+      }
+      if ($null -ne $comparison.continuationRequest) {
+       if ($comparison.continuationRequest.requestId -cnotmatch '^[a-f0-9-]{36}$' -or $comparison.continuationRequest.requestDigest -cnotmatch '^[a-f0-9]{64}$') {throw 'Unexpected continuation request.'}
+       $status.Text+=[Environment]::NewLine+'Selected checks match. A support review request was retained.'
+       $status.Text+=[Environment]::NewLine+'Request ID: '+$comparison.continuationRequest.requestId
+       $picker=New-Object Windows.Forms.SaveFileDialog
+       try {
+        $picker.Filter='Recovery review request (*.json)|*.json'
+        $picker.FileName='ARS-continuation-'+$comparison.continuationRequest.requestId+'.json'
+        $picker.OverwritePrompt=$true
+        if ($picker.ShowDialog($form) -eq [Windows.Forms.DialogResult]::OK) {
+         $sourcePath=Join-Path (Join-Path (Join-Path $root 'writer-loss-closed') $closure.incidentDigest) ('continuation-request-'+$comparison.continuationRequest.requestId+'.json')
+         if ($sourcePath -ine $comparison.continuationRequest.file) {throw 'Unexpected retained request path.'}
+         # Create a new export only; never replace a retained or existing file.
+         [IO.File]::Copy($sourcePath,$picker.FileName,$false)
+         $status.Text+=[Environment]::NewLine+'Review request exported. Send it to RS Nextward support.'
+        }
+       } finally {$picker.Dispose()}
       }
       $status.Text+=[Environment]::NewLine+'Full schema verification remains outstanding. Billing remains locked; no restart or restore was performed.'
      }

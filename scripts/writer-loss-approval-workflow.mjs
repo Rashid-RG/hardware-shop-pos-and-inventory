@@ -29,7 +29,7 @@ import {processDefinitelyAbsent} from './installed-process-recovery.mjs';
 import {verifyBackup} from './verify-backup.mjs';
 import {restoreForFullComparison} from './writer-loss-full-compare.mjs';
 import {observeWindowsArchivedUploads} from './writer-loss-archive-uploads.mjs';
-import {makeSupportRequest,supportBackupInventoryDigest} from './writer-loss-support-approval.mjs';
+import {makeSupportRequest,supportBackupInventoryDigest,makeInterruptedContinuationRequest,interruptedContinuationRequestDigest,verifyConfiguredInterruptedContinuation} from './writer-loss-support-approval.mjs';
 import {inspectWriterLoss} from './writer-loss-inspection.mjs';
 import {verifyIncidentBackup} from './writer-loss-backup.mjs';
 import {open} from 'node:fs/promises';
@@ -168,8 +168,11 @@ export async function resumeRecoveryAcknowledgement(root,confirmation){
  });
 }
 // Windows diagnostic only. No startup, marker removal, restore or replay.
-export async function compareInterruptedInitialization(root,expected,confirmation){
- if(confirmation!=='COMPARE INTERRUPTED INITIALIZATION'||!isAbsolute(root))throw Error('Explicit comparison required.');
+export async function compareInterruptedInitialization(root,expected,confirmation,approvalPath){
+ const reviewing=confirmation==='VERIFY INTERRUPTED CONTINUATION REVIEW';
+ if((!reviewing&&confirmation!=='COMPARE INTERRUPTED INITIALIZATION')||!isAbsolute(root)||reviewing&&(!isAbsolute(approvalPath)||!supportRecoveryPublicKey))throw Error('Explicit comparison or provisioned review required.');
+ const approvalRaw=reviewing?await readSupportApprovalFile(approvalPath):null;
+ const approval=reviewing?JSON.parse(approvalRaw):null;
  const loc=installedStartupLocations(),toolProject=await realpath(fileURLToPath(new URL('../',import.meta.url)));
  if(loc.platform!=='win32'||resolve(root).toLowerCase()!==loc.runtime.toLowerCase())throw Error('Registered Windows runtime required.');
  const native=createWindowsNativeHost({loc,toolProject});
@@ -232,7 +235,33 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
     await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
     if(!matchingReleaseReview(release,await native.reviewNativeRelease(r.project,r.version,'previous'),r.project,r.version))throw Error('Release changed.');
     await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
-    return {state:first.matches?'interrupted-public-table-contents-match':'interrupted-public-table-contents-differ',incidentDigest:r.incidentDigest,reviewedTableCount:r.tableCount,observedTableCount:first.observedTableCount,tableContentsMatched:first.matches,selectedCatalogState,uploadsState,...independent,backupUploadArchiveChecked:true,backupLiveUploadsMatched,backupBaselineUploadsState,schemaAndSequencesVerified:false,automaticReplayAllowed:false,liveRestorePerformed:false,...blocked};
+    // No continuation request is made for changed, legacy or incomplete evidence.
+    let continuationRequest=null,continuationReview=null;
+    if(first.matches&&independent.liveRestoredTablesMatched&&selectedCatalogState==='matched'&&uploadsState==='matched'&&backupLiveUploadsMatched&&backupBaselineUploadsState==='matched'&&captured.progress){
+     const binding={incidentDigest:r.incidentDigest,coldStartDigest:captured.coldStartDigest,attemptDigest:captured.attemptDigest,lastCheckpointDigest:captured.progress.lastDigest,recordedStages:captured.progress.recordedStages,releaseDigest:r.releaseDigest,serverDigest:r.serverDigest,configurationDigest:r.configurationDigest,databaseBindingDigest:r.databaseBindingDigest,backupInventoryDigest:r.backupInventoryDigest,tableSetDigest:second.observedDigest,catalogDigest:secondCatalog.catalogDigest,sequenceDigest:secondCatalog.sequenceDigest,uploadsDigest:secondUploads.digest,database:r.database,selectedChecksMatched:true};
+     await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
+     if((await realpath(captured.folder)).toLowerCase()!==captured.folder.toLowerCase()||!(await lstat(captured.folder)).isDirectory())throw Error('Invalid continuation evidence directory.');
+     if(reviewing){
+      if(!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(approval?.requestId??''))throw Error('Invalid continuation request ID.');
+      const file=join(captured.folder,'continuation-request-'+approval.requestId+'.json');
+      const raw=await readSupportApprovalFile(file),request=JSON.parse(raw);
+      const verified=verifyConfiguredInterruptedContinuation(request,approval,binding);
+      if(verified.state!=='interrupted-review-signature-matched'||await readSupportApprovalFile(file)!==raw||await readSupportApprovalFile(approvalPath)!==approvalRaw)throw Error('Independent continuation review unavailable.');
+      await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
+      continuationReview=verifyConfiguredInterruptedContinuation(request,approval,binding);
+      if(continuationReview.state!=='interrupted-review-signature-matched')throw Error('Continuation review no longer valid.');
+     }else{
+      const request=makeInterruptedContinuationRequest(binding);
+      const file=join(captured.folder,'continuation-request-'+request.requestId+'.json');
+      const raw=JSON.stringify(request)+'\n',fd=await open(file,'wx',0o600);
+      try{await fd.writeFile(raw);await fd.sync();}finally{await fd.close();}
+      if(await readSupportApprovalFile(file)!==raw)throw Error('Continuation request not retained.');
+      await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
+      continuationRequest={requestId:request.requestId,requestDigest:interruptedContinuationRequestDigest(request),file};
+     }
+    }
+    if(reviewing&&!continuationReview)throw Error('Fresh selected evidence does not match.');
+    return {continuationRequest,continuationReview,state:first.matches?'interrupted-public-table-contents-match':'interrupted-public-table-contents-differ',incidentDigest:r.incidentDigest,reviewedTableCount:r.tableCount,observedTableCount:first.observedTableCount,tableContentsMatched:first.matches,selectedCatalogState,uploadsState,...independent,backupUploadArchiveChecked:true,backupLiveUploadsMatched,backupBaselineUploadsState,schemaAndSequencesVerified:false,automaticReplayAllowed:false,liveRestorePerformed:false,...blocked};
    });
   });
  });
@@ -250,6 +279,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
   const [root,database,systemIdentifier,databaseOid,action]=process.argv.slice(2),expected={database,systemIdentifier,databaseOid};
   if(action==='COMPLETE VERIFIED RESTART ACKNOWLEDGEMENT')console.log(JSON.stringify(await resumeRecoveryAcknowledgement(root,action)));
   else if(action==='COMPARE INTERRUPTED INITIALIZATION')console.log(JSON.stringify(await compareInterruptedInitialization(root,expected,action)));
+  else if(action==='VERIFY INTERRUPTED CONTINUATION REVIEW')console.log(JSON.stringify(await compareInterruptedInitialization(root,expected,action,(await readInput()).approvalPath)));
   else if(action==='INSPECT REVIEW APPROVAL')console.log(JSON.stringify(await inspectApproval(root,expected)));
   else if(['IMPORT SUPPORT RECOVERY APPROVAL','CLOSE SIGNED SUPPORT INCIDENT'].includes(action))console.log(JSON.stringify(await importSupportApproval(root,expected,await readInput(),action)));
   else if(action==='EXPORT SUPPORT RECOVERY REQUEST')console.log(JSON.stringify(await prepareSupportRequest(root,expected,await readInput(),action)));

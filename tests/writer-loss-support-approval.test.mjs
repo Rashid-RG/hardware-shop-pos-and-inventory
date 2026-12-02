@@ -29,3 +29,23 @@ test('support request binds complete backup, release, database and current accou
  assert.equal(supportRequestMatchesCurrent(r,{...context,inventory:{...inventory,'ars-test-uploads.zip':h('f')}}),false);
  assert.equal(supportRequestMatchesCurrent(r,{...context,expected:{...db,databaseOid:'457'}}),false);
 });
+
+test('interrupted continuation approval binds fresh comparison and distinct signature purpose',async()=>{
+ const {makeInterruptedContinuationRequest,interruptedContinuationRequestDigest,interruptedContinuationApprovalPayload,verifyInterruptedContinuationApproval,verifyConfiguredInterruptedContinuation}=await import('../scripts/writer-loss-support-approval.mjs');
+ const h=c=>c.repeat(64);
+ const binding={incidentDigest:h('a'),coldStartDigest:h('b'),attemptDigest:h('c'),lastCheckpointDigest:h('d'),recordedStages:3,releaseDigest:h('e'),serverDigest:h('f'),configurationDigest:h('1'),databaseBindingDigest:h('2'),backupInventoryDigest:h('3'),tableSetDigest:h('4'),catalogDigest:h('5'),sequenceDigest:h('6'),uploadsDigest:h('7'),database:{database:'hardware_pos_ars',systemIdentifier:'123',databaseOid:'456'},selectedChecksMatched:true};
+ const r=makeInterruptedContinuationRequest(binding);
+ const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:3072});
+ const pem=publicKey.export({type:'spki',format:'pem'}),pin=createHash('sha256').update(publicKey.export({type:'spki',format:'der'})).digest('hex');
+ const now=Date.parse(r.createdAt)+1000;
+ const a={schema:1,kind:'rs-nextward-interrupted-continuation-review',requestId:r.requestId,requestDigest:interruptedContinuationRequestDigest(r),decision:'approve-selected-evidence-review',reviewReference:'TEST-CONTINUATION',issuedAt:new Date(now).toISOString(),expiresAt:new Date(now+60000).toISOString()};
+ a.signature=sign('sha256',interruptedContinuationApprovalPayload(a),{key:privateKey,padding:constants.RSA_PKCS1_PSS_PADDING,saltLength:32}).toString('base64');
+ const verify=(current,approval=a,at=now)=>verifyInterruptedContinuationApproval(r,approval,current,pem,pin,at);
+ const ok=verify(binding);
+ assert.equal(ok.state,'interrupted-review-signature-matched');
+ assert.equal(ok.automaticReplayAllowed,false);assert.equal(ok.fullSchemaVerified,false);
+ for(const patch of [{attemptDigest:h('9')},{lastCheckpointDigest:h('9')},{recordedStages:4},{uploadsDigest:h('9')},{sequenceDigest:h('9')},{tableSetDigest:h('9')},{selectedChecksMatched:false}])assert.equal(verify({...binding,...patch}).state,'interrupted-review-denied');
+ assert.equal(verify(binding,{...a,kind:'rs-nextward-recovery-review-approval'}).state,'interrupted-review-denied');
+ assert.equal(verify(binding,a,now+60001).state,'interrupted-review-denied');
+ assert.equal(verifyConfiguredInterruptedContinuation(r,a,binding).state,'support-trust-not-provisioned');
+});

@@ -279,7 +279,7 @@ export function captureInterruptedColdComparison(loc){
   return true;
  };
  assertCurrent();
- return Object.freeze({record:Object.freeze(s.c),attemptDigest:a.digest,pid:v.processId,backup,assertCurrent});
+ return Object.freeze({record:Object.freeze(s.c),coldStartDigest:s.saved.digest,attemptDigest:a.digest,pid:v.processId,backup,progress:initial&&Object.freeze(initial),folder:s.folder,assertCurrent});
 }
 // The archive identity comes exclusively from the digest-bound protected review.
 export function interruptedBackupBinding(record,review){

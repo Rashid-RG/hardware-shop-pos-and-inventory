@@ -51,3 +51,44 @@ export function supportRequestMatchesCurrent(request,{incident,evidence,backup,i
   return incident?.state==='reconciliation-required'&&request.incidentDigest===incident.incidentDigest&&evidence?.state==='evidence-matched'&&request.evidenceDigest===evidence.evidenceDigest&&backup?.state==='archive-integrity-matched'&&backup.uploadsIncluded===true&&backup.incidentDigest===incident.incidentDigest&&request.archiveSha256===backup.archiveSha256&&request.backupInventoryDigest===supportBackupInventoryDigest(inventory)&&request.releaseDigest===release?.digest&&dbOk(expected)&&['database','systemIdentifier','databaseOid'].every(k=>request.database[k]===expected[k])&&typeof operator?.id==='string'&&hex(operator.revisionDigest)&&request.operatorIdDigest===hash(operator.id)&&request.operatorRevisionDigest===hash(operator.revisionDigest);
  }catch{return false;}
 }
+
+// Separate signature domain: approval of selected interrupted-start evidence,
+// not authority to replay initialization or clear any recovery marker.
+const continuationBlocked={startupAllowed:false,recoveryAllowed:false,automaticReplayAllowed:false,fullSchemaVerified:false};
+const continuationFields=['incidentDigest','coldStartDigest','attemptDigest','lastCheckpointDigest','releaseDigest','serverDigest','configurationDigest','databaseBindingDigest','backupInventoryDigest','tableSetDigest','catalogDigest','sequenceDigest','uploadsDigest'];
+function continuationBinding(b){
+ if(!b||!continuationFields.every(k=>hex(b[k]))||!dbOk(b.database)||!Number.isSafeInteger(b.recordedStages)||b.recordedStages<0||b.recordedStages>21||b.selectedChecksMatched!==true)throw Error('Complete matched continuation evidence required.');
+ return [ ...continuationFields.map(k=>b[k]),b.database.database,b.database.systemIdentifier,b.database.databaseOid,b.recordedStages,true ];
+}
+export function makeInterruptedContinuationRequest(binding){
+ continuationBinding(binding);
+ return Object.freeze({schema:1,kind:'rs-nextward-interrupted-continuation-request',requestId:randomUUID(),binding:Object.freeze({...Object.fromEntries(continuationFields.map(k=>[k,binding[k]])),database:Object.freeze({...binding.database}),recordedStages:binding.recordedStages,selectedChecksMatched:true}),createdAt:new Date().toISOString(),...continuationBlocked});
+}
+export function interruptedContinuationRequestDigest(r){
+ if(r?.schema!==1||r.kind!=='rs-nextward-interrupted-continuation-request'||!uuid(r.requestId)||typeof r.createdAt!=='string'||!Number.isFinite(Date.parse(r.createdAt))||Object.keys(continuationBlocked).some(k=>r[k]!==false))throw Error('Invalid continuation request.');
+ return hash(JSON.stringify([r.schema,r.kind,r.requestId,continuationBinding(r.binding),r.createdAt]));
+}
+export function interruptedContinuationMatchesCurrent(request,binding){
+ try{interruptedContinuationRequestDigest(request);return JSON.stringify(continuationBinding(request.binding))===JSON.stringify(continuationBinding(binding));}catch{return false;}
+}
+export function interruptedContinuationApprovalPayload(a){
+ if(a?.schema!==1||a.kind!=='rs-nextward-interrupted-continuation-review'||!uuid(a.requestId)||!hex(a.requestDigest)||a.decision!=='approve-selected-evidence-review'||typeof a.reviewReference!=='string'||!a.reviewReference||a.reviewReference.length>160||a.reviewReference.trim()!==a.reviewReference||/[\x00-\x1f\x7f]/.test(a.reviewReference)||typeof a.issuedAt!=='string'||typeof a.expiresAt!=='string'||!Number.isFinite(Date.parse(a.issuedAt))||!Number.isFinite(Date.parse(a.expiresAt)))throw Error('Invalid continuation review.');
+ return Buffer.from(JSON.stringify(['RS Nextward interrupted initialization review v1',a.schema,a.kind,a.requestId,a.requestDigest,a.decision,a.reviewReference,a.issuedAt,a.expiresAt]),'utf8');
+}
+export function verifyInterruptedContinuationApproval(request,approval,binding,publicKey,pinnedFingerprint,now=Date.now()){
+ try{
+  const payload=interruptedContinuationApprovalPayload(approval);
+  if(!interruptedContinuationMatchesCurrent(request,binding)||approval.requestId!==request.requestId||approval.requestDigest!==interruptedContinuationRequestDigest(request)||!hex(pinnedFingerprint)||typeof approval.signature!=='string'||approval.signature.length>1024||! /^[A-Za-z0-9+/]+={0,2}$/.test(approval.signature)||!Number.isFinite(now))throw Error('Continuation binding differs.');
+  const issue=Date.parse(approval.issuedAt),expiry=Date.parse(approval.expiresAt),created=Date.parse(request.createdAt);
+  if(issue<created||issue>now||expiry<=now||expiry<=issue||expiry-issue>86400000)throw Error('Continuation approval expired.');
+  const key=createPublicKey(publicKey);
+  if(key.asymmetricKeyType!=='rsa'||key.asymmetricKeyDetails.modulusLength<3072||hash(key.export({type:'spki',format:'der'}))!==pinnedFingerprint)throw Error('Untrusted continuation key.');
+  const signature=Buffer.from(approval.signature,'base64');
+  if(signature.toString('base64')!==approval.signature||signature.length!==Math.ceil(key.asymmetricKeyDetails.modulusLength/8)||!verify('sha256',payload,{key,padding:constants.RSA_PKCS1_PSS_PADDING,saltLength:32},signature))throw Error('Invalid continuation signature.');
+  return {state:'interrupted-review-signature-matched',requestId:request.requestId,requestDigest:approval.requestDigest,expiresAt:approval.expiresAt,...continuationBlocked};
+ }catch{return {state:'interrupted-review-denied',...continuationBlocked};}
+}
+export function verifyConfiguredInterruptedContinuation(request,approval,binding){
+ if(!supportRecoveryPublicKey||!hex(supportRecoveryKeyFingerprint))return {state:'support-trust-not-provisioned',...continuationBlocked};
+ return verifyInterruptedContinuationApproval(request,approval,binding,supportRecoveryPublicKey,supportRecoveryKeyFingerprint);
+}
