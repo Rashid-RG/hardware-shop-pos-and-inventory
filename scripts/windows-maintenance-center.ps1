@@ -51,8 +51,13 @@ function Get-ArsMaintenanceSummary {
    } finally { $response.Dispose() }
   } catch {}
  }
+ $buildId='Unavailable'
+ try {
+  $release=Get-Content -LiteralPath (Join-Path $root 'PILOT-RELEASE.json') -Raw -ErrorAction Stop | ConvertFrom-Json
+  if ($release.commit -is [string] -and $release.commit -cmatch '^[0-9a-f]{40}$') {$buildId=$release.commit.Substring(0,12)}
+ } catch {}
  @(
-  ('Production files: '+$(if ($build) {'Present'} else {'Review required'}))
+  ('Package build: '+$buildId+'   |   Production files: '+$(if ($build) {'Present'} else {'Review required'}))
   ('Runtime configuration: '+$(if ($config) {'Present (not validated)'} else {'Review required'}))
   ('Maintenance evidence: '+$(if ($held -or $interruption) {'Review required'} else {'No listed marker found'}))
   ('Database readiness: '+$(if ($ready) {'Endpoint reports ready'} else {'Not confirmed'}))
