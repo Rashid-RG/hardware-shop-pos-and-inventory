@@ -9150,29 +9150,69 @@ async function startServer() {
     // The private channel and coordinator-gate watchdog own this child's lifetime.
     return;
   }
+  // Recovery initialization may already have committed a previous stage.
+  // Stop at the next boundary if protection changes; never replay the attempt.
+  const assertRecoveryInitializationProtected=async()=>{
+    if(!recoveryColdStart)return;
+    const lease=singleWriterLease;
+    if(!lease||!startupGateHeld||shutdownRequested||!databaseWriteHealthy||interruptedWriteRequiresReview)throw Error('Recovery initialization protection unavailable.');
+    recoveryColdStart.assertCurrent();
+    await assertWriterBeforeCommit();
+    const ownership=await lease.query<{owned:boolean}>(
+      "SELECT count(DISTINCT objid)=2 AS owned FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid IN (1,2) AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()",
+      [SINGLE_WRITER_LOCK_CLASS]
+    ).catch(error=>{flagWriterLeaseLoss(lease,error);throw error;});
+    if(ownership.rows.length!==1||ownership.rows[0]?.owned!==true||singleWriterLease!==lease||!startupGateHeld||shutdownRequested||!databaseWriteHealthy||interruptedWriteRequiresReview){
+      flagWriterLeaseLoss(lease,Error('Recovery initialization ownership not verified.'));
+      throw Error('Recovery initialization ownership not verified.');
+    }
+    recoveryColdStart.assertCurrent();
+  };
+  await assertRecoveryInitializationProtected();
   await initPostgres();
+  await assertRecoveryInitializationProtected();
   await pool.query(`CREATE TABLE IF NOT EXISTS ars_invoice_counter (
     id TEXT PRIMARY KEY, last_number BIGINT NOT NULL CHECK (last_number >= 10009)
   )`);
+  await assertRecoveryInitializationProtected();
   await initPartialReceivingTables(pool);
+  await assertRecoveryInitializationProtected();
   await initLandedCostTables(pool);
+  await assertRecoveryInitializationProtected();
   await initPackagingDrafts(pool);
+  await assertRecoveryInitializationProtected();
   await initFinancialAccounts(pool);
+  await assertRecoveryInitializationProtected();
   await initReceivableAging(pool);
+  await assertRecoveryInitializationProtected();
   await initHistoricalReceivables(pool);
+  await assertRecoveryInitializationProtected();
   await initHistoricalPayables(pool);
+  await assertRecoveryInitializationProtected();
   await initPayableAging(pool);
+  await assertRecoveryInitializationProtected();
   await initCollectionAssignments(pool);
+  await assertRecoveryInitializationProtected();
   await initFifoCollections(pool);
+  await assertRecoveryInitializationProtected();
   await initOutstandingReports(pool);
+  await assertRecoveryInitializationProtected();
   await initWhatsAppReminders(pool);
+  await assertRecoveryInitializationProtected();
   await pool.query("CREATE TABLE IF NOT EXISTS ars_installed_cloud_schedule(id TEXT PRIMARY KEY CHECK(id='local'),enabled BOOLEAN NOT NULL DEFAULT FALSE,changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
+  await assertRecoveryInitializationProtected();
   await initPositionRegisters(pool);
+  await assertRecoveryInitializationProtected();
   await initGeneralLedger(pool);
+  await assertRecoveryInitializationProtected();
   await initCustomerAdvances(pool);
+  await assertRecoveryInitializationProtected();
   await initSharedStockSchema(pool);
+  await assertRecoveryInitializationProtected();
   await initArsProfitLedger(pool);
+  await assertRecoveryInitializationProtected();
   await loadDb();
+  await assertRecoveryInitializationProtected();
 
   if (!IS_PRODUCTION) {
     const { createServer: createViteServer } = await import('vite');

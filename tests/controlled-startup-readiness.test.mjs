@@ -171,10 +171,10 @@ test('Windows launcher retries only temporary readiness and rechecks managed ins
 });
 
 test('native protected candidate is readiness-only and never starts scheduled business services',()=>{
- const middleware=source.indexOf("if(!nativeHandoffRequested()||(req.method==='GET'&&req.path==='/api/ready'))");
+ const middleware=source.indexOf("if((!nativeHandoffRequested()&&recoveryBusinessAllowed())||(req.method==='GET'&&req.path==='/api/ready'))");
  assert.ok(middleware>=0&&middleware<source.indexOf('app.use(express.json'));
  assert.match(source,/if \(!nativeCoordinator && IS_PRODUCTION && listenHost === '127\.0\.0\.1'\)/);
- assert.match(source,/if\(nativeCoordinator\|\|shutdownRequested\|\|!databaseWriteHealthy\|\|reportWork\)return/);
+ assert.match(source,/if\(nativeCoordinator\|\|!recoveryBusinessAllowed\(\)\|\|shutdownRequested\|\|!databaseWriteHealthy\|\|writerHeartbeatRetrying\|\|reportWork\)return/);
  const handoff=source.slice(source.indexOf('if(nativeHandoffRequested()){'),source.indexOf('// Inspect durable local evidence'));
  assert.match(handoff,/process.once\('disconnect',\(\)=>process.exit\(1\)\)/);
  assert.match(handoff,/await assertNativeCoordinatorGate\(client,owner\)/);

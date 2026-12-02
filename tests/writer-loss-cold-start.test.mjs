@@ -67,3 +67,20 @@ test('business release uses strict acknowledgement and refuses invalid or changi
  assert.match(body,/read\(result\)\.digest===v\.digest/);
  assert.match(body,/catch\{return false;\}/);
 });
+
+test('every recovery initialization stage has a protection boundary before the next stage',()=>{
+ const s=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const block=s.slice(s.indexOf('  const assertRecoveryInitializationProtected=async()=>'),s.indexOf('  if (!IS_PRODUCTION)',s.indexOf('  const assertRecoveryInitializationProtected=async()=>')));
+ assert.match(block,/recoveryColdStart\.assertCurrent\(\)/);
+ assert.match(block,/await assertWriterBeforeCommit\(\)/);
+ assert.match(block,/objid IN \(1,2\)/);
+ assert.match(block,/flagWriterLeaseLoss/);
+ assert.match(block,/shutdownRequested/);
+ const sequence=block.slice(block.indexOf('  await assertRecoveryInitializationProtected();'));
+ const steps=sequence.split('  await assertRecoveryInitializationProtected();');
+ assert.equal(steps.length,23);
+ assert.equal(steps[0],'');
+ assert.equal(steps.at(-1).trim(),'');
+ for(const step of steps.slice(1,-1))assert.match(step.trim(),/^await (?:init\w+\(|pool\.query\(|loadDb\()/);
+ assert.match(sequence,/await loadDb\(\);\s*await assertRecoveryInitializationProtected\(\);/);
+});
