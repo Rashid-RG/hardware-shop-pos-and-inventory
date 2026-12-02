@@ -10,7 +10,7 @@ import {assignCollection,collectionAssignments} from './backend/collectionAssign
 import {readOverdueCreditPolicy,setOverdueCreditPolicy} from './backend/receivableAging';
 import { homedir } from 'node:os';
 import {createDesktopDownload} from './scripts/desktop-update-download.mjs';
-import {resolveBackupRcloneArgs} from './scripts/backup-rclone.mjs';
+import {resolveBackupRcloneArgs,recoveryOnlyConnection,assertCloudUploadAllowed} from './scripts/backup-rclone.mjs';
 import {freshDriveSetupStatus,configureFreshDrive,managedReconnectStatus,reconnectManagedDrive} from './scripts/drive-setup.mjs';
 import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified,verifiedDownloadedRecovery,listDownloadedRecoveryCopies} from './scripts/cloud-recovery-download.mjs';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
@@ -4051,6 +4051,7 @@ async function readInstalledCloudSchedule(){
  return row?.enabled===true;
 }
 async function installedCloudRun(){
+ await assertCloudUploadAllowed();
  // Retry a retained failed upload first. Otherwise create a fresh protected local set.
  let previous:any=null;
  try{previous=JSON.parse(await fs.promises.readFile(path.join(backupRoot,'drive-status.json'),'utf8'));}
@@ -4109,11 +4110,12 @@ app.post('/api/backup/cloud-setup',requireRole(['Super Admin']),async(req,res)=>
  res.set('Cache-Control','no-store');
  if(!cloudWizardAvailable(req))return res.status(403).json({error:'Local verified Windows installation required.'});
  if(manualBackupRunning)return res.status(409).json({error:'Another backup operation is running.'});
- if(req.body?.confirmation!=='SAVED RECOVERY KEYS'||typeof req.body?.password!=='string'||typeof req.body?.salt!=='string'||! /^[a-f0-9]{64}$/.test(req.body.password)||! /^[a-f0-9]{64}$/.test(req.body.salt)||req.body.password===req.body.salt)return res.status(400).json({error:'Save both generated recovery keys before connecting.'});
+ const recoveryOnly=req.body?.confirmation==='RECOVER ORIGINAL BACKUPS';
+ if((!recoveryOnly&&req.body?.confirmation!=='SAVED RECOVERY KEYS')||typeof req.body?.password!=='string'||typeof req.body?.salt!=='string'||! /^[a-f0-9]{64}$/.test(req.body.password)||! /^[a-f0-9]{64}$/.test(req.body.salt)||req.body.password===req.body.salt)return res.status(400).json({error:'Save both generated recovery keys before connecting.'});
  manualBackupRunning=true;
  try{
   if(await readInstalledCloudSchedule())return res.status(409).json({error:'Existing schedule requires review before a fresh connection.'});
-  await configureFreshDrive({project:process.cwd(),backupRoot,password:req.body.password,salt:req.body.salt,stillAllowed:()=>cloudWizardAvailable(req)});
+  await configureFreshDrive({project:process.cwd(),backupRoot,password:req.body.password,salt:req.body.salt,recoveryOnly,stillAllowed:()=>cloudWizardAvailable(req)});
   return res.json({success:true});
  }catch{return res.status(409).json({error:'Connection not completed. Check the Google browser authorization, existing backup folder or configuration. No existing settings were overwritten.'});}
  finally{manualBackupRunning=false;}
@@ -4146,7 +4148,8 @@ app.get('/api/backup/cloud-readiness', requireRole(['Super Admin']), async (_req
   try {
     const types = await readCloudRemoteTypes();
     const configured = /^ars-drive:\s+drive\s*$/m.test(types) && /^ars-encrypted:\s+crypt\s*$/m.test(types);
-    res.json({ installed: true, configured, ready: configured, checked:true, scheduleAvailable:backupScheduleAvailable(),scheduled:installedBackupMode()?await readInstalledCloudSchedule():null,firstVerified:configured&&await firstCloudBackupVerified(backupRoot) });
+    const recoveryOnly=await recoveryOnlyConnection();
+    res.json({ installed: true, configured, ready: configured, recoveryOnly, checked:true, scheduleAvailable:!recoveryOnly&&backupScheduleAvailable(),scheduled:installedBackupMode()?await readInstalledCloudSchedule():null,firstVerified:!recoveryOnly&&configured&&await firstCloudBackupVerified(backupRoot) });
   } catch { res.json({ installed: false, configured: false, ready: false, checked:true, scheduleAvailable:backupScheduleAvailable() }); }
 });
 app.post('/api/backup/cloud-run', requireRole(['Super Admin']), async (_req, res) => {
@@ -4155,6 +4158,7 @@ app.post('/api/backup/cloud-run', requireRole(['Super Admin']), async (_req, res
   if (manualBackupRunning) return res.status(409).json({ error: 'Another backup operation is running.' });
   manualBackupRunning = true;
   try {
+    await assertCloudUploadAllowed();
     if(installedBackupMode())await installedCloudRun();
     else await runBackupTool(process.execPath, [path.resolve('scripts/drive-backup.mjs')]);
     res.json({ success: true });
@@ -4177,6 +4181,7 @@ app.post('/api/backup/cloud-schedule', requireRole(['Super Admin']), async (req,
   try {
     const types = await readCloudRemoteTypes();
     if (!/^ars-drive:\s+drive\s*$/m.test(types) || !/^ars-encrypted:\s+crypt\s*$/m.test(types)) throw new Error('Configure remotes');
+    await assertCloudUploadAllowed();
     if(!await firstCloudBackupVerified(backupRoot))return res.status(409).json({error:'Verify the first encrypted backup before enabling automatic cloud backups.'});
     if(installedBackupMode()){
       if(!databaseWriteHealthy)throw Error('Database recovery required.');

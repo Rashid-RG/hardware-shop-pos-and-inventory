@@ -6,7 +6,7 @@ import { tmpdir, homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { verifyBackup } from './verify-backup.mjs';
-import {resolveBackupRcloneArgs} from './backup-rclone.mjs';
+import {resolveBackupRcloneArgs,assertCloudUploadAllowed} from './backup-rclone.mjs';
 import { withDriveBackupLock } from './drive-backup-lock.mjs';
 import { inspectDriveBackupHealth } from './drive-backup-health.mjs';
 import { inspectInterruptedDriveBackup } from './drive-backup-recovery.mjs';
@@ -95,6 +95,7 @@ async function dailyBackup(existingArchive) {
 }
 
 async function runDailyBackup(directory,existingArchive) {
+  await assertCloudUploadAllowed();
   backups = directory;
   statusFile = join(backups, 'drive-status.json');
   historyDir = join(backups, 'drive-history');

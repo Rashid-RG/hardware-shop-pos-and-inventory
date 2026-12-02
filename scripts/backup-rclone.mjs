@@ -86,3 +86,17 @@ export async function prepareManagedConfigEncryption(project){
  try{await exec('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',join(resolve(project),'scripts','windows-cloud-config-password.ps1'),'-Mode','Create'],{cwd:project,windowsHide:true,timeout:30000,maxBuffer:65536});}
  catch{throw Error('Windows credential encryption preparation failed.');}
 }
+
+export async function recoveryOnlyConnection(){
+ if(process.platform!=='win32')return false;
+ const marker=join(managedCredentialDirectory(),'recovery-only.json');
+ let stat;
+ try{stat=await plain(marker,false);}catch(e){if(e.code==='ENOENT')return false;throw e;}
+ if(stat.size<1||stat.size>4096)throw Error('Invalid recovery-only connection evidence.');
+ const data=JSON.parse(await readFile(marker,'utf8'));
+ if(data.schema!==1||data.mode!=='recovery-only')throw Error('Invalid recovery-only connection evidence.');
+ return true;
+}
+export async function assertCloudUploadAllowed(){
+ if(await recoveryOnlyConnection())throw Error('Cloud recovery-only connection cannot upload or enable a schedule.');
+}
