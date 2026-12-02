@@ -288,12 +288,21 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
         return signed;
        };
        const signed=await assertRehearsal();
-       const firstHydration=await rehearseNormalizedHydration(client,assertRehearsal);
-       const secondHydration=await rehearseNormalizedHydration(client,assertRehearsal);
+       // Use the already-built verified recovery inspector from this exact retained release.
+       if(toolProject.toLowerCase()!==r.project.toLowerCase())throw Error('Hydration rehearsal requires the exact reviewed release.');
+       const modulePath=join(toolProject,'dist','recovery-advanced-controls.mjs');
+       if((await realpath(modulePath)).toLowerCase()!==modulePath.toLowerCase()||!(await lstat(modulePath)).isFile())throw Error('Verified recovery inspector unavailable.');
+       const {rehearseReconstructedState}=await import(pathToFileURL(modulePath).href);
+       if(typeof rehearseReconstructedState!=='function')throw Error('State reconstruction inspector unavailable.');
+       const selectObservation=await rehearseNormalizedHydration(client,assertRehearsal);
+       const firstHydration=await rehearseReconstructedState(client,assertRehearsal);
+       const secondHydration=await rehearseReconstructedState(client,assertRehearsal);
+       if(selectObservation.observationDigest!==firstHydration.observationDigest||secondHydration.stateReconstructed!==true||secondHydration.applicationHydrated!==false)throw Error('Hydration reconstruction differs from query observation.');
+       if(!matchingReleaseReview(release,await native.reviewNativeRelease(r.project,r.version,'previous'),r.project,r.version))throw Error('Hydration inspector release changed.');
        if(JSON.stringify(firstHydration)!==JSON.stringify(secondHydration)||JSON.stringify(await observeSchemaTransactionReceipts(client,captured.schemaReceipts))!==JSON.stringify(schemaReceipts))throw Error('Hydration rehearsal evidence changed.');
        await assertRehearsal();
        const record={schema:1,kind:'rs-nextward-interrupted-hydration-rehearsal',requestId:request.requestId,requestDigest:interruptedContinuationRequestDigest(request),attemptDigest:captured.attemptDigest,reviewReceiptDigest:receiptDigest,approvalDigest:signed.approvalDigest,...secondHydration};
-       const target=join(captured.folder,'hydration-rehearsal-'+signed.approvalDigest+'.json'),recordRaw=JSON.stringify(record)+'\n';
+       const target=join(captured.folder,'hydration-state-rehearsal-'+signed.approvalDigest+'.json'),recordRaw=JSON.stringify(record)+'\n';
        try{const fd=await open(target,'wx',0o600);try{await fd.writeFile(recordRaw);await fd.sync();}finally{await fd.close();}}catch(error){if(error.code!=='EEXIST')throw error;}
        if(await readSupportApprovalFile(target)!==recordRaw)throw Error('Conflicting hydration rehearsal evidence.');
        await assertRehearsal();

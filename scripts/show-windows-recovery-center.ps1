@@ -330,8 +330,8 @@ $continuationImport.Add_Click({
   $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
   if ($null -ne $result.hydrationRehearsal) {
    $h=$result.hydrationRehearsal
-   if ($result.incidentDigest -cne $closure.incidentDigest -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false -or $result.automaticReplayAllowed -ne $false -or $h.state -cne 'hydration-selects-verified' -or $h.queryCount -ne 18 -or $h.receiptRetained -ne $true -or $h.receiptDigest -cnotmatch '^[a-f0-9]{64}$' -or $h.applicationHydrated -ne $false -or $h.startupAllowed -ne $false -or $h.recoveryAllowed -ne $false -or $h.automaticReplayAllowed -ne $false) {throw 'Unexpected hydration rehearsal result.'}
-   $status.Text='All 18 business-data loading queries verified. Rehearsal receipt retained. No application was started or business data rewritten. Billing remains locked.'
+   if ($result.incidentDigest -cne $closure.incidentDigest -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false -or $result.automaticReplayAllowed -ne $false -or $h.state -cne 'hydration-state-reconstruction-verified' -or $h.stateReconstructed -ne $true -or $h.queryCount -ne 18 -or $h.receiptRetained -ne $true -or $h.receiptDigest -cnotmatch '^[a-f0-9]{64}$' -or $h.applicationHydrated -ne $false -or $h.startupAllowed -ne $false -or $h.recoveryAllowed -ne $false -or $h.automaticReplayAllowed -ne $false) {throw 'Unexpected hydration rehearsal result.'}
+   $status.Text='All 18 business-data loading queries and state reconstruction verified. Rehearsal receipt retained. No application was started or business data rewritten. Billing remains locked.'
    return
   }
   $verified=$result.continuationReview
