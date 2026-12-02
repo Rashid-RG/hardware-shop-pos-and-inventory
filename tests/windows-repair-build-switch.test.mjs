@@ -43,3 +43,18 @@ for (const interrupted of [false,true]) {
     assert.equal(await readFile(join(live,'server.cjs'),'utf8'),'old');
   });
 }
+
+test('native staging verifies both exact build directories before reporting success',async()=>{
+ const stage=await readFile(new URL('../scripts/windows-stage-repair-build.ps1',import.meta.url),'utf8');
+ const start=stage.indexOf('Publish-ArsRepairCandidate $pending $target $digest');
+ const end=stage.indexOf('return $digest',start);
+ assert.ok(start>=0&&end>start);
+ const body=stage.slice(start,end);
+ assert.match(body,/@\{directory=\$active;digest=\$plan\.previousBuildDigest\}/);
+ assert.match(body,/@\{directory=\$target;digest=\$digest\}/);
+ assert.match(body,/Assert-ArsNativeNodeIdentity \$identity/);
+ assert.match(body,/Invoke-ArsNativeNodeProbe \$node \$pair\.directory '--check server\.cjs'/);
+ assert.match(body,/Get-ArsPreparedFingerprint \$pair\.directory/);
+ assert.match(body,/Assert-ArsPreActivationCancellation \$binding/);
+ assert.doesNotMatch(body,/Start-Process|Move-Item|Remove-Item|--business/);
+});
