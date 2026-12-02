@@ -15,6 +15,7 @@ import {matchingReleaseReview} from './writer-loss-closure-binding.mjs';
 import {readSupportApprovalFile} from './writer-loss-support-review.mjs';
 import {writerLossClosureEnabled,writerLossClosureBlocker} from './writer-loss-closure-policy.mjs';
 import {runWriterRecoveryStartupPreflight} from './writer-loss-startup-coordinator.mjs';
+import {prepareWriterOperationalActivation} from './writer-loss-operational-preparation.mjs';
 import {makeSupportRequest,supportBackupInventoryDigest} from './writer-loss-support-approval.mjs';
 import {inspectWriterLoss} from './writer-loss-inspection.mjs';
 import {verifyIncidentBackup} from './writer-loss-backup.mjs';
@@ -66,7 +67,8 @@ export async function verifyAdminReview(root,expected,input,confirmation){
   // Ordinary restart is prohibited until a separate operational handoff
   // has been implemented and accepted. The pending marker stays in place.
   const preflight=await runWriterRecoveryStartupPreflight({loc,native,authorization:observation});
-  return {state:'incident-startup-preflight-verified',privatePreflightVerified:preflight.privatePreflightVerified,writerReclaimed:preflight.writerReclaimed,processExited:preflight.processExited,tableCount:observation.tableCount,operationalReady:false,...blocked};
+  const prepared=await prepareWriterOperationalActivation({loc,native,authorization:observation,preflight});
+  return {state:prepared.state,privatePreflightVerified:preflight.privatePreflightVerified,writerReclaimed:preflight.writerReclaimed,processExited:preflight.processExited,tableCount:prepared.tableCount,operationalReady:false,...blocked};
  }
  if(observation.state!=='protected-review-observed'||observation.fullPublicTablesMatched!==true||observation.observationRetained!==true||observation.nativeMutexObserved!==true||observation.releaseVerified!==true||observation.closureBindingPrepared!==true||!Number.isSafeInteger(observation.tableCount)||observation.tableCount<1||observation.reviewDigest!==auth.reviewDigest||observation.evidenceDigest!==input.evidenceDigest||observation.startupAllowed!==false||observation.recoveryAllowed!==false)throw Error('Protected observation unavailable.');
  return {state:'protected-review-observed',distinctAccountsVerified:true,fullPublicTablesMatched:true,tableCount:observation.tableCount,observationRetained:true,nativeMutexObserved:true,releaseVerified:true,closureBindingPrepared:true,locksReleasedOnExit:true,...blocked};

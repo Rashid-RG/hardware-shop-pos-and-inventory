@@ -1,6 +1,6 @@
 // Protected observation of a retained review. Never clears maintenance or starts POS.
 import {open,lstat,realpath} from 'node:fs/promises';
-import {resolve,isAbsolute,join} from 'node:path';
+import {resolve,isAbsolute,join,basename} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {makeClosureBinding,matchingReleaseReview} from './writer-loss-closure-binding.mjs';
 import {closeWriterLossIncident,inspectWriterLossClosure,authorizeWriterLossRestart} from './writer-loss-closure.mjs';
@@ -192,7 +192,7 @@ export async function observeAuthenticatedHandoff(runtimeRoot,expected,operator,
      const status=inspectWriterLossClosure(root);
      if(closed.startupHoldRetained!==true||status.state!=='closure-archive-matched'||status.incidentDigest!==incident.incidentDigest)throw Error('Protected closure incomplete.');
      await checkNative();await fence.assertActive();
-     const restart=await authorizeWriterLossRestart(root,closureBinding,release,incident.pid,scope,()=>assertClosure(closureBinding,scope,'after-removal'),loc,'AUTHORIZE VERIFIED INCIDENT RESTART');
+     const restart=await authorizeWriterLossRestart(root,closureBinding,release,incident.pid,scope,()=>assertClosure(closureBinding,scope,'after-removal'),loc,'AUTHORIZE VERIFIED INCIDENT RESTART',{name:basename(target),digest:proof.digest});
      return {...closed,...restart,startupHoldRetained:false,tableCount:comparison.tableCount,reviewDigest:review.reviewDigest,evidenceDigest:evidence.evidenceDigest,archiveIntegrityObserved:true,...blocked};
     }
     return {...result,observationRetained:true,nativeMutexObserved:true,releaseVerified:true,closureBindingPrepared:true};

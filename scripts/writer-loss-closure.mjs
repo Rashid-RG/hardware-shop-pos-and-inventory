@@ -167,7 +167,7 @@ function restartRecordMatches(r,b,decisionDigest,holdDigest){
 }
 // Caller holds native desktop locks AND the same fenced database session
 // used for closure. This is a durable authorization, not a readiness claim.
-async function prepareRestart(root,binding,release,pid,scope,assertProtected,instancePath){
+async function prepareRestart(root,binding,release,pid,scope,assertProtected,instancePath,protectedReview=null){
  root=path.resolve(root);
  const check=async()=>{scope.signal.throwIfAborted();if(await scope.assertActive()!==true||await assertProtected()!==true)throw Error('Restart protection unavailable.');scope.signal.throwIfAborted();};
  await check();
@@ -180,7 +180,12 @@ async function prepareRestart(root,binding,release,pid,scope,assertProtected,ins
   if(instance.record.schema!==1||instance.record.pid!==pid||typeof instance.record.project!=='string'||!same(instance.record.project,release.project))throw Error('Previous process record mismatch.');
   retain(path.join(folder,nativeInstanceName),instance.raw);
  }
- const record={schema:1,kind:'writer-loss-restart-authorization',binding,decisionDigest:decision.digest,holdDigest:h.digest,project:release.project,version:release.version,serverDigest:release.serverDigest,previousPid:pid,instanceDigest:instance?.digest??null,authorizedAt:new Date().toISOString(),liveRestorePerformed:false,operationalReady:false};
+ if(protectedReview!==null){
+  if(!/^protected-review-[a-f0-9-]{36}\.json$/.test(protectedReview.name??'')||!hex(protectedReview.digest))throw Error('Bound review observation required.');
+  const saved=read(path.join(root,'writer-loss-evidence',binding.incidentDigest,protectedReview.name));
+  if(saved.digest!==protectedReview.digest||!sameBinding(saved.record.closureBinding,binding))throw Error('Review observation changed.');
+ }
+ const record={schema:1,kind:'writer-loss-restart-authorization',protectedReview,binding,decisionDigest:decision.digest,holdDigest:h.digest,project:release.project,version:release.version,serverDigest:release.serverDigest,previousPid:pid,instanceDigest:instance?.digest??null,authorizedAt:new Date().toISOString(),liveRestorePerformed:false,operationalReady:false};
  if(!restartRecordMatches(record,binding,decision.digest,h.digest))throw Error('Invalid restart authorization.');
  const receipt=path.join(folder,restartRecordName),raw=Buffer.from(JSON.stringify(record)+'\n');
  retain(receipt,raw);
@@ -203,11 +208,12 @@ async function prepareRestart(root,binding,release,pid,scope,assertProtected,ins
  fs.unlinkSync(hold);syncDir(root);
  return Object.freeze({state:'restart-authorized',incidentDigest:binding.incidentDigest,authorizationDigest:hash(raw),previousPid:pid,release:{project:release.project,version:release.version,digest:release.digest,serverDigest:release.serverDigest},operationalReady:false});
 }
-export async function authorizeWriterLossRestart(root,binding,release,pid,scope,assertProtected,loc,confirmation){
+export async function authorizeWriterLossRestart(root,binding,release,pid,scope,assertProtected,loc,confirmation,protectedReview){
  if(confirmation!=='AUTHORIZE VERIFIED INCIDENT RESTART')throw Error('Explicit restart approval required.');
  if(!writerLossClosureEnabled)throw Error(writerLossClosureBlocker);
  if(!loc||!['win32','linux'].includes(loc.platform)||loc.platform!==process.platform||!same(root,loc.runtime))throw Error('Registered runtime required.');
- return prepareRestart(root,binding,release,pid,scope,assertProtected,loc.platform==='win32'?path.join(loc.control,'instance.json'):null);
+ if(!protectedReview)throw Error('Retained protected review required.');
+ return prepareRestart(root,binding,release,pid,scope,assertProtected,loc.platform==='win32'?path.join(loc.control,'instance.json'):null,protectedReview);
 }
 export async function rehearseWriterLossRestart(root,binding,release,pid,scope,assertProtected,{instance=false}={}){
  const canonical=fs.realpathSync(root),temp=fs.realpathSync(tmpdir());
@@ -270,6 +276,11 @@ export function inspectInterruptedWriterRestart(root){
   for(const n of names)if(read(path.join(folder,n)).digest!==decision.record.files[n])throw Error('Archived restart evidence changed.');
   if(decision.record.files[required[0]]!==p.incidentDigest||decision.record.files['.ars-authenticated-review.json']!==a.binding.reviewDigest||decision.record.files['.ars-reconciliation-evidence.json']!==a.binding.reconciliationDigest)throw Error('Restart archive binding mismatch.');
   if(a.instanceDigest!==null&&read(path.join(folder,nativeInstanceName)).digest!==a.instanceDigest)throw Error('Archived process evidence changed.');
+  if(a.protectedReview!==null&&a.protectedReview!==undefined){
+   if(!/^protected-review-[a-f0-9-]{36}\.json$/.test(a.protectedReview.name??'')||!hex(a.protectedReview.digest))throw Error('Invalid protected review reference.');
+   const observation=read(path.join(root,'writer-loss-evidence',p.incidentDigest,a.protectedReview.name));
+   if(observation.digest!==a.protectedReview.digest||!sameBinding(observation.record.closureBinding,a.binding))throw Error('Protected review observation changed.');
+  }
   const resultPath=path.join(folder,restartResultName);
   const result=exists(resultPath)?read(resultPath):null;
   if(result&&!matchesRestartResult(result.record,a,auth.digest))throw Error('Restart result changed.');
