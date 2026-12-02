@@ -46,7 +46,8 @@ export async function testManagedBackup(root,archive,confirmation){
  try{await file.writeFile(JSON.stringify({schema:1,kind:'standalone-isolated-backup-test',incidentDigest:incident.incidentDigest,backup:archive,sha256:sha,counts:report.counts,uploadArchiveChecked:report.uploadArchiveChecked,testedAt:report.testedAt,restoreTestPassed:true,...blocked})+'\n');await file.sync();}finally{await file.close();}
  return {restoreTestPassed:true,reportRetained:true,...blocked};
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
+// Node's test discovery includes this CLI filename; do not execute the CLI in its test worker.
+if(!process.env.NODE_TEST_CONTEXT&&process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
  try{if(process.argv.length!==5)throw Error('Expected managed backup test arguments.');console.log(JSON.stringify(await testManagedBackup(...process.argv.slice(2))));}
  catch{console.error('Isolated backup test unavailable or failed. No live restore authorized.');process.exitCode=1;}
 }
