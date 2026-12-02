@@ -189,7 +189,19 @@ try {
  }
  if (-not (Show-ArsSetupPage 'Welcome to Setup' $welcomeMessage 'Continue')) { return }
  [void](Get-ArsReleaseTrustBytes)
- $recovery=Find-ArsRegistrationRecovery $root
+ # Invalid or older setup checkpoints must never become fresh installation
+ # permission. Route them to diagnostics instead of a generic failure screen.
+ $registrationRecoveryBlocked=$false
+ $recovery=$null
+ try { $recovery=Find-ArsRegistrationRecovery $root }
+ catch {
+  $registrationRecoveryBlocked=$true
+  $existingState=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor'
+  if (-not (Test-Path -LiteralPath $existingState)) {
+   [void](Show-ArsSetupPage 'Interrupted installation requires review' 'Setup found incomplete or unverified registration evidence. Resume requires the exact original installer and verified database evidence. Fresh installation is blocked. Retain all existing files and contact RS Nextward support.' 'Close')
+   return
+  }
+ }
  if (-not $recovery) {
   $existingState=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor'
   if (Test-Path -LiteralPath $existingState) {
@@ -199,7 +211,7 @@ try {
    $programs=[Environment]::GetFolderPath('Programs')
    $maintenance=Join-Path $programs 'RS Nextward Maintenance Center.lnk'
    $message='An existing ARS installation or recovery state was found. Fresh installation is blocked to protect invoices, stock and database records.'
-   if (Test-Path -LiteralPath $maintenance -PathType Leaf) {
+   if (-not $registrationRecoveryBlocked -and (Test-Path -LiteralPath $maintenance -PathType Leaf)) {
     Assert-ArsShortcutFile $maintenance
     $message+="`r`n`r`nOpen the existing Maintenance Center from the Start menu folder. Select database recovery if available. No application files or business data will be changed by Setup."
     if (Show-ArsSetupPage 'Existing installation detected' $message 'Show Maintenance Center') {
@@ -212,6 +224,7 @@ try {
     # against an older runtime. Locate the original registered package only.
     $recoveryEntry=$null
     try {
+     if ($registrationRecoveryBlocked) {throw 'Interrupted registration requires read-only review.'}
      $identityPath=Join-Path $existingState 'installation-identity.json'
      Assert-ArsPlainPath $identityPath
      $identityFile=Get-Item -LiteralPath $identityPath -Force
@@ -252,6 +265,7 @@ try {
       } else {$findings+=($name+' : not found')}
      } catch {$findings+=($name+' : requires review')}
     }
+    if ($registrationRecoveryBlocked) {$message+="`r`n`r`nAn incomplete or unverified setup checkpoint was detected. Only read-only review is available."}
     if (Show-ArsSetupPage 'Existing installation requires recovery' ($message+"`r`n`r`nThe installed Recovery Center could not be verified. You can view a read-only inventory of recovery evidence. No database connection, repair, restart or activation is performed.") 'View recovery diagnostics') {
      [void](Show-ArsSetupPage 'Recovery evidence inventory' (($findings -join "`r`n")+"`r`n`r`nPresence does not establish validity. Share this screen with RS Nextward support. Do not uninstall or delete data.") 'Close')
     }
