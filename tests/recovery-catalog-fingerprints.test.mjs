@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {fingerprintRecoveryCatalog,compareRecoveryCatalog} from '../scripts/uninstall-table-fingerprints.mjs';
+import {fingerprintRecoveryCatalog,compareRecoveryCatalog,fingerprintIsolatedPortableCatalog} from '../scripts/uninstall-table-fingerprints.mjs';
 const mock=({value='9007199254740993',called=true,reverse=false,invalid=false}={})=>{
  const sql=[];
  return {sql,query:async (q,args)=>{
@@ -39,4 +39,17 @@ test('expanded catalog coverage detects changed security, routine and policy def
   assert.equal(compareRecoveryCatalog(baseline,await fingerprintRecoveryCatalog(c,{schema:2})),'different',fragment);
  }
  await assert.rejects(fingerprintRecoveryCatalog(mock(),{schema:3}),/Unsupported/);
+});
+
+test('portable independent catalog retains structural checks but not remapped ownership',async()=>{
+ const live=mock(),portable=await fingerprintRecoveryCatalog(live,{schema:2,portable:true});
+ assert.equal(portable.profile,'restore-portable-v1');
+ assert.equal(compareRecoveryCatalog(portable,await fingerprintIsolatedPortableCatalog(mock())),'matched');
+ assert.equal(compareRecoveryCatalog(portable,await fingerprintRecoveryCatalog(mock(),{schema:2})),'different');
+ assert.equal(compareRecoveryCatalog(portable,await fingerprintIsolatedPortableCatalog(mock({called:false}))),'different');
+ assert.ok(live.sql.some(q=>q.includes('pg_get_functiondef')));
+ assert.ok(!live.sql.some(q=>q.includes('pg_auth_members')||q.includes('pg_get_userbyid(p.proowner)')||q.includes('c.relacl::text')));
+ const altered=mock(),query=altered.query;
+ altered.query=async(q,args)=>q.includes('FROM pg_policy p')?{rows:[{value:'changed'}]}:query(q,args);
+ assert.equal(compareRecoveryCatalog(portable,await fingerprintIsolatedPortableCatalog(altered)),'different');
 });

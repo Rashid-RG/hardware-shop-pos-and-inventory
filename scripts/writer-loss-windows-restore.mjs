@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {createReadStream} from 'node:fs';
 import {lstat,realpath} from 'node:fs/promises';
 import {setTimeout as delay} from 'node:timers/promises';
+import {fingerprintIsolatedPortableCatalog} from './uninstall-table-fingerprints.mjs';
 const run=promisify(execFile);
 const tables=['products','customers','sales_transactions','sales_transaction_items','purchase_orders','purchase_order_items','supplier_payments','customer_credit_payments'];
 export function isolatedContainerArgs(name,password){
@@ -75,14 +76,23 @@ export async function runWindowsIsolatedRestore(root,backup,{includeFingerprints
    if(!/^\d+$/.test(n)||!Number.isSafeInteger(Number(n)))throw Error('Invalid restored count.');
    counts[t]=Number(n);
   }
-  let tableFingerprints;
+  let tableFingerprints,portableCatalog;
   if(includeFingerprints){
    const names=JSON.parse(await docker(['exec',id,'psql','-XqAt','-U','restore_admin','-d','ars_rehearsal','-v','ON_ERROR_STOP=1','-c',"SELECT COALESCE(json_agg(tablename ORDER BY tablename COLLATE \"C\"),'[]'::json) FROM pg_tables WHERE schemaname='public'"]));
    if(!Array.isArray(names)||!names.length||names.some(n=>typeof n!=='string'||!n)||new Set(names).size!==names.length)throw Error('Invalid restored table inventory.');
    tableFingerprints=Object.create(null);
    for(const table of names)tableFingerprints[table]=await fingerprintDockerTable(endpoint,id,table);
+   const isolated={async query(sql){
+    if(typeof sql!=='string'||!sql.startsWith('SELECT '))throw Error('Unexpected isolated catalog operation.');
+    const statement="BEGIN READ ONLY; SET LOCAL search_path = pg_catalog; SELECT COALESCE(json_agg(q),'[]'::json) FROM ("+sql+") q; ROLLBACK;";
+    const rows=JSON.parse(await docker(['exec',id,'psql','-XqAt','-U','restore_admin','-d','ars_rehearsal','-v','ON_ERROR_STOP=1','-c',statement]));
+    if(!Array.isArray(rows))throw Error('Invalid isolated catalog observation.');
+    return {rows};
+   }};
+   portableCatalog=await fingerprintIsolatedPortableCatalog(isolated);
+   if(JSON.stringify(await fingerprintIsolatedPortableCatalog(isolated))!==JSON.stringify(portableCatalog))throw Error('Isolated catalog observation changed.');
   }
-  return {...(includeFingerprints?{tableFingerprints}:{}),backup:backup.archive,sha256:backup.archiveSha256,testedAt:new Date().toISOString(),restoreTestPassed:true,liveRestoreApproved:false,isolation:'separate-postgres-instance',liveVolumeMounted:false,publishedPort:false,counts,uploadArchiveChecked};
+  return {...(includeFingerprints?{tableFingerprints,portableCatalog}:{}),backup:backup.archive,sha256:backup.archiveSha256,testedAt:new Date().toISOString(),restoreTestPassed:true,liveRestoreApproved:false,isolation:'separate-postgres-instance',liveVolumeMounted:false,publishedPort:false,counts,uploadArchiveChecked};
  }catch{throw Error('Isolated Windows restore failed; no recovery authorized.');}
  finally{if(/^[a-f0-9]{64}$/.test(id??''))await docker(['rm','-f','-v',id],120000);}
 }

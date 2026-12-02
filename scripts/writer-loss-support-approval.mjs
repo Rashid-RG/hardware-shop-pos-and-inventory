@@ -55,7 +55,7 @@ export function supportRequestMatchesCurrent(request,{incident,evidence,backup,i
 // Separate signature domain: approval of selected interrupted-start evidence,
 // not authority to replay initialization or clear any recovery marker.
 const continuationBlocked={startupAllowed:false,recoveryAllowed:false,automaticReplayAllowed:false,fullSchemaVerified:false};
-const continuationFields=['incidentDigest','coldStartDigest','attemptDigest','lastCheckpointDigest','releaseDigest','serverDigest','configurationDigest','databaseBindingDigest','backupInventoryDigest','tableSetDigest','catalogDigest','sequenceDigest','uploadsDigest','schemaReceiptDigest','continuationPlanDigest'];
+const continuationFields=['incidentDigest','coldStartDigest','attemptDigest','lastCheckpointDigest','releaseDigest','serverDigest','configurationDigest','databaseBindingDigest','backupInventoryDigest','tableSetDigest','catalogDigest','restoredCatalogDigest','sequenceDigest','uploadsDigest','schemaReceiptDigest','continuationPlanDigest'];
 function continuationBinding(b){
  if(!b||!continuationFields.every(k=>hex(b[k]))||!dbOk(b.database)||!Number.isSafeInteger(b.recordedStages)||b.recordedStages<0||b.recordedStages>21||b.selectedChecksMatched!==true)throw Error('Complete matched continuation evidence required.');
  if(b.journalVersion!==2||!(b.pendingStage===null&&b.pendingIntentDigest===null||b.recordedStages<21&&b.pendingStage===b.recordedStages+1&&hex(b.pendingIntentDigest)))throw Error('Complete stage intent binding required.');

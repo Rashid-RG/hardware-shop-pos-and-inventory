@@ -417,6 +417,11 @@ $refresh.Add_Click({
        'recorded-boundary-review' {$status.Text+=[Environment]::NewLine+'Recorded stage boundary found. Support must verify the remaining operations.'}
        default {throw 'Unknown continuation observation.'}
       }
+      switch -CaseSensitive ($comparison.independentCatalogState) {
+       'matched' {$status.Text+=[Environment]::NewLine+'Portable schema definitions and sequence values match the isolated backup.'}
+       'different' {$status.Text+=[Environment]::NewLine+'Isolated backup schema or sequence values differ. Recovery remains blocked.'}
+       default {throw 'Independent schema comparison unavailable.'}
+      }
       switch -CaseSensitive ($comparison.selectedCatalogState) {
        'matched' {$status.Text+=[Environment]::NewLine+'Selected schema definitions and sequence values match the pre-initialization baseline.'}
        'different' {$status.Text+=[Environment]::NewLine+'Selected schema definitions or sequence values differ. Support review required.'}

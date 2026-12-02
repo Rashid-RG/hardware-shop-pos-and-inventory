@@ -41,22 +41,36 @@ export function assertFingerprintMatch(expected,actual){
 const catalogHash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const catalogHex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 export function validRecoveryCatalog(v){
- return [1,2].includes(v?.schema)&&catalogHex(v.catalogDigest)&&catalogHex(v.sequenceDigest)&&Number.isSafeInteger(v.catalogCount)&&v.catalogCount>0&&Number.isSafeInteger(v.sequenceCount)&&v.sequenceCount>=0;
+ return [1,2].includes(v?.schema)&&(v.profile===undefined||v.schema===2&&v.profile==='restore-portable-v1')&&catalogHex(v.catalogDigest)&&catalogHex(v.sequenceDigest)&&Number.isSafeInteger(v.catalogCount)&&v.catalogCount>0&&Number.isSafeInteger(v.sequenceCount)&&v.sequenceCount>=0;
 }
 export function compareRecoveryCatalog(expected,actual){
  if(!validRecoveryCatalog(actual))throw Error('Invalid observed catalog evidence.');
  if(expected===undefined)return 'baseline-unavailable';
  if(!validRecoveryCatalog(expected))throw Error('Invalid retained catalog evidence.');
- return expected.schema===actual.schema&&expected.catalogDigest===actual.catalogDigest&&expected.sequenceDigest===actual.sequenceDigest&&expected.catalogCount===actual.catalogCount&&expected.sequenceCount===actual.sequenceCount?'matched':'different';
+ return expected.schema===actual.schema&&expected.profile===actual.profile&&expected.catalogDigest===actual.catalogDigest&&expected.sequenceDigest===actual.sequenceDigest&&expected.catalogCount===actual.catalogCount&&expected.sequenceCount===actual.sequenceCount?'matched':'different';
 }
 const quoteIdent=s=>'"'+s.replaceAll('"','""')+'"';
-export async function fingerprintRecoveryCatalog(client,{schema=1}={}){
- if(![1,2].includes(schema))throw Error('Unsupported catalog fingerprint version.');
+export async function fingerprintRecoveryCatalog(client,{schema=1,portable=false}={}){
+ if(![1,2].includes(schema)||portable&&schema!==2)throw Error('Unsupported catalog fingerprint version.');
  // Stable deparser output on the same registered cluster and release.
  const setting=await client.query("SELECT pg_catalog.current_setting('search_path') AS value");
  if(setting.rows?.length!==1||typeof setting.rows[0].value!=='string')throw Error('Catalog search path unavailable.');
  const previousSearchPath=setting.rows[0].value;
  await client.query("SET LOCAL search_path = pg_catalog");
+ const result=await scanRecoveryCatalog(client,{schema,portable});
+ // Restore on successful observation; failed scans abort the enclosing
+ // maintenance transaction rather than attempting to continue on it.
+ const restored=await client.query("SELECT pg_catalog.set_config('search_path',$1,true) AS value",[previousSearchPath]);
+ if(restored.rows?.length!==1||restored.rows[0].value!==previousSearchPath)throw Error('Catalog search path restoration failed.');
+ return result;
+}
+
+// Fixed search path and protected scope required. Isolated restore uses
+// read-only SELECT transactions in its private, networkless instance.
+export async function fingerprintIsolatedPortableCatalog(client){
+ return scanRecoveryCatalog(client,{schema:2,portable:true});
+}
+async function scanRecoveryCatalog(client,{schema,portable}){
  const queries=[
   ["relations","SELECT json_build_array(c.relname,c.relkind,c.relpersistence,c.relrowsecurity,c.relforcerowsecurity,c.relispartition,pg_get_expr(c.relpartbound,c.oid),CASE WHEN c.relkind='p' THEN pg_get_partkeydef(c.oid) END,CASE WHEN c.relkind IN ('v','m') THEN pg_get_viewdef(c.oid,false) END)::text AS value FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f')"],
   ["columns","SELECT json_build_array(c.relname,a.attnum,a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull,a.attidentity,a.attgenerated,pg_get_expr(d.adbin,d.adrelid),co.collname,cn.nspname)::text AS value FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace LEFT JOIN pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum LEFT JOIN pg_collation co ON co.oid=a.attcollation LEFT JOIN pg_namespace cn ON cn.oid=co.collnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f') AND a.attnum>0 AND NOT a.attisdropped"],
@@ -88,8 +102,24 @@ export async function fingerprintRecoveryCatalog(client,{schema=1}={}){
   ['role-memberships',"SELECT json_build_array(pg_get_userbyid(roleid),pg_get_userbyid(member),pg_get_userbyid(grantor),admin_option,inherit_option,set_option)::text AS value FROM pg_auth_members"],
   ['event-triggers',"SELECT json_build_array(evtname,evtevent,pg_get_userbyid(evtowner),evtfoid::regprocedure::text,evtenabled,evttags)::text AS value FROM pg_event_trigger"]
  );
+ // A disposable pg_restore remaps owners and skips ACLs. These
+ // omissions apply ONLY to the separate portable comparison profile.
+ const omitted=new Set(['namespace-security','default-privileges','database-security','database-role-settings','role-attributes','role-memberships']);
+ const portableQueries=portable?queries.filter(([kind])=>!omitted.has(kind)).map(([kind,sql])=>{
+  const substitutions={
+   'relation-security':'pg_get_userbyid(c.relowner),c.relacl::text,',
+   'column-security':'a.attacl::text,',
+   'routines':'pg_get_userbyid(p.proowner),p.proacl::text,',
+   'types':'pg_get_userbyid(t.typowner),t.typacl::text,',
+   'extensions':'pg_get_userbyid(e.extowner),',
+   'event-triggers':'pg_get_userbyid(evtowner),'
+  };
+  const change=substitutions[kind];
+  if(change){if(sql.split(change).length!==2)throw Error('Portable catalog projection differs.');sql=sql.replace(change,'');}
+  return [kind,sql];
+ }):queries;
  const catalog=[];
- for(const [kind,sql] of queries){
+ for(const [kind,sql] of portableQueries){
   const q=await client.query(sql);
   if(!Array.isArray(q?.rows)||q.rows.some(r=>typeof r?.value!=='string'))throw Error('Incomplete catalog observation.');
   const values=q.rows.map(r=>r.value).sort();
@@ -106,12 +136,8 @@ export async function fingerprintRecoveryCatalog(client,{schema=1}={}){
   if(q?.rows?.length!==1||typeof row?.value!=='string'||! /^-?\d+$/.test(row.value)||typeof row.is_called!=='boolean')throw Error('Incomplete sequence state.');
   sequences.push([name,row.value,row.is_called]);
  }
- const result={schema,catalogDigest:catalogHash(schema===1?catalog:[schema,catalog]),sequenceDigest:catalogHash(sequences),catalogCount:catalog.reduce((n,[,v])=>n+v.length,0),sequenceCount:names.length};
+ const result={schema,...(portable?{profile:'restore-portable-v1'}:{}),catalogDigest:catalogHash(portable?['restore-portable-v1',catalog]:schema===1?catalog:[schema,catalog]),sequenceDigest:catalogHash(sequences),catalogCount:catalog.reduce((n,[,v])=>n+v.length,0),sequenceCount:names.length};
  if(!validRecoveryCatalog(result))throw Error('Invalid recovery catalog fingerprint.');
- // Restore on successful observation; failed scans abort the enclosing
- // maintenance transaction rather than attempting to continue on it.
- const restored=await client.query("SELECT pg_catalog.set_config('search_path',$1,true) AS value",[previousSearchPath]);
- if(restored.rows?.length!==1||restored.rows[0].value!==previousSearchPath)throw Error('Catalog search path restoration failed.');
  return result;
 }
 
