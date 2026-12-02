@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,readFile,realpath,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,realpath,rm,lstat,unlink} from 'node:fs/promises';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {buildDigest} from '../scripts/windows-repair-build-switch.mjs';
 import {recordRepairStartupAttempt,captureRepairStartupEvidence} from '../scripts/windows-repair-startup-evidence.mjs';
+import {finalizeRepairRestart,inspectRepairOperationalAuthorization} from '../scripts/windows-repair-restart-closure.mjs';
 import {prepareRepairRestart} from '../scripts/windows-repair-restart-preparation.mjs';
 import {retainRepairCompletion,inspectRepairCompletion} from '../scripts/windows-repair-completion.mjs';
 import {retainProtectedSpawn} from '../scripts/installed-process-recovery.mjs';
@@ -87,12 +90,12 @@ test('repair execution policy remains disabled for this acceptance branch',()=>{
 
 test('completed repair is reverified without removing any maintenance evidence',async t=>{
  const f=await fixture(t),a=await f.record();
- // Reserve a synthetic PID that is absent on the test host. Never terminate a process.
- let pid;
- for(let i=2147483647;i>2147483600;i--){
-  try{process.kill(i,0);}catch(error){if(error.code==='ESRCH'){pid=i;break;}}
- }
- assert.ok(pid,'Fixture requires an absent process identifier');
+ // Observe the actual exit of a disposable child, rather than guessing
+ // an invalid Windows process identifier.
+ const child=spawn(process.execPath,['-e','process.exit(0)'],{stdio:'ignore',windowsHide:true});
+ const pid=child.pid;
+ assert.ok(pid);
+ assert.deepEqual(await once(child,'exit'),[0,null]);
  await retainProtectedSpawn({folder:f.folder,intent:a,role:a.attempt,revision:a.revision,pid,scope:f.options.scope});
  const receipt=await retainRepairCompletion({state:f.loc.state,binding:f.binding,status:'candidate-verified',readiness:{digest:a.releaseDigest,pid,attemptRevision:a.revision,businessTrafficAllowed:false},scope:f.options.scope,assertStopped:async()=>true});
  const review=()=>inspectRepairCompletion({loc:f.loc,folder:'repair-preparation-'+f.binding.repairId,project:f.project,scope:f.options.scope,assertStopped:async()=>true,expected:a.database});
@@ -122,4 +125,55 @@ test('completed repair is reverified without removing any maintenance evidence',
 test('no completion record means no reopening authorization',async t=>{
  const f=await fixture(t);
  assert.equal(await inspectRepairCompletion({loc:f.loc,folder:'repair-preparation-'+f.binding.repairId,project:f.project,scope:f.options.scope,assertStopped:async()=>true,expected:f.binding}),null);
+});
+
+async function restartFixture(t){
+ const f=await fixture(t),a=await f.record();
+ const child=spawn(process.execPath,['-e','process.exit(0)'],{stdio:'ignore',windowsHide:true});
+ const pid=child.pid;
+ assert.ok(pid);
+ assert.deepEqual(await once(child,'exit'),[0,null]);
+ await retainProtectedSpawn({folder:f.folder,intent:a,role:a.attempt,revision:a.revision,pid,scope:f.options.scope});
+ await retainRepairCompletion({state:f.loc.state,binding:f.binding,status:'candidate-verified',readiness:{digest:a.releaseDigest,pid,attemptRevision:a.revision,businessTrafficAllowed:false},scope:f.options.scope,assertStopped:async()=>true});
+ const options={loc:f.loc,folder:'repair-preparation-'+f.binding.repairId,project:f.project,scope:f.options.scope,assertStopped:async()=>true,expected:a.database};
+ const preparation=await prepareRepairRestart(options);
+ const finalize=(overrides={})=>finalizeRepairRestart({...options,confirmation:'RESTART VERIFIED REPAIR',preparationDigest:preparation.preparationDigest,verifyBackup:async()=>true,...overrides});
+ const inspect=()=>inspectRepairOperationalAuthorization(f.loc,{project:f.project,runtime:f.project,version:a.version,serverPath:join(f.project,'dist','server.cjs'),expected:a.database,assertProtected:async()=>true});
+ return {f,a,options,preparation,finalize,inspect};
+}
+test('repair closure preserves exact archives and authorizes only the selected build',async t=>{
+ const {f,finalize,inspect}=await restartFixture(t);
+ const markerNames=['maintenance-shutdown.json','maintenance.json','repair-interrupted.json'];
+ const originals=await Promise.all(markerNames.map(n=>readFile(join(f.control,n))));
+ await assert.rejects(finalize({verifyBackup:async()=>false}),/backup could not be verified/);
+ for(let i=0;i<markerNames.length;i++)assert.deepEqual(await readFile(join(f.control,markerNames[i])),originals[i]);
+ const result=await finalize();
+ assert.equal(result.status,'restart-authorized');
+ assert.equal(result.operationalReady,false);
+ for(let i=0;i<markerNames.length;i++){
+  await assert.rejects(lstat(join(f.control,markerNames[i])),{code:'ENOENT'});
+  assert.deepEqual(await readFile(join(f.folder,'restart-archived-'+markerNames[i])),originals[i]);
+ }
+ assert.equal((await inspect()).selectedDigest,f.binding.candidateDigest);
+ assert.deepEqual(await finalize(),result);
+ await writeFile(join(f.project,'dist','index.html'),'changed');
+ await assert.rejects(inspect(),/selection or configuration changed/);
+});
+test('partial marker removal without prior durable authorization cannot reopen billing',async t=>{
+ const {f,finalize,inspect}=await restartFixture(t);
+ await unlink(join(f.control,'maintenance-shutdown.json'));
+ await assert.rejects(finalize(),/Partial closure lacks authorization/);
+ assert.ok(await readFile(join(f.control,'repair-interrupted.json')));
+ assert.equal(await inspect(),null);
+});
+test('interrupted authorized closure resumes only with matching archived markers',async t=>{
+ const {f,finalize,inspect}=await restartFixture(t);
+ const original=await readFile(join(f.control,'repair-interrupted.json'));
+ // Simulate interruption after closure authorization and two preceding
+ // marker removals by restoring only the final original blocker.
+ await finalize();
+ await writeFile(join(f.control,'repair-interrupted.json'),original,{flag:'wx'});
+ await assert.rejects(inspect(),/closure incomplete/);
+ await finalize();
+ assert.equal((await inspect()).selectedDigest,f.binding.candidateDigest);
 });

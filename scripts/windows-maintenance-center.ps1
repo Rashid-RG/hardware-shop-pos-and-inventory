@@ -168,6 +168,23 @@ try {
      $entry=Join-Path $PSScriptRoot 'windows-protected-repair-execution-entry.mjs'
      Assert-ArsAdapterPlainPath $node
      Assert-ArsAdapterPlainPath $entry
+     $closurePath=Join-Path $control 'repair-operational-authorization.json'
+     if (Test-Path -LiteralPath $closurePath) {
+      $authorization=(Read-ArsInterruptionFile $closurePath)|ConvertFrom-Json
+      if ($authorization.schema -ne 1 -or $authorization.kind -cne 'windows-repair-operational-authorization' -or $authorization.repairFolder -cne $marker.repairFolder -or $authorization.project -ine $root -or $authorization.preparationDigest -cnotmatch '^[a-f0-9]{64}$' -or $authorization.activationAllowed -ne $false -or $authorization.operationalReady -ne $false) {throw 'Invalid interrupted restart authorization.'}
+      $status=@(& $node $entry '--status')
+      if ($LASTEXITCODE -ne 0 -or $status.Count -ne 1) {throw 'Repair policy unavailable.'}
+      $policy=$status[0]|ConvertFrom-Json
+      if ($policy.schema -ne 1 -or $policy.kind -cne 'windows-repair-execution-policy' -or $policy.enabled -isnot [bool]) {throw 'Invalid repair policy.'}
+      if ($policy.enabled -and [Windows.Forms.MessageBox]::Show('Resume the previously authorized repair restart? Retained evidence will be checked again.',$title,'YesNo','Question','Button2') -eq 'Yes') {
+       $raw=@(& $node $entry $marker.repairFolder 'finalize-restart' $authorization.preparationDigest)
+       if ($LASTEXITCODE -ne 0 -or $raw.Count -ne 1) {throw 'Interrupted repair restart blocked.'}
+       $closed=$raw[0]|ConvertFrom-Json
+       if ($closed.status -cne 'restart-authorized' -or $closed.digest -cne $authorization.selectedDigest -or $closed.operationalReady -ne $false) {throw 'Invalid resumed restart authorization.'}
+       & (Join-Path $PSScriptRoot 'start-local.ps1') -DesktopLaunch
+      }
+      break
+     }
      $raw=@(& $node $entry $marker.repairFolder 'review-completion')
      if ($LASTEXITCODE -ne 0 -or $raw.Count -ne 1) {throw 'Protected completion review blocked.'}
      $review=$raw[0]|ConvertFrom-Json
