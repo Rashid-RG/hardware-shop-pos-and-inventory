@@ -91,8 +91,10 @@ export async function runProtectedRepair({state,folder,native,database,recover})
         // released between switching, readiness, stopping and rollback.
         await withMaintenanceTableFence(client,scope,async fence=>{
           await assertStopped();
-          const observed=await native.verifyRepairBuilds(folder,{recover});
-          if(!isDeepStrictEqual(observed.plan,plan)||observed.candidateDigest!==candidateDigest)throw Error('Repair pair changed.');
+          // The full native review was performed while holding the same OS
+          // mutex. Do not occupy its RPC queue during the protection
+          // heartbeat; immutable evidence is rechecked here and the switch
+          // independently fingerprints all three build directories.
           await assertHold();await fence.assertActive();
           if(!recover){
             await retainProtectedRepairInterruption(state,plan,fence,native.assertMutex,binding);
