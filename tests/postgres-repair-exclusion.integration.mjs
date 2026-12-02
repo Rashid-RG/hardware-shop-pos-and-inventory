@@ -195,7 +195,6 @@ test('maintenance fence cannot report success after the dedicated writer session
   const owner=new pg.Client({connectionString:expected,connectionTimeoutMillis:5000,query_timeout:10000});
   await assert.rejects(withMaintenanceSession(owner,'hardware_pos_ci',session=>withMaintenanceTableFence(owner,session,async fence=>{
    await fence.assertActive();
-   reachedProtectedStage=true;
    const observer=await connect();
    try{
     const result=await observer.query('SELECT pg_terminate_backend($1::integer) AS terminated',[fence.owner.pid]);
@@ -203,7 +202,9 @@ test('maintenance fence cannot report success after the dedicated writer session
     for(let i=0;i<50&&!fence.signal.aborted;i++)await new Promise(resolve=>setTimeout(resolve,100));
     await assert.rejects(fence.assertActive());
     assert.equal(fence.signal.aborted,true);
+    // Mark success only after all termination and loss assertions pass.
     // Even if a stage returns, the outer fence must reject completion.
+    reachedProtectedStage=true;
     return true;
    }finally{await observer.end();}
   })).then(()=>{completed=true;}));
