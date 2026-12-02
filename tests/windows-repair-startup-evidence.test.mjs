@@ -128,8 +128,8 @@ test('no completion record means no reopening authorization',async t=>{
  assert.equal(await inspectRepairCompletion({loc:f.loc,folder:'repair-preparation-'+f.binding.repairId,project:f.project,scope:f.options.scope,assertStopped:async()=>true,expected:f.binding}),null);
 });
 
-async function restartFixture(t){
- const f=await fixture(t),a=await f.record();
+async function restartFixture(t,preparedFixture){
+ const f=preparedFixture??await fixture(t),a=await f.record();
  const child=spawn(process.execPath,['-e','process.exit(0)'],{stdio:'ignore',windowsHide:true});
  const pid=child.pid;
  assert.ok(pid);
@@ -139,7 +139,7 @@ async function restartFixture(t){
  const options={loc:f.loc,folder:'repair-preparation-'+f.binding.repairId,project:f.project,scope:f.options.scope,assertStopped:async()=>true,expected:a.database};
  const preparation=await prepareRepairRestart(options);
  const finalize=(overrides={})=>finalizeRepairRestart({...options,confirmation:'RESTART VERIFIED REPAIR',preparationDigest:preparation.preparationDigest,verifyBackup:async()=>true,...overrides});
- const inspect=()=>inspectRepairOperationalAuthorization(f.loc,{project:f.project,runtime:f.project,version:a.version,serverPath:join(f.project,'dist','server.cjs'),expected:a.database,assertProtected:async()=>true});
+ const inspect=(runtime=a.runtime)=>inspectRepairOperationalAuthorization(f.loc,{project:f.project,runtime,version:a.version,serverPath:join(f.project,'dist','server.cjs'),expected:a.database,assertProtected:async()=>true});
  return {f,a,options,preparation,finalize,inspect};
 }
 test('repair closure preserves exact archives and authorizes only the selected build',async t=>{
@@ -179,7 +179,7 @@ test('interrupted authorized closure resumes only with matching archived markers
  assert.equal((await inspect()).selectedDigest,f.binding.candidateDigest);
 });
 
-test('registered permanent runtime uses registered storage and never the installer config',async t=>{
+async function registeredFixture(t){
  const f=await fixture(t);
  const runtime=join(f.loc.state,'runtime');
  const registration=join(f.loc.state,'runtime-registration.json');
@@ -216,6 +216,10 @@ test('registered permanent runtime uses registered storage and never the install
  const planDigest=await save(planPath,{...plan,recoveryId,rollbackReceiptDigest,repairEvidenceDigests:{'backup-observation.json':backupObservationDigest},runtimeBinding:runtimePlan});
  await save(stagePath,{...JSON.parse(await readFile(stagePath,'utf8')),planDigest});
  await save(markerPath,{...JSON.parse(await readFile(markerPath,'utf8')),rollbackReceiptDigest});
+ return {f,runtime,registration,r};
+}
+test('registered permanent runtime uses registered storage and never the installer config',async t=>{
+ const {f,runtime,registration,r}=await registeredFixture(t);
  const attempt=await f.record();
  assert.equal(attempt.runtime,runtime);
  assert.equal(attempt.evidence.config,sha('SYNTHETIC=permanent'));
@@ -237,4 +241,23 @@ test('repair runtime must not infer a legacy layout from unfinished migration or
  await rm(pending,{recursive:true});
  await writeFile(join(f.control,'installed-selected-release.json'),'{}');
  assert.throws(()=>inspectWindowsRepairRuntime(f.loc,f.project),/Managed release selection/);
+});
+
+test('permanent restart closure retains registration and authorizes only the registered runtime',async t=>{
+ const {f,runtime,registration,r}=await registeredFixture(t);
+ const {finalize,inspect}=await restartFixture(t,f);
+ const marker=join(f.control,'repair-interrupted.json'),before=await readFile(marker);
+ await writeFile(join(runtime,'.env.local'),'SYNTHETIC=changed');
+ await assert.rejects(finalize(),/mismatch|changed/);
+ assert.deepEqual(await readFile(marker),before);
+ await writeFile(join(runtime,'.env.local'),'SYNTHETIC=permanent');
+ const regBefore=await readFile(registration);
+ await finalize();
+ assert.equal((await inspect()).runtimeBinding.runtime,runtime);
+ await assert.rejects(inspect(f.project),/Unauthorized repaired application runtime/);
+ assert.deepEqual(await readFile(registration),regBefore);
+ await writeFile(join(f.project,'.env.local'),'SYNTHETIC=stale-installer');
+ assert.equal((await inspect()).runtimeBinding.runtime,runtime);
+ await writeFile(registration,JSON.stringify({...r,project:runtime}));
+ await assert.rejects(inspect(),/registration mismatch/);
 });

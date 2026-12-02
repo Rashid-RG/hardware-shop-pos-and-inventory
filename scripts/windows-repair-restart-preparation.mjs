@@ -5,6 +5,7 @@ import {join,isAbsolute,resolve} from 'node:path';
 import {constants} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
+import {inspectWindowsRepairRuntime} from './windows-repair-runtime-binding.mjs';
 import {inspectRepairCompletion} from './windows-repair-completion.mjs';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const hash=x=>createHash('sha256').update(x).digest('hex');
@@ -52,10 +53,12 @@ export async function prepareRepairRestart({loc,folder,project,scope,assertStopp
  }
  const attempt=await snapshot(join(root,'protected-'+record.role+'-'+record.readiness.attemptRevision+'.json'));
  if(attempt.digest!==record.evidence.attempt)throw Error('Repair restart attempt differs.');
- const a=parse(attempt);
- const receipt={schema:1,kind:'windows-repair-restart-preparation',repairFolder:folder,project,version:a.version,selectedDigest:first.selectedDigest,serverDigest:record.readiness.serverDigest,completionFile:names[0],completionDigest:completion.digest,database:record.database,markers:Object.fromEntries(Object.entries(snapshots).map(([n,s])=>[n,s.digest])),configurationDigest:a.evidence.config,databaseBindingDigest:record.evidence.binding,maintenanceRetained:true,activationAllowed:false,startupAllowed:false,businessTrafficAllowed:false};
+ const a=parse(attempt),runtimeBinding=inspectWindowsRepairRuntime(loc,project);
+ if(!same(a.runtime,runtimeBinding.runtime)||(runtimeBinding.mode==='permanent'&&(a.evidence.registration!==runtimeBinding.registrationDigest||a.evidence.installationIdentity!==runtimeBinding.installationIdentityDigest)))throw Error('Repair restart runtime changed.');
+ const receipt={schema:1,kind:'windows-repair-restart-preparation',repairFolder:folder,project,version:a.version,selectedDigest:first.selectedDigest,serverDigest:record.readiness.serverDigest,completionFile:names[0],completionDigest:completion.digest,database:record.database,markers:Object.fromEntries(Object.entries(snapshots).map(([n,s])=>[n,s.digest])),configurationDigest:a.evidence.config,databaseBindingDigest:record.evidence.binding,...(runtimeBinding.mode==='permanent'?{runtimeBinding}:{}),maintenanceRetained:true,activationAllowed:false,startupAllowed:false,businessTrafficAllowed:false};
  const verify=async()=>{
   await check();
+  if(!isDeepStrictEqual(inspectWindowsRepairRuntime(loc,project),runtimeBinding))throw Error('Repair restart runtime changed.');
   if(!isDeepStrictEqual(await review(),first))throw Error('Completed repair review changed.');
   for(const [name,raw] of Object.entries(snapshots))if((await snapshot(join(loc.control,name))).digest!==raw.digest)throw Error('Repair restart marker changed.');
   await check();

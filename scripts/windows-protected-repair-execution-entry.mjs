@@ -27,15 +27,12 @@ try{
  const loc=installedStartupLocations(),toolProject=await realpath(fileURLToPath(new URL('../',import.meta.url)));
  const native=createWindowsNativeHost({loc,toolProject});
  const runtime=inspectWindowsRepairRuntime(loc,toolProject);
- // Permanent storage is independently identified, but the old preparation
- // and backup receipts are legacy-only. Do not mutate those installations.
- if(runtime.mode!=='legacy')throw Error('Permanent runtime requires its dedicated repair preparation and backup workflow.');
  const assertRuntime=async()=>{
   if(await native.assertMutex()!==true||!isDeepStrictEqual(inspectWindowsRepairRuntime(loc,toolProject),runtime))throw Error('Repair runtime mapping changed.');
   assertNativeRepairRuntime(runtime,await native.observeRepairRuntime());
   return true;
  };
- const originalDatabase=await createInstalledDatabaseHost({loc:{...loc,runtime:runtime.runtime},native:{assertMutex:native.assertMutex,observeNativeDatabase:native.observeRepairDatabase},Client:pg.Client,parseEnv:dotenv.parse});
+ const originalDatabase=await createInstalledDatabaseHost({loc:{...loc,runtime:runtime.runtime},native:{assertMutex:native.assertMutex,observeNativeDatabase:runtime.mode==='permanent'?native.observeNativeDatabase:native.observeRepairDatabase},Client:pg.Client,parseEnv:dotenv.parse});
  const database=Object.freeze({...originalDatabase,
   async verifyDatabase(){await assertRuntime();return originalDatabase.verifyDatabase();},
   async assertConfiguration(){

@@ -1,4 +1,4 @@
-// Internal closure for the legacy release-local Windows repair path.
+// Internal closure for verified Windows same-version repairs.
  // No database restoration. A retained repair marker blocks ordinary startup
  // until the exact restart archive and authorization have been published.
 import {open,lstat,realpath,unlink} from 'node:fs/promises';
@@ -8,6 +8,7 @@ import {constants} from 'node:fs';
 import {verifyBackup as verifyBackupSet} from './verify-backup.mjs';
 import {isDeepStrictEqual} from 'node:util';
 import {inspectArchivedRepairCompletion} from './windows-repair-completion.mjs';
+import {inspectWindowsRepairRuntime,assertRepairPlanRuntime} from './windows-repair-runtime-binding.mjs';
 import {buildDigest} from './windows-repair-build-switch.mjs';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const hash=b=>createHash('sha256').update(b).digest('hex');
@@ -34,25 +35,22 @@ async function retain(p,raw){
  if(fd){try{await fd.writeFile(raw);await fd.sync();}finally{await fd.close();}}
  if(!(await read(p)).raw.equals(raw))throw Error('Repair closure authorization differs.');
 }
-async function legacy(loc){
- if(loc?.platform!=='win32'||!isAbsolute(loc.state||'')||!same(loc.control,join(loc.state,'desktop-control')))throw Error('Legacy managed Windows repair required.');
- for(const dir of [loc.state,loc.control])if(!same(await realpath(dir),dir)||!(await lstat(dir)).isDirectory())throw Error('Invalid repair closure directory.');
- for(const name of ['runtime-registration.json','runtime'])if(await exists(join(loc.state,name)))throw Error('Permanent runtime requires its dedicated recovery workflow.');
- for(const name of ['installed-selected-release.json','installed-operational-release.json','installed-update-pending.json'])if(await exists(join(loc.control,name)))throw Error('Managed release selection requires its dedicated recovery workflow.');
-}
 async function inspectPreparation(loc,folder,project,expected){
- await legacy(loc);
+ const runtimeBinding=inspectWindowsRepairRuntime(loc,project);
  if(typeof folder!=='string'||!/^repair-preparation-[a-f0-9]{32}$/.test(folder)||!isAbsolute(project||'')||!same(await realpath(project),project))throw Error('Managed repair restart preparation required.');
  const root=join(loc.state,folder),file=join(root,'repair-restart-preparation.json'),saved=await read(file),p=parse(saved);
  if(p?.schema!==1||p.kind!=='windows-repair-restart-preparation'||p.repairFolder!==folder||!same(p.project,project)||typeof p.version!=='string'||!/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(p.version)||!hex(p.selectedDigest)||!hex(p.serverDigest)||!hex(p.configurationDigest)||!hex(p.databaseBindingDigest)||!hex(p.completionDigest)||typeof p.completionFile!=='string'||!/^repair-completion-[a-f0-9]{64}\.json$/.test(p.completionFile)||p.maintenanceRetained!==true||p.activationAllowed!==false||p.startupAllowed!==false||p.businessTrafficAllowed!==false||!p.markers||Object.keys(p.markers).length!==markers.length||markers.some(n=>!hex(p.markers[n]))||expected?.database!=='hardware_pos_ars'||!['database','databaseOid','systemIdentifier'].every(k=>p.database?.[k]===expected[k]))throw Error('Invalid repair restart preparation.');
- if((await read(join(root,p.completionFile))).digest!==p.completionDigest||(await read(join(loc.control,'database-binding.json'))).digest!==p.databaseBindingDigest||(await read(join(project,'.env.local'))).digest!==p.configurationDigest||parse(await read(join(project,'package.json'))).version!==p.version||(await read(join(project,'dist','server.cjs'),256*1024*1024)).digest!==p.serverDigest||await buildDigest(join(project,'dist'))!==p.selectedDigest)throw Error('Repair restart selection or configuration changed.');
+ if(runtimeBinding.mode==='permanent'?!isDeepStrictEqual(p.runtimeBinding,runtimeBinding):p.runtimeBinding!==undefined)throw Error('Repair restart runtime binding mismatch.');
+ const plan=parse(await read(join(root,'activation-plan.json')));
+ assertRepairPlanRuntime(loc,project,folder,plan);
+ if((await read(join(root,p.completionFile))).digest!==p.completionDigest||(await read(join(loc.control,'database-binding.json'))).digest!==p.databaseBindingDigest||(await read(join(runtimeBinding.runtime,'.env.local'))).digest!==p.configurationDigest||parse(await read(join(project,'package.json'))).version!==p.version||(await read(join(project,'dist','server.cjs'),256*1024*1024)).digest!==p.serverDigest||await buildDigest(join(project,'dist'))!==p.selectedDigest)throw Error('Repair restart selection or configuration changed.');
  for(const n of markers){
   if((await read(join(root,'restart-archived-'+n))).digest!==p.markers[n])throw Error('Repair restart archive changed.');
   const live=join(loc.control,n);
   if(await exists(live)&&(await read(live)).digest!==p.markers[n])throw Error('Live repair marker changed.');
  }
- if((await read(file)).digest!==saved.digest)throw Error('Repair restart preparation changed.');
- return {p,digest:saved.digest,root};
+ if(!isDeepStrictEqual(inspectWindowsRepairRuntime(loc,project),runtimeBinding)||(await read(file)).digest!==saved.digest)throw Error('Repair restart preparation changed.');
+ return {p,digest:saved.digest,root,runtimeBinding};
 }
 export async function finalizeRepairRestart({loc,folder,project,scope,assertStopped,expected,confirmation,preparationDigest,verifyBackup}={}){
  if(confirmation!=='RESTART VERIFIED REPAIR'||!hex(preparationDigest)||!scope?.signal||typeof scope.assertActive!=='function'||typeof assertStopped!=='function'||typeof verifyBackup!=='function')throw Error('Explicit protected repair restart required.');
@@ -76,7 +74,7 @@ export async function finalizeRepairRestart({loc,folder,project,scope,assertStop
  if(await verifyBackup(first.p,scope)!==true)throw Error('Repair restart backup could not be verified.');
  await verify();
  const published=join(loc.control,authorization),retained=join(first.root,'repair-restart-authorization.json');
- const r={schema:1,kind:'windows-repair-operational-authorization',repairFolder:folder,project,version:first.p.version,selectedDigest:first.p.selectedDigest,serverDigest:first.p.serverDigest,preparationDigest:first.digest,database:first.p.database,activationAllowed:false,operationalReady:false};
+ const r={schema:1,kind:'windows-repair-operational-authorization',repairFolder:folder,project,version:first.p.version,selectedDigest:first.p.selectedDigest,serverDigest:first.p.serverDigest,preparationDigest:first.digest,database:first.p.database,...(first.runtimeBinding.mode==='permanent'?{runtimeBinding:first.runtimeBinding}:{}),activationAllowed:false,operationalReady:false};
  const raw=Buffer.from(JSON.stringify(r)+'\n');
  const hadAll=await Promise.all(markers.map(n=>exists(join(loc.control,n))));
  if(hadAll.some(x=>!x)&&(!(await exists(published))||!(await exists(retained))))throw Error('Partial closure lacks authorization.');
@@ -104,8 +102,9 @@ export async function inspectRepairOperationalAuthorization(loc,{project,runtime
  if(!await exists(published))return null;
  if(typeof assertProtected!=='function'||await assertProtected()!==true)throw Error('Repair startup protection unavailable.');
  const saved=await read(published),r=parse(saved);
- if(r?.schema!==1||r.kind!=='windows-repair-operational-authorization'||r.activationAllowed!==false||r.operationalReady!==false||!same(project,r.project)||!same(runtime,project)||version!==r.version||!same(serverPath,join(project,'dist','server.cjs'))||!hex(r.preparationDigest))throw Error('Unauthorized repaired application startup.');
+ if(r?.schema!==1||r.kind!=='windows-repair-operational-authorization'||r.activationAllowed!==false||r.operationalReady!==false||!same(project,r.project)||version!==r.version||!same(serverPath,join(project,'dist','server.cjs'))||!hex(r.preparationDigest))throw Error('Unauthorized repaired application startup.');
  const current=await inspectPreparation(loc,r.repairFolder,project,expected);
+ if(!same(runtime,current.runtimeBinding.runtime)||(current.runtimeBinding.mode==='permanent'?!isDeepStrictEqual(r.runtimeBinding,current.runtimeBinding):r.runtimeBinding!==undefined))throw Error('Unauthorized repaired application runtime.');
  if(current.digest!==r.preparationDigest||current.p.selectedDigest!==r.selectedDigest||current.p.serverDigest!==r.serverDigest||!isDeepStrictEqual(current.p.database,r.database)||!(await read(join(current.root,'repair-restart-authorization.json'))).raw.equals(saved.raw)||(await Promise.all(markers.map(n=>exists(join(loc.control,n))))).some(Boolean)||(await read(published)).digest!==saved.digest||await assertProtected()!==true)throw Error('Repair operational authorization differs or closure incomplete.');
  return Object.freeze(r);
 }
@@ -123,6 +122,10 @@ export async function verifyRepairRestartBackup(loc,p,scope){
  const prior=await read(join(backupRoot,'rollback-compatibility-rehearsal.json'));
  const observation=await read(join(root,'backup-observation.json')),o=parse(observation);
  if(r.previousReceiptDigest?.toLowerCase()!==prior.digest||r.repairEvidenceDigests?.['backup-observation.json']?.toLowerCase()!==observation.digest||o.evidence?.['recovery.json']?.toLowerCase()!==meta.digest||o.evidence?.['rollback-compatibility-rehearsal.json']?.toLowerCase()!==prior.digest||m.protectedReceiptSha256?.toLowerCase()!==receipt.digest||m.archiveSha256?.toLowerCase()!==r.archiveSha256.toLowerCase()||b.archiveSha256?.toLowerCase()!==r.archiveSha256.toLowerCase()||m.archive!==b.archive||typeof m.archive!=='string'||!/^ars-[A-Za-z0-9_-]+\.dump$/.test(m.archive)||b.kind!=='windows-protected-final-backup'||b.backupSetVerified!==true||b.locksObserved!==true||b.activationAllowed!==false||!['database','databaseOid','systemIdentifier'].every(k=>b[k]===p.database[k])||b.configDigest?.toLowerCase()!==p.configurationDigest||b.maintenanceDigest!==p.markers['maintenance.json'].toUpperCase()+':'+p.markers['maintenance-shutdown.json'].toUpperCase())throw Error('Protected repair backup binding differs.');
+ const runtime=inspectWindowsRepairRuntime(loc,p.project);
+ assertRepairPlanRuntime(loc,p.project,p.repairFolder,a);
+ if(runtime.mode==='permanent'&&(!isDeepStrictEqual(p.runtimeBinding,runtime)||!isDeepStrictEqual(b.runtimeBinding,runtime)||!isDeepStrictEqual(m.runtimeBinding,runtime)))throw Error('Protected repair backup runtime differs.');
+ if(runtime.mode==='legacy'&&(p.runtimeBinding!==undefined||b.runtimeBinding!==undefined||m.runtimeBinding!==undefined))throw Error('Registered repair backup cannot fall back to legacy storage.');
  const archive=join(backupRoot,m.archive),before=await lstat(archive);
  if(!before.isFile()||before.nlink!==1||!same(await realpath(archive),archive))throw Error('Invalid retained repair backup.');
  await verifyBackupSet(archive,{signal:scope.signal});
@@ -135,5 +138,6 @@ export async function verifyRepairRestartBackup(loc,p,scope){
  }finally{await fd.close();}
  await check();
  for(const [path,saved] of [[join(root,'activation-plan.json'),plan],[join(root,'rollback-preparation.json'),rollback],[join(root,'backup-observation.json'),observation],[join(backupRoot,'recovery.json'),meta],[join(backupRoot,'protected-final-backup.json'),receipt],[join(backupRoot,'rollback-compatibility-rehearsal.json'),prior]])if((await read(path)).digest!==saved.digest)throw Error('Repair backup evidence changed.');
+ assertRepairPlanRuntime(loc,p.project,p.repairFolder,a);
  await check();return true;
 }
