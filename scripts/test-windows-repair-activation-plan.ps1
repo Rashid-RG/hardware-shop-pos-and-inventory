@@ -37,3 +37,20 @@ try {
  try { $null=Confirm-ArsRepairActivationPlan $temp $fixture } catch {$blocked=$true}
  if (-not $blocked) {throw 'Modified stored plan was accepted.'}
 } finally {Remove-Item -LiteralPath $fixture -Recurse -Force}
+
+. (Join-Path $PSScriptRoot 'windows-stage-repair-build.ps1')
+$fixture=Join-Path ([IO.Path]::GetTempPath()) ('ars-repair-stage-'+[guid]::NewGuid().ToString('N'))
+$pending=Join-Path $fixture 'pending'
+$target=Join-Path $fixture 'candidate'
+try {
+ $null=New-Item -ItemType Directory -Path $pending -Force
+ [IO.File]::WriteAllText((Join-Path $pending 'server.cjs'),'original')
+ $digest=(Get-ArsPreparedFingerprint $pending).digest
+ Publish-ArsRepairCandidate $pending $target $digest
+ Copy-Item -LiteralPath $target -Destination $pending -Recurse
+ Publish-ArsRepairCandidate $pending $target $digest
+ [IO.File]::WriteAllText((Join-Path $target 'server.cjs'),'different')
+ $blocked=$false
+ try {Publish-ArsRepairCandidate $pending $target $digest} catch {$blocked=$true}
+ if (-not $blocked -or [IO.File]::ReadAllText((Join-Path $target 'server.cjs')) -cne 'different') {throw 'Conflicting candidate overwritten or accepted.'}
+} finally {if (Test-Path -LiteralPath $fixture) {Remove-Item -LiteralPath $fixture -Recurse -Force}}

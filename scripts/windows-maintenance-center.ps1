@@ -288,7 +288,11 @@ try {
      if ($LASTEXITCODE -ne 0) {throw 'Protected repair review failed.'}
      $review=($result -join [Environment]::NewLine)|ConvertFrom-Json
      if ($review.schema -ne 1 -or $review.kind -cne 'protected-repair-review' -or $review.repairFolder -cne $folderName -or $review.evidenceMatched -ne $true -or $review.observationOnly -ne $true -or $review.activationAllowed -ne $false) {throw 'Invalid protected repair review result.'}
-     [void][Windows.Forms.MessageBox]::Show('The repair plan and rollback evidence matched while PostgreSQL write protection held. Live repair remains locked.',$title,'OK','Information')
+     if ([Windows.Forms.MessageBox]::Show('The protected repair review passed. Stage the tested application files for this installation?',$title,'YesNo','Question','Button2') -eq 'Yes') {
+      . (Join-Path $PSScriptRoot 'windows-stage-repair-build.ps1')
+      $digest=Stage-ArsRepairBuild $root $folder
+      [void][Windows.Forms.MessageBox]::Show(('Repair build staged and verified. The POS remains stopped.'+[Environment]::NewLine+'Build SHA-256 '+$digest),$title,'OK','Information')
+     }
      continue
     }
     $review=Get-ArsRepairReadiness $root $folder
