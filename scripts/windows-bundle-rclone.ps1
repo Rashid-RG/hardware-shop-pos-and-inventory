@@ -14,9 +14,9 @@ function Add-ArsRclonePayload([string]$Runtime) {
   $archive=[IO.Compression.ZipFile]::OpenRead($zip)
   try {
    foreach ($file in @('rclone.exe','README.txt')) {
-    $matches=@($archive.Entries | Where-Object {$_.FullName -ceq ($name+'/'+$file)})
-    if ($matches.Count -ne 1 -or $matches[0].Length -le 0 -or $matches[0].Length -gt 200MB) {throw 'Unexpected rclone archive member.'}
-    [IO.Compression.ZipFileExtensions]::ExtractToFile($matches[0],(Join-Path $folder $file),$false)
+    $zipEntries=@($archive.Entries | Where-Object {$_.FullName -ceq ($name+'/'+$file)})
+    if ($zipEntries.Count -ne 1 -or $zipEntries[0].Length -le 0 -or $zipEntries[0].Length -gt 200MB) {throw 'Unexpected rclone archive member.'}
+    [IO.Compression.ZipFileExtensions]::ExtractToFile($zipEntries[0],(Join-Path $folder $file),$false)
    }
   } finally {$archive.Dispose()}
   # Preserve the upstream MIT notice as shipped with our distribution.

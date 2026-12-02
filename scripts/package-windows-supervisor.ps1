@@ -112,10 +112,10 @@ try {
   try {$embeddedRecords=$reader.ReadToEnd()|ConvertFrom-Json} finally {$reader.Dispose()}
   foreach ($name in @('rclone.exe','COPYING','README.txt')) {
    $member='installer-runtime/rclone-windows-x64/'+$name
-   $matches=@($check.Entries | Where-Object {$_.FullName -ceq ($prefix+$member)})
+   $zipEntries=@($check.Entries | Where-Object {$_.FullName -ceq ($prefix+$member)})
    $record=$embeddedRecords.PSObject.Properties[$member]
-    if ($matches.Count -ne 1 -or $matches[0].Length -lt 1 -or $matches[0].Length -gt 200MB -or -not $record -or $record.Value.sha256 -cnotmatch '^[a-f0-9]{64}$') {throw 'Embedded backup utility inventory mismatch.'}
-   $stream=$matches[0].Open()
+    if ($zipEntries.Count -ne 1 -or $zipEntries[0].Length -lt 1 -or $zipEntries[0].Length -gt 200MB -or -not $record -or $record.Value.sha256 -cnotmatch '^[a-f0-9]{64}$') {throw 'Embedded backup utility inventory mismatch.'}
+   $stream=$zipEntries[0].Open()
    $sha=[Security.Cryptography.SHA256]::Create()
    try {$actual=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','').ToLowerInvariant()} finally {$sha.Dispose();$stream.Dispose()}
    if ($actual -cne $record.Value.sha256) {throw 'Embedded backup utility checksum mismatch.'}

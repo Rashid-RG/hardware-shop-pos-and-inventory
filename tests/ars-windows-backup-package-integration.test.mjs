@@ -8,6 +8,14 @@ test('both native Windows installers verify backup tool inventory after writing 
  assert.match(s,/\$check=\[IO.Compression.ZipFile\]::OpenRead\(\$output\)/);
  assert.match(s,/Embedded backup utility inventory mismatch/);
  assert.match(s,/Embedded backup utility checksum mismatch/);
+ // PowerShell's case-insensitive automatic $Matches is overwritten by regex
+ // operators; ZIP inventory must use a separate variable.
+ assert.doesNotMatch(s,/\$matches\s*=\s*@\(/i);
+ assert.match(s,/\$zipEntries=@\(\$check\.Entries/);
+ assert.match(s,/\$stream=\$zipEntries\[0\]\.Open\(\)/);
+ const publisher=read('windows-bundle-rclone.ps1');
+ assert.doesNotMatch(publisher,/\$matches\s*=\s*@\(/i);
+ assert.match(publisher,/ExtractToFile\(\$zipEntries\[0\]/);
  const runtime=read('windows-rclone-runtime.ps1');
  assert.match(runtime,/@\('rclone.exe','COPYING','README.txt'\)/);
  assert.match(runtime,/ReparsePoint/);
