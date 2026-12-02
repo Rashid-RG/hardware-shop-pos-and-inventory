@@ -14,6 +14,7 @@ import {resolveBackupRcloneArgs,recoveryOnlyConnection,assertCloudUploadAllowed}
 import {freshDriveSetupStatus,configureFreshDrive,managedReconnectStatus,reconnectManagedDrive} from './scripts/drive-setup.mjs';
 import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified,verifiedDownloadedRecovery,listDownloadedRecoveryCopies} from './scripts/cloud-recovery-download.mjs';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
+import {operationalBackgroundAllowed,runOperationalStages} from './scripts/operational-background-guard.mjs';
 import { confirmIdleWriterHeartbeat } from './scripts/writer-heartbeat-recheck.mjs';
 import { inspectWriterLoss } from './scripts/writer-loss-inspection.mjs';
 import { drainIncidentSession, INCIDENT_DRAIN_EXIT } from './scripts/writer-loss-drain.mjs';
@@ -8829,7 +8830,10 @@ async function startServer() {
     console.log(`Server fully functional on http://${listenHost}:${actualPort}`);
   });
 
-  if (!nativeCoordinator && IS_PRODUCTION && listenHost === '127.0.0.1') {
+  const backgroundAllowed=()=>operationalBackgroundAllowed({recoveryBusinessAllowed,nativeCoordinator,shutdownRequested,databaseWriteHealthy,writerHeartbeatRetrying});
+  const startOperationalDesktopServices=()=>{
+   if (!backgroundAllowed() || desktopUpdateMonitor || desktopUpdateDownload) return;
+   if (!nativeCoordinator && IS_PRODUCTION && listenHost === '127.0.0.1') {
     const platform = process.platform === 'win32' ? 'windows' : 'linux-mint';
     const state = platform === 'windows'
       ? (process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'RS Nextward', 'ARS Distributor'))
@@ -8837,12 +8841,19 @@ async function startServer() {
     if (state && path.isAbsolute(state) && ['win32', 'linux'].includes(process.platform)) {
       desktopUpdateDownload=createDesktopDownload({state,project:process.cwd(),platform,currentVersion:buildPackage.version});
       desktopUpdateMonitor = startDesktopUpdateMonitor(signal =>
-        checkDesktopFeed(state, process.cwd(), platform, buildPackage.version, signal));
+        backgroundAllowed()?checkDesktopFeed(state, process.cwd(), platform, buildPackage.version, signal):Promise.resolve({state:'unavailable'}));
     }
-  }
+   }
+  };
+  startOperationalDesktopServices();
 
   let reportWork:Promise<void>|null=null;
-  const reportTick=()=>{if(nativeCoordinator||!recoveryBusinessAllowed()||shutdownRequested||!databaseWriteHealthy||writerHeartbeatRetrying||reportWork)return;writerActivityEpoch++;backgroundMutationActive=true;reportWork=runOutstandingSchedules(pool).then(()=>dailyInstalledLocalBackup()).then(()=>dailyInstalledCloudBackup()).then(()=>runWhatsAppReminders(pool,()=>!shutdownRequested&&databaseWriteHealthy)).catch(e=>console.error('Outstanding schedule failed',e)).finally(()=>{reportWork=null;backgroundMutationActive=false;});};
+  const reportTick=()=>{
+    if(nativeCoordinator||!recoveryBusinessAllowed()||!backgroundAllowed()||reportWork)return;
+    startOperationalDesktopServices();
+    writerActivityEpoch++;backgroundMutationActive=true;
+    reportWork=runOperationalStages(backgroundAllowed,[()=>runOutstandingSchedules(pool),()=>dailyInstalledLocalBackup(),()=>dailyInstalledCloudBackup(),()=>runWhatsAppReminders(pool,backgroundAllowed)]).then(()=>undefined).catch(e=>console.error('Outstanding schedule failed',e)).finally(()=>{reportWork=null;backgroundMutationActive=false;});
+  };
   const outstandingReportTimer=setInterval(reportTick,60000);
   outstandingReportTimer.unref();
   reportTick();

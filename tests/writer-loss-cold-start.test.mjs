@@ -312,3 +312,12 @@ test('native acknowledgement independently compares complete transaction receipt
  assert.match(bridge,/async function observeNativeRecoveryReceipts/);
  assert.match(bridge,/database.verifyDatabase\(\)/);
 });
+
+test('recovery background services require business release and recheck each stage',()=>{
+ const s=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const b=s.slice(s.indexOf('  const backgroundAllowed=()=>'),s.indexOf('  const outstandingReportTimer='));
+ assert.match(b,/if \(!backgroundAllowed\(\) \|\| desktopUpdateMonitor \|\| desktopUpdateDownload\) return/);
+ assert.match(b,/backgroundAllowed\(\)\?checkDesktopFeed/);
+ assert.match(b,/runOperationalStages\(backgroundAllowed,/);
+ assert.match(b,/runWhatsAppReminders\(pool,backgroundAllowed\)/);
+});
