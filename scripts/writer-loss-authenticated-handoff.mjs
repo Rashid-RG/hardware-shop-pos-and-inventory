@@ -10,6 +10,7 @@ import dotenv from 'dotenv';
 import pg from 'pg';
 import {localConnectionConfig} from './writer-loss-offline-diagnostics.mjs';
 import {revalidateAuthenticatedReview} from './writer-loss-authenticated-review.mjs';
+import {verifyBoundSupportReview,retainSupportApproval} from './writer-loss-support-review.mjs';
 import {inspectRecoveryReconciliation} from './writer-loss-reconciliation-summary.mjs';
 import {inspectReconciliationEvidence} from './writer-loss-reconciliation-evidence.mjs';
 import {withMaintenanceSession} from './database-maintenance-session.mjs';
@@ -24,8 +25,8 @@ import {validateInstalledDatabaseBinding} from './installed-database-host.mjs';
 const blocked={startupAllowed:false,recoveryAllowed:false,accountingVerified:false,continuousExclusionVerified:false,independenceVerified:false};
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const keys=['business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory'];
-export function matchesProtectedObservation(review,evidence,current){
- return review?.state==='credential-bound-review-matched'&&hex(review.reviewDigest)&&review.recoveryAllowed===false&&evidence?.state==='evidence-matched'&&hex(evidence.evidenceDigest)&&evidence.allSectionsAvailable===true&&current?.consistentAcrossSections===true&&current.allSectionsAvailable===true&&current.recoveryAllowed===false&&keys.every(k=>['selected-checks-match','estimate-review'].includes(evidence.sections?.[k])&&current.sections?.[k]===evidence.sections[k]);
+export function matchesProtectedObservation(review,evidence,current,{support=false}={}){
+ return review?.state===(support?'support-review-matched':'credential-bound-review-matched')&&hex(review.reviewDigest)&&review.recoveryAllowed===false&&evidence?.state==='evidence-matched'&&hex(evidence.evidenceDigest)&&evidence.allSectionsAvailable===true&&current?.consistentAcrossSections===true&&current.allSectionsAvailable===true&&current.recoveryAllowed===false&&keys.every(k=>['selected-checks-match','estimate-review'].includes(evidence.sections?.[k])&&current.sections?.[k]===evidence.sections[k]);
 }
 async function readConfig(root){
  const path=join(root,'.env.local'),s=await lstat(path),actual=await realpath(path);
@@ -51,7 +52,7 @@ async function evidenceFile(path,limit=65536){
   return {raw,digest:createHash('sha256').update(raw).digest('hex'),record:JSON.parse(raw.toString('utf8').replace(/^\uFEFF/,''))};
  }finally{await f.close();}
 }
-async function backupInventory(root,backup){
+export async function backupInventory(root,backup){
  const stem=backup.archive.slice(0,-5);
  const names=[backup.archive,backup.archive+'.sha256',stem+'-uploads.zip',stem+'-uploads.zip.sha256',...(backup.archive.includes('-v2-')?[stem+'.manifest.json',stem+'.manifest.json.sha256']:[])];
  const result={};
@@ -74,8 +75,8 @@ export function sameBackupInventory(before,after){
  return !!before&&!!after&&Object.keys(before).length>0&&Object.keys(before).length===Object.keys(after).length&&Object.keys(before).every(k=>hex(before[k])&&before[k]===after[k]);
 }
 export async function observeAuthenticatedHandoff(runtimeRoot,expected,operator,reviewer,confirmation,native){
- const closing=confirmation==='CLOSE VERIFIED WRITER INCIDENT';
- if(!closing&&confirmation!=='OBSERVE PROTECTED RECOVERY')throw Error('Explicit confirmation required.');
+ const closing=confirmation==='CLOSE VERIFIED WRITER INCIDENT',support=confirmation==='OBSERVE SUPPORT RECOVERY';
+ if(!closing&&!support&&confirmation!=='OBSERVE PROTECTED RECOVERY')throw Error('Explicit confirmation required.');
  if(closing&&!writerLossClosureEnabled)throw Error(writerLossClosureBlocker);
  try{
   if(typeof runtimeRoot!=='string'||!isAbsolute(runtimeRoot)||expected?.database!=='hardware_pos_ars'||! /^[0-9]{1,20}$/.test(expected?.systemIdentifier??'')||! /^[0-9]{1,10}$/.test(expected?.databaseOid??''))throw Error('Trusted installed identity required.');
@@ -106,9 +107,10 @@ export async function observeAuthenticatedHandoff(runtimeRoot,expected,operator,
   const backup=await verifyIncidentBackup(root);
   if(backup.state!=='archive-integrity-matched'||backup.incidentDigest!==incident.incidentDigest||!backup.uploadsIncluded)throw Error('Full incident backup required.');
   const inventory=await backupInventory(root,backup);
-  const review=await revalidateAuthenticatedReview(root,expected,operator,reviewer);
   const evidence=await inspectReconciliationEvidence(root);
-  if(review.state!=='credential-bound-review-matched'||evidence.state!=='evidence-matched')throw Error('Retained approval required.');
+  const reviewNow=()=>support?verifyBoundSupportReview(root,{incident,evidence,backup,inventory,release,expected},operator,reviewer):revalidateAuthenticatedReview(root,expected,operator,reviewer);
+  const review=await reviewNow();
+  if(review.state!==(support?'support-review-matched':'credential-bound-review-matched')||evidence.state!=='evidence-matched')throw Error('Retained approval required.');
   // Restore the exact reviewed archive into a disposable database before
   // holding the live fence. No authority is inferred from that report alone.
   const restored=await restoreForFullComparison(root,backup);
@@ -135,9 +137,9 @@ export async function observeAuthenticatedHandoff(runtimeRoot,expected,operator,
     let current;
     try{await observer.connect();current=await inspectRecoveryReconciliation(observer,expected);}
     finally{await observer.end();}
-    const finalReview=await revalidateAuthenticatedReview(root,expected,operator,reviewer);
+    const finalReview=await reviewNow();
     const finalEvidence=await inspectReconciliationEvidence(root);
-    if(finalReview.reviewDigest!==review.reviewDigest||finalEvidence.evidenceDigest!==evidence.evidenceDigest||!matchesProtectedObservation(finalReview,finalEvidence,current))throw Error('Independent review or reconciliation changed.');
+    if(finalReview.reviewDigest!==review.reviewDigest||finalEvidence.evidenceDigest!==evidence.evidenceDigest||!matchesProtectedObservation(finalReview,finalEvidence,current,{support}))throw Error('Independent review or reconciliation changed.');
     await verify();await fence.assertActive();
     assertFingerprintMatch(tables,await fingerprintPublicTables(client));
     await client.query('SELECT pg_stat_clear_snapshot()');
@@ -145,8 +147,8 @@ export async function observeAuthenticatedHandoff(runtimeRoot,expected,operator,
     if(activity.rows.length!==1||activity.rows[0].others!==0||activity.rows[0].prepared!==0||activity.rows[0].visible!==true)throw Error('Database activity requires review.');
     if(!matchingReleaseReview(release,await reviewRelease(),project,version))throw Error('Installed release changed.');
     await verify();await fence.assertActive();
-    const closureBinding=makeClosureBinding({incident,review,evidence,backup,inventory,release,expected});
-    const result={schema:1,closureBinding,release:{version:release.version,digest:release.digest,serverDigest:release.serverDigest,provenance:release.provenance},state:'protected-review-observed',incidentDigest:incident.incidentDigest,reviewDigest:review.reviewDigest,evidenceDigest:evidence.evidenceDigest,backup:backup.archive,backupInventory:inventory,tableCount:comparison.tableCount,tableSetDigest:createHash('sha256').update(JSON.stringify(Object.entries(tables).sort(([a],[b])=>a<b?-1:a>b?1:0))).digest('hex'),fullPublicTablesMatched:true,ownershipObservedBeforeAndAfter:true,otherSessionsObserved:0,preparedTransactionsObserved:0,sectionStatusesMatched:true,locksReleasedOnExit:true,recordedAt:new Date().toISOString(),...blocked};
+    const closureBinding=support?null:makeClosureBinding({incident,review,evidence,backup,inventory,release,expected});
+    const result={schema:1,closureBinding,release:{version:release.version,digest:release.digest,serverDigest:release.serverDigest,provenance:release.provenance},state:support?'protected-support-review-observed':'protected-review-observed',incidentDigest:incident.incidentDigest,reviewDigest:review.reviewDigest,evidenceDigest:evidence.evidenceDigest,backup:backup.archive,backupInventory:inventory,tableCount:comparison.tableCount,tableSetDigest:createHash('sha256').update(JSON.stringify(Object.entries(tables).sort(([a],[b])=>a<b?-1:a>b?1:0))).digest('hex'),fullPublicTablesMatched:true,ownershipObservedBeforeAndAfter:true,otherSessionsObserved:0,preparedTransactionsObserved:0,sectionStatusesMatched:true,locksReleasedOnExit:true,recordedAt:new Date().toISOString(),...blocked};
     const folder=join(root,'writer-loss-evidence',incident.incidentDigest);
     if(!(await lstat(folder)).isDirectory()||!samePath(await realpath(folder),folder))throw Error('Invalid recovery evidence directory.');
     const target=join(folder,'protected-review-'+randomUUID()+'.json');
@@ -154,6 +156,14 @@ export async function observeAuthenticatedHandoff(runtimeRoot,expected,operator,
     try{await fd.writeFile(JSON.stringify(result)+'\n');await fd.sync();}finally{await fd.close();}
     if(process.platform!=='win32'){const d=await open(folder,'r');try{await d.sync();}finally{await d.close();}}
     await checkNative();await fence.assertActive();
+    if(support){
+     const fresh=await reviewNow();
+     if(fresh.reviewDigest!==review.reviewDigest||(await inspectReconciliationEvidence(root)).evidenceDigest!==evidence.evidenceDigest)throw Error('Support review changed.');
+     await verify();await fence.assertActive();
+     await retainSupportApproval(root,incident,reviewer,fresh);
+     await checkNative();await fence.assertActive();
+     return {...result,supportApprovalRetained:true,observationRetained:true,nativeMutexObserved:true,releaseVerified:true,closureBindingPrepared:false};
+    }
     if(closing){
      // Recheck all mutable inputs before archiving. The closure helper owns
      // the exact root-record inventory once this callback returns.

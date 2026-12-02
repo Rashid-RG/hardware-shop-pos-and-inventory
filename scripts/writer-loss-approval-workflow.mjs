@@ -10,10 +10,12 @@ import {pathToFileURL} from 'node:url';
 import {inspectReconciliationEvidence} from './writer-loss-reconciliation-evidence.mjs';
 import {inspectReviewDecision,recordReviewDecision} from './writer-loss-review-decision.mjs';
 import {verifyRecoveryCredentials,recordAuthenticatedReview,revalidateAuthenticatedReview,verifySupportOperator} from './writer-loss-authenticated-review.mjs';
-import {observeAuthenticatedHandoff} from './writer-loss-authenticated-handoff.mjs';
+import {observeAuthenticatedHandoff,backupInventory} from './writer-loss-authenticated-handoff.mjs';
+import {matchingReleaseReview} from './writer-loss-closure-binding.mjs';
+import {readSupportApprovalFile} from './writer-loss-support-review.mjs';
 import {writerLossClosureEnabled,writerLossClosureBlocker} from './writer-loss-closure-policy.mjs';
 import {recordWriterLossRestartResult} from './writer-loss-closure.mjs';
-import {makeSupportRequest} from './writer-loss-support-approval.mjs';
+import {makeSupportRequest,supportBackupInventoryDigest} from './writer-loss-support-approval.mjs';
 import {inspectWriterLoss} from './writer-loss-inspection.mjs';
 import {verifyIncidentBackup} from './writer-loss-backup.mjs';
 import {open} from 'node:fs/promises';
@@ -92,7 +94,11 @@ export async function prepareSupportRequest(root,expected,input,confirmation){
   const auth=await verifySupportOperator(root,expected,input.operator);
   const after=await check();
   if(after.archiveSha256!==backup.archiveSha256||after.archive!==backup.archive)throw Error('Backup changed.');
-  const request=makeSupportRequest({incidentDigest:incident.incidentDigest,evidenceDigest:input.evidenceDigest,archiveSha256:backup.archiveSha256,database:expected,operator:auth.operator});
+  const version=JSON.parse(await readSupportApprovalFile(join(toolProject,'package.json'),65536)).version;
+  const release=await native.reviewNativeRelease(toolProject,version,'previous');
+  if(await native.assertNativeService()!==true||!matchingReleaseReview(release,release,toolProject,version))throw Error('Verified release required.');
+  const inventory=await backupInventory(root,backup);
+  const request=makeSupportRequest({incidentDigest:incident.incidentDigest,evidenceDigest:input.evidenceDigest,archiveSha256:backup.archiveSha256,backupInventoryDigest:supportBackupInventoryDigest(inventory),releaseDigest:release.digest,database:expected,operator:auth.operator});
   const folder=join(root,'writer-loss-evidence',incident.incidentDigest);
   const actual=await realpath(folder);
   if(!(await lstat(folder)).isDirectory()||(loc.platform==='win32'?actual.toLowerCase()!==folder.toLowerCase():actual!==folder))throw Error('Invalid evidence directory.');
@@ -100,8 +106,24 @@ export async function prepareSupportRequest(root,expected,input,confirmation){
   const fd=await open(file,'wx',0o600);
   try{await fd.writeFile(JSON.stringify(request)+'\n');await fd.sync();}finally{await fd.close();}
   if(loc.platform!=='win32'){const d=await open(folder,'r');try{await d.sync();}finally{await d.close();}}
-  await check();
+  const final=await check();
+  if(final.archiveSha256!==backup.archiveSha256||supportBackupInventoryDigest(await backupInventory(root,final))!==request.backupInventoryDigest||!matchingReleaseReview(release,await native.reviewNativeRelease(toolProject,version,'previous'),toolProject,version))throw Error('Support request evidence changed.');
   return {state:'support-request-retained',requestFile:file,requestId:request.requestId,...blocked};
+ });
+}
+export async function importSupportApproval(root,expected,input,confirmation){
+ if(confirmation!=='IMPORT SUPPORT RECOVERY APPROVAL'||!isAbsolute(root)||typeof input?.operator?.email!=='string'||typeof input?.operator?.password!=='string'||typeof input?.approvalPath!=='string'||!isAbsolute(input.approvalPath)||!/^[a-f0-9]{64}$/.test(input.evidenceDigest??''))throw Error('Explicit support approval import required.');
+ root=resolve(root);
+ const loc=installedStartupLocations(),toolProject=await realpath(fileURLToPath(new URL('../',import.meta.url)));
+ if((loc.platform==='win32'?root.toLowerCase()!==loc.runtime.toLowerCase():root!==loc.runtime))throw Error('Installed runtime required.');
+ const native=loc.platform==='win32'?createWindowsNativeHost({loc,toolProject}):createMintNativeHost({loc,toolProject,fds:(process.env.ARS_MINT_LOCK_FDS??'').split(',').map(Number)});
+ return native.withMutex(async()=>{
+  const current=await inspectApproval(root,expected);
+  if(current.evidenceDigest!==input.evidenceDigest)throw Error('Review changed.');
+  const approval=JSON.parse(await readSupportApprovalFile(resolve(input.approvalPath),8192));
+  const observation=await observeAuthenticatedHandoff(root,expected,input.operator,approval,'OBSERVE SUPPORT RECOVERY',native);
+  if(observation.state!=='protected-support-review-observed'||observation.supportApprovalRetained!==true||observation.fullPublicTablesMatched!==true||observation.nativeMutexObserved!==true||observation.releaseVerified!==true||observation.evidenceDigest!==input.evidenceDigest||observation.startupAllowed!==false||observation.recoveryAllowed!==false)throw Error('Protected support review unavailable.');
+  return {state:observation.state,tableCount:observation.tableCount,supportApprovalRetained:true,liveRecoveryEnabled:false,...blocked};
  });
 }
 async function readInput(){
@@ -116,6 +138,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
   if(process.argv.length!==7)throw Error('Expected review arguments.');
   const [root,database,systemIdentifier,databaseOid,action]=process.argv.slice(2),expected={database,systemIdentifier,databaseOid};
   if(action==='INSPECT REVIEW APPROVAL')console.log(JSON.stringify(await inspectApproval(root,expected)));
+  else if(action==='IMPORT SUPPORT RECOVERY APPROVAL')console.log(JSON.stringify(await importSupportApproval(root,expected,await readInput(),action)));
   else if(action==='EXPORT SUPPORT RECOVERY REQUEST')console.log(JSON.stringify(await prepareSupportRequest(root,expected,await readInput(),action)));
   else if(['VERIFY ADMIN REVIEW','CLOSE VERIFIED WRITER INCIDENT'].includes(action))console.log(JSON.stringify(await verifyAdminReview(root,expected,await readInput(),action)));
   else throw Error('Invalid action.');

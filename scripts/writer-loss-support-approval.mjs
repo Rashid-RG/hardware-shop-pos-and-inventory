@@ -7,13 +7,13 @@ const hash=v=>createHash('sha256').update(v).digest('hex');
 const blocked={startupAllowed:false,recoveryAllowed:false,accountingVerified:false};
 const uuid=v=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(v);
 const dbOk=d=>d?.database==='hardware_pos_ars'&&typeof d.systemIdentifier==='string'&&/^\d{1,20}$/.test(d.systemIdentifier)&&typeof d.databaseOid==='string'&&/^\d{1,10}$/.test(d.databaseOid);
-export function makeSupportRequest({incidentDigest,evidenceDigest,archiveSha256,database,operator}){
- if(![incidentDigest,evidenceDigest,archiveSha256].every(hex)||!dbOk(database)||typeof operator?.id!=='string'||!operator.id||operator.id.length>254||!hex(operator.revisionDigest))throw Error('Verified support request inputs required.');
- return Object.freeze({schema:1,kind:'rs-nextward-recovery-request',requestId:randomUUID(),incidentDigest,evidenceDigest,archiveSha256,database:Object.freeze({database:database.database,systemIdentifier:database.systemIdentifier,databaseOid:database.databaseOid}),operatorIdDigest:hash(operator.id),createdAt:new Date().toISOString(),...blocked});
+export function makeSupportRequest({incidentDigest,evidenceDigest,archiveSha256,backupInventoryDigest,releaseDigest,database,operator}){
+ if(![incidentDigest,evidenceDigest,archiveSha256,backupInventoryDigest,releaseDigest].every(hex)||!dbOk(database)||typeof operator?.id!=='string'||!operator.id||operator.id.length>254||!hex(operator.revisionDigest))throw Error('Verified support request inputs required.');
+ return Object.freeze({schema:2,kind:'rs-nextward-recovery-request',requestId:randomUUID(),incidentDigest,evidenceDigest,archiveSha256,backupInventoryDigest,releaseDigest,database:Object.freeze({database:database.database,systemIdentifier:database.systemIdentifier,databaseOid:database.databaseOid}),operatorIdDigest:hash(operator.id),operatorRevisionDigest:hash(operator.revisionDigest),createdAt:new Date().toISOString(),...blocked});
 }
 function canonicalRequest(r){
- if(r?.schema!==1||r.kind!=='rs-nextward-recovery-request'||!uuid(r.requestId)||![r.incidentDigest,r.evidenceDigest,r.archiveSha256,r.operatorIdDigest].every(hex)||!dbOk(r.database)||typeof r.createdAt!=='string'||!Number.isFinite(Date.parse(r.createdAt))||Object.keys(blocked).some(k=>r[k]!==false))throw Error('Invalid support request.');
- return JSON.stringify([r.schema,r.kind,r.requestId,r.incidentDigest,r.evidenceDigest,r.archiveSha256,r.database.database,r.database.systemIdentifier,r.database.databaseOid,r.operatorIdDigest,r.createdAt]);
+ if(r?.schema!==2||r.kind!=='rs-nextward-recovery-request'||!uuid(r.requestId)||![r.incidentDigest,r.evidenceDigest,r.archiveSha256,r.backupInventoryDigest,r.releaseDigest,r.operatorIdDigest,r.operatorRevisionDigest].every(hex)||!dbOk(r.database)||typeof r.createdAt!=='string'||!Number.isFinite(Date.parse(r.createdAt))||Object.keys(blocked).some(k=>r[k]!==false))throw Error('Invalid support request.');
+ return JSON.stringify([r.schema,r.kind,r.requestId,r.incidentDigest,r.evidenceDigest,r.archiveSha256,r.backupInventoryDigest,r.releaseDigest,r.database.database,r.database.systemIdentifier,r.database.databaseOid,r.operatorIdDigest,r.operatorRevisionDigest,r.createdAt]);
 }
 export function supportRequestDigest(r){return hash(canonicalRequest(r));}
 export function supportApprovalPayload(a){
@@ -38,4 +38,16 @@ export function verifySupportApproval(request,approval,publicKey,pinnedFingerpri
 export function verifyConfiguredSupportApproval(request,approval){
  if(!supportRecoveryPublicKey||!hex(supportRecoveryKeyFingerprint))return {state:'support-trust-not-provisioned',...blocked};
  return verifySupportApproval(request,approval,supportRecoveryPublicKey,supportRecoveryKeyFingerprint);
+}
+
+export function supportBackupInventoryDigest(inventory){
+ const entries=Object.entries(inventory??{}).sort(([a],[b])=>a<b?-1:a>b?1:0);
+ if(![4,6].includes(entries.length)||entries.some(([n,d])=>!/^ars-[A-Za-z0-9_.-]+$/.test(n)||!hex(d)))throw Error('Complete backup inventory required.');
+ return hash(JSON.stringify(entries));
+}
+export function supportRequestMatchesCurrent(request,{incident,evidence,backup,inventory,release,expected,operator}){
+ try{
+  canonicalRequest(request);
+  return incident?.state==='reconciliation-required'&&request.incidentDigest===incident.incidentDigest&&evidence?.state==='evidence-matched'&&request.evidenceDigest===evidence.evidenceDigest&&backup?.state==='archive-integrity-matched'&&backup.uploadsIncluded===true&&backup.incidentDigest===incident.incidentDigest&&request.archiveSha256===backup.archiveSha256&&request.backupInventoryDigest===supportBackupInventoryDigest(inventory)&&request.releaseDigest===release?.digest&&dbOk(expected)&&['database','systemIdentifier','databaseOid'].every(k=>request.database[k]===expected[k])&&typeof operator?.id==='string'&&hex(operator.revisionDigest)&&request.operatorIdDigest===hash(operator.id)&&request.operatorRevisionDigest===hash(operator.revisionDigest);
+ }catch{return false;}
 }

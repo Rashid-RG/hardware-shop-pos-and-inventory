@@ -90,9 +90,27 @@ def verify_admin_review(project,runtime,saved):
         password=subprocess.run(["zenity","--password","--title="+TITLE],capture_output=True,text=True,check=False)
         if password.returncode!=0 or not password.stdout.rstrip("\n"):
             return
-        payload=base64.b64encode(json.dumps({"operator":{"email":email.stdout.strip(),"password":password.stdout.rstrip("\n")},"evidenceDigest":state["evidenceDigest"]}).encode("utf-8")).decode("ascii")
-        result=subprocess.run(["/usr/bin/python3","-E","-s","-B",str(project/"scripts/mint/incident-admin-review.py"),str(runtime),saved["database"],saved["systemIdentifier"],saved["databaseOid"],"EXPORT SUPPORT RECOVERY REQUEST"],input=payload+"\n",cwd=project,capture_output=True,text=True,timeout=900)
+        method=subprocess.run(["zenity","--list","--title="+TITLE,"--text=Support recovery action","--column=Action","Create support request","Import signed approval"],capture_output=True,text=True,check=False)
+        if method.returncode!=0:
+            return
+        data={"operator":{"email":email.stdout.strip(),"password":password.stdout.rstrip("\n")},"evidenceDigest":state["evidenceDigest"]}
+        action="EXPORT SUPPORT RECOVERY REQUEST"
+        if method.stdout.strip()=="Import signed approval":
+            chosen=subprocess.run(["zenity","--file-selection","--title="+TITLE,"--file-filter=JSON approval | *.json"],capture_output=True,text=True,check=False)
+            if chosen.returncode!=0:
+                return
+            data["approvalPath"]=chosen.stdout.rstrip("\n")
+            action="IMPORT SUPPORT RECOVERY APPROVAL"
+        elif method.stdout.strip()!="Create support request":
+            return
+        payload=base64.b64encode(json.dumps(data).encode("utf-8")).decode("ascii")
+        result=subprocess.run(["/usr/bin/python3","-E","-s","-B",str(project/"scripts/mint/incident-admin-review.py"),str(runtime),saved["database"],saved["systemIdentifier"],saved["databaseOid"],action],input=payload+"\n",cwd=project,capture_output=True,text=True,timeout=900)
         report=json.loads(result.stdout)
+        if action=="IMPORT SUPPORT RECOVERY APPROVAL":
+            if result.returncode!=0 or report.get("state")!="protected-support-review-observed" or report.get("supportApprovalRetained") is not True or report.get("startupAllowed") is not False or report.get("recoveryAllowed") is not False:
+                raise ValueError("Support approval unavailable.")
+            notice("Signed support review verified. Public tables matched: "+str(report["tableCount"])+". Restart remains blocked.")
+            return
         if result.returncode!=0 or report.get("state")!="support-request-retained" or report.get("startupAllowed") is not False or report.get("recoveryAllowed") is not False:
             raise ValueError("Support request unavailable.")
         notice("Support request saved. Send only this JSON file to RS Nextward support:\n"+report["requestFile"]+"\nNo passwords or business records included. Restart remains blocked.")

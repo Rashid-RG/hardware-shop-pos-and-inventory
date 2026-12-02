@@ -206,10 +206,27 @@ $approval.Add_Click({
    $credentials=Read-ArsReviewCredentials -SupportRequest
    if ($null -eq $credentials) {return}
    $credentials.evidenceDigest=$state.evidenceDigest
+   $import=[Windows.Forms.MessageBox]::Show('Do you already have a signed RS Nextward recovery approval file? Choose Yes to import it, No to create a new request, or Cancel.','Support recovery','YesNoCancel','Question')
+   if ($import -eq 'Cancel') {return}
+   $action='EXPORT SUPPORT RECOVERY REQUEST'
+   if ($import -eq 'Yes') {
+    $picker=New-Object Windows.Forms.OpenFileDialog
+    try {
+     $picker.Title='Select signed recovery approval';$picker.Filter='JSON approval (*.json)|*.json';$picker.CheckFileExists=$true
+     if ($picker.ShowDialog($form) -ne [Windows.Forms.DialogResult]::OK) {return}
+     $credentials.approvalPath=$picker.FileName
+    } finally {$picker.Dispose()}
+    $action='IMPORT SUPPORT RECOVERY APPROVAL'
+   }
    $payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($credentials|ConvertTo-Json -Depth 4 -Compress)))
-   $raw=@($payload | & $node $entry $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 'EXPORT SUPPORT RECOVERY REQUEST' 2>$null)
+   $raw=@($payload | & $node $entry $context.root $saved.database $saved.systemIdentifier $saved.databaseOid $action 2>$null)
    if ($LASTEXITCODE -ne 0) {throw 'Support request unavailable.'}
    $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+   if ($action -ceq 'IMPORT SUPPORT RECOVERY APPROVAL') {
+    if ($result.state -cne 'protected-support-review-observed' -or $result.supportApprovalRetained -ne $true -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Support approval not verified.'}
+    $status.Text="Signed support review verified. Public tables matched: $($result.tableCount). Restart remains blocked."
+    return
+   }
    if ($result.state -cne 'support-request-retained' -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Unexpected support request.'}
    $status.Text="Support request saved. Send only this JSON file to RS Nextward support: "+[Environment]::NewLine+$result.requestFile+[Environment]::NewLine+'No password or business records are included. Restart remains blocked.'
    return
