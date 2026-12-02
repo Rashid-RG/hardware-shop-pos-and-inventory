@@ -47,7 +47,7 @@ async function fixture(t,{failCandidate=false,loseGate=false,uncertainExit=false
    exited=true;trace.push('failed-stopped');return true;
   }
  };
- const run=()=>executeRepairHandoffTransition({binding,recover,scope,native,assertStopped:async()=>active===null,
+ const run=(onVerified)=>executeRepairHandoffTransition({binding,recover,scope,native,onVerified,assertStopped:async()=>active===null,
   withTableFence:async work=>{
    assert.equal(active,null);assert.equal(table,false);table=true;trace.push('table-fence');
    try{return await work({assertActive:async()=>{assert.equal(table,true);return true;}});}
@@ -84,4 +84,19 @@ test('interrupted repair chooses previous build without attempting candidate sta
  assert.equal(await f.run(),'previous-verified');
  assert.deepEqual(f.trace,['table-fence','table-released','previous-start','stopped','reclaimed']);
  assert.equal(await readFile(join(f.live,'server.cjs'),'utf8'),'previous');
+});
+
+test('completion persistence failure retains verified candidate instead of rolling back',async t=>{
+ const f=await fixture(t);
+ let observed=false;
+ await assert.rejects(f.run(async(status,proof)=>{
+  assert.equal(status,'candidate-verified');
+  assert.equal(proof.businessTrafficAllowed,false);
+  assert.deepEqual(f.trace,['table-fence','table-released','candidate-start','stopped','reclaimed']);
+  observed=true;
+  throw Error('completion persistence failed');
+ }),/completion persistence failed/);
+ assert.equal(observed,true);
+ assert.equal(await readFile(join(f.live,'server.cjs'),'utf8'),'candidate');
+ assert.deepEqual(f.trace,['table-fence','table-released','candidate-start','stopped','reclaimed']);
 });

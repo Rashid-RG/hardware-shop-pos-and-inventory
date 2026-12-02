@@ -45,7 +45,7 @@ export async function retainRepairCompletion({state,binding,status,readiness,sco
  };
  await verify();
  const result={schema:1,kind:'windows-repair-protected-completion',repairId,role,status,project:binding.project,selectedDigest:target,previousDigest:binding.previousDigest,candidateDigest:binding.candidateDigest,database:{database:binding.database,databaseOid:binding.databaseOid,systemIdentifier:binding.systemIdentifier},readiness:{pid:readiness.pid,attemptRevision:readiness.attemptRevision,serverDigest:a.value.serverDigest},evidence:Object.fromEntries(['marker','plan','rollback','stage','hold','shutdown','binding','attempt','spawn'].map((k,i)=>[k,evidence[i].digest])),maintenanceRetained:true,writerReclaimed:true,activationAllowed:false,startupAllowed:false,businessTrafficAllowed:false};
- const receipt=join(folder,'protected-completion-'+randomBytes(32).toString('hex')+'.json');
+ const receipt=join(folder,'repair-completion-'+randomBytes(32).toString('hex')+'.json');
  const fd=await open(receipt,'wx',0o600);
  try{await fd.writeFile(JSON.stringify(result)+'\n');await fd.sync();}finally{await fd.close();}
  await verify();
