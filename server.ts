@@ -10,7 +10,7 @@ import {assignCollection,collectionAssignments} from './backend/collectionAssign
 import {readOverdueCreditPolicy,setOverdueCreditPolicy} from './backend/receivableAging';
 import { homedir } from 'node:os';
 import {createDesktopDownload} from './scripts/desktop-update-download.mjs';
-import {resolveBackupRclone} from './scripts/backup-rclone.mjs';
+import {resolveBackupRcloneArgs} from './scripts/backup-rclone.mjs';
 import {freshDriveSetupStatus,configureFreshDrive} from './scripts/drive-setup.mjs';
 import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified,verifiedDownloadedRecovery,listDownloadedRecoveryCopies} from './scripts/cloud-recovery-download.mjs';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
@@ -4042,6 +4042,10 @@ app.get('/api/backup/storage-health',requireRole(['Super Admin']),async(_req,res
 const runBackupTool = (file: string, args: string[]) => new Promise<string>((resolve, reject) => {
   execFile(file, args, { cwd: process.cwd(), windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout) => error ? reject(error) : resolve(stdout));
 });
+async function readCloudRemoteTypes(){
+ const {exe,args}=await resolveBackupRcloneArgs(process.cwd());
+ return runBackupTool(exe,[...args,'listremotes','--long']);
+}
 async function readInstalledCloudSchedule(){
  const row=(await pool.query("SELECT enabled FROM ars_installed_cloud_schedule WHERE id='local'")).rows[0];
  return row?.enabled===true;
@@ -4124,7 +4128,7 @@ app.get('/api/backup/cloud-readiness', requireRole(['Super Admin']), async (_req
   res.set('Cache-Control', 'no-store');
   if (!manualBackupAvailable()) return res.json({ ready: false, installed: null, configured: false, checked:false, scheduleAvailable:false });
   try {
-    const types = await runBackupTool(await resolveBackupRclone(process.cwd()), ['listremotes', '--long']);
+    const types = await readCloudRemoteTypes();
     const configured = /^ars-drive:\s+drive\s*$/m.test(types) && /^ars-encrypted:\s+crypt\s*$/m.test(types);
     res.json({ installed: true, configured, ready: configured, checked:true, scheduleAvailable:backupScheduleAvailable(),scheduled:installedBackupMode()?await readInstalledCloudSchedule():null,firstVerified:configured&&await firstCloudBackupVerified(backupRoot) });
   } catch { res.json({ installed: false, configured: false, ready: false, checked:true, scheduleAvailable:backupScheduleAvailable() }); }
@@ -4155,7 +4159,7 @@ app.post('/api/backup/cloud-schedule', requireRole(['Super Admin']), async (req,
   if (manualBackupRunning) return res.status(409).json({ error: 'Another backup operation is running.' });
   manualBackupRunning = true;
   try {
-    const types = await runBackupTool(await resolveBackupRclone(process.cwd()), ['listremotes', '--long']);
+    const types = await readCloudRemoteTypes();
     if (!/^ars-drive:\s+drive\s*$/m.test(types) || !/^ars-encrypted:\s+crypt\s*$/m.test(types)) throw new Error('Configure remotes');
     if(!await firstCloudBackupVerified(backupRoot))return res.status(409).json({error:'Verify the first encrypted backup before enabling automatic cloud backups.'});
     if(installedBackupMode()){

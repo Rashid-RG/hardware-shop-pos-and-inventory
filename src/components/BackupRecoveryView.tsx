@@ -319,7 +319,8 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
       <h3 className="text-base font-bold text-slate-900">Daily Google Drive backup</h3>
       <p role="status">{status ? labels[status.phase] : 'Loading status…'}{status?.verifiedAt && ' · Last verified ' + new Date(status.verifiedAt).toLocaleString()}</p>
       {overdue && <p className="font-semibold text-amber-800">No verified upload within the 36-hour threshold.</p>}
-      <details><summary className="cursor-pointer font-semibold">Set up on the database computer</summary>
+      <details><summary className="cursor-pointer font-semibold">Legacy connection setup (support only)</summary>
+        <p className="my-2">For installed Windows, use Connect Google Drive above. Managed credentials use a private application directory; these legacy commands do not select that configuration. Never create new keys for an existing encrypted backup.</p>
         <ol className="my-3 list-decimal space-y-1 pl-5">
           <li>Install rclone and run <code>rclone config</code>. Create a Google Drive remote named <code>ars-drive</code> using the ARS business account.</li>
           <li>Create a crypt remote named <code>ars-encrypted</code> pointing to <code>ars-drive:ARS-Backups</code>. Save the encryption password and salt offline for recovery.</li>

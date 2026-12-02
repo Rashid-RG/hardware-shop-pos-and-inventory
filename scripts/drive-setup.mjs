@@ -2,7 +2,8 @@ import {execFile} from 'node:child_process';
 import {lstat,mkdir,mkdtemp,link,rm,appendFile,realpath} from 'node:fs/promises';
 import {resolve,dirname,relative,isAbsolute,sep} from 'node:path';
 import {homedir} from 'node:os';
-import {resolveBackupRclone} from './backup-rclone.mjs';
+import {resolveBackupRclone,managedCredentialDirectory,protectManagedCredentials} from './backup-rclone.mjs';
+import {withDriveBackupLock} from './drive-backup-lock.mjs';
 
 const validKey=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
 const absent=async p=>{try{await lstat(p);return false;}catch(e){if(e.code==='ENOENT')return true;throw e;}};
@@ -37,6 +38,7 @@ async function freshContext(project,backupRoot){
  if(!isAbsolute(exe))throw Error('Verified bundled backup utility required.');
  const target=parseDefaultConfigPath(await run(exe,['config','file']));
  await plainParents(target);
+ if(!await absent(managedCredentialDirectory()))return {available:false,message:'Managed cloud credentials already exist or setup was interrupted. Existing settings are retained; contact support if the connection is unavailable.'};
  if(!await absent(target))return {available:false,message:'Existing backup configuration detected. Its credentials are protected. Use the existing connection or contact support; this wizard never replaces it.'};
  if(!await absent(resolve(backupRoot,'drive-status.json'))||!await absent(resolve(backupRoot,'drive-history')))return {available:false,message:'Existing cloud backup history requires recovery review before changing encryption.'};
  return {available:true,exe,target};
@@ -49,11 +51,13 @@ export async function freshDriveSetupStatus(project,backupRoot){
  * encryption secrets returned in command output or placed in process arguments. */
 export async function configureFreshDrive({project,backupRoot,password,salt,stillAllowed}){
  if(!validKey(password)||!validKey(salt)||password===salt||!stillAllowed())throw Error('Invalid setup request.');
- const ctx=await freshContext(project,backupRoot);
+ return withDriveBackupLock(backupRoot,async canonical=>{
+ const ctx=await freshContext(project,canonical);
  if(!ctx.available)throw Error('Existing cloud configuration requires review.');
- await mkdir(dirname(ctx.target),{recursive:true,mode:0o700});
- await plainParents(ctx.target);
- const parent=dirname(ctx.target);
+ const parent=managedCredentialDirectory();
+ // Create and lock down the dedicated directory BEFORE any token is written.
+ // Failure or interruption retains the directory as evidence, blocking fallback.
+ await protectManagedCredentials(project,'Create');
  if((await realpath(parent)).toLowerCase()!==parent.toLowerCase())throw Error('Redirected configuration directory.');
  const stage=await mkdtemp(resolve(parent,'.ars-drive-setup-'));
  const config=resolve(stage,'rclone.conf');
@@ -70,11 +74,13 @@ export async function configureFreshDrive({project,backupRoot,password,salt,stil
   const types=await run(ctx.exe,['--config',config,'listremotes','--long']);
   if(!/^ars-drive:\s+drive\s*$/m.test(types)||!/^ars-encrypted:\s+crypt\s*$/m.test(types))throw Error('Encryption configuration incomplete.');
   if(!stillAllowed())throw Error('Host protection changed.');
-  const latest=await freshContext(project,backupRoot);
-  if(!latest.available||latest.target!==ctx.target||latest.exe!==ctx.exe)throw Error('Configuration changed.');
+  await protectManagedCredentials(project,'Verify');
+  if(!await absent(ctx.target)||!await absent(resolve(canonical,'drive-status.json'))||!await absent(resolve(canonical,'drive-history'))||await resolveBackupRclone(project)!==ctx.exe)throw Error('Configuration changed.');
   // Atomic no-replace publication on the same volume. No existing config is
   // renamed, truncated, merged or removed even in a concurrent setup race.
   const stat=await lstat(config);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>1024*1024)throw Error('Invalid generated configuration.');
-  await link(config,ctx.target);
+  await link(config,resolve(parent,'rclone.conf'));
+  await protectManagedCredentials(project,'Verify');
  }finally{await rm(stage,{recursive:true,force:true}).catch(()=>{});}
+ });
 }

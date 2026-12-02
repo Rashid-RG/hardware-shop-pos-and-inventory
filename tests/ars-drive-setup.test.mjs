@@ -11,7 +11,9 @@ test('config path restricted to local profile',()=>{
 });
 test('fresh wizard stages config, obscures keys over stdin and never overwrites existing configuration',()=>{
  const s=readFileSync(new URL('../scripts/drive-setup.mjs',import.meta.url),'utf8');
- assert.match(s,/await link\(config,ctx.target\)/);
+ assert.match(s,/await link\(config,resolve\(parent,'rclone.conf'\)\)/);
+ assert.match(s,/protectManagedCredentials\(project,'Create'\)/);
+ assert.match(s,/withDriveBackupLock\(backupRoot/);
  assert.match(s,/await absent\(target\)/);
  assert.match(s,/obscure','-'\],password/);
  assert.match(s,/drive-history/);

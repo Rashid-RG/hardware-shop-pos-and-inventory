@@ -3,7 +3,7 @@ import {promisify} from 'node:util';
 import {lstat,readFile,mkdir,mkdtemp,realpath,rename,rm,statfs,writeFile,readdir} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {resolveBackupRclone} from './backup-rclone.mjs';
+import {resolveBackupRcloneArgs} from './backup-rclone.mjs';
 import {verifyBackup} from './verify-backup.mjs';
 import {withDriveBackupLock} from './drive-backup-lock.mjs';
 const exec=promisify(execFile);
@@ -22,9 +22,9 @@ export function parseEncryptedSets(output){
  return [...new Set(output.split(/\r?\n/).map(s=>s.replace(/\/$/,'')).filter(validStem))].sort().reverse();
 }
 async function runner(project){
- const exe=await resolveBackupRclone(project);
+ const {exe,args:prefix}=await resolveBackupRcloneArgs(project);
  return async(args,timeout=60000)=>{
-  try{return (await exec(exe,args,{cwd:project,windowsHide:true,maxBuffer:1024*1024,timeout})).stdout;}
+  try{return (await exec(exe,[...prefix,...args],{cwd:project,windowsHide:true,maxBuffer:1024*1024,timeout})).stdout;}
   catch{throw Error('Encrypted recovery command failed.');}
  };
 }
