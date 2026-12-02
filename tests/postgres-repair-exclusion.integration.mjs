@@ -222,13 +222,32 @@ test('protected repair coordinator verifies stable evidence without granting act
  const setup=await connect();
  try{await setup.query('CREATE TABLE '+ident+' (id integer PRIMARY KEY)');}finally{await setup.end();}
  const fresh=()=>new pg.Client({connectionString:expected,connectionTimeoutMillis:5000,query_timeout:10000});
+ // Wait for the preceding disposable connection to disappear server-side.
+ // The admin observer connects to a different database, so it cannot
+ // interfere with the production fence's other-client exclusion check.
+ const review=async options=>{
+  const adminUrl=new URL(expected);
+  adminUrl.pathname='/postgres';
+  const admin=new pg.Client({connectionString:adminUrl.href,connectionTimeoutMillis:5000,query_timeout:10000});
+  try{
+   await admin.connect();
+   let quiet=false;
+   for(let attempt=0;attempt<100;attempt++){
+    const r=await admin.query("SELECT NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname='hardware_pos_ci' AND backend_type='client backend') AND NOT EXISTS (SELECT 1 FROM pg_prepared_xacts WHERE database='hardware_pos_ci') AS quiet");
+    if(r.rows[0]?.quiet===true){quiet=true;break;}
+    await new Promise(resolve=>setTimeout(resolve,50));
+   }
+   assert.equal(quiet,true,'Previous disposable fixture sessions must have exited before protected review');
+  }finally{await admin.end();}
+  return reviewRepairUnderProtection(fresh(),'hardware_pos_ci',options);
+ };
  const plan={schema:1,kind:'windows-repair-activation-plan',observationOnly:true,
   repairFolder:'repair-preparation-'+randomUUID().replaceAll('-',''),rollbackReceiptDigest:'a'.repeat(64),
   activationAllowed:false,startupAllowed:false,repairApplied:false,rollbackAllowed:false,fileSwitchAllowed:false,
   continuousExclusionVerified:false,nativeHostRepairCertified:false};
  try{
   let reads=0;
-  const result=await reviewRepairUnderProtection(fresh(),'hardware_pos_ci',{
+  const result=await review({
    readPlan:async()=>{reads++;return {...plan};},
    verifyEvidence:async(record,fence)=>{
     assert.equal(record.repairFolder,plan.repairFolder);
@@ -246,15 +265,15 @@ test('protected repair coordinator verifies stable evidence without granting act
   assert.equal(result.evidenceMatched,true);
   for(const flag of ['activationAllowed','startupAllowed','repairApplied','rollbackAllowed','fileSwitchAllowed','continuousExclusionVerified'])assert.equal(result[flag],false);
   let changed=0;
-  await assert.rejects(reviewRepairUnderProtection(fresh(),'hardware_pos_ci',{
+  await assert.rejects(review({
    readPlan:async()=>({...plan,rollbackReceiptDigest:(changed++?'b':'a').repeat(64)}),
    verifyEvidence:async()=>true
   }),/Repair plan changed/);
-  await assert.rejects(reviewRepairUnderProtection(fresh(),'hardware_pos_ci',{
+  await assert.rejects(review({
    readPlan:async()=>({...plan,activationAllowed:true}),
    verifyEvidence:async()=>assert.fail('Authorizing plan admitted')
   }),/Non-authorizing repair plan required/);
-  await assert.rejects(reviewRepairUnderProtection(fresh(),'hardware_pos_ci',{
+  await assert.rejects(review({
    readPlan:async()=>({...plan}),verifyEvidence:async()=>false
   }),/Repair evidence verification failed/);
   let reached=false;
@@ -268,7 +287,7 @@ test('protected repair coordinator verifies stable evidence without granting act
    writeFileSync(join(folder,'rollback-preparation.json'),raw,{flag:'wx',mode:0o600});
    const retainedPlan={...plan,rollbackReceiptDigest:createHash('sha256').update(raw).digest('hex')};
    const marker=join(control,'repair-interrupted.json');
-   await assert.rejects(reviewRepairUnderProtection(fresh(),'hardware_pos_ci',{
+   await assert.rejects(review({
     readPlan:async()=>({...retainedPlan}),
     verifyEvidence:async(record,fence)=>{
      // The native mutex contract is exercised separately by the Windows
@@ -281,13 +300,17 @@ test('protected repair coordinator verifies stable evidence without granting act
       assert.equal((await observer.query('SELECT pg_terminate_backend($1::integer) AS terminated',[fence.owner.pid])).rows[0].terminated,true);
       for(let i=0;i<50&&!fence.signal.aborted;i++)await new Promise(resolve=>setTimeout(resolve,100));
       assert.equal(fence.signal.aborted,true);
+      await assert.rejects(fence.assertActive());
       assert.deepEqual(readFileSync(marker),bytes);
       reached=true;
       return true;
      }finally{await observer.end();}
     }
-   }));
-   assert.equal(reached,true);
+   }),error=>{
+      if(!reached)throw Error('Repair interruption fixture failed before confirmed database loss: '+error.message,{cause:error});
+      return true;
+     });
+     assert.equal(reached,true);
    assert.equal(JSON.parse(readFileSync(marker,'utf8')).startupAllowed,false);
   }finally{rmSync(state,{recursive:true,force:true});}
  }finally{const cleanup=await connect();try{await cleanup.query('DROP TABLE '+ident);}finally{await cleanup.end();}}

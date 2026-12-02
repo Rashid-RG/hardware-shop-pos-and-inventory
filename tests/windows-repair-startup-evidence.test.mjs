@@ -71,6 +71,10 @@ test('configuration, hold and unrelated recovery changes block the exact attempt
  await writeFile(config,before);
  assert.equal(e.assertCurrent(),true);
  await writeFile(join(f.control,'installed-update-pending.json'),'{}');
+ assert.throws(e.assertCurrent,/Managed release selection requires its dedicated recovery workflow/);
+ await unlink(join(f.control,'installed-update-pending.json'));
+ assert.equal(e.assertCurrent(),true);
+ await writeFile(join(f.control,'handoff-pending.json'),'{}');
  assert.throws(e.assertCurrent,/Unrelated recovery/);
 });
 test('altered executable and lost protection reject startup preparation',async t=>{
