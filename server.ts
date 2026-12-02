@@ -8943,10 +8943,11 @@ async function startServer() {
         if(action==='INCIDENT_DRAIN'){
           if(!interruptedWriteRequiresReview||shutdownRequested||nativeCoordinator)return socket.end('REVIEW_REQUIRED\n');
           void inspectWriterLoss(runtimePaths.root).then(incident=>{
-            if(incident.state!=='reconciliation-required'||incident.pid!==process.pid||!incident.incidentDigest||shutdownRequested)return socket.end('REVIEW_REQUIRED\n');
+            if(incident.state!=='reconciliation-required'||!('pid' in incident)||incident.pid!==process.pid||!('incidentDigest' in incident)||typeof incident.incidentDigest!=='string'||!/^[a-f0-9]{64}$/.test(incident.incidentDigest)||shutdownRequested)return socket.end('REVIEW_REQUIRED\n');
+            const incidentDigest=incident.incidentDigest;
             socket.end('INCIDENT_DRAIN_REQUESTED\n',()=>{
               control.close();
-              shutdown('Desktop incident review',incident.incidentDigest);
+              shutdown('Desktop incident review',incidentDigest);
             });
           }).catch(()=>socket.destroy());
           return;
