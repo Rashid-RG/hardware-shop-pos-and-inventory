@@ -1,0 +1,3 @@
+# Graphical cloud recovery download
+
+Installed-host Super Admin can list encrypted managed sets, select one and download its exact companion files into a unique private recovery directory under the managed backup root. Uses the existing cloud backup lock, fixed remote names, remote size validation, disk-space reserve and SHA-256 verification before retaining the copy. No database restoration or replacement of existing backups is performed. Decrypted copies must be kept private. New daily cloud schedules require a verified upload status; existing schedule disable remains available. End-to-end cloud download, isolated restore integration of downloaded copies, config protection and real OAuth remain verification/development gaps. Tests added but not executed.

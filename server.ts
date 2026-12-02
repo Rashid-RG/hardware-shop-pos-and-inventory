@@ -12,6 +12,7 @@ import { homedir } from 'node:os';
 import {createDesktopDownload} from './scripts/desktop-update-download.mjs';
 import {resolveBackupRclone} from './scripts/backup-rclone.mjs';
 import {freshDriveSetupStatus,configureFreshDrive} from './scripts/drive-setup.mjs';
+import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified} from './scripts/cloud-recovery-download.mjs';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
 import buildPackage from './package.json';
 import { installTransactionFence } from './backend/transactionFence';
@@ -4097,13 +4098,35 @@ app.post('/api/backup/cloud-setup',requireRole(['Super Admin']),async(req,res)=>
  }catch{return res.status(409).json({error:'Connection not completed. Check the Google browser authorization, existing backup folder or configuration. No existing settings were overwritten.'});}
  finally{manualBackupRunning=false;}
 });
+function localCloudRecoveryAllowed(req:express.Request){
+ return ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&installedBackupMode()&&!shutdownRequested&&!interruptedWriteRequiresReview&&databaseWriteHealthy;
+}
+app.get('/api/backup/cloud-recovery-sets',requireRole(['Super Admin']),async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ if(!localCloudRecoveryAllowed(req))return res.status(403).json({error:'Open recovery on the installed database computer.'});
+ if(manualBackupRunning)return res.status(409).json({error:'Another backup operation is running.'});
+ manualBackupRunning=true;
+ try{return res.json({sets:await listEncryptedRecoverySets(process.cwd(),backupRoot)});}
+ catch{return res.status(409).json({error:'Unable to list encrypted backups. Check the connection or retained backup lock.'});}
+ finally{manualBackupRunning=false;}
+});
+app.post('/api/backup/cloud-recovery-download',requireRole(['Super Admin']),async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ if(!localCloudRecoveryAllowed(req))return res.status(403).json({error:'Open recovery on the installed database computer.'});
+ if(req.body?.confirmation!=='DOWNLOAD VERIFIED COPY'||typeof req.body?.stem!=='string')return res.status(400).json({error:'Select and confirm a backup set.'});
+ if(manualBackupRunning)return res.status(409).json({error:'Another backup operation is running.'});
+ manualBackupRunning=true;
+ try{return res.json({success:true,...await downloadEncryptedRecoverySet({project:process.cwd(),backupRoot,stem:req.body.stem,stillAllowed:()=>localCloudRecoveryAllowed(req)})});}
+ catch{return res.status(409).json({error:'Cloud recovery copy was not confirmed. Check Drive access, available storage and backup integrity. Existing data and backups were not replaced.'});}
+ finally{manualBackupRunning=false;}
+});
 app.get('/api/backup/cloud-readiness', requireRole(['Super Admin']), async (_req, res) => {
   res.set('Cache-Control', 'no-store');
   if (!manualBackupAvailable()) return res.json({ ready: false, installed: null, configured: false, checked:false, scheduleAvailable:false });
   try {
     const types = await runBackupTool(await resolveBackupRclone(process.cwd()), ['listremotes', '--long']);
     const configured = /^ars-drive:\s+drive\s*$/m.test(types) && /^ars-encrypted:\s+crypt\s*$/m.test(types);
-    res.json({ installed: true, configured, ready: configured, checked:true, scheduleAvailable:backupScheduleAvailable(),scheduled:installedBackupMode()?await readInstalledCloudSchedule():null });
+    res.json({ installed: true, configured, ready: configured, checked:true, scheduleAvailable:backupScheduleAvailable(),scheduled:installedBackupMode()?await readInstalledCloudSchedule():null,firstVerified:configured&&await firstCloudBackupVerified(backupRoot) });
   } catch { res.json({ installed: false, configured: false, ready: false, checked:true, scheduleAvailable:backupScheduleAvailable() }); }
 });
 app.post('/api/backup/cloud-run', requireRole(['Super Admin']), async (_req, res) => {
@@ -4134,6 +4157,7 @@ app.post('/api/backup/cloud-schedule', requireRole(['Super Admin']), async (req,
   try {
     const types = await runBackupTool(await resolveBackupRclone(process.cwd()), ['listremotes', '--long']);
     if (!/^ars-drive:\s+drive\s*$/m.test(types) || !/^ars-encrypted:\s+crypt\s*$/m.test(types)) throw new Error('Configure remotes');
+    if(!await firstCloudBackupVerified(backupRoot))return res.status(409).json({error:'Verify the first encrypted backup before enabling automatic cloud backups.'});
     if(installedBackupMode()){
       if(!databaseWriteHealthy)throw Error('Database recovery required.');
       await pool.query("INSERT INTO ars_installed_cloud_schedule(id,enabled) VALUES('local',true) ON CONFLICT(id) DO UPDATE SET enabled=true,changed_at=NOW()");
