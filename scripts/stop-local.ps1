@@ -1,5 +1,6 @@
-param([switch]$DesktopLaunch,[switch]$Maintenance,[switch]$UninstallPreparation,[string]$UninstallConfirmation)
+param([switch]$DesktopLaunch,[switch]$Maintenance,[switch]$UninstallPreparation,[string]$UninstallConfirmation,[switch]$IncidentReview)
 if ($UninstallPreparation -and ($DesktopLaunch -or -not $Maintenance -or $UninstallConfirmation -cne 'STOP POS FOR UNINSTALL BACKUP')) {throw 'Explicit internal uninstall shutdown confirmation required.'}
+if ($IncidentReview -and ($Maintenance -or $UninstallPreparation)) {throw 'Incident drain cannot authorize normal maintenance.'}
 $ErrorActionPreference = 'Stop'
 try {
   $mutex = New-Object System.Threading.Mutex($false, 'Local\ARSDistributorPOSLauncher')
@@ -20,7 +21,22 @@ try {
     if ($record.schema -ne 1 -or $record.project -ine $root -or $record.pipe -cnotmatch '^ars-pos-[a-f0-9]{32}$') { throw 'Desktop control identity mismatch.' }
     $process=Get-Process -Id ([int]$record.pid) -ErrorAction Stop
     if ($process.StartTime.ToUniversalTime().Ticks.ToString() -cne $record.startedUtc -or $process.ProcessName -ine 'node' -or $listeners.Count -ne 1 -or $listeners[0].OwningProcess -ne $process.Id) { throw 'Desktop process identity mismatch; no shutdown requested.' }
-    if ($UninstallPreparation) {
+    if ($IncidentReview) {
+      . (Join-Path $PSScriptRoot 'windows-fresh-permanent-runtime.ps1')
+      $state=Split-Path -Parent (Split-Path -Parent $recordPath)
+      $runtime=Get-ArsRegisteredPermanentRuntime $root $state
+      $marker=Join-Path $runtime '.ars-writer-loss.json'
+      Assert-ArsPlainPath $marker
+      $incidentFile=Get-Item -LiteralPath $marker -Force
+      if ($incidentFile.PSIsContainer -or $incidentFile.Length -lt 1 -or $incidentFile.Length -gt 8192) {throw 'Invalid incident evidence.'}
+      $incident=Get-Content -LiteralPath $marker -Raw|ConvertFrom-Json
+      if ($incident.schema -ne 1 -or $incident.reason -cnotin @('writer-lease-lost','interrupted-write') -or $incident.reconciliationRequired -ne $true -or $incident.pid -ne $process.Id) {throw 'Incident does not match the running POS.'}
+      $incidentDigest=(Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash.ToLowerInvariant()
+      $instanceDigest=(Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash
+      Add-Type -AssemblyName System.Windows.Forms
+      if ([Windows.Forms.MessageBox]::Show('Stop this protected POS session for recovery review? Existing records and incident evidence will remain. PostgreSQL will stay running. Normal startup is not authorized.','ARS incident review','YesNo','Question') -ne 'Yes') {return}
+      if ($process.HasExited -or (Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash.ToLowerInvariant() -cne $incidentDigest -or (Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash -cne $instanceDigest) {throw 'Incident or process identity changed.'}
+    } elseif ($UninstallPreparation) {
       . (Join-Path $PSScriptRoot 'windows-installation-identity.ps1')
       . (Join-Path $PSScriptRoot 'windows-desktop-registration.ps1')
       . (Join-Path $PSScriptRoot 'windows-uninstall-shutdown.ps1')
@@ -55,15 +71,28 @@ try {
     $pipe=New-Object IO.Pipes.NamedPipeClientStream('.', $record.pipe, [IO.Pipes.PipeDirection]::InOut)
     try {
       $pipe.Connect(3000)
-      $bytes=[Text.Encoding]::UTF8.GetBytes($secret+[char]10)
+      $command=if ($IncidentReview) {$secret+':INCIDENT_DRAIN'} else {$secret}
+      $bytes=[Text.Encoding]::UTF8.GetBytes($command+[char]10)
       $pipe.Write($bytes,0,$bytes.Length)
       $pipe.Flush()
       $reader=New-Object IO.StreamReader($pipe)
       $task=$reader.ReadLineAsync()
       if (-not $task.Wait(5000)) { throw 'Shutdown acknowledgement timed out.' }
-      if ($task.Result -cne 'SHUTDOWN_REQUESTED') { throw 'Shutdown not accepted. Review transactions before retrying.' }
+      $expectedReply=if ($IncidentReview) {'INCIDENT_DRAIN_REQUESTED'} else {'SHUTDOWN_REQUESTED'}
+      if ($task.Result -cne $expectedReply) { throw 'Shutdown not accepted. Review transactions before retrying.' }
     } finally { $pipe.Dispose() }
     if (-not $process.WaitForExit(120000)) { throw 'Graceful shutdown remains pending. No process was forcibly terminated.' }
+    if ($IncidentReview) {
+      if ($process.ExitCode -ne 23 -or (Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue)) {throw 'Protected session exit not verified.'}
+      $receiptPath=Join-Path $runtime '.ars-writer-drain.json'
+      Assert-ArsPlainPath $receiptPath
+      $receiptFile=Get-Item -LiteralPath $receiptPath -Force
+      if ($receiptFile.PSIsContainer -or $receiptFile.Length -gt 8192) {throw 'Invalid drain receipt.'}
+      $receipt=Get-Content -LiteralPath $receiptPath -Raw|ConvertFrom-Json
+      if ($receipt.schema -ne 1 -or $receipt.kind -cne 'incident-session-drained' -or $receipt.pid -ne $record.pid -or $receipt.incidentDigest -cne $incidentDigest -or $receipt.poolDrained -ne $true -or $receipt.writerSessionClosed -ne $true -or $receipt.startupAllowed -ne $false -or $receipt.recoveryAllowed -ne $false -or (Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash.ToLowerInvariant() -cne $incidentDigest -or (Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash -cne $instanceDigest) {throw 'Protected session receipt mismatch.'}
+      # Preserve instance record as well as incident evidence for the recovery coordinator.
+      return [pscustomobject]@{state='incident-session-drained';startupAllowed=$false;recoveryAllowed=$false}
+    }
     if ($process.ExitCode -ne 0) { throw 'Application did not exit successfully; maintenance remains unverified.' }
     if (Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue) { throw 'Another application listener exists. Maintenance remains unverified.' }
     if ($Maintenance) {

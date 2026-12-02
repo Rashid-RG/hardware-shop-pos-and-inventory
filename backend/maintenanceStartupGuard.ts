@@ -48,9 +48,9 @@ export function assertOrdinaryStartupAllowed() {
 // Runtime-local incident evidence follows the business storage, not the release.
 // Existing or partial evidence is never overwritten.
 export function assertNoWriterLoss(runtimeRoot: string) {
-  assertNoMaintenanceEvidence(runtimeRoot, ['.ars-writer-loss.json']);
+  assertNoMaintenanceEvidence(runtimeRoot, ['.ars-writer-loss.json', '.ars-writer-drain.json']);
 }
-export function recordWriterLoss(runtimeRoot: string) {
+export function recordWriterLoss(runtimeRoot: string, reason: 'writer-lease-lost'|'interrupted-write' = 'writer-lease-lost') {
   const target = path.join(runtimeRoot, '.ars-writer-loss.json');
   let fd: number;
   try { fd = fs.openSync(target, 'wx', 0o600); }
@@ -59,7 +59,7 @@ export function recordWriterLoss(runtimeRoot: string) {
     throw error;
   }
   try {
-    fs.writeFileSync(fd, JSON.stringify({schema:1,reason:'writer-lease-lost',recordedAt:new Date().toISOString(),pid:process.pid,reconciliationRequired:true})+'\n');
+    fs.writeFileSync(fd, JSON.stringify({schema:1,reason,recordedAt:new Date().toISOString(),pid:process.pid,reconciliationRequired:true})+'\n');
     fs.fsyncSync(fd);
   } finally { fs.closeSync(fd); }
   if (process.platform !== 'win32') {

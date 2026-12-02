@@ -40,3 +40,10 @@ test('transient heartbeat verification blocks new operations without resetting p
  const section=source.slice(source.indexOf('const startWriterLeaseWatchdog'),source.indexOf('const acquireSingleWriterLease'));
  assert.doesNotMatch(section,/databaseWriteHealthy\s*=\s*true|interruptedWriteRequiresReview\s*=\s*false|recordWriterLoss.*unlink/);
 });
+
+test('incident drain is separate from normal shutdown and keeps evidence',()=>{
+ assert.match(source,/action==='INCIDENT_DRAIN'/);
+ assert.match(source,/incident\.pid!==process\.pid/);
+ assert.match(source,/process\.exit\(INCIDENT_DRAIN_EXIT\)/);
+ assert.match(source,/recordWriterLoss\(runtimePaths\.root, 'interrupted-write'\)/);
+});

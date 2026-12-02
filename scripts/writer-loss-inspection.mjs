@@ -23,7 +23,7 @@ export async function inspectWriterLoss(runtimeRoot){
    raw=buffer.subarray(0,bytesRead);
   }finally{await file.close();}
   const record=JSON.parse(raw.toString('utf8'));
-  if(record.schema!==1||record.reason!=='writer-lease-lost'||record.reconciliationRequired!==true||!Number.isSafeInteger(record.pid)||record.pid<=0||typeof record.recordedAt!=='string'||!Number.isFinite(Date.parse(record.recordedAt)))throw Error('Invalid incident record.');
-  return {state:'reconciliation-required',recordedAt:record.recordedAt,incidentDigest:createHash('sha256').update(raw).digest('hex'),...blocked};
+  if(record.schema!==1||!['writer-lease-lost','interrupted-write'].includes(record.reason)||record.reconciliationRequired!==true||!Number.isSafeInteger(record.pid)||record.pid<=0||typeof record.recordedAt!=='string'||!Number.isFinite(Date.parse(record.recordedAt)))throw Error('Invalid incident record.');
+  return {state:'reconciliation-required',recordedAt:record.recordedAt,pid:record.pid,incidentDigest:createHash('sha256').update(raw).digest('hex'),...blocked};
  }catch{return {state:'unreadable-or-invalid',...blocked};}
 }

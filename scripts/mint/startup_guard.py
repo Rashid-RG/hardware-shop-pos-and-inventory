@@ -51,6 +51,11 @@ def startup_allowed(root):
         entry=root/name
         if entry.exists() or entry.is_symlink():
             return False
+    for location in (root/"runtime",root/"project"):
+        for name in (".ars-writer-loss.json",".ars-writer-drain.json"):
+            entry=location/name
+            if entry.exists() or entry.is_symlink():
+                return False
     if not migration_mapping_valid(root):
         return False
     journal=root/"switch-journal.json"

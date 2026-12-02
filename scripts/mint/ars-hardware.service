@@ -14,6 +14,7 @@ ExecStartPre=/usr/bin/env docker compose -p ars-mint --env-file .env.local -f sc
 ExecStart=%h/.local/share/ars-hardware/node dist/server.cjs
 TimeoutStartSec=150
 Restart=on-failure
+RestartPreventExitStatus=23
 RestartSec=10
 
 [Install]

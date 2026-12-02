@@ -15,6 +15,8 @@ import {freshDriveSetupStatus,configureFreshDrive,managedReconnectStatus,reconne
 import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified,verifiedDownloadedRecovery,listDownloadedRecoveryCopies} from './scripts/cloud-recovery-download.mjs';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
 import { confirmIdleWriterHeartbeat } from './scripts/writer-heartbeat-recheck.mjs';
+import { inspectWriterLoss } from './scripts/writer-loss-inspection.mjs';
+import { drainIncidentSession, INCIDENT_DRAIN_EXIT } from './scripts/writer-loss-drain.mjs';
 import buildPackage from './package.json';
 import { installTransactionFence } from './backend/transactionFence';
 import { verifyTransactionFenceOwnership } from './backend/transactionFenceOwnership.mjs';
@@ -2963,6 +2965,8 @@ app.use('/api', (req, res, next) => {
       if (!res.writableFinished) {
         interruptedWriteRequiresReview = true;
         databaseWriteHealthy = false;
+        try { recordWriterLoss(runtimePaths.root, 'interrupted-write'); }
+        catch (error) { console.error('Interrupted write evidence persistence failed. Do not restart.',error); }
         console.error('A write connection closed before its response completed. Further writes disabled; reconcile the original operation before restarting.');
       }
       release();
@@ -9169,7 +9173,7 @@ async function startServer() {
   const outstandingReportTimer=setInterval(reportTick,60000);
   outstandingReportTimer.unref();
   reportTick();
-  const shutdown = (signal: string) => {
+  const shutdown = (signal: string, incidentDigest?: string) => {
     if (shutdownRequested) return;
     shutdownRequested = true;
     desktopUpdateMonitor?.stop();
@@ -9191,6 +9195,20 @@ async function startServer() {
         await writeQueue;
         await reportWork;
         await downloadStopped;
+        if (incidentDigest) {
+          // A distinct quarantine exit is never a successful maintenance handoff.
+          await drainIncidentSession(runtimePaths.root,process.pid,incidentDigest,{
+            drainPool:()=>pool.end(),
+            closeWriter:async()=>{
+              stopWriterLeaseWatchdog();
+              const client=singleWriterLease;
+              if(client)await client.end();
+              singleWriterLease=null;startupGateHeld=false;
+            }
+          });
+          console.error('Database sessions drained for incident review. Incident retained; startup remains blocked.');
+          process.exit(INCIDENT_DRAIN_EXIT);
+        }
         if (interruptedWriteRequiresReview) {
           // Keep the writer lease and pool alive; a closed socket is not proof
           // that the transaction settled. No successful maintenance handoff.
@@ -9223,14 +9241,29 @@ async function startServer() {
     const { timingSafeEqual } = await import('node:crypto');
     const control = createControlServer(socket => {
       let received = '';
+      let handled=false;
       socket.setTimeout(3000, () => socket.destroy());
       socket.on('error', () => socket.destroy());
       socket.on('data', chunk => {
+        if(handled)return socket.destroy();
         received += chunk.toString('utf8');
-        if (received.length > 65) return socket.destroy();
+        if (received.length > 80) return socket.destroy();
         if (!received.endsWith('\n')) return;
-        const token = received.slice(0, -1);
-        if (!/^[a-f0-9]{64}$/.test(token) || !timingSafeEqual(Buffer.from(token), Buffer.from(controlSecret))) return socket.destroy();
+        handled=true;
+        const [token,action,...extra] = received.slice(0, -1).split(':');
+        if (extra.length||!/^[a-f0-9]{64}$/.test(token) || !timingSafeEqual(Buffer.from(token), Buffer.from(controlSecret))) return socket.destroy();
+        if(action==='INCIDENT_DRAIN'){
+          if(!interruptedWriteRequiresReview||shutdownRequested||nativeCoordinator)return socket.end('REVIEW_REQUIRED\n');
+          void inspectWriterLoss(runtimePaths.root).then(incident=>{
+            if(incident.state!=='reconciliation-required'||incident.pid!==process.pid||!incident.incidentDigest||shutdownRequested)return socket.end('REVIEW_REQUIRED\n');
+            socket.end('INCIDENT_DRAIN_REQUESTED\n',()=>{
+              control.close();
+              shutdown('Desktop incident review',incident.incidentDigest);
+            });
+          }).catch(()=>socket.destroy());
+          return;
+        }
+        if(action!==undefined)return socket.destroy();
         if (interruptedWriteRequiresReview) return socket.end('REVIEW_REQUIRED\n');
         socket.end('SHUTDOWN_REQUESTED\n', () => {
           control.close();

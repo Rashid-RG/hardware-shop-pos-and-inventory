@@ -215,6 +215,22 @@ $approval.Add_Click({
  } catch {$status.Text='Administrator review blocked or unavailable. Existing evidence retained. Contact RS Nextward support.'}
  finally {$credentials=$null;$payload=$null;$approval.Enabled=$true;$verifyReview.Enabled=$true;$review.Enabled=$true;$backupTest.Enabled=$true;$refresh.Enabled=$true;$activation.Enabled=$true}
 })
+$drain=New-Object Windows.Forms.Button
+$drain.Text='Stop POS for review'
+$drain.SetBounds(344,685,200,36)
+$form.Controls.Add($drain)
+$drain.Add_Click({
+ $drain.Enabled=$false
+ try {
+  $null=Get-ArsRecoveryContext
+  $status.Text='Requesting protected session shutdown. Keep this window open.';$status.Refresh()
+  $result=& (Join-Path $PSScriptRoot 'stop-local.ps1') -IncidentReview
+  if ($null -eq $result) {$status.Text='Session shutdown cancelled.';return}
+  if ($result.state -cne 'incident-session-drained' -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Session drain unavailable.'}
+  $status.Text='Protected POS session closed. PostgreSQL remains running. Run diagnostics to confirm database activity before preparing reconciliation. No startup authorized.'
+ } catch {$status.Text='Protected session shutdown not verified. Do not force-stop PostgreSQL. Contact RS Nextward support.'}
+ finally {$drain.Enabled=$true}
+})
 $refresh.Add_Click({
  $refresh.Enabled=$false
  $status.Text='Inspecting local database binding and incident evidence...'
