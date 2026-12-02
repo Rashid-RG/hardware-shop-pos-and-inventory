@@ -272,6 +272,7 @@ try {
    }
    return
   }
+  if ($registrationRecoveryBlocked) {throw 'Unresolved setup checkpoint blocks fresh installation.'}
   Assert-FreshFiles
  }
  $terms=Get-Content -LiteralPath (Join-Path $root 'docs\pilot-installation-terms.txt') -Raw -Encoding UTF8
