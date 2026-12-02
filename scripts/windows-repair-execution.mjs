@@ -5,11 +5,11 @@ import {open,realpath,lstat} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
-import {withMaintenanceSession} from './database-maintenance-session.mjs';
+import {withInstalledUpdateProtection} from './installed-update-protection.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
 import {assertMaintenanceClusterMatch,readProtectedMaintenanceClusterIdentity} from './maintenance-cluster-identity.mjs';
 import {retainProtectedRepairInterruption} from './protected-repair-interruption.mjs';
-import {executeRepairBuildSwitch} from './windows-repair-build-switch.mjs';
+import {assertRepairReadinessAdapter,executeRepairHandoffTransition} from './windows-repair-handoff-transition.mjs';
 
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
@@ -38,46 +38,72 @@ export async function captureRepairExecutionEvidence(state,folder,plan){
 }
 export async function runProtectedRepair({state,folder,native,database,recover}) {
   if(typeof recover!=='boolean'||typeof folder!=='string'||!/^repair-preparation-[a-f0-9]{32}$/.test(folder))throw Error('Managed repair selection required.');
-  // Do not create a hold or switch any files when the native readiness
-  // adapter is incomplete. A staged syntax check is not a startup proof.
-  if(!['withMutex','assertMutex','assertStopped','verifyRepairBuilds','verifyStoppedBuild'].every(key=>typeof native?.[key]==='function')||
+  // A syntax-only native adapter is not sufficient for live repair.
+  assertRepairReadinessAdapter(native);
+  if(!['withMutex','assertMutex','assertStopped','verifyRepairBuilds'].every(key=>typeof native?.[key]==='function')||
      !['verifyDatabase','createClient','assertConfiguration'].every(key=>typeof database?.[key]==='function'))throw Error('Complete native repair execution adapter required.');
+  if(typeof state!=='string'||!isAbsolute(state)||!same(resolve(state),state))throw Error('Managed repair state required.');
   return native.withMutex(async()=>{
-    if(await database.verifyDatabase()!==true)throw Error('Installed database verification failed.');
-    const client=database.createClient();
+    if(await database.verifyDatabase()!==true||await native.assertStopped()!==true)throw Error('Installed database or shutdown verification failed.');
     const identity=database.expected;
-    return withMaintenanceSession(client,identity.database,session=>withMaintenanceTableFence(client,session,async fence=>{
-      async function assertStopped(){
-        await fence.assertActive();
-        if(await native.assertMutex()!==true||await native.assertStopped()!==true||await database.assertConfiguration()!==true)throw Error('Repair protection unavailable.');
-        assertMaintenanceClusterMatch(identity,await readProtectedMaintenanceClusterIdentity(client,fence));
-        return true;
-      }
-      await assertStopped();
-      const {plan,candidateDigest}=await native.verifyRepairBuilds(folder,{recover});
-      if(plan?.repairFolder!==folder||!hex(plan.previousBuildDigest)||!hex(candidateDigest)||plan.previousBuildDigest===candidateDigest||typeof plan.previousProject!=='string'||!isAbsolute(plan.previousProject))throw Error('Distinct verified repair builds and managed preparation required.');
-      const assertEvidence=await captureRepairExecutionEvidence(state,folder,plan);
-      await assertStopped();
-      await assertEvidence();
-      const binding={project:plan.previousProject,previousDigest:plan.previousBuildDigest,candidateDigest,
-        database:identity.database,databaseOid:identity.databaseOid,systemIdentifier:identity.systemIdentifier};
-      if(!recover)await retainProtectedRepairInterruption(state,plan,fence,native.assertMutex,binding);
-      const marker=join(state,'desktop-control','repair-interrupted.json');
-      const original=await snapshot(marker),record=original.value;
-      if(record.schema!==1||record.kind!=='windows-repair-interruption'||record.phase!=='pre-activation'||
-        record.repairFolder!==folder||record.rollbackReceiptDigest!==plan.rollbackReceiptDigest.toLowerCase()||
-        !isDeepStrictEqual(record.executionBinding,binding)||
+    const control=join(state,'desktop-control');
+    const marker=join(control,'repair-interrupted.json');
+    const shutdownPaths=['maintenance.json','maintenance-shutdown.json'].map(name=>join(control,name));
+    const shutdown=await Promise.all(shutdownPaths.map(snapshot));
+    const {plan,candidateDigest}=await native.verifyRepairBuilds(folder,{recover});
+    if(plan?.repairFolder!==folder||!hex(plan.previousBuildDigest)||!hex(candidateDigest)||plan.previousBuildDigest===candidateDigest||typeof plan.previousProject!=='string'||!isAbsolute(plan.previousProject))throw Error('Distinct verified repair builds and managed preparation required.');
+    const assertEvidence=await captureRepairExecutionEvidence(state,folder,plan);
+    const stage=await snapshot(join(state,folder,'native-staging-observation.json'));
+    if(stage.value?.schema!==1||stage.value.kind!=='windows-staged-repair-observation'||stage.value.repairFolder!==folder||stage.value.previousDigest!==plan.previousBuildDigest||stage.value.candidateDigest!==candidateDigest||stage.value.activationAllowed!==false||stage.value.startupAllowed!==false||stage.value.nativeStartupVerified!==false||stage.value.shutdownDigest!==shutdown.map(x=>x.digest.toUpperCase()).join(':'))throw Error('Staged repair shutdown binding mismatch.');
+    const binding=Object.freeze({project:plan.previousProject,previousDigest:plan.previousBuildDigest,candidateDigest,
+      database:identity.database,databaseOid:identity.databaseOid,systemIdentifier:identity.systemIdentifier,repairId:folder.slice('repair-preparation-'.length)});
+    let original=recover?await snapshot(marker):null;
+    const validateMarker=record=>{
+      const {repairId,...executionBinding}=binding;
+      if(record?.schema!==1||record.kind!=='windows-repair-interruption'||record.phase!=='pre-activation'||record.repairFolder!==folder||
+        record.rollbackReceiptDigest!==plan.rollbackReceiptDigest.toLowerCase()||!isDeepStrictEqual(record.executionBinding,executionBinding)||
         ['activationAllowed','startupAllowed','repairApplied','rollbackAllowed'].some(k=>record[k]!==false))throw Error('Repair interruption binding mismatch.');
-      async function assertProtected(){
+    };
+    if(original)validateMarker(original.value);
+    const assertHold=async()=>{
+      if(await native.assertMutex()!==true||await database.assertConfiguration()!==true)throw Error('Repair protection unavailable.');
+      await assertEvidence();
+      if((await snapshot(join(state,folder,'native-staging-observation.json'))).digest!==stage.digest)throw Error('Staged repair evidence changed.');
+      for(let i=0;i<shutdownPaths.length;i++)if((await snapshot(shutdownPaths[i])).digest!==shutdown[i].digest)throw Error('Repair shutdown evidence changed.');
+      if(original&&(await snapshot(marker)).digest!==original.digest)throw Error('Repair interruption evidence changed.');
+      return await native.assertMutex()===true;
+    };
+    const client=database.createClient();
+    return withInstalledUpdateProtection(client,identity,{
+      assertMaintenanceHold:assertHold,
+      authenticateChild:child=>native.authenticateChild(child,binding),
+      verifyChildStopped:child=>native.verifyChildStopped(child,binding),
+      work:async scope=>{
+        const assertStopped=async()=>{
+          if(await assertHold()!==true||await native.assertStopped()!==true)throw Error('Repair shutdown protection unavailable.');
+          await scope.assertActive();
+          assertMaintenanceClusterMatch(identity,await readProtectedMaintenanceClusterIdentity(client,scope));
+          return true;
+        };
         await assertStopped();
-        if((await snapshot(marker)).digest!==original.digest)throw Error('Repair interruption evidence changed.');
-        await assertEvidence();
-        return assertStopped();
+        // Publish the interruption record under actual table and writer locks.
+        // Table locks end before authenticated startup, but the gate is never
+        // released between switching, readiness, stopping and rollback.
+        await withMaintenanceTableFence(client,scope,async fence=>{
+          await assertStopped();
+          const observed=await native.verifyRepairBuilds(folder,{recover});
+          if(!isDeepStrictEqual(observed.plan,plan)||observed.candidateDigest!==candidateDigest)throw Error('Repair pair changed.');
+          await assertHold();await fence.assertActive();
+          if(!recover){
+            await retainProtectedRepairInterruption(state,plan,fence,native.assertMutex,binding);
+            original=await snapshot(marker);validateMarker(original.value);
+          }
+          await assertHold();await fence.assertActive();
+        });
+        if(!original)throw Error('Durable repair interruption record unavailable.');
+        return executeRepairHandoffTransition({binding,recover,scope,native,assertStopped,
+          withTableFence:work=>withMaintenanceTableFence(client,scope,work)});
       }
-      return executeRepairBuildSwitch({...binding,repairId:folder.slice('repair-preparation-'.length),assertProtected},{
-        recover,verifyCandidate:()=>native.verifyStoppedBuild(binding,'candidate',fence),
-        verifyPrevious:()=>native.verifyStoppedBuild(binding,'previous',fence)
-      });
-    }));
+    });
   });
 }
