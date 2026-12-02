@@ -57,6 +57,8 @@ export default function App() {
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
+  const [loginDatabaseStatus, setLoginDatabaseStatus] = useState<'checking'|'recovery-required'|'ready'|'unavailable'|null>(null);
+  const [checkingLoginDatabase, setCheckingLoginDatabase] = useState(false);
   const [desktopUpdate, setDesktopUpdate] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [setupRequired, setSetupRequired] = useState(false);
@@ -360,10 +362,21 @@ export default function App() {
     return response;
   };
 
+  const checkLoginDatabase = async () => {
+    setCheckingLoginDatabase(true);
+    try {
+      const response=await fetch('/api/ready',{cache:'no-store',signal:AbortSignal.timeout(8000)});
+      const data=await response.json();
+      setLoginDatabaseStatus(response.ok&&data.status==='ready'?'ready':data.database==='recovery-required'?'recovery-required':data.database==='connection-checking'?'checking':'unavailable');
+    } catch {setLoginDatabaseStatus('unavailable');}
+    finally {setCheckingLoginDatabase(false);}
+  };
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsLoggingIn(true);
     setLoginError('');
+    setLoginDatabaseStatus(null);
 
     try {
       const response = await fetch('/api/auth/login', {
@@ -374,6 +387,10 @@ export default function App() {
 
       const data = await response.json();
       if (!response.ok) {
+        if(response.status===503){
+          setLoginPassword('');
+          await checkLoginDatabase();
+        }
         throw new Error(data.error || 'Login failed');
       }
 
@@ -1029,11 +1046,15 @@ export default function App() {
             </div>
           </div>
 
-          {loginError && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{loginError}</p>}
+          {loginDatabaseStatus ? <section role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-slate-800 space-y-2">
+            <p className="font-bold">{loginDatabaseStatus==='ready'?'Connection verified':loginDatabaseStatus==='checking'?'Checking database connection':loginDatabaseStatus==='recovery-required'?'Business data protection is active':'Service temporarily unavailable'}</p>
+            <p>{loginDatabaseStatus==='ready'?'You can try signing in again.':loginDatabaseStatus==='checking'?'The system is checking its connection. Do not repeat any unconfirmed sale or payment.':loginDatabaseStatus==='recovery-required'?'Do not reinstall or reset the database. Open the desktop Recovery Center or contact RS Nextward support. Do not repeat an unconfirmed transaction.':'Check the service again. If unavailable, contact RS Nextward support.'}</p>
+            <button type="button" disabled={checkingLoginDatabase||isLoggingIn} onClick={checkLoginDatabase} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold disabled:opacity-50">{checkingLoginDatabase?'Checking…':'Check connection'}</button>
+          </section> : loginError && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{loginError}</p>}
 
           <button
             type="submit"
-            disabled={isLoggingIn}
+            disabled={isLoggingIn||checkingLoginDatabase||loginDatabaseStatus==='recovery-required'||loginDatabaseStatus==='checking'}
             className="w-full flex items-center justify-center gap-2 rounded-xl py-3.5 bg-[#182a45] text-white text-sm font-bold hover:bg-[#243c60] transition shadow-lg shadow-slate-950/10 disabled:opacity-60"
           >
             {isLoggingIn ? 'Signing in...' : <>Secure Sign In <ArrowUpRight className="h-4 w-4" /></>}

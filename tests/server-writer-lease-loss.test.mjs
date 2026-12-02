@@ -27,9 +27,16 @@ test('dedicated writer session remains held until business pool drains',()=>{
 
 test('idle writer monitoring fails closed and continues through pool drain',()=>{
  const start=source.slice(source.indexOf('const startWriterLeaseWatchdog'),source.indexOf('const acquireSingleWriterLease'));
- assert.match(start,/pg_locks/);assert.match(start,/pid=pg_backend_pid\(\)/);assert.match(start,/Writer heartbeat timed out/);assert.match(start,/if\(checking\|\|singleWriterLease!==client/);
+ assert.match(start,/pg_locks/);assert.match(start,/pid=pg_backend_pid\(\)/);assert.match(start,/confirmIdleWriterHeartbeat/);assert.match(start,/flagWriterLeaseLoss/);assert.match(start,/writerHeartbeatRetrying=true/);assert.match(start,/if\(checking\|\|singleWriterLease!==client/);
  assert.match(source,/client\.on\('end',\(\)=>\{connectionLost=true;flagWriterLeaseLoss/);
  assert.match(source,/startWriterLeaseWatchdog\(client\)/);
  const release=source.slice(source.indexOf('const releaseSingleWriterLease'),source.indexOf('const assertWriterBeforeCommit'));
  assert.ok(release.indexOf('stopWriterLeaseWatchdog()')<release.indexOf('singleWriterLease = null'));
+});
+
+test('transient heartbeat verification blocks new operations without resetting persistent failure flags',()=>{
+ assert.match(source,/DATABASE_CONNECTION_CHECKING/);
+ assert.match(source,/writerHeartbeatRetrying && req.path !== '\/health' && req.path !== '\/ready'/);
+ const section=source.slice(source.indexOf('const startWriterLeaseWatchdog'),source.indexOf('const acquireSingleWriterLease'));
+ assert.doesNotMatch(section,/databaseWriteHealthy\s*=\s*true|interruptedWriteRequiresReview\s*=\s*false|recordWriterLoss.*unlink/);
 });

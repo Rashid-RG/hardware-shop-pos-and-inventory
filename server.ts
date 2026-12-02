@@ -14,6 +14,7 @@ import {resolveBackupRcloneArgs,recoveryOnlyConnection,assertCloudUploadAllowed}
 import {freshDriveSetupStatus,configureFreshDrive,managedReconnectStatus,reconnectManagedDrive} from './scripts/drive-setup.mjs';
 import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified,verifiedDownloadedRecovery,listDownloadedRecoveryCopies} from './scripts/cloud-recovery-download.mjs';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
+import { confirmIdleWriterHeartbeat } from './scripts/writer-heartbeat-recheck.mjs';
 import buildPackage from './package.json';
 import { installTransactionFence } from './backend/transactionFence';
 import { verifyTransactionFenceOwnership } from './backend/transactionFenceOwnership.mjs';
@@ -319,6 +320,7 @@ const DATABASE_TRANSACTION_FENCE_ID = 3;
 let singleWriterLease: Client | null = null;
 let startupGateHeld = false;
 let writerLeaseWatchdog: ReturnType<typeof setInterval> | null = null;
+let writerHeartbeatRetrying = false;
 
 const flagWriterLeaseLoss = (client:Client, error:unknown) => {
   if(singleWriterLease!==client)return;
@@ -337,13 +339,18 @@ const startWriterLeaseWatchdog=(client:Client)=>{
   writerLeaseWatchdog=setInterval(async()=>{
     if(checking||singleWriterLease!==client||interruptedWriteRequiresReview)return;
     checking=true;
-    const deadline=setTimeout(()=>flagWriterLeaseLoss(client,Error('Writer heartbeat timed out.')),5000);
-    deadline.unref();
     try{
-      const result=await client.query<{owned:boolean}>("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid=$2::oid AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()) AS owned",[SINGLE_WRITER_LOCK_CLASS,SINGLE_WRITER_LOCK_ID]);
-      if(result.rows[0]?.owned!==true)flagWriterLeaseLoss(client,Error('Writer heartbeat ownership not verified.'));
+      const probe=async()=>{
+        const result=await client.query<{owned:boolean}>("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid=$2::oid AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()) AS owned",[SINGLE_WRITER_LOCK_CLASS,SINGLE_WRITER_LOCK_ID]);
+        return result.rows.length===1&&result.rows[0]?.owned===true;
+      };
+      const owned=await confirmIdleWriterHeartbeat(probe,{
+        eligible:()=>singleWriterLease===client&&databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested,
+        onRetry:()=>{writerHeartbeatRetrying=true;console.warn('Writer heartbeat delayed; verifying the same session. New requests temporarily paused.');}
+      });
+      if(!owned)flagWriterLeaseLoss(client,Error('Writer heartbeat ownership not verified.'));
     }catch(error){flagWriterLeaseLoss(client,error);}
-    finally{clearTimeout(deadline);checking=false;}
+    finally{writerHeartbeatRetrying=false;checking=false;}
   },2000);
   writerLeaseWatchdog.unref();
 };
@@ -2922,7 +2929,10 @@ let interruptedWriteRequiresReview = false;
 // Health/readiness remain accessible for diagnosis; all other API methods stop.
 app.use('/api', (req, res, next) => {
   if (interruptedWriteRequiresReview && req.path !== '/health' && req.path !== '/ready') {
-    return res.status(503).json({ error: 'Database recovery required. Reconcile interrupted operations before restarting.' });
+    return res.status(503).json({ error: 'Database recovery required. Reconcile interrupted operations before restarting.', code: 'DATABASE_RECOVERY_REQUIRED' });
+  }
+  if (writerHeartbeatRetrying && req.path !== '/health' && req.path !== '/ready') {
+    return res.status(503).set('Retry-After','5').json({ error: 'Checking database connection. No new operation was accepted.', code: 'DATABASE_CONNECTION_CHECKING' });
   }
   next();
 });
@@ -2958,6 +2968,10 @@ app.use('/api', (req, res, next) => {
       release();
     });
     // A prior queued request may have failed while this request was waiting.
+    if (writerHeartbeatRetrying) {
+      res.status(503).set('Retry-After','5').json({ error: 'Checking database connection. No new operation was accepted.', code: 'DATABASE_CONNECTION_CHECKING' });
+      return;
+    }
     if (!databaseWriteHealthy) {
       res.status(503).json({ error: 'Database recovery required. Writes are temporarily disabled.' });
       return;
@@ -3080,6 +3094,7 @@ app.get('/api/ready', async (req, res) => {
       database: 'recovery-required',
     });
   }
+  if (writerHeartbeatRetrying) return res.status(503).json({ok:false,status:'checking',database:'connection-checking'});
   try {
     await assertWriterBeforeCommit();
     await pool.query('SELECT 1');
