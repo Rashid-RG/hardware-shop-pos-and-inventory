@@ -190,7 +190,30 @@ try {
  if (-not (Show-ArsSetupPage 'Welcome to Setup' $welcomeMessage 'Continue')) { return }
  [void](Get-ArsReleaseTrustBytes)
  $recovery=Find-ArsRegistrationRecovery $root
- if (-not $recovery) { Assert-FreshFiles }
+ if (-not $recovery) {
+  $existingState=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor'
+  if (Test-Path -LiteralPath $existingState) {
+   # Existing installations are never a fresh setup target. Offer navigation
+   # to their registered maintenance shortcut, not execution of arbitrary
+   # paths from a receipt or installation of newer files over old runtime.
+   $programs=[Environment]::GetFolderPath('Programs')
+   $maintenance=Join-Path $programs 'RS Nextward Maintenance Center.lnk'
+   $message='An existing ARS installation or recovery state was found. Fresh installation is blocked to protect invoices, stock and database records.'
+   if (Test-Path -LiteralPath $maintenance -PathType Leaf) {
+    Assert-ArsShortcutFile $maintenance
+    $message+="`r`n`r`nOpen the existing Maintenance Center from the Start menu folder. Select database recovery if available. No application files or business data will be changed by Setup."
+    if (Show-ArsSetupPage 'Existing installation detected' $message 'Show Maintenance Center') {
+     $explorer=Join-Path $env:WINDIR 'explorer.exe'
+     Assert-ArsPlainPath $explorer
+     Start-Process -FilePath $explorer -ArgumentList ('/select,"'+$maintenance+'"')
+    }
+   } else {
+    [void](Show-ArsSetupPage 'Existing installation requires recovery' ($message+"`r`n`r`nThe maintenance shortcut is missing. Contact RS Nextward support for recovery of this installation. Do not uninstall or delete data.") 'Close')
+   }
+   return
+  }
+  Assert-FreshFiles
+ }
  $terms=Get-Content -LiteralPath (Join-Path $root 'docs\pilot-installation-terms.txt') -Raw -Encoding UTF8
  if (-not (Show-ArsSetupPage 'Installation agreement' ($terms -replace '\r?\n',"`r`n") 'Accept and continue' -Agreement)) { return }
  . (Join-Path $PSScriptRoot 'windows-prerequisites.ps1')
