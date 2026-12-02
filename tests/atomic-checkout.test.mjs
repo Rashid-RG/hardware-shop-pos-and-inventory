@@ -21,7 +21,7 @@ test('invoice item variants are persisted and rehydrated by Windows server', () 
     assert.match(helper, new RegExp('ALTER TABLE sales_transaction_items ADD COLUMN IF NOT EXISTS ' + column));
   }
   assert.match(executor, /item\.variantId \|\| null/);
-  assert.match(server, /variantId: item\.variant_id \|\| undefined/);
+  assert.match(readFileSync(new URL('../backend/normalizedState.ts',import.meta.url),'utf8'), /variantId: item\.variant_id \|\| undefined/);
   assert.match(server, /item\.variantBarcode \|\| null/);
 });
 
