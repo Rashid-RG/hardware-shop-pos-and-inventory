@@ -1,4 +1,6 @@
 import test from 'node:test';
+import {readFileSync} from 'node:fs';
+import {supportRecoveryPublicKey,supportRecoveryKeyFingerprint} from '../scripts/writer-loss-support-trust.mjs';
 import assert from 'node:assert/strict';
 import {generateKeyPairSync,sign,constants} from 'node:crypto';
 import {describeRecoveryPublicKey,makeRecoveryTrustModule} from '../scripts/recovery-trust-provisioning.mjs';
@@ -36,4 +38,12 @@ test('operational review is bound to exact native process and evidence, and neve
  assert.equal(check(observation,approval,'b'.repeat(64)).state,'operational-review-denied');
  assert.equal(check(observation,approval,h,now+60001).state,'operational-review-denied');
  assert.equal(verifyConfiguredOperationalApproval(request,approval,observation,h).state,"operational-review-denied");
+});
+
+test('installed recovery trust is a valid independent pinned RSA public key',()=>{
+ const actual=describeRecoveryPublicKey(supportRecoveryPublicKey);
+ assert.equal(actual.fingerprint,supportRecoveryKeyFingerprint);
+ const publisherPem=readFileSync(new URL('../release-trust/release-signing-public.pem',import.meta.url),'utf8');
+ assert.doesNotThrow(()=>makeRecoveryTrustModule(supportRecoveryPublicKey,publisherPem,supportRecoveryKeyFingerprint));
+ assert.notEqual(actual.fingerprint,pin);
 });
