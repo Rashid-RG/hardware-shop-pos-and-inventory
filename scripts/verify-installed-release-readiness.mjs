@@ -86,6 +86,7 @@ export async function waitForInstalledRelease(version,pid,{port=3000,timeoutMs=6
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+ void (async()=>{
  try{
   const [version, pid, port = '3000', ...extra] = process.argv.slice(2);
   if (!pid || extra.length>1||extra.length===1&&extra[0]!=='--business') throw Error('Usage: node verify-installed-release-readiness.mjs VERSION PID [PORT] [--business]');
@@ -96,4 +97,5 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   // 2 means temporarily unavailable; every other failure must stop the launcher wait.
   process.exitCode=error instanceof RetryableReadinessError?2:1;
  }
+ })();
 }
