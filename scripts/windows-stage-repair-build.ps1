@@ -68,6 +68,17 @@ function Stage-ArsRepairBuild([string]$project,[string]$folder) {
    if ((Get-ArsPreparedFingerprint $pair.directory).digest -cne $pair.digest -or (Get-FileHash -LiteralPath $node -Algorithm SHA256).Hash -cne $nodeHash) {throw 'Native repair build or Node changed during verification.'}
   }
   if ((Assert-ArsPreActivationCancellation $binding) -cne $shutdown -or (Get-ArsPreparedFingerprint $active).digest -cne $plan.previousBuildDigest -or (Get-ArsPreparedFingerprint $target).digest -cne $digest) {throw 'Repair build or shutdown evidence changed after native verification.'}
+  # Retain exact staging evidence, not a grant to start or switch the POS.
+  $planDigest=(Get-FileHash -LiteralPath (Join-Path $folder 'activation-plan.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+  $record=[ordered]@{schema=1;kind='windows-staged-repair-observation';repairFolder=$name;project=$project;previousDigest=$plan.previousBuildDigest;candidateDigest=$digest;planDigest=$planDigest;shutdownDigest=$shutdown;nodeExecutableSha256=$nodeHash.ToLowerInvariant();testedImageId=$image;nativeSyntaxVerified=$true;nativeStartupVerified=$false;activationAllowed=$false;startupAllowed=$false;repairApplied=$false;rollbackAllowed=$false}
+  $receipt=Join-Path $folder 'native-staging-observation.json'
+  if (Test-Path -LiteralPath $receipt) {
+   if (-not (Test-ArsRepairEqual ((Read-ArsInterruptionFile $receipt)|ConvertFrom-Json) $record)) {throw 'Existing native staging evidence differs.'}
+  } else {
+   $stream=[IO.File]::Open($receipt,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+   try {$bytes=[Text.Encoding]::UTF8.GetBytes(($record|ConvertTo-Json -Compress));$stream.Write($bytes,0,$bytes.Length);$stream.Flush($true)} finally {$stream.Dispose()}
+  }
+  if (-not (Test-ArsRepairEqual ((Read-ArsInterruptionFile $receipt)|ConvertFrom-Json) $record)) {throw 'Native staging evidence not retained.'}
   return $digest
  } finally {
   try {
@@ -77,4 +88,37 @@ function Stage-ArsRepairBuild([string]$project,[string]$folder) {
    finally {if ($owned) {$mutex.ReleaseMutex()}; $mutex.Dispose()}
   }
  }
+}
+
+# Called only by the native mutex owner before a fresh repair execution.
+# A retained observation cannot certify startup or authorize a file switch.
+function Confirm-ArsStagedRepairBuild([string]$project,[string]$folder) {
+ $state=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor'
+ $name=Split-Path -Leaf $folder
+ if ((Split-Path -Parent $folder) -ine $state -or $name -cnotmatch '^repair-preparation-[a-f0-9]{32}$') {throw 'Managed repair folder required.'}
+ $binding=Get-ArsInstalledLifecycleBinding $project (Join-Path $state 'desktop-control')
+ $shutdown=Assert-ArsPreActivationCancellation $binding
+ $plan=Confirm-ArsRepairActivationPlan $project $folder
+ $path=Join-Path $folder 'native-staging-observation.json'
+ $raw=Read-ArsInterruptionFile $path
+ $record=$raw|ConvertFrom-Json
+ $planPath=Join-Path $folder 'activation-plan.json'
+ $planDigest=(Get-FileHash -LiteralPath $planPath -Algorithm SHA256).Hash.ToLowerInvariant()
+ if ($record.schema -ne 1 -or $record.kind -cne 'windows-staged-repair-observation' -or $record.repairFolder -cne $name -or $record.project -ine $project -or $record.previousDigest -cne $plan.previousBuildDigest -or $record.candidateDigest -cnotmatch '^[a-f0-9]{64}$' -or $record.planDigest -cne $planDigest -or $record.shutdownDigest -cne $shutdown -or $record.testedImageId -cne $plan.repairDependencyImageId -or $record.nativeSyntaxVerified -isnot [bool] -or -not $record.nativeSyntaxVerified) {throw 'Staged repair evidence mismatch.'}
+ foreach ($flag in @('nativeStartupVerified','activationAllowed','startupAllowed','repairApplied','rollbackAllowed')) {if ($record.$flag -isnot [bool] -or $record.$flag) {throw 'Unexpected repair authorization.'}}
+ $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+ Assert-ArsPlainPath $node
+ if ((Get-FileHash -LiteralPath $node -Algorithm SHA256).Hash.ToLowerInvariant() -cne $record.nodeExecutableSha256) {throw 'Native runtime changed.'}
+ $prefix='.ars-repair-'+$name.Substring('repair-preparation-'.Length)
+ $candidate=Join-Path $project ($prefix+'-candidate')
+ $previous=Join-Path $project ($prefix+'-previous')
+ if (Test-Path -LiteralPath $previous) {throw 'Interrupted repair requires separate recovery.'}
+ foreach ($pair in @(@{directory=(Join-Path $project 'dist');digest=$record.previousDigest},@{directory=$candidate;digest=$record.candidateDigest})) {
+  Assert-ArsPlainPath $pair.directory
+  if ((Get-ArsPreparedFingerprint $pair.directory).digest -cne $pair.digest -or (Test-Path -LiteralPath (Join-Path $pair.directory '.ars-prepared-fingerprint.json'))) {throw 'Staged or previous build changed.'}
+  $null=Invoke-ArsNativeNodeProbe $node $pair.directory '--check server.cjs'
+  if ((Get-ArsPreparedFingerprint $pair.directory).digest -cne $pair.digest) {throw 'Repair build changed during native verification.'}
+ }
+ if ((Read-ArsInterruptionFile $path) -cne $raw -or (Assert-ArsPreActivationCancellation $binding) -cne $shutdown -or (Get-FileHash -LiteralPath $planPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $planDigest -or (Get-FileHash -LiteralPath $node -Algorithm SHA256).Hash.ToLowerInvariant() -cne $record.nodeExecutableSha256) {throw 'Staging evidence changed.'}
+ [ordered]@{plan=$plan;candidateDigest=$record.candidateDigest;nativeStartupVerified=$false;activationAllowed=$false}
 }
