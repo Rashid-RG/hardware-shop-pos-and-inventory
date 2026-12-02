@@ -259,6 +259,18 @@ $refresh.Add_Click({
   $root=$context.root
   $saved=$context.saved
   $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+  $closureRaw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-closure-status.mjs') $root 2>$null)
+  if ($LASTEXITCODE -ne 0) {throw 'Recovery closure status unavailable.'}
+  $closure=($closureRaw -join [Environment]::NewLine)|ConvertFrom-Json
+  if ($closure.startupAllowed -ne $false -or $closure.recoveryAllowed -ne $false) {throw 'Unexpected closure status.'}
+  if ($closure.state -cne 'no-closure-hold') {
+   if ($closure.state -ceq 'closure-archive-matched') {
+    $status.Text='Recovery archive integrity matched. Startup is still locked pending independent restart authorization. Contact RS Nextward support.'
+   } else {
+    $status.Text='Interrupted or invalid recovery closure. All retained evidence must be reviewed. Do not restart, delete files or restore the live database. Contact RS Nextward support.'
+   }
+   return
+  }
   $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-offline-diagnostics.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 2>$null)
   $data=($raw -join [Environment]::NewLine) | ConvertFrom-Json
   if ($data.startupAllowed -ne $false -or $data.recoveryAllowed -ne $false) { throw 'Unexpected diagnostic output.' }

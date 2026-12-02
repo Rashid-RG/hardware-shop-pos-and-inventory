@@ -103,3 +103,50 @@ export async function rehearseWriterLossClosure(root,binding,scope,checks,{retai
  if(!same(path.dirname(canonical),temp)||!/^ars-writer-closure-test-[A-Za-z0-9]+$/.test(path.basename(canonical)))throw Error('Disposable closure fixture required.');
  return closeEvidence(canonical,binding,scope,checks,{retainStartupHold});
 }
+
+// Read-only restart-handoff preflight. No recovery or startup authorization.
+// Verify archived root records against the durable hold and closure decision.
+// Original artifacts/backup bytes, credentials and installed executable must
+// still be independently verified by the eventual native restart coordinator.
+const notAuthorized={startupAllowed:false,recoveryAllowed:false,operationalReady:false};
+function sameBinding(a,b){
+ return closureBindingValid(a)&&closureBindingValid(b)&&['schema','incidentDigest','reviewDigest','reconciliationDigest','finalBackupDigest','releaseDigest'].every(k=>a[k]===b[k])&&['database','systemIdentifier','databaseOid'].every(k=>a.database[k]===b.database[k]);
+}
+export function inspectWriterLossClosure(root){
+ try{
+  if(typeof root!=='string'||!path.isAbsolute(root))throw Error('Absolute managed runtime required.');
+  root=path.resolve(root);plain(root,true);
+  const hold=path.join(root,holdName);
+  if(!exists(hold))return {state:'no-closure-hold',...notAuthorized};
+  const saved=read(hold),h=saved.record;
+  if(h.kind!=='writer-loss-closure-pending'||h.startupAllowed!==false||h.recoveryAllowed!==false||!closureBindingValid(h)||!Number.isFinite(Date.parse(h.createdAt)))throw Error('Invalid closure hold.');
+  const base=path.join(root,'writer-loss-closed'),folder=path.join(base,h.incidentDigest);
+  if(!exists(base)||!exists(folder))return {state:'closure-interrupted',...notAuthorized};
+  plain(base,true);plain(folder,true);
+  const decisionPath=path.join(folder,'closure-decision.json');
+  if(!exists(decisionPath))return {state:'closure-interrupted',...notAuthorized};
+  const decision=read(decisionPath),d=decision.record;
+  if(d.schema!==1||d.kind!=='writer-loss-closure-decision'||d.liveRestorePerformed!==false||d.operationalReady!==false||!sameBinding(h,d.binding)||!Number.isFinite(Date.parse(d.retainedAt))||!d.files||typeof d.files!=='object'||Array.isArray(d.files))throw Error('Invalid closure decision.');
+  const names=Object.keys(d.files);
+  if(!required.every(n=>Object.hasOwn(d.files,n))||names.some(n=>![...required,...optional].includes(n)||!hex(d.files[n])))throw Error('Invalid archive inventory.');
+  const actualNames=fs.readdirSync(folder).sort(),expectedNames=[...names,'closure-decision.json'].sort();
+  if(JSON.stringify(actualNames)!==JSON.stringify(expectedNames))throw Error('Archive inventory changed.');
+  const records={};
+  let remaining=0;
+  for(const n of names){
+   const item=read(path.join(folder,n));
+   if(item.digest!==d.files[n])throw Error('Archived evidence changed.');
+   records[n]=item.record;
+   const live=path.join(root,n);
+   if(exists(live)){
+    if(read(live).digest!==item.digest)throw Error('Live evidence changed.');
+    remaining++;
+   }
+  }
+  if(optional.some(n=>!names.includes(n)&&exists(path.join(root,n))))throw Error('Unarchived live evidence.');
+  const incident=records[required[0]];
+  if(d.files[required[0]]!==h.incidentDigest||incident.schema!==1||incident.reconciliationRequired!==true||!drainMatches(records[required[1]],incident,h.incidentDigest)||d.files['.ars-authenticated-review.json']!==h.reviewDigest||d.files['.ars-reconciliation-evidence.json']!==h.reconciliationDigest)throw Error('Archived incident binding mismatch.');
+  if(!read(hold).raw.equals(saved.raw)||!read(decisionPath).raw.equals(decision.raw))throw Error('Closure changed.');
+  return {state:remaining?'closure-interrupted':'closure-archive-matched',incidentDigest:h.incidentDigest,archivedRecords:names.length,remainingLiveRecords:remaining,archiveIntegrityObserved:true,...notAuthorized};
+ }catch{return {state:'closure-unavailable-or-invalid',...notAuthorized};}
+}

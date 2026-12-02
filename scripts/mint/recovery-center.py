@@ -128,6 +128,19 @@ def main():
     runtime=STATE/"runtime"
     if runtime.is_symlink() or runtime.resolve(strict=True)!=runtime or not runtime.is_dir():
         raise ValueError("Permanent runtime required.")
+    # Check closure status before any incident drain or review action.
+    closure=subprocess.run([str(STATE/"node"),str(project/"scripts/writer-loss-closure-status.mjs"),str(runtime)],cwd=project,capture_output=True,text=True,timeout=30)
+    if closure.returncode!=0 or len(closure.stdout)>65536:
+        raise ValueError("Closure status unavailable.")
+    status=json.loads(closure.stdout)
+    if status.get("startupAllowed") is not False or status.get("recoveryAllowed") is not False:
+        raise ValueError("Unexpected closure status.")
+    if status.get("state")!="no-closure-hold":
+        if status.get("state")=="closure-archive-matched":
+            notice("Recovery archive integrity matched. Startup remains locked pending independent restart authorization. Contact RS Nextward support.")
+        else:
+            notice("Interrupted or invalid recovery closure. Retain all evidence. Do not restart or restore the live database. Contact RS Nextward support.")
+        return
     # Drain the exact protected service before collecting settled-session evidence.
     # Legacy Mint builds may retain the incident beside the application instead.
     incident_roots=[p for p in (runtime,project) if os.path.lexists(p/".ars-writer-loss.json")]
