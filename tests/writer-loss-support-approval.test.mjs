@@ -65,3 +65,22 @@ test('retained continuation receipt is deterministic, bound to the verified requ
  assert.throws(()=>makeInterruptedReviewReceipt(request,approval,binding,{...verified,recoveryAllowed:true}),/Verified interrupted/);
  assert.notEqual(receipt.approvalDigest,makeInterruptedReviewReceipt(request,{...approval,signature:'ZGVm'},binding,verified).approvalDigest);
 });
+
+test('restart preparation requires a distinct signature and exact prior evidence',async()=>{
+ const {makeInterruptedContinuationRequest,interruptedContinuationRequestDigest,interruptedRestartPreparationPayload,verifyInterruptedRestartPreparation}=await import('../scripts/writer-loss-support-approval.mjs');
+ const h=c=>c.repeat(64);
+ const binding={incidentDigest:h('a'),coldStartDigest:h('b'),attemptDigest:h('c'),lastCheckpointDigest:h('d'),recordedStages:21,journalVersion:2,pendingStage:null,pendingIntentDigest:null,releaseDigest:h('e'),serverDigest:h('f'),configurationDigest:h('1'),databaseBindingDigest:h('2'),backupInventoryDigest:h('3'),tableSetDigest:h('4'),catalogDigest:h('5'),sequenceDigest:h('6'),uploadsDigest:h('7'),schemaReceiptDigest:h('9'),continuationPlanDigest:h('a'),database:{database:'hardware_pos_ars',systemIdentifier:'123',databaseOid:'456'},selectedChecksMatched:true};
+ const request=makeInterruptedContinuationRequest(binding);
+ const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:3072});
+ const pem=publicKey.export({type:'spki',format:'pem'}),pin=createHash('sha256').update(publicKey.export({type:'spki',format:'der'})).digest('hex'),now=Date.parse(request.createdAt)+1000;
+ const evidence={reviewReceiptDigest:h('1'),hydrationApprovalDigest:h('2'),hydrationReceiptDigest:h('3'),allTransactionsCommitted:true,stateReconstructed:true};
+ const approval={schema:1,kind:'rs-nextward-interrupted-restart-preparation',requestId:request.requestId,requestDigest:interruptedContinuationRequestDigest(request),reviewReceiptDigest:evidence.reviewReceiptDigest,hydrationApprovalDigest:evidence.hydrationApprovalDigest,hydrationReceiptDigest:evidence.hydrationReceiptDigest,decision:'prepare-read-only-restart-handoff',issuedAt:new Date(now).toISOString(),expiresAt:new Date(now+60000).toISOString()};
+ approval.signature=sign('sha256',interruptedRestartPreparationPayload(approval),{key:privateKey,padding:constants.RSA_PKCS1_PSS_PADDING,saltLength:32}).toString('base64');
+ const check=(e=evidence,b=binding,a=approval,at=now)=>verifyInterruptedRestartPreparation(request,a,b,e,pem,pin,at);
+ assert.equal(check().state,'restart-preparation-signature-matched');
+ assert.equal(check().startupAllowed,false);
+ for(const patch of [{hydrationReceiptDigest:h('9')},{reviewReceiptDigest:h('9')},{allTransactionsCommitted:false},{stateReconstructed:false}])assert.equal(check({...evidence,...patch}).state,'restart-preparation-denied');
+ assert.equal(check(evidence,{...binding,attemptDigest:h('8')}).state,'restart-preparation-denied');
+ assert.equal(check(evidence,binding,{...approval,kind:'rs-nextward-interrupted-hydration-approval'}).state,'restart-preparation-denied');
+ assert.equal(check(evidence,binding,approval,now+60001).state,'restart-preparation-denied');
+});

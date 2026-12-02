@@ -328,6 +328,12 @@ $continuationImport.Add_Click({
   $raw=@($payload | & $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'VERIFY INTERRUPTED CONTINUATION REVIEW' 2>$null)
   if ($LASTEXITCODE -ne 0) {throw 'Signed review unavailable.'}
   $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+  if ($null -ne $result.restartPreparation) {
+   $p=$result.restartPreparation
+   if ($result.incidentDigest -cne $closure.incidentDigest -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false -or $p.state -cne 'read-only-restart-handoff-prepared' -or $p.receiptRetained -ne $true -or $p.receiptDigest -cnotmatch '^[a-f0-9]{64}$' -or $p.schemaReplayAllowed -ne $false -or $p.processLaunched -ne $false -or $p.businessTrafficAllowed -ne $false -or $p.startupAllowed -ne $false -or $p.recoveryAllowed -ne $false) {throw 'Unexpected restart preparation result.'}
+   $status.Text='Signed restart preparation retained. The original attempt and all committed stages are preserved. No POS process was launched. Billing remains locked pending verified operational handoff.'
+   return
+  }
   if ($null -ne $result.hydrationRehearsal) {
    $h=$result.hydrationRehearsal
    if ($result.incidentDigest -cne $closure.incidentDigest -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false -or $result.automaticReplayAllowed -ne $false -or $h.state -cne 'hydration-state-reconstruction-verified' -or $h.stateReconstructed -ne $true -or $h.queryCount -ne 18 -or $h.receiptRetained -ne $true -or $h.receiptDigest -cnotmatch '^[a-f0-9]{64}$' -or $h.applicationHydrated -ne $false -or $h.startupAllowed -ne $false -or $h.recoveryAllowed -ne $false -or $h.automaticReplayAllowed -ne $false) {throw 'Unexpected hydration rehearsal result.'}

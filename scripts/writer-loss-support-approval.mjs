@@ -125,3 +125,26 @@ export function verifyConfiguredInterruptedHydration(request,approval,binding,re
  if(!supportRecoveryPublicKey||!hex(supportRecoveryKeyFingerprint))return {state:'support-trust-not-provisioned',...continuationBlocked};
  return verifyInterruptedHydrationApproval(request,approval,binding,reviewReceiptDigest,supportRecoveryPublicKey,supportRecoveryKeyFingerprint);
 }
+
+
+// A separately signed preparation purpose, never authorization to launch a
+// process, remove a hold, or reuse the previous attempt's process identity.
+export function interruptedRestartPreparationPayload(a){
+ if(a?.schema!==1||a.kind!=='rs-nextward-interrupted-restart-preparation'||!uuid(a.requestId)||!hex(a.requestDigest)||!hex(a.reviewReceiptDigest)||!hex(a.hydrationApprovalDigest)||!hex(a.hydrationReceiptDigest)||a.decision!=='prepare-read-only-restart-handoff'||typeof a.issuedAt!=='string'||typeof a.expiresAt!=='string'||!Number.isFinite(Date.parse(a.issuedAt))||!Number.isFinite(Date.parse(a.expiresAt)))throw Error('Invalid restart preparation approval.');
+ return Buffer.from(JSON.stringify(['RS Nextward interrupted restart preparation v1',a.schema,a.kind,a.requestId,a.requestDigest,a.reviewReceiptDigest,a.hydrationApprovalDigest,a.hydrationReceiptDigest,a.decision,a.issuedAt,a.expiresAt]),'utf8');
+}
+export function verifyInterruptedRestartPreparation(request,approval,binding,evidence,publicKey,pin,now=Date.now()){
+ try{
+  const payload=interruptedRestartPreparationPayload(approval);
+  if(!interruptedContinuationMatchesCurrent(request,binding)||approval.requestId!==request.requestId||approval.requestDigest!==interruptedContinuationRequestDigest(request)||!['reviewReceiptDigest','hydrationApprovalDigest','hydrationReceiptDigest'].every(k=>hex(evidence?.[k])&&approval[k]===evidence[k])||evidence.allTransactionsCommitted!==true||evidence.stateReconstructed!==true||!hex(pin)||typeof approval.signature!=='string'||approval.signature.length>1024||! /^[A-Za-z0-9+/]+={0,2}$/.test(approval.signature)||!Number.isFinite(now))throw Error('Restart preparation binding differs.');
+  const issue=Date.parse(approval.issuedAt),expiry=Date.parse(approval.expiresAt);
+  if(issue<Date.parse(request.createdAt)||issue>now||expiry<=now||expiry<=issue||expiry-issue>86400000)throw Error('Restart preparation expired.');
+  const key=createPublicKey(publicKey),signature=Buffer.from(approval.signature,'base64');
+  if(key.asymmetricKeyType!=='rsa'||key.asymmetricKeyDetails.modulusLength<3072||hash(key.export({type:'spki',format:'der'}))!==pin||signature.toString('base64')!==approval.signature||signature.length!==Math.ceil(key.asymmetricKeyDetails.modulusLength/8)||!verify('sha256',payload,{key,padding:constants.RSA_PKCS1_PSS_PADDING,saltLength:32},signature))throw Error('Untrusted restart preparation approval.');
+  return {state:'restart-preparation-signature-matched',requestId:request.requestId,approvalDigest:hash(JSON.stringify([payload.toString('base64'),approval.signature])),...continuationBlocked};
+ }catch{return {state:'restart-preparation-denied',...continuationBlocked};}
+}
+export function verifyConfiguredRestartPreparation(request,approval,binding,evidence){
+ if(!supportRecoveryPublicKey||!hex(supportRecoveryKeyFingerprint))return {state:'support-trust-not-provisioned',...continuationBlocked};
+ return verifyInterruptedRestartPreparation(request,approval,binding,evidence,supportRecoveryPublicKey,supportRecoveryKeyFingerprint);
+}

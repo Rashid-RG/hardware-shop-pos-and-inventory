@@ -31,7 +31,7 @@ import {restoreForFullComparison} from './writer-loss-full-compare.mjs';
 import {observeWindowsArchivedUploads} from './writer-loss-archive-uploads.mjs';
 import {classifyInterruptedContinuation,interruptedPlanDigest} from './interrupted-continuation-plan.mjs';
 import {rehearseNormalizedHydration} from './normalized-hydration-queries.mjs';
-import {makeSupportRequest,supportBackupInventoryDigest,makeInterruptedContinuationRequest,interruptedContinuationRequestDigest,verifyConfiguredInterruptedContinuation,makeInterruptedReviewReceipt,verifyConfiguredInterruptedHydration} from './writer-loss-support-approval.mjs';
+import {makeSupportRequest,supportBackupInventoryDigest,makeInterruptedContinuationRequest,interruptedContinuationRequestDigest,verifyConfiguredInterruptedContinuation,makeInterruptedReviewReceipt,verifyConfiguredInterruptedHydration,verifyConfiguredRestartPreparation} from './writer-loss-support-approval.mjs';
 import {inspectWriterLoss} from './writer-loss-inspection.mjs';
 import {verifyIncidentBackup} from './writer-loss-backup.mjs';
 import {open} from 'node:fs/promises';
@@ -264,7 +264,7 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
     if(JSON.stringify(await observeSchemaTransactionReceipts(client,captured.schemaReceipts))!==JSON.stringify(schemaReceipts))throw Error('Schema transaction receipt observation changed.');
     const continuationPlan=classifyInterruptedContinuation(captured.progress,schemaReceipts);
     // No continuation request is made for changed, legacy or incomplete evidence.
-    let continuationRequest=null,continuationReview=null,hydrationRehearsal=null;
+    let continuationRequest=null,continuationReview=null,hydrationRehearsal=null,restartPreparation=null;
     if(first.matches&&independent.liveRestoredTablesMatched&&selectedCatalogState==='matched'&&uploadsState==='matched'&&backupLiveUploadsMatched&&backupBaselineUploadsState==='matched'&&captured.progress?.journal===2&&schemaReceipts.state==='observed'&&schemaReceipts.totalStages===21&&continuationPlan.state!=='unresolved-stage-effects'){
      const binding={incidentDigest:r.incidentDigest,coldStartDigest:captured.coldStartDigest,attemptDigest:captured.attemptDigest,lastCheckpointDigest:captured.progress.lastDigest,recordedStages:captured.progress.recordedStages,journalVersion:captured.progress.journal,pendingStage:captured.progress.pendingStage,pendingIntentDigest:captured.progress.pendingIntentDigest,schemaReceiptDigest:schemaReceipts.receiptDigest,continuationPlanDigest:interruptedPlanDigest(continuationPlan),releaseDigest:r.releaseDigest,serverDigest:r.serverDigest,configurationDigest:r.configurationDigest,databaseBindingDigest:r.databaseBindingDigest,backupInventoryDigest:r.backupInventoryDigest,tableSetDigest:second.observedDigest,catalogDigest:secondCatalog.catalogDigest,sequenceDigest:secondCatalog.sequenceDigest,uploadsDigest:secondUploads.digest,database:r.database,selectedChecksMatched:true};
      await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
@@ -273,18 +273,33 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
       if(!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(approval?.requestId??''))throw Error('Invalid continuation request ID.');
       const file=join(captured.folder,'continuation-request-'+approval.requestId+'.json');
       const raw=await readSupportApprovalFile(file),request=JSON.parse(raw);
-      if(approval.kind==='rs-nextward-interrupted-hydration-approval'){
+      if(['rs-nextward-interrupted-hydration-approval','rs-nextward-interrupted-restart-preparation'].includes(approval.kind)){
        if(continuationPlan.state!=='all-transactions-committed-rehydrate-review'||schemaReceipts.committedStages!==21)throw Error('All initialization transactions must be committed.');
        const receiptPath=join(captured.folder,'continuation-review-'+request.requestId+'.json');
        const receiptRaw=await readSupportApprovalFile(receiptPath),receipt=JSON.parse(receiptRaw);
        const reviewed=verifyConfiguredInterruptedContinuation(request,receipt.approval,binding);
        if(reviewed.state!=='interrupted-review-signature-matched'||JSON.stringify(makeInterruptedReviewReceipt(request,receipt.approval,binding,reviewed))+'\n'!==receiptRaw)throw Error('Prior verified review receipt required.');
        const receiptDigest=createHash('sha256').update(receiptRaw).digest('hex');
+       const preparing=approval.kind==='rs-nextward-interrupted-restart-preparation';
+       let hydrationApproval=approval,priorHydrationRaw=null,priorHydrationPath=null;
+       if(preparing){
+        if(!/^[a-f0-9]{64}$/.test(approval.hydrationApprovalDigest??''))throw Error('Invalid retained hydration approval binding.');
+        priorHydrationPath=join(captured.folder,'hydration-state-rehearsal-'+approval.hydrationApprovalDigest+'.json');
+        priorHydrationRaw=await readSupportApprovalFile(priorHydrationPath);
+        const prior=JSON.parse(priorHydrationRaw);
+        hydrationApproval=prior.signedApproval;
+        if(prior.kind!=='rs-nextward-interrupted-hydration-rehearsal'||prior.requestId!==request.requestId||prior.attemptDigest!==captured.attemptDigest||prior.reviewReceiptDigest!==receiptDigest||prior.approvalDigest!==approval.hydrationApprovalDigest||prior.state!=='hydration-state-reconstruction-verified'||prior.stateReconstructed!==true||prior.applicationHydrated!==false||prior.startupAllowed!==false||prior.recoveryAllowed!==false||prior.automaticReplayAllowed!==false)throw Error('Verified reconstruction receipt required.');
+       }
        const assertRehearsal=async()=>{
         await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
         if(await readSupportApprovalFile(file)!==raw||await readSupportApprovalFile(receiptPath)!==receiptRaw||await readSupportApprovalFile(approvalPath)!==approvalRaw||verifyConfiguredInterruptedContinuation(request,receipt.approval,binding).state!=='interrupted-review-signature-matched')throw Error('Prior review evidence changed.');
-        const signed=verifyConfiguredInterruptedHydration(request,approval,binding,receiptDigest);
+        const signed=verifyConfiguredInterruptedHydration(request,hydrationApproval,binding,receiptDigest);
         if(signed.state!=='hydration-rehearsal-signature-matched')throw Error('Separate hydration rehearsal approval required.');
+        if(preparing){
+         if(await readSupportApprovalFile(priorHydrationPath)!==priorHydrationRaw||signed.approvalDigest!==approval.hydrationApprovalDigest)throw Error('Retained hydration evidence changed.');
+         const evidence={reviewReceiptDigest:receiptDigest,hydrationApprovalDigest:signed.approvalDigest,hydrationReceiptDigest:createHash('sha256').update(priorHydrationRaw).digest('hex'),allTransactionsCommitted:true,stateReconstructed:true};
+         if(verifyConfiguredRestartPreparation(request,approval,binding,evidence).state!=='restart-preparation-signature-matched')throw Error('Separate restart preparation signature required.');
+        }
         return signed;
        };
        const signed=await assertRehearsal();
@@ -301,12 +316,28 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
        if(!matchingReleaseReview(release,await native.reviewNativeRelease(r.project,r.version,'previous'),r.project,r.version))throw Error('Hydration inspector release changed.');
        if(JSON.stringify(firstHydration)!==JSON.stringify(secondHydration)||JSON.stringify(await observeSchemaTransactionReceipts(client,captured.schemaReceipts))!==JSON.stringify(schemaReceipts))throw Error('Hydration rehearsal evidence changed.');
        await assertRehearsal();
-       const record={schema:1,kind:'rs-nextward-interrupted-hydration-rehearsal',requestId:request.requestId,requestDigest:interruptedContinuationRequestDigest(request),attemptDigest:captured.attemptDigest,reviewReceiptDigest:receiptDigest,approvalDigest:signed.approvalDigest,...secondHydration};
+       const record={schema:1,kind:'rs-nextward-interrupted-hydration-rehearsal',requestId:request.requestId,requestDigest:interruptedContinuationRequestDigest(request),attemptDigest:captured.attemptDigest,reviewReceiptDigest:receiptDigest,approvalDigest:signed.approvalDigest,signedApproval:Object.fromEntries(['schema','kind','requestId','requestDigest','reviewReceiptDigest','decision','issuedAt','expiresAt','signature'].map(k=>[k,hydrationApproval[k]])),...secondHydration};
        const target=join(captured.folder,'hydration-state-rehearsal-'+signed.approvalDigest+'.json'),recordRaw=JSON.stringify(record)+'\n';
+       if(preparing){
+        if(priorHydrationRaw!==recordRaw)throw Error('Fresh reconstruction differs from retained rehearsal.');
+        const evidence={reviewReceiptDigest:receiptDigest,hydrationApprovalDigest:signed.approvalDigest,hydrationReceiptDigest:createHash('sha256').update(recordRaw).digest('hex'),allTransactionsCommitted:true,stateReconstructed:true};
+        const approved=verifyConfiguredRestartPreparation(request,approval,binding,evidence);
+        if(approved.state!=='restart-preparation-signature-matched')throw Error('Restart preparation approval unavailable.');
+        // Exactly one immutable preparation per interrupted attempt, rather
+        // than permitting another approval to replace an existing handoff.
+        const prepared={schema:1,kind:'rs-nextward-interrupted-restart-prepared',requestId:request.requestId,requestDigest:interruptedContinuationRequestDigest(request),incidentDigest:r.incidentDigest,coldStartDigest:captured.coldStartDigest,originalAttemptDigest:captured.attemptDigest,originalProcessId:captured.pid,releaseDigest:r.releaseDigest,serverDigest:r.serverDigest,configurationDigest:r.configurationDigest,databaseBindingDigest:r.databaseBindingDigest,schemaReceiptDigest:schemaReceipts.receiptDigest,continuationPlanDigest:interruptedPlanDigest(continuationPlan),...evidence,approvalDigest:approved.approvalDigest,signedApproval:Object.fromEntries(['schema','kind','requestId','requestDigest','reviewReceiptDigest','hydrationApprovalDigest','hydrationReceiptDigest','decision','issuedAt','expiresAt','signature'].map(k=>[k,approval[k]])),schemaReplayAllowed:false,startupAllowed:false,recoveryAllowed:false,automaticReplayAllowed:false,businessTrafficAllowed:false,fullSchemaVerified:false,processLaunched:false};
+        const preparationPath=join(captured.folder,'interrupted-restart-prepared.json'),preparedRaw=JSON.stringify(prepared)+'\n';
+        await assertRehearsal();
+        try{const fd=await open(preparationPath,'wx',0o600);try{await fd.writeFile(preparedRaw);await fd.sync();}finally{await fd.close();}}catch(error){if(error.code!=='EEXIST')throw error;}
+        if(await readSupportApprovalFile(preparationPath)!==preparedRaw)throw Error('Conflicting retained restart preparation.');
+        await assertRehearsal();
+        restartPreparation={state:'read-only-restart-handoff-prepared',receiptRetained:true,receiptDigest:createHash('sha256').update(preparedRaw).digest('hex'),schemaReplayAllowed:false,startupAllowed:false,recoveryAllowed:false,automaticReplayAllowed:false,businessTrafficAllowed:false,processLaunched:false,fullSchemaVerified:false};
+       }else{
        try{const fd=await open(target,'wx',0o600);try{await fd.writeFile(recordRaw);await fd.sync();}finally{await fd.close();}}catch(error){if(error.code!=='EEXIST')throw error;}
        if(await readSupportApprovalFile(target)!==recordRaw)throw Error('Conflicting hydration rehearsal evidence.');
        await assertRehearsal();
        hydrationRehearsal={...record,receiptRetained:true,receiptDigest:createHash('sha256').update(recordRaw).digest('hex')};
+       }
       }else{
       const verified=verifyConfiguredInterruptedContinuation(request,approval,binding);
       if(verified.state!=='interrupted-review-signature-matched'||await readSupportApprovalFile(file)!==raw||await readSupportApprovalFile(approvalPath)!==approvalRaw)throw Error('Independent continuation review unavailable.');
@@ -336,8 +367,8 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
       continuationRequest={requestId:request.requestId,requestDigest:interruptedContinuationRequestDigest(request),file};
      }
     }
-    if(reviewing&&!continuationReview&&!hydrationRehearsal)throw Error('Fresh selected evidence does not match.');
-    return {continuationRequest,continuationReview,hydrationRehearsal,schemaReceipts,continuationPlan,state:first.matches?'interrupted-public-table-contents-match':'interrupted-public-table-contents-differ',incidentDigest:r.incidentDigest,reviewedTableCount:r.tableCount,observedTableCount:first.observedTableCount,tableContentsMatched:first.matches,selectedCatalogState,uploadsState,...independent,backupUploadArchiveChecked:true,backupLiveUploadsMatched,backupBaselineUploadsState,schemaAndSequencesVerified:false,automaticReplayAllowed:false,liveRestorePerformed:false,...blocked};
+    if(reviewing&&!continuationReview&&!hydrationRehearsal&&!restartPreparation)throw Error('Fresh selected evidence does not match.');
+    return {continuationRequest,continuationReview,hydrationRehearsal,restartPreparation,schemaReceipts,continuationPlan,state:first.matches?'interrupted-public-table-contents-match':'interrupted-public-table-contents-differ',incidentDigest:r.incidentDigest,reviewedTableCount:r.tableCount,observedTableCount:first.observedTableCount,tableContentsMatched:first.matches,selectedCatalogState,uploadsState,...independent,backupUploadArchiveChecked:true,backupLiveUploadsMatched,backupBaselineUploadsState,schemaAndSequencesVerified:false,automaticReplayAllowed:false,liveRestorePerformed:false,...blocked};
    });
   });
  });
