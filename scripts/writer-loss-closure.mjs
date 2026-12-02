@@ -10,6 +10,8 @@ const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a
 const required=['.ars-writer-loss.json','.ars-writer-drain.json','.ars-writer-loss-review.json','.ars-recovery-request.json','.ars-reconciliation-evidence.json','.ars-recovery-review-decision.json','.ars-authenticated-review.json'];
 const optional=['.ars-writer-drain-request.json'];
 const holdName='.ars-writer-recovery-pending.json';
+const restartRecordName='restart-authorization.json';
+const nativeInstanceName='previous-instance.json';
 const unchanged=(a,b)=>['dev','ino','size','mtimeMs','ctimeMs'].every(k=>a[k]===b[k]);
 function exists(p){try{fs.lstatSync(p);return true;}catch(e){if(e.code==='ENOENT')return false;throw e;}}
 function plain(p,dir){
@@ -131,7 +133,8 @@ export function inspectWriterLossClosure(root){
   if(d.schema!==1||d.kind!=='writer-loss-closure-decision'||d.liveRestorePerformed!==false||d.operationalReady!==false||!sameBinding(h,d.binding)||!Number.isFinite(Date.parse(d.retainedAt))||!d.files||typeof d.files!=='object'||Array.isArray(d.files))throw Error('Invalid closure decision.');
   const names=Object.keys(d.files);
   if(!required.every(n=>Object.hasOwn(d.files,n))||names.some(n=>![...required,...optional].includes(n)||!hex(d.files[n])))throw Error('Invalid archive inventory.');
-  const actualNames=fs.readdirSync(folder).sort(),expectedNames=[...names,'closure-decision.json'].sort();
+  const additions=[restartRecordName,nativeInstanceName].filter(n=>exists(path.join(folder,n)));
+  const actualNames=fs.readdirSync(folder).sort(),expectedNames=[...names,'closure-decision.json',...additions].sort();
   if(JSON.stringify(actualNames)!==JSON.stringify(expectedNames))throw Error('Archive inventory changed.');
   const records={};
   let remaining=0;
@@ -148,7 +151,59 @@ export function inspectWriterLossClosure(root){
   if(optional.some(n=>!names.includes(n)&&exists(path.join(root,n))))throw Error('Unarchived live evidence.');
   const incident=records[required[0]];
   if(d.files[required[0]]!==h.incidentDigest||incident.schema!==1||incident.reconciliationRequired!==true||!drainMatches(records[required[1]],incident,h.incidentDigest)||d.files['.ars-authenticated-review.json']!==h.reviewDigest||d.files['.ars-reconciliation-evidence.json']!==h.reconciliationDigest)throw Error('Archived incident binding mismatch.');
+  if(additions.includes(restartRecordName)){
+   const authorization=read(path.join(folder,restartRecordName)).record;
+   if(!restartRecordMatches(authorization,h,decision.digest,saved.digest)||authorization.instanceDigest!==null&&(!additions.includes(nativeInstanceName)||read(path.join(folder,nativeInstanceName)).digest!==authorization.instanceDigest)||authorization.instanceDigest===null&&additions.includes(nativeInstanceName))throw Error('Restart authorization differs.');
+  }
   if(!read(hold).raw.equals(saved.raw)||!read(decisionPath).raw.equals(decision.raw))throw Error('Closure changed.');
   return {state:remaining?'closure-interrupted':'closure-archive-matched',incidentDigest:h.incidentDigest,archivedRecords:names.length,remainingLiveRecords:remaining,archiveIntegrityObserved:true,...notAuthorized};
  }catch{return {state:'closure-unavailable-or-invalid',...notAuthorized};}
+}
+
+function restartRecordMatches(r,b,decisionDigest,holdDigest){
+ return r?.schema===1&&r.kind==='writer-loss-restart-authorization'&&sameBinding(r.binding,b)&&r.decisionDigest===decisionDigest&&r.holdDigest===holdDigest&&hex(r.decisionDigest)&&hex(r.holdDigest)&&hex(r.serverDigest)&&typeof r.project==='string'&&path.isAbsolute(r.project)&&typeof r.version==='string'&&/^\d+\.\d+\.\d+$/.test(r.version)&&Number.isSafeInteger(r.previousPid)&&r.previousPid>0&&(r.instanceDigest===null||hex(r.instanceDigest))&&r.liveRestorePerformed===false&&r.operationalReady===false&&Number.isFinite(Date.parse(r.authorizedAt));
+}
+// Caller holds native desktop locks AND the same fenced database session
+// used for closure. This is a durable authorization, not a readiness claim.
+async function prepareRestart(root,binding,release,pid,scope,assertProtected,instancePath){
+ root=path.resolve(root);
+ const check=async()=>{scope.signal.throwIfAborted();if(await scope.assertActive()!==true||await assertProtected()!==true)throw Error('Restart protection unavailable.');scope.signal.throwIfAborted();};
+ await check();
+ const hold=path.join(root,holdName),h=read(hold),folder=path.join(root,'writer-loss-closed',binding.incidentDigest),decision=read(path.join(folder,'closure-decision.json'));
+ if(!sameBinding(h.record,binding)||inspectWriterLossClosure(root).state!=='closure-archive-matched'||release?.digest!==binding.releaseDigest||!hex(release.serverDigest)||!path.isAbsolute(release.project??'')||! /^\d+\.\d+\.\d+$/.test(release.version??'')||!Number.isSafeInteger(pid)||pid<1||read(path.join(folder,required[0])).record.pid!==pid)throw Error('Bound archived closure and release required.');
+ let instance=null;
+ if(instancePath!==null){
+  if(!path.isAbsolute(instancePath)||path.basename(instancePath)!=='instance.json')throw Error('Managed process record required.');
+  instance=read(instancePath);
+  if(instance.record.schema!==1||instance.record.pid!==pid||typeof instance.record.project!=='string'||!same(instance.record.project,release.project))throw Error('Previous process record mismatch.');
+  retain(path.join(folder,nativeInstanceName),instance.raw);
+ }
+ const record={schema:1,kind:'writer-loss-restart-authorization',binding,decisionDigest:decision.digest,holdDigest:h.digest,project:release.project,version:release.version,serverDigest:release.serverDigest,previousPid:pid,instanceDigest:instance?.digest??null,authorizedAt:new Date().toISOString(),liveRestorePerformed:false,operationalReady:false};
+ if(!restartRecordMatches(record,binding,decision.digest,h.digest))throw Error('Invalid restart authorization.');
+ const receipt=path.join(folder,restartRecordName),raw=Buffer.from(JSON.stringify(record)+'\n');
+ retain(receipt,raw);
+ await check();
+ if(inspectWriterLossClosure(root).state!=='closure-archive-matched'||!read(hold).raw.equals(h.raw)||!read(receipt).raw.equals(raw))throw Error('Restart evidence changed.');
+ if(instance){
+  if(!read(instancePath).raw.equals(instance.raw)||!read(path.join(folder,nativeInstanceName)).raw.equals(instance.raw))throw Error('Previous process record changed.');
+  fs.unlinkSync(instancePath);syncDir(path.dirname(instancePath));
+ }
+ // No native stopped-process check after removing its live record; all
+ // checks ran with the record intact, and the mutex and fence still hold.
+ scope.signal.throwIfAborted();
+ if(await scope.assertActive()!==true)throw Error('Restart protection lost.');
+ if(!read(hold).raw.equals(h.raw)||!read(receipt).raw.equals(raw)||inspectWriterLossClosure(root).state!=='closure-archive-matched')throw Error('Restart authorization changed.');
+ fs.unlinkSync(hold);syncDir(root);
+ return Object.freeze({state:'restart-authorized',incidentDigest:binding.incidentDigest,authorizationDigest:hash(raw),previousPid:pid,release:{project:release.project,version:release.version,digest:release.digest,serverDigest:release.serverDigest},operationalReady:false});
+}
+export async function authorizeWriterLossRestart(root,binding,release,pid,scope,assertProtected,loc,confirmation){
+ if(confirmation!=='AUTHORIZE VERIFIED INCIDENT RESTART')throw Error('Explicit restart approval required.');
+ if(!writerLossClosureEnabled)throw Error(writerLossClosureBlocker);
+ if(!loc||!['win32','linux'].includes(loc.platform)||loc.platform!==process.platform||!same(root,loc.runtime))throw Error('Registered runtime required.');
+ return prepareRestart(root,binding,release,pid,scope,assertProtected,loc.platform==='win32'?path.join(loc.control,'instance.json'):null);
+}
+export async function rehearseWriterLossRestart(root,binding,release,pid,scope,assertProtected,{instance=false}={}){
+ const canonical=fs.realpathSync(root),temp=fs.realpathSync(tmpdir());
+ if(!same(path.dirname(canonical),temp)||!/^ars-writer-closure-test-[A-Za-z0-9]+$/.test(path.basename(canonical)))throw Error('Disposable closure fixture required.');
+ return prepareRestart(canonical,binding,release,pid,scope,assertProtected,instance?path.join(canonical,'instance.json'):null);
 }

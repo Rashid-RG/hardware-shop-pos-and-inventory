@@ -55,8 +55,13 @@ export async function verifyAdminReview(root,expected,input,confirmation){
  if(auth.state!=='credential-bound-review-matched')throw Error('Authenticated review unavailable.');
  const observation=await observeAuthenticatedHandoff(root,expected,input.operator,input.reviewer,closing?'CLOSE VERIFIED WRITER INCIDENT':'OBSERVE PROTECTED RECOVERY',native);
  if(closing){
-  if(observation.state!=='incident-closed-restart-pending'||observation.startupHoldRetained!==true||observation.archiveIntegrityObserved!==true||observation.reviewDigest!==auth.reviewDigest||observation.evidenceDigest!==input.evidenceDigest||observation.startupAllowed!==false||observation.recoveryAllowed!==false)throw Error('Closure not verified.');
-  return observation;
+  if(observation.state!=='restart-authorized'||observation.startupHoldRetained!==false||observation.archiveIntegrityObserved!==true||observation.reviewDigest!==auth.reviewDigest||observation.evidenceDigest!==input.evidenceDigest||observation.startupAllowed!==false||observation.recoveryAllowed!==false)throw Error('Closure not verified.');
+  // The protected database session has ended. Keep the native mutex
+  // while the exact authorized release starts and readiness is checked.
+  if(await native.assertMutex()!==true)throw Error('Native restart ownership unavailable.');
+  const ready=await native.restartIncidentAndVerify(observation);
+  if(ready.verified!==true||ready.version!==observation.release.version||ready.digest!==observation.release.digest||!Number.isSafeInteger(ready.pid)||ready.pid<1||ready.pid===observation.previousPid||await native.assertMutex()!==true)throw Error('Restart readiness not verified.');
+  return {state:'incident-restarted',operationalReady:true,version:ready.version,processId:ready.pid,tableCount:observation.tableCount,liveRestorePerformed:false};
  }
  if(observation.state!=='protected-review-observed'||observation.fullPublicTablesMatched!==true||observation.observationRetained!==true||observation.nativeMutexObserved!==true||observation.releaseVerified!==true||observation.closureBindingPrepared!==true||!Number.isSafeInteger(observation.tableCount)||observation.tableCount<1||observation.reviewDigest!==auth.reviewDigest||observation.evidenceDigest!==input.evidenceDigest||observation.startupAllowed!==false||observation.recoveryAllowed!==false)throw Error('Protected observation unavailable.');
  return {state:'protected-review-observed',distinctAccountsVerified:true,fullPublicTablesMatched:true,tableCount:observation.tableCount,observationRetained:true,nativeMutexObserved:true,releaseVerified:true,closureBindingPrepared:true,locksReleasedOnExit:true,...blocked};

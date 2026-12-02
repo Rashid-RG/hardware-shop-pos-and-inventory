@@ -115,6 +115,11 @@ export function createWindowsNativeHost({loc,toolProject}={}){
    if(typeof prepare!=='boolean'||![previous,candidate].every(r=>hex(r?.digest)&&hex(r.serverDigest)&&versionOk(r.version)&&isAbsolute(r.project)))throw Error('Bound compatibility image request required.');
    return call('compatibility-images',{previous,candidate,prepare},1200000);
   },
+  async restartIncidentAndVerify(authorization){
+   const release=authorization?.release;
+   if(authorization.state!=='restart-authorized'||!hex(authorization.incidentDigest)||!hex(authorization.authorizationDigest)||!hex(release?.digest)||!hex(release.serverDigest)||!versionOk(release.version)||!isAbsolute(release.project))throw Error('Bound incident restart required.');
+   return call('restart-incident',{incidentDigest:authorization.incidentDigest,authorizationDigest:authorization.authorizationDigest,project:release.project,version:release.version,digest:release.digest,serverDigest:release.serverDigest},360000);
+  },
   async restartAndVerify(release){
    if(!hex(release?.digest)||!hex(release.serverDigest)||!versionOk(release.version)||!isAbsolute(release.project))throw Error('Bound Windows restart required.');
    return call('restart',{project:release.project,version:release.version,digest:release.digest,serverDigest:release.serverDigest},360000);

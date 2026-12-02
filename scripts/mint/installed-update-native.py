@@ -153,11 +153,40 @@ def assert_incident_stopped(sha,pid):
             raise ValueError("POS listener remains.")
     return {"stopped":True,"incidentDigest":sha,"pid":int(pid),"startupAllowed":False,"recoveryAllowed":False}
 
+def restart_incident(args):
+    assert_service()
+    project=plain_project(args.project)
+    if any(not re.fullmatch(r"[a-f0-9]{64}",v or "") for v in (args.incident_digest,args.authorization_digest,args.release_digest,args.server_digest)) or (STATE/"project").resolve(strict=True)!=project:
+        raise ValueError("Bound incident restart required.")
+    receipt_path=STATE/"runtime"/"writer-loss-closed"/args.incident_digest/"restart-authorization.json"
+    receipt=read_record(receipt_path)
+    if receipt_path.resolve(strict=True)!=receipt_path or hashlib.sha256(receipt_path.read_bytes()).hexdigest()!=args.authorization_digest or receipt.get("kind")!="writer-loss-restart-authorization" or receipt.get("binding",{}).get("incidentDigest")!=args.incident_digest or receipt.get("binding",{}).get("releaseDigest")!=args.release_digest or receipt.get("project")!=str(project) or receipt.get("version")!=args.version or receipt.get("serverDigest")!=args.server_digest or receipt.get("instanceDigest") is not None or receipt.get("operationalReady") is not False or receipt.get("liveRestorePerformed") is not False:
+        raise ValueError("Incident restart authorization mismatch.")
+    if not startup_allowed(STATE) or hashlib.sha256((project/"dist/server.cjs").read_bytes()).hexdigest()!=args.server_digest:
+        raise ValueError("Authorized release startup blocked.")
+    raw=subprocess.check_output(["systemctl","--user","show",UNIT,"--property=MainPID,ControlPID,ActiveState"],text=True,timeout=15)
+    fields=dict(line.split("=",1) for line in raw.splitlines() if "=" in line)
+    if fields.get("MainPID")!="0" or fields.get("ControlPID")!="0" or fields.get("ActiveState") not in ("failed","inactive"):
+        raise ValueError("Previous service is not stopped.")
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        if probe.connect_ex(("127.0.0.1",3000))==0:
+            raise ValueError("POS listener remains.")
+    subprocess.run(["systemctl","--user","start",UNIT],check=True,timeout=180)
+    wait_for_current_release(project,args.version,state=STATE)
+    final=active_process()
+    if final is None or final[0]==receipt.get("previousPid") or hashlib.sha256((project/"dist/server.cjs").read_bytes()).hexdigest()!=args.server_digest:
+        raise ValueError("Incident restart identity not verified.")
+    return {"verified":True,"pid":final[0],"version":args.version,"digest":args.release_digest}
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action",choices=("assert-mutex","assert-stopped","assert-incident-stopped","shutdown","restart","assert-service","database-identity","release-review"))
+    parser.add_argument("action",choices=("assert-mutex","assert-stopped","assert-incident-stopped","shutdown","restart","restart-incident","assert-service","database-identity","release-review"))
     parser.add_argument("--incident-digest")
     parser.add_argument("--incident-pid")
+    parser.add_argument("--authorization-digest")
+    parser.add_argument("--release-digest")
+    parser.add_argument("--server-digest")
     parser.add_argument("--id")
     parser.add_argument("--previous")
     parser.add_argument("--candidate")
@@ -186,6 +215,8 @@ def main():
         assert_service(); result={"verified":True}
     elif args.action=="assert-incident-stopped":
         result=assert_incident_stopped(args.incident_digest,args.incident_pid)
+    elif args.action=="restart-incident":
+        result=restart_incident(args)
     elif args.action=="assert-stopped":
         stopped(); result={"stopped":True}
     elif args.action=="shutdown":

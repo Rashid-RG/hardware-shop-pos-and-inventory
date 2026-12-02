@@ -145,6 +145,29 @@ try {
         Assert-NativeHold $request
         $result=[ordered]@{stopped=(Assert-NativeStopped)}
       }
+      'restart-incident' {
+        if ($request.incidentDigest -cnotmatch '^[a-f0-9]{64}$' -or $request.authorizationDigest -cnotmatch '^[a-f0-9]{64}$' -or $request.digest -cnotmatch '^[a-f0-9]{64}$' -or $request.serverDigest -cnotmatch '^[a-f0-9]{64}$') {throw 'Invalid incident restart binding.'}
+        . (Join-Path $PSScriptRoot 'windows-fresh-permanent-runtime.ps1')
+        $runtime=Get-ArsRegisteredPermanentRuntime $request.project $state
+        $folder=Join-Path (Join-Path $runtime 'writer-loss-closed') $request.incidentDigest
+        $receiptPath=Join-Path $folder 'restart-authorization.json'
+        $receipt=Read-NativeRecord $receiptPath
+        if ((Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $request.authorizationDigest -or $receipt.kind -cne 'writer-loss-restart-authorization' -or $receipt.binding.incidentDigest -cne $request.incidentDigest -or $receipt.binding.releaseDigest -cne $request.digest -or $receipt.project -ine $request.project -or $receipt.version -cne $request.version -or $receipt.serverDigest -cne $request.serverDigest -or $receipt.operationalReady -ne $false -or $receipt.liveRestorePerformed -ne $false) {throw 'Incident restart authorization mismatch.'}
+        foreach ($name in @('.ars-writer-loss.json','.ars-writer-drain.json','.ars-writer-drain-request.json','.ars-writer-recovery-pending.json')) {if (Test-Path -LiteralPath (Join-Path $runtime $name)) {throw 'Recovery still blocked.'}}
+        $instancePath=Join-Path $folder 'previous-instance.json'
+        $null=Read-NativeRecord $instancePath
+        if ($receipt.instanceDigest -cnotmatch '^[a-f0-9]{64}$' -or (Get-FileHash -LiteralPath $instancePath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $receipt.instanceDigest) {throw 'Archived process evidence mismatch.'}
+        $null=Assert-NativeStopped
+        if ((Get-FileHash -LiteralPath (Join-Path $request.project 'dist/server.cjs') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $request.serverDigest) {throw 'Authorized executable changed.'}
+        & (Join-Path $PSScriptRoot 'start-local.ps1') -DesktopLaunch *> $null
+        $record=Read-NativeRecord (Join-Path $control 'instance.json')
+        $process=Get-Process -Id ([int]$record.pid) -ErrorAction Stop
+        $listeners=@(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue)
+        if ($record.project -ine $request.project -or $record.pid -eq $receipt.previousPid -or $process.ProcessName -ine 'node' -or $process.StartTime.ToUniversalTime().Ticks.ToString() -cne $record.startedUtc -or $listeners.Count -ne 1 -or $listeners[0].OwningProcess -ne $process.Id) {throw 'Restart process identity mismatch.'}
+        & node (Join-Path $PSScriptRoot 'verify-installed-release-readiness.mjs') $request.version $process.Id *> $null
+        if ($LASTEXITCODE -ne 0 -or $process.HasExited) {throw 'Incident restart readiness not verified.'}
+        $result=[ordered]@{verified=$true;pid=$process.Id;version=$request.version;digest=$request.digest}
+      }
       'restart' {
         if ($request.digest -cnotmatch '^[a-f0-9]{64}$' -or $request.serverDigest -cnotmatch '^[a-f0-9]{64}$') {throw 'Invalid selected release.'}
         $null=New-ArsInstalledLifecycle $request.project $control $request.version
