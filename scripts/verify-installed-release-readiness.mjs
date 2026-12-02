@@ -35,7 +35,7 @@ function validateTarget(version,pid,port){
  }
 }
 
-export async function verifyInstalledRelease(version,pid,port=3000,{signal,timeoutMs=3000}={}){
+export async function verifyInstalledRelease(version,pid,port=3000,{signal,timeoutMs=3000,businessOnly=false}={}){
  validateTarget(version,pid,port);
  if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>3000)throw Error('Invalid readiness request timeout.');
  const deadline=AbortSignal.timeout(timeoutMs);
@@ -53,6 +53,9 @@ export async function verifyInstalledRelease(version,pid,port=3000,{signal,timeo
     result.sourceOfTruth!=='normalized'||result.buildVersion!==version||result.processId!==pid){
   throw Error('Readiness does not match the expected POS process and release.');
  }
+ // Old signed operational releases may omit the new flags. A positive
+ // recovery-only indication is never accepted for opening a business window.
+ if(businessOnly&&(result.businessTrafficAllowed===false||result.operationalReady===false||result.recoveryReadinessOnly===true||result.recoveryColdStartDigest!==undefined))throw Error('POS is ready for protected recovery only; billing is locked.');
  if(combined.aborted)throw Error('Startup readiness cancelled or expired.');
  return result;
 }
@@ -85,8 +88,8 @@ export async function waitForInstalledRelease(version,pid,{port=3000,timeoutMs=6
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  try{
   const [version, pid, port = '3000', ...extra] = process.argv.slice(2);
-  if (!pid || extra.length) throw Error('Usage: node verify-installed-release-readiness.mjs VERSION PID [PORT]');
-  await verifyInstalledRelease(version, Number(pid), Number(port));
+  if (!pid || extra.length>1||extra.length===1&&extra[0]!=='--business') throw Error('Usage: node verify-installed-release-readiness.mjs VERSION PID [PORT] [--business]');
+  await verifyInstalledRelease(version, Number(pid), Number(port),{businessOnly:extra[0]==='--business'});
   console.log('Expected POS release and process are ready.');
  }catch(error){
   console.error(error.message);

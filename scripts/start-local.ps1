@@ -324,7 +324,7 @@ if (-not $dockerAvailable -and -not $dbReady) {
 function Get-ArsDesktopReleaseReadiness([string]$Version, [int]$ProcessId) {
   $ErrorActionPreference='Continue'
   $PSNativeCommandUseErrorActionPreference=$false
-  & node (Join-Path $scriptDir 'verify-installed-release-readiness.mjs') $Version $ProcessId *> $null
+  & node (Join-Path $scriptDir 'verify-installed-release-readiness.mjs') $Version $ProcessId 3000 --business *> $null
   return [int]$LASTEXITCODE
 }
 function Assert-ArsExistingDesktopIdentity($Record, [string]$Digest, $Owner) {
@@ -457,7 +457,8 @@ if ($DesktopLaunch) {
     $savedReadinessPreference=$ErrorActionPreference
     try {
       $ErrorActionPreference='Continue'
-      & node (Join-Path $scriptDir 'verify-installed-release-readiness.mjs') $version $process.Id *> $null
+      if ($RecoveryAuthorizationDigest) {& node (Join-Path $scriptDir 'verify-installed-release-readiness.mjs') $version $process.Id *> $null}
+      else {& node (Join-Path $scriptDir 'verify-installed-release-readiness.mjs') $version $process.Id 3000 --business *> $null}
       $readinessExit=$LASTEXITCODE
     } finally { $ErrorActionPreference=$savedReadinessPreference }
     if ($readinessExit -eq 0) {

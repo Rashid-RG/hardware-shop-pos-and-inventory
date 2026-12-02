@@ -174,7 +174,9 @@ test('native protected candidate is readiness-only and never starts scheduled bu
  const middleware=source.indexOf("if((!nativeHandoffRequested()&&recoveryBusinessAllowed())||(req.method==='GET'&&req.path==='/api/ready'))");
  assert.ok(middleware>=0&&middleware<source.indexOf('app.use(express.json'));
  assert.match(source,/if \(!nativeCoordinator && IS_PRODUCTION && listenHost === '127\.0\.0\.1'\)/);
- assert.match(source,/if\(nativeCoordinator\|\|!recoveryBusinessAllowed\(\)\|\|shutdownRequested\|\|!databaseWriteHealthy\|\|writerHeartbeatRetrying\|\|reportWork\)return/);
+ assert.match(source,/if\(nativeCoordinator\|\|!recoveryBusinessAllowed\(\)\|\|!backgroundAllowed\(\)\|\|reportWork\)return/);
+ assert.match(source,/operationalBackgroundAllowed\(\{recoveryBusinessAllowed,nativeCoordinator,shutdownRequested,databaseWriteHealthy,writerHeartbeatRetrying\}\)/);
+ assert.match(source,/runOperationalStages\(backgroundAllowed,/);
  const handoff=source.slice(source.indexOf('if(nativeHandoffRequested()){'),source.indexOf('// Inspect durable local evidence'));
  assert.match(handoff,/process.once\('disconnect',\(\)=>process.exit\(1\)\)/);
  assert.match(handoff,/await assertNativeCoordinatorGate\(client,owner\)/);
@@ -213,4 +215,25 @@ test('native successful switch verifies operational candidate before durable com
  assert.match(success,/runtime-previous.json/);
  assert.ok(success.indexOf('await waitForInstalledRelease')<success.indexOf("nativeStage('candidate-completed'"));
  assert.match(helper,/candidate-completed/);
+});
+
+test('ordinary desktop readiness rejects an explicitly protected recovery listener',async()=>{
+ const {createServer}=await import('node:http');
+ const {verifyInstalledRelease}=await import('../scripts/verify-installed-release-readiness.mjs');
+ const ready={ok:true,status:'ready',database:'reachable',sourceOfTruth:'normalized',buildVersion:'1.2.3',processId:4123};
+ let response={...ready,businessTrafficAllowed:false,operationalReady:false,recoveryReadinessOnly:true};
+ const server=createServer((_req,res)=>res.end(JSON.stringify(response)));
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ try{
+  const port=server.address().port;
+  await verifyInstalledRelease('1.2.3',4123,port);
+  await assert.rejects(verifyInstalledRelease('1.2.3',4123,port,{businessOnly:true}),/billing is locked/);
+  response={...ready,businessTrafficAllowed:true,operationalReady:true};
+  await verifyInstalledRelease('1.2.3',4123,port,{businessOnly:true});
+  response={...ready,recoveryColdStartDigest:'a'.repeat(64)};
+  await assert.rejects(verifyInstalledRelease('1.2.3',4123,port,{businessOnly:true}),/billing is locked/);
+  response=ready;
+  await verifyInstalledRelease('1.2.3',4123,port,{businessOnly:true}); // legacy signed rollback
+ }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+ assert.match(source,/businessTrafficAllowed:operationalReady/);
 });

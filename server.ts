@@ -2696,13 +2696,17 @@ app.get('/api/ready', async (req, res) => {
     await assertWriterBeforeCommit();
     if(nativeCoordinator&&singleWriterLease)await assertNativeCoordinatorGate(singleWriterLease,nativeCoordinator);
     if (shutdownRequested) return res.status(503).json({ ok: false, status: 'maintenance' });
+    const operationalReady=!nativeHandoffRequested()&&recoveryBusinessAllowed();
+    res.setHeader('Cache-Control','no-store');
     res.json({
       ok: true,
       status: 'ready',
       database: 'reachable',
       sourceOfTruth: 'normalized',
+      operationalReady,
+      businessTrafficAllowed:operationalReady,
       ...(['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '')
-        ? { buildVersion: buildPackage.version, processId: process.pid, ...(recoveryColdStart&&!recoveryBusinessAllowed()?recoveryColdStart.readinessProof():{}) }
+        ? { buildVersion: buildPackage.version, processId: process.pid, ...(recoveryColdStart&&!operationalReady?recoveryColdStart.readinessProof():{}) }
         : {}),
     });
   } catch (error) {
