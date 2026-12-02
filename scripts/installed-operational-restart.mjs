@@ -9,6 +9,8 @@ import {openInstalledUpdateJournal} from './installed-update-journal.mjs';
 import {assertInstalledSelection} from './installed-release-selection.mjs';
 import {observeInstalledStartupInventory,installedStartupLocations} from './installed-startup-evidence.mjs';
 import {withMaintenanceSession} from './database-maintenance-session.mjs';
+import {inspectRepairOperationalAuthorization} from './windows-repair-restart-closure.mjs';
+import {windowsRepairExecutionEnabled} from './windows-repair-startup-policy.mjs';
 import {inspectRecoveryColdRelease} from './writer-loss-cold-start.mjs';
 const hash=raw=>createHash('sha256').update(raw).digest('hex');
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
@@ -162,6 +164,12 @@ export async function assertOperationalStartup(client,{project,runtime,version,s
   if(locks.rows.length!==1||locks.rows[0]?.owned!==true)throw Error('Ordinary startup protection unavailable.');
   return true;
  };
+ if(loc.platform==='win32'&&exists(path.join(loc.control,'repair-operational-authorization.json'))){
+  if(!windowsRepairExecutionEnabled)throw Error('Repair operational startup is not enabled.');
+  const identity=await client.query("SELECT current_database() AS database, system_identifier::text AS \"systemIdentifier\", (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS \"databaseOid\" FROM pg_control_system()");
+  if(identity.rows.length!==1)throw Error('Repair operational database identity unavailable.');
+  await inspectRepairOperationalAuthorization(loc,{project:fs.realpathSync(project),runtime:fs.realpathSync(runtime),version,serverPath,expected:identity.rows[0],assertProtected:check});
+ }
  const r=await inspectOperationalRelease(loc,check,coldAuthorizationDigest);
  if(!r)return;
  const actualProject=fs.realpathSync(project),actualRuntime=fs.realpathSync(runtime);

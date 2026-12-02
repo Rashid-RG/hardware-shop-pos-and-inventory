@@ -5,6 +5,7 @@ import {open,lstat,realpath,unlink} from 'node:fs/promises';
 import {join,isAbsolute} from 'node:path';
 import {createHash} from 'node:crypto';
 import {constants} from 'node:fs';
+import {verifyBackup as verifyBackupSet} from './verify-backup.mjs';
 import {isDeepStrictEqual} from 'node:util';
 import {inspectArchivedRepairCompletion} from './windows-repair-completion.mjs';
 import {buildDigest} from './windows-repair-build-switch.mjs';
@@ -107,4 +108,32 @@ export async function inspectRepairOperationalAuthorization(loc,{project,runtime
  const current=await inspectPreparation(loc,r.repairFolder,project,expected);
  if(current.digest!==r.preparationDigest||current.p.selectedDigest!==r.selectedDigest||current.p.serverDigest!==r.serverDigest||!isDeepStrictEqual(current.p.database,r.database)||!(await read(join(current.root,'repair-restart-authorization.json'))).raw.equals(saved.raw)||(await Promise.all(markers.map(n=>exists(join(loc.control,n))))).some(Boolean)||(await read(published)).digest!==saved.digest||await assertProtected()!==true)throw Error('Repair operational authorization differs or closure incomplete.');
  return Object.freeze(r);
+}
+
+export async function verifyRepairRestartBackup(loc,p,scope){
+ const check=async()=>{if(scope.signal.aborted||await scope.assertActive()!==true)throw Error('Repair backup protection lost.');};
+ await check();
+ const root=join(loc.state,p.repairFolder);
+ const plan=await read(join(root,'activation-plan.json')),a=parse(plan);
+ const rollback=await read(join(root,'rollback-preparation.json')),r=parse(rollback);
+ if(a.rollbackReceiptDigest?.toLowerCase()!==rollback.digest||a.recoveryId!==r.recoveryId||a.archiveSha256!==r.archiveSha256||!hex(r.archiveSha256?.toLowerCase())||typeof r.recoveryId!=='string'||!/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?-[a-f0-9]{32}$/.test(r.recoveryId))throw Error('Repair backup plan differs.');
+ const backupRoot=join(loc.state,'update-recovery',r.recoveryId);
+ const meta=await read(join(backupRoot,'recovery.json')),m=parse(meta);
+ const receipt=await read(join(backupRoot,'protected-final-backup.json')),b=parse(receipt);
+ const prior=await read(join(backupRoot,'rollback-compatibility-rehearsal.json'));
+ const observation=await read(join(root,'backup-observation.json')),o=parse(observation);
+ if(r.previousReceiptDigest?.toLowerCase()!==prior.digest||r.repairEvidenceDigests?.['backup-observation.json']?.toLowerCase()!==observation.digest||o.evidence?.['recovery.json']?.toLowerCase()!==meta.digest||o.evidence?.['rollback-compatibility-rehearsal.json']?.toLowerCase()!==prior.digest||m.protectedReceiptSha256?.toLowerCase()!==receipt.digest||m.archiveSha256?.toLowerCase()!==r.archiveSha256.toLowerCase()||b.archiveSha256?.toLowerCase()!==r.archiveSha256.toLowerCase()||m.archive!==b.archive||typeof m.archive!=='string'||!/^ars-[A-Za-z0-9_-]+\.dump$/.test(m.archive)||b.kind!=='windows-protected-final-backup'||b.backupSetVerified!==true||b.locksObserved!==true||b.activationAllowed!==false||!['database','databaseOid','systemIdentifier'].every(k=>b[k]===p.database[k])||b.configDigest?.toLowerCase()!==p.configurationDigest||b.maintenanceDigest!==p.markers['maintenance.json'].toUpperCase()+':'+p.markers['maintenance-shutdown.json'].toUpperCase())throw Error('Protected repair backup binding differs.');
+ const archive=join(backupRoot,m.archive),before=await lstat(archive);
+ if(!before.isFile()||before.nlink!==1||!same(await realpath(archive),archive))throw Error('Invalid retained repair backup.');
+ await verifyBackupSet(archive,{signal:scope.signal});
+ const fd=await open(archive,constants.O_RDONLY|(constants.O_NOFOLLOW??0));
+ try{
+  if(!stable(before,await fd.stat()))throw Error('Repair backup changed.');
+  const h=createHash('sha256');
+  for await(const chunk of fd.createReadStream({autoClose:false})){scope.signal.throwIfAborted();h.update(chunk);}
+  if(h.digest('hex')!==r.archiveSha256.toLowerCase()||!stable(before,await fd.stat())||!stable(before,await lstat(archive)))throw Error('Repair backup digest differs.');
+ }finally{await fd.close();}
+ await check();
+ for(const [path,saved] of [[join(root,'activation-plan.json'),plan],[join(root,'rollback-preparation.json'),rollback],[join(root,'backup-observation.json'),observation],[join(backupRoot,'recovery.json'),meta],[join(backupRoot,'protected-final-backup.json'),receipt],[join(backupRoot,'rollback-compatibility-rehearsal.json'),prior]])if((await read(path)).digest!==saved.digest)throw Error('Repair backup evidence changed.');
+ await check();return true;
 }
