@@ -22,8 +22,8 @@ test('invoices persist representative identity and name for future reprints',()=
   assert.match(db,/ADD COLUMN IF NOT EXISTS sales_rep_name TEXT/);
   assert.match(db,/tx\.salesRepId \|\| null/);
   assert.match(db,/tx\.salesRepName \|\| null/);
-  assert.match(server,/salesRepId: row\.sales_rep_id \|\| undefined/);
-  assert.match(server,/salesRepName: row\.sales_rep_name \|\| undefined/);
+  assert.match(readFileSync(new URL('../backend/normalizedState.ts',import.meta.url),'utf8'),/salesRepId: row\.sales_rep_id \|\| undefined/);
+  assert.match(readFileSync(new URL('../backend/normalizedState.ts',import.meta.url),'utf8'),/salesRepName: row\.sales_rep_name \|\| undefined/);
 });
 test('customer facing A4 PDF and POS previews display selected rep, not cashier',()=>{
   assert.match(pdf,/wrap\('Sales Rep\.: '\+safe\(tx\.salesRepName/);
