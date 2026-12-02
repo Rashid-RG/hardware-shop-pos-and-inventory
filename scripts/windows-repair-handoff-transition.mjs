@@ -8,9 +8,9 @@ const methods=['startRepairProtected','verifyRepairReadiness','stopRepairProtect
 export function assertRepairReadinessAdapter(native){
  if(!native||!methods.every(key=>typeof native[key]==='function')||typeof native.authenticateChild!=='function'||typeof native.verifyChildStopped!=='function')throw Error('Complete native repair execution adapter required.');
 }
-export async function executeRepairHandoffTransition({binding,recover,scope,native,withTableFence,assertStopped}={}){
+export async function executeRepairHandoffTransition({binding,recover,scope,native,withTableFence,assertStopped,onVerified=async()=>true}={}){
  assertRepairReadinessAdapter(native);
- if(typeof recover!=='boolean'||!hex(binding?.previousDigest)||!hex(binding.candidateDigest)||binding.previousDigest===binding.candidateDigest||typeof withTableFence!=='function'||typeof assertStopped!=='function'||!scope?.signal||!['assertActive','recoverFailedCandidate','reclaimAfterStop'].every(k=>typeof scope[k]==='function'))throw Error('Bound protected repair handoff required.');
+ if(typeof recover!=='boolean'||!hex(binding?.previousDigest)||!hex(binding.candidateDigest)||binding.previousDigest===binding.candidateDigest||typeof withTableFence!=='function'||typeof assertStopped!=='function'||typeof onVerified!=='function'||!scope?.signal||!['assertActive','recoverFailedCandidate','reclaimAfterStop'].every(k=>typeof scope[k]==='function'))throw Error('Bound protected repair handoff required.');
  const check=async()=>{
   if(scope.signal.aborted||await scope.assertActive()!==true||scope.signal.aborted)throw Error('Repair handoff protection lost.');
  };
@@ -45,25 +45,36 @@ export async function executeRepairHandoffTransition({binding,recover,scope,nati
   // and reacquires BOTH coordinator writer and exclusive transaction fence.
   await scope.reclaimAfterStop();
   await stopped();
+  return proof;
  };
  const recoverChild=async()=>{
   if(scope.signal.aborted)throw Error('Repair handoff protection lost; retained evidence requires review.');
   await scope.recoverFailedCandidate(child=>native.stopFailedRepairChild(child,binding));
   await stopped();
  };
+ let candidateProof;
  if(!recover){
   try{
    if(await select('activate')!=='candidate')throw Error('Candidate selection mismatch.');
-   await verify(binding.candidateDigest);
-   return 'candidate-verified';
+   candidateProof=await verify(binding.candidateDigest);
   }catch(error){
    // A transport failure can only enter rollback after authenticated stop
    // and writer reclaim; any uncertain exit or lost gate leaves the hold.
    await recoverChild();
   }
+  // A failed completion write is not a failed startup. Never silently
+  // reverse an already verified selection when persistence is uncertain.
+  if(candidateProof){
+   if(await onVerified('candidate-verified',candidateProof)!==true)throw Error('Durable repair completion unavailable.');
+   await stopped();
+   return 'candidate-verified';
+  }
  }
  if(await select('rollback')!=='previous')throw Error('Previous selection mismatch.');
- try{await verify(binding.previousDigest);}
+ let previousProof;
+ try{previousProof=await verify(binding.previousDigest);}
  catch(error){await recoverChild();throw error;}
+ if(await onVerified('previous-verified',previousProof)!==true)throw Error('Durable repair completion unavailable.');
+ await stopped();
  return 'previous-verified';
 }

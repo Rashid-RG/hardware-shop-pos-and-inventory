@@ -10,6 +10,35 @@ $title='RS Nextward | ARS Distributor Maintenance Center'
 . (Join-Path $PSScriptRoot 'windows-switch-inspection.ps1')
 . (Join-Path $PSScriptRoot 'windows-prepared-fingerprint.ps1')
 . (Join-Path $PSScriptRoot 'windows-installed-lifecycle.ps1')
+
+function Invoke-ArsProtectedRepairAction([string]$folder,[string]$mode) {
+ if ($mode -cnotin @('execute','recover')) {throw 'Invalid repair action.'}
+ $state=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor'
+ $name=Split-Path -Leaf $folder
+ if ((Split-Path -Parent $folder) -ine $state -or $name -cnotmatch '^repair-preparation-[a-f0-9]{32}$') {throw 'Managed repair folder required.'}
+ Assert-ArsAdapterPlainPath $folder
+ $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+ $entry=Join-Path $PSScriptRoot 'windows-protected-repair-execution-entry.mjs'
+ Assert-ArsAdapterPlainPath $node
+ Assert-ArsAdapterPlainPath $entry
+ $raw=@(& $node $entry '--status')
+ if ($LASTEXITCODE -ne 0 -or $raw.Count -ne 1) {throw 'Repair execution status unavailable.'}
+ $policy=$raw[0]|ConvertFrom-Json
+ if ($policy.schema -ne 1 -or $policy.kind -cne 'windows-repair-execution-policy' -or $policy.enabled -isnot [bool]) {throw 'Invalid repair execution policy.'}
+ if (-not $policy.enabled) {
+  [void][Windows.Forms.MessageBox]::Show('Protected repair execution is not enabled in this build. All records are retained. Billing remains stopped.',$title,'OK','Information')
+  return
+ }
+ $question=if ($mode -ceq 'recover') {'Restore the retained previous application and verify it under database protection? Billing will remain locked pending verified restart.'} else {'Apply the verified repair build and check readiness under database protection? Billing will remain locked pending verified restart.'}
+ if ([Windows.Forms.MessageBox]::Show($question,$title,'YesNo','Question','Button2') -ne 'Yes') {return}
+ $raw=@(& $node $entry $name $mode)
+ if ($LASTEXITCODE -ne 0 -or $raw.Count -ne 1) {throw 'Protected repair execution blocked.'}
+ $result=$raw[0]|ConvertFrom-Json
+ if ($result.schema -ne 1 -or $result.kind -cne 'windows-protected-repair-execution' -or $result.status -cnotin @('candidate-verified','previous-verified') -or $result.receiptDigest -cnotmatch '^[a-f0-9]{64}$' -or $result.maintenanceRetained -ne $true -or $result.activationAllowed -ne $false -or $result.businessTrafficAllowed -ne $false) {throw 'Invalid protected repair completion.'}
+ $label=if ($result.status -ceq 'candidate-verified') {'Repaired application verified.'} else {'Previous application restored and verified.'}
+ [void][Windows.Forms.MessageBox]::Show(($label+' Maintenance remains active until verified reopening is available.'),$title,'OK','Information')
+}
+
 function Get-ArsUpdateInterruption([string]$Control) {
  if (-not (Test-Path -LiteralPath $Control)) {return}
  $entries=@(Get-ChildItem -LiteralPath $Control -Force -ErrorAction Stop)
@@ -129,7 +158,9 @@ try {
   if (@(Get-ChildItem -LiteralPath $control -Force -ErrorAction SilentlyContinue | Where-Object Name -eq 'repair-interrupted.json').Count) {
    try {
     $null=Review-ArsRepairInterruption
-    [void][Windows.Forms.MessageBox]::Show('Interruption evidence and rollback preparation matched. Startup remains blocked. Contact RS Nextward support.',$title,'OK','Information')
+    $marker=(Read-ArsInterruptionFile (Join-Path $control 'repair-interrupted.json'))|ConvertFrom-Json
+    Assert-ArsRepairInterruption $marker
+    Invoke-ArsProtectedRepairAction (Join-Path (Split-Path -Parent $control) $marker.repairFolder) 'recover'
    } catch {
     [void][Windows.Forms.MessageBox]::Show('Interruption evidence could not be verified. Marker retained. No startup or rollback performed.',$title,'OK','Error')
    }
@@ -297,6 +328,7 @@ try {
       . (Join-Path $PSScriptRoot 'windows-stage-repair-build.ps1')
       $digest=Stage-ArsRepairBuild $root $folder
       [void][Windows.Forms.MessageBox]::Show(('Repair build staged and verified. The POS remains stopped.'+[Environment]::NewLine+'Build SHA-256 '+$digest),$title,'OK','Information')
+      Invoke-ArsProtectedRepairAction $folder 'execute'
      }
      continue
     }

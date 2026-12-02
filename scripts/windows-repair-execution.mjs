@@ -8,6 +8,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {withInstalledUpdateProtection} from './installed-update-protection.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
 import {assertMaintenanceClusterMatch,readProtectedMaintenanceClusterIdentity} from './maintenance-cluster-identity.mjs';
+import {retainRepairCompletion} from './windows-repair-completion.mjs';
 import {retainProtectedRepairInterruption} from './protected-repair-interruption.mjs';
 import {assertRepairReadinessAdapter,executeRepairHandoffTransition} from './windows-repair-handoff-transition.mjs';
 
@@ -103,8 +104,15 @@ export async function runProtectedRepair({state,folder,native,database,recover})
           await assertHold();await fence.assertActive();
         });
         if(!original)throw Error('Durable repair interruption record unavailable.');
-        return executeRepairHandoffTransition({binding,recover,scope,native,assertStopped,
-          withTableFence:work=>withMaintenanceTableFence(client,scope,work)});
+        let completion;
+        const status=await executeRepairHandoffTransition({binding,recover,scope,native,assertStopped,
+          withTableFence:work=>withMaintenanceTableFence(client,scope,work),
+          onVerified:async(status,readiness)=>{
+            completion=await retainRepairCompletion({state,binding,status,readiness,scope,assertStopped});
+            return true;
+          }});
+        if(completion?.status!==status)throw Error('Durable repair completion missing.');
+        return completion;
       }
     });
   });

@@ -46,7 +46,7 @@ export function createWindowsRepairProcessLifecycle({loc,native,database}){
    const proof=await active.ready();
    const readiness=await verifyInstalledRelease(attempt.version,proof.pid,3000,{signal:scope.signal});
    if(readiness.businessTrafficAllowed!==false||readiness.operationalReady!==false)throw Error('Repair child admitted business traffic.');
-   return Object.freeze({...proof,version:attempt.version,businessTrafficAllowed:false});
+   return Object.freeze({...proof,version:attempt.version,attemptRevision:attempt.revision,businessTrafficAllowed:false});
   },
   async verifyRepairReadiness(proof,binding,scope){
    if(!match(proof))return false;
