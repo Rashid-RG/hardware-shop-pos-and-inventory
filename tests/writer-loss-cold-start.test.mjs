@@ -135,3 +135,39 @@ test('diagnostics recheck both present and absent records and retained stage pro
  assert.match(body,/initializationCompletionVerified:false/);
  assert.match(body,/resumeAvailable:false/);
 });
+
+test('completed initialization binds all 21 checkpoints and refuses missing or altered evidence',async()=>{
+ const {assertCompletedColdStageChain}=await import('../scripts/writer-loss-cold-start.mjs');
+ const folder=mkdtempSync(join(tmpdir(),'ars-cold-complete-'));
+ const binding={coldDigest:h('a'),attemptDigest:h('b'),pid:456};
+ const attempt={stageCount:21};
+ let lastDigest=binding.attemptDigest;
+ try{
+  for(let stage=1;stage<=21;stage++){
+   const raw=JSON.stringify({schema:1,kind:'writer-loss-cold-start-stage',coldStartDigest:binding.coldDigest,attemptDigest:binding.attemptDigest,previousDigest:lastDigest,processId:binding.pid,stage,stageCount:21,recordedAt:new Date().toISOString(),businessTrafficAllowed:false})+'\n';
+   writeFileSync(join(folder,'cold-start-stage-'+String(stage).padStart(2,'0')+'.json'),raw);
+   lastDigest=createHash('sha256').update(raw).digest('hex');
+  }
+  const initialized={stageCount:21,lastStageDigest:lastDigest};
+  assert.equal(assertCompletedColdStageChain(folder,attempt,initialized,binding).recordedStages,21);
+  assert.throws(()=>assertCompletedColdStageChain(folder,{},initialized,binding),/binding missing/);
+  assert.throws(()=>assertCompletedColdStageChain(folder,attempt,{stageCount:21,lastStageDigest:h('e')},binding),/binding differs/);
+  const last=join(folder,'cold-start-stage-21.json'),raw=readFileSync(last,'utf8');
+  writeFileSync(last,raw+' ');
+  assert.throws(()=>assertCompletedColdStageChain(folder,attempt,initialized,binding),/binding differs/);
+  rmSync(last);
+  assert.throws(()=>assertCompletedColdStageChain(folder,attempt,initialized,binding),/binding differs/);
+ }finally{rmSync(folder,{recursive:true,force:true});}
+});
+test('native acknowledgement, readiness, business release and diagnostic completion all require the full checkpoint chain',()=>{
+ const s=readFileSync(new URL('../scripts/writer-loss-cold-start.mjs',import.meta.url),'utf8');
+ const sections=[
+  ['  readinessProof(){','  businessReleased(actualPid){'],
+  ['  businessReleased(actualPid){','export async function verifyRecoveryColdStartDatabase'],
+  ['export async function completeRecoveryColdStart','export function matchesColdAttempt'],
+  ['export function inspectColdStart','export async function resumeColdStartAcknowledgement']
+ ];
+ for(const [a,b] of sections)assert.match(s.slice(s.indexOf(a),s.indexOf(b,s.indexOf(a))),/assertCompletedColdStageChain\(/);
+ assert.match(s,/lastStageDigest:progress.lastDigest/);
+ assert.match(s,/\[attempt,initialized,result\].some\(exists\)\|\|stageInventory\(s.folder\).length/);
+});

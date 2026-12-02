@@ -76,15 +76,16 @@ export function inspectRecoveryColdRelease(loc,authorizationDigest){
 export function assertUnattemptedColdLaunch(loc,authorizationDigest){
  policy();
  const s=snapshot(loc);
- if(!hex(authorizationDigest)||s.c.authorizationDigest!==authorizationDigest||['cold-start-attempt.json','cold-start-initialized.json','restart-result.json'].some(n=>exists(path.join(s.folder,n)))||read(path.join(s.c.project,'dist','server.cjs'),256*1024*1024).digest!==s.c.serverDigest)throw Error('Cold launch is not eligible.');
+ if(!hex(authorizationDigest)||s.c.authorizationDigest!==authorizationDigest||['cold-start-attempt.json','cold-start-initialized.json','restart-result.json'].some(n=>exists(path.join(s.folder,n)))||stageInventory(s.folder).length||read(path.join(s.c.project,'dist','server.cjs'),256*1024*1024).digest!==s.c.serverDigest)throw Error('Cold launch is not eligible.');
  return true;
 }
 const recoveryStageCount=21;
 const stageName=n=>'cold-start-stage-'+String(n).padStart(2,'0')+'.json';
+const stageInventory=folder=>fs.readdirSync(folder).filter(n=>n.startsWith('cold-start-stage-')).sort();
 // Diagnostic checkpoints only. Never evidence that a later stage did not commit.
 export function inspectColdStageProgress(folder,{coldDigest,attemptDigest,pid}){
  if(!hex(coldDigest)||!hex(attemptDigest)||!Number.isSafeInteger(pid)||pid<1)throw Error('Invalid stage binding.');
- const names=fs.readdirSync(folder).filter(n=>n.startsWith('cold-start-stage-')).sort();
+ const names=stageInventory(folder);
  if(names.length>recoveryStageCount)throw Error('Invalid stage inventory.');
  let previous=attemptDigest;
  const observed=[];
@@ -95,8 +96,15 @@ export function inspectColdStageProgress(folder,{coldDigest,attemptDigest,pid}){
   if(v?.schema!==1||v.kind!=='writer-loss-cold-start-stage'||v.coldStartDigest!==coldDigest||v.attemptDigest!==attemptDigest||v.previousDigest!==previous||v.processId!==pid||v.stage!==n||v.stageCount!==recoveryStageCount||v.businessTrafficAllowed!==false||!Number.isFinite(Date.parse(v.recordedAt)))throw Error('Invalid stage evidence.');
   observed.push({name,digest:saved.digest});previous=saved.digest;
  }
- if(JSON.stringify(fs.readdirSync(folder).filter(n=>n.startsWith('cold-start-stage-')).sort())!==JSON.stringify(names)||observed.some(v=>read(path.join(folder,v.name)).digest!==v.digest))throw Error('Stage evidence changed.');
+ if(JSON.stringify(stageInventory(folder))!==JSON.stringify(names)||observed.some(v=>read(path.join(folder,v.name)).digest!==v.digest))throw Error('Stage evidence changed.');
  return {recordedStages:names.length,totalStages:recoveryStageCount,lastDigest:previous};
+}
+// Completion must bind every checkpoint to the initialized record.
+export function assertCompletedColdStageChain(folder,a,i,binding){
+ if(a?.stageCount!==recoveryStageCount||i?.stageCount!==recoveryStageCount||!hex(i.lastStageDigest))throw Error('Recovery initialization checkpoint binding missing.');
+ const progress=inspectColdStageProgress(folder,binding);
+ if(progress.recordedStages!==recoveryStageCount||progress.lastDigest!==i.lastStageDigest)throw Error('Recovery initialization checkpoint binding differs.');
+ return progress;
 }
 export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath,pid}){
  const marker=path.join(loc.runtime,coldName);
@@ -106,7 +114,7 @@ export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath
  if(!same(fs.realpathSync(project),c.project)||version!==c.version||!same(serverPath,path.join(c.project,'dist','server.cjs'))||read(serverPath,256*1024*1024).digest!==c.serverDigest||!Number.isSafeInteger(pid)||pid<1)throw Error('Cold-start executable differs.');
  if(!same(fs.realpathSync(runtime),loc.runtime)&&(loc.platform!=='linux'||['.env.local','uploads','backups'].some(n=>!same(fs.realpathSync(path.join(project,n)),path.join(loc.runtime,n)))))throw Error('Cold-start runtime differs.');
  const attempt=path.join(s.folder,'cold-start-attempt.json'),initialized=path.join(s.folder,'cold-start-initialized.json'),result=path.join(s.folder,'restart-result.json');
- if([attempt,initialized,result].some(exists))throw Error('Interrupted cold startup requires independent review.');
+ if([attempt,initialized,result].some(exists)||stageInventory(s.folder).length)throw Error('Interrupted cold startup requires independent review.');
  const assertCurrent=()=>{if(snapshot(loc).saved.digest!==s.saved.digest)throw Error('Cold-start binding changed.');return true;};
  let attemptDigest,stage=0,previousStageDigest;
  const stageBinding=()=>({coldDigest:s.saved.digest,attemptDigest,pid});
@@ -129,7 +137,7 @@ export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath
    if(actualPid!==pid||!attemptDigest||read(attempt).digest!==attemptDigest)throw Error('Cold-start attempt mismatch.');
    const progress=inspectColdStageProgress(s.folder,stageBinding());
    if(stage!==recoveryStageCount||progress.recordedStages!==stage||progress.lastDigest!==previousStageDigest)throw Error('Recovery initialization checkpoints incomplete.');
-   retain(initialized,bytes({schema:1,kind:'writer-loss-cold-start-initialized',coldStartDigest:s.saved.digest,attemptDigest,processId:pid,version:c.version,releaseDigest:c.releaseDigest,businessTrafficAllowed:false,recordedAt:new Date().toISOString()}));
+   retain(initialized,bytes({schema:1,kind:'writer-loss-cold-start-initialized',coldStartDigest:s.saved.digest,attemptDigest,processId:pid,version:c.version,releaseDigest:c.releaseDigest,stageCount:recoveryStageCount,lastStageDigest:progress.lastDigest,businessTrafficAllowed:false,recordedAt:new Date().toISOString()}));
    assertCurrent();
   },
   readinessProof(){
@@ -137,6 +145,9 @@ export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath
    if(!attemptDigest)throw Error('Cold-start initialization unavailable.');
    const a=read(attempt),i=read(initialized);
    if(a.digest!==attemptDigest||!matchesColdInitialization(a.record(),i.record(),s.saved.digest,attemptDigest,pid,c.version,c.releaseDigest))throw Error('Cold-start initialization differs.');
+   assertCompletedColdStageChain(s.folder,a.record(),i.record(),stageBinding());
+   assertCurrent();
+   if(read(attempt).digest!==a.digest||read(initialized).digest!==i.digest)throw Error('Cold-start initialization changed.');
    return {recoveryColdStartDigest:s.saved.digest,recoveryStartupAttemptDigest:attemptDigest};
   },
   businessReleased(actualPid){
@@ -144,6 +155,7 @@ export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath
     if(exists(marker)||actualPid!==pid||!attemptDigest||otherMarkers.some(n=>exists(path.join(loc.runtime,n))))return false;
     const a=read(attempt),i=read(initialized),v=read(result);
     if(a.digest!==attemptDigest||!matchesColdInitialization(a.record(),i.record(),s.saved.digest,attemptDigest,pid,c.version,c.releaseDigest))return false;
+    assertCompletedColdStageChain(s.folder,a.record(),i.record(),stageBinding());
     const expected={incidentDigest:c.incidentDigest,authorizationDigest:c.authorizationDigest,coldStartDigest:s.saved.digest,initializedDigest:i.digest,releaseDigest:c.releaseDigest,version:c.version,processId:pid};
     return matchesColdAcknowledgement(v.record(),expected)&&!exists(marker)&&!otherMarkers.some(n=>exists(path.join(loc.runtime,n)))&&read(attempt).digest===a.digest&&read(initialized).digest===i.digest&&read(result).digest===v.digest;
    }catch{return false;}
@@ -168,6 +180,8 @@ export async function completeRecoveryColdStart(loc,authorization,ready,assertMu
  if(typeof observeNativeReady!=='function'||await assertMutex()!==true||ready?.verified!==true||!Number.isSafeInteger(ready.pid)||ready.pid<1||ready.pid===authorization.previousPid)throw Error('Native readiness unavailable.');
  const s=snapshot(loc),c=s.c,attempt=read(path.join(s.folder,'cold-start-attempt.json')),initialized=read(path.join(s.folder,'cold-start-initialized.json')),a=attempt.record(),i=initialized.record();
  if(c.incidentDigest!==authorization.incidentDigest||c.authorizationDigest!==authorization.authorizationDigest||c.releaseDigest!==ready.digest||c.version!==ready.version||!matchesColdInitialization(a,i,s.saved.digest,attempt.digest,ready.pid,ready.version,ready.digest))throw Error('Initialized process differs.');
+ const chainBinding={coldDigest:s.saved.digest,attemptDigest:attempt.digest,pid:ready.pid};
+ assertCompletedColdStageChain(s.folder,a,i,chainBinding);
  const result={schema:1,kind:'writer-loss-restart-result',incidentDigest:c.incidentDigest,authorizationDigest:c.authorizationDigest,coldStartDigest:s.saved.digest,initializedDigest:initialized.digest,releaseDigest:c.releaseDigest,version:c.version,processId:ready.pid,recordedAt:new Date().toISOString(),readinessObserved:true,liveRestorePerformed:false};
  const target=path.join(s.folder,'restart-result.json');
  const fresh=async()=>{
@@ -176,6 +190,7 @@ export async function completeRecoveryColdStart(loc,authorization,ready,assertMu
   if(observed?.verified!==true||observed.pid!==ready.pid||observed.version!==ready.version||observed.digest!==ready.digest)throw Error('Native process changed.');
   const proof=await verifyInstalledRelease(c.version,ready.pid);
   if(!matchesColdReadiness(proof,s.saved.digest,attempt.digest))throw Error('Readiness belongs to another startup attempt.');
+  assertCompletedColdStageChain(s.folder,a,i,chainBinding);
   if(await assertMutex()!==true||snapshot(loc).saved.digest!==s.saved.digest||read(path.join(s.folder,'cold-start-attempt.json')).digest!==attempt.digest||read(path.join(s.folder,'cold-start-initialized.json')).digest!==initialized.digest)throw Error('Cold-start context changed.');
  };
  await fresh();
@@ -231,6 +246,7 @@ export function inspectColdStart(loc){
   }
   const iv=i.record();
   if(!matchesColdInitialization(v,iv,s.saved.digest,a.digest,v.processId,s.c.version,s.c.releaseDigest))throw Error('Invalid initialized record.');
+  assertCompletedColdStageChain(s.folder,v,iv,{coldDigest:s.saved.digest,attemptDigest:a.digest,pid:v.processId});
   const expected={incidentDigest:s.c.incidentDigest,authorizationDigest:s.c.authorizationDigest,coldStartDigest:s.saved.digest,initializedDigest:i.digest,releaseDigest:s.c.releaseDigest,version:s.c.version,processId:v.processId};
   if(r&&!matchesColdAcknowledgement(r.record(),expected))throw Error('Invalid retained acknowledgement.');
   stableObservation();
