@@ -9,11 +9,12 @@ export function matchingReleaseReview(a,b,project,version){
  return valid(a)&&valid(b)&&['digest','serverDigest','provenance'].every(k=>a[k]===b[k]);
 }
 export function makeClosureBinding({incident,review,evidence,backup,inventory,release,expected}){
- if(incident?.state!=='reconciliation-required'||review?.state!=='credential-bound-review-matched'||review.recoveryAllowed!==false||evidence?.state!=='evidence-matched'||evidence.recoveryAllowed!==false||backup?.state!=='archive-integrity-matched'||backup.incidentDigest!==incident.incidentDigest||!backup.uploadsIncluded||!hex(backup.archiveSha256)||typeof backup.archive!=='string'||!/^ars-[A-Za-z0-9_-]+-with-uploads\.dump$/.test(backup.archive)||!matchingReleaseReview(release,release,release?.project,release?.version))throw Error('Complete verified incident inputs required.');
+ const support=review?.state==='support-closure-approval-retained';
+ if(incident?.state!=='reconciliation-required'||(!support&&review?.state!=='credential-bound-review-matched')||review.recoveryAllowed!==false||evidence?.state!=='evidence-matched'||evidence.recoveryAllowed!==false||backup?.state!=='archive-integrity-matched'||backup.incidentDigest!==incident.incidentDigest||!backup.uploadsIncluded||!hex(backup.archiveSha256)||typeof backup.archive!=='string'||!/^ars-[A-Za-z0-9_-]+-with-uploads\.dump$/.test(backup.archive)||!matchingReleaseReview(release,release,release?.project,release?.version))throw Error('Complete verified incident inputs required.');
  const stem=backup.archive.slice(0,-5);
  const names=[backup.archive,backup.archive+'.sha256',stem+'-uploads.zip',stem+'-uploads.zip.sha256',...(backup.archive.includes('-v2-')?[stem+'.manifest.json',stem+'.manifest.json.sha256']:[])].sort();
  if(!inventory||Object.keys(inventory).length!==names.length||names.some(n=>!Object.hasOwn(inventory,n)||!hex(inventory[n]))||inventory[backup.archive]!==backup.archiveSha256)throw Error('Complete backup inventory required.');
- const binding={schema:1,incidentDigest:incident.incidentDigest,reviewDigest:review.reviewDigest,reconciliationDigest:evidence.evidenceDigest,finalBackupDigest:createHash('sha256').update(JSON.stringify(names.map(n=>[n,inventory[n]]))).digest('hex'),releaseDigest:release.digest,database:{database:expected?.database,systemIdentifier:expected?.systemIdentifier,databaseOid:expected?.databaseOid}};
+ const binding={schema:1,...(support?{reviewMode:'signed-support'}:{}),incidentDigest:incident.incidentDigest,reviewDigest:review.reviewDigest,reconciliationDigest:evidence.evidenceDigest,finalBackupDigest:createHash('sha256').update(JSON.stringify(names.map(n=>[n,inventory[n]]))).digest('hex'),releaseDigest:release.digest,database:{database:expected?.database,systemIdentifier:expected?.systemIdentifier,databaseOid:expected?.databaseOid}};
  if(!closureBindingValid(binding))throw Error('Invalid closure binding.');
  return Object.freeze({...binding,database:Object.freeze(binding.database)});
 }

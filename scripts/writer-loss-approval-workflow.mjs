@@ -116,7 +116,9 @@ export async function prepareSupportRequest(root,expected,input,confirmation){
  });
 }
 export async function importSupportApproval(root,expected,input,confirmation){
- if(confirmation!=='IMPORT SUPPORT RECOVERY APPROVAL'||!isAbsolute(root)||typeof input?.operator?.email!=='string'||typeof input?.operator?.password!=='string'||typeof input?.approvalPath!=='string'||!isAbsolute(input.approvalPath)||!/^[a-f0-9]{64}$/.test(input.evidenceDigest??''))throw Error('Explicit support approval import required.');
+ const closing=confirmation==='CLOSE SIGNED SUPPORT INCIDENT';
+ if(closing&&!writerLossClosureEnabled)throw Error(writerLossClosureBlocker);
+ if((!closing&&confirmation!=='IMPORT SUPPORT RECOVERY APPROVAL')||!isAbsolute(root)||typeof input?.operator?.email!=='string'||typeof input?.operator?.password!=='string'||typeof input?.approvalPath!=='string'||!isAbsolute(input.approvalPath)||!/^[a-f0-9]{64}$/.test(input.evidenceDigest??''))throw Error('Explicit support approval import required.');
  root=resolve(root);
  const loc=installedStartupLocations(),toolProject=await realpath(fileURLToPath(new URL('../',import.meta.url)));
  if((loc.platform==='win32'?root.toLowerCase()!==loc.runtime.toLowerCase():root!==loc.runtime))throw Error('Installed runtime required.');
@@ -125,7 +127,16 @@ export async function importSupportApproval(root,expected,input,confirmation){
   const current=await inspectApproval(root,expected);
   if(current.evidenceDigest!==input.evidenceDigest)throw Error('Review changed.');
   const approval=JSON.parse(await readSupportApprovalFile(resolve(input.approvalPath),8192));
-  const observation=await observeAuthenticatedHandoff(root,expected,input.operator,approval,'OBSERVE SUPPORT RECOVERY',native);
+  const observation=await observeAuthenticatedHandoff(root,expected,input.operator,approval,closing?'CLOSE SIGNED SUPPORT INCIDENT':'OBSERVE SUPPORT RECOVERY',native);
+  if(closing){
+   if(observation.state!=='restart-authorized'||observation.archiveIntegrityObserved!==true||observation.evidenceDigest!==input.evidenceDigest||observation.recoveryAllowed!==false)throw Error('Signed support closure unavailable.');
+   const preflight=await runWriterRecoveryStartupPreflight({loc,native,authorization:observation});
+   const prepared=await prepareWriterOperationalActivation({loc,native,authorization:observation,preflight});
+   if(prepared.state!=='operational-cold-start-authorized'||await native.assertMutex()!==true)throw Error('Cold-start authorization unavailable.');
+   const ready=await native.restartIncidentAndVerify(observation);
+   const completed=await completeRecoveryColdStart(loc,observation,ready,()=>native.assertMutex(),()=>native.observeIncidentReady(observation));
+   return {state:'incident-restarted',operationalReady:true,processId:completed.processId,version:completed.version,tableCount:prepared.tableCount,liveRestorePerformed:false,restartResultRetained:true};
+  }
   if(observation.state!=='protected-support-review-observed'||observation.supportApprovalRetained!==true||observation.fullPublicTablesMatched!==true||observation.nativeMutexObserved!==true||observation.releaseVerified!==true||observation.evidenceDigest!==input.evidenceDigest||observation.startupAllowed!==false||observation.recoveryAllowed!==false)throw Error('Protected support review unavailable.');
   return {state:observation.state,tableCount:observation.tableCount,supportApprovalRetained:true,liveRecoveryEnabled:false,...blocked};
  });
@@ -153,7 +164,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
   const [root,database,systemIdentifier,databaseOid,action]=process.argv.slice(2),expected={database,systemIdentifier,databaseOid};
   if(action==='COMPLETE VERIFIED RESTART ACKNOWLEDGEMENT')console.log(JSON.stringify(await resumeRecoveryAcknowledgement(root,action)));
   else if(action==='INSPECT REVIEW APPROVAL')console.log(JSON.stringify(await inspectApproval(root,expected)));
-  else if(action==='IMPORT SUPPORT RECOVERY APPROVAL')console.log(JSON.stringify(await importSupportApproval(root,expected,await readInput(),action)));
+  else if(['IMPORT SUPPORT RECOVERY APPROVAL','CLOSE SIGNED SUPPORT INCIDENT'].includes(action))console.log(JSON.stringify(await importSupportApproval(root,expected,await readInput(),action)));
   else if(action==='EXPORT SUPPORT RECOVERY REQUEST')console.log(JSON.stringify(await prepareSupportRequest(root,expected,await readInput(),action)));
   else if(['VERIFY ADMIN REVIEW','CLOSE VERIFIED WRITER INCIDENT'].includes(action))console.log(JSON.stringify(await verifyAdminReview(root,expected,await readInput(),action)));
   else throw Error('Invalid action.');

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {resolve} from 'node:path';
+import {validClosureInventory} from '../scripts/writer-loss-closure.mjs';
 import {makeClosureBinding,matchingReleaseReview} from '../scripts/writer-loss-closure-binding.mjs';
 const h=x=>x.repeat(64),project=resolve('fixture'),archive='ars-test-with-uploads.dump';
 const release={schema:1,project,version:'1.0.1',digest:h('a'),serverDigest:h('b'),provenance:'signed-source-and-local-build',activationAllowed:false};
@@ -15,4 +16,15 @@ test('closure binds the complete backup inventory without authorizing startup',(
  assert.notEqual(b.finalBackupDigest,makeClosureBinding({...input,inventory:{...input.inventory,'ars-test-with-uploads-uploads.zip':h('4')}}).finalBackupDigest);
  assert.throws(()=>makeClosureBinding({...input,inventory:{[archive]:h('f')}}));
  assert.throws(()=>makeClosureBinding({...input,review:{...input.review,recoveryAllowed:true}}));
+});
+
+test('signed support has its own required archive inventory, never substitutes for dual-admin review',()=>{
+ const b=makeClosureBinding({...input,review:{state:'support-closure-approval-retained',reviewDigest:h('d'),recoveryAllowed:false}});
+ assert.equal(b.reviewMode,'signed-support');
+ const files={'.ars-writer-loss.json':b.incidentDigest,'.ars-writer-drain.json':h('1'),'.ars-writer-loss-review.json':h('2'),'.ars-recovery-request.json':h('3'),'.ars-reconciliation-evidence.json':b.reconciliationDigest,'.ars-support-review.json':b.reviewDigest};
+ assert.equal(validClosureInventory(b,files),true);
+ assert.equal(validClosureInventory({...b,reviewMode:'dual-admin'},files),false);
+ assert.equal(validClosureInventory(b,{...files,'.ars-authenticated-review.json':h('d')}),false);
+ assert.equal(validClosureInventory(b,{...files,'.ars-support-review.json':h('f')}),false);
+ assert.throws(()=>makeClosureBinding({...input,review:{state:'support-review-matched',reviewDigest:h('d'),recoveryAllowed:false}}));
 });

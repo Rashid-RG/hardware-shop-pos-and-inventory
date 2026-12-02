@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
+import {validClosureInventory} from './writer-loss-closure.mjs';
 import {assertMaintenanceOwner} from './database-handoff-gate.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
 import {fingerprintPublicTables} from './uninstall-table-fingerprints.mjs';
@@ -13,7 +14,7 @@ const hash=v=>createHash('sha256').update(v).digest('hex');
 const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&(process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b);
 const dbKeys=['database','systemIdentifier','databaseOid'];
 const coldName='.ars-writer-cold-start.json',pendingName='.ars-writer-restart-pending.json';
-const otherMarkers=['.ars-writer-loss.json','.ars-writer-drain.json','.ars-writer-drain-request.json','.ars-writer-recovery-pending.json',pendingName];
+const otherMarkers=['.ars-support-review.json','.ars-writer-loss.json','.ars-writer-drain.json','.ars-writer-drain-request.json','.ars-writer-recovery-pending.json',pendingName];
 function exists(p){try{fs.lstatSync(p);return true;}catch(e){if(e.code==='ENOENT')return false;throw e;}}
 const stable=(a,b)=>['dev','ino','size','mtimeMs','ctimeMs'].every(k=>a[k]===b[k]);
 function read(p,max=65536){
@@ -57,7 +58,7 @@ function snapshot(loc){
  const ar=a.record(),decision=read(path.join(folder,'closure-decision.json'));
  if(decision.digest!==ar.decisionDigest||decision.record().kind!=='writer-loss-closure-decision')throw Error('Closure decision changed.');
  const files=decision.record().files;
- if(!files||typeof files!=='object'||Object.keys(files).length<7||Object.entries(files).some(([n,d])=>!/^\.ars-[a-z-]+\.json$/.test(n)||!hex(d)||read(path.join(folder,n)).digest!==d))throw Error('Archived incident changed.');
+ if(!validClosureInventory(ar.binding,files)||Object.entries(files).some(([n,d])=>!/^\.ars-[a-z-]+\.json$/.test(n)||!hex(d)||read(path.join(folder,n)).digest!==d))throw Error('Archived incident changed.');
  const ref=ar.protectedReview;
  if(!ref||!/^protected-review-[a-f0-9-]{36}\.json$/.test(ref.name??'')||ref.digest!==c.reviewDigest||read(path.join(loc.runtime,'writer-loss-evidence',c.incidentDigest,ref.name)).digest!==c.reviewDigest)throw Error('Review observation changed.');
  if(read(path.join(folder,'startup-preflight-'+c.attemptDigest+'.json')).digest!==p.record().preflightDigest)throw Error('Preflight receipt changed.');

@@ -4,6 +4,7 @@ import {join,isAbsolute} from 'node:path';
 import {createHash} from 'node:crypto';
 import {supportRequestMatchesCurrent,verifyConfiguredSupportApproval,supportRequestDigest} from './writer-loss-support-approval.mjs';
 import {verifySupportOperator} from './writer-loss-authenticated-review.mjs';
+import {writerLossClosureEnabled,writerLossClosureBlocker} from './writer-loss-closure-policy.mjs';
 const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
 const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
 const hash=b=>createHash('sha256').update(b).digest('hex');
@@ -50,4 +51,28 @@ export async function retainSupportApproval(root,incident,approval,verified){
  }catch(e){if(e.code!=='EEXIST')throw e;}
  if(await readSupportApprovalFile(target)!==raw)throw Error('Different retained response requires review.');
  return {state:'support-approval-retained',...blocked};
+}
+
+// Separate root approval record; never create a dual-admin credential record
+// for a single administrator. Called only by the protected closure workflow.
+export async function retainSupportClosureReview(root,context,credential,approval,assertProtected){
+ if(!writerLossClosureEnabled)throw Error(writerLossClosureBlocker);
+ if(typeof assertProtected!=='function'||await assertProtected()!==true)throw Error('Protected review required.');
+ const verified=await verifyBoundSupportReview(root,context,credential,approval);
+ if(verified.state!=='support-review-matched')throw Error('Fresh signed support approval required.');
+ await retainSupportApproval(root,context.incident,approval,verified);
+ const folder=await evidenceFolder(root,context.incident);
+ const request=JSON.parse(await readSupportApprovalFile(join(folder,'support-request-'+approval.requestId+'.json'))),response=JSON.parse(await readSupportApprovalFile(join(folder,'support-approval-'+approval.requestId+'.json')));
+ if(verifyConfiguredSupportApproval(request,response).state!=='support-signature-matched'||supportRequestDigest(request)!==verified.requestDigest||await assertProtected()!==true)throw Error('Support approval changed.');
+ const p=join(root,'.ars-support-review.json');
+ const record={schema:1,kind:'signed-support-closure-review',incidentDigest:context.incident.incidentDigest,evidenceDigest:context.evidence.evidenceDigest,request,response,signatureReviewDigest:verified.reviewDigest,recordedAt:new Date().toISOString(),...blocked};
+ const raw=JSON.stringify(record)+'\n';
+ try{
+  const f=await open(p,'wx',0o600);
+  try{await f.writeFile(raw);await f.sync();}finally{await f.close();}
+  if(process.platform!=='win32'){const d=await open(root,'r');try{await d.sync();}finally{await d.close();}}
+ }catch(e){if(e.code!=='EEXIST')throw e;}
+ const retained=await readSupportApprovalFile(p,16384),saved=JSON.parse(retained);
+ if(saved.schema!==1||saved.kind!==record.kind||saved.incidentDigest!==record.incidentDigest||saved.evidenceDigest!==record.evidenceDigest||saved.signatureReviewDigest!==record.signatureReviewDigest||saved.startupAllowed!==false||saved.recoveryAllowed!==false||supportRequestDigest(saved.request)!==verified.requestDigest||JSON.stringify(saved.response)!==JSON.stringify(response)||verifyConfiguredSupportApproval(saved.request,saved.response).state!=='support-signature-matched'||await assertProtected()!==true)throw Error('Conflicting retained support closure approval.');
+ return {state:'support-closure-approval-retained',reviewDigest:hash(retained),signatureReviewDigest:verified.reviewDigest,...blocked};
 }

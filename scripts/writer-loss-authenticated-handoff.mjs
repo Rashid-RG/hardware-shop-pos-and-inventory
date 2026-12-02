@@ -10,7 +10,7 @@ import dotenv from 'dotenv';
 import pg from 'pg';
 import {localConnectionConfig} from './writer-loss-offline-diagnostics.mjs';
 import {revalidateAuthenticatedReview} from './writer-loss-authenticated-review.mjs';
-import {verifyBoundSupportReview,retainSupportApproval} from './writer-loss-support-review.mjs';
+import {verifyBoundSupportReview,retainSupportApproval,retainSupportClosureReview} from './writer-loss-support-review.mjs';
 import {inspectRecoveryReconciliation} from './writer-loss-reconciliation-summary.mjs';
 import {inspectReconciliationEvidence} from './writer-loss-reconciliation-evidence.mjs';
 import {withMaintenanceSession} from './database-maintenance-session.mjs';
@@ -75,7 +75,7 @@ export function sameBackupInventory(before,after){
  return !!before&&!!after&&Object.keys(before).length>0&&Object.keys(before).length===Object.keys(after).length&&Object.keys(before).every(k=>hex(before[k])&&before[k]===after[k]);
 }
 export async function observeAuthenticatedHandoff(runtimeRoot,expected,operator,reviewer,confirmation,native){
- const closing=confirmation==='CLOSE VERIFIED WRITER INCIDENT',support=confirmation==='OBSERVE SUPPORT RECOVERY';
+ const supportClosing=confirmation==='CLOSE SIGNED SUPPORT INCIDENT',closing=confirmation==='CLOSE VERIFIED WRITER INCIDENT'||supportClosing,support=confirmation==='OBSERVE SUPPORT RECOVERY'||supportClosing;
  if(!closing&&!support&&confirmation!=='OBSERVE PROTECTED RECOVERY')throw Error('Explicit confirmation required.');
  if(closing&&!writerLossClosureEnabled)throw Error(writerLossClosureBlocker);
  try{
@@ -147,8 +147,10 @@ export async function observeAuthenticatedHandoff(runtimeRoot,expected,operator,
     if(activity.rows.length!==1||activity.rows[0].others!==0||activity.rows[0].prepared!==0||activity.rows[0].visible!==true)throw Error('Database activity requires review.');
     if(!matchingReleaseReview(release,await reviewRelease(),project,version))throw Error('Installed release changed.');
     await verify();await fence.assertActive();
-    const closureBinding=support?null:makeClosureBinding({incident,review,evidence,backup,inventory,release,expected});
-    const result={schema:1,closureBinding,release:{version:release.version,digest:release.digest,serverDigest:release.serverDigest,provenance:release.provenance},state:support?'protected-support-review-observed':'protected-review-observed',incidentDigest:incident.incidentDigest,reviewDigest:review.reviewDigest,evidenceDigest:evidence.evidenceDigest,backup:backup.archive,backupInventory:inventory,tableCount:comparison.tableCount,tableSetDigest:createHash('sha256').update(JSON.stringify(Object.entries(tables).sort(([a],[b])=>a<b?-1:a>b?1:0))).digest('hex'),fullPublicTablesMatched:true,ownershipObservedBeforeAndAfter:true,otherSessionsObserved:0,preparedTransactionsObserved:0,sectionStatusesMatched:true,locksReleasedOnExit:true,recordedAt:new Date().toISOString(),...blocked};
+    const supportContext={incident,evidence,backup,inventory,release,expected};
+    const closureReview=supportClosing?await retainSupportClosureReview(root,supportContext,operator,reviewer,async()=>{await verify();await fence.assertActive();return true;}):review;
+    const closureBinding=support&&!supportClosing?null:makeClosureBinding({incident,review:closureReview,evidence,backup,inventory,release,expected});
+    const result={schema:1,closureBinding,release:{version:release.version,digest:release.digest,serverDigest:release.serverDigest,provenance:release.provenance},state:support?'protected-support-review-observed':'protected-review-observed',incidentDigest:incident.incidentDigest,reviewDigest:closureReview.reviewDigest,evidenceDigest:evidence.evidenceDigest,backup:backup.archive,backupInventory:inventory,tableCount:comparison.tableCount,tableSetDigest:createHash('sha256').update(JSON.stringify(Object.entries(tables).sort(([a],[b])=>a<b?-1:a>b?1:0))).digest('hex'),fullPublicTablesMatched:true,ownershipObservedBeforeAndAfter:true,otherSessionsObserved:0,preparedTransactionsObserved:0,sectionStatusesMatched:true,locksReleasedOnExit:true,recordedAt:new Date().toISOString(),...blocked};
     const folder=join(root,'writer-loss-evidence',incident.incidentDigest);
     if(!(await lstat(folder)).isDirectory()||!samePath(await realpath(folder),folder))throw Error('Invalid recovery evidence directory.');
     const target=join(folder,'protected-review-'+randomUUID()+'.json');
@@ -156,7 +158,7 @@ export async function observeAuthenticatedHandoff(runtimeRoot,expected,operator,
     try{await fd.writeFile(JSON.stringify(result)+'\n');await fd.sync();}finally{await fd.close();}
     if(process.platform!=='win32'){const d=await open(folder,'r');try{await d.sync();}finally{await d.close();}}
     await checkNative();await fence.assertActive();
-    if(support){
+    if(support&&!supportClosing){
      const fresh=await reviewNow();
      if(fresh.reviewDigest!==review.reviewDigest||(await inspectReconciliationEvidence(root)).evidenceDigest!==evidence.evidenceDigest)throw Error('Support review changed.');
      await verify();await fence.assertActive();
@@ -176,8 +178,12 @@ export async function observeAuthenticatedHandoff(runtimeRoot,expected,operator,
       if(q.rows.length!==1||dbKeys.some(k=>q.rows[0][k]!==expected[k]))throw Error('Closure database identity changed.');
       if(phase==='before-archive'){
        await verify();
-       const fresh=await revalidateAuthenticatedReview(root,expected,operator,reviewer);
-       if(fresh.state!=='credential-bound-review-matched'||fresh.reviewDigest!==review.reviewDigest||(await inspectReconciliationEvidence(root)).evidenceDigest!==evidence.evidenceDigest)throw Error('Closure approval changed.');
+       const fresh=await reviewNow();
+       if(fresh.state!==(support?'support-review-matched':'credential-bound-review-matched')||fresh.reviewDigest!==review.reviewDigest||(await inspectReconciliationEvidence(root)).evidenceDigest!==evidence.evidenceDigest)throw Error('Closure approval changed.');
+      }
+      if(supportClosing&&phase==='before-removal'){
+       const fresh=await reviewNow();
+       if(fresh.state!=='support-review-matched'||fresh.reviewDigest!==review.reviewDigest||(await evidenceFile(join(root,'.ars-support-review.json'))).digest!==closureReview.reviewDigest)throw Error('Signed approval expired or changed before closure.');
       }
       if(phase==='before-removal'||phase==='after-removal'){
        if(!matchingReleaseReview(release,await reviewRelease(),project,version))throw Error('Closure release changed.');
@@ -193,7 +199,7 @@ export async function observeAuthenticatedHandoff(runtimeRoot,expected,operator,
      if(closed.startupHoldRetained!==true||status.state!=='closure-archive-matched'||status.incidentDigest!==incident.incidentDigest)throw Error('Protected closure incomplete.');
      await checkNative();await fence.assertActive();
      const restart=await authorizeWriterLossRestart(root,closureBinding,release,incident.pid,scope,()=>assertClosure(closureBinding,scope,'after-removal'),loc,'AUTHORIZE VERIFIED INCIDENT RESTART',{name:basename(target),digest:proof.digest});
-     return {...closed,...restart,startupHoldRetained:false,tableCount:comparison.tableCount,reviewDigest:review.reviewDigest,evidenceDigest:evidence.evidenceDigest,archiveIntegrityObserved:true,...blocked};
+     return {...closed,...restart,startupHoldRetained:false,tableCount:comparison.tableCount,reviewDigest:closureReview.reviewDigest,evidenceDigest:evidence.evidenceDigest,archiveIntegrityObserved:true,...blocked};
     }
     return {...result,observationRetained:true,nativeMutexObserved:true,releaseVerified:true,closureBindingPrepared:true};
    });

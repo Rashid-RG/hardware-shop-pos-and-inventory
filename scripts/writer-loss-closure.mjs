@@ -8,7 +8,16 @@ const hash=b=>createHash('sha256').update(b).digest('hex');
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
 const required=['.ars-writer-loss.json','.ars-writer-drain.json','.ars-writer-loss-review.json','.ars-recovery-request.json','.ars-reconciliation-evidence.json','.ars-recovery-review-decision.json','.ars-authenticated-review.json'];
+const supportRecord='.ars-support-review.json';
 const optional=['.ars-writer-drain-request.json'];
+const allMarkers=[...required,supportRecord,...optional];
+const requiredFor=b=>b.reviewMode==='signed-support'?[...required.slice(0,5),supportRecord]:required;
+const reviewName=b=>b.reviewMode==='signed-support'?supportRecord:'.ars-authenticated-review.json';
+export function validClosureInventory(b,files){
+ if(!closureBindingValid(b)||!files||typeof files!=='object'||Array.isArray(files))return false;
+ const names=Object.keys(files),needed=requiredFor(b);
+ return needed.every(n=>Object.hasOwn(files,n))&&names.every(n=>[...needed,...optional].includes(n)&&hex(files[n]))&&files[reviewName(b)]===b.reviewDigest&&files[required[0]]===b.incidentDigest&&files[required[4]]===b.reconciliationDigest;
+}
 const holdName='.ars-writer-recovery-pending.json';
 const restartRecordName='restart-authorization.json';
 const nativeInstanceName='previous-instance.json';
@@ -38,7 +47,7 @@ function retain(p,raw){
  if(!read(p).raw.equals(raw))throw Error('Evidence copy mismatch.');
 }
 export function closureBindingValid(b){
- return b?.schema===1&&hex(b.incidentDigest)&&hex(b.reviewDigest)&&hex(b.reconciliationDigest)&&hex(b.finalBackupDigest)&&hex(b.releaseDigest)&&b.database?.database==='hardware_pos_ars'&&typeof b.database.systemIdentifier==='string'&&/^\d{1,20}$/.test(b.database.systemIdentifier)&&typeof b.database.databaseOid==='string'&&/^\d{1,10}$/.test(b.database.databaseOid);
+ return b?.schema===1&&(b.reviewMode===undefined||b.reviewMode==='dual-admin'||b.reviewMode==='signed-support')&&hex(b.incidentDigest)&&hex(b.reviewDigest)&&hex(b.reconciliationDigest)&&hex(b.finalBackupDigest)&&hex(b.releaseDigest)&&b.database?.database==='hardware_pos_ars'&&typeof b.database.systemIdentifier==='string'&&/^\d{1,20}$/.test(b.database.systemIdentifier)&&typeof b.database.databaseOid==='string'&&/^\d{1,10}$/.test(b.database.databaseOid);
 }
 function drainMatches(r,incident,sha){
  return r?.schema===1&&r.kind==='incident-session-drained'&&r.pid===incident.pid&&r.incidentDigest===sha&&r.poolDrained===true&&r.writerSessionClosed===true&&r.ordinaryShutdownVerified===false&&r.startupAllowed===false&&r.recoveryAllowed===false;
@@ -53,9 +62,11 @@ async function closeEvidence(root,binding,scope,checks,{retainStartupHold=true}=
  await check('before-archive');
  const hold=path.join(root,holdName);
  if(exists(hold)||exists(path.join(root,restartPendingName)))throw Error('Interrupted closure or restart requires independent review.');
- const inventory=Object.fromEntries([...required,...optional.filter(n=>exists(path.join(root,n)))].map(n=>[n,read(path.join(root,n))]));
+ const needed=requiredFor(binding);
+ if(allMarkers.some(n=>!needed.includes(n)&&!optional.includes(n)&&exists(path.join(root,n))))throw Error('Mixed recovery approvals require independent review.');
+ const inventory=Object.fromEntries([...needed,...optional.filter(n=>exists(path.join(root,n)))].map(n=>[n,read(path.join(root,n))]));
  const incident=inventory[required[0]];
- if(incident.digest!==binding.incidentDigest||incident.record?.schema!==1||incident.record.reconciliationRequired!==true||!drainMatches(inventory[required[1]].record,incident.record,incident.digest)||inventory['.ars-authenticated-review.json'].digest!==binding.reviewDigest||inventory['.ars-reconciliation-evidence.json'].digest!==binding.reconciliationDigest)throw Error('Incident closure binding mismatch.');
+ if(incident.digest!==binding.incidentDigest||incident.record?.schema!==1||incident.record.reconciliationRequired!==true||!drainMatches(inventory[required[1]].record,incident.record,incident.digest)||inventory[reviewName(binding)].digest!==binding.reviewDigest||inventory['.ars-reconciliation-evidence.json'].digest!==binding.reconciliationDigest)throw Error('Incident closure binding mismatch.');
  const names=Object.keys(inventory);
  // Keep the original incident marker until last; the durable hold is retained throughout.
  const removalOrder=names.filter(n=>n!==required[0]).concat(required[0]);
@@ -116,7 +127,7 @@ export async function rehearseWriterLossClosure(root,binding,scope,checks,{retai
 // still be independently verified by the eventual native restart coordinator.
 const notAuthorized={startupAllowed:false,recoveryAllowed:false,operationalReady:false};
 function sameBinding(a,b){
- return closureBindingValid(a)&&closureBindingValid(b)&&['schema','incidentDigest','reviewDigest','reconciliationDigest','finalBackupDigest','releaseDigest'].every(k=>a[k]===b[k])&&['database','systemIdentifier','databaseOid'].every(k=>a.database[k]===b.database[k]);
+ return closureBindingValid(a)&&closureBindingValid(b)&&(a.reviewMode??'dual-admin')===(b.reviewMode??'dual-admin')&&['schema','incidentDigest','reviewDigest','reconciliationDigest','finalBackupDigest','releaseDigest'].every(k=>a[k]===b[k])&&['database','systemIdentifier','databaseOid'].every(k=>a.database[k]===b.database[k]);
 }
 export function inspectWriterLossClosure(root){
  try{
@@ -134,7 +145,7 @@ export function inspectWriterLossClosure(root){
   const decision=read(decisionPath),d=decision.record;
   if(d.schema!==1||d.kind!=='writer-loss-closure-decision'||d.liveRestorePerformed!==false||d.operationalReady!==false||!sameBinding(h,d.binding)||!Number.isFinite(Date.parse(d.retainedAt))||!d.files||typeof d.files!=='object'||Array.isArray(d.files))throw Error('Invalid closure decision.');
   const names=Object.keys(d.files);
-  if(!required.every(n=>Object.hasOwn(d.files,n))||names.some(n=>![...required,...optional].includes(n)||!hex(d.files[n])))throw Error('Invalid archive inventory.');
+  if(!validClosureInventory(h,d.files))throw Error('Invalid archive inventory.');
   const additions=[restartRecordName,nativeInstanceName].filter(n=>exists(path.join(folder,n)));
   const actualNames=fs.readdirSync(folder).sort(),expectedNames=[...names,'closure-decision.json',...additions].sort();
   if(JSON.stringify(actualNames)!==JSON.stringify(expectedNames))throw Error('Archive inventory changed.');
@@ -150,9 +161,9 @@ export function inspectWriterLossClosure(root){
     remaining++;
    }
   }
-  if(optional.some(n=>!names.includes(n)&&exists(path.join(root,n))))throw Error('Unarchived live evidence.');
+  if(allMarkers.some(n=>!names.includes(n)&&exists(path.join(root,n))))throw Error('Unarchived live evidence.');
   const incident=records[required[0]];
-  if(d.files[required[0]]!==h.incidentDigest||incident.schema!==1||incident.reconciliationRequired!==true||!drainMatches(records[required[1]],incident,h.incidentDigest)||d.files['.ars-authenticated-review.json']!==h.reviewDigest||d.files['.ars-reconciliation-evidence.json']!==h.reconciliationDigest)throw Error('Archived incident binding mismatch.');
+  if(d.files[required[0]]!==h.incidentDigest||incident.schema!==1||incident.reconciliationRequired!==true||!drainMatches(records[required[1]],incident,h.incidentDigest)||d.files[reviewName(h)]!==h.reviewDigest||d.files['.ars-reconciliation-evidence.json']!==h.reconciliationDigest)throw Error('Archived incident binding mismatch.');
   if(additions.includes(restartRecordName)){
    const authorization=read(path.join(folder,restartRecordName)).record;
    if(!restartRecordMatches(authorization,h,decision.digest,saved.digest)||authorization.instanceDigest!==null&&(!additions.includes(nativeInstanceName)||read(path.join(folder,nativeInstanceName)).digest!==authorization.instanceDigest)||authorization.instanceDigest===null&&additions.includes(nativeInstanceName))throw Error('Restart authorization differs.');
@@ -230,7 +241,7 @@ export async function recordWriterLossRestartResult(root,authorization,ready,ass
 async function retainRestartResult(root,authorization,ready,assertMutex){
  if(!path.isAbsolute(root)||authorization?.state!=='restart-authorized'||!hex(authorization.incidentDigest)||!hex(authorization.authorizationDigest)||typeof assertMutex!=='function'||await assertMutex()!==true)throw Error('Bound native restart result required.');
  root=path.resolve(root);plain(root,true);
- if(exists(path.join(root,holdName))||[...required,...optional].some(n=>exists(path.join(root,n))))throw Error('Recovery evidence still blocks startup.');
+ if(exists(path.join(root,holdName))||allMarkers.some(n=>exists(path.join(root,n))))throw Error('Recovery evidence still blocks startup.');
  const folder=path.join(root,'writer-loss-closed',authorization.incidentDigest);
  plain(folder,true);
  const saved=read(path.join(folder,restartRecordName)),r=saved.record;
@@ -272,9 +283,9 @@ export function inspectInterruptedWriterRestart(root){
   const auth=read(path.join(folder,restartRecordName)),a=auth.record,decision=read(path.join(folder,'closure-decision.json'));
   if(!closureBindingValid(a.binding)||!restartRecordMatches(a,a.binding,decision.digest,a.holdDigest)||!matchesRestartPending(p,a,auth.digest)||!sameBinding(decision.record.binding,a.binding)||decision.record.kind!=='writer-loss-closure-decision'||decision.record.operationalReady!==false)throw Error('Pending restart binding mismatch.');
   const names=Object.keys(decision.record.files??{});
-  if(!required.every(n=>names.includes(n))||names.some(n=>![...required,...optional].includes(n)||!hex(decision.record.files[n])))throw Error('Invalid restart archive.');
+  if(!validClosureInventory(a.binding,decision.record.files))throw Error('Invalid restart archive.');
   for(const n of names)if(read(path.join(folder,n)).digest!==decision.record.files[n])throw Error('Archived restart evidence changed.');
-  if(decision.record.files[required[0]]!==p.incidentDigest||decision.record.files['.ars-authenticated-review.json']!==a.binding.reviewDigest||decision.record.files['.ars-reconciliation-evidence.json']!==a.binding.reconciliationDigest)throw Error('Restart archive binding mismatch.');
+  if(decision.record.files[required[0]]!==p.incidentDigest||decision.record.files[reviewName(a.binding)]!==a.binding.reviewDigest||decision.record.files['.ars-reconciliation-evidence.json']!==a.binding.reconciliationDigest)throw Error('Restart archive binding mismatch.');
   if(a.instanceDigest!==null&&read(path.join(folder,nativeInstanceName)).digest!==a.instanceDigest)throw Error('Archived process evidence changed.');
   if(a.protectedReview!==null&&a.protectedReview!==undefined){
    if(!/^protected-review-[a-f0-9-]{36}\.json$/.test(a.protectedReview.name??'')||!hex(a.protectedReview.digest))throw Error('Invalid protected review reference.');
@@ -295,7 +306,7 @@ export function capturePendingWriterRestart(root,incidentDigest,authorizationDig
  if(!path.isAbsolute(root)||!hex(incidentDigest)||!hex(authorizationDigest))throw Error('Bound restart context required.');
  root=path.resolve(root);plain(root,true);
  const inspect=()=>{
-  if(exists(path.join(root,holdName))||[...required,...optional].some(n=>exists(path.join(root,n))))throw Error('Unresolved incident blocks protected startup.');
+  if(exists(path.join(root,holdName))||allMarkers.some(n=>exists(path.join(root,n))))throw Error('Unresolved incident blocks protected startup.');
   const status=inspectInterruptedWriterRestart(root);
   if(status.state!=='restart-pending-review'||status.incidentDigest!==incidentDigest)throw Error('Unacknowledged restart required.');
   const pending=read(path.join(root,restartPendingName)),folder=path.join(root,'writer-loss-closed',incidentDigest),authorization=read(path.join(folder,restartRecordName));
