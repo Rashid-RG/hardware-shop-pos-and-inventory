@@ -104,14 +104,19 @@ export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath
   },
   readinessProof(){
    assertCurrent();
-   if(!attemptDigest||read(attempt).digest!==attemptDigest||!exists(initialized))throw Error('Cold-start initialization unavailable.');
+   if(!attemptDigest)throw Error('Cold-start initialization unavailable.');
+   const a=read(attempt),i=read(initialized);
+   if(a.digest!==attemptDigest||!matchesColdInitialization(a.record(),i.record(),s.saved.digest,attemptDigest,pid,c.version,c.releaseDigest))throw Error('Cold-start initialization differs.');
    return {recoveryColdStartDigest:s.saved.digest,recoveryStartupAttemptDigest:attemptDigest};
   },
   businessReleased(actualPid){
-   if(exists(marker)||actualPid!==pid||!attemptDigest)return false;
-   if(otherMarkers.some(n=>exists(path.join(loc.runtime,n))))return false;
-   const v=read(result).record(),i=read(initialized);
-   return v.kind==='writer-loss-restart-result'&&v.coldStartDigest===s.saved.digest&&v.initializedDigest===i.digest&&v.processId===pid&&v.version===c.version&&v.releaseDigest===c.releaseDigest&&v.authorizationDigest===c.authorizationDigest&&v.readinessObserved===true&&v.liveRestorePerformed===false;
+   try{
+    if(exists(marker)||actualPid!==pid||!attemptDigest||otherMarkers.some(n=>exists(path.join(loc.runtime,n))))return false;
+    const a=read(attempt),i=read(initialized),v=read(result);
+    if(a.digest!==attemptDigest||!matchesColdInitialization(a.record(),i.record(),s.saved.digest,attemptDigest,pid,c.version,c.releaseDigest))return false;
+    const expected={incidentDigest:c.incidentDigest,authorizationDigest:c.authorizationDigest,coldStartDigest:s.saved.digest,initializedDigest:i.digest,releaseDigest:c.releaseDigest,version:c.version,processId:pid};
+    return matchesColdAcknowledgement(v.record(),expected)&&!exists(marker)&&!otherMarkers.some(n=>exists(path.join(loc.runtime,n)))&&read(attempt).digest===a.digest&&read(initialized).digest===i.digest&&read(result).digest===v.digest;
+   }catch{return false;}
   }
  });
 }
@@ -132,7 +137,7 @@ export async function completeRecoveryColdStart(loc,authorization,ready,assertMu
  policy();
  if(typeof observeNativeReady!=='function'||await assertMutex()!==true||ready?.verified!==true||!Number.isSafeInteger(ready.pid)||ready.pid<1||ready.pid===authorization.previousPid)throw Error('Native readiness unavailable.');
  const s=snapshot(loc),c=s.c,attempt=read(path.join(s.folder,'cold-start-attempt.json')),initialized=read(path.join(s.folder,'cold-start-initialized.json')),a=attempt.record(),i=initialized.record();
- if(c.incidentDigest!==authorization.incidentDigest||c.authorizationDigest!==authorization.authorizationDigest||c.releaseDigest!==ready.digest||c.version!==ready.version||a.kind!=='writer-loss-cold-start-attempt'||a.coldStartDigest!==s.saved.digest||a.processId!==ready.pid||a.businessTrafficAllowed!==false||i.kind!=='writer-loss-cold-start-initialized'||i.coldStartDigest!==s.saved.digest||i.attemptDigest!==attempt.digest||i.processId!==ready.pid||i.releaseDigest!==ready.digest||i.version!==ready.version||i.businessTrafficAllowed!==false)throw Error('Initialized process differs.');
+ if(c.incidentDigest!==authorization.incidentDigest||c.authorizationDigest!==authorization.authorizationDigest||c.releaseDigest!==ready.digest||c.version!==ready.version||!matchesColdInitialization(a,i,s.saved.digest,attempt.digest,ready.pid,ready.version,ready.digest))throw Error('Initialized process differs.');
  const result={schema:1,kind:'writer-loss-restart-result',incidentDigest:c.incidentDigest,authorizationDigest:c.authorizationDigest,coldStartDigest:s.saved.digest,initializedDigest:initialized.digest,releaseDigest:c.releaseDigest,version:c.version,processId:ready.pid,recordedAt:new Date().toISOString(),readinessObserved:true,liveRestorePerformed:false};
  const target=path.join(s.folder,'restart-result.json');
  const fresh=async()=>{
@@ -154,6 +159,10 @@ export async function completeRecoveryColdStart(loc,authorization,ready,assertMu
  fs.unlinkSync(s.marker);syncDir(loc.runtime);return retained;
 }
 
+// Shared strict binding for the retained attempt and initialized process.
+export function matchesColdInitialization(a,i,coldDigest,attemptDigest,pid,version,releaseDigest){
+ return hex(coldDigest)&&hex(attemptDigest)&&hex(releaseDigest)&&Number.isSafeInteger(pid)&&pid>0&&typeof version==='string'&&version.length>0&&a?.schema===1&&a.kind==='writer-loss-cold-start-attempt'&&a.coldStartDigest===coldDigest&&a.processId===pid&&a.businessTrafficAllowed===false&&Number.isFinite(Date.parse(a.recordedAt))&&i?.schema===1&&i.kind==='writer-loss-cold-start-initialized'&&i.coldStartDigest===coldDigest&&i.attemptDigest===attemptDigest&&i.processId===pid&&i.version===version&&i.releaseDigest===releaseDigest&&i.businessTrafficAllowed===false&&Number.isFinite(Date.parse(i.recordedAt));
+}
 export function matchesColdReadiness(proof,coldDigest,attemptDigest){
  return hex(coldDigest)&&hex(attemptDigest)&&proof?.recoveryColdStartDigest===coldDigest&&proof.recoveryStartupAttemptDigest===attemptDigest;
 }
@@ -176,7 +185,7 @@ export function inspectColdStart(loc){
    return {state:'cold-start-initialization-interrupted',...blocked};
   }
   const i=read(iPath),iv=i.record();
-  if(iv.schema!==1||iv.kind!=='writer-loss-cold-start-initialized'||iv.coldStartDigest!==s.saved.digest||iv.attemptDigest!==a.digest||iv.processId!==v.processId||iv.version!==s.c.version||iv.releaseDigest!==s.c.releaseDigest||iv.businessTrafficAllowed!==false)throw Error('Invalid initialized record.');
+  if(!matchesColdInitialization(v,iv,s.saved.digest,a.digest,v.processId,s.c.version,s.c.releaseDigest))throw Error('Invalid initialized record.');
   const expected={incidentDigest:s.c.incidentDigest,authorizationDigest:s.c.authorizationDigest,coldStartDigest:s.saved.digest,initializedDigest:i.digest,releaseDigest:s.c.releaseDigest,version:s.c.version,processId:v.processId};
   if(exists(rPath)&&!matchesColdAcknowledgement(read(rPath).record(),expected))throw Error('Invalid retained acknowledgement.');
   if(snapshot(loc).saved.digest!==s.saved.digest||read(aPath).digest!==a.digest||read(iPath).digest!==i.digest)throw Error('Cold-start records changed.');
