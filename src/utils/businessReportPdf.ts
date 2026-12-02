@@ -19,7 +19,7 @@ export function renderBusinessReportPdf(report:BusinessReport, brand:{name:strin
    const widths=reportColumnWidths(report,width,v=>doc.widthOfString(v));
    const numeric=(i:number)=>report.moneyColumns?.includes(i)||report.rows.some(r=>typeof r[i]==='number');
    let y=0,tablePageTop=0;
-   const wrapped=(s:string,x:number,y:number,w:number,size=9,bold=false)=>{doc.font(bold?'Helvetica-Bold':'Helvetica').fontSize(size).fillColor(ink).text(s,x,y,{width:w,lineGap:1});return doc.y;};
+   const wrapped=(s:string,x:number,y:number,w:number,size=9,bold=false)=>{doc.font(bold?'Helvetica-Bold':'Helvetica').fontSize(size).fillColor(ink);const h=doc.heightOfString(s,{width:w,lineGap:1});if(!Number.isFinite(h)||y+h>bottom)throw Error('Report text exceeds printable area. Export Excel for the complete record.');doc.text(s,x,y,{width:w,lineGap:1});return doc.y;};
    const header=()=>{
     if(isArsPrintBrand(brand.name)){doc.save().translate(left,22).scale(45/615).translate(-245,-320).path(arsPrintLogoPath).fill('#000000','even-odd').restore();}
     else if(logo){try{doc.image(logo,left,22,{fit:[54,40]});}catch{text('ARS',left,28,54,20,true,navy);}}
@@ -80,7 +80,11 @@ export function renderBusinessReportPdf(report:BusinessReport, brand:{name:strin
     values.forEach((v,i)=>{doc.font(isTotal?'Helvetica-Bold':'Helvetica').fontSize(8).fillColor(ink).text(v,x+4,y+3,{width:widths[i]-8,lineGap:1,align:numeric(i)?'right':'left'});x+=widths[i];});
     y+=maxHeight;
    }
-   if(!report.rows.length)text('No matching records',left,y+12,width,10);
+   if(!report.rows.length){
+    if(y+28>bottom){doc.addPage();header();tableHeader();}
+    if(y+28>bottom)throw Error('Report header leaves no printable space for the empty report message.');
+    text('No matching records',left,y+12,width,10);
+   }
    const range=doc.bufferedPageRange();
    for(let i=0;i<range.count;i++){
     doc.switchToPage(range.start+i);

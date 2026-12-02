@@ -178,3 +178,24 @@ test('mixed-payment continuous invoice preserves original allocation on reprints
  const final=pages.at(-1).replace(/\s+/g,' '),reprint=later.at(-1).replace(/\s+/g,' ');
  for(const value of ['Cash at Issue Rs. 20,000.00','Bank at Issue Rs. 10,000.00','Pending Cheques Rs. 50,000.00','Other Credit Rs. 20,000.00','Due at Issue Rs. 70,000.00']){assert.ok(final.includes(value),value);assert.ok(reprint.includes(value),value);}
 });
+
+test('continuous discount invoice prints all saved line amounts and fixed discount on final page',async()=>{
+ const items=Array.from({length:48},(_,i)=>({productId:'d-'+i,variantSku:'DISC-'+(1000+i),productName:'Steel bolts',sellingUnitLabel:i%2?'Box':'Piece',quantity:2,sellingPrice:125,discount:10,discountAmount:5}));
+ const tx={invoiceNumber:'DISCOUNT-TEST',date:'2026-12-02T08:00:00Z',customerName:'Trade customer',paymentMethod:'Cash',subtotal:10560,discountAmount:560,total:10000,items,wholesaleMeta:{invoiceDiscountMode:'amount'}};
+ const pages=pageTexts(await renderArsInvoicePdf(tx,'ARS Distributors',{},null,undefined,undefined,'ARS-240x270'));
+ assert.ok(pages.length>1);
+ assert.deepEqual(pages.join(' ').match(/DISC-\d+/g),items.map(i=>i.variantSku));
+ for(const [i,page] of pages.entries()){
+  assert.ok(page.includes('Powered by RS Nextward'));
+  assert.ok(page.includes('Page '+(i+1)+' of '+pages.length));
+  assert.equal(page.includes('Discount (Fixed)'),i===pages.length-1);
+ }
+ const body=pages.join(' ').replace(/\s+/g,' ');
+ assert.equal(body.match(/Rs\. 30\.00/g)?.length,48);
+ assert.equal(body.match(/Rs\. 220\.00/g)?.length,48);
+ assert.match(pages.at(-1),/Rs\. 10,000\.00/);
+});
+test('oversized invoice header is rejected instead of emitting unintended blank pages',async()=>{
+ const tx={invoiceNumber:'OVERLONG',date:'2026-12-02',customerName:'Trade customer',customerAddress:'Long address '.repeat(1500),paymentMethod:'Cash',subtotal:100,total:100,items:[{productId:'a',variantSku:'A',productName:'Steel bolts',quantity:1,sellingPrice:100}]};
+ await assert.rejects(renderArsInvoicePdf(tx,'ARS Distributors',{},null,undefined,undefined,'ARS-240x270'),/printable area/);
+});

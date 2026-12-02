@@ -45,6 +45,7 @@ export const renderArsInvoicePdf = async (
   doc.on('data', (chunk: Buffer) => chunks.push(chunk));
   doc.on('end', () => resolve(Buffer.concat(chunks)));
   doc.on('error', reject);
+  try {
   // Map the reference layout into the measured continuous form, without stretching glyphs.
   // LQ-310 calibration: the 90% physical test printed the full right edge,
   // while 100% at 210 mm clipped it. Keep a 185 mm content width and
@@ -61,8 +62,15 @@ export const renderArsInvoicePdf = async (
   type Align = 'left' | 'center' | 'right';
   const text = (value: string, x: number, y: number, w: number, size = 10,
     bold = false, align: Align = 'left', color = ink) => {
-    doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(size).fillColor(color)
-      .text(value, px(x), y, { width: pw(w), align, lineBreak: false });
+    const font=bold?'Helvetica-Bold':'Helvetica';
+    doc.font(font).fontSize(size);
+    const available=pw(w),measured=doc.widthOfString(value);
+    // Preserve saved identifiers and financial amounts. A fixed field may
+    // shrink modestly but must never spill into its neighbour.
+    const fitted=measured>available?Math.max(7,Math.min(size,size*available/measured)):size;
+    doc.font(font).fontSize(fitted).fillColor(color);
+    if(/[\r\n]/.test(value)||doc.widthOfString(value)>available+.01)throw Error('Invoice fixed field exceeds printable width. Shorten contact details or request layout review.');
+    doc.text(value, px(x), y, {width:available,align,lineBreak:false});
   };
   const line = (x: number, y: number, x2: number, y2: number) =>
     doc.moveTo(px(x), y).lineTo(px(x2), y2).lineWidth(0.6).strokeColor(rule).stroke();
@@ -101,6 +109,9 @@ export const renderArsInvoicePdf = async (
   const wrap = (value:string,x:number,y:number,w:number,size=9,bold=false) => {
     doc.font(bold?'Helvetica-Bold':'Helvetica').fontSize(size).fillColor(ink);
     const h=doc.heightOfString(value,{width:pw(w)});
+    // Preflight before drawing so PDFKit cannot silently add a page while
+    // rendering an exceptionally long company/customer header.
+    if(!Number.isFinite(h)||y+h>footerY-24)throw Error('Invoice header or notes exceed printable area. Shorten contact details.');
     doc.text(value,px(x),y,{width:pw(w)});
     return y+h;
   };
@@ -163,8 +174,12 @@ export const renderArsInvoicePdf = async (
   const closeTable=(bottom:number)=>doc.rect(px(left),tableTop,pw(width),bottom-tableTop).lineWidth(.7).strokeColor(rule).stroke();
   const rows=tx.items.map((item,index)=>{
     const gross=Number(item.quantity)*Number(item.sellingPrice);
-    const discount=Math.min(gross,Math.max(0,gross*Number(item.discount||0)/100+Number(item.discountAmount||0)));
-    const values=[String(index+1),safe(item.variantSku),safe(item.productName),String(item.invoiceDescription||'').trim(),invoiceUnit(item),String(item.quantity),formatMoney(Number(item.sellingPrice)),...(hasDiscount?[discount?formatMoney(discount):'-']:[]),formatMoney(gross-discount)];
+    const percentAdjusted=gross*(1-Number(item.discount||0)/100);
+    const fixed=Math.min(percentAdjusted,Math.max(0,Number(item.discountAmount||0)));
+    // Match the checkout calculation and its per-line cent rounding order.
+    const lineAmount=Math.round(Math.max(0,percentAdjusted-fixed)*100)/100;
+    const discount=Math.round((gross-lineAmount)*100)/100;
+    const values=[String(index+1),safe(item.variantSku),safe(item.productName),String(item.invoiceDescription||'').trim(),invoiceUnit(item),String(item.quantity),formatMoney(Number(item.sellingPrice)),...(hasDiscount?[discount?formatMoney(discount):'-']:[]),formatMoney(lineAmount)];
     // Keep code and monetary fields on a single line when possible; long
     // values still wrap rather than being clipped or silently abbreviated.
     const padding=continuous?2:3;
@@ -253,4 +268,5 @@ export const renderArsInvoicePdf = async (
     doc.image(rsNextwardLogoBuffer(),px(right)-rsNextwardPrintWidth,footerY+21,{width:rsNextwardPrintWidth});
   }
   doc.end();
+  } catch(error) {doc.destroy();reject(error);}
 });
