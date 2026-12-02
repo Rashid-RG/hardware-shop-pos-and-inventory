@@ -15,3 +15,10 @@ test('Windows recovery center recognizes installed pilot binding and registered 
  assert.match(source,/Get-ArsRegisteredPermanentRuntime \$project \$state/);
  assert.match(source,/finally \{\[Environment\]::SetEnvironmentVariable\('ARS_RUNTIME_ROOT',\$previousRuntime,'Process'\)\}/);
 });
+
+test('graphical backup test selects a managed archive and never authorizes live restore',()=>{
+ assert.match(source,/Windows.Forms.OpenFileDialog/);
+ assert.match(source,/TEST ISOLATED BACKUP/);
+ assert.match(source,/writer-loss-backup-test\.mjs/);
+ assert.match(source,/result\.recoveryAllowed -ne \$false/);
+});

@@ -58,6 +58,12 @@ if ($DesktopLaunch) {
 . (Join-Path $scriptDir 'windows-runtime-paths.ps1')
 $runtimeRoot=Get-ArsWindowsRuntimeRoot (Get-Location).Path
 $configPath=Join-Path $runtimeRoot '.env.local'
+$writerIncident=Join-Path $runtimeRoot '.ars-writer-loss.json'
+if ($DesktopLaunch -and (Test-Path -LiteralPath $writerIncident)) {
+  # Existing recovery evidence must never trigger a second POS startup.
+  & (Join-Path $scriptDir 'show-windows-recovery-center.ps1')
+  return
+}
 $externalRuntime=$null -ne [Environment]::GetEnvironmentVariable('ARS_RUNTIME_ROOT','Process')
 if ($externalRuntime -and -not $managedSelection) {
   throw 'External runtime startup is disabled until stable database binding and activation are verified.'

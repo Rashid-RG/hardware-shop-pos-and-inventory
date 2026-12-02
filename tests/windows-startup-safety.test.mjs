@@ -359,3 +359,10 @@ test('desktop readiness retries native stderr in Windows PowerShell without igno
  assert.match(loop,/\$ErrorActionPreference='Continue'[\s\S]*verify-installed-release-readiness\.mjs[\s\S]*\$readinessExit=\$LASTEXITCODE[\s\S]*finally \{ \$ErrorActionPreference=\$savedReadinessPreference \}/);
  assert.match(loop,/if \(\$readinessExit -ne 2\) \{ throw/);
 });
+
+test('Windows desktop routes writer-loss incident to recovery window before starting a server',()=>{
+ const marker=launcher.indexOf("$writerIncident=Join-Path $runtimeRoot '.ars-writer-loss.json'");
+ const recovery=launcher.indexOf("'show-windows-recovery-center.ps1'",marker);
+ assert.ok(marker>=0&&recovery>marker&&recovery<launcher.indexOf('function Try-StartDockerCompose'));
+ assert.match(launcher.slice(marker,recovery+100),/return/);
+});

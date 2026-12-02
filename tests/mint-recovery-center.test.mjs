@@ -9,3 +9,10 @@ test('Mint graphical recovery center uses saved identity and offline diagnostic 
  assert.match(source,/--no-markup/);
  assert.doesNotMatch(source,/systemctl|docker compose|\.unlink\(|runIncidentRestore/);
 });
+
+test('Mint offers isolated backup verification using a graphical file chooser',()=>{
+ assert.match(source,/--file-selection/);
+ assert.match(source,/writer-loss-backup-test\.mjs/);
+ assert.match(source,/TEST ISOLATED BACKUP/);
+ assert.match(source,/report\.get\("recoveryAllowed"\) is not False/);
+});

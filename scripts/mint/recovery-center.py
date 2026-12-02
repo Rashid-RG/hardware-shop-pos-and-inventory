@@ -70,6 +70,24 @@ def main():
         if progress.poll() is None: progress.terminate()
         progress.wait()
     notice(message)
+    if subprocess.run(["zenity","--question","--no-markup","--title="+TITLE,"--text=Test an existing backup in a separate temporary database? No operational database restore will be performed."],check=False).returncode!=0:
+        return
+    chosen=subprocess.run(["zenity","--file-selection","--title="+TITLE,"--filename="+str(runtime/"backups")+"/","--file-filter=ARS backups | *.dump"],capture_output=True,text=True,check=False)
+    if chosen.returncode!=0:
+        return
+    archive=Path(chosen.stdout.rstrip("\n"))
+    if not archive.is_absolute() or archive.parent!=runtime/"backups" or archive.is_symlink():
+        raise ValueError("Select a managed backup.")
+    progress=subprocess.Popen(["zenity","--progress","--pulsate","--no-cancel","--title="+TITLE,"--text=Testing the backup in an isolated database..."],stdin=subprocess.PIPE)
+    try:
+        test=subprocess.run([str(STATE/"node"),str(project/"scripts/writer-loss-backup-test.mjs"),str(runtime),archive.name,"TEST ISOLATED BACKUP"],cwd=project,capture_output=True,text=True,timeout=1800)
+        report=json.loads(test.stdout)
+        if test.returncode!=0 or report.get("restoreTestPassed") is not True or report.get("startupAllowed") is not False or report.get("recoveryAllowed") is not False:
+            raise ValueError("Backup test failed.")
+    finally:
+        if progress.poll() is None: progress.terminate()
+        progress.wait()
+    notice("Backup restore test passed. Report retained. Normal startup remains blocked pending incident reconciliation and authorization.")
 
 if __name__=="__main__":
     try: main()

@@ -1,4 +1,4 @@
-# Offline read-only recovery center; no POS startup, restore or marker clearance.
+# Offline recovery center; isolated backup tests only, no POS startup, live restore or marker clearance.
 param()
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms
@@ -18,7 +18,7 @@ $title.Font=New-Object Drawing.Font('Segoe UI',20,[Drawing.FontStyle]::Bold)
 $title.SetBounds(24,18,590,42)
 $form.Controls.Add($title)
 $sub=New-Object Windows.Forms.Label
-$sub.Text='ARS Distributor  |  RS Nextward  |  Read-only diagnostics'
+$sub.Text='ARS Distributor  |  RS Nextward  |  Diagnostics and isolated backup test'
 $sub.ForeColor=[Drawing.Color]::DimGray
 $sub.SetBounds(26,64,590,25)
 $form.Controls.Add($sub)
@@ -48,11 +48,7 @@ $activation.Add_Click({
  catch { [void][Windows.Forms.MessageBox]::Show('Activation review unavailable.','ARS Distributor') }
 })
 $close.Add_Click({$form.Close()})
-$refresh.Add_Click({
- $refresh.Enabled=$false
- $status.Text='Inspecting local database binding and incident evidence...'
- $status.Refresh()
- try {
+function Get-ArsRecoveryContext {
   $project=Split-Path -Parent $PSScriptRoot
   $state=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor'
   $control=Join-Path $state 'desktop-control'
@@ -73,7 +69,117 @@ $refresh.Add_Click({
   $file=Get-Item -LiteralPath $binding -Force
   if ($file.PSIsContainer -or $file.Length -gt 8192 -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Invalid binding.' }
   $saved=Get-Content -LiteralPath $binding -Raw | ConvertFrom-Json
-  if ($saved.schema -ne 1 -or $saved.database -cnotin @('hardware_pos','hardware_pos_ars') -or $saved.port -ne 5433 -or $saved.systemIdentifier -cnotmatch '^[0-9]{1,20}$' -or $saved.databaseOid -cnotmatch '^[0-9]{1,10}$') { throw 'Invalid identity.' }
+  if ($saved.schema -ne 1 -or $saved.database -cnotin @('hardware_pos','hardware_pos_ars') -or $saved.port -ne 5433 -or $saved.systemIdentifier -cnotmatch '^[0-9]{1,20}
+ $refresh.Enabled=$false
+ $status.Text='Inspecting local database binding and incident evidence...'
+ $status.Refresh()
+ try {
+  $context=Get-ArsRecoveryContext
+  $root=$context.root
+  $saved=$context.saved
+  $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+  $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-offline-diagnostics.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 2>$null)
+  $data=($raw -join [Environment]::NewLine) | ConvertFrom-Json
+  if ($data.startupAllowed -ne $false -or $data.recoveryAllowed -ne $false) { throw 'Unexpected diagnostic output.' }
+  if ($data.state -eq 'no-incident-record') { $status.Text='No writer-loss incident was found. This does not authorize startup.'; return }
+  if ($data.state -notin @('preflight-matched-review-required','preflight-blocked')) { throw 'Diagnostics unavailable.' }
+  $labels=[ordered]@{incidentRetained='Incident evidence retained';evidenceIntegrityMatched='Evidence integrity';restoreReceiptMatched='Isolated restore receipt';databaseIdentityMatched='Database identity';noDatabaseActivityObserved='Outstanding database activity check'}
+  $lines=@()
+  foreach ($key in $labels.Keys) {
+   $result=if ($data.checks.$key -eq $true) {'Matched'} else {'Review required'}
+   $lines+=($labels[$key]+': '+$result)
+  }
+  $lines+=''
+  $lines+=if ($data.reconciliation.consistentAcrossSections -eq $true) {'Business reconciliation (one read-only snapshot):'} else {'Business reconciliation (snapshot unavailable):'}
+  $sections=[ordered]@{business='Invoices and stock integrity';financial='Cash and customer balances';stockPayables='Stock and supplier estimates';partnerPayroll='Partner and payroll links';partner='Partner capital and drawings';imports='Import creditor balances';payroll='Salary, advances, EPF and ETF';inventory='Variant and Box/Piece valuation'}
+  $states=@{'selected-checks-match'='Selected checks match';'estimate-review'='Estimate review';'no-coverage'='No coverage';'review-required'='Review required';'unavailable'='Unavailable'}
+  foreach ($key in $sections.Keys) {
+   $value=[string]$data.reconciliation.sections.$key
+   $label=if ($states.ContainsKey($value)) {$states[$value]} else {'Not inspected'}
+   $lines+=($sections[$key]+': '+$label)
+  }
+  $lines+='External evidence and operator approval remain required.'
+  $status.Text=$lines -join [Environment]::NewLine
+ } catch {
+  $status.Text='Recovery diagnostics unavailable. A previously registered database binding, valid runtime and retained evidence are required. Contact RS Nextward support. No changes made.'
+ } finally { $refresh.Enabled=$true }
+})
+try { [void]$form.ShowDialog() } finally { $form.Dispose() }
+ -or $saved.databaseOid -cnotmatch '^[0-9]{1,10}
+ $refresh.Enabled=$false
+ $status.Text='Inspecting local database binding and incident evidence...'
+ $status.Refresh()
+ try {
+  $context=Get-ArsRecoveryContext
+  $root=$context.root
+  $saved=$context.saved
+  $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+  $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-offline-diagnostics.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 2>$null)
+  $data=($raw -join [Environment]::NewLine) | ConvertFrom-Json
+  if ($data.startupAllowed -ne $false -or $data.recoveryAllowed -ne $false) { throw 'Unexpected diagnostic output.' }
+  if ($data.state -eq 'no-incident-record') { $status.Text='No writer-loss incident was found. This does not authorize startup.'; return }
+  if ($data.state -notin @('preflight-matched-review-required','preflight-blocked')) { throw 'Diagnostics unavailable.' }
+  $labels=[ordered]@{incidentRetained='Incident evidence retained';evidenceIntegrityMatched='Evidence integrity';restoreReceiptMatched='Isolated restore receipt';databaseIdentityMatched='Database identity';noDatabaseActivityObserved='Outstanding database activity check'}
+  $lines=@()
+  foreach ($key in $labels.Keys) {
+   $result=if ($data.checks.$key -eq $true) {'Matched'} else {'Review required'}
+   $lines+=($labels[$key]+': '+$result)
+  }
+  $lines+=''
+  $lines+=if ($data.reconciliation.consistentAcrossSections -eq $true) {'Business reconciliation (one read-only snapshot):'} else {'Business reconciliation (snapshot unavailable):'}
+  $sections=[ordered]@{business='Invoices and stock integrity';financial='Cash and customer balances';stockPayables='Stock and supplier estimates';partnerPayroll='Partner and payroll links';partner='Partner capital and drawings';imports='Import creditor balances';payroll='Salary, advances, EPF and ETF';inventory='Variant and Box/Piece valuation'}
+  $states=@{'selected-checks-match'='Selected checks match';'estimate-review'='Estimate review';'no-coverage'='No coverage';'review-required'='Review required';'unavailable'='Unavailable'}
+  foreach ($key in $sections.Keys) {
+   $value=[string]$data.reconciliation.sections.$key
+   $label=if ($states.ContainsKey($value)) {$states[$value]} else {'Not inspected'}
+   $lines+=($sections[$key]+': '+$label)
+  }
+  $lines+='External evidence and operator approval remain required.'
+  $status.Text=$lines -join [Environment]::NewLine
+ } catch {
+  $status.Text='Recovery diagnostics unavailable. A previously registered database binding, valid runtime and retained evidence are required. Contact RS Nextward support. No changes made.'
+ } finally { $refresh.Enabled=$true }
+})
+try { [void]$form.ShowDialog() } finally { $form.Dispose() }
+) { throw 'Invalid identity.' }
+  return [pscustomobject]@{root=$root;saved=$saved}
+}
+$backupTest=New-Object Windows.Forms.Button
+$backupTest.Text='Test backup'
+$backupTest.SetBounds(398,570,145,36)
+$form.Controls.Add($backupTest)
+$backupTest.Add_Click({
+ $backupTest.Enabled=$false;$refresh.Enabled=$false;$activation.Enabled=$false
+ try {
+  $context=Get-ArsRecoveryContext
+  $picker=New-Object Windows.Forms.OpenFileDialog
+  try {
+   $picker.InitialDirectory=Join-Path $context.root 'backups'
+   $picker.Filter='ARS backup (*.dump)|*.dump'
+   $picker.CheckFileExists=$true;$picker.Multiselect=$false
+   if ($picker.ShowDialog($form) -ne [Windows.Forms.DialogResult]::OK) {return}
+   $chosen=[IO.Path]::GetFullPath($picker.FileName)
+  } finally {$picker.Dispose()}
+  if ((Split-Path -Parent $chosen) -ine (Join-Path $context.root 'backups')) {throw 'Choose a backup from the registered backup directory.'}
+  if ([Windows.Forms.MessageBox]::Show('Test this backup in a separate temporary database? Your operational database will not be restored or changed.','ARS Distributor','YesNo','Question') -ne 'Yes') {return}
+  $status.Text='Verifying and restoring the backup in an isolated database. Keep this window open.';$status.Refresh()
+  $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+  $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-backup-test.mjs') $context.root (Split-Path -Leaf $chosen) 'TEST ISOLATED BACKUP' 2>$null)
+  if ($LASTEXITCODE -ne 0) {throw 'Backup test failed.'}
+  $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+  if ($result.restoreTestPassed -ne $true -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Unexpected test result.'}
+  $status.Text='Backup restore test passed. Database and applicable uploaded files verified. Report retained. Normal startup remains blocked until incident reconciliation and authorization.'
+ } catch {$status.Text='Backup test unavailable or failed. No operational database restore was performed. Retain all evidence and contact support.'}
+ finally {$backupTest.Enabled=$true;$refresh.Enabled=$true;$activation.Enabled=$true}
+})
+$refresh.Add_Click({
+ $refresh.Enabled=$false
+ $status.Text='Inspecting local database binding and incident evidence...'
+ $status.Refresh()
+ try {
+  $context=Get-ArsRecoveryContext
+  $root=$context.root
+  $saved=$context.saved
   $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
   $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-offline-diagnostics.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 2>$null)
   $data=($raw -join [Environment]::NewLine) | ConvertFrom-Json
