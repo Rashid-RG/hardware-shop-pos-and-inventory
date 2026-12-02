@@ -16,10 +16,12 @@ test('live attempt creation and capture remain disabled',async()=>{
 });
 test('incident child sends private preflight only before normal schema initialization',()=>{
  const s=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
- const i=s.indexOf('async function startServer()'),j=s.indexOf('await initPostgres()',i),section=s.slice(i,j);
+ const i=s.indexOf('async function startServer()'),j=s.indexOf('// Recovery initialization may already have committed',i),section=s.slice(i,j);
  assert.match(section,/if\(incidentHandoffRequested\(\)\)/);
  assert.match(section,/await assertNativeChildWriter/);
  assert.match(section,/incident-preflight-ready/);
+ assert.ok(i>=0&&j>i);
  assert.match(section,/return;/);
+ assert.ok(j<s.indexOf('await runRecoverySchemaStage(database=>initPostgres(database))',i));
  assert.doesNotMatch(section,/app\.listen|await loadDb/);
 });
