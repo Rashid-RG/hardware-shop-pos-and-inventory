@@ -277,3 +277,25 @@ export function inspectInterruptedWriterRestart(root){
   return {state:result?'restart-acknowledgement-interrupted':'restart-pending-review',incidentDigest:p.incidentDigest,previousPid:p.previousPid,archiveIntegrityObserved:true,historicalReadinessObserved:!!result,...notAuthorized};
  }catch{return {state:'restart-pending-invalid',...notAuthorized};}
 }
+
+// Capture an exact, still-pending restart. No caller may use a historical
+// acknowledgement as a new startup attempt.
+export function capturePendingWriterRestart(root,incidentDigest,authorizationDigest){
+ if(!path.isAbsolute(root)||!hex(incidentDigest)||!hex(authorizationDigest))throw Error('Bound restart context required.');
+ root=path.resolve(root);plain(root,true);
+ const inspect=()=>{
+  if(exists(path.join(root,holdName))||[...required,...optional].some(n=>exists(path.join(root,n))))throw Error('Unresolved incident blocks protected startup.');
+  const status=inspectInterruptedWriterRestart(root);
+  if(status.state!=='restart-pending-review'||status.incidentDigest!==incidentDigest)throw Error('Unacknowledged restart required.');
+  const pending=read(path.join(root,restartPendingName)),folder=path.join(root,'writer-loss-closed',incidentDigest),authorization=read(path.join(folder,restartRecordName));
+  if(authorization.digest!==authorizationDigest||!matchesRestartPending(pending.record,authorization.record,authorization.digest))throw Error('Restart binding mismatch.');
+  return {pending,authorization,folder};
+ };
+ const initial=inspect();
+ const assertCurrent=()=>{
+  const current=inspect();
+  if(current.pending.digest!==initial.pending.digest||current.authorization.digest!==initial.authorization.digest)throw Error('Pending restart changed.');
+  return true;
+ };
+ return Object.freeze({record:Object.freeze(initial.authorization.record),pendingDigest:initial.pending.digest,folder:initial.folder,assertCurrent});
+}

@@ -1,0 +1,72 @@
+// Exact private recovery startup evidence. No ordinary startup permission.
+import fs from 'node:fs';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+import {capturePendingWriterRestart} from './writer-loss-closure.mjs';
+import {writerLossClosureEnabled,writerLossClosureBlocker} from './writer-loss-closure-policy.mjs';
+const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+const hash=b=>createHash('sha256').update(b).digest('hex');
+const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&(process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b);
+const validOwner=o=>Number.isSafeInteger(o?.pid)&&o.pid>0&&typeof o.started==='string'&&o.started.length>0&&o.started.length<=128;
+const dbKeys=['database','databaseOid','systemIdentifier'];
+const stable=(a,b)=>['dev','ino','size','mtimeMs','ctimeMs'].every(k=>a[k]===b[k]);
+function read(p,max=65536){
+ if(!path.isAbsolute(p)||!same(fs.realpathSync(p),p))throw Error('Invalid startup evidence path.');
+ const s=fs.lstatSync(p);
+ if(!s.isFile()||s.size<1||s.size>max)throw Error('Invalid startup evidence.');
+ const fd=fs.openSync(p,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW??0));
+ try{
+  const raw=fs.readFileSync(fd);
+  if(raw.length!==s.size||!stable(s,fs.fstatSync(fd))||!stable(s,fs.lstatSync(p)))throw Error('Startup evidence changed.');
+  return {raw,digest:hash(raw)};
+ }finally{fs.closeSync(fd);}
+}
+function retain(p,raw){
+ const fd=fs.openSync(p,'wx',0o600);
+ try{fs.writeFileSync(fd,raw);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+ if(process.platform!=='win32'){const dir=fs.openSync(path.dirname(p),'r');try{fs.fsyncSync(dir);}finally{fs.closeSync(dir);}}
+ if(!read(p).raw.equals(raw))throw Error('Startup evidence not retained.');
+}
+function configuration(loc,db){
+ const binding=read(path.join(loc.control,'database-binding.json')),config=read(path.join(loc.runtime,'.env.local'));
+ const b=JSON.parse(binding.raw.toString('utf8').replace(/^\uFEFF/,''));
+ if(b.schema!==1||b.activationAllowed!==false||dbKeys.some(k=>b[k]!==db[k])||String(b.port)!==(loc.platform==='win32'?'5433':'5434')||b.volume!==(loc.platform==='win32'?'ars-windows-pilot_pilot_pgdata':'ars-mint_data'))throw Error('Registered startup database differs.');
+ return {databaseBindingDigest:binding.digest,runtimeConfigDigest:config.digest};
+}
+export function matchesRecoveryStartupAttempt(a,context){
+ const r=context?.authorization,c=context?.configuration;
+ return a?.schema===1&&a.kind==='writer-loss-protected-startup'&&a.activationAllowed===false&&a.businessTrafficAllowed===false&&a.incidentDigest===r?.binding?.incidentDigest&&a.authorizationDigest===context.authorizationDigest&&a.pendingDigest===context.pendingDigest&&a.releaseDigest===r.binding.releaseDigest&&a.serverDigest===r.serverDigest&&a.version===r.version&&same(a.project,r.project)&&same(a.runtime,context.runtime)&&validOwner(a.owner)&&dbKeys.every(k=>a.database?.[k]===r.binding.database[k])&&a.databaseBindingDigest===c?.databaseBindingDigest&&a.runtimeConfigDigest===c?.runtimeConfigDigest&&[a.authorizationDigest,a.pendingDigest,a.releaseDigest,a.serverDigest,a.databaseBindingDigest,a.runtimeConfigDigest].every(hex)&&Number.isFinite(Date.parse(a.createdAt));
+}
+function context(loc,incidentDigest,authorizationDigest){
+ const pending=capturePendingWriterRestart(loc.runtime,incidentDigest,authorizationDigest),r=pending.record,c=configuration(loc,r.binding.database);
+ return {pending,authorization:r,authorizationDigest,pendingDigest:pending.pendingDigest,runtime:loc.runtime,configuration:c};
+}
+export async function retainWriterRecoveryStartupAttempt(loc,{incidentDigest,authorizationDigest,scope,assertNative,verifyRelease}={}){
+ if(!writerLossClosureEnabled)throw Error(writerLossClosureBlocker);
+ if(!scope?.signal||scope.signal.aborted||!validOwner(scope.owner)||typeof assertNative!=='function'||typeof verifyRelease!=='function')throw Error('Protected startup scope required.');
+ const check=async()=>{if(await assertNative()!==true||await scope.assertActive()!==true||scope.signal.aborted)throw Error('Startup protection lost.');};
+ await check();
+ const c=context(loc,incidentDigest,authorizationDigest),r=c.authorization;
+ if(scope.owner.database!==r.binding.database.database||scope.owner.databaseOid!==r.binding.database.databaseOid||await verifyRelease(r)!==true)throw Error('Startup identity differs.');
+ const a={schema:1,kind:'writer-loss-protected-startup',incidentDigest,authorizationDigest,pendingDigest:c.pendingDigest,releaseDigest:r.binding.releaseDigest,serverDigest:r.serverDigest,version:r.version,project:r.project,runtime:loc.runtime,owner:{pid:scope.owner.pid,started:scope.owner.started},database:r.binding.database,...c.configuration,createdAt:new Date().toISOString(),activationAllowed:false,businessTrafficAllowed:false};
+ if(!matchesRecoveryStartupAttempt(a,c))throw Error('Invalid startup attempt.');
+ const raw=Buffer.from(JSON.stringify(a)+'\n'),attemptDigest=hash(raw);
+ await check();c.pending.assertCurrent();
+ retain(path.join(c.pending.folder,'protected-startup-'+attemptDigest+'.json'),raw);
+ await check();c.pending.assertCurrent();
+ return {attemptDigest,record:a};
+}
+export function captureWriterRecoveryStartupEvidence(loc,{incidentDigest,authorizationDigest,attemptDigest,project,runtime,version,serverDigest}={}){
+ if(!writerLossClosureEnabled)throw Error(writerLossClosureBlocker);
+ if(!hex(attemptDigest)||!same(runtime,loc.runtime))throw Error('Exact protected attempt required.');
+ const c=context(loc,incidentDigest,authorizationDigest),p=path.join(c.pending.folder,'protected-startup-'+attemptDigest+'.json'),saved=read(p),a=JSON.parse(saved.raw.toString('utf8'));
+ if(saved.digest!==attemptDigest||!matchesRecoveryStartupAttempt(a,c)||!same(project,a.project)||version!==a.version||serverDigest!==a.serverDigest)throw Error('Protected executable or startup context mismatch.');
+ const assertCurrent=()=>{
+  c.pending.assertCurrent();
+  const current=configuration(loc,a.database);
+  if(read(p).digest!==saved.digest||!matchesRecoveryStartupAttempt(a,{...c,configuration:current}))throw Error('Protected startup attempt changed.');
+  return true;
+ };
+ assertCurrent();
+ return Object.freeze({record:Object.freeze(a),assertCurrent,async verifySelectedJournal(assertProtected){assertCurrent();if(await assertProtected()!==true)throw Error('Coordinator gate unavailable.');assertCurrent();return true;}});
+}

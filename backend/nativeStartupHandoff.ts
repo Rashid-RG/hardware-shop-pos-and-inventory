@@ -4,7 +4,10 @@ import type { Client } from 'pg';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { captureInstalledStartupEvidence, installedStartupLocations } from '../scripts/installed-startup-evidence.mjs';
-let installedEvidence: ReturnType<typeof captureInstalledStartupEvidence>|null=null;
+import {captureWriterRecoveryStartupEvidence} from '../scripts/writer-loss-protected-startup.mjs';
+let installedEvidence: ReturnType<typeof captureInstalledStartupEvidence>|ReturnType<typeof captureWriterRecoveryStartupEvidence>|null=null;
+export function incidentHandoffRequested(){return process.env.ARS_INCIDENT_PROTECTED_STARTUP==='1';}
+export function assertIncidentStartupStillBound(){if(!incidentHandoffRequested()||!installedEvidence)throw Error('Incident startup evidence unavailable.');installedEvidence.assertCurrent();}
 export function installedHandoffRequested(){return process.env.ARS_INSTALLED_PROTECTED_STARTUP==='1';}
 export function assertInstalledStartupStillBound(){if(!installedEvidence)throw Error('Installed startup evidence unavailable.');installedEvidence.assertCurrent();}
 type Owner={pid:number;started:string};
@@ -63,7 +66,7 @@ export async function confirmNativeWriterTransfer(client:Client,grant:Grant|null
  if(JSON.stringify(actual)!==JSON.stringify(session))throw Error('Native writer session changed.');
 }
 export function nativeHandoffRequested(){
- return process.env.ARS_CI_PROTECTED_STARTUP==='1'||installedHandoffRequested();
+ return process.env.ARS_CI_PROTECTED_STARTUP==='1'||installedHandoffRequested()||incidentHandoffRequested();
 }
 function assertFixture(){
  if(process.platform!=='win32'||process.env.ARS_NATIVE_CI!=='disposable-windows-runner'||process.env.DATABASE_URL!=='postgresql://restore_admin@127.0.0.1:55433/ars_native_ci'||process.env.PORT!=='30123'||process.env.ARS_LISTEN_HOST!=='127.0.0.1'||typeof process.send!=='function'||!process.connected)throw Error('Disposable native startup handoff required.');
@@ -79,12 +82,13 @@ export async function assertNativeCoordinatorGate(client:Client,owner:Owner){
 export async function receiveNativeStartupHandoff(client:Client,version:string):Promise<Grant>{
  // Only the private parent IPC channel can supply a challenge or acceptance.
  const digest=createHash('sha256').update(readFileSync(process.argv[1])).digest('hex');
- if(installedHandoffRequested()){
+ if(installedHandoffRequested()||incidentHandoffRequested()){
+  if(installedHandoffRequested()&&incidentHandoffRequested())throw Error('Conflicting protected startup modes.');
   if(process.env.ARS_CI_PROTECTED_STARTUP!==undefined||process.env.NODE_ENV!=='production'||process.env.PORT!=='3000'||process.env.ARS_LISTEN_HOST!=='127.0.0.1'||typeof process.send!=='function'||!process.connected||!process.env.ARS_RUNTIME_ROOT)throw Error('Private installed protected startup required.');
   const loc=installedStartupLocations();
   const url=new URL(process.env.DATABASE_URL||'');
   if(url.protocol!=='postgresql:'||url.hostname!=='127.0.0.1'||url.port!==(loc.platform==='win32'?'5433':'5434')||url.pathname!=='/hardware_pos_ars'||url.username!=='ars')throw Error('Managed local database required.');
-  installedEvidence=captureInstalledStartupEvidence(loc,{id:process.env.ARS_INSTALLED_UPDATE_ID,attempt:process.env.ARS_INSTALLED_UPDATE_ATTEMPT,revision:process.env.ARS_INSTALLED_UPDATE_REVISION,project:process.cwd(),runtime:process.env.ARS_RUNTIME_ROOT,version,serverDigest:digest});
+  installedEvidence=incidentHandoffRequested()?captureWriterRecoveryStartupEvidence(loc,{incidentDigest:process.env.ARS_INCIDENT_DIGEST,authorizationDigest:process.env.ARS_INCIDENT_AUTHORIZATION_DIGEST,attemptDigest:process.env.ARS_INCIDENT_ATTEMPT_DIGEST,project:process.cwd(),runtime:process.env.ARS_RUNTIME_ROOT,version,serverDigest:digest}):captureInstalledStartupEvidence(loc,{id:process.env.ARS_INSTALLED_UPDATE_ID,attempt:process.env.ARS_INSTALLED_UPDATE_ATTEMPT,revision:process.env.ARS_INSTALLED_UPDATE_REVISION,project:process.cwd(),runtime:process.env.ARS_RUNTIME_ROOT,version,serverDigest:digest});
   await assertNativeCoordinatorGate(client,installedEvidence.record.owner);
   await installedEvidence.verifySelectedJournal(async()=>{await assertNativeCoordinatorGate(client,installedEvidence!.record.owner);return true;});
  }else assertFixture();

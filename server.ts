@@ -85,7 +85,7 @@ import fs from 'fs';
 import { resolveRuntimePaths, assertExternalRuntimeConfiguration } from './backend/runtimePaths';
 import { assertOrdinaryStartupAllowed, assertNoWriterLoss, recordWriterLoss } from './backend/maintenanceStartupGuard';
 import {assertOperationalStartup} from './scripts/installed-operational-restart.mjs';
-import { nativeHandoffRequested, receiveNativeStartupHandoff, assertNativeCoordinatorGate, assertNativeChildWriter, confirmNativeWriterTransfer, installedHandoffRequested, assertInstalledStartupStillBound } from './backend/nativeStartupHandoff';
+import { nativeHandoffRequested, receiveNativeStartupHandoff, assertNativeCoordinatorGate, assertNativeChildWriter, confirmNativeWriterTransfer, installedHandoffRequested, assertInstalledStartupStillBound, incidentHandoffRequested, assertIncidentStartupStillBound } from './backend/nativeStartupHandoff';
 import { execFile } from 'node:child_process';
 import { createHash, createHmac, randomInt, randomUUID, timingSafeEqual, randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
 import jwt from 'jsonwebtoken';
@@ -403,7 +403,7 @@ const acquireSingleWriterLease = async () => {
     }
     // Inspect durable local evidence while holding the startup transition gate.
     if(installedHandoffRequested())assertInstalledStartupStillBound();else assertOrdinaryStartupAllowed();
-    assertNoWriterLoss(runtimePaths.root);
+    if(incidentHandoffRequested())assertIncidentStartupStillBound();else assertNoWriterLoss(runtimePaths.root);
     if(!nativeHandoffRequested())await assertOperationalStartup(client,{project:process.cwd(),runtime:runtimePaths.root,version:buildPackage.version,serverPath:process.argv[1]});
     const result = await client.query<{ acquired: boolean }>(
       'SELECT pg_try_advisory_lock($1::integer, $2::integer) AS acquired',
@@ -448,7 +448,7 @@ const finishStartupTransition = async () => {
     await assertNativeCoordinatorGate(client,nativeCoordinator);
     await assertWriterBeforeCommit();
     if(installedHandoffRequested())assertInstalledStartupStillBound();else assertOrdinaryStartupAllowed();
-    assertNoWriterLoss(runtimePaths.root);
+    if(incidentHandoffRequested())assertIncidentStartupStillBound();else assertNoWriterLoss(runtimePaths.root);
     return;
   }
   if(!client||!startupGateHeld||!databaseWriteHealthy||interruptedWriteRequiresReview)throw Error('Startup transition protection unavailable.');
@@ -458,7 +458,7 @@ const finishStartupTransition = async () => {
   );
   if(ownership.rows[0]?.owned!==true||singleWriterLease!==client||!databaseWriteHealthy||interruptedWriteRequiresReview)throw Error('Startup transition ownership not verified.');
   if(installedHandoffRequested())assertInstalledStartupStillBound();else assertOrdinaryStartupAllowed();
-  assertNoWriterLoss(runtimePaths.root);
+  if(incidentHandoffRequested())assertIncidentStartupStillBound();else assertNoWriterLoss(runtimePaths.root);
   await assertOperationalStartup(client,{project:process.cwd(),runtime:runtimePaths.root,version:buildPackage.version,serverPath:process.argv[1]});
   const released=await client.query<{released:boolean}>('SELECT pg_advisory_unlock($1::integer,$2::integer) AS released',[SINGLE_WRITER_LOCK_CLASS,DATABASE_HANDOFF_GATE_ID]);
   if(released.rows[0]?.released!==true||singleWriterLease!==client||!databaseWriteHealthy||interruptedWriteRequiresReview)throw Error('Startup transition release not verified.');
@@ -9116,6 +9116,19 @@ app.use((error: unknown, _req: express.Request, res: express.Response, _next: ex
 async function startServer() {
   // Acquire before any schema creation, seeding, or in-memory hydration.
   await acquireSingleWriterLease();
+  if(incidentHandoffRequested()){
+    // This recovery-specific child is deliberately read-only at application level.
+    // Do not initialize schema, seed records, hydrate or start scheduled jobs.
+    if(!nativeCoordinator||!singleWriterLease)throw Error('Private incident coordinator required.');
+    await assertNativeChildWriter(singleWriterLease,nativeCoordinator,false);
+    assertIncidentStartupStillBound();
+    await pool.query('SELECT 1');
+    await assertNativeChildWriter(singleWriterLease,nativeCoordinator,false);
+    assertIncidentStartupStillBound();
+    process.send!({schema:1,type:'incident-preflight-ready',pid:process.pid,version:buildPackage.version});
+    // The private channel and coordinator-gate watchdog own this child's lifetime.
+    return;
+  }
   await initPostgres();
   await pool.query(`CREATE TABLE IF NOT EXISTS ars_invoice_counter (
     id TEXT PRIMARY KEY, last_number BIGINT NOT NULL CHECK (last_number >= 10009)
@@ -9159,7 +9172,7 @@ async function startServer() {
   // Recheck actual PostgreSQL ownership after schema initialization and hydration.
   await assertWriterBeforeCommit();
   if(installedHandoffRequested())assertInstalledStartupStillBound();else assertOrdinaryStartupAllowed();
-  assertNoWriterLoss(runtimePaths.root);
+  if(incidentHandoffRequested())assertIncidentStartupStillBound();else assertNoWriterLoss(runtimePaths.root);
   await finishStartupTransition();
   const listenHost = process.env.ARS_LISTEN_HOST || '0.0.0.0';
   const server = app.listen(PORT, listenHost, () => {
