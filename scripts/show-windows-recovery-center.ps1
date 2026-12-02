@@ -344,8 +344,16 @@ $refresh.Add_Click({
        'baseline-unavailable' {$status.Text+=[Environment]::NewLine+'No retained schema and sequence baseline is available for this incident.'}
        default {throw 'Unexpected catalog comparison result.'}
       }
-      if ($comparison.restoredBaselineMatched -ne $true -or $comparison.backupUploadArchiveChecked -ne $true -or $comparison.backupLiveUploadsMatched -ne $false -or $comparison.liveRestoredTablesMatched -ne $comparison.tableContentsMatched) {throw 'Unexpected isolated comparison result.'}
+      if ($comparison.restoredBaselineMatched -ne $true -or $comparison.backupUploadArchiveChecked -ne $true -or $comparison.backupLiveUploadsMatched -isnot [bool] -or $comparison.liveRestoredTablesMatched -ne $comparison.tableContentsMatched) {throw 'Unexpected isolated comparison result.'}
       $status.Text+=[Environment]::NewLine+'Isolated backup restore matches the retained reviewed tables.'
+      if ($comparison.backupLiveUploadsMatched -eq $true) {$status.Text+=[Environment]::NewLine+'Archived and live uploaded-file contents match.'}
+      else {$status.Text+=[Environment]::NewLine+'Archived and live uploaded-file contents differ. Support review required.'}
+      switch -CaseSensitive ($comparison.backupBaselineUploadsState) {
+       'matched' {$status.Text+=[Environment]::NewLine+'Archived uploads match the pre-initialization inventory.'}
+       'different' {$status.Text+=[Environment]::NewLine+'Archived uploads differ from the pre-initialization inventory.'}
+       'baseline-unavailable' {$status.Text+=[Environment]::NewLine+'Archived uploads have no retained pre-initialization inventory to compare.'}
+       default {throw 'Unexpected archived upload comparison result.'}
+      }
       switch -CaseSensitive ($comparison.uploadsState) {
        'matched' {$status.Text+=[Environment]::NewLine+'Live uploaded files match the pre-initialization inventory.'}
        'different' {$status.Text+=[Environment]::NewLine+'Uploaded file inventory differs. Support review required.'}

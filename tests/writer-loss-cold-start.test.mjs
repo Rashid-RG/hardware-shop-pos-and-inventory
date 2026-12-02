@@ -222,3 +222,12 @@ test('independent interrupted restore must match the prior baseline, not just cu
  assert.throws(()=>compareInterruptedRestore(baseline,{...report,liveVolumeMounted:true},backup,same),/isolated restore/);
  assert.throws(()=>compareInterruptedRestore(baseline,{...report,tableFingerprints:{products:{rows:2,sha256:h('a')}}},backup,changed),/retained reviewed baseline/);
 });
+
+test('independent interrupted upload comparison uses the retained archive and does not release billing',()=>{
+ const s=readFileSync(new URL('../scripts/writer-loss-approval-workflow.mjs',import.meta.url),'utf8');
+ const b=s.slice(s.indexOf('export async function compareInterruptedInitialization'),s.indexOf('async function readInput'));
+ assert.match(b,/observeWindowsArchivedUploads\(loc.runtime,backup\)/);
+ assert.match(b,/compareRecoveryUploads\(archivedUploads,secondUploads\)/);
+ assert.match(b,/compareRecoveryUploads\(r.recoveryUploads,archivedUploads\)/);
+ assert.match(b,/automaticReplayAllowed:false/);
+});

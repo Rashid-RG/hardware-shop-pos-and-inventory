@@ -141,3 +141,45 @@ export async function fingerprintRecoveryUploads(root,{signal,assertActive=async
  await check();
  return {schema:1,digest:catalogHash(records),fileCount,directoryCount};
 }
+
+// Convert a streamed Windows ZIP inventory to exactly the live tree digest.
+// The Windows backup writer includes the top-level uploads directory.
+export function fingerprintArchivedUploads(entries){
+ if(!Array.isArray(entries)||entries.length>100000)throw Error('Invalid archive inventory.');
+ const nodes=new Map([['',{kind:'directory',children:new Set()}]]),explicit=new Set(),casePaths=new Map([['','']]);
+ function add(relative,kind,size,digest){
+  const key=relative.toLowerCase();
+  if(casePaths.has(key)&&casePaths.get(key)!==relative)throw Error('Ambiguous archive path.');
+  casePaths.set(key,relative);
+  const existing=nodes.get(relative);
+  if(existing){if(existing.kind!==kind)throw Error('Conflicting archive path.');return;}
+  if(nodes.size>=100000)throw Error('Archive inventory limit exceeded.');
+  const slash=relative.lastIndexOf('/'),parent=slash<0?'':relative.slice(0,slash),name=relative.slice(slash+1);
+  if(parent)add(parent,'directory');
+  if(nodes.get(parent)?.kind!=='directory')throw Error('Conflicting archive parent.');
+  nodes.get(parent).children.add(name);
+  nodes.set(relative,kind==='directory'?{kind,children:new Set()}:{kind,size,digest});
+ }
+ for(const entry of entries){
+  if(typeof entry?.name!=='string'||entry.name.length>32767||!['file','directory'].includes(entry.kind))throw Error('Invalid archive entry.');
+  const name=entry.name.replaceAll('\\','/');
+  const parts=name.replace(/\/$/,'').split('/');
+  if(parts[0]!=='uploads'||parts.length>65||parts.some(v=>!v||v==='.'||v==='..'||/[\x00-\x1f<>:"|?*]/.test(v)||/[. ]$/.test(v)||/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(v)))throw Error('Unsafe archive path.');
+  const relative=parts.slice(1).join('/');
+  if(explicit.has(relative)||(!relative&&entry.kind!=='directory')||(entry.kind==='directory')!==name.endsWith('/'))throw Error('Duplicate or malformed archive entry.');
+  explicit.add(relative);
+  if(entry.kind==='file'&&(typeof entry.size!=='string'||! /^\d+$/.test(entry.size)||!catalogHex(entry.digest)))throw Error('Invalid archive file evidence.');
+  add(relative,entry.kind,entry.size,entry.digest);
+ }
+ // A truly empty ZIP may be emitted for an empty uploads directory.
+ const records=[];let fileCount=0,directoryCount=0;
+ function visit(relative){
+  const v=nodes.get(relative);
+  if(v.kind==='directory'){
+   records.push(['directory',relative]);directoryCount++;
+   for(const name of [...v.children].sort())visit(relative?relative+'/'+name:name);
+  }else{records.push(['file',relative,v.size,v.digest]);fileCount++;}
+ }
+ visit('');
+ return {schema:1,digest:catalogHash(records),fileCount,directoryCount};
+}

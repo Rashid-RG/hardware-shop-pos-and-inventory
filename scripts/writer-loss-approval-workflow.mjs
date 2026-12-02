@@ -28,6 +28,7 @@ import {fingerprintPublicTables,fingerprintRecoveryCatalog,compareRecoveryCatalo
 import {processDefinitelyAbsent} from './installed-process-recovery.mjs';
 import {verifyBackup} from './verify-backup.mjs';
 import {restoreForFullComparison} from './writer-loss-full-compare.mjs';
+import {observeWindowsArchivedUploads} from './writer-loss-archive-uploads.mjs';
 import {makeSupportRequest,supportBackupInventoryDigest} from './writer-loss-support-approval.mjs';
 import {inspectWriterLoss} from './writer-loss-inspection.mjs';
 import {verifyIncidentBackup} from './writer-loss-backup.mjs';
@@ -197,6 +198,7 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
   // Never restore into the operational cluster. Restore before taking the
   // live table locks; the native mutex remains held throughout.
   const restored=await restoreForFullComparison(loc.runtime,backup);
+  const archivedUploads=await observeWindowsArchivedUploads(loc.runtime,backup);
   await verifyRetainedBackup();
   const client=database.createClient();
   return withMaintenanceSession(client,database.expected.database,async session=>{
@@ -220,6 +222,8 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
     const secondUploads=await fingerprintRecoveryUploads(join(loc.runtime,'uploads'),uploadOptions);
     if(compareRecoveryUploads(firstUploads,secondUploads)!=='matched')throw Error('Upload observation changed.');
     const uploadsState=compareRecoveryUploads(r.recoveryUploads,secondUploads);
+    const backupLiveUploadsMatched=compareRecoveryUploads(archivedUploads,secondUploads)==='matched';
+    const backupBaselineUploadsState=compareRecoveryUploads(r.recoveryUploads,archivedUploads);
     if(compareRecoveryCatalog(firstCatalog,secondCatalog)!=='matched')throw Error('Catalog observation changed.');
     const selectedCatalogState=compareRecoveryCatalog(r.recoveryCatalog,secondCatalog);
     if(JSON.stringify(first)!==JSON.stringify(second))throw Error('Public table comparison changed.');
@@ -228,7 +232,7 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
     await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
     if(!matchingReleaseReview(release,await native.reviewNativeRelease(r.project,r.version,'previous'),r.project,r.version))throw Error('Release changed.');
     await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
-    return {state:first.matches?'interrupted-public-table-contents-match':'interrupted-public-table-contents-differ',incidentDigest:r.incidentDigest,reviewedTableCount:r.tableCount,observedTableCount:first.observedTableCount,tableContentsMatched:first.matches,selectedCatalogState,uploadsState,...independent,backupUploadArchiveChecked:true,backupLiveUploadsMatched:false,schemaAndSequencesVerified:false,automaticReplayAllowed:false,liveRestorePerformed:false,...blocked};
+    return {state:first.matches?'interrupted-public-table-contents-match':'interrupted-public-table-contents-differ',incidentDigest:r.incidentDigest,reviewedTableCount:r.tableCount,observedTableCount:first.observedTableCount,tableContentsMatched:first.matches,selectedCatalogState,uploadsState,...independent,backupUploadArchiveChecked:true,backupLiveUploadsMatched,backupBaselineUploadsState,schemaAndSequencesVerified:false,automaticReplayAllowed:false,liveRestorePerformed:false,...blocked};
    });
   });
  });
