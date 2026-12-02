@@ -11,6 +11,10 @@ import {executeRepairBuildSwitch} from './windows-repair-build-switch.mjs';
 
 export async function runProtectedRepair({state,folder,native,database,recover}) {
   if(typeof recover!=='boolean'||typeof folder!=='string'||!/^repair-preparation-[a-f0-9]{32}$/.test(folder))throw Error('Managed repair selection required.');
+  // Do not create a hold or switch any files when the native readiness
+  // adapter is incomplete. A staged syntax check is not a startup proof.
+  if(!['withMutex','assertMutex','assertStopped','verifyRepairBuilds','verifyStoppedBuild'].every(key=>typeof native?.[key]==='function')||
+     !['verifyDatabase','createClient','assertConfiguration'].every(key=>typeof database?.[key]==='function'))throw Error('Complete native repair execution adapter required.');
   return native.withMutex(async()=>{
     if(await database.verifyDatabase()!==true)throw Error('Installed database verification failed.');
     const client=database.createClient();
