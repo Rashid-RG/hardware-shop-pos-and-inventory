@@ -43,7 +43,9 @@ test('credit limit check runs before any stock mutation and rejects invalid amou
   const stockMutation = checkout.indexOf('await checkoutTransaction(tx,');
   assert.ok(limitCheck >= 0, 'Credit limit check is required');
   assert.ok(stockMutation > limitCheck, 'Credit checks must happen before stock changes');
-  assert.match(checkout, /outstanding \+ total/);
+  assert.match(checkout, /Math\.round\(outstanding \* 100\)\+\(mixedPlan\?mixedPlan\.outstandingCents:Math\.round\(total\*100\)\) > Math\.round\(limit \* 100\)/);
+  assert.match(checkout, /mixedPlan&&limit<=0/);
+  assert.ok(checkout.indexOf('Credit limit exceeded')<stockMutation);
   assert.match(checkout, /Credit limit exceeded/);
   assert.match(checkout, /!Number\.isFinite\(cashPaid\)/);
 });

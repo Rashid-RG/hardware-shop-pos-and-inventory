@@ -34,7 +34,7 @@ for(const [title,render] of fixtures){
     // Text extraction inserts whitespace at line/page breaks, even inside
     // hyphenated words. Compare the complete note after removing that layout.
     const body=pages.map((page,i)=>{
-     const footer='ARS Distributors | Page '+(i+1)+' of '+count+' Powered by RS Nextward';
+     const footer='ARS Distributors Page '+(i+1)+' of '+count+' Powered by RS Nextward';
      assert.ok(page.trimEnd().endsWith(footer),'Expected footer at end of page');
      return page.trimEnd().slice(0,-footer.length);
     }).join(' ').replace(/\s+/g,'');
@@ -45,7 +45,7 @@ for(const [title,render] of fixtures){
    pages.forEach((page,i)=>{
     assert.ok(page.includes('Page '+(i+1)+' of '+count));
     assert.ok(page.includes('Powered by RS Nextward'));
-    assert.ok(page.replace(/ARS Distributors \| Page \d+ of \d+|Powered by RS Nextward/g,'').trim().length>0,'Footer-only page');
+    assert.ok(page.replace(/ARS Distributors Page \d+ of \d+ Powered by RS Nextward/g,'').trim().length>0,'Footer-only page');
    });
   }
  });

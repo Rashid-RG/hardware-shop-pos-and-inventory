@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {summarizeReturnAwareProfit} from '../backend/financialAccounts.ts';
+import {tsImport} from 'tsx/esm/api';
+const {summarizeReturnAwareProfit}=await tsImport('../backend/financialAccounts.ts',import.meta.url);
 const base={fromDate:'2026-12-01',toDate:'2026-12-31',sales:1000,refunds:100,invoiceCost:540,expenses:50,capitalizedImportExpenses:0,missing:0,affected:0,undatedRefunds:0,partialReturns:200,partialReturnCost:120,returnReviewCount:0};
 test('partial returns reverse posted net revenue and original cost without treating collection refunds as sales',()=>{
  const r=summarizeReturnAwareProfit(base);

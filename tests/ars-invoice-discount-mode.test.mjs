@@ -42,7 +42,9 @@ test('A4 reprints retain the exact entered discount type through the persisted i
   assert.match(pos,/invoiceDiscountMode: discountMode/);
   assert.match(pos,/invoiceDiscountPercent: discountMode === 'percent'/);
   assert.match(db,/wholesale_meta JSONB/);
-  assert.match(db,/tx\.wholesaleMeta \? JSON\.stringify\(tx\.wholesaleMeta\) : null/);
+  assert.match(db,/let savedWholesaleMeta=tx\.wholesaleMeta/);
+  assert.match(db,/savedWholesaleMeta=\{\.\.\.tx\.wholesaleMeta,checkoutPaymentSummary:/);
+  assert.match(db,/savedWholesaleMeta \? JSON\.stringify\(savedWholesaleMeta\) : null/);
   assert.match(db,/wholesaleMeta: row\.wholesale_meta \|\| undefined/);
   assert.match(pdf,/tx\.wholesaleMeta\?\.invoiceDiscountMode === 'percent'/);
   assert.match(pdf,/Discount \(Fixed\)/);

@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {inflateSync} from 'node:zlib';
-import {renderBusinessReportPdf} from '../src/utils/businessReportPdf.ts';
+import {tsImport} from 'tsx/esm/api';
+const {renderBusinessReportPdf}=await tsImport('../src/utils/businessReportPdf.ts',import.meta.url);
 const brand={name:'ARS Distributors',address:'Galgamuwa',phone:'0770000000'};
 const report={title:'Customer collection report',period:'December 2026',headers:['Customer','Amount (LKR)'],moneyColumns:[1],rows:[]};
 function pages(pdf){

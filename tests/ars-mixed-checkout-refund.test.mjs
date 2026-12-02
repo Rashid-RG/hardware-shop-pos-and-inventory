@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {originalMixedRefundPlan,collectedCreditRefundPlan,groupRefundAccounts,refundReviewFingerprint,verifyClearedRefundCheque} from '../backend/mixedCheckoutRefund.ts';
+import {tsImport} from 'tsx/esm/api';
+const {originalMixedRefundPlan,collectedCreditRefundPlan,groupRefundAccounts,refundReviewFingerprint,verifyClearedRefundCheque}=await tsImport('../backend/mixedCheckoutRefund.ts',import.meta.url);
 const snapshot={cash:20,bankTransfer:10,pendingCheques:30,otherCredit:40,outstandingAtIssue:70};
 const payments=[{id:'checkout-payment-i-0',method:'Cash',amount:'20.00'},{id:'checkout-payment-i-1',method:'Bank Transfer',amount:'10.00'}];
 test('refund only original immediate funds and cancel remaining debt',()=>{

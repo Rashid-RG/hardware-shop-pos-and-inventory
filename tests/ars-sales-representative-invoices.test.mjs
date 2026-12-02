@@ -36,5 +36,7 @@ test('customer facing A4 PDF and POS previews display selected rep, not cashier'
 });
 test('quotation conversion requires rep selection independently of operator',()=>{
   assert.match(server,/salesRepId:salesRep\.id,salesRepName:salesRep\.name/);
-  assert.match(quotes,/salesRepId: selectedSalesRepId/);
+  assert.match(quotes,/activeSalesReps\.some\(rep=>rep\.id===selectedSalesRepId\)/);
+  assert.match(quotes,/salesRepId:\s*selectedSalesRepId/);
+  assert.match(quotes,/JSON\.stringify\(payload\)/);
 });
