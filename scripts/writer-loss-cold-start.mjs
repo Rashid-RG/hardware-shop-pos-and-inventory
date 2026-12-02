@@ -253,6 +253,28 @@ export function inspectColdStart(loc){
   return {state:r?'cold-start-acknowledgement-retained':'cold-start-awaiting-acknowledgement',...blocked,resumeAvailable:writerLossClosureEnabled,processId:v.processId,incidentDigest:s.c.incidentDigest};
  }catch{return {state:'cold-start-invalid',...blocked};}
 }
+// Capture an interrupted-attempt comparison baseline without authorizing continuation.
+export function captureInterruptedColdComparison(loc){
+ const s=snapshot(loc),aPath=path.join(s.folder,'cold-start-attempt.json');
+ const a=read(aPath),v=a.record();
+ if(!matchesColdAttempt(v,s.saved.digest,v?.processId))throw Error('Interrupted attempt identity unavailable.');
+ const binding={coldDigest:s.saved.digest,attemptDigest:a.digest,pid:v.processId};
+ const progress=()=>v.stageCount===recoveryStageCount?inspectColdStageProgress(s.folder,binding):null;
+ const initial=progress();
+ const assertCurrent=()=>{
+  if(snapshot(loc).saved.digest!==s.saved.digest||read(aPath).digest!==a.digest||['cold-start-initialized.json','restart-result.json'].some(n=>exists(path.join(s.folder,n)))||JSON.stringify(progress())!==JSON.stringify(initial))throw Error('Interrupted attempt changed.');
+  if(initial===null&&stageInventory(s.folder).length)throw Error('Unexpected legacy checkpoint evidence.');
+  return true;
+ };
+ assertCurrent();
+ return Object.freeze({record:Object.freeze(s.c),attemptDigest:a.digest,pid:v.processId,assertCurrent});
+}
+export function compareInterruptedPublicTables(record,tables){
+ const entries=Object.entries(tables??{}).sort(([a],[b])=>a<b?-1:a>b?1:0);
+ if(!hex(record?.tableSetDigest)||!Number.isSafeInteger(record.tableCount)||record.tableCount<1||!entries.length||entries.some(([name,t])=>!name||!Number.isSafeInteger(t?.rows)||t.rows<0||!hex(t.sha256)))throw Error('Invalid public table comparison evidence.');
+ const observedDigest=hash(JSON.stringify(entries));
+ return {matches:entries.length===record.tableCount&&observedDigest===record.tableSetDigest,observedDigest,observedTableCount:entries.length};
+}
 export async function resumeColdStartAcknowledgement(loc,native,confirmation){
  policy();
  if(confirmation!=='COMPLETE VERIFIED RESTART ACKNOWLEDGEMENT'||await native.assertMutex()!==true||await native.assertNativeService()!==true)throw Error('Explicit native acknowledgement required.');

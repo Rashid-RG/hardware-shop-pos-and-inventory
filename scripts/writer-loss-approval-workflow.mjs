@@ -17,7 +17,15 @@ import {writerLossClosureEnabled,writerLossClosureBlocker} from './writer-loss-c
 import {supportRecoveryPublicKey,supportRecoveryKeyFingerprint} from './writer-loss-support-trust.mjs';
 import {runWriterRecoveryStartupPreflight} from './writer-loss-startup-coordinator.mjs';
 import {prepareWriterOperationalActivation} from './writer-loss-operational-preparation.mjs';
-import {completeRecoveryColdStart,resumeColdStartAcknowledgement} from './writer-loss-cold-start.mjs';
+import {completeRecoveryColdStart,resumeColdStartAcknowledgement,captureInterruptedColdComparison,compareInterruptedPublicTables} from './writer-loss-cold-start.mjs';
+import pg from 'pg';
+import dotenv from 'dotenv';
+import {createInstalledDatabaseHost} from './installed-database-host.mjs';
+import {withMaintenanceSession} from './database-maintenance-session.mjs';
+import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
+import {assertRecoveryDatabaseIdle} from './recovery-activity-check.mjs';
+import {fingerprintPublicTables} from './uninstall-table-fingerprints.mjs';
+import {processDefinitelyAbsent} from './installed-process-recovery.mjs';
 import {makeSupportRequest,supportBackupInventoryDigest} from './writer-loss-support-approval.mjs';
 import {inspectWriterLoss} from './writer-loss-inspection.mjs';
 import {verifyIncidentBackup} from './writer-loss-backup.mjs';
@@ -156,6 +164,50 @@ export async function resumeRecoveryAcknowledgement(root,confirmation){
   return {state:'incident-restarted',operationalReady:true,processId:result.processId,version:result.version,liveRestorePerformed:false,restartResultRetained:true};
  });
 }
+// Windows diagnostic only. No startup, marker removal, restore or replay.
+export async function compareInterruptedInitialization(root,expected,confirmation){
+ if(confirmation!=='COMPARE INTERRUPTED INITIALIZATION'||!isAbsolute(root))throw Error('Explicit comparison required.');
+ const loc=installedStartupLocations(),toolProject=await realpath(fileURLToPath(new URL('../',import.meta.url)));
+ if(loc.platform!=='win32'||resolve(root).toLowerCase()!==loc.runtime.toLowerCase())throw Error('Registered Windows runtime required.');
+ const native=createWindowsNativeHost({loc,toolProject});
+ return native.withMutex(async()=>{
+  const captured=captureInterruptedColdComparison(loc),r=captured.record;
+  const keys=['database','databaseOid','systemIdentifier'];
+  if(keys.some(k=>r.database[k]!==expected[k]))throw Error('Interrupted database binding differs.');
+  const stopped=async()=>{
+   captured.assertCurrent();
+   if(await native.assertMutex()!==true||await native.assertStopped()!==true||!processDefinitelyAbsent(captured.pid))throw Error('Interrupted POS exit not verified.');
+   captured.assertCurrent();
+  };
+  await stopped();
+  const database=await createInstalledDatabaseHost({loc,native,Client:pg.Client,parseEnv:dotenv.parse});
+  if(keys.some(k=>database.expected[k]!==expected[k])||await database.verifyDatabase()!==true||await native.assertNativeService()!==true)throw Error('Registered database unavailable.');
+  const release=await native.reviewNativeRelease(r.project,r.version,'previous');
+  if(!matchingReleaseReview(release,release,r.project,r.version)||release.digest!==r.releaseDigest||release.serverDigest!==r.serverDigest)throw Error('Retained release differs.');
+  const client=database.createClient();
+  return withMaintenanceSession(client,database.expected.database,async session=>{
+   const check=async()=>{
+    await session.assertActive();await stopped();
+    if(await database.assertConfiguration()!==true)throw Error('Database configuration changed.');
+    const q=await client.query("SELECT current_database() AS database,system_identifier::text AS \"systemIdentifier\",(SELECT oid::text FROM pg_database WHERE datname=current_database()) AS \"databaseOid\" FROM pg_control_system()");
+    if(q.rows.length!==1||keys.some(k=>q.rows[0][k]!==expected[k]))throw Error('Database identity changed.');
+    await session.assertActive();
+   };
+   await check();
+   return withMaintenanceTableFence(client,session,async fence=>{
+    await fence.assertActive();await assertRecoveryDatabaseIdle(client);
+    const first=compareInterruptedPublicTables(r,await fingerprintPublicTables(client));
+    await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
+    const second=compareInterruptedPublicTables(r,await fingerprintPublicTables(client));
+    if(JSON.stringify(first)!==JSON.stringify(second))throw Error('Public table comparison changed.');
+    await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
+    if(!matchingReleaseReview(release,await native.reviewNativeRelease(r.project,r.version,'previous'),r.project,r.version))throw Error('Release changed.');
+    await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
+    return {state:first.matches?'interrupted-public-table-contents-match':'interrupted-public-table-contents-differ',incidentDigest:r.incidentDigest,reviewedTableCount:r.tableCount,observedTableCount:first.observedTableCount,tableContentsMatched:first.matches,schemaAndSequencesVerified:false,automaticReplayAllowed:false,liveRestorePerformed:false,...blocked};
+   });
+  });
+ });
+}
 async function readInput(){
  const chunks=[];let size=0;
  for await(const chunk of process.stdin){size+=chunk.length;if(size>16384)throw Error('Input too large.');chunks.push(chunk);}
@@ -168,6 +220,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
   if(process.argv.length!==7)throw Error('Expected review arguments.');
   const [root,database,systemIdentifier,databaseOid,action]=process.argv.slice(2),expected={database,systemIdentifier,databaseOid};
   if(action==='COMPLETE VERIFIED RESTART ACKNOWLEDGEMENT')console.log(JSON.stringify(await resumeRecoveryAcknowledgement(root,action)));
+  else if(action==='COMPARE INTERRUPTED INITIALIZATION')console.log(JSON.stringify(await compareInterruptedInitialization(root,expected,action)));
   else if(action==='INSPECT REVIEW APPROVAL')console.log(JSON.stringify(await inspectApproval(root,expected)));
   else if(['IMPORT SUPPORT RECOVERY APPROVAL','CLOSE SIGNED SUPPORT INCIDENT'].includes(action))console.log(JSON.stringify(await importSupportApproval(root,expected,await readInput(),action)));
   else if(action==='EXPORT SUPPORT RECOVERY REQUEST')console.log(JSON.stringify(await prepareSupportRequest(root,expected,await readInput(),action)));

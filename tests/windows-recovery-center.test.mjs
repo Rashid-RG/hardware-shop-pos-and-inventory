@@ -61,5 +61,13 @@ test('Windows explains interrupted initialization separately without offering re
  assert.match(block,/Support reference/);
  assert.match(block,/cold-start-not-attempted/);
  assert.match(block,/cold-start-invalid/);
- assert.doesNotMatch(block,/Start-Process|writer-loss-approval-workflow|Remove-Item|MessageBox/);
+ assert.doesNotMatch(block,/Start-Process|Remove-Item|COMPLETE VERIFIED RESTART ACKNOWLEDGEMENT|CLOSE VERIFIED WRITER INCIDENT|CLOSE SIGNED SUPPORT INCIDENT/);
+ assert.match(block,/COMPARE INTERRUPTED INITIALIZATION/);
+ assert.match(block,/automaticReplayAllowed -ne \$false/);
+ assert.match(block,/schemaAndSequencesVerified -ne \$false/);
+});
+
+test('recovery center retains one complete support reference predicate and a single dialog',()=>{
+ assert.equal((source.match(/\$closure\.incidentDigest -cmatch '\^\[a-f0-9\]\{64\}\$'/g)||[]).length,1);
+ assert.equal((source.match(/\$form\.ShowDialog\(/g)||[]).length,1);
 });

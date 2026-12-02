@@ -171,3 +171,21 @@ test('native acknowledgement, readiness, business release and diagnostic complet
  assert.match(s,/lastStageDigest:progress.lastDigest/);
  assert.match(s,/\[attempt,initialized,result\].some\(exists\)\|\|stageInventory\(s.folder\).length/);
 });
+
+test('interrupted comparison distinguishes exact public table content from changed evidence',async()=>{
+ const {compareInterruptedPublicTables}=await import('../scripts/writer-loss-cold-start.mjs');
+ const tables={products:{rows:2,sha256:h('a')},customers:{rows:1,sha256:h('b')}};
+ const digest=createHash('sha256').update(JSON.stringify(Object.entries(tables).sort(([a],[b])=>a<b?-1:a>b?1:0))).digest('hex');
+ const record={tableSetDigest:digest,tableCount:2};
+ assert.equal(compareInterruptedPublicTables(record,tables).matches,true);
+ assert.equal(compareInterruptedPublicTables(record,{...tables,products:{rows:3,sha256:h('a')}}).matches,false);
+ assert.equal(compareInterruptedPublicTables(record,{products:tables.products}).matches,false);
+ assert.throws(()=>compareInterruptedPublicTables(record,{}),/Invalid public table/);
+});
+test('interrupted comparison is protected and grants no replay permission',()=>{
+ const s=readFileSync(new URL('../scripts/writer-loss-approval-workflow.mjs',import.meta.url),'utf8');
+ const b=s.slice(s.indexOf('export async function compareInterruptedInitialization'),s.indexOf('async function readInput'));
+ for(const token of ['native.withMutex','native.assertStopped','processDefinitelyAbsent','withMaintenanceSession','withMaintenanceTableFence','assertRecoveryDatabaseIdle','schemaAndSequencesVerified:false','automaticReplayAllowed:false','liveRestorePerformed:false'])assert.ok(b.includes(token),token);
+ assert.equal((b.match(/await fingerprintPublicTables\(client\)/g)||[]).length,2);
+ assert.doesNotMatch(b,/restartIncidentAndVerify|unlink|restoreBackup|recordInitialized/);
+});
