@@ -47,3 +47,11 @@ test('incident drain is separate from normal shutdown and keeps evidence',()=>{
  assert.match(source,/process\.exit\(INCIDENT_DRAIN_EXIT\)/);
  assert.match(source,/recordWriterLoss\(runtimePaths\.root, 'interrupted-write'\)/);
 });
+
+test('heartbeat retry excludes queued mutations, scheduled work and startup',()=>{
+ const watchdog=source.slice(source.indexOf('const startWriterLeaseWatchdog'),source.indexOf('const acquireSingleWriterLease'));
+ assert.match(watchdog,/pendingMutationRequests===0&&!backgroundMutationActive&&!manualBackupRunning&&!startupGateHeld/);
+ assert.match(source,/pendingMutationRequests\+\+/);
+ assert.match(source,/pendingMutationRequests--/);
+ assert.match(source,/if \(shutdownRequested\) \{\s+res.status\(503\).json\(\{error:'Application is shutting down. No queued operation was accepted.'/);
+});

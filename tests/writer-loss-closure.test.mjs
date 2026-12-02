@@ -4,7 +4,7 @@ import {mkdtemp,realpath,writeFile,readFile,rm,stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
-import {closeWriterLossIncident,rehearseWriterLossClosure,inspectWriterLossClosure,rehearseWriterLossRestart,authorizeWriterLossRestart} from '../scripts/writer-loss-closure.mjs';
+import {closeWriterLossIncident,rehearseWriterLossClosure,inspectWriterLossClosure,rehearseWriterLossRestart,authorizeWriterLossRestart,rehearseWriterLossRestartResult} from '../scripts/writer-loss-closure.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 async function fixture(t){
  const root=await realpath(await mkdtemp(join(tmpdir(),'ars-writer-closure-test-')));
@@ -89,4 +89,16 @@ test('authorized restart rehearsal archives old instance and removes hold only a
 test('restart authorization remains locked in the live entry',async t=>{
  const f=await fixture(t);
  await assert.rejects(authorizeWriterLossRestart(f.root,f.binding,{},123,f.scope,async()=>true,{},'AUTHORIZE VERIFIED INCIDENT RESTART'),/awaits native/);
+});
+
+test('restart result is durable, bound to new PID and never overwrites an earlier acknowledgement',async t=>{
+ const f=await fixture(t),release={project:f.root,version:'1.0.1',digest:f.binding.releaseDigest,serverDigest:'e'.repeat(64)};
+ await rehearseWriterLossClosure(f.root,f.binding,f.scope,async()=>true,{retainStartupHold:true});
+ const auth=await rehearseWriterLossRestart(f.root,f.binding,release,123,f.scope,async()=>true);
+ const ready={verified:true,pid:456,version:release.version,digest:release.digest};
+ await assert.rejects(rehearseWriterLossRestartResult(f.root,auth,{...ready,pid:123},async()=>true));
+ await assert.rejects(rehearseWriterLossRestartResult(f.root,auth,ready,async()=>false));
+ const result=await rehearseWriterLossRestartResult(f.root,auth,ready,async()=>true);
+ assert.equal(result.processId,456);assert.equal(result.readinessObserved,true);
+ await assert.rejects(rehearseWriterLossRestartResult(f.root,auth,ready,async()=>true),{code:'EEXIST'});
 });

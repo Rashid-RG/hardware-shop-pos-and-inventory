@@ -324,6 +324,8 @@ let singleWriterLease: Client | null = null;
 let startupGateHeld = false;
 let writerLeaseWatchdog: ReturnType<typeof setInterval> | null = null;
 let writerHeartbeatRetrying = false;
+let pendingMutationRequests=0;
+let backgroundMutationActive=false;
 
 const flagWriterLeaseLoss = (client:Client, error:unknown) => {
   if(singleWriterLease!==client)return;
@@ -348,7 +350,7 @@ const startWriterLeaseWatchdog=(client:Client)=>{
         return result.rows.length===1&&result.rows[0]?.owned===true;
       };
       const owned=await confirmIdleWriterHeartbeat(probe,{
-        eligible:()=>singleWriterLease===client&&databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested,
+        eligible:()=>singleWriterLease===client&&databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested&&pendingMutationRequests===0&&!backgroundMutationActive&&!manualBackupRunning&&!startupGateHeld,
         onRetry:()=>{writerHeartbeatRetrying=true;console.warn('Writer heartbeat delayed; verifying the same session. New requests temporarily paused.');}
       });
       if(!owned)flagWriterLeaseLoss(client,Error('Writer heartbeat ownership not verified.'));
@@ -2947,6 +2949,9 @@ app.use('/api', (req, res, next) => {
     return res.status(503).json({ error: 'Database recovery required. Writes are temporarily disabled.' });
   }
 
+  pendingMutationRequests++;
+  let counted=true;
+  const settleMutation=()=>{if(counted){counted=false;pendingMutationRequests--;}};
   let releaseWrite!: () => void;
   const held = new Promise<void>((resolve) => { releaseWrite = resolve; });
   const previous = writeQueue;
@@ -2957,6 +2962,7 @@ app.use('/api', (req, res, next) => {
     const release = () => {
       if (released) return;
       released = true;
+      settleMutation();
       releaseWrite();
     };
     // A request abandoned before admission never executed a mutation.
@@ -2973,6 +2979,10 @@ app.use('/api', (req, res, next) => {
       release();
     });
     // A prior queued request may have failed while this request was waiting.
+    if (shutdownRequested) {
+      res.status(503).json({error:'Application is shutting down. No queued operation was accepted.'});
+      return;
+    }
     if (writerHeartbeatRetrying) {
       res.status(503).set('Retry-After','5').json({ error: 'Checking database connection. No new operation was accepted.', code: 'DATABASE_CONNECTION_CHECKING' });
       return;
@@ -2983,6 +2993,7 @@ app.use('/api', (req, res, next) => {
     }
     next();
   }).catch((error) => {
+    settleMutation();
     releaseWrite();
     next(error);
   });
@@ -9170,7 +9181,7 @@ async function startServer() {
   }
 
   let reportWork:Promise<void>|null=null;
-  const reportTick=()=>{if(nativeCoordinator||shutdownRequested||!databaseWriteHealthy||reportWork)return;reportWork=runOutstandingSchedules(pool).then(()=>dailyInstalledLocalBackup()).then(()=>dailyInstalledCloudBackup()).then(()=>runWhatsAppReminders(pool,()=>!shutdownRequested&&databaseWriteHealthy)).catch(e=>console.error('Outstanding schedule failed',e)).finally(()=>{reportWork=null;});};
+  const reportTick=()=>{if(nativeCoordinator||shutdownRequested||!databaseWriteHealthy||writerHeartbeatRetrying||reportWork)return;backgroundMutationActive=true;reportWork=runOutstandingSchedules(pool).then(()=>dailyInstalledLocalBackup()).then(()=>dailyInstalledCloudBackup()).then(()=>runWhatsAppReminders(pool,()=>!shutdownRequested&&databaseWriteHealthy)).catch(e=>console.error('Outstanding schedule failed',e)).finally(()=>{reportWork=null;backgroundMutationActive=false;});};
   const outstandingReportTimer=setInterval(reportTick,60000);
   outstandingReportTimer.unref();
   reportTick();

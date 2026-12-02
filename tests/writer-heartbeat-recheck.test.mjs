@@ -21,3 +21,9 @@ test('second timeout or concurrent failure cannot clear an incident',async()=>{
  calls=0;
  assert.equal(await confirmIdleWriterHeartbeat(async()=>{if(++calls===1)throw timeout();eligible=false;return true;},{eligible:()=>eligible,onRetry:()=>{}}),false);
 });
+
+test('a probe started during active work cannot retry even after work settles',async()=>{
+ let idle=false,calls=0,retries=0;
+ await assert.rejects(confirmIdleWriterHeartbeat(async()=>{calls++;idle=true;throw timeout();},{eligible:()=>idle,onRetry:()=>retries++}));
+ assert.equal(calls,1);assert.equal(retries,0);
+});

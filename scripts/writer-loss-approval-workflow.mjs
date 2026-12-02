@@ -12,6 +12,7 @@ import {inspectReviewDecision,recordReviewDecision} from './writer-loss-review-d
 import {verifyRecoveryCredentials,recordAuthenticatedReview,revalidateAuthenticatedReview} from './writer-loss-authenticated-review.mjs';
 import {observeAuthenticatedHandoff} from './writer-loss-authenticated-handoff.mjs';
 import {writerLossClosureEnabled,writerLossClosureBlocker} from './writer-loss-closure-policy.mjs';
+import {recordWriterLossRestartResult} from './writer-loss-closure.mjs';
 import {offlineRecoveryDiagnostics} from './writer-loss-offline-diagnostics.mjs';
 import {settledReview} from './writer-loss-review-workflow.mjs';
 const blocked={startupAllowed:false,recoveryAllowed:false,accountingVerified:false,independenceVerified:false,continuousExclusionVerified:false};
@@ -61,7 +62,8 @@ export async function verifyAdminReview(root,expected,input,confirmation){
   if(await native.assertMutex()!==true)throw Error('Native restart ownership unavailable.');
   const ready=await native.restartIncidentAndVerify(observation);
   if(ready.verified!==true||ready.version!==observation.release.version||ready.digest!==observation.release.digest||!Number.isSafeInteger(ready.pid)||ready.pid<1||ready.pid===observation.previousPid||await native.assertMutex()!==true)throw Error('Restart readiness not verified.');
-  return {state:'incident-restarted',operationalReady:true,version:ready.version,processId:ready.pid,tableCount:observation.tableCount,liveRestorePerformed:false};
+  await recordWriterLossRestartResult(root,observation,ready,()=>native.assertMutex());
+  return {state:'incident-restarted',operationalReady:true,version:ready.version,processId:ready.pid,tableCount:observation.tableCount,liveRestorePerformed:false,restartResultRetained:true};
  }
  if(observation.state!=='protected-review-observed'||observation.fullPublicTablesMatched!==true||observation.observationRetained!==true||observation.nativeMutexObserved!==true||observation.releaseVerified!==true||observation.closureBindingPrepared!==true||!Number.isSafeInteger(observation.tableCount)||observation.tableCount<1||observation.reviewDigest!==auth.reviewDigest||observation.evidenceDigest!==input.evidenceDigest||observation.startupAllowed!==false||observation.recoveryAllowed!==false)throw Error('Protected observation unavailable.');
  return {state:'protected-review-observed',distinctAccountsVerified:true,fullPublicTablesMatched:true,tableCount:observation.tableCount,observationRetained:true,nativeMutexObserved:true,releaseVerified:true,closureBindingPrepared:true,locksReleasedOnExit:true,...blocked};

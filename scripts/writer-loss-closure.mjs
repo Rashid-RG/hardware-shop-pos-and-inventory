@@ -12,6 +12,7 @@ const optional=['.ars-writer-drain-request.json'];
 const holdName='.ars-writer-recovery-pending.json';
 const restartRecordName='restart-authorization.json';
 const nativeInstanceName='previous-instance.json';
+const restartResultName='restart-result.json';
 const unchanged=(a,b)=>['dev','ino','size','mtimeMs','ctimeMs'].every(k=>a[k]===b[k]);
 function exists(p){try{fs.lstatSync(p);return true;}catch(e){if(e.code==='ENOENT')return false;throw e;}}
 function plain(p,dir){
@@ -206,4 +207,31 @@ export async function rehearseWriterLossRestart(root,binding,release,pid,scope,a
  const canonical=fs.realpathSync(root),temp=fs.realpathSync(tmpdir());
  if(!same(path.dirname(canonical),temp)||!/^ars-writer-closure-test-[A-Za-z0-9]+$/.test(path.basename(canonical)))throw Error('Disposable closure fixture required.');
  return prepareRestart(canonical,binding,release,pid,scope,assertProtected,instance?path.join(canonical,'instance.json'):null);
+}
+
+// Record only an exact native readiness observation. The authorization is
+// retained, never replaced by a successful-looking result after a failure.
+export async function recordWriterLossRestartResult(root,authorization,ready,assertMutex){
+ if(!writerLossClosureEnabled)throw Error(writerLossClosureBlocker);
+ return retainRestartResult(root,authorization,ready,assertMutex);
+}
+async function retainRestartResult(root,authorization,ready,assertMutex){
+ if(!path.isAbsolute(root)||authorization?.state!=='restart-authorized'||!hex(authorization.incidentDigest)||!hex(authorization.authorizationDigest)||typeof assertMutex!=='function'||await assertMutex()!==true)throw Error('Bound native restart result required.');
+ root=path.resolve(root);plain(root,true);
+ if(exists(path.join(root,holdName))||[...required,...optional].some(n=>exists(path.join(root,n))))throw Error('Recovery evidence still blocks startup.');
+ const folder=path.join(root,'writer-loss-closed',authorization.incidentDigest);
+ plain(folder,true);
+ const saved=read(path.join(folder,restartRecordName)),r=saved.record;
+ if(saved.digest!==authorization.authorizationDigest||r.kind!=='writer-loss-restart-authorization'||r.binding.incidentDigest!==authorization.incidentDigest||r.previousPid!==authorization.previousPid||r.project!==authorization.release?.project||r.version!==authorization.release?.version||r.serverDigest!==authorization.release?.serverDigest||r.binding.releaseDigest!==authorization.release?.digest||ready?.verified!==true||ready.version!==r.version||ready.digest!==r.binding.releaseDigest||!Number.isSafeInteger(ready.pid)||ready.pid<1||ready.pid===r.previousPid)throw Error('Readiness does not match authorization.');
+ const result={schema:1,kind:'writer-loss-restart-result',incidentDigest:authorization.incidentDigest,authorizationDigest:saved.digest,releaseDigest:ready.digest,version:ready.version,processId:ready.pid,recordedAt:new Date().toISOString(),readinessObserved:true,liveRestorePerformed:false};
+ const raw=Buffer.from(JSON.stringify(result)+'\n');
+ if(await assertMutex()!==true||read(path.join(folder,restartRecordName)).digest!==saved.digest)throw Error('Restart evidence changed.');
+ retain(path.join(folder,restartResultName),raw);
+ if(await assertMutex()!==true||!read(path.join(folder,restartResultName)).raw.equals(raw))throw Error('Restart acknowledgement unavailable.');
+ return result;
+}
+export async function rehearseWriterLossRestartResult(root,authorization,ready,assertMutex){
+ const canonical=fs.realpathSync(root),temp=fs.realpathSync(tmpdir());
+ if(!same(path.dirname(canonical),temp)||!/^ars-writer-closure-test-[A-Za-z0-9]+$/.test(path.basename(canonical)))throw Error('Disposable closure fixture required.');
+ return retainRestartResult(canonical,authorization,ready,assertMutex);
 }
