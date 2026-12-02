@@ -47,6 +47,27 @@ function Stage-ArsRepairBuild([string]$project,[string]$folder) {
   $current=Confirm-ArsRepairActivationPlan $project $folder
   if (-not (Test-ArsRepairEqual $plan $current) -or (Assert-ArsPreActivationCancellation $binding) -cne $shutdown) {throw 'Repair plan or shutdown changed.'}
   Publish-ArsRepairCandidate $pending $target $digest
+  # Check the exact native paths that the switch coordinator will use, not
+  # merely a temporary server extracted from the Linux rehearsal container.
+  # Syntax verification is deliberately not a startup or activation grant.
+  $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+  Assert-ArsPlainPath $node
+  $nodeHash=(Get-FileHash -LiteralPath $node -Algorithm SHA256).Hash
+  $active=Join-Path $project 'dist'
+  foreach ($pair in @(@{directory=$active;digest=$plan.previousBuildDigest},@{directory=$target;digest=$digest})) {
+   Assert-ArsPlainPath $pair.directory
+   if ((Get-ArsPreparedFingerprint $pair.directory).digest -cne $pair.digest) {throw 'Native repair build identity differs.'}
+   foreach ($name in @('server.cjs','index.html')) {
+    $file=Join-Path $pair.directory $name
+    Assert-ArsPlainPath $file
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {throw 'Native repair build incomplete.'}
+   }
+   $identity=Invoke-ArsNativeNodeProbe $node $pair.directory '-p "JSON.stringify({version:process.versions.node,abi:process.versions.modules,platform:process.platform,arch:process.arch})"' | ConvertFrom-Json
+   Assert-ArsNativeNodeIdentity $identity
+   $null=Invoke-ArsNativeNodeProbe $node $pair.directory '--check server.cjs'
+   if ((Get-ArsPreparedFingerprint $pair.directory).digest -cne $pair.digest -or (Get-FileHash -LiteralPath $node -Algorithm SHA256).Hash -cne $nodeHash) {throw 'Native repair build or Node changed during verification.'}
+  }
+  if ((Assert-ArsPreActivationCancellation $binding) -cne $shutdown -or (Get-ArsPreparedFingerprint $active).digest -cne $plan.previousBuildDigest -or (Get-ArsPreparedFingerprint $target).digest -cne $digest) {throw 'Repair build or shutdown evidence changed after native verification.'}
   return $digest
  } finally {
   try {
