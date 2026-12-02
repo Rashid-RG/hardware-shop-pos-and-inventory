@@ -120,11 +120,12 @@ export function createWindowsNativeHost({loc,toolProject}={}){
    return call('repair-plan-review',{folder},300000);
   },
   async verifyRepairBuilds(folder,{recover}={}){
-   if(typeof folder!=='string'||!/^repair-preparation-[a-f0-9]{32}$/.test(folder)||recover!==false)throw Error('Fresh staged repair review required.');
+   if(typeof folder!=='string'||!/^repair-preparation-[a-f0-9]{32}$/.test(folder)||typeof recover!=='boolean')throw Error('Explicit managed repair review required.');
    const result=await call('repair-staged-review',{folder,recover},300000);
    if(result.plan?.repairFolder!==folder||result.plan.kind!=='windows-repair-activation-plan'||result.plan.observationOnly!==true||!hex(result.candidateDigest)||result.nativeStartupVerified!==false||result.activationAllowed!==false||
       ['fileSwitchAllowed','startupAllowed','activationAllowed','repairApplied','rollbackAllowed','continuousExclusionVerified','nativeHostRepairCertified'].some(k=>result.plan[k]!==false))throw Error('Invalid staged repair review result.');
-   return Object.freeze({plan:result.plan,candidateDigest:result.candidateDigest});
+   if(recover&&(result.recoveryAllowed!==false||!['previous','between','candidate'].includes(result.position)))throw Error('Invalid interrupted repair inventory.');
+   return Object.freeze({plan:result.plan,candidateDigest:result.candidateDigest,...(recover?{position:result.position}:{})});
   },
   async reviewNativeRelease(project,version,role){return reviewRelease(project,version,role);},
   async prepareCompatibilityImages(previous,candidate,prepare){
