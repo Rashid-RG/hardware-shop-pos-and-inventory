@@ -335,6 +335,8 @@ let writerLeaseWatchdog: ReturnType<typeof setInterval> | null = null;
 let writerHeartbeatRetrying = false;
 let pendingMutationRequests=0;
 let backgroundMutationActive=false;
+// A completed operation must not disappear from an in-flight timeout check.
+let writerActivityEpoch=0n;
 
 const flagWriterLeaseLoss = (client:Client, error:unknown) => {
   if(singleWriterLease!==client)return;
@@ -360,6 +362,7 @@ const startWriterLeaseWatchdog=(client:Client)=>{
       };
       const owned=await confirmIdleWriterHeartbeat(probe,{
         eligible:()=>singleWriterLease===client&&databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested&&pendingMutationRequests===0&&!backgroundMutationActive&&!manualBackupRunning&&!startupGateHeld,
+        activityEpoch:()=>writerActivityEpoch,
         onRetry:()=>{writerHeartbeatRetrying=true;console.warn('Writer heartbeat delayed; verifying the same session. New requests temporarily paused.');}
       });
       if(!owned)flagWriterLeaseLoss(client,Error('Writer heartbeat ownership not verified.'));
@@ -2966,6 +2969,7 @@ app.use('/api', (req, res, next) => {
     return res.status(503).json({ error: 'Database recovery required. Writes are temporarily disabled.' });
   }
 
+  writerActivityEpoch++;
   pendingMutationRequests++;
   let counted=true;
   const settleMutation=()=>{if(counted){counted=false;pendingMutationRequests--;}};
@@ -3086,7 +3090,7 @@ app.post('/api/desktop-update/preflight-backup',requireAuth,requireRole(['Super 
  if(shutdownRequested||!desktopUpdateDownload||!databaseWriteHealthy||!installedBackupMode())return res.status(503).json({error:'Verified installed database required.'});
  if(manualBackupRunning)return res.status(409).json({error:'Another backup operation is running.'});
  if(req.body?.confirmation!=='CREATE PREFLIGHT BACKUP'||typeof req.body?.version!=='string')return res.status(400).json({error:'Explicit preflight backup approval required.'});
- manualBackupRunning=true;
+ writerActivityEpoch++;manualBackupRunning=true;
  const started=desktopUpdateDownload.prepareBackup(req.body.version,async({state,project,platform,version})=>{
   try{
    await assertWriterBeforeCommit();
@@ -3965,7 +3969,7 @@ app.post('/api/backup/local-run', requireRole(['Super Admin']), async (_req, res
   res.set('Cache-Control', 'no-store');
   if (!manualBackupAvailable()) return res.status(403).json({ error: 'Local backup button is not enabled on this database host.' });
   if (manualBackupRunning) return res.status(409).json({ error: 'A manual backup is already running.' });
-  manualBackupRunning=true;
+  writerActivityEpoch++;manualBackupRunning=true;
   try{res.json(await createVerifiedLocalBackup());}
   catch{res.status(500).json({error:'Backup or verification failed. Check Docker and the database host configuration.'});}
   finally{manualBackupRunning=false;}
@@ -4023,7 +4027,7 @@ app.post('/api/backup/local-verify', requireRole(['Super Admin']), async (req, r
   res.set('Cache-Control', 'no-store');
   if (!manualBackupAvailable()) return res.status(403).json({ error: 'Local backup tools are disabled.' });
   if (manualBackupRunning) return res.status(409).json({ error: 'Wait until the current backup operation finishes.' });
-  manualBackupRunning = true;
+  writerActivityEpoch++;manualBackupRunning=true;
   try {
     await verifyManagedBackup(String(req.body?.archive || ''));
     res.json({ success: true, verifiedAt: new Date().toISOString() });
@@ -4036,7 +4040,7 @@ app.get('/api/backup/local-download', requireRole(['Super Admin']), async (req, 
   if (manualBackupRunning) return res.status(409).json({ error: 'Wait until the current backup operation finishes.' });
   const name = String(req.query.archive || '');
   const member = String(req.query.member || '');
-  manualBackupRunning = true;
+  writerActivityEpoch++;manualBackupRunning=true;
   try {
     const members = await backupCompanions(name);
     if (!members.includes(member)) return res.status(400).json({ error: 'Invalid backup member.' });
@@ -4059,7 +4063,7 @@ async function dailyInstalledLocalBackup(){
  if(!mode||mode==='legacy'||manualBackupRunning||shutdownRequested||!databaseWriteHealthy)return;
  const day=reportDay(new Date());
  if(lastDailyLocalDay===day||Date.now()-lastDailyLocalAttempt<20*60*1000)return;
- lastDailyLocalAttempt=Date.now();manualBackupRunning=true;
+ lastDailyLocalAttempt=Date.now();writerActivityEpoch++;manualBackupRunning=true;
  try{
   const entries=await fs.promises.readdir(backupRoot);
   for(const name of entries.filter(n=>managedBackupName.test(n)).sort().reverse()){
@@ -4124,7 +4128,7 @@ async function dailyInstalledCloudBackup(){
  const pending=status?.phase==='upload-failed'||status?.phase==='local-failed';
  if(!pending&&(clock<'20:00'||(status?.phase==='verified'&&Number.isFinite(Date.parse(status.verifiedAt))&&reportDay(new Date(status.verifiedAt))===day)))return;
  if(status&&!pending&&status.phase!=='verified')return;
- lastCloudAttempt=Date.now();manualBackupRunning=true;
+ lastCloudAttempt=Date.now();writerActivityEpoch++;manualBackupRunning=true;
  try{await installedCloudRun();}catch(e){console.error('Installed cloud backup failed; retained archive or recovery evidence available.',e);}
  finally{manualBackupRunning=false;}
 }
@@ -4141,7 +4145,7 @@ app.post('/api/backup/cloud-reconnect',requireRole(['Super Admin']),async(req,re
  res.set('Cache-Control','no-store');
  if(!cloudWizardAvailable(req)||req.body?.confirmation!=='RECONNECT SAME ACCOUNT')return res.status(403).json({error:'Confirm reconnection on the installed Windows database computer.'});
  if(manualBackupRunning)return res.status(409).json({error:'Another backup operation is running.'});
- manualBackupRunning=true;
+ writerActivityEpoch++;manualBackupRunning=true;
  try{
   await reconnectManagedDrive({project:process.cwd(),backupRoot,stillAllowed:()=>cloudWizardAvailable(req)});
   return res.json({success:true});
@@ -4160,7 +4164,7 @@ app.post('/api/backup/cloud-setup',requireRole(['Super Admin']),async(req,res)=>
  if(manualBackupRunning)return res.status(409).json({error:'Another backup operation is running.'});
  const recoveryOnly=req.body?.confirmation==='RECOVER ORIGINAL BACKUPS';
  if((!recoveryOnly&&req.body?.confirmation!=='SAVED RECOVERY KEYS')||typeof req.body?.password!=='string'||typeof req.body?.salt!=='string'||! /^[a-f0-9]{64}$/.test(req.body.password)||! /^[a-f0-9]{64}$/.test(req.body.salt)||req.body.password===req.body.salt)return res.status(400).json({error:'Save both generated recovery keys before connecting.'});
- manualBackupRunning=true;
+ writerActivityEpoch++;manualBackupRunning=true;
  try{
   if(await readInstalledCloudSchedule())return res.status(409).json({error:'Existing schedule requires review before a fresh connection.'});
   await configureFreshDrive({project:process.cwd(),backupRoot,password:req.body.password,salt:req.body.salt,recoveryOnly,stillAllowed:()=>cloudWizardAvailable(req)});
@@ -4175,7 +4179,7 @@ app.get('/api/backup/cloud-recovery-sets',requireRole(['Super Admin']),async(req
  res.set('Cache-Control','no-store');
  if(!localCloudRecoveryAllowed(req))return res.status(403).json({error:'Open recovery on the installed database computer.'});
  if(manualBackupRunning)return res.status(409).json({error:'Another backup operation is running.'});
- manualBackupRunning=true;
+ writerActivityEpoch++;manualBackupRunning=true;
  try{return res.json({sets:await listEncryptedRecoverySets(process.cwd(),backupRoot)});}
  catch{return res.status(409).json({error:'Unable to list encrypted backups. Check the connection or retained backup lock.'});}
  finally{manualBackupRunning=false;}
@@ -4185,7 +4189,7 @@ app.post('/api/backup/cloud-recovery-download',requireRole(['Super Admin']),asyn
  if(!localCloudRecoveryAllowed(req))return res.status(403).json({error:'Open recovery on the installed database computer.'});
  if(req.body?.confirmation!=='DOWNLOAD VERIFIED COPY'||typeof req.body?.stem!=='string')return res.status(400).json({error:'Select and confirm a backup set.'});
  if(manualBackupRunning)return res.status(409).json({error:'Another backup operation is running.'});
- manualBackupRunning=true;
+ writerActivityEpoch++;manualBackupRunning=true;
  try{return res.json({success:true,...await downloadEncryptedRecoverySet({project:process.cwd(),backupRoot,stem:req.body.stem,stillAllowed:()=>localCloudRecoveryAllowed(req)})});}
  catch{return res.status(409).json({error:'Cloud recovery copy was not confirmed. Check Drive access, available storage and backup integrity. Existing data and backups were not replaced.'});}
  finally{manualBackupRunning=false;}
@@ -4204,7 +4208,7 @@ app.post('/api/backup/cloud-run', requireRole(['Super Admin']), async (_req, res
   res.set('Cache-Control', 'no-store');
   if (!manualBackupAvailable()) return res.status(403).json({ error: 'Backup tools are disabled.' });
   if (manualBackupRunning) return res.status(409).json({ error: 'Another backup operation is running.' });
-  manualBackupRunning = true;
+  writerActivityEpoch++;manualBackupRunning=true;
   try {
     await assertCloudUploadAllowed();
     if(installedBackupMode())await installedCloudRun();
@@ -4225,7 +4229,7 @@ app.post('/api/backup/cloud-schedule', requireRole(['Super Admin']), async (req,
   }
   if (req.body?.confirmation !== 'ENABLE DAILY BACKUP') return res.status(400).json({ error: 'Confirmation required.' });
   if (manualBackupRunning) return res.status(409).json({ error: 'Another backup operation is running.' });
-  manualBackupRunning = true;
+  writerActivityEpoch++;manualBackupRunning=true;
   try {
     const types = await readCloudRemoteTypes();
     if (!/^ars-drive:\s+drive\s*$/m.test(types) || !/^ars-encrypted:\s+crypt\s*$/m.test(types)) throw new Error('Configure remotes');
@@ -4244,7 +4248,7 @@ app.get('/api/backup/local-package', requireRole(['Super Admin']), async (req, r
   res.set('Cache-Control', 'no-store');
   if (!manualBackupAvailable()) return res.status(403).json({ error: 'Backup tools are disabled.' });
   if (manualBackupRunning) return res.status(409).json({ error: 'Another backup operation is running.' });
-  manualBackupRunning = true;
+  writerActivityEpoch++;manualBackupRunning=true;
   let temporary: string | undefined;
   try {
     const name = String(req.query.archive || '');
@@ -4274,7 +4278,7 @@ app.post('/api/backup/recovery-test', requireRole(['Super Admin']), async (req, 
   if (!manualBackupAvailable()) return res.status(403).json({ error: 'Local recovery tools are disabled.' });
   if (req.body?.confirmation !== 'RESTORE TEST') return res.status(400).json({ error: 'Type RESTORE TEST to confirm isolated recovery.' });
   if (manualBackupRunning) return res.status(409).json({ error: 'Another backup operation is running.' });
-  manualBackupRunning = true;
+  writerActivityEpoch++;manualBackupRunning=true;
   try {
     const cloud=req.body?.downloadedCopy;
     let name:string,archive:string;
@@ -9211,7 +9215,7 @@ async function startServer() {
   }
 
   let reportWork:Promise<void>|null=null;
-  const reportTick=()=>{if(nativeCoordinator||!recoveryBusinessAllowed()||shutdownRequested||!databaseWriteHealthy||writerHeartbeatRetrying||reportWork)return;backgroundMutationActive=true;reportWork=runOutstandingSchedules(pool).then(()=>dailyInstalledLocalBackup()).then(()=>dailyInstalledCloudBackup()).then(()=>runWhatsAppReminders(pool,()=>!shutdownRequested&&databaseWriteHealthy)).catch(e=>console.error('Outstanding schedule failed',e)).finally(()=>{reportWork=null;backgroundMutationActive=false;});};
+  const reportTick=()=>{if(nativeCoordinator||!recoveryBusinessAllowed()||shutdownRequested||!databaseWriteHealthy||writerHeartbeatRetrying||reportWork)return;writerActivityEpoch++;backgroundMutationActive=true;reportWork=runOutstandingSchedules(pool).then(()=>dailyInstalledLocalBackup()).then(()=>dailyInstalledCloudBackup()).then(()=>runWhatsAppReminders(pool,()=>!shutdownRequested&&databaseWriteHealthy)).catch(e=>console.error('Outstanding schedule failed',e)).finally(()=>{reportWork=null;backgroundMutationActive=false;});};
   const outstandingReportTimer=setInterval(reportTick,60000);
   outstandingReportTimer.unref();
   reportTick();

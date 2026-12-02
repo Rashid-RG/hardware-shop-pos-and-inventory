@@ -28,8 +28,8 @@ export async function configSnapshot(root){
  if(!s.isFile()||s.size<1||s.size>65536||!same(await realpath(p),p))throw Error('Invalid retained database configuration.');
  const f=await open(p,'r');
  try{
-  const raw=await f.readFile(),after=await f.stat();
-  if(raw.length!==s.size||['dev','ino','size','mtimeMs','ctimeMs'].some(k=>s[k]!==after[k]))throw Error('Configuration changed.');
+  const raw=await f.readFile(),after=await f.stat(),last=await lstat(p);
+  if(raw.length!==s.size||!last.isFile()||!same(await realpath(p),p)||['dev','ino','size','mtimeMs','ctimeMs'].some(k=>s[k]!==after[k]||s[k]!==last[k]))throw Error('Configuration changed.');
   return {digest:hash(raw),options:localConnectionConfig(dotenv.parse(raw).DATABASE_URL)};
  }finally{await f.close();}
 }

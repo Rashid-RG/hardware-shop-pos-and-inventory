@@ -27,3 +27,13 @@ test('a probe started during active work cannot retry even after work settles',a
  await assert.rejects(confirmIdleWriterHeartbeat(async()=>{calls++;idle=true;throw timeout();},{eligible:()=>idle,onRetry:()=>retries++}));
  assert.equal(calls,1);assert.equal(retries,0);
 });
+
+test('a completed mutation during a delayed heartbeat forbids a retry',async()=>{
+ let epoch=0n,calls=0,retries=0;
+ await assert.rejects(confirmIdleWriterHeartbeat(async()=>{calls++;epoch++;throw timeout();},{eligible:()=>true,activityEpoch:()=>epoch,onRetry:()=>retries++}));
+ assert.equal(calls,1);assert.equal(retries,0);
+});
+test('activity during the retry itself cannot authorize a healthy result',async()=>{
+ let epoch=0n,calls=0;
+ assert.equal(await confirmIdleWriterHeartbeat(async()=>{if(++calls===1)throw timeout();epoch++;return true;},{eligible:()=>true,activityEpoch:()=>epoch,onRetry:()=>{}}),false);
+});

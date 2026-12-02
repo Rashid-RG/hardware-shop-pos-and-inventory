@@ -15,6 +15,7 @@ import {inspectRecoveryReconciliation} from './writer-loss-reconciliation-summar
 import {inspectReconciliationEvidence} from './writer-loss-reconciliation-evidence.mjs';
 import {withMaintenanceSession} from './database-maintenance-session.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
+import {assertRecoveryDatabaseIdle} from './recovery-activity-check.mjs';
 import {fingerprintPublicTables,assertFingerprintMatch} from './uninstall-table-fingerprints.mjs';
 import {restoreForFullComparison,compareRestoredTables} from './writer-loss-full-compare.mjs';
 import {verifyIncidentBackup} from './writer-loss-backup.mjs';
@@ -36,7 +37,8 @@ async function readConfig(root){
   const a=await f.stat(),buf=Buffer.alloc(s.size+1);
   if(a.dev!==s.dev||a.ino!==s.ino||a.size!==s.size)throw Error('Configuration changed.');
   const {bytesRead}=await f.read(buf,0,buf.length,0),z=await f.stat();
-  if(bytesRead!==s.size||z.size!==s.size||z.mtimeMs!==s.mtimeMs||z.ctimeMs!==s.ctimeMs)throw Error('Configuration changed.');
+  const last=await lstat(path);
+  if(bytesRead!==s.size||['dev','ino','size','mtimeMs','ctimeMs'].some(k=>z[k]!==s[k]||last[k]!==s[k])||!last.isFile()||!samePath(await realpath(path),path))throw Error('Configuration changed.');
   const raw=buf.subarray(0,bytesRead);
   return {digest:createHash('sha256').update(raw).digest('hex'),options:localConnectionConfig(dotenv.parse(raw).DATABASE_URL)};
  }finally{await f.close();}
@@ -150,6 +152,9 @@ export async function observeAuthenticatedHandoff(runtimeRoot,expected,operator,
     const supportContext={incident,evidence,backup,inventory,release,expected};
     const closureReview=supportClosing?await retainSupportClosureReview(root,supportContext,operator,reviewer,async()=>{await verify();await fence.assertActive();return true;}):review;
     const closureBinding=support&&!supportClosing?null:makeClosureBinding({incident,review:closureReview,evidence,backup,inventory,release,expected});
+    // Credential checks use a separate read-only connection. Observe settled
+    // activity again after those checks and release verification, not before.
+    await assertRecoveryDatabaseIdle(client);await fence.assertActive();
     const result={schema:1,closureBinding,release:{version:release.version,digest:release.digest,serverDigest:release.serverDigest,provenance:release.provenance},state:support?'protected-support-review-observed':'protected-review-observed',incidentDigest:incident.incidentDigest,reviewDigest:closureReview.reviewDigest,evidenceDigest:evidence.evidenceDigest,backup:backup.archive,backupInventory:inventory,tableCount:comparison.tableCount,tableSetDigest:createHash('sha256').update(JSON.stringify(Object.entries(tables).sort(([a],[b])=>a<b?-1:a>b?1:0))).digest('hex'),fullPublicTablesMatched:true,ownershipObservedBeforeAndAfter:true,otherSessionsObserved:0,preparedTransactionsObserved:0,sectionStatusesMatched:true,locksReleasedOnExit:true,recordedAt:new Date().toISOString(),...blocked};
     const folder=join(root,'writer-loss-evidence',incident.incidentDigest);
     if(!(await lstat(folder)).isDirectory()||!samePath(await realpath(folder),folder))throw Error('Invalid recovery evidence directory.');
@@ -181,16 +186,15 @@ export async function observeAuthenticatedHandoff(runtimeRoot,expected,operator,
        const fresh=await reviewNow();
        if(fresh.state!==(support?'support-review-matched':'credential-bound-review-matched')||fresh.reviewDigest!==review.reviewDigest||(await inspectReconciliationEvidence(root)).evidenceDigest!==evidence.evidenceDigest)throw Error('Closure approval changed.');
       }
-      if(supportClosing&&phase==='before-removal'){
+      if(phase==='before-removal'){
        const fresh=await reviewNow();
-       if(fresh.state!=='support-review-matched'||fresh.reviewDigest!==review.reviewDigest||(await evidenceFile(join(root,'.ars-support-review.json'))).digest!==closureReview.reviewDigest)throw Error('Signed approval expired or changed before closure.');
+       if(fresh.state!==(support?'support-review-matched':'credential-bound-review-matched')||fresh.reviewDigest!==review.reviewDigest||(await inspectReconciliationEvidence(root)).evidenceDigest!==evidence.evidenceDigest)throw Error('Independent approval expired or changed before closure.');
+       if(supportClosing&&(await evidenceFile(join(root,'.ars-support-review.json'))).digest!==closureReview.reviewDigest)throw Error('Signed approval record changed.');
       }
       if(phase==='before-removal'||phase==='after-removal'){
        if(!matchingReleaseReview(release,await reviewRelease(),project,version))throw Error('Closure release changed.');
        assertFingerprintMatch(tables,await fingerprintPublicTables(client));
-       await client.query('SELECT pg_stat_clear_snapshot()');
-       const q=await client.query("SELECT (SELECT count(*)::int FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND backend_type='client backend') AS others,(SELECT count(*)::int FROM pg_prepared_xacts WHERE database=current_database()) AS prepared");
-       if(q.rows.length!==1||q.rows[0].others!==0||q.rows[0].prepared!==0)throw Error('Closure database activity changed.');
+       await assertRecoveryDatabaseIdle(client);
       }
       await scope.assertActive();return true;
      };

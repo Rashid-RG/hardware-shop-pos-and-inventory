@@ -6,6 +6,7 @@ import {createHash} from 'node:crypto';
 import {validClosureInventory} from './writer-loss-closure.mjs';
 import {assertMaintenanceOwner} from './database-handoff-gate.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
+import {assertRecoveryDatabaseIdle} from './recovery-activity-check.mjs';
 import {fingerprintPublicTables} from './uninstall-table-fingerprints.mjs';
 import {verifyInstalledRelease} from './verify-installed-release-readiness.mjs';
 import {writerLossClosureEnabled,writerLossClosureBlocker} from './writer-loss-closure-policy.mjs';
@@ -123,7 +124,7 @@ export async function verifyRecoveryColdStartDatabase(client,start,healthy){
   if(q.rows.length!==1||dbKeys.some(k=>q.rows[0][k]!==start.record.database[k]))throw Error('Cold-start database differs.');
   const tables=await fingerprintPublicTables(client),entries=Object.entries(tables).sort(([a],[b])=>a<b?-1:a>b?1:0);
   if(entries.length!==start.record.tableCount||hash(JSON.stringify(entries))!==start.record.tableSetDigest)throw Error('Reviewed database changed before cold startup.');
-  await fence.assertActive();start.begin();await fence.assertActive();
+  await fence.assertActive();await assertRecoveryDatabaseIdle(client);start.begin();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
  });
  await check();
 }
