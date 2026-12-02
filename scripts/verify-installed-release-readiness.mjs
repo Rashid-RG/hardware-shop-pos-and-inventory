@@ -55,7 +55,8 @@ export async function verifyInstalledRelease(version,pid,port=3000,{signal,timeo
  }
  // Old signed operational releases may omit the new flags. A positive
  // recovery-only indication is never accepted for opening a business window.
- if(businessOnly&&(result.businessTrafficAllowed===false||result.operationalReady===false||result.recoveryReadinessOnly===true||result.recoveryColdStartDigest!==undefined))throw Error('POS is ready for protected recovery only; billing is locked.');
+ const hasBusinessFlags=Object.hasOwn(result,'businessTrafficAllowed')||Object.hasOwn(result,'operationalReady');
+ if(businessOnly&&((hasBusinessFlags&&(result.businessTrafficAllowed!==true||result.operationalReady!==true))||result.recoveryReadinessOnly===true||result.recoveryColdStartDigest!==undefined))throw Error('POS is ready for protected recovery only; billing is locked.');
  if(combined.aborted)throw Error('Startup readiness cancelled or expired.');
  return result;
 }

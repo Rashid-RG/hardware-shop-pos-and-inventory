@@ -83,7 +83,7 @@ function Get-NativeReady($request) {
   $process=Get-Process -Id ([int]$record.pid) -ErrorAction Stop
   $listeners=@(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue)
   if ($process.ProcessName -ine 'node' -or $process.StartTime.ToUniversalTime().Ticks.ToString() -cne $record.startedUtc -or $listeners.Count -ne 1 -or $listeners[0].OwningProcess -ne $process.Id) {throw 'Managed process identity differs.'}
-  & node (Join-Path $PSScriptRoot 'verify-installed-release-readiness.mjs') $request.version $process.Id *> $null
+  & node (Join-Path $PSScriptRoot 'verify-installed-release-readiness.mjs') $request.version $process.Id 3000 --business *> $null
   if ($LASTEXITCODE -ne 0) {throw 'Selected POS readiness not verified.'}
   $process.Refresh()
   if ($process.HasExited -or (Get-FileHash -LiteralPath $instancePath -Algorithm SHA256).Hash -cne $hash -or (Get-FileHash -LiteralPath (Join-Path $request.project 'dist/server.cjs') -Algorithm SHA256).Hash -ine $request.serverDigest) {throw 'Selected instance changed during readiness verification.'}

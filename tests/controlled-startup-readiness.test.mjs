@@ -232,6 +232,10 @@ test('ordinary desktop readiness rejects an explicitly protected recovery listen
   await verifyInstalledRelease('1.2.3',4123,port,{businessOnly:true});
   response={...ready,recoveryColdStartDigest:'a'.repeat(64)};
   await assert.rejects(verifyInstalledRelease('1.2.3',4123,port,{businessOnly:true}),/billing is locked/);
+  for(const flags of [{businessTrafficAllowed:true},{operationalReady:true},{businessTrafficAllowed:'true',operationalReady:true}]) {
+   response={...ready,...flags};
+   await assert.rejects(verifyInstalledRelease('1.2.3',4123,port,{businessOnly:true}),/billing is locked/);
+  }
   response=ready;
   await verifyInstalledRelease('1.2.3',4123,port,{businessOnly:true}); // legacy signed rollback
  }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
