@@ -50,7 +50,7 @@ def financial_checks(container, docker=("docker",)):
     return {"ledgerCounts":counts,"missingTables":missing,"restoredTotals":{key:query(sql) for key,sql in checks.items()},
             "sourceReconciled":False,"note":"Restored totals only; no original snapshot comparison or certified accounting reconciliation."}
 
-def rehearse(source, incident_sha256=None, node=None):
+def rehearse(source, incident_sha256=None, node=None, include_fingerprints=False):
     if os.geteuid()==0:
         raise ValueError("Run as the desktop user.")
     if source.is_symlink() or not source.is_file() or not re.fullmatch(r"ars-[A-Za-z0-9_-]+-(with-uploads|database-only)\.dump",source.name):
@@ -91,6 +91,11 @@ def rehearse(source, incident_sha256=None, node=None):
             "-e","POSTGRES_USER=restore_admin","-e","POSTGRES_DB=ars_rehearsal",
             "-e","POSTGRES_PASSWORD="+secrets.token_hex(32),image,stdout=subprocess.DEVNULL)
         created=True
+        if incident_sha256 is not None:
+            config=json.loads(run(*docker,"inspect",name,"--format","{{json .}}",capture_output=True,text=True).stdout)
+            host=config["HostConfig"]
+            if config["Name"]!="/"+name or host["NetworkMode"]!="none" or host.get("PortBindings") or host.get("Privileged") or not host.get("Tmpfs",{}).get("/var/lib/postgresql/data") or any(m["Type"]!="tmpfs" for m in config.get("Mounts",[])):
+                raise ValueError("Isolated restore container configuration differs.")
         for _ in range(90):
             probe=subprocess.run([*docker,"exec",name,"pg_isready","-h","127.0.0.1","-U","restore_admin","-d","ars_rehearsal"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5)
             if probe.returncode==0: break
@@ -115,9 +120,11 @@ def rehearse(source, incident_sha256=None, node=None):
             counts[table]=int(result.stdout.strip())
         finance=financial_checks(name,docker)
         comparison = {"status": "legacy-no-manifest"}
+        actual = None
+        if include_fingerprints or "-v2-" in source.stem:
+            actual = fingerprints(psql_command([*docker, "exec", "-i", name], "restore_admin", "ars_rehearsal"))
         if "-v2-" in source.stem:
             manifest = json.loads(source.with_suffix(".manifest.json").read_text())
-            actual = fingerprints(psql_command([*docker, "exec", "-i", name], "restore_admin", "ars_rehearsal"))
             expected = manifest["tables"]
             mismatches = sorted(t for t in actual.keys() | expected.keys() if actual.get(t) != expected.get(t))
             if mismatches:
@@ -134,6 +141,8 @@ def rehearse(source, incident_sha256=None, node=None):
     reports.mkdir(mode=0o700,exist_ok=True)
     if reports.is_symlink(): raise ValueError("Unexpected report directory.")
     report={"backup":source.name,"sha256":digest,"testedAt":datetime.datetime.now(datetime.timezone.utc).isoformat(),"restoreTestPassed":True,"counts":counts,"sourceComparison":comparison,"financialChecks":finance,"liveRestoreApproved":False,"isolation":"separate-postgres-instance","liveVolumeMounted":False,"publishedPort":False,"uploadArchiveChecked":upload_checked}
+    if include_fingerprints:
+        report["tableFingerprints"]=actual
     with tempfile.NamedTemporaryFile(mode="w",prefix="rehearsal-",suffix=".json",dir=reports,delete=False) as stream:
         json.dump(report,stream,indent=2)
         print("Recovery rehearsal report:",stream.name)
@@ -147,9 +156,10 @@ if __name__=="__main__":
     parser.add_argument("--receipt-json",action="store_true")
     parser.add_argument("--incident-sha256")
     parser.add_argument("--node",type=Path)
+    parser.add_argument("--full-fingerprints",action="store_true")
     args=parser.parse_args()
     try:
-        result=rehearse(args.archive,args.incident_sha256,args.node)
+        result=rehearse(args.archive,args.incident_sha256,args.node,args.full_fingerprints)
         if args.receipt_json:
             print("ARS_RESTORE_REPORT="+json.dumps(result,separators=(",",":")))
     except (OSError,ValueError,RuntimeError,subprocess.SubprocessError,zipfile.BadZipFile) as error:

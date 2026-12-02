@@ -1,5 +1,5 @@
 // Windows Docker Desktop isolated restore. No live container, credentials, volume or port.
-import {execFile} from 'node:child_process';
+import {execFile,spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import {randomBytes,randomUUID,createHash} from 'node:crypto';
 import {join} from 'node:path';
@@ -12,7 +12,20 @@ export function isolatedContainerArgs(name,password){
  if(!/^ars-incident-test-[a-f0-9]{32}$/.test(name)||! /^[a-f0-9]{64}$/.test(password))throw Error('Invalid isolated instance identity.');
  return ['run','-d','--pull=never','--network','none','--name',name,'--label','com.rsnextward.ars-purpose=incident-restore-test','--tmpfs','/var/lib/postgresql/data:rw,mode=0700','-e','POSTGRES_USER=restore_admin','-e','POSTGRES_DB=ars_rehearsal','-e','POSTGRES_PASSWORD='+password,'postgres:16-alpine'];
 }
-export async function runWindowsIsolatedRestore(root,backup){
+// Stream rows from the isolated database, never retain or print raw records.
+async function fingerprintDockerTable(endpoint,id,table){
+ const quoted='"'+table.replaceAll('"','""')+'"';
+ const sql="BEGIN READ ONLY; SET LOCAL TIME ZONE 'UTC'; SET LOCAL DateStyle='ISO, YMD'; SET LOCAL extra_float_digits=3; SET LOCAL bytea_output='hex'; SELECT row_to_json(t)::text FROM public."+quoted+' t ORDER BY row_to_json(t)::text COLLATE "C"; ROLLBACK;';
+ return new Promise((resolve,reject)=>{
+  const child=spawn('docker.exe',['--host',endpoint,'exec',id,'psql','-XqAt','-U','restore_admin','-d','ars_rehearsal','-v','ON_ERROR_STOP=1','-c',sql],{windowsHide:true,stdio:['ignore','pipe','ignore']});
+  const hash=createHash('sha256');let rows=0,failed=false;
+  const timer=setTimeout(()=>{failed=true;child.kill();},300000);
+  child.stdout.on('data',chunk=>{hash.update(chunk);for(const byte of chunk)if(byte===10)rows++;});
+  child.on('error',()=>{clearTimeout(timer);reject(Error('Isolated fingerprint worker failed.'));});
+  child.on('close',code=>{clearTimeout(timer);if(failed||code!==0||!Number.isSafeInteger(rows))reject(Error('Isolated fingerprint query failed.'));else resolve({rows,sha256:hash.digest('hex')});});
+ });
+}
+export async function runWindowsIsolatedRestore(root,backup,{includeFingerprints=false}={}){
  if(process.platform!=='win32'||backup.state!=='archive-integrity-matched'||!/^ars-[A-Za-z0-9_-]+\.dump$/.test(backup.archive)||! /^[a-f0-9]{64}$/.test(backup.archiveSha256))throw Error('Verified Windows backup required.');
 
  const invokeDocker=async(args,timeout=900000)=>(await run('docker.exe',args,{timeout,maxBuffer:1048576,windowsHide:true})).stdout.trim();
@@ -62,7 +75,14 @@ export async function runWindowsIsolatedRestore(root,backup){
    if(!/^\d+$/.test(n)||!Number.isSafeInteger(Number(n)))throw Error('Invalid restored count.');
    counts[t]=Number(n);
   }
-  return {backup:backup.archive,sha256:backup.archiveSha256,testedAt:new Date().toISOString(),restoreTestPassed:true,liveRestoreApproved:false,isolation:'separate-postgres-instance',liveVolumeMounted:false,publishedPort:false,counts,uploadArchiveChecked};
+  let tableFingerprints;
+  if(includeFingerprints){
+   const names=JSON.parse(await docker(['exec',id,'psql','-XqAt','-U','restore_admin','-d','ars_rehearsal','-v','ON_ERROR_STOP=1','-c',"SELECT COALESCE(json_agg(tablename ORDER BY tablename COLLATE \"C\"),'[]'::json) FROM pg_tables WHERE schemaname='public'"]));
+   if(!Array.isArray(names)||!names.length||names.some(n=>typeof n!=='string'||!n)||new Set(names).size!==names.length)throw Error('Invalid restored table inventory.');
+   tableFingerprints=Object.create(null);
+   for(const table of names)tableFingerprints[table]=await fingerprintDockerTable(endpoint,id,table);
+  }
+  return {...(includeFingerprints?{tableFingerprints}:{}),backup:backup.archive,sha256:backup.archiveSha256,testedAt:new Date().toISOString(),restoreTestPassed:true,liveRestoreApproved:false,isolation:'separate-postgres-instance',liveVolumeMounted:false,publishedPort:false,counts,uploadArchiveChecked};
  }catch{throw Error('Isolated Windows restore failed; no recovery authorized.');}
  finally{if(/^[a-f0-9]{64}$/.test(id??''))await docker(['rm','-f','-v',id],120000);}
 }
