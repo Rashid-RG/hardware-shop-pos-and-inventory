@@ -22,7 +22,7 @@ import buildPackage from './package.json';
 import { installTransactionFence } from './backend/transactionFence';
 import { verifyTransactionFenceOwnership, runRecoverySchemaTransaction } from './backend/transactionFenceOwnership.mjs';
 import {normalizedHydrationQueries} from './scripts/normalized-hydration-queries.mjs';
-import {normalizeState,reconstructNormalizedState,type DBState} from './backend/normalizedState';
+import {normalizeState,reconstructNormalizedState,reconstructProtectedState,type DBState} from './backend/normalizedState';
 import {payrollAccountingOverview} from './backend/payrollAccountingOverview';
 import {reconcileSalaryPayable} from './backend/salaryPayableReconciliation';
 import {reconcileStatutoryControls} from './backend/statutoryControlReconciliation';
@@ -8741,10 +8741,10 @@ async function startServer() {
   };
   if(recoveryColdStart?.rehydrationOnly){
     await runRecoverySchemaTransaction(pool,()=>assertRecoveryInitializationProtected(false),async database=>{
-      const normalized=await loadStateFromNormalized(database);
-      if(!normalized)throw Error('Readiness-only startup requires existing normalized data.');
+      const reconstructed=await reconstructProtectedState(database,()=>assertRecoveryInitializationProtected(false));
+      recoveryColdStart!.verifyHydrationObservation(reconstructed.observation);
       await recoveryColdStart!.verifyPriorTransactions(database);
-      db=normalized;
+      db=reconstructed.state;
     });
   }else{
   await assertRecoveryInitializationProtected();

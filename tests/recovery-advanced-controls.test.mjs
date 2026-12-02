@@ -25,6 +25,7 @@ test('bundled recovery reconstruction uses the shared POS mapper without retaini
  };
  const observed=await m.rehearseReconstructedState(make(),async()=>{});
  assert.equal(observed.stateReconstructed,true);
+ assert.equal(observed.observationDigest.length,64);
  assert.equal(observed.queryCount,18);
  assert.equal(observed.applicationHydrated,false);
  assert.equal(observed.startupAllowed,false);

@@ -52,6 +52,9 @@ export function compareRecoveryCatalog(expected,actual){
 const quoteIdent=s=>'"'+s.replaceAll('"','""')+'"';
 export async function fingerprintRecoveryCatalog(client){
  // Stable deparser output on the same registered cluster and release.
+ const setting=await client.query("SELECT pg_catalog.current_setting('search_path') AS value");
+ if(setting.rows?.length!==1||typeof setting.rows[0].value!=='string')throw Error('Catalog search path unavailable.');
+ const previousSearchPath=setting.rows[0].value;
  await client.query("SET LOCAL search_path = pg_catalog");
  const queries=[
   ["relations","SELECT json_build_array(c.relname,c.relkind,c.relpersistence,c.relrowsecurity,c.relforcerowsecurity,c.relispartition,pg_get_expr(c.relpartbound,c.oid),CASE WHEN c.relkind='p' THEN pg_get_partkeydef(c.oid) END,CASE WHEN c.relkind IN ('v','m') THEN pg_get_viewdef(c.oid,false) END)::text AS value FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f')"],
@@ -81,6 +84,10 @@ export async function fingerprintRecoveryCatalog(client){
  }
  const result={schema:1,catalogDigest:catalogHash(catalog),sequenceDigest:catalogHash(sequences),catalogCount:catalog.reduce((n,[,v])=>n+v.length,0),sequenceCount:names.length};
  if(!validRecoveryCatalog(result))throw Error('Invalid recovery catalog fingerprint.');
+ // Restore on successful observation; failed scans abort the enclosing
+ // maintenance transaction rather than attempting to continue on it.
+ const restored=await client.query("SELECT pg_catalog.set_config('search_path',$1,true) AS value",[previousSearchPath]);
+ if(restored.rows?.length!==1||restored.rows[0].value!==previousSearchPath)throw Error('Catalog search path restoration failed.');
  return result;
 }
 

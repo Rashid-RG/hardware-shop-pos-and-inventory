@@ -441,7 +441,7 @@ export const reconstructNormalizedState = (results:QueryResult<any>[]): DBState 
 
 // Compare the exact loader's output to its input identities; no accounting
 // reconciliation or publication of reconstructed records is implied.
-export async function rehearseReconstructedState(client:{query:(sql:string)=>Promise<QueryResult<any>>},assertProtected:()=>Promise<unknown>){
+export async function reconstructProtectedState(client:{query:(sql:string)=>Promise<QueryResult<any>>},assertProtected:()=>Promise<unknown>){
  if(typeof client?.query!=='function'||typeof assertProtected!=='function')throw Error('Protected state reconstruction required.');
  const rows:QueryResult<any>[]=[];
  for(const sql of normalizedHydrationQueries){
@@ -467,5 +467,9 @@ export async function rehearseReconstructedState(client:{query:(sql:string)=>Pro
  }
  validate(state);
  await assertProtected();
- return Object.freeze({state:'hydration-state-reconstruction-verified',queryCount:rows.length,stateReconstructed:true,observationDigest:createHash('sha256').update(JSON.stringify([normalizedHydrationQueries,rows.map(r=>r.rowCount)])).digest('hex'),applicationHydrated:false,startupAllowed:false,recoveryAllowed:false,automaticReplayAllowed:false});
+ const observation=Object.freeze({state:'hydration-state-reconstruction-verified',queryCount:rows.length,stateReconstructed:true,observationDigest:createHash('sha256').update(JSON.stringify([normalizedHydrationQueries,rows.map(r=>r.rowCount)])).digest('hex'),applicationHydrated:false,startupAllowed:false,recoveryAllowed:false,automaticReplayAllowed:false});
+ return {state,observation};
+}
+export async function rehearseReconstructedState(client:{query:(sql:string)=>Promise<QueryResult<any>>},assertProtected:()=>Promise<unknown>){
+ return (await reconstructProtectedState(client,assertProtected)).observation;
 }

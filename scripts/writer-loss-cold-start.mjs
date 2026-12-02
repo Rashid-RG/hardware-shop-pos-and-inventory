@@ -142,6 +142,7 @@ export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath
  let attemptDigest,stage=0,previousStageDigest,currentIntentDigest,verifiedSchemaReceiptDigest;
  const stageBinding=()=>({coldDigest:s.saved.digest,attemptDigest,pid,journal:journalVersion,receiptVersion:transactionReceiptVersion});
  return Object.freeze({record:Object.freeze(c),runtime:loc.runtime,rehydrationOnly:false,assertCurrent,
+  verifyHydrationObservation(_observation){throw Error('Readiness-only observation unavailable.');},
   async verifyPriorTransactions(_client){},
   begin(){
    assertCurrent();
@@ -474,7 +475,7 @@ function captureReadinessOnlyRestart(loc,s,digest,pid){
  const {captured,p,hydration}=readinessPreparation(loc,s,digest);
  if(pid===captured.pid)throw Error('New process identity required.');
  const attempt=path.join(s.folder,'interrupted-readiness-attempt.json'),initialized=path.join(s.folder,'interrupted-readiness-initialized.json');
- let attemptDigest,initializedDigest,verified=false;
+ let attemptDigest,initializedDigest,verified=false,hydrationVerified=false;
  const assertCurrent=()=>{
   const current=readinessPreparation(loc,snapshot(loc),digest);
   if(current.captured.attemptDigest!==captured.attemptDigest||attemptDigest&&read(attempt).digest!==attemptDigest||initializedDigest&&read(initialized).digest!==initializedDigest)throw Error('Readiness-only attempt changed.');
@@ -495,10 +496,15 @@ function captureReadinessOnlyRestart(loc,s,digest,pid){
    retain(attempt,raw);attemptDigest=hash(raw);assertCurrent();
   },
   recordStage:unavailable,recordStageIntent:unavailable,recordSchemaTransaction:unavailable,
+  verifyHydrationObservation(observation){
+   assertCurrent();
+   if(!attemptDigest||!matchesPreparedHydrationObservation(observation,hydration.observationDigest))throw Error('Reconstructed state differs from approved rehearsal.');
+   hydrationVerified=true;
+  },
   async verifySchemaTransactions(client){if(!attemptDigest)throw Error('Readiness attempt unavailable.');await verifyPriorTransactions(client);verified=true;},
   recordInitialized(actualPid){
    assertCurrent();
-   if(actualPid!==pid||!attemptDigest||!verified)throw Error('Readiness-only verification incomplete.');
+   if(actualPid!==pid||!attemptDigest||!verified||!hydrationVerified)throw Error('Readiness-only verification incomplete.');
    const raw=bytes({schema:1,kind:'writer-loss-interrupted-readiness-initialized',preparationDigest:digest,readinessAttemptDigest:attemptDigest,originalAttemptDigest:captured.attemptDigest,schemaReceiptDigest:p.schemaReceiptDigest,hydrationObservationDigest:hydration.observationDigest,processId:pid,releaseDigest:s.c.releaseDigest,version:s.c.version,businessTrafficAllowed:false,schemaReplayAllowed:false,recordedAt:new Date().toISOString()});
    retain(initialized,raw);initializedDigest=hash(raw);assertCurrent();
   },
@@ -552,4 +558,8 @@ export async function observeInterruptedReadiness(loc,native,confirmation,observ
  if(!read(target).raw.equals(raw))throw Error('Conflicting readiness observation.');
  if(JSON.stringify(await fresh())!==JSON.stringify(second)||!read(target).raw.equals(raw))throw Error('Readiness observation changed.');
  return {...record,state:'interrupted-readiness-observed',receiptRetained:true,receiptDigest:hash(raw)};
+}
+
+export function matchesPreparedHydrationObservation(observation,expectedDigest){
+ return hex(expectedDigest)&&observation?.state==='hydration-state-reconstruction-verified'&&observation.queryCount===18&&observation.stateReconstructed===true&&observation.observationDigest===expectedDigest&&['applicationHydrated','startupAllowed','recoveryAllowed','automaticReplayAllowed'].every(k=>observation[k]===false);
 }

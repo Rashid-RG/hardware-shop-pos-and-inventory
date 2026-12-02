@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {fingerprintRecoveryCatalog,compareRecoveryCatalog} from '../scripts/uninstall-table-fingerprints.mjs';
 const mock=({value='9007199254740993',called=true,reverse=false,invalid=false}={})=>{
  const sql=[];
- return {sql,query:async q=>{
+ return {sql,query:async (q,args)=>{
   sql.push(q);
+  if(q.includes('current_setting'))return {rows:[{value:'"$user", public'}]};
+  if(q.includes('set_config')){assert.deepEqual(args,['"$user", public']);return {rows:[{value:args[0]}]};}
   if(q.startsWith('SET LOCAL'))return {rows:[]};
   if(q.startsWith('SELECT last_value'))return {rows:[{value:invalid?42:value,is_called:called}]};
   if(q.includes("c.relkind='S'"))return {rows:[{name:'serial"name'}]};
@@ -21,5 +23,7 @@ test('selected catalog observations are deterministic and preserve exact bigint 
  assert.throws(()=>compareRecoveryCatalog({},a),/Invalid retained/);
  assert.ok(c.sql.includes('SELECT last_value::text AS value,is_called FROM public."serial""name"'));
  assert.ok(c.sql.every(q=>/^(SELECT|SET LOCAL)/.test(q)));
+ assert.match(c.sql[0],/current_setting/);
+ assert.match(c.sql.at(-1),/set_config/);
  await assert.rejects(fingerprintRecoveryCatalog(mock({invalid:true})),/Incomplete sequence state/);
 });

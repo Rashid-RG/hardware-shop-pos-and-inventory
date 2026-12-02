@@ -10,7 +10,9 @@ test('readiness-only restart cannot be enabled by a launch parameter',()=>{
 test('readiness-only path never runs schema stages or releases billing',()=>{
  const s=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
  const b=s.slice(s.indexOf('  if(recoveryColdStart?.rehydrationOnly){'),s.indexOf('  await runRecoverySchemaStage(database=>initPostgres(database));'));
- assert.match(b,/loadStateFromNormalized\(database\)/);
+ assert.match(b,/reconstructProtectedState\(database,/);
+ assert.match(b,/verifyHydrationObservation\(reconstructed.observation\)/);
+ assert.match(b,/db=reconstructed.state/);
  assert.match(b,/verifyPriorTransactions\(database\)/);
  assert.doesNotMatch(b,/await loadDb\(|recordStageIntent|recordSchemaTransaction/);
  const c=readFileSync(new URL('../scripts/writer-loss-cold-start.mjs',import.meta.url),'utf8');
@@ -38,4 +40,13 @@ test('native readiness observation does not release the recovery hold',()=>{
  assert.match(b,/interrupted-readiness-observation.json/);
  assert.match(b,/businessTrafficAllowed:false/);
  assert.doesNotMatch(b,/unlinkSync|renameSync|restartIncidentAndVerify/);
+});
+
+test('live readiness reconstruction must match the signed rehearsal and remain blocked',async()=>{
+ const {matchesPreparedHydrationObservation}=await import('../scripts/writer-loss-cold-start.mjs');
+ const digest='a'.repeat(64),observation={state:'hydration-state-reconstruction-verified',queryCount:18,stateReconstructed:true,observationDigest:digest,applicationHydrated:false,startupAllowed:false,recoveryAllowed:false,automaticReplayAllowed:false};
+ assert.equal(matchesPreparedHydrationObservation(observation,digest),true);
+ for(const patch of [{queryCount:17},{stateReconstructed:false},{observationDigest:'b'.repeat(64)},{applicationHydrated:true},{startupAllowed:true},{automaticReplayAllowed:true}])assert.equal(matchesPreparedHydrationObservation({...observation,...patch},digest),false);
+ const s=readFileSync(new URL('../scripts/writer-loss-cold-start.mjs',import.meta.url),'utf8');
+ assert.match(s,/!verified\|\|!hydrationVerified/);
 });
