@@ -17,10 +17,10 @@ test('distinct credentials and bounded reference required',()=>{
 });
 test('incorrect confirmation rejects before accessing runtime',async()=>{await assert.rejects(verifyAdminReview('/missing',{},null,'START POS'));});
 
-test('graphical live recovery actions are unavailable before acceptance and trust provisioning',async()=>{
+test('graphical live recovery actions are unavailable before acceptance even with provisioned trust',async()=>{
  const capabilities=recoveryReviewCapabilities();
  assert.equal(capabilities.dualAdminActivationAvailable,false);
  assert.equal(capabilities.supportActivationAvailable,false);
- assert.equal(capabilities.supportTrustConfigured,false);
+ assert.equal(capabilities.supportTrustConfigured,true);
  await assert.rejects(importSupportApproval('/missing',{},null,'CLOSE SIGNED SUPPORT INCIDENT'),/awaits native/);
 });
