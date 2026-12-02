@@ -8,7 +8,9 @@ import {resolveWindowsMaintenanceDatabase} from './windows-maintenance-database-
 import {runVerifiedInstalledWindowsBackup} from './windows-verified-installed-backup.mjs';
 import dotenv from 'dotenv';
 import {verifyBackup} from './verify-backup.mjs';
-import {readFinalBackupBinding} from './windows-final-backup-binding.mjs';
+import {isDeepStrictEqual} from 'node:util';
+import {inspectWindowsRepairRuntime} from './windows-repair-runtime-binding.mjs';
+import {readRegisteredFinalBackupBinding} from './windows-final-backup-binding.mjs';
 import {readFileSync,realpathSync,openSync,writeFileSync,fsyncSync,closeSync,lstatSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {fingerprintPublicTables,assertFingerprintMatch} from './uninstall-table-fingerprints.mjs';
@@ -37,15 +39,21 @@ async function main(){
   return {uninstallId:a.uninstallId,holdDigest:h.digest,shutdownDigest:p.digest};
  };
  const shutdown=uninstall?evidence():null;
+ if(!process.env.LOCALAPPDATA)throw Error('Local application state unavailable.');
+ const state=join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor');
+ const loc={platform:'win32',state,control:join(state,'desktop-control')};
+ const runtimeBinding=inspectWindowsRepairRuntime(loc,root);
  const finalBinding=()=>{
   if(!process.env.LOCALAPPDATA)throw Error('Local application state unavailable.');
   const state=join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor');
   const dest=join(state,'update-recovery');
   if(resolve(destination,'..').toLowerCase()!==dest.toLowerCase()||!/^\.pending-final-[a-f0-9]{32}$/.test(basename(destination)))throw Error('Invalid final backup destination.');
-  return readFinalBackupBinding(root,join(state,'desktop-control'),process.argv[7],process.argv[8]);
+  const result=readRegisteredFinalBackupBinding(root,loc,process.argv[7],process.argv[8]);
+  if(!isDeepStrictEqual(result.runtimeBinding,runtimeBinding))throw Error('Protected final backup runtime changed.');
+  return result;
  };
  const initial=bound?finalBinding():null;
- const config=resolveWindowsMaintenanceDatabase(dotenv.parse(initial?initial.configRaw:readFileSync(join(root,'.env.local'))));
+ const config=resolveWindowsMaintenanceDatabase(dotenv.parse(initial?initial.configRaw:readFileSync(join(runtimeBinding.runtime,'.env.local'))));
  const expected=bound?normalizeMaintenanceClusterIdentity({database:process.argv[4],system_identifier:process.argv[5],database_oid:process.argv[6]},config.database):null;
  const client=new pg.Client(config.connection);
  const interrupted=new AbortController();
@@ -57,6 +65,7 @@ async function main(){
    const assertActive=async()=>{
     if(signal.aborted)throw Error('Maintenance backup interrupted.');
     await fence.assertActive();
+    if(!isDeepStrictEqual(inspectWindowsRepairRuntime(loc,root),runtimeBinding))throw Error('Protected backup runtime changed.');
     if(bound)finalBinding();
     if(signal.aborted)throw Error('Maintenance backup interrupted.');
    };
@@ -77,7 +86,7 @@ async function main(){
     await assertActive();
     assertMaintenanceClusterMatch(expected,await readProtectedMaintenanceClusterIdentity(client,scope));
     const binding=finalBinding();
-    const receipt={schema:1,kind:'windows-protected-final-backup',maintenanceDigest:binding.maintenanceDigest,configDigest:binding.configDigest,database:expected.database,systemIdentifier:expected.systemIdentifier,databaseOid:expected.databaseOid,archive:basename(result.archive),archiveSha256:result.sha256,createdAt:new Date().toISOString(),backupSetVerified:true,locksObserved:true,activationAllowed:false,continuousExclusionVerified:false};
+    const receipt={schema:1,kind:'windows-protected-final-backup',maintenanceDigest:binding.maintenanceDigest,configDigest:binding.configDigest,database:expected.database,systemIdentifier:expected.systemIdentifier,databaseOid:expected.databaseOid,archive:basename(result.archive),archiveSha256:result.sha256,createdAt:new Date().toISOString(),backupSetVerified:true,locksObserved:true,activationAllowed:false,continuousExclusionVerified:false,...(runtimeBinding.mode==='permanent'?{runtimeBinding}: {})};
     await assertActive();
     const fd=openSync(join(destination,'protected-final-backup.json'),'wx',0o600);
     try{writeFileSync(fd,JSON.stringify(receipt)+'\n');fsyncSync(fd);}finally{closeSync(fd);}

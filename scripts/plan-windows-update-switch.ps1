@@ -2,6 +2,7 @@
 param([Parameter(Mandatory=$true)][string]$RecoveryId)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'windows-prepared-fingerprint.ps1')
+. (Join-Path $PSScriptRoot 'windows-runtime-paths.ps1')
 if ($RecoveryId -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-[a-f0-9]{32}$') { throw 'Invalid recovery identifier.' }
 $root=Split-Path -Parent $PSScriptRoot
 $state=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor'
@@ -42,11 +43,18 @@ try {
   $receiptPath=Join-Path $folder 'protected-final-backup.json'
   if ($m.protectedReceiptSha256 -cnotmatch '^[A-F0-9]{64}$' -or (Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash -cne $m.protectedReceiptSha256) {throw 'New protected final backup receipt required.'}
   $receipt=Read-Evidence $receiptPath
-  $config=Join-Path $root '.env.local'
+  if (Test-Path Env:ARS_RUNTIME_ROOT) {throw 'Unexpected runtime override.'}
+  $runtime=Get-ArsWindowsBackupRuntimeRoot $root -ProtectedMaintenance
+  $registration=Join-Path $state 'runtime-registration.json'
+  $registrationHash=if (Test-Path -LiteralPath $registration) {(Get-FileHash -LiteralPath $registration -Algorithm SHA256).Hash.ToLowerInvariant()} else {$null}
+  $config=Join-Path $runtime '.env.local'
   $configItem=Get-Item -LiteralPath $config -Force
   if ($configItem.PSIsContainer -or ($configItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'Invalid operational configuration.'}
   $configHash=(Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash
   if ($receipt.schema -ne 1 -or $receipt.kind -cne 'windows-protected-final-backup' -or $receipt.maintenanceDigest -cne $digest -or $receipt.configDigest -cne $configHash -or $receipt.database -cne $m.database -or $receipt.systemIdentifier -cne $m.systemIdentifier -or $receipt.databaseOid -cne $m.databaseOid -or $receipt.archive -cne $m.archive -or $receipt.archiveSha256 -ine $m.archiveSha256 -or $receipt.backupSetVerified -isnot [bool] -or -not $receipt.backupSetVerified -or $receipt.locksObserved -isnot [bool] -or -not $receipt.locksObserved -or $receipt.activationAllowed -isnot [bool] -or $receipt.activationAllowed -or $receipt.continuousExclusionVerified -isnot [bool] -or $receipt.continuousExclusionVerified) {throw 'Protected final backup receipt mismatch.'}
+  if ($registrationHash) {
+    if ($receipt.runtimeBinding.mode -cne 'permanent' -or $receipt.runtimeBinding.runtime -ine $runtime -or $receipt.runtimeBinding.registrationDigest -cne $registrationHash -or $receipt.runtimeBinding.installationIdentityDigest -cne (Get-FileHash -LiteralPath (Join-Path $state 'installation-identity.json') -Algorithm SHA256).Hash.ToLowerInvariant() -or ($m.runtimeBinding|ConvertTo-Json -Compress) -cne ($receipt.runtimeBinding|ConvertTo-Json -Compress)) {throw 'Protected permanent runtime receipt mismatch.'}
+  } elseif ($null -ne $receipt.runtimeBinding -or $null -ne $m.runtimeBinding -or $runtime -ine $root) {throw 'Unexpected legacy runtime binding.'}
   $prepared=Join-Path (Join-Path $state 'prepared-releases') $m.version
   if ((Assert-ArsPreparedFingerprint $prepared).digest -cne $m.preparedDigest) { throw 'Candidate build differs from recovery record.' }
   $r=Read-Evidence (Join-Path $folder 'rollback-compatibility-rehearsal.json')
@@ -56,6 +64,7 @@ try {
   }
   if ((Get-ArsPreparedFingerprint (Join-Path $root 'dist')).digest -cne $r.previousBuildDigest) { throw 'Previous executable differs from rehearsal.' }
   if ((Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash -cne $m.protectedReceiptSha256 -or (Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash -cne $configHash -or (Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash+':'+(Get-FileHash -LiteralPath $proof -Algorithm SHA256).Hash -cne $digest) {throw 'Protected backup binding changed during preflight.'}
+  if ((Get-ArsWindowsBackupRuntimeRoot $root -ProtectedMaintenance) -ine $runtime -or ($registrationHash -and (Get-FileHash -LiteralPath $registration -Algorithm SHA256).Hash.ToLowerInvariant() -cne $registrationHash) -or (-not $registrationHash -and (Test-Path -LiteralPath $registration))) {throw 'Runtime registration changed during preflight.'}
   $blockers=@('Continuous database writer exclusion not implemented or independently verified.','Native Windows runtime and physical acceptance not verified.','Stable runtime storage and atomic version switch not implemented.','Explicit activation approval required.')
   [ordered]@{schema=1;recoveryId=$RecoveryId;currentProject=$root;candidateProject=$prepared;candidateVersion=$m.version;archive=$archive;evidenceMatched=$true;activationAllowed=$false;rollbackAllowed=$false;blockers=$blockers} | ConvertTo-Json -Depth 4
 } finally {

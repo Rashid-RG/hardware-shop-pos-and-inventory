@@ -4,6 +4,7 @@ $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'windows-prepared-fingerprint.ps1')
 . (Join-Path $PSScriptRoot 'windows-docker-cluster-identity.ps1')
 . (Join-Path $PSScriptRoot 'windows-installed-lifecycle.ps1')
+. (Join-Path $PSScriptRoot 'windows-runtime-paths.ps1')
 if ($Version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$') { throw 'Invalid release version.' }
 $state=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor'
 $control=Join-Path $state 'desktop-control'
@@ -49,7 +50,11 @@ try {
   Assert-ArsAdapterPlainPath $prepared
   $maintenanceDigest=Assert-Maintenance
   $fingerprint=Assert-ArsPreparedFingerprint $prepared
-  $envPath=Join-Path $root '.env.local'
+  if (Test-Path Env:ARS_RUNTIME_ROOT) {throw 'Unexpected runtime override.'}
+  $runtime=Get-ArsWindowsBackupRuntimeRoot $root -ProtectedMaintenance
+  $registration=Join-Path $state 'runtime-registration.json'
+  $registrationHash=if (Test-Path -LiteralPath $registration) {(Get-FileHash -LiteralPath $registration -Algorithm SHA256).Hash.ToLowerInvariant()} else {$null}
+  $envPath=Join-Path $runtime '.env.local'
   Assert-ArsAdapterPlainPath $envPath
   $envHash=(Get-FileHash -LiteralPath $envPath -Algorithm SHA256).Hash
   if (-not $Confirmation) {$Confirmation=Read-Host 'Type FINAL BACKUP after confirming no other database clients are writing'}
@@ -78,15 +83,20 @@ try {
   $receipt=Get-Content -LiteralPath $receiptPath -Raw|ConvertFrom-Json
   $archiveHash=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
   if ($receipt.schema -ne 1 -or $receipt.kind -cne 'windows-protected-final-backup' -or $receipt.maintenanceDigest -cne $maintenanceDigest -or $receipt.configDigest -cne $envHash -or $receipt.database -cne $databaseBefore.database -or $receipt.systemIdentifier -cne $databaseBefore.systemIdentifier -or $receipt.databaseOid -cne $databaseBefore.databaseOid -or $receipt.archive -cne [IO.Path]::GetFileName($archive) -or $receipt.archiveSha256 -ine $archiveHash -or $receipt.backupSetVerified -isnot [bool] -or -not $receipt.backupSetVerified -or $receipt.locksObserved -isnot [bool] -or -not $receipt.locksObserved -or $receipt.activationAllowed -isnot [bool] -or $receipt.activationAllowed -or $receipt.continuousExclusionVerified -isnot [bool] -or $receipt.continuousExclusionVerified) {throw 'Protected final backup receipt mismatch.'}
+  if ($registrationHash) {
+    if ($receipt.runtimeBinding.mode -cne 'permanent' -or $receipt.runtimeBinding.runtime -ine $runtime -or $receipt.runtimeBinding.registrationDigest -cne $registrationHash -or $receipt.runtimeBinding.installationIdentityDigest -cne (Get-FileHash -LiteralPath (Join-Path $state 'installation-identity.json') -Algorithm SHA256).Hash.ToLowerInvariant()) {throw 'Protected permanent runtime receipt mismatch.'}
+  } elseif ($null -ne $receipt.runtimeBinding -or $runtime -ine $root) {throw 'Unexpected legacy runtime binding.'}
   $databaseAfter=Assert-NoObservedDatabaseClients
   Assert-ArsDockerClusterMatch $databaseBefore $databaseAfter
   if ($databaseBefore.containerId -cne $databaseAfter.containerId) {throw 'Database container changed during backup.'}
   if ((Assert-Maintenance) -cne $maintenanceDigest) { throw 'Maintenance evidence changed during backup.' }
   if ((Assert-ArsPreparedFingerprint $prepared).digest -cne $fingerprint.digest) { throw 'Prepared release changed during backup.' }
+  if ((Get-ArsWindowsBackupRuntimeRoot $root -ProtectedMaintenance) -ine $runtime -or ($registrationHash -and (Get-FileHash -LiteralPath $registration -Algorithm SHA256).Hash.ToLowerInvariant() -cne $registrationHash) -or (-not $registrationHash -and (Test-Path -LiteralPath $registration))) {throw 'Runtime registration changed during backup.'}
   if ((Get-FileHash -LiteralPath $envPath -Algorithm SHA256).Hash -cne $envHash) { throw 'Operational configuration changed during backup.' }
   if ((Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash -cne $receiptHash -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne $archiveHash) {throw 'Protected backup receipt or archive changed.'}
   $meta=[ordered]@{schema=1;protectedReceiptSha256=$receiptHash;version=$Version;previousProject=$root;preparedDigest=$fingerprint.digest;archive=[IO.Path]::GetFileName($archive);archiveSha256=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash;createdAt=[DateTime]::UtcNow.ToString('o');maintenanceDigest=$maintenanceDigest;database=$databaseBefore.database;systemIdentifier=$databaseBefore.systemIdentifier;databaseOid=$databaseBefore.databaseOid;managedShutdownVerified=$true;externalWritersExcluded=$false;applicationWriterLeaseDuringArchive=$true;publicTableLocksDuringArchive=$true;databaseActivityChecksPassed=$true;quiesced=$false;activationApproved=$false;restoreTestPassed=$false;note='Managed launcher shutdown verified. Application advisory lease and public table SHARE locks held during archive creation; not continuous writer exclusion across activation. Restore and compatibility evidence required.'}
-  $meta | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $pending 'recovery.json') -Encoding UTF8
+  if ($registrationHash) {$meta.runtimeBinding=$receipt.runtimeBinding}
+  $meta | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $pending 'recovery.json') -Encoding UTF8
   [IO.Directory]::Move($pending,$target)
   Write-Output ('ARS_FINAL_RECOVERY='+[IO.Path]::GetFileName($target))
   Write-Host "Retained maintenance backup: $target"
