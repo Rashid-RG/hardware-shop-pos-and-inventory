@@ -1,5 +1,8 @@
 // Read-only database fingerprint helper; caller owns the transaction and its lifetime.
 import {createHash} from 'node:crypto';
+import {constants} from 'node:fs';
+import {lstat,realpath,readdir,open} from 'node:fs/promises';
+import {join,isAbsolute} from 'node:path';
 export async function fingerprintPublicTables(client){
  await client.query("SET LOCAL TIME ZONE 'UTC'");
  await client.query("SET LOCAL DateStyle='ISO, YMD'");
@@ -79,4 +82,62 @@ export async function fingerprintRecoveryCatalog(client){
  const result={schema:1,catalogDigest:catalogHash(catalog),sequenceDigest:catalogHash(sequences),catalogCount:catalog.reduce((n,[,v])=>n+v.length,0),sequenceCount:names.length};
  if(!validRecoveryCatalog(result))throw Error('Invalid recovery catalog fingerprint.');
  return result;
+}
+
+// Live upload inventory for interrupted-start comparison. Never follows links,
+// writes files or publishes filenames. The caller holds native maintenance locks.
+const sameUploadPath=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
+const sameUploadStat=(a,b)=>['dev','ino','size','mtimeNs','ctimeNs','mode','nlink'].every(k=>a[k]===b[k]);
+const uploadStat=p=>lstat(p,{bigint:true});
+export function validRecoveryUploads(v){
+ return v?.schema===1&&catalogHex(v.digest)&&Number.isSafeInteger(v.fileCount)&&v.fileCount>=0&&Number.isSafeInteger(v.directoryCount)&&v.directoryCount>=1;
+}
+export function compareRecoveryUploads(expected,actual){
+ if(!validRecoveryUploads(actual))throw Error('Invalid observed upload evidence.');
+ if(expected===undefined)return 'baseline-unavailable';
+ if(!validRecoveryUploads(expected))throw Error('Invalid retained upload evidence.');
+ return expected.digest===actual.digest&&expected.fileCount===actual.fileCount&&expected.directoryCount===actual.directoryCount?'matched':'different';
+}
+export async function fingerprintRecoveryUploads(root,{signal,assertActive=async()=>{}}={}){
+ if(typeof root!=='string'||!isAbsolute(root)||typeof assertActive!=='function')throw Error('Absolute upload root required.');
+ const check=async()=>{if(signal?.aborted)throw Error('Upload observation interrupted.');await assertActive();if(signal?.aborted)throw Error('Upload observation interrupted.');};
+ const records=[],observed=[];
+ let fileCount=0,directoryCount=0;
+ async function walk(p,relative,depth){
+  await check();
+  if(depth>64||records.length>=100000)throw Error('Upload inventory limit exceeded.');
+  const before=await uploadStat(p);
+  if(!sameUploadPath(await realpath(p),p)||before.isSymbolicLink())throw Error('Unsafe upload path.');
+  if(before.isDirectory()){
+   directoryCount++;
+   const names=(await readdir(p)).sort();
+   records.push(['directory',relative]);
+   for(const name of names)await walk(join(p,name),relative?relative+'/'+name:name,depth+1);
+   if(JSON.stringify((await readdir(p)).sort())!==JSON.stringify(names))throw Error('Upload directory changed.');
+   observed.push({p,before,names});
+  }else if(before.isFile()&&before.nlink===1n){
+   const fd=await open(p,constants.O_RDONLY|(constants.O_NOFOLLOW??0));
+   try{
+    if(!sameUploadStat(before,await fd.stat({bigint:true})))throw Error('Upload file changed.');
+    const hash=createHash('sha256'),buffer=Buffer.allocUnsafe(256*1024);
+    let count=0n;
+    for(;;){
+     const {bytesRead}=await fd.read(buffer,0,buffer.length,null);
+     if(!bytesRead)break;
+     hash.update(buffer.subarray(0,bytesRead));count+=BigInt(bytesRead);
+     if(count>before.size||signal?.aborted)throw Error('Upload file changed or observation interrupted.');
+    }
+    if(count!==before.size||!sameUploadStat(before,await fd.stat({bigint:true})))throw Error('Upload file changed.');
+    records.push(['file',relative,count.toString(),hash.digest('hex')]);fileCount++;
+    observed.push({p,before});
+   }finally{await fd.close();}
+  }else throw Error('Unsupported upload entry.');
+  if(!sameUploadStat(before,await uploadStat(p))||!sameUploadPath(await realpath(p),p))throw Error('Upload entry changed.');
+ }
+ await walk(root,'',0);
+ for(const item of observed){
+  if(!sameUploadStat(item.before,await uploadStat(item.p))||!sameUploadPath(await realpath(item.p),item.p)||item.names&&JSON.stringify((await readdir(item.p)).sort())!==JSON.stringify(item.names))throw Error('Upload inventory changed.');
+ }
+ await check();
+ return {schema:1,digest:catalogHash(records),fileCount,directoryCount};
 }

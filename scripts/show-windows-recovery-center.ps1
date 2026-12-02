@@ -344,6 +344,12 @@ $refresh.Add_Click({
        'baseline-unavailable' {$status.Text+=[Environment]::NewLine+'No retained schema and sequence baseline is available for this incident.'}
        default {throw 'Unexpected catalog comparison result.'}
       }
+      switch -CaseSensitive ($comparison.uploadsState) {
+       'matched' {$status.Text+=[Environment]::NewLine+'Live uploaded files match the pre-initialization inventory.'}
+       'different' {$status.Text+=[Environment]::NewLine+'Uploaded file inventory differs. Support review required.'}
+       'baseline-unavailable' {$status.Text+=[Environment]::NewLine+'No retained uploaded-file baseline is available for this incident.'}
+       default {throw 'Unexpected upload comparison result.'}
+      }
       $status.Text+=[Environment]::NewLine+'Full schema verification remains outstanding. Billing remains locked; no restart or restore was performed.'
      }
     }
