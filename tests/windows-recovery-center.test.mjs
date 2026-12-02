@@ -22,3 +22,11 @@ test('graphical backup test selects a managed archive and never authorizes live 
  assert.match(source,/writer-loss-backup-test\.mjs/);
  assert.match(source,/result\.recoveryAllowed -ne \$false/);
 });
+
+test('Windows recovery has a single diagnostics handler and a guarded review preparation action',()=>{
+ assert.equal((source.match(/\$refresh\.Add_Click\(/g)||[]).length,1);
+ assert.equal((source.match(/\$form\.ShowDialog\(/g)||[]).length,1);
+ assert.match(source,/noDatabaseActivityObserved -ne \$true/);
+ assert.match(source,/writer-loss-prepare-review\.mjs/);
+ assert.match(source,/PREPARE INCIDENT REVIEW/);
+});

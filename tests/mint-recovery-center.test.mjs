@@ -16,3 +16,10 @@ test('Mint offers isolated backup verification using a graphical file chooser',(
  assert.match(source,/TEST ISOLATED BACKUP/);
  assert.match(source,/report\.get\("recoveryAllowed"\) is not False/);
 });
+
+test('Mint review preparation requires settled session and actual operator findings',()=>{
+ assert.match(source,/noDatabaseActivityObserved.*is True/);
+ assert.match(source,/writer-loss-prepare-review\.mjs/);
+ assert.match(source,/PREPARE INCIDENT REVIEW/);
+ assert.match(source,/--entry/);
+});

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Read-only Mint recovery window; never clears evidence or starts POS."""
+import base64
 import json
 import os
 from pathlib import Path
@@ -37,6 +38,29 @@ def format_status(data):
 def notice(message):
     subprocess.run(["zenity","--info","--no-markup","--title="+TITLE,"--width=580","--text="+message],check=False)
 
+def prepare_review(project,runtime,saved):
+    chosen=subprocess.run(["zenity","--file-selection","--title="+TITLE,"--filename="+str(runtime/"backups")+"/","--file-filter=ARS backups | *.dump"],capture_output=True,text=True,check=False)
+    if chosen.returncode!=0:
+        return
+    archive=Path(chosen.stdout.rstrip("\n"))
+    if not archive.is_absolute() or archive.parent!=runtime/"backups" or archive.is_symlink():
+        raise ValueError("Select a managed backup.")
+    prompts={"previousSession":"How was the previous POS session confirmed settled?", "invoices":"Compare the last invoices against original records. Enter findings and reference.", "payments":"Compare payments and outstanding balances against original records. Enter findings and reference.", "inventory":"Compare stock changes against original records. Enter findings and reference.", "accounting":"Compare accounting entries against original records. Enter findings and reference."}
+    notes={}
+    for key,prompt in prompts.items():
+        answer=subprocess.run(["zenity","--entry","--title="+TITLE,"--text="+prompt+" Do not include passwords or sensitive customer details."],capture_output=True,text=True,check=False)
+        if answer.returncode!=0 or not answer.stdout.strip():
+            return
+        notes[key]=answer.stdout.strip()
+    if subprocess.run(["zenity","--question","--no-markup","--title="+TITLE,"--text=Retain these actual review findings? No startup or live restore will be authorized."],check=False).returncode!=0:
+        return
+    payload=base64.b64encode(json.dumps(notes,ensure_ascii=False).encode("utf-8")).decode("ascii")
+    result=subprocess.run([str(STATE/"node"),str(project/"scripts/writer-loss-prepare-review.mjs"),str(runtime),saved["database"],str(saved["systemIdentifier"]),str(saved["databaseOid"]),archive.name,payload,"PREPARE INCIDENT REVIEW"],cwd=project,capture_output=True,text=True,timeout=900)
+    report=json.loads(result.stdout)
+    if result.returncode!=0 or report.get("reviewRecorded") is not True or report.get("startupAllowed") is not False or report.get("recoveryAllowed") is not False:
+        raise ValueError("Review preparation failed.")
+    notice("Incident review evidence retained. Independent review and formal isolated restore receipt remain required. Normal startup is not authorized.")
+
 def main():
     if os.geteuid()==0:
         raise ValueError("Run as desktop user.")
@@ -70,6 +94,11 @@ def main():
         if progress.poll() is None: progress.terminate()
         progress.wait()
     notice(message)
+    diagnostic=json.loads(result.stdout)
+    if diagnostic.get("checks",{}).get("databaseIdentityMatched") is True and diagnostic.get("checks",{}).get("noDatabaseActivityObserved") is True:
+        if subprocess.run(["zenity","--question","--no-markup","--title="+TITLE,"--text=Prepare an incident review using actual business records? This will not authorize recovery or startup."],check=False).returncode==0:
+            prepare_review(project,runtime,saved)
+            return
     if subprocess.run(["zenity","--question","--no-markup","--title="+TITLE,"--text=Test an existing backup in a separate temporary database? No operational database restore will be performed."],check=False).returncode!=0:
         return
     chosen=subprocess.run(["zenity","--file-selection","--title="+TITLE,"--filename="+str(runtime/"backups")+"/","--file-filter=ARS backups | *.dump"],capture_output=True,text=True,check=False)
