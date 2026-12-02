@@ -28,3 +28,19 @@ test('closure execution is wired inside protected review and retains the restart
  assert.match(read('windows-installed-update-native.ps1'),/Archived process evidence differs/);
  assert.match(read('mint/installed-update-native.py'),/Archived process evidence differs/);
 });
+
+test('recovery uses incident-specific stopped proof, not ordinary service stop',()=>{
+ const mint=read('mint/installed-update-native.py');
+ assert.match(mint,/def assert_recovery_stopped/);
+ assert.match(mint,/elif args.action=="assert-stopped":\s+stopped\(\)/);
+ assert.match(mint,/def assert_recovery_stopped[\s\S]*?ExecMainStatus.*!="23"/);
+ assert.match(read('writer-loss-startup-coordinator.mjs'),/native\.assertRecoveryStopped\(authorization\)/);
+ assert.match(read('writer-loss-operational-preparation.mjs'),/native\.assertRecoveryStopped\(authorization\)/);
+});
+test('normal Windows launcher routes permanent incident evidence before release resolution',()=>{
+ const s=read('start-local.ps1');
+ assert.ok(s.indexOf('$recoveryEntries=@()')<s.indexOf("'resolve-installed-operational-release.mjs'"));
+ assert.match(s,/writer-loss-cold-launch-check\.mjs/);
+ assert.match(s,/if \(-not \$RecoveryAuthorizationDigest\) \{Open-ArsDesktopWindow\}/);
+ assert.match(read('mint/startup_guard.py'),/writer-loss-cold-launch-check\.mjs/);
+});

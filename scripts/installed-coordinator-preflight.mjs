@@ -38,7 +38,7 @@ export async function assertFreshCoordinatorPreflight(loc){
   if(r.schema!==1||!['windows-fresh-runtime-registration','windows-migrated-runtime-registration'].includes(r.kind)||r.activationAllowed!==false||typeof r.runtime!=='string'||!same(r.runtime,loc.runtime)||r.originalConfigurationRetained!==true)throw Error('Permanent Windows runtime registration mismatch.');
  }
  if((await readdir(loc.control)).some(n=>blockers.includes(n.toLowerCase())||/^(runtime-switch-pending-|journal-history-|handoff-stage-|handoff-closure)/i.test(n)))throw Error('Existing maintenance evidence requires recovery before new update.');
- for(const name of ['.ars-writer-loss.json','.ars-writer-drain.json','.ars-writer-drain-request.json','.ars-writer-recovery-pending.json','.ars-writer-restart-pending.json','.ars-writer-cold-start.json']){try{await lstat(join(loc.runtime,name));throw Error('Writer recovery or activation requires review.');}catch(e){if(e.code!=='ENOENT')throw e;}}
+ for(const name of ['.ars-writer-loss.json','.ars-writer-drain.json','.ars-writer-drain-request.json','.ars-writer-recovery-pending.json','.ars-writer-restart-pending.json','.ars-support-review.json','.ars-writer-cold-start.json']){try{await lstat(join(loc.runtime,name));throw Error('Writer recovery or activation requires review.');}catch(e){if(e.code!=='ENOENT')throw e;}}
  await assertNoPendingBackupOperation(loc);
  return true;
 }

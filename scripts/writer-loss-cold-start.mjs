@@ -64,6 +64,12 @@ function snapshot(loc){
  if(read(path.join(folder,'startup-preflight-'+c.attemptDigest+'.json')).digest!==p.record().preflightDigest)throw Error('Preflight receipt changed.');
  return {marker,saved,c,folder};
 }
+export function assertUnattemptedColdLaunch(loc,authorizationDigest){
+ policy();
+ const s=snapshot(loc);
+ if(!hex(authorizationDigest)||s.c.authorizationDigest!==authorizationDigest||['cold-start-attempt.json','cold-start-initialized.json','restart-result.json'].some(n=>exists(path.join(s.folder,n)))||read(path.join(s.c.project,'dist','server.cjs'),256*1024*1024).digest!==s.c.serverDigest)throw Error('Cold launch is not eligible.');
+ return true;
+}
 export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath,pid}){
  const marker=path.join(loc.runtime,coldName);
  if(!exists(marker))return null;

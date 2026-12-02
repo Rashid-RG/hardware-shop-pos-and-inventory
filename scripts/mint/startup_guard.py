@@ -2,6 +2,7 @@
 import sys
 import json
 import re
+import subprocess
 from pathlib import Path
 from interrupted_switch import recovery_plan
 
@@ -52,10 +53,27 @@ def startup_allowed(root):
         if entry.exists() or entry.is_symlink():
             return False
     for location in (root/"runtime",root/"project"):
-        for name in (".ars-writer-loss.json",".ars-writer-drain.json",".ars-writer-drain-request.json",".ars-writer-recovery-pending.json", ".ars-writer-restart-pending.json"):
+        for name in (".ars-writer-loss.json",".ars-writer-drain.json",".ars-writer-drain-request.json",".ars-writer-recovery-pending.json", ".ars-writer-restart-pending.json", ".ars-support-review.json"):
             entry=location/name
             if entry.exists() or entry.is_symlink():
                 return False
+    # A cold-start marker is never an unconditional startup grant. The
+    # installed release must validate the exact unattempted authorization
+    # and compiled policy. Already attempted or malformed evidence blocks.
+    cold=root/"runtime"/".ars-writer-cold-start.json"
+    if cold.exists() or cold.is_symlink():
+        try:
+            if cold.is_symlink() or not cold.is_file() or not 0<cold.stat().st_size<=65536:
+                return False
+            digest=json.loads(cold.read_text()).get("authorizationDigest")
+            if not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest):
+                return False
+            project=(root/"project").resolve(strict=True)
+            result=subprocess.run([str(root/"node"),str(project/"scripts/writer-loss-cold-launch-check.mjs"),digest],cwd=project,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=30,check=False)
+            if result.returncode!=0:
+                return False
+        except (OSError,ValueError,TypeError,AttributeError,subprocess.SubprocessError):
+            return False
     if not migration_mapping_valid(root):
         return False
     journal=root/"switch-journal.json"

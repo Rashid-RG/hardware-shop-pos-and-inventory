@@ -12,7 +12,7 @@ import {writerLossClosureEnabled,writerLossClosureBlocker} from './writer-loss-c
 const blocked={startupAllowed:false,recoveryAllowed:false,operationalReady:false};
 export async function runWriterRecoveryStartupPreflight({loc,native,authorization}={}){
  if(!writerLossClosureEnabled)throw Error(writerLossClosureBlocker);
- if(authorization?.state!=='restart-authorized'||await native.assertMutex()!==true||await native.assertNativeService()!==true||await native.assertStopped()!==true)throw Error('Native stopped recovery context required.');
+ if(authorization?.state!=='restart-authorized'||await native.assertMutex()!==true||await native.assertNativeService()!==true||await native.assertRecoveryStopped(authorization)!==true)throw Error('Native stopped recovery context required.');
  const pending=capturePendingWriterRestart(loc.runtime,authorization.incidentDigest,authorization.authorizationDigest),r=pending.record;
  if(r.previousPid!==authorization.previousPid||r.project!==authorization.release?.project||r.version!==authorization.release.version||r.serverDigest!==authorization.release.serverDigest||r.binding.releaseDigest!==authorization.release.digest)throw Error('Restart release mismatch.');
  assertUnusedRecoveryStartup(loc,authorization.incidentDigest,authorization.authorizationDigest);
@@ -42,7 +42,7 @@ export async function runWriterRecoveryStartupPreflight({loc,native,authorizatio
     if(!stopped||!processDefinitelyAbsent(child.binding.pid))throw Error('Protected child exit unconfirmed.');
     await scope.reclaimAfterStop();
     await scope.assertActive();
-    if(await verifyRelease()!==true||await native.assertStopped()!==true)throw Error('Stopped release changed.');
+    if(await verifyRelease()!==true||await native.assertRecoveryStopped(authorization)!==true)throw Error('Stopped release changed.');
     const receipt=await retainRecoveryStartupPreflight(loc,attempt,{...proof,processExited:true,writerReclaimed:true},scope);
     return {...receipt,state:'protected-startup-preflight-verified',...blocked};
    }finally{

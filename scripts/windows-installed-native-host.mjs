@@ -102,6 +102,10 @@ export function createWindowsNativeHost({loc,toolProject}={}){
    if(!idOk(intent?.id)||!hex(intent.previous)||!hex(intent.candidate)||previous?.digest!==intent.previous||!versionOk(previous.version)||!isAbsolute(previous.project)||typeof recover!=='boolean')throw Error('Bound Windows shutdown required.');
    return (await call('shutdown',{updateId:intent.id,previous:intent.previous,candidate:intent.candidate,project:previous.project,version:previous.version,recover},300000)).stopped===true;
   },
+  async assertRecoveryStopped(authorization){
+   if(!entered||authorization?.state!=='restart-authorized'||!hex(authorization.incidentDigest)||!hex(authorization.authorizationDigest))throw Error('Bound stopped recovery required.');
+   return (await call('assert-stopped')).stopped===true;
+  },
   async assertStopped(){return (await call('assert-stopped')).stopped===true;},
   async assertIncidentStopped(incident){
    if(!hex(incident?.incidentDigest)||!Number.isSafeInteger(incident.pid)||incident.pid<1)throw Error('Bound incident required.');

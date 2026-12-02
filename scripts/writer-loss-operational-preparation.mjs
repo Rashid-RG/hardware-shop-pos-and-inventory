@@ -51,7 +51,7 @@ export function matchesReviewedSnapshot(review,authorization,tables,inventory){
 }
 export async function prepareWriterOperationalActivation({loc,native,authorization,preflight}={}){
  if(!writerLossClosureEnabled)throw Error(writerLossClosureBlocker);
- if(authorization?.state!=='restart-authorized'||preflight?.state!=='protected-startup-preflight-verified'||!hex(preflight.attemptDigest)||!Number.isSafeInteger(preflight.pid)||preflight.pid<1||await native.assertMutex()!==true||await native.assertStopped()!==true||await native.assertNativeService()!==true)throw Error('Bound stopped preflight required.');
+ if(authorization?.state!=='restart-authorized'||preflight?.state!=='protected-startup-preflight-verified'||!hex(preflight.attemptDigest)||!Number.isSafeInteger(preflight.pid)||preflight.pid<1||await native.assertMutex()!==true||await native.assertRecoveryStopped(authorization)!==true||await native.assertNativeService()!==true)throw Error('Bound stopped preflight required.');
  const pending=capturePendingWriterRestart(loc.runtime,authorization.incidentDigest,authorization.authorizationDigest),r=pending.record,ref=r.protectedReview;
  if(!ref||!/^protected-review-[a-f0-9-]{36}\.json$/.test(ref.name??'')||!hex(ref.digest))throw Error('Retained protected review required.');
  const reviewPath=path.join(loc.runtime,'writer-loss-evidence',authorization.incidentDigest,ref.name),saved=read(reviewPath),review=saved.record;
@@ -69,7 +69,7 @@ export async function prepareWriterOperationalActivation({loc,native,authorizati
  return withMaintenanceSession(client,database.expected.database,async session=>{
   const verify=async()=>{
    await session.assertActive();
-   if(await native.assertMutex()!==true||await native.assertStopped()!==true||await database.assertConfiguration()!==true||!processDefinitelyAbsent(p.pid)||!matchingReleaseReview(release,await native.reviewNativeRelease(r.project,r.version,'previous'),r.project,r.version))throw Error('Activation context changed.');
+   if(await native.assertMutex()!==true||await native.assertRecoveryStopped(authorization)!==true||await database.assertConfiguration()!==true||!processDefinitelyAbsent(p.pid)||!matchingReleaseReview(release,await native.reviewNativeRelease(r.project,r.version,'previous'),r.project,r.version))throw Error('Activation context changed.');
    pending.assertCurrent();evidence.assertCurrent();
    if(read(reviewPath).digest!==saved.digest||read(receiptPath).digest!==receipt.digest||read(path.join(pending.folder,'startup-spawn-'+p.attemptDigest+'.json')).digest!==spawn.digest)throw Error('Activation evidence changed.');
    const q=await client.query("SELECT current_database() AS database,system_identifier::text AS \"systemIdentifier\",(SELECT oid::text FROM pg_database WHERE datname=current_database()) AS \"databaseOid\" FROM pg_control_system()");

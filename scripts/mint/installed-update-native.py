@@ -153,6 +153,41 @@ def assert_incident_stopped(sha,pid):
             raise ValueError("POS listener remains.")
     return {"stopped":True,"incidentDigest":sha,"pid":int(pid),"startupAllowed":False,"recoveryAllowed":False}
 
+def assert_recovery_stopped(sha,authorization_digest):
+    # Incident drain deliberately exits 23. Do not weaken the ordinary
+    # maintenance stopped() check, which requires an inactive/dead service.
+    if any(not re.fullmatch(r"[a-f0-9]{64}",v or "") for v in (sha,authorization_digest)):
+        raise ValueError("Bound recovery authorization required.")
+    assert_service()
+    root=STATE/"runtime"
+    folder=root/"writer-loss-closed"/sha
+    if folder.resolve(strict=True)!=folder:
+        raise ValueError("Invalid recovery archive.")
+    pending=read_record(root/".ars-writer-restart-pending.json")
+    auth_path=folder/"restart-authorization.json"
+    auth=read_record(auth_path)
+    decision_path=folder/"closure-decision.json"
+    decision=read_record(decision_path)
+    if pending.get("kind")!="writer-loss-restart-pending" or pending.get("incidentDigest")!=sha or pending.get("authorizationDigest")!=authorization_digest or pending.get("startupAllowed") is not False or pending.get("recoveryAllowed") is not False or hashlib.sha256(auth_path.read_bytes()).hexdigest()!=authorization_digest or auth.get("kind")!="writer-loss-restart-authorization" or auth.get("binding",{}).get("incidentDigest")!=sha or auth.get("instanceDigest") is not None or auth.get("operationalReady") is not False or auth.get("liveRestorePerformed") is not False or hashlib.sha256(decision_path.read_bytes()).hexdigest()!=auth.get("decisionDigest") or decision.get("binding")!=auth.get("binding"):
+        raise ValueError("Recovery authorization mismatch.")
+    marker=folder/".ars-writer-loss.json"
+    drain_path=folder/".ars-writer-drain.json"
+    incident=read_record(marker)
+    drain=read_record(drain_path)
+    pid=auth.get("previousPid")
+    if type(pid) is not int or pid<1 or hashlib.sha256(marker.read_bytes()).hexdigest()!=sha or decision.get("files",{}).get(".ars-writer-loss.json")!=sha or decision.get("files",{}).get(".ars-writer-drain.json")!=hashlib.sha256(drain_path.read_bytes()).hexdigest() or incident.get("pid")!=pid or drain.get("pid")!=pid or drain.get("incidentDigest")!=sha or drain.get("kind")!="incident-session-drained" or drain.get("poolDrained") is not True or drain.get("writerSessionClosed") is not True or drain.get("startupAllowed") is not False or drain.get("recoveryAllowed") is not False:
+        raise ValueError("Archived drain proof mismatch.")
+    fields="MainPID,ActiveState,SubState,ExecMainCode,ExecMainStatus,RestartPreventExitStatus,ControlPID"
+    raw=subprocess.check_output(["systemctl","--user","show",UNIT,"--property="+fields],text=True,timeout=15)
+    values=dict(line.split("=",1) for line in raw.splitlines() if "=" in line)
+    if values.get("MainPID")!="0" or values.get("ControlPID")!="0" or values.get("ActiveState") not in ("failed","inactive") or values.get("ExecMainCode")!="1" or values.get("ExecMainStatus")!="23" or values.get("RestartPreventExitStatus")!="23" or Path("/proc",str(pid)).exists():
+        raise ValueError("Protected service exit not confirmed.")
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        if probe.connect_ex(("127.0.0.1",3000))==0:
+            raise ValueError("POS listener remains.")
+    return {"stopped":True,"incidentDigest":sha,"authorizationDigest":authorization_digest}
+
 def restart_incident(args):
     assert_service()
     project=plain_project(args.project)
@@ -165,7 +200,7 @@ def restart_incident(args):
     cold=read_record(STATE/"runtime"/".ars-writer-cold-start.json")
     if cold.get("kind")!="writer-loss-cold-start" or cold.get("incidentDigest")!=args.incident_digest or cold.get("authorizationDigest")!=args.authorization_digest or cold.get("releaseDigest")!=args.release_digest or cold.get("businessTrafficAllowed") is not False:
         raise ValueError("Cold-start authorization mismatch.")
-    if not startup_allowed(STATE) or hashlib.sha256((project/"dist/server.cjs").read_bytes()).hexdigest()!=args.server_digest:
+    if (not args.observe_only and not startup_allowed(STATE)) or hashlib.sha256((project/"dist/server.cjs").read_bytes()).hexdigest()!=args.server_digest:
         raise ValueError("Authorized release startup blocked.")
     folder=receipt_path.parent
     initial=None
@@ -196,7 +231,7 @@ def restart_incident(args):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action",choices=("assert-mutex","assert-stopped","assert-incident-stopped","shutdown","restart","restart-incident","assert-service","database-identity","release-review"))
+    parser.add_argument("action",choices=("assert-mutex","assert-stopped","assert-incident-stopped","assert-recovery-stopped","shutdown","restart","restart-incident","assert-service","database-identity","release-review"))
     parser.add_argument("--incident-digest")
     parser.add_argument("--incident-pid")
     parser.add_argument("--authorization-digest")
@@ -231,6 +266,8 @@ def main():
         assert_service(); result={"verified":True}
     elif args.action=="assert-incident-stopped":
         result=assert_incident_stopped(args.incident_digest,args.incident_pid)
+    elif args.action=="assert-recovery-stopped":
+        result=assert_recovery_stopped(args.incident_digest,args.authorization_digest)
     elif args.action=="restart-incident":
         result=restart_incident(args)
     elif args.action=="assert-stopped":

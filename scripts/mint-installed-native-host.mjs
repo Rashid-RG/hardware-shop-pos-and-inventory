@@ -41,6 +41,11 @@ export function createMintNativeHost({loc,toolProject,fds}={}){
    if(!entered||!idOk(intent?.id)||!hex(intent.previous)||!hex(intent.candidate)||previous?.digest!==intent.previous)throw Error('Bound native shutdown required.');
    return (await run(['shutdown','--id',intent.id,'--previous',intent.previous,'--candidate',intent.candidate,'--project',previous.project,...(recover?['--recover']:[])])).stopped===true;
   },
+  async assertRecoveryStopped(authorization){
+   if(!entered||authorization?.state!=='restart-authorized'||!hex(authorization.incidentDigest)||!hex(authorization.authorizationDigest))throw Error('Bound stopped recovery required.');
+   const r=await run(['assert-recovery-stopped','--incident-digest',authorization.incidentDigest,'--authorization-digest',authorization.authorizationDigest],30000);
+   return r.stopped===true&&r.incidentDigest===authorization.incidentDigest&&r.authorizationDigest===authorization.authorizationDigest;
+  },
   async assertStopped(){return (await run(['assert-stopped'],30000)).stopped===true;},
   async assertIncidentStopped(incident){
    if(!entered||!hex(incident?.incidentDigest)||!Number.isSafeInteger(incident.pid)||incident.pid<1)throw Error('Bound incident required.');

@@ -48,7 +48,7 @@ export function assertOrdinaryStartupAllowed() {
 // Runtime-local incident evidence follows the business storage, not the release.
 // Existing or partial evidence is never overwritten.
 export function assertNoWriterLoss(runtimeRoot: string) {
-  assertNoMaintenanceEvidence(runtimeRoot, ['.ars-writer-loss.json', '.ars-writer-drain.json', '.ars-writer-drain-request.json', '.ars-writer-recovery-pending.json', '.ars-writer-restart-pending.json']);
+  assertNoMaintenanceEvidence(runtimeRoot, ['.ars-writer-loss.json', '.ars-writer-drain.json', '.ars-writer-drain-request.json', '.ars-writer-recovery-pending.json', '.ars-writer-restart-pending.json','.ars-support-review.json']);
 }
 export function recordWriterLoss(runtimeRoot: string, reason: 'writer-lease-lost'|'interrupted-write' = 'writer-lease-lost') {
   const target = path.join(runtimeRoot, '.ars-writer-loss.json');
