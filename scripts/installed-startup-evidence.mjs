@@ -47,7 +47,7 @@ export function observeInstalledStartupInventory(loc){
  plain(loc.state,true);plain(loc.control,true);plain(loc.runtime,true);
  for(const name of blocked)if(present(path.join(loc.control,name)))throw Error('Unrelated recovery evidence blocks protected startup.');
  if(fs.readdirSync(loc.control).some(n=>/^(runtime-switch-pending-|journal-history-|handoff-stage-|handoff-closure)/i.test(n)))throw Error('Unrelated recovery evidence blocks protected startup.');
- if(['.ars-writer-loss.json','.ars-writer-drain.json','.ars-writer-drain-request.json','.ars-writer-recovery-pending.json', '.ars-writer-restart-pending.json'].some(n=>present(path.join(loc.runtime,n))))throw Error('Writer reconciliation required.');
+ if(['.ars-writer-loss.json','.ars-writer-drain.json','.ars-writer-drain-request.json','.ars-writer-recovery-pending.json', '.ars-writer-restart-pending.json','.ars-writer-cold-start.json'].some(n=>present(path.join(loc.runtime,n))))throw Error('Writer reconciliation required.');
  // Existing platform shutdown markers must be present and retained; no
  // permission to skip a legacy recovery incident is implied.
  const names=loc.platform==='win32'?['maintenance.json','maintenance-shutdown.json']:['maintenance-hold.json'];

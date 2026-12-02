@@ -153,7 +153,9 @@ try {
         $receiptPath=Join-Path $folder 'restart-authorization.json'
         $receipt=Read-NativeRecord $receiptPath
         if ((Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $request.authorizationDigest -or $receipt.kind -cne 'writer-loss-restart-authorization' -or $receipt.binding.incidentDigest -cne $request.incidentDigest -or $receipt.binding.releaseDigest -cne $request.digest -or $receipt.project -ine $request.project -or $receipt.version -cne $request.version -or $receipt.serverDigest -cne $request.serverDigest -or $receipt.operationalReady -ne $false -or $receipt.liveRestorePerformed -ne $false) {throw 'Incident restart authorization mismatch.'}
-        foreach ($name in @('.ars-writer-loss.json','.ars-writer-drain.json','.ars-writer-drain-request.json','.ars-writer-recovery-pending.json')) {if (Test-Path -LiteralPath (Join-Path $runtime $name)) {throw 'Recovery still blocked.'}}
+        $cold=Read-NativeRecord (Join-Path $runtime '.ars-writer-cold-start.json')
+        if ($cold.kind -cne 'writer-loss-cold-start' -or $cold.incidentDigest -cne $request.incidentDigest -or $cold.authorizationDigest -cne $request.authorizationDigest -or $cold.releaseDigest -cne $request.digest -or $cold.businessTrafficAllowed -ne $false) {throw 'Cold-start authorization mismatch.'}
+        foreach ($name in @('.ars-writer-loss.json','.ars-writer-drain.json','.ars-writer-drain-request.json','.ars-writer-recovery-pending.json','.ars-writer-restart-pending.json')) {if (Test-Path -LiteralPath (Join-Path $runtime $name)) {throw 'Recovery still blocked.'}}
         $instancePath=Join-Path $folder 'previous-instance.json'
         $null=Read-NativeRecord $instancePath
         if ($receipt.instanceDigest -cnotmatch '^[a-f0-9]{64}$' -or (Get-FileHash -LiteralPath $instancePath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $receipt.instanceDigest) {throw 'Archived process evidence mismatch.'}

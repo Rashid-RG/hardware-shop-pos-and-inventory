@@ -1,0 +1,25 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {resolve} from 'node:path';
+import {matchesColdStart,authorizeRecoveryColdStart,completeRecoveryColdStart} from '../scripts/writer-loss-cold-start.mjs';
+const h=c=>c.repeat(64),project=resolve('fixture'),database={database:'hardware_pos_ars',systemIdentifier:'123',databaseOid:'456'};
+const release={project,version:'1.0.1',digest:h('a'),serverDigest:h('b')};
+const a={project,version:release.version,serverDigest:release.serverDigest,binding:{incidentDigest:h('c'),releaseDigest:release.digest,finalBackupDigest:h('d'),database}};
+const p={kind:'writer-loss-operational-activation-prepared',incidentDigest:h('c'),authorizationDigest:h('e'),pendingDigest:h('f'),reviewDigest:h('1'),attemptDigest:h('2'),tableSetDigest:h('3'),tableCount:2,release,database,childExited:true,writerReclaimed:true,operationalReady:false,startupAllowed:false,recoveryAllowed:false};
+const c={schema:1,kind:'writer-loss-cold-start',incidentDigest:p.incidentDigest,authorizationDigest:p.authorizationDigest,pendingDigest:p.pendingDigest,preparedDigest:h('4'),reviewDigest:p.reviewDigest,attemptDigest:p.attemptDigest,tableSetDigest:p.tableSetDigest,tableCount:p.tableCount,releaseDigest:release.digest,serverDigest:release.serverDigest,version:release.version,project,database,backupInventoryDigest:h('d'),configurationDigest:h('5'),databaseBindingDigest:h('6'),businessTrafficAllowed:false,operationalReady:false};
+test('cold startup binds exact release, reviewed data, and blocked traffic',()=>{
+ assert.equal(matchesColdStart(c,a,p),true);
+ for(const change of [{businessTrafficAllowed:true},{tableSetDigest:h('7')},{releaseDigest:h('7')},{pendingDigest:h('7')},{database:{...database,databaseOid:'999'}}])assert.equal(matchesColdStart({...c,...change},a,p),false);
+});
+test('live cold-start creation and completion remain disabled',async()=>{
+ await assert.rejects(authorizeRecoveryColdStart(),/awaits native/);
+ await assert.rejects(completeRecoveryColdStart(),/awaits native/);
+});
+test('startup and scheduled business traffic remain behind cold-start verification',()=>{
+ const s=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ assert.match(s,/await verifyRecoveryColdStartDatabase\(client,recoveryColdStart/);
+ assert.match(s,/recoveryColdStart\.recordInitialized\(process.pid\)/);
+ assert.match(s,/!nativeHandoffRequested\(\)&&recoveryBusinessAllowed\(\)/);
+ assert.match(s,/if\(nativeCoordinator\|\|!recoveryBusinessAllowed\(\)/);
+});

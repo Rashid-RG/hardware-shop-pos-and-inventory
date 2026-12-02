@@ -15,6 +15,7 @@ import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs'
 import {fingerprintPublicTables} from './uninstall-table-fingerprints.mjs';
 import {processDefinitelyAbsent} from './installed-process-recovery.mjs';
 import {verifyBackup} from './verify-backup.mjs';
+import {authorizeRecoveryColdStart} from './writer-loss-cold-start.mjs';
 import {writerLossClosureEnabled,writerLossClosureBlocker} from './writer-loss-closure-policy.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -89,7 +90,8 @@ export async function prepareWriterOperationalActivation({loc,native,authorizati
    await verify();await fence.assertActive();
    retain(path.join(pending.folder,'operational-activation-prepared.json'),record);
    await fence.assertActive();pending.assertCurrent();
-   return {...record,state:'operational-activation-prepared'};
+   const cold=await authorizeRecoveryColdStart(loc,pending,authorization,record,{signal:fence.signal,assertActive:async()=>{await fence.assertActive();return true;}},async()=>{await verify();await fence.assertActive();return true;});
+   return {...record,...cold,state:'operational-cold-start-authorized'};
   });
  });
 }

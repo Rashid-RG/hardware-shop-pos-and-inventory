@@ -85,6 +85,8 @@ import fs from 'fs';
 import { resolveRuntimePaths, assertExternalRuntimeConfiguration } from './backend/runtimePaths';
 import { assertOrdinaryStartupAllowed, assertNoWriterLoss, recordWriterLoss } from './backend/maintenanceStartupGuard';
 import {assertOperationalStartup} from './scripts/installed-operational-restart.mjs';
+import {installedStartupLocations} from './scripts/installed-startup-evidence.mjs';
+import {captureRecoveryColdStart,verifyRecoveryColdStartDatabase} from './scripts/writer-loss-cold-start.mjs';
 import { nativeHandoffRequested, receiveNativeStartupHandoff, assertNativeCoordinatorGate, assertNativeChildWriter, confirmNativeWriterTransfer, installedHandoffRequested, assertInstalledStartupStillBound, incidentHandoffRequested, assertIncidentStartupStillBound } from './backend/nativeStartupHandoff';
 import { execFile } from 'node:child_process';
 import { createHash, createHmac, randomInt, randomUUID, timingSafeEqual, randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
@@ -141,6 +143,13 @@ interface DBState {
 }
 
 const runtimePaths = resolveRuntimePaths(process.cwd(), process.env.ARS_RUNTIME_ROOT);
+let recoveryColdStart: ReturnType<typeof captureRecoveryColdStart> = null;
+let recoveryBusinessReleased=false;
+const recoveryBusinessAllowed=()=>{
+  if(!recoveryColdStart||recoveryBusinessReleased)return true;
+  try{if(recoveryColdStart.businessReleased(process.pid)){recoveryBusinessReleased=true;return true;}}catch{}
+  return false;
+};
 const runtimeConfig = dotenv.config({ path: runtimePaths.config });
 if (runtimePaths.external) {
   if(runtimeConfig.error) throw new Error('External runtime configuration could not be loaded.');
@@ -254,7 +263,7 @@ app.use((_req, res, next) => {
 });
 // Controlled test startup is a readiness-only candidate, never a billing server.
 app.use((req,res,next)=>{
-  if(!nativeHandoffRequested()||(req.method==='GET'&&req.path==='/api/ready'))return next();
+  if((!nativeHandoffRequested()&&recoveryBusinessAllowed())||(req.method==='GET'&&req.path==='/api/ready'))return next();
   res.setHeader('Cache-Control','no-store');
   return res.status(503).json({ok:false,status:'maintenance',error:'Protected startup verification in progress.'});
 });
@@ -404,7 +413,10 @@ const acquireSingleWriterLease = async () => {
     // Inspect durable local evidence while holding the startup transition gate.
     if(installedHandoffRequested())assertInstalledStartupStillBound();else assertOrdinaryStartupAllowed();
     if(incidentHandoffRequested())assertIncidentStartupStillBound();else assertNoWriterLoss(runtimePaths.root);
-    if(!nativeHandoffRequested())await assertOperationalStartup(client,{project:process.cwd(),runtime:runtimePaths.root,version:buildPackage.version,serverPath:process.argv[1]});
+    if(!nativeHandoffRequested()){
+      await assertOperationalStartup(client,{project:process.cwd(),runtime:runtimePaths.root,version:buildPackage.version,serverPath:process.argv[1]});
+      if(['win32','linux'].includes(process.platform))recoveryColdStart=captureRecoveryColdStart(installedStartupLocations(),{project:process.cwd(),runtime:runtimePaths.root,version:buildPackage.version,serverPath:process.argv[1],pid:process.pid});
+    }
     const result = await client.query<{ acquired: boolean }>(
       'SELECT pg_try_advisory_lock($1::integer, $2::integer) AS acquired',
       [SINGLE_WRITER_LOCK_CLASS, SINGLE_WRITER_LOCK_ID]
@@ -422,6 +434,7 @@ const acquireSingleWriterLease = async () => {
     // Protected CI startup independently verifies both child-owned leases
     // before releasing the exclusive fence for initialization transactions.
     await confirmNativeWriterTransfer(client,nativeCoordinator);
+    if(recoveryColdStart)await verifyRecoveryColdStartDatabase(client,recoveryColdStart,()=>!connectionLost&&singleWriterLease===client&&databaseWriteHealthy&&!interruptedWriteRequiresReview);
     const fenceRelease = await client.query<{ released: boolean }>(
       'SELECT pg_advisory_unlock($1::integer, $2::integer) AS released',
       [SINGLE_WRITER_LOCK_CLASS, DATABASE_TRANSACTION_FENCE_ID]
@@ -460,6 +473,7 @@ const finishStartupTransition = async () => {
   if(installedHandoffRequested())assertInstalledStartupStillBound();else assertOrdinaryStartupAllowed();
   if(incidentHandoffRequested())assertIncidentStartupStillBound();else assertNoWriterLoss(runtimePaths.root);
   await assertOperationalStartup(client,{project:process.cwd(),runtime:runtimePaths.root,version:buildPackage.version,serverPath:process.argv[1]});
+  if(recoveryColdStart)recoveryColdStart.recordInitialized(process.pid);
   const released=await client.query<{released:boolean}>('SELECT pg_advisory_unlock($1::integer,$2::integer) AS released',[SINGLE_WRITER_LOCK_CLASS,DATABASE_HANDOFF_GATE_ID]);
   if(released.rows[0]?.released!==true||singleWriterLease!==client||!databaseWriteHealthy||interruptedWriteRequiresReview)throw Error('Startup transition release not verified.');
   startupGateHeld=false;
@@ -9194,7 +9208,7 @@ async function startServer() {
   }
 
   let reportWork:Promise<void>|null=null;
-  const reportTick=()=>{if(nativeCoordinator||shutdownRequested||!databaseWriteHealthy||writerHeartbeatRetrying||reportWork)return;backgroundMutationActive=true;reportWork=runOutstandingSchedules(pool).then(()=>dailyInstalledLocalBackup()).then(()=>dailyInstalledCloudBackup()).then(()=>runWhatsAppReminders(pool,()=>!shutdownRequested&&databaseWriteHealthy)).catch(e=>console.error('Outstanding schedule failed',e)).finally(()=>{reportWork=null;backgroundMutationActive=false;});};
+  const reportTick=()=>{if(nativeCoordinator||!recoveryBusinessAllowed()||shutdownRequested||!databaseWriteHealthy||writerHeartbeatRetrying||reportWork)return;backgroundMutationActive=true;reportWork=runOutstandingSchedules(pool).then(()=>dailyInstalledLocalBackup()).then(()=>dailyInstalledCloudBackup()).then(()=>runWhatsAppReminders(pool,()=>!shutdownRequested&&databaseWriteHealthy)).catch(e=>console.error('Outstanding schedule failed',e)).finally(()=>{reportWork=null;backgroundMutationActive=false;});};
   const outstandingReportTimer=setInterval(reportTick,60000);
   outstandingReportTimer.unref();
   reportTick();

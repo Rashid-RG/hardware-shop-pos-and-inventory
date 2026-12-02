@@ -16,6 +16,7 @@ import {readSupportApprovalFile} from './writer-loss-support-review.mjs';
 import {writerLossClosureEnabled,writerLossClosureBlocker} from './writer-loss-closure-policy.mjs';
 import {runWriterRecoveryStartupPreflight} from './writer-loss-startup-coordinator.mjs';
 import {prepareWriterOperationalActivation} from './writer-loss-operational-preparation.mjs';
+import {completeRecoveryColdStart} from './writer-loss-cold-start.mjs';
 import {makeSupportRequest,supportBackupInventoryDigest} from './writer-loss-support-approval.mjs';
 import {inspectWriterLoss} from './writer-loss-inspection.mjs';
 import {verifyIncidentBackup} from './writer-loss-backup.mjs';
@@ -64,11 +65,15 @@ export async function verifyAdminReview(root,expected,input,confirmation){
  const observation=await observeAuthenticatedHandoff(root,expected,input.operator,input.reviewer,closing?'CLOSE VERIFIED WRITER INCIDENT':'OBSERVE PROTECTED RECOVERY',native);
  if(closing){
   if(observation.state!=='restart-authorized'||observation.startupHoldRetained!==false||observation.archiveIntegrityObserved!==true||observation.reviewDigest!==auth.reviewDigest||observation.evidenceDigest!==input.evidenceDigest||observation.startupAllowed!==false||observation.recoveryAllowed!==false)throw Error('Closure not verified.');
-  // Ordinary restart is prohibited until a separate operational handoff
-  // has been implemented and accepted. The pending marker stays in place.
+  // Cold-start authorization is retained under a fresh table fence. Only
+  // the verified backend can initialize; business requests remain blocked
+  // until the native readiness result is durably acknowledged.
   const preflight=await runWriterRecoveryStartupPreflight({loc,native,authorization:observation});
   const prepared=await prepareWriterOperationalActivation({loc,native,authorization:observation,preflight});
-  return {state:prepared.state,privatePreflightVerified:preflight.privatePreflightVerified,writerReclaimed:preflight.writerReclaimed,processExited:preflight.processExited,tableCount:prepared.tableCount,operationalReady:false,...blocked};
+  if(prepared.state!=='operational-cold-start-authorized'||await native.assertMutex()!==true)throw Error('Cold-start authorization unavailable.');
+  const ready=await native.restartIncidentAndVerify(observation);
+  const completed=await completeRecoveryColdStart(loc,observation,ready,()=>native.assertMutex());
+  return {state:'incident-restarted',privatePreflightVerified:true,writerReclaimed:true,processExited:true,tableCount:prepared.tableCount,processId:completed.processId,version:completed.version,operationalReady:true,liveRestorePerformed:false,restartResultRetained:true};
  }
  if(observation.state!=='protected-review-observed'||observation.fullPublicTablesMatched!==true||observation.observationRetained!==true||observation.nativeMutexObserved!==true||observation.releaseVerified!==true||observation.closureBindingPrepared!==true||!Number.isSafeInteger(observation.tableCount)||observation.tableCount<1||observation.reviewDigest!==auth.reviewDigest||observation.evidenceDigest!==input.evidenceDigest||observation.startupAllowed!==false||observation.recoveryAllowed!==false)throw Error('Protected observation unavailable.');
  return {state:'protected-review-observed',distinctAccountsVerified:true,fullPublicTablesMatched:true,tableCount:observation.tableCount,observationRetained:true,nativeMutexObserved:true,releaseVerified:true,closureBindingPrepared:true,locksReleasedOnExit:true,...blocked};

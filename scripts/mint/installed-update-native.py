@@ -162,6 +162,9 @@ def restart_incident(args):
     receipt=read_record(receipt_path)
     if receipt_path.resolve(strict=True)!=receipt_path or hashlib.sha256(receipt_path.read_bytes()).hexdigest()!=args.authorization_digest or receipt.get("kind")!="writer-loss-restart-authorization" or receipt.get("binding",{}).get("incidentDigest")!=args.incident_digest or receipt.get("binding",{}).get("releaseDigest")!=args.release_digest or receipt.get("project")!=str(project) or receipt.get("version")!=args.version or receipt.get("serverDigest")!=args.server_digest or receipt.get("instanceDigest") is not None or receipt.get("operationalReady") is not False or receipt.get("liveRestorePerformed") is not False:
         raise ValueError("Incident restart authorization mismatch.")
+    cold=read_record(STATE/"runtime"/".ars-writer-cold-start.json")
+    if cold.get("kind")!="writer-loss-cold-start" or cold.get("incidentDigest")!=args.incident_digest or cold.get("authorizationDigest")!=args.authorization_digest or cold.get("releaseDigest")!=args.release_digest or cold.get("businessTrafficAllowed") is not False:
+        raise ValueError("Cold-start authorization mismatch.")
     if not startup_allowed(STATE) or hashlib.sha256((project/"dist/server.cjs").read_bytes()).hexdigest()!=args.server_digest:
         raise ValueError("Authorized release startup blocked.")
     raw=subprocess.check_output(["systemctl","--user","show",UNIT,"--property=MainPID,ControlPID,ActiveState"],text=True,timeout=15)
