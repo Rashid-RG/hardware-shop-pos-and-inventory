@@ -96,7 +96,9 @@ export const renderArsInvoicePdf = async (
     doc.restore();
   };
   const taxRate = Number(contact?.taxRate || 0);
-  const footerY = continuous ? pageHeight - mm(31) : 768;
+  // Lower the continuous-form footer and signatures by 7 mm, preserving
+  // more than 6 mm clearance below the fixed footer divider. A4 is unchanged.
+  const footerY = continuous ? pageHeight - mm(24) : 768;
   const showDiscount = Number(tx.discountAmount || 0) !== 0;
   const showTax = Number(tx.tax || 0) !== 0;
   const paymentArrangement=readCheckoutPaymentSummary(tx.wholesaleMeta?.checkoutPaymentSummary,tx.total);

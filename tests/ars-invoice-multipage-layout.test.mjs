@@ -143,8 +143,8 @@ for(const count of [20,30,50]){
    assert.equal(page.includes('Balance Due'),index===pages.length-1);
   });
   const streams=Array.from(pdf.toString('latin1').matchAll(/\bstream\r?\n([\s\S]*?)\r?\nendstream/g),entry=>{try{return inflateSync(Buffer.from(entry[1],'latin1')).toString('latin1');}catch{return '';}}).filter(s=>/\bBT\b/.test(s)&&/\bTJ\b/.test(s));
-  function coordinates(label){
-   return streams.map(stream=>{
+  function coordinates(label,selectedStreams=streams){
+   return selectedStreams.map(stream=>{
     for(const run of stream.matchAll(/1 0 0 1 ([-\d.]+) ([-\d.]+) Tm\s*(?:\/[^\r\n]+ Tf\s*)?\[([^\]]*)\]\s*TJ/g)){
      const value=Array.from(run[3].matchAll(/<([\da-f]+)>/gi),part=>Buffer.from(part[1],'hex').toString('latin1')).join('');
      if(value===label)return [Number(run[1]),Number(run[2])];
@@ -156,6 +156,18 @@ for(const count of [20,30,50]){
    const points=coordinates(label);
    assert.equal(points.length,pages.length);
    for(const point of points)assert.deepEqual(point,points[0],label+' must remain fixed on each page');
+  }
+  // PDF text matrices measure upward from the bottom of the physical page.
+  const toMm=pt=>pt*25.4/72;
+  const brandY=toMm(coordinates('Powered by RS Nextward')[0][1]);
+  assert.ok(brandY>=18&&brandY<=21,'Brand credit must occupy the lowered footer');
+  for(let i=0;i<streams.length;i++){
+   const pageY=toMm(coordinates('Page '+(i+1)+' of '+pages.length,[streams[i]])[0][1]);
+   assert.ok(pageY>=5&&pageY<=9,'Page number must retain safe bottom clearance');
+  }
+  for(const label of ['Prepared By','Received By','Authorized By']){
+   const signatureY=toMm(coordinates(label,[streams.at(-1)])[0][1]);
+   assert.ok(signatureY>=33&&signatureY<=37,label+' must occupy the lowered final-page signature area');
   }
  });
 }
