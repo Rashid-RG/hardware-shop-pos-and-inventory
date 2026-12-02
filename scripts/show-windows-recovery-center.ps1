@@ -327,8 +327,60 @@ $refresh.Add_Click({
      $status.Text+=[Environment]::NewLine+"Recorded initialization checkpoints: $($closure.recordedStages) of 21."
     } else {$status.Text+=[Environment]::NewLine+'Initialization checkpoint history is unavailable.'}
     $status.Text+=[Environment]::NewLine+'The last unrecorded operation may have committed. Keep all evidence and contact RS Nextward support for verification.'
-   } elseif ($closure.state -in @('cold-start-not-attempted','cold-start-invalid')) {
-    $status.Text='Recovery startup has not been completed. Retain all evidence and contact RS Nextward support. Do not restart or restore the database.'
+    if ($closure.incidentDigest -cmatch '^[a-f0-9]{64}
+   } elseif ($closure.state -in @('restart-pending-review','restart-acknowledgement-interrupted','restart-pending-invalid')) {
+    $status.Text='A previous recovery restart was interrupted or cannot be verified. Do not launch another POS or delete recovery records. Contact RS Nextward support. Business data has not been restored.'
+   } elseif ($closure.state -ceq 'closure-archive-matched') {
+    $status.Text='Recovery archive integrity matched. Startup is still locked pending independent restart authorization. Contact RS Nextward support.'
+   } else {
+    $status.Text='Interrupted or invalid recovery closure. All retained evidence must be reviewed. Do not restart, delete files or restore the live database. Contact RS Nextward support.'
+   }
+   return
+  }
+  $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-offline-diagnostics.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 2>$null)
+  $data=($raw -join [Environment]::NewLine) | ConvertFrom-Json
+  if ($data.startupAllowed -ne $false -or $data.recoveryAllowed -ne $false) { throw 'Unexpected diagnostic output.' }
+  if ($data.state -eq 'no-incident-record') { $status.Text='No writer-loss incident was found. This does not authorize startup.'; return }
+  if ($data.state -notin @('preflight-matched-review-required','preflight-blocked')) { throw 'Diagnostics unavailable.' }
+  $labels=[ordered]@{incidentRetained='Incident evidence retained';evidenceIntegrityMatched='Evidence integrity';restoreReceiptMatched='Isolated restore receipt';databaseIdentityMatched='Database identity';noDatabaseActivityObserved='Outstanding database activity check'}
+  $lines=@()
+  foreach ($key in $labels.Keys) {
+   $result=if ($data.checks.$key -eq $true) {'Matched'} else {'Review required'}
+   $lines+=($labels[$key]+': '+$result)
+  }
+  $lines+=''
+  $lines+=if ($data.reconciliation.consistentAcrossSections -eq $true) {'Business reconciliation (one read-only snapshot):'} else {'Business reconciliation (snapshot unavailable):'}
+  $sections=[ordered]@{business='Invoices and stock integrity';financial='Cash and customer balances';stockPayables='Stock and supplier estimates';partnerPayroll='Partner and payroll links';partner='Partner capital and drawings';imports='Import creditor balances';payroll='Salary, advances, EPF and ETF';inventory='Variant and Box/Piece valuation'}
+  $states=@{'selected-checks-match'='Selected checks match';'estimate-review'='Estimate review';'no-coverage'='No coverage';'review-required'='Review required';'unavailable'='Unavailable'}
+  foreach ($key in $sections.Keys) {
+   $value=[string]$data.reconciliation.sections.$key
+   $label=if ($states.ContainsKey($value)) {$states[$value]} else {'Not inspected'}
+   $lines+=($sections[$key]+': '+$label)
+  }
+  $lines+=''
+  if ($data.checks.databaseIdentityMatched -ne $true) {$lines+='Next: Contact RS Nextward support. Database identity is not verified.'}
+  elseif ($data.checks.noDatabaseActivityObserved -ne $true) {$lines+='Next: Stop POS for review, then run diagnostics again.'}
+  elseif ($data.checks.evidenceIntegrityMatched -ne $true) {$lines+='Next: Create verified backup, then Prepare incident review.'}
+  else {
+   $approvalRaw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'INSPECT REVIEW APPROVAL' 2>$null)
+   if ($LASTEXITCODE -eq 0) {
+    $approvalState=($approvalRaw -join [Environment]::NewLine)|ConvertFrom-Json
+    if ($approvalState.state -ceq 'approval-review-ready' -and $approvalState.startupAllowed -eq $false -and $approvalState.recoveryAllowed -eq $false) {$lines+='Next: Administrator / support review.'}
+    else {$lines+='Next: Verify review and backup.'}
+   } else {$lines+='Next: Verify review and backup.'}
+  }
+  $lines+='External evidence and operator approval remain required.'
+  $status.Text=$lines -join [Environment]::NewLine
+ } catch {
+  $status.Text='Recovery diagnostics unavailable. A previously registered database binding, valid runtime and retained evidence are required. Contact RS Nextward support. No changes made.'
+ } finally { $refresh.Enabled=$true }
+})
+try { [void]$form.ShowDialog() } finally { $form.Dispose() }
+) {$status.Text+=[Environment]::NewLine+'Support reference: '+$closure.incidentDigest}
+   } elseif ($closure.state -ceq 'cold-start-not-attempted') {
+    $status.Text='Recovery startup has not started. Billing remains protected. Contact RS Nextward support to verify the next step. Do not start another POS or restore the database.'
+   } elseif ($closure.state -ceq 'cold-start-invalid') {
+    $status.Text='Recovery information could not be verified. Billing remains protected. Retain all recovery files and contact RS Nextward support. Do not reinstall or restore the database.'
    } elseif ($closure.state -in @('restart-pending-review','restart-acknowledgement-interrupted','restart-pending-invalid')) {
     $status.Text='A previous recovery restart was interrupted or cannot be verified. Do not launch another POS or delete recovery records. Contact RS Nextward support. Business data has not been restored.'
    } elseif ($closure.state -ceq 'closure-archive-matched') {

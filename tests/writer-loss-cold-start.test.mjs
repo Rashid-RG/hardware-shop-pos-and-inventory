@@ -117,3 +117,21 @@ test('recovery progress is recorded only after stage protection and never enable
  assert.match(gui,/Recorded initialization checkpoints/);
  assert.match(gui,/last unrecorded operation may have committed/);
 });
+
+test('interrupted attempt diagnostics reject incomplete or malformed identity evidence',async()=>{
+ const {matchesColdAttempt}=await import('../scripts/writer-loss-cold-start.mjs');
+ const a={schema:1,kind:'writer-loss-cold-start-attempt',coldStartDigest:h('a'),processId:456,businessTrafficAllowed:false,recordedAt:new Date().toISOString(),stageCount:21};
+ assert.equal(matchesColdAttempt(a,h('a'),456),true);
+ for(const patch of [{recordedAt:0},{recordedAt:null},{recordedAt:'invalid'},{processId:0},{schema:2},{businessTrafficAllowed:true},{coldStartDigest:h('b')},{stageCount:22}])assert.equal(matchesColdAttempt({...a,...patch},h('a'),456),false);
+ assert.equal(matchesColdAttempt(null,h('a'),456),false);
+});
+test('diagnostics recheck both present and absent records and retained stage progress',()=>{
+ const source=readFileSync(new URL('../scripts/writer-loss-cold-start.mjs',import.meta.url),'utf8');
+ const body=source.slice(source.indexOf('export function inspectColdStart('),source.indexOf('export async function resumeColdStartAcknowledgement'));
+ assert.match(body,/v\?read\(p\)\.digest===v\.digest:!exists\(p\)/);
+ assert.match(body,/!unchanged\(aPath,a\)\|\|!unchanged\(iPath,i\)\|\|!unchanged\(rPath,r\)/);
+ assert.equal((body.match(/stableObservation\(\);/g)||[]).length,4);
+ assert.match(body,/JSON.stringify\(inspectColdStageProgress\(s.folder,binding\)\)/);
+ assert.match(body,/initializationCompletionVerified:false/);
+ assert.match(body,/resumeAvailable:false/);
+});

@@ -190,8 +190,11 @@ export async function completeRecoveryColdStart(loc,authorization,ready,assertMu
 }
 
 // Shared strict binding for the retained attempt and initialized process.
+export function matchesColdAttempt(a,coldDigest,pid){
+ return hex(coldDigest)&&Number.isSafeInteger(pid)&&pid>0&&a?.schema===1&&a.kind==='writer-loss-cold-start-attempt'&&a.coldStartDigest===coldDigest&&a.processId===pid&&a.businessTrafficAllowed===false&&typeof a.recordedAt==='string'&&Number.isFinite(Date.parse(a.recordedAt))&&(a.stageCount===undefined||a.stageCount===recoveryStageCount);
+}
 export function matchesColdInitialization(a,i,coldDigest,attemptDigest,pid,version,releaseDigest){
- return hex(coldDigest)&&hex(attemptDigest)&&hex(releaseDigest)&&Number.isSafeInteger(pid)&&pid>0&&typeof version==='string'&&version.length>0&&a?.schema===1&&a.kind==='writer-loss-cold-start-attempt'&&a.coldStartDigest===coldDigest&&a.processId===pid&&a.businessTrafficAllowed===false&&Number.isFinite(Date.parse(a.recordedAt))&&i?.schema===1&&i.kind==='writer-loss-cold-start-initialized'&&i.coldStartDigest===coldDigest&&i.attemptDigest===attemptDigest&&i.processId===pid&&i.version===version&&i.releaseDigest===releaseDigest&&i.businessTrafficAllowed===false&&Number.isFinite(Date.parse(i.recordedAt));
+ return matchesColdAttempt(a,coldDigest,pid)&&hex(attemptDigest)&&hex(releaseDigest)&&typeof version==='string'&&version.length>0&&i?.schema===1&&i.kind==='writer-loss-cold-start-initialized'&&i.coldStartDigest===coldDigest&&i.attemptDigest===attemptDigest&&i.processId===pid&&i.version===version&&i.releaseDigest===releaseDigest&&i.businessTrafficAllowed===false&&Number.isFinite(Date.parse(i.recordedAt));
 }
 export function matchesColdReadiness(proof,coldDigest,attemptDigest){
  return hex(coldDigest)&&hex(attemptDigest)&&proof?.recoveryColdStartDigest===coldDigest&&proof.recoveryStartupAttemptDigest===attemptDigest;
@@ -204,25 +207,34 @@ export function inspectColdStart(loc){
  try{
   if(!exists(path.join(loc.runtime,coldName)))return {state:'no-cold-start',...blocked};
   const s=snapshot(loc),aPath=path.join(s.folder,'cold-start-attempt.json'),iPath=path.join(s.folder,'cold-start-initialized.json'),rPath=path.join(s.folder,'restart-result.json');
-  if(!exists(aPath)){
-   if(exists(iPath)||exists(rPath))throw Error('Orphaned cold-start records.');
+  const observe=p=>exists(p)?read(p):null;
+  const a=observe(aPath),i=observe(iPath),r=observe(rPath);
+  const unchanged=(p,v)=>v?read(p).digest===v.digest:!exists(p);
+  const stableObservation=()=>{
+   if(snapshot(loc).saved.digest!==s.saved.digest||!unchanged(aPath,a)||!unchanged(iPath,i)||!unchanged(rPath,r))throw Error('Cold-start records changed.');
+  };
+  if(!a){
+   if(i||r||fs.readdirSync(s.folder).some(n=>n.startsWith('cold-start-stage-')))throw Error('Orphaned cold-start records.');
+   stableObservation();
    return {state:'cold-start-not-attempted',...blocked};
   }
-  const a=read(aPath),v=a.record();
-  if(v.schema!==1||v.kind!=='writer-loss-cold-start-attempt'||v.coldStartDigest!==s.saved.digest||v.businessTrafficAllowed!==false||!Number.isSafeInteger(v.processId)||v.processId<1)throw Error('Invalid cold-start attempt.');
-  if(!exists(iPath)){
-   if(exists(rPath))throw Error('Orphaned acknowledgement.');
-   const progress=v.stageCount===recoveryStageCount?inspectColdStageProgress(s.folder,{coldDigest:s.saved.digest,attemptDigest:a.digest,pid:v.processId}):null;
-   if(v.stageCount!==undefined&&v.stageCount!==recoveryStageCount)throw Error('Invalid stage count.');
-   if(snapshot(loc).saved.digest!==s.saved.digest||read(aPath).digest!==a.digest||exists(iPath)||exists(rPath))throw Error('Interrupted startup evidence changed.');
-   return {state:'cold-start-initialization-interrupted',...blocked,progressKnown:progress!==null,recordedStages:progress?.recordedStages??null,totalStages:progress?.totalStages??null};
+  const v=a.record();
+  if(!matchesColdAttempt(v,s.saved.digest,v?.processId))throw Error('Invalid cold-start attempt.');
+  if(!i){
+   if(r)throw Error('Orphaned acknowledgement.');
+   const binding={coldDigest:s.saved.digest,attemptDigest:a.digest,pid:v.processId};
+   const progress=v.stageCount===recoveryStageCount?inspectColdStageProgress(s.folder,binding):null;
+   stableObservation();
+   if(progress&&JSON.stringify(inspectColdStageProgress(s.folder,binding))!==JSON.stringify(progress))throw Error('Stage evidence changed.');
+   stableObservation();
+   return {state:'cold-start-initialization-interrupted',...blocked,progressKnown:progress!==null,recordedStages:progress?.recordedStages??null,totalStages:progress?.totalStages??null,incidentDigest:s.c.incidentDigest,initializationCompletionVerified:false};
   }
-  const i=read(iPath),iv=i.record();
+  const iv=i.record();
   if(!matchesColdInitialization(v,iv,s.saved.digest,a.digest,v.processId,s.c.version,s.c.releaseDigest))throw Error('Invalid initialized record.');
   const expected={incidentDigest:s.c.incidentDigest,authorizationDigest:s.c.authorizationDigest,coldStartDigest:s.saved.digest,initializedDigest:i.digest,releaseDigest:s.c.releaseDigest,version:s.c.version,processId:v.processId};
-  if(exists(rPath)&&!matchesColdAcknowledgement(read(rPath).record(),expected))throw Error('Invalid retained acknowledgement.');
-  if(snapshot(loc).saved.digest!==s.saved.digest||read(aPath).digest!==a.digest||read(iPath).digest!==i.digest)throw Error('Cold-start records changed.');
-  return {state:exists(rPath)?'cold-start-acknowledgement-retained':'cold-start-awaiting-acknowledgement',...blocked,resumeAvailable:writerLossClosureEnabled,processId:v.processId,incidentDigest:s.c.incidentDigest};
+  if(r&&!matchesColdAcknowledgement(r.record(),expected))throw Error('Invalid retained acknowledgement.');
+  stableObservation();
+  return {state:r?'cold-start-acknowledgement-retained':'cold-start-awaiting-acknowledgement',...blocked,resumeAvailable:writerLossClosureEnabled,processId:v.processId,incidentDigest:s.c.incidentDigest};
  }catch{return {state:'cold-start-invalid',...blocked};}
 }
 export async function resumeColdStartAcknowledgement(loc,native,confirmation){

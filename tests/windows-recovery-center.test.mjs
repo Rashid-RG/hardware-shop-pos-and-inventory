@@ -50,3 +50,16 @@ test('graphical final backup does not grant recovery',()=>{
  assert.match(source,/writer-loss-final-backup\.mjs/);
  assert.match(source,/CREATE VERIFIED INCIDENT BACKUP/);
 });
+
+test('Windows explains interrupted initialization separately without offering replay',()=>{
+ const start=source.indexOf("} elseif ($closure.state -ceq 'cold-start-initialization-interrupted')");
+ const end=source.indexOf("} elseif ($closure.state -in @('restart-pending-review'",start);
+ assert.ok(start>=0&&end>start);
+ const block=source.slice(start,end);
+ assert.match(block,/Recorded initialization checkpoints/);
+ assert.match(block,/last unrecorded operation may have committed/);
+ assert.match(block,/Support reference/);
+ assert.match(block,/cold-start-not-attempted/);
+ assert.match(block,/cold-start-invalid/);
+ assert.doesNotMatch(block,/Start-Process|writer-loss-approval-workflow|Remove-Item|MessageBox/);
+});
