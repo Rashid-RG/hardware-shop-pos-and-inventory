@@ -231,3 +231,37 @@ test('independent interrupted upload comparison uses the retained archive and do
  assert.match(b,/compareRecoveryUploads\(r.recoveryUploads,archivedUploads\)/);
  assert.match(b,/automaticReplayAllowed:false/);
 });
+
+test('write-ahead journal distinguishes a possibly started stage and binds its completion',()=>{
+ const folder=mkdtempSync(join(tmpdir(),'ars-cold-intents-'));
+ const binding={coldDigest:h('a'),attemptDigest:h('b'),pid:456,journal:2};
+ const common={schema:1,coldStartDigest:binding.coldDigest,attemptDigest:binding.attemptDigest,processId:binding.pid,stageCount:21,recordedAt:new Date().toISOString(),businessTrafficAllowed:false};
+ const save=(name,record)=>{
+  const raw=JSON.stringify(record)+'\n';
+  writeFileSync(join(folder,name),raw);return createHash('sha256').update(raw).digest('hex');
+ };
+ try{
+  assert.equal(inspectColdStageProgress(folder,binding).pendingStage,null);
+  const intent=save('cold-start-intent-01.json',{...common,kind:'writer-loss-cold-start-intent',stage:1,previousDigest:binding.attemptDigest});
+  const pending=inspectColdStageProgress(folder,binding);
+  assert.equal(pending.recordedStages,0);assert.equal(pending.pendingStage,1);assert.equal(pending.pendingIntentDigest,intent);
+  assert.throws(()=>inspectColdStageProgress(folder,{...binding,journal:1}),/Invalid stage inventory/);
+  const completion={...common,kind:'writer-loss-cold-start-stage',stage:1,previousDigest:binding.attemptDigest,intentDigest:intent};
+  save('cold-start-stage-01.json',{...completion,intentDigest:h('c')});
+  assert.throws(()=>inspectColdStageProgress(folder,binding),/completion intent differs/);
+  const digest=save('cold-start-stage-01.json',completion);
+  assert.equal(inspectColdStageProgress(folder,binding).pendingStage,null);
+  save('cold-start-intent-02.json',{...common,kind:'writer-loss-cold-start-intent',stage:2,previousDigest:digest});
+  assert.equal(inspectColdStageProgress(folder,binding).pendingStage,2);
+  rmSync(join(folder,'cold-start-intent-01.json'));
+  assert.throws(()=>inspectColdStageProgress(folder,binding),/Noncontiguous intent/);
+ }finally{rmSync(folder,{recursive:true,force:true});}
+});
+test('every stage is preceded by a durable intent after the prior completion',()=>{
+ const s=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const start=s.indexOf('const assertRecoveryInitializationProtected=async()=>'),end=s.indexOf('await initPostgres()',start);
+ const block=s.slice(start,end);
+ assert.ok(block.indexOf('recordStage(recoveryInitializationBoundary)')<block.indexOf('recordStageIntent(recoveryInitializationBoundary)'));
+ assert.match(block,/recoveryInitializationBoundary<=21/);
+ assert.match(block,/recordStageIntent\(recoveryInitializationBoundary\);\s*recoveryColdStart.assertCurrent\(\)/);
+});

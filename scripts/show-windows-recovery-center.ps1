@@ -363,6 +363,11 @@ $refresh.Add_Click({
      $status.Text+=[Environment]::NewLine+"Recorded initialization checkpoints: $($closure.recordedStages) of 21."
     } else {$status.Text+=[Environment]::NewLine+'Initialization checkpoint history is unavailable.'}
     $status.Text+=[Environment]::NewLine+'The last unrecorded operation may have committed. Keep all evidence and contact RS Nextward support for verification.'
+    if ($closure.stageIntentKnown -eq $true) {
+     if ($null -eq $closure.pendingStage) {$status.Text+=[Environment]::NewLine+'No incomplete stage start record was found. This is not restart authorization.'}
+     elseif ($closure.pendingStage -ge 1 -and $closure.pendingStage -le 21) {$status.Text+=[Environment]::NewLine+"Stage $($closure.pendingStage) may have started without a completion record."}
+     else {throw 'Invalid stage intent state.'}
+    }
     if ($closure.incidentDigest -cmatch '^[a-f0-9]{64}$') {$status.Text+=[Environment]::NewLine+'Support reference: '+$closure.incidentDigest}
     if ([Windows.Forms.MessageBox]::Show('Compare current database contents with an isolated restore of the retained backup? If selected checks match, a local support review request will be saved. No live restore or restart will occur.','Compare interrupted preparation','YesNo','Question') -eq 'Yes') {
      $status.Text+=[Environment]::NewLine+'Verifying the isolated backup and protected live data...';$status.Refresh()

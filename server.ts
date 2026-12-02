@@ -9170,6 +9170,8 @@ async function startServer() {
     recoveryColdStart.assertCurrent();
     if(recoveryInitializationBoundary>0)recoveryColdStart.recordStage(recoveryInitializationBoundary);
     recoveryInitializationBoundary++;
+    if(recoveryInitializationBoundary<=21)recoveryColdStart.recordStageIntent(recoveryInitializationBoundary);
+    recoveryColdStart.assertCurrent();
   };
   await assertRecoveryInitializationProtected();
   await initPostgres();

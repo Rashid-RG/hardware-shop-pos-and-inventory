@@ -79,34 +79,48 @@ export function inspectRecoveryColdRelease(loc,authorizationDigest){
 export function assertUnattemptedColdLaunch(loc,authorizationDigest){
  policy();
  const s=snapshot(loc);
- if(!hex(authorizationDigest)||s.c.authorizationDigest!==authorizationDigest||['cold-start-attempt.json','cold-start-initialized.json','restart-result.json'].some(n=>exists(path.join(s.folder,n)))||stageInventory(s.folder).length||read(path.join(s.c.project,'dist','server.cjs'),256*1024*1024).digest!==s.c.serverDigest)throw Error('Cold launch is not eligible.');
+ if(!hex(authorizationDigest)||s.c.authorizationDigest!==authorizationDigest||['cold-start-attempt.json','cold-start-initialized.json','restart-result.json'].some(n=>exists(path.join(s.folder,n)))||stageInventory(s.folder).length||intentInventory(s.folder).length||read(path.join(s.c.project,'dist','server.cjs'),256*1024*1024).digest!==s.c.serverDigest)throw Error('Cold launch is not eligible.');
  return true;
 }
 const recoveryStageCount=21;
 const stageName=n=>'cold-start-stage-'+String(n).padStart(2,'0')+'.json';
 const stageInventory=folder=>fs.readdirSync(folder).filter(n=>n.startsWith('cold-start-stage-')).sort();
+const intentName=n=>'cold-start-intent-'+String(n).padStart(2,'0')+'.json';
+const intentInventory=folder=>fs.readdirSync(folder).filter(n=>n.startsWith('cold-start-intent-')).sort();
+const journalVersion=2;
 // Diagnostic checkpoints only. Never evidence that a later stage did not commit.
-export function inspectColdStageProgress(folder,{coldDigest,attemptDigest,pid}){
+export function inspectColdStageProgress(folder,{coldDigest,attemptDigest,pid,journal=1}){
+ if(![1,journalVersion].includes(journal))throw Error('Unsupported recovery journal.');
  if(!hex(coldDigest)||!hex(attemptDigest)||!Number.isSafeInteger(pid)||pid<1)throw Error('Invalid stage binding.');
- const names=stageInventory(folder);
- if(names.length>recoveryStageCount)throw Error('Invalid stage inventory.');
+ const names=stageInventory(folder),intents=intentInventory(folder);
+ if(names.length>recoveryStageCount||intents.length>recoveryStageCount||journal===1&&intents.length||journal===journalVersion&&(intents.length<names.length||intents.length>names.length+1))throw Error('Invalid stage inventory.');
+ if(intents.some((name,i)=>name!==intentName(i+1)))throw Error('Noncontiguous intent evidence.');
  let previous=attemptDigest;
  const observed=[];
+ const observeIntent=(n,prior)=>{
+  const name=intentName(n),saved=read(path.join(folder,name)),v=saved.record();
+  if(v?.schema!==1||v.kind!=='writer-loss-cold-start-intent'||v.coldStartDigest!==coldDigest||v.attemptDigest!==attemptDigest||v.previousDigest!==prior||v.processId!==pid||v.stage!==n||v.stageCount!==recoveryStageCount||v.businessTrafficAllowed!==false||typeof v.recordedAt!=='string'||!Number.isFinite(Date.parse(v.recordedAt)))throw Error('Invalid stage intent evidence.');
+  observed.push({name,digest:saved.digest});return saved.digest;
+ };
  for(let j=0;j<names.length;j++){
   const n=j+1,name=stageName(n);
   if(names[j]!==name)throw Error('Noncontiguous stage evidence.');
   const saved=read(path.join(folder,name)),v=saved.record();
   if(v?.schema!==1||v.kind!=='writer-loss-cold-start-stage'||v.coldStartDigest!==coldDigest||v.attemptDigest!==attemptDigest||v.previousDigest!==previous||v.processId!==pid||v.stage!==n||v.stageCount!==recoveryStageCount||v.businessTrafficAllowed!==false||!Number.isFinite(Date.parse(v.recordedAt)))throw Error('Invalid stage evidence.');
+  if(journal===journalVersion&&v.intentDigest!==observeIntent(n,previous))throw Error('Stage completion intent differs.');
+  if(journal===1&&v.intentDigest!==undefined)throw Error('Unexpected legacy stage intent.');
   observed.push({name,digest:saved.digest});previous=saved.digest;
  }
- if(JSON.stringify(stageInventory(folder))!==JSON.stringify(names)||observed.some(v=>read(path.join(folder,v.name)).digest!==v.digest))throw Error('Stage evidence changed.');
- return {recordedStages:names.length,totalStages:recoveryStageCount,lastDigest:previous};
+ const pendingStage=intents.length>names.length?names.length+1:null;
+ const pendingIntentDigest=pendingStage?observeIntent(pendingStage,previous):null;
+ if(JSON.stringify(stageInventory(folder))!==JSON.stringify(names)||JSON.stringify(intentInventory(folder))!==JSON.stringify(intents)||observed.some(v=>read(path.join(folder,v.name)).digest!==v.digest))throw Error('Stage evidence changed.');
+ return {recordedStages:names.length,totalStages:recoveryStageCount,lastDigest:previous,...(journal===journalVersion?{journal,pendingStage,pendingIntentDigest}: {})};
 }
 // Completion must bind every checkpoint to the initialized record.
 export function assertCompletedColdStageChain(folder,a,i,binding){
  if(a?.stageCount!==recoveryStageCount||i?.stageCount!==recoveryStageCount||!hex(i.lastStageDigest))throw Error('Recovery initialization checkpoint binding missing.');
- const progress=inspectColdStageProgress(folder,binding);
- if(progress.recordedStages!==recoveryStageCount||progress.lastDigest!==i.lastStageDigest)throw Error('Recovery initialization checkpoint binding differs.');
+ const progress=inspectColdStageProgress(folder,{...binding,journal:a.journalVersion??1});
+ if(a.journalVersion!==i.journalVersion||progress.pendingStage||progress.recordedStages!==recoveryStageCount||progress.lastDigest!==i.lastStageDigest)throw Error('Recovery initialization checkpoint binding differs.');
  return progress;
 }
 export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath,pid}){
@@ -117,30 +131,41 @@ export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath
  if(!same(fs.realpathSync(project),c.project)||version!==c.version||!same(serverPath,path.join(c.project,'dist','server.cjs'))||read(serverPath,256*1024*1024).digest!==c.serverDigest||!Number.isSafeInteger(pid)||pid<1)throw Error('Cold-start executable differs.');
  if(!same(fs.realpathSync(runtime),loc.runtime)&&(loc.platform!=='linux'||['.env.local','uploads','backups'].some(n=>!same(fs.realpathSync(path.join(project,n)),path.join(loc.runtime,n)))))throw Error('Cold-start runtime differs.');
  const attempt=path.join(s.folder,'cold-start-attempt.json'),initialized=path.join(s.folder,'cold-start-initialized.json'),result=path.join(s.folder,'restart-result.json');
- if([attempt,initialized,result].some(exists)||stageInventory(s.folder).length)throw Error('Interrupted cold startup requires independent review.');
+ if([attempt,initialized,result].some(exists)||stageInventory(s.folder).length||intentInventory(s.folder).length)throw Error('Interrupted cold startup requires independent review.');
  const assertCurrent=()=>{if(snapshot(loc).saved.digest!==s.saved.digest)throw Error('Cold-start binding changed.');return true;};
  let attemptDigest,stage=0,previousStageDigest;
- const stageBinding=()=>({coldDigest:s.saved.digest,attemptDigest,pid});
+ const stageBinding=()=>({coldDigest:s.saved.digest,attemptDigest,pid,journal:journalVersion});
  return Object.freeze({record:Object.freeze(c),runtime:loc.runtime,assertCurrent,
   begin(){
    assertCurrent();
-   const raw=bytes({schema:1,kind:'writer-loss-cold-start-attempt',coldStartDigest:s.saved.digest,processId:pid,recordedAt:new Date().toISOString(),businessTrafficAllowed:false,stageCount:recoveryStageCount});
+   const raw=bytes({schema:1,kind:'writer-loss-cold-start-attempt',coldStartDigest:s.saved.digest,processId:pid,recordedAt:new Date().toISOString(),businessTrafficAllowed:false,stageCount:recoveryStageCount,journalVersion});
    retain(attempt,raw);attemptDigest=hash(raw);previousStageDigest=attemptDigest;assertCurrent();
+  },
+  recordStageIntent(n){
+   assertCurrent();
+   if(!attemptDigest||read(attempt).digest!==attemptDigest||n!==stage+1||n>recoveryStageCount)throw Error('Invalid recovery stage intent boundary.');
+   const progress=inspectColdStageProgress(s.folder,stageBinding());
+   if(progress.recordedStages!==stage||progress.lastDigest!==previousStageDigest||progress.pendingStage!==null)throw Error('Recovery stage intent evidence changed.');
+   const raw=bytes({schema:1,kind:'writer-loss-cold-start-intent',coldStartDigest:s.saved.digest,attemptDigest,previousDigest:previousStageDigest,processId:pid,stage:n,stageCount:recoveryStageCount,recordedAt:new Date().toISOString(),businessTrafficAllowed:false});
+   retain(path.join(s.folder,intentName(n)),raw);
+   const observed=inspectColdStageProgress(s.folder,stageBinding());
+   if(observed.pendingStage!==n||observed.pendingIntentDigest!==hash(raw))throw Error('Recovery stage intent not retained.');
+   assertCurrent();
   },
   recordStage(n){
    assertCurrent();
    if(!attemptDigest||read(attempt).digest!==attemptDigest||n!==stage+1||n>recoveryStageCount)throw Error('Invalid recovery stage boundary.');
    const progress=inspectColdStageProgress(s.folder,stageBinding());
-   if(progress.recordedStages!==stage||progress.lastDigest!==previousStageDigest)throw Error('Recovery stage evidence changed.');
-   const raw=bytes({schema:1,kind:'writer-loss-cold-start-stage',coldStartDigest:s.saved.digest,attemptDigest,previousDigest:previousStageDigest,processId:pid,stage:n,stageCount:recoveryStageCount,recordedAt:new Date().toISOString(),businessTrafficAllowed:false});
+   if(progress.recordedStages!==stage||progress.lastDigest!==previousStageDigest||progress.pendingStage!==n||!hex(progress.pendingIntentDigest))throw Error('Recovery stage evidence changed.');
+   const raw=bytes({schema:1,kind:'writer-loss-cold-start-stage',coldStartDigest:s.saved.digest,attemptDigest,previousDigest:previousStageDigest,intentDigest:progress.pendingIntentDigest,processId:pid,stage:n,stageCount:recoveryStageCount,recordedAt:new Date().toISOString(),businessTrafficAllowed:false});
    retain(path.join(s.folder,stageName(n)),raw);stage=n;previousStageDigest=hash(raw);assertCurrent();
   },
   recordInitialized(actualPid){
    assertCurrent();
    if(actualPid!==pid||!attemptDigest||read(attempt).digest!==attemptDigest)throw Error('Cold-start attempt mismatch.');
    const progress=inspectColdStageProgress(s.folder,stageBinding());
-   if(stage!==recoveryStageCount||progress.recordedStages!==stage||progress.lastDigest!==previousStageDigest)throw Error('Recovery initialization checkpoints incomplete.');
-   retain(initialized,bytes({schema:1,kind:'writer-loss-cold-start-initialized',coldStartDigest:s.saved.digest,attemptDigest,processId:pid,version:c.version,releaseDigest:c.releaseDigest,stageCount:recoveryStageCount,lastStageDigest:progress.lastDigest,businessTrafficAllowed:false,recordedAt:new Date().toISOString()}));
+   if(stage!==recoveryStageCount||progress.pendingStage!==null||progress.recordedStages!==stage||progress.lastDigest!==previousStageDigest)throw Error('Recovery initialization checkpoints incomplete.');
+   retain(initialized,bytes({schema:1,kind:'writer-loss-cold-start-initialized',coldStartDigest:s.saved.digest,attemptDigest,processId:pid,version:c.version,releaseDigest:c.releaseDigest,stageCount:recoveryStageCount,journalVersion,lastStageDigest:progress.lastDigest,businessTrafficAllowed:false,recordedAt:new Date().toISOString()}));
    assertCurrent();
   },
   readinessProof(){
@@ -213,7 +238,7 @@ export async function completeRecoveryColdStart(loc,authorization,ready,assertMu
 
 // Shared strict binding for the retained attempt and initialized process.
 export function matchesColdAttempt(a,coldDigest,pid){
- return hex(coldDigest)&&Number.isSafeInteger(pid)&&pid>0&&a?.schema===1&&a.kind==='writer-loss-cold-start-attempt'&&a.coldStartDigest===coldDigest&&a.processId===pid&&a.businessTrafficAllowed===false&&typeof a.recordedAt==='string'&&Number.isFinite(Date.parse(a.recordedAt))&&(a.stageCount===undefined||a.stageCount===recoveryStageCount);
+ return hex(coldDigest)&&Number.isSafeInteger(pid)&&pid>0&&a?.schema===1&&a.kind==='writer-loss-cold-start-attempt'&&a.coldStartDigest===coldDigest&&a.processId===pid&&a.businessTrafficAllowed===false&&typeof a.recordedAt==='string'&&Number.isFinite(Date.parse(a.recordedAt))&&(a.stageCount===undefined||a.stageCount===recoveryStageCount)&&(a.journalVersion===undefined||a.journalVersion===journalVersion&&a.stageCount===recoveryStageCount);
 }
 export function matchesColdInitialization(a,i,coldDigest,attemptDigest,pid,version,releaseDigest){
  return matchesColdAttempt(a,coldDigest,pid)&&hex(attemptDigest)&&hex(releaseDigest)&&typeof version==='string'&&version.length>0&&i?.schema===1&&i.kind==='writer-loss-cold-start-initialized'&&i.coldStartDigest===coldDigest&&i.attemptDigest===attemptDigest&&i.processId===pid&&i.version===version&&i.releaseDigest===releaseDigest&&i.businessTrafficAllowed===false&&Number.isFinite(Date.parse(i.recordedAt));
@@ -236,7 +261,7 @@ export function inspectColdStart(loc){
    if(snapshot(loc).saved.digest!==s.saved.digest||!unchanged(aPath,a)||!unchanged(iPath,i)||!unchanged(rPath,r))throw Error('Cold-start records changed.');
   };
   if(!a){
-   if(i||r||fs.readdirSync(s.folder).some(n=>n.startsWith('cold-start-stage-')))throw Error('Orphaned cold-start records.');
+   if(i||r||stageInventory(s.folder).length||intentInventory(s.folder).length)throw Error('Orphaned cold-start records.');
    stableObservation();
    return {state:'cold-start-not-attempted',...blocked};
   }
@@ -244,12 +269,12 @@ export function inspectColdStart(loc){
   if(!matchesColdAttempt(v,s.saved.digest,v?.processId))throw Error('Invalid cold-start attempt.');
   if(!i){
    if(r)throw Error('Orphaned acknowledgement.');
-   const binding={coldDigest:s.saved.digest,attemptDigest:a.digest,pid:v.processId};
+   const binding={coldDigest:s.saved.digest,attemptDigest:a.digest,pid:v.processId,journal:v.journalVersion??1};
    const progress=v.stageCount===recoveryStageCount?inspectColdStageProgress(s.folder,binding):null;
    stableObservation();
    if(progress&&JSON.stringify(inspectColdStageProgress(s.folder,binding))!==JSON.stringify(progress))throw Error('Stage evidence changed.');
    stableObservation();
-   return {state:'cold-start-initialization-interrupted',...blocked,progressKnown:progress!==null,recordedStages:progress?.recordedStages??null,totalStages:progress?.totalStages??null,incidentDigest:s.c.incidentDigest,initializationCompletionVerified:false};
+   return {state:'cold-start-initialization-interrupted',...blocked,progressKnown:progress!==null,recordedStages:progress?.recordedStages??null,totalStages:progress?.totalStages??null,stageIntentKnown:progress?.journal===journalVersion,pendingStage:progress?.pendingStage??null,incidentDigest:s.c.incidentDigest,initializationCompletionVerified:false};
   }
   const iv=i.record();
   if(!matchesColdInitialization(v,iv,s.saved.digest,a.digest,v.processId,s.c.version,s.c.releaseDigest))throw Error('Invalid initialized record.');
@@ -265,7 +290,7 @@ export function captureInterruptedColdComparison(loc){
  const s=snapshot(loc),aPath=path.join(s.folder,'cold-start-attempt.json');
  const a=read(aPath),v=a.record();
  if(!matchesColdAttempt(v,s.saved.digest,v?.processId))throw Error('Interrupted attempt identity unavailable.');
- const binding={coldDigest:s.saved.digest,attemptDigest:a.digest,pid:v.processId};
+ const binding={coldDigest:s.saved.digest,attemptDigest:a.digest,pid:v.processId,journal:v.journalVersion??1};
  const progress=()=>v.stageCount===recoveryStageCount?inspectColdStageProgress(s.folder,binding):null;
  const initial=progress();
  const authorization=read(path.join(s.folder,'restart-authorization.json')).record();
@@ -275,7 +300,7 @@ export function captureInterruptedColdComparison(loc){
  const backup=interruptedBackupBinding(s.c,review.record());
  const assertCurrent=()=>{
   if(snapshot(loc).saved.digest!==s.saved.digest||read(aPath).digest!==a.digest||['cold-start-initialized.json','restart-result.json'].some(n=>exists(path.join(s.folder,n)))||JSON.stringify(progress())!==JSON.stringify(initial))throw Error('Interrupted attempt changed.');
-  if(initial===null&&stageInventory(s.folder).length)throw Error('Unexpected legacy checkpoint evidence.');
+  if(initial===null&&(stageInventory(s.folder).length||intentInventory(s.folder).length))throw Error('Unexpected legacy checkpoint evidence.');
   return true;
  };
  assertCurrent();
