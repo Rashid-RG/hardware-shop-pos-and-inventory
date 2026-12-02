@@ -7,7 +7,7 @@ import {createReadStream} from 'node:fs';
 
 const equalPath = (a,b) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 
-async function buildDigest(directory) {
+export async function buildDigest(directory) {
   try {
     const info = await lstat(directory);
     if (!info.isDirectory() || !equalPath(await realpath(directory), directory)) throw Error('Invalid repair build directory.');
