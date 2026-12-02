@@ -166,8 +166,13 @@ try {
           if ($initialized.kind -cne 'writer-loss-cold-start-initialized' -or $initialized.businessTrafficAllowed -ne $false) {throw 'Initialized process required.'}
         } else {
           $null=Assert-NativeStopped
-          foreach ($name in @('cold-start-attempt.json','cold-start-initialized.json','restart-result.json')) {if (Test-Path -LiteralPath (Join-Path $folder $name)) {throw 'Interrupted startup requires review.'}}
-          & (Join-Path $PSScriptRoot 'start-local.ps1') -DesktopLaunch -RecoveryAuthorizationDigest $request.authorizationDigest *> $null
+          if ($null -ne $request.preparationDigest) {
+            if ($request.preparationDigest -cnotmatch '^[a-f0-9]{64}$') {throw 'Invalid readiness preparation digest.'}
+            & (Join-Path $PSScriptRoot 'start-local.ps1') -DesktopLaunch -RecoveryAuthorizationDigest $request.authorizationDigest -InterruptedReadinessPreparationDigest $request.preparationDigest *> $null
+          } else {
+            foreach ($name in @('cold-start-attempt.json','cold-start-initialized.json','restart-result.json')) {if (Test-Path -LiteralPath (Join-Path $folder $name)) {throw 'Interrupted startup requires review.'}}
+            & (Join-Path $PSScriptRoot 'start-local.ps1') -DesktopLaunch -RecoveryAuthorizationDigest $request.authorizationDigest *> $null
+          }
         }
         $record=Read-NativeRecord (Join-Path $control 'instance.json')
         $process=Get-Process -Id ([int]$record.pid) -ErrorAction Stop

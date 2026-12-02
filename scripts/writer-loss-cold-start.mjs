@@ -9,8 +9,10 @@ import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs'
 import {assertRecoveryDatabaseIdle} from './recovery-activity-check.mjs';
 import {fingerprintPublicTables,fingerprintRecoveryCatalog,compareRecoveryCatalog,validRecoveryCatalog,fingerprintRecoveryUploads,compareRecoveryUploads,validRecoveryUploads} from './uninstall-table-fingerprints.mjs';
 import {verifyInstalledRelease} from './verify-installed-release-readiness.mjs';
-import {writerLossClosureEnabled,writerLossClosureBlocker} from './writer-loss-closure-policy.mjs';
-import {supportBackupInventoryDigest} from './writer-loss-support-approval.mjs';
+import {writerLossClosureEnabled,writerLossClosureBlocker,interruptedReadinessLaunchEnabled} from './writer-loss-closure-policy.mjs';
+import {supportBackupInventoryDigest,interruptedContinuationRequestDigest,verifyConfiguredInterruptedContinuation,makeInterruptedReviewReceipt,verifyConfiguredInterruptedHydration,verifyConfiguredRestartPreparation} from './writer-loss-support-approval.mjs';
+import {classifyInterruptedContinuation,interruptedPlanDigest} from './interrupted-continuation-plan.mjs';
+import {processDefinitelyAbsent} from './installed-process-recovery.mjs';
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const hash=v=>createHash('sha256').update(v).digest('hex');
 const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&(process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b);
@@ -126,19 +128,21 @@ export function assertCompletedColdStageChain(folder,a,i,binding){
  if(a.journalVersion!==i.journalVersion||a.transactionReceiptVersion!==i.transactionReceiptVersion||receiptLimit(a.transactionReceiptVersion)>0&&!hex(i.schemaReceiptDigest)||progress.pendingStage||progress.recordedStages!==recoveryStageCount||progress.lastDigest!==i.lastStageDigest)throw Error('Recovery initialization checkpoint binding differs.');
  return progress;
 }
-export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath,pid}){
+export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath,pid,restartPreparationDigest=undefined}){
  const marker=path.join(loc.runtime,coldName);
- if(!exists(marker))return null;
+ if(!exists(marker)){if(restartPreparationDigest!==undefined)throw Error('Readiness-only restart requires retained recovery marker.');return null;}
  policy();
  const s=snapshot(loc),c=s.c;
  if(!same(fs.realpathSync(project),c.project)||version!==c.version||!same(serverPath,path.join(c.project,'dist','server.cjs'))||read(serverPath,256*1024*1024).digest!==c.serverDigest||!Number.isSafeInteger(pid)||pid<1)throw Error('Cold-start executable differs.');
  if(!same(fs.realpathSync(runtime),loc.runtime)&&(loc.platform!=='linux'||['.env.local','uploads','backups'].some(n=>!same(fs.realpathSync(path.join(project,n)),path.join(loc.runtime,n)))))throw Error('Cold-start runtime differs.');
+ if(restartPreparationDigest!==undefined)return captureReadinessOnlyRestart(loc,s,restartPreparationDigest,pid);
  const attempt=path.join(s.folder,'cold-start-attempt.json'),initialized=path.join(s.folder,'cold-start-initialized.json'),result=path.join(s.folder,'restart-result.json');
  if([attempt,initialized,result].some(exists)||stageInventory(s.folder).length||intentInventory(s.folder).length)throw Error('Interrupted cold startup requires independent review.');
  const assertCurrent=()=>{if(snapshot(loc).saved.digest!==s.saved.digest)throw Error('Cold-start binding changed.');return true;};
  let attemptDigest,stage=0,previousStageDigest,currentIntentDigest,verifiedSchemaReceiptDigest;
  const stageBinding=()=>({coldDigest:s.saved.digest,attemptDigest,pid,journal:journalVersion,receiptVersion:transactionReceiptVersion});
- return Object.freeze({record:Object.freeze(c),runtime:loc.runtime,assertCurrent,
+ return Object.freeze({record:Object.freeze(c),runtime:loc.runtime,rehydrationOnly:false,assertCurrent,
+  async verifyPriorTransactions(_client){},
   begin(){
    assertCurrent();
    const raw=bytes({schema:1,kind:'writer-loss-cold-start-attempt',coldStartDigest:s.saved.digest,processId:pid,recordedAt:new Date().toISOString(),businessTrafficAllowed:false,stageCount:recoveryStageCount,journalVersion,transactionReceiptVersion});
@@ -225,7 +229,7 @@ export async function verifyRecoveryColdStartDatabase(client,start,healthy){
   if(compareRecoveryCatalog(start.record.recoveryCatalog,await fingerprintRecoveryCatalog(client))!=='matched')throw Error('Pre-initialization catalog or sequence evidence differs.');
   const uploadOptions={signal:fence.signal,assertActive:()=>fence.assertActive()};
   if(compareRecoveryUploads(start.record.recoveryUploads,await fingerprintRecoveryUploads(path.join(start.runtime,'uploads'),uploadOptions))!=='matched')throw Error('Pre-initialization uploads differ.');
-  await fence.assertActive();await assertRecoveryDatabaseIdle(client);start.begin();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
+  await fence.assertActive();await assertRecoveryDatabaseIdle(client);await start.verifyPriorTransactions(client);await fence.assertActive();await assertRecoveryDatabaseIdle(client);start.begin();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
  });
  await check();
 }
@@ -427,4 +431,71 @@ export async function observeSchemaTransactionReceipts(client,b){
  if(count<b.completedStages||count>b.intents.length||rows!==null&&count===0)throw Error('Schema transaction receipts conflict with filesystem journal.');
  const pendingCommitObserved=b.pendingStage!==null&&b.pendingStage<=receiptLimit(b.receiptVersion)&&count===b.pendingStage;
  return {state:'observed',committedStages:count,totalStages:receiptLimit(b.receiptVersion),receiptDigest:hash(JSON.stringify([b.receiptVersion,rows])),pendingCommitObserved,automaticReplayAllowed:false};
+}
+
+
+// This path never completes the old attempt, fabricates its final checkpoint,
+// or releases business traffic. Launch policy is independently disabled.
+function readinessPreparation(loc,s,digest){
+ if(!interruptedReadinessLaunchEnabled||!writerLossClosureEnabled||loc.platform!=='win32'||!hex(digest))throw Error('Interrupted readiness launch disabled.');
+ const captured=captureInterruptedColdComparison(loc),r=captured.record;
+ const prepared=read(path.join(s.folder,'interrupted-restart-prepared.json')),p=prepared.record();
+ if(prepared.digest!==digest||p?.schema!==1||p.kind!=='rs-nextward-interrupted-restart-prepared'||p.originalProcessId!==captured.pid||p.originalAttemptDigest!==captured.attemptDigest||p.coldStartDigest!==captured.coldStartDigest||['incidentDigest','releaseDigest','serverDigest','configurationDigest','databaseBindingDigest'].some(k=>p[k]!==r[k])||['schemaReplayAllowed','startupAllowed','recoveryAllowed','automaticReplayAllowed','businessTrafficAllowed','fullSchemaVerified','processLaunched'].some(k=>p[k]!==false)||!hex(p.schemaReceiptDigest)||!hex(p.hydrationApprovalDigest)||!hex(p.hydrationReceiptDigest)||!hex(p.reviewReceiptDigest)||! /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(p.requestId??'')||!processDefinitelyAbsent(captured.pid))throw Error('Prepared interrupted restart differs.');
+ const requestPath=path.join(s.folder,'continuation-request-'+p.requestId+'.json'),reviewPath=path.join(s.folder,'continuation-review-'+p.requestId+'.json'),hydrationPath=path.join(s.folder,'hydration-state-rehearsal-'+p.hydrationApprovalDigest+'.json');
+ const req=read(requestPath),rev=read(reviewPath),hydr=read(hydrationPath),request=req.record(),review=rev.record(),hydration=hydr.record(),b=request.binding;
+ const progress=captured.progress;
+ const plan=classifyInterruptedContinuation(progress,{state:'observed',totalStages:21,committedStages:21,receiptDigest:p.schemaReceiptDigest,pendingCommitObserved:progress?.pendingStage===21,automaticReplayAllowed:false});
+ if(plan.state!=='all-transactions-committed-rehydrate-review'||interruptedPlanDigest(plan)!==p.continuationPlanDigest||p.requestDigest!==interruptedContinuationRequestDigest(request)||rev.digest!==p.reviewReceiptDigest||hydr.digest!==p.hydrationReceiptDigest||!b||['incidentDigest','releaseDigest','serverDigest','configurationDigest','databaseBindingDigest','backupInventoryDigest','tableSetDigest'].some(k=>b[k]!==r[k])||b.coldStartDigest!==captured.coldStartDigest||b.attemptDigest!==captured.attemptDigest||b.lastCheckpointDigest!==progress.lastDigest||b.recordedStages!==progress.recordedStages||b.pendingStage!==progress.pendingStage||b.pendingIntentDigest!==progress.pendingIntentDigest||b.schemaReceiptDigest!==p.schemaReceiptDigest||b.continuationPlanDigest!==p.continuationPlanDigest||dbKeys.some(k=>b.database?.[k]!==r.database[k])||b.catalogDigest!==r.recoveryCatalog?.catalogDigest||b.sequenceDigest!==r.recoveryCatalog?.sequenceDigest||b.uploadsDigest!==r.recoveryUploads?.digest)throw Error('Prepared request no longer matches original evidence.');
+ const reviewed=verifyConfiguredInterruptedContinuation(request,review.approval,b);
+ if(reviewed.state!=='interrupted-review-signature-matched'||!rev.raw.equals(bytes(makeInterruptedReviewReceipt(request,review.approval,b,reviewed))))throw Error('Prepared review unavailable.');
+ const signed=verifyConfiguredInterruptedHydration(request,hydration.signedApproval,b,rev.digest);
+ if(signed.state!=='hydration-rehearsal-signature-matched'||signed.approvalDigest!==p.hydrationApprovalDigest||hydration.requestId!==p.requestId||hydration.requestDigest!==p.requestDigest||hydration.attemptDigest!==p.originalAttemptDigest||hydration.reviewReceiptDigest!==rev.digest||hydration.state!=='hydration-state-reconstruction-verified'||hydration.stateReconstructed!==true||hydration.queryCount!==18||!hex(hydration.observationDigest)||['applicationHydrated','startupAllowed','recoveryAllowed','automaticReplayAllowed'].some(k=>hydration[k]!==false))throw Error('Prepared reconstruction unavailable.');
+ const approval=verifyConfiguredRestartPreparation(request,p.signedApproval,b,{reviewReceiptDigest:rev.digest,hydrationApprovalDigest:signed.approvalDigest,hydrationReceiptDigest:hydr.digest,allTransactionsCommitted:true,stateReconstructed:true});
+ if(approval.state!=='restart-preparation-signature-matched'||approval.approvalDigest!==p.approvalDigest)throw Error('Restart preparation signature unavailable.');
+ captured.assertCurrent();
+ if(read(requestPath).digest!==req.digest||read(reviewPath).digest!==rev.digest||read(hydrationPath).digest!==hydr.digest||read(path.join(s.folder,'interrupted-restart-prepared.json')).digest!==digest)throw Error('Restart preparation changed.');
+ return {captured,p,hydration};
+}
+export function assertPreparedReadinessLaunch(loc,authorizationDigest,preparationDigest){
+ const s=snapshot(loc);
+ if(s.c.authorizationDigest!==authorizationDigest||read(path.join(s.c.project,'dist','server.cjs'),256*1024*1024).digest!==s.c.serverDigest||['interrupted-readiness-attempt.json','interrupted-readiness-initialized.json'].some(n=>exists(path.join(s.folder,n))))throw Error('Prepared readiness launch is not eligible.');
+ readinessPreparation(loc,s,preparationDigest);
+ return true;
+}
+function captureReadinessOnlyRestart(loc,s,digest,pid){
+ assertPreparedReadinessLaunch(loc,s.c.authorizationDigest,digest);
+ const {captured,p,hydration}=readinessPreparation(loc,s,digest);
+ if(pid===captured.pid)throw Error('New process identity required.');
+ const attempt=path.join(s.folder,'interrupted-readiness-attempt.json'),initialized=path.join(s.folder,'interrupted-readiness-initialized.json');
+ let attemptDigest,initializedDigest,verified=false;
+ const assertCurrent=()=>{
+  const current=readinessPreparation(loc,snapshot(loc),digest);
+  if(current.captured.attemptDigest!==captured.attemptDigest||attemptDigest&&read(attempt).digest!==attemptDigest||initializedDigest&&read(initialized).digest!==initializedDigest)throw Error('Readiness-only attempt changed.');
+  return true;
+ };
+ const verifyPriorTransactions=async client=>{
+  assertCurrent();
+  const q=await observeSchemaTransactionReceipts(client,captured.schemaReceipts);
+  if(q.state!=='observed'||q.committedStages!==21||q.totalStages!==21||q.receiptDigest!==p.schemaReceiptDigest)throw Error('Original transaction receipts differ.');
+  assertCurrent();
+ };
+ const unavailable=()=>{throw Error('Schema replay prohibited in readiness-only mode.');};
+ return Object.freeze({record:Object.freeze(s.c),runtime:loc.runtime,rehydrationOnly:true,assertCurrent,verifyPriorTransactions,
+  begin(){
+   assertCurrent();
+   if(attemptDigest||exists(initialized))throw Error('Readiness-only attempt already consumed.');
+   const raw=bytes({schema:1,kind:'writer-loss-interrupted-readiness-attempt',preparationDigest:digest,originalAttemptDigest:captured.attemptDigest,coldStartDigest:captured.coldStartDigest,processId:pid,recordedAt:new Date().toISOString(),businessTrafficAllowed:false,schemaReplayAllowed:false});
+   retain(attempt,raw);attemptDigest=hash(raw);assertCurrent();
+  },
+  recordStage:unavailable,recordStageIntent:unavailable,recordSchemaTransaction:unavailable,
+  async verifySchemaTransactions(client){if(!attemptDigest)throw Error('Readiness attempt unavailable.');await verifyPriorTransactions(client);verified=true;},
+  recordInitialized(actualPid){
+   assertCurrent();
+   if(actualPid!==pid||!attemptDigest||!verified)throw Error('Readiness-only verification incomplete.');
+   const raw=bytes({schema:1,kind:'writer-loss-interrupted-readiness-initialized',preparationDigest:digest,readinessAttemptDigest:attemptDigest,originalAttemptDigest:captured.attemptDigest,schemaReceiptDigest:p.schemaReceiptDigest,hydrationObservationDigest:hydration.observationDigest,processId:pid,releaseDigest:s.c.releaseDigest,version:s.c.version,businessTrafficAllowed:false,schemaReplayAllowed:false,recordedAt:new Date().toISOString()});
+   retain(initialized,raw);initializedDigest=hash(raw);assertCurrent();
+  },
+  readinessProof(){assertCurrent();if(!initializedDigest)throw Error('Readiness-only initialization unavailable.');return {recoveryColdStartDigest:s.saved.digest,recoveryStartupAttemptDigest:attemptDigest,recoveryReadinessOnly:true,recoveryPreparationDigest:digest,recoveryOriginalAttemptDigest:captured.attemptDigest};},
+  businessReleased(_actualPid){return false;}
+ });
 }

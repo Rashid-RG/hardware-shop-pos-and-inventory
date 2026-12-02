@@ -401,7 +401,7 @@ const acquireSingleWriterLease = async () => {
     // Inspect durable local evidence while holding the startup transition gate.
     if(installedHandoffRequested())assertInstalledStartupStillBound();else assertOrdinaryStartupAllowed();
     if(!nativeHandoffRequested()&&['win32','linux'].includes(process.platform)){
-      recoveryColdStart=captureRecoveryColdStart(installedStartupLocations(),{project:process.cwd(),runtime:runtimePaths.root,version:buildPackage.version,serverPath:process.argv[1],pid:process.pid});
+      recoveryColdStart=captureRecoveryColdStart(installedStartupLocations(),{project:process.cwd(),runtime:runtimePaths.root,version:buildPackage.version,serverPath:process.argv[1],pid:process.pid,restartPreparationDigest:process.env.ARS_INTERRUPTED_READINESS_PREPARATION});
       if(recoveryColdStart&&(!IS_PRODUCTION||process.env.ARS_LISTEN_HOST!=='127.0.0.1'||PORT!==3000))throw Error('Recovery requires the installed local production listener.');
     }
     if(incidentHandoffRequested())assertIncidentStartupStillBound();else if(recoveryColdStart)recoveryColdStart.assertCurrent();else assertNoWriterLoss(runtimePaths.root);
@@ -8739,6 +8739,14 @@ async function startServer() {
       await recoveryColdStart!.recordSchemaTransaction(database,recoveryInitializationBoundary);
     });
   };
+  if(recoveryColdStart?.rehydrationOnly){
+    await runRecoverySchemaTransaction(pool,()=>assertRecoveryInitializationProtected(false),async database=>{
+      const normalized=await loadStateFromNormalized(database);
+      if(!normalized)throw Error('Readiness-only startup requires existing normalized data.');
+      await recoveryColdStart!.verifyPriorTransactions(database);
+      db=normalized;
+    });
+  }else{
   await assertRecoveryInitializationProtected();
   await runRecoverySchemaStage(database=>initPostgres(database));
   await assertRecoveryInitializationProtected();
@@ -8790,6 +8798,7 @@ async function startServer() {
     });
   }else await loadDb();
   await assertRecoveryInitializationProtected();
+  }
 
   if (!IS_PRODUCTION) {
     const { createServer: createViteServer } = await import('vite');

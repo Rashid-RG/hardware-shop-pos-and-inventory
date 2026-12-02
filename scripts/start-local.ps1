@@ -1,4 +1,4 @@
-param([switch]$DesktopLaunch,[string]$RecoveryAuthorizationDigest)
+param([switch]$DesktopLaunch,[string]$RecoveryAuthorizationDigest,[string]$InterruptedReadinessPreparationDigest)
 $ErrorActionPreference = 'Stop'
 $launchMutex = $null
 $ownsLaunch = $false
@@ -44,9 +44,11 @@ $recoveryEntries=@()
 if (Test-Path -LiteralPath $permanentRuntime) {
  $recoveryEntries=@(Get-ChildItem -LiteralPath $permanentRuntime -Force | Where-Object {$_.Name -in $recoveryNames})
 }
+if ($InterruptedReadinessPreparationDigest -and (-not $RecoveryAuthorizationDigest -or $InterruptedReadinessPreparationDigest -cnotmatch '^[a-f0-9]{64}$')) {throw 'Bound readiness-only launch required.'}
 if ($RecoveryAuthorizationDigest) {
  if (-not $DesktopLaunch -or $RecoveryAuthorizationDigest -cnotmatch '^[a-f0-9]{64}$' -or $recoveryEntries.Count -ne 1 -or $recoveryEntries[0].Name -cne '.ars-writer-cold-start.json') {throw 'Bound recovery launch required.'}
- & node (Join-Path $scriptDir 'writer-loss-cold-launch-check.mjs') $RecoveryAuthorizationDigest *> $null
+ if ($InterruptedReadinessPreparationDigest) {& node (Join-Path $scriptDir 'writer-loss-cold-launch-check.mjs') $RecoveryAuthorizationDigest $InterruptedReadinessPreparationDigest *> $null}
+ else {& node (Join-Path $scriptDir 'writer-loss-cold-launch-check.mjs') $RecoveryAuthorizationDigest *> $null}
  if ($LASTEXITCODE -ne 0) {throw 'Recovery startup authorization unavailable.'}
 } elseif ($DesktopLaunch -and $recoveryEntries.Count -gt 0) {
  if ($ownsLaunch) {$launchMutex.ReleaseMutex();$ownsLaunch=$false}
@@ -396,9 +398,13 @@ if ($DesktopLaunch) {
   $encrypted=ConvertFrom-SecureString $secure
   $env:ARS_DESKTOP_SHUTDOWN_PIPE='\\.\pipe\'+$pipeName
   $env:ARS_DESKTOP_SHUTDOWN_SECRET=$secret
+  $previousPreparation=[Environment]::GetEnvironmentVariable('ARS_INTERRUPTED_READINESS_PREPARATION','Process')
   try {
+  if ($InterruptedReadinessPreparationDigest) {$env:ARS_INTERRUPTED_READINESS_PREPARATION=$InterruptedReadinessPreparationDigest}
+  else {[Environment]::SetEnvironmentVariable('ARS_INTERRUPTED_READINESS_PREPARATION',$null,'Process')}
   $process = Start-Process -FilePath (Get-Command node).Source -ArgumentList 'dist/server.cjs' -WindowStyle Hidden -PassThru
   } finally {
+    [Environment]::SetEnvironmentVariable('ARS_INTERRUPTED_READINESS_PREPARATION',$previousPreparation,'Process')
     Remove-Item Env:ARS_DESKTOP_SHUTDOWN_PIPE -ErrorAction SilentlyContinue
     Remove-Item Env:ARS_DESKTOP_SHUTDOWN_SECRET -ErrorAction SilentlyContinue
   }
