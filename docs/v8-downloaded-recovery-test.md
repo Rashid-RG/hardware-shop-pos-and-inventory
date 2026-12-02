@@ -1,0 +1,3 @@
+# Downloaded cloud recovery test
+
+New verified downloads retain a receipt with the generated copy identifier, exact companion checksums and size. A local Windows installed-host Super Admin can select a retained copy, confirm trusted business origin and explicitly request the existing isolated restore test. The backend derives the path from strict managed identifiers and verifies all companions again. The working database connection is never switched. Older downloads without receipts must be downloaded again. Linux graphical restore integration, actual cloud and restore testing, credential storage and reconnection remain open. No test execution or production changes in this batch.

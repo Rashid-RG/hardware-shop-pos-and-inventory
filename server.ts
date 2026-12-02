@@ -12,7 +12,7 @@ import { homedir } from 'node:os';
 import {createDesktopDownload} from './scripts/desktop-update-download.mjs';
 import {resolveBackupRclone} from './scripts/backup-rclone.mjs';
 import {freshDriveSetupStatus,configureFreshDrive} from './scripts/drive-setup.mjs';
-import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified} from './scripts/cloud-recovery-download.mjs';
+import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified,verifiedDownloadedRecovery,listDownloadedRecoveryCopies} from './scripts/cloud-recovery-download.mjs';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
 import buildPackage from './package.json';
 import { installTransactionFence } from './backend/transactionFence';
@@ -4189,6 +4189,13 @@ app.get('/api/backup/local-package', requireRole(['Super Admin']), async (req, r
   }
 });
 
+app.get('/api/backup/downloaded-recovery-copies',requireRole(['Super Admin']),async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ if(!localCloudRecoveryAllowed(req)||manualBackupMode()!=='windows-installed')return res.status(403).json({error:'Downloaded recovery tests require the installed Windows database host.'});
+ try{return res.json({copies:await listDownloadedRecoveryCopies(backupRoot)});}
+ catch{return res.status(409).json({error:'Downloaded recovery storage requires review.'});}
+});
+
 app.post('/api/backup/recovery-test', requireRole(['Super Admin']), async (req, res) => {
   res.set('Cache-Control', 'no-store');
   if (!manualBackupAvailable()) return res.status(403).json({ error: 'Local recovery tools are disabled.' });
@@ -4196,9 +4203,18 @@ app.post('/api/backup/recovery-test', requireRole(['Super Admin']), async (req, 
   if (manualBackupRunning) return res.status(409).json({ error: 'Another backup operation is running.' });
   manualBackupRunning = true;
   try {
-    const name = String(req.body?.archive || '');
-    await verifyManagedBackup(name);
-    const archive = path.join(backupRoot, name);
+    const cloud=req.body?.downloadedCopy;
+    let name:string,archive:string;
+    if(cloud!==undefined){
+      if(!localCloudRecoveryAllowed(req)||manualBackupMode()!=='windows-installed'||req.body?.archive!==undefined||typeof cloud?.stem!=='string'||typeof cloud?.id!=='string'||req.body?.trustedBackupConfirmed!==true)return res.status(403).json({error:'Confirm a trusted downloaded backup on the installed Windows database host.'});
+      const copy=await verifiedDownloadedRecovery(backupRoot,cloud.stem,cloud.id);
+      name=path.basename(copy.archive);archive=copy.archive;
+      if(!localCloudRecoveryAllowed(req))throw Error('Host protection changed.');
+    }else{
+      name=String(req.body?.archive||'');
+      await verifyManagedBackup(name);
+      archive=path.join(backupRoot,name);
+    }
     const restoreIdentity=manualBackupMode()==='windows-installed'?await activeBackupIdentity():null;
     const stdout = process.platform === 'win32'
       ? await runBackupTool('powershell.exe', ['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',path.resolve('scripts/restore-local-postgres-test.ps1'),'-BackupFile',archive,'-Confirmation','RESTORE TEST',...(restoreIdentity?['-Container','ars-windows-pilot-postgres','-DbUser','ars','-ExpectedSystemIdentifier',restoreIdentity.system_identifier,'-ExpectedDatabaseOid',restoreIdentity.database_oid]:[])])

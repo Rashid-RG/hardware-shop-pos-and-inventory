@@ -1,6 +1,6 @@
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {lstat,readFile,mkdir,mkdtemp,realpath,rename,rm,statfs} from 'node:fs/promises';
+import {lstat,readFile,mkdir,mkdtemp,realpath,rename,rm,statfs,writeFile,readdir} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {resolveBackupRclone} from './backup-rclone.mjs';
@@ -8,6 +8,7 @@ import {verifyBackup} from './verify-backup.mjs';
 import {withDriveBackupLock} from './drive-backup-lock.mjs';
 const exec=promisify(execFile);
 const remote='ars-encrypted:daily',backing='ars-drive:ARS-Backups';
+const uuidPattern=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const validStem=s=>typeof s==='string'&&s.length<=160&&/^ars-[a-z0-9_-]+-(with-uploads|database-only)$/.test(s);
 export function recoveryMembers(stem){
  if(!validStem(stem))throw Error('Invalid encrypted backup name.');
@@ -76,8 +77,66 @@ export async function downloadEncryptedRecoverySet({project,backupRoot,stem,stil
    await verifyBackup(join(stage,files[0]));
    if(!stillAllowed())throw Error('Host protection changed.');
    const id=randomUUID(),target=join(parent,stem+'-'+id);
+   const verifiedAt=new Date().toISOString();
+   const checksums={};
+   for(const name of files.filter(n=>n.endsWith('.sha256')))checksums[name]=(await readFile(join(stage,name),'utf8')).trim();
+   await writeFile(join(stage,'recovery-receipt.json'),JSON.stringify({schema:1,id,stem,verifiedAt,bytes:total,checksums}),{flag:'wx',mode:0o600});
    await rename(stage,target);
-   return {id,archive:files[0],folder:target,verifiedAt:new Date().toISOString(),bytes:total,includesUploads:stem.endsWith('-with-uploads'),restored:false};
+   return {id,stem,archive:files[0],folder:target,verifiedAt,bytes:total,includesUploads:stem.endsWith('-with-uploads'),restored:false};
   }finally{await rm(stage,{recursive:true,force:true}).catch(()=>{});}
  });
+}
+
+/** Only select a retained copy by a generated ID and strict managed stem.
+ * Revalidate every companion and its receipt before allowing an isolated drill.
+ * The receipt is local evidence, not a signature or authorization to restore
+ * untrusted SQL into an operational database. */
+export async function verifiedDownloadedRecovery(backupRoot,stem,id){
+ const files=recoveryMembers(stem);
+ if(typeof id!=='string'||!uuidPattern.test(id))throw Error('Invalid recovery copy identifier.');
+ const root=await realpath(backupRoot),parent=join(root,'downloaded-recovery'),folder=join(parent,stem+'-'+id);
+ for(const p of [parent,folder]){
+  const s=await lstat(p);
+  if(!s.isDirectory()||s.isSymbolicLink()||await realpath(p)!==p)throw Error('Invalid recovery directory.');
+ }
+ const receiptPath=join(folder,'recovery-receipt.json'),receiptStat=await lstat(receiptPath);
+ if(!receiptStat.isFile()||receiptStat.isSymbolicLink()||receiptStat.size>65536)throw Error('Invalid recovery receipt.');
+ const receipt=JSON.parse(await readFile(receiptPath,'utf8'));
+ if(receipt.schema!==1||receipt.id!==id||receipt.stem!==stem||!Number.isFinite(Date.parse(receipt.verifiedAt))||Date.parse(receipt.verifiedAt)>Date.now()||!Number.isSafeInteger(receipt.bytes)||receipt.bytes<=0||!receipt.checksums||typeof receipt.checksums!=='object')throw Error('Invalid recovery receipt.');
+ const entries=await readdir(folder);
+ if(entries.length!==files.length+1||files.some(n=>!entries.includes(n)))throw Error('Recovery copy members changed.');
+ let bytes=0;
+ for(const name of files){
+  const p=join(folder,name),s=await lstat(p);
+  if(!s.isFile()||s.isSymbolicLink()||s.size<=0)throw Error('Recovery member changed.');
+  if(name.endsWith('.sha256')&&(s.size>4096||(await readFile(p,'utf8')).trim()!==receipt.checksums[name]))throw Error('Recovery checksum evidence changed.');
+  bytes+=s.size;
+ }
+ if(bytes!==receipt.bytes)throw Error('Recovery copy size changed.');
+ const archive=join(folder,files[0]);
+ await verifyBackup(archive);
+ return {id,stem,archive,verifiedAt:receipt.verifiedAt,bytes,includesUploads:stem.endsWith('-with-uploads')};
+}
+export async function listDownloadedRecoveryCopies(backupRoot){
+ const root=await realpath(backupRoot),parent=join(root,'downloaded-recovery');
+ let entries;
+ try{
+  const stat=await lstat(parent);
+  if(!stat.isDirectory()||stat.isSymbolicLink()||await realpath(parent)!==parent)throw Error('Invalid recovery storage.');
+  entries=await readdir(parent,{withFileTypes:true});
+ }catch(e){if(e.code==='ENOENT')return [];throw e;}
+ const copies=[];
+ for(const entry of entries){
+  if(!entry.isDirectory()||entry.isSymbolicLink())continue;
+  const id=entry.name.slice(-36),stem=entry.name.slice(0,-37);
+  if(!validStem(stem)||!uuidPattern.test(id)||entry.name!==stem+'-'+id)continue;
+  // Listing does not hash large archives; full re-verification occurs at restore.
+  try{
+   const p=join(parent,entry.name,'recovery-receipt.json'),s=await lstat(p);
+   if(!s.isFile()||s.isSymbolicLink()||s.size>65536)continue;
+   const r=JSON.parse(await readFile(p,'utf8'));
+   if(r.schema===1&&r.stem===stem&&r.id===id&&typeof r.verifiedAt==='string'&&Number.isFinite(Date.parse(r.verifiedAt))&&Number.isSafeInteger(r.bytes)&&r.bytes>0)copies.push({stem,id,verifiedAt:r.verifiedAt,bytes:r.bytes});
+  }catch{}
+ }
+ return copies.sort((a,b)=>b.verifiedAt.localeCompare(a.verifiedAt)).slice(0,200);
 }
