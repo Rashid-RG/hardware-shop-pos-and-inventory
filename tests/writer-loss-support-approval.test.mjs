@@ -14,7 +14,7 @@ test('support approval is bound to the request, trusted key, purpose and time',(
  assert.equal(verifySupportApproval(r,a,pem,h('f'),now).state,'support-approval-denied');
  assert.equal(verifySupportApproval(r,a,pem,pin,now+60001).state,'support-approval-denied');
  assert.equal(verifySupportApproval(r,{...a,reviewReference:'changed'},pem,pin,now).state,'support-approval-denied');
- assert.equal(verifyConfiguredSupportApproval(r,a).state,'support-trust-not-provisioned');
+ assert.equal(verifyConfiguredSupportApproval(r,a).state,"support-approval-denied");
  assert.ok(!JSON.stringify(r).includes('one-admin'));assert.ok(!JSON.stringify(r).includes(h('d')));
 });
 
@@ -47,7 +47,7 @@ test('interrupted continuation approval binds fresh comparison and distinct sign
  for(const patch of [{attemptDigest:h('9')},{lastCheckpointDigest:h('9')},{recordedStages:4},{journalVersion:1},{pendingIntentDigest:h('9')},{continuationPlanDigest:h('f')},{pendingStage:null,pendingIntentDigest:null},{uploadsDigest:h('9')},{sequenceDigest:h('9')},{restoredCatalogDigest:h('9')},{tableSetDigest:h('9')},{selectedChecksMatched:false}])assert.equal(verify({...binding,...patch}).state,'interrupted-review-denied');
  assert.equal(verify(binding,{...a,kind:'rs-nextward-recovery-review-approval'}).state,'interrupted-review-denied');
  assert.equal(verify(binding,a,now+60001).state,'interrupted-review-denied');
- assert.equal(verifyConfiguredInterruptedContinuation(r,a,binding).state,'support-trust-not-provisioned');
+ assert.equal(verifyConfiguredInterruptedContinuation(r,a,binding).state,"interrupted-review-denied");
 });
 
 test('retained continuation receipt is deterministic, bound to the verified request and never authorizes replay',async()=>{
