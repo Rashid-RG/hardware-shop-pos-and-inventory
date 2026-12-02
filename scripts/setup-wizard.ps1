@@ -208,6 +208,36 @@ try {
      Start-Process -FilePath $explorer -ArgumentList ('/select,"'+$maintenance+'"')
     }
    } else {
+    # Missing shortcut is not permission to install or execute downloaded code
+    # against an older runtime. Locate the original registered package only.
+    $recoveryEntry=$null
+    try {
+     $identityPath=Join-Path $existingState 'installation-identity.json'
+     Assert-ArsPlainPath $identityPath
+     $identityFile=Get-Item -LiteralPath $identityPath -Force
+     if ($identityFile.PSIsContainer -or $identityFile.Length -lt 1 -or $identityFile.Length -gt 65536) {throw 'Invalid installation identity.'}
+     $identity=Get-Content -LiteralPath $identityPath -Raw | ConvertFrom-Json
+     if ($identity.schema -ne 1 -or $identity.kind -cne 'windows-installation-identity-observation' -or $identity.desktopSid -cne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -or $identity.installation -isnot [string] -or $identity.installation -notmatch '^[A-Za-z]:\\') {throw 'Unrecognized installation identity.'}
+     $installedProject=[IO.Path]::GetFullPath($identity.installation)
+     . (Join-Path $PSScriptRoot 'windows-installation-identity.ps1')
+     $review=Review-ArsInstallationIdentity $installedProject $existingState
+     if ($review.installationIdentityMatched -ne $true) {throw 'Installation identity unavailable.'}
+     $entry=Join-Path $installedProject 'scripts\show-windows-recovery-center.ps1'
+     Assert-ArsPlainPath $entry
+     $manifest=Get-Content -LiteralPath (Join-Path $installedProject 'PILOT-FILES.json') -Raw | ConvertFrom-Json
+     $expected=$manifest.PSObject.Properties['scripts/show-windows-recovery-center.ps1']
+     if (-not $expected -or (Get-FileHash -LiteralPath $entry -Algorithm SHA256).Hash -ine $expected.Value.sha256) {throw 'Recovery script not verified.'}
+     $recoveryEntry=$entry
+    } catch { $recoveryEntry=$null }
+    if ($recoveryEntry) {
+     if (Show-ArsSetupPage 'Existing installation requires recovery' ($message+"`r`n`r`nA verified installed Recovery Center was found. Open it to review the existing database. Setup will not repair, replace or activate this installation.") 'Open Recovery Center') {
+      if ((Get-FileHash -LiteralPath $recoveryEntry -Algorithm SHA256).Hash -ine $expected.Value.sha256) {throw 'Recovery script changed.'}
+      $powershell=Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+      Assert-ArsPlainPath $powershell
+      Start-Process -FilePath $powershell -ArgumentList ('-NoProfile -STA -WindowStyle Hidden -File "'+$recoveryEntry+'"') -WorkingDirectory $installedProject -Wait
+     }
+     return
+    }
     [void](Show-ArsSetupPage 'Existing installation requires recovery' ($message+"`r`n`r`nThe maintenance shortcut is missing. Contact RS Nextward support for recovery of this installation. Do not uninstall or delete data.") 'Close')
    }
    return
