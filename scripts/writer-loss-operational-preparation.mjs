@@ -82,13 +82,13 @@ export async function prepareWriterOperationalActivation({loc,native,authorizati
    await verifyBackup(path.join(loc.runtime,'backups',backup.archive),{signal:fence.signal});
    const inventory=await backupInventory(loc.runtime,backup),tables=await fingerprintPublicTables(client);
    if(!matchesReviewedSnapshot(review,r,tables,inventory))throw Error('Reviewed data or backup changed after protected startup.');
-   const catalog=await fingerprintRecoveryCatalog(client);
+   const catalog=await fingerprintRecoveryCatalog(client,{schema:2});
    const uploadOptions={signal:fence.signal,assertActive:()=>fence.assertActive()};
    const uploads=await fingerprintRecoveryUploads(path.join(loc.runtime,'uploads'),uploadOptions);
    await verify();await fence.assertActive();
    await assertRecoveryDatabaseIdle(client);
    if(!matchesReviewedSnapshot(review,r,await fingerprintPublicTables(client),await backupInventory(loc.runtime,backup)))throw Error('Final reviewed state changed.');
-   if(compareRecoveryCatalog(catalog,await fingerprintRecoveryCatalog(client))!=='matched')throw Error('Pre-initialization catalog changed.');
+   if(compareRecoveryCatalog(catalog,await fingerprintRecoveryCatalog(client,{schema:catalog.schema}))!=='matched')throw Error('Pre-initialization catalog changed.');
    if(compareRecoveryUploads(uploads,await fingerprintRecoveryUploads(path.join(loc.runtime,'uploads'),uploadOptions))!=='matched')throw Error('Pre-initialization uploads changed.');
    const record={schema:1,kind:'writer-loss-operational-activation-prepared',incidentDigest:authorization.incidentDigest,authorizationDigest:authorization.authorizationDigest,pendingDigest:pending.pendingDigest,reviewDigest:saved.digest,preflightDigest:receipt.digest,attemptDigest:p.attemptDigest,release:{project:r.project,version:r.version,digest:r.binding.releaseDigest,serverDigest:r.serverDigest},database:r.binding.database,tableSetDigest:review.tableSetDigest,tableCount:review.tableCount,recoveryCatalog:catalog,recoveryUploads:uploads,backupInventoryDigest:r.binding.finalBackupDigest,childExited:true,writerReclaimed:true,recordedAt:new Date().toISOString(),...blocked};
    await verify();await fence.assertActive();await assertRecoveryDatabaseIdle(client);

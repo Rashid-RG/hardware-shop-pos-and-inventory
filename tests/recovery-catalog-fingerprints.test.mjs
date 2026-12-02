@@ -27,3 +27,16 @@ test('selected catalog observations are deterministic and preserve exact bigint 
  assert.match(c.sql.at(-1),/set_config/);
  await assert.rejects(fingerprintRecoveryCatalog(mock({invalid:true})),/Incomplete sequence state/);
 });
+
+test('expanded catalog coverage detects changed security, routine and policy definitions',async()=>{
+ const baseline=await fingerprintRecoveryCatalog(mock(),{schema:2});
+ assert.equal(baseline.schema,2);
+ assert.equal(compareRecoveryCatalog(baseline,await fingerprintRecoveryCatalog(mock({reverse:true}),{schema:2})),'matched');
+ assert.equal(compareRecoveryCatalog(await fingerprintRecoveryCatalog(mock()),baseline),'different');
+ for(const fragment of ['FROM pg_proc p','FROM pg_policy p','FROM pg_auth_members','FROM pg_default_acl','FROM pg_inherits','FROM pg_event_trigger','FROM pg_depend d','FROM pg_enum e','FROM pg_extension e']){
+  const c=mock(),query=c.query;
+  c.query=async(q,args)=>q.includes(fragment)?{rows:[{value:'changed'}]}:query(q,args);
+  assert.equal(compareRecoveryCatalog(baseline,await fingerprintRecoveryCatalog(c,{schema:2})),'different',fragment);
+ }
+ await assert.rejects(fingerprintRecoveryCatalog(mock(),{schema:3}),/Unsupported/);
+});

@@ -41,16 +41,17 @@ export function assertFingerprintMatch(expected,actual){
 const catalogHash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const catalogHex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 export function validRecoveryCatalog(v){
- return v?.schema===1&&catalogHex(v.catalogDigest)&&catalogHex(v.sequenceDigest)&&Number.isSafeInteger(v.catalogCount)&&v.catalogCount>0&&Number.isSafeInteger(v.sequenceCount)&&v.sequenceCount>=0;
+ return [1,2].includes(v?.schema)&&catalogHex(v.catalogDigest)&&catalogHex(v.sequenceDigest)&&Number.isSafeInteger(v.catalogCount)&&v.catalogCount>0&&Number.isSafeInteger(v.sequenceCount)&&v.sequenceCount>=0;
 }
 export function compareRecoveryCatalog(expected,actual){
  if(!validRecoveryCatalog(actual))throw Error('Invalid observed catalog evidence.');
  if(expected===undefined)return 'baseline-unavailable';
  if(!validRecoveryCatalog(expected))throw Error('Invalid retained catalog evidence.');
- return expected.catalogDigest===actual.catalogDigest&&expected.sequenceDigest===actual.sequenceDigest&&expected.catalogCount===actual.catalogCount&&expected.sequenceCount===actual.sequenceCount?'matched':'different';
+ return expected.schema===actual.schema&&expected.catalogDigest===actual.catalogDigest&&expected.sequenceDigest===actual.sequenceDigest&&expected.catalogCount===actual.catalogCount&&expected.sequenceCount===actual.sequenceCount?'matched':'different';
 }
 const quoteIdent=s=>'"'+s.replaceAll('"','""')+'"';
-export async function fingerprintRecoveryCatalog(client){
+export async function fingerprintRecoveryCatalog(client,{schema=1}={}){
+ if(![1,2].includes(schema))throw Error('Unsupported catalog fingerprint version.');
  // Stable deparser output on the same registered cluster and release.
  const setting=await client.query("SELECT pg_catalog.current_setting('search_path') AS value");
  if(setting.rows?.length!==1||typeof setting.rows[0].value!=='string')throw Error('Catalog search path unavailable.');
@@ -64,6 +65,29 @@ export async function fingerprintRecoveryCatalog(client){
   ["triggers","SELECT json_build_array(c.relname,t.tgname,t.tgenabled,pg_get_triggerdef(t.oid,false))::text AS value FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND NOT t.tgisinternal"],
   ["sequence-definitions","SELECT json_build_array(c.relname,format_type(s.seqtypid,NULL),s.seqstart::text,s.seqincrement::text,s.seqmax::text,s.seqmin::text,s.seqcache::text,s.seqcycle)::text AS value FROM pg_sequence s JOIN pg_class c ON c.oid=s.seqrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public'"]
  ];
+ // Version 2 extends the public-schema observation without silently
+ // treating historical version 1 fingerprints as equivalent.
+ if(schema===2)queries.push(
+  ['namespace-security',"SELECT json_build_array(n.nspname,pg_get_userbyid(n.nspowner),n.nspacl::text)::text AS value FROM pg_namespace n WHERE n.nspname='public'"],
+  ['relation-security',"SELECT json_build_array(c.relname,c.relkind,pg_get_userbyid(c.relowner),c.relacl::text,c.reloptions,c.relreplident,c.relispopulated,(SELECT am.amname FROM pg_am am WHERE am.oid=c.relam))::text AS value FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public'"],
+  ['column-security',"SELECT json_build_array(c.relname,a.attnum,a.attname,a.attacl::text,a.attoptions,a.attfdwoptions,a.attstorage,a.attcompression)::text AS value FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND a.attnum>0 AND NOT a.attisdropped"],
+  ['routines',"SELECT json_build_array(p.proname,pg_get_function_identity_arguments(p.oid),p.prokind,pg_get_userbyid(p.proowner),p.proacl::text,p.proconfig,p.prosecdef,p.proleakproof,p.provolatile,p.proparallel,p.proisstrict,p.proretset,p.procost,p.prorows,CASE WHEN p.prokind<>'a' THEN pg_get_functiondef(p.oid) END)::text AS value FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public'"],
+  ['aggregates',"SELECT json_build_array(p.proname,pg_get_function_identity_arguments(p.oid),a.aggkind,a.aggnumdirectargs,a.aggtransfn::regprocedure::text,a.aggfinalfn::regprocedure::text,a.aggcombinefn::regprocedure::text,a.aggserialfn::regprocedure::text,a.aggdeserialfn::regprocedure::text,a.aggmtransfn::regprocedure::text,a.aggminvtransfn::regprocedure::text,a.aggmfinalfn::regprocedure::text,a.aggfinalextra,a.aggmfinalextra,a.aggfinalmodify,a.aggmfinalmodify,a.aggsortop::regoperator::text,format_type(a.aggtranstype,NULL),format_type(a.aggmtranstype,NULL),a.aggtransspace,a.aggmtransspace,a.agginitval,a.aggminitval)::text AS value FROM pg_aggregate a JOIN pg_proc p ON p.oid=a.aggfnoid JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public'"],
+  ['policies',"SELECT json_build_array(c.relname,p.polname,p.polcmd,p.polpermissive,ARRAY(SELECT CASE WHEN r=0 THEN 'PUBLIC' ELSE pg_get_userbyid(r) END FROM unnest(p.polroles) r ORDER BY 1),pg_get_expr(p.polqual,p.polrelid),pg_get_expr(p.polwithcheck,p.polrelid))::text AS value FROM pg_policy p JOIN pg_class c ON c.oid=p.polrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public'"],
+  ['inheritance',"SELECT json_build_array(cn.nspname,c.relname,pn.nspname,p.relname,i.inhseqno,i.inhdetachpending)::text AS value FROM pg_inherits i JOIN pg_class c ON c.oid=i.inhrelid JOIN pg_namespace cn ON cn.oid=c.relnamespace JOIN pg_class p ON p.oid=i.inhparent JOIN pg_namespace pn ON pn.oid=p.relnamespace WHERE cn.nspname='public' OR pn.nspname='public'"],
+  ['types',"SELECT json_build_array(t.typname,t.typtype,t.typcategory,pg_get_userbyid(t.typowner),t.typacl::text,t.typnotnull,t.typdefault,format_type(t.typbasetype,t.typtypmod),t.typinput::regprocedure::text,t.typoutput::regprocedure::text,t.typreceive::regprocedure::text,t.typsend::regprocedure::text,t.typdelim,t.typlen,t.typbyval,t.typalign,t.typstorage,t.typcollation::regcollation::text)::text AS value FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace WHERE n.nspname='public'"],
+  ['enum-labels',"SELECT json_build_array(t.typname,e.enumlabel,e.enumsortorder)::text AS value FROM pg_enum e JOIN pg_type t ON t.oid=e.enumtypid JOIN pg_namespace n ON n.oid=t.typnamespace WHERE n.nspname='public'"],
+  ['domain-constraints',"SELECT json_build_array(t.typname,k.conname,k.convalidated,pg_get_constraintdef(k.oid,false))::text AS value FROM pg_constraint k JOIN pg_type t ON t.oid=k.contypid JOIN pg_namespace n ON n.oid=t.typnamespace WHERE n.nspname='public'"],
+  ['rules',"SELECT json_build_array(c.relname,r.rulename,r.ev_enabled,pg_get_ruledef(r.oid,false))::text AS value FROM pg_rewrite r JOIN pg_class c ON c.oid=r.ev_class JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public'"],
+  ['sequence-ownership',"SELECT json_build_array(s.relname,tn.nspname,t.relname,a.attname,d.deptype)::text AS value FROM pg_depend d JOIN pg_class s ON s.oid=d.objid JOIN pg_namespace sn ON sn.oid=s.relnamespace JOIN pg_class t ON t.oid=d.refobjid JOIN pg_namespace tn ON tn.oid=t.relnamespace JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=d.refobjsubid WHERE d.classid='pg_class'::regclass AND d.refclassid='pg_class'::regclass AND s.relkind='S' AND sn.nspname='public' AND d.deptype IN ('a','i')"],
+  ['extensions',"SELECT json_build_array(e.extname,e.extversion,n.nspname,pg_get_userbyid(e.extowner),e.extrelocatable,e.extcondition)::text AS value FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace"],
+  ['default-privileges',"SELECT json_build_array(pg_get_userbyid(a.defaclrole),n.nspname,a.defaclobjtype,a.defaclacl::text)::text AS value FROM pg_default_acl a LEFT JOIN pg_namespace n ON n.oid=a.defaclnamespace WHERE a.defaclnamespace=0 OR n.nspname='public'"],
+  ['database-security',"SELECT json_build_array(d.datname,pg_get_userbyid(d.datdba),d.datacl::text,d.datallowconn,d.datconnlimit)::text AS value FROM pg_database d WHERE d.datname=current_database()"],
+  ['database-role-settings',"SELECT json_build_array(CASE WHEN s.setrole=0 THEN 'ALL' ELSE pg_get_userbyid(s.setrole) END,s.setconfig)::text AS value FROM pg_db_role_setting s WHERE s.setdatabase=0 OR s.setdatabase=(SELECT oid FROM pg_database WHERE datname=current_database())"],
+  ['role-attributes',"SELECT json_build_array(rolname,rolsuper,rolinherit,rolcreaterole,rolcreatedb,rolcanlogin,rolreplication,rolbypassrls,rolconnlimit,rolvaliduntil)::text AS value FROM pg_roles"],
+  ['role-memberships',"SELECT json_build_array(pg_get_userbyid(roleid),pg_get_userbyid(member),pg_get_userbyid(grantor),admin_option,inherit_option,set_option)::text AS value FROM pg_auth_members"],
+  ['event-triggers',"SELECT json_build_array(evtname,evtevent,pg_get_userbyid(evtowner),evtfoid::regprocedure::text,evtenabled,evttags)::text AS value FROM pg_event_trigger"]
+ );
  const catalog=[];
  for(const [kind,sql] of queries){
   const q=await client.query(sql);
@@ -74,7 +98,7 @@ export async function fingerprintRecoveryCatalog(client){
  const sequenceNames=await client.query("SELECT c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='S'");
  if(!Array.isArray(sequenceNames?.rows)||sequenceNames.rows.some(r=>typeof r?.name!=='string'||!r.name||r.name.includes('\0')))throw Error('Incomplete sequence inventory.');
  const names=sequenceNames.rows.map(r=>r.name).sort();
- if(new Set(names).size!==names.length||names.length!==catalog.at(-1)[1].length)throw Error('Sequence inventory differs.');
+ if(new Set(names).size!==names.length||names.length!==catalog.find(([kind])=>kind==='sequence-definitions')[1].length)throw Error('Sequence inventory differs.');
  const sequences=[];
  for(const name of names){
   const q=await client.query('SELECT last_value::text AS value,is_called FROM public.'+quoteIdent(name));
@@ -82,7 +106,7 @@ export async function fingerprintRecoveryCatalog(client){
   if(q?.rows?.length!==1||typeof row?.value!=='string'||! /^-?\d+$/.test(row.value)||typeof row.is_called!=='boolean')throw Error('Incomplete sequence state.');
   sequences.push([name,row.value,row.is_called]);
  }
- const result={schema:1,catalogDigest:catalogHash(catalog),sequenceDigest:catalogHash(sequences),catalogCount:catalog.reduce((n,[,v])=>n+v.length,0),sequenceCount:names.length};
+ const result={schema,catalogDigest:catalogHash(schema===1?catalog:[schema,catalog]),sequenceDigest:catalogHash(sequences),catalogCount:catalog.reduce((n,[,v])=>n+v.length,0),sequenceCount:names.length};
  if(!validRecoveryCatalog(result))throw Error('Invalid recovery catalog fingerprint.');
  // Restore on successful observation; failed scans abort the enclosing
  // maintenance transaction rather than attempting to continue on it.

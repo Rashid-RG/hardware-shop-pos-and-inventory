@@ -227,7 +227,7 @@ export async function verifyRecoveryColdStartDatabase(client,start,healthy){
   const tables=await fingerprintPublicTables(client),entries=Object.entries(tables).sort(([a],[b])=>a<b?-1:a>b?1:0);
   if(entries.length!==start.record.tableCount||hash(JSON.stringify(entries))!==start.record.tableSetDigest)throw Error('Reviewed database changed before cold startup.');
   await fence.assertActive();await assertRecoveryDatabaseIdle(client);
-  if(compareRecoveryCatalog(start.record.recoveryCatalog,await fingerprintRecoveryCatalog(client))!=='matched')throw Error('Pre-initialization catalog or sequence evidence differs.');
+  if(compareRecoveryCatalog(start.record.recoveryCatalog,await fingerprintRecoveryCatalog(client,{schema:start.record.recoveryCatalog?.schema??1}))!=='matched')throw Error('Pre-initialization catalog or sequence evidence differs.');
   const uploadOptions={signal:fence.signal,assertActive:()=>fence.assertActive()};
   if(compareRecoveryUploads(start.record.recoveryUploads,await fingerprintRecoveryUploads(path.join(start.runtime,'uploads'),uploadOptions))!=='matched')throw Error('Pre-initialization uploads differ.');
   await fence.assertActive();await assertRecoveryDatabaseIdle(client);await start.verifyPriorTransactions(client);await fence.assertActive();await assertRecoveryDatabaseIdle(client);start.begin();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
@@ -447,6 +447,7 @@ export async function observeSchemaTransactionReceipts(client,b){
 function readinessPreparation(loc,s,digest){
  if(!interruptedReadinessLaunchEnabled||!writerLossClosureEnabled||loc.platform!=='win32'||!hex(digest))throw Error('Interrupted readiness launch disabled.');
  const captured=captureInterruptedColdComparison(loc),r=captured.record;
+ if(r.recoveryCatalog?.schema!==2)throw Error('Expanded pre-initialization catalog evidence required.');
  const prepared=read(path.join(s.folder,'interrupted-restart-prepared.json')),p=prepared.record();
  if(prepared.digest!==digest||p?.schema!==1||p.kind!=='rs-nextward-interrupted-restart-prepared'||p.originalProcessId!==captured.pid||p.originalAttemptDigest!==captured.attemptDigest||p.coldStartDigest!==captured.coldStartDigest||['incidentDigest','releaseDigest','serverDigest','configurationDigest','databaseBindingDigest'].some(k=>p[k]!==r[k])||['schemaReplayAllowed','startupAllowed','recoveryAllowed','automaticReplayAllowed','businessTrafficAllowed','fullSchemaVerified','processLaunched'].some(k=>p[k]!==false)||!hex(p.schemaReceiptDigest)||!hex(p.hydrationApprovalDigest)||!hex(p.hydrationReceiptDigest)||!hex(p.reviewReceiptDigest)||! /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(p.requestId??'')||!processDefinitelyAbsent(captured.pid))throw Error('Prepared interrupted restart differs.');
  const requestPath=path.join(s.folder,'continuation-request-'+p.requestId+'.json'),reviewPath=path.join(s.folder,'continuation-review-'+p.requestId+'.json'),hydrationPath=path.join(s.folder,'hydration-state-rehearsal-'+p.hydrationApprovalDigest+'.json');

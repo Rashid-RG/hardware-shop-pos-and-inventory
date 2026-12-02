@@ -249,12 +249,13 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
     await fence.assertActive();await assertRecoveryDatabaseIdle(client);
     const schemaReceipts=await observeSchemaTransactionReceipts(client,captured.schemaReceipts);
     const first=compareInterruptedPublicTables(r,await fingerprintPublicTables(client));
-    const firstCatalog=await fingerprintRecoveryCatalog(client);
+    const catalogSchema=r.recoveryCatalog?.schema??1;
+    const firstCatalog=await fingerprintRecoveryCatalog(client,{schema:catalogSchema});
     const uploadOptions={signal:fence.signal,assertActive:()=>fence.assertActive()};
     const firstUploads=await fingerprintRecoveryUploads(join(loc.runtime,'uploads'),uploadOptions);
     await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
     const second=compareInterruptedPublicTables(r,await fingerprintPublicTables(client));
-    const secondCatalog=await fingerprintRecoveryCatalog(client);
+    const secondCatalog=await fingerprintRecoveryCatalog(client,{schema:catalogSchema});
     const secondUploads=await fingerprintRecoveryUploads(join(loc.runtime,'uploads'),uploadOptions);
     if(compareRecoveryUploads(firstUploads,secondUploads)!=='matched')throw Error('Upload observation changed.');
     const uploadsState=compareRecoveryUploads(r.recoveryUploads,secondUploads);
@@ -288,6 +289,7 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
        if(reviewed.state!=='interrupted-review-signature-matched'||JSON.stringify(makeInterruptedReviewReceipt(request,receipt.approval,binding,reviewed))+'\n'!==receiptRaw)throw Error('Prior verified review receipt required.');
        const receiptDigest=createHash('sha256').update(receiptRaw).digest('hex');
        const preparing=approval.kind==='rs-nextward-interrupted-restart-preparation';
+       if(preparing&&catalogSchema!==2)throw Error('Expanded pre-initialization catalog evidence required for restart preparation.');
        let hydrationApproval=approval,priorHydrationRaw=null,priorHydrationPath=null;
        if(preparing){
         if(!/^[a-f0-9]{64}$/.test(approval.hydrationApprovalDigest??''))throw Error('Invalid retained hydration approval binding.');
@@ -375,7 +377,7 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
      }
     }
     if(reviewing&&!continuationReview&&!hydrationRehearsal&&!restartPreparation)throw Error('Fresh selected evidence does not match.');
-    return {continuationRequest,continuationReview,hydrationRehearsal,restartPreparation,schemaReceipts,continuationPlan,state:first.matches?'interrupted-public-table-contents-match':'interrupted-public-table-contents-differ',incidentDigest:r.incidentDigest,reviewedTableCount:r.tableCount,observedTableCount:first.observedTableCount,tableContentsMatched:first.matches,selectedCatalogState,uploadsState,...independent,backupUploadArchiveChecked:true,backupLiveUploadsMatched,backupBaselineUploadsState,schemaAndSequencesVerified:false,automaticReplayAllowed:false,liveRestorePerformed:false,...blocked};
+    return {continuationRequest,continuationReview,hydrationRehearsal,restartPreparation,schemaReceipts,continuationPlan,state:first.matches?'interrupted-public-table-contents-match':'interrupted-public-table-contents-differ',incidentDigest:r.incidentDigest,reviewedTableCount:r.tableCount,observedTableCount:first.observedTableCount,tableContentsMatched:first.matches,selectedCatalogState,catalogSchema,expandedCatalogMatched:catalogSchema===2&&selectedCatalogState==='matched',uploadsState,...independent,backupUploadArchiveChecked:true,backupLiveUploadsMatched,backupBaselineUploadsState,schemaAndSequencesVerified:false,automaticReplayAllowed:false,liveRestorePerformed:false,...blocked};
    });
   });
  });
