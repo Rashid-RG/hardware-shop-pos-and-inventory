@@ -54,6 +54,7 @@ export async function verifyInstalledRelease(version,pid,port=3000,{signal,timeo
   throw Error('Readiness does not match the expected POS process and release.');
  }
  if(combined.aborted)throw Error('Startup readiness cancelled or expired.');
+ return result;
 }
 
 // A successful observation is not authorization to switch releases or start

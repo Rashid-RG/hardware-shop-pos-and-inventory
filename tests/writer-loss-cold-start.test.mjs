@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
-import {matchesColdStart,authorizeRecoveryColdStart,completeRecoveryColdStart} from '../scripts/writer-loss-cold-start.mjs';
+import {matchesColdStart,authorizeRecoveryColdStart,completeRecoveryColdStart,matchesColdReadiness,matchesColdAcknowledgement,resumeColdStartAcknowledgement} from '../scripts/writer-loss-cold-start.mjs';
 const h=c=>c.repeat(64),project=resolve('fixture'),database={database:'hardware_pos_ars',systemIdentifier:'123',databaseOid:'456'};
 const release={project,version:'1.0.1',digest:h('a'),serverDigest:h('b')};
 const a={project,version:release.version,serverDigest:release.serverDigest,binding:{incidentDigest:h('c'),releaseDigest:release.digest,finalBackupDigest:h('d'),database}};
@@ -22,4 +22,18 @@ test('startup and scheduled business traffic remain behind cold-start verificati
  assert.match(s,/recoveryColdStart\.recordInitialized\(process.pid\)/);
  assert.match(s,/!nativeHandoffRequested\(\)&&recoveryBusinessAllowed\(\)/);
  assert.match(s,/if\(nativeCoordinator\|\|!recoveryBusinessAllowed\(\)/);
+});
+
+test('interrupted acknowledgement requires the same live startup attempt and result binding',()=>{
+ const proof={recoveryColdStartDigest:h('a'),recoveryStartupAttemptDigest:h('b')};
+ assert.equal(matchesColdReadiness(proof,h('a'),h('b')),true);
+ assert.equal(matchesColdReadiness({...proof,recoveryStartupAttemptDigest:h('c')},h('a'),h('b')),false);
+ const result={schema:1,kind:'writer-loss-restart-result',incidentDigest:h('a'),authorizationDigest:h('b'),coldStartDigest:h('c'),initializedDigest:h('d'),releaseDigest:h('e'),version:'1.0.1',processId:456,recordedAt:new Date().toISOString(),readinessObserved:true,liveRestorePerformed:false};
+ assert.equal(matchesColdAcknowledgement(result,result),true);
+ assert.equal(matchesColdAcknowledgement({...result,processId:457},result),false);
+ assert.equal(matchesColdAcknowledgement({...result,initializedDigest:h('f')},result),false);
+ assert.equal(matchesColdAcknowledgement({...result,readinessObserved:false},result),false);
+});
+test('continuation remains disabled before native access',async()=>{
+ await assert.rejects(resumeColdStartAcknowledgement(),/awaits native/);
 });

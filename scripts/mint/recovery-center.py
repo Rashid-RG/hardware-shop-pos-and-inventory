@@ -173,7 +173,19 @@ def main():
     if status.get("startupAllowed") is not False or status.get("recoveryAllowed") is not False:
         raise ValueError("Unexpected closure status.")
     if status.get("state")!="no-closure-hold":
-        if status.get("state") in ("restart-pending-review","restart-acknowledgement-interrupted","restart-pending-invalid"):
+        if status.get("state") in ("cold-start-awaiting-acknowledgement","cold-start-acknowledgement-retained"):
+            if status.get("resumeAvailable") is True and subprocess.run(["zenity","--question","--no-markup","--title="+TITLE,"--text=Verify the existing running POS and finish recovery? No new process will be launched."],check=False).returncode==0:
+                saved=json.loads((STATE/"database-binding.json").read_text())
+                report=subprocess.run(["/usr/bin/python3","-E","-s","-B",str(project/"scripts/mint/incident-admin-review.py"),str(runtime),saved["database"],saved["systemIdentifier"],saved["databaseOid"],"COMPLETE VERIFIED RESTART ACKNOWLEDGEMENT"],input="e30=\n",cwd=project,capture_output=True,text=True,timeout=900)
+                result=json.loads(report.stdout)
+                if report.returncode!=0 or result.get("state")!="incident-restarted" or result.get("operationalReady") is not True:
+                    raise ValueError("Recovery acknowledgement unavailable.")
+                notice("Recovery completed. The verified POS is ready for normal billing.")
+            else:
+                notice("Recovery initialization is recorded. Billing remains blocked until the exact running POS is verified. Do not launch another instance.")
+        elif status.get("state") in ("cold-start-not-attempted","cold-start-initialization-interrupted","cold-start-invalid"):
+            notice("Recovery startup has not completed. Retain evidence and contact RS Nextward support. Do not restart or restore the database.")
+        elif status.get("state") in ("restart-pending-review","restart-acknowledgement-interrupted","restart-pending-invalid"):
             notice("A previous recovery restart was interrupted or cannot be verified. Do not launch another POS or delete recovery records. Contact RS Nextward support. Business data has not been restored.")
         elif status.get("state")=="closure-archive-matched":
             notice("Recovery archive integrity matched. Startup remains locked pending independent restart authorization. Contact RS Nextward support.")

@@ -167,17 +167,29 @@ def restart_incident(args):
         raise ValueError("Cold-start authorization mismatch.")
     if not startup_allowed(STATE) or hashlib.sha256((project/"dist/server.cjs").read_bytes()).hexdigest()!=args.server_digest:
         raise ValueError("Authorized release startup blocked.")
-    raw=subprocess.check_output(["systemctl","--user","show",UNIT,"--property=MainPID,ControlPID,ActiveState"],text=True,timeout=15)
-    fields=dict(line.split("=",1) for line in raw.splitlines() if "=" in line)
-    if fields.get("MainPID")!="0" or fields.get("ControlPID")!="0" or fields.get("ActiveState") not in ("failed","inactive"):
-        raise ValueError("Previous service is not stopped.")
-    with socket.socket() as probe:
-        probe.settimeout(1)
-        if probe.connect_ex(("127.0.0.1",3000))==0:
-            raise ValueError("POS listener remains.")
-    subprocess.run(["systemctl","--user","start",UNIT],check=True,timeout=180)
-    wait_for_current_release(project,args.version,state=STATE)
+    folder=receipt_path.parent
+    initial=None
+    if args.observe_only:
+        initialized=read_record(folder/"cold-start-initialized.json")
+        initial=active_process()
+        if initialized.get("kind")!="writer-loss-cold-start-initialized" or initialized.get("businessTrafficAllowed") is not False or initial is None or initialized.get("processId")!=initial[0]:
+            raise ValueError("Exact initialized service required.")
+    else:
+        if any(os.path.lexists(folder/n) for n in ("cold-start-attempt.json","cold-start-initialized.json","restart-result.json")):
+            raise ValueError("Interrupted startup requires review.")
+        raw=subprocess.check_output(["systemctl","--user","show",UNIT,"--property=MainPID,ControlPID,ActiveState"],text=True,timeout=15)
+        fields=dict(line.split("=",1) for line in raw.splitlines() if "=" in line)
+        if fields.get("MainPID")!="0" or fields.get("ControlPID")!="0" or fields.get("ActiveState") not in ("failed","inactive"):
+            raise ValueError("Previous service is not stopped.")
+        with socket.socket() as probe:
+            probe.settimeout(1)
+            if probe.connect_ex(("127.0.0.1",3000))==0:
+                raise ValueError("POS listener remains.")
+        subprocess.run(["systemctl","--user","start",UNIT],check=True,timeout=180)
+    wait_for_current_release(project,args.version,state=STATE,timeout=30 if args.observe_only else 155)
     final=active_process()
+    if args.observe_only and final!=initial:
+        raise ValueError('Initialized service changed.')
     if final is None or final[0]==receipt.get("previousPid") or hashlib.sha256((project/"dist/server.cjs").read_bytes()).hexdigest()!=args.server_digest:
         raise ValueError("Incident restart identity not verified.")
     return {"verified":True,"pid":final[0],"version":args.version,"digest":args.release_digest}
@@ -196,6 +208,7 @@ def main():
     parser.add_argument("--project")
     parser.add_argument("--version")
     parser.add_argument("--recover",action="store_true")
+    parser.add_argument("--observe-only",action="store_true")
     parser.add_argument("--role",choices=("previous","candidate"))
     args=parser.parse_args()
     if os.geteuid()==0 or STATE.resolve(strict=True)!=STATE:

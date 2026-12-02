@@ -296,7 +296,18 @@ $refresh.Add_Click({
   $closure=($closureRaw -join [Environment]::NewLine)|ConvertFrom-Json
   if ($closure.startupAllowed -ne $false -or $closure.recoveryAllowed -ne $false) {throw 'Unexpected closure status.'}
   if ($closure.state -cne 'no-closure-hold') {
-   if ($closure.state -in @('restart-pending-review','restart-acknowledgement-interrupted','restart-pending-invalid')) {
+   if ($closure.state -in @('cold-start-awaiting-acknowledgement','cold-start-acknowledgement-retained')) {
+    $status.Text='Recovery initialization is recorded. Billing remains blocked until the exact running POS is verified. Do not launch a second instance.'
+    if ($closure.resumeAvailable -eq $true -and [Windows.Forms.MessageBox]::Show('Verify the existing running POS and finish the recovery acknowledgement? No new process will be launched.','Complete recovery','YesNo','Question') -eq 'Yes') {
+     $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'COMPLETE VERIFIED RESTART ACKNOWLEDGEMENT' 2>$null)
+     if ($LASTEXITCODE -ne 0) {throw 'Recovery acknowledgement unavailable.'}
+     $completed=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+     if ($completed.state -cne 'incident-restarted' -or $completed.operationalReady -ne $true) {throw 'Readiness not verified.'}
+     $status.Text='Recovery completed. The verified POS is ready for normal billing.'
+    }
+   } elseif ($closure.state -in @('cold-start-not-attempted','cold-start-initialization-interrupted','cold-start-invalid')) {
+    $status.Text='Recovery startup has not been completed. Retain all evidence and contact RS Nextward support. Do not restart or restore the database.'
+   } elseif ($closure.state -in @('restart-pending-review','restart-acknowledgement-interrupted','restart-pending-invalid')) {
     $status.Text='A previous recovery restart was interrupted or cannot be verified. Do not launch another POS or delete recovery records. Contact RS Nextward support. Business data has not been restored.'
    } elseif ($closure.state -ceq 'closure-archive-matched') {
     $status.Text='Recovery archive integrity matched. Startup is still locked pending independent restart authorization. Contact RS Nextward support.'

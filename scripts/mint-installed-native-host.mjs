@@ -47,6 +47,11 @@ export function createMintNativeHost({loc,toolProject,fds}={}){
    const r=await run(['assert-incident-stopped','--incident-digest',incident.incidentDigest,'--incident-pid',String(incident.pid)],30000);
    return r.stopped===true&&r.incidentDigest===incident.incidentDigest&&r.pid===incident.pid&&r.startupAllowed===false&&r.recoveryAllowed===false;
   },
+  async observeIncidentReady(authorization){
+   const release=authorization?.release;
+   if(!entered||authorization.state!=='restart-authorized'||!hex(authorization.incidentDigest)||!hex(authorization.authorizationDigest)||!hex(release?.digest)||!hex(release.serverDigest))throw Error('Bound incident readiness required.');
+   return run(['restart-incident','--incident-digest',authorization.incidentDigest,'--authorization-digest',authorization.authorizationDigest,'--project',release.project,'--version',release.version,'--release-digest',release.digest,'--server-digest',release.serverDigest,'--observe-only'],60000);
+  },
   async restartIncidentAndVerify(authorization){
    const release=authorization?.release;
    if(!entered||authorization.state!=='restart-authorized'||!hex(authorization.incidentDigest)||!hex(authorization.authorizationDigest)||!hex(release?.digest)||!hex(release.serverDigest))throw Error('Bound incident restart required.');

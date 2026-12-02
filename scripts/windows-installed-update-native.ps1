@@ -159,15 +159,22 @@ try {
         $instancePath=Join-Path $folder 'previous-instance.json'
         $null=Read-NativeRecord $instancePath
         if ($receipt.instanceDigest -cnotmatch '^[a-f0-9]{64}$' -or (Get-FileHash -LiteralPath $instancePath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $receipt.instanceDigest) {throw 'Archived process evidence mismatch.'}
-        $null=Assert-NativeStopped
         if ((Get-FileHash -LiteralPath (Join-Path $request.project 'dist/server.cjs') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $request.serverDigest) {throw 'Authorized executable changed.'}
-        & (Join-Path $PSScriptRoot 'start-local.ps1') -DesktopLaunch *> $null
+        if ($request.observeOnly -eq $true) {
+          if ($request.observeOnly -isnot [bool]) {throw 'Invalid observation mode.'}
+          $initialized=Read-NativeRecord (Join-Path $folder 'cold-start-initialized.json')
+          if ($initialized.kind -cne 'writer-loss-cold-start-initialized' -or $initialized.businessTrafficAllowed -ne $false) {throw 'Initialized process required.'}
+        } else {
+          $null=Assert-NativeStopped
+          foreach ($name in @('cold-start-attempt.json','cold-start-initialized.json','restart-result.json')) {if (Test-Path -LiteralPath (Join-Path $folder $name)) {throw 'Interrupted startup requires review.'}}
+          & (Join-Path $PSScriptRoot 'start-local.ps1') -DesktopLaunch *> $null
+        }
         $record=Read-NativeRecord (Join-Path $control 'instance.json')
         $process=Get-Process -Id ([int]$record.pid) -ErrorAction Stop
         $listeners=@(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue)
         if ($record.project -ine $request.project -or $record.pid -eq $receipt.previousPid -or $process.ProcessName -ine 'node' -or $process.StartTime.ToUniversalTime().Ticks.ToString() -cne $record.startedUtc -or $listeners.Count -ne 1 -or $listeners[0].OwningProcess -ne $process.Id) {throw 'Restart process identity mismatch.'}
         & node (Join-Path $PSScriptRoot 'verify-installed-release-readiness.mjs') $request.version $process.Id *> $null
-        if ($LASTEXITCODE -ne 0 -or $process.HasExited) {throw 'Incident restart readiness not verified.'}
+        if ($LASTEXITCODE -ne 0 -or $process.HasExited -or ($request.observeOnly -eq $true -and $initialized.processId -ne $process.Id)) {throw 'Incident restart readiness not verified.'}
         $result=[ordered]@{verified=$true;pid=$process.Id;version=$request.version;digest=$request.digest}
       }
       'restart' {

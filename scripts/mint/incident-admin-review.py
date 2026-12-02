@@ -17,7 +17,7 @@ def main():
     if not payload or len(payload)>16384:
         raise ValueError("Invalid review input.")
     action=sys.argv[5] if len(sys.argv)==6 else 'VERIFY ADMIN REVIEW'
-    if action not in ('VERIFY ADMIN REVIEW','EXPORT SUPPORT RECOVERY REQUEST','IMPORT SUPPORT RECOVERY APPROVAL'):
+    if action not in ('VERIFY ADMIN REVIEW','EXPORT SUPPORT RECOVERY REQUEST','IMPORT SUPPORT RECOVERY APPROVAL','COMPLETE VERIFIED RESTART ACKNOWLEDGEMENT'):
         raise ValueError('Unsupported review action.')
     with native_update_mutex(STATE) as fds:
         result=subprocess.run([str(STATE/"node"),str(project/"scripts/writer-loss-approval-workflow.mjs"),*sys.argv[1:5],action],input=payload,cwd=project,env={**os.environ,"ARS_MINT_LOCK_FDS":",".join(map(str,fds))},pass_fds=fds,capture_output=True,timeout=3500)

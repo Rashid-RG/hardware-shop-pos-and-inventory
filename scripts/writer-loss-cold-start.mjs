@@ -6,6 +6,7 @@ import {createHash} from 'node:crypto';
 import {assertMaintenanceOwner} from './database-handoff-gate.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
 import {fingerprintPublicTables} from './uninstall-table-fingerprints.mjs';
+import {verifyInstalledRelease} from './verify-installed-release-readiness.mjs';
 import {writerLossClosureEnabled,writerLossClosureBlocker} from './writer-loss-closure-policy.mjs';
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const hash=v=>createHash('sha256').update(v).digest('hex');
@@ -85,6 +86,11 @@ export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath
    retain(initialized,bytes({schema:1,kind:'writer-loss-cold-start-initialized',coldStartDigest:s.saved.digest,attemptDigest,processId:pid,version:c.version,releaseDigest:c.releaseDigest,businessTrafficAllowed:false,recordedAt:new Date().toISOString()}));
    assertCurrent();
   },
+  readinessProof(){
+   assertCurrent();
+   if(!attemptDigest||read(attempt).digest!==attemptDigest||!exists(initialized))throw Error('Cold-start initialization unavailable.');
+   return {recoveryColdStartDigest:s.saved.digest,recoveryStartupAttemptDigest:attemptDigest};
+  },
   businessReleased(actualPid){
    if(exists(marker)||actualPid!==pid||!attemptDigest)return false;
    if(otherMarkers.some(n=>exists(path.join(loc.runtime,n))))return false;
@@ -106,14 +112,73 @@ export async function verifyRecoveryColdStartDatabase(client,start,healthy){
  });
  await check();
 }
-export async function completeRecoveryColdStart(loc,authorization,ready,assertMutex){
+export async function completeRecoveryColdStart(loc,authorization,ready,assertMutex,observeNativeReady){
  policy();
- if(await assertMutex()!==true||ready?.verified!==true||!Number.isSafeInteger(ready.pid)||ready.pid<1||ready.pid===authorization.previousPid)throw Error('Native readiness unavailable.');
+ if(typeof observeNativeReady!=='function'||await assertMutex()!==true||ready?.verified!==true||!Number.isSafeInteger(ready.pid)||ready.pid<1||ready.pid===authorization.previousPid)throw Error('Native readiness unavailable.');
  const s=snapshot(loc),c=s.c,attempt=read(path.join(s.folder,'cold-start-attempt.json')),initialized=read(path.join(s.folder,'cold-start-initialized.json')),a=attempt.record(),i=initialized.record();
  if(c.incidentDigest!==authorization.incidentDigest||c.authorizationDigest!==authorization.authorizationDigest||c.releaseDigest!==ready.digest||c.version!==ready.version||a.kind!=='writer-loss-cold-start-attempt'||a.coldStartDigest!==s.saved.digest||a.processId!==ready.pid||a.businessTrafficAllowed!==false||i.kind!=='writer-loss-cold-start-initialized'||i.coldStartDigest!==s.saved.digest||i.attemptDigest!==attempt.digest||i.processId!==ready.pid||i.releaseDigest!==ready.digest||i.version!==ready.version||i.businessTrafficAllowed!==false)throw Error('Initialized process differs.');
  const result={schema:1,kind:'writer-loss-restart-result',incidentDigest:c.incidentDigest,authorizationDigest:c.authorizationDigest,coldStartDigest:s.saved.digest,initializedDigest:initialized.digest,releaseDigest:c.releaseDigest,version:c.version,processId:ready.pid,recordedAt:new Date().toISOString(),readinessObserved:true,liveRestorePerformed:false};
- const target=path.join(s.folder,'restart-result.json'),raw=bytes(result);
- retain(target,raw);
- if(await assertMutex()!==true||snapshot(loc).saved.digest!==s.saved.digest||read(path.join(s.folder,'cold-start-initialized.json')).digest!==initialized.digest||!read(target).raw.equals(raw))throw Error('Cold-start acknowledgement changed.');
- fs.unlinkSync(s.marker);syncDir(loc.runtime);return result;
+ const target=path.join(s.folder,'restart-result.json');
+ const fresh=async()=>{
+  if(await assertMutex()!==true)throw Error('Native mutex lost.');
+  const observed=await observeNativeReady();
+  if(observed?.verified!==true||observed.pid!==ready.pid||observed.version!==ready.version||observed.digest!==ready.digest)throw Error('Native process changed.');
+  const proof=await verifyInstalledRelease(c.version,ready.pid);
+  if(!matchesColdReadiness(proof,s.saved.digest,attempt.digest))throw Error('Readiness belongs to another startup attempt.');
+  if(await assertMutex()!==true||snapshot(loc).saved.digest!==s.saved.digest||read(path.join(s.folder,'cold-start-attempt.json')).digest!==attempt.digest||read(path.join(s.folder,'cold-start-initialized.json')).digest!==initialized.digest)throw Error('Cold-start context changed.');
+ };
+ await fresh();
+ // After a power failure between writing the result and clearing the
+ // marker, accept only an identical binding with freshly observed readiness.
+ if(!exists(target))retain(target,bytes(result));
+ const saved=read(target),retained=saved.record();
+ if(!matchesColdAcknowledgement(retained,result))throw Error('Conflicting restart acknowledgement.');
+ await fresh();
+ if(!read(target).raw.equals(saved.raw))throw Error('Cold-start acknowledgement changed.');
+ fs.unlinkSync(s.marker);syncDir(loc.runtime);return retained;
+}
+
+export function matchesColdReadiness(proof,coldDigest,attemptDigest){
+ return hex(coldDigest)&&hex(attemptDigest)&&proof?.recoveryColdStartDigest===coldDigest&&proof.recoveryStartupAttemptDigest===attemptDigest;
+}
+export function matchesColdAcknowledgement(saved,expected){
+ return saved?.schema===1&&saved.kind==='writer-loss-restart-result'&&['incidentDigest','authorizationDigest','coldStartDigest','initializedDigest','releaseDigest'].every(k=>hex(saved[k])&&saved[k]===expected[k])&&saved.version===expected.version&&Number.isSafeInteger(saved.processId)&&saved.processId>0&&saved.processId===expected.processId&&saved.readinessObserved===true&&saved.liveRestorePerformed===false&&Number.isFinite(Date.parse(saved.recordedAt));
+}
+export function inspectColdStart(loc){
+ const blocked={startupAllowed:false,recoveryAllowed:false,operationalReady:false,resumeAvailable:false};
+ try{
+  if(!exists(path.join(loc.runtime,coldName)))return {state:'no-cold-start',...blocked};
+  const s=snapshot(loc),aPath=path.join(s.folder,'cold-start-attempt.json'),iPath=path.join(s.folder,'cold-start-initialized.json'),rPath=path.join(s.folder,'restart-result.json');
+  if(!exists(aPath)){
+   if(exists(iPath)||exists(rPath))throw Error('Orphaned cold-start records.');
+   return {state:'cold-start-not-attempted',...blocked};
+  }
+  const a=read(aPath),v=a.record();
+  if(v.schema!==1||v.kind!=='writer-loss-cold-start-attempt'||v.coldStartDigest!==s.saved.digest||v.businessTrafficAllowed!==false||!Number.isSafeInteger(v.processId)||v.processId<1)throw Error('Invalid cold-start attempt.');
+  if(!exists(iPath)){
+   if(exists(rPath))throw Error('Orphaned acknowledgement.');
+   return {state:'cold-start-initialization-interrupted',...blocked};
+  }
+  const i=read(iPath),iv=i.record();
+  if(iv.schema!==1||iv.kind!=='writer-loss-cold-start-initialized'||iv.coldStartDigest!==s.saved.digest||iv.attemptDigest!==a.digest||iv.processId!==v.processId||iv.version!==s.c.version||iv.releaseDigest!==s.c.releaseDigest||iv.businessTrafficAllowed!==false)throw Error('Invalid initialized record.');
+  const expected={incidentDigest:s.c.incidentDigest,authorizationDigest:s.c.authorizationDigest,coldStartDigest:s.saved.digest,initializedDigest:i.digest,releaseDigest:s.c.releaseDigest,version:s.c.version,processId:v.processId};
+  if(exists(rPath)&&!matchesColdAcknowledgement(read(rPath).record(),expected))throw Error('Invalid retained acknowledgement.');
+  if(snapshot(loc).saved.digest!==s.saved.digest||read(aPath).digest!==a.digest||read(iPath).digest!==i.digest)throw Error('Cold-start records changed.');
+  return {state:exists(rPath)?'cold-start-acknowledgement-retained':'cold-start-awaiting-acknowledgement',...blocked,resumeAvailable:writerLossClosureEnabled,processId:v.processId,incidentDigest:s.c.incidentDigest};
+ }catch{return {state:'cold-start-invalid',...blocked};}
+}
+export async function resumeColdStartAcknowledgement(loc,native,confirmation){
+ policy();
+ if(confirmation!=='COMPLETE VERIFIED RESTART ACKNOWLEDGEMENT'||await native.assertMutex()!==true||await native.assertNativeService()!==true)throw Error('Explicit native acknowledgement required.');
+ const state=inspectColdStart(loc);
+ if(!['cold-start-awaiting-acknowledgement','cold-start-acknowledgement-retained'].includes(state.state))throw Error('No initialized recovery process to acknowledge.');
+ const s=snapshot(loc),c=s.c,a=read(path.join(s.folder,'restart-authorization.json')).record();
+ const release={project:c.project,version:c.version,digest:c.releaseDigest,serverDigest:c.serverDigest};
+ const verified=await native.reviewNativeRelease(c.project,c.version,'previous');
+ if(verified?.schema!==1||verified.activationAllowed!==false||!same(verified.project,c.project)||verified.version!==c.version||verified.digest!==c.releaseDigest||verified.serverDigest!==c.serverDigest||!['signed-source-and-local-build','retained-initial-installation'].includes(verified.provenance))throw Error('Retained release changed.');
+ const authorization={state:'restart-authorized',incidentDigest:c.incidentDigest,authorizationDigest:c.authorizationDigest,previousPid:a.previousPid,release};
+ const observe=()=>native.observeIncidentReady(authorization);
+ const ready=await observe();
+ if(ready.pid!==state.processId)throw Error('Initialized process no longer running.');
+ return completeRecoveryColdStart(loc,authorization,ready,()=>native.assertMutex(),observe);
 }

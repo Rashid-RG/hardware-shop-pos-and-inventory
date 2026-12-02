@@ -16,7 +16,7 @@ import {readSupportApprovalFile} from './writer-loss-support-review.mjs';
 import {writerLossClosureEnabled,writerLossClosureBlocker} from './writer-loss-closure-policy.mjs';
 import {runWriterRecoveryStartupPreflight} from './writer-loss-startup-coordinator.mjs';
 import {prepareWriterOperationalActivation} from './writer-loss-operational-preparation.mjs';
-import {completeRecoveryColdStart} from './writer-loss-cold-start.mjs';
+import {completeRecoveryColdStart,resumeColdStartAcknowledgement} from './writer-loss-cold-start.mjs';
 import {makeSupportRequest,supportBackupInventoryDigest} from './writer-loss-support-approval.mjs';
 import {inspectWriterLoss} from './writer-loss-inspection.mjs';
 import {verifyIncidentBackup} from './writer-loss-backup.mjs';
@@ -72,7 +72,7 @@ export async function verifyAdminReview(root,expected,input,confirmation){
   const prepared=await prepareWriterOperationalActivation({loc,native,authorization:observation,preflight});
   if(prepared.state!=='operational-cold-start-authorized'||await native.assertMutex()!==true)throw Error('Cold-start authorization unavailable.');
   const ready=await native.restartIncidentAndVerify(observation);
-  const completed=await completeRecoveryColdStart(loc,observation,ready,()=>native.assertMutex());
+  const completed=await completeRecoveryColdStart(loc,observation,ready,()=>native.assertMutex(),()=>native.observeIncidentReady(observation));
   return {state:'incident-restarted',privatePreflightVerified:true,writerReclaimed:true,processExited:true,tableCount:prepared.tableCount,processId:completed.processId,version:completed.version,operationalReady:true,liveRestorePerformed:false,restartResultRetained:true};
  }
  if(observation.state!=='protected-review-observed'||observation.fullPublicTablesMatched!==true||observation.observationRetained!==true||observation.nativeMutexObserved!==true||observation.releaseVerified!==true||observation.closureBindingPrepared!==true||!Number.isSafeInteger(observation.tableCount)||observation.tableCount<1||observation.reviewDigest!==auth.reviewDigest||observation.evidenceDigest!==input.evidenceDigest||observation.startupAllowed!==false||observation.recoveryAllowed!==false)throw Error('Protected observation unavailable.');
@@ -130,6 +130,16 @@ export async function importSupportApproval(root,expected,input,confirmation){
   return {state:observation.state,tableCount:observation.tableCount,supportApprovalRetained:true,liveRecoveryEnabled:false,...blocked};
  });
 }
+export async function resumeRecoveryAcknowledgement(root,confirmation){
+ if(!writerLossClosureEnabled)throw Error(writerLossClosureBlocker);
+ const loc=installedStartupLocations(),toolProject=await realpath(fileURLToPath(new URL('../',import.meta.url)));
+ if((loc.platform==='win32'?resolve(root).toLowerCase()!==loc.runtime.toLowerCase():resolve(root)!==loc.runtime))throw Error('Registered runtime required.');
+ const native=loc.platform==='win32'?createWindowsNativeHost({loc,toolProject}):createMintNativeHost({loc,toolProject,fds:(process.env.ARS_MINT_LOCK_FDS??'').split(',').map(Number)});
+ return native.withMutex(async()=>{
+  const result=await resumeColdStartAcknowledgement(loc,native,confirmation);
+  return {state:'incident-restarted',operationalReady:true,processId:result.processId,version:result.version,liveRestorePerformed:false,restartResultRetained:true};
+ });
+}
 async function readInput(){
  const chunks=[];let size=0;
  for await(const chunk of process.stdin){size+=chunk.length;if(size>16384)throw Error('Input too large.');chunks.push(chunk);}
@@ -141,7 +151,8 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
  try{
   if(process.argv.length!==7)throw Error('Expected review arguments.');
   const [root,database,systemIdentifier,databaseOid,action]=process.argv.slice(2),expected={database,systemIdentifier,databaseOid};
-  if(action==='INSPECT REVIEW APPROVAL')console.log(JSON.stringify(await inspectApproval(root,expected)));
+  if(action==='COMPLETE VERIFIED RESTART ACKNOWLEDGEMENT')console.log(JSON.stringify(await resumeRecoveryAcknowledgement(root,action)));
+  else if(action==='INSPECT REVIEW APPROVAL')console.log(JSON.stringify(await inspectApproval(root,expected)));
   else if(action==='IMPORT SUPPORT RECOVERY APPROVAL')console.log(JSON.stringify(await importSupportApproval(root,expected,await readInput(),action)));
   else if(action==='EXPORT SUPPORT RECOVERY REQUEST')console.log(JSON.stringify(await prepareSupportRequest(root,expected,await readInput(),action)));
   else if(['VERIFY ADMIN REVIEW','CLOSE VERIFIED WRITER INCIDENT'].includes(action))console.log(JSON.stringify(await verifyAdminReview(root,expected,await readInput(),action)));

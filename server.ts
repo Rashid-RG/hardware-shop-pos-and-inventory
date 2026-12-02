@@ -3137,7 +3137,7 @@ app.get('/api/ready', async (req, res) => {
       database: 'reachable',
       sourceOfTruth: 'normalized',
       ...(['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '')
-        ? { buildVersion: buildPackage.version, processId: process.pid }
+        ? { buildVersion: buildPackage.version, processId: process.pid, ...(recoveryColdStart&&!recoveryBusinessAllowed()?recoveryColdStart.readinessProof():{}) }
         : {}),
     });
   } catch (error) {
