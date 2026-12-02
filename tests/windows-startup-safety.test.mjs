@@ -366,3 +366,18 @@ test('Windows desktop routes writer-loss incident to recovery window before star
  assert.ok(marker>=0&&recovery>marker&&recovery<launcher.indexOf('function Try-StartDockerCompose'));
  assert.match(launcher.slice(marker,recovery+100),/return/);
 });
+
+test('reopening a registered desktop instance retries only temporary readiness and never spawns a second server',()=>{
+ const b=launcher.slice(launcher.indexOf('if ($portProcess) {'),launcher.indexOf('# A successful Docker startup'));
+ assert.match(b,/if \(\$RecoveryAuthorizationDigest\) \{throw/);
+ assert.match(b,/Assert-ArsExistingDesktopIdentity \$existing \$existingDigest \$owner/);
+ assert.match(b,/\$reopenDeadline.Elapsed.TotalSeconds -lt 30/);
+ assert.match(b,/if \(\$existingReadiness -ne 2\)/);
+ assert.match(b,/if \(\$existingReadiness -eq 0\) \{\s*Assert-ArsExistingDesktopIdentity[\s\S]*?Open-ArsDesktopWindow\s*return/);
+ assert.doesNotMatch(b,/catch\s*\{\s*\}|Start-Process|Stop-Process|Remove-Item/);
+ const identity=launcher.slice(launcher.indexOf('function Assert-ArsExistingDesktopIdentity'),launcher.indexOf('$portProcess ='));
+ assert.match(identity,/StartTime\.ToUniversalTime\(\)\.Ticks/);
+ assert.match(identity,/Get-FileHash/);
+ assert.match(identity,/LocalAddress -cne '127\.0\.0\.1'/);
+ assert.match(identity,/\$listeners.Count -ne 1/);
+});

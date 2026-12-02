@@ -321,11 +321,25 @@ if (-not $dockerAvailable -and -not $dbReady) {
   }
 }
 
-function Test-ArsDesktopReleaseReady([string]$Version, [int]$ProcessId) {
+function Get-ArsDesktopReleaseReadiness([string]$Version, [int]$ProcessId) {
   $ErrorActionPreference='Continue'
   $PSNativeCommandUseErrorActionPreference=$false
   & node (Join-Path $scriptDir 'verify-installed-release-readiness.mjs') $Version $ProcessId *> $null
-  return ($LASTEXITCODE -eq 0)
+  return [int]$LASTEXITCODE
+}
+function Assert-ArsExistingDesktopIdentity($Record, [string]$Digest, $Owner) {
+  $Owner.Refresh()
+  $current=Get-Item -LiteralPath $recordPath -Force
+  $listeners=@(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue)
+  if ($Owner.HasExited -or $Owner.ProcessName -ine 'node' -or
+      $Record.schema -ne 1 -or $Record.project -ine (Get-Location).Path -or
+      $Record.pid -ne $Owner.Id -or $Record.startedUtc -cne $Owner.StartTime.ToUniversalTime().Ticks.ToString() -or
+      $current.PSIsContainer -or $current.Length -lt 1 -or $current.Length -gt 8192 -or
+      ($current.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+      (Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash -cne $Digest -or
+      $listeners.Count -ne 1 -or $listeners[0].OwningProcess -ne $Owner.Id -or $listeners[0].LocalAddress -cne '127.0.0.1') {
+    throw 'Existing POS identity changed or is not verified. No process was stopped.'
+  }
 }
 
 if ($DesktopLaunch) {
@@ -342,20 +356,36 @@ $portProcess = Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction S
 
 if ($portProcess) {
   if ($DesktopLaunch) {
-    try {
-      $file=Get-Item -LiteralPath $recordPath -Force
-      if ($file.PSIsContainer -or $file.Length -gt 8192 -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw 'Invalid desktop process record.'
-      }
-      $existing=Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
-      $owner=Get-Process -Id $portProcess
-      if ($existing.schema -eq 1 -and $existing.project -ieq (Get-Location).Path -and
-          $existing.pid -eq $owner.Id -and $existing.startedUtc -ceq $owner.StartTime.ToUniversalTime().Ticks.ToString() -and
-          (Test-ArsDesktopReleaseReady $version $owner.Id) -and -not $owner.HasExited) {
+    if ($RecoveryAuthorizationDigest) {throw 'Recovery launch requires a stopped application. No process was stopped.'}
+    if (-not (Test-Path -LiteralPath $recordPath -PathType Leaf)) {
+      throw "Port 3000 is already in use by PID $portProcess. No registered POS process record was found. No process was stopped. Contact RS Nextward support."
+    }
+    $file=Get-Item -LiteralPath $recordPath -Force
+    if ($file.PSIsContainer -or $file.Length -lt 1 -or $file.Length -gt 8192 -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      throw 'Existing POS process record cannot be verified. No process was stopped.'
+    }
+    $existingDigest=(Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash
+    $existing=Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
+    $owner=Get-Process -Id $portProcess -ErrorAction Stop
+    Assert-ArsExistingDesktopIdentity $existing $existingDigest $owner
+    # Only a temporary readiness failure is retryable. Never open a
+    # different release, start another writer, or kill an unknown listener.
+    $reopenDeadline=[Diagnostics.Stopwatch]::StartNew()
+    while ($reopenDeadline.Elapsed.TotalSeconds -lt 30) {
+      Assert-ArsExistingDesktopIdentity $existing $existingDigest $owner
+      $existingReadiness=Get-ArsDesktopReleaseReadiness $version $owner.Id
+      if ($existingReadiness -eq 0) {
+        Assert-ArsExistingDesktopIdentity $existing $existingDigest $owner
+        # Desktop host errors are intentionally not caught as port conflicts.
         Open-ArsDesktopWindow
         return
       }
-    } catch { }
+      if ($existingReadiness -ne 2) {
+        throw 'The running POS does not match the expected release or readiness identity. No process was stopped. Contact RS Nextward support.'
+      }
+      Start-Sleep -Seconds 1
+    }
+    throw 'ARS POS is already running but is not ready yet. No process was stopped or restarted. Try opening again after it is ready; contact support if this persists.'
   }
   throw "Port 3000 is already in use by PID $portProcess. Close the existing process yourself if appropriate; no process was stopped."
 }
