@@ -196,3 +196,29 @@ test('cold-start binding rejects altered selected catalog and sequence baseline'
  assert.equal(matchesColdStart({...c,recoveryCatalog:{...catalog,sequenceDigest:h('c')}},a,{...p,recoveryCatalog:catalog}),false);
  assert.equal(matchesColdStart(c,a,{...p,recoveryCatalog:catalog}),false);
 });
+
+test('interrupted backup binding requires the exact retained archive and complete reviewed inventory',async()=>{
+ const {interruptedBackupBinding}=await import('../scripts/writer-loss-cold-start.mjs');
+ const {supportBackupInventoryDigest}=await import('../scripts/writer-loss-support-approval.mjs');
+ const name='ars-test-with-uploads.dump',stem=name.slice(0,-5);
+ const inventory={[name]:h('a'),[name+'.sha256']:h('b'),[stem+'-uploads.zip']:h('c'),[stem+'-uploads.zip.sha256']:h('d')};
+ const baseline={incidentDigest:h('e'),tableSetDigest:h('f'),tableCount:2,backupInventoryDigest:supportBackupInventoryDigest(inventory)};
+ const review={incidentDigest:baseline.incidentDigest,tableSetDigest:baseline.tableSetDigest,tableCount:2,fullPublicTablesMatched:true,backup:name,backupInventory:inventory};
+ assert.equal(interruptedBackupBinding(baseline,review).archiveSha256,h('a'));
+ assert.throws(()=>interruptedBackupBinding(baseline,{...review,backup:'../bad.dump'}),/binding differs/);
+ assert.throws(()=>interruptedBackupBinding(baseline,{...review,backupInventory:{...inventory,[name]:h('1')}}),/binding differs/);
+ assert.throws(()=>interruptedBackupBinding(baseline,{...review,fullPublicTablesMatched:false}),/binding differs/);
+});
+test('independent interrupted restore must match the prior baseline, not just current live contents',async()=>{
+ const {compareInterruptedPublicTables,compareInterruptedRestore}=await import('../scripts/writer-loss-cold-start.mjs');
+ const tables={products:{rows:1,sha256:h('a')}};
+ const baseline={tableCount:1,tableSetDigest:createHash('sha256').update(JSON.stringify(Object.entries(tables))).digest('hex')};
+ const backup={archive:'ars-test-with-uploads.dump',archiveSha256:h('b')};
+ const report={backup:backup.archive,sha256:backup.archiveSha256,restoreTestPassed:true,liveRestoreApproved:false,isolation:'separate-postgres-instance',liveVolumeMounted:false,publishedPort:false,uploadArchiveChecked:true,tableFingerprints:tables};
+ const same=compareInterruptedPublicTables(baseline,tables);
+ const changed=compareInterruptedPublicTables(baseline,{products:{rows:2,sha256:h('a')}});
+ assert.deepEqual(compareInterruptedRestore(baseline,report,backup,same),{restoredBaselineMatched:true,liveRestoredTablesMatched:true});
+ assert.equal(compareInterruptedRestore(baseline,report,backup,changed).liveRestoredTablesMatched,false);
+ assert.throws(()=>compareInterruptedRestore(baseline,{...report,liveVolumeMounted:true},backup,same),/isolated restore/);
+ assert.throws(()=>compareInterruptedRestore(baseline,{...report,tableFingerprints:{products:{rows:2,sha256:h('a')}}},backup,changed),/retained reviewed baseline/);
+});

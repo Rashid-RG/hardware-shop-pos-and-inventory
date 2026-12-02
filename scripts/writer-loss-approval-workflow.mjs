@@ -10,14 +10,14 @@ import {pathToFileURL} from 'node:url';
 import {inspectReconciliationEvidence} from './writer-loss-reconciliation-evidence.mjs';
 import {inspectReviewDecision,recordReviewDecision} from './writer-loss-review-decision.mjs';
 import {verifyRecoveryCredentials,recordAuthenticatedReview,revalidateAuthenticatedReview,verifySupportOperator} from './writer-loss-authenticated-review.mjs';
-import {observeAuthenticatedHandoff,backupInventory} from './writer-loss-authenticated-handoff.mjs';
+import {observeAuthenticatedHandoff,backupInventory,sameBackupInventory} from './writer-loss-authenticated-handoff.mjs';
 import {matchingReleaseReview} from './writer-loss-closure-binding.mjs';
 import {readSupportApprovalFile} from './writer-loss-support-review.mjs';
 import {writerLossClosureEnabled,writerLossClosureBlocker} from './writer-loss-closure-policy.mjs';
 import {supportRecoveryPublicKey,supportRecoveryKeyFingerprint} from './writer-loss-support-trust.mjs';
 import {runWriterRecoveryStartupPreflight} from './writer-loss-startup-coordinator.mjs';
 import {prepareWriterOperationalActivation} from './writer-loss-operational-preparation.mjs';
-import {completeRecoveryColdStart,resumeColdStartAcknowledgement,captureInterruptedColdComparison,compareInterruptedPublicTables} from './writer-loss-cold-start.mjs';
+import {completeRecoveryColdStart,resumeColdStartAcknowledgement,captureInterruptedColdComparison,compareInterruptedPublicTables,compareInterruptedRestore} from './writer-loss-cold-start.mjs';
 import pg from 'pg';
 import dotenv from 'dotenv';
 import {createInstalledDatabaseHost} from './installed-database-host.mjs';
@@ -26,6 +26,8 @@ import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs'
 import {assertRecoveryDatabaseIdle} from './recovery-activity-check.mjs';
 import {fingerprintPublicTables,fingerprintRecoveryCatalog,compareRecoveryCatalog,fingerprintRecoveryUploads,compareRecoveryUploads} from './uninstall-table-fingerprints.mjs';
 import {processDefinitelyAbsent} from './installed-process-recovery.mjs';
+import {verifyBackup} from './verify-backup.mjs';
+import {restoreForFullComparison} from './writer-loss-full-compare.mjs';
 import {makeSupportRequest,supportBackupInventoryDigest} from './writer-loss-support-approval.mjs';
 import {inspectWriterLoss} from './writer-loss-inspection.mjs';
 import {verifyIncidentBackup} from './writer-loss-backup.mjs';
@@ -184,6 +186,18 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
   if(keys.some(k=>database.expected[k]!==expected[k])||await database.verifyDatabase()!==true||await native.assertNativeService()!==true)throw Error('Registered database unavailable.');
   const release=await native.reviewNativeRelease(r.project,r.version,'previous');
   if(!matchingReleaseReview(release,release,r.project,r.version)||release.digest!==r.releaseDigest||release.serverDigest!==r.serverDigest)throw Error('Retained release differs.');
+  const backup=captured.backup;
+  const verifyRetainedBackup=async()=>{
+   await stopped();
+   await verifyBackup(join(loc.runtime,'backups',backup.archive));
+   if(!sameBackupInventory(backup.inventory,await backupInventory(loc.runtime,backup)))throw Error('Retained backup changed.');
+   await stopped();
+  };
+  await verifyRetainedBackup();
+  // Never restore into the operational cluster. Restore before taking the
+  // live table locks; the native mutex remains held throughout.
+  const restored=await restoreForFullComparison(loc.runtime,backup);
+  await verifyRetainedBackup();
   const client=database.createClient();
   return withMaintenanceSession(client,database.expected.database,async session=>{
    const check=async()=>{
@@ -209,10 +223,12 @@ export async function compareInterruptedInitialization(root,expected,confirmatio
     if(compareRecoveryCatalog(firstCatalog,secondCatalog)!=='matched')throw Error('Catalog observation changed.');
     const selectedCatalogState=compareRecoveryCatalog(r.recoveryCatalog,secondCatalog);
     if(JSON.stringify(first)!==JSON.stringify(second))throw Error('Public table comparison changed.');
+    const independent=compareInterruptedRestore(r,restored,backup,second);
+    await verifyRetainedBackup();
     await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
     if(!matchingReleaseReview(release,await native.reviewNativeRelease(r.project,r.version,'previous'),r.project,r.version))throw Error('Release changed.');
     await check();await fence.assertActive();await assertRecoveryDatabaseIdle(client);
-    return {state:first.matches?'interrupted-public-table-contents-match':'interrupted-public-table-contents-differ',incidentDigest:r.incidentDigest,reviewedTableCount:r.tableCount,observedTableCount:first.observedTableCount,tableContentsMatched:first.matches,selectedCatalogState,uploadsState,schemaAndSequencesVerified:false,automaticReplayAllowed:false,liveRestorePerformed:false,...blocked};
+    return {state:first.matches?'interrupted-public-table-contents-match':'interrupted-public-table-contents-differ',incidentDigest:r.incidentDigest,reviewedTableCount:r.tableCount,observedTableCount:first.observedTableCount,tableContentsMatched:first.matches,selectedCatalogState,uploadsState,...independent,backupUploadArchiveChecked:true,backupLiveUploadsMatched:false,schemaAndSequencesVerified:false,automaticReplayAllowed:false,liveRestorePerformed:false,...blocked};
    });
   });
  });

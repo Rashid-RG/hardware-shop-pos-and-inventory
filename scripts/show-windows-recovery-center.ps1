@@ -328,8 +328,8 @@ $refresh.Add_Click({
     } else {$status.Text+=[Environment]::NewLine+'Initialization checkpoint history is unavailable.'}
     $status.Text+=[Environment]::NewLine+'The last unrecorded operation may have committed. Keep all evidence and contact RS Nextward support for verification.'
     if ($closure.incidentDigest -cmatch '^[a-f0-9]{64}$') {$status.Text+=[Environment]::NewLine+'Support reference: '+$closure.incidentDigest}
-    if ([Windows.Forms.MessageBox]::Show('Compare current public database table contents with the previously verified review? This is read-only. It will not restart or restore the POS.','Compare interrupted preparation','YesNo','Question') -eq 'Yes') {
-     $status.Text+=[Environment]::NewLine+'Checking protected table contents...';$status.Refresh()
+    if ([Windows.Forms.MessageBox]::Show('Compare current database contents with an isolated restore of the retained backup? The live database is read-only. No live restore or restart will occur.','Compare interrupted preparation','YesNo','Question') -eq 'Yes') {
+     $status.Text+=[Environment]::NewLine+'Verifying the isolated backup and protected live data...';$status.Refresh()
      $comparisonRaw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'COMPARE INTERRUPTED INITIALIZATION' 2>$null)
      if ($LASTEXITCODE -ne 0) {$status.Text+=[Environment]::NewLine+'Comparison unavailable. The previous POS must be fully stopped and its retained evidence verified. Contact support.'}
      else {
@@ -344,6 +344,8 @@ $refresh.Add_Click({
        'baseline-unavailable' {$status.Text+=[Environment]::NewLine+'No retained schema and sequence baseline is available for this incident.'}
        default {throw 'Unexpected catalog comparison result.'}
       }
+      if ($comparison.restoredBaselineMatched -ne $true -or $comparison.backupUploadArchiveChecked -ne $true -or $comparison.backupLiveUploadsMatched -ne $false -or $comparison.liveRestoredTablesMatched -ne $comparison.tableContentsMatched) {throw 'Unexpected isolated comparison result.'}
+      $status.Text+=[Environment]::NewLine+'Isolated backup restore matches the retained reviewed tables.'
       switch -CaseSensitive ($comparison.uploadsState) {
        'matched' {$status.Text+=[Environment]::NewLine+'Live uploaded files match the pre-initialization inventory.'}
        'different' {$status.Text+=[Environment]::NewLine+'Uploaded file inventory differs. Support review required.'}

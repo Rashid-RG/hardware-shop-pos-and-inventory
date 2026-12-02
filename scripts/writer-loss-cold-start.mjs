@@ -10,6 +10,7 @@ import {assertRecoveryDatabaseIdle} from './recovery-activity-check.mjs';
 import {fingerprintPublicTables,fingerprintRecoveryCatalog,compareRecoveryCatalog,validRecoveryCatalog,fingerprintRecoveryUploads,compareRecoveryUploads,validRecoveryUploads} from './uninstall-table-fingerprints.mjs';
 import {verifyInstalledRelease} from './verify-installed-release-readiness.mjs';
 import {writerLossClosureEnabled,writerLossClosureBlocker} from './writer-loss-closure-policy.mjs';
+import {supportBackupInventoryDigest} from './writer-loss-support-approval.mjs';
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const hash=v=>createHash('sha256').update(v).digest('hex');
 const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&(process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b);
@@ -267,13 +268,33 @@ export function captureInterruptedColdComparison(loc){
  const binding={coldDigest:s.saved.digest,attemptDigest:a.digest,pid:v.processId};
  const progress=()=>v.stageCount===recoveryStageCount?inspectColdStageProgress(s.folder,binding):null;
  const initial=progress();
+ const authorization=read(path.join(s.folder,'restart-authorization.json')).record();
+ const reviewPath=path.join(loc.runtime,'writer-loss-evidence',s.c.incidentDigest,authorization.protectedReview.name);
+ const review=read(reviewPath);
+ if(review.digest!==s.c.reviewDigest)throw Error('Retained review changed.');
+ const backup=interruptedBackupBinding(s.c,review.record());
  const assertCurrent=()=>{
   if(snapshot(loc).saved.digest!==s.saved.digest||read(aPath).digest!==a.digest||['cold-start-initialized.json','restart-result.json'].some(n=>exists(path.join(s.folder,n)))||JSON.stringify(progress())!==JSON.stringify(initial))throw Error('Interrupted attempt changed.');
   if(initial===null&&stageInventory(s.folder).length)throw Error('Unexpected legacy checkpoint evidence.');
   return true;
  };
  assertCurrent();
- return Object.freeze({record:Object.freeze(s.c),attemptDigest:a.digest,pid:v.processId,assertCurrent});
+ return Object.freeze({record:Object.freeze(s.c),attemptDigest:a.digest,pid:v.processId,backup,assertCurrent});
+}
+// The archive identity comes exclusively from the digest-bound protected review.
+export function interruptedBackupBinding(record,review){
+ const archive=review?.backup,inventory=review?.backupInventory;
+ if(typeof archive!=='string'||!/^ars-[A-Za-z0-9_-]+-with-uploads\.dump$/.test(archive)||!hex(inventory?.[archive])||review.incidentDigest!==record?.incidentDigest||review.tableSetDigest!==record.tableSetDigest||review.tableCount!==record.tableCount||review.fullPublicTablesMatched!==true||supportBackupInventoryDigest(inventory)!==record.backupInventoryDigest)throw Error('Retained interrupted backup binding differs.');
+ const stem=archive.slice(0,-5);
+ const names=[archive,archive+'.sha256',stem+'-uploads.zip',stem+'-uploads.zip.sha256',...(archive.includes('-v2-')?[stem+'.manifest.json',stem+'.manifest.json.sha256']:[])];
+ if(names.length!==Object.keys(inventory).length||names.some(n=>!hex(inventory[n])))throw Error('Incomplete retained backup inventory.');
+ return Object.freeze({state:'archive-integrity-matched',archive,archiveSha256:inventory[archive],uploadsIncluded:true,inventory:Object.freeze({...inventory})});
+}
+export function compareInterruptedRestore(record,report,backup,live){
+ if(report?.restoreTestPassed!==true||report.liveRestoreApproved!==false||report.isolation!=='separate-postgres-instance'||report.liveVolumeMounted!==false||report.publishedPort!==false||report.uploadArchiveChecked!==true||report.backup!==backup?.archive||report.sha256!==backup?.archiveSha256)throw Error('Independent isolated restore report required.');
+ const restored=compareInterruptedPublicTables(record,report.tableFingerprints);
+ if(!restored.matches)throw Error('Restored tables differ from the retained reviewed baseline.');
+ return {restoredBaselineMatched:true,liveRestoredTablesMatched:live.observedDigest===restored.observedDigest&&live.observedTableCount===restored.observedTableCount};
 }
 export function compareInterruptedPublicTables(record,tables){
  const entries=Object.entries(tables??{}).sort(([a],[b])=>a<b?-1:a>b?1:0);
