@@ -286,6 +286,13 @@ export function inspectColdStart(loc){
   const s=snapshot(loc),aPath=path.join(s.folder,'cold-start-attempt.json'),iPath=path.join(s.folder,'cold-start-initialized.json'),rPath=path.join(s.folder,'restart-result.json');
   const observe=p=>exists(p)?read(p):null;
   const a=observe(aPath),i=observe(iPath),r=observe(rPath);
+  if(['interrupted-readiness-attempt.json','interrupted-readiness-initialized.json','interrupted-readiness-observation.json'].some(n=>exists(path.join(s.folder,n)))){
+   if(!a||i||r)throw Error('Conflicting readiness-only attempt evidence.');
+   const preparation=read(path.join(s.folder,'interrupted-restart-prepared.json'));
+   const evidence=readReadinessOnlyEvidence(loc,s,preparation.digest,{requireInitialized:false});
+   if(!evidence.initialized)return {state:'interrupted-readiness-attempt-incomplete',...blocked,incidentDigest:s.c.incidentDigest};
+   return {state:'interrupted-readiness-observation-required',...blocked,observationAvailable:interruptedReadinessLaunchEnabled&&writerLossClosureEnabled,processId:evidence.pid,incidentDigest:s.c.incidentDigest};
+  }
   const unchanged=(p,v)=>v?read(p).digest===v.digest:!exists(p);
   const stableObservation=()=>{
    if(snapshot(loc).saved.digest!==s.saved.digest||!unchanged(aPath,a)||!unchanged(iPath,i)||!unchanged(rPath,r))throw Error('Cold-start records changed.');
@@ -495,7 +502,54 @@ function captureReadinessOnlyRestart(loc,s,digest,pid){
    const raw=bytes({schema:1,kind:'writer-loss-interrupted-readiness-initialized',preparationDigest:digest,readinessAttemptDigest:attemptDigest,originalAttemptDigest:captured.attemptDigest,schemaReceiptDigest:p.schemaReceiptDigest,hydrationObservationDigest:hydration.observationDigest,processId:pid,releaseDigest:s.c.releaseDigest,version:s.c.version,businessTrafficAllowed:false,schemaReplayAllowed:false,recordedAt:new Date().toISOString()});
    retain(initialized,raw);initializedDigest=hash(raw);assertCurrent();
   },
-  readinessProof(){assertCurrent();if(!initializedDigest)throw Error('Readiness-only initialization unavailable.');return {recoveryColdStartDigest:s.saved.digest,recoveryStartupAttemptDigest:attemptDigest,recoveryReadinessOnly:true,recoveryPreparationDigest:digest,recoveryOriginalAttemptDigest:captured.attemptDigest};},
+  readinessProof(){assertCurrent();if(!initializedDigest)throw Error('Readiness-only initialization unavailable.');return {recoveryColdStartDigest:s.saved.digest,recoveryStartupAttemptDigest:attemptDigest,recoveryReadinessOnly:true,recoveryPreparationDigest:digest,recoveryOriginalAttemptDigest:captured.attemptDigest,recoveryReadinessInitializedDigest:initializedDigest,businessTrafficAllowed:false,schemaReplayAllowed:false};},
   businessReleased(_actualPid){return false;}
  });
+}
+
+
+// Native observation binds a separate readiness-only attempt; never accept
+// the old PID, a generic /api/ready response, or a normal cold-start receipt.
+function readReadinessOnlyEvidence(loc,s,preparationDigest,{requireInitialized=true}={}){
+ const prepared=readinessPreparation(loc,s,preparationDigest),{captured,p,hydration}=prepared;
+ const ap=path.join(s.folder,'interrupted-readiness-attempt.json'),ip=path.join(s.folder,'interrupted-readiness-initialized.json');
+ const attempt=read(ap),a=attempt.record();
+ if(a?.schema!==1||a.kind!=='writer-loss-interrupted-readiness-attempt'||a.preparationDigest!==preparationDigest||a.originalAttemptDigest!==captured.attemptDigest||a.coldStartDigest!==captured.coldStartDigest||!Number.isSafeInteger(a.processId)||a.processId<1||a.processId===captured.pid||a.businessTrafficAllowed!==false||a.schemaReplayAllowed!==false||!Number.isFinite(Date.parse(a.recordedAt)))throw Error('Readiness-only attempt binding differs.');
+ const initialized=exists(ip)?read(ip):null,i=initialized?.record();
+ if(!initialized&&(requireInitialized||exists(path.join(s.folder,'interrupted-readiness-observation.json'))))throw Error('Readiness-only initialization unavailable.');
+ if(initialized&&(i?.schema!==1||i.kind!=='writer-loss-interrupted-readiness-initialized'||i.preparationDigest!==preparationDigest||i.readinessAttemptDigest!==attempt.digest||i.originalAttemptDigest!==captured.attemptDigest||i.schemaReceiptDigest!==p.schemaReceiptDigest||i.hydrationObservationDigest!==hydration.observationDigest||i.processId!==a.processId||i.releaseDigest!==s.c.releaseDigest||i.version!==s.c.version||i.businessTrafficAllowed!==false||i.schemaReplayAllowed!==false||!Number.isFinite(Date.parse(i.recordedAt))||Date.parse(i.recordedAt)<Date.parse(a.recordedAt)))throw Error('Readiness-only initialization binding differs.');
+ captured.assertCurrent();
+ if(read(ap).digest!==attempt.digest||initialized&&read(ip).digest!==initialized.digest||!initialized&&exists(ip))throw Error('Readiness-only evidence changed.');
+ return {captured,p,pid:a.processId,attempt,initialized};
+}
+export function matchesInterruptedReadinessProof(proof,binding){
+ return !!binding&&Number.isSafeInteger(binding.pid)&&binding.pid>0&&['coldStartDigest','attemptDigest','preparationDigest','originalAttemptDigest','initializedDigest'].every(k=>hex(binding[k]))&&proof?.processId===binding.pid&&proof.buildVersion===binding.version&&proof.recoveryReadinessOnly===true&&proof.recoveryColdStartDigest===binding.coldStartDigest&&proof.recoveryStartupAttemptDigest===binding.attemptDigest&&proof.recoveryPreparationDigest===binding.preparationDigest&&proof.recoveryOriginalAttemptDigest===binding.originalAttemptDigest&&proof.recoveryReadinessInitializedDigest===binding.initializedDigest&&proof.businessTrafficAllowed===false&&proof.schemaReplayAllowed===false;
+}
+export async function observeInterruptedReadiness(loc,native,confirmation,observeDatabaseReceipts){
+ if(!writerLossClosureEnabled||!interruptedReadinessLaunchEnabled)throw Error('Interrupted readiness observation disabled.');
+ if(confirmation!=='OBSERVE INTERRUPTED READINESS ONLY'||typeof observeDatabaseReceipts!=='function'||await native.assertMutex()!==true||await native.assertNativeService()!==true)throw Error('Explicit protected readiness observation required.');
+ const s=snapshot(loc),c=s.c,prepared=read(path.join(s.folder,'interrupted-restart-prepared.json'));
+ const e=readReadinessOnlyEvidence(loc,s,prepared.digest);
+ const binding={pid:e.pid,version:c.version,coldStartDigest:e.captured.coldStartDigest,attemptDigest:e.attempt.digest,preparationDigest:prepared.digest,originalAttemptDigest:e.captured.attemptDigest,initializedDigest:e.initialized.digest};
+ const authorization={state:'restart-authorized',incidentDigest:c.incidentDigest,authorizationDigest:c.authorizationDigest,release:{project:c.project,version:c.version,digest:c.releaseDigest,serverDigest:c.serverDigest}};
+ const fresh=async()=>{
+  if(await native.assertMutex()!==true)throw Error('Native mutex lost.');
+  const observed=await native.observeInterruptedReadinessOnly(authorization,prepared.digest);
+  if(observed?.verified!==true||observed.pid!==binding.pid||observed.version!==binding.version||observed.digest!==c.releaseDigest||observed.readinessOnly!==true||!hex(observed.instanceDigest)||typeof observed.startedUtc!=='string'||!/^\d{15,20}$/.test(observed.startedUtc))throw Error('Native readiness-only process differs.');
+  const proof=await verifyInstalledRelease(binding.version,binding.pid);
+  if(!matchesInterruptedReadinessProof(proof,binding))throw Error('Readiness-only HTTP proof differs.');
+  const receipts=await observeDatabaseReceipts(c.database,e.captured.schemaReceipts);
+  if(receipts?.state!=='observed'||receipts.committedStages!==21||receipts.totalStages!==21||receipts.receiptDigest!==e.p.schemaReceiptDigest||receipts.automaticReplayAllowed!==false)throw Error('Original database receipts changed.');
+  const again=readReadinessOnlyEvidence(loc,snapshot(loc),prepared.digest);
+  if(again.attempt.digest!==binding.attemptDigest||again.initialized.digest!==binding.initializedDigest||await native.assertMutex()!==true)throw Error('Readiness observation evidence changed.');
+  return {instanceDigest:observed.instanceDigest,startedUtc:observed.startedUtc};
+ };
+ const first=await fresh(),second=await fresh();
+ if(JSON.stringify(first)!==JSON.stringify(second))throw Error('Native process identity changed.');
+ const record={schema:1,kind:'writer-loss-interrupted-readiness-observation',incidentDigest:c.incidentDigest,releaseDigest:c.releaseDigest,...binding,...second,schemaReceiptDigest:e.p.schemaReceiptDigest,readinessObserved:true,startupAllowed:false,recoveryAllowed:false,operationalReady:false,businessTrafficAllowed:false,schemaReplayAllowed:false,automaticReplayAllowed:false,fullSchemaVerified:false};
+ const target=path.join(s.folder,'interrupted-readiness-observation.json'),raw=bytes(record);
+ if(!exists(target))retain(target,raw);
+ if(!read(target).raw.equals(raw))throw Error('Conflicting readiness observation.');
+ if(JSON.stringify(await fresh())!==JSON.stringify(second)||!read(target).raw.equals(raw))throw Error('Readiness observation changed.');
+ return {...record,state:'interrupted-readiness-observed',receiptRetained:true,receiptDigest:hash(raw)};
 }

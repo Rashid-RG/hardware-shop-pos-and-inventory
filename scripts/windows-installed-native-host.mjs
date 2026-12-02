@@ -129,6 +129,11 @@ export function createWindowsNativeHost({loc,toolProject}={}){
    if(authorization.state!=='restart-authorized'||!hex(authorization.incidentDigest)||!hex(authorization.authorizationDigest)||!hex(release?.digest)||!hex(release.serverDigest)||!versionOk(release.version)||!isAbsolute(release.project))throw Error('Bound incident restart required.');
    return call('restart-incident',{incidentDigest:authorization.incidentDigest,authorizationDigest:authorization.authorizationDigest,project:release.project,version:release.version,digest:release.digest,serverDigest:release.serverDigest},360000);
   },
+  async observeInterruptedReadinessOnly(authorization,preparationDigest){
+   const release=authorization?.release;
+   if(authorization?.state!=='restart-authorized'||!hex(preparationDigest)||!hex(authorization.incidentDigest)||!hex(authorization.authorizationDigest)||!hex(release?.digest)||!hex(release.serverDigest)||!versionOk(release.version)||!isAbsolute(release.project))throw Error('Bound readiness observation required.');
+   return call('restart-incident',{incidentDigest:authorization.incidentDigest,authorizationDigest:authorization.authorizationDigest,project:release.project,version:release.version,digest:release.digest,serverDigest:release.serverDigest,preparationDigest,observeOnly:true},60000);
+  },
   async launchInterruptedReadinessOnly(authorization,preparationDigest){
    const release=authorization?.release;
    if(authorization?.state!=='restart-authorized'||!hex(preparationDigest)||!hex(authorization.incidentDigest)||!hex(authorization.authorizationDigest)||!hex(release?.digest)||!hex(release.serverDigest)||!versionOk(release.version)||!isAbsolute(release.project))throw Error('Bound readiness preparation required.');

@@ -162,8 +162,16 @@ try {
         if ((Get-FileHash -LiteralPath (Join-Path $request.project 'dist/server.cjs') -Algorithm SHA256).Hash.ToLowerInvariant() -cne $request.serverDigest) {throw 'Authorized executable changed.'}
         if ($request.observeOnly -eq $true) {
           if ($request.observeOnly -isnot [bool]) {throw 'Invalid observation mode.'}
-          $initialized=Read-NativeRecord (Join-Path $folder 'cold-start-initialized.json')
-          if ($initialized.kind -cne 'writer-loss-cold-start-initialized' -or $initialized.businessTrafficAllowed -ne $false) {throw 'Initialized process required.'}
+          if ($null -ne $request.preparationDigest) {
+            if ($request.preparationDigest -cnotmatch '^[a-f0-9]{64}$') {throw 'Invalid readiness preparation digest.'}
+            $preparedPath=Join-Path $folder 'interrupted-restart-prepared.json'
+            if ((Get-FileHash -LiteralPath $preparedPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $request.preparationDigest) {throw 'Readiness preparation changed.'}
+            $initialized=Read-NativeRecord (Join-Path $folder 'interrupted-readiness-initialized.json')
+            if ($initialized.kind -cne 'writer-loss-interrupted-readiness-initialized' -or $initialized.preparationDigest -cne $request.preparationDigest -or $initialized.businessTrafficAllowed -ne $false -or $initialized.schemaReplayAllowed -ne $false -or $initialized.releaseDigest -cne $request.digest -or $initialized.version -cne $request.version) {throw 'Readiness-only initialized process required.'}
+          } else {
+            $initialized=Read-NativeRecord (Join-Path $folder 'cold-start-initialized.json')
+            if ($initialized.kind -cne 'writer-loss-cold-start-initialized' -or $initialized.businessTrafficAllowed -ne $false) {throw 'Initialized process required.'}
+          }
         } else {
           $null=Assert-NativeStopped
           if ($null -ne $request.preparationDigest) {
@@ -174,13 +182,19 @@ try {
             & (Join-Path $PSScriptRoot 'start-local.ps1') -DesktopLaunch -RecoveryAuthorizationDigest $request.authorizationDigest *> $null
           }
         }
-        $record=Read-NativeRecord (Join-Path $control 'instance.json')
+        $currentInstancePath=Join-Path $control 'instance.json'
+        $currentInstanceDigest=(Get-FileHash -LiteralPath $currentInstancePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $record=Read-NativeRecord $currentInstancePath
         $process=Get-Process -Id ([int]$record.pid) -ErrorAction Stop
         $listeners=@(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue)
         if ($record.project -ine $request.project -or $record.pid -eq $receipt.previousPid -or $process.ProcessName -ine 'node' -or $process.StartTime.ToUniversalTime().Ticks.ToString() -cne $record.startedUtc -or $listeners.Count -ne 1 -or $listeners[0].OwningProcess -ne $process.Id) {throw 'Restart process identity mismatch.'}
         & node (Join-Path $PSScriptRoot 'verify-installed-release-readiness.mjs') $request.version $process.Id *> $null
         if ($LASTEXITCODE -ne 0 -or $process.HasExited -or ($request.observeOnly -eq $true -and $initialized.processId -ne $process.Id)) {throw 'Incident restart readiness not verified.'}
-        $result=[ordered]@{verified=$true;pid=$process.Id;version=$request.version;digest=$request.digest}
+        if ($request.observeOnly -eq $true -and $null -ne $request.preparationDigest) {
+          $process.Refresh()
+          if ($process.HasExited -or $listeners[0].LocalAddress -cne '127.0.0.1' -or $process.StartTime.ToUniversalTime().Ticks.ToString() -cne $record.startedUtc -or (Get-FileHash -LiteralPath $currentInstancePath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $currentInstanceDigest) {throw 'Readiness-only listener or process changed.'}
+          $result=[ordered]@{verified=$true;pid=$process.Id;version=$request.version;digest=$request.digest;readinessOnly=$true;instanceDigest=$currentInstanceDigest;startedUtc=$record.startedUtc}
+        } else {$result=[ordered]@{verified=$true;pid=$process.Id;version=$request.version;digest=$request.digest}}
       }
       'restart' {
         if ($request.digest -cnotmatch '^[a-f0-9]{64}$' -or $request.serverDigest -cnotmatch '^[a-f0-9]{64}$') {throw 'Invalid selected release.'}

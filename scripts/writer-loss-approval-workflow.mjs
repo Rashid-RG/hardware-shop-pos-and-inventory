@@ -13,11 +13,11 @@ import {verifyRecoveryCredentials,recordAuthenticatedReview,revalidateAuthentica
 import {observeAuthenticatedHandoff,backupInventory,sameBackupInventory} from './writer-loss-authenticated-handoff.mjs';
 import {matchingReleaseReview} from './writer-loss-closure-binding.mjs';
 import {readSupportApprovalFile} from './writer-loss-support-review.mjs';
-import {writerLossClosureEnabled,writerLossClosureBlocker} from './writer-loss-closure-policy.mjs';
+import {writerLossClosureEnabled,writerLossClosureBlocker,interruptedReadinessLaunchEnabled} from './writer-loss-closure-policy.mjs';
 import {supportRecoveryPublicKey,supportRecoveryKeyFingerprint} from './writer-loss-support-trust.mjs';
 import {runWriterRecoveryStartupPreflight} from './writer-loss-startup-coordinator.mjs';
 import {prepareWriterOperationalActivation} from './writer-loss-operational-preparation.mjs';
-import {completeRecoveryColdStart,resumeColdStartAcknowledgement,captureInterruptedColdComparison,compareInterruptedPublicTables,compareInterruptedRestore,observeSchemaTransactionReceipts} from './writer-loss-cold-start.mjs';
+import {completeRecoveryColdStart,resumeColdStartAcknowledgement,captureInterruptedColdComparison,compareInterruptedPublicTables,compareInterruptedRestore,observeSchemaTransactionReceipts,observeInterruptedReadiness} from './writer-loss-cold-start.mjs';
 import pg from 'pg';
 import dotenv from 'dotenv';
 import {createInstalledDatabaseHost} from './installed-database-host.mjs';
@@ -191,6 +191,13 @@ async function observeNativeRecoveryReceipts(loc,native,expected,binding){
   await check();
   return first;
  }finally{try{await client.query('ROLLBACK');}finally{await client.end();}}
+}
+export async function observeRecoveredReadiness(root,confirmation){
+ if(!writerLossClosureEnabled||!interruptedReadinessLaunchEnabled)throw Error('Readiness observation disabled.');
+ const loc=installedStartupLocations(),toolProject=await realpath(fileURLToPath(new URL('../',import.meta.url)));
+ if(loc.platform!=='win32'||!isAbsolute(root)||resolve(root).toLowerCase()!==loc.runtime.toLowerCase()||confirmation!=='OBSERVE INTERRUPTED READINESS ONLY')throw Error('Registered Windows observation required.');
+ const native=createWindowsNativeHost({loc,toolProject});
+ return native.withMutex(()=>observeInterruptedReadiness(loc,native,confirmation,(expected,binding)=>observeNativeRecoveryReceipts(loc,native,expected,binding)));
 }
 // Windows diagnostic only. No startup, marker removal, restore or replay.
 export async function compareInterruptedInitialization(root,expected,confirmation,approvalPath){
@@ -385,6 +392,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
   if(process.argv.length!==7)throw Error('Expected review arguments.');
   const [root,database,systemIdentifier,databaseOid,action]=process.argv.slice(2),expected={database,systemIdentifier,databaseOid};
   if(action==='COMPLETE VERIFIED RESTART ACKNOWLEDGEMENT')console.log(JSON.stringify(await resumeRecoveryAcknowledgement(root,action)));
+  else if(action==='OBSERVE INTERRUPTED READINESS ONLY')console.log(JSON.stringify(await observeRecoveredReadiness(root,action)));
   else if(action==='COMPARE INTERRUPTED INITIALIZATION')console.log(JSON.stringify(await compareInterruptedInitialization(root,expected,action)));
   else if(action==='VERIFY INTERRUPTED CONTINUATION REVIEW')console.log(JSON.stringify(await compareInterruptedInitialization(root,expected,action,(await readInput()).approvalPath)));
   else if(action==='INSPECT REVIEW APPROVAL')console.log(JSON.stringify(await inspectApproval(root,expected)));

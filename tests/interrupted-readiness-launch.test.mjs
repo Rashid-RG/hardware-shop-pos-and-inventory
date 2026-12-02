@@ -14,8 +14,28 @@ test('readiness-only path never runs schema stages or releases billing',()=>{
  assert.match(b,/verifyPriorTransactions\(database\)/);
  assert.doesNotMatch(b,/await loadDb\(|recordStageIntent|recordSchemaTransaction/);
  const c=readFileSync(new URL('../scripts/writer-loss-cold-start.mjs',import.meta.url),'utf8');
- const path=c.slice(c.indexOf('function captureReadinessOnlyRestart'));
+ const path=c.slice(c.indexOf('function captureReadinessOnlyRestart'),c.indexOf('// Native observation binds'));
  assert.match(path,/businessReleased\(_actualPid\)\{return false;\}/);
  assert.match(path,/recordStage:unavailable,recordStageIntent:unavailable,recordSchemaTransaction:unavailable/);
  assert.doesNotMatch(path,/unlinkSync|renameSync/);
+});
+
+test('native acknowledgement requires exact readiness-only HTTP binding',async()=>{
+ const {matchesInterruptedReadinessProof,observeInterruptedReadiness}=await import('../scripts/writer-loss-cold-start.mjs');
+ const h=c=>c.repeat(64);
+ const binding={pid:123,version:'1.0.1',coldStartDigest:h('a'),attemptDigest:h('b'),preparationDigest:h('c'),originalAttemptDigest:h('d'),initializedDigest:h('e')};
+ const proof={processId:123,buildVersion:'1.0.1',recoveryReadinessOnly:true,recoveryColdStartDigest:h('a'),recoveryStartupAttemptDigest:h('b'),recoveryPreparationDigest:h('c'),recoveryOriginalAttemptDigest:h('d'),recoveryReadinessInitializedDigest:h('e'),businessTrafficAllowed:false,schemaReplayAllowed:false};
+ assert.equal(matchesInterruptedReadinessProof(proof,binding),true);
+ for(const patch of [{processId:124},{buildVersion:'1.0.2'},{recoveryReadinessOnly:false},{recoveryOriginalAttemptDigest:h('f')},{recoveryReadinessInitializedDigest:h('f')},{businessTrafficAllowed:true},{schemaReplayAllowed:true}])assert.equal(matchesInterruptedReadinessProof({...proof,...patch},binding),false);
+ await assert.rejects(observeInterruptedReadiness(),/disabled/);
+});
+test('native readiness observation does not release the recovery hold',()=>{
+ const c=readFileSync(new URL('../scripts/writer-loss-cold-start.mjs',import.meta.url),'utf8');
+ const b=c.slice(c.indexOf('export async function observeInterruptedReadiness'));
+ assert.match(b,/observeInterruptedReadinessOnly/);
+ assert.match(b,/observeDatabaseReceipts/);
+ assert.match(b,/await fresh\(\),second=await fresh\(\)/);
+ assert.match(b,/interrupted-readiness-observation.json/);
+ assert.match(b,/businessTrafficAllowed:false/);
+ assert.doesNotMatch(b,/unlinkSync|renameSync|restartIncidentAndVerify/);
 });

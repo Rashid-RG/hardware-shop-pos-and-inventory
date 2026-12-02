@@ -369,6 +369,17 @@ $refresh.Add_Click({
      if ($completed.state -cne 'incident-restarted' -or $completed.operationalReady -ne $true) {throw 'Readiness not verified.'}
      $status.Text='Recovery completed. The verified POS is ready for normal billing.'
     }
+   } elseif ($closure.state -ceq 'interrupted-readiness-observation-required') {
+    $status.Text='A readiness-only process has been recorded. Billing remains locked. Do not start another instance.'
+    if ($closure.observationAvailable -eq $true -and [Windows.Forms.MessageBox]::Show('Independently verify the existing readiness-only process and its original database receipts? No restart or billing activation will occur.','Verify recovery process','YesNo','Question') -eq 'Yes') {
+     $observedRaw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'OBSERVE INTERRUPTED READINESS ONLY' 2>$null)
+     if ($LASTEXITCODE -ne 0) {throw 'Readiness-only observation unavailable.'}
+     $observed=($observedRaw -join [Environment]::NewLine)|ConvertFrom-Json
+     if ($observed.state -cne 'interrupted-readiness-observed' -or $observed.incidentDigest -cne $closure.incidentDigest -or $observed.pid -ne $closure.processId -or $observed.receiptRetained -ne $true -or $observed.receiptDigest -cnotmatch '^[a-f0-9]{64}$' -or $observed.operationalReady -ne $false -or $observed.businessTrafficAllowed -ne $false -or $observed.startupAllowed -ne $false -or $observed.recoveryAllowed -ne $false) {throw 'Unexpected readiness-only observation.'}
+     $status.Text='Readiness-only process and database receipts independently verified. Evidence retained. Billing remains locked pending operational authorization.'
+    }
+   } elseif ($closure.state -ceq 'interrupted-readiness-attempt-incomplete') {
+    $status.Text='The readiness-only attempt did not retain completed initialization evidence. Do not launch another process. Contact RS Nextward support.'
    } elseif ($closure.state -ceq 'cold-start-initialization-interrupted') {
     $status.Text='Database initialization was interrupted. Billing remains locked. Do not restart or restore the database.'
     if ($closure.progressKnown -eq $true -and $closure.totalStages -eq 21 -and $closure.recordedStages -ge 0 -and $closure.recordedStages -le 21) {
