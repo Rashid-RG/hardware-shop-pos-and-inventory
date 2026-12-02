@@ -213,3 +213,62 @@ test('maintenance fence cannot report success after the dedicated writer session
   if(created){const cleanup=await connect();try{await cleanup.query('DROP TABLE '+ident);}finally{await cleanup.end();}}
  }
 });
+
+import {reviewRepairUnderProtection} from '../scripts/protected-repair-review.mjs';
+test('protected repair coordinator verifies stable evidence without granting activation', {timeout:90000}, async()=>{
+ const ident='"ars_repair_review_ci_'+randomUUID().replaceAll('-','')+'"';
+ const setup=await connect();
+ try{await setup.query('CREATE TABLE '+ident+' (id integer PRIMARY KEY)');}finally{await setup.end();}
+ const fresh=()=>new pg.Client({connectionString:expected,connectionTimeoutMillis:5000,query_timeout:10000});
+ const plan={schema:1,kind:'windows-repair-activation-plan',observationOnly:true,
+  repairFolder:'repair-preparation-'+randomUUID().replaceAll('-',''),rollbackReceiptDigest:'a'.repeat(64),
+  activationAllowed:false,startupAllowed:false,repairApplied:false,rollbackAllowed:false,fileSwitchAllowed:false,
+  continuousExclusionVerified:false,nativeHostRepairCertified:false};
+ try{
+  let reads=0;
+  const result=await reviewRepairUnderProtection(fresh(),'hardware_pos_ci',{
+   readPlan:async()=>{reads++;return {...plan};},
+   verifyEvidence:async(record,fence)=>{
+    assert.equal(record.repairFolder,plan.repairFolder);
+    await fence.assertActive();
+    const rival=await connect();
+    try{
+     await rival.query("SET lock_timeout='250ms'");
+     await assert.rejects(rival.query('INSERT INTO '+ident+' VALUES (1)'),{code:'55P03'});
+     for(const id of keys)assert.equal(await tryLock(rival,id),false);
+    }finally{await rival.end();}
+    return true;
+   }
+  });
+  assert.equal(reads,2);
+  assert.equal(result.evidenceMatched,true);
+  for(const flag of ['activationAllowed','startupAllowed','repairApplied','rollbackAllowed','fileSwitchAllowed','continuousExclusionVerified'])assert.equal(result[flag],false);
+  let changed=0;
+  await assert.rejects(reviewRepairUnderProtection(fresh(),'hardware_pos_ci',{
+   readPlan:async()=>({...plan,rollbackReceiptDigest:(changed++?'b':'a').repeat(64)}),
+   verifyEvidence:async()=>true
+  }),/Repair plan changed/);
+  await assert.rejects(reviewRepairUnderProtection(fresh(),'hardware_pos_ci',{
+   readPlan:async()=>({...plan,activationAllowed:true}),
+   verifyEvidence:async()=>assert.fail('Authorizing plan admitted')
+  }),/Non-authorizing repair plan required/);
+  await assert.rejects(reviewRepairUnderProtection(fresh(),'hardware_pos_ci',{
+   readPlan:async()=>({...plan}),verifyEvidence:async()=>false
+  }),/Repair evidence verification failed/);
+  let reached=false;
+  await assert.rejects(reviewRepairUnderProtection(fresh(),'hardware_pos_ci',{
+   readPlan:async()=>({...plan}),
+   verifyEvidence:async(record,fence)=>{
+    reached=true;
+    const observer=await connect();
+    try{
+     assert.equal((await observer.query('SELECT pg_terminate_backend($1::integer) AS terminated',[fence.owner.pid])).rows[0].terminated,true);
+     for(let i=0;i<50&&!fence.signal.aborted;i++)await new Promise(resolve=>setTimeout(resolve,100));
+     assert.equal(fence.signal.aborted,true);
+     return true;
+    }finally{await observer.end();}
+   }
+  }));
+  assert.equal(reached,true);
+ }finally{const cleanup=await connect();try{await cleanup.query('DROP TABLE '+ident);}finally{await cleanup.end();}}
+});
