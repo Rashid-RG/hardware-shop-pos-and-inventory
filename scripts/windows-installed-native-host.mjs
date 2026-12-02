@@ -114,6 +114,11 @@ export function createWindowsNativeHost({loc,toolProject}={}){
   },
   async assertNativeService(){return (await call('assert-service')).verified===true;},
   async observeNativeDatabase(){return call('database-identity',{},60000);},
+  async observeRepairDatabase(){return call('repair-database-identity',{},60000);},
+  async reviewRepairPlan(folder){
+   if(typeof folder!=='string'||!/^repair-preparation-[a-f0-9]{32}$/.test(folder))throw Error('Managed repair folder required.');
+   return call('repair-plan-review',{folder},300000);
+  },
   async reviewNativeRelease(project,version,role){return reviewRelease(project,version,role);},
   async prepareCompatibilityImages(previous,candidate,prepare){
    if(typeof prepare!=='boolean'||![previous,candidate].every(r=>hex(r?.digest)&&hex(r.serverDigest)&&versionOk(r.version)&&isAbsolute(r.project)))throw Error('Bound compatibility image request required.');

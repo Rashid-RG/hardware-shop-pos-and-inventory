@@ -24,6 +24,21 @@ function New-ArsRepairActivationPlan($record,$observed,[string]$digest,[string]$
  }
  [ordered]@{schema=1;kind='windows-repair-activation-plan';observationOnly=$true;repairFolder=$folder;rollbackReceiptDigest=$digest;recoveryId=$record.recoveryId;previousProject=$record.previousProject;previousBuildDigest=$record.previousBuildDigest;previousDependencyImageId=$record.previousDependencyImageId;repairDependencyImageId=$record.repairDependencyImageId;archiveSha256=$record.archiveSha256;repairEvidenceDigests=$record.repairEvidenceDigests;nativeHostRepairCertified=$false;continuousExclusionVerified=$false;fileSwitchAllowed=$false;activationAllowed=$false;startupAllowed=$false;repairApplied=$false;rollbackAllowed=$false}
 }
+function Confirm-ArsRepairActivationPlan([string]$project,[string]$folder) {
+ $receipt=Join-Path $folder 'rollback-preparation.json'
+ $target=Join-Path $folder 'activation-plan.json'
+ $raw=Read-ArsInterruptionFile $target
+ $digest=Get-ArsRepairMetadataHash $folder 'rollback-preparation.json'
+ $record=(Read-ArsInterruptionFile $receipt)|ConvertFrom-Json
+ $observed=Get-ArsRepairRollbackObservation $project $folder
+ $plan=New-ArsRepairActivationPlan $record $observed $digest (Split-Path -Leaf $folder)
+ if (-not (Test-ArsRepairEqual ($raw|ConvertFrom-Json) $plan) -or
+     (Read-ArsInterruptionFile $target) -cne $raw -or
+     (Get-ArsRepairMetadataHash $folder 'rollback-preparation.json') -cne $digest) {
+  throw 'Stored repair plan changed or differs from verified evidence.'
+ }
+ return $plan
+}
 function Prepare-ArsRepairActivationPlan([string]$project,[string]$folder) {
  $mutex=New-Object System.Threading.Mutex($false,'Local\ARSDistributorPOSLauncher')
  $owned=$false

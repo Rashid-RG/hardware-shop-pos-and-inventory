@@ -27,6 +27,10 @@ test('direct maintenance menu retains interruption review ahead of ordinary acti
  assert.ok(flow.indexOf('if ($interruption)')<flow.indexOf('$action=Show-ArsMaintenanceMenu'));
  assert.match(flow,/if \(\$action -ceq 'shutdown'\) \{\s+if \(\[Windows.Forms.MessageBox\]::Show/);
  assert.match(flow,/if \(\$action -cne 'repair-new'\) \{continue\}/);
+ const stoppedMenu=menu.slice(menu.indexOf('if ($Stopped)'),menu.indexOf('for ($i=0;'));
+ for(const id of ['backup','cancel-preparation','repair-review','repair-new','repair-test','repair-backup'])assert.ok(stoppedMenu.includes("id='"+id+"'"));
+ assert.match(flow,/if \(\$ordinary\) \{\s+\$action=Show-ArsMaintenanceMenu -Stopped/);
+ assert.match(flow,/if \(\$ordinary -and \(Test-Path -LiteralPath \$planFile\)\) \{[\s\S]*?windows-protected-repair-review-entry\.mjs/);
  const ui=await readFile(new URL('../scripts/show-windows-installed-update.ps1',import.meta.url),'utf8');
  assert.ok(ui.indexOf('windows-update-status.mjs')<ui.indexOf('--capabilities'));
  assert.match(ui,/if \(-not \$status.installationEnabled\)[\s\S]*?return/);

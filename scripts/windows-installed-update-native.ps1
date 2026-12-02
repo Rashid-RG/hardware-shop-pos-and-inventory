@@ -120,6 +120,17 @@ try {
         . (Join-Path $PSScriptRoot 'windows-installed-release-review.ps1')
         $result=Get-ArsInstalledReleaseReview $request.project $request.version $request.role $state
       }
+      'repair-plan-review' {
+        if ($request.folder -isnot [string] -or $request.folder -cnotmatch '^repair-preparation-[a-f0-9]{32}$') {throw 'Managed repair folder required.'}
+        $folder=Join-Path $state $request.folder
+        Assert-ArsAdapterPlainPath $folder
+        . (Join-Path $PSScriptRoot 'windows-repair-activation-plan.ps1')
+        $binding=Get-ArsInstalledLifecycleBinding $toolProject $control
+        $before=Assert-ArsPreActivationCancellation $binding
+        $plan=Confirm-ArsRepairActivationPlan $toolProject $folder
+        if ((Assert-ArsPreActivationCancellation $binding) -cne $before) {throw 'Shutdown evidence changed during repair review.'}
+        $result=[ordered]@{plan=$plan;shutdownDigest=$before}
+      }
       'database-identity' {
         $oldRuntime=$env:ARS_RUNTIME_ROOT
         try {
@@ -128,6 +139,12 @@ try {
           $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
           if ($result.databaseIdentityVerified -ne $true -or $result.activationAllowed -ne $false) {throw 'Database identity unavailable.'}
         } finally {$env:ARS_RUNTIME_ROOT=$oldRuntime}
+      }
+      'repair-database-identity' {
+        if (Test-Path Env:ARS_RUNTIME_ROOT) {throw 'Unexpected repair runtime override.'}
+        $raw=@(& (Join-Path $PSScriptRoot 'preview-windows-docker-binding.ps1'))
+        $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+        if ($result.databaseIdentityVerified -ne $true -or $result.activationAllowed -ne $false) {throw 'Database identity unavailable.'}
       }
       'shutdown' {
         Assert-NativeHold $request

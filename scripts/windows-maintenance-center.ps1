@@ -61,7 +61,7 @@ function Get-ArsMaintenanceSummary {
  ) -join [Environment]::NewLine
 }
 # Use a single explicit action per selection; no cascading confirmation dialogs.
-function Show-ArsMaintenanceMenu {
+function Show-ArsMaintenanceMenu([switch]$Stopped) {
  $form=New-ArsSetupForm 'Maintenance Center'
  try {
   $form.ClientSize=New-Object Drawing.Size(640,647)
@@ -80,6 +80,16 @@ function Show-ArsMaintenanceMenu {
    @{id='repair-backup';label='Review repair backup'},
    @{id='database-recovery';label='Database Recovery Center'}
   )
+  if ($Stopped) {
+   $items=@(
+    @{id='backup';label='Create or review update backup'},
+    @{id='cancel-preparation';label='Cancel maintenance preparation'},
+    @{id='repair-new';label='Prepare repair files'},
+    @{id='repair-backup';label='Review repair backup'},
+    @{id='repair-test';label='Test isolated repair'},
+    @{id='repair-review';label='Review protected repair'}
+   )
+  }
   for ($i=0;$i -lt $items.Count;$i++) {
    $item=$items[$i]
    $button=New-Object Windows.Forms.Button
@@ -128,43 +138,6 @@ try {
    $null=Assert-ArsPreActivationCancellation $binding
    $ordinary=$true
   } catch {}
-  if ($ordinary) {
-   $backupChoice=[Windows.Forms.MessageBox]::Show('Create the protected final backup for a prepared software update? Choose Yes to open backup progress, No to review cancellation, or Cancel to keep maintenance paused.',$title,'YesNoCancel','Question','Button3')
-   if ($backupChoice -eq 'Yes') {
-    try {
-     # Reuse a verified final archive from this shutdown rather than requiring
-     # another backup every time preparation is reopened.
-     $recoveryRoot=Join-Path (Split-Path -Parent $control) 'update-recovery'
-     $matched=@()
-     if (Test-Path -LiteralPath $recoveryRoot -PathType Container) {
-      Assert-ArsAdapterPlainPath $recoveryRoot
-      foreach ($folder in @(Get-ChildItem -LiteralPath $recoveryRoot -Directory -Force)) {
-       if ($folder.Name -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-[a-f0-9]{32}$' -or ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) {continue}
-       try {
-        $meta=(Read-ArsSwitchSnapshot (Join-Path $folder.FullName 'recovery.json')).record
-        $receipt=Read-ArsSwitchSnapshot (Join-Path $folder.FullName 'protected-final-backup.json')
-        if ($meta.previousProject -ieq $root -and $meta.maintenanceDigest -ceq (Assert-ArsPreActivationCancellation $binding) -and $meta.protectedReceiptSha256 -ceq $receipt.digest -and $receipt.record.backupSetVerified -eq $true -and $meta.activationApproved -eq $false) {$matched+= $folder.Name}
-       } catch {}
-      }
-     }
-     if ($matched.Count -gt 0 -and (Show-ArsSetupPage 'Continue protected preparation' 'A protected final backup already exists for this shutdown. Continue with the retained archive? All checks will be repeated before preparation.' 'Continue preparation')) {
-      & (Join-Path $PSScriptRoot 'show-windows-activation-review.ps1') -PreferredRecoveryId $matched[0]
-     } else {
-      $completed=@(& (Join-Path $PSScriptRoot 'show-windows-final-backup.ps1'))
-      if ($completed.Count -eq 1 -and $completed[0] -cmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-[a-f0-9]{32}$') {
-       & (Join-Path $PSScriptRoot 'show-windows-activation-review.ps1') -PreferredRecoveryId $completed[0]
-      }
-     }
-    }
-    catch {[void][Windows.Forms.MessageBox]::Show('Final backup window unavailable. Maintenance remains active.',$title,'OK','Warning')}
-    break
-   }
-   if ($backupChoice -eq 'Cancel') {break}
-   if (Show-ArsSetupPage 'Update preparation paused' 'The existing POS is safely stopped. You may cancel preparation and reopen the unchanged installation. All recovery archives will be retained. No release will be switched and no database will be restored.' 'Cancel preparation') {
-    & (Join-Path $PSScriptRoot 'cancel-windows-maintenance.ps1') -DesktopLaunch
-   }
-   break
-  }
   # Recover an interrupted ordinary cancellation only; never clear the hold.
   $proofReview=$null
   try {
@@ -183,7 +156,7 @@ try {
    }
    break
   }
-  $interruption=Get-ArsUpdateInterruption $control
+  $interruption=if (-not $ordinary) {Get-ArsUpdateInterruption $control}
   if (Test-Path -LiteralPath (Join-Path $control 'runtime-switch-intent.json')) {
    $archiveRoot=Join-Path (Split-Path -Parent $control) 'update-recovery'
    $archived=Get-ArsArchivedSwitchReview $control $archiveRoot
@@ -226,7 +199,46 @@ try {
    }
    break
   }
-  $action=Show-ArsMaintenanceMenu
+  if ($ordinary) {
+   $action=Show-ArsMaintenanceMenu -Stopped
+   if ($action -ceq 'close') {break}
+   if ($action -ceq 'backup') {
+    try {
+     # Reuse a verified final archive from this shutdown rather than requiring
+     # another backup every time preparation is reopened.
+     $recoveryRoot=Join-Path (Split-Path -Parent $control) 'update-recovery'
+     $matched=@()
+     if (Test-Path -LiteralPath $recoveryRoot -PathType Container) {
+      Assert-ArsAdapterPlainPath $recoveryRoot
+      foreach ($folder in @(Get-ChildItem -LiteralPath $recoveryRoot -Directory -Force)) {
+       if ($folder.Name -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-[a-f0-9]{32}$' -or ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) {continue}
+       try {
+        $meta=(Read-ArsSwitchSnapshot (Join-Path $folder.FullName 'recovery.json')).record
+        $receipt=Read-ArsSwitchSnapshot (Join-Path $folder.FullName 'protected-final-backup.json')
+        if ($meta.previousProject -ieq $root -and $meta.maintenanceDigest -ceq (Assert-ArsPreActivationCancellation $binding) -and $meta.protectedReceiptSha256 -ceq $receipt.digest -and $receipt.record.backupSetVerified -eq $true -and $meta.activationApproved -eq $false) {$matched+= $folder.Name}
+       } catch {}
+      }
+     }
+     if ($matched.Count -gt 0 -and (Show-ArsSetupPage 'Continue protected preparation' 'A protected final backup already exists for this shutdown. Continue with the retained archive? All checks will be repeated before preparation.' 'Continue preparation')) {
+      & (Join-Path $PSScriptRoot 'show-windows-activation-review.ps1') -PreferredRecoveryId $matched[0]
+     } else {
+      $completed=@(& (Join-Path $PSScriptRoot 'show-windows-final-backup.ps1'))
+      if ($completed.Count -eq 1 -and $completed[0] -cmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-[a-f0-9]{32}$') {
+       & (Join-Path $PSScriptRoot 'show-windows-activation-review.ps1') -PreferredRecoveryId $completed[0]
+      }
+     }
+    }
+    catch {[void][Windows.Forms.MessageBox]::Show('Final backup window unavailable. Maintenance remains active.',$title,'OK','Warning')}
+    break
+   }
+   if ($action -ceq 'cancel-preparation') {
+    if (Show-ArsSetupPage 'Update preparation paused' 'The existing POS is safely stopped. You may cancel preparation and reopen the unchanged installation. All recovery archives will be retained. No release will be switched and no database will be restored.' 'Cancel preparation') {
+     & (Join-Path $PSScriptRoot 'cancel-windows-maintenance.ps1') -DesktopLaunch
+    }
+    break
+   }
+  }
+  if (-not $ordinary) {$action=Show-ArsMaintenanceMenu}
   if ($action -ceq 'close') {break}
   if ($action -ceq 'update') {
    & (Join-Path $PSScriptRoot 'show-windows-installed-update.ps1')
@@ -264,6 +276,21 @@ try {
     $folder=$picker.SelectedPath
    } finally { $picker.Dispose() }
    try {
+    $planFile=Join-Path $folder 'activation-plan.json'
+    if ($ordinary -and (Test-Path -LiteralPath $planFile)) {
+     $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+     $entry=Join-Path $PSScriptRoot 'windows-protected-repair-review-entry.mjs'
+     Assert-ArsAdapterPlainPath $node
+     Assert-ArsAdapterPlainPath $entry
+     if ((Split-Path -Parent $folder) -ine (Split-Path -Parent $control)) {throw 'Managed repair folder required.'}
+     $folderName=Split-Path -Leaf $folder
+     $result=@(& $node $entry $folderName)
+     if ($LASTEXITCODE -ne 0) {throw 'Protected repair review failed.'}
+     $review=($result -join [Environment]::NewLine)|ConvertFrom-Json
+     if ($review.schema -ne 1 -or $review.kind -cne 'protected-repair-review' -or $review.repairFolder -cne $folderName -or $review.evidenceMatched -ne $true -or $review.observationOnly -ne $true -or $review.activationAllowed -ne $false) {throw 'Invalid protected repair review result.'}
+     [void][Windows.Forms.MessageBox]::Show('The repair plan and rollback evidence matched while PostgreSQL write protection held. Live repair remains locked.',$title,'OK','Information')
+     continue
+    }
     $review=Get-ArsRepairReadiness $root $folder
     if (Test-Path -LiteralPath (Join-Path $folder 'rollback-preparation.json')) {
      if ([Windows.Forms.MessageBox]::Show('Prepare or verify the protected repair activation plan? No files will be switched.',$title,'YesNo','Question') -eq 'Yes') {

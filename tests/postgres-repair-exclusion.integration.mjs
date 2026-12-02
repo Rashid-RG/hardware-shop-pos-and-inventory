@@ -215,6 +215,7 @@ test('maintenance fence cannot report success after the dedicated writer session
 });
 
 import {reviewRepairUnderProtection} from '../scripts/protected-repair-review.mjs';
+import {retainProtectedRepairInterruption} from '../scripts/protected-repair-interruption.mjs';
 test('protected repair coordinator verifies stable evidence without granting activation', {timeout:90000}, async()=>{
  const ident='"ars_repair_review_ci_'+randomUUID().replaceAll('-','')+'"';
  const setup=await connect();
@@ -256,19 +257,37 @@ test('protected repair coordinator verifies stable evidence without granting act
    readPlan:async()=>({...plan}),verifyEvidence:async()=>false
   }),/Repair evidence verification failed/);
   let reached=false;
-  await assert.rejects(reviewRepairUnderProtection(fresh(),'hardware_pos_ci',{
-   readPlan:async()=>({...plan}),
-   verifyEvidence:async(record,fence)=>{
-    reached=true;
-    const observer=await connect();
-    try{
-     assert.equal((await observer.query('SELECT pg_terminate_backend($1::integer) AS terminated',[fence.owner.pid])).rows[0].terminated,true);
-     for(let i=0;i<50&&!fence.signal.aborted;i++)await new Promise(resolve=>setTimeout(resolve,100));
-     assert.equal(fence.signal.aborted,true);
-     return true;
-    }finally{await observer.end();}
-   }
-  }));
-  assert.equal(reached,true);
+  const state=realpathSync(mkdtempSync(join(tmpdir(),'ars-protected-repair-ci-')));
+  try{
+   const control=join(state,'desktop-control'),folder=join(state,plan.repairFolder);
+   mkdirSync(control,{mode:0o700});
+   mkdirSync(folder,{mode:0o700});
+   const raw=JSON.stringify({schema:1,kind:'windows-repair-rollback-preparation',repairSpecificRollbackTested:true,
+    activationAllowed:false,startupAllowed:false,repairApplied:false,rollbackAllowed:false});
+   writeFileSync(join(folder,'rollback-preparation.json'),raw,{flag:'wx',mode:0o600});
+   const retainedPlan={...plan,rollbackReceiptDigest:createHash('sha256').update(raw).digest('hex')};
+   const marker=join(control,'repair-interrupted.json');
+   await assert.rejects(reviewRepairUnderProtection(fresh(),'hardware_pos_ci',{
+    readPlan:async()=>({...retainedPlan}),
+    verifyEvidence:async(record,fence)=>{
+     // The native mutex contract is exercised separately by the Windows
+     // fixture. Here the protection scope is the actual PostgreSQL session.
+     const result=await retainProtectedRepairInterruption(state,record,fence,async()=>true);
+     assert.equal(result.markerRetained,true);
+     const bytes=readFileSync(marker);
+     const observer=await connect();
+     try{
+      assert.equal((await observer.query('SELECT pg_terminate_backend($1::integer) AS terminated',[fence.owner.pid])).rows[0].terminated,true);
+      for(let i=0;i<50&&!fence.signal.aborted;i++)await new Promise(resolve=>setTimeout(resolve,100));
+      assert.equal(fence.signal.aborted,true);
+      assert.deepEqual(readFileSync(marker),bytes);
+      reached=true;
+      return true;
+     }finally{await observer.end();}
+    }
+   }));
+   assert.equal(reached,true);
+   assert.equal(JSON.parse(readFileSync(marker,'utf8')).startupAllowed,false);
+  }finally{rmSync(state,{recursive:true,force:true});}
  }finally{const cleanup=await connect();try{await cleanup.query('DROP TABLE '+ident);}finally{await cleanup.end();}}
 });

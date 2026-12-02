@@ -15,3 +15,25 @@ $r.activationAllowed=$true
 $blocked=$false
 try { New-ArsRepairActivationPlan $r $r ('d'*64) $folder } catch {$blocked=$true}
 if (-not $blocked) { throw 'Authorizing rollback accepted.' }
+
+$r.activationAllowed=$false
+$temp=(Get-Item -LiteralPath ([IO.Path]::GetTempPath())).FullName
+$fixture=Join-Path $temp ('repair-preparation-'+[guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $fixture | Out-Null
+try {
+ $receipt=Join-Path $fixture 'rollback-preparation.json'
+ $target=Join-Path $fixture 'activation-plan.json'
+ $r|ConvertTo-Json -Depth 8|Set-Content -LiteralPath $receipt -Encoding UTF8
+ $digest=Get-ArsRepairMetadataHash $fixture 'rollback-preparation.json'
+ $plan=New-ArsRepairActivationPlan $r $r $digest (Split-Path -Leaf $fixture)
+ $plan|ConvertTo-Json -Depth 12|Set-Content -LiteralPath $target -Encoding UTF8
+ # Isolate retained plan validation from Docker and the installed project.
+ function Get-ArsRepairRollbackObservation([string]$project,[string]$folder) {return $r}
+ $verified=Confirm-ArsRepairActivationPlan $temp $fixture
+ if ($verified.rollbackReceiptDigest -cne $digest -or $verified.activationAllowed -ne $false) {throw 'Protected plan verification mismatch.'}
+ $plan.archiveSha256='e'*64
+ $plan|ConvertTo-Json -Depth 12|Set-Content -LiteralPath $target -Encoding UTF8
+ $blocked=$false
+ try { $null=Confirm-ArsRepairActivationPlan $temp $fixture } catch {$blocked=$true}
+ if (-not $blocked) {throw 'Modified stored plan was accepted.'}
+} finally {Remove-Item -LiteralPath $fixture -Recurse -Force}
