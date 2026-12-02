@@ -64,7 +64,7 @@ function Get-ArsMaintenanceSummary {
 function Show-ArsMaintenanceMenu {
  $form=New-ArsSetupForm 'Maintenance Center'
  try {
-  $form.ClientSize=New-Object Drawing.Size(640,590)
+  $form.ClientSize=New-Object Drawing.Size(640,647)
   $summary=New-Object Windows.Forms.Label
   $summary.SetBounds(26,130,586,135)
   $summary.Text=Get-ArsMaintenanceSummary
@@ -77,7 +77,8 @@ function Show-ArsMaintenanceMenu {
    @{id='repair-review';label='Review repair readiness'},
    @{id='repair-new';label='Prepare repair files'},
    @{id='repair-test';label='Test isolated repair'},
-   @{id='repair-backup';label='Review repair backup'}
+   @{id='repair-backup';label='Review repair backup'},
+   @{id='database-recovery';label='Database Recovery Center'}
   )
   for ($i=0;$i -lt $items.Count;$i++) {
    $item=$items[$i]
@@ -91,7 +92,7 @@ function Show-ArsMaintenanceMenu {
    $form.Controls.Add($button)
   }
   $close=New-Object Windows.Forms.Button
-  $close.Text='Close';$close.SetBounds(482,514,128,48);$close.DialogResult='Cancel'
+  $close.Text='Close';$close.SetBounds(482,571,128,48);$close.DialogResult='Cancel'
   $form.Controls.Add($close);$form.CancelButton=$close;$form.ActiveControl=$close
   if ($form.ShowDialog() -eq 'OK') {return [string]$form.Tag}
   return 'close'
@@ -233,6 +234,10 @@ try {
   }
   if ($action -ceq 'recovery') {
    & (Join-Path $PSScriptRoot 'show-windows-installed-recovery-review.ps1')
+   continue
+  }
+  if ($action -ceq 'database-recovery') {
+   & (Join-Path $PSScriptRoot 'show-windows-recovery-center.ps1')
    continue
   }
   if ($action -ceq 'shutdown') {
