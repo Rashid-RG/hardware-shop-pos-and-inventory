@@ -43,7 +43,7 @@ async function buildDigest(directory) {
 export async function switchRepairBuild({project, repairId, previousDigest, candidateDigest, direction, assertProtected}) {
   if (typeof project !== 'string' || !equalPath(resolve(project),project) || dirname(project) === project ||
       typeof repairId !== 'string' || !/^[a-f0-9]{32}$/.test(repairId) || ![previousDigest,candidateDigest].every(d => typeof d === 'string' && /^[a-f0-9]{64}$/.test(d)) ||
-      !['activate','rollback'].includes(direction) || typeof assertProtected !== 'function') throw Error('Invalid repair switch binding.');
+      previousDigest === candidateDigest || !['activate','rollback'].includes(direction) || typeof assertProtected !== 'function') throw Error('Invalid repair switch binding.');
   const active = join(project,'dist');
   const candidate = join(project,'.ars-repair-'+repairId+'-candidate');
   const previous = join(project,'.ars-repair-'+repairId+'-previous');
