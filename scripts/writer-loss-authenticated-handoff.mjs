@@ -1,6 +1,8 @@
 // Protected observation of a retained review. Never clears maintenance or starts POS.
 import {open,lstat,realpath} from 'node:fs/promises';
 import {resolve,isAbsolute,join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {makeClosureBinding,matchingReleaseReview} from './writer-loss-closure-binding.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 import dotenv from 'dotenv';
 import pg from 'pg';
@@ -85,6 +87,18 @@ export async function observeAuthenticatedHandoff(runtimeRoot,expected,operator,
   if(!validDrain(drain.record,incident))throw Error('Protected session drain required.');
   const checkNative=async()=>{if(!native||await native.assertMutex()!==true||await native.assertIncidentStopped(incident)!==true||await native.assertMutex()!==true)throw Error('Native stopped-session protection unavailable.');};
   await checkNative();
+  const project=await realpath(fileURLToPath(new URL('../',import.meta.url)));
+  const version=(await evidenceFile(join(project,'package.json'))).record.version;
+  if(typeof version!=='string'||!/^\d+\.\d+\.\d+$/.test(version))throw Error('Installed release version unavailable.');
+  const reviewRelease=async()=>{
+   await checkNative();
+   if(await native.assertNativeService()!==true)throw Error('Native launcher or service unavailable.');
+   const observed=await native.reviewNativeRelease(project,version,'previous');
+   await checkNative();
+   return observed;
+  };
+  const release=await reviewRelease();
+  if(!matchingReleaseReview(release,release,project,version))throw Error('Installed release provenance unavailable.');
   const backup=await verifyIncidentBackup(root);
   if(backup.state!=='archive-integrity-matched'||backup.incidentDigest!==incident.incidentDigest||!backup.uploadsIncluded)throw Error('Full incident backup required.');
   const inventory=await backupInventory(root,backup);
@@ -125,8 +139,10 @@ export async function observeAuthenticatedHandoff(runtimeRoot,expected,operator,
     await client.query('SELECT pg_stat_clear_snapshot()');
     const activity=await client.query("SELECT (SELECT count(*)::int FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND backend_type='client backend') AS others,(SELECT count(*)::int FROM pg_prepared_xacts WHERE database=current_database()) AS prepared,(SELECT rolsuper OR pg_has_role(current_user,'pg_read_all_stats','USAGE') FROM pg_roles WHERE rolname=current_user) AS visible");
     if(activity.rows.length!==1||activity.rows[0].others!==0||activity.rows[0].prepared!==0||activity.rows[0].visible!==true)throw Error('Database activity requires review.');
-    await fence.assertActive();
-    const result={schema:1,state:'protected-review-observed',incidentDigest:incident.incidentDigest,reviewDigest:review.reviewDigest,evidenceDigest:evidence.evidenceDigest,backup:backup.archive,backupInventory:inventory,tableCount:comparison.tableCount,tableSetDigest:createHash('sha256').update(JSON.stringify(Object.entries(tables).sort(([a],[b])=>a<b?-1:a>b?1:0))).digest('hex'),fullPublicTablesMatched:true,ownershipObservedBeforeAndAfter:true,otherSessionsObserved:0,preparedTransactionsObserved:0,sectionStatusesMatched:true,locksReleasedOnExit:true,recordedAt:new Date().toISOString(),...blocked};
+    if(!matchingReleaseReview(release,await reviewRelease(),project,version))throw Error('Installed release changed.');
+    await verify();await fence.assertActive();
+    const closureBinding=makeClosureBinding({incident,review,evidence,backup,inventory,release,expected});
+    const result={schema:1,closureBinding,release:{version:release.version,digest:release.digest,serverDigest:release.serverDigest,provenance:release.provenance},state:'protected-review-observed',incidentDigest:incident.incidentDigest,reviewDigest:review.reviewDigest,evidenceDigest:evidence.evidenceDigest,backup:backup.archive,backupInventory:inventory,tableCount:comparison.tableCount,tableSetDigest:createHash('sha256').update(JSON.stringify(Object.entries(tables).sort(([a],[b])=>a<b?-1:a>b?1:0))).digest('hex'),fullPublicTablesMatched:true,ownershipObservedBeforeAndAfter:true,otherSessionsObserved:0,preparedTransactionsObserved:0,sectionStatusesMatched:true,locksReleasedOnExit:true,recordedAt:new Date().toISOString(),...blocked};
     const folder=join(root,'writer-loss-evidence',incident.incidentDigest);
     if(!(await lstat(folder)).isDirectory()||!samePath(await realpath(folder),folder))throw Error('Invalid recovery evidence directory.');
     const target=join(folder,'protected-review-'+randomUUID()+'.json');
@@ -134,7 +150,7 @@ export async function observeAuthenticatedHandoff(runtimeRoot,expected,operator,
     try{await fd.writeFile(JSON.stringify(result)+'\n');await fd.sync();}finally{await fd.close();}
     if(process.platform!=='win32'){const d=await open(folder,'r');try{await d.sync();}finally{await d.close();}}
     await checkNative();await fence.assertActive();
-    return {...result,observationRetained:true,nativeMutexObserved:true};
+    return {...result,observationRetained:true,nativeMutexObserved:true,releaseVerified:true,closureBindingPrepared:true};
    });
   });
  }catch{return {state:'protected-review-unavailable',...blocked};}

@@ -38,3 +38,13 @@ test('interrupted protected closure retains startup hold and archived originals'
  assert.ok(await stat(join(f.root,'.ars-writer-recovery-pending.json')));
  assert.equal(await readFile(join(f.root,'writer-loss-closed',f.binding.incidentDigest,'.ars-writer-loss.json'),'utf8'),JSON.stringify(f.records['.ars-writer-loss.json']));
 });
+
+test('production-style closure rehearsal retains the global startup hold after archiving',async t=>{
+ const f=await fixture(t);
+ const result=await rehearseWriterLossClosure(f.root,f.binding,f.scope,async()=>true,{retainStartupHold:true});
+ assert.equal(result.startupHoldRetained,true);
+ assert.equal(result.operationalReady,false);
+ assert.ok(await stat(join(f.root,'.ars-writer-recovery-pending.json')));
+ assert.ok(await stat(join(f.root,'writer-loss-closed',f.binding.incidentDigest,'closure-decision.json')));
+ await assert.rejects(stat(join(f.root,'.ars-writer-loss.json')),{code:'ENOENT'});
+});

@@ -42,7 +42,7 @@ function drainMatches(r,incident,sha){
 // Internal engine is only reachable via the locked live wrapper or an isolated
 // test fixture. The native adapter must independently validate the complete
 // authorization chain, not merely the JSON shapes checked here.
-async function closeEvidence(root,binding,scope,checks){
+async function closeEvidence(root,binding,scope,checks,{retainStartupHold=true}={}){
  if(!closureBindingValid(binding)||!path.isAbsolute(root)||!scope?.signal||typeof scope.assertActive!=='function'||typeof checks!=='function')throw Error('Bound protected closure required.');
  root=path.resolve(root);plain(root,true);
  const check=async()=>{scope.signal.throwIfAborted();if(await scope.assertActive()!==true||await checks(binding,scope)!==true)throw Error('Recovery protection unavailable.');scope.signal.throwIfAborted();};
@@ -84,8 +84,11 @@ async function closeEvidence(root,binding,scope,checks){
  if(names.some(n=>exists(path.join(root,n)))||!read(decision).raw.equals(decisionRaw))throw Error('Closure incomplete.');
  // No async gap between final hold comparison and removal. Ordinary startup
  // must still acquire the database handoff gate held by the native caller.
- scope.signal.throwIfAborted();verifyHold();fs.unlinkSync(hold);syncDir(root);
- return {state:'incident-closed-restart-pending',incidentDigest:binding.incidentDigest,operationalReady:false,liveRestorePerformed:false};
+ scope.signal.throwIfAborted();verifyHold();
+ // Production closure is only the first half of recovery. Retain the hold
+ // until an independently verified native restart handoff is implemented.
+ if(!retainStartupHold){fs.unlinkSync(hold);syncDir(root);}
+ return {state:'incident-closed-restart-pending',incidentDigest:binding.incidentDigest,startupHoldRetained:retainStartupHold,operationalReady:false,liveRestorePerformed:false};
 }
 export async function closeWriterLossIncident(root,binding,scope,checks,confirmation){
  if(confirmation!=='CLOSE VERIFIED WRITER INCIDENT')throw Error('Explicit closure approval required.');
@@ -95,8 +98,8 @@ export async function closeWriterLossIncident(root,binding,scope,checks,confirma
 // Test harness cannot operate on the production runtime. It accepts only a
 // new, explicitly named disposable fixture under the OS temporary directory.
 import {tmpdir} from 'node:os';
-export async function rehearseWriterLossClosure(root,binding,scope,checks){
+export async function rehearseWriterLossClosure(root,binding,scope,checks,{retainStartupHold=false}={}){
  const canonical=fs.realpathSync(root),temp=fs.realpathSync(tmpdir());
  if(!same(path.dirname(canonical),temp)||!/^ars-writer-closure-test-[A-Za-z0-9]+$/.test(path.basename(canonical)))throw Error('Disposable closure fixture required.');
- return closeEvidence(canonical,binding,scope,checks);
+ return closeEvidence(canonical,binding,scope,checks,{retainStartupHold});
 }
