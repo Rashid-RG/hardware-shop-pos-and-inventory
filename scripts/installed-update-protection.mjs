@@ -4,6 +4,9 @@
 import {acquireHandoffGate,acquireMaintenanceTransactionFence,assertMaintenanceOwner,assertGateOwner,HANDOFF_CLASS,HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID} from './database-handoff-gate.mjs';
 const lockIds=[WRITER_ID,TRANSACTION_FENCE_ID];
 const supported=['hardware_pos','hardware_pos_ars','hardware_pos_ci'];
+// This isolated cluster runs the compiled POS in the Windows integration job.
+if(process.platform==='win32' && process.env.ARS_NATIVE_CI==='disposable-windows-runner' &&
+   process.env.DATABASE_URL==='postgresql://restore_admin@127.0.0.1:55433/ars_native_ci') supported.push('ars_native_ci');
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 export async function withInstalledUpdateProtection(client,expected,{assertMaintenanceHold,authenticateChild,verifyChildStopped,work}){
  if(!supported.includes(expected?.database)||typeof expected.databaseOid!=='string'||!/^\d{1,10}$/.test(expected.databaseOid)||typeof expected.systemIdentifier!=='string'||!/^\d{1,20}$/.test(expected.systemIdentifier)||typeof client?.connect!=='function'||typeof client?.end!=='function'||typeof client?.release==='function'||![assertMaintenanceHold,authenticateChild,verifyChildStopped,work].every(f=>typeof f==='function'))throw Error('Dedicated update protection and bound maintenance evidence required.');

@@ -99,7 +99,7 @@ VALUES('native-history-customer','shop-main','Synthetic historical customer',0,0
  }
  # Pause a real compiled POS during schema initialization and observe the
  # actual PostgreSQL transition gate, not a simulated readiness process.
- foreach ($name in @('windows-native-startup-gate-probe.mjs','verify-installed-release-readiness.mjs','rehearse-windows-handoff-pointer.ps1','windows-atomic-switch.ps1','windows-switch-inspection.ps1')) {
+ foreach ($name in @('windows-native-startup-gate-probe.mjs','installed-startup-transport.mjs','installed-update-protection.mjs','database-handoff-gate.mjs','verify-installed-release-readiness.mjs','rehearse-windows-handoff-pointer.ps1','windows-atomic-switch.ps1','windows-switch-inspection.ps1')) {
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $build $name)
  }
  $info.Arguments='windows-native-startup-gate-probe.mjs'

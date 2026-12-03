@@ -1,6 +1,8 @@
 // Real compiled POS startup on the private native Windows CI cluster.
 import assert from 'node:assert/strict';
 import pg from 'pg';
+import {withInstalledUpdateProtection} from './installed-update-protection.mjs';
+import {bindInstalledStartup} from './installed-startup-transport.mjs';
 import {spawn,fork,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {join,resolve} from 'node:path';
@@ -376,4 +378,43 @@ try{
   if(transactionRoot)await rm(transactionRoot,{recursive:true,force:true});
  }
 }
+}
+
+// Exercise the installed coordinator's private transport against the real server.
+const database = new pg.Client({connectionString, query_timeout:5000});
+const transition = new pg.Client({connectionString, query_timeout:5000});
+const hold = join(process.env.RUNNER_TEMP, 'startup-hold-' + randomUUID());
+const holdContents = randomUUID();
+let application, stopped, transport;
+try {
+ await writeFile(hold, holdContents, {flag:'wx'});
+ await database.connect();
+ const {rows:[binding]} = await database.query('SELECT current_database() AS database, system_identifier::text AS "systemIdentifier", (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS "databaseOid" FROM pg_control_system()');
+ const version = JSON.parse(await readFile('package.json','utf8')).version;
+ const executable = resolve('dist/server.cjs');
+ const digest = createHash('sha256').update(await readFile(executable)).digest('hex');
+ await withInstalledUpdateProtection(transition, binding, {
+  assertMaintenanceHold:async () => (await readFile(hold,'utf8')) === holdContents,
+  authenticateChild:binding => transport.authenticate(binding),
+  verifyChildStopped:async child => child.processPid === application.pid && application.exitCode !== null,
+  async work(scope) {
+   application = fork(executable, [], {execArgv:[], env:{...process.env,ARS_CI_PROTECTED_STARTUP:'1'}, stdio:['ignore','ignore','inherit','ipc'], windowsHide:true});
+   stopped = observeExit(application);
+   stopped.catch(()=>{});
+   transport = bindInstalledStartup(application, {version,digest,observer:database,signal:scope.signal});
+   const receipt = await transport.transfer(scope);
+   await waitForInstalledRelease(version,receipt.pid,{port:30123, timeoutMs:90000, assertActive:scope.assertActive, signal:scope.signal});
+   assert.equal((await fetch('http://127.0.0.1:30123/api/products',{signal:AbortSignal.timeout(5000)})).status,503);
+   application.disconnect();
+   await boundedExit(application,stopped);
+   await scope.reclaimAfterStop();
+  }
+ });
+ trace('Installed protection verified the compiled POS process, private writer transfer, readiness and return of both leases.');
+} finally {
+ transport?.close();
+ if(application && application.exitCode === null && application.signalCode === null) application.kill();
+ if(stopped) await boundedExit(application,stopped);
+ await database.end();
+ await rm(hold,{force:true});
 }
