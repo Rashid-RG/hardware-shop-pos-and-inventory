@@ -59,6 +59,10 @@ internal sealed class ArsWindow : Form {
     private readonly long startedTicks;
     private Process shutdownHelper;
     private bool closing, shutdownComplete;
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    private static extern bool ShutdownBlockReasonCreate(IntPtr window, string reason);
+    [DllImport("user32.dll")]
+    private static extern bool ShutdownBlockReasonDestroy(IntPtr window);
     internal ArsWindow(string profilePath, CoreWebView2Environment environment = null, bool isPopup = false, int boundPid = 0, long boundTicks = 0) {
         profile = profilePath; sharedEnvironment = environment; popup = isPopup;
         serverPid = boundPid; startedTicks = boundTicks;
@@ -102,9 +106,11 @@ internal sealed class ArsWindow : Form {
             // Windows can still force termination. Never pretend a timeout is
             // a completed drain, and never remove the retained control record.
             try {
+                ShutdownBlockReasonCreate(Handle, "ARS is finishing database operations. Close the POS safely before restarting Windows.");
                 if (shutdownHelper == null) shutdownHelper = StartGracefulShutdown();
                 if (shutdownHelper.WaitForExit(4000) && shutdownHelper.ExitCode == 0) {
                     shutdownComplete = true; e.Cancel = false;
+                    ShutdownBlockReasonDestroy(Handle);
                 }
             } catch { }
             return;
@@ -122,6 +128,7 @@ internal sealed class ArsWindow : Form {
             int result = await Task.Run(() => { helper.WaitForExit(); return helper.ExitCode; });
             if (result != 0) throw new IOException("The POS could not verify graceful shutdown. No process was forcibly stopped. Use Maintenance Center to review the session.");
             shutdownComplete = true;
+            if (IsHandleCreated) ShutdownBlockReasonDestroy(Handle);
             Close();
         } catch (Exception ex) {
             MessageBox.Show(this, ex.Message, "ARS Distributors", MessageBoxButtons.OK, MessageBoxIcon.Warning);
