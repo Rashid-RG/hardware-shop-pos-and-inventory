@@ -26,9 +26,11 @@ try {
  if ($expected -cne $commit) {throw 'Reviewed commit does not match CI.'}
  $response=Invoke-RestMethod -Uri ($base+'/artifacts?per_page=100') -Headers $headers
  function Get-ArtifactDigest([string]$name) {
-  $matches=@($response.artifacts | Where-Object {$_.name -ceq $name -and -not $_.expired})
-  if ($matches.Count -ne 1 -or $matches[0].digest -cnotmatch '^sha256:[a-f0-9]{64}$') {throw "Verified artifact digest unavailable: $name"}
-  return $matches[0].digest.Substring(7)
+  $artifacts=@($response.artifacts | Where-Object {$_.name -ceq $name -and -not $_.expired})
+  if ($artifacts.Count -ne 1) {throw "Expected one active CI artifact: $name"}
+  $digest=[string]$artifacts[0].digest
+  if ($digest -cnotmatch '^sha256:[a-f0-9]{64}$') {throw "Verified artifact digest unavailable: $name"}
+  return $digest.Substring(7)
  }
  $windowsDigest=Get-ArtifactDigest 'ars-distributor-windows-native-pilot'
  $windowsOnly=$run.head_branch -ceq 'codex/v8-update-development'
