@@ -57,7 +57,7 @@ internal sealed class ArsWindow : Form {
     private readonly CoreWebView2Environment sharedEnvironment;
     private readonly int serverPid;
     private readonly long startedTicks;
-    private Process shutdownHelper;
+    private Task shutdownTask;
     private bool closing, shutdownComplete;
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     private static extern bool ShutdownBlockReasonCreate(IntPtr window, string reason);
@@ -86,34 +86,29 @@ internal sealed class ArsWindow : Form {
             }
         };
     }
-    private Process StartGracefulShutdown() {
+    private void StartGracefulShutdown() {
+        if (shutdownTask != null) return;
         var project = Directory.GetParent(Directory.GetParent(AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).FullName).FullName;
-        string script = Path.Combine(project, "scripts", "stop-local.ps1");
-        if (!File.Exists(script)) throw new IOException("ARS shutdown helper is missing.");
-        string powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
-        var info = new ProcessStartInfo(powershell);
-        info.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + script + "\" -WindowClose -ExpectedPid " + serverPid.ToString(CultureInfo.InvariantCulture) + " -ExpectedStartedUtc " + startedTicks.ToString(CultureInfo.InvariantCulture);
-        info.WorkingDirectory = project;
-        info.UseShellExecute = false;
-        info.CreateNoWindow = true;
-        return Process.Start(info);
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        // No child process is created once Windows begins ending the session.
+        shutdownTask = Task.Run(() => ArsNativeShutdown.Close(project, local, serverPid, startedTicks));
     }
     protected override void OnFormClosing(FormClosingEventArgs e) {
         base.OnFormClosing(e);
         if (popup || shutdownComplete || e.Cancel) return;
         e.Cancel = true;
         if (e.CloseReason == CloseReason.WindowsShutDown) {
-            // Windows can still force termination. Never pretend a timeout is
-            // a completed drain, and never remove the retained control record.
             try {
-                ShutdownBlockReasonCreate(Handle, "ARS is finishing database operations. Close the POS safely before restarting Windows.");
-                if (shutdownHelper == null) shutdownHelper = StartGracefulShutdown();
-                if (shutdownHelper.WaitForExit(4000) && shutdownHelper.ExitCode == 0) {
+                ShutdownBlockReasonCreate(Handle, "ARS is finishing database operations.");
+                StartGracefulShutdown();
+                if (shutdownTask.Wait(4000)) {
                     shutdownComplete = true; e.Cancel = false;
                     ShutdownBlockReasonDestroy(Handle);
+                    return;
                 }
             } catch { }
-            return;
+            // If Windows cancels the restart, continue waiting in the same
+            // native process. Never launch PowerShell during session ending.
         }
         if (closing) return;
         closing = true;
@@ -123,17 +118,16 @@ internal sealed class ArsWindow : Form {
     }
     private async void FinishGracefulShutdown() {
         try {
-            if (shutdownHelper == null) shutdownHelper = StartGracefulShutdown();
-            Process helper = shutdownHelper;
-            int result = await Task.Run(() => { helper.WaitForExit(); return helper.ExitCode; });
-            if (result != 0) throw new IOException("The POS could not verify graceful shutdown. No process was forcibly stopped. Use Maintenance Center to review the session.");
+            StartGracefulShutdown();
+            await shutdownTask;
             shutdownComplete = true;
             if (IsHandleCreated) ShutdownBlockReasonDestroy(Handle);
             Close();
         } catch (Exception ex) {
+            if (IsHandleCreated) ShutdownBlockReasonDestroy(Handle);
             MessageBox.Show(this, ex.Message, "ARS Distributors", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         } finally {
-            if (shutdownHelper != null && shutdownHelper.HasExited) { shutdownHelper.Dispose(); shutdownHelper = null; }
+            shutdownTask = null;
             closing = false;
             if (!IsDisposed) { Enabled = true; Text = "ARS Distributors"; }
         }

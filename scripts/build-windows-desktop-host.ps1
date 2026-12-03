@@ -26,7 +26,7 @@ try {
  foreach ($file in @($core,$forms,$loader)) {Copy-Item -LiteralPath $file -Destination $Destination}
  $exe=Join-Path $Destination 'ARS-Distributors.exe'
  $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
- & $csc /nologo /target:winexe /platform:x64 /optimize+ "/win32icon:$Icon" "/out:$exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/reference:$core" "/reference:$forms" (Join-Path $PSScriptRoot 'windows-desktop-host.cs')
+ & $csc /nologo /target:winexe /platform:x64 /optimize+ "/win32icon:$Icon" "/out:$exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Security.dll /reference:System.Web.Extensions.dll "/reference:$core" "/reference:$forms" (Join-Path $PSScriptRoot 'windows-desktop-host.cs') (Join-Path $PSScriptRoot 'windows-native-desktop-shutdown.cs')
  if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) {throw 'ARS desktop host compilation failed.'}
  $info=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
  if ($info.CompanyName -cne 'RS Nextward' -or $info.ProductName -cne 'ARS Distributors POS') {throw 'ARS desktop executable identity missing.'}

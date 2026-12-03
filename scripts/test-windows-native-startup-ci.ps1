@@ -196,7 +196,8 @@ VALUES('native-history-customer','shop-main','Synthetic historical customer',0,0
  $previousLocal=$env:LOCALAPPDATA
  try {
   $env:LOCALAPPDATA=$privateLocal
-  for ($round=0;$round -lt 2;$round++) {
+  Add-Type -Path (Join-Path $PSScriptRoot 'windows-native-desktop-shutdown.cs') -ReferencedAssemblies @('System.dll','System.Core.dll','System.Security.dll','System.Web.Extensions.dll')
+  for ($round=0;$round -lt 3;$round++) {
    $pipeName='ars-pos-'+[guid]::NewGuid().ToString('N')
    $secret=[guid]::NewGuid().ToString('N')+[guid]::NewGuid().ToString('N')
    $info.EnvironmentVariables['ARS_DESKTOP_SHUTDOWN_PIPE']='\\.\pipe\'+$pipeName
@@ -213,7 +214,8 @@ VALUES('native-history-customer','shop-main','Synthetic historical customer',0,0
    }
    if (-not $blocked -or $process.HasExited -or (Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash -cne $digest) {throw 'Mismatched desktop shutdown identity was not rejected.'}
    try {
-    & $stopScript -WindowClose -ExpectedPid $process.Id -ExpectedStartedUtc $ticks
+    if ($round -lt 2) {& $stopScript -WindowClose -ExpectedPid $process.Id -ExpectedStartedUtc $ticks}
+    else {[ArsNativeShutdown]::Close($build,$privateLocal,$process.Id,[long]$ticks)}
    } catch {
     $process.Refresh()
     if ($process.HasExited) {Write-Host "Independent native child exit code: $($process.ExitCode)"}
@@ -227,7 +229,7 @@ VALUES('native-history-customer','shop-main','Synthetic historical customer',0,0
    $process.Dispose()
    $process=$null
   }
-  Write-Host 'Native authenticated desktop shutdown and reopening passed twice; PostgreSQL and historical rows retained.'
+  Write-Host 'Native authenticated desktop shutdown and reopening passed three times (including direct native pipe); PostgreSQL and historical rows retained.'
  } finally {$env:LOCALAPPDATA=$previousLocal}
 
  # Additional real compiled server check with an isolated, freshly created
