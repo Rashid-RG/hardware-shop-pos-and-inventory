@@ -51,7 +51,8 @@ test('Windows maintenance and update use single validated Node executable and ex
  assert.match(resolver,/Get-Command node\.exe -CommandType Application -All/);
  assert.match(resolver,/foreach \(\$candidate in \$candidates\)/);
  assert.ok(resolver.indexOf('Assert-ArsPlainPath $path')<resolver.indexOf('return $path'));
- assert.match(resolver,/FileMajorPart -lt 22/);
+ assert.match(resolver,/FileMajorPart -eq 22 -and \$version.FileMinorPart -ge 12/);
+ assert.match(resolver,/FileMajorPart -eq 24/);
  assert.match(resolver,/throw 'No supported non-linked Node/);
  for(const name of ['show-windows-installed-update.ps1','show-windows-installed-recovery-review.ps1','windows-maintenance-center.ps1']){
   const script=await readFile(new URL('../scripts/'+name,import.meta.url),'utf8');
@@ -76,4 +77,15 @@ test('desktop startup and database recovery resolve validated Node and retain sa
  assert.match(log,/Assert-ArsPlainPath \$state/);
  assert.match(log,/FileMode\]::CreateNew/);
  assert.doesNotMatch(log,/Exception\.Message|Get-Content|New-Item/);
+});
+
+test('fresh setup provisions only explicit approved feed and retains offline completion',async()=>{
+ const setup=await readFile(new URL('../scripts/setup-wizard.ps1',import.meta.url),'utf8');
+ const provision=setup.slice(setup.indexOf("$feedSummary='Software updates are not configured"));
+ assert.match(provision,/ApprovedFeedVersion/);
+ assert.match(provision,/ApprovedFeedCommit/);
+ assert.match(provision,/PROVISION VERIFIED WINDOWS FEED/);
+ assert.match(provision,/receipt.activationAllowed -ne \$false/);
+ assert.match(provision,/Offline billing remains available/);
+ assert.ok(setup.indexOf("Write-ArsSetupCheckpoint 'completed'")<setup.indexOf("$feedSummary='Software updates are not configured"));
 });

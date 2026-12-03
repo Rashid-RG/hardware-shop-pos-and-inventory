@@ -100,7 +100,7 @@ function Resolve-ArsPlainNodeExecutable {
    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {continue}
    # Inspect file version without executing an unvalidated candidate.
    $version=(Get-Item -LiteralPath $path -ErrorAction Stop).VersionInfo
-   if ($version.FileMajorPart -lt 22) {continue}
+   if (-not (($version.FileMajorPart -eq 22 -and $version.FileMinorPart -ge 12) -or $version.FileMajorPart -eq 24)) {continue}
    return $path
   } catch {continue}
  }

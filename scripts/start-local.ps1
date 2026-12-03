@@ -211,7 +211,7 @@ function Test-PostgresAuth([string]$connectionString) {
   }
 
   try {
-    node -e "const { Client } = require('pg'); (async () => { const client = new Client({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 2000, query_timeout: 2000 }); await client.connect(); await client.query('SELECT 1'); await client.end(); })().catch(() => { process.exit(1); });" *> $null
+    & $arsNode -e "const { Client } = require('pg'); (async () => { const client = new Client({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 2000, query_timeout: 2000 }); await client.connect(); await client.query('SELECT 1'); await client.end(); })().catch(() => { process.exit(1); });" *> $null
     return ($LASTEXITCODE -eq 0)
   } catch {
     return $false

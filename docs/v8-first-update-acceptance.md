@@ -12,3 +12,5 @@ The native update status now uses the authorized selected release rather than th
 ## Explicit Windows-only release scope
 
 Use `--windows-only` consistently for feed preparation, publication preparation, online verification and installed provisioning when the owner approves a Windows-only release. The default remains dual-platform. Publication requires the same full approved application commit, advancing version, signed manifest, archive checksum and exact platform status. Previous Mint assets are retained unchanged; the new release status advertises Windows only. This does not certify Mint, enable live installation, replace an installed key or deploy the production feed. Physical acceptance and successful CI are still required.
+
+Fresh setup now accepts optional exact owner-approved publication version, commit and Windows-only scope. Without these, setup remains offline-capable and leaves feed unconfigured. Provisioning failure does not invalidate completed registration. The normal launcher does not yet pass this approval; a signed distribution workflow must supply it after publication. No network metadata is treated as owner approval.

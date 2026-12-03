@@ -1,4 +1,5 @@
 # Fresh Windows pilot preparation only. Never updates an existing installation.
+param([string]$ApprovedFeedVersion,[string]$ApprovedFeedCommit,[switch]$ApprovedWindowsOnlyFeed)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 $root = Split-Path -Parent $PSScriptRoot
@@ -405,6 +406,68 @@ try {
  [void](Initialize-ArsFreshPermanentRuntime $root $state $script:setupAttemptId)
  Write-ArsSetupCheckpoint 'registration-ready'
  Write-ArsSetupCheckpoint 'completed'
+ # Optional exact owner-approved publication; offline setup remains usable.
+ # Never infer approval from the network or enable installed activation here.
+ $feedSummary='Software updates are not configured by this setup.'
+ if ($ApprovedFeedVersion -or $ApprovedFeedCommit -or $ApprovedWindowsOnlyFeed) {
+  if ($ApprovedFeedVersion -cmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8}) 'Setup steps completed.'
+ if (Show-ArsSetupPage 'Installation completed' ('Thank you for choosing RS Nextward.'+"`r`n`r`n"+'Application files, database preparation and desktop shortcuts are ready.'+"`r`n`r`n"+'Installation location: '+$root+"`r`n`r`n"+'Launch ARS to verify application readiness and register the first administrator. The Maintenance Center is available from the Start menu. This remains an acceptance build.'+"`r`n`r`n"+$feedSummary) 'Launch ARS') {
+  Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList ('"'+(Join-Path $root 'Launch-Hardware-POS.vbs')+'"')
+ }
+} catch {
+ $failureMessage=$_.Exception.Message
+ if ($script:lastSetupCheckpoint) {
+  $failureMessage+="`r`n`r`nRecovery reference: "+$script:setupAttemptId+" / "+$script:lastSetupCheckpoint+". Existing credentials and database must be retained."
+ }
+ if (Get-Command Close-ArsProgress -ErrorAction SilentlyContinue) { Close-ArsProgress }
+ if (Get-Command Show-ArsSetupPage -ErrorAction SilentlyContinue) {
+  [void](Show-ArsSetupPage 'Setup could not complete' ($failureMessage+"`r`n`r`nDo not delete existing databases or installation files. Contact RS Nextward support if the problem persists.") 'Close')
+ } else { [void][System.Windows.Forms.MessageBox]::Show($failureMessage,$title,'OK','Error') }
+ exit 1
+} finally {
+ if (Get-Command Close-ArsProgress -ErrorAction SilentlyContinue) { Close-ArsProgress }
+ if ($owned) { $mutex.ReleaseMutex() }
+ $mutex.Dispose()
+}
+ -and $ApprovedFeedCommit -cmatch '^[a-f0-9]{40} 'Setup steps completed.'
+ if (Show-ArsSetupPage 'Installation completed' ('Thank you for choosing RS Nextward.'+"`r`n`r`n"+'Application files, database preparation and desktop shortcuts are ready.'+"`r`n`r`n"+'Installation location: '+$root+"`r`n`r`n"+'Launch ARS to verify application readiness and register the first administrator. The Maintenance Center is available from the Start menu. This remains an acceptance build.') 'Launch ARS') {
+  Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList ('"'+(Join-Path $root 'Launch-Hardware-POS.vbs')+'"')
+ }
+} catch {
+ $failureMessage=$_.Exception.Message
+ if ($script:lastSetupCheckpoint) {
+  $failureMessage+="`r`n`r`nRecovery reference: "+$script:setupAttemptId+" / "+$script:lastSetupCheckpoint+". Existing credentials and database must be retained."
+ }
+ if (Get-Command Close-ArsProgress -ErrorAction SilentlyContinue) { Close-ArsProgress }
+ if (Get-Command Show-ArsSetupPage -ErrorAction SilentlyContinue) {
+  [void](Show-ArsSetupPage 'Setup could not complete' ($failureMessage+"`r`n`r`nDo not delete existing databases or installation files. Contact RS Nextward support if the problem persists.") 'Close')
+ } else { [void][System.Windows.Forms.MessageBox]::Show($failureMessage,$title,'OK','Error') }
+ exit 1
+} finally {
+ if (Get-Command Close-ArsProgress -ErrorAction SilentlyContinue) { Close-ArsProgress }
+ if ($owned) { $mutex.ReleaseMutex() }
+ $mutex.Dispose()
+}
+) {
+   try {
+    $node=Resolve-ArsPlainNodeExecutable
+    $provision=Join-Path $root 'scripts/provision-windows-update-feed.mjs'
+    Assert-ArsPlainPath $provision
+    $arguments=@($provision,$ApprovedFeedVersion,$ApprovedFeedCommit,'PROVISION VERIFIED WINDOWS FEED')
+    if ($ApprovedWindowsOnlyFeed) {$arguments+='--windows-only'}
+    Set-ArsProgress 4 'Verifying approved signed update publication...'
+    $raw=@(& $node @arguments)
+    if ($LASTEXITCODE -ne 0) {throw 'Approved publication could not be verified.'}
+    $receipt=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+    if ($receipt.configured -ne $true -or $receipt.activationAllowed -ne $false -or $receipt.version -cne $ApprovedFeedVersion -or $receipt.commit -cne $ApprovedFeedCommit) {throw 'Invalid provisioning result.'}
+    $feedSummary='Approved signed update feed verified and configured. Live activation remains locked.'
+   } catch {
+    $feedSummary='Software updates could not be configured. Offline billing remains available; contact RS Nextward.'
+   }
+  } else {
+   $feedSummary='Software update approval is incomplete. No feed configuration was requested.'
+  }
+ }
  Set-ArsProgress 5 'Setup steps completed.'
  if (Show-ArsSetupPage 'Installation completed' ('Thank you for choosing RS Nextward.'+"`r`n`r`n"+'Application files, database preparation and desktop shortcuts are ready.'+"`r`n`r`n"+'Installation location: '+$root+"`r`n`r`n"+'Launch ARS to verify application readiness and register the first administrator. The Maintenance Center is available from the Start menu. This remains an acceptance build.') 'Launch ARS') {
   Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList ('"'+(Join-Path $root 'Launch-Hardware-POS.vbs')+'"')
