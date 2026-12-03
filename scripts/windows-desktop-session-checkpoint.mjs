@@ -39,6 +39,7 @@ export function assertNoDesktopRestartIncident(loc){
  check(loc.runtime,runtime);
 }
 export function captureDesktopSessionBinding(loc,project,version){
+ project=fs.realpathSync(project);
  const registered=inspectWindowsRepairRuntime(loc,project);
  if(registered.mode!=='permanent'||!same(registered.runtime,loc.runtime))throw Error('Registered permanent desktop runtime required.');
  assertNoDesktopRestartIncident(loc);

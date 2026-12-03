@@ -417,7 +417,15 @@ if ($DesktopLaunch) {
   $env:CORS_ALLOWED_ORIGINS = 'http://localhost:3000'
   New-Item -ItemType Directory -Path $controlDir -Force | Out-Null
   if ((Get-Item -LiteralPath $controlDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected desktop control directory.' }
-  if (Test-Path -LiteralPath $recordPath) { throw 'Previous desktop control record exists. Verify previous shutdown with RS Nextward support before restarting.' }
+  if (Test-Path -LiteralPath $recordPath) {
+    # Do not reinterpret versioned update or incident recovery evidence.
+    if (-not $managedSelection -or $RecoveryAuthorizationDigest -or (Test-Path -LiteralPath (Join-Path $controlDir 'installed-selected-release.json')) -or (Test-Path -LiteralPath (Join-Path $controlDir 'repair-operational-authorization.json'))) {
+      throw 'Previous desktop control record exists. Verify previous shutdown with RS Nextward support before restarting.'
+    }
+    . (Join-Path $scriptDir 'windows-desktop-restart-review.ps1')
+    Complete-ArsVerifiedDesktopRestart (Get-Location).Path $statePath $version
+    if (Test-Path -LiteralPath $recordPath) {throw 'Previous desktop control record remains; startup blocked.'}
+  }
   $pipeName='ars-pos-'+[guid]::NewGuid().ToString('N')
   $bytes=New-Object byte[] 32
   $rng=[Security.Cryptography.RandomNumberGenerator]::Create()

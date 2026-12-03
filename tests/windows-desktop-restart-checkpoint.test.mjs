@@ -1,0 +1,83 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import {createHash} from 'node:crypto';
+import {captureDesktopSessionBinding,checkpointName,createDesktopSessionCheckpoint,inspectDesktopRestartCheckpoint,verifyDesktopSessionDatabase} from '../scripts/windows-desktop-session-checkpoint.mjs';
+const digest=raw=>createHash('sha256').update(raw).digest('hex');
+function fixture(t){
+ const base=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ars-reboot-')));
+ t.after(()=>fs.rmSync(base,{recursive:true,force:true}));
+ const project=path.join(base,'project'),state=path.join(base,'state'),control=path.join(state,'desktop-control'),runtime=path.join(state,'runtime');
+ for(const p of [project,state,control,runtime,path.join(project,'dist'),path.join(runtime,'uploads'),path.join(runtime,'backups')])fs.mkdirSync(p);
+ const loc={platform:'win32',state,control,runtime};
+ const write=(p,r)=>{const raw=JSON.stringify(r);fs.writeFileSync(p,raw);return digest(raw);};
+ const databaseBindingDigest=write(path.join(control,'database-binding.json'),{schema:1,activationAllowed:false,database:'hardware_pos_ars',databaseOid:'16384',systemIdentifier:'1234567890123456789',port:5433,volume:'ars-windows-pilot_pilot_pgdata',project:'ars-windows-pilot',context:'desktop-linux',endpoint:'npipe://test'});
+ const desktopSid='S-1-5-21-123';
+ const installationIdentityDigest=write(path.join(state,'installation-identity.json'),{schema:1,kind:'windows-installation-identity-observation',installation:project,desktopSid,runtimeExcluded:true,applicationRemovalAllowed:false,databaseDeletionAllowed:false});
+ write(path.join(state,'runtime-registration.json'),{schema:1,kind:'windows-fresh-runtime-registration',project,runtime,desktopSid,originalConfigurationRetained:true,activationAllowed:false,databaseBindingDigest,installationIdentityDigest});
+ fs.writeFileSync(path.join(runtime,'.env.local'),'SYNTHETIC=true');
+ fs.writeFileSync(path.join(project,'dist','server.cjs'),'// test only');
+ write(path.join(project,'package.json'),{version:'1.0.1'});
+ const pipe='ars-pos-'+'a'.repeat(32),pid=456,startedUtc='638000000000000000';
+ const recordPath=path.join(control,'instance.json');
+ write(recordPath,{schema:1,project,pid,pipe,startedUtc,protectedSecret:'synthetic'});
+ const file=path.join(control,checkpointName(pipe)),version='1.0.1';
+ const binding=captureDesktopSessionBinding(loc,project,version);
+ let healthy=true;
+ const create=()=>createDesktopSessionCheckpoint({file,identity:{...binding,pid,pipe},mayIdle:()=>healthy});
+ const inspect=()=>inspectDesktopRestartCheckpoint(loc,project,version);
+ return {loc,project,recordPath,file,binding,create,inspect,write,unhealthy:()=>{healthy=false;}};
+}
+test('old untracked sessions and startup-in-progress never authorize automatic restart',t=>{
+ const f=fixture(t);
+ assert.throws(f.inspect,{code:'ENOENT'});
+ const c=f.create();
+ assert.throws(f.inspect,/not proven settled/);
+ c.startupFinished();
+ assert.equal(f.inspect().phase,'idle');
+});
+test('overlapping admitted activity retains busy evidence until every operation settles',t=>{
+ const f=fixture(t),c=f.create();c.startupFinished();
+ const one=c.enter(),two=c.enter();
+ assert.throws(f.inspect,/not proven settled/);
+ one();one();
+ assert.throws(f.inspect,/not proven settled/);
+ two();assert.equal(f.inspect().phase,'idle');
+ assert.equal(c.finishShutdown(),true);assert.equal(f.inspect().phase,'drained');
+});
+test('uncertain response or transaction cannot be converted to clean by later work',t=>{
+ const f=fixture(t),c=f.create();c.startupFinished();
+ c.enter()(false);c.enter()();
+ assert.throws(f.inspect,/not proven settled/);
+ assert.equal(c.finishShutdown(),false);
+});
+test('unhealthy writer or invalidation keeps restart blocked',t=>{
+ const f=fixture(t),c=f.create();c.startupFinished();
+ c.invalidate();assert.throws(f.inspect,/not proven settled/);
+ const finish=c.enter();f.unhealthy();finish();assert.throws(f.inspect,/not proven settled/);
+});
+test('torn evidence, different process, changed runtime and retained incident are rejected',t=>{
+ const f=fixture(t),c=f.create();c.startupFinished();
+ const before=fs.readFileSync(f.file),record=fs.readFileSync(f.recordPath);
+ fs.writeFileSync(f.file,'{"phase":"idle"');assert.throws(f.inspect);
+ fs.writeFileSync(f.file,before);
+ const r=JSON.parse(record);f.write(f.recordPath,{...r,pid:r.pid+1});assert.throws(f.inspect,/not proven settled/);
+ fs.writeFileSync(f.recordPath,record);
+ fs.writeFileSync(path.join(f.loc.runtime,'.env.local'),'SYNTHETIC=changed');assert.throws(f.inspect,/not proven settled/);
+ fs.writeFileSync(path.join(f.loc.runtime,'.env.local'),'SYNTHETIC=true');
+ for(const [root,name] of [[f.loc.runtime,'.ars-writer-loss.json'],[f.loc.control,'maintenance.json'],[f.loc.control,'installed-update-pending.json']]){
+  const p=path.join(root,name);fs.writeFileSync(p,'{}');assert.throws(f.inspect,/blocks|dedicated recovery/);fs.unlinkSync(p);
+ }
+ assert.equal(f.inspect().phase,'idle');
+});
+test('changed checkpoint cannot admit another operation',t=>{
+ const f=fixture(t),c=f.create();c.startupFinished();
+ fs.writeFileSync(f.file,'{}');assert.throws(()=>c.enter(),/changed/);
+});
+test('registered database identity must match actual PostgreSQL identity',async t=>{
+ const f=fixture(t);
+ await verifyDesktopSessionDatabase({query:async()=>({rows:[f.binding.database]})},f.binding);
+ await assert.rejects(verifyDesktopSessionDatabase({query:async()=>({rows:[{...f.binding.database,databaseOid:'16385'}]})},f.binding),/identity differs/);
+});
