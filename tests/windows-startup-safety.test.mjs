@@ -69,7 +69,9 @@ test('Windows shutdown entry points refuse indiscriminate process or database te
 test('Windows release inspection verifies independent trust and archive checksum without installation',()=>{
  const s=readFileSync(new URL('../scripts/inspect-windows-release.ps1',import.meta.url),'utf8');
  assert.match(s,/release-signing-public\.pem/);
- assert.match(s,/dgst -sha256 -verify/);
+ assert.match(s,/Assert-ArsDetachedSignature \$m \$sig \$trust/);
+ assert.ok(s.indexOf('Assert-ArsDetachedSignature $m $sig $trust')<s.indexOf('$data = Get-Content'));
+ assert.doesNotMatch(s,/Get-Command openssl/);
  assert.match(s,/Get-FileHash/);
  assert.match(s,/platform -cne 'windows'/);
  assert.match(s,/Release archive checksum mismatch/);
@@ -92,7 +94,9 @@ test('Windows staging rejects unsafe ZIP members and publishes only to a new rel
 
 test('Windows staged source revalidation uses signed original archive',()=>{
  const s=readFileSync(new URL('../scripts/verify-windows-staged-release.ps1',import.meta.url),'utf8');
- assert.match(s,/dgst -sha256 -verify/);
+ assert.match(s,/Assert-ArsDetachedSignature \$manifest \$signature \$trust/);
+ assert.ok(s.indexOf('Assert-ArsDetachedSignature $manifest $signature $trust')<s.indexOf('Expand-ArsRelease $archive $clean'));
+ assert.doesNotMatch(s,/Get-Command openssl/);
  assert.match(s,/Staged source file count mismatch/);
  assert.match(s,/ReparsePoint/);
  assert.match(s,/Staged source mismatch/);
@@ -380,4 +384,16 @@ test('reopening a registered desktop instance retries only temporary readiness a
  assert.match(identity,/Get-FileHash/);
  assert.match(identity,/LocalAddress -cne '127\.0\.0\.1'/);
  assert.match(identity,/\$listeners.Count -ne 1/);
+});
+
+test('Windows detached verification invokes validated Node and fails closed before trusting manifest bytes',()=>{
+ const helper=readFileSync(new URL('../scripts/windows-detached-signature.ps1',import.meta.url),'utf8');
+ const verifier=readFileSync(new URL('../scripts/verify-windows-signature.mjs',import.meta.url),'utf8');
+ assert.match(helper,/Resolve-ArsPlainNodeExecutable/);
+ assert.match(helper,/Assert-ArsPlainPath \$file/);
+ assert.match(helper,/& \$node \$entry \$Manifest \$Signature \$Trust/);
+ assert.match(helper,/if \(\$LASTEXITCODE -ne 0\) \{throw/);
+ assert.match(helper,/NODE_OPTIONS/);
+ assert.match(verifier,/verify\('sha256',await readFile\(manifest\),await readFile\(trust\),await readFile\(signature\)\)/);
+ assert.match(verifier,/process\.exitCode=1/);
 });
