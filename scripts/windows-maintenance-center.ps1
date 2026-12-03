@@ -150,6 +150,12 @@ try {
   return
  }
  while ($true) {
+  # A toolkit transaction is support-only until native acceptance passes.
+  $bootstrapTransaction=Join-Path (Split-Path -Parent $installedControl) 'recovery-bootstrap-transaction'
+  if (Test-Path -LiteralPath $bootstrapTransaction) {
+   [void][Windows.Forms.MessageBox]::Show('Recovery toolkit migration evidence exists. Keep maintenance active and contact RS Nextward for verification. No automatic restart, cancellation or replacement is authorized.',$title,'OK','Warning')
+   break
+  }
   # Recheck pending native update evidence before every normal action.
   if (Test-Path -LiteralPath (Join-Path $installedControl 'installed-update-pending.json')) {
    & (Join-Path $PSScriptRoot 'show-windows-installed-recovery-review.ps1')

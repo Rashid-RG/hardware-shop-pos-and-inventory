@@ -78,6 +78,7 @@ function Invoke-ArsRecoveryBootstrapTransaction([string]$InstalledProject,[strin
    $retained=Join-Path $root 'original'
    $next=Join-Path $root 'replacement'
    $displaced=Join-Path $root 'displaced'
+   $rejected=Join-Path $root 'rejected-replacement'
    $done=Join-Path $root 'committed.json'
    $rolled=Join-Path $root 'restored.json'
    $json=([ordered]@{schema=1;kind='windows-bootstrap-transaction';project=$binding.project;version=$record.version;archiveDigest=$record.sha256;trustDigest=$trustDigest;old=$old;replacement=$new;activationAllowed=$false}|ConvertTo-Json -Depth 5 -Compress)
@@ -104,9 +105,9 @@ function Invoke-ArsRecoveryBootstrapTransaction([string]$InstalledProject,[strin
     if ((Get-ArsBootstrapInventory $retained $old) -cne 'verified') {throw 'Verified original backup unavailable.'}
     if ((Get-ArsBootstrapInventory $active $old) -cne 'verified') {
      if (Test-Path -LiteralPath $active) {
-      if ((Get-ArsBootstrapInventory $active $new) -cne 'verified' -or (Test-Path -LiteralPath $displaced)) {throw 'Unrecognized active bootstrap; manual review required.'}
+      if ((Get-ArsBootstrapInventory $active $new) -cne 'verified' -or (Test-Path -LiteralPath $rejected)) {throw 'Unrecognized active bootstrap; manual review required.'}
       Assert-Context
-      [IO.Directory]::Move($active,$displaced)
+      [IO.Directory]::Move($active,$rejected)
      }
      $restoreCopy=Join-Path $root ('restore-'+[guid]::NewGuid().ToString('N'))
      Copy-ArsBootstrapInventory $retained $restoreCopy $old
@@ -138,6 +139,7 @@ function Invoke-ArsRecoveryBootstrapTransaction([string]$InstalledProject,[strin
    }
    if ((Get-ArsBootstrapInventory $next $new) -cne 'verified') {throw 'Replacement differs.'}
    Assert-Context
+   if ((Get-ArsBootstrapInventory $active $old) -cne 'verified' -or (Get-ArsBootstrapInventory $retained $old) -cne 'verified' -or (Get-ArsBootstrapInventory $next $new) -cne 'verified') {throw 'Bootstrap inventory changed before switch.'}
    [IO.Directory]::Move($active,$displaced)
    try {
     [IO.Directory]::Move($next,$active)
