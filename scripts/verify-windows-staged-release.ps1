@@ -70,6 +70,15 @@ try {
     foreach ($required in @('package-lock.json','server.ts','scripts/start-local.ps1')) {
       if (-not (Test-Path -LiteralPath (Join-Path $clean $required) -PathType Leaf)) { throw 'Required release file missing.' }
     }
+    # Reject an incomplete native update before starting dependency builds.
+    foreach ($name in @('installer-runtime/maintenance-supervisor.exe','installer-runtime/desktop-host/ARS-Distributors.exe','installer-runtime/desktop-host/Microsoft.Web.WebView2.Core.dll','installer-runtime/desktop-host/Microsoft.Web.WebView2.WinForms.dll','installer-runtime/desktop-host/WebView2Loader.dll')) {
+      $file=Join-Path $clean $name
+      if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {throw 'Signed update does not contain the Windows native desktop and maintenance components.'}
+      $item=Get-Item -LiteralPath $file -Force
+      if ($item.Length -lt 2 -or $item.Length -gt 20MB) {throw 'Invalid signed Windows native component.'}
+      $stream=[IO.File]::OpenRead($file)
+      try {if ($stream.ReadByte() -ne 77 -or $stream.ReadByte() -ne 90) {throw 'Invalid signed Windows native component format.'}} finally {$stream.Dispose()}
+    }
     $npm = Get-Command npm.cmd -ErrorAction Stop
     $node = Get-Command node.exe -ErrorAction Stop
     & $node.Source -e 'if (+process.versions.node.split(".")[0] < 22) process.exit(1)'

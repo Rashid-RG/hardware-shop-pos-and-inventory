@@ -455,12 +455,21 @@ jobs:
           } finally {
             Remove-Item -LiteralPath $overlay,$corrupt -Force -ErrorAction SilentlyContinue
           }
+          # Export the exact tested native components for the authorized
+          # publisher; this artifact is unsigned and does not approve activation.
+          & ./scripts/export-windows-update-native.ps1 -Payload $windowsPayload -Commit "${{ github.sha }}" -Destination windows-update-native
           Remove-Item -LiteralPath $icon,$windowsPayload
           ((Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()+'  ARS-Distributor-Setup.exe') | Set-Content -Encoding ascii -LiteralPath ($exe+'.sha256')
       - uses: actions/upload-artifact@v4
         with:
           name: ars-distributor-windows-native-pilot
           path: native-package/
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ars-windows-update-native-components
+          path: windows-update-native/
           retention-days: 14
 
   package-mint-deb:

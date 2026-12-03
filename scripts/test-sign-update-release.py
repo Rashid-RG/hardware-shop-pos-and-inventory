@@ -240,6 +240,40 @@ class ReleaseSigningTests(unittest.TestCase):
             for name in ("cloud-credentials/rclone.conf","config-password.dpapi","rclone.conf"):
                 self.assertFalse(feed.included(name))
 
+    def test_windows_native_components_bind_to_exact_release_and_never_accept_extra_files(self):
+        import zipfile
+        spec=importlib.util.spec_from_file_location("feed",Path(__file__).with_name("prepare-update-feed.py"))
+        feed=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(feed)
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"native.zip"
+            commit="a"*40
+            version="1.0.2"
+            contents={name:b"MZ"+name.encode() for name in feed.NATIVE_COMPONENTS}
+            receipt={"schema":1,"kind":"windows-update-native-components","commit":commit,"version":version,
+                     "files":{name:hashlib.sha256(data).hexdigest() for name,data in contents.items()},"activationAllowed":False}
+            def build(extra=None,changed=None):
+                with zipfile.ZipFile(path,"w") as z:
+                    for name,data in contents.items():
+                        z.writestr(name,changed if changed is not None and name.endswith("/ARS-Distributors.exe") else data)
+                    z.writestr("native-components.json",json.dumps(receipt))
+                    if extra:
+                        z.writestr(extra,b"unexpected")
+                return hashlib.sha256(path.read_bytes()).hexdigest()
+            digest=build()
+            self.assertEqual(feed.windows_native_payload(path,digest,commit,version),contents)
+            for other_commit,other_version in (("b"*40,version),(commit,"1.0.3")):
+                with self.assertRaisesRegex(ValueError,"release binding mismatch"):
+                    feed.windows_native_payload(path,digest,other_commit,other_version)
+            with self.assertRaisesRegex(ValueError,"archive checksum mismatch"):
+                feed.windows_native_payload(path,"0"*64,commit,version)
+            with self.assertRaisesRegex(ValueError,"inventory"):
+                feed.windows_native_payload(path,build(extra="private.pem"),commit,version)
+            with self.assertRaisesRegex(ValueError,"component checksum"):
+                feed.windows_native_payload(path,build(changed=b"MZtampered"),commit,version)
+            with self.assertRaisesRegex(ValueError,"ZIP and approved SHA-256 required"):
+                feed.windows_native_payload(None,None,commit,version)
+
     def test_retained_mint_publisher_source(self):
         from signed_release_source import verify_publisher_source
         with tempfile.TemporaryDirectory() as temporary:

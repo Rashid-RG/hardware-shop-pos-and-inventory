@@ -83,7 +83,60 @@ def windows_backup_payload(pin_source, archive, notice):
     return files
 
 
-def prepare(commit,version,private_key,public_key,output,windows_rclone_archive=None):
+NATIVE_COMPONENTS = {
+    "installer-runtime/maintenance-supervisor.exe",
+    "installer-runtime/desktop-host/ARS-Distributors.exe",
+    "installer-runtime/desktop-host/Microsoft.Web.WebView2.Core.dll",
+    "installer-runtime/desktop-host/Microsoft.Web.WebView2.WinForms.dll",
+    "installer-runtime/desktop-host/WebView2Loader.dll",
+}
+
+def windows_native_payload(archive, expected_sha256, commit, version):
+    """Require the approved CI artifact's exact digest and release binding.
+
+    A receipt is not a signature. The authorized publisher must obtain the
+    digest from the successful run for the approved commit independently.
+    """
+    if (archive is None or archive.is_symlink() or not archive.is_file()
+            or not 0 < archive.stat().st_size <= 100*1024*1024
+            or not isinstance(expected_sha256,str) or not re.fullmatch(r"[a-f0-9]{64}",expected_sha256)):
+        raise ValueError("Exact CI native component ZIP and approved SHA-256 required.")
+    with archive.open("rb") as stream:
+        data=stream.read(100*1024*1024+1)
+    if len(data)>100*1024*1024 or hashlib.sha256(data).hexdigest()!=expected_sha256:
+        raise ValueError("Native component archive checksum mismatch.")
+    with zipfile.ZipFile(io.BytesIO(data)) as source:
+        entries=source.infolist()
+        files=[i for i in entries if not i.is_dir()]
+        # .NET ZIP output can contain directory entries; accept only the
+        # exact expected parent directories, never arbitrary payloads.
+        dirs={str(parent)+"/" for name in NATIVE_COMPONENTS for parent in PurePosixPath(name).parents if str(parent)!="."}
+        if (len({i.filename.casefold() for i in entries})!=len(entries)
+                or {i.filename for i in files}!=NATIVE_COMPONENTS|{"native-components.json"}
+                or any(i.filename not in dirs or i.file_size!=0 for i in entries if i.is_dir())):
+            raise ValueError("Unexpected native component inventory.")
+        receipt=source.getinfo("native-components.json")
+        if not 0<receipt.file_size<=8192:
+            raise ValueError("Invalid native component receipt.")
+        record=json.loads(source.read(receipt))
+        if (not isinstance(record,dict) or set(record)!={"schema","kind","commit","version","files","activationAllowed"}
+                or type(record["schema"]) is not int or record["schema"]!=1
+                or record["kind"]!="windows-update-native-components" or record["commit"]!=commit
+                or record["version"]!=version or record["activationAllowed"] is not False
+                or not isinstance(record["files"],dict) or set(record["files"])!=NATIVE_COMPONENTS):
+            raise ValueError("Native component release binding mismatch.")
+        result={}
+        for name in sorted(NATIVE_COMPONENTS):
+            entry=source.getinfo(name)
+            if not 2<=entry.file_size<=20*1024*1024:
+                raise ValueError("Invalid native component size.")
+            content=source.read(entry)
+            if not content.startswith(b"MZ") or hashlib.sha256(content).hexdigest()!=record["files"][name]:
+                raise ValueError("Native component checksum or executable format mismatch.")
+            result[name]=content
+        return result
+
+def prepare(commit,version,private_key,public_key,output,windows_rclone_archive=None,windows_native_archive=None,windows_native_sha256=None):
     if not re.fullmatch(r"[a-f0-9]{40}",commit) or git("rev-parse","HEAD").decode().strip()!=commit:
         raise ValueError("Exact checked-out release commit required.")
     if not re.fullmatch(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})",version):
@@ -127,6 +180,19 @@ def prepare(commit,version,private_key,public_key,output,windows_rclone_archive=
             raise ValueError("Windows runtime collides with committed source.")
     elif windows_rclone_archive is not None:
         raise ValueError("Release does not declare a pinned Windows backup utility.")
+    # Native desktop releases must carry the matching compiled host and
+    # supervisor. Older source-only fixture releases keep their original path.
+    if "scripts/windows-desktop-host.cs" in by_name:
+        native=windows_native_payload(windows_native_archive,windows_native_sha256,commit,version)
+        if any(name.casefold() in seen or name in windows_runtime for name in native):
+            raise ValueError("Native component collides with release source.")
+        windows_runtime.update(native)
+        windows_runtime["PILOT-FILES.json"]=(json.dumps({
+            name:{"sha256":hashlib.sha256(value).hexdigest(),"mode":420}
+            for name,value in windows_runtime.items() if name!="PILOT-FILES.json"
+        },sort_keys=True)+"\n").encode()
+    elif windows_native_archive is not None or windows_native_sha256 is not None:
+        raise ValueError("Release does not declare a native Windows desktop host.")
     with tempfile.TemporaryDirectory(prefix=".ars-feed-",dir=output.parent) as tmp:
         temp=Path(tmp)
         stage=temp/"feed"
@@ -182,4 +248,6 @@ if __name__=="__main__":
     for name in ("private-key","public-key","output"):
         parser.add_argument("--"+name,type=Path,required=True)
     parser.add_argument("--windows-rclone-archive",type=Path,help="Pinned upstream Windows AMD64 rclone ZIP; required for releases with bundled backup support.")
+    parser.add_argument("--windows-native-archive",type=Path,help="Native components ZIP from the successful CI run for this exact commit.")
+    parser.add_argument("--windows-native-sha256",help="Independently approved SHA-256 of that CI ZIP.")
     prepare(**vars(parser.parse_args()))

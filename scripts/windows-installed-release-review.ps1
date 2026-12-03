@@ -13,6 +13,15 @@ function Get-ArsInstalledReleaseReview([string]$Project,[string]$Version,[string
  $managed=Join-Path (Join-Path $State 'prepared-releases') $Version
  if ($Role -ceq 'candidate' -or $Project -ieq $managed) {
   if ($Project -ine $managed) {throw 'Candidate outside managed prepared releases.'}
+  # A signed source-only candidate is not sufficient for desktop reopening
+  # or the next protected backup. All native components must be signed source
+  # entries, and are independently checked against the publisher snapshot below.
+  foreach ($name in @('installer-runtime/maintenance-supervisor.exe','installer-runtime/desktop-host/ARS-Distributors.exe','installer-runtime/desktop-host/Microsoft.Web.WebView2.Core.dll','installer-runtime/desktop-host/Microsoft.Web.WebView2.WinForms.dll','installer-runtime/desktop-host/WebView2Loader.dll')) {
+   $file=Join-Path $Project $name
+   Assert-ArsPlainPath $file
+   $item=Get-Item -LiteralPath $file -Force
+   if ($item.PSIsContainer -or $item.Length -lt 2 -or $item.Length -gt 20MB) {throw 'Prepared Windows native component missing or invalid.'}
+  }
   $fingerprint=Assert-ArsPreparedFingerprint $Project
   $trust=Join-Path $State 'release-signing-public.pem'
   # Review every signed source file, not only the recovery scripts.
