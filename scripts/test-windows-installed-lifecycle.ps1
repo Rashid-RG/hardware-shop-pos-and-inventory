@@ -38,6 +38,17 @@ try {
     $record[$change]=$original
   }
   [IO.File]::WriteAllText($done,($record|ConvertTo-Json))
+  # JSON coercion must never authorize shutdown evidence.
+  foreach ($field in @('shutdownVerified','activationApproved','pid')) {
+    $original=$record[$field]
+    $record[$field]=[string]$original
+    [IO.File]::WriteAllText($done,($record|ConvertTo-Json))
+    $rejected=$false
+    try {$null=Assert-ArsInstalledLifecycleStopped $binding} catch {if ($_.Exception.Message -like '*invalid field types*') {$rejected=$true}}
+    if (-not $rejected) {throw "Coerced shutdown evidence accepted: $field"}
+    $record[$field]=$original
+  }
+  [IO.File]::WriteAllText($done,($record|ConvertTo-Json))
   # Use a real, currently running process only as read-only identity evidence.
   $active=Get-Process -Id $PID
   $activeRecord=@{schema=1;project=$project;pid=$PID;startedUtc=$active.StartTime.ToUniversalTime().Ticks.ToString();requestedAt=$record.requestedAt;shutdownVerified=$false;activationApproved=$false}

@@ -63,6 +63,9 @@ function Assert-ArsInstalledLifecycleStopped($Binding,[string]$ProofPath='') {
   }
   $hold=Get-Content -LiteralPath (Join-Path $Binding.control 'maintenance.json') -Raw|ConvertFrom-Json
   $done=Get-Content -LiteralPath $ProofPath -Raw|ConvertFrom-Json
+  foreach ($record in @($hold,$done)) {
+    if ($record.shutdownVerified -isnot [bool] -or $record.activationApproved -isnot [bool] -or $record.pid -isnot [int] -and $record.pid -isnot [long]) {throw 'Shutdown evidence mismatch: invalid field types.'}
+  }
   if ($hold.schema -ne 1 -or $done.schema -ne 1 -or $hold.project -ine $Binding.project -or $done.project -ine $Binding.project -or $hold.pid -ne $done.pid -or $hold.startedUtc -cne $done.startedUtc -or $hold.requestedAt -cne $done.requestedAt -or $hold.shutdownVerified -ne $false -or $done.shutdownVerified -ne $true -or $hold.activationApproved -ne $false -or $done.activationApproved -ne $false) {throw 'Shutdown evidence mismatch.'}
   if ($hold.pid -isnot [int] -and $hold.pid -isnot [long]) {throw 'Shutdown evidence mismatch: invalid process ID.'}
   if ($hold.pid -lt 1 -or $hold.pid -gt [int]::MaxValue -or $hold.startedUtc -isnot [string] -or $hold.startedUtc -cnotmatch '^[1-9][0-9]{0,18}$' -or $hold.requestedAt -isnot [string] -or $done.completedAt -isnot [string]) {throw 'Shutdown evidence mismatch: invalid process or timestamp.'}
