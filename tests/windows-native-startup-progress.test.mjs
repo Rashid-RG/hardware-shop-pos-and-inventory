@@ -31,7 +31,11 @@ test('pilot startup waits for local engine, authenticates the existing database,
  assert.doesNotMatch(auth,/Test-NetConnection\s+-/);
  assert.match(s,/connectionTimeoutMillis: 2000, query_timeout: 2000/);
  assert.match(s,/windows-database-binding\.ps1/);
- assert.ok(s.indexOf("windows-database-binding.ps1")<s.indexOf("Start-Process -FilePath (Get-Command node).Source"));
+ const binding=s.indexOf("windows-database-binding.ps1");
+ const launch=s.indexOf("Start-Process -FilePath $arsNode -ArgumentList 'dist/server.cjs'");
+ assert.ok(binding>=0 && launch>binding,'independent binding verification must precede server startup');
+ assert.match(s,/if \(\$DesktopLaunch\) \{\$arsNode=Resolve-ArsPlainNodeExecutable\}/);
+ assert.doesNotMatch(s,/Start-Process -FilePath \(Get-Command node\)/);
  assert.match(s,/Complete-ArsVerifiedDesktopRestart/);
  assert.match(s,/if \(\$readinessExit -ne 2\)/);
  assert.match(s,/Existing POS identity changed or is not verified/);
