@@ -9,7 +9,11 @@ import {openInstalledUpdateJournal} from '../scripts/installed-update-journal.mj
 import {coordinateInstalledUpdate} from '../scripts/installed-update-coordinator.mjs';
 const connection=process.env.DATABASE_URL;
 const binding={schema:1,id:'d'.repeat(32),previous:'a'.repeat(64),candidate:'b'.repeat(64),backup:'c'.repeat(64)};
-test('real PostgreSQL transition scope and durable rollback coordinator',{timeout:30000},async()=>{
+for(const scenario of ['success','candidate-failure','interrupted-switch']){
+test('real PostgreSQL installed update rehearsal: '+scenario,{timeout:30000},async()=>{
+ const recover=scenario==='interrupted-switch';
+ const target=scenario==='success'?binding.candidate:binding.previous;
+ const terminalPhase=scenario==='success'?'completed':'rolled-back';
  // Never accept production connection strings or arbitrary test databases.
  assert.equal(connection,'postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci');
  const options={connectionString:connection,connectionTimeoutMillis:3000,query_timeout:3000,options:'-c default_transaction_read_only=on'};
@@ -35,7 +39,14 @@ test('real PostgreSQL transition scope and durable rollback coordinator',{timeou
      verifyChildStopped:async()=>child===null,
      work:async s=>{
       scope=s;store=await openInstalledUpdateJournal(root,s.assertActive);
-      await store.initialize(binding,'PREPARE VERIFIED UPDATE JOURNAL');
+      const initial=await store.initialize(binding,'PREPARE VERIFIED UPDATE JOURNAL');
+      if(recover){
+       await store.appendJournal(initial,{...initial,phase:'switching'});
+       selected=binding.candidate;
+       const switching=await store.readJournal();
+       await store.appendJournal(switching,{...switching,phase:'candidate-selected'});
+       store=await openInstalledUpdateJournal(root,s.assertActive);
+      }
       return work(s);
      }
     });
@@ -71,10 +82,10 @@ test('real PostgreSQL transition scope and durable rollback coordinator',{timeou
     await blocked();assert.equal(await locks(rival,1),false);
     return {pid:process.pid,digest:target};
    },
-   async verifyReadiness(receipt){return receipt.digest===running&&running===binding.previous;},
+   async verifyReadiness(receipt){return receipt.digest===running&&running===target;},
    async commitOperational(receipt,before,phase){
     // This is a read-only integration fixture, not a real operational commit.
-    assert.equal(receipt.digest,binding.previous);assert.equal(phase,'rolled-back');
+    assert.equal(receipt.digest,target);assert.equal(phase,terminalPhase);
     assert.equal(await store.appendJournal(before,{...before,phase}),true);
     const terminal=await store.readJournal();
     // Reopen the real archive under the commit verifier's short-lived guard.
@@ -89,15 +100,17 @@ test('real PostgreSQL transition scope and durable rollback coordinator',{timeou
     await blocked();return true;
    }
   };
-  const result=await coordinateInstalledUpdate(adapter,{confirmation:'INSTALL VERIFIED UPDATE'});
-  assert.deepEqual(result,{status:'rolled-back',digest:binding.previous});
-  assert.equal(transfers,2);
+  const result=await coordinateInstalledUpdate(adapter,{confirmation:'INSTALL VERIFIED UPDATE',recover});
+  assert.deepEqual(result,{status:terminalPhase,digest:target});
+  assert.equal(transfers,scenario==='candidate-failure'?2:1);
   assert.equal(await locks(rival,2),true,'Gate released only after scope returns');
   // Read after closure using the fixture's observation callback; never grants startup.
   const reopened=await openInstalledUpdateJournal(root,async()=>true);
-  assert.equal((await reopened.readJournal()).phase,'rolled-back');
+  assert.equal((await reopened.readJournal()).phase,terminalPhase);
+  assert.equal(selected,target);
  }finally{
   if(child)await child.end().catch(()=>{});
   await rival.end();await rm(root,{recursive:true,force:true});
  }
 });
+}

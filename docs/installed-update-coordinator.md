@@ -19,3 +19,7 @@ The internal installed-update-protection module acquires gate, writer and fence 
 ## Commit observation and uncertainty
 
 The terminal archive is now reopened with a short-lived commit observation guard that checks the authenticated child writer and transition gate for each protected read. The guard expires when the read returns; it does not authorize journal mutation, startup, or activation. The real PostgreSQL rehearsal uses this guard instead of an unconditional observation callback during the live commit. The engine also rejects nonconsecutive durable revisions, terminal pointer mismatches, and changed terminal evidence. From the first attempt to persist the committing phase, an uncertain acknowledgement is treated as an incident, never a reason to automatically reverse the pointer. Installed Windows and Mint activation, durable maintenance-hold closure, and physical acceptance are still required.
+
+## PostgreSQL lifecycle coverage
+
+The isolated read-only PostgreSQL rehearsal now exercises successful candidate selection, candidate failure with previous-release rollback, and interrupted switching recovered from a reopened durable journal. Each case verifies transition-gate exclusion, writer ownership, terminal journal evidence and the selected release. The rehearsal closes the protected child before returning; it does not authorize operational activation, prove physical Windows startup or replace business backup validation.
