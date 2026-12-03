@@ -106,3 +106,21 @@ function Resolve-ArsPlainNodeExecutable {
  }
  throw 'No supported non-linked Node.js executable was found. Contact RS Nextward support.'
 }
+
+# Record only fixed diagnostic identifiers, never exception messages or credentials.
+# Do not create or modify installation/recovery state; logging is best effort.
+function Write-ArsDesktopFailure([string]$component,[string]$stage) {
+ try {
+  if ($component -cnotin @('maintenance','update','desktop-start') -or $stage -cnotin @('startup','review','operation')) {return}
+  $state=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor'
+  Assert-ArsPlainPath $state
+  $name='diagnostic-'+$component+'-'+[guid]::NewGuid().ToString('N')+'.log'
+  $path=Join-Path $state $name
+  $stream=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+  try {
+   $line=[DateTime]::UtcNow.ToString('o')+' '+$component+' '+$stage+[Environment]::NewLine
+   $bytes=[Text.Encoding]::UTF8.GetBytes($line)
+   $stream.Write($bytes,0,$bytes.Length)
+  } finally {$stream.Dispose()}
+ } catch {}
+}

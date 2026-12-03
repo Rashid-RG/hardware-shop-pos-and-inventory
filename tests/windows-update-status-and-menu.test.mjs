@@ -63,3 +63,17 @@ test('Windows maintenance and update use single validated Node executable and ex
  assert.match(launcher,/Err\.Number <> 0 Or result <> 0/);
  assert.match(launcher,/MsgBox/);
 });
+
+test('desktop startup and database recovery resolve validated Node and retain safe diagnostic identifiers',async()=>{
+ const startup=await readFile(new URL('../scripts/start-local.ps1',import.meta.url),'utf8');
+ assert.match(startup,/if \(\$DesktopLaunch\) \{\$arsNode=Resolve-ArsPlainNodeExecutable\}/);
+ assert.match(startup,/Start-Process -FilePath \$arsNode/);
+ const recovery=await readFile(new URL('../scripts/show-windows-recovery-center.ps1',import.meta.url),'utf8');
+ assert.match(recovery,/Resolve-ArsPlainNodeExecutable/);
+ assert.doesNotMatch(recovery,/Get-Command node\.exe/);
+ const helper=await readFile(new URL('../scripts/windows-setup-destination.ps1',import.meta.url),'utf8');
+ const log=helper.slice(helper.indexOf('function Write-ArsDesktopFailure'));
+ assert.match(log,/Assert-ArsPlainPath \$state/);
+ assert.match(log,/FileMode\]::CreateNew/);
+ assert.doesNotMatch(log,/Exception\.Message|Get-Content|New-Item/);
+});

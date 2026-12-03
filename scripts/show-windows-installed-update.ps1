@@ -105,6 +105,7 @@ try {
   [void][Windows.Forms.MessageBox]::Show($text+'. Billing readiness verified.',$title,'OK','Information')
  } else {throw 'Update did not report verified operational readiness.'}
 } catch {
+ if (Get-Command Write-ArsDesktopFailure -ErrorAction SilentlyContinue) {Write-ArsDesktopFailure 'update' $(if ($installationStarted) {'operation'} else {'review'})}
  $warning=if ($installationStarted) {'Update operation failed. Review retained maintenance evidence before restarting the POS.'} else {'Update status or preparation could not be reviewed. No live installation was requested. Contact RS Nextward if this persists.'}
  [void][Windows.Forms.MessageBox]::Show($warning,$title,'OK','Warning')
 }

@@ -457,5 +457,6 @@ try {
   }
  }
 } catch {
+ Write-ArsDesktopFailure 'maintenance' 'startup'
  [void][Windows.Forms.MessageBox]::Show('Maintenance diagnostics unavailable. Contact RS Nextward support. No repair or uninstall performed.',$title,'OK','Error')
 }

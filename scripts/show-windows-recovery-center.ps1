@@ -4,6 +4,7 @@ $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 . (Join-Path $PSScriptRoot 'windows-runtime-paths.ps1')
+. (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
 $form=New-Object Windows.Forms.Form
 $form.Text='ARS Distributors | RS Nextward'
 $form.ClientSize=New-Object Drawing.Size(700,735)
@@ -91,7 +92,7 @@ $backupTest.Add_Click({
   if ((Split-Path -Parent $chosen) -ine (Join-Path $context.root 'backups')) {throw 'Choose a backup from the registered backup directory.'}
   if ([Windows.Forms.MessageBox]::Show('Test this backup in a separate temporary database? Your operational database will not be restored or changed.','ARS Distributor','YesNo','Question') -ne 'Yes') {return}
   $status.Text='Verifying and restoring the backup in an isolated database. Keep this window open.';$status.Refresh()
-  $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+  $node=(Resolve-ArsPlainNodeExecutable)
   $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-backup-test.mjs') $context.root (Split-Path -Leaf $chosen) 'TEST ISOLATED BACKUP' 2>$null)
   if ($LASTEXITCODE -ne 0) {throw 'Backup test failed.'}
   $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
@@ -108,7 +109,7 @@ $review.Add_Click({
  $review.Enabled=$false;$backupTest.Enabled=$false;$refresh.Enabled=$false;$activation.Enabled=$false
  try {
   $context=Get-ArsRecoveryContext
-  $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+  $node=(Resolve-ArsPlainNodeExecutable)
   $saved=$context.saved
   $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-offline-diagnostics.mjs') $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 2>$null)
   $diagnostic=($raw -join [Environment]::NewLine)|ConvertFrom-Json
@@ -154,7 +155,7 @@ $verifyReview.Add_Click({
   $saved=$context.saved
   if ([Windows.Forms.MessageBox]::Show('Verify the retained incident review, run its isolated restore test if needed, and retain reconciliation evidence? No live restore or restart is authorized.','ARS incident review','YesNo','Question') -ne 'Yes') {return}
   $status.Text='Verifying review, backup and reconciliation. Keep this window open.';$status.Refresh()
-  $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+  $node=(Resolve-ArsPlainNodeExecutable)
   $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-review-workflow.mjs') $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 'VERIFY INCIDENT REVIEW' 2>$null)
   if ($LASTEXITCODE -ne 0) {throw 'Review verification failed.'}
   $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
@@ -196,7 +197,7 @@ $approval.Add_Click({
  $credentials=$null;$payload=$null
  try {
   $context=Get-ArsRecoveryContext;$saved=$context.saved
-  $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+  $node=(Resolve-ArsPlainNodeExecutable)
   $entry=Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs'
   $raw=@(& $node $entry $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 'INSPECT REVIEW APPROVAL' 2>$null)
   if ($LASTEXITCODE -ne 0) {throw 'Review unavailable.'}
@@ -289,7 +290,7 @@ $freshBackup.Add_Click({
   $context=Get-ArsRecoveryContext;$saved=$context.saved
   if ([Windows.Forms.MessageBox]::Show('Create a fresh protected backup and compare every public database table after an isolated restore? The POS must be stopped for incident review. Existing backups are retained. No live restore or startup will be performed.','ARS incident review','YesNo','Question') -ne 'Yes') {return}
   $status.Text='Creating a protected backup and verifying every database table. Keep this window open.';$status.Refresh()
-  $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+  $node=(Resolve-ArsPlainNodeExecutable)
   $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-final-backup.mjs') $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 'CREATE VERIFIED INCIDENT BACKUP' 2>$null)
   if ($LASTEXITCODE -ne 0) {throw 'Backup preparation failed.'}
   $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
@@ -307,7 +308,7 @@ $continuationImport.Add_Click({
  try {
   $context=Get-ArsRecoveryContext
   $root=$context.root;$saved=$context.saved
-  $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+  $node=(Resolve-ArsPlainNodeExecutable)
   $closureRaw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-closure-status.mjs') $root 2>$null)
   if ($LASTEXITCODE -ne 0) {throw 'Recovery state unavailable.'}
   $closure=($closureRaw -join [Environment]::NewLine)|ConvertFrom-Json
@@ -354,7 +355,7 @@ $refresh.Add_Click({
   $context=Get-ArsRecoveryContext
   $root=$context.root
   $saved=$context.saved
-  $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+  $node=(Resolve-ArsPlainNodeExecutable)
   $closureRaw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-closure-status.mjs') $root 2>$null)
   if ($LASTEXITCODE -ne 0) {throw 'Recovery closure status unavailable.'}
   $closure=($closureRaw -join [Environment]::NewLine)|ConvertFrom-Json

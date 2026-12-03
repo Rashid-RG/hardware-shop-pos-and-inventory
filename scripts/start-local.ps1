@@ -10,6 +10,10 @@ try {
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location (Join-Path $scriptDir '..')
+. (Join-Path $scriptDir 'windows-setup-destination.ps1')
+$arsNode=$null
+if ($DesktopLaunch) {$arsNode=Resolve-ArsPlainNodeExecutable}
+else {$arsNode='node'}
 if ($DesktopLaunch) {
   . (Join-Path $scriptDir 'windows-desktop-window.ps1')
   $launchMutex = New-Object System.Threading.Mutex($false, 'Local\ARSDistributorPOSLauncher')
@@ -52,8 +56,8 @@ if (Test-Path -LiteralPath $permanentRuntime) {
 if ($InterruptedReadinessPreparationDigest -and (-not $RecoveryAuthorizationDigest -or $InterruptedReadinessPreparationDigest -cnotmatch '^[a-f0-9]{64}$')) {throw 'Bound readiness-only launch required.'}
 if ($RecoveryAuthorizationDigest) {
  if (-not $DesktopLaunch -or $RecoveryAuthorizationDigest -cnotmatch '^[a-f0-9]{64}$' -or $recoveryEntries.Count -ne 1 -or $recoveryEntries[0].Name -cne '.ars-writer-cold-start.json') {throw 'Bound recovery launch required.'}
- if ($InterruptedReadinessPreparationDigest) {& node (Join-Path $scriptDir 'writer-loss-cold-launch-check.mjs') $RecoveryAuthorizationDigest $InterruptedReadinessPreparationDigest *> $null}
- else {& node (Join-Path $scriptDir 'writer-loss-cold-launch-check.mjs') $RecoveryAuthorizationDigest *> $null}
+ if ($InterruptedReadinessPreparationDigest) {& $arsNode (Join-Path $scriptDir 'writer-loss-cold-launch-check.mjs') $RecoveryAuthorizationDigest $InterruptedReadinessPreparationDigest *> $null}
+ else {& $arsNode (Join-Path $scriptDir 'writer-loss-cold-launch-check.mjs') $RecoveryAuthorizationDigest *> $null}
  if ($LASTEXITCODE -ne 0) {throw 'Recovery startup authorization unavailable.'}
 } elseif ($DesktopLaunch -and $recoveryEntries.Count -gt 0) {
  if ($ownsLaunch) {$launchMutex.ReleaseMutex();$ownsLaunch=$false}
@@ -63,7 +67,7 @@ if ($RecoveryAuthorizationDigest) {
 if ($DesktopLaunch) {
   $resolver=Join-Path $scriptDir 'resolve-installed-operational-release.mjs'
   if (Test-Path -LiteralPath (Join-Path $controlPath 'installed-selected-release.json')) {
-    $raw=if ($RecoveryAuthorizationDigest) {@(& node $resolver $RecoveryAuthorizationDigest)} else {@(& node $resolver)}
+    $raw=if ($RecoveryAuthorizationDigest) {@(& $arsNode $resolver $RecoveryAuthorizationDigest)} else {@(& $arsNode $resolver)}
     if ($LASTEXITCODE -ne 0) {throw 'Selected installed release could not be verified.'}
     $selected=($raw -join "`n") | ConvertFrom-Json
     if ($selected.managed -ne $true -or $selected.project -isnot [string] -or $selected.runtime -isnot [string]) {throw 'Invalid installed release selection.'}
@@ -220,7 +224,7 @@ function Test-PostgresAuth([string]$connectionString) {
 }
 
 # Never silently start with demo login credentials or placeholder session secrets.
-if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+if (-not $DesktopLaunch -and -not (Get-Command node -ErrorAction SilentlyContinue)) {
   throw 'Node.js is not installed or not on PATH. Install Node.js 22 LTS before starting ARS POS.'
 }
 if (-not (Test-Path 'node_modules')) {
@@ -372,7 +376,7 @@ if (-not $dockerAvailable -and -not $dbReady) {
 function Get-ArsDesktopReleaseReadiness([string]$Version, [int]$ProcessId) {
   $ErrorActionPreference='Continue'
   $PSNativeCommandUseErrorActionPreference=$false
-  & node (Join-Path $scriptDir 'verify-installed-release-readiness.mjs') $Version $ProcessId 3000 --business *> $null
+  & $arsNode (Join-Path $scriptDir 'verify-installed-release-readiness.mjs') $Version $ProcessId 3000 --business *> $null
   return [int]$LASTEXITCODE
 }
 function Assert-ArsExistingDesktopIdentity($Record, [string]$Digest, $Owner) {
@@ -492,7 +496,7 @@ if ($DesktopLaunch) {
   try {
   if ($InterruptedReadinessPreparationDigest) {$env:ARS_INTERRUPTED_READINESS_PREPARATION=$InterruptedReadinessPreparationDigest}
   else {[Environment]::SetEnvironmentVariable('ARS_INTERRUPTED_READINESS_PREPARATION',$null,'Process')}
-  $process = Start-Process -FilePath (Get-Command node).Source -ArgumentList 'dist/server.cjs' -WindowStyle Hidden -PassThru
+  $process = Start-Process -FilePath $arsNode -ArgumentList 'dist/server.cjs' -WindowStyle Hidden -PassThru
   } finally {
     [Environment]::SetEnvironmentVariable('ARS_INTERRUPTED_READINESS_PREPARATION',$previousPreparation,'Process')
     Remove-Item Env:ARS_DESKTOP_SHUTDOWN_PIPE -ErrorAction SilentlyContinue
@@ -518,8 +522,8 @@ if ($DesktopLaunch) {
     $savedReadinessPreference=$ErrorActionPreference
     try {
       $ErrorActionPreference='Continue'
-      if ($RecoveryAuthorizationDigest) {& node (Join-Path $scriptDir 'verify-installed-release-readiness.mjs') $version $process.Id *> $null}
-      else {& node (Join-Path $scriptDir 'verify-installed-release-readiness.mjs') $version $process.Id 3000 --business *> $null}
+      if ($RecoveryAuthorizationDigest) {& $arsNode (Join-Path $scriptDir 'verify-installed-release-readiness.mjs') $version $process.Id *> $null}
+      else {& $arsNode (Join-Path $scriptDir 'verify-installed-release-readiness.mjs') $version $process.Id 3000 --business *> $null}
       $readinessExit=$LASTEXITCODE
     } finally { $ErrorActionPreference=$savedReadinessPreference }
     if ($readinessExit -eq 0) {
@@ -544,6 +548,7 @@ if ($DesktopLaunch) {
   if ($DesktopLaunch) {
     Add-Type -AssemblyName System.Windows.Forms
     Publish-ArsStartupStage 'failed'
+    if (Get-Command Write-ArsDesktopFailure -ErrorAction SilentlyContinue) {Write-ArsDesktopFailure 'desktop-start' 'startup'}
     [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'ARS Distributor POS', 'OK', 'Error')
     exit 1
   }
