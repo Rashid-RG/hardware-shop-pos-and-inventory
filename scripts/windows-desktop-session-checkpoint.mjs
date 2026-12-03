@@ -1,0 +1,111 @@
+// Durable, non-authorizing checkpoint for ordinary registered Windows sessions.
+// A busy/torn/missing checkpoint is never proof that an interrupted operation settled.
+import fs from 'node:fs';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
+import {inspectWindowsRepairRuntime} from './windows-repair-runtime-binding.mjs';
+import {validateInstalledDatabaseBinding} from './installed-database-host.mjs';
+const digest=b=>createHash('sha256').update(b).digest('hex');
+const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&(process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b);
+const stable=(a,b)=>['dev','ino','size','mtimeMs','ctimeMs'].every(k=>a[k]===b[k]);
+const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const pipeOk=x=>typeof x==='string'&&/^ars-pos-[a-f0-9]{32}$/.test(x);
+export function checkpointName(pipe){
+ if(!pipeOk(pipe))throw Error('Invalid desktop session identity.');
+ return 'session-checkpoint-'+pipe.slice(8)+'.json';
+}
+export function readDesktopEvidence(p,max=65536){
+ const s=fs.lstatSync(p);
+ if(!s.isFile()||s.nlink!==1||s.size<1||s.size>max||!same(fs.realpathSync(p),p))throw Error('Invalid desktop restart evidence.');
+ const fd=fs.openSync(p,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW??0));
+ try{
+  if(!stable(s,fs.fstatSync(fd)))throw Error('Desktop restart evidence replaced.');
+  const raw=fs.readFileSync(fd);
+  if(raw.length!==s.size||!stable(s,fs.fstatSync(fd))||!stable(s,fs.lstatSync(p)))throw Error('Desktop restart evidence changed.');
+  return {raw,digest:digest(raw)};
+ }finally{fs.closeSync(fd);}
+}
+export const parseDesktopEvidence=s=>JSON.parse(s.raw.toString('utf8').replace(/^\uFEFF/,''));
+export function assertNoDesktopRestartIncident(loc){
+ const controls=['maintenance.json','maintenance-shutdown.json','activation.json','handoff-pending.json','installed-update-pending.json','runtime-switch-intent.json','runtime-switch-journal.json','runtime-active.json','runtime-previous.json','runtime-failed-candidate.json','release-selection.json','repair-interrupted.json','runtime-activation-interrupted.json','runtime-migration-interrupted.json','switch-journal.json','installed-selected-release.json','installed-operational-release.json','repair-operational-authorization.json'];
+ const runtime=['.ars-writer-loss.json','.ars-writer-drain.json','.ars-writer-drain-request.json','.ars-writer-recovery-pending.json','.ars-writer-restart-pending.json','.ars-support-review.json','.ars-writer-cold-start.json'];
+ const check=(root,names,prefix)=>{
+  const st=fs.lstatSync(root);
+  if(!st.isDirectory()||!same(fs.realpathSync(root),root))throw Error('Invalid desktop restart location.');
+  if(fs.readdirSync(root).some(n=>names.includes(n.toLowerCase())||(prefix&&prefix.test(n))))throw Error('Existing recovery evidence blocks automatic desktop restart.');
+ };
+ check(loc.control,controls,/^(runtime-switch-pending-|journal-history-|handoff-stage-|handoff-closure)/i);
+ check(loc.runtime,runtime);
+}
+export function captureDesktopSessionBinding(loc,project,version){
+ const registered=inspectWindowsRepairRuntime(loc,project);
+ if(registered.mode!=='permanent'||!same(registered.runtime,loc.runtime))throw Error('Registered permanent desktop runtime required.');
+ assertNoDesktopRestartIncident(loc);
+ const binding=readDesktopEvidence(path.join(loc.control,'database-binding.json'));
+ const db=validateInstalledDatabaseBinding('win32',parseDesktopEvidence(binding));
+ const config=readDesktopEvidence(path.join(loc.runtime,'.env.local'));
+ const server=readDesktopEvidence(path.join(project,'dist','server.cjs'),256*1024*1024);
+ const pkg=parseDesktopEvidence(readDesktopEvidence(path.join(project,'package.json')));
+ if(typeof version!=='string'||pkg.version!==version)throw Error('Desktop restart release mismatch.');
+ return Object.freeze({project,runtime:loc.runtime,version,serverDigest:server.digest,configurationDigest:config.digest,databaseBindingDigest:binding.digest,registrationDigest:registered.registrationDigest,installationIdentityDigest:registered.installationIdentityDigest,database:{database:db.database,databaseOid:db.databaseOid,systemIdentifier:db.systemIdentifier}});
+}
+export async function verifyDesktopSessionDatabase(client,identity){
+ const q=await client.query("SELECT current_database() AS database, system_identifier::text AS \"systemIdentifier\", (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS \"databaseOid\" FROM pg_control_system()");
+ if(q.rows?.length!==1||!isDeepStrictEqual(q.rows[0],identity.database))throw Error('Registered desktop database identity differs.');
+}
+export function createDesktopSessionCheckpoint({file,identity,mayIdle}){
+ if(!identity||!pipeOk(identity.pipe)||!Number.isSafeInteger(identity.pid)||identity.pid<1||path.basename(file)!==checkpointName(identity.pipe)||typeof mayIdle!=='function')throw Error('Invalid desktop checkpoint session.');
+ let sequence=0,active=1,fault=false,phase='busy',current;
+ // Keep a single durable record. A torn overwrite fails JSON/digest checks.
+ // Flush the busy transition before admitting any new operation.
+ const publish=(next,initial=false)=>{
+  const raw=Buffer.from(JSON.stringify({schema:1,kind:'windows-desktop-session-checkpoint',...identity,sequence:++sequence,phase:next,activationAllowed:false})+'\n');
+  const old=initial?null:readDesktopEvidence(file);
+  if(old&&old.digest!==current)throw Error('Desktop checkpoint changed.');
+  const fd=fs.openSync(file,initial?'wx':'r+',0o600);
+  try{
+   const st=fs.fstatSync(fd);
+   if(!st.isFile()||st.nlink!==1)throw Error('Invalid desktop checkpoint file.');
+   if(!initial)fs.ftruncateSync(fd,0);
+   if(fs.writeSync(fd,raw,0,raw.length,0)!==raw.length)throw Error('Incomplete desktop checkpoint write.');
+   fs.fsyncSync(fd);
+  }finally{fs.closeSync(fd);}
+  const observed=readDesktopEvidence(file);
+  if(!observed.raw.equals(raw))throw Error('Desktop checkpoint write not verified.');
+  current=observed.digest;phase=next;
+ };
+ publish('busy',true);
+ const fail=()=>{fault=true;if(phase!=='busy')publish('busy');};
+ const settle=(ok=true)=>{
+  if(!ok)fault=true;
+  if(active<1){fail();throw Error('Unbalanced desktop activity.');}
+  active--;
+  if(active===0&&!fault&&mayIdle()&&phase!=='idle')publish('idle');
+ };
+ return Object.freeze({
+  enter(){
+   if(fault)throw Error('Desktop session needs reconciliation.');
+   if(phase!=='busy')publish('busy');
+   active++;
+   let done=false;
+   return (ok=true)=>{if(done)return;done=true;settle(ok);};
+  },
+  startupFinished(){settle(true);},
+  invalidate(){fail();},
+  finishShutdown(){
+   if(active!==0||fault)throw Error('Desktop activity completion unverified.');
+   publish('drained');
+  }
+ });
+}
+export function inspectDesktopRestartCheckpoint(loc,project,version){
+ const binding=captureDesktopSessionBinding(loc,project,version);
+ const record=readDesktopEvidence(path.join(loc.control,'instance.json'),8192),r=parseDesktopEvidence(record);
+ if(r?.schema!==1||!same(r.project,project)||!Number.isSafeInteger(r.pid)||r.pid<1||typeof r.startedUtc!=='string'||!/^[1-9]\d{0,18}$/.test(r.startedUtc)||!pipeOk(r.pipe))throw Error('Invalid previous desktop process identity.');
+ const name=checkpointName(r.pipe);
+ const saved=readDesktopEvidence(path.join(loc.control,name)),p=parseDesktopEvidence(saved);
+ const {schema,kind,pid,pipe,sequence,phase,activationAllowed,...actual}=p;
+ if(schema!==1||kind!=='windows-desktop-session-checkpoint'||pid!==r.pid||pipe!==r.pipe||!Number.isSafeInteger(sequence)||sequence<2||!['idle','drained'].includes(phase)||activationAllowed!==false||!isDeepStrictEqual(actual,binding)||!hex(saved.digest))throw Error('Previous desktop operations are not proven settled.');
+ return Object.freeze({binding,recordDigest:record.digest,checkpointDigest:saved.digest,checkpointName:name,pid:r.pid,startedUtc:r.startedUtc,phase});
+}
