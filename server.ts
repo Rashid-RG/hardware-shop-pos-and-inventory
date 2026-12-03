@@ -15,6 +15,7 @@ import {freshDriveSetupStatus,configureFreshDrive,managedReconnectStatus,reconne
 import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified,verifiedDownloadedRecovery,listDownloadedRecoveryCopies} from './scripts/cloud-recovery-download.mjs';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
 import {operationalBackgroundAllowed,runOperationalStages} from './scripts/operational-background-guard.mjs';
+import {captureDesktopSessionBinding,checkpointName,createDesktopSessionCheckpoint,verifyDesktopSessionDatabase} from './scripts/windows-desktop-session-checkpoint.mjs';
 import { confirmIdleWriterHeartbeat } from './scripts/writer-heartbeat-recheck.mjs';
 import { inspectWriterLoss } from './scripts/writer-loss-inspection.mjs';
 import { drainIncidentSession, INCIDENT_DRAIN_EXIT } from './scripts/writer-loss-drain.mjs';
@@ -148,6 +149,7 @@ const IS_PRODUCTION = NODE_ENV === 'production';
 const PORT = Number(process.env.PORT || 3000);
 const SHUTDOWN_WARNING_MS = 10_000;
 let shutdownRequested = false;
+let desktopCheckpoint: ReturnType<typeof createDesktopSessionCheckpoint>|undefined;
 let desktopUpdateMonitor: ReturnType<typeof startDesktopUpdateMonitor> | undefined;
 let desktopUpdateDownload:ReturnType<typeof createDesktopDownload>|undefined;
 const PROCESS_STARTED_AT = Date.now();
@@ -253,6 +255,16 @@ app.use((req,res,next)=>{
   res.setHeader('Cache-Control','no-store');
   return res.status(503).json({ok:false,status:'maintenance',error:'Protected startup verification in progress.'});
 });
+// Cover all admitted API work, including GET endpoints that can update
+// audit or session state. An abandoned response is never marked settled.
+app.use('/api', (_req,res,next)=>{
+  if(!desktopCheckpoint)return next();
+  let finish: ((ok?:boolean)=>void)|undefined;
+  try{finish=beginDesktopActivity();}catch{return res.status(503).json({error:'Desktop session protection unavailable.'});}
+  res.once('finish',()=>finish?.(res.statusCode<500));
+  res.once('close',()=>{if(!res.writableFinished)finish?.(false);});
+  next();
+});
 app.use(express.json({ limit: '2mb' }));
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -323,9 +335,23 @@ let pendingMutationRequests=0;
 let backgroundMutationActive=false;
 // A completed operation must not disappear from an in-flight timeout check.
 let writerActivityEpoch=0n;
+const invalidateDesktopCheckpoint=()=>{try{desktopCheckpoint?.invalidate();}catch(error){console.error('Desktop checkpoint could not be invalidated.',error);}};
+const desktopCheckpointFailure=(error:unknown)=>{
+  databaseWriteHealthy=false;interruptedWriteRequiresReview=true;
+  invalidateDesktopCheckpoint();
+  try{recordWriterLoss(runtimePaths.root,'interrupted-write');}catch{}
+  console.error('Desktop session evidence persistence failed.',error);
+};
+const beginDesktopActivity=()=>{
+  let finish: ((ok?:boolean)=>void)|undefined;
+  try{finish=desktopCheckpoint?.enter();}catch(error){desktopCheckpointFailure(error);throw error;}
+  if(!finish)return undefined;
+  return (ok=true)=>{try{finish!(ok);}catch(error){desktopCheckpointFailure(error);}};
+};
 
 const flagWriterLeaseLoss = (client:Client, error:unknown) => {
   if(singleWriterLease!==client)return;
+  invalidateDesktopCheckpoint();
   databaseWriteHealthy=false;
   interruptedWriteRequiresReview=true;
   try { recordWriterLoss(runtimePaths.root); }
@@ -365,6 +391,7 @@ const acquireSingleWriterLease = async () => {
   client.on('error', (error) => {
     connectionLost = true;
     if (singleWriterLease !== client) return;
+    invalidateDesktopCheckpoint();
     databaseWriteHealthy = false;
     interruptedWriteRequiresReview = true;
     try { recordWriterLoss(runtimePaths.root); }
@@ -511,7 +538,7 @@ const acquireTransactionFence = async (client: PoolClient) => {
   if (result.rows[0]?.acquired !== true) throw new Error('Database transaction fence unavailable.');
   await assertWriterBeforeCommit();
 };
-installTransactionFence(pool, assertWriterBeforeCommit, acquireTransactionFence, verifyTransactionFenceOwnership);
+installTransactionFence(pool, assertWriterBeforeCommit, acquireTransactionFence, verifyTransactionFenceOwnership,beginDesktopActivity);
 const LOGIN_ATTEMPT_LIMIT = 5;
 const LOGIN_LOCK_WINDOW_MS = 15 * 60 * 1000;
 const loginAttempts = new Map<string, { failedCount: number; lockUntil: number }>();
@@ -8712,6 +8739,18 @@ async function startServer() {
     // The private channel and coordinator-gate watchdog own this child's lifetime.
     return;
   }
+  // Only ordinary fresh registered Windows installations use the new
+  // checkpoint path. Signed update and incident recovery have separate guards.
+  if(process.platform==='win32'&&IS_PRODUCTION&&runtimePaths.external&&PORT===3000&&process.env.ARS_LISTEN_HOST==='127.0.0.1'&&!nativeCoordinator&&!recoveryColdStart){
+    const loc=installedStartupLocations();
+    if(!fs.existsSync(path.join(loc.control,'installed-selected-release.json'))&&!fs.existsSync(path.join(loc.control,'repair-operational-authorization.json'))){
+      const pipe=(process.env.ARS_DESKTOP_SHUTDOWN_PIPE||'').split('\\').pop()||'';
+      if(!/^ars-pos-[a-f0-9]{32}$/.test(pipe)||!/^[a-f0-9]{64}$/.test(process.env.ARS_DESKTOP_SHUTDOWN_SECRET||'')||!singleWriterLease)throw Error('Managed desktop session required.');
+      const binding=captureDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
+      await verifyDesktopSessionDatabase(singleWriterLease,binding);
+      desktopCheckpoint=createDesktopSessionCheckpoint({file:path.join(loc.control,checkpointName(pipe)),identity:{...binding,pid:process.pid,pipe},mayIdle:()=>databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested&&!!singleWriterLease&&!startupGateHeld});
+    }
+  }
   // Recovery initialization may already have committed a previous stage.
   // Stop at the next boundary if protection changes; never replay the attempt.
   let recoveryInitializationBoundary=0;
@@ -8827,6 +8866,7 @@ async function startServer() {
   if(incidentHandoffRequested())assertIncidentStartupStillBound();else if(recoveryColdStart)recoveryColdStart.assertCurrent();else assertNoWriterLoss(runtimePaths.root);
   if(recoveryColdStart)await runRecoverySchemaTransaction(pool,()=>assertRecoveryInitializationProtected(false),database=>recoveryColdStart!.verifySchemaTransactions(database));
   await finishStartupTransition();
+  desktopCheckpoint?.startupFinished();
   const listenHost = process.env.ARS_LISTEN_HOST || '0.0.0.0';
   const server = app.listen(PORT, listenHost, () => {
     const address = server.address();
@@ -8855,8 +8895,11 @@ async function startServer() {
   const reportTick=()=>{
     if(nativeCoordinator||!recoveryBusinessAllowed()||!backgroundAllowed()||reportWork)return;
     startOperationalDesktopServices();
+    let finish: ((ok?:boolean)=>void)|undefined;
+    try{finish=beginDesktopActivity();}catch{return;}
+    let settled=true;
     writerActivityEpoch++;backgroundMutationActive=true;
-    reportWork=runOperationalStages(backgroundAllowed,[()=>runOutstandingSchedules(pool),()=>dailyInstalledLocalBackup(),()=>dailyInstalledCloudBackup(),()=>runWhatsAppReminders(pool,backgroundAllowed)]).then(()=>undefined).catch(e=>console.error('Outstanding schedule failed',e)).finally(()=>{reportWork=null;backgroundMutationActive=false;});
+    reportWork=runOperationalStages(backgroundAllowed,[()=>runOutstandingSchedules(pool),()=>dailyInstalledLocalBackup(),()=>dailyInstalledCloudBackup(),()=>runWhatsAppReminders(pool,backgroundAllowed)]).then(()=>undefined).catch(e=>{settled=false;console.error('Outstanding schedule failed',e);}).finally(()=>{reportWork=null;backgroundMutationActive=false;finish?.(settled);});
   };
   const outstandingReportTimer=setInterval(reportTick,60000);
   outstandingReportTimer.unref();
@@ -8907,6 +8950,7 @@ async function startServer() {
         await pool.end();
         if (interruptedWriteRequiresReview) throw new Error('Writer loss during pool drain requires reconciliation.');
         await releaseSingleWriterLease();
+        desktopCheckpoint?.finishShutdown();
         console.log('Application listener and PostgreSQL pool closed.');
         process.exit(0);
       } catch (error) {

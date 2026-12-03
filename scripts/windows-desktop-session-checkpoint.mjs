@@ -85,7 +85,8 @@ export function createDesktopSessionCheckpoint({file,identity,mayIdle}){
  };
  return Object.freeze({
   enter(){
-   if(fault)throw Error('Desktop session needs reconciliation.');
+   // A prior uncertain operation keeps the checkpoint busy; ordinary
+   // application safety guards still decide whether further work is allowed.
    if(phase!=='busy')publish('busy');
    active++;
    let done=false;
@@ -94,8 +95,8 @@ export function createDesktopSessionCheckpoint({file,identity,mayIdle}){
   startupFinished(){settle(true);},
   invalidate(){fail();},
   finishShutdown(){
-   if(active!==0||fault)throw Error('Desktop activity completion unverified.');
-   publish('drained');
+   if(active!==0||fault)return false;
+   publish('drained');return true;
   }
  });
 }

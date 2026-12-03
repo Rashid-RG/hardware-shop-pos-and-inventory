@@ -1,5 +1,5 @@
 // Register only on the main server pool. Independent test pools remain unaffected.
-export function installTransactionFence(pool: import('pg').Pool, beforeWrite: () => Promise<void>, acquireFence: (client: import('pg').PoolClient) => Promise<void>, verifyFence: (query: (sql: string, values: number[]) => Promise<import('pg').QueryResult>) => Promise<void>) {
+export function installTransactionFence(pool: import('pg').Pool, beforeWrite: () => Promise<void>, acquireFence: (client: import('pg').PoolClient) => Promise<void>, verifyFence: (query: (sql: string, values: number[]) => Promise<import('pg').QueryResult>) => Promise<void>, beginActivity?: () => ((settled?: boolean) => void) | undefined) {
   if (typeof verifyFence !== 'function') throw new Error('Transaction-local fence verifier required.');
   const states = new WeakMap<import('pg').PoolClient, { active: boolean; uncertain: boolean; boundary: boolean; pending: number }>();
   pool.on('connect', (client) => {
@@ -89,8 +89,14 @@ export function installTransactionFence(pool: import('pg').Pool, beforeWrite: ()
       throw new Error('Untracked database pool session.');
     }
     const release = client.release.bind(client);
+    let finish: ReturnType<NonNullable<typeof beginActivity>>;
+    try { finish = beginActivity?.(); }
+    catch (error) { release(true); throw error; }
     client.release = (error?: Error | boolean) => {
-      release(error || state.active || state.uncertain || state.boundary || state.pending > 0 || undefined);
+      const uncertain = !!(error || state.active || state.uncertain || state.boundary || state.pending > 0);
+      try { release(error || uncertain || undefined); }
+      catch (e) { finish?.(false); throw e; }
+      finish?.(!uncertain);
     };
     return client;
   };
