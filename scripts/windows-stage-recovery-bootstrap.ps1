@@ -37,6 +37,7 @@ function Stage-ArsRecoveryBootstrap([string]$InstalledProject,[string]$Candidate
    $root=Join-Path $State 'recovery-bootstrap-candidates'
    if (-not (Test-Path -LiteralPath $root)) {[void][IO.Directory]::CreateDirectory($root)}
    Assert-ArsPlainPath $root
+   if (-not (Test-Path -LiteralPath $root -PathType Container)) {throw 'Invalid recovery candidate directory.'}
    $target=Join-Path $root ($record.version+'-'+$record.sha256)
    function Assert-StagedBootstrap([string]$Folder) {
     Assert-ArsPlainPath $Folder
