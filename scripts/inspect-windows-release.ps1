@@ -2,6 +2,7 @@
 param([switch]$Stage,[string]$VerifiedBundle,[string]$ExpectedVersion)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'expand-windows-release.ps1')
+. (Join-Path $PSScriptRoot 'windows-detached-signature.ps1')
 Add-Type -AssemblyName System.Windows.Forms
 function Select-ReleaseFile([string]$Title,[string]$Filter) {
   $dialog = New-Object System.Windows.Forms.OpenFileDialog
@@ -58,8 +59,9 @@ try {
   $installed = (Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw | ConvertFrom-Json).version
   $trust = Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor\release-signing-public.pem'
   if (-not (Test-Path -LiteralPath $trust -PathType Leaf)) { throw 'No trusted RS Nextward release signing key is configured. Contact support. Never trust a key supplied with an update.' }
-  $openssl = Get-Command openssl.exe -ErrorAction SilentlyContinue
-  if (-not $openssl) { throw 'OpenSSL is required to verify releases. Contact RS Nextward support.' }
+  $diagnostic='runtime'
+  $null=Resolve-ArsPlainNodeExecutable
+  $diagnostic='inputs'
   $state=Split-Path -Parent $trust
   $feedFile=Join-Path $state 'release-feed-url.txt'
   $headless=[bool]$VerifiedBundle
@@ -95,7 +97,7 @@ try {
     }
     if ((Get-Item -LiteralPath $feedFile).Length -gt 2048) {throw 'Invalid update feed configuration.'}
     $feed=(Get-Content -LiteralPath $feedFile -Raw).Trim()
-    $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+    $node=Resolve-ArsPlainNodeExecutable
     $arguments=@((Join-Path $PSScriptRoot 'download-signed-update.mjs'),$feed,'windows',$installed,$trust)
     $release=Get-SignedFeedRelease $node $arguments 'Checking the signed update feed.'
     if ($release.available -ne $true) {
@@ -129,13 +131,16 @@ try {
   }
   $m = Join-Path $temp 'manifest.json'
   $sig = Join-Path $temp 'manifest.sig'
-  & $openssl.Source dgst -sha256 -verify $trust -signature $sig $m
-  if ($LASTEXITCODE -ne 0) { throw 'Release signature verification failed.' }
+  $diagnostic='signature'
+  Assert-ArsDetachedSignature $m $sig $trust
+  $diagnostic='manifest'
   $data = Get-Content -LiteralPath $m -Raw | ConvertFrom-Json
   if ($data.product -cne 'ARS Distributor' -or $data.platform -cne 'windows' -or $data.version -isnot [string] -or $data.version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$' -or $data.sha256 -isnot [string] -or $data.sha256 -notmatch '^[a-fA-F0-9]{64}$') { throw 'Manifest is not a valid ARS Distributor Windows release.' }
+  $diagnostic='checksum'
   $hash = (Get-FileHash -LiteralPath (Join-Path $temp 'release.zip') -Algorithm SHA256).Hash
   if ($hash -ine $data.sha256) { throw 'Release archive checksum mismatch.' }
   if ($headless -and ($data.version -cne $ExpectedVersion -or [version]$data.version -le [version]$installed)) {throw 'Downloaded release is not the approved newer version.'}
+  $diagnostic='extraction'
   if ($Stage) {
     if (-not $headless) {
       $answer = [System.Windows.Forms.MessageBox]::Show("Stage verified release $($data.version) without installing it?",'RS Nextward Update Center','YesNo','Question')
@@ -171,7 +176,7 @@ try {
   $message = "Checkout package version: $installed`nVerified release: $($data.version)`nSignature and archive SHA-256 verified.`n`n$notes`n`nInspection only. Nothing was installed or authorized for installation."
   [void][System.Windows.Forms.MessageBox]::Show($message,'RS Nextward Update Center','OK','Information')
 } catch {
-  if ($VerifiedBundle) {[Console]::Error.WriteLine('Managed release staging failed.')} else {[void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message,'RS Nextward Update Center','OK','Error')}
+  if ($VerifiedBundle) {[Console]::Error.WriteLine('ARS_PREPARATION_FAILURE='+$diagnostic)} else {[void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message,'RS Nextward Update Center','OK','Error')}
   exit 1
 } finally {
   if ($temp -and (Test-Path -LiteralPath $temp)) { Remove-Item -LiteralPath $temp -Recurse -Force }

@@ -1,9 +1,9 @@
 // Download-only coordinator. No extraction, database migration, or activation.
-import {lstat,realpath,mkdir,mkdtemp,rm,readFile} from 'node:fs/promises';
+import {lstat,realpath,mkdir,mkdtemp,rm,readFile,writeFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {createHash,verify} from 'node:crypto';
+import {createHash,verify,randomUUID} from 'node:crypto';
 import {createReadStream} from 'node:fs';
 const run=promisify(execFile);
 import {fetchSignedUpdate} from './download-signed-update.mjs';
@@ -51,9 +51,19 @@ async function prepareWindowsBuild({state,project,version}){
 }
 export function createDesktopDownload({state,project=process.cwd(),platform,currentVersion,download=fetchSignedUpdate,configReader=readDesktopFeedConfig,stage=stageVerifiedBundle,build=prepareWindowsBuild}){
  let status={phase:'idle',version:null,receivedBytes:0,totalBytes:null,bytesPerSecond:0},active=null,controller=null,stopped=false;
+ async function recordFailure(phase,error){
+  const match=typeof error?.stderr==='string'&&error.stderr.match(/ARS_PREPARATION_FAILURE=(runtime|inputs|signature|manifest|checksum|extraction|dependencies|build|fingerprint)\b/);
+  const reason=match?match[1]:'unclassified';
+  status={...status,phase,failureReason:reason};
+  try{
+   await plainDirectory(state);
+   await writeFile(join(state,'diagnostic-update-'+randomUUID()+'.log'),JSON.stringify({time:new Date().toISOString(),phase,reason,version:status.version})+'\n',{flag:'wx',mode:0o600});
+  }catch{}
+ }
  function applyPreparationReceipt(result,expected){
   if(!result||result.phase!==expected)throw Error('Invalid release preparation receipt.');
-  status={...status,phase:expected,...(typeof result.stagedAt==='string'&&Number.isFinite(Date.parse(result.stagedAt))?{stagedAt:result.stagedAt}:{})};
+  const {failureReason,...previous}=status;
+  status={...previous,phase:expected,...(typeof result.stagedAt==='string'&&Number.isFinite(Date.parse(result.stagedAt))?{stagedAt:result.stagedAt}:{})};
  }
  async function perform(version,signal){
   let attempt;
@@ -104,7 +114,7 @@ export function createDesktopDownload({state,project=process.cwd(),platform,curr
       if(!config)throw Error('Trusted feed unavailable.');
       const result=await stage({state,project,platform,version,bundle:status.bundleFolder,trust:config.trust});
       applyPreparationReceipt(result,windows?'source-staged':'build-staged');
-     }catch{status={...status,phase:'stage-failed'};return;}
+     }catch(error){await recordFailure('stage-failed',error);return;}
     }
     if(!windows||signal.aborted||!['source-staged','build-failed'].includes(status.phase))return;
     status={...status,phase:'building'};
@@ -112,19 +122,19 @@ export function createDesktopDownload({state,project=process.cwd(),platform,curr
      const result=await build({state,project,version});
      if(result?.phase!=='build-staged')throw Error('Invalid Windows build preparation receipt.');
      applyPreparationReceipt(result,'build-staged');
-    }catch{status={...status,phase:'build-failed'};}
+    }catch(error){await recordFailure('build-failed',error);}
    })().finally(()=>{active=null;controller=null;});
    return true;
   },
   prepare(version){
    if(stopped||active||!['verified','stage-failed'].includes(status.phase)||status.version!==version||!isNewer(currentVersion,version)||!status.bundleFolder)return false;
    const bundle=status.bundleFolder;status={...status,phase:'staging'};
-   active=(async()=>{try{const config=await configReader(state);if(!config)throw Error('Trusted feed unavailable.');const result=await stage({state,project,platform,version,bundle,trust:config.trust});applyPreparationReceipt(result,platform==='windows'?'source-staged':'build-staged');}catch{status={...status,phase:'stage-failed'};}})().finally(()=>{active=null;});return true;
+   active=(async()=>{try{const config=await configReader(state);if(!config)throw Error('Trusted feed unavailable.');const result=await stage({state,project,platform,version,bundle,trust:config.trust});applyPreparationReceipt(result,platform==='windows'?'source-staged':'build-staged');}catch(error){await recordFailure('stage-failed',error);}})().finally(()=>{active=null;});return true;
   },
   prepareBuild(version){
    if(stopped||platform!=='windows'||active||!['source-staged','build-failed'].includes(status.phase)||status.version!==version||!isNewer(currentVersion,version))return false;
    status={...status,phase:'building'};
-   active=(async()=>{try{const result=await build({state,project,version});applyPreparationReceipt(result,'build-staged');}catch{status={...status,phase:'build-failed'};}})().finally(()=>{active=null;});return true;
+   active=(async()=>{try{const result=await build({state,project,version});applyPreparationReceipt(result,'build-staged');}catch(error){await recordFailure('build-failed',error);}})().finally(()=>{active=null;});return true;
   },
   prepareBackup(version,backup){
    if(stopped||active||!['build-staged','backup-failed','backup-ready'].includes(status.phase)||status.version!==version||!isNewer(currentVersion,version)||typeof backup!=='function')return false;

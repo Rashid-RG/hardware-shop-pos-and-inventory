@@ -2,6 +2,7 @@
 param([Parameter(Mandatory=$true)][string]$Version,[switch]$PrepareBuild,[switch]$ApprovedManagedBuild)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'expand-windows-release.ps1')
+. (Join-Path $PSScriptRoot 'windows-detached-signature.ps1')
 . (Join-Path $PSScriptRoot 'windows-prepared-fingerprint.ps1')
 if ($Version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$') { throw 'Invalid release version.' }
 if ($ApprovedManagedBuild -and (-not $PrepareBuild -or $Version -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$')) { throw 'Exact managed build approval required.' }
@@ -18,7 +19,7 @@ if ($ApprovedManagedBuild) {
   $installed=(Get-Content -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'package.json') -Raw | ConvertFrom-Json).version
   if ([version]$Version -le [version]$installed) {throw 'Managed build requires a newer version.'}
 }
-$openssl = Get-Command openssl.exe -ErrorAction Stop
+$diagnostic='inputs'
 $work = Join-Path ([IO.Path]::GetTempPath()) ('ars-reverify-' + [guid]::NewGuid().ToString('N'))
 function Get-RegularTree([string]$Root) {
   $rootItem = Get-Item -LiteralPath $Root -Force
@@ -46,11 +47,14 @@ try {
   $manifest = Join-Path $work '.ars-release-manifest.json'
   $signature = Join-Path $work '.ars-release-manifest.sig'
   $archive = Join-Path $work '.ars-release.zip'
-  & $openssl.Source dgst -sha256 -verify $trust -signature $signature $manifest
-  if ($LASTEXITCODE -ne 0) { throw 'Release signature verification failed.' }
+  $diagnostic='signature'
+  Assert-ArsDetachedSignature $manifest $signature $trust
+  $diagnostic='manifest'
   $data = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
   if ($data.product -cne 'ARS Distributor' -or $data.platform -cne 'windows' -or $data.version -cne $Version -or $data.sha256 -isnot [string] -or $data.sha256 -notmatch '^[a-fA-F0-9]{64}$') { throw 'Release manifest mismatch.' }
+  $diagnostic='checksum'
   if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $data.sha256) { throw 'Archive checksum mismatch.' }
+  $diagnostic='extraction'
   $clean = Join-Path $work 'clean'
   Expand-ArsRelease $archive $clean
   $expected = @(Get-RegularTree $clean)
@@ -79,10 +83,11 @@ try {
       $stream=[IO.File]::OpenRead($file)
       try {if ($stream.ReadByte() -ne 77 -or $stream.ReadByte() -ne 90) {throw 'Invalid signed Windows native component format.'}} finally {$stream.Dispose()}
     }
-    $npm = Get-Command npm.cmd -ErrorAction Stop
-    $node = Get-Command node.exe -ErrorAction Stop
-    & $node.Source -e 'if (+process.versions.node.split(".")[0] < 22) process.exit(1)'
-    if ($LASTEXITCODE -ne 0) { throw 'Node.js 22 or newer required.' }
+    $diagnostic='runtime'
+    $node=Resolve-ArsPlainNodeExecutable
+    $npm=Join-Path (Split-Path -Parent $node) 'npm.cmd'
+    Assert-ArsPlainPath $npm
+    if (-not (Test-Path -LiteralPath $npm -PathType Leaf)) {throw 'Matching npm executable required.'}
     $prepared = Join-Path $state 'prepared-releases'
     New-Item -ItemType Directory -Path $prepared -Force | Out-Null
     if ((Get-Item -LiteralPath $prepared -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {throw 'Invalid prepared release directory.'}
@@ -105,7 +110,7 @@ try {
       foreach ($entry in Get-ChildItem Env:) { $saved[$entry.Name] = $entry.Value }
       try {
         foreach ($key in @($saved.Keys)) { if ($key -notin $allowed) { [Environment]::SetEnvironmentVariable($key,$null,'Process') } }
-        $env:Path = (Split-Path -Parent $node.Source) + ';' + (Split-Path -Parent $npm.Source) + ';' + (Join-Path $env:SystemRoot 'System32') + ';' + $env:SystemRoot
+        $env:Path = (Split-Path -Parent $node) + ';' + (Split-Path -Parent $npm) + ';' + (Join-Path $env:SystemRoot 'System32') + ';' + $env:SystemRoot
         $env:HOME = $buildHome
         $env:USERPROFILE = $buildHome
         $env:APPDATA = $buildHome
@@ -117,17 +122,20 @@ try {
         $env:NPM_CONFIG_CACHE = Join-Path $buildHome 'npm-cache'
         Push-Location -LiteralPath $pending
         try {
-          & $npm.Source ci --include=dev --ignore-scripts --no-audit --no-fund
+          $diagnostic='dependencies'
+          & $npm ci --include=dev --ignore-scripts --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { throw 'Release dependency preparation failed.' }
-          & $npm.Source --ignore-scripts run build
+          $diagnostic='build'
+          & $npm --ignore-scripts run build
           if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
-          & $node.Source --check dist/server.cjs
+          & $node --check dist/server.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Prepared server syntax check failed.' }
         } finally { Pop-Location }
       } finally {
         foreach ($entry in Get-ChildItem Env:) { [Environment]::SetEnvironmentVariable($entry.Name,$null,'Process') }
         foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key,$saved[$key],'Process') }
       }
+      $diagnostic='fingerprint'
       foreach ($required in @('dist/server.cjs','dist/index.html')) {
         if (-not (Test-Path -LiteralPath (Join-Path $pending $required) -PathType Leaf)) { throw 'Production output missing.' }
       }
@@ -145,6 +153,9 @@ try {
       if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending -Recurse -Force }
     }
   }
+} catch {
+  if ($ApprovedManagedBuild) {[Console]::Error.WriteLine('ARS_PREPARATION_FAILURE='+$diagnostic)}
+  throw
 } finally {
   if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
 }
