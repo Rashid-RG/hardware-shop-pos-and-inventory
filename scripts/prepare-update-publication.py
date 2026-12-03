@@ -35,9 +35,10 @@ def read_status(base):
     return version
 
 
-def read_release(feed, approved_commit):
+def read_release(feed, approved_commit, windows_only=False):
+    platforms = ["windows"] if windows_only else list(PLATFORMS)
     record = feed / "release-record.json"
-    if feed.is_symlink() or not feed.is_dir() or {p.name for p in feed.iterdir()} != {*PLATFORMS, record.name}:
+    if feed.is_symlink() or not feed.is_dir() or {p.name for p in feed.iterdir()} != {*platforms, record.name}:
         raise ValueError("Unexpected prepared update directory inventory.")
     if record.is_symlink() or not record.is_file() or not 0 < record.stat().st_size <= 4096:
         raise ValueError("Invalid prepared release record.")
@@ -45,6 +46,8 @@ def read_release(feed, approved_commit):
     if (not isinstance(release, dict) or release.get("commit") != approved_commit
             or release.get("published") is not False or release.get("liveUpdatesApproved") is not False):
         raise ValueError("Prepared release does not match the approved commit.")
+    if release.get("platforms", list(PLATFORMS)) != platforms:
+        raise ValueError("Prepared release platform scope differs from explicit publication scope.")
     version = release.get("version")
     if not isinstance(version, str) or not VERSION.fullmatch(version):
         raise ValueError("Stable release version required.")
@@ -54,8 +57,10 @@ def read_release(feed, approved_commit):
     return version
 
 
-def snapshot_feed(feed, snapshot):
+def snapshot_feed(feed, snapshot, windows_only=False):
     for platform, archive in PLATFORMS.items():
+        if windows_only and platform != 'windows':
+            continue
         source = feed / platform
         limits = {archive: GITHUB_FILE_LIMIT, "manifest.json": 65536, "manifest.sig": 16384}
         if source.is_symlink() or not source.is_dir() or {p.name for p in source.iterdir()} != limits.keys():
@@ -75,10 +80,10 @@ def snapshot_feed(feed, snapshot):
                     output_stream.write(block)
 
 
-def prepare_publication(feed, approved_commit, feed_base, public_key):
+def prepare_publication(feed, approved_commit, feed_base, public_key, windows_only=False):
     if not COMMIT.fullmatch(approved_commit) or not COMMIT.fullmatch(feed_base):
         raise ValueError("Use full application and feed commit IDs.")
-    version = read_release(feed, approved_commit)
+    version = read_release(feed, approved_commit, windows_only)
     previous = read_status(feed_base)
     if previous is not None and tuple(map(int, version.split("."))) <= tuple(map(int, previous.split("."))):
         raise ValueError("A publication must advance the production version.")
@@ -90,11 +95,11 @@ def prepare_publication(feed, approved_commit, feed_base, public_key):
         workspace = Path(temporary)
         snapshot = workspace / "feed"
         snapshot.mkdir()
-        snapshot_feed(feed, snapshot)
-        verification.verify_feed(snapshot, version, public_key, commit=approved_commit)
+        snapshot_feed(feed, snapshot, windows_only)
+        verification.verify_feed(snapshot, version, public_key, commit=approved_commit, windows_only=windows_only)
         (snapshot / "status.json").write_text(json.dumps({
             "product": "ARS Distributors", "channel": "production", "status": "published",
-            "version": version, "commit": approved_commit, "platforms": list(PLATFORMS),
+            "version": version, "commit": approved_commit, "platforms": ["windows"] if windows_only else list(PLATFORMS),
         }, sort_keys=True) + "\n", encoding="utf-8")
         index_env = {**os.environ, "GIT_INDEX_FILE": str(workspace / "index")}
         git("read-tree", feed_base, env=index_env)
@@ -115,6 +120,7 @@ def main():
     parser.add_argument("--approved-commit", required=True)
     parser.add_argument("--feed-base", required=True)
     parser.add_argument("--public-key", required=True, type=Path)
+    parser.add_argument("--windows-only", action="store_true", help="Publish only the explicitly prepared Windows release; retain prior Mint assets.")
     try:
         print(json.dumps(prepare_publication(**vars(parser.parse_args()))))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

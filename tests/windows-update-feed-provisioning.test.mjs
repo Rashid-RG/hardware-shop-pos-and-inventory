@@ -24,3 +24,20 @@ test('provisioning requires exact approved publication and never overwrites anot
   assert.equal(await readFile(join(state,'release-feed-url.txt'),'utf8'),'https://other.invalid/windows/');
  }finally{await rm(state,{recursive:true,force:true});}
 });
+
+test('Windows-only provisioning requires explicit scope and verified Windows publication',async()=>{
+ const state=await mkdtemp(join(tmpdir(),'ars-provision-windows-'));
+ const version='1.0.3',commit='b'.repeat(40),confirmation='PROVISION VERIFIED WINDOWS FEED';
+ const receipt={version,commit,signaturesVerified:true,archivesVerified:true,statusVerified:true};
+ try{
+  await copyFile(new URL('../release-trust/release-signing-public.pem',import.meta.url),join(state,'release-signing-public.pem'));
+  const args={state,version,commit,confirmation,windowsOnly:true};
+  await assert.rejects(()=>provisionWindowsUpdateFeed({...args,verifyPublication:async()=>({...receipt,platforms:['linux-mint']})}),/incomplete/);
+  await assert.rejects(()=>readFile(join(state,'release-feed-url.txt')),/ENOENT/);
+  const result=await provisionWindowsUpdateFeed({...args,verifyPublication:async(base,v,key,c,scope)=>{
+   assert.deepEqual(scope,{windowsOnly:true});
+   return {...receipt,platforms:['windows']};
+  }});
+  assert.equal(result.activationAllowed,false);
+ }finally{await rm(state,{recursive:true,force:true});}
+});

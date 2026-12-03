@@ -4,6 +4,7 @@
 Offline packaging only: does not publish, generate production keys, or activate POS.
 """
 import argparse
+from contextlib import nullcontext
 import hashlib
 import importlib.util
 import io
@@ -31,11 +32,11 @@ def included(name):
         return False
     return True
 
-def verify_feed(root,version,public_key,*,commit=None):
+def verify_feed(root,version,public_key,*,commit=None,windows_only=False):
     """Read-only verification of the exact signed public assets before publishing."""
     if root.is_symlink() or not root.is_dir():
         raise ValueError("Invalid feed directory.")
-    for platform,name in (("windows","release.zip"),("linux-mint","release.tar.gz")):
+    for platform,name in ((("windows","release.zip"),) if windows_only else (("windows","release.zip"),("linux-mint","release.tar.gz"))):
         folder=root/platform
         if folder.is_symlink() or not folder.is_dir() or {p.name for p in folder.iterdir()}!={name,"manifest.json","manifest.sig"}:
             raise ValueError("Unexpected feed inventory.")
@@ -136,7 +137,7 @@ def windows_native_payload(archive, expected_sha256, commit, version):
             result[name]=content
         return result
 
-def prepare(commit,version,private_key,public_key,output,windows_rclone_archive=None,windows_native_archive=None,windows_native_sha256=None):
+def prepare(commit,version,private_key,public_key,output,windows_rclone_archive=None,windows_native_archive=None,windows_native_sha256=None,windows_only=False):
     if not re.fullmatch(r"[a-f0-9]{40}",commit) or git("rev-parse","HEAD").decode().strip()!=commit:
         raise ValueError("Exact checked-out release commit required.")
     if not re.fullmatch(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})",version):
@@ -200,7 +201,7 @@ def prepare(commit,version,private_key,public_key,output,windows_rclone_archive=
         windows=temp/"release.zip"
         mint=temp/"release.tar.gz"
         total=0
-        with zipfile.ZipFile(windows,"w",compression=zipfile.ZIP_DEFLATED) as z, tarfile.open(mint,"w:gz") as t:
+        with zipfile.ZipFile(windows,"w",compression=zipfile.ZIP_DEFLATED) as z, (nullcontext(None) if windows_only else tarfile.open(mint,"w:gz")) as t:
             for name,mode,oid in sorted(entries):
                 data=git("cat-file","blob",oid)
                 total+=len(data)
@@ -214,7 +215,8 @@ def prepare(commit,version,private_key,public_key,output,windows_rclone_archive=
                 ti=tarfile.TarInfo(name)
                 ti.size=len(data)
                 ti.mode=mode
-                t.addfile(ti,io.BytesIO(data))
+                if t is not None:
+                    t.addfile(ti,io.BytesIO(data))
             # Windows-only signed runtime, never placed in the Mint update.
             for name,data in sorted(windows_runtime.items()):
                 total+=len(data)
@@ -225,11 +227,11 @@ def prepare(commit,version,private_key,public_key,output,windows_rclone_archive=
                 zi.external_attr=(0o100000|0o644)<<16
                 zi.compress_type=zipfile.ZIP_DEFLATED
                 z.writestr(zi,data)
-        for platform,archive in (("windows",windows),("linux-mint",mint)):
+        for platform,archive in ((("windows",windows),) if windows_only else (("windows",windows),("linux-mint",mint))):
             signer.sign_release(platform,version,archive,private_key,public_key,stage/platform,commit=commit)
-        verify_feed(stage,version,public_key,commit=commit)
+        verify_feed(stage,version,public_key,commit=commit,windows_only=windows_only)
         # Only signed public artifacts are exported; never copy signing keys.
-        (stage/"release-record.json").write_text(json.dumps({"commit":commit,"version":version,"published":False,"liveUpdatesApproved":False},sort_keys=True)+"\n")
+        (stage/"release-record.json").write_text(json.dumps({"commit":commit,"version":version,"published":False,"liveUpdatesApproved":False,**({"platforms":["windows"]} if windows_only else {})},sort_keys=True)+"\n")
         if os.path.lexists(output):
             raise FileExistsError(output)
         # Reserve a fresh output directory; never replace an existing feed.
@@ -250,4 +252,5 @@ if __name__=="__main__":
     parser.add_argument("--windows-rclone-archive",type=Path,help="Pinned upstream Windows AMD64 rclone ZIP; required for releases with bundled backup support.")
     parser.add_argument("--windows-native-archive",type=Path,help="Native components ZIP from the successful CI run for this exact commit.")
     parser.add_argument("--windows-native-sha256",help="Independently approved SHA-256 of that CI ZIP.")
+    parser.add_argument("--windows-only",action="store_true",help="Explicit Windows-only release; does not sign a Mint archive.")
     prepare(**vars(parser.parse_args()))

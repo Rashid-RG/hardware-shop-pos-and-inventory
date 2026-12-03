@@ -16,7 +16,7 @@ async function installedTrust(state){
  if(createHash('sha256').update(key.export({type:'spki',format:'der'})).digest('hex')!==fingerprint)throw Error('Installed signing key fingerprint differs; do not replace it.');
  return trust;
 }
-export async function provisionWindowsUpdateFeed({state,version,commit,confirmation,verifyPublication=verifyPublishedUpdateFeed}){
+export async function provisionWindowsUpdateFeed({state,version,commit,confirmation,windowsOnly=false,verifyPublication=verifyPublishedUpdateFeed}){
  if(confirmation!=='PROVISION VERIFIED WINDOWS FEED'||!/^\d+\.\d+\.\d+$/.test(version)||! /^[a-f0-9]{40}$/.test(commit))throw Error('Exact owner-approved published version and commit required.');
  const trust=await installedTrust(state),target=join(state,'release-feed-url.txt');
  async function existing(){
@@ -25,8 +25,8 @@ export async function provisionWindowsUpdateFeed({state,version,commit,confirmat
   return true;
  }
  await existing();
- const result=await verifyPublication(base,version,trust,commit);
- if(result?.version!==version||result.commit!==commit||result.signaturesVerified!==true||result.archivesVerified!==true||result.statusVerified!==true)throw Error('Approved publication verification incomplete.');
+ const result=await verifyPublication(base,version,trust,commit,{windowsOnly});
+ if((windowsOnly && (result?.platforms?.length!==1 || result.platforms[0]!=='windows'))||result?.version!==version||result.commit!==commit||result.signaturesVerified!==true||result.archivesVerified!==true||result.statusVerified!==true)throw Error('Approved publication verification incomplete.');
  await installedTrust(state);
  if(!await existing()){
   const file=await open(target,'wx',0o600);
@@ -37,7 +37,8 @@ export async function provisionWindowsUpdateFeed({state,version,commit,confirmat
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  try{
   const [version,commit,confirmation,...extra]=process.argv.slice(2);
-  if(process.platform!=='win32'||!process.env.LOCALAPPDATA||extra.length)throw Error('Run on the registered Windows installation.');
-  console.log(JSON.stringify(await provisionWindowsUpdateFeed({state:join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor'),version,commit,confirmation})));
+  const windowsOnly=extra.length===1 && extra[0]==='--windows-only';
+  if(process.platform!=='win32'||!process.env.LOCALAPPDATA||(extra.length&&!windowsOnly))throw Error('Run on the registered Windows installation.');
+  console.log(JSON.stringify(await provisionWindowsUpdateFeed({state:join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor'),version,commit,confirmation,windowsOnly})));
  }catch(error){console.error(error.message);process.exitCode=1;}
 }

@@ -4,14 +4,15 @@ import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {fetchSignedUpdate, fetchUpdateFeedStatus} from './download-signed-update.mjs';
 
-export async function verifyPublishedUpdateFeed(feed, version, publicKey, expectedCommit) {
+export async function verifyPublishedUpdateFeed(feed, version, publicKey, expectedCommit, {windowsOnly=false}={}) {
  const base = new URL(feed);
  if (base.protocol !== 'https:' || base.username || base.password ||
      base.search || base.hash || !base.pathname.endsWith('/')) {
   throw Error('Expected a public HTTPS feed directory ending in /.');
  }
+ if (windowsOnly && !/^[a-f0-9]{40}$/.test(expectedCommit ?? '')) throw Error('Windows-only verification requires an approved full commit.');
  const directory = await mkdtemp(join(tmpdir(), 'ars-published-feed-'));
- const platforms = ['windows', 'linux-mint'];
+ const platforms = windowsOnly ? ['windows'] : ['windows', 'linux-mint'];
  try {
   // Wait for both transfers to settle before removing the staging directory.
   const checks = await Promise.allSettled(platforms.map(platform => fetchSignedUpdate({
@@ -44,8 +45,9 @@ export async function verifyPublishedUpdateFeed(feed, version, publicKey, expect
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
  try {
   const [url, version, key, commit, ...extra] = process.argv.slice(2);
-  if (!key || extra.length) throw Error('Usage: node verify-published-update-feed.mjs HTTPS_FEED EXPECTED_VERSION PUBLIC_KEY [APPROVED_COMMIT]');
-  console.log(JSON.stringify(await verifyPublishedUpdateFeed(url, version, key, commit)));
+  const windowsOnly = extra.length===1 && extra[0]==='--windows-only';
+  if (!key || (extra.length && !windowsOnly)) throw Error('Usage: node verify-published-update-feed.mjs HTTPS_FEED EXPECTED_VERSION PUBLIC_KEY [APPROVED_COMMIT]');
+  console.log(JSON.stringify(await verifyPublishedUpdateFeed(url, version, key, commit, {windowsOnly})));
  } catch (error) {
   console.error(error.message);
   process.exitCode = 1;
