@@ -12,16 +12,25 @@ try {
     $listeners = @(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue)
     $root=Split-Path -Parent $PSScriptRoot
     $recordPath=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor\desktop-control\instance.json'
+    if ($WindowClose) {
+      $cursor=Split-Path -Parent $recordPath
+      while ($cursor) {
+        $dir=Get-Item -LiteralPath $cursor -Force -ErrorAction Stop
+        if (-not $dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'Invalid desktop shutdown control directory.'}
+        $cursor=Split-Path -Parent $cursor
+      }
+    }
     if (-not (Test-Path -LiteralPath $recordPath -PathType Leaf)) {
       if ($listeners.Count -gt 0) { throw 'Port 3000 is still listening. No managed desktop identity found; no process or database was stopped.' }
       if ($WindowClose -and -not (Test-Path -LiteralPath $recordPath) -and -not (Get-Process -Id $ExpectedPid -ErrorAction SilentlyContinue)) {return}
       throw 'No managed desktop identity found. Shutdown completion cannot be verified.'
     }
     $item=Get-Item -LiteralPath $recordPath -Force
-    if ($item.Length -gt 8192 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Invalid desktop control record.' }
-    $record=Get-Content -LiteralPath $recordPath -Raw | ConvertFrom-Json
-    if ($record.schema -ne 1 -or $record.project -ine $root -or $record.pipe -cnotmatch '^ars-pos-[a-f0-9]{32}$') { throw 'Desktop control identity mismatch.' }
+    if ($item.PSIsContainer -or $item.Length -lt 1 -or $item.Length -gt 8192 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Invalid desktop control record.' }
     $instanceDigest=(Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash
+    $record=Get-Content -LiteralPath $recordPath -Raw | ConvertFrom-Json
+    if ((Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash -cne $instanceDigest) {throw 'Desktop session evidence changed.'}
+    if ($record.schema -ne 1 -or $record.project -ine $root -or $record.pipe -cnotmatch '^ars-pos-[a-f0-9]{32}$') { throw 'Desktop control identity mismatch.' }
     if ($WindowClose -and ($record.pid -ne $ExpectedPid -or $record.startedUtc -cne $ExpectedStartedUtc)) {throw 'Desktop window belongs to a different session.'}
     $process=Get-Process -Id ([int]$record.pid) -ErrorAction Stop
     if ($process.StartTime.ToUniversalTime().Ticks.ToString() -cne $record.startedUtc -or $process.ProcessName -ine 'node' -or $listeners.Count -ne 1 -or $listeners[0].OwningProcess -ne $process.Id) { throw 'Desktop process identity mismatch; no shutdown requested.' }

@@ -53,7 +53,7 @@ try {
  $info.EnvironmentVariables['JWT_SECRET']=[guid]::NewGuid().ToString('N')+[guid]::NewGuid().ToString('N')
  $release=(Get-Content -LiteralPath (Join-Path $build 'package.json') -Raw | ConvertFrom-Json).version
  $verifier=Join-Path $PSScriptRoot 'verify-installed-release-readiness.mjs'
- function Start-NativeApplication {
+ function Start-NativeApplication([string]$Port='30123') {
   $child=[Diagnostics.Process]::Start($info)
   $out=$child.StandardOutput.ReadToEndAsync()
   $err=$child.StandardError.ReadToEndAsync()
@@ -62,7 +62,7 @@ try {
     if ($child.HasExited) { throw ('Native server exited: '+$err.GetAwaiter().GetResult()) }
     $ErrorActionPreference='Continue'
     $PSNativeCommandUseErrorActionPreference=$false
-    & $node $verifier $release $child.Id '30123' *> $null
+    & $node $verifier $release $child.Id $Port *> $null
     if ($LASTEXITCODE -eq 0 -and -not $child.HasExited) { return $child }
     Start-Sleep -Seconds 1
    }
@@ -176,6 +176,53 @@ VALUES('native-history-customer','shop-main','Synthetic historical customer',0,0
  Invoke-NativeChecked (Join-Path $PostgresBin 'psql.exe') @('-X','-h','127.0.0.1','-p','55433','-U','restore_admin','-d','ars_native_restored_ci','-v','ON_ERROR_STOP=1','-c','SELECT count(*) FROM products; SELECT count(*) FROM customers; SELECT count(*) FROM sales_transactions;')
  if ((Get-ArsPreparedFingerprint (Join-Path $build 'dist')).digest -cne (Get-ArsPreparedFingerprint (Join-Path $Project 'dist')).digest) { throw 'Native executable changed.' }
  Write-Host "Native Windows production build startup and frontend verified; initial tree fingerprint: $fingerprint"
+
+ # The native window's real authenticated shutdown helper must close the
+ # compiled server, keep PostgreSQL running, and archive only its exact
+ # instance record. Exercise a second startup on the same database.
+ Stop-NativeApplication $process
+ $process=$null
+ if (Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue) {throw 'Disposable desktop application port occupied.'}
+ $scriptsDir=Join-Path $build 'scripts'
+ New-Item -ItemType Directory -Path $scriptsDir -Force | Out-Null
+ $stopScript=Join-Path $scriptsDir 'stop-local.ps1'
+ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'stop-local.ps1') -Destination $stopScript
+ $control=Join-Path $privateLocal 'RS Nextward\ARS Distributor\desktop-control'
+ New-Item -ItemType Directory -Path $control -Force | Out-Null
+ $recordPath=Join-Path $control 'instance.json'
+ $info.Arguments='dist/server.cjs'
+ $info.EnvironmentVariables['PORT']='3000'
+ foreach ($key in @('ARS_NATIVE_CI','ARS_TEST_EMAIL','ARS_TEST_PASSWORD')) {$info.EnvironmentVariables.Remove($key)}
+ $previousLocal=$env:LOCALAPPDATA
+ try {
+  $env:LOCALAPPDATA=$privateLocal
+  for ($round=0;$round -lt 2;$round++) {
+   $pipeName='ars-pos-'+[guid]::NewGuid().ToString('N')
+   $secret=[guid]::NewGuid().ToString('N')+[guid]::NewGuid().ToString('N')
+   $info.EnvironmentVariables['ARS_DESKTOP_SHUTDOWN_PIPE']='\\.\pipe\'+$pipeName
+   $info.EnvironmentVariables['ARS_DESKTOP_SHUTDOWN_SECRET']=$secret
+   $process=Start-NativeApplication '3000'
+   $ticks=$process.StartTime.ToUniversalTime().Ticks.ToString()
+   $record=[ordered]@{schema=1;project=$build;pid=$process.Id;startedUtc=$ticks;pipe=$pipeName;protectedSecret=(ConvertFrom-SecureString (ConvertTo-SecureString $secret -AsPlainText -Force))}
+   $record | ConvertTo-Json | Set-Content -LiteralPath $recordPath -Encoding UTF8
+   $digest=(Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash
+   $blocked=$false
+   try {& $stopScript -WindowClose -ExpectedPid $process.Id -ExpectedStartedUtc '1'} catch {
+    if ($_.Exception.Message -notlike '*different session*') {throw}
+    $blocked=$true
+   }
+   if (-not $blocked -or $process.HasExited -or (Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash -cne $digest) {throw 'Mismatched desktop shutdown identity was not rejected.'}
+   & $stopScript -WindowClose -ExpectedPid $process.Id -ExpectedStartedUtc $ticks
+   if (-not $process.WaitForExit(10000) -or $process.ExitCode -ne 0 -or (Test-Path -LiteralPath $recordPath) -or (Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue)) {throw 'Native desktop graceful shutdown not verified.'}
+   $archives=@(Get-ChildItem -LiteralPath $control -Filter 'closed-instance-*.json' -File)
+   if ($archives.Count -ne ($round+1) -or -not @($archives | Where-Object {(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash -ceq $digest}).Count) {throw 'Verified desktop shutdown archive missing.'}
+   if ((Get-HistoricalRows 'ars_native_restored_ci') -cne $historical) {throw 'Historical business rows changed during desktop shutdown.'}
+   $process.Dispose()
+   $process=$null
+  }
+  Write-Host 'Native authenticated desktop shutdown and reopening passed twice; PostgreSQL and historical rows retained.'
+ } finally {$env:LOCALAPPDATA=$previousLocal}
+
 } finally {
  if ($process) {
   if (-not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
