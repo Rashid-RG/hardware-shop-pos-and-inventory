@@ -1,1 +1,1 @@
-{"channel": "production", "commit": "3a0f87e651e3b8837bbf0995b34e62e32906e423", "platforms": ["windows", "linux-mint"], "product": "ARS Distributors", "status": "published", "version": "1.0.1"}
+{"channel": "production", "commit": "530fee6c42c7a669b59b2c950bf2a1ee6f00e9ae", "platforms": ["windows"], "product": "ARS Distributors", "status": "published", "version": "1.0.3"}
