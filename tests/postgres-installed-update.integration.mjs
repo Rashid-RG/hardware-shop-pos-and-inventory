@@ -106,7 +106,8 @@ test('real PostgreSQL transition scope and durable rollback coordinator',{timeou
 // This additional test uses actual PostgreSQL advisory leases and the actual
 // journal/composition entry. The backup receipt and process operations are
 // fixtures: this is not a live installed Windows/Mint acceptance test.
-test('composed fresh transaction binds final backup after quiescence and rolls back under the same gate',{timeout:30000},async()=>{
+for(const scenario of ['rollback','success','interrupted']) {
+test('composed protected transaction: '+scenario+' with real PostgreSQL leases and durable journal',{timeout:30000},async()=>{
  assert.equal(connection,'postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci');
  const options={connectionString:connection,connectionTimeoutMillis:3000,query_timeout:3000,options:'-c default_transaction_read_only=on'};
  const coordinator=new pg.Client(options),rival=new pg.Client(options);
@@ -119,6 +120,24 @@ test('composed fresh transaction binds final backup after quiescence and rolls b
  const blocked=async()=>assert.equal(await locks(rival,2),false);
  try{
   await rival.connect();const expected=await identity(rival);
+  if(scenario==='interrupted'){
+   // Seed a real prior transaction that stopped after selecting the candidate.
+   // Release its gate as an interrupted coordinator would; retain the journal.
+   const prior=new pg.Client(options);
+   await withInstalledUpdateProtection(prior,expected,{
+    assertMaintenanceHold:async()=>true,
+    authenticateChild:async()=>{throw Error('No prior child launched');},
+    verifyChildStopped:async()=>true,
+    work:async scope=>{
+     await blocked();
+     const journal=await openInstalledUpdateJournal(root,scope.assertActive);
+     let j=await journal.initialize(binding,'PREPARE VERIFIED UPDATE JOURNAL');
+     await journal.appendJournal(j,{...j,phase:'switching'});j=await journal.readJournal();
+     selected=intent.candidate;
+     await journal.appendJournal(j,{...j,phase:'candidate-selected'});
+    }
+   });
+  }
   const platform={
    async withMutex(work){assert.equal(mutex,false);mutex=true;try{return await work();}finally{mutex=false;}},
    async assertMutex(){return mutex;},
@@ -139,34 +158,38 @@ test('composed fresh transaction binds final backup after quiescence and rolls b
     running=target;return {pid:process.pid,digest:target};
    },
    async verifyReadiness(receipt){
-    if(running===intent.candidate){
+    if(scenario==='rollback'&&running===intent.candidate){
      // Real loss of the candidate PostgreSQL writer session before commit.
      await child.end();child=null;running=null;
      throw Error('Candidate exited during protected readiness.');
     }
-    return receipt.digest===running&&running===intent.previous;
+    return receipt.digest===running&&running===(scenario==='success'?intent.candidate:intent.previous);
    },
    async stopFailedChild(auth,j){assert.equal(auth.digest,intent.candidate);assert.equal(j.phase,'candidate-selected');await blocked();return child===null&&running===null;},
    async verifyCommitReadiness(auth,receipt,terminal){
-    assert.equal(terminal.phase,'rolled-back');assert.equal(receipt.digest,intent.previous);
+    assert.equal(terminal.phase,scenario==='success'?'completed':'rolled-back');assert.equal(receipt.digest,scenario==='success'?intent.candidate:intent.previous);
     await blocked();return auth.pid===(await identity(child)).pid&&running===intent.previous;
    },
    async stopProtectedChild(receipt,terminal){
-    assert.equal(terminal.phase,'rolled-back');assert.equal(receipt.digest,running);
+    assert.equal(terminal.phase,scenario==='success'?'completed':'rolled-back');assert.equal(receipt.digest,running);
     await blocked();await child.end();child=null;running=null;return true;
    }
   };
-  const outcome=await runProtectedInstalledUpdate({client:coordinator,expected,archivePath:root,binding:intent,platform,confirmation:'INSTALL VERIFIED UPDATE',prepare:true});
-  assert.deepEqual(outcome,{status:'rolled-back',digest:intent.previous,activationAllowed:false});
-  assert.deepEqual(order,['quiesced','final-backup',intent.candidate,intent.previous]);
+  const interrupted=scenario==='interrupted';
+  const outcome=await runProtectedInstalledUpdate({client:coordinator,expected,archivePath:root,binding:interrupted?binding:intent,platform,confirmation:'INSTALL VERIFIED UPDATE',prepare:!interrupted,recover:interrupted});
+  const status=scenario==='success'?'completed':'rolled-back',target=scenario==='success'?intent.candidate:intent.previous;
+  assert.deepEqual(outcome,{status,digest:target,activationAllowed:false});
+  assert.deepEqual(order,interrupted?['quiesced',intent.previous]:scenario==='success'?['quiesced','final-backup',intent.candidate]:['quiesced','final-backup',intent.candidate,intent.previous]);
   const journal=await openInstalledUpdateJournal(root,async()=>true);
-  assert.equal((await journal.readJournal()).backup,backup);assert.equal((await journal.readJournal()).phase,'rolled-back');
+  assert.equal((await journal.readJournal()).backup,backup);assert.equal((await journal.readJournal()).phase,status);
   assert.equal(mutex,false);assert.equal(await locks(rival,2),true);
  }finally{
   if(child)await child.end().catch(()=>{});
   await rival.end();await rm(root,{recursive:true,force:true});
  }
 });
+
+}
 
 // An admitted transaction retains its fence even when the dedicated writer
 // disconnects. Replacement maintenance cannot pass until that transaction drains.

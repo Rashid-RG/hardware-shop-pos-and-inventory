@@ -7,6 +7,7 @@ import {EventEmitter} from 'node:events';
 import {openInstalledUpdateJournal} from '../scripts/installed-update-journal.mjs';
 import {prepareInstalledStartupHold} from '../scripts/installed-startup-evidence.mjs';
 import {retainColdRestartAuthorization,finalizeInstalledRestart,inspectOperationalRelease} from '../scripts/installed-operational-restart.mjs';
+import {readWindowsUpdateStatus} from '../scripts/windows-update-status.mjs';
 const intent={schema:1,id:'d'.repeat(32),previous:'a'.repeat(64),candidate:'b'.repeat(64)},backup='c'.repeat(64),expected={database:'hardware_pos_ars',databaseOid:'12345',systemIdentifier:'1234567890123456789'};
 class Client extends EventEmitter{
  async connect(){}
@@ -74,4 +75,28 @@ test('cold recovery and signed support markers block ordinary installed release 
  await assert.rejects(inspectOperationalRelease(f.loc,async()=>true,'a'.repeat(64)),/Unrelated recovery/);
  fs.writeFileSync(path.join(f.loc.runtime,'.ars-support-review.json'),'{}');
  await assert.rejects(inspectOperationalRelease(f.loc,async()=>true),/Unrelated recovery/);
+});
+
+test('maintenance update status follows the authorized selected version across updates and rejects interrupted selection',async t=>{
+ const f=await fixture(t);
+ const previous=path.join(f.state,'old'),candidate=path.join(f.state,'prepared-releases','2.0.0');
+ fs.writeFileSync(path.join(previous,'package.json'),JSON.stringify({version:'1.0.0'}));
+ fs.writeFileSync(path.join(candidate,'package.json'),JSON.stringify({version:'2.0.0'}));
+ const check=async(state,project,platform,version)=>{
+  assert.equal(state,f.state);assert.equal(project,previous);assert.equal(platform,'windows');assert.equal(version,'2.0.0');
+  return {state:'available',version:'2.0.1'};
+ };
+ const args={state:f.state,project:previous,loc:f.loc,check};
+ await assert.rejects(readWindowsUpdateStatus(args),/Interrupted update requires recovery review/);
+ await f.receipt();await f.finalize();
+ const offered=await readWindowsUpdateStatus(args);
+ assert.equal(offered.installedVersion,'2.0.0');assert.equal(offered.version,'2.0.1');assert.equal(offered.installationEnabled,false);
+ assert.equal((await readWindowsUpdateStatus({...args,check:async()=>({state:'available',version:'1.0.1'})})).state,'unavailable');
+ fs.writeFileSync(path.join(candidate,'package.json'),JSON.stringify({version:'2.0.2'}));
+ await assert.rejects(readWindowsUpdateStatus(args),/Invalid installed version/);
+ fs.writeFileSync(path.join(candidate,'package.json'),JSON.stringify({version:'2.0.0'}));
+ const pending=path.join(f.loc.control,'installed-update-pending.json');
+ const interrupted=await readWindowsUpdateStatus({...args,check:async()=>{fs.writeFileSync(pending,'{}');return {state:'available',version:'2.0.1'};}});
+ assert.equal(interrupted.state,'unavailable');assert.equal(interrupted.installationEnabled,false);
+ assert.ok(fs.existsSync(pending),'Read-only status must never clear an update hold');
 });

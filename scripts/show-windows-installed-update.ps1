@@ -34,7 +34,9 @@ try {
   [void][Windows.Forms.MessageBox]::Show($message,$title,'OK','Information')
   return
  }
- if ($status.state -ceq 'unconfigured' -or $status.state -ceq 'unavailable') {
+ # Only the verified current offer is installable through this menu.
+ # Retain old prepared folders for recovery; never offer them as updates.
+ if ($status.state -cne 'available' -or $status.version -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$' -or [version]$status.version -le [version]$status.installedVersion) {
   [void][Windows.Forms.MessageBox]::Show($message,$title,'OK','Information')
   return
  }
@@ -48,7 +50,7 @@ try {
   return
  }
  Assert-ArsPlainPath $preparedRoot
- $versions=@(Get-ChildItem -LiteralPath $preparedRoot -Directory -ErrorAction Stop|Where-Object {$_.Name -cmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)})
+ $versions=@(Get-ChildItem -LiteralPath $preparedRoot -Directory -ErrorAction Stop|Where-Object {$_.Name -ceq $status.version -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)})
  if (-not $versions.Count) {
   [void][Windows.Forms.MessageBox]::Show($message+[Environment]::NewLine+'No prepared update exists.',$title,'OK','Information')
   return
@@ -64,7 +66,7 @@ try {
  $form.Controls.AddRange(@($label,$combo,$button));$form.AcceptButton=$button
  if ($form.ShowDialog() -ne 'OK') {$form.Dispose();return}
  $version=[string]$combo.SelectedItem;$form.Dispose()
- if ($version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {throw 'Invalid selected version.'}
+ if ($version -cne $status.version -or [version]$version -le [version]$status.installedVersion) {throw 'Invalid selected version.'}
  # The install button is explicit consent. The coordinator independently
  # rechecks every prerequisite and native mutex before shutting down.
  $progress=New-Object Windows.Forms.Form;$progress.Text=$title;$progress.Size=New-Object Drawing.Size(560,210);$progress.StartPosition='CenterScreen';$progress.ControlBox=$false

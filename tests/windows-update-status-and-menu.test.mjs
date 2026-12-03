@@ -36,3 +36,11 @@ test('direct maintenance menu retains interruption review ahead of ordinary acti
  assert.match(ui,/if \(-not \$status.installationEnabled\)[\s\S]*?return/);
  assert.match(ui,/No live installation was requested/);
 });
+
+test('native update menu offers only the verified newer release, not retained rollback folders',async()=>{
+ const ui=await readFile(new URL('../scripts/show-windows-installed-update.ps1',import.meta.url),'utf8');
+ assert.match(ui,/\$status.state -cne 'available'/);
+ assert.match(ui,/\[version\]\$status.version -le \[version\]\$status.installedVersion/);
+ assert.match(ui,/\$_\.Name -ceq \$status.version/);
+ assert.match(ui,/\$version -cne \$status.version -or \[version\]\$version -le \[version\]\$status.installedVersion/);
+});
