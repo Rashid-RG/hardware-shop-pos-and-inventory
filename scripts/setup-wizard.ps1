@@ -1,0 +1,332 @@
+# Fresh Windows pilot preparation only. Never updates an existing installation.
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+$root = Split-Path -Parent $PSScriptRoot
+$title = 'RS Nextward | ARS Distributors Setup'
+$mutex = New-Object System.Threading.Mutex($false,'Local\ARSDistributorFreshSetup')
+$owned = $false
+function Confirm-Step([string]$message) {
+ return (Show-ArsSetupPage 'Protect existing business data' $message 'Confirm')
+}
+function Invoke-Checked([string]$program,[string[]]$arguments) {
+ & $program @arguments
+ if ($LASTEXITCODE -ne 0) { throw "$program failed (exit $LASTEXITCODE)." }
+}
+# Append-only, non-secret recovery evidence, outside the application tree.
+function Write-ArsSetupCheckpoint([string]$phase) {
+ $allowed=@('before-credentials','credentials-created','database-ready','shortcuts-created','registration-ready','completed')
+ if ($phase -cnotin $allowed) { throw 'Invalid setup checkpoint.' }
+ $base=Join-Path $env:LOCALAPPDATA 'RS Nextward'
+ if (-not (Test-Path -LiteralPath $base)) { [void][IO.Directory]::CreateDirectory($base) }
+ Assert-ArsPlainPath $base
+ $journal=Join-Path $base 'ARS-setup-checkpoints'
+ if (-not (Test-Path -LiteralPath $journal)) { [void][IO.Directory]::CreateDirectory($journal) }
+ Assert-ArsPlainPath $journal
+ if (-not $script:setupAttemptId) { $script:setupAttemptId=[guid]::NewGuid().ToString('N') }
+ $record=[ordered]@{schema=1;attempt=$script:setupAttemptId;phase=$phase;installation=$root;manifestSha256=(Get-FileHash -LiteralPath (Join-Path $root 'PILOT-FILES.json') -Algorithm SHA256).Hash;utc=[DateTime]::UtcNow.ToString('o')}
+ $file=Join-Path $journal ($script:setupAttemptId+'-'+$phase+'.json')
+ if (Test-Path -LiteralPath $file) {
+  Assert-ArsPlainPath $file
+  $existing=Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+  if ($existing.attempt -cne $record.attempt -or $existing.phase -cne $record.phase -or $existing.installation -ine $record.installation -or $existing.manifestSha256 -cne $record.manifestSha256) { throw 'Existing checkpoint differs.' }
+  $script:lastSetupCheckpoint=$phase
+  return
+ }
+ $bytes=[Text.Encoding]::UTF8.GetBytes(($record|ConvertTo-Json -Compress))
+ $stream=[IO.File]::Open($file,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+ try { $stream.Write($bytes,0,$bytes.Length);$stream.Flush($true) } finally { $stream.Dispose() }
+ $script:lastSetupCheckpoint=$phase
+}
+function Complete-ArsSetupShortcuts([string]$project,[string]$desktop,[string]$programs) {
+ $shell=New-Object -ComObject WScript.Shell
+ try {
+  foreach ($entry in (Get-ArsRegistrationPaths $desktop $programs)) {
+   $target=Join-Path $env:WINDIR 'System32\wscript.exe'
+   $launcher=Join-Path $project $entry.launcher
+   $icon=Join-Path $project 'public\ars-desktop.ico'
+   Assert-ArsPlainPath $launcher
+   Assert-ArsPlainPath $icon
+   $exists=Test-Path -LiteralPath $entry.path
+   if ($exists) { Assert-ArsShortcutFile $entry.path }
+   $link=$shell.CreateShortcut($entry.path)
+   try {
+    if ($exists) {
+     if ($link.TargetPath -ine $target -or $link.Arguments -cne ('"'+$launcher+'"') -or $link.WorkingDirectory -ine $project -or ($link.IconLocation -replace ',\s*0$',',0') -ine ($icon+',0')) { throw 'An existing shortcut differs from this installation. It has been retained.' }
+    } else {
+     $link.TargetPath=$target
+     $link.Arguments='"'+$launcher+'"'
+     $link.WorkingDirectory=$project
+     $link.Description='ARS Distributors | RS Nextward'
+     $link.IconLocation=$icon+',0'
+     if (Test-Path -LiteralPath $entry.path) { throw 'Shortcut appeared during setup. Existing shortcut retained.' }
+     $link.Save()
+    }
+   } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($link) }
+  }
+ } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
+ [void](Get-ArsDesktopRegistration $project $desktop $programs)
+}
+# Resume only a proven database-ready attempt from identical installation media.
+# Earlier uncertain database stages are deliberately excluded.
+function Find-ArsRegistrationRecovery([string]$media) {
+ $journal=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS-setup-checkpoints'
+ if (-not (Test-Path -LiteralPath $journal)) { return }
+ Assert-ArsPlainPath $journal
+ $pending=@(Get-ChildItem -LiteralPath $journal -Filter '*-database-ready.json' -File | Where-Object {
+  $_.Name -cmatch '^[a-f0-9]{32}-database-ready\.json$' -and
+  -not (Test-Path -LiteralPath (Join-Path $journal ($_.Name.Substring(0,32)+'-completed.json')))
+ })
+ if ($pending.Count -eq 0) { return }
+ if ($pending.Count -ne 1) { throw 'Multiple interrupted installations require support review.' }
+ $file=$pending[0].FullName
+ Assert-ArsPlainPath $file
+ if ($pending[0].Length -gt 16384) { throw 'Invalid recovery checkpoint.' }
+ $record=Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+ if ($record.schema -ne 1 -or $record.phase -cne 'database-ready' -or $record.attempt -cne $pending[0].Name.Substring(0,32)) { throw 'Invalid recovery checkpoint.' }
+ $project=[IO.Path]::GetFullPath($record.installation)
+ Assert-ArsPlainPath $project
+ $manifest=Join-Path $project 'PILOT-FILES.json'
+ Assert-ArsPlainPath $manifest
+ $mediaManifest=Join-Path $media 'PILOT-FILES.json'
+ $hash=(Get-FileHash -LiteralPath $mediaManifest).Hash
+ if ($hash -cne $record.manifestSha256 -or (Get-FileHash -LiteralPath $manifest).Hash -cne $hash) { throw 'Recovery requires the same verified installer version.' }
+ # Check all package paths against the trusted media manifest, never execute old scripts.
+ $records=(Get-Content -LiteralPath $mediaManifest -Raw | ConvertFrom-Json).PSObject.Properties
+ foreach ($entry in $records) {
+  if ($entry.Name -match '[\\:*?"<>|\x00-\x1f]' -or $entry.Name.StartsWith('/') -or $entry.Name -match '(^|/)\.{1,2}(/|$)') { throw 'Unsafe recovery package path.' }
+  $installed=Join-Path $project $entry.Name
+  Assert-ArsPlainPath $installed
+  if ((Get-FileHash -LiteralPath $installed).Hash -ine $entry.Value.sha256) { throw 'Installed package differs from recovery media.' }
+ }
+ foreach ($name in @('.env.local','dist/server.cjs','dist/index.html')) { Assert-ArsPlainPath (Join-Path $project $name) }
+ return $record
+}
+function Assert-ArsRecoveryDatabase {
+ $plan=Wait-ArsDockerReady
+ if ($plan.Docker -ne 'ready') { throw 'Local Docker engine unavailable for recovery.' }
+ $db=@((Get-ArsDockerInventory 'inspect --type container ars-windows-pilot-postgres') -join [Environment]::NewLine | ConvertFrom-Json)
+ if ($db.Count -ne 1 -or $db[0].Name -cne '/ars-windows-pilot-postgres' -or $db[0].Config.Labels.'com.docker.compose.project' -cne 'ars-windows-pilot' -or $db[0].Config.Labels.'com.docker.compose.service' -cne 'postgres' -or $db[0].State.Health.Status -cne 'healthy') { throw 'The existing database is not verified healthy. No recovery changes made.' }
+ $mount=@($db[0].Mounts | Where-Object {$_.Destination -ceq '/var/lib/postgresql/data'})
+ if ($mount.Count -ne 1 -or $mount[0].Type -cne 'volume' -or $mount[0].Name -cne 'ars-windows-pilot_pilot_pgdata') { throw 'Database storage identity differs.' }
+ $binding=@($db[0].NetworkSettings.Ports.'5432/tcp')
+ if ($binding.Count -ne 1 -or $binding[0].HostIp -cne '127.0.0.1' -or $binding[0].HostPort -cne '5433') { throw 'Database port binding differs.' }
+}
+function New-Secret {
+ $bytes = New-Object byte[] 48
+ $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+ try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+ return [BitConverter]::ToString($bytes).Replace('-','').ToLowerInvariant()
+}
+function Get-ArsReleaseTrustBytes {
+ $pem=Get-Content -LiteralPath (Join-Path $root 'release-trust\release-signing-public.pem') -Raw
+ if ($pem -notmatch '\A-----BEGIN PUBLIC KEY-----\r?\n([A-Za-z0-9+/=\r\n]+)-----END PUBLIC KEY-----\s*\z') { throw 'Invalid RS Nextward public key.' }
+ $der=[Convert]::FromBase64String($Matches[1])
+ $sha=[Security.Cryptography.SHA256]::Create()
+ try { $fingerprint=[BitConverter]::ToString($sha.ComputeHash($der)).Replace('-','').ToLowerInvariant() } finally { $sha.Dispose() }
+ if ($fingerprint -cne '5585a52128cf936b283116885a9c6f47555827ea1f092e9e82651ef77a0a9fb6') { throw 'RS Nextward public key fingerprint mismatch.' }
+ return [Text.Encoding]::ASCII.GetBytes($pem)
+}
+function Assert-FreshFiles {
+ foreach ($name in @('.env.local','uploads','backups')) {
+  if (Test-Path -LiteralPath (Join-Path $root $name)) { throw 'Existing runtime detected. Fresh setup is blocked.' }
+ }
+ $state = Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor'
+ if (Test-Path -LiteralPath $state) { throw 'Existing installation or recovery state detected. Contact support.' }
+ foreach ($folder in @([Environment]::GetFolderPath('DesktopDirectory'),[Environment]::GetFolderPath('Programs'))) {
+  if (Test-Path -LiteralPath (Join-Path $folder 'ARS Distributor.lnk')) { throw 'Existing shortcut detected. Fresh setup is blocked.' }
+ }
+}
+function Assert-Fresh {
+ Assert-FreshFiles
+ foreach ($tool in @('node','npm.cmd','docker')) {
+  if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "Missing prerequisite: $tool." }
+ }
+ Invoke-Checked 'node' @('-e',"const [a,b]=process.versions.node.split('.').map(Number);if(!((a===22&&b>=12)||a===24))process.exit(1)")
+ $plan=Wait-ArsDockerReady
+ if ($plan.Docker -ne 'ready') { throw 'Docker Desktop is not ready. Restart Docker Desktop safely and retry. Existing data is retained.' }
+ $volumes = @(Get-ArsDockerInventory 'volume ls --format "{{.Name}}"')
+ if ($volumes | Where-Object { $_ -match 'ars-mint|ars-windows-pilot' }) { throw 'Existing installed ARS database volume detected. No setup changes made.' }
+ $containers = @(Get-ArsDockerInventory 'ps -a --format "{{.Names}}"')
+ if ($containers -contains 'ars-windows-pilot-postgres') { throw 'Existing installed ARS container detected.' }
+ $legacyVolumes=@($volumes | Where-Object { $_ -match 'hardware_pos_pgdata' })
+ if ($legacyVolumes.Count -gt 0 -or $containers -contains 'hardware-pos-postgres') {
+  if ($legacyVolumes.Count -ne 1 -or $legacyVolumes[0] -cne 'hardware-shop-pos-and-inventory_hardware_pos_pgdata' -or $containers -cnotcontains 'hardware-pos-postgres') { throw 'Unrecognized legacy database layout. Contact support; all data retained.' }
+  # Retry only the read-only inspection, retaining the original identity checks.
+  $legacy=@((Get-ArsDockerInventory 'inspect --type container hardware-pos-postgres') -join [Environment]::NewLine | ConvertFrom-Json)
+  if ($legacy.Count -ne 1 -or $legacy[0].Name -cne '/hardware-pos-postgres') { throw 'Unexpected legacy container identity.' }
+  $state=$legacy[0].State
+  if ($state.Status -cne 'exited' -or $state.Running -ne $false -or $state.Restarting -ne $false -or $state.Paused -ne $false) { throw 'The old ARS development database must be stopped before continuing.' }
+  $mounts=@($legacy[0].Mounts | Where-Object { $_.Destination -ceq '/var/lib/postgresql/data' })
+  if ($mounts.Count -ne 1 -or $mounts[0].Type -cne 'volume' -or $mounts[0].Name -cne $legacyVolumes[0]) { throw 'Legacy database volume binding could not be verified.' }
+  if (-not $script:legacyAcceptanceConfirmed) {
+   if (-not (Confirm-Step 'A stopped legacy ARS development database was detected. Setup will retain it and create a separate empty acceptance database. Confirm that you have a verified backup and will keep the old container stopped during testing. No migration or deletion will occur.')) { throw 'Separate acceptance installation cancelled.' }
+   $script:legacyAcceptanceConfirmed=$true
+  }
+ }
+ if (Get-NetTCPConnection -LocalPort 3000,5433 -State Listen -ErrorAction SilentlyContinue) { throw 'Required local ports are already occupied.' }
+}
+try {
+ try { $owned=$mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $owned=$true }
+ if (-not $owned) { return }
+ Set-Location -LiteralPath $root
+ . (Join-Path $PSScriptRoot 'windows-setup-resume.ps1')
+ Consume-ArsSetupResume
+ . (Join-Path $PSScriptRoot 'windows-setup-ui.ps1')
+ . (Join-Path $PSScriptRoot 'windows-desktop-registration.ps1')
+ . (Join-Path $PSScriptRoot 'windows-setup-stage.ps1')
+ $offlineEdition=(Test-Path -LiteralPath (Join-Path $root 'installer-runtime/offline-npm')) -and (Test-Path -LiteralPath (Join-Path $root 'installer-runtime/offline-postgres'))
+ $welcomeMessage='Thank you for choosing RS Nextward.'+"\r\n\r\n"
+ if ($offlineEdition) {
+  $welcomeMessage+='Welcome to ARS Distributors offline setup. Application dependencies and PostgreSQL are included. Windows prerequisites may still require internet access, administrator permission or a restart.'
+ } else {
+  $welcomeMessage+='Welcome to ARS Distributors online setup. Setup checks Node.js and Docker Desktop and downloads missing requirements when needed. Keep your internet connection available.'
+ }
+ if (-not (Show-ArsSetupPage 'Welcome to Setup' $welcomeMessage 'Continue')) { return }
+ [void](Get-ArsReleaseTrustBytes)
+ $recovery=Find-ArsRegistrationRecovery $root
+ if (-not $recovery) { Assert-FreshFiles }
+ $terms=Get-Content -LiteralPath (Join-Path $root 'docs\pilot-installation-terms.txt') -Raw -Encoding UTF8
+ if (-not (Show-ArsSetupPage 'Installation agreement' ($terms -replace '\r?\n',"`r`n") 'Accept and continue' -Agreement)) { return }
+ . (Join-Path $PSScriptRoot 'windows-prerequisites.ps1')
+ if ($recovery) {
+  if (-not (Show-ArsSetupPage 'Resume installation' 'A verified database-ready checkpoint was found. Setup will check the existing database and finish registration without recreating it.' 'Resume')) { return }
+  $root=[IO.Path]::GetFullPath($recovery.installation)
+  $script:setupAttemptId=$recovery.attempt
+  $script:lastSetupCheckpoint='database-ready'
+  Set-Location -LiteralPath $root
+  Open-ArsProgress
+  Set-ArsProgress 3 'Checking the existing database...'
+  Assert-ArsRecoveryDatabase
+ } else {
+ Open-ArsProgress
+ Set-ArsProgress 0 'Checking and preparing system prerequisites...'
+ $prerequisitesReady=Install-ArsMissingPrerequisites
+ if (-not $prerequisitesReady) { return }
+ # Cloud backup is optional and must never prevent an offline installation.
+ if (-not (Get-Command rclone.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+  if (-not $offlineEdition -and (Get-Command winget.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+   if ([System.Windows.Forms.MessageBox]::Show('Install rclone for optional encrypted Google Drive backup? This downloads the official package through Windows Package Manager. Google authorization and encryption setup are separate. Local billing and backups do not require it.',$title,'YesNo','Question') -eq 'Yes') {
+    try {
+     Set-ArsProgress 0 'Installing optional Google Drive backup utility...'
+     $winget=(Get-Command winget.exe -CommandType Application -ErrorAction Stop).Source
+     & $winget install --id Rclone.Rclone --exact --source winget
+     if ($LASTEXITCODE -ne 0) {throw 'rclone installation did not complete.'}
+     [void][System.Windows.Forms.MessageBox]::Show('Google Drive utility installation completed. Reopen the desktop application after setup so its PATH is refreshed. Connect your Google account from the backup setup instructions.',$title,'OK','Information')
+    } catch { [void][System.Windows.Forms.MessageBox]::Show('Optional rclone installation could not be confirmed. Local installation can continue; cloud backup can be configured later.',$title,'OK','Warning') }
+   }
+  }
+ }
+ . (Join-Path $PSScriptRoot 'windows-desktop-window.ps1')
+ if (-not (Test-ArsDesktopRuntime $root)) {
+  if (-not (Show-ArsSetupPage 'Windows desktop runtime' 'ARS uses its own native window. Microsoft Edge WebView2 Runtime is required. Setup can install the Microsoft runtime using Windows Package Manager.' 'Install runtime')) { return }
+  $winget=Get-Command winget.exe -CommandType Application -ErrorAction Stop
+  & $winget.Source install --id Microsoft.EdgeWebView2Runtime --exact --source winget
+  if ($LASTEXITCODE -ne 0 -or -not (Test-ArsDesktopRuntime $root)) {throw 'Microsoft WebView2 Runtime installation was not confirmed. Reopen Setup after installing the runtime.'}
+ }
+ Assert-Fresh
+ . (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
+ # Validate shortcut destinations before creating any database.
+ Assert-ArsRegistrationVacant ([Environment]::GetFolderPath('DesktopDirectory')) ([Environment]::GetFolderPath('Programs'))
+ $destination=Select-ArsSetupDestination
+ if (-not $destination) { return }
+ $recoveryDestination=Get-ArsRecoveryDestination $destination
+ if ($recoveryDestination -ne $destination) {
+  if (-not (Show-ArsSetupPage 'Recover interrupted installation' ("An earlier setup folder already exists. Setup can continue in a new, separate folder without modifying the earlier files or database."+[Environment]::NewLine+[Environment]::NewLine+"New location: "+$recoveryDestination) 'Use new folder')) { return }
+  $destination=$recoveryDestination
+ }
+ if (-not (Show-ArsSetupPage 'Ready to install' ('Install permanently in: '+$destination+[Environment]::NewLine+'Setup copies verified files and prepares a fresh private database.') 'Install')) { return }
+ Open-ArsProgress
+ Set-ArsProgress 0 'Verifying database safety before copying files...'
+ Assert-Fresh
+ Set-ArsProgress 0 'Copying verified installation files...'
+ Copy-ArsPilotRelease $root $destination
+ $root=$destination
+ Set-Location -LiteralPath $root
+ Set-ArsProgress 0 'Verifying Docker connection after file copying...'
+ Assert-Fresh
+ Set-ArsProgress 0 'Installing locked application dependencies...'
+ Invoke-ArsSetupStage 'prepare-downloads'
+ Invoke-ArsSetupStage 'dependencies'
+ Set-ArsProgress 1 'Building the production application...'
+ Invoke-ArsSetupStage 'build'
+ Assert-Fresh
+ Invoke-ArsSetupStage 'prepare-postgres'
+ Set-ArsProgress 2 'Preparing private database credentials...'
+ Write-ArsSetupCheckpoint 'before-credentials'
+ # Create configuration exclusively. Never replace credentials or use legacy defaults.
+ $password=New-Secret
+ $jwt=New-Secret
+ $config=Join-Path $root '.env.local'
+ $identity=[Security.Principal.WindowsIdentity]::GetCurrent().User
+ $acl=New-Object Security.AccessControl.FileSecurity
+ $acl.SetAccessRuleProtection($true,$false)
+ $rule=New-Object Security.AccessControl.FileSystemAccessRule($identity,'FullControl','Allow')
+ $acl.AddAccessRule($rule)
+ # Apply the protected DACL at creation, not through a write-only handle
+ # (which lacks WRITE_DAC). Never write secrets into an inherited-access file.
+ $stream=[IO.FileStream]::new($config,[IO.FileMode]::CreateNew,[Security.AccessControl.FileSystemRights]::Write,[IO.FileShare]::None,4096,[IO.FileOptions]::None,$acl)
+ try {
+  $lines=@('ARS_WINDOWS_PILOT=1',"ARS_WINDOWS_DB_PASSWORD=$password","DATABASE_URL=postgresql://ars:$password@127.0.0.1:5433/hardware_pos_ars","JWT_SECRET=$jwt")
+  $data=[Text.Encoding]::UTF8.GetBytes(($lines -join [Environment]::NewLine)+[Environment]::NewLine)
+  $stream.Write($data,0,$data.Length)
+ } finally { $stream.Dispose() }
+ Write-ArsSetupCheckpoint 'credentials-created'
+ if ($offlineEdition) { Set-ArsProgress 3 'Starting the bundled PostgreSQL database...' } else { Set-ArsProgress 3 'Preparing and starting PostgreSQL...' }
+ # Separate Compose project and loopback-only port. No deletion on failure.
+ Invoke-ArsSetupStage 'database'
+ Write-ArsSetupCheckpoint 'database-ready'
+ }
+ Set-ArsProgress 4 'Creating desktop and Start menu shortcuts...'
+ # Create user shortcuts only if no existing shortcut would be overwritten.
+ $desktop=[Environment]::GetFolderPath('DesktopDirectory')
+ $programs=[Environment]::GetFolderPath('Programs')
+ if (-not $recovery) { Assert-ArsRegistrationVacant $desktop $programs }
+ do {
+  try { Complete-ArsSetupShortcuts $root $desktop $programs; $shortcutsReady=$true }
+  catch {
+   $shortcutsReady=$false
+   if (-not (Show-ArsSetupPage 'Complete desktop registration' 'The database is ready, but desktop shortcuts could not be completed. Close any programs locking the shortcut files and select Retry. Existing shortcuts and database credentials will be retained.' 'Retry')) { throw }
+  }
+ } until ($shortcutsReady)
+ Write-ArsSetupCheckpoint 'shortcuts-created'
+ # Record the application only, separately from mutable business storage.
+ . (Join-Path $PSScriptRoot 'windows-installation-identity.ps1')
+ $state=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor'
+ [void][IO.Directory]::CreateDirectory($state)
+ $trustBytes=[byte[]](Get-ArsReleaseTrustBytes)
+ Assert-ArsPlainPath $state
+ $trustPath=Join-Path $state 'release-signing-public.pem'
+ if (Test-Path -LiteralPath $trustPath) {
+  Assert-ArsPlainPath $trustPath
+  if (-not $recovery -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($trustPath)) -cne [Convert]::ToBase64String($trustBytes)) { throw 'Existing release trust differs.' }
+ } else {
+  $trustStream=[IO.File]::Open($trustPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+  try { $trustStream.Write($trustBytes,0,$trustBytes.Length);$trustStream.Flush($true) } finally { $trustStream.Dispose() }
+ }
+ . (Join-Path $PSScriptRoot 'windows-install-recovery-tools.ps1')
+ Install-ArsRecoveryTools $root $state
+ if ($recovery -and (Test-Path -LiteralPath (Join-Path $state 'desktop-registration.json'))) { [void](Review-ArsDesktopRegistration $root $state $desktop $programs) }
+ else { Write-ArsDesktopRegistration $root $state $desktop $programs }
+ if ($recovery -and (Test-Path -LiteralPath (Join-Path $state 'installation-identity.json'))) { [void](Review-ArsInstallationIdentity $root $state) }
+ else { Write-ArsInstallationIdentity $root $state }
+ Write-ArsSetupCheckpoint 'registration-ready'
+ Write-ArsSetupCheckpoint 'completed'
+ Set-ArsProgress 5 'Setup steps completed.'
+ if (Show-ArsSetupPage 'Installation completed' ('Thank you for choosing RS Nextward.'+"`r`n`r`n"+'Application files, database preparation and desktop shortcuts are ready.'+"`r`n`r`n"+'Installation location: '+$root+"`r`n`r`n"+'Launch ARS to verify application readiness and register the first administrator. The Maintenance Center is available from the Start menu. This remains an acceptance build.') 'Launch ARS') {
+  Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList ('"'+(Join-Path $root 'Launch-Hardware-POS.vbs')+'"')
+ }
+} catch {
+ $failureMessage=$_.Exception.Message
+ if ($script:lastSetupCheckpoint) {
+  $failureMessage+="`r`n`r`nRecovery reference: "+$script:setupAttemptId+" / "+$script:lastSetupCheckpoint+". Existing credentials and database must be retained."
+ }
+ if (Get-Command Close-ArsProgress -ErrorAction SilentlyContinue) { Close-ArsProgress }
+ if (Get-Command Show-ArsSetupPage -ErrorAction SilentlyContinue) {
+  [void](Show-ArsSetupPage 'Setup could not complete' ($failureMessage+"`r`n`r`nDo not delete existing databases or installation files. Contact RS Nextward support if the problem persists.") 'Close')
+ } else { [void][System.Windows.Forms.MessageBox]::Show($failureMessage,$title,'OK','Error') }
+ exit 1
+} finally {
+ if (Get-Command Close-ArsProgress -ErrorAction SilentlyContinue) { Close-ArsProgress }
+ if ($owned) { $mutex.ReleaseMutex() }
+ $mutex.Dispose()
+}

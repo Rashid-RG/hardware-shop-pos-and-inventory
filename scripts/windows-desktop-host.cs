@@ -1,0 +1,100 @@
+using System;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+[assembly: System.Reflection.AssemblyTitle("ARS Distributors")]
+[assembly: System.Reflection.AssemblyProduct("ARS Distributors POS")]
+[assembly: System.Reflection.AssemblyCompany("RS Nextward")]
+
+internal static class ArsDesktop {
+    internal const string AppId = "RSNextward.ARSDistributors.POS";
+    internal const string Origin = "http://localhost:3000";
+    [DllImport("shell32.dll", CharSet=CharSet.Unicode)]
+    private static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
+    [STAThread]
+    private static int Main(string[] args) {
+        if (args.Length == 1 && args[0] == "--check-runtime") {
+            try { return String.IsNullOrWhiteSpace(CoreWebView2Environment.GetAvailableBrowserVersionString()) ? 1 : 0; }
+            catch { return 1; }
+        }
+        if (args.Length != 0) return 2;
+        try {
+            Marshal.ThrowExceptionForHR(SetCurrentProcessExplicitAppUserModelID(AppId));
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            string profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RS Nextward", "ARS Distributor", "webview2-profile");
+            Directory.CreateDirectory(profile);
+            for (DirectoryInfo d = new DirectoryInfo(profile); d != null; d = d.Parent)
+                if ((d.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("Unexpected linked ARS desktop profile.");
+            Application.Run(new ArsWindow(profile));
+            return 0;
+        } catch (Exception ex) {
+            MessageBox.Show(ex.Message, "ARS Distributors | RS Nextward", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return 1;
+        }
+    }
+}
+internal sealed class ArsWindow : Form {
+    private readonly WebView2 view = new WebView2();
+    private readonly string profile;
+    private readonly bool popup;
+    private readonly CoreWebView2Environment sharedEnvironment;
+    internal ArsWindow(string profilePath, CoreWebView2Environment environment = null, bool isPopup = false) {
+        profile = profilePath; sharedEnvironment = environment; popup = isPopup;
+        Text = popup ? "ARS Distributors | Document preview" : "ARS Distributors";
+        Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        ShowIcon = true;
+        ShowInTaskbar = !popup;
+        StartPosition = FormStartPosition.CenterScreen;
+        Width = 1280; Height = 850; MinimumSize = new Size(640, 480);
+        if (!popup) WindowState = FormWindowState.Maximized;
+        view.Dock = DockStyle.Fill;
+        Controls.Add(view);
+        if (!popup) Shown += async delegate {
+            try {
+                await InitializeView();
+                view.CoreWebView2.Navigate(ArsDesktop.Origin);
+            } catch (Exception ex) {
+                MessageBox.Show(this, "The ARS desktop window could not start. Verify Microsoft Edge WebView2 Runtime is installed.\n\n" + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Close();
+            }
+        };
+    }
+    private static bool Allowed(string value, bool allowBlank) {
+        if (allowBlank && (value == "about:blank" || value.StartsWith("blob:" + ArsDesktop.Origin + "/", StringComparison.Ordinal))) return true;
+        Uri uri;
+        return Uri.TryCreate(value, UriKind.Absolute, out uri) && uri.Scheme == "http" && uri.Host == "localhost" && uri.Port == 3000 && String.IsNullOrEmpty(uri.UserInfo);
+    }
+    internal async Task InitializeView() {
+        CoreWebView2Environment env = sharedEnvironment ?? await CoreWebView2Environment.CreateAsync(null, profile);
+        await view.EnsureCoreWebView2Async(env);
+        CoreWebView2 core = view.CoreWebView2;
+        core.Settings.AreDevToolsEnabled = false;
+        core.Settings.AreHostObjectsAllowed = false;
+        core.Settings.IsWebMessageEnabled = false;
+        core.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs e) {
+            if (!Allowed(e.Uri, true)) e.Cancel = true;
+        };
+        core.NewWindowRequested += async delegate(object sender, CoreWebView2NewWindowRequestedEventArgs e) {
+            e.Handled = true;
+            if (!Allowed(e.Uri, true)) return;
+            CoreWebView2Deferral deferral = e.GetDeferral();
+            ArsWindow child = null;
+            try {
+                child = new ArsWindow(profile, env, true);
+                child.Show(this);
+                await child.InitializeView();
+                e.NewWindow = child.view.CoreWebView2;
+            } catch {
+                if (child != null) child.Dispose();
+                MessageBox.Show(this, "Unable to open document preview.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            } finally { deferral.Complete(); }
+        };
+        core.WindowCloseRequested += delegate { if (popup) Close(); };
+    }
+}
