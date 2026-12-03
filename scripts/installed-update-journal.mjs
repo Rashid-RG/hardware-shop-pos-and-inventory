@@ -86,6 +86,7 @@ export async function openInstalledUpdateJournal(path,assertProtected){
    if(confirmation!=='PREPARE VERIFIED UPDATE JOURNAL'||!valid(binding))throw Error('Explicit journal preparation required.');
    await check();
    if((await inventory(root)).length)throw Error('Update journal already exists.');
+   await check();
    await write(root,{schema:1,...Object.fromEntries(names.map(k=>[k,binding[k]])),phase:'prepared',sequence:1,previousRevision:'',createdAt:new Date().toISOString(),activationAllowed:false});
    return read();
   },
@@ -95,6 +96,7 @@ export async function openInstalledUpdateJournal(path,assertProtected){
    await check();
    const again=await inspect(root);
    if(again.revision!==current.revision||again.sequence!==current.sequence)throw Error('Update journal changed before advancement.');
+   await check();
    await write(root,{schema:1,...Object.fromEntries(names.map(k=>[k,current[k]])),phase:next.phase,sequence:current.sequence+1,previousRevision:current.revision,createdAt:new Date().toISOString(),activationAllowed:false});
    const after=await read();
    if(after.sequence!==current.sequence+1||after.phase!==next.phase||!same(after,current))throw Error('Update journal advancement not verified.');

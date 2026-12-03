@@ -75,3 +75,21 @@ test('shared coordinator recovers persisted interrupted update using fresh journ
  assert.deepEqual(events,['stop',binding.previous]);
  assert.equal((await j.readJournal()).phase,'rolled-back');
 });
+
+test('journal preparation rechecks protection after inventory before creating evidence',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'ars-update-journal-'));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ let checks=0;
+ const journal=await openInstalledUpdateJournal(root,async()=>++checks<2);
+ await assert.rejects(journal.initialize(binding,'PREPARE VERIFIED UPDATE JOURNAL'),/protection unavailable/);
+ await assert.rejects(readFile(join(root,'update-stage-0001.json')), {code:'ENOENT'});
+});
+test('journal advancement rechecks protection after final chain inspection before creating evidence',async t=>{
+ const f=await fixture(t);
+ const initial=await f.journal.readJournal();
+ let checks=0;
+ const journal=await openInstalledUpdateJournal(f.root,async()=>++checks<4);
+ await assert.rejects(journal.appendJournal(initial,{...initial,phase:'switching'}),/protection unavailable/);
+ await assert.rejects(readFile(join(f.root,'update-stage-0002.json')), {code:'ENOENT'});
+ assert.deepEqual(await f.journal.readJournal(),initial);
+});
