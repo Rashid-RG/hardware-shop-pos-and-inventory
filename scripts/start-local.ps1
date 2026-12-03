@@ -2,6 +2,10 @@ param([switch]$DesktopLaunch,[string]$RecoveryAuthorizationDigest,[string]$Inter
 $ErrorActionPreference = 'Stop'
 $launchMutex = $null
 $ownsLaunch = $false
+$startupClock=[Diagnostics.Stopwatch]::StartNew()
+function Publish-ArsStartupStage([string]$stage) {
+  if ($DesktopLaunch) {Write-Host ('ARS_STARTUP_STAGE '+$stage+' '+[long]$startupClock.ElapsedMilliseconds)}
+}
 try {
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -13,6 +17,7 @@ if ($DesktopLaunch) {
   if (-not $ownsLaunch) { return }
 }
 
+Publish-ArsStartupStage 'installation'
 # Block both desktop and development launcher paths during retained maintenance.
 $maintenancePath=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor\desktop-control\maintenance.json'
 $controlPath=Split-Path -Parent $maintenancePath
@@ -188,7 +193,7 @@ function Test-PostgresAuth([string]$connectionString) {
   }
 
   try {
-    node -e "const { Client } = require('pg'); (async () => { const client = new Client({ connectionString: process.env.DATABASE_URL }); await client.connect(); await client.end(); })().catch(() => { process.exit(1); });" *> $null
+    node -e "const { Client } = require('pg'); (async () => { const client = new Client({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 2000, query_timeout: 2000 }); await client.connect(); await client.query('SELECT 1'); await client.end(); })().catch(() => { process.exit(1); });" *> $null
     return ($LASTEXITCODE -eq 0)
   } catch {
     return $false
@@ -216,6 +221,16 @@ if ($windowsPilot) {
   if ($passwordLines.Count -ne 1 -or $passwordLines[0] -cnotmatch '^ARS_WINDOWS_DB_PASSWORD=[0-9a-f]{96}$') { throw 'Invalid pilot database credential.' }
   $password=$passwordLines[0].Substring('ARS_WINDOWS_DB_PASSWORD='.Length)
   if ((Get-DatabaseUrlFromEnvFile) -cne "postgresql://ars:$password@127.0.0.1:5433/hardware_pos_ars") { throw 'Pilot database configuration mismatch.' }
+  Publish-ArsStartupStage 'docker'
+  # Do not inspect or start a container until the Docker engine is responsive.
+  if (-not (Test-DockerDaemon)) {
+    $null=Start-DockerDesktopIfAvailable
+    $engineDeadline=[Diagnostics.Stopwatch]::StartNew()
+    while (-not (Test-DockerDaemon)) {
+      if ($engineDeadline.Elapsed.TotalSeconds -ge 180) {throw 'Docker Desktop is not ready. Open Docker Desktop, wait for Engine running, then retry ARS. No database was created or replaced.'}
+      Start-Sleep -Milliseconds 750
+    }
+  }
   # Bind startup to the expected existing Compose container and named data volume.
   $raw=@(docker inspect ars-windows-pilot-postgres 2>$null)
   if ($LASTEXITCODE -ne 0 -or -not $raw) { throw 'Pilot database container missing. Use recovery support; setup must not recreate it.' }
@@ -239,7 +254,21 @@ $dockerAvailable = $false
 
 $dbUrl = Get-DatabaseUrlFromEnvFile
 $dbReady = $false
-if ($dbUrl) {
+Publish-ArsStartupStage 'database'
+if ($windowsPilot) {
+  # The exact registered local endpoint needs authentication, not an extra
+  # Test-NetConnection process. A successful connection is followed by the
+  # independent physical binding check below.
+  if (-not $db.State.Running) {
+    if (-not (Try-StartDockerCompose)) {throw 'The registered ARS database could not start. Open Docker Desktop and review the existing container.'}
+  }
+  $databaseDeadline=[Diagnostics.Stopwatch]::StartNew()
+  while (-not (Test-PostgresAuth $dbUrl)) {
+    if ($databaseDeadline.Elapsed.TotalSeconds -ge 90) {throw 'PostgreSQL is not ready or the registered credentials were rejected. No replacement database was created.'}
+    Start-Sleep -Milliseconds 500
+  }
+  $dbReady=$true
+} elseif ($dbUrl) {
   try {
     $uri = [System.Uri]$dbUrl
     $dbHost = if ($uri.Host) { $uri.Host } else { '127.0.0.1' }
@@ -377,6 +406,7 @@ if ($portProcess) {
       if ($existingReadiness -eq 0) {
         Assert-ArsExistingDesktopIdentity $existing $existingDigest $owner
         # Desktop host errors are intentionally not caught as port conflicts.
+        Publish-ArsStartupStage 'window'
         Open-ArsDesktopWindow $owner.Id $existing.startedUtc
         return
       }
@@ -392,9 +422,10 @@ if ($portProcess) {
 
 # A successful Docker startup does not prove credentials match the configured DB.
 $dbUrl = Get-DatabaseUrlFromEnvFile
-if (-not (Test-PostgresAuth $dbUrl)) {
+if (-not ($windowsPilot -and $dbReady -and $managedSelection) -and -not (Test-PostgresAuth $dbUrl)) {
   throw 'PostgreSQL authentication failed. Confirm DATABASE_URL credentials and Windows port (Docker Compose default: 5433).'
 }
+Publish-ArsStartupStage 'verify'
 if ($managedSelection) {
   # Recheck the registered physical database before launching the server.
   & (Join-Path $scriptDir 'windows-database-binding.ps1') | Out-Null
@@ -423,9 +454,11 @@ if ($DesktopLaunch) {
       throw 'Previous desktop control record exists. Verify previous shutdown with RS Nextward support before restarting.'
     }
     . (Join-Path $scriptDir 'windows-desktop-restart-review.ps1')
+    Publish-ArsStartupStage 'recovery'
     Complete-ArsVerifiedDesktopRestart (Get-Location).Path $statePath $version
     if (Test-Path -LiteralPath $recordPath) {throw 'Previous desktop control record remains; startup blocked.'}
   }
+  Publish-ArsStartupStage 'server'
   $pipeName='ars-pos-'+[guid]::NewGuid().ToString('N')
   $bytes=New-Object byte[] 32
   $rng=[Security.Cryptography.RandomNumberGenerator]::Create()
@@ -477,6 +510,7 @@ if ($DesktopLaunch) {
       if ($process.HasExited -or $listeners.Count -ne 1 -or $listeners[0].OwningProcess -ne $process.Id -or $currentRecord.PSIsContainer -or ($currentRecord.Attributes -band [IO.FileAttributes]::ReparsePoint) -or (Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash -cne $recordDigest -or $process.StartTime.ToUniversalTime().Ticks.ToString() -cne $record.startedUtc) {
         throw 'Managed POS identity changed during startup. No process was stopped.'
       }
+      Publish-ArsStartupStage 'window'
       if (-not $RecoveryAuthorizationDigest) {Open-ArsDesktopWindow $process.Id $record.startedUtc}
       return
     }

@@ -25,6 +25,24 @@ internal static class ArsDesktop {
             try { return String.IsNullOrWhiteSpace(CoreWebView2Environment.GetAvailableBrowserVersionString()) ? 1 : 0; }
             catch { return 1; }
         }
+        if (args.Length == 1 && args[0] == "--launch") {
+            try {
+                Marshal.ThrowExceptionForHR(SetCurrentProcessExplicitAppUserModelID(AppId));
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                string project=Directory.GetParent(Directory.GetParent(AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).FullName).FullName;
+                using(var mutex=new Mutex(false,@"Local\ARSDistributorPOSStartupWindow")) {
+                    bool owns;
+                    try{owns=mutex.WaitOne(0);}catch(AbandonedMutexException){owns=true;}
+                    if(!owns)return 0;
+                    try{Application.Run(new ArsStartupWindow(project));}finally{mutex.ReleaseMutex();}
+                }
+                return 0;
+            } catch(Exception ex) {
+                MessageBox.Show(ex.Message,"ARS Distributors",MessageBoxButtons.OK,MessageBoxIcon.Error);
+                return 1;
+            }
+        }
         int serverPid; long startedTicks;
         if (args.Length != 2 || !Int32.TryParse(args[0], NumberStyles.None, CultureInfo.InvariantCulture, out serverPid) || serverPid < 1 || !Int64.TryParse(args[1], NumberStyles.None, CultureInfo.InvariantCulture, out startedTicks) || startedTicks < 1) return 2;
         try {
