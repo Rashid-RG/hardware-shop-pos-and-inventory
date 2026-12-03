@@ -95,8 +95,8 @@ export function createDesktopSessionCheckpoint({file,identity,mayIdle}){
   },
   startupFinished(){settle(true);},
   invalidate(){fail();},
-  finishShutdown(){
-   if(active!==0||fault)return false;
+  finishShutdown(verifiedHealthy){
+   if(verifiedHealthy!==true||active!==0||fault)return false;
    publish('drained');return true;
   }
  });

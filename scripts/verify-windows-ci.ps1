@@ -45,6 +45,7 @@ Write-Host 'Windows PowerShell credential creation and exclusive ACL verified.'
  Invoke-Checked (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe') @('-NoProfile','-ExecutionPolicy','Bypass','-File',$fixtureScript)
 } finally { Remove-Item -LiteralPath $credentialFixture -Recurse -Force }
 
+& (Join-Path $PSScriptRoot 'test-windows-desktop-restart-review.ps1')
 & (Join-Path $PSScriptRoot 'test-windows-installed-lifecycle.ps1')
 & (Join-Path $PSScriptRoot 'test-windows-prepared-fingerprint.ps1')
 & (Join-Path $PSScriptRoot 'test-windows-install-recovery-tools.ps1')

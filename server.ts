@@ -8743,7 +8743,7 @@ async function startServer() {
   // checkpoint path. Signed update and incident recovery have separate guards.
   if(process.platform==='win32'&&IS_PRODUCTION&&runtimePaths.external&&PORT===3000&&process.env.ARS_LISTEN_HOST==='127.0.0.1'&&!nativeCoordinator&&!recoveryColdStart){
     const loc=installedStartupLocations();
-    if(!fs.existsSync(path.join(loc.control,'installed-selected-release.json'))&&!fs.existsSync(path.join(loc.control,'repair-operational-authorization.json'))){
+    if(!['installed-selected-release.json','installed-operational-release.json','repair-operational-authorization.json'].some(name=>fs.existsSync(path.join(loc.control,name)))){
       const pipe=(process.env.ARS_DESKTOP_SHUTDOWN_PIPE||'').split('\\').pop()||'';
       if(!/^ars-pos-[a-f0-9]{32}$/.test(pipe)||!/^[a-f0-9]{64}$/.test(process.env.ARS_DESKTOP_SHUTDOWN_SECRET||'')||!singleWriterLease)throw Error('Managed desktop session required.');
       const binding=captureDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
@@ -8950,7 +8950,7 @@ async function startServer() {
         await pool.end();
         if (interruptedWriteRequiresReview) throw new Error('Writer loss during pool drain requires reconciliation.');
         await releaseSingleWriterLease();
-        desktopCheckpoint?.finishShutdown();
+        desktopCheckpoint?.finishShutdown(databaseWriteHealthy&&!interruptedWriteRequiresReview);
         console.log('Application listener and PostgreSQL pool closed.');
         process.exit(0);
       } catch (error) {

@@ -5,7 +5,7 @@ import {transformSync} from 'esbuild';
 import {EventEmitter} from 'node:events';
 const source=readFileSync(new URL('../backend/transactionFence.ts',import.meta.url),'utf8');
 const {installTransactionFence}=await import('data:text/javascript;base64,'+Buffer.from(transformSync(source,{loader:'ts',format:'esm'}).code).toString('base64'));
-function fixture(){
+function fixture(beginActivity){
  const pool=new EventEmitter(), calls=[], released=[];
  const flags={admission:false,check:false,commit:false,rollback:false,wrongCommand:false,fenceLost:false};
  const client={query:async sql=>{
@@ -14,7 +14,7 @@ function fixture(){
    return {command:sql==='COMMIT'&&flags.wrongCommand?'ROLLBACK':sql};
  },release:err=>released.push(err)};
  pool.connect=callback=>{if(callback){callback(undefined,client);return;}return Promise.resolve(client);};
- installTransactionFence(pool,async()=>{calls.push('check');if(flags.check)throw Error('lost');},async()=>{calls.push('fence');if(flags.admission)throw Error('lost');},async()=>{if(flags.fenceLost)throw Error('Transaction fence ownership not verified');});
+ installTransactionFence(pool,async()=>{calls.push('check');if(flags.check)throw Error('lost');},async()=>{calls.push('fence');if(flags.admission)throw Error('lost');},async()=>{if(flags.fenceLost)throw Error('Transaction fence ownership not verified');},beginActivity);
  pool.emit('connect',client);pool.emit('acquire',client);
  return {client,flags,calls,released,pool};
 }
@@ -104,4 +104,18 @@ test('missing transaction-local fence blocks COMMIT before writer verification',
  const {client,pool,flags,calls,released}=fixture();await pool.connect();await client.query('BEGIN');flags.fenceLost=true;
  await assert.rejects(client.query('COMMIT'),/fence ownership not verified/);
  assert.deepEqual(calls,['BEGIN','fence']);await client.query('ROLLBACK');client.release();assert.deepEqual(released,[undefined]);
+});
+
+test('durable desktop activity covers checkout until verified pool release',async()=>{
+ const observed=[];const {pool,client}=fixture(()=>{observed.push('busy');return settled=>observed.push(settled);});
+ await pool.connect();assert.deepEqual(observed,['busy']);
+ await client.query('BEGIN');await client.query('COMMIT');client.release();
+ assert.deepEqual(observed,['busy',true]);
+});
+test('uncertain transaction release remains unsettled; failed admission never permits SQL',async()=>{
+ const observed=[];const {pool,client}=fixture(()=>{observed.push('busy');return settled=>observed.push(settled);});
+ await pool.connect();await client.query('BEGIN');client.release();assert.deepEqual(observed,['busy',false]);
+ const failed=fixture(()=>{throw Error('Cannot persist busy checkpoint');});
+ await assert.rejects(failed.pool.connect(),/Cannot persist busy checkpoint/);
+ assert.deepEqual(failed.released,[true]);assert.deepEqual(failed.calls,[]);
 });

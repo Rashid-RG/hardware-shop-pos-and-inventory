@@ -45,13 +45,13 @@ test('overlapping admitted activity retains busy evidence until every operation 
  one();one();
  assert.throws(f.inspect,/not proven settled/);
  two();assert.equal(f.inspect().phase,'idle');
- assert.equal(c.finishShutdown(),true);assert.equal(f.inspect().phase,'drained');
+ assert.equal(c.finishShutdown(true),true);assert.equal(f.inspect().phase,'drained');
 });
 test('uncertain response or transaction cannot be converted to clean by later work',t=>{
  const f=fixture(t),c=f.create();c.startupFinished();
  c.enter()(false);c.enter()();
  assert.throws(f.inspect,/not proven settled/);
- assert.equal(c.finishShutdown(),false);
+ assert.equal(c.finishShutdown(true),false);
 });
 test('unhealthy writer or invalidation keeps restart blocked',t=>{
  const f=fixture(t),c=f.create();c.startupFinished();
@@ -80,4 +80,10 @@ test('registered database identity must match actual PostgreSQL identity',async 
  const f=fixture(t);
  await verifyDesktopSessionDatabase({query:async()=>({rows:[f.binding.database]})},f.binding);
  await assert.rejects(verifyDesktopSessionDatabase({query:async()=>({rows:[{...f.binding.database,databaseOid:'16385'}]})},f.binding),/identity differs/);
+});
+
+test('unhealthy drain cannot publish a clean restart checkpoint',t=>{
+ const f=fixture(t),c=f.create();c.startupFinished();
+ const finish=c.enter();f.unhealthy();finish();
+ assert.equal(c.finishShutdown(false),false);assert.throws(f.inspect,/not proven settled/);
 });
