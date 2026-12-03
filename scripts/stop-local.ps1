@@ -33,6 +33,10 @@ try {
     if ($record.schema -ne 1 -or $record.project -ine $root -or $record.pipe -cnotmatch '^ars-pos-[a-f0-9]{32}$') { throw 'Desktop control identity mismatch.' }
     if ($WindowClose -and ($record.pid -ne $ExpectedPid -or $record.startedUtc -cne $ExpectedStartedUtc)) {throw 'Desktop window belongs to a different session.'}
     $process=Get-Process -Id ([int]$record.pid) -ErrorAction Stop
+    # Retain the actual Windows process handle while the verified process is
+    # still alive. Get-Process alone may not cache one, so ExitCode can be
+    # unavailable after the PID disappears even when shutdown succeeded.
+    if ($process.Handle -eq [IntPtr]::Zero -or $process.HasExited) {throw 'Cannot retain the live managed POS process handle.'}
     if ($process.StartTime.ToUniversalTime().Ticks.ToString() -cne $record.startedUtc -or $process.ProcessName -ine 'node' -or $listeners.Count -ne 1 -or $listeners[0].OwningProcess -ne $process.Id) { throw 'Desktop process identity mismatch; no shutdown requested.' }
     if ($IncidentReview) {
       . (Join-Path $PSScriptRoot 'windows-fresh-permanent-runtime.ps1')
@@ -110,7 +114,10 @@ try {
       # Preserve instance record as well as incident evidence for the recovery coordinator.
       return [pscustomobject]@{state='incident-session-drained';startupAllowed=$false;recoveryAllowed=$false}
     }
-    if ($process.ExitCode -ne 0) { throw 'Application did not exit successfully; maintenance remains unverified.' }
+    if ($process.ExitCode -ne 0) {
+      $observedExit=if ($null -eq $process.ExitCode) {'unavailable'} else {[string]$process.ExitCode}
+      throw "Application did not exit successfully (exit code: $observedExit); maintenance remains unverified."
+    }
     if (Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue) { throw 'Another application listener exists. Maintenance remains unverified.' }
     if ($Maintenance) {
       # Publish completion separately. A failed or interrupted write leaves the original block in place.

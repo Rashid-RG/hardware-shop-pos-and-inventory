@@ -18,3 +18,10 @@ test('native desktop close uses the bound server identity and authenticated shut
  assert.match(start,/Previous desktop control record exists/);
  assert.doesNotMatch(host,/\.Kill\(/);
 });
+
+test('shutdown retains a live Windows process handle before requesting exit',()=>{
+ const stop=read('stop-local.ps1');
+ assert.match(stop,/\$process\.Handle -eq \[IntPtr\]::Zero -or \$process\.HasExited/);
+ assert.ok(stop.indexOf('$process.Handle')<stop.indexOf('$pipe.Connect(3000)'));
+ assert.ok(stop.indexOf('$process.WaitForExit(120000)')<stop.indexOf('if ($process.ExitCode -ne 0)'));
+});

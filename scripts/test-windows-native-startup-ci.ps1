@@ -212,7 +212,14 @@ VALUES('native-history-customer','shop-main','Synthetic historical customer',0,0
     $blocked=$true
    }
    if (-not $blocked -or $process.HasExited -or (Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash -cne $digest) {throw 'Mismatched desktop shutdown identity was not rejected.'}
-   & $stopScript -WindowClose -ExpectedPid $process.Id -ExpectedStartedUtc $ticks
+   try {
+    & $stopScript -WindowClose -ExpectedPid $process.Id -ExpectedStartedUtc $ticks
+   } catch {
+    $process.Refresh()
+    if ($process.HasExited) {Write-Host "Independent native child exit code: $($process.ExitCode)"}
+    else {Write-Host 'Independent native child is still running.'}
+    throw
+   }
    if (-not $process.WaitForExit(10000) -or $process.ExitCode -ne 0 -or (Test-Path -LiteralPath $recordPath) -or (Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue)) {throw 'Native desktop graceful shutdown not verified.'}
    $archives=@(Get-ChildItem -LiteralPath $control -Filter 'closed-instance-*.json' -File)
    if ($archives.Count -ne ($round+1) -or -not @($archives | Where-Object {(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash -ceq $digest}).Count) {throw 'Verified desktop shutdown archive missing.'}
