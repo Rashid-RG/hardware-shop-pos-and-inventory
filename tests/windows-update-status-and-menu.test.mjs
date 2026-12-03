@@ -89,3 +89,11 @@ test('fresh setup provisions only explicit approved feed and retains offline com
  assert.match(provision,/Offline billing remains available/);
  assert.ok(setup.indexOf("Write-ArsSetupCheckpoint 'completed'")<setup.indexOf("$feedSummary='Software updates are not configured"));
 });
+
+test('setup completion flow occurs once and approval patterns are intact',async()=>{
+ const setup=await readFile(new URL('../scripts/setup-wizard.ps1',import.meta.url),'utf8');
+ assert.equal(setup.split("Set-ArsProgress 5 'Setup steps completed.'").length,2);
+ assert.equal(setup.split("if (Show-ArsSetupPage 'Installation completed'").length,2);
+ assert.ok(setup.includes("^[a-f0-9]{40}$'"));
+ assert.match(setup,/\$ApprovedFeedVersion -cmatch '[^'\n]+' -and \$ApprovedFeedCommit -cmatch '[^'\n]+'/);
+});
