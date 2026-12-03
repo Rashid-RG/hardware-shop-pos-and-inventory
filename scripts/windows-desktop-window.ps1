@@ -17,10 +17,11 @@ function Test-ArsDesktopRuntime([string]$Project) {
  $probe=Start-Process -FilePath $exe -ArgumentList '--check-runtime' -Wait -PassThru
  return ($probe.ExitCode -eq 0)
 }
-function Open-ArsDesktopWindow {
+function Open-ArsDesktopWindow([int]$ServerPid,[string]$StartedUtc) {
+ if ($ServerPid -lt 1 -or $StartedUtc -cnotmatch '^[1-9][0-9]{0,18}$') {throw 'Managed desktop server identity required.'}
  $project=(Get-Location).Path
  if (-not (Test-ArsDesktopRuntime $project)) {throw 'Microsoft Edge WebView2 Runtime is required. Reopen ARS Setup to install the prerequisite.'}
  $exe=Get-ArsDesktopHost $project
- $process=Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -PassThru
+ $process=Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -ArgumentList @([string]$ServerPid,$StartedUtc) -PassThru
  if ($process.WaitForExit(1000) -and $process.ExitCode -ne 0) {throw 'ARS desktop window could not open.'}
 }

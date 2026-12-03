@@ -377,7 +377,7 @@ if ($portProcess) {
       if ($existingReadiness -eq 0) {
         Assert-ArsExistingDesktopIdentity $existing $existingDigest $owner
         # Desktop host errors are intentionally not caught as port conflicts.
-        Open-ArsDesktopWindow
+        Open-ArsDesktopWindow $owner.Id $existing.startedUtc
         return
       }
       if ($existingReadiness -ne 2) {
@@ -443,6 +443,7 @@ if ($DesktopLaunch) {
   try {
     $encoded=[Text.Encoding]::UTF8.GetBytes(($record | ConvertTo-Json))
     $stream.Write($encoded,0,$encoded.Length)
+    $stream.Flush($true)
   } finally { $stream.Dispose() }
 
   $recordDigest=(Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash
@@ -468,7 +469,7 @@ if ($DesktopLaunch) {
       if ($process.HasExited -or $listeners.Count -ne 1 -or $listeners[0].OwningProcess -ne $process.Id -or $currentRecord.PSIsContainer -or ($currentRecord.Attributes -band [IO.FileAttributes]::ReparsePoint) -or (Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash -cne $recordDigest -or $process.StartTime.ToUniversalTime().Ticks.ToString() -cne $record.startedUtc) {
         throw 'Managed POS identity changed during startup. No process was stopped.'
       }
-      if (-not $RecoveryAuthorizationDigest) {Open-ArsDesktopWindow}
+      if (-not $RecoveryAuthorizationDigest) {Open-ArsDesktopWindow $process.Id $record.startedUtc}
       return
     }
     if ($readinessExit -ne 2) { throw 'POS readiness does not match the expected release or process. No process was stopped.' }

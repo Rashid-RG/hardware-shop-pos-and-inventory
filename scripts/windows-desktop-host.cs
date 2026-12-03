@@ -1,5 +1,8 @@
 using System;
 using System.Drawing;
+using System.Diagnostics;
+using System.Threading;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
@@ -22,7 +25,8 @@ internal static class ArsDesktop {
             try { return String.IsNullOrWhiteSpace(CoreWebView2Environment.GetAvailableBrowserVersionString()) ? 1 : 0; }
             catch { return 1; }
         }
-        if (args.Length != 0) return 2;
+        int serverPid; long startedTicks;
+        if (args.Length != 2 || !Int32.TryParse(args[0], NumberStyles.None, CultureInfo.InvariantCulture, out serverPid) || serverPid < 1 || !Int64.TryParse(args[1], NumberStyles.None, CultureInfo.InvariantCulture, out startedTicks) || startedTicks < 1) return 2;
         try {
             Marshal.ThrowExceptionForHR(SetCurrentProcessExplicitAppUserModelID(AppId));
             Application.EnableVisualStyles();
@@ -31,7 +35,14 @@ internal static class ArsDesktop {
             Directory.CreateDirectory(profile);
             for (DirectoryInfo d = new DirectoryInfo(profile); d != null; d = d.Parent)
                 if ((d.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("Unexpected linked ARS desktop profile.");
-            Application.Run(new ArsWindow(profile));
+            // At most one main desktop window can own a shutdown request.
+            using (var windowMutex = new Mutex(false, @"Local\ARSDistributorPOSDesktopWindow")) {
+                bool owns;
+                try { owns = windowMutex.WaitOne(0); } catch (AbandonedMutexException) { owns = true; }
+                if (!owns) return 0;
+                try { Application.Run(new ArsWindow(profile, null, false, serverPid, startedTicks)); }
+                finally { windowMutex.ReleaseMutex(); }
+            }
             return 0;
         } catch (Exception ex) {
             MessageBox.Show(ex.Message, "ARS Distributors | RS Nextward", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -44,8 +55,14 @@ internal sealed class ArsWindow : Form {
     private readonly string profile;
     private readonly bool popup;
     private readonly CoreWebView2Environment sharedEnvironment;
-    internal ArsWindow(string profilePath, CoreWebView2Environment environment = null, bool isPopup = false) {
+    private readonly int serverPid;
+    private readonly long startedTicks;
+    private Process shutdownHelper;
+    private bool closing, shutdownComplete;
+    internal ArsWindow(string profilePath, CoreWebView2Environment environment = null, bool isPopup = false, int boundPid = 0, long boundTicks = 0) {
         profile = profilePath; sharedEnvironment = environment; popup = isPopup;
+        serverPid = boundPid; startedTicks = boundTicks;
+        if (!popup && (serverPid < 1 || startedTicks < 1)) throw new ArgumentException("Managed server identity required.");
         Text = popup ? "ARS Distributors | Document preview" : "ARS Distributors";
         Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         ShowIcon = true;
@@ -64,6 +81,55 @@ internal sealed class ArsWindow : Form {
                 Close();
             }
         };
+    }
+    private Process StartGracefulShutdown() {
+        var project = Directory.GetParent(Directory.GetParent(AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).FullName).FullName;
+        string script = Path.Combine(project, "scripts", "stop-local.ps1");
+        if (!File.Exists(script)) throw new IOException("ARS shutdown helper is missing.");
+        string powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
+        var info = new ProcessStartInfo(powershell);
+        info.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + script + "\" -WindowClose -ExpectedPid " + serverPid.ToString(CultureInfo.InvariantCulture) + " -ExpectedStartedUtc " + startedTicks.ToString(CultureInfo.InvariantCulture);
+        info.WorkingDirectory = project;
+        info.UseShellExecute = false;
+        info.CreateNoWindow = true;
+        return Process.Start(info);
+    }
+    protected override void OnFormClosing(FormClosingEventArgs e) {
+        base.OnFormClosing(e);
+        if (popup || shutdownComplete || e.Cancel) return;
+        e.Cancel = true;
+        if (e.CloseReason == CloseReason.WindowsShutDown) {
+            // Windows can still force termination. Never pretend a timeout is
+            // a completed drain, and never remove the retained control record.
+            try {
+                if (shutdownHelper == null) shutdownHelper = StartGracefulShutdown();
+                if (shutdownHelper.WaitForExit(4000) && shutdownHelper.ExitCode == 0) {
+                    shutdownComplete = true; e.Cancel = false;
+                }
+            } catch { }
+            return;
+        }
+        if (closing) return;
+        closing = true;
+        Enabled = false;
+        Text = "ARS Distributors | Finishing database operations...";
+        FinishGracefulShutdown();
+    }
+    private async void FinishGracefulShutdown() {
+        try {
+            if (shutdownHelper == null) shutdownHelper = StartGracefulShutdown();
+            Process helper = shutdownHelper;
+            int result = await Task.Run(() => { helper.WaitForExit(); return helper.ExitCode; });
+            if (result != 0) throw new IOException("The POS could not verify graceful shutdown. No process was forcibly stopped. Use Maintenance Center to review the session.");
+            shutdownComplete = true;
+            Close();
+        } catch (Exception ex) {
+            MessageBox.Show(this, ex.Message, "ARS Distributors", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        } finally {
+            if (shutdownHelper != null && shutdownHelper.HasExited) { shutdownHelper.Dispose(); shutdownHelper = null; }
+            closing = false;
+            if (!IsDisposed) { Enabled = true; Text = "ARS Distributors"; }
+        }
     }
     private static bool Allowed(string value, bool allowBlank) {
         if (allowBlank && (value == "about:blank" || value.StartsWith("blob:" + ArsDesktop.Origin + "/", StringComparison.Ordinal))) return true;

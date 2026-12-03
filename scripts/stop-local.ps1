@@ -1,4 +1,5 @@
-param([switch]$DesktopLaunch,[switch]$Maintenance,[switch]$UninstallPreparation,[string]$UninstallConfirmation,[switch]$IncidentReview)
+param([switch]$DesktopLaunch,[switch]$Maintenance,[switch]$UninstallPreparation,[string]$UninstallConfirmation,[switch]$IncidentReview,[switch]$WindowClose,[int]$ExpectedPid,[string]$ExpectedStartedUtc)
+if ($WindowClose -and ($DesktopLaunch -or $Maintenance -or $UninstallPreparation -or $IncidentReview -or $ExpectedPid -lt 1 -or $ExpectedStartedUtc -cnotmatch '^[1-9][0-9]{0,18}$')) {throw 'Exact desktop window shutdown identity required.'}
 if ($UninstallPreparation -and ($DesktopLaunch -or -not $Maintenance -or $UninstallConfirmation -cne 'STOP POS FOR UNINSTALL BACKUP')) {throw 'Explicit internal uninstall shutdown confirmation required.'}
 if ($IncidentReview -and ($Maintenance -or $UninstallPreparation)) {throw 'Incident drain cannot authorize normal maintenance.'}
 $ErrorActionPreference = 'Stop'
@@ -6,19 +7,22 @@ try {
   $mutex = New-Object System.Threading.Mutex($false, 'Local\ARSDistributorPOSLauncher')
   $owns = $false
   try {
-    try { $owns = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $owns = $true; if ($UninstallPreparation) {throw 'Interrupted maintenance requires review.'} }
+    try { $owns = $mutex.WaitOne($(if ($WindowClose) {5000} else {0})) } catch [System.Threading.AbandonedMutexException] { $owns = $true; if ($UninstallPreparation) {throw 'Interrupted maintenance requires review.'} }
     if (-not $owns) { throw 'ARS startup is in progress. Wait for startup to finish before shutdown.' }
     $listeners = @(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue)
     $root=Split-Path -Parent $PSScriptRoot
     $recordPath=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor\desktop-control\instance.json'
     if (-not (Test-Path -LiteralPath $recordPath -PathType Leaf)) {
       if ($listeners.Count -gt 0) { throw 'Port 3000 is still listening. No managed desktop identity found; no process or database was stopped.' }
+      if ($WindowClose -and -not (Test-Path -LiteralPath $recordPath) -and -not (Get-Process -Id $ExpectedPid -ErrorAction SilentlyContinue)) {return}
       throw 'No managed desktop identity found. Shutdown completion cannot be verified.'
     }
     $item=Get-Item -LiteralPath $recordPath -Force
     if ($item.Length -gt 8192 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Invalid desktop control record.' }
     $record=Get-Content -LiteralPath $recordPath -Raw | ConvertFrom-Json
     if ($record.schema -ne 1 -or $record.project -ine $root -or $record.pipe -cnotmatch '^ars-pos-[a-f0-9]{32}$') { throw 'Desktop control identity mismatch.' }
+    $instanceDigest=(Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash
+    if ($WindowClose -and ($record.pid -ne $ExpectedPid -or $record.startedUtc -cne $ExpectedStartedUtc)) {throw 'Desktop window belongs to a different session.'}
     $process=Get-Process -Id ([int]$record.pid) -ErrorAction Stop
     if ($process.StartTime.ToUniversalTime().Ticks.ToString() -cne $record.startedUtc -or $process.ProcessName -ine 'node' -or $listeners.Count -ne 1 -or $listeners[0].OwningProcess -ne $process.Id) { throw 'Desktop process identity mismatch; no shutdown requested.' }
     if ($IncidentReview) {
@@ -49,6 +53,10 @@ try {
       $null=Review-ArsInstallationIdentity $root $state
       $null=Review-ArsDesktopRegistration $root $state ([Environment]::GetFolderPath('DesktopDirectory')) ([Environment]::GetFolderPath('Programs'))
       if ((Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash -cne $instanceDigest -or $process.HasExited -or $process.StartTime.ToUniversalTime().Ticks.ToString() -cne $record.startedUtc) {throw 'Application identity changed.'}
+    } elseif ($WindowClose) {
+      # Closing the bound native window explicitly requests ordinary graceful
+      # shutdown. It never authorizes maintenance, recovery or a forced stop.
+      if ((Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash -cne $instanceDigest) {throw 'Desktop session evidence changed.'}
     } elseif ($DesktopLaunch) {
       Add-Type -AssemblyName System.Windows.Forms
       $answer=[System.Windows.Forms.MessageBox]::Show('Finish all sales, payments and shift operations before stopping ARS. Request graceful shutdown now?','ARS Distributor POS','YesNo','Question')
@@ -112,7 +120,13 @@ try {
         $stream.Flush($true)
       } finally { $stream.Dispose() }
     }
-    Remove-Item -LiteralPath $recordPath
+    if ($WindowClose) {
+      # Archive only after the authenticated shutdown, actual exit code 0 and
+      # disappearance of the listener. Retain evidence if publication fails.
+      if ((Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash -cne $instanceDigest) {throw 'Desktop session evidence changed.'}
+      $archive=Join-Path (Split-Path -Parent $recordPath) ('closed-instance-'+[guid]::NewGuid().ToString('N')+'.json')
+      [IO.File]::Move($recordPath,$archive)
+    } else {Remove-Item -LiteralPath $recordPath}
     $message='Managed ARS application exited successfully. PostgreSQL was left running.'
     Write-Host $message
     if ($DesktopLaunch) {
