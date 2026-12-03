@@ -36,3 +36,20 @@ test('shutdown retains a live Windows process handle before requesting exit',()=
  assert.ok(stop.indexOf('$process.Handle')<stop.indexOf('$pipe.Connect(3000)'));
  assert.ok(stop.indexOf('$process.WaitForExit(120000)')<stop.indexOf('if ($process.ExitCode -ne 0)'));
 });
+
+test('external maintenance retires only its old desktop window, preserving all retained shutdown evidence',()=>{
+ const host=read('windows-desktop-host.cs'),window=read('windows-desktop-window.ps1'),start=read('start-local.ps1');
+ assert.match(host,/boundServer=Process.GetProcessById\(serverPid\)/);
+ assert.match(host,/boundServer.Handle==IntPtr.Zero\|\|boundServer.HasExited/);
+ assert.match(host,/boundServer.StartTime.ToUniversalTime\(\).Ticks!=startedTicks/);
+ const monitor=host.slice(host.indexOf('private void ObserveBoundServer()'),host.indexOf('protected override void OnFormClosed'));
+ assert.match(monitor,/closing\) return/);
+ assert.match(monitor,/exited=boundServer.HasExited/);
+ assert.match(monitor,/if\(!exited\)return;\s*boundServerExited=true;\s*serverMonitor.Stop\(\);\s*Close\(\)/);
+ assert.doesNotMatch(monitor,/ArsNativeShutdown|File\.|Process\.Start|Kill/);
+ assert.match(host,/if\(boundServerExited\) return/);
+ assert.match(start,/Open-ArsDesktopWindow \$process.Id \$record.startedUtc -RequireNewWindow/);
+ assert.match(window,/\$windowMutex.WaitOne\(10000\)/);
+ assert.match(window,/if \(-not \$owned\) \{throw 'The previous ARS window is still open/);
+ assert.match(window,/\$process.WaitForExit\(1000\) -and \(\$RequireNewWindow -or \$process.ExitCode -ne 0\)/);
+});

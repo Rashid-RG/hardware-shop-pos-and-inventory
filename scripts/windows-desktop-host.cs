@@ -76,7 +76,9 @@ internal sealed class ArsWindow : Form {
     private readonly int serverPid;
     private readonly long startedTicks;
     private Task shutdownTask;
-    private bool closing, shutdownComplete;
+    private Process boundServer;
+    private System.Windows.Forms.Timer serverMonitor;
+    private bool closing, shutdownComplete, boundServerExited;
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     private static extern bool ShutdownBlockReasonCreate(IntPtr window, string reason);
     [DllImport("user32.dll")]
@@ -91,18 +93,48 @@ internal sealed class ArsWindow : Form {
         ShowInTaskbar = !popup;
         StartPosition = FormStartPosition.CenterScreen;
         Width = 1280; Height = 850; MinimumSize = new Size(640, 480);
-        if (!popup) WindowState = FormWindowState.Maximized;
+        if (!popup) {
+            WindowState = FormWindowState.Maximized;
+            // Track the real process object, not a PID that could be reused.
+            boundServer=Process.GetProcessById(serverPid);
+            try {
+                if(boundServer.Handle==IntPtr.Zero||boundServer.HasExited||
+                   boundServer.StartTime.ToUniversalTime().Ticks!=startedTicks||
+                   !String.Equals(boundServer.ProcessName,"node",StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("The POS window no longer matches the running server.");
+                serverMonitor=new System.Windows.Forms.Timer {Interval=250};
+                serverMonitor.Tick+=delegate {ObserveBoundServer();};
+                serverMonitor.Start();
+            } catch {boundServer.Dispose();boundServer=null;throw;}
+        }
         view.Dock = DockStyle.Fill;
         Controls.Add(view);
         if (!popup) Shown += async delegate {
             try {
                 await InitializeView();
-                view.CoreWebView2.Navigate(ArsDesktop.Origin);
+                if(!IsDisposed&&!boundServerExited) view.CoreWebView2.Navigate(ArsDesktop.Origin);
             } catch (Exception ex) {
+                if(IsDisposed||boundServerExited)return;
                 MessageBox.Show(this, "The ARS desktop window could not start. Verify Microsoft Edge WebView2 Runtime is installed.\n\n" + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 Close();
             }
         };
+    }
+    private void ObserveBoundServer() {
+        if (boundServer==null||boundServerExited||shutdownComplete||closing) return;
+        // External maintenance owns its own authenticated shutdown receipt.
+        // Closing a dead server's UI is not a shutdown/recovery authorization.
+        bool exited;
+        try {exited=boundServer.HasExited;} catch {return;}
+        if(!exited)return;
+        boundServerExited=true;
+        serverMonitor.Stop();
+        Close();
+    }
+    protected override void OnFormClosed(FormClosedEventArgs e) {
+        if(serverMonitor!=null){serverMonitor.Stop();serverMonitor.Dispose();serverMonitor=null;}
+        if(boundServer!=null){boundServer.Dispose();boundServer=null;}
+        base.OnFormClosed(e);
     }
     private void StartGracefulShutdown() {
         if (shutdownTask != null) return;
@@ -114,6 +146,7 @@ internal sealed class ArsWindow : Form {
     protected override void OnFormClosing(FormClosingEventArgs e) {
         base.OnFormClosing(e);
         if (popup || shutdownComplete || e.Cancel) return;
+        if(boundServerExited) return;
         e.Cancel = true;
         if (e.CloseReason == CloseReason.WindowsShutDown) {
             try {

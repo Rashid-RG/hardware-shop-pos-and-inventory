@@ -458,6 +458,11 @@ jobs:
           # Export the exact tested native components for the authorized
           # publisher; this artifact is unsigned and does not approve activation.
           & ./scripts/export-windows-update-native.ps1 -Payload $windowsPayload -Commit "${{ github.sha }}" -Destination windows-update-native
+          $nativeArchive=Join-Path (Resolve-Path windows-update-native).Path 'windows-native-components.zip'
+          $nativeHash=(Get-Content -LiteralPath ($nativeArchive+'.sha256') -Raw).Split(' ')[0]
+          $version=(Get-Content package.json -Raw|ConvertFrom-Json).version
+          python scripts/verify-windows-update-native-artifact.py --archive $nativeArchive --sha256 $nativeHash --commit "${{ github.sha }}" --version $version
+          if ($LASTEXITCODE -ne 0) {throw 'Native update artifact failed publisher-format verification.'}
           Remove-Item -LiteralPath $icon,$windowsPayload
           ((Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()+'  ARS-Distributor-Setup.exe') | Set-Content -Encoding ascii -LiteralPath ($exe+'.sha256')
       - uses: actions/upload-artifact@v4

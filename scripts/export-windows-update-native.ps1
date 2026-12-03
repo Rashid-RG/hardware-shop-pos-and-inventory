@@ -39,7 +39,14 @@ try {
   [IO.File]::WriteAllText((Join-Path $work 'native-components.json'),($receipt|ConvertTo-Json -Depth 5 -Compress),(New-Object Text.UTF8Encoding($false)))
   [void][IO.Directory]::CreateDirectory($Destination)
   $output=Join-Path $Destination 'windows-native-components.zip'
-  [IO.Compression.ZipFile]::CreateFromDirectory($work,$output)
+  # Write forward-slash archive names explicitly; older .NET Framework
+  # CreateFromDirectory can use backslashes in ZIP member names.
+  $artifact=[IO.Compression.ZipFile]::Open($output,[IO.Compression.ZipArchiveMode]::Create)
+  try {
+    foreach ($name in ($names+@('native-components.json'))) {
+      [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($artifact,(Join-Path $work $name),$name)
+    }
+  } finally {$artifact.Dispose()}
   $checksum=(Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash.ToLowerInvariant()
   [IO.File]::WriteAllText(($output+'.sha256'),($checksum+'  windows-native-components.zip'+[Environment]::NewLine))
 } finally {$zip.Dispose();if(Test-Path -LiteralPath $work){Remove-Item -LiteralPath $work -Recurse -Force}}

@@ -530,7 +530,7 @@ if ($DesktopLaunch) {
         throw 'Managed POS identity changed during startup. No process was stopped.'
       }
       Publish-ArsStartupStage 'window'
-      if (-not $RecoveryAuthorizationDigest) {Open-ArsDesktopWindow $process.Id $record.startedUtc}
+      if (-not $RecoveryAuthorizationDigest) {Open-ArsDesktopWindow $process.Id $record.startedUtc -RequireNewWindow}
       return
     }
     if ($readinessExit -ne 2) { throw 'POS readiness does not match the expected release or process. No process was stopped.' }
