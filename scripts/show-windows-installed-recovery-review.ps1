@@ -6,7 +6,7 @@ try {
  . (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
  $entry=Join-Path $PSScriptRoot 'installed-recovery-review-cli.mjs'
  Assert-ArsPlainPath $entry
- $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+ $node=(Resolve-ArsPlainNodeExecutable)
  Assert-ArsPlainPath $node
  $info=New-Object Diagnostics.ProcessStartInfo
  $info.FileName=$node

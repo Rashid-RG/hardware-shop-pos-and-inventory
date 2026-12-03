@@ -10,7 +10,7 @@ $installationStarted=$false
 try {
  . (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
  Assert-ArsPlainPath $entry
- $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+ $node=(Resolve-ArsPlainNodeExecutable)
  Assert-ArsPlainPath $node
  $statusEntry=Join-Path $PSScriptRoot 'windows-update-status.mjs'
  Assert-ArsPlainPath $statusEntry

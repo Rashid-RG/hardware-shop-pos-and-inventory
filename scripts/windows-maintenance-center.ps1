@@ -2,8 +2,9 @@
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms
 $root=Split-Path -Parent $PSScriptRoot
-$title='RS Nextward | ARS Distributor Maintenance Center'
+$title='RS Nextward | ARS Distributors Maintenance Center'
 . (Join-Path $PSScriptRoot 'windows-setup-ui.ps1')
+. (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
 . (Join-Path $PSScriptRoot 'windows-uninstall-preview.ps1')
 . (Join-Path $PSScriptRoot 'windows-repair-activation-plan.ps1')
 . (Join-Path $PSScriptRoot 'windows-repair-interruption.ps1')
@@ -17,7 +18,7 @@ function Invoke-ArsProtectedRepairAction([string]$folder,[string]$mode) {
  $name=Split-Path -Leaf $folder
  if ((Split-Path -Parent $folder) -ine $state -or $name -cnotmatch '^repair-preparation-[a-f0-9]{32}$') {throw 'Managed repair folder required.'}
  Assert-ArsAdapterPlainPath $folder
- $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+ $node=(Resolve-ArsPlainNodeExecutable)
  $entry=Join-Path $PSScriptRoot 'windows-protected-repair-execution-entry.mjs'
  Assert-ArsAdapterPlainPath $node
  Assert-ArsAdapterPlainPath $entry
@@ -164,7 +165,7 @@ try {
     Assert-ArsAdapterPlainPath $folder
     $completed=@(Get-ChildItem -LiteralPath $folder -Force -ErrorAction Stop | Where-Object Name -like 'repair-completion-*')
     if ($completed.Count) {
-     $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+     $node=(Resolve-ArsPlainNodeExecutable)
      $entry=Join-Path $PSScriptRoot 'windows-protected-repair-execution-entry.mjs'
      Assert-ArsAdapterPlainPath $node
      Assert-ArsAdapterPlainPath $entry
@@ -364,7 +365,7 @@ try {
    try {
     $planFile=Join-Path $folder 'activation-plan.json'
     if ($ordinary -and (Test-Path -LiteralPath $planFile)) {
-     $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+     $node=(Resolve-ArsPlainNodeExecutable)
      $entry=Join-Path $PSScriptRoot 'windows-protected-repair-review-entry.mjs'
      Assert-ArsAdapterPlainPath $node
      Assert-ArsAdapterPlainPath $entry

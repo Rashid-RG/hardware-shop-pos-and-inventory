@@ -87,3 +87,22 @@ function Get-ArsRecoveryDestination([string]$destination) {
  if (Test-Path -LiteralPath $candidate) { throw 'Recovery destination is occupied. Reopen Setup.' }
  return $candidate
 }
+
+# Resolve one executable without concatenating multiple PATH matches.
+# Reject linked paths before execution; retain the installed path checks.
+function Resolve-ArsPlainNodeExecutable {
+ $candidates=@(Get-Command node.exe -CommandType Application -All -ErrorAction SilentlyContinue)
+ foreach ($candidate in $candidates) {
+  $path=[string]$candidate.Source
+  if (-not $path -or $path -notmatch '^[A-Za-z]:\\' -or (Split-Path -Leaf $path) -ine 'node.exe') {continue}
+  try {
+   Assert-ArsPlainPath $path
+   if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {continue}
+   # Inspect file version without executing an unvalidated candidate.
+   $version=(Get-Item -LiteralPath $path -ErrorAction Stop).VersionInfo
+   if ($version.FileMajorPart -lt 22) {continue}
+   return $path
+  } catch {continue}
+ }
+ throw 'No supported non-linked Node.js executable was found. Contact RS Nextward support.'
+}

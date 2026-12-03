@@ -44,3 +44,22 @@ test('native update menu offers only the verified newer release, not retained ro
  assert.match(ui,/\$_\.Name -ceq \$status.version/);
  assert.match(ui,/\$version -cne \$status.version -or \[version\]\$version -le \[version\]\$status.installedVersion/);
 });
+
+test('Windows maintenance and update use single validated Node executable and explicit STA launch',async()=>{
+ const source=await readFile(new URL('../scripts/windows-setup-destination.ps1',import.meta.url),'utf8');
+ const resolver=source.slice(source.indexOf('function Resolve-ArsPlainNodeExecutable'));
+ assert.match(resolver,/Get-Command node\.exe -CommandType Application -All/);
+ assert.match(resolver,/foreach \(\$candidate in \$candidates\)/);
+ assert.ok(resolver.indexOf('Assert-ArsPlainPath $path')<resolver.indexOf('return $path'));
+ assert.match(resolver,/FileMajorPart -lt 22/);
+ assert.match(resolver,/throw 'No supported non-linked Node/);
+ for(const name of ['show-windows-installed-update.ps1','show-windows-installed-recovery-review.ps1','windows-maintenance-center.ps1']){
+  const script=await readFile(new URL('../scripts/'+name,import.meta.url),'utf8');
+  assert.match(script,/Resolve-ArsPlainNodeExecutable/);
+  assert.doesNotMatch(script,/Get-Command node\.exe -CommandType Application/);
+ }
+ const launcher=await readFile(new URL('../Maintenance-ARS-Distributor.vbs',import.meta.url),'utf8');
+ assert.match(launcher,/-NoProfile -STA/);
+ assert.match(launcher,/Err\.Number <> 0 Or result <> 0/);
+ assert.match(launcher,/MsgBox/);
+});
