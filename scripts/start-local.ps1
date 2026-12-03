@@ -25,6 +25,7 @@ Publish-ArsStartupStage 'installation'
 # Block both desktop and development launcher paths during retained maintenance.
 $maintenancePath=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor\desktop-control\maintenance.json'
 $controlPath=Split-Path -Parent $maintenancePath
+if (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $controlPath) 'recovery-bootstrap-transaction')) {throw 'Recovery toolkit transaction requires dedicated support review. Startup remains blocked.'}
 if (Test-Path -LiteralPath $controlPath) {
   $controlItem=Get-Item -LiteralPath $controlPath -Force
   if (-not $controlItem.PSIsContainer -or ($controlItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Invalid desktop control directory.' }

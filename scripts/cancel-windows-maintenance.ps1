@@ -17,6 +17,7 @@ try {
   }
   $binding=Get-ArsInstalledLifecycleBinding $root $control
   Assert-ArsAdapterDefaultControl $binding
+  if (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $control) 'recovery-bootstrap-transaction')) {throw 'Recovery toolkit transaction requires dedicated support review. Maintenance remains active.'}
   $originalDigest=Assert-ArsPreActivationCancellation $binding
   $m=Get-Content -LiteralPath $marker -Raw | ConvertFrom-Json
   $v=Get-Content -LiteralPath $proof -Raw | ConvertFrom-Json

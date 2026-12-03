@@ -41,6 +41,12 @@ jobs:
       - name: Early Windows installed lifecycle syntax and shutdown evidence checks
         shell: powershell
         run: ./scripts/test-windows-installed-lifecycle.ps1
+      - name: Verify recovery bootstrap filesystem and signature safeguards
+        shell: powershell
+        run: |
+          ./scripts/test-windows-recovery-bootstrap-transaction.ps1
+          node --test tests/windows-detached-signature.test.mjs tests/recovery-bootstrap-transition.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Recovery bootstrap regression failed.' }
       - run: npm ci
       - run: npm run build
       - name: Smart download manager regression tests
