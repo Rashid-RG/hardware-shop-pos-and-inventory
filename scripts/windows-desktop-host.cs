@@ -140,10 +140,10 @@ internal sealed class ArsWindow : Form {
             await shutdownTask;
             shutdownComplete = true;
             if (IsHandleCreated) ShutdownBlockReasonDestroy(Handle);
-            Close();
+            if (!IsDisposed) Close();
         } catch (Exception ex) {
             if (IsHandleCreated) ShutdownBlockReasonDestroy(Handle);
-            MessageBox.Show(this, ex.Message, "ARS Distributors", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (!IsDisposed) MessageBox.Show(this, ex.Message, "ARS Distributors", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         } finally {
             shutdownTask = null;
             closing = false;

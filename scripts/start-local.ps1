@@ -112,26 +112,41 @@ function Get-DatabaseUrlFromEnvFile {
   return (($dbLine -replace '^\s*DATABASE_URL\s*=\s*', '').Trim())
 }
 
-function Test-DockerDaemon {
-  $previousNativePreference = $null
-  $hasNativePreference = $false
-
-  if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) {
-    $hasNativePreference = $true
-    $previousNativePreference = $PSNativeCommandUseErrorActionPreference
-    $PSNativeCommandUseErrorActionPreference = $false
-  }
-
+function Invoke-ArsDockerProbe([string]$arguments,[int]$timeoutMs=5000) {
+  # Only the local Docker CLI started by this function is disposable. A
+  # timeout never terminates Docker Desktop, PostgreSQL, or a POS server.
+  $docker=Get-Command docker.exe -CommandType Application -ErrorAction Stop
+  $info=New-Object Diagnostics.ProcessStartInfo
+  $info.FileName=$docker.Source
+  $info.Arguments=$arguments
+  $info.UseShellExecute=$false
+  $info.CreateNoWindow=$true
+  $info.RedirectStandardOutput=$true
+  $info.RedirectStandardError=$true
+  $probe=[Diagnostics.Process]::Start($info)
   try {
-    docker info *> $null
-    return ($LASTEXITCODE -eq 0)
-  } catch {
-    return $false
-  } finally {
-    if ($hasNativePreference) {
-      $PSNativeCommandUseErrorActionPreference = $previousNativePreference
+    $stdout=$probe.StandardOutput.ReadToEndAsync()
+    $stderr=$probe.StandardError.ReadToEndAsync()
+    if (-not $probe.WaitForExit($timeoutMs)) {
+      if (-not $probe.HasExited) {try {$probe.Kill()} catch {}}
+      return [pscustomobject]@{success=$false;output=''}
     }
-  }
+    if (-not $stdout.Wait(1000) -or -not $stderr.Wait(1000)) {return [pscustomobject]@{success=$false;output=''}}
+    return [pscustomobject]@{success=($probe.ExitCode -eq 0);output=$stdout.Result.Trim()}
+  } finally {$probe.Dispose()}
+}
+function Test-DockerDaemon {
+  try {return (Invoke-ArsDockerProbe 'info --format "{{.ServerVersion}}"').success}
+  catch {return $false}
+}
+function Assert-ArsLocalDockerContext {
+  if ($env:DOCKER_HOST -or $env:DOCKER_CONTEXT) {throw 'Docker environment overrides are unsupported for installed ARS. Select the local Docker Desktop context.'}
+  $context=Invoke-ArsDockerProbe 'context show'
+  if (-not $context.success -or $context.output -cnotmatch '^[A-Za-z0-9_.-]+$') {throw 'Local Docker context could not be verified.'}
+  $observed=Invoke-ArsDockerProbe ('context inspect '+$context.output)
+  if (-not $observed.success) {throw 'Docker context could not be inspected.'}
+  $records=@($observed.output|ConvertFrom-Json)
+  if ($records.Count -ne 1 -or $records[0].Endpoints.docker.Host -notmatch '^npipe://') {throw 'Installed ARS requires a local Windows Docker endpoint.'}
 }
 
 function Start-DockerDesktopIfAvailable {
@@ -168,8 +183,7 @@ function Try-StartDockerCompose {
   if ($windowsPilot) {
     # Start only the already provisioned container. Never create or replace a database on launch.
     try {
-      docker start ars-windows-pilot-postgres *> $null
-      return ($LASTEXITCODE -eq 0)
+      return (Invoke-ArsDockerProbe 'start ars-windows-pilot-postgres' 20000).success
     } catch { return $false }
   }
   try {
@@ -222,6 +236,7 @@ if ($windowsPilot) {
   $password=$passwordLines[0].Substring('ARS_WINDOWS_DB_PASSWORD='.Length)
   if ((Get-DatabaseUrlFromEnvFile) -cne "postgresql://ars:$password@127.0.0.1:5433/hardware_pos_ars") { throw 'Pilot database configuration mismatch.' }
   Publish-ArsStartupStage 'docker'
+  Assert-ArsLocalDockerContext
   # Do not inspect or start a container until the Docker engine is responsive.
   if (-not (Test-DockerDaemon)) {
     $null=Start-DockerDesktopIfAvailable
@@ -232,9 +247,12 @@ if ($windowsPilot) {
     }
   }
   # Bind startup to the expected existing Compose container and named data volume.
-  $raw=@(docker inspect ars-windows-pilot-postgres 2>$null)
-  if ($LASTEXITCODE -ne 0 -or -not $raw) { throw 'Pilot database container missing. Use recovery support; setup must not recreate it.' }
-  $db=($raw -join [Environment]::NewLine | ConvertFrom-Json)
+  Assert-ArsLocalDockerContext
+  $inspection=Invoke-ArsDockerProbe 'inspect ars-windows-pilot-postgres'
+  if (-not $inspection.success -or -not $inspection.output) { throw 'Pilot database container missing. Use recovery support; setup must not recreate it.' }
+  $containers=@($inspection.output|ConvertFrom-Json)
+  if ($containers.Count -ne 1 -or $containers[0].Name -cne '/ars-windows-pilot-postgres' -or $containers[0].Id -cnotmatch '^[a-f0-9]{64}$') {throw 'Unexpected pilot database container.'}
+  $db=$containers[0]
   if ($db.Config.Labels.'com.docker.compose.project' -cne 'ars-windows-pilot' -or $db.Config.Labels.'com.docker.compose.service' -cne 'postgres') { throw 'Unexpected pilot container identity.' }
   $mount=@($db.Mounts | Where-Object { $_.Destination -eq '/var/lib/postgresql/data' })
   if ($mount.Count -ne 1 -or $mount[0].Type -ne 'volume' -or $mount[0].Name -cne 'ars-windows-pilot_pilot_pgdata') { throw 'Pilot database volume binding mismatch.' }
@@ -260,6 +278,7 @@ if ($windowsPilot) {
   # Test-NetConnection process. A successful connection is followed by the
   # independent physical binding check below.
   if (-not $db.State.Running) {
+    Assert-ArsLocalDockerContext
     if (-not (Try-StartDockerCompose)) {throw 'The registered ARS database could not start. Open Docker Desktop and review the existing container.'}
   }
   $databaseDeadline=[Diagnostics.Stopwatch]::StartNew()
@@ -524,6 +543,7 @@ if ($DesktopLaunch) {
 } catch {
   if ($DesktopLaunch) {
     Add-Type -AssemblyName System.Windows.Forms
+    Publish-ArsStartupStage 'failed'
     [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'ARS Distributor POS', 'OK', 'Error')
     exit 1
   }

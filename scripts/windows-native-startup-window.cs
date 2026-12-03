@@ -16,6 +16,7 @@ internal sealed class ArsStartupWindow : Form {
     private readonly Timer timer = new Timer();
     private Process worker;
     private bool finished;
+    private volatile bool reportedFailure;
     private readonly string project;
     private static readonly Dictionary<string,string> stages = new Dictionary<string,string>{
         {"installation","Checking installation and recovery evidence"},
@@ -24,7 +25,8 @@ internal sealed class ArsStartupWindow : Form {
         {"verify","Verifying the registered database"},
         {"recovery","Reviewing the previous POS session"},
         {"server","Preparing the business workspace"},
-        {"window","Opening ARS Distributors"}
+        {"window","Opening ARS Distributors"},
+        {"failed","Startup stopped. Review the ARS message."}
     };
     internal ArsStartupWindow(string root) {
         project=root;
@@ -50,6 +52,7 @@ internal sealed class ArsStartupWindow : Form {
         Match match=Regex.Match(line,@"\AARS_STARTUP_STAGE ([a-z]+) ([0-9]{1,12})\z");
         string label;
         if(!match.Success||!stages.TryGetValue(match.Groups[1].Value,out label))return;
+        if(match.Groups[1].Value=="failed")reportedFailure=true;
         try {BeginInvoke((Action)(()=>{if(!IsDisposed)stage.Text=label;}));}catch(InvalidOperationException){}
     }
     private async Task RunLauncher() {
@@ -66,12 +69,15 @@ internal sealed class ArsStartupWindow : Form {
             worker.ErrorDataReceived+=delegate{};
             if(!worker.Start())throw new IOException("ARS startup could not begin.");
             worker.BeginOutputReadLine();worker.BeginErrorReadLine();
-            await Task.Run(()=>worker.WaitForExit());
+            // Do not wait indefinitely on a redirected pipe inherited by a
+            // long-lived child. The launcher process itself is the boundary.
+            int code=await Task.Run(()=>{while(!worker.WaitForExit(250)){} return worker.ExitCode;});
+            if(code!=0&&!reportedFailure)MessageBox.Show(this,"Startup could not complete. Open the RS Nextward Maintenance Center to review the installation.",Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);
             // Launcher already presents specific actionable errors.
         } catch(Exception ex) {
             MessageBox.Show(this,ex.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Error);
         } finally {
-            timer.Stop();if(worker!=null)worker.Dispose();finished=true;Close();
+            timer.Stop();if(worker!=null)worker.Dispose();finished=true;if(!IsDisposed)Close();
         }
     }
     protected override void OnFormClosing(FormClosingEventArgs e) {

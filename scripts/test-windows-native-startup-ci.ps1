@@ -213,6 +213,14 @@ VALUES('native-history-customer','shop-main','Synthetic historical customer',0,0
     $blocked=$true
    }
    if (-not $blocked -or $process.HasExited -or (Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash -cne $digest) {throw 'Mismatched desktop shutdown identity was not rejected.'}
+   if ($round -eq 2) {
+    $nativeBlocked=$false
+    try {[ArsNativeShutdown]::Close($build,$privateLocal,$process.Id,1L)} catch {
+     if ($_.Exception.Message -notlike '*different session*') {throw}
+     $nativeBlocked=$true
+    }
+    if (-not $nativeBlocked -or $process.HasExited -or (Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash -cne $digest) {throw 'Native shutdown accepted a mismatched process identity.'}
+   }
    try {
     if ($round -lt 2) {& $stopScript -WindowClose -ExpectedPid $process.Id -ExpectedStartedUtc $ticks}
     else {[ArsNativeShutdown]::Close($build,$privateLocal,$process.Id,[long]$ticks)}
