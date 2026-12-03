@@ -51,3 +51,31 @@ function Install-ArsRecoveryTools([string]$Project,[string]$State) {
   }
  }
 }
+
+# Review only: never replace the stable recovery bootstrap from a running app.
+# A verified legacy inventory is evidence for a future maintenance transaction,
+# not authorization to run or migrate recovery tools.
+function Get-ArsRecoveryBootstrapReview([string]$Project,[string]$State) {
+ $ErrorActionPreference='Stop'
+ . (Join-Path $PSScriptRoot 'windows-installation-identity.ps1')
+ $null=Review-ArsInstallationIdentity $Project $State
+ $target=Join-Path $State 'update-tools'
+ Assert-ArsPlainPath $target
+ $legacy=@('expand-windows-release.ps1','windows-prepared-fingerprint.ps1','windows-publisher-source.ps1','run-windows-trusted-incident-restore.ps1')
+ $modern=$legacy+@('windows-detached-signature.ps1','verify-windows-signature.mjs','windows-setup-destination.ps1')
+ $entries=@(Get-ChildItem -LiteralPath $target -Force)
+ $names=if ($entries.Count -eq $legacy.Count) {$legacy} elseif ($entries.Count -eq $modern.Count) {$modern} else {throw 'Unrecognized recovery bootstrap inventory.'}
+ $manifest=Get-Content -LiteralPath (Join-Path $Project 'PILOT-FILES.json') -Raw|ConvertFrom-Json
+ $records=[ordered]@{}
+ foreach ($name in $names) {
+  $file=Join-Path $target $name
+  Assert-ArsPlainPath $file
+  $item=Get-Item -LiteralPath $file -Force
+  if ($item.PSIsContainer -or $item.Length -lt 1 -or $item.Length -gt 1048576) {throw 'Invalid installed recovery bootstrap.'}
+  $expected=$manifest.PSObject.Properties['scripts/'+$name]
+  $digest=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+  if (-not $expected -or $digest -ine $expected.Value.sha256) {throw 'Recovery bootstrap differs from installed package evidence.'}
+  $records[$name]=$digest
+ }
+ [ordered]@{schema=1;kind='windows-recovery-bootstrap-review';generation=$(if ($names.Count -eq 4) {'legacy'} else {'node-verifier'});files=$records;existingToolsRetained=$true;migrationAllowed=$false;activationAllowed=$false}
+}
