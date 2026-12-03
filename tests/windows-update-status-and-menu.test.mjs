@@ -97,3 +97,13 @@ test('setup completion flow occurs once and approval patterns are intact',async(
  assert.ok(setup.includes("^[a-f0-9]{40}$'"));
  assert.match(setup,/\$ApprovedFeedVersion -cmatch '[^'\n]+' -and \$ApprovedFeedCommit -cmatch '[^'\n]+'/);
 });
+
+test('normal setup binds automatic feed provisioning to its own verified package identity',async()=>{
+ const setup=await readFile(new URL('../scripts/setup-wizard.ps1',import.meta.url),'utf8');
+ assert.match(setup,/releasePath=Join-Path \$root 'PILOT-RELEASE.json'/);
+ assert.match(setup,/Assert-ArsPlainPath \$releasePath/);
+ assert.match(setup,/\$ApprovedFeedVersion=\[string\]\$package.version/);
+ assert.match(setup,/\$ApprovedFeedCommit=\[string\]\$release.commit/);
+ assert.match(setup,/\$release.liveUpdatesApproved -ne \$false/);
+ assert.match(setup,/\$ApprovedWindowsOnlyFeed=\$true/);
+});

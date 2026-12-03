@@ -408,6 +408,24 @@ try {
  Write-ArsSetupCheckpoint 'completed'
  # Optional exact owner-approved publication; offline setup remains usable.
  $feedSummary='Software updates are not configured by this setup.'
+ # Bind the normal setup to its own verified package identity. The matching
+ # publisher-signed release must exist before automatic feed provisioning.
+ if (-not ($ApprovedFeedVersion -or $ApprovedFeedCommit -or $ApprovedWindowsOnlyFeed)) {
+  try {
+   $releasePath=Join-Path $root 'PILOT-RELEASE.json'
+   $packagePath=Join-Path $root 'package.json'
+   Assert-ArsPlainPath $releasePath
+   Assert-ArsPlainPath $packagePath
+   $release=Get-Content -LiteralPath $releasePath -Raw | ConvertFrom-Json
+   $package=Get-Content -LiteralPath $packagePath -Raw | ConvertFrom-Json
+   if ($release.status -cne 'acceptance-only' -or $release.liveUpdatesApproved -ne $false -or $release.commit -cnotmatch '^[a-f0-9]{40}$' -or $package.version -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$') {throw 'Package release identity unavailable.'}
+   $ApprovedFeedVersion=[string]$package.version
+   $ApprovedFeedCommit=[string]$release.commit
+   $ApprovedWindowsOnlyFeed=$true
+  } catch {
+   $feedSummary='Software update identity could not be verified. No feed configuration was requested.'
+  }
+ }
  if ($ApprovedFeedVersion -or $ApprovedFeedCommit -or $ApprovedWindowsOnlyFeed) {
   if ($ApprovedFeedVersion -cmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$' -and $ApprovedFeedCommit -cmatch '^[a-f0-9]{40}$') {
    try {
