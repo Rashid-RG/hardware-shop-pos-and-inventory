@@ -41,6 +41,12 @@ test('normal Windows launcher routes permanent incident evidence before release 
  const s=read('start-local.ps1');
  assert.ok(s.indexOf('$recoveryEntries=@()')<s.indexOf("'resolve-installed-operational-release.mjs'"));
  assert.match(s,/writer-loss-cold-launch-check\.mjs/);
- assert.match(s,/if \(-not \$RecoveryAuthorizationDigest\) \{Open-ArsDesktopWindow \$process\.Id \$record\.startedUtc\}/);
+ // Recovery-authorized readiness launches must stay windowless. Ordinary
+ // fresh startup must additionally require the previous desktop to retire.
+ assert.match(s,/if \(-not \$RecoveryAuthorizationDigest\) \{Open-ArsDesktopWindow \$process\.Id \$record\.startedUtc -RequireNewWindow\}/);
+ const freshCalls=s.match(/Open-ArsDesktopWindow \$process\.Id \$record\.startedUtc[^\r\n]*/g);
+ assert.equal(freshCalls?.length,1,'Fresh server must not have another unguarded desktop launch path');
+ const desktop=read('windows-desktop-window.ps1');
+ assert.match(desktop,/if \(\$RequireNewWindow\) \{[\s\S]*?\$windowMutex\.WaitOne\(10000\)[\s\S]*?if \(-not \$owned\) \{throw/);
  assert.match(read('mint/startup_guard.py'),/writer-loss-cold-launch-check\.mjs/);
 });
