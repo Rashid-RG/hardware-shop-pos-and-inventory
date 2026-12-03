@@ -369,6 +369,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
+      - name: Bind installer source to the reviewed commit and validated tree
+        env:
+          REVIEWED_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          validated_tree=$(git rev-parse 'HEAD^{tree}')
+          if [ "$(git rev-parse HEAD)" != "$REVIEWED_COMMIT" ]; then
+            git fetch --no-tags --depth=1 origin "$REVIEWED_COMMIT"
+            test "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$validated_tree"
+            git checkout --detach "$REVIEWED_COMMIT"
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -383,7 +394,7 @@ jobs:
         run: sudo apt-get install -y --no-install-recommends librsvg2-bin
       - name: Create pilot source archive with optional Mint runtime
         env:
-          PILOT_COMMIT: ${{ github.sha }}
+          PILOT_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           mkdir -p pilot-package
           python3 scripts/generate-desktop-icon.py public/ars-official.svg pilot-package/ars-desktop.ico
@@ -457,12 +468,13 @@ jobs:
           }
           # Export the exact tested native components for the authorized
           # publisher; this artifact is unsigned and does not approve activation.
-          & ./scripts/export-windows-update-native.ps1 -Payload $windowsPayload -Commit "${{ github.sha }}" -Destination windows-update-native
+          & ./scripts/export-windows-update-native.ps1 -Payload $windowsPayload -Commit "${{ github.event.pull_request.head.sha || github.sha }}" -Destination windows-update-native
           $nativeArchive=Join-Path (Resolve-Path windows-update-native).Path 'windows-native-components.zip'
           $nativeHash=(Get-Content -LiteralPath ($nativeArchive+'.sha256') -Raw).Split(' ')[0]
           $version=(Get-Content package.json -Raw|ConvertFrom-Json).version
-          python scripts/verify-windows-update-native-artifact.py --archive $nativeArchive --sha256 $nativeHash --commit "${{ github.sha }}" --version $version
+          python scripts/verify-windows-update-native-artifact.py --archive $nativeArchive --sha256 $nativeHash --commit "${{ github.event.pull_request.head.sha || github.sha }}" --version $version
           if ($LASTEXITCODE -ne 0) {throw 'Native update artifact failed publisher-format verification.'}
+          '${{ github.event.pull_request.head.sha || github.sha }}' | Set-Content -Encoding ascii -LiteralPath (Join-Path native-package 'release-commit.txt')
           Remove-Item -LiteralPath $icon,$windowsPayload
           ((Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()+'  ARS-Distributor-Setup.exe') | Set-Content -Encoding ascii -LiteralPath ($exe+'.sha256')
       - uses: actions/upload-artifact@v4

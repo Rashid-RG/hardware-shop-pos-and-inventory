@@ -26,8 +26,9 @@ def verify_key(key):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    for name in ("windows", "mint", "private-key", "public-key", "output"):
+    for name in ("windows", "private-key", "public-key", "output"):
         p.add_argument("--" + name, type=Path, required=True)
+    p.add_argument("--mint", type=Path)
     p.add_argument("--commit", required=True)
     a = p.parse_args()
     if not re.fullmatch("[0-9a-f]{40}", a.commit):
@@ -39,7 +40,10 @@ def main():
     with tempfile.TemporaryDirectory(dir=a.output.parent) as tmp:
         stage = Path(tmp) / "signed-installers"
         stage.mkdir()
-        for platform, source, suffix in (("windows", a.windows, ".exe"), ("linux-mint", a.mint, ".deb")):
+        packages = [("windows", a.windows, ".exe")]
+        if a.mint is not None:
+            packages.append(("linux-mint", a.mint, ".deb"))
+        for platform, source, suffix in packages:
             if source.is_symlink() or not source.is_file() or source.suffix.lower() != suffix or not 0 < source.stat().st_size <= 512*1024*1024:
                 raise ValueError("Invalid native installer")
             expected = source.with_name(source.name + ".sha256").read_text().split()[0].lower()

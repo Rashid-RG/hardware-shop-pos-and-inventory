@@ -32,8 +32,10 @@ class NativeSigningTests(unittest.TestCase):
             file.write_bytes(file.name.encode())
             file.with_name(file.name + ".sha256").write_text(signer.digest(file) + "  " + file.name)
         self.output = self.root / "output"
-    def run_signer(self, fingerprint=None):
+    def run_signer(self, fingerprint=None, windows_only=False):
         args = ["signer", "--windows", str(self.windows), "--mint", str(self.mint), "--private-key", str(self.private), "--public-key", str(self.public), "--output", str(self.output), "--commit", "a"*40]
+        if windows_only:
+            del args[3:5]
         with patch.object(sys, "argv", args), patch.object(signer, "FINGERPRINT", self.fingerprint if fingerprint is None else fingerprint):
             signer.main()
     def test_signed_files_and_tamper_rejection(self):
@@ -48,6 +50,13 @@ class NativeSigningTests(unittest.TestCase):
         manifest.write_bytes(manifest.read_bytes()+b" ")
         result = subprocess.run(["openssl","dgst","-sha256","-verify",str(self.public),"-signature",str(self.output/"installers.sig"),str(manifest)],capture_output=True)
         self.assertNotEqual(result.returncode, 0)
+    def test_windows_acceptance_manifest(self):
+        self.run_signer(windows_only=True)
+        record = json.loads((self.output/"installers.json").read_text())
+        self.assertEqual(set(record["installers"]), {"windows"})
+        self.assertFalse(record["liveUpdatesApproved"])
+        self.assertEqual(record["installers"]["windows"]["sha256"], signer.digest(self.windows))
+
     def test_modified_package_rejected(self):
         self.windows.write_bytes(b"tampered")
         with self.assertRaises(ValueError):
