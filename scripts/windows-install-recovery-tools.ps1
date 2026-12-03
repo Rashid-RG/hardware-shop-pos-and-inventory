@@ -6,7 +6,8 @@ function Install-ArsRecoveryTools([string]$Project,[string]$State) {
  $source=Join-Path $Project 'scripts'
  $target=Join-Path $State 'update-tools'
  $names=@('expand-windows-release.ps1','windows-prepared-fingerprint.ps1',
-  'windows-publisher-source.ps1','run-windows-trusted-incident-restore.ps1')
+  'windows-publisher-source.ps1','run-windows-trusted-incident-restore.ps1',
+  'windows-detached-signature.ps1','verify-windows-signature.mjs','windows-setup-destination.ps1')
  $hashes=@{}
  foreach ($name in $names) {
   $path=Join-Path $source $name

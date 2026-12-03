@@ -25,3 +25,20 @@ export function updateCheckInterval(intervalMs:number|null):string{
  const minutes=intervalMs/60000;
  return minutes>=60&&minutes%60===0?'Every '+minutes/60+' hour'+(minutes===60?'':'s'):minutes>=1?'Every '+Number(minutes.toFixed(1))+' min':'Every '+Number((intervalMs/1000).toFixed(1))+' sec';
 }
+
+const preparationFailures:Record<string,string>={
+ runtime:'The supported Windows Node.js runtime or its matching npm executable could not be located. Contact RS Nextward support.',
+ inputs:'The retained release files or trusted configuration could not be read.',
+ signature:'Release signature verification failed. Do not install this release.',
+ manifest:'Release identity or version verification failed.',
+ checksum:'Release archive integrity verification failed.',
+ extraction:'The signed release could not be safely extracted or matched to its source files.',
+ dependencies:'Required locked dependencies could not be prepared. Check internet access and contact support if the issue persists.',
+ build:'The isolated application build could not be completed.',
+ fingerprint:'The prepared release output could not be verified.',
+ unclassified:'Preparation could not be completed. Contact RS Nextward support.'
+};
+export function updatePreparationFailure(reason:unknown):{code:string;message:string}{
+ const code=typeof reason==='string'&&Object.prototype.hasOwnProperty.call(preparationFailures,reason)?reason:'unclassified';
+ return {code:'ARS-PREP-'+code.toUpperCase(),message:preparationFailures[code]};
+}
