@@ -7,6 +7,7 @@ const supported=['hardware_pos','hardware_pos_ars','hardware_pos_ci'];
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 export async function withInstalledUpdateProtection(client,expected,{assertMaintenanceHold,authenticateChild,verifyChildStopped,work}){
  if(!supported.includes(expected?.database)||typeof expected.databaseOid!=='string'||!/^\d{1,10}$/.test(expected.databaseOid)||typeof expected.systemIdentifier!=='string'||!/^\d{1,20}$/.test(expected.systemIdentifier)||typeof client?.connect!=='function'||typeof client?.end!=='function'||typeof client?.release==='function'||![assertMaintenanceHold,authenticateChild,verifyChildStopped,work].every(f=>typeof f==='function'))throw Error('Dedicated update protection and bound maintenance evidence required.');
+ expected=Object.freeze({database:expected.database,databaseOid:expected.databaseOid,systemIdentifier:expected.systemIdentifier});
  const abort=new AbortController();
  let owner,active=false,phase='initial',child,transferring=false,checking=false;
  const lose=()=>{abort.abort();};
@@ -59,6 +60,7 @@ export async function withInstalledUpdateProtection(client,expected,{assertMaint
    signal:abort.signal,owner,assertActive:verify,
    async transferToChild(binding,accept){
     if(transferring||checking||phase!=='coordinator'||typeof accept!=='function'||!Number.isSafeInteger(binding?.pid)||binding.pid<1||!hex(binding.digest))throw Error('Invalid update transfer request.');
+    binding=Object.freeze({pid:binding.pid,digest:binding.digest});
     transferring=true;
     try{
      await all();

@@ -176,3 +176,26 @@ test('writer loss during a guarded terminal archive read invalidates commit',asy
   await scope.verifyChildCommit(evidence);
  }),/ownership not verified/);
 });
+
+test('authenticated transfer cannot change its requested process or release across awaits',async()=>{
+ const c=new Client(),requested={...binding};
+ await assert.rejects(fixture(c,scope=>scope.transferToChild(requested,async()=>assert.fail('accept called')),{
+  authenticateChild:async b=>{
+   requested.pid=201;requested.digest='b'.repeat(64);
+   assert.equal(b.pid,binding.pid);assert.equal(b.digest,binding.digest);
+   return {authenticated:true,pid:requested.pid,digest:requested.digest,...expected,backendPid:300,started:'child'};
+  }
+ }),/authentication/);
+ assert.ok(!c.events.some(x=>x.startsWith('unlock:')));
+});
+test('database identity remains bound to the original request through connection startup',async()=>{
+ const c=new Client(),requested={...expected};
+ c.connect=async()=>{requested.databaseOid='99999';};
+ const query=c.query.bind(c);
+ c.query=async(sql,args)=>sql.includes('pg_control_system')?{rows:[{database:expected.database,database_oid:'99999',system_identifier:expected.systemIdentifier}]}:query(sql,args);
+ await assert.rejects(withInstalledUpdateProtection(c,requested,{
+  assertMaintenanceHold:async()=>true,authenticateChild:async()=>assert.fail('authenticate called'),
+  verifyChildStopped:async()=>assert.fail('stop called'),work:async()=>assert.fail('work called')
+ }),/identity mismatch/);
+ assert.deepEqual(c.events,[]);
+});
