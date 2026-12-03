@@ -373,7 +373,7 @@ test('reopening a registered desktop instance retries only temporary readiness a
  assert.match(b,/Assert-ArsExistingDesktopIdentity \$existing \$existingDigest \$owner/);
  assert.match(b,/\$reopenDeadline.Elapsed.TotalSeconds -lt 30/);
  assert.match(b,/if \(\$existingReadiness -ne 2\)/);
- assert.match(b,/if \(\$existingReadiness -eq 0\) \{\s*Assert-ArsExistingDesktopIdentity[\s\S]*?Open-ArsDesktopWindow\s*return/);
+ assert.match(b,/if \(\$existingReadiness -eq 0\) \{\s*Assert-ArsExistingDesktopIdentity[\s\S]*?Open-ArsDesktopWindow \$owner\.Id \$existing\.startedUtc\s*return/);
  assert.doesNotMatch(b,/catch\s*\{\s*\}|Start-Process|Stop-Process|Remove-Item/);
  const identity=launcher.slice(launcher.indexOf('function Assert-ArsExistingDesktopIdentity'),launcher.indexOf('$portProcess ='));
  assert.match(identity,/StartTime\.ToUniversalTime\(\)\.Ticks/);

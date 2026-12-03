@@ -41,6 +41,6 @@ test('normal Windows launcher routes permanent incident evidence before release 
  const s=read('start-local.ps1');
  assert.ok(s.indexOf('$recoveryEntries=@()')<s.indexOf("'resolve-installed-operational-release.mjs'"));
  assert.match(s,/writer-loss-cold-launch-check\.mjs/);
- assert.match(s,/if \(-not \$RecoveryAuthorizationDigest\) \{Open-ArsDesktopWindow\}/);
+ assert.match(s,/if \(-not \$RecoveryAuthorizationDigest\) \{Open-ArsDesktopWindow \$process\.Id \$record\.startedUtc\}/);
  assert.match(read('mint/startup_guard.py'),/writer-loss-cold-launch-check\.mjs/);
 });
