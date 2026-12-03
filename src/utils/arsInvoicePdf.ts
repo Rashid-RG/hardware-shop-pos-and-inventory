@@ -96,9 +96,14 @@ export const renderArsInvoicePdf = async (
     doc.restore();
   };
   const taxRate = Number(contact?.taxRate || 0);
-  // Lower the continuous-form footer and signatures by 7 mm, preserving
-  // more than 6 mm clearance below the fixed footer divider. A4 is unchanged.
-  const footerY = continuous ? pageHeight - mm(24) : 768;
+  // Physical sample (2026-12-03): the header and final signature/footer
+  // should sit nearer the paper edges at 100% scale. Keep a fixed bottom
+  // zone and at least 5 mm nominal clearance for its lowest rule and page
+  // number baseline. The actual printer feed offset must be verified in shop.
+  // Preserve A4, horizontal calibration, and the flexible item body.
+  const footerY = continuous ? pageHeight - mm(22) : 768;
+  const pageNumberOffset = continuous ? 42 : 44;
+  const footerRuleEndOffset = continuous ? 47 : 50;
   const showDiscount = Number(tx.discountAmount || 0) !== 0;
   const showTax = Number(tx.tax || 0) !== 0;
   const paymentArrangement=readCheckoutPaymentSummary(tx.wholesaleMeta?.checkoutPaymentSummary,tx.total);
@@ -117,9 +122,10 @@ export const renderArsInvoicePdf = async (
     doc.text(value,px(x),y,{width:pw(w)});
     return y+h;
   };
-  // The tractor-feed physical test clipped the first header lines. Leave
-  // additional top-of-form clearance on continuous paper, including continuations.
-  const headerOffset = continuous ? mm(12) : 0;
+  // The latest full physical print shows spare top-of-form clearance.
+  // Move the complete repeated header 6 mm higher, not to the paper edge:
+  // the first header field remains about 11.6 mm from the PDF page top.
+  const headerOffset = continuous ? mm(6) : 0;
   const itemBottom=footerY-6;
   const finalItemBottom=footerY-summaryHeight;
   const header = (continued:boolean) => {
@@ -264,8 +270,8 @@ export const renderArsInvoicePdf = async (
     // Fixed footer regions do not depend on the number or height of rows.
     doc.font('Helvetica').fontSize(8).fillColor(ink).text(invoiceFooter.goods + ' ' + invoiceFooter.thanks,
       px(left), footerY+20, {width: pw(355)});
-    text(`Page ${page+1} of ${range.count}`, left, footerY+44, 110, 7);
-    line(400, footerY+8, 400, footerY+50);
+    text(`Page ${page+1} of ${range.count}`, left, footerY+pageNumberOffset, 110, 7);
+    line(400, footerY+8, 400, footerY+footerRuleEndOffset);
     text('Powered by RS Nextward', 411, footerY+6, 158, 8, false, 'right');
     doc.image(rsNextwardLogoBuffer(),px(right)-rsNextwardPrintWidth,footerY+21,{width:rsNextwardPrintWidth});
   }

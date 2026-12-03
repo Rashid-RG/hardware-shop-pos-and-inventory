@@ -107,7 +107,7 @@ for(const count of [21,48]){
 }
 
 
-test('continuous invoice adds top clearance while retaining the custom paper and all footer content',async()=>{
+test('continuous invoice uses calibrated higher header while retaining top clearance and complete footer',async()=>{
  const tx={invoiceNumber:'TOP-CLEARANCE',date:'2026-11-30T12:00:00Z',customerName:'Trade customer',paymentMethod:'Credit Account',subtotal:100,total:100,items:[{productId:'one',variantSku:'ONE',productName:'Steel bolts',quantity:1,sellingPrice:100}]};
  const args=[tx,'ARS Distributors',{},null,undefined,{address:'Galgamuwa',phone:'076 013 0922'}];
  const firstTitleY=pdf=>{
@@ -123,17 +123,21 @@ test('continuous invoice adds top clearance while retaining the custom paper and
  const a4=await renderArsInvoicePdf(...args,'A4');
  const continuous=await renderArsInvoicePdf(...args,'ARS-240x270');
  const a4Top=841.89-firstTitleY(a4),continuousTop=270*72/25.4-firstTitleY(continuous);
- assert.ok(continuousTop-a4Top>=12*72/25.4-0.1);
+ // Exactly 6 mm of additional top inset, not the previous 12 mm.
+ // The first title's baseline must still be safely away from the paper edge.
+ assert.ok(Math.abs(continuousTop-a4Top-6*72/25.4)<0.1);
+ assert.ok(continuousTop*25.4/72>=14 && continuousTop*25.4/72<=17);
  assert.equal(pageTexts(continuous).length,1);
  for(const label of ['TOP-CLEARANCE','Prepared By','Powered by RS Nextward','Page 1 of 1'])assert.ok(pageTexts(continuous)[0].includes(label),label);
 });
 
-for(const count of [20,30,50]){
+for(const count of [4,20,23,30,50]){
  test('continuous invoice repeats full header and fixed footer for '+count+' lines',async()=>{
   const items=Array.from({length:count},(_,i)=>({productId:'internal-'+i,variantSku:'FX-'+(1000+i),productName:'Steel bolts',invoiceDescription:'Standard hardware',sellingUnitLabel:i%2?'Box':'Piece',quantity:1,sellingPrice:100,discount:i%2?10:0}));
   const pdf=await renderArsInvoicePdf({invoiceNumber:'FIXED-HEADER-TEST',date:'2026-11-25T08:00:00Z',customerName:'Test Trade Customer',customerAddress:'Test Customer Address',customerPhone:'077 123 4567',salesRepName:'Test Sales Rep',paymentMethod:'Credit Account',creditDueDate:'2026-12-25',subtotal:count*95,total:count*95,items},'ARS Distributors',{},null,{companyLegalName:'ARS Distributors'},{address:'Test Company Address',phone:'076 013 0922'},'ARS-240x270');
   const pages=pageTexts(pdf);
   assert.ok(pages.length>=1);
+  if(count===4)assert.equal(pages.length,1);
   if(count===50)assert.ok(pages.length>1);
   const all=pages.join(' ');
   assert.deepEqual(all.match(/FX-\d+/g),items.map(i=>i.variantSku));
@@ -160,14 +164,17 @@ for(const count of [20,30,50]){
   // PDF text matrices measure upward from the bottom of the physical page.
   const toMm=pt=>pt*25.4/72;
   const brandY=toMm(coordinates('Powered by RS Nextward')[0][1]);
-  assert.ok(brandY>=18&&brandY<=21,'Brand credit must occupy the lowered footer');
+  // Helvetica baseline is stable across short, full and multipage bills.
+  assert.ok(brandY>=17.5&&brandY<=18.5,'Brand credit must occupy the fixed lower footer');
+  const titleTop=270-toMm(coordinates('CUSTOMER INVOICE')[0][1]);
+  assert.ok(titleTop>=14&&titleTop<=17,'Header must occupy the higher fixed top position');
   for(let i=0;i<streams.length;i++){
    const pageY=toMm(coordinates('Page '+(i+1)+' of '+pages.length,[streams[i]])[0][1]);
-   assert.ok(pageY>=5&&pageY<=9,'Page number must retain safe bottom clearance');
+   assert.ok(pageY>=5&&pageY<=6.5,'Page number baseline must retain at least 5 mm bottom clearance');
   }
   for(const label of ['Prepared By','Received By','Authorized By']){
    const signatureY=toMm(coordinates(label,[streams.at(-1)])[0][1]);
-   assert.ok(signatureY>=33&&signatureY<=37,label+' must occupy the lowered final-page signature area');
+   assert.ok(signatureY>=32.5&&signatureY<=34.5,label+' must occupy the fixed lower final-page signature area');
   }
  });
 }
