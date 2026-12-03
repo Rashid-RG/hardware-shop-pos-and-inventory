@@ -168,7 +168,7 @@ test('composed protected transaction: '+scenario+' with real PostgreSQL leases a
    async stopFailedChild(auth,j){assert.equal(auth.digest,intent.candidate);assert.equal(j.phase,'candidate-selected');await blocked();return child===null&&running===null;},
    async verifyCommitReadiness(auth,receipt,terminal){
     assert.equal(terminal.phase,scenario==='success'?'completed':'rolled-back');assert.equal(receipt.digest,scenario==='success'?intent.candidate:intent.previous);
-    await blocked();return auth.pid===(await identity(child)).pid&&running===intent.previous;
+    await blocked();return auth.pid===(await identity(child)).pid&&running===(scenario==='success'?intent.candidate:intent.previous);
    },
    async stopProtectedChild(receipt,terminal){
     assert.equal(terminal.phase,scenario==='success'?'completed':'rolled-back');assert.equal(receipt.digest,running);
