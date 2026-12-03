@@ -230,6 +230,11 @@ VALUES('native-history-customer','shop-main','Synthetic historical customer',0,0
   Write-Host 'Native authenticated desktop shutdown and reopening passed twice; PostgreSQL and historical rows retained.'
  } finally {$env:LOCALAPPDATA=$previousLocal}
 
+ # Additional real compiled server check with an isolated, freshly created
+ # database in this runner-only cluster. No installed Docker data is used.
+ Invoke-NativeChecked (Join-Path $PostgresBin 'createdb.exe') @('-h','127.0.0.1','-p','55433','-U','restore_admin','hardware_pos_ars')
+ Invoke-NativeChecked $node @((Join-Path $PSScriptRoot 'windows-native-desktop-restart-probe.mjs'),$build,$root)
+
 } finally {
  if ($process) {
   if (-not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
