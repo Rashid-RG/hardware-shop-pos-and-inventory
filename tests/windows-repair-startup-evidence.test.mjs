@@ -6,7 +6,7 @@ import {once} from 'node:events';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
-import {inspectWindowsRepairRuntime,assertNativeRepairRuntime} from '../scripts/windows-repair-runtime-binding.mjs';
+import {inspectWindowsPermanentRegistration,inspectWindowsRepairRuntime,assertNativeRepairRuntime} from '../scripts/windows-repair-runtime-binding.mjs';
 import {buildDigest} from '../scripts/windows-repair-build-switch.mjs';
 import {recordRepairStartupAttempt,captureRepairStartupEvidence} from '../scripts/windows-repair-startup-evidence.mjs';
 import {finalizeRepairRestart,inspectRepairOperationalAuthorization} from '../scripts/windows-repair-restart-closure.mjs';
@@ -264,4 +264,14 @@ test('permanent restart closure retains registration and authorizes only the reg
  assert.equal((await inspect()).runtimeBinding.runtime,runtime);
  await writeFile(registration,JSON.stringify({...r,project:runtime}));
  await assert.rejects(inspect(),/registration mismatch/);
+});
+
+test('native update registration remains bound to the original installation during recovery',async t=>{
+ const {f}=await registeredFixture(t);
+ await writeFile(join(f.control,'installed-update-pending.json'),'{}');
+ assert.equal(inspectWindowsPermanentRegistration(f.loc,f.project).mode,'permanent');
+ assert.throws(()=>inspectWindowsRepairRuntime(f.loc,f.project),/dedicated recovery/);
+ assert.throws(()=>inspectWindowsPermanentRegistration(f.loc,f.control),/registration mismatch/);
+ await writeFile(join(f.control,'database-binding.json'),'{}');
+ assert.throws(()=>inspectWindowsPermanentRegistration(f.loc,f.project),/registration mismatch/);
 });

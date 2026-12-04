@@ -46,6 +46,10 @@ export function inspectWindowsRepairRuntime(loc,project){
  if(!outside(relative)||!outside(reverse))throw Error('Repair runtime overlaps the application.');
  for(const n of ['uploads','backups'])plain(path.join(runtime,n),true);
  plain(path.join(runtime,'.env.local'));
+ return inspectWindowsPermanentRegistration(loc,project);
+}
+export function inspectWindowsPermanentRegistration(loc,project){
+ const registration=path.join(loc.state,'runtime-registration.json'),runtime=path.join(loc.state,'runtime');
  const reg=snapshot(registration),identity=snapshot(path.join(loc.state,'installation-identity.json')),binding=snapshot(path.join(loc.control,'database-binding.json'));
  const r=reg.record,i=identity.record;
  if(r?.schema!==1||!['windows-fresh-runtime-registration','windows-migrated-runtime-registration'].includes(r.kind)||!same(r.project,project)||!same(r.runtime,runtime)||typeof r.desktopSid!=='string'||!/^S-1-\d+(?:-\d+)+$/.test(r.desktopSid)||r.originalConfigurationRetained!==true||r.activationAllowed!==false||!hex(r.databaseBindingDigest)||r.databaseBindingDigest!==binding.digest||r.installationIdentityDigest!==identity.digest||i?.schema!==1||i.kind!=='windows-installation-identity-observation'||!same(i.installation,project)||i.desktopSid!==r.desktopSid||i.runtimeExcluded!==true||i.applicationRemovalAllowed!==false||i.databaseDeletionAllowed!==false)throw Error('Permanent repair runtime registration mismatch.');
