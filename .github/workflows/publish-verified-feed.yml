@@ -14,6 +14,8 @@ jobs:
         run: |
           set -euo pipefail
           echo '9b66a7eb030d5f2b9e6d863bf18b1068257d5b0e15a963610496b5e58243d664  transfer.pack' | sha256sum -c -
+          git fetch --depth=1 origin refs/heads/ars-production-update-feed
+          test "$(git rev-parse FETCH_HEAD)" = 'db51222121806993f2bc15e53007a79057da20d5'
           git index-pack --stdin --fix-thin < transfer.pack
           pub=7f86664547cab74db9bb7968d468850706e4e3d7
           test "$(git rev-parse "$pub^")" = 'db51222121806993f2bc15e53007a79057da20d5'
