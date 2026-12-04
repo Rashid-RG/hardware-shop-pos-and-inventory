@@ -1,0 +1,21 @@
+name: Publish verified Windows feed 1.0.4
+on:
+  push:
+    branches: [codex/ars-feed-transfer-1.0.4]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and publish the signed feed
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '9b66a7eb030d5f2b9e6d863bf18b1068257d5b0e15a963610496b5e58243d664  transfer.pack' | sha256sum -c -
+          git index-pack --stdin --fix-thin < transfer.pack
+          pub=7f86664547cab74db9bb7968d468850706e4e3d7
+          test "$(git rev-parse "$pub^")" = 'db51222121806993f2bc15e53007a79057da20d5'
+          git show "$pub:feed/windows/release.zip" | sha256sum | cut -d' ' -f1 | grep -Fx 023297a9411a19d16126a0766b00bb19ef15919f488ad5fd275ff8bdbc3df875
+          git push origin "$pub:refs/heads/ars-production-update-feed"
