@@ -244,6 +244,8 @@ VALUES('native-history-customer','shop-main','Synthetic historical customer',0,0
  # database in this runner-only cluster. No installed Docker data is used.
  Invoke-NativeChecked (Join-Path $PostgresBin 'createdb.exe') @('-h','127.0.0.1','-p','55433','-U','restore_admin','hardware_pos_ars')
  Invoke-NativeChecked $node @((Join-Path $PSScriptRoot 'windows-native-desktop-restart-probe.mjs'),$build,$root)
+ # Separate acceptance-only bundle; never change the release build or policy.
+ Invoke-NativeChecked $node @((Join-Path $Project 'tests\windows-authorized-cold-start.acceptance.mjs'),$build,$root)
 
 } finally {
  if ($process) {
