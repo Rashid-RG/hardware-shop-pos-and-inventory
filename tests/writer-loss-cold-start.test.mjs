@@ -305,12 +305,18 @@ test('recovery hydration cannot rewrite normalized data or seed a database',()=>
 test('native acknowledgement independently compares complete transaction receipts before removing marker',()=>{
  const cold=readFileSync(new URL('../scripts/writer-loss-cold-start.mjs',import.meta.url),'utf8');
  const body=cold.slice(cold.indexOf('export async function completeRecoveryColdStart'),cold.indexOf('export function matchesColdAttempt'));
- assert.match(body,/observeDatabaseReceipts\(c.database,receiptBinding\)/);
+ assert.match(body,/observeDatabaseReceipts\(c.database,receiptBinding,undefined,undefined,writer\)/);
+ assert.match(body,/!validRecoveryWriter\(proof.recoveryWriter\)/);
+ assert.match(body,/!sameRecoveryWriter\(writer,receipts\?\.recoveryWriter\)/);
+ assert.match(body,/!sameRecoveryWriter\(writer,after.recoveryWriter\)/);
+ assert.ok(body.indexOf('!sameRecoveryWriter(writer,receipts?.recoveryWriter)')<body.indexOf('fs.unlinkSync(s.marker)'));
+ assert.ok(body.indexOf('!sameRecoveryWriter(writer,after.recoveryWriter)')<body.indexOf('fs.unlinkSync(s.marker)'));
  assert.match(body,/receipts.receiptDigest!==i.schemaReceiptDigest/);
  assert.ok(body.indexOf('await fresh();')<body.indexOf('fs.unlinkSync(s.marker)'));
  const bridge=readFileSync(new URL('../scripts/writer-loss-approval-workflow.mjs',import.meta.url),'utf8');
  assert.match(bridge,/async function observeNativeRecoveryReceipts/);
  assert.match(bridge,/database.verifyDatabase\(\)/);
+ assert.match(bridge,/await observeRecoveryWriter\(client,\{expected:writer\}\)/);
 });
 
 test('recovery background services require business release and recheck each stage',()=>{
