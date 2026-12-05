@@ -324,3 +324,80 @@ test('protected repair coordinator verifies stable evidence without granting act
   }finally{rmSync(state,{recursive:true,force:true});}
  }finally{const cleanup=await connect();try{await cleanup.query('DROP TABLE '+ident);}finally{await cleanup.end();}}
 });
+
+import {withExclusiveDesktopReview} from '../scripts/desktop-exclusive-review.mjs';
+
+test('real desktop recovery review detects a late client despite cached PostgreSQL statistics', {timeout:90000}, async()=>{
+ const ident='"ars_desktop_exclusion_ci_'+randomUUID().replaceAll('-','')+'"';
+ const fresh=()=>new pg.Client({connectionString:expected,connectionTimeoutMillis:5000,query_timeout:10000});
+ let created=false;
+ const setup=await connect();
+ try{
+  await setup.query('CREATE TABLE '+ident+' (id integer PRIMARY KEY, quantity integer NOT NULL)');
+  created=true;
+  await setup.query('INSERT INTO '+ident+' VALUES (1,8)');
+ }finally{await setup.end();}
+ try{
+  // Wait for prior fixture connections to leave, using a bounded independent
+  // observation. Never terminate a client to make the strict test pass.
+  const waitQuiet=async()=>{
+   const probe=await connect();
+   try{
+    for(let i=0;i<50;i++){
+     const q=await probe.query("SELECT NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND backend_type='client backend') AS quiet");
+     if(q.rows[0]?.quiet===true)return;
+     await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    throw Error('Disposable database did not become quiet.');
+   }finally{await probe.end();}
+  };
+  await waitQuiet();
+  const first=fresh();
+  await withMaintenanceSession(first,'hardware_pos_ci',scope=>withMaintenanceTableFence(first,scope,fence=>withExclusiveDesktopReview(first,fence,async strict=>{
+   await strict.assertActive();
+   assert.deepEqual((await first.query('SELECT * FROM '+ident)).rows,[{id:1,quantity:8}]);
+  })));
+  await waitQuiet();
+  const owner=fresh();
+  let entered=false,lateConnected=false,rejectedAtBoundary=false;
+  await assert.rejects(withMaintenanceSession(owner,'hardware_pos_ci',scope=>withMaintenanceTableFence(owner,scope,fence=>withExclusiveDesktopReview(owner,fence,async strict=>{
+   entered=true;
+   // Explicitly use transaction-scoped statistics caching. The strict
+   // observer must refresh rather than trust the first activity snapshot.
+   await owner.query("SET LOCAL stats_fetch_consistency='snapshot'");
+   await strict.assertActive();
+   const late=await connect();
+   try{
+    lateConnected=true;
+    await late.query('SELECT 1');
+    await late.query("SET lock_timeout='250ms'");
+    await assert.rejects(late.query('UPDATE '+ident+' SET quantity=0 WHERE id=1'),{code:'55P03'});
+    await assert.rejects(strict.assertActive(),/Database session exclusion not verified/);
+    rejectedAtBoundary=true;
+    // Leave this scope without reporting success, closing only our client.
+    throw Error('Late client blocked protected review');
+   }finally{await late.end();}
+  }))),/Late client blocked protected review/);
+  assert.equal(entered&&lateConnected&&rejectedAtBoundary,true);
+  await waitQuiet();
+  const terminal=fresh();
+  let terminalRival,bodyReturned=false;
+  try{
+   await assert.rejects(withMaintenanceSession(terminal,'hardware_pos_ci',scope=>withMaintenanceTableFence(terminal,scope,fence=>withExclusiveDesktopReview(terminal,fence,async()=>{
+    terminalRival=await connect();
+    await terminalRival.query('SELECT 1');
+    bodyReturned=true;
+    return true;
+   }))),/Database session exclusion not verified/);
+   assert.equal(bodyReturned,true,'Review body must complete before final rejection');
+  }finally{if(terminalRival)await terminalRival.end();}
+  const verify=await connect();
+  try{
+   assert.deepEqual((await verify.query('SELECT * FROM '+ident)).rows,[{id:1,quantity:8}]);
+   for(const id of keys)assert.equal(await tryLock(verify,id),true);
+   await verify.query('SELECT pg_advisory_unlock_all()');
+  }finally{await verify.end();}
+ }finally{
+  if(created){const cleanup=await connect();try{await cleanup.query('DROP TABLE '+ident);}finally{await cleanup.end();}}
+ }
+});

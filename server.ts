@@ -555,9 +555,12 @@ const assertWriterBeforeCommit = async () => {
     "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid=$2::oid AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()) AS owned",
     [SINGLE_WRITER_LOCK_CLASS, SINGLE_WRITER_LOCK_ID]
   ).catch(error=>{flagWriterLeaseLoss(lease,error);throw error;});
-  if (result.rows[0]?.owned !== true || singleWriterLease !== lease || !databaseWriteHealthy || interruptedWriteRequiresReview) {
+  if (result.rows.length !== 1 || result.rows[0]?.owned !== true || singleWriterLease !== lease || !databaseWriteHealthy || interruptedWriteRequiresReview) {
     databaseWriteHealthy = false;
     interruptedWriteRequiresReview = true;
+    // A failed commit boundary must never leave a durable idle checkpoint.
+    // Do not classify this path as an idle connection loss or grant replay.
+    invalidateDesktopCheckpoint();
     try { recordWriterLoss(runtimePaths.root); } catch (error) { console.error('Writer loss evidence persistence failed.', error); }
     throw new Error('Database writer ownership not verified; transaction must roll back.');
   }
