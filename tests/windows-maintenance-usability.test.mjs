@@ -1,0 +1,28 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+test('Windows maintenance and recovery share a scrollable, screen-bounded viewport',()=>{
+ const helper=read('scripts/windows-maintenance-viewport.ps1');
+ assert.match(helper,/AutoScroll=\$true/);
+ assert.match(helper,/WorkingArea/);
+ assert.match(helper,/MaximumSize/);
+ for(const p of ['scripts/show-windows-recovery-center.ps1','scripts/windows-maintenance-center.ps1']){
+  const source=read(p);
+  assert.match(source,/Enable-ArsMaintenanceViewport \$form/);
+ }
+ const recovery=read('scripts/show-windows-recovery-center.ps1');
+ assert.match(recovery,/\$status\.ReadOnly=\$true/);
+ assert.match(recovery,/\$status\.ScrollBars='Vertical'/);
+ assert.match(recovery,/stop-local\.ps1'\) -IncidentReview/);
+});
+test('diagnostic GETs do not mark the desktop session checkpoint as a failed business operation',()=>{
+ const server=read('server.ts');
+ const guard=server.indexOf("if(req.method==='GET' && (req.path==='/health'||req.path==='/ready'))return next();");
+ const enter=server.indexOf('finish=beginDesktopActivity();',guard);
+ assert.ok(guard>=0&&enter>guard);
+ const pause=server.indexOf('if(writerHeartbeatRetrying && !interruptedWriteRequiresReview)',guard);
+ assert.ok(pause>guard&&pause<enter);
+ assert.match(server,/if\s*\(!databaseWriteHealthy \|\| interruptedWriteRequiresReview \|\| !singleWriterLease\)/);
+ assert.match(server,/res\.once\('close',\(\)=>\{if\(!res\.writableFinished\)finish\?\.\(false\);\}\)/);
+});

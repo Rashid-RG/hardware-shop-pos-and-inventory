@@ -1,0 +1,52 @@
+import React,{useRef,useState} from 'react';
+import type {SalesTransaction} from '../types';
+
+type Preview={invoiceId:string;invoiceNumber:string;total:number;refundAmount:number;debtToCancel:number;reviewFingerprint:string;destinations:{accountId:string;method:string;accountName:string;amount:number;clearedChequeAmount:number}[]};
+const money=(n:number)=>'Rs. '+n.toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2});
+export function MixedInvoiceRefundPanel({invoice,token,shopId,onRefresh}:{key?:string;invoice:SalesTransaction;token:string;shopId:string;onRefresh:()=>Promise<void>}){
+ const [preview,setPreview]=useState<Preview|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[confirmed,setConfirmed]=useState(false),[reason,setReason]=useState(''),[outcome,setOutcome]=useState<'idle'|'recorded'|'uncertain'>('idle');
+ const lock=useRef(false);
+ const url='/api/transactions/'+encodeURIComponent(invoice.id);
+ const headers={Authorization:'Bearer '+token,'X-Shop-Id':shopId,'Content-Type':'application/json'};
+ const check=async()=>{
+  if(lock.current||outcome!=='idle')return;
+  lock.current=true;setBusy(true);setError('');setPreview(null);setConfirmed(false);
+  try{
+   const response=await fetch(url+'/mixed-refund-preview',{headers,cache:'no-store'});
+   const data=await response.json();
+   if(!response.ok)throw Error(data.error||'Unable to check refund.');
+   const cents=(n:number)=>Math.round(n*100);
+   if(data.invoiceId!==invoice.id||data.invoiceNumber!==invoice.invoiceNumber||data.total!==invoice.total||!Number.isFinite(data.refundAmount)||data.refundAmount<=0||!Number.isFinite(data.debtToCancel)||data.debtToCancel<0||cents(data.refundAmount)+cents(data.debtToCancel)!==cents(invoice.total)||typeof data.reviewFingerprint!=='string'||!/^[a-f0-9]{64}$/.test(data.reviewFingerprint)||!Array.isArray(data.destinations)||data.destinations.length<1||data.destinations.length>500||data.destinations.some((d:any)=>!['Cash','Bank Transfer'].includes(d.method)||typeof d.accountId!=='string'||!d.accountId||typeof d.accountName!=='string'||!Number.isFinite(d.amount)||d.amount<=0||!Number.isFinite(d.clearedChequeAmount)||d.clearedChequeAmount<0||d.clearedChequeAmount>d.amount||(d.method==='Cash'&&d.clearedChequeAmount!==0))||new Set(data.destinations.map((d:any)=>d.accountId)).size!==data.destinations.length||data.destinations.reduce((n:number,d:any)=>n+cents(d.amount),0)!==cents(data.refundAmount))throw Error('Invoice refund details changed. Refresh customer records.');
+   setPreview(data);
+  }catch(e){setError(e instanceof Error?e.message:'Unable to check refund.');}finally{lock.current=false;setBusy(false);}
+ };
+ const submit=async()=>{
+  if(lock.current||!preview||!confirmed||outcome!=='idle')return;
+  lock.current=true;setBusy(true);setError('');
+  try{
+   const response=await fetch(url+'/refund',{method:'POST',headers,body:JSON.stringify({reason:reason.trim()||'Mixed invoice refund',refundFundsConfirmed:true,refundReviewFingerprint:preview.reviewFingerprint})});
+   const data=await response.json();
+   if(response.ok&&data.id===invoice.id&&data.status==='Refunded'){setOutcome('recorded');setPreview(null);setConfirmed(false);try{await onRefresh();}catch{setError('Refund recorded. Refresh customer records to see updated balances.');}return;}
+   // A rejected request is not an instruction to send money again. Require
+   // a fresh check and human reconciliation even after an HTTP error.
+   setOutcome('uncertain');setPreview(null);setConfirmed(false);setError(data.error||'Refund could not be confirmed. Check recorded status before another attempt.');
+  }catch{setOutcome('uncertain');setPreview(null);setConfirmed(false);setError('Refund result could not be confirmed. Do not pay or submit again before checking the invoice status.');}
+  finally{lock.current=false;setBusy(false);}
+ };
+ return <section className="mt-3 rounded-xl border border-slate-300 bg-white p-4" aria-label="Mixed invoice cancellation">
+  <h4 className="font-bold text-slate-900">Full collected-invoice refund</h4>
+  <p className="mt-1 text-xs text-slate-600">Verified cash, bank and cleared-cheque collections. Pending cheques must be resolved first. Cleared-cheque refunds are returned through the original receiving bank; cheque history remains cleared. This records a refund; it does not transfer money.</p>
+  {outcome==='idle'&&!preview&&<button type="button" disabled={busy} onClick={()=>void check()} className="mt-3 rounded-lg border px-3 py-2 text-sm font-semibold">{busy?'Checking…':'Check refund eligibility'}</button>}
+  {preview&&outcome==='idle'&&<div className="mt-3 space-y-3">
+   <dl className="grid gap-2 rounded-lg bg-slate-50 p-3 text-sm">{preview.destinations.map(d=><div className="flex justify-between gap-2" key={d.accountId}><dt>{d.method} · {d.accountName}{d.clearedChequeAmount>0&&<span className="block text-xs text-slate-500">Includes cleared cheque: {money(d.clearedChequeAmount)}</span>}</dt><dd className="font-semibold">{money(d.amount)}</dd></div>)}<div className="flex justify-between border-t pt-2 font-bold"><dt>Actual funds to return</dt><dd>{money(preview.refundAmount)}</dd></div><div className="flex justify-between"><dt>Unpaid credit to cancel</dt><dd>{money(preview.debtToCancel)}</dd></div></dl>
+   <p className="text-xs text-slate-600">This check is not a reservation or a guarantee of final posting. The server rechecks stock, funds, cheques and accounting when saving.</p>
+   <label className="block text-sm">Reason (optional)<input maxLength={350} disabled={busy} value={reason} onChange={e=>setReason(e.target.value)} className="mt-1 block w-full rounded-lg border p-2"/></label>
+   <label className="flex items-start gap-2 text-sm"><input type="checkbox" disabled={busy} checked={confirmed} onChange={e=>setConfirmed(e.target.checked)} className="mt-1"/><span>I confirm that these exact cash/bank amounts have actually been returned to the customer. Record the full invoice cancellation and restore stock.</span></label>
+   <div className="flex flex-wrap gap-2"><button type="button" disabled={!confirmed||busy} onClick={()=>void submit()} className="rounded-lg bg-rose-700 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">{busy?'Recording…':'Record confirmed refund'}</button><button type="button" disabled={busy} onClick={()=>{setPreview(null);setConfirmed(false);setError('');}} className="rounded-lg border px-3 py-2 text-sm">Cancel review</button></div>
+  </div>}
+  {outcome==='recorded'&&<p role="status" className="mt-3 text-sm font-bold text-emerald-800">Refund recorded successfully. Do not issue another payment.</p>}
+  {outcome==='uncertain'&&<p role="status" className="mt-3 text-sm font-bold text-amber-800">Check invoice status and reconcile any funds already returned. Do not repeat the refund.</p>}
+  {outcome!=='idle'&&<button type="button" disabled={busy} onClick={()=>void onRefresh().catch(()=>setError('Refresh unavailable. Reconcile the recorded invoice before retrying.'))} className="mt-2 rounded-lg border px-3 py-2 text-sm">Refresh customer records</button>}
+  {error&&<p role="alert" className="mt-2 text-sm text-rose-700">{error}</p>}
+ </section>;
+}
