@@ -257,7 +257,16 @@ app.use((req,res,next)=>{
 });
 // Cover all admitted API work, including GET endpoints that can update
 // audit or session state. An abandoned response is never marked settled.
-app.use('/api', (_req,res,next)=>{
+app.use('/api', (req,res,next)=>{
+  // These two endpoints are diagnostic reads, never business mutations. A 503
+  // readiness response is not an interrupted write. Writer-loss handlers still
+  // invalidate the checkpoint independently if ownership is actually lost.
+  if(req.method==='GET' && (req.path==='/health'||req.path==='/ready'))return next();
+  // Refuse a temporarily paused request before it enters durable activity.
+  // The later admission guards remain in place to cover changes during parsing.
+  if(writerHeartbeatRetrying && !interruptedWriteRequiresReview){
+    return res.status(503).set('Retry-After','5').json({error:'Checking database connection. No new operation was accepted.',code:'DATABASE_CONNECTION_CHECKING'});
+  }
   if(!desktopCheckpoint)return next();
   let finish: ((ok?:boolean)=>void)|undefined;
   try{finish=beginDesktopActivity();}catch{return res.status(503).json({error:'Desktop session protection unavailable.'});}

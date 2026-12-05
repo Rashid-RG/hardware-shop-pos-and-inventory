@@ -11,9 +11,9 @@ If Not fso.FileExists(ps) Or Not fso.FileExists(entry) Then
  WScript.Quit 1
 End If
 On Error Resume Next
-result = shell.Run(Chr(34) & ps & Chr(34) & " -NoProfile -STA -ExecutionPolicy Bypass -File " & Chr(34) & entry & Chr(34), 0, True)
+result = shell.Run(Chr(34) & ps & Chr(34) & " -NoProfile -STA -ExecutionPolicy Bypass -File " & Chr(34) & entry & Chr(34), 1, True)
 If Err.Number <> 0 Or result <> 0 Then
- MsgBox "Maintenance Center could not start. Contact RS Nextward support. No update was requested by this launcher.", 48, "RS Nextward"
+ MsgBox "Maintenance Center could not start (exit code " & CStr(result) & "). Contact RS Nextward support. No update was requested by this launcher.", 48, "RS Nextward"
  WScript.Quit 1
 End If
 On Error GoTo 0

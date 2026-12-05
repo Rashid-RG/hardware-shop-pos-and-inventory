@@ -7,11 +7,15 @@ Add-Type -AssemblyName System.Drawing
 . (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
 $form=New-Object Windows.Forms.Form
 $form.Text='ARS Distributors | RS Nextward'
-$form.ClientSize=New-Object Drawing.Size(700,735)
-$form.StartPosition='CenterScreen'
-$form.FormBorderStyle='FixedDialog'
-$form.MaximizeBox=$false
+$form.AutoScaleMode='Dpi'
 $form.Font=New-Object Drawing.Font('Segoe UI',10)
+$form.ClientSize=New-Object Drawing.Size(720,625)
+$form.StartPosition='CenterScreen'
+$form.FormBorderStyle='Sizable'
+$form.MaximizeBox=$true
+$form.AutoScroll=$true
+. (Join-Path $PSScriptRoot 'windows-maintenance-viewport.ps1')
+Enable-ArsMaintenanceViewport $form
 $form.BackColor=[Drawing.Color]::White
 $title=New-Object Windows.Forms.Label
 $title.Text='Database Recovery Center'
@@ -23,26 +27,32 @@ $sub.Text='ARS Distributors  |  RS Nextward  |  Guided incident recovery'
 $sub.ForeColor=[Drawing.Color]::DimGray
 $sub.SetBounds(26,64,590,25)
 $form.Controls.Add($sub)
-$status=New-Object Windows.Forms.Label
+$status=New-Object Windows.Forms.TextBox
+$status.Multiline=$true
+$status.ReadOnly=$true
+$status.ScrollBars='Vertical'
+$status.WordWrap=$true
+$status.TabStop=$true
+$status.BackColor=[Drawing.Color]::White
 $status.Text='Start with Run diagnostics. Follow the recommended step shown here. Existing business data and backups are retained.'
-$status.SetBounds(26,102,650,420)
+$status.SetBounds(26,102,650,300)
 $form.Controls.Add($status)
 $notice=New-Object Windows.Forms.Label
 $notice.Text='Normal billing remains blocked until all required recovery checks pass.'
 $notice.ForeColor=[Drawing.Color]::DarkRed
-$notice.SetBounds(26,526,650,40)
+$notice.SetBounds(26,406,650,40)
 $form.Controls.Add($notice)
 $refresh=New-Object Windows.Forms.Button
 $refresh.Text='Run diagnostics'
-$refresh.SetBounds(26,570,145,36)
+$refresh.SetBounds(26,450,145,36)
 $form.Controls.Add($refresh)
 $close=New-Object Windows.Forms.Button
 $close.Text='Close'
-$close.SetBounds(554,685,120,36)
+$close.SetBounds(554,550,120,36)
 $form.Controls.Add($close)
 $activation=New-Object Windows.Forms.Button
 $activation.Text='Activation review'
-$activation.SetBounds(179,570,145,36)
+$activation.SetBounds(179,450,145,36)
 $form.Controls.Add($activation)
 $activation.Add_Click({
  try { & (Join-Path $PSScriptRoot 'show-windows-activation-review.ps1') }
@@ -75,7 +85,7 @@ function Get-ArsRecoveryContext {
 }
 $backupTest=New-Object Windows.Forms.Button
 $backupTest.Text='Test backup'
-$backupTest.SetBounds(332,570,145,36)
+$backupTest.SetBounds(332,450,145,36)
 $form.Controls.Add($backupTest)
 $backupTest.Add_Click({
  $backupTest.Enabled=$false;$refresh.Enabled=$false;$activation.Enabled=$false
@@ -103,7 +113,7 @@ $backupTest.Add_Click({
 })
 $review=New-Object Windows.Forms.Button
 $review.Text='Prepare incident review'
-$review.SetBounds(26,630,250,36)
+$review.SetBounds(26,500,250,36)
 $form.Controls.Add($review)
 $review.Add_Click({
  $review.Enabled=$false;$backupTest.Enabled=$false;$refresh.Enabled=$false;$activation.Enabled=$false
@@ -146,7 +156,7 @@ $review.Add_Click({
 })
 $verifyReview=New-Object Windows.Forms.Button
 $verifyReview.Text='Verify review and backup'
-$verifyReview.SetBounds(286,630,258,36)
+$verifyReview.SetBounds(286,500,258,36)
 $form.Controls.Add($verifyReview)
 $verifyReview.Add_Click({
  $verifyReview.Enabled=$false;$review.Enabled=$false;$backupTest.Enabled=$false;$refresh.Enabled=$false;$activation.Enabled=$false
@@ -190,7 +200,7 @@ function Read-ArsReviewCredentials([switch]$SupportRequest) {
 }
 $approval=New-Object Windows.Forms.Button
 $approval.Text='Administrator / support review'
-$approval.SetBounds(26,685,310,36)
+$approval.SetBounds(26,550,310,36)
 $form.Controls.Add($approval)
 $approval.Add_Click({
  $approval.Enabled=$false;$verifyReview.Enabled=$false;$review.Enabled=$false;$backupTest.Enabled=$false;$refresh.Enabled=$false;$activation.Enabled=$false
@@ -266,7 +276,7 @@ $approval.Add_Click({
 })
 $drain=New-Object Windows.Forms.Button
 $drain.Text='Stop POS for review'
-$drain.SetBounds(344,685,200,36)
+$drain.SetBounds(344,550,200,36)
 $form.Controls.Add($drain)
 $drain.Add_Click({
  $drain.Enabled=$false
@@ -282,7 +292,7 @@ $drain.Add_Click({
 })
 $freshBackup=New-Object Windows.Forms.Button
 $freshBackup.Text='Create verified backup'
-$freshBackup.SetBounds(485,570,189,36)
+$freshBackup.SetBounds(485,450,189,36)
 $form.Controls.Add($freshBackup)
 $freshBackup.Add_Click({
  $form.Enabled=$false
@@ -301,7 +311,7 @@ $freshBackup.Add_Click({
 })
 $continuationImport=New-Object Windows.Forms.Button
 $continuationImport.Text='Import approval'
-$continuationImport.SetBounds(554,630,120,36)
+$continuationImport.SetBounds(554,500,120,36)
 $form.Controls.Add($continuationImport)
 $continuationImport.Add_Click({
  $form.Enabled=$false

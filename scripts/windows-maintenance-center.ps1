@@ -4,6 +4,7 @@ Add-Type -AssemblyName System.Windows.Forms
 $root=Split-Path -Parent $PSScriptRoot
 $title='RS Nextward | ARS Distributors Maintenance Center'
 . (Join-Path $PSScriptRoot 'windows-setup-ui.ps1')
+. (Join-Path $PSScriptRoot 'windows-maintenance-viewport.ps1')
 . (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
 . (Join-Path $PSScriptRoot 'windows-uninstall-preview.ps1')
 . (Join-Path $PSScriptRoot 'windows-repair-activation-plan.ps1')
@@ -99,7 +100,8 @@ function Get-ArsMaintenanceSummary {
 function Show-ArsMaintenanceMenu([switch]$Stopped) {
  $form=New-ArsSetupForm 'Maintenance Center'
  try {
-  $form.ClientSize=New-Object Drawing.Size(640,647)
+  $form.ClientSize=New-Object Drawing.Size(660,647)
+   Enable-ArsMaintenanceViewport $form
   $summary=New-Object Windows.Forms.Label
   $summary.SetBounds(26,130,586,135)
   $summary.Text=Get-ArsMaintenanceSummary
