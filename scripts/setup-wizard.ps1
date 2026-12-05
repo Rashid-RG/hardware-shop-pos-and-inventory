@@ -206,16 +206,29 @@ try {
  if (-not $recovery) {
   $existingState=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor'
   if (Test-Path -LiteralPath $existingState) {
-   # Existing installations are never a fresh setup target. Offer navigation
-   # to their registered maintenance shortcut, not execution of arbitrary
-   # paths from a receipt or installation of newer files over old runtime.
+   # Existing installations are never a fresh setup target. A separate
+   # direct-access shortcut may be added only to verified original tools.
+   # Original registered shortcuts, files and recovery evidence are retained.
    $programs=[Environment]::GetFolderPath('Programs')
    $maintenance=Join-Path $programs 'RS Nextward Maintenance Center.lnk'
    $message='An existing ARS installation or recovery state was found. Fresh installation is blocked to protect invoices, stock and database records.'
-   if (-not $registrationRecoveryBlocked -and (Test-Path -LiteralPath $maintenance -PathType Leaf)) {
+   $direct=$null
+   if (-not $registrationRecoveryBlocked -and (Test-Path -LiteralPath (Join-Path $existingState 'runtime-registration.json') -PathType Leaf)) {
+    if (Show-ArsSetupPage 'Existing installation detected' ($message+"`r`n`r`nIf the Maintenance Center shortcut does not open, create a separate verified direct-access shortcut. The original shortcut, installed files and all business records will be retained.") 'Repair maintenance access') {
+     try {
+      . (Join-Path $PSScriptRoot 'windows-direct-maintenance-shortcut.ps1')
+      $direct=Add-ArsRegisteredDirectMaintenanceShortcut $existingState 'CREATE VERIFIED MAINTENANCE SHORTCUT'
+      if ($direct.originalShortcutRetained -ne $true -or $direct.activationAllowed -ne $false) {throw 'Invalid shortcut result.'}
+      [void](Show-ArsSetupPage 'Maintenance access ready' 'Open Start and search for ARS Maintenance Center (Direct). This shortcut bypasses the original VBS launcher. The installed maintenance tools still independently check all recovery and update requirements.' 'Close')
+      return
+     } catch {
+      [void](Show-ArsSetupPage 'Direct access could not be verified' 'No existing shortcut was overwritten. Retain the installation and recovery evidence. Continue to the existing recovery review.' 'Continue')
+     }
+    } else {return}
+   }
+   if (-not $registrationRecoveryBlocked -and (Test-Path -LiteralPath $maintenance -PathType Leaf) -and -not (Test-Path -LiteralPath (Join-Path $existingState 'runtime-registration.json'))) {
     Assert-ArsShortcutFile $maintenance
-    $message+="`r`n`r`nOpen the existing Maintenance Center from the Start menu folder. Select database recovery if available. No application files or business data will be changed by Setup."
-    if (Show-ArsSetupPage 'Existing installation detected' $message 'Show Maintenance Center') {
+    if (Show-ArsSetupPage 'Existing installation detected' ($message+"`r`n`r`nOpen the existing Maintenance Center from the Start menu folder.") 'Show Maintenance Center') {
      $explorer=Join-Path $env:WINDIR 'explorer.exe'
      Assert-ArsPlainPath $explorer
      Start-Process -FilePath $explorer -ArgumentList ('/select,"'+$maintenance+'"')

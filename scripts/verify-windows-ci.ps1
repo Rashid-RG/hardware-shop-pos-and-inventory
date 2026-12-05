@@ -66,6 +66,7 @@ Write-Host 'Windows PowerShell credential creation and exclusive ACL verified.'
 & (Join-Path $PSScriptRoot 'test-windows-installation-identity.ps1')
 & (Join-Path $PSScriptRoot 'test-windows-desktop-registration.ps1')
 & (Join-Path $PSScriptRoot 'test-windows-maintenance-shortcut.ps1')
+& (Join-Path $PSScriptRoot 'test-windows-direct-maintenance-shortcut.ps1')
 Invoke-Checked 'node' @('--test','tests/windows-maintenance-launcher-reliability.test.mjs','tests/windows-maintenance-bridge.test.mjs','tests/windows-maintenance-usability.test.mjs','tests/desktop-startup-incident.test.mjs','tests/windows-desktop-resume.test.mjs','tests/windows-drained-restart-navigation.test.mjs','tests/windows-writer-loss-observation.test.mjs','tests/desktop-readiness-database.test.mjs','tests/windows-idle-incident-review.test.mjs','tests/idle-incident-baseline.test.mjs','tests/windows-offered-update-preparation.test.mjs')
 & (Join-Path $PSScriptRoot 'test-windows-uninstall-shutdown.ps1')
 & (Join-Path $PSScriptRoot 'test-windows-uninstall-cancellation.ps1')
