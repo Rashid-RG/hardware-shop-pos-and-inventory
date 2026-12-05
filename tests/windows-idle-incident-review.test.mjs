@@ -27,3 +27,27 @@ test('evidence changes while protected reject',async()=>{
  const f=fixture();let calls=0;
  await assert.rejects(reviewDrainedIdleIncident({...host(f),snapshot:async()=>{const r=structuredClone(f);if(++calls>1)r.observation.checkpointDigest='d'.repeat(64);return r;}}),/changed/);
 });
+
+function baselineFor(f){
+ return {schema:1,kind:'idle-incident-baseline',incidentDigest:f.incident.digest,accountingVerified:false,startupAllowed:false,recoveryAllowed:false,operationalReady:false,tableDigest:'e'.repeat(64)};
+}
+const hydration=()=>({state:'hydration-state-reconstruction-verified',queryCount:18,stateReconstructed:true,observationVersion:2,observationDigest:'f'.repeat(64),applicationHydrated:false,startupAllowed:false,recoveryAllowed:false,automaticReplayAllowed:false});
+test('read-only hydration is surrounded by matching protected fingerprints',async()=>{
+ const f=fixture(),order=[];
+ const r=await reviewDrainedIdleIncident({...host(f),captureBaseline:async()=>{order.push('fingerprint');return baselineFor(f)},rehearseHydration:async()=>{order.push('hydrate');return hydration()}});
+ assert.deepEqual(order,['fingerprint','hydrate','fingerprint']);
+ assert.equal(r.hydration.baselineMatched,true);
+ assert.equal(r.hydration.applicationHydrated,false);
+ assert.equal(r.startupAllowed,false);
+ assert.equal(r.operationalReady,false);
+});
+test('changed fingerprints or a failed reconstruction reject the protected review',async()=>{
+ const f=fixture();let scans=0;
+ await assert.rejects(reviewDrainedIdleIncident({...host(f),captureBaseline:async()=>({...baselineFor(f),tableDigest:(++scans===1?'e':'d').repeat(64)}),rehearseHydration:async()=>hydration()}),/baseline changed/);
+ await assert.rejects(reviewDrainedIdleIncident({...host(f),captureBaseline:async()=>baselineFor(f),rehearseHydration:async()=>({...hydration(),queryCount:17})}),/reconstruction unavailable/);
+});
+test('no protected work or no baseline never reports a successful rehearsal',async()=>{
+ const f=fixture();
+ await assert.rejects(reviewDrainedIdleIncident({...host(f),withProtection:async()=>{}}),/did not execute/);
+ await assert.rejects(reviewDrainedIdleIncident({...host(f),rehearseHydration:async()=>hydration()}),/requires a protected baseline/);
+});

@@ -46,3 +46,8 @@ The sleep/resume root cause must be confirmed from incident evidence. Diagnostic
 ## Seventh stability batch — retained protected comparison baseline
 - The drained-idle reviewer fingerprints all public tables, the expanded public catalog and sequences, and uploaded files under its existing protected scope. It retains an incident-bound digest/count receipt only after the protected observation succeeds; subsequent reviews compare rather than replace the receipt. A mismatch blocks the review. The receipt is a post-drain observation, not a pre-incident balance or proof of accounting reconciliation, and does not authorize startup.
 - Native execution and a real isolated restart/reconciliation rehearsal are still required before any live incident closure policy is changed.
+
+## Eighth stability batch — protected business-data reload rehearsal
+- Corrected the native incident-stop adapter to pass its required incidentDigest and PID fields.
+- The stopped idle-incident reviewer invokes the built application's existing 18-query read-only reconstruction under the maintenance table fence. Database/catalog/sequence/upload fingerprints are compared before and after; the incident, loader bytes, native mutex and database binding must remain unchanged. A digest-only hydration receipt is retained and cannot be silently overwritten. No live data are published, no listener starts, and no startup or recovery authorization is created.
+- A native scope that never executes the review is rejected. Physical Windows and isolated PostgreSQL verification remain required. Live closure policy is unchanged; full automatic genuine writer-loss recovery is not complete.

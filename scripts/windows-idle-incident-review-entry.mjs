@@ -4,7 +4,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {Client} from 'pg';
 import dotenv from 'dotenv';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {installedStartupLocations} from './installed-startup-evidence.mjs';
 import {createWindowsNativeHost} from './windows-installed-native-host.mjs';
 import {createInstalledDatabaseHost} from './installed-database-host.mjs';
@@ -39,8 +39,13 @@ try{
    const drain= parse(path.join(loc.runtime,'.ars-writer-drain.json'));
    return {incident,observation,checkpoint,binding,drain};
   };
-  const assertNative=async()=>await native.assertMutex()===true&&await native.assertIncidentStopped(incident)===true&&await db.assertConfiguration()===true;
+  const assertNative=async()=>await native.assertMutex()===true&&await native.assertIncidentStopped({incidentDigest:incident.digest,pid:incident.pid})===true&&await db.assertConfiguration()===true;
   const c=db.createClient();
+  const hydrationModule=path.join(project,'dist','recovery-advanced-controls.mjs');
+  const hydrationModuleDigest=read(hydrationModule,256*1024*1024).digest;
+  const assertHydrationModule=()=>{
+   if(read(hydrationModule,256*1024*1024).digest!==hydrationModuleDigest)throw Error('Recovery loader changed.');
+  };
   const receipt=await reviewDrainedIdleIncident({snapshot,assertNative,verifyDatabase:binding=>verifyDesktopSessionDatabase(c,binding),
    captureBaseline:async(first,scope)=>{
     await scope.assertActive();
@@ -52,6 +57,16 @@ try{
     await scope.assertActive();
     return makeIdleIncidentBaseline({incidentDigest:first.incident.digest,evidence:first,tables,catalog,uploads});
    },
+   rehearseHydration:async scope=>{
+    await scope.assertActive();assertHydrationModule();
+    const {rehearseReconstructedState}=await import(pathToFileURL(hydrationModule).href);
+    if(typeof rehearseReconstructedState!=='function')throw Error('Recovery loader unavailable.');
+    // Use the existing SELECT-only application loader; never seed, run schema
+    // stages, publish in-memory state or open a business listener here.
+    const observation=await rehearseReconstructedState(c,()=>scope.assertActive());
+    assertHydrationModule();await scope.assertActive();
+    return observation;
+   },
    withProtection:work=>withMaintenanceSession(c,'hardware_pos_ars',session=>withMaintenanceTableFence(c,session,async fence=>{
     // Full visibility required; the table fence already rejects other clients.
     const visibility=await c.query("SELECT (SELECT rolsuper OR pg_has_role(current_user,'pg_read_all_stats','USAGE') FROM pg_roles WHERE rolname=current_user) AS visible");
@@ -61,7 +76,8 @@ try{
   });
   // The immutable receipt describes the completed observation only. It is
   // not proof of continuing exclusion after the maintenance session ends.
-  if(await assertNative()!==true||!receipt.baseline)throw Error('Protected observation unavailable.');
+  if(await assertNative()!==true||!receipt.baseline||receipt.hydration?.baselineMatched!==true)throw Error('Protected observation unavailable.');
+  assertHydrationModule();
   const file=path.join(loc.runtime,'idle-review-baseline-'+marker.digest+'.json');
   const raw=Buffer.from(JSON.stringify(receipt.baseline)+'\n');
   let existing=false;
@@ -70,8 +86,17 @@ try{
   const saved=read(file,65536);
   assertIdleIncidentBaselineMatch(parseDesktopEvidence(saved),receipt.baseline);
   if(await assertNative()!==true||read(path.join(loc.runtime,'.ars-writer-loss.json'),8192).digest!==marker.digest||read(file,65536).digest!==saved.digest)throw Error('Retained baseline changed.');
-  const {baseline,...summary}=receipt;
-  return {...summary,baselineRetained:true,baselinePreviouslyRetained:existing,baselineDigest:saved.digest,tableCount:baseline.tableCount};
+  const {baseline,hydration,...summary}=receipt;
+  const hydrationRecord={schema:1,kind:'idle-recovery-hydration-rehearsal',incidentDigest:marker.digest,baselineDigest:saved.digest,loaderDigest:hydrationModuleDigest,...hydration,accountingVerified:false,startupAllowed:false,recoveryAllowed:false,operationalReady:false};
+  const hydrationFile=path.join(loc.runtime,'idle-review-hydration-'+marker.digest+'.json');
+  const hydrationRaw=Buffer.from(JSON.stringify(hydrationRecord)+'\n');
+  try{const fd=fs.openSync(hydrationFile,'wx',0o600);try{fs.writeFileSync(fd,hydrationRaw);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
+  catch(e){if(e.code!=='EEXIST')throw e;}
+  const retained=read(hydrationFile,65536);
+  if(!retained.raw.equals(hydrationRaw))throw Error('Retained hydration observation differs.');
+  assertHydrationModule();
+  if(await assertNative()!==true||read(path.join(loc.runtime,'.ars-writer-loss.json'),8192).digest!==marker.digest||read(file,65536).digest!==saved.digest||read(hydrationFile,65536).digest!==retained.digest)throw Error('Retained observation changed.');
+  return {...summary,baselineRetained:true,baselinePreviouslyRetained:existing,baselineDigest:saved.digest,tableCount:baseline.tableCount,hydrationRehearsalMatched:true,hydrationQueryCount:hydration.queryCount,hydrationReceiptDigest:retained.digest};
  });
  console.log(JSON.stringify(result));
 }catch{console.log(JSON.stringify({schema:1,state:'protected-idle-review-unavailable',startupAllowed:false,recoveryAllowed:false,operationalReady:false}));process.exitCode=1;}

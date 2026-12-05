@@ -1,5 +1,6 @@
 // Protected, non-authorizing observation of a drained idle writer incident.
 import {isDeepStrictEqual} from 'node:util';
+import {assertIdleIncidentBaselineMatch} from './idle-incident-baseline.mjs';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 export function assertIdleReviewEvidence({incident,observation,drain,checkpoint,binding}={}){
  if(incident?.reason!=='writer-lease-lost'||incident.schema!==1||incident.reconciliationRequired!==true||!Number.isSafeInteger(incident.pid)||incident.pid<1||!hex(incident.digest))throw Error('Writer incident identity unavailable.');
@@ -10,8 +11,9 @@ export function assertIdleReviewEvidence({incident,observation,drain,checkpoint,
  if(!binding||!isDeepStrictEqual(actual,binding))throw Error('Registered installation binding changed.');
  return true;
 }
-export async function reviewDrainedIdleIncident({snapshot,assertNative,withProtection,verifyDatabase,captureBaseline}){
- let baseline;
+export async function reviewDrainedIdleIncident({snapshot,assertNative,withProtection,verifyDatabase,captureBaseline,rehearseHydration}){
+ let baseline,hydration,protectedReviewCompleted=false;
+ if(rehearseHydration&&typeof captureBaseline!=='function')throw Error('Hydration rehearsal requires a protected baseline.');
  const checkNative=async()=>{if(await assertNative()!==true)throw Error('Native process exclusion unavailable.');};
  await checkNative();
  const first=await snapshot();assertIdleReviewEvidence(first);
@@ -25,11 +27,22 @@ export async function reviewDrainedIdleIncident({snapshot,assertNative,withProte
    baseline=await captureBaseline(first,scope);
    if(baseline?.kind!=='idle-incident-baseline'||baseline.incidentDigest!==first.incident.digest||baseline.startupAllowed!==false||baseline.recoveryAllowed!==false||baseline.operationalReady!==false||baseline.accountingVerified!==false)throw Error('Invalid protected baseline.');
    await unchanged();await verifyDatabase(first.binding);
+   if(rehearseHydration){
+    await scope.assertActive();
+    const h=await rehearseHydration(scope);
+    if(h?.state!=='hydration-state-reconstruction-verified'||h.queryCount!==18||h.stateReconstructed!==true||h.observationVersion!==2||!hex(h.observationDigest)||h.applicationHydrated!==false||h.startupAllowed!==false||h.recoveryAllowed!==false||h.automaticReplayAllowed!==false)throw Error('Read-only business state reconstruction unavailable.');
+    await scope.assertActive();await unchanged();await verifyDatabase(first.binding);
+    const after=await captureBaseline(first,scope);
+    assertIdleIncidentBaselineMatch(baseline,after);
+    hydration=Object.freeze({queryCount:h.queryCount,observationVersion:h.observationVersion,observationDigest:h.observationDigest,stateReconstructed:true,baselineMatched:true,applicationHydrated:false,automaticReplayAllowed:false});
+   }
   }
   await scope.assertActive();
   await checkNative();await unchanged();
   await scope.assertActive();
+  protectedReviewCompleted=true;
  });
+ if(!protectedReviewCompleted)throw Error('Protected review did not execute.');
  await checkNative();await unchanged();
- return {schema:1,state:'protected-idle-observation',incidentDigest:first.incident.digest,databaseIdentityMatched:true,drainedSessionMatched:true,exclusiveReviewCompleted:true,...(baseline?{baseline}:{}),accountingVerified:false,startupAllowed:false,recoveryAllowed:false,operationalReady:false};
+ return {schema:1,state:'protected-idle-observation',incidentDigest:first.incident.digest,databaseIdentityMatched:true,drainedSessionMatched:true,exclusiveReviewCompleted:true,...(baseline?{baseline}:{}),...(hydration?{hydration}:{}),accountingVerified:false,startupAllowed:false,recoveryAllowed:false,operationalReady:false};
 }
