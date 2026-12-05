@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {validClosureInventory} from './writer-loss-closure.mjs';
+import {assertRetainedRecoveryPreflight} from './writer-loss-protected-startup.mjs';
 import {assertMaintenanceOwner} from './database-handoff-gate.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
 import {assertRecoveryDatabaseIdle} from './recovery-activity-check.mjs';
@@ -68,7 +69,9 @@ function snapshot(loc){
  if(!validClosureInventory(ar.binding,files)||Object.entries(files).some(([n,d])=>!/^\.ars-[a-z-]+\.json$/.test(n)||!hex(d)||read(path.join(folder,n)).digest!==d))throw Error('Archived incident changed.');
  const ref=ar.protectedReview;
  if(!ref||!/^protected-review-[a-f0-9-]{36}\.json$/.test(ref.name??'')||ref.digest!==c.reviewDigest||read(path.join(loc.runtime,'writer-loss-evidence',c.incidentDigest,ref.name)).digest!==c.reviewDigest)throw Error('Review observation changed.');
- if(read(path.join(folder,'startup-preflight-'+c.attemptDigest+'.json')).digest!==p.record().preflightDigest)throw Error('Preflight receipt changed.');
+ const prepared=p.record();
+ if(prepared.schema!==1||prepared.backupInventoryDigest!==c.backupInventoryDigest||!hex(prepared.preflightDigest))throw Error('Prepared preflight evidence differs.');
+ assertRetainedRecoveryPreflight(loc,folder,{authorization:ar,authorizationDigest:c.authorizationDigest,pendingDigest:c.pendingDigest,attemptDigest:c.attemptDigest,preflightDigest:prepared.preflightDigest});
  return {marker,saved,c,folder};
 }
 // Release resolution is not activation. The retained marker is validated

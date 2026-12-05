@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import pg from 'pg';
 import dotenv from 'dotenv';
 import {capturePendingWriterRestart} from './writer-loss-closure.mjs';
-import {captureWriterRecoveryStartupEvidence} from './writer-loss-protected-startup.mjs';
+import {captureWriterRecoveryStartupEvidence,assertRetainedRecoveryPreflight} from './writer-loss-protected-startup.mjs';
 import {backupInventory,sameBackupInventory} from './writer-loss-authenticated-handoff.mjs';
 import {supportBackupInventoryDigest} from './writer-loss-support-approval.mjs';
 import {matchingReleaseReview} from './writer-loss-closure-binding.mjs';
@@ -60,6 +60,8 @@ export async function prepareWriterOperationalActivation({loc,native,authorizati
  const receiptPath=path.join(pending.folder,'startup-preflight-'+preflight.attemptDigest+'.json'),receipt=read(receiptPath),p=receipt.record;
  const spawn=read(path.join(pending.folder,'startup-spawn-'+preflight.attemptDigest+'.json'));
  if(p.kind!=='writer-loss-startup-preflight'||p.incidentDigest!==authorization.incidentDigest||p.authorizationDigest!==authorization.authorizationDigest||p.attemptDigest!==preflight.attemptDigest||p.spawnDigest!==spawn.digest||p.pid!==preflight.pid||spawn.record.pid!==p.pid||spawn.record.attemptDigest!==p.attemptDigest||spawn.record.authorizationDigest!==p.authorizationDigest||p.releaseDigest!==r.binding.releaseDigest||p.privatePreflightVerified!==true||p.processExited!==true||p.writerReclaimed!==true||p.businessTrafficAllowed!==false||p.operationalReady!==false)throw Error('Stopped preflight receipt differs.');
+ const assertPreflight=()=>assertRetainedRecoveryPreflight(loc,pending.folder,{authorization:r,authorizationDigest:authorization.authorizationDigest,pendingDigest:pending.pendingDigest,attemptDigest:preflight.attemptDigest,preflightDigest:receipt.digest});
+ if(assertPreflight().pid!==preflight.pid)throw Error('Retained preflight process differs.');
  const evidence=captureWriterRecoveryStartupEvidence(loc,{incidentDigest:authorization.incidentDigest,authorizationDigest:authorization.authorizationDigest,attemptDigest:preflight.attemptDigest,project:r.project,runtime:loc.runtime,version:r.version,serverDigest:r.serverDigest});
  const database=await createInstalledDatabaseHost({loc,native,Client:pg.Client,parseEnv:dotenv.parse});
  if(Object.keys(database.expected).some(k=>database.expected[k]!==r.binding.database[k])||await database.verifyDatabase()!==true)throw Error('Native database differs.');
@@ -71,7 +73,7 @@ export async function prepareWriterOperationalActivation({loc,native,authorizati
   const verify=async()=>{
    await session.assertActive();
    if(await native.assertMutex()!==true||await native.assertRecoveryStopped(authorization)!==true||await database.assertConfiguration()!==true||!processDefinitelyAbsent(p.pid)||!matchingReleaseReview(release,await native.reviewNativeRelease(r.project,r.version,'previous'),r.project,r.version))throw Error('Activation context changed.');
-   pending.assertCurrent();evidence.assertCurrent();
+   pending.assertCurrent();evidence.assertCurrent();assertPreflight();
    if(read(reviewPath).digest!==saved.digest||read(receiptPath).digest!==receipt.digest||read(path.join(pending.folder,'startup-spawn-'+p.attemptDigest+'.json')).digest!==spawn.digest)throw Error('Activation evidence changed.');
    const q=await client.query("SELECT current_database() AS database,system_identifier::text AS \"systemIdentifier\",(SELECT oid::text FROM pg_database WHERE datname=current_database()) AS \"databaseOid\" FROM pg_control_system()");
    if(q.rows.length!==1||Object.keys(database.expected).some(k=>q.rows[0][k]!==database.expected[k]))throw Error('Activation database differs.');

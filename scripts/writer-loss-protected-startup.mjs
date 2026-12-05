@@ -100,5 +100,20 @@ export async function retainRecoveryStartupPreflight(loc,attempt,proof,scope){
  const result={schema:1,kind:'writer-loss-startup-preflight',incidentDigest:a.incidentDigest,authorizationDigest:a.authorizationDigest,attemptDigest:attempt.attemptDigest,spawnDigest:spawn.digest,pid:s.pid,releaseDigest:a.releaseDigest,privatePreflightVerified:true,processExited:true,writerReclaimed:true,businessTrafficAllowed:false,operationalReady:false,recordedAt:new Date().toISOString()};
  retain(path.join(c.pending.folder,'startup-preflight-'+attempt.attemptDigest+'.json'),Buffer.from(JSON.stringify(result)+'\n'));
  if(await scope.assertActive()!==true||scope.signal.aborted)throw Error('Preflight protection lost.');
+ c.pending.assertCurrent();
+ assertRetainedRecoveryPreflight(loc,c.pending.folder,{authorization:c.authorization,authorizationDigest:a.authorizationDigest,pendingDigest:c.pendingDigest,attemptDigest:attempt.attemptDigest,preflightDigest:read(path.join(c.pending.folder,'startup-preflight-'+attempt.attemptDigest+'.json')).digest});
  c.pending.assertCurrent();return result;
+}
+
+// Read-only chain verification works both before and after the restart-pending
+// marker is archived. It never grants startup authority or modifies evidence.
+export function assertRetainedRecoveryPreflight(loc,folder,{authorization,authorizationDigest,pendingDigest,attemptDigest,preflightDigest}={}){
+ if(!authorization?.binding||![authorizationDigest,pendingDigest,attemptDigest,preflightDigest].every(hex)||!path.isAbsolute(folder)||!same(folder,path.join(loc.runtime,'writer-loss-closed',authorization.binding.incidentDigest))||!hex(authorization.binding.incidentDigest))throw Error('Bound preflight chain required.');
+ const c={authorization,authorizationDigest,pendingDigest,runtime:loc.runtime,configuration:configuration(loc,authorization.binding.database)};
+ const attemptPath=path.join(folder,'protected-startup-'+attemptDigest+'.json'),spawnPath=path.join(folder,'startup-spawn-'+attemptDigest+'.json'),receiptPath=path.join(folder,'startup-preflight-'+attemptDigest+'.json');
+ const attempt=read(attemptPath),spawn=read(spawnPath),receipt=read(receiptPath);
+ const a=JSON.parse(attempt.raw.toString('utf8')),s=JSON.parse(spawn.raw.toString('utf8')),p=JSON.parse(receipt.raw.toString('utf8'));
+ if(attempt.digest!==attemptDigest||receipt.digest!==preflightDigest||!matchesRecoveryStartupAttempt(a,c)||s?.schema!==1||s.kind!=='writer-loss-startup-spawn'||s.attemptDigest!==attemptDigest||s.authorizationDigest!==authorizationDigest||!Number.isSafeInteger(s.pid)||s.pid<1||s.activationAllowed!==false||p?.schema!==1||p.kind!=='writer-loss-startup-preflight'||p.incidentDigest!==authorization.binding.incidentDigest||p.authorizationDigest!==authorizationDigest||p.attemptDigest!==attemptDigest||p.spawnDigest!==spawn.digest||p.pid!==s.pid||p.releaseDigest!==authorization.binding.releaseDigest||p.privatePreflightVerified!==true||p.processExited!==true||p.writerReclaimed!==true||p.businessTrafficAllowed!==false||p.operationalReady!==false||typeof p.recordedAt!=='string'||!Number.isFinite(Date.parse(p.recordedAt)))throw Error('Retained preflight chain differs.');
+ if(read(attemptPath).digest!==attempt.digest||read(spawnPath).digest!==spawn.digest||read(receiptPath).digest!==receipt.digest||!matchesRecoveryStartupAttempt(a,{...c,configuration:configuration(loc,authorization.binding.database)}))throw Error('Retained preflight chain changed.');
+ return Object.freeze({attemptDigest,preflightDigest,spawnDigest:spawn.digest,pid:s.pid,startupAllowed:false,recoveryAllowed:false,operationalReady:false});
 }
