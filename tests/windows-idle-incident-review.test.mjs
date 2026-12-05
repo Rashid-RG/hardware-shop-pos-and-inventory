@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import {assertIdleReviewEvidence,reviewDrainedIdleIncident} from '../scripts/windows-idle-incident-review.mjs';
 function fixture(){
  const digest='a'.repeat(64),binding={project:'registered',database:{database:'hardware_pos_ars'}};
+ const checkpoint={schema:1,kind:'windows-desktop-session-checkpoint',pid:123,pipe:'ars-pos-'+'a'.repeat(32),phase:'idle',sequence:2,activationAllowed:false,...binding};
  return {incident:{schema:1,reason:'writer-lease-lost',reconciliationRequired:true,pid:123,digest},
  observation:{schema:1,kind:'writer-loss-activity-observation',activity:'idle-observed',pid:123,incidentDigest:digest,startupAllowed:false,recoveryAllowed:false,checkpointDigest:'b'.repeat(64),sequence:2},
  drain:{schema:1,kind:'incident-session-drained',pid:123,incidentDigest:digest,poolDrained:true,writerSessionClosed:true,ordinaryShutdownVerified:false,startupAllowed:false,recoveryAllowed:false},
- checkpoint:{schema:1,kind:'windows-desktop-session-checkpoint',pid:123,pipe:'ars-pos-'+'a'.repeat(32),phase:'idle',sequence:2,activationAllowed:false,...binding},binding};
+ checkpoint,binding,instance:{schema:1,pid:123,pipe:checkpoint.pipe,project:binding.project,startedUtc:'638000000000000000'},instanceDigest:'1'.repeat(64),invalidatedCheckpoint:{...checkpoint,phase:'busy',sequence:3},invalidatedCheckpointDigest:'2'.repeat(64)};
 }
 function host(value){
  return {snapshot:async()=>structuredClone(value),assertNative:async()=>true,withProtection:async work=>work({assertActive:async()=>{}}),verifyDatabase:async()=>{}};
@@ -50,4 +51,16 @@ test('no protected work or no baseline never reports a successful rehearsal',asy
  const f=fixture();
  await assert.rejects(reviewDrainedIdleIncident({...host(f),withProtection:async()=>{}}),/did not execute/);
  await assert.rejects(reviewDrainedIdleIncident({...host(f),rehearseHydration:async()=>hydration()}),/requires a protected baseline/);
+});
+
+test('retained process and exact invalidated checkpoint must match the observed idle session',()=>{
+ for(const mutate of [f=>delete f.instance,f=>f.instance.pipe='ars-pos-'+'b'.repeat(32),f=>f.instance.pid=124,f=>f.instance.project='elsewhere',f=>f.instance.startedUtc='invalid',f=>delete f.instanceDigest,f=>delete f.invalidatedCheckpoint,f=>f.invalidatedCheckpoint.phase='idle',f=>f.invalidatedCheckpoint.sequence=4,f=>f.invalidatedCheckpoint.project='elsewhere',f=>f.invalidatedCheckpointDigest='invalid']){
+  const f=fixture();mutate(f);assert.throws(()=>assertIdleReviewEvidence(f));
+ }
+});
+test('retained process and invalidation evidence cannot change during a protected review',async()=>{
+ for(const key of ['instanceDigest','invalidatedCheckpointDigest']){
+  const f=fixture();let calls=0;
+  await assert.rejects(reviewDrainedIdleIncident({...host(f),snapshot:async()=>{const next=structuredClone(f);if(++calls>1)next[key]='3'.repeat(64);return next;}}),/Incident evidence changed/);
+ }
 });

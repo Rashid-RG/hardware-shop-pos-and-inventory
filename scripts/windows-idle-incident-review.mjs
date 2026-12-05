@@ -2,13 +2,17 @@
 import {isDeepStrictEqual} from 'node:util';
 import {assertIdleIncidentBaselineMatch} from './idle-incident-baseline.mjs';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
-export function assertIdleReviewEvidence({incident,observation,drain,checkpoint,binding}={}){
+export function assertIdleReviewEvidence({incident,observation,drain,checkpoint,binding,instance,invalidatedCheckpoint,instanceDigest,invalidatedCheckpointDigest}={}){
  if(incident?.reason!=='writer-lease-lost'||incident.schema!==1||incident.reconciliationRequired!==true||!Number.isSafeInteger(incident.pid)||incident.pid<1||!hex(incident.digest))throw Error('Writer incident identity unavailable.');
  if(observation?.schema!==1||observation.kind!=='writer-loss-activity-observation'||observation.activity!=='idle-observed'||observation.pid!==incident.pid||observation.incidentDigest!==incident.digest||observation.startupAllowed!==false||observation.recoveryAllowed!==false||!hex(observation.checkpointDigest))throw Error('Idle evidence unavailable.');
  if(drain?.schema!==1||drain.kind!=='incident-session-drained'||drain.pid!==incident.pid||drain.incidentDigest!==incident.digest||drain.poolDrained!==true||drain.writerSessionClosed!==true||drain.ordinaryShutdownVerified!==false||drain.startupAllowed!==false||drain.recoveryAllowed!==false)throw Error('Protected drain unavailable.');
  if(!checkpoint||checkpoint.pid!==incident.pid||checkpoint.phase!=='idle'||checkpoint.schema!==1||checkpoint.kind!=='windows-desktop-session-checkpoint'||checkpoint.activationAllowed!==false||checkpoint.sequence!==observation.sequence||!Number.isSafeInteger(checkpoint.sequence)||checkpoint.sequence<2||!/^ars-pos-[a-f0-9]{32}$/.test(checkpoint.pipe||''))throw Error('Idle checkpoint identity unavailable.');
  const {schema,kind,pid,pipe,phase,sequence,activationAllowed,...actual}=checkpoint;
  if(!binding||!isDeepStrictEqual(actual,binding))throw Error('Registered installation binding changed.');
+ // A snapshot by itself is not tied to the session retained by the launcher.
+ // Require the exact same pipe/PID, and the next durable busy transition.
+ if(!hex(instanceDigest)||!hex(invalidatedCheckpointDigest)||instance?.schema!==1||instance.pid!==pid||instance.pipe!==pipe||typeof instance.project!=='string'||typeof binding.project!=='string'||instance.project.toLowerCase()!==binding.project.toLowerCase()||typeof instance.startedUtc!=='string'||!/^[1-9]\d{0,18}$/.test(instance.startedUtc))throw Error('Retained process record does not match idle observation.');
+ if(!Number.isSafeInteger(sequence+1)||!isDeepStrictEqual(invalidatedCheckpoint,{...checkpoint,sequence:sequence+1,phase:'busy'}))throw Error('Durable incident checkpoint transition not verified.');
  return true;
 }
 export async function reviewDrainedIdleIncident({snapshot,assertNative,withProtection,verifyDatabase,captureBaseline,rehearseHydration}){
