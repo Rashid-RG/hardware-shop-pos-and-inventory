@@ -64,3 +64,26 @@ test('retained process and invalidation evidence cannot change during a protecte
   await assert.rejects(reviewDrainedIdleIncident({...host(f),snapshot:async()=>{const next=structuredClone(f);if(++calls>1)next[key]='3'.repeat(64);return next;}}),/Incident evidence changed/);
  }
 });
+
+test('diagnostic receipt publication and final fingerprint run within protected review',async()=>{
+ const f=fixture(),order=[];let held=false;
+ const result=await reviewDrainedIdleIncident({...host(f),
+  withProtection:async work=>{held=true;try{return await work({assertActive:async()=>assert.equal(held,true)})}finally{held=false;}},
+  captureBaseline:async()=>{assert.equal(held,true);order.push('fingerprint');return baselineFor(f)},
+  rehearseHydration:async()=>hydration(),
+  retainObservation:async({baseline,hydration:h},scope)=>{await scope.assertActive();assert.equal(held,true);assert.equal(baseline.incidentDigest,f.incident.digest);assert.equal(h.baselineMatched,true);order.push('retain');return {baselineRetained:true,baselineDigest:'1'.repeat(64),hydrationReceiptDigest:'2'.repeat(64)};}
+ });
+ assert.deepEqual(order,['fingerprint','fingerprint','retain','fingerprint']);
+ assert.equal(held,false);assert.equal(result.retainedObservation.baselineRetained,true);
+ assert.equal(result.operationalReady,false);assert.equal(result.recoveryAllowed,false);
+});
+test('receipt failure, exclusion loss and changed final fingerprints cannot report success',async()=>{
+ const f=fixture();let lost=false,scans=0;
+ const base={...host(f),captureBaseline:async()=>baselineFor(f),rehearseHydration:async()=>hydration()};
+ const receipt={baselineRetained:true,baselineDigest:'1'.repeat(64),hydrationReceiptDigest:'2'.repeat(64)};
+ await assert.rejects(reviewDrainedIdleIncident({...base,retainObservation:async()=>{throw Error('Disk write failed')}}),/Disk write failed/);
+ await assert.rejects(reviewDrainedIdleIncident({...base,retainObservation:async()=>({baselineRetained:true})}),/retention unavailable/);
+ await assert.rejects(reviewDrainedIdleIncident({...base,withProtection:async work=>work({assertActive:async()=>{if(lost)throw Error('Protection lost')}}),retainObservation:async()=>{lost=true;return receipt;}}),/Protection lost/);
+ await assert.rejects(reviewDrainedIdleIncident({...base,captureBaseline:async()=>({...baselineFor(f),tableDigest:(++scans>2?'d':'e').repeat(64)}),retainObservation:async()=>receipt}),/baseline changed/);
+ await assert.rejects(reviewDrainedIdleIncident({...host(f),retainObservation:async()=>receipt}),/requires a protected hydration/);
+});

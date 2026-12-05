@@ -50,7 +50,33 @@ try{
   const assertHydrationModule=()=>{
    if(read(hydrationModule,256*1024*1024).digest!==hydrationModuleDigest)throw Error('Recovery loader changed.');
   };
-  const receipt=await reviewDrainedIdleIncident({snapshot,assertNative,verifyDatabase:binding=>verifyDesktopSessionDatabase(c,binding),
+  // A partial write remains diagnostic-only; a later review must match it.
+  const retainObservation=async({baseline,hydration},scope)=>{
+  await scope.assertActive();
+  if(await assertNative()!==true||!baseline||hydration?.baselineMatched!==true)throw Error('Protected observation unavailable.');
+  assertHydrationModule();
+  const file=path.join(loc.runtime,'idle-review-baseline-'+marker.digest+'.json');
+  const raw=Buffer.from(JSON.stringify(baseline)+'\n');
+  let existing=false;
+  try{const fd=fs.openSync(file,'wx',0o600);try{fs.writeFileSync(fd,raw);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
+  catch(e){if(e.code!=='EEXIST')throw e;existing=true;}
+  const saved=read(file,65536);
+  assertIdleIncidentBaselineMatch(parseDesktopEvidence(saved),baseline);
+  await scope.assertActive();
+  if(await assertNative()!==true||read(path.join(loc.runtime,'.ars-writer-loss.json'),8192).digest!==marker.digest||read(file,65536).digest!==saved.digest)throw Error('Retained baseline changed.');
+  const hydrationRecord={schema:1,kind:'idle-recovery-hydration-rehearsal',incidentDigest:marker.digest,baselineDigest:saved.digest,loaderDigest:hydrationModuleDigest,...hydration,accountingVerified:false,startupAllowed:false,recoveryAllowed:false,operationalReady:false};
+  const hydrationFile=path.join(loc.runtime,'idle-review-hydration-'+marker.digest+'.json');
+  const hydrationRaw=Buffer.from(JSON.stringify(hydrationRecord)+'\n');
+  try{const fd=fs.openSync(hydrationFile,'wx',0o600);try{fs.writeFileSync(fd,hydrationRaw);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
+  catch(e){if(e.code!=='EEXIST')throw e;}
+  await scope.assertActive();
+  const retained=read(hydrationFile,65536);
+  if(!retained.raw.equals(hydrationRaw))throw Error('Retained hydration observation differs.');
+  assertHydrationModule();
+  if(await assertNative()!==true||read(path.join(loc.runtime,'.ars-writer-loss.json'),8192).digest!==marker.digest||read(file,65536).digest!==saved.digest||read(hydrationFile,65536).digest!==retained.digest)throw Error('Retained observation changed.');
+  return {baselineRetained:true,baselinePreviouslyRetained:existing,baselineDigest:saved.digest,tableCount:baseline.tableCount,hydrationRehearsalMatched:true,hydrationQueryCount:hydration.queryCount,hydrationReceiptDigest:retained.digest};
+  };
+  const receipt=await reviewDrainedIdleIncident({snapshot,assertNative,retainObservation,verifyDatabase:binding=>verifyDesktopSessionDatabase(c,binding),
    captureBaseline:async(first,scope)=>{
     await scope.assertActive();
     const tables=await fingerprintPublicTables(c);
@@ -73,29 +99,11 @@ try{
    },
    withProtection:work=>withMaintenanceSession(c,'hardware_pos_ars',session=>withMaintenanceTableFence(c,session,fence=>withExclusiveDesktopReview(c,fence,work)))
   });
-  // The immutable receipt describes the completed observation only. It is
-  // not proof of continuing exclusion after the maintenance session ends.
-  if(await assertNative()!==true||!receipt.baseline||receipt.hydration?.baselineMatched!==true)throw Error('Protected observation unavailable.');
+  const {baseline,hydration,retainedObservation,...summary}=receipt;
+  if(!retainedObservation||await assertNative()!==true)throw Error('Protected observation unavailable.');
   assertHydrationModule();
-  const file=path.join(loc.runtime,'idle-review-baseline-'+marker.digest+'.json');
-  const raw=Buffer.from(JSON.stringify(receipt.baseline)+'\n');
-  let existing=false;
-  try{const fd=fs.openSync(file,'wx',0o600);try{fs.writeFileSync(fd,raw);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
-  catch(e){if(e.code!=='EEXIST')throw e;existing=true;}
-  const saved=read(file,65536);
-  assertIdleIncidentBaselineMatch(parseDesktopEvidence(saved),receipt.baseline);
-  if(await assertNative()!==true||read(path.join(loc.runtime,'.ars-writer-loss.json'),8192).digest!==marker.digest||read(file,65536).digest!==saved.digest)throw Error('Retained baseline changed.');
-  const {baseline,hydration,...summary}=receipt;
-  const hydrationRecord={schema:1,kind:'idle-recovery-hydration-rehearsal',incidentDigest:marker.digest,baselineDigest:saved.digest,loaderDigest:hydrationModuleDigest,...hydration,accountingVerified:false,startupAllowed:false,recoveryAllowed:false,operationalReady:false};
-  const hydrationFile=path.join(loc.runtime,'idle-review-hydration-'+marker.digest+'.json');
-  const hydrationRaw=Buffer.from(JSON.stringify(hydrationRecord)+'\n');
-  try{const fd=fs.openSync(hydrationFile,'wx',0o600);try{fs.writeFileSync(fd,hydrationRaw);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
-  catch(e){if(e.code!=='EEXIST')throw e;}
-  const retained=read(hydrationFile,65536);
-  if(!retained.raw.equals(hydrationRaw))throw Error('Retained hydration observation differs.');
-  assertHydrationModule();
-  if(await assertNative()!==true||read(path.join(loc.runtime,'.ars-writer-loss.json'),8192).digest!==marker.digest||read(file,65536).digest!==saved.digest||read(hydrationFile,65536).digest!==retained.digest)throw Error('Retained observation changed.');
-  return {...summary,baselineRetained:true,baselinePreviouslyRetained:existing,baselineDigest:saved.digest,tableCount:baseline.tableCount,hydrationRehearsalMatched:true,hydrationQueryCount:hydration.queryCount,hydrationReceiptDigest:retained.digest};
+  if(read(path.join(loc.runtime,'.ars-writer-loss.json'),8192).digest!==marker.digest||read(path.join(loc.runtime,'idle-review-baseline-'+marker.digest+'.json'),65536).digest!==retainedObservation.baselineDigest||read(path.join(loc.runtime,'idle-review-hydration-'+marker.digest+'.json'),65536).digest!==retainedObservation.hydrationReceiptDigest)throw Error('Retained observation changed.');
+  return {...summary,...retainedObservation};
  });
  console.log(JSON.stringify(result));
 }catch{console.log(JSON.stringify({schema:1,state:'protected-idle-review-unavailable',startupAllowed:false,recoveryAllowed:false,operationalReady:false}));process.exitCode=1;}

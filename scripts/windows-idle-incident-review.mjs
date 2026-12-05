@@ -15,8 +15,9 @@ export function assertIdleReviewEvidence({incident,observation,drain,checkpoint,
  if(!Number.isSafeInteger(sequence+1)||!isDeepStrictEqual(invalidatedCheckpoint,{...checkpoint,sequence:sequence+1,phase:'busy'}))throw Error('Durable incident checkpoint transition not verified.');
  return true;
 }
-export async function reviewDrainedIdleIncident({snapshot,assertNative,withProtection,verifyDatabase,captureBaseline,rehearseHydration}){
- let baseline,hydration,protectedReviewCompleted=false;
+export async function reviewDrainedIdleIncident({snapshot,assertNative,withProtection,verifyDatabase,captureBaseline,rehearseHydration,retainObservation}){
+ let baseline,hydration,retainedObservation,protectedReviewCompleted=false;
+ if(retainObservation!==undefined&&(typeof retainObservation!=='function'||typeof rehearseHydration!=='function'))throw Error('Retained observation requires a protected hydration rehearsal.');
  if(rehearseHydration&&typeof captureBaseline!=='function')throw Error('Hydration rehearsal requires a protected baseline.');
  const checkNative=async()=>{if(await assertNative()!==true)throw Error('Native process exclusion unavailable.');};
  await checkNative();
@@ -44,9 +45,21 @@ export async function reviewDrainedIdleIncident({snapshot,assertNative,withProte
   await scope.assertActive();
   await checkNative();await unchanged();
   await scope.assertActive();
+  if(retainObservation){
+   // Retain diagnostic evidence while the database and native protection
+   // are still held. Publication is never an operational authorization.
+   await verifyDatabase(first.binding);
+   await scope.assertActive();
+   retainedObservation=await retainObservation({baseline,hydration},scope);
+   if(!retainedObservation||retainedObservation.baselineRetained!==true||!hex(retainedObservation.baselineDigest)||!hex(retainedObservation.hydrationReceiptDigest))throw Error('Protected observation retention unavailable.');
+   await scope.assertActive();await checkNative();await unchanged();await verifyDatabase(first.binding);
+   const final=await captureBaseline(first,scope);
+   assertIdleIncidentBaselineMatch(baseline,final);
+   await scope.assertActive();await unchanged();await checkNative();await scope.assertActive();
+  }
   protectedReviewCompleted=true;
  });
  if(!protectedReviewCompleted)throw Error('Protected review did not execute.');
  await checkNative();await unchanged();
- return {schema:1,state:'protected-idle-observation',incidentDigest:first.incident.digest,databaseIdentityMatched:true,drainedSessionMatched:true,exclusiveReviewCompleted:true,...(baseline?{baseline}:{}),...(hydration?{hydration}:{}),accountingVerified:false,startupAllowed:false,recoveryAllowed:false,operationalReady:false};
+ return {schema:1,state:'protected-idle-observation',incidentDigest:first.incident.digest,databaseIdentityMatched:true,drainedSessionMatched:true,exclusiveReviewCompleted:true,...(baseline?{baseline}:{}),...(hydration?{hydration}:{}),...(retainedObservation?{retainedObservation}:{}),accountingVerified:false,startupAllowed:false,recoveryAllowed:false,operationalReady:false};
 }
