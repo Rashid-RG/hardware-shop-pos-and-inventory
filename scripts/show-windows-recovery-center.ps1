@@ -286,7 +286,9 @@ $drain.Add_Click({
   $result=& (Join-Path $PSScriptRoot 'stop-local.ps1') -IncidentReview
   if ($null -eq $result) {$status.Text='Session shutdown cancelled.';return}
   if ($result.state -cne 'incident-session-drained' -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Session drain unavailable.'}
-  $status.Text='Protected POS session closed. PostgreSQL remains running. Run diagnostics to confirm database activity before preparing reconciliation. No startup authorized.'
+  $status.Text='Protected POS session closed. PostgreSQL remains running. Checking recovery diagnostics...'
+  $status.Refresh()
+  $refresh.PerformClick()
  } catch {$status.Text='Protected session shutdown not verified. Do not force-stop PostgreSQL. Contact RS Nextward support.'}
  finally {$drain.Enabled=$true}
 })

@@ -25,3 +25,8 @@ The sleep/resume root cause must be confirmed from incident evidence. Diagnostic
 - Existing staged source is revalidated by the signed build preparation tool. Existing prepared directories are never treated as trusted by their presence: the installed coordinator still validates release provenance before shutdown.
 - Test clean preparation, staged resume, already prepared release, changed feed, invalid signature, missing dependencies, competing browser preparation, cancellation, successful update, candidate failure/rollback and interrupted recovery on registered Windows.
 - This is a Windows candidate, not approval to modify the live feed or bypass existing incident recovery. Genuine writer-session loss remains a separately protected case.
+
+## Fourth stability batch — restart and recovery navigation
+- Same-boot ordinary restart is eligible only after a durable drained checkpoint, absent previous PID, no port-3000 listener, unchanged registered binding and existing protected database exclusion checks. Earlier-boot verification remains intact. Writer incidents and maintenance markers still block ordinary restart.
+- The Recovery Center runs diagnostics after a verified incident drain; original reconciliation gates remain.
+- Real writer-loss automatic resumption remains unimplemented. Do not reuse a stale in-memory application after a lost lease.
