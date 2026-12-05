@@ -12,6 +12,7 @@ import {inspectWindowsRepairRuntime} from './windows-repair-runtime-binding.mjs'
 import {readDesktopEvidence,parseDesktopEvidence,verifyDesktopSessionDatabase} from './windows-desktop-session-checkpoint.mjs';
 import {withMaintenanceSession} from './database-maintenance-session.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
+import {withExclusiveDesktopReview} from './desktop-exclusive-review.mjs';
 import {reviewDrainedIdleIncident} from './windows-idle-incident-review.mjs';
 import {makeIdleIncidentBaseline,assertIdleIncidentBaselineMatch} from './idle-incident-baseline.mjs';
 import {fingerprintPublicTables,fingerprintRecoveryCatalog,fingerprintRecoveryUploads} from './uninstall-table-fingerprints.mjs';
@@ -67,12 +68,7 @@ try{
     assertHydrationModule();await scope.assertActive();
     return observation;
    },
-   withProtection:work=>withMaintenanceSession(c,'hardware_pos_ars',session=>withMaintenanceTableFence(c,session,async fence=>{
-    // Full visibility required; the table fence already rejects other clients.
-    const visibility=await c.query("SELECT (SELECT rolsuper OR pg_has_role(current_user,'pg_read_all_stats','USAGE') FROM pg_roles WHERE rolname=current_user) AS visible");
-    if(visibility.rows.length!==1||visibility.rows[0]?.visible!==true)throw Error('Database activity visibility unavailable.');
-    return work(fence);
-   }))
+   withProtection:work=>withMaintenanceSession(c,'hardware_pos_ars',session=>withMaintenanceTableFence(c,session,fence=>withExclusiveDesktopReview(c,fence,work)))
   });
   // The immutable receipt describes the completed observation only. It is
   // not proof of continuing exclusion after the maintenance session ends.
