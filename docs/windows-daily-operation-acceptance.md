@@ -32,3 +32,9 @@ The sleep/resume root cause must be confirmed from incident evidence. Diagnostic
 - Real writer-loss automatic resumption remains unimplemented. Do not reuse a stale in-memory application after a lost lease.
 
 - Writer-loss observation now records whether the exact durable checkpoint was idle, with no known active mutation, before invalidation. Observation is bound to the existing incident digest. Missing, changed or uncertain evidence remains unknown. It does not grant startup or recovery.
+
+## Fifth stability batch — diagnostic isolation and retained idle evidence
+- Ordinary registered Windows readiness uses a fresh ownership verification on the dedicated writer rather than opening a fenced business-pool transaction. Non-desktop, update handoff and recovery modes keep the existing pool probe. A successful diagnostic does not assert that all future business queries will succeed; actual mutations retain their existing admission and commit fences.
+- Requests refused before business admission because of shutdown or an existing incident no longer create durable business activity. The later guards remain as protection against state changes while parsing or queueing.
+- An idle writer-loss observation retains the exact checkpoint bytes with a verified SHA-256, sequence, idle phase and PID. Older digest-only observations and tampered data are not proof of settled work. No incident clearance, new writer lease or startup authorization is granted.
+- Test repeated idle readiness polls, loss during a poll versus during a mutation, legacy/updated/recovery mode pool probes, and changed evidence. Automatic genuine writer-loss recovery still requires a protected fresh-start handoff.

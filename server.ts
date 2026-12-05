@@ -19,6 +19,7 @@ import {captureDesktopSessionBinding,checkpointName,createDesktopSessionCheckpoi
 import { confirmIdleWriterHeartbeat, desktopWriterCheckDue, createWriterReadSingleFlight } from './scripts/writer-heartbeat-recheck.mjs';
 import { inspectWriterLoss } from './scripts/writer-loss-inspection.mjs';
 import {classifyWriterLossObservation,retainWriterLossObservation} from './scripts/writer-loss-activity-observation.mjs';
+import {verifyReadinessDatabase} from './scripts/desktop-readiness-database.mjs';
 import { drainIncidentSession, INCIDENT_DRAIN_EXIT } from './scripts/writer-loss-drain.mjs';
 import { inspectIncidentDrainRequest } from './scripts/writer-loss-drain-request.mjs';
 import buildPackage from './package.json';
@@ -269,6 +270,10 @@ app.use('/api', (req,res,next)=>{
   if(writerHeartbeatRetrying && !interruptedWriteRequiresReview){
     return res.status(503).set('Retry-After','5').json({error:'Checking database connection. No new operation was accepted.',code:'DATABASE_CONNECTION_CHECKING'});
   }
+  // These requests were rejected before entering business handling. Do not
+  // create additional activity or fault a durable checkpoint for a refusal.
+  if(interruptedWriteRequiresReview)return res.status(503).json({error:'Database recovery required. Reconcile interrupted operations before restarting.',code:'DATABASE_RECOVERY_REQUIRED'});
+  if(shutdownRequested)return res.status(503).json({error:'Application is shutting down. No new operation was accepted.'});
   if(!desktopCheckpoint)return next();
   let finish: ((ok?:boolean)=>void)|undefined;
   try{finish=beginDesktopActivity();}catch{return res.status(503).json({error:'Desktop session protection unavailable.'});}
@@ -2749,9 +2754,14 @@ app.get('/api/ready', async (req, res) => {
     // Readiness polling must use the same bounded idle verification as the
     // watchdog. Actual transaction admission and commit remain strictly fenced.
     const lease=singleWriterLease;
-    if(!await verifyWriterRead(lease,registeredDesktopNeedsWriterCheck()))throw Error('Writer readiness unavailable.');
-    await pool.query('SELECT 1');
-    if(!await verifyWriterRead(lease,registeredDesktopNeedsWriterCheck()))throw Error('Writer readiness unavailable.');
+    await verifyReadinessDatabase({
+      registeredDesktop:!!desktopCheckpoint,
+      verifyWriter:async()=>await verifyWriterRead(lease,registeredDesktopNeedsWriterCheck()),
+      probePool:()=>pool.query('SELECT 1')
+    });
+    // Recheck after the asynchronous diagnostic, including a concurrent
+    // incident, rather than reporting stale readiness to the launcher.
+    if(singleWriterLease!==lease||!databaseWriteHealthy||interruptedWriteRequiresReview)throw Error('Writer readiness unavailable.');
     if(nativeCoordinator&&singleWriterLease)await assertNativeCoordinatorGate(singleWriterLease,nativeCoordinator);
     if (shutdownRequested) return res.status(503).json({ ok: false, status: 'maintenance' });
     const operationalReady=!nativeHandoffRequested()&&recoveryBusinessAllowed();
@@ -2772,7 +2782,7 @@ app.get('/api/ready', async (req, res) => {
     res.status(503).json({
       ok: false,
       status: 'degraded',
-      database: 'unreachable',
+      database: interruptedWriteRequiresReview||!databaseWriteHealthy?'recovery-required':'unreachable',
     });
   }
 });

@@ -101,7 +101,7 @@ export function createDesktopSessionCheckpoint({file,identity,mayIdle}){
    try{
     const saved=readDesktopEvidence(file);
     if(saved.digest!==current)return {activity:'unsettled-or-unknown'};
-    return {activity:'idle-observed',checkpointDigest:current,sequence};
+    return {activity:'idle-observed',checkpointDigest:current,sequence,checkpointSnapshot:saved.raw.toString('base64')};
    }catch{return {activity:'unsettled-or-unknown'};}
   },
   invalidate(){fail();},

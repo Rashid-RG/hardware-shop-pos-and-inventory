@@ -43,3 +43,20 @@ test('incident observation is retained without authority and rejects reuse',t=>{
  fs.writeFileSync(marker,JSON.stringify({...record,reason:'interrupted-write'}));
  assert.deepEqual(readWriterLossObservation(root),{...unknown,startupAllowed:false,recoveryAllowed:false});
 });
+
+test('digest-only and altered snapshots cannot prove idle',t=>{
+ const {root,checkpoint:c}=fixture(t);
+ c.startupFinished();
+ const marker=path.join(root,'.ars-writer-loss.json');
+ const record={schema:1,reason:'writer-lease-lost',pid:123,reconciliationRequired:true,recordedAt:new Date().toISOString()};
+ fs.writeFileSync(marker,JSON.stringify(record));
+ const observation=classifyWriterLossObservation(c,{eligible:true});
+ const saved=retainWriterLossObservation(root,123,observation);
+ const file=path.join(root,'writer-loss-observation-'+saved.incidentDigest+'.json');
+ assert.equal(readWriterLossObservation(root).activity,'idle-observed');
+ const {checkpointSnapshot,...legacy}=saved;
+ fs.writeFileSync(file,JSON.stringify(legacy));
+ assert.equal(readWriterLossObservation(root).activity,'unsettled-or-unknown');
+ fs.writeFileSync(file,JSON.stringify({...saved,checkpointSnapshot:Buffer.from('changed').toString('base64')}));
+ assert.equal(readWriterLossObservation(root).activity,'unsettled-or-unknown');
+});
