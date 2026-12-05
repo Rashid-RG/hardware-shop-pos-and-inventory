@@ -18,7 +18,14 @@ test('native desktop close uses the bound server identity and authenticated shut
  assert.ok(native.indexOf('process.WaitForExit(120000)||process.ExitCode!=0')<native.indexOf('File.Move(recordPath'));
  assert.ok(native.indexOf('AssertNoListener();')<native.indexOf('File.Move(recordPath'));
  assert.doesNotMatch(native,/Process.Start|\.Kill\(|File.Delete/);
- assert.doesNotMatch(host,/stop-local\.ps1|powershell\.exe/);
+ assert.doesNotMatch(host,/stop-local\.ps1/);
+ const closing=host.slice(host.indexOf('private void StartGracefulShutdown()'),host.indexOf('private void OpenMaintenanceCenter()'));
+ assert.ok(closing.includes('ArsNativeShutdown.Close'));
+ assert.doesNotMatch(closing,/powershell\.exe|Process\.Start|ProcessStartInfo/);
+ assert.match(closing,/windowsSessionEnding = true;[\s\S]*?StartGracefulShutdown\(\)/);
+ assert.match(closing,/catch \(ArsRecoveryRequiredException ex\)[\s\S]*?if \(!IsDisposed && !windowsSessionEnding &&[\s\S]*?DialogResult.Yes\) \{\s*try \{ OpenRecoveryCenter\(\);/);
+ const maintenance=host.slice(host.indexOf('private void OpenMaintenanceCenter()'),host.indexOf('private static void OpenRecoveryCenter()'));
+ assert.match(maintenance,/if \(closing \|\| windowsSessionEnding \|\| boundServerExited\) return/);
  assert.match(host,/CloseReason\.WindowsShutDown/);
  assert.match(host,/if \(popup \|\| shutdownComplete \|\| e\.Cancel\) return/);
  assert.match(host,/if \(!owns\) return 0/);

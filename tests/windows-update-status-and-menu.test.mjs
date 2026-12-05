@@ -41,8 +41,17 @@ test('native update menu offers only the verified newer release, not retained ro
  const ui=await readFile(new URL('../scripts/show-windows-installed-update.ps1',import.meta.url),'utf8');
  assert.match(ui,/\$status.state -cne 'available'/);
  assert.match(ui,/\[version\]\$status.version -le \[version\]\$status.installedVersion/);
- assert.match(ui,/\$_\.Name -ceq \$status.version/);
- assert.match(ui,/\$version -cne \$status.version -or \[version\]\$version -le \[version\]\$status.installedVersion/);
+ assert.match(ui,/\$version=\[string\]\$status.version/);
+ assert.match(ui,/\$prepared.result.version -cne \$version -or \$prepared.result.prepared -ne \$true -or \$prepared.result.activationAllowed -ne \$false -or \$prepared.result.operationalReady -ne \$false/);
+ assert.match(ui,/\$latest.state -cne 'available' -or \$latest.version -cne \$version -or \$latest.installedVersion -cne \$status.installedVersion/);
+ assert.match(ui,/--install '\+\$version\+' --confirmation "INSTALL VERIFIED UPDATE"/);
+ const entry=await readFile(new URL('../scripts/windows-prepare-offered-update.mjs',import.meta.url),'utf8');
+ assert.match(entry,/result\[key\]=await plain\(parent\)&&await plain\(join\(parent,v\)\)/);
+ const prep=await readFile(new URL('../scripts/windows-offered-update-preparation.mjs',import.meta.url),'utf8');
+ assert.match(prep,/s.state!=='available'\|\|s.version!==version/);
+ assert.match(prep,/if\(i<0\|\|b\[i\]<=a\[i\]\)throw Error/);
+ assert.match(prep,/const existing=await inventory\(version\)/);
+ assert.match(prep,/if\(\(await check\(\)\)!==current\|\|!\(await inventory\(version\)\).prepared\)throw Error/);
 });
 
 test('Windows maintenance and update use single validated Node executable and explicit STA launch',async()=>{
@@ -61,7 +70,7 @@ test('Windows maintenance and update use single validated Node executable and ex
  }
  const launcher=await readFile(new URL('../Maintenance-ARS-Distributor.vbs',import.meta.url),'utf8');
  assert.match(launcher,/-NoProfile -STA/);
- assert.match(launcher,/Err\.Number <> 0 Or result <> 0/);
+ assert.match(launcher,/result = shell.Run\([^\r\n]+, 0, True\)\r?\nlaunchError = Err.Number\r?\nErr.Clear\r?\nIf launchError <> 0 Or result <> 0 Then/);
  assert.match(launcher,/MsgBox/);
 });
 

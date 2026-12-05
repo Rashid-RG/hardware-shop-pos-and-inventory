@@ -44,7 +44,12 @@ test('legacy database enforces single server writer with PostgreSQL advisory lea
   assert.ok(startup.indexOf('await acquireSingleWriterLease()') >= 0);
   assert.ok(startup.indexOf('await runRecoverySchemaStage(database=>initPostgres(database))') > startup.indexOf('await acquireSingleWriterLease()'));
   assert.match(startup, /await releaseSingleWriterLease\(\)/);
-  assert.match(server, /single-writer lease connection lost; requests blocked and operator reconciliation required/);
+  const lost = server.slice(server.indexOf('const flagWriterLeaseLoss ='),server.indexOf('const registeredDesktopNeedsWriterCheck'));
+  assert.match(lost,/if\(singleWriterLease!==client\)return/);
+  assert.match(lost,/databaseWriteHealthy=false;\s*interruptedWriteRequiresReview=true;\s*invalidateDesktopCheckpoint\(\)/);
+  assert.match(lost,/recordWriterLoss\(runtimePaths.root\)/);
+  assert.ok(lost.indexOf('interruptedWriteRequiresReview=true')<lost.indexOf('recordWriterLoss(runtimePaths.root)'));
+  assert.match(server,/interruptedWriteRequiresReview && req\.path !== '\/health' && req\.path !== '\/ready'/);
 });
 
 test('cash shift closing is scoped to the authenticated active shop', () => {

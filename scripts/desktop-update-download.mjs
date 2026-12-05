@@ -54,11 +54,14 @@ export function createDesktopDownload({state,project=process.cwd(),platform,curr
  async function recordFailure(phase,error){
   const match=typeof error?.stderr==='string'&&error.stderr.match(/ARS_PREPARATION_FAILURE=(runtime|inputs|signature|manifest|checksum|extraction|dependencies|build|fingerprint)\b/);
   const reason=match?match[1]:'unclassified';
-  status={...status,phase,failureReason:reason};
+  const version=status.version;
+  // Keep the operation in its in-progress phase until diagnostic I/O settles.
+  // A terminal failure must not invite a retry while the old worker is active.
   try{
    await plainDirectory(state);
-   await writeFile(join(state,'diagnostic-update-'+randomUUID()+'.log'),JSON.stringify({time:new Date().toISOString(),phase,reason,version:status.version})+'\n',{flag:'wx',mode:0o600});
+   await writeFile(join(state,'diagnostic-update-'+randomUUID()+'.log'),JSON.stringify({time:new Date().toISOString(),phase,reason,version})+'\n',{flag:'wx',mode:0o600});
   }catch{}
+  status={...status,phase,failureReason:reason};
  }
  function applyPreparationReceipt(result,expected){
   if(!result||result.phase!==expected)throw Error('Invalid release preparation receipt.');

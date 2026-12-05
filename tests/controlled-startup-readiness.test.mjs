@@ -10,12 +10,17 @@ test('actual POS rechecks writer ownership and maintenance evidence before bindi
   assert.ok(startup.indexOf(check,hydrate)>hydrate&&startup.indexOf(check,hydrate)<listener,check);
  }
 });
-test('readiness requires a live writer before and after database probe',()=>{
+test('readiness requires the current live writer and preserves the non-desktop pool fence',()=>{
  const start=source.indexOf("app.get('/api/ready'");
  const route=source.slice(start,source.indexOf('// One-time setup',start));
  assert.match(route,/interruptedWriteRequiresReview/);
  assert.match(route,/!singleWriterLease/);
- assert.match(route,/await assertWriterBeforeCommit\(\);\s*await pool.query\('SELECT 1'\);\s*await assertWriterBeforeCommit\(\);/);
+ assert.match(route,/const lease=singleWriterLease;\s*await verifyReadinessDatabase\(\{\s*registeredDesktop:!!desktopCheckpoint,\s*verifyWriter:async\(\)=>await verifyWriterRead\(lease,registeredDesktopNeedsWriterCheck\(\)\),\s*probePool:\(\)=>pool.query\('SELECT 1'\)/);
+ const after=route.slice(route.indexOf('await verifyReadinessDatabase'));
+ assert.match(after,/if\(singleWriterLease!==lease\|\|!databaseWriteHealthy\|\|interruptedWriteRequiresReview\)throw Error/);
+ assert.ok(after.indexOf('if(singleWriterLease!==lease')<after.indexOf('res.json('));
+ const helper=readFileSync(new URL('../scripts/desktop-readiness-database.mjs',import.meta.url),'utf8');
+ assert.match(helper,/if\(await verifyWriter\(\)!==true\)throw Error[^;]*;\s*if\(!registeredDesktop\)\{\s*await probePool\(\);\s*if\(await verifyWriter\(\)!==true\)throw Error/);
  assert.match(route,/if \(shutdownRequested\).*503/);
 });
 

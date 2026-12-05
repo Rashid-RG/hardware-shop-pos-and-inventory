@@ -58,7 +58,9 @@ test('unverified registration checkpoints route to diagnostics and never permit 
  const route=setup.slice(start,end);
  assert.match(route,/try \{ \$recovery=Find-ArsRegistrationRecovery \$root \}\s+catch \{\s+\$registrationRecoveryBlocked=\$true/);
  assert.match(route,/if \(-not \(Test-Path -LiteralPath \$existingState\)\) \{[\s\S]*?Show-ArsSetupPage 'Interrupted installation requires review'[\s\S]*?return/);
- assert.match(route,/if \(-not \$registrationRecoveryBlocked -and \(Test-Path -LiteralPath \$maintenance -PathType Leaf\)\)/);
+ assert.match(route,/if \(-not \$registrationRecoveryBlocked -and \(Test-Path -LiteralPath \$maintenance -PathType Leaf\) -and -not \(Test-Path -LiteralPath \(Join-Path \$existingState 'runtime-registration.json'\)\)\)/);
+ assert.match(route,/if \(-not \$registrationRecoveryBlocked -and \(Test-Path -LiteralPath \(Join-Path \$existingState 'runtime-registration.json'\) -PathType Leaf\)\) \{[\s\S]*?Add-ArsRegisteredDirectMaintenanceShortcut \$existingState 'CREATE VERIFIED MAINTENANCE SHORTCUT'/);
+ assert.match(route,/\$direct.originalShortcutRetained -ne \$true -or \$direct.activationAllowed -ne \$false/);
  assert.match(route,/if \(\$registrationRecoveryBlocked\) \{throw 'Interrupted registration requires read-only review\.'\}/);
  assert.match(route,/Only read-only review is available/);
  assert.match(route,/if \(\$registrationRecoveryBlocked\) \{throw 'Unresolved setup checkpoint blocks fresh installation\.'\}\s+Assert-FreshFiles/);

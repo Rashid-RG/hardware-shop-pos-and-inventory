@@ -26,8 +26,15 @@ test('dedicated writer session remains held until business pool drains',()=>{
 });
 
 test('idle writer monitoring fails closed and continues through pool drain',()=>{
- const start=source.slice(source.indexOf('const startWriterLeaseWatchdog'),source.indexOf('const acquireSingleWriterLease'));
- assert.match(start,/pg_locks/);assert.match(start,/pid=pg_backend_pid\(\)/);assert.match(start,/confirmIdleWriterHeartbeat/);assert.match(start,/flagWriterLeaseLoss/);assert.match(start,/writerHeartbeatRetrying=true/);assert.match(start,/if\(checking\|\|singleWriterLease!==client/);
+ const start=source.slice(source.indexOf('const verifyWriterRead'),source.indexOf('const acquireSingleWriterLease'));
+ assert.match(start,/pg_locks/);assert.match(start,/pid=pg_backend_pid\(\)/);assert.match(start,/confirmIdleWriterHeartbeat/);assert.match(start,/flagWriterLeaseLoss/);assert.match(start,/writerHeartbeatRetrying=true/);
+ assert.match(start,/result.rows.length===1&&result.rows\[0\]\?\.owned===true/);
+ assert.match(start,/if\(singleWriterLease!==client\|\|interruptedWriteRequiresReview\|\|shutdownRequested\)return;\s*void verifyWriterRead\(client,registeredDesktopNeedsWriterCheck\(\)\)/);
+ assert.match(start,/return singleFlightWriterRead\(client,async\(\)=>/);
+ assert.match(source,/const singleFlightWriterRead=createWriterReadSingleFlight\(\)/);
+ const singleFlight=readFileSync(new URL('../scripts/writer-heartbeat-recheck.mjs',import.meta.url),'utf8');
+ assert.match(singleFlight,/if\(active\?\.client===client\)return active.promise/);
+ assert.match(singleFlight,/if\(active===entry\)active=null/);
  assert.match(source,/client\.on\('end',\(\)=>\{connectionLost=true;flagWriterLeaseLoss/);
  assert.match(source,/startWriterLeaseWatchdog\(client\)/);
  const release=source.slice(source.indexOf('const releaseSingleWriterLease'),source.indexOf('const assertWriterBeforeCommit'));
@@ -37,7 +44,7 @@ test('idle writer monitoring fails closed and continues through pool drain',()=>
 test('transient heartbeat verification blocks new operations without resetting persistent failure flags',()=>{
  assert.match(source,/DATABASE_CONNECTION_CHECKING/);
  assert.match(source,/writerHeartbeatRetrying && req.path !== '\/health' && req.path !== '\/ready'/);
- const section=source.slice(source.indexOf('const startWriterLeaseWatchdog'),source.indexOf('const acquireSingleWriterLease'));
+ const section=source.slice(source.indexOf('const verifyWriterRead'),source.indexOf('const acquireSingleWriterLease'));
  assert.doesNotMatch(section,/databaseWriteHealthy\s*=\s*true|interruptedWriteRequiresReview\s*=\s*false|recordWriterLoss.*unlink/);
 });
 
@@ -49,7 +56,7 @@ test('incident drain is separate from normal shutdown and keeps evidence',()=>{
 });
 
 test('heartbeat retry excludes queued mutations, scheduled work and startup',()=>{
- const watchdog=source.slice(source.indexOf('const startWriterLeaseWatchdog'),source.indexOf('const acquireSingleWriterLease'));
+ const watchdog=source.slice(source.indexOf('const verifyWriterRead'),source.indexOf('const acquireSingleWriterLease'));
  assert.match(watchdog,/pendingMutationRequests===0&&!backgroundMutationActive&&!manualBackupRunning&&!startupGateHeld/);
  assert.match(source,/pendingMutationRequests\+\+/);
  assert.match(source,/pendingMutationRequests--/);

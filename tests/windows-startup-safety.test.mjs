@@ -206,7 +206,14 @@ test('server shutdown refuses new requests and does not force exit on warning ti
  assert.match(shutdown,/if \(shutdownRequested\) return/);
  assert.match(shutdown,/await writeQueue/);
  assert.match(shutdown,/server\.closeIdleConnections/);
- assert.doesNotMatch(shutdown,/process\.exit\(1\)|Forcing exit/);
+ const warning=shutdown.slice(shutdown.indexOf('const warning = setTimeout'),shutdown.indexOf('server.close(async'));
+ assert.match(warning,/SHUTDOWN_WARNING_MS/);
+ assert.doesNotMatch(warning,/process\.exit|process\.exitCode|Forcing exit/);
+ assert.doesNotMatch(shutdown,/Forcing exit/);
+ const failedCheckpoint=shutdown.match(/if\(desktopCheckpoint&&!desktopCheckpoint.finishShutdown\(databaseWriteHealthy&&!interruptedWriteRequiresReview\)\)\{[\s\S]*?process\.exit\(1\);\s*\}/);
+ assert.ok(failedCheckpoint,'unverified durable shutdown must not report success');
+ assert.ok(shutdown.indexOf('await pool.end();')<shutdown.indexOf('await releaseSingleWriterLease();')&&shutdown.indexOf('await releaseSingleWriterLease();')<failedCheckpoint.index);
+ assert.doesNotMatch(shutdown.replace(failedCheckpoint[0],''),/process\.exit\(1\)/);
  assert.match(shutdown,/process\.on\('SIGTERM'/);
 });
 
