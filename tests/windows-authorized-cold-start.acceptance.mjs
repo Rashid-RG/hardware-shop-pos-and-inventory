@@ -67,7 +67,8 @@ async function waitForReady(version){
  throw Error('Recovery fixture readiness unavailable: '+logs);
 }
 try{
- for(const p of [dist,control,path.join(runtime,'uploads'),path.join(runtime,'backups')])fs.mkdirSync(p,{recursive:true});
+ // Mirror the normal installed upload tree before taking its protected fingerprint.
+ for(const p of [dist,control,path.join(runtime,'uploads','products'),path.join(runtime,'uploads','shops'),path.join(runtime,'backups')])fs.mkdirSync(p,{recursive:true});
  fs.copyFileSync(path.join(app,'package.json'),path.join(project,'package.json'));
  fs.copyFileSync(path.join(app,'dist','index.html'),path.join(dist,'index.html'));
  // No on-disk source changes, no environment switch in production code.
@@ -114,6 +115,8 @@ try{
   const recoveryCatalog=await fingerprintRecoveryCatalog(fixture,{schema:2});
   await scope.assertActive();
   const recoveryUploads=await fingerprintRecoveryUploads(path.join(runtime,'uploads'),scope);
+  assert.equal(recoveryUploads.directoryCount,3,'Baseline must include both standard upload directories.');
+  assert.equal(recoveryUploads.fileCount,1);
   await scope.assertActive();
   const entries=Object.entries(tables).sort(([a],[b])=>a<b?-1:a>b?1:0);
   return {tableSetDigest:h(JSON.stringify(entries)),tableCount:entries.length,recoveryCatalog,recoveryUploads};
