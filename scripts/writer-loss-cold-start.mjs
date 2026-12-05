@@ -6,6 +6,7 @@ import {createHash} from 'node:crypto';
 import {validClosureInventory} from './writer-loss-closure.mjs';
 import {assertRetainedRecoveryPreflight} from './writer-loss-protected-startup.mjs';
 import {assertMaintenanceOwner} from './database-handoff-gate.mjs';
+import {validRecoveryWriter,sameRecoveryWriter} from './recovery-writer-identity.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
 import {assertRecoveryDatabaseIdle} from './recovery-activity-check.mjs';
 import {fingerprintPublicTables,fingerprintRecoveryCatalog,compareRecoveryCatalog,validRecoveryCatalog,fingerprintRecoveryUploads,compareRecoveryUploads,validRecoveryUploads} from './uninstall-table-fingerprints.mjs';
@@ -249,16 +250,21 @@ export async function completeRecoveryColdStart(loc,authorization,ready,assertMu
  const receiptBinding=collectSchemaReceiptBinding(s.folder,chainBinding,progress);
  const result={schema:1,kind:'writer-loss-restart-result',incidentDigest:c.incidentDigest,authorizationDigest:c.authorizationDigest,coldStartDigest:s.saved.digest,initializedDigest:initialized.digest,releaseDigest:c.releaseDigest,version:c.version,processId:ready.pid,recordedAt:new Date().toISOString(),readinessObserved:true,liveRestorePerformed:false};
  const target=path.join(s.folder,'restart-result.json');
+ let writer;
  const fresh=async()=>{
   if(await assertMutex()!==true)throw Error('Native mutex lost.');
   const observed=await observeNativeReady();
   if(observed?.verified!==true||observed.pid!==ready.pid||observed.version!==ready.version||observed.digest!==ready.digest)throw Error('Native process changed.');
   const proof=await verifyInstalledRelease(c.version,ready.pid);
   if(!matchesColdReadiness(proof,s.saved.digest,attempt.digest))throw Error('Readiness belongs to another startup attempt.');
-  const receipts=await observeDatabaseReceipts(c.database,receiptBinding);
+  if(!validRecoveryWriter(proof.recoveryWriter)||writer&&!sameRecoveryWriter(writer,proof.recoveryWriter))throw Error('Recovery writer changed before acknowledgement.');
+  writer=proof.recoveryWriter;
+  const receipts=await observeDatabaseReceipts(c.database,receiptBinding,undefined,undefined,writer);
+  if(!sameRecoveryWriter(writer,receipts?.recoveryWriter))throw Error('Independent recovery writer proof differs.');
   if(receipts?.state!=='observed'||receipts.committedStages!==schemaStageCount||receipts.totalStages!==schemaStageCount||receipts.receiptDigest!==i.schemaReceiptDigest||receipts.pendingCommitObserved!==false)throw Error('Native database receipt verification differs.');
   assertCompletedColdStageChain(s.folder,a,i,chainBinding);
-  if(await assertMutex()!==true||snapshot(loc).saved.digest!==s.saved.digest||read(path.join(s.folder,'cold-start-attempt.json')).digest!==attempt.digest||read(path.join(s.folder,'cold-start-initialized.json')).digest!==initialized.digest)throw Error('Cold-start context changed.');
+  const after=await verifyInstalledRelease(c.version,ready.pid);
+  if(!matchesColdReadiness(after,s.saved.digest,attempt.digest)||!sameRecoveryWriter(writer,after.recoveryWriter)||await assertMutex()!==true||snapshot(loc).saved.digest!==s.saved.digest||read(path.join(s.folder,'cold-start-attempt.json')).digest!==attempt.digest||read(path.join(s.folder,'cold-start-initialized.json')).digest!==initialized.digest)throw Error('Cold-start context changed.');
  };
  await fresh();
  // After a power failure between writing the result and clearing the
@@ -267,7 +273,7 @@ export async function completeRecoveryColdStart(loc,authorization,ready,assertMu
  const saved=read(target),retained=saved.record();
  if(!matchesColdAcknowledgement(retained,result))throw Error('Conflicting restart acknowledgement.');
  await fresh();
- if(!read(target).raw.equals(saved.raw))throw Error('Cold-start acknowledgement changed.');
+ if(!read(target).raw.equals(saved.raw)||!read(s.marker).raw.equals(s.saved.raw)||otherMarkers.some(n=>exists(path.join(loc.runtime,n))))throw Error('Cold-start acknowledgement changed.');
  fs.unlinkSync(s.marker);syncDir(loc.runtime);return retained;
 }
 
@@ -559,15 +565,17 @@ export async function observeInterruptedReadiness(loc,native,confirmation,observ
   const observed=await native.observeInterruptedReadinessOnly(authorization,prepared.digest);
   if(observed?.verified!==true||observed.pid!==binding.pid||observed.version!==binding.version||observed.digest!==c.releaseDigest||observed.readinessOnly!==true||!hex(observed.instanceDigest)||typeof observed.startedUtc!=='string'||!/^\d{15,20}$/.test(observed.startedUtc))throw Error('Native readiness-only process differs.');
   const proof=await verifyInstalledRelease(binding.version,binding.pid);
-  if(!matchesInterruptedReadinessProof(proof,binding))throw Error('Readiness-only HTTP proof differs.');
-  const receipts=await observeDatabaseReceipts(c.database,e.captured.schemaReceipts,{record:c,restoredCatalogDigest:e.p.restoredCatalogDigest});
+  if(!matchesInterruptedReadinessProof(proof,binding)||!validRecoveryWriter(proof.recoveryWriter))throw Error('Readiness-only HTTP proof differs.');
+  const receipts=await observeDatabaseReceipts(c.database,e.captured.schemaReceipts,{record:c,restoredCatalogDigest:e.p.restoredCatalogDigest},undefined,proof.recoveryWriter);
+  if(!sameRecoveryWriter(proof.recoveryWriter,receipts?.recoveryWriter))throw Error('Independent readiness writer proof differs.');
   if(receipts?.businessBaselineMatched!==true||receipts?.expandedCatalogMatched!==true||receipts?.independentCatalogMatched!==true||receipts?.uploadsMatched!==true)throw Error('Native business or schema baseline verification unavailable.');
   if(receipts?.state!=='observed'||receipts.committedStages!==21||receipts.totalStages!==21||receipts.receiptDigest!==e.p.schemaReceiptDigest||receipts.automaticReplayAllowed!==false)throw Error('Original database receipts changed.');
   const again=readReadinessOnlyEvidence(loc,snapshot(loc),prepared.digest);
   if(again.attempt.digest!==binding.attemptDigest||again.initialized.digest!==binding.initializedDigest||await native.assertMutex()!==true)throw Error('Readiness observation evidence changed.');
   const after=await native.observeInterruptedReadinessOnly(authorization,prepared.digest);
-  if(JSON.stringify(after)!==JSON.stringify(observed)||!matchesInterruptedReadinessProof(await verifyInstalledRelease(binding.version,binding.pid),binding)||await native.assertMutex()!==true)throw Error('Native process changed during baseline verification.');
-  return {instanceDigest:observed.instanceDigest,startedUtc:observed.startedUtc};
+  const afterProof=await verifyInstalledRelease(binding.version,binding.pid);
+  if(JSON.stringify(after)!==JSON.stringify(observed)||!matchesInterruptedReadinessProof(afterProof,binding)||!sameRecoveryWriter(proof.recoveryWriter,afterProof.recoveryWriter)||await native.assertMutex()!==true)throw Error('Native process changed during baseline verification.');
+  return {instanceDigest:observed.instanceDigest,startedUtc:observed.startedUtc,recoveryWriter:proof.recoveryWriter};
  };
  const first=await fresh(),second=await fresh();
  if(JSON.stringify(first)!==JSON.stringify(second))throw Error('Native process identity changed.');
@@ -653,6 +661,8 @@ export async function activateInterruptedOperationalRelease(loc,native,confirmat
   if(await native.assertMutex()!==true||await assertApproval()!==true||snapshot(loc).saved.digest!==s.saved.digest||read(f.observation).digest!==o.digest||read(f.request).digest!==request.digest)throw Error('Operational approval context changed.');
   const live=readReadinessOnlyEvidence(loc,snapshot(loc),prepared.digest),n=await native.observeInterruptedReadinessOnly(authorization,prepared.digest);
   if(live.pid!==proof.pid||live.attempt.digest!==proof.attemptDigest||live.initialized.digest!==proof.initializedDigest||n.verified!==true||n.pid!==proof.pid||n.version!==proof.version||n.digest!==proof.releaseDigest||n.instanceDigest!==proof.instanceDigest||n.startedUtc!==proof.startedUtc||n.readinessOnly!==true||!matchesInterruptedReadinessProof(await verifyInstalledRelease(proof.version,proof.pid),proof))throw Error('Operational process changed.');
+  const writerProof=await verifyInstalledRelease(proof.version,proof.pid);
+  if(!matchesInterruptedReadinessProof(writerProof,proof)||!sameRecoveryWriter(proof.recoveryWriter,writerProof.recoveryWriter))throw Error('Operational writer changed.');
   const approved=verifyConfiguredOperationalApproval(request.record(),approval,proof,o.digest);
   if(approved.state!=='operational-review-signature-matched'||await native.assertMutex()!==true)throw Error('Independent operational signature required.');
   return approved;
@@ -660,7 +670,7 @@ export async function activateInterruptedOperationalRelease(loc,native,confirmat
  const approved=await current(),record=releaseRecord(s,request.record(),proof,o.digest,approval,approved),raw=bytes(record);
  let published=false;
  await observeDatabaseReceipts(c.database,e.captured.schemaReceipts,{record:c,restoredCatalogDigest:e.p.restoredCatalogDigest},async(receipts,assertProtected)=>{
-  if(typeof assertProtected!=='function'||receipts?.state!=='observed'||receipts.receiptDigest!==proof.schemaReceiptDigest||receipts.committedStages!==21||receipts.totalStages!==21||!['businessBaselineMatched','expandedCatalogMatched','independentCatalogMatched','uploadsMatched'].every(k=>receipts[k]===true))throw Error('Final protected baseline unavailable.');
+  if(typeof assertProtected!=='function'||receipts?.state!=='observed'||!sameRecoveryWriter(proof.recoveryWriter,receipts.recoveryWriter)||receipts.receiptDigest!==proof.schemaReceiptDigest||receipts.committedStages!==21||receipts.totalStages!==21||!['businessBaselineMatched','expandedCatalogMatched','independentCatalogMatched','uploadsMatched'].every(k=>receipts[k]===true))throw Error('Final protected baseline unavailable.');
   await assertProtected();await current();
   retainIdentical(f.archive,s.saved.raw);
   retainIdentical(f.release,raw);
@@ -668,7 +678,7 @@ export async function activateInterruptedOperationalRelease(loc,native,confirmat
   if(await native.assertMutex()!==true||!read(f.release).raw.equals(raw)||!read(f.archive).raw.equals(s.saved.raw)||!read(s.marker).raw.equals(s.saved.raw)||read(f.observation).digest!==o.digest||read(f.request).digest!==request.digest)throw Error('Operational publication evidence changed.');
   // Last irreversible step; original marker survives every earlier failure.
   fs.unlinkSync(s.marker);syncDir(loc.runtime);published=true;
- });
+ },proof.recoveryWriter);
  if(!published)throw Error('Operational publication did not occur.');
  const ready=await verifyInstalledRelease(proof.version,proof.pid,3000,{businessOnly:true});
  if(ready.businessTrafficAllowed!==true||ready.operationalReady!==true)throw Error('Operational handoff requires support verification. Do not retry or restart automatically.');

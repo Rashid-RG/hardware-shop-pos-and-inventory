@@ -20,6 +20,7 @@ import { confirmIdleWriterHeartbeat, desktopWriterCheckDue, createWriterReadSing
 import { inspectWriterLoss } from './scripts/writer-loss-inspection.mjs';
 import {classifyWriterLossObservation,retainWriterLossObservation} from './scripts/writer-loss-activity-observation.mjs';
 import {verifyReadinessDatabase} from './scripts/desktop-readiness-database.mjs';
+import {observeRecoveryWriter} from './scripts/recovery-writer-identity.mjs';
 import { drainIncidentSession, INCIDENT_DRAIN_EXIT } from './scripts/writer-loss-drain.mjs';
 import { inspectIncidentDrainRequest } from './scripts/writer-loss-drain-request.mjs';
 import buildPackage from './package.json';
@@ -2768,6 +2769,11 @@ app.get('/api/ready', async (req, res) => {
     if(nativeCoordinator&&singleWriterLease)await assertNativeCoordinatorGate(singleWriterLease,nativeCoordinator);
     if (shutdownRequested) return res.status(503).json({ ok: false, status: 'maintenance' });
     const operationalReady=!nativeHandoffRequested()&&recoveryBusinessAllowed();
+    const localProof=['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'');
+    // Protected readiness exposes only the identity of its own writer lease,
+    // never connection credentials. The native reviewer independently checks it.
+    const recoveryWriter=recoveryColdStart&&!operationalReady&&localProof?await observeRecoveryWriter(lease,{ownSession:true}):undefined;
+    if(singleWriterLease!==lease||!databaseWriteHealthy||interruptedWriteRequiresReview||shutdownRequested)throw Error('Writer readiness unavailable.');
     res.setHeader('Cache-Control','no-store');
     res.json({
       ok: true,
@@ -2777,7 +2783,7 @@ app.get('/api/ready', async (req, res) => {
       operationalReady,
       businessTrafficAllowed:operationalReady,
       ...(['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '')
-        ? { buildVersion: buildPackage.version, processId: process.pid, ...(recoveryColdStart&&!operationalReady?recoveryColdStart.readinessProof():{}) }
+        ? { buildVersion: buildPackage.version, processId: process.pid, ...(recoveryColdStart&&!operationalReady?{...recoveryColdStart.readinessProof(),recoveryWriter}:{}) }
         : {}),
     });
   } catch (error) {

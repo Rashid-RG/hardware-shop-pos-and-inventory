@@ -24,6 +24,7 @@ import {createInstalledDatabaseHost} from './installed-database-host.mjs';
 import {withMaintenanceSession} from './database-maintenance-session.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
 import {assertRecoveryDatabaseIdle} from './recovery-activity-check.mjs';
+import {observeRecoveryWriter,validRecoveryWriter} from './recovery-writer-identity.mjs';
 import {fingerprintPublicTables,fingerprintRecoveryCatalog,compareRecoveryCatalog,fingerprintRecoveryUploads,compareRecoveryUploads} from './uninstall-table-fingerprints.mjs';
 import {processDefinitelyAbsent} from './installed-process-recovery.mjs';
 import {verifyBackup} from './verify-backup.mjs';
@@ -91,7 +92,7 @@ export async function verifyAdminReview(root,expected,input,confirmation){
   const prepared=await prepareWriterOperationalActivation({loc,native,authorization:observation,preflight});
   if(prepared.state!=='operational-cold-start-authorized'||await native.assertMutex()!==true)throw Error('Cold-start authorization unavailable.');
   const ready=await native.restartIncidentAndVerify(observation);
-  const completed=await completeRecoveryColdStart(loc,observation,ready,()=>native.assertMutex(),()=>native.observeIncidentReady(observation),(expected,binding)=>observeNativeRecoveryReceipts(loc,native,expected,binding));
+  const completed=await completeRecoveryColdStart(loc,observation,ready,()=>native.assertMutex(),()=>native.observeIncidentReady(observation),(expected,binding,baseline,publish,writer)=>observeNativeRecoveryReceipts(loc,native,expected,binding,baseline,publish,writer));
   return {state:'incident-restarted',privatePreflightVerified:true,writerReclaimed:true,processExited:true,tableCount:prepared.tableCount,processId:completed.processId,version:completed.version,operationalReady:true,liveRestorePerformed:false,restartResultRetained:true};
  }
  if(observation.state!=='protected-review-observed'||observation.fullPublicTablesMatched!==true||observation.observationRetained!==true||observation.nativeMutexObserved!==true||observation.releaseVerified!==true||observation.closureBindingPrepared!==true||!Number.isSafeInteger(observation.tableCount)||observation.tableCount<1||observation.reviewDigest!==auth.reviewDigest||observation.evidenceDigest!==input.evidenceDigest||observation.startupAllowed!==false||observation.recoveryAllowed!==false)throw Error('Protected observation unavailable.');
@@ -153,7 +154,7 @@ export async function importSupportApproval(root,expected,input,confirmation){
    const prepared=await prepareWriterOperationalActivation({loc,native,authorization:observation,preflight});
    if(prepared.state!=='operational-cold-start-authorized'||await native.assertMutex()!==true)throw Error('Cold-start authorization unavailable.');
    const ready=await native.restartIncidentAndVerify(observation);
-   const completed=await completeRecoveryColdStart(loc,observation,ready,()=>native.assertMutex(),()=>native.observeIncidentReady(observation),(expected,binding)=>observeNativeRecoveryReceipts(loc,native,expected,binding));
+   const completed=await completeRecoveryColdStart(loc,observation,ready,()=>native.assertMutex(),()=>native.observeIncidentReady(observation),(expected,binding,baseline,publish,writer)=>observeNativeRecoveryReceipts(loc,native,expected,binding,baseline,publish,writer));
    return {state:'incident-restarted',operationalReady:true,processId:completed.processId,version:completed.version,tableCount:prepared.tableCount,liveRestorePerformed:false,restartResultRetained:true};
   }
   if(observation.state!=='protected-support-review-observed'||observation.supportApprovalRetained!==true||observation.fullPublicTablesMatched!==true||observation.nativeMutexObserved!==true||observation.releaseVerified!==true||observation.evidenceDigest!==input.evidenceDigest||observation.startupAllowed!==false||observation.recoveryAllowed!==false)throw Error('Protected support review unavailable.');
@@ -166,13 +167,14 @@ export async function resumeRecoveryAcknowledgement(root,confirmation){
  if((loc.platform==='win32'?resolve(root).toLowerCase()!==loc.runtime.toLowerCase():resolve(root)!==loc.runtime))throw Error('Registered runtime required.');
  const native=loc.platform==='win32'?createWindowsNativeHost({loc,toolProject}):createMintNativeHost({loc,toolProject,fds:(process.env.ARS_MINT_LOCK_FDS??'').split(',').map(Number)});
  return native.withMutex(async()=>{
-  const result=await resumeColdStartAcknowledgement(loc,native,confirmation,(expected,binding)=>observeNativeRecoveryReceipts(loc,native,expected,binding));
+  const result=await resumeColdStartAcknowledgement(loc,native,confirmation,(expected,binding,baseline,publish,writer)=>observeNativeRecoveryReceipts(loc,native,expected,binding,baseline,publish,writer));
   return {state:'incident-restarted',operationalReady:true,processId:result.processId,version:result.version,liveRestorePerformed:false,restartResultRetained:true};
  });
 }
 // Independent registered database observation while the recovered server is
 // readiness-only. No writer lease acquisition or public business-table writes.
-async function observeNativeRecoveryReceipts(loc,native,expected,binding,baseline,publish){
+async function observeNativeRecoveryReceipts(loc,native,expected,binding,baseline,publish,writer){
+ if(!validRecoveryWriter(writer))throw Error('Exact readiness writer identity required.');
  const database=await createInstalledDatabaseHost({loc,native,Client:pg.Client,parseEnv:dotenv.parse});
  if(Object.keys(expected).some(k=>database.expected[k]!==expected[k])||await native.assertMutex()!==true||await database.verifyDatabase()!==true)throw Error('Native receipt database identity differs.');
  const client=database.createClient();
@@ -183,6 +185,7 @@ async function observeNativeRecoveryReceipts(loc,native,expected,binding,baselin
    if(await native.assertMutex()!==true||await database.assertConfiguration()!==true)throw Error('Native receipt scope changed.');
    const q=await client.query("SELECT current_database() AS database,system_identifier::text AS \"systemIdentifier\",(SELECT oid::text FROM pg_database WHERE datname=current_database()) AS \"databaseOid\" FROM pg_control_system()");
    if(q.rows.length!==1||Object.keys(expected).some(k=>q.rows[0][k]!==expected[k]))throw Error('Receipt database identity changed.');
+   await observeRecoveryWriter(client,{expected:writer});
   };
   await check();
   // The readiness-only app owns the writer lease and cannot serve billing.
@@ -219,7 +222,7 @@ async function observeNativeRecoveryReceipts(loc,native,expected,binding,baselin
   if(JSON.stringify(await observeSchemaTransactionReceipts(client,binding))!==JSON.stringify(first))throw Error('Native receipt evidence changed.');
   if(JSON.stringify(await compareBaseline())!==JSON.stringify(compared))throw Error('Native baseline observation changed.');
   await check();
-  const observation={...first,...compared};
+  const observation={...first,...compared,recoveryWriter:await observeRecoveryWriter(client,{expected:writer})};
   if(publish!==undefined){
    if(!baseline||typeof publish!=='function')throw Error('Final publication requires a protected baseline.');
    await publish(observation,async()=>{
@@ -236,7 +239,7 @@ export async function observeRecoveredReadiness(root,confirmation){
  const loc=installedStartupLocations(),toolProject=await realpath(fileURLToPath(new URL('../',import.meta.url)));
  if(loc.platform!=='win32'||!isAbsolute(root)||resolve(root).toLowerCase()!==loc.runtime.toLowerCase()||confirmation!=='OBSERVE INTERRUPTED READINESS ONLY')throw Error('Registered Windows observation required.');
  const native=createWindowsNativeHost({loc,toolProject});
- return native.withMutex(()=>observeInterruptedReadiness(loc,native,confirmation,(expected,binding,baseline)=>observeNativeRecoveryReceipts(loc,native,expected,binding,baseline)));
+ return native.withMutex(()=>observeInterruptedReadiness(loc,native,confirmation,(expected,binding,baseline,publish,writer)=>observeNativeRecoveryReceipts(loc,native,expected,binding,baseline,publish,writer)));
 }
 export async function launchRecoveredReadiness(root,confirmation,preparationDigest){
  if(!writerLossClosureEnabled||!interruptedReadinessLaunchEnabled)throw Error('Readiness launch disabled.');
@@ -246,14 +249,14 @@ export async function launchRecoveredReadiness(root,confirmation,preparationDige
  return native.withMutex(async()=>{
   const database=await createInstalledDatabaseHost({loc,native,Client:pg.Client,parseEnv:dotenv.parse});
   const verify=async expected=>Object.keys(expected).every(k=>database.expected[k]===expected[k])&&await database.verifyDatabase()===true;
-  return launchPreparedInterruptedReadiness(loc,native,confirmation,preparationDigest,verify,(expected,binding,baseline)=>observeNativeRecoveryReceipts(loc,native,expected,binding,baseline));
+  return launchPreparedInterruptedReadiness(loc,native,confirmation,preparationDigest,verify,(expected,binding,baseline,publish,writer)=>observeNativeRecoveryReceipts(loc,native,expected,binding,baseline,publish,writer));
  });
 }
 export async function reviewOperationalRelease(root,confirmation,input={}){
  const loc=installedStartupLocations(),toolProject=await realpath(fileURLToPath(new URL('../',import.meta.url)));
  if(loc.platform!=='win32'||!isAbsolute(root)||resolve(root).toLowerCase()!==loc.runtime.toLowerCase())throw Error('Registered Windows recovery required.');
  const native=createWindowsNativeHost({loc,toolProject});
- const observe=(expected,binding,baseline,publish)=>observeNativeRecoveryReceipts(loc,native,expected,binding,baseline,publish);
+ const observe=(expected,binding,baseline,publish,writer)=>observeNativeRecoveryReceipts(loc,native,expected,binding,baseline,publish,writer);
  return native.withMutex(async()=>{
   if(confirmation==='EXPORT OPERATIONAL RELEASE REQUEST')return exportInterruptedOperationalRequest(loc,native,observe);
   if(confirmation!=='ACTIVATE VERIFIED OPERATIONAL RECOVERY'||!isAbsolute(input.approvalPath))throw Error('Explicit signed operational release required.');

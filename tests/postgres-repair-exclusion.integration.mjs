@@ -401,3 +401,25 @@ test('real desktop recovery review detects a late client despite cached PostgreS
   if(created){const cleanup=await connect();try{await cleanup.query('DROP TABLE '+ident);}finally{await cleanup.end();}}
  }
 });
+
+import {observeRecoveryWriter,sameRecoveryWriter} from '../scripts/recovery-writer-identity.mjs';
+test('protected readiness writer is independently identified and replacement is refused', {timeout:60000}, async()=>{
+ const writer=await connect(),observer=await connect(),replacement=await connect();
+ try{
+  assert.equal(await tryLock(writer,WRITER_ID),true);
+  const proof=await observeRecoveryWriter(writer,{ownSession:true});
+  assert.deepEqual(await observeRecoveryWriter(observer,{expected:proof}),proof);
+  await assert.rejects(observeRecoveryWriter(observer,{ownSession:true}),/not verified/);
+  await observer.query('BEGIN');
+  await observer.query("SET LOCAL stats_fetch_consistency='snapshot'");
+  assert.deepEqual(await observeRecoveryWriter(observer,{expected:proof}),proof);
+  await writer.query('SELECT pg_advisory_unlock_all()');
+  await assert.rejects(observeRecoveryWriter(observer,{expected:proof}),/not verified/);
+  assert.equal(await tryLock(replacement,WRITER_ID),true);
+  const next=await observeRecoveryWriter(replacement,{ownSession:true});
+  assert.equal(sameRecoveryWriter(proof,next),false);
+  await assert.rejects(observeRecoveryWriter(observer,{expected:proof}),/not verified/);
+  assert.deepEqual(await observeRecoveryWriter(observer,{expected:next}),next);
+  await observer.query('ROLLBACK');
+ }finally{await Promise.all([writer.end(),observer.end(),replacement.end()]);}
+});
