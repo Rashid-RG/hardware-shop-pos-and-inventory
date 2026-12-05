@@ -23,6 +23,15 @@ mint_spec.loader.exec_module(mint_updater)
 
 
 class ReleaseSigningTests(unittest.TestCase):
+    def test_windows_maintenance_inventory_is_complete(self):
+        spec=importlib.util.spec_from_file_location('feed',Path(__file__).with_name('prepare-update-feed.py'))
+        feed=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(feed)
+        feed.assert_windows_maintenance_inventory(feed.WINDOWS_MAINTENANCE_REQUIRED)
+        for name in feed.WINDOWS_MAINTENANCE_REQUIRED:
+            with self.assertRaisesRegex(ValueError, 'Missing Windows maintenance components'):
+                feed.assert_windows_maintenance_inventory(feed.WINDOWS_MAINTENANCE_REQUIRED-{name})
+
     def test_publication_prepares_one_complete_commit_without_moving_the_branch(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

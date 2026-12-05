@@ -86,13 +86,14 @@ function Get-ArsMaintenanceSummary {
    $request.Proxy=$null
    $request.AllowAutoRedirect=$false
    $request.Timeout=3000
+   $request.ReadWriteTimeout=3000
    $response=$request.GetResponse()
    try {
     $reader=New-Object IO.StreamReader($response.GetResponseStream())
     try {
      $buffer=New-Object char[] 65537
      $count=$reader.ReadBlock($buffer,0,$buffer.Length)
-     if ($count -lt $buffer.Length) {
+     if ($count -gt 0 -and $count -lt $buffer.Length) {
       $data=(-join $buffer[0..($count-1)]) | ConvertFrom-Json
       $ready=$data.ok -eq $true -and $data.status -eq 'ready' -and $data.database -eq 'reachable' -and $data.sourceOfTruth -eq 'normalized'
      }

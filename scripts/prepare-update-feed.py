@@ -84,6 +84,26 @@ def windows_backup_payload(pin_source, archive, notice):
     return files
 
 
+WINDOWS_MAINTENANCE_REQUIRED = {
+    "Maintenance-ARS-Distributor.vbs",
+    "scripts/windows-maintenance-center.ps1",
+    "scripts/windows-maintenance-viewport.ps1",
+    "scripts/windows-setup-ui.ps1",
+    "scripts/windows-setup-destination.ps1",
+    "scripts/show-windows-recovery-center.ps1",
+    "scripts/show-windows-installed-update.ps1",
+    "scripts/show-windows-installed-recovery-review.ps1",
+    "scripts/windows-prepare-offered-update.mjs",
+    "scripts/windows-offered-update-preparation.mjs",
+    "scripts/verify-desktop-startup-incident.mjs",
+    "scripts/desktop-startup-incident.mjs",
+}
+
+def assert_windows_maintenance_inventory(names):
+    missing = WINDOWS_MAINTENANCE_REQUIRED.difference(names)
+    if missing:
+        raise ValueError("Missing Windows maintenance components: " + ", ".join(sorted(missing)))
+
 NATIVE_COMPONENTS = {
     "installer-runtime/maintenance-supervisor.exe",
     "installer-runtime/desktop-host/ARS-Distributors.exe",
@@ -184,6 +204,7 @@ def prepare(commit,version,private_key,public_key,output,windows_rclone_archive=
     # Native desktop releases must carry the matching compiled host and
     # supervisor. Older source-only fixture releases keep their original path.
     if "scripts/windows-desktop-host.cs" in by_name:
+        assert_windows_maintenance_inventory(by_name)
         native=windows_native_payload(windows_native_archive,windows_native_sha256,commit,version)
         if any(name.casefold() in seen or name in windows_runtime for name in native):
             raise ValueError("Native component collides with release source.")
