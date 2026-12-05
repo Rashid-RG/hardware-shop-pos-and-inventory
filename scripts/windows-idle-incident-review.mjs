@@ -10,7 +10,8 @@ export function assertIdleReviewEvidence({incident,observation,drain,checkpoint,
  if(!binding||!isDeepStrictEqual(actual,binding))throw Error('Registered installation binding changed.');
  return true;
 }
-export async function reviewDrainedIdleIncident({snapshot,assertNative,withProtection,verifyDatabase}){
+export async function reviewDrainedIdleIncident({snapshot,assertNative,withProtection,verifyDatabase,captureBaseline}){
+ let baseline;
  const checkNative=async()=>{if(await assertNative()!==true)throw Error('Native process exclusion unavailable.');};
  await checkNative();
  const first=await snapshot();assertIdleReviewEvidence(first);
@@ -19,10 +20,16 @@ export async function reviewDrainedIdleIncident({snapshot,assertNative,withProte
   await checkNative();await scope.assertActive();
   await verifyDatabase(first.binding);
   await unchanged();
+  if(captureBaseline){
+   await scope.assertActive();
+   baseline=await captureBaseline(first,scope);
+   if(baseline?.kind!=='idle-incident-baseline'||baseline.incidentDigest!==first.incident.digest||baseline.startupAllowed!==false||baseline.recoveryAllowed!==false||baseline.operationalReady!==false||baseline.accountingVerified!==false)throw Error('Invalid protected baseline.');
+   await unchanged();await verifyDatabase(first.binding);
+  }
   await scope.assertActive();
   await checkNative();await unchanged();
   await scope.assertActive();
  });
  await checkNative();await unchanged();
- return {schema:1,state:'protected-idle-observation',incidentDigest:first.incident.digest,databaseIdentityMatched:true,drainedSessionMatched:true,exclusiveReviewCompleted:true,accountingVerified:false,startupAllowed:false,recoveryAllowed:false,operationalReady:false};
+ return {schema:1,state:'protected-idle-observation',incidentDigest:first.incident.digest,databaseIdentityMatched:true,drainedSessionMatched:true,exclusiveReviewCompleted:true,...(baseline?{baseline}:{}),accountingVerified:false,startupAllowed:false,recoveryAllowed:false,operationalReady:false};
 }

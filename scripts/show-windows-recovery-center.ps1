@@ -297,6 +297,7 @@ $drain.Add_Click({
     $idle=($raw -join [Environment]::NewLine)|ConvertFrom-Json
     if ($idle.schema -eq 1 -and $idle.state -ceq 'protected-idle-observation' -and $idle.exclusiveReviewCompleted -eq $true -and $idle.accountingVerified -eq $false -and $idle.startupAllowed -eq $false -and $idle.recoveryAllowed -eq $false -and $idle.operationalReady -eq $false) {
      $status.Text+=[Environment]::NewLine+'Protected idle-session review passed. Accounting verification and recovery authorization remain required.'
+     if ($idle.baselineRetained -eq $true -and $idle.baselineDigest -cmatch '^[a-f0-9]{64}$' -and $idle.tableCount -gt 0) {$status.Text+=[Environment]::NewLine+'Database and uploaded-file fingerprints retained for independent comparison. Existing business records were not changed.'}
     }
    }
   } catch {}

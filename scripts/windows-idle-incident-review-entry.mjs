@@ -13,6 +13,8 @@ import {readDesktopEvidence,parseDesktopEvidence,verifyDesktopSessionDatabase} f
 import {withMaintenanceSession} from './database-maintenance-session.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
 import {reviewDrainedIdleIncident} from './windows-idle-incident-review.mjs';
+import {makeIdleIncidentBaseline,assertIdleIncidentBaselineMatch} from './idle-incident-baseline.mjs';
+import {fingerprintPublicTables,fingerprintRecoveryCatalog,fingerprintRecoveryUploads} from './uninstall-table-fingerprints.mjs';
 const digest=b=>createHash('sha256').update(b).digest('hex');
 try{
  if(process.platform!=='win32'||process.argv.length!==2)throw Error('Registered Windows review required.');
@@ -39,7 +41,17 @@ try{
   };
   const assertNative=async()=>await native.assertMutex()===true&&await native.assertIncidentStopped(incident)===true&&await db.assertConfiguration()===true;
   const c=db.createClient();
-  return reviewDrainedIdleIncident({snapshot,assertNative,verifyDatabase:binding=>verifyDesktopSessionDatabase(c,binding),
+  const receipt=await reviewDrainedIdleIncident({snapshot,assertNative,verifyDatabase:binding=>verifyDesktopSessionDatabase(c,binding),
+   captureBaseline:async(first,scope)=>{
+    await scope.assertActive();
+    const tables=await fingerprintPublicTables(c);
+    await scope.assertActive();
+    const catalog=await fingerprintRecoveryCatalog(c,{schema:2});
+    await scope.assertActive();
+    const uploads=await fingerprintRecoveryUploads(path.join(loc.runtime,'uploads'),scope);
+    await scope.assertActive();
+    return makeIdleIncidentBaseline({incidentDigest:first.incident.digest,evidence:first,tables,catalog,uploads});
+   },
    withProtection:work=>withMaintenanceSession(c,'hardware_pos_ars',session=>withMaintenanceTableFence(c,session,async fence=>{
     // Full visibility required; the table fence already rejects other clients.
     const visibility=await c.query("SELECT (SELECT rolsuper OR pg_has_role(current_user,'pg_read_all_stats','USAGE') FROM pg_roles WHERE rolname=current_user) AS visible");
@@ -47,6 +59,19 @@ try{
     return work(fence);
    }))
   });
+  // The immutable receipt describes the completed observation only. It is
+  // not proof of continuing exclusion after the maintenance session ends.
+  if(await assertNative()!==true||!receipt.baseline)throw Error('Protected observation unavailable.');
+  const file=path.join(loc.runtime,'idle-review-baseline-'+marker.digest+'.json');
+  const raw=Buffer.from(JSON.stringify(receipt.baseline)+'\n');
+  let existing=false;
+  try{const fd=fs.openSync(file,'wx',0o600);try{fs.writeFileSync(fd,raw);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
+  catch(e){if(e.code!=='EEXIST')throw e;existing=true;}
+  const saved=read(file,65536);
+  assertIdleIncidentBaselineMatch(parseDesktopEvidence(saved),receipt.baseline);
+  if(await assertNative()!==true||read(path.join(loc.runtime,'.ars-writer-loss.json'),8192).digest!==marker.digest||read(file,65536).digest!==saved.digest)throw Error('Retained baseline changed.');
+  const {baseline,...summary}=receipt;
+  return {...summary,baselineRetained:true,baselinePreviouslyRetained:existing,baselineDigest:saved.digest,tableCount:baseline.tableCount};
  });
  console.log(JSON.stringify(result));
 }catch{console.log(JSON.stringify({schema:1,state:'protected-idle-review-unavailable',startupAllowed:false,recoveryAllowed:false,operationalReady:false}));process.exitCode=1;}

@@ -42,3 +42,7 @@ The sleep/resume root cause must be confirmed from incident evidence. Diagnostic
 ## Sixth stability batch — protected idle incident review
 - After a verified incident drain, the recovery UI can independently check the retained idle checkpoint, registered executable/configuration/database binding, native stopped process, and exclusive database maintenance/table locks. This is a non-authorizing observation only, not a replacement for reconciliation or signed approval.
 - Missing idle evidence (including older v1.0.4 incidents), changed bindings, active sessions and interrupted writes stay blocked. Native execution, full CI and production recovery acceptance are still required. The compiled live closure policy remains disabled.
+
+## Seventh stability batch — retained protected comparison baseline
+- The drained-idle reviewer fingerprints all public tables, the expanded public catalog and sequences, and uploaded files under its existing protected scope. It retains an incident-bound digest/count receipt only after the protected observation succeeds; subsequent reviews compare rather than replace the receipt. A mismatch blocks the review. The receipt is a post-drain observation, not a pre-incident balance or proof of accounting reconciliation, and does not authorize startup.
+- Native execution and a real isolated restart/reconciliation rehearsal are still required before any live incident closure policy is changed.
