@@ -18,6 +18,7 @@ import {fingerprintPublicTables,fingerprintRecoveryCatalog,fingerprintRecoveryUp
 import {observeRecoveryWriter,sameRecoveryWriter} from '../scripts/recovery-writer-identity.mjs';
 import {verifyInstalledRelease} from '../scripts/verify-installed-release-readiness.mjs';
 import * as productionPolicy from '../scripts/writer-loss-closure-policy.mjs';
+import {createWindowsNativeHost} from '../scripts/windows-installed-native-host.mjs';
 const env=process.env;
 assert.equal(process.platform,'win32');
 assert.equal(env.GITHUB_ACTIONS,'true');
@@ -49,7 +50,7 @@ const previous=JSON.parse(fs.readFileSync(originalIncident,'utf8'));
 let child,exit,logs='',token;
 const credentials={email:'positive-recovery-'+randomUUID()+'@example.invalid',password:randomUUID(),shopId:'shop-main'};
 const fixtureJwt=randomUUID()+randomUUID();
-const savedEnvironment={DATABASE_URL:env.DATABASE_URL,ARS_RUNTIME_ROOT:env.ARS_RUNTIME_ROOT};
+const savedEnvironment={DATABASE_URL:env.DATABASE_URL,ARS_RUNTIME_ROOT:env.ARS_RUNTIME_ROOT,LOCALAPPDATA:env.LOCALAPPDATA,APPDATA:env.APPDATA};
 async function request(endpoint,method='GET',body,expected=200){
  const headers={'Content-Type':'application/json'};
  if(token)headers.Authorization='Bearer '+token;
@@ -148,6 +149,18 @@ try{
  const coldDigest=save(marker,{schema:1,kind:'writer-loss-cold-start',incidentDigest,authorizationDigest,pendingDigest,preparedDigest,releaseDigest,serverDigest,project,version,database:db,reviewDigest,attemptDigest,...baseline,backupInventoryDigest:binding.finalBackupDigest,configurationDigest:configDigest,databaseBindingDigest,businessTrafficAllowed:false,operationalReady:false});
  assert.equal(recovery.assertUnattemptedColdLaunch(loc,authorizationDigest),true);
  const authorization={state:'restart-authorized',incidentDigest,authorizationDigest,previousPid:previous.pid,release,operationalReady:false};
+ // Use the real native owner thread and fixed Windows launcher mutex.
+ // Only the registration and authorization evidence are synthetic.
+ env.LOCALAPPDATA=local;env.APPDATA=local;
+ const native=createWindowsNativeHost({loc,toolProject:source});
+ await native.withMutex(async()=>{
+ assert.equal(await native.assertMutex(),true);
+ assert.equal(await native.assertStopped(),true);
+ const contender=createWindowsNativeHost({loc,toolProject:source});
+ let competingEntered=false;
+ await assert.rejects(contender.withMutex(async()=>{competingEntered=true;}));
+ assert.equal(competingEntered,false,'A competing lifecycle owner must not enter.');
+ assert.equal(await native.assertMutex(),true);
  const base=Object.fromEntries(Object.entries(env).filter(([k])=>/^(SYSTEMROOT|WINDIR|SYSTEMDRIVE|PATH|TEMP|TMP|USERPROFILE|HOME|COMSPEC|PATHEXT|PROGRAMFILES|PROGRAMFILES\(X86\)|PROGRAMDATA|GITHUB_ACTIONS|RUNNER_ENVIRONMENT|RUNNER_OS)$/i.test(k)));
  child=spawn(process.execPath,[serverPath],{cwd:project,windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...base,LOCALAPPDATA:local,APPDATA:local,ARS_RUNTIME_ROOT:runtime,NODE_ENV:'production',PORT:'3000',ARS_LISTEN_HOST:'127.0.0.1',DATABASE_URL:conn,JWT_SECRET:fixtureJwt}});
  exit=new Promise((resolve,reject)=>{child.once('exit',(code,signal)=>resolve({code,signal}));child.once('error',reject);});
@@ -159,7 +172,7 @@ try{
  assert.equal(proof.operationalReady,false);
  await assert.rejects(verifyInstalledRelease(version,child.pid,3000,{businessOnly:true}),/billing is locked/);
  await request('/api/auth/login','POST',credentials,503);
- const check=async()=>child.exitCode===null&&child.signalCode===null&&fs.existsSync(marker);
+ const check=async()=>child.exitCode===null&&child.signalCode===null&&fs.existsSync(marker)&&await native.assertMutex()===true;
  const observeNativeReady=async()=>{assert.equal(await check(),true);await verifyInstalledRelease(version,child.pid);return {verified:true,pid:child.pid,version,digest:releaseDigest};};
  const observeReceipts=async(expected,receiptBinding,_baseline,_publish,writer)=>{
   const c=createClient();
@@ -176,8 +189,19 @@ try{
    await c.query('ROLLBACK');return {...receipts,recoveryWriter};
   }finally{await c.end();}
  };
- // Actual acknowledgement engine, with a fixture process-exclusion predicate,
- // not a substitute for installed signed authorization/native mutex acceptance.
+ // Prove acknowledgement refuses a mismatched independent writer and retains
+ // the original marker before the successful recovery on the same process.
+ const retainedMarker=fs.readFileSync(marker);
+ await assert.rejects(recovery.completeRecoveryColdStart(loc,authorization,await observeNativeReady(),check,observeNativeReady,async(...args)=>{
+  const receipts=await observeReceipts(...args);
+  return {...receipts,recoveryWriter:{...receipts.recoveryWriter,started:receipts.recoveryWriter.started+'-mismatch'}};
+ }),/Independent recovery writer proof differs/);
+ assert.deepEqual(fs.readFileSync(marker),retainedMarker);
+ assert.equal(fs.existsSync(path.join(folder,'restart-result.json')),false);
+ await request('/api/auth/login','POST',credentials,503);
+ assert.equal(await native.assertMutex(),true);
+ // Actual acknowledgement engine under the real launcher mutex, but with a
+ // synthetic registration and fixture child-process observation.
  const result=await recovery.completeRecoveryColdStart(loc,authorization,await observeNativeReady(),check,observeNativeReady,observeReceipts);
  assert.equal(result.processId,child.pid);assert.equal(result.readinessObserved,true);
  assert.equal(fs.existsSync(marker),false);
@@ -205,7 +229,10 @@ try{
  assert.equal(digestFile(path.join(runtime,'uploads','preserved-ci.txt')),uploadHash);
  assert.equal(digestFile(originalIncident),originalIncidentDigest);
  assert.equal(digestFile(originalDrain),originalDrainDigest);
- console.log('Positive disposable recovery engine: 21 committed initialization stages, writer-bound acknowledgement, billing unlock, authenticated credit invoice and duplicate prevention passed. Synthetic authorization, not installed native approval.');
+ assert.equal(await native.assertMutex(),true);
+ console.log('Positive disposable recovery engine: real Windows launcher mutex and competing owner exclusion, 21 committed initialization stages, writer-bound acknowledgement, billing unlock, authenticated credit invoice and duplicate prevention passed. Synthetic authorization, not installed native approval.');
+ });
+ assert.equal(await native.assertMutex(),false);
 }finally{
  if(child&&child.exitCode===null&&child.signalCode===null)child.kill();
  if(exit)await exit;
