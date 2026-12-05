@@ -87,6 +87,7 @@ def windows_backup_payload(pin_source, archive, notice):
 WINDOWS_MAINTENANCE_REQUIRED = {
     "Maintenance-ARS-Distributor.vbs",
     "scripts/windows-maintenance-center.ps1",
+    "scripts/open-windows-registered-maintenance.ps1",
     "scripts/windows-maintenance-viewport.ps1",
     "scripts/windows-setup-ui.ps1",
     "scripts/windows-setup-destination.ps1",

@@ -79,6 +79,7 @@ internal sealed class ArsWindow : Form {
     private Process boundServer;
     private System.Windows.Forms.Timer serverMonitor;
     private bool closing, shutdownComplete, boundServerExited, windowsSessionEnding;
+    private Process maintenanceWindow;
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     private static extern bool ShutdownBlockReasonCreate(IntPtr window, string reason);
     [DllImport("user32.dll")]
@@ -109,6 +110,16 @@ internal sealed class ArsWindow : Form {
         }
         view.Dock = DockStyle.Fill;
         Controls.Add(view);
+        if (!popup) {
+            var menu = new MenuStrip();
+            menu.Dock = DockStyle.Top;
+            var maintenance = new ToolStripMenuItem("Maintenance Center");
+            maintenance.Click += delegate { OpenMaintenanceCenter(); };
+            menu.Items.Add(maintenance);
+            MainMenuStrip = menu;
+            Controls.Add(menu);
+            menu.BringToFront();
+        }
         if (!popup) Shown += async delegate {
             try {
                 await InitializeView();
@@ -134,6 +145,9 @@ internal sealed class ArsWindow : Form {
     protected override void OnFormClosed(FormClosedEventArgs e) {
         if(serverMonitor!=null){serverMonitor.Stop();serverMonitor.Dispose();serverMonitor=null;}
         if(boundServer!=null){boundServer.Dispose();boundServer=null;}
+        // The maintenance UI may outlive the billing window. Never terminate
+        // its process merely because an update stopped the bound server.
+        if(maintenanceWindow!=null){maintenanceWindow.Dispose();maintenanceWindow=null;}
         base.OnFormClosed(e);
     }
     private void StartGracefulShutdown() {
@@ -190,6 +204,29 @@ internal sealed class ArsWindow : Form {
             closing = false;
             windowsSessionEnding = false;
             if (!IsDisposed) { Enabled = true; Text = "ARS Distributors"; }
+        }
+    }
+    private void OpenMaintenanceCenter() {
+        if (closing || windowsSessionEnding || boundServerExited) return;
+        try {
+            if (maintenanceWindow != null) {
+                if (!maintenanceWindow.HasExited) {
+                    MessageBox.Show(this,"Maintenance Center is already opening or open. Select its window from the taskbar.",Text,MessageBoxButtons.OK,MessageBoxIcon.Information);
+                    return;
+                }
+                maintenanceWindow.Dispose(); maintenanceWindow=null;
+            }
+            var project=Directory.GetParent(Directory.GetParent(AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).FullName).FullName;
+            var script=Path.Combine(project,"scripts","open-windows-registered-maintenance.ps1");
+            var powershell=Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe");
+            if(!File.Exists(script)||!File.Exists(powershell))throw new IOException("Maintenance Center entry is unavailable.");
+            var info=new ProcessStartInfo(powershell,"-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File \""+script+"\"") {
+                WorkingDirectory=project,UseShellExecute=false,CreateNoWindow=true
+            };
+            maintenanceWindow=Process.Start(info);
+            if(maintenanceWindow==null)throw new IOException("Maintenance Center could not open.");
+        } catch {
+            MessageBox.Show(this,"Maintenance Center could not open. Contact RS Nextward support. No update was requested and no database was changed.",Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);
         }
     }
     private static void OpenRecoveryCenter() {
