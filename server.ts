@@ -16,7 +16,7 @@ import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupV
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
 import {operationalBackgroundAllowed,runOperationalStages} from './scripts/operational-background-guard.mjs';
 import {captureDesktopSessionBinding,checkpointName,createDesktopSessionCheckpoint,verifyDesktopSessionDatabase} from './scripts/windows-desktop-session-checkpoint.mjs';
-import { confirmIdleWriterHeartbeat } from './scripts/writer-heartbeat-recheck.mjs';
+import { confirmIdleWriterHeartbeat, desktopWriterCheckDue, createWriterReadSingleFlight } from './scripts/writer-heartbeat-recheck.mjs';
 import { inspectWriterLoss } from './scripts/writer-loss-inspection.mjs';
 import { drainIncidentSession, INCIDENT_DRAIN_EXIT } from './scripts/writer-loss-drain.mjs';
 import { inspectIncidentDrainRequest } from './scripts/writer-loss-drain-request.mjs';
@@ -264,6 +264,7 @@ app.use('/api', (req,res,next)=>{
   if(req.method==='GET' && (req.path==='/health'||req.path==='/ready'))return next();
   // Refuse a temporarily paused request before it enters durable activity.
   // The later admission guards remain in place to cover changes during parsing.
+  if(registeredDesktopNeedsWriterCheck()&&singleWriterLease)void verifyWriterRead(singleWriterLease,true);
   if(writerHeartbeatRetrying && !interruptedWriteRequiresReview){
     return res.status(503).set('Retry-After','5').json({error:'Checking database connection. No new operation was accepted.',code:'DATABASE_CONNECTION_CHECKING'});
   }
@@ -340,6 +341,8 @@ let singleWriterLease: Client | null = null;
 let startupGateHeld = false;
 let writerLeaseWatchdog: ReturnType<typeof setInterval> | null = null;
 let writerHeartbeatRetrying = false;
+let lastWriterVerificationAt=0;
+const singleFlightWriterRead=createWriterReadSingleFlight();
 let pendingMutationRequests=0;
 let backgroundMutationActive=false;
 // A completed operation must not disappear from an in-flight timeout check.
@@ -367,15 +370,13 @@ const flagWriterLeaseLoss = (client:Client, error:unknown) => {
   catch (recordError) { console.error('Writer loss evidence could not be persisted. Do not restart before reconciliation.', recordError); }
   console.error('Dedicated writer ownership unavailable; reconciliation required.',error);
 };
-const stopWriterLeaseWatchdog=()=>{
-  if(writerLeaseWatchdog!==null){clearInterval(writerLeaseWatchdog);writerLeaseWatchdog=null;}
-};
-const startWriterLeaseWatchdog=(client:Client)=>{
-  stopWriterLeaseWatchdog();
-  let checking=false;
-  writerLeaseWatchdog=setInterval(async()=>{
-    if(checking||singleWriterLease!==client||interruptedWriteRequiresReview)return;
-    checking=true;
+// A clock gap on the registered desktop is not evidence of writer loss. Pause
+// new work and re-prove the same session; never reacquire a lost writer here.
+const registeredDesktopNeedsWriterCheck=()=>!!desktopCheckpoint&&!!singleWriterLease&&databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested&&!startupGateHeld&&desktopWriterCheckDue(lastWriterVerificationAt);
+const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
+  if(singleWriterLease!==client||!databaseWriteHealthy||interruptedWriteRequiresReview||shutdownRequested)return Promise.resolve(false);
+  if(pause)writerHeartbeatRetrying=true;
+  return singleFlightWriterRead(client,async()=>{
     try{
       const probe=async()=>{
         const result=await client.query<{owned:boolean}>("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid=$2::oid AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()) AS owned",[SINGLE_WRITER_LOCK_CLASS,SINGLE_WRITER_LOCK_ID]);
@@ -386,9 +387,24 @@ const startWriterLeaseWatchdog=(client:Client)=>{
         activityEpoch:()=>writerActivityEpoch,
         onRetry:()=>{writerHeartbeatRetrying=true;console.warn('Writer heartbeat delayed; verifying the same session. New requests temporarily paused.');}
       });
-      if(!owned)flagWriterLeaseLoss(client,Error('Writer heartbeat ownership not verified.'));
-    }catch(error){flagWriterLeaseLoss(client,error);}
-    finally{writerHeartbeatRetrying=false;checking=false;}
+      if(!owned){flagWriterLeaseLoss(client,Error('Writer heartbeat ownership not verified.'));return false;}
+      if(singleWriterLease!==client||!databaseWriteHealthy||interruptedWriteRequiresReview||shutdownRequested)return false;
+      lastWriterVerificationAt=Date.now();
+      return true;
+    }catch(error){flagWriterLeaseLoss(client,error);return false;}
+    finally{if(singleWriterLease===client)writerHeartbeatRetrying=false;}
+  });
+};
+const stopWriterLeaseWatchdog=()=>{
+  if(writerLeaseWatchdog!==null){clearInterval(writerLeaseWatchdog);writerLeaseWatchdog=null;}
+  lastWriterVerificationAt=0;
+};
+const startWriterLeaseWatchdog=(client:Client)=>{
+  stopWriterLeaseWatchdog();
+  lastWriterVerificationAt=Date.now();
+  writerLeaseWatchdog=setInterval(()=>{
+    if(singleWriterLease!==client||interruptedWriteRequiresReview||shutdownRequested)return;
+    void verifyWriterRead(client,registeredDesktopNeedsWriterCheck());
   },2000);
   writerLeaseWatchdog.unref();
 };
@@ -2727,9 +2743,12 @@ app.get('/api/ready', async (req, res) => {
   }
   if (writerHeartbeatRetrying) return res.status(503).json({ok:false,status:'checking',database:'connection-checking'});
   try {
-    await assertWriterBeforeCommit();
+    // Readiness polling must use the same bounded idle verification as the
+    // watchdog. Actual transaction admission and commit remain strictly fenced.
+    const lease=singleWriterLease;
+    if(!await verifyWriterRead(lease,registeredDesktopNeedsWriterCheck()))throw Error('Writer readiness unavailable.');
     await pool.query('SELECT 1');
-    await assertWriterBeforeCommit();
+    if(!await verifyWriterRead(lease,registeredDesktopNeedsWriterCheck()))throw Error('Writer readiness unavailable.');
     if(nativeCoordinator&&singleWriterLease)await assertNativeCoordinatorGate(singleWriterLease,nativeCoordinator);
     if (shutdownRequested) return res.status(503).json({ ok: false, status: 'maintenance' });
     const operationalReady=!nativeHandoffRequested()&&recoveryBusinessAllowed();
@@ -8883,7 +8902,10 @@ async function startServer() {
     console.log(`Server fully functional on http://${listenHost}:${actualPort}`);
   });
 
-  const backgroundAllowed=()=>operationalBackgroundAllowed({recoveryBusinessAllowed,nativeCoordinator,shutdownRequested,databaseWriteHealthy,writerHeartbeatRetrying});
+  const backgroundAllowed=()=>{
+    if(registeredDesktopNeedsWriterCheck()&&singleWriterLease){void verifyWriterRead(singleWriterLease,true);return false;}
+    return operationalBackgroundAllowed({recoveryBusinessAllowed,nativeCoordinator,shutdownRequested,databaseWriteHealthy,writerHeartbeatRetrying});
+  };
   const startOperationalDesktopServices=()=>{
    if (!backgroundAllowed() || desktopUpdateMonitor || desktopUpdateDownload) return;
    if (!nativeCoordinator && IS_PRODUCTION && listenHost === '127.0.0.1') {
@@ -8959,7 +8981,12 @@ async function startServer() {
         await pool.end();
         if (interruptedWriteRequiresReview) throw new Error('Writer loss during pool drain requires reconciliation.');
         await releaseSingleWriterLease();
-        desktopCheckpoint?.finishShutdown(databaseWriteHealthy&&!interruptedWriteRequiresReview);
+        if(desktopCheckpoint&&!desktopCheckpoint.finishShutdown(databaseWriteHealthy&&!interruptedWriteRequiresReview)){
+          // The database was closed, but ordinary shutdown is not proven.
+          // Preserve the managed instance/checkpoint for the restart reviewer.
+          console.error('Database sessions closed; durable desktop shutdown evidence not verified.');
+          process.exit(1);
+        }
         console.log('Application listener and PostgreSQL pool closed.');
         process.exit(0);
       } catch (error) {

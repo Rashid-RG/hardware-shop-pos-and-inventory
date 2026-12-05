@@ -14,6 +14,10 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
 
+public sealed class ArsRecoveryRequiredException : IOException {
+    public ArsRecoveryRequiredException() : base("Business data protection is active. No further transactions can be accepted until the incident is reviewed.") {}
+}
+
 public static class ArsNativeShutdown {
     [DllImport("kernel32.dll", SetLastError=true)]
     private static extern bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe, out uint pid);
@@ -112,7 +116,9 @@ public static class ArsNativeShutdown {
                         finally {Array.Clear(command,0,command.Length);}
                         using(var reader=new StreamReader(pipe,Encoding.UTF8,false,256,true)){
                             var reply=reader.ReadLineAsync();
-                            if(!reply.Wait(5000)||reply.Result!="SHUTDOWN_REQUESTED")throw new IOException("Shutdown acknowledgement not verified.");
+                            if(!reply.Wait(5000))throw new IOException("ARS did not confirm shutdown. Keep PostgreSQL running and open the Maintenance Center for review.");
+                            if(reply.Result=="REVIEW_REQUIRED")throw new ArsRecoveryRequiredException();
+                            if(reply.Result!="SHUTDOWN_REQUESTED")throw new IOException("Shutdown acknowledgement not verified. Existing business records remain protected.");
                         }
                     }
                     if(!process.WaitForExit(120000)||process.ExitCode!=0)throw new IOException("Graceful POS exit not verified. Shutdown evidence retained.");

@@ -16,3 +16,23 @@ export async function confirmIdleWriterHeartbeat(probe,{eligible,onRetry,activit
   return owned===true&&unchanged();
  }
 }
+
+/** An idle registered desktop must re-prove its current writer after a clock gap. */
+export function desktopWriterCheckDue(lastVerified, now=Date.now(), maxGap=8000){
+ return !Number.isFinite(lastVerified)||lastVerified<=0||!Number.isFinite(now)||now<lastVerified||now-lastVerified>maxGap;
+}
+
+// Diagnostic callers share a bounded read on the identical client. Never share
+// a result across clients; transaction fencing still uses its own strict probe.
+export function createWriterReadSingleFlight(){
+ let active=null;
+ return (client,check)=>{
+  if(active?.client===client)return active.promise;
+  const entry={client,promise:null};
+  entry.promise=Promise.resolve().then(check).finally(()=>{
+   if(active===entry)active=null;
+  });
+  active=entry;
+  return entry.promise;
+ };
+}

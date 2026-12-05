@@ -100,6 +100,7 @@ try {
       $task=$reader.ReadLineAsync()
       if (-not $task.Wait(5000)) { throw 'Shutdown acknowledgement timed out.' }
       $expectedReply=if ($IncidentReview) {'INCIDENT_DRAIN_REQUESTED'} else {'SHUTDOWN_REQUESTED'}
+      if ($task.Result -ceq 'REVIEW_REQUIRED') {throw 'Business data protection is active. Open Database Recovery Center and select Stop POS for review. PostgreSQL remains running.'}
       if ($task.Result -cne $expectedReply) { throw 'Shutdown not accepted. Review transactions before retrying.' }
     } finally { $pipe.Dispose() }
     if (-not $process.WaitForExit(120000)) { throw 'Graceful shutdown remains pending. No process was forcibly terminated.' }

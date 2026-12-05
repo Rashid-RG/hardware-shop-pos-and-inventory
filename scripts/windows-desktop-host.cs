@@ -78,7 +78,7 @@ internal sealed class ArsWindow : Form {
     private Task shutdownTask;
     private Process boundServer;
     private System.Windows.Forms.Timer serverMonitor;
-    private bool closing, shutdownComplete, boundServerExited;
+    private bool closing, shutdownComplete, boundServerExited, windowsSessionEnding;
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     private static extern bool ShutdownBlockReasonCreate(IntPtr window, string reason);
     [DllImport("user32.dll")]
@@ -149,6 +149,7 @@ internal sealed class ArsWindow : Form {
         if(boundServerExited) return;
         e.Cancel = true;
         if (e.CloseReason == CloseReason.WindowsShutDown) {
+            windowsSessionEnding = true;
             try {
                 ShutdownBlockReasonCreate(Handle, "ARS is finishing database operations.");
                 StartGracefulShutdown();
@@ -174,14 +175,32 @@ internal sealed class ArsWindow : Form {
             shutdownComplete = true;
             if (IsHandleCreated) ShutdownBlockReasonDestroy(Handle);
             if (!IsDisposed) Close();
+        } catch (ArsRecoveryRequiredException ex) {
+            if (IsHandleCreated) ShutdownBlockReasonDestroy(Handle);
+            if (!IsDisposed && !windowsSessionEnding &&
+                MessageBox.Show(this, ex.Message + "\n\nOpen the Database Recovery Center now? No records will be restored or changed by opening it.", "ARS Distributors", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes) {
+                try { OpenRecoveryCenter(); }
+                catch { MessageBox.Show(this, "Recovery Center could not open. Open RS Nextward Maintenance Center from the Start menu.", "ARS Distributors", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+            }
         } catch (Exception ex) {
             if (IsHandleCreated) ShutdownBlockReasonDestroy(Handle);
             if (!IsDisposed) MessageBox.Show(this, ex.Message, "ARS Distributors", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         } finally {
             shutdownTask = null;
             closing = false;
+            windowsSessionEnding = false;
             if (!IsDisposed) { Enabled = true; Text = "ARS Distributors"; }
         }
+    }
+    private static void OpenRecoveryCenter() {
+        var project = Directory.GetParent(Directory.GetParent(AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).FullName).FullName;
+        var script=Path.Combine(project,"scripts","show-windows-recovery-center.ps1");
+        var powershell=Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe");
+        if(!File.Exists(script)||!File.Exists(powershell))throw new IOException("Recovery Center unavailable.");
+        var info=new ProcessStartInfo(powershell,"-NoProfile -STA -ExecutionPolicy Bypass -File \""+script+"\"") {
+            WorkingDirectory=project,UseShellExecute=false,CreateNoWindow=false
+        };
+        using(var launched=Process.Start(info)) { if(launched==null)throw new IOException("Recovery Center unavailable."); }
     }
     private static bool Allowed(string value, bool allowBlank) {
         if (allowBlank && (value == "about:blank" || value.StartsWith("blob:" + ArsDesktop.Origin + "/", StringComparison.Ordinal))) return true;
