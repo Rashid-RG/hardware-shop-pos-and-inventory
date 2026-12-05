@@ -98,3 +98,5 @@ The production graphical idle-review worker retains the immutable baseline and h
 
 ## Shared receipt publication native acceptance
 The real writer-session termination fixture now invokes the same immutable idle receipt retention helper as the installed graphical worker while its database locks remain held. The native fixture checks both retained file digests after completion. This exercises real file retention and the third protected fingerprint, but does not certify the installed mutex, signature authorization, or live operational restart. No production gate changes.
+
+The compiled server is also launched once more against the quarantined fixture without authorization. It must exit nonzero for unresolved maintenance evidence, create no new checkpoint, retain the exact incident/drain/instance and review receipts, and preserve the synthetic stock/customer records. This is an explicit negative restart test; it does not exercise approved operational activation.

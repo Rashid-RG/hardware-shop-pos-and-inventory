@@ -58,13 +58,16 @@ async function until(check,message){
  }
  throw Error(message);
 }
+function fixtureEnvironment(local,runtime,pipe,secret){
+ const base=Object.fromEntries(Object.entries(env).filter(([k])=>/^(SYSTEMROOT|WINDIR|SYSTEMDRIVE|PATH|TEMP|TMP|USERPROFILE|HOME|COMSPEC|PATHEXT|PROGRAMFILES|PROGRAMFILES\(X86\)|PROGRAMDATA)$/i.test(k)));
+ return {...base,LOCALAPPDATA:local,APPDATA:local,ARS_RUNTIME_ROOT:runtime,NODE_ENV:'production',PORT:'3000',ARS_LISTEN_HOST:'127.0.0.1',DATABASE_URL:conn,JWT_SECRET:jwt,ARS_DESKTOP_SHUTDOWN_PIPE:'\\\\.\\pipe\\'+pipe,ARS_DESKTOP_SHUTDOWN_SECRET:secret};
+}
 async function start(context={local,runtime,control,loc,record}){
  const {local,runtime,control,loc,record}=context;
  const inspect=()=>inspectDesktopRestartCheckpoint(loc,project,version);
  const pipe='ars-pos-'+randomUUID().replaceAll('-',''),secret=randomUUID().replaceAll('-','')+randomUUID().replaceAll('-','');
  activePipe=pipe;activeSecret=secret;
- const base=Object.fromEntries(Object.entries(env).filter(([k])=>/^(SYSTEMROOT|WINDIR|SYSTEMDRIVE|PATH|TEMP|TMP|USERPROFILE|HOME|COMSPEC|PATHEXT|PROGRAMFILES|PROGRAMFILES\(X86\)|PROGRAMDATA)$/i.test(k)));
- child=spawn(process.execPath,[path.join(project,'dist','server.cjs')],{cwd:project,windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...base,LOCALAPPDATA:local,APPDATA:local,ARS_RUNTIME_ROOT:runtime,NODE_ENV:'production',PORT:'3000',ARS_LISTEN_HOST:'127.0.0.1',DATABASE_URL:conn,JWT_SECRET:jwt,ARS_DESKTOP_SHUTDOWN_PIPE:'\\\\.\\pipe\\'+pipe,ARS_DESKTOP_SHUTDOWN_SECRET:secret}});
+ child=spawn(process.execPath,[path.join(project,'dist','server.cjs')],{cwd:project,windowsHide:true,stdio:['ignore','pipe','pipe'],env:fixtureEnvironment(local,runtime,pipe,secret)});
  exited=new Promise(resolve=>child.once('exit',resolve));
  child.on('error',e=>{logs+=e.message;});
  for(const stream of [child.stdout,child.stderr])stream.on('data',b=>{logs=(logs+b).slice(-12000);});
@@ -239,6 +242,26 @@ try{
  assert.deepEqual(fs.readFileSync(drainFile),drainBytes);
  assert.equal(readDesktopEvidence(newRecord).digest,initialInstance.digest);
  assert.throws(()=>inspectDesktopRestartCheckpoint(newLoc,project,version),/recovery evidence/);
+ // The real compiled backend must refuse an ordinary restart even after
+ // successful read-only review. Do not replace the retained instance record.
+ const rejectedPipe='ars-pos-'+randomUUID().replaceAll('-','');
+ const rejectedSecret=randomUUID().replaceAll('-','')+randomUUID().replaceAll('-','');
+ child=spawn(process.execPath,[path.join(project,'dist','server.cjs')],{cwd:project,windowsHide:true,stdio:['ignore','pipe','pipe'],env:fixtureEnvironment(newLocal,newRuntime,rejectedPipe,rejectedSecret)});
+ let rejectedLogs='';
+ exited=new Promise((resolve,reject)=>{child.once('exit',resolve);child.once('error',reject);});
+ for(const stream of [child.stdout,child.stderr])stream.on('data',b=>{rejectedLogs=(rejectedLogs+b).slice(-16000);});
+ await until(()=>child.exitCode!==null||child.signalCode!==null,'Unapproved restart did not exit.');
+ assert.equal(child.exitCode,1);
+ // Wait for stdout/stderr to finish draining before matching the reason.
+ await Promise.all([child.stdout,child.stderr].map(stream=>stream.readableEnded?Promise.resolve():new Promise(resolve=>stream.once('end',resolve))));
+ assert.match(rejectedLogs,/Unresolved maintenance evidence\. Startup blocked\./);
+ await stopSynthetic();
+ assert.equal(fs.existsSync(path.join(newControl,checkpointName(rejectedPipe))),false);
+ assert.deepEqual(fs.readFileSync(incidentFile),incidentBytes);
+ assert.deepEqual(fs.readFileSync(drainFile),drainBytes);
+ assert.equal(readDesktopEvidence(newRecord).digest,initialInstance.digest);
+ assert.equal(assertRetainedIdleObservation({runtime:newRuntime,incidentDigest:observed.incidentDigest,retainedObservation:result.retainedObservation}),true);
+ assert.deepEqual(await readFixture(),seeded);
  console.log('Real Windows writer-session termination: readiness and mutations blocked, authenticated drain completed, protected reconstruction matched, and incident retained. Native installed-host authorization was not exercised.');
 }finally{
  pendingRequest?.destroy();

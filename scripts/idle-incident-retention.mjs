@@ -1,11 +1,9 @@
 // Immutable diagnostic receipts for a protected idle incident. No restart authority.
 import fs from 'node:fs';
 import path from 'node:path';
-import {createHash} from 'node:crypto';
 import {readDesktopEvidence,parseDesktopEvidence} from './windows-desktop-session-checkpoint.mjs';
 import {assertIdleIncidentBaselineMatch} from './idle-incident-baseline.mjs';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
-const hash=b=>createHash('sha256').update(b).digest('hex');
 const blocked={accountingVerified:false,startupAllowed:false,recoveryAllowed:false,operationalReady:false};
 const read=(p,max=65536)=>readDesktopEvidence(p,max);
 function retain(file,raw){
@@ -34,7 +32,7 @@ export async function retainProtectedIdleObservation({runtime,incidentDigest,bas
  assertIdleIncidentBaselineMatch(parseDesktopEvidence(saved),baseline);
  await check();
  if(read(file).digest!==saved.digest)throw Error('Retained baseline changed.');
- const hydrationRecord={schema:1,kind:'idle-recovery-hydration-rehearsal',incidentDigest,baselineDigest:saved.digest,loaderDigest,...hydration,...blocked};
+ const hydrationRecord={schema:1,kind:'idle-recovery-hydration-rehearsal',incidentDigest,baselineDigest:saved.digest,loaderDigest,queryCount:hydration.queryCount,observationVersion:hydration.observationVersion,observationDigest:hydration.observationDigest,stateReconstructed:true,baselineMatched:true,applicationHydrated:false,automaticReplayAllowed:false,...blocked};
  const retained=retain(hydrationFile,Buffer.from(JSON.stringify(hydrationRecord)+'\n'));
  await check();
  if(read(file).digest!==saved.digest||read(hydrationFile).digest!==retained.digest)throw Error('Retained observation changed.');
