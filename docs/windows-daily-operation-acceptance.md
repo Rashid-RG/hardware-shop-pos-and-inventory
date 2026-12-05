@@ -38,3 +38,7 @@ The sleep/resume root cause must be confirmed from incident evidence. Diagnostic
 - Requests refused before business admission because of shutdown or an existing incident no longer create durable business activity. The later guards remain as protection against state changes while parsing or queueing.
 - An idle writer-loss observation retains the exact checkpoint bytes with a verified SHA-256, sequence, idle phase and PID. Older digest-only observations and tampered data are not proof of settled work. No incident clearance, new writer lease or startup authorization is granted.
 - Test repeated idle readiness polls, loss during a poll versus during a mutation, legacy/updated/recovery mode pool probes, and changed evidence. Automatic genuine writer-loss recovery still requires a protected fresh-start handoff.
+
+## Sixth stability batch — protected idle incident review
+- After a verified incident drain, the recovery UI can independently check the retained idle checkpoint, registered executable/configuration/database binding, native stopped process, and exclusive database maintenance/table locks. This is a non-authorizing observation only, not a replacement for reconciliation or signed approval.
+- Missing idle evidence (including older v1.0.4 incidents), changed bindings, active sessions and interrupted writes stay blocked. Native execution, full CI and production recovery acceptance are still required. The compiled live closure policy remains disabled.

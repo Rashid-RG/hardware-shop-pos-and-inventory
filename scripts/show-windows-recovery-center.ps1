@@ -289,6 +289,17 @@ $drain.Add_Click({
   $status.Text='Protected POS session closed. PostgreSQL remains running. Checking recovery diagnostics...'
   $status.Refresh()
   $refresh.PerformClick()
+  # The extra review is read-only and never replaces signed recovery approval.
+  try {
+   $node=Resolve-ArsPlainNodeExecutable
+   $raw=@(& $node (Join-Path $PSScriptRoot 'windows-idle-incident-review-entry.mjs') 2>$null)
+   if ($LASTEXITCODE -eq 0) {
+    $idle=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+    if ($idle.schema -eq 1 -and $idle.state -ceq 'protected-idle-observation' -and $idle.exclusiveReviewCompleted -eq $true -and $idle.accountingVerified -eq $false -and $idle.startupAllowed -eq $false -and $idle.recoveryAllowed -eq $false -and $idle.operationalReady -eq $false) {
+     $status.Text+=[Environment]::NewLine+'Protected idle-session review passed. Accounting verification and recovery authorization remain required.'
+    }
+   }
+  } catch {}
  } catch {$status.Text='Protected session shutdown not verified. Do not force-stop PostgreSQL. Contact RS Nextward support.'}
  finally {$drain.Enabled=$true}
 })

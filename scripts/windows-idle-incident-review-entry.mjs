@@ -1,0 +1,52 @@
+// Native read-only preflight; never closes or archives an incident.
+import fs from 'node:fs';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+import {Client} from 'pg';
+import dotenv from 'dotenv';
+import {fileURLToPath} from 'node:url';
+import {installedStartupLocations} from './installed-startup-evidence.mjs';
+import {createWindowsNativeHost} from './windows-installed-native-host.mjs';
+import {createInstalledDatabaseHost} from './installed-database-host.mjs';
+import {inspectWindowsRepairRuntime} from './windows-repair-runtime-binding.mjs';
+import {readDesktopEvidence,parseDesktopEvidence,verifyDesktopSessionDatabase} from './windows-desktop-session-checkpoint.mjs';
+import {withMaintenanceSession} from './database-maintenance-session.mjs';
+import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
+import {reviewDrainedIdleIncident} from './windows-idle-incident-review.mjs';
+const digest=b=>createHash('sha256').update(b).digest('hex');
+try{
+ if(process.platform!=='win32'||process.argv.length!==2)throw Error('Registered Windows review required.');
+ const loc=installedStartupLocations(),project=fs.realpathSync(fileURLToPath(new URL('../',import.meta.url)));
+ const read=(p,max)=>readDesktopEvidence(p,max),parse=p=>parseDesktopEvidence(read(p));
+ const marker=read(path.join(loc.runtime,'.ars-writer-loss.json'),8192),incident={...parseDesktopEvidence(marker),digest:marker.digest};
+ const native=createWindowsNativeHost({loc,toolProject:project});
+ const result=await native.withMutex(async()=>{
+  const db=await createInstalledDatabaseHost({loc,native,Client,parseEnv:dotenv.parse});
+  if(await db.verifyDatabase()!==true)throw Error('Native database identity unavailable.');
+  const snapshot=()=>{
+   const current=read(path.join(loc.runtime,'.ars-writer-loss.json'),8192);
+   if(current.digest!==marker.digest)throw Error('Incident changed.');
+   const observation= parseDesktopEvidence(read(path.join(loc.runtime,'writer-loss-observation-'+marker.digest+'.json'),98304));
+   if(typeof observation.checkpointSnapshot!=='string'||observation.checkpointSnapshot.length>87384)throw Error('Idle checkpoint missing.');
+   const raw=Buffer.from(observation.checkpointSnapshot,'base64');
+   if(raw.toString('base64')!==observation.checkpointSnapshot||raw.length>65536||digest(raw)!==observation.checkpointDigest)throw Error('Idle checkpoint checksum mismatch.');
+   const checkpoint=JSON.parse(raw.toString('utf8'));
+   const registered=inspectWindowsRepairRuntime(loc,project);
+   if(registered.mode!=='permanent'||registered.runtime.toLowerCase()!==loc.runtime.toLowerCase())throw Error('Permanent installation required.');
+   const binding={project,runtime:loc.runtime,version:parse(path.join(project,'package.json')).version,serverDigest:read(path.join(project,'dist','server.cjs'),256*1024*1024).digest,configurationDigest:read(path.join(loc.runtime,'.env.local')).digest,databaseBindingDigest:read(path.join(loc.control,'database-binding.json')).digest,registrationDigest:registered.registrationDigest,installationIdentityDigest:registered.installationIdentityDigest,database:db.expected};
+   const drain= parse(path.join(loc.runtime,'.ars-writer-drain.json'));
+   return {incident,observation,checkpoint,binding,drain};
+  };
+  const assertNative=async()=>await native.assertMutex()===true&&await native.assertIncidentStopped(incident)===true&&await db.assertConfiguration()===true;
+  const c=db.createClient();
+  return reviewDrainedIdleIncident({snapshot,assertNative,verifyDatabase:binding=>verifyDesktopSessionDatabase(c,binding),
+   withProtection:work=>withMaintenanceSession(c,'hardware_pos_ars',session=>withMaintenanceTableFence(c,session,async fence=>{
+    // Full visibility required; the table fence already rejects other clients.
+    const visibility=await c.query("SELECT (SELECT rolsuper OR pg_has_role(current_user,'pg_read_all_stats','USAGE') FROM pg_roles WHERE rolname=current_user) AS visible");
+    if(visibility.rows.length!==1||visibility.rows[0]?.visible!==true)throw Error('Database activity visibility unavailable.');
+    return work(fence);
+   }))
+  });
+ });
+ console.log(JSON.stringify(result));
+}catch{console.log(JSON.stringify({schema:1,state:'protected-idle-review-unavailable',startupAllowed:false,recoveryAllowed:false,operationalReady:false}));process.exitCode=1;}
