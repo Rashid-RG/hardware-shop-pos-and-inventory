@@ -95,3 +95,6 @@ The disposable native Windows CI probe now uses a separate private registered fi
 
 ## Protected idle evidence publication before restart review
 The production graphical idle-review worker retains the immutable baseline and hydration receipts inside the existing database maintenance, table and native protection scope. It rechecks the registered database and incident identity, then compares a third fingerprint after receipt publication before returning success. Final file digests are checked again after protection exits. Partial receipts remain non-authorizing evidence and cannot be overwritten to hide differences. Tests cover publication failure, lost exclusion and final fingerprint changes. This does not enable operational restart or replace signed approval and physical acceptance.
+
+## Shared receipt publication native acceptance
+The real writer-session termination fixture now invokes the same immutable idle receipt retention helper as the installed graphical worker while its database locks remain held. The native fixture checks both retained file digests after completion. This exercises real file retention and the third protected fingerprint, but does not certify the installed mutex, signature authorization, or live operational restart. No production gate changes.

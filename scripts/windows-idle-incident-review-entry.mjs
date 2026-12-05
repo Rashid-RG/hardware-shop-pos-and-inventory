@@ -14,7 +14,8 @@ import {withMaintenanceSession} from './database-maintenance-session.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
 import {withExclusiveDesktopReview} from './desktop-exclusive-review.mjs';
 import {reviewDrainedIdleIncident} from './windows-idle-incident-review.mjs';
-import {makeIdleIncidentBaseline,assertIdleIncidentBaselineMatch} from './idle-incident-baseline.mjs';
+import {makeIdleIncidentBaseline} from './idle-incident-baseline.mjs';
+import {retainProtectedIdleObservation,assertRetainedIdleObservation} from './idle-incident-retention.mjs';
 import {fingerprintPublicTables,fingerprintRecoveryCatalog,fingerprintRecoveryUploads} from './uninstall-table-fingerprints.mjs';
 const digest=b=>createHash('sha256').update(b).digest('hex');
 try{
@@ -50,32 +51,7 @@ try{
   const assertHydrationModule=()=>{
    if(read(hydrationModule,256*1024*1024).digest!==hydrationModuleDigest)throw Error('Recovery loader changed.');
   };
-  // A partial write remains diagnostic-only; a later review must match it.
-  const retainObservation=async({baseline,hydration},scope)=>{
-  await scope.assertActive();
-  if(await assertNative()!==true||!baseline||hydration?.baselineMatched!==true)throw Error('Protected observation unavailable.');
-  assertHydrationModule();
-  const file=path.join(loc.runtime,'idle-review-baseline-'+marker.digest+'.json');
-  const raw=Buffer.from(JSON.stringify(baseline)+'\n');
-  let existing=false;
-  try{const fd=fs.openSync(file,'wx',0o600);try{fs.writeFileSync(fd,raw);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
-  catch(e){if(e.code!=='EEXIST')throw e;existing=true;}
-  const saved=read(file,65536);
-  assertIdleIncidentBaselineMatch(parseDesktopEvidence(saved),baseline);
-  await scope.assertActive();
-  if(await assertNative()!==true||read(path.join(loc.runtime,'.ars-writer-loss.json'),8192).digest!==marker.digest||read(file,65536).digest!==saved.digest)throw Error('Retained baseline changed.');
-  const hydrationRecord={schema:1,kind:'idle-recovery-hydration-rehearsal',incidentDigest:marker.digest,baselineDigest:saved.digest,loaderDigest:hydrationModuleDigest,...hydration,accountingVerified:false,startupAllowed:false,recoveryAllowed:false,operationalReady:false};
-  const hydrationFile=path.join(loc.runtime,'idle-review-hydration-'+marker.digest+'.json');
-  const hydrationRaw=Buffer.from(JSON.stringify(hydrationRecord)+'\n');
-  try{const fd=fs.openSync(hydrationFile,'wx',0o600);try{fs.writeFileSync(fd,hydrationRaw);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
-  catch(e){if(e.code!=='EEXIST')throw e;}
-  await scope.assertActive();
-  const retained=read(hydrationFile,65536);
-  if(!retained.raw.equals(hydrationRaw))throw Error('Retained hydration observation differs.');
-  assertHydrationModule();
-  if(await assertNative()!==true||read(path.join(loc.runtime,'.ars-writer-loss.json'),8192).digest!==marker.digest||read(file,65536).digest!==saved.digest||read(hydrationFile,65536).digest!==retained.digest)throw Error('Retained observation changed.');
-  return {baselineRetained:true,baselinePreviouslyRetained:existing,baselineDigest:saved.digest,tableCount:baseline.tableCount,hydrationRehearsalMatched:true,hydrationQueryCount:hydration.queryCount,hydrationReceiptDigest:retained.digest};
-  };
+  const retainObservation=({baseline,hydration},scope)=>retainProtectedIdleObservation({runtime:loc.runtime,incidentDigest:marker.digest,baseline,hydration,loaderDigest:hydrationModuleDigest,scope,assertNative,assertLoader:assertHydrationModule});
   const receipt=await reviewDrainedIdleIncident({snapshot,assertNative,retainObservation,verifyDatabase:binding=>verifyDesktopSessionDatabase(c,binding),
    captureBaseline:async(first,scope)=>{
     await scope.assertActive();
@@ -102,7 +78,7 @@ try{
   const {baseline,hydration,retainedObservation,...summary}=receipt;
   if(!retainedObservation||await assertNative()!==true)throw Error('Protected observation unavailable.');
   assertHydrationModule();
-  if(read(path.join(loc.runtime,'.ars-writer-loss.json'),8192).digest!==marker.digest||read(path.join(loc.runtime,'idle-review-baseline-'+marker.digest+'.json'),65536).digest!==retainedObservation.baselineDigest||read(path.join(loc.runtime,'idle-review-hydration-'+marker.digest+'.json'),65536).digest!==retainedObservation.hydrationReceiptDigest)throw Error('Retained observation changed.');
+  assertRetainedIdleObservation({runtime:loc.runtime,incidentDigest:marker.digest,retainedObservation});
   return {...summary,...retainedObservation};
  });
  console.log(JSON.stringify(result));

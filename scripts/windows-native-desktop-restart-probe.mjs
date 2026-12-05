@@ -11,6 +11,7 @@ import {inspectWriterLoss} from './writer-loss-inspection.mjs';
 import {readWriterLossObservation} from './writer-loss-activity-observation.mjs';
 import {reviewDrainedIdleIncident} from './windows-idle-incident-review.mjs';
 import {makeIdleIncidentBaseline} from './idle-incident-baseline.mjs';
+import {retainProtectedIdleObservation,assertRetainedIdleObservation} from './idle-incident-retention.mjs';
 import {withMaintenanceSession} from './database-maintenance-session.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
 import {withExclusiveDesktopReview} from './desktop-exclusive-review.mjs';
@@ -210,9 +211,14 @@ try{
    invalidatedCheckpoint:parseDesktopEvidence(invalidated),invalidatedCheckpointDigest:invalidated.digest};
  };
  const reviewClient=createClient();
- const loader=await import(pathToFileURL(path.join(project,'dist','recovery-advanced-controls.mjs')).href);
+ const loaderPath=path.join(project,'dist','recovery-advanced-controls.mjs');
+ const loaderDigest=readDesktopEvidence(loaderPath,256*1024*1024).digest;
+ const assertLoader=()=>assert.equal(readDesktopEvidence(loaderPath,256*1024*1024).digest,loaderDigest);
+ const loader=await import(pathToFileURL(loaderPath).href);
+ const assertNative=async()=>child===null&&readDesktopEvidence(newRecord).digest===initialInstance.digest;
+ const retainObservation=({baseline,hydration},scope)=>retainProtectedIdleObservation({runtime:newRuntime,incidentDigest:observed.incidentDigest,baseline,hydration,loaderDigest,scope,assertNative,assertLoader});
  const result=await reviewDrainedIdleIncident({
-  snapshot,assertNative:async()=>child===null&&readDesktopEvidence(newRecord).digest===initialInstance.digest,
+  snapshot,assertNative,retainObservation,
   verifyDatabase:binding=>verifyDesktopSessionDatabase(reviewClient,binding),
   withProtection:work=>withMaintenanceSession(reviewClient,'hardware_pos_ars',session=>withMaintenanceTableFence(reviewClient,session,fence=>withExclusiveDesktopReview(reviewClient,fence,work))),
   captureBaseline:async(first,scope)=>{
@@ -225,6 +231,8 @@ try{
  });
  assert.equal(result.hydration.baselineMatched,true);
  assert.equal(result.hydration.queryCount,18);
+ assert.equal(result.retainedObservation.baselineRetained,true);
+ assert.equal(assertRetainedIdleObservation({runtime:newRuntime,incidentDigest:observed.incidentDigest,retainedObservation:result.retainedObservation}),true);
  assert.deepEqual(await readFixture(),seeded,'Pre-incident synthetic stock and customer records must survive protected recovery review.');
  for(const flag of ['startupAllowed','recoveryAllowed','operationalReady','accountingVerified'])assert.equal(result[flag],false);
  assert.deepEqual(fs.readFileSync(incidentFile),incidentBytes);
