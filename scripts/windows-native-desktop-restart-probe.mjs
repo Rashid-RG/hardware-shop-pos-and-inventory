@@ -5,6 +5,17 @@ import path from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import http from 'node:http';
+import net from 'node:net';
+import {pathToFileURL} from 'node:url';
+import {inspectWriterLoss} from './writer-loss-inspection.mjs';
+import {readWriterLossObservation} from './writer-loss-activity-observation.mjs';
+import {reviewDrainedIdleIncident} from './windows-idle-incident-review.mjs';
+import {makeIdleIncidentBaseline} from './idle-incident-baseline.mjs';
+import {withMaintenanceSession} from './database-maintenance-session.mjs';
+import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
+import {withExclusiveDesktopReview} from './desktop-exclusive-review.mjs';
+import {fingerprintPublicTables,fingerprintRecoveryCatalog,fingerprintRecoveryUploads} from './uninstall-table-fingerprints.mjs';
+import {verifyDesktopSessionDatabase,readDesktopEvidence,parseDesktopEvidence} from './windows-desktop-session-checkpoint.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {Client} from 'pg';
 import {checkpointName,inspectDesktopRestartCheckpoint} from './windows-desktop-session-checkpoint.mjs';
@@ -38,7 +49,7 @@ fs.writeFileSync(path.join(runtime,'.env.local'),'DATABASE_URL='+conn+'\nJWT_SEC
 const version=JSON.parse(fs.readFileSync(path.join(project,'package.json'),'utf8')).version;
 const inspect=()=>inspectDesktopRestartCheckpoint(loc,project,version);
 const record=path.join(control,'instance.json');
-let child,exited,logs='',pendingRequest;
+let child,exited,logs='',pendingRequest,activePipe,activeSecret;
 async function until(check,message){
  for(let n=0;n<180;n++){
   if(await check())return;
@@ -46,8 +57,11 @@ async function until(check,message){
  }
  throw Error(message);
 }
-async function start(){
+async function start(context={local,runtime,control,loc,record}){
+ const {local,runtime,control,loc,record}=context;
+ const inspect=()=>inspectDesktopRestartCheckpoint(loc,project,version);
  const pipe='ars-pos-'+randomUUID().replaceAll('-',''),secret=randomUUID().replaceAll('-','')+randomUUID().replaceAll('-','');
+ activePipe=pipe;activeSecret=secret;
  const base=Object.fromEntries(Object.entries(env).filter(([k])=>/^(SYSTEMROOT|WINDIR|SYSTEMDRIVE|PATH|TEMP|TMP|USERPROFILE|HOME|COMSPEC|PATHEXT|PROGRAMFILES|PROGRAMFILES\(X86\)|PROGRAMDATA)$/i.test(k)));
  child=spawn(process.execPath,[path.join(project,'dist','server.cjs')],{cwd:project,windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...base,LOCALAPPDATA:local,APPDATA:local,ARS_RUNTIME_ROOT:runtime,NODE_ENV:'production',PORT:'3000',ARS_LISTEN_HOST:'127.0.0.1',DATABASE_URL:conn,JWT_SECRET:jwt,ARS_DESKTOP_SHUTDOWN_PIPE:'\\\\.\\pipe\\'+pipe,ARS_DESKTOP_SHUTDOWN_SECRET:secret}});
  exited=new Promise(resolve=>child.once('exit',resolve));
@@ -97,6 +111,102 @@ try{
  assert.equal(JSON.parse(fs.readFileSync(secondFile,'utf8')).phase,'busy');
  assert.equal(fs.existsSync(record),true);
  console.log('Native compiled Windows desktop: idle process loss verified under actual PostgreSQL exclusion; incomplete API request retained and restart rejected.');
+
+ // A different private installation state preserves all earlier busy evidence.
+ // Reuse only the disposable cluster/database, after all old sessions exit.
+ const newLocal=path.join(root,'desktop-writer-loss-local');
+ const newState=path.join(newLocal,'RS Nextward','ARS Distributor');
+ const newControl=path.join(newState,'desktop-control'),newRuntime=path.join(newState,'runtime');
+ const newLoc={platform:'win32',state:newState,control:newControl,runtime:newRuntime};
+ const newRecord=path.join(newControl,'instance.json');
+ for(const p of [newControl,path.join(newRuntime,'uploads'),path.join(newRuntime,'backups')])fs.mkdirSync(p,{recursive:true});
+ fs.copyFileSync(path.join(control,'database-binding.json'),path.join(newControl,'database-binding.json'),fs.constants.COPYFILE_EXCL);
+ fs.copyFileSync(path.join(state,'installation-identity.json'),path.join(newState,'installation-identity.json'),fs.constants.COPYFILE_EXCL);
+ write(path.join(newState,'runtime-registration.json'),{schema:1,kind:'windows-fresh-runtime-registration',project,runtime:newRuntime,desktopSid,originalConfigurationRetained:true,activationAllowed:false,databaseBindingDigest,installationIdentityDigest});
+ fs.copyFileSync(path.join(runtime,'.env.local'),path.join(newRuntime,'.env.local'),fs.constants.COPYFILE_EXCL);
+ const thirdFile=await start({local:newLocal,runtime:newRuntime,control:newControl,loc:newLoc,record:newRecord});
+ const idle=inspectDesktopRestartCheckpoint(newLoc,project,version);
+ assert.equal(idle.phase,'idle');
+ const idleBytes=fs.readFileSync(thirdFile);
+ const initialInstance=readDesktopEvidence(newRecord);
+ const killedPid=child.pid;
+ const killer=admin();
+ try{
+  await killer.connect();
+  // Select exactly one writer lease in the explicitly isolated fixture DB.
+  const locks=await killer.query("SELECT l.pid FROM pg_locks l JOIN pg_database d ON d.oid=l.database WHERE d.datname='hardware_pos_ars' AND l.locktype='advisory' AND l.classid=1642958133::oid AND l.objid=1::oid AND l.objsubid=2 AND l.mode='ExclusiveLock' AND l.granted");
+  assert.equal(locks.rows.length,1);
+  assert.equal((await killer.query('SELECT pg_terminate_backend($1::integer) AS terminated',[locks.rows[0].pid])).rows[0].terminated,true);
+ }finally{await killer.end();}
+ const incidentFile=path.join(newRuntime,'.ars-writer-loss.json');
+ let observed;
+ await until(async()=>{
+  observed=await inspectWriterLoss(newRuntime);
+  return observed.state==='reconciliation-required'&&readWriterLossObservation(newRuntime).activity==='idle-observed';
+ },'Real writer loss did not retain idle incident evidence: '+logs);
+ assert.equal(observed.pid,killedPid);
+ const incidentBytes=fs.readFileSync(incidentFile);
+ const observationFile=path.join(newRuntime,'writer-loss-observation-'+observed.incidentDigest+'.json');
+ const observation=JSON.parse(fs.readFileSync(observationFile,'utf8'));
+ assert.deepEqual(Buffer.from(observation.checkpointSnapshot,'base64'),idleBytes);
+ assert.equal(JSON.parse(fs.readFileSync(thirdFile,'utf8')).phase,'busy');
+ assert.throws(()=>inspectDesktopRestartCheckpoint(newLoc,project,version),/recovery evidence/);
+ const ready=await fetch('http://127.0.0.1:3000/api/ready',{signal:AbortSignal.timeout(5000)});
+ assert.equal(ready.status,503);assert.equal((await ready.json()).database,'recovery-required');
+ const refused=await fetch('http://127.0.0.1:3000/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',signal:AbortSignal.timeout(5000)});
+ assert.equal(refused.status,503);await refused.arrayBuffer();
+ assert.deepEqual(fs.readFileSync(incidentFile),incidentBytes);
+ // Authenticated incident drain, not a normal shutdown or force termination.
+ const reply=await new Promise((resolve,reject)=>{
+  const socket=net.createConnection('\\\\.\\pipe\\'+activePipe);
+  let result='';
+  socket.setTimeout(5000,()=>socket.destroy(Error('Incident pipe timed out.')));
+  socket.on('error',reject);
+  socket.on('connect',()=>socket.write(activeSecret+':INCIDENT_DRAIN\n'));
+  socket.on('data',b=>{result+=b.toString('utf8');if(result.length>128)socket.destroy(Error('Invalid incident reply.'));});
+  socket.on('end',()=>resolve(result));
+ });
+ assert.equal(reply,'INCIDENT_DRAIN_REQUESTED\n');
+ await until(()=>child.exitCode!==null||child.signalCode!==null,'Incident drain did not exit.');
+ assert.equal(child.exitCode,23);
+ await stopSynthetic();
+ const drainFile=path.join(newRuntime,'.ars-writer-drain.json');
+ const drainBytes=fs.readFileSync(drainFile);
+ const drain=JSON.parse(drainBytes.toString('utf8'));
+ assert.equal(drain.incidentDigest,observed.incidentDigest);assert.equal(drain.ordinaryShutdownVerified,false);
+ const snapshot=()=>{
+  const marker=readDesktopEvidence(incidentFile,8192);
+  const inst=readDesktopEvidence(newRecord,8192);
+  const invalidated=readDesktopEvidence(thirdFile);
+  return {incident:{...parseDesktopEvidence(marker),digest:marker.digest},
+   observation:parseDesktopEvidence(readDesktopEvidence(observationFile,98304)),
+   checkpoint:JSON.parse(idleBytes.toString('utf8')),binding:idle.binding,
+   drain:parseDesktopEvidence(readDesktopEvidence(drainFile)),
+   instance:parseDesktopEvidence(inst),instanceDigest:inst.digest,
+   invalidatedCheckpoint:parseDesktopEvidence(invalidated),invalidatedCheckpointDigest:invalidated.digest};
+ };
+ const reviewClient=createClient();
+ const loader=await import(pathToFileURL(path.join(project,'dist','recovery-advanced-controls.mjs')).href);
+ const result=await reviewDrainedIdleIncident({
+  snapshot,assertNative:async()=>child===null&&readDesktopEvidence(newRecord).digest===initialInstance.digest,
+  verifyDatabase:binding=>verifyDesktopSessionDatabase(reviewClient,binding),
+  withProtection:work=>withMaintenanceSession(reviewClient,'hardware_pos_ars',session=>withMaintenanceTableFence(reviewClient,session,fence=>withExclusiveDesktopReview(reviewClient,fence,work))),
+  captureBaseline:async(first,scope)=>{
+   await scope.assertActive();const tables=await fingerprintPublicTables(reviewClient);
+   await scope.assertActive();const catalog=await fingerprintRecoveryCatalog(reviewClient,{schema:2});
+   await scope.assertActive();const uploads=await fingerprintRecoveryUploads(path.join(newRuntime,'uploads'),scope);
+   await scope.assertActive();return makeIdleIncidentBaseline({incidentDigest:first.incident.digest,evidence:first,tables,catalog,uploads});
+  },
+  rehearseHydration:scope=>loader.rehearseReconstructedState(reviewClient,()=>scope.assertActive())
+ });
+ assert.equal(result.hydration.baselineMatched,true);
+ assert.equal(result.hydration.queryCount,18);
+ for(const flag of ['startupAllowed','recoveryAllowed','operationalReady','accountingVerified'])assert.equal(result[flag],false);
+ assert.deepEqual(fs.readFileSync(incidentFile),incidentBytes);
+ assert.deepEqual(fs.readFileSync(drainFile),drainBytes);
+ assert.equal(readDesktopEvidence(newRecord).digest,initialInstance.digest);
+ assert.throws(()=>inspectDesktopRestartCheckpoint(newLoc,project,version),/recovery evidence/);
+ console.log('Real Windows writer-session termination: readiness and mutations blocked, authenticated drain completed, protected reconstruction matched, and incident retained. Native installed-host authorization was not exercised.');
 }finally{
  pendingRequest?.destroy();
  if(child)await stopSynthetic();
