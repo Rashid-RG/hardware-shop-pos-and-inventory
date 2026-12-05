@@ -1,8 +1,26 @@
 # Windows Maintenance Center for diagnostics and explicitly approved maintenance tools.
 $ErrorActionPreference='Stop'
-Add-Type -AssemblyName System.Windows.Forms
 $root=Split-Path -Parent $PSScriptRoot
 $title='RS Nextward | ARS Distributors Maintenance Center'
+$maintenanceWindowMutex=$null
+$ownsMaintenanceWindow=$false
+$maintenanceStage='initialization'
+try {
+ Add-Type -AssemblyName System.Windows.Forms
+ Add-Type -AssemblyName System.Drawing
+ [Windows.Forms.Application]::EnableVisualStyles()
+ if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne [Threading.ApartmentState]::STA) {throw 'Maintenance Center requires a Windows STA session.'}
+ # Separate from the launcher/DB mutex: maintenance actions still acquire
+ # their existing protected scopes independently. No startup locks are held
+ # while an operator is reading the menu.
+ $maintenanceWindowMutex=New-Object Threading.Mutex($false,'Local\ARSDistributorMaintenanceWindow')
+ try {$ownsMaintenanceWindow=$maintenanceWindowMutex.WaitOne(0)}
+ catch [Threading.AbandonedMutexException] {$ownsMaintenanceWindow=$true}
+ if (-not $ownsMaintenanceWindow) {
+  [void][Windows.Forms.MessageBox]::Show('Maintenance Center is already open. Select its window from the Windows taskbar.',$title,'OK','Information')
+  return
+ }
+ $maintenanceStage='loading tools'
 . (Join-Path $PSScriptRoot 'windows-setup-ui.ps1')
 . (Join-Path $PSScriptRoot 'windows-maintenance-viewport.ps1')
 . (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
@@ -104,8 +122,16 @@ function Show-ArsMaintenanceMenu([switch]$Stopped) {
    Enable-ArsMaintenanceViewport $form
   $summary=New-Object Windows.Forms.Label
   $summary.SetBounds(26,130,586,135)
-  $summary.Text=Get-ArsMaintenanceSummary
+  $summary.Text='Checking installed application and local database status...'
   $form.Controls.Add($summary)
+  # Paint the window before probing the local endpoint. Keep all existing
+  # per-action checks and the interrupted-update routing unchanged.
+  $form.Add_Shown({
+   param($sender,$eventArgs)
+   $summary.Refresh()
+   try {$summary.Text=Get-ArsMaintenanceSummary}
+   catch {$summary.Text='Application status could not be verified. Use Software updates or Database Recovery Center for a protected review. No changes were made.'}
+  }.GetNewClosure())
   $items=@(
    @{id='update';label='Software updates'},
    @{id='recovery';label='Review interrupted update'},
@@ -145,7 +171,7 @@ function Show-ArsMaintenanceMenu([switch]$Stopped) {
   return 'close'
  } finally {$form.Dispose()}
 }
-try {
+$maintenanceStage='checking installation'
  $installedControl=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor\desktop-control'
  if (Test-Path -LiteralPath (Join-Path $installedControl 'installed-update-pending.json')) {
   & (Join-Path $PSScriptRoot 'show-windows-installed-recovery-review.ps1')
@@ -333,6 +359,7 @@ try {
     break
    }
   }
+  $maintenanceStage='opening maintenance menu'
   if (-not $ordinary) {$action=Show-ArsMaintenanceMenu}
   if ($action -ceq 'close') {break}
   if ($action -ceq 'update') {
@@ -465,6 +492,11 @@ try {
   }
  }
 } catch {
- Write-ArsDesktopFailure 'maintenance' 'startup'
- [void][Windows.Forms.MessageBox]::Show('Maintenance diagnostics unavailable. Contact RS Nextward support. No repair or uninstall performed.',$title,'OK','Error')
+ if (Get-Command Write-ArsDesktopFailure -ErrorAction SilentlyContinue) {Write-ArsDesktopFailure 'maintenance' 'startup'}
+ try {
+  [void][Windows.Forms.MessageBox]::Show(('Maintenance Center could not complete '+$maintenanceStage+'. Close this window and try opening Maintenance Center again. If the problem persists, contact RS Nextward. Do not reinstall or reset the database.'),$title,'OK','Error')
+ } catch {throw 'Maintenance Center startup failed before the graphical error could be displayed.'}
+} finally {
+ if ($ownsMaintenanceWindow -and $maintenanceWindowMutex) {$maintenanceWindowMutex.ReleaseMutex()}
+ if ($maintenanceWindowMutex) {$maintenanceWindowMutex.Dispose()}
 }
