@@ -19,3 +19,9 @@ The sleep/resume root cause must be confirmed from incident evidence. Diagnostic
 - A lost or changed writer session, unverified ownership, uncertain mutation, or invalid evidence still fails closed; no automatic lease reacquisition is claimed.
 - Ordinary shutdown cannot report exit 0 if its durable desktop checkpoint fails to settle. The native host distinguishes incident review from missing acknowledgement and offers to open the recovery center outside Windows session ending.
 - Physical Windows tests still required: overnight sleep with a live writer, actual terminated writer, concurrent mutations, sleep during commit, resume while a readiness poll is in flight, clock adjustment, Windows restart, native close/reopen, and update rollback.
+
+## Third stability batch
+- Native Maintenance Center update flow accepts one explicit confirmation, then independently checks the current signed offer, downloads/stages/builds if needed, and invokes the existing protected coordinator only after preparation succeeds.
+- Existing staged source is revalidated by the signed build preparation tool. Existing prepared directories are never treated as trusted by their presence: the installed coordinator still validates release provenance before shutdown.
+- Test clean preparation, staged resume, already prepared release, changed feed, invalid signature, missing dependencies, competing browser preparation, cancellation, successful update, candidate failure/rollback and interrupted recovery on registered Windows.
+- This is a Windows candidate, not approval to modify the live feed or bypass existing incident recovery. Genuine writer-session loss remains a separately protected case.

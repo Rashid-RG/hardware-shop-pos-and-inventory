@@ -42,7 +42,7 @@ async function stageVerifiedBundle({state,project,platform,version,bundle,trust}
  const target=join(state,'staged-releases',version);await plainDirectory(target);
  return {phase:windows?'source-staged':'build-staged',stagedAt:new Date().toISOString()};
 }
-async function prepareWindowsBuild({state,project,version}){
+export async function prepareWindowsBuild({state,project,version}){
  const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>['path','systemroot','windir','comspec','pathext','temp','tmp','home','userprofile','localappdata','appdata'].includes(key.toLowerCase())));
  const {stdout}=await run('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',join(project,'scripts','verify-windows-staged-release.ps1'),'-Version',version,'-PrepareBuild','-ApprovedManagedBuild'],{cwd:project,env,windowsHide:true,maxBuffer:4*1024*1024});
  if(!stdout.includes('ARS_BUILD_PREPARED'))throw Error('Build preparation receipt unavailable.');
