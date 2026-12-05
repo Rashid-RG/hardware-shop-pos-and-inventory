@@ -546,6 +546,17 @@ $refresh.Add_Click({
   if ($data.state -notin @('preflight-matched-review-required','preflight-blocked')) { throw 'Diagnostics unavailable.' }
   $labels=[ordered]@{incidentRetained='Incident evidence retained';evidenceIntegrityMatched='Evidence integrity';restoreReceiptMatched='Isolated restore receipt';databaseIdentityMatched='Database identity';noDatabaseActivityObserved='Outstanding database activity check'}
   $lines=@()
+  # This optional observation does not authorize recovery or restart.
+  try {
+   $observationRaw=@(& $node (Join-Path $PSScriptRoot 'show-writer-loss-activity.mjs') $root 2>$null)
+   if ($LASTEXITCODE -eq 0) {
+    $observation=($observationRaw -join [Environment]::NewLine)|ConvertFrom-Json
+    if ($observation.startupAllowed -eq $false -and $observation.recoveryAllowed -eq $false -and $observation.activity -ceq 'idle-observed') {
+     $lines+='Last local activity: idle observed before writer loss. Independent recovery checks remain required.'
+    } else {$lines+='Last local activity: not proven settled. Review required.'}
+    $lines+=''
+   }
+  } catch {}
   foreach ($key in $labels.Keys) {
    $result=if ($data.checks.$key -eq $true) {'Matched'} else {'Review required'}
    $lines+=($labels[$key]+': '+$result)

@@ -18,6 +18,7 @@ import {operationalBackgroundAllowed,runOperationalStages} from './scripts/opera
 import {captureDesktopSessionBinding,checkpointName,createDesktopSessionCheckpoint,verifyDesktopSessionDatabase} from './scripts/windows-desktop-session-checkpoint.mjs';
 import { confirmIdleWriterHeartbeat, desktopWriterCheckDue, createWriterReadSingleFlight } from './scripts/writer-heartbeat-recheck.mjs';
 import { inspectWriterLoss } from './scripts/writer-loss-inspection.mjs';
+import {classifyWriterLossObservation,retainWriterLossObservation} from './scripts/writer-loss-activity-observation.mjs';
 import { drainIncidentSession, INCIDENT_DRAIN_EXIT } from './scripts/writer-loss-drain.mjs';
 import { inspectIncidentDrainRequest } from './scripts/writer-loss-drain-request.mjs';
 import buildPackage from './package.json';
@@ -363,11 +364,19 @@ const beginDesktopActivity=()=>{
 
 const flagWriterLeaseLoss = (client:Client, error:unknown) => {
   if(singleWriterLease!==client)return;
-  invalidateDesktopCheckpoint();
+  const firstLoss=databaseWriteHealthy&&!interruptedWriteRequiresReview;
+  const observation=classifyWriterLossObservation(desktopCheckpoint,{
+    eligible:firstLoss&&!shutdownRequested&&!startupGateHeld&&pendingMutationRequests===0&&!backgroundMutationActive&&!manualBackupRunning
+  });
+  // The observation is not recovery authority. No await or admission before
+  // invalidating the old writer and retaining the existing incident marker.
   databaseWriteHealthy=false;
   interruptedWriteRequiresReview=true;
-  try { recordWriterLoss(runtimePaths.root); }
-  catch (recordError) { console.error('Writer loss evidence could not be persisted. Do not restart before reconciliation.', recordError); }
+  invalidateDesktopCheckpoint();
+  try {
+    recordWriterLoss(runtimePaths.root);
+    if(firstLoss&&desktopCheckpoint)retainWriterLossObservation(runtimePaths.root,process.pid,observation);
+  } catch (recordError) { console.error('Writer loss evidence could not be fully persisted. Do not restart before reconciliation.', recordError); }
   console.error('Dedicated writer ownership unavailable; reconciliation required.',error);
 };
 // A clock gap on the registered desktop is not evidence of writer loss. Pause
@@ -415,13 +424,7 @@ const acquireSingleWriterLease = async () => {
   let connectionLost = false;
   client.on('error', (error) => {
     connectionLost = true;
-    if (singleWriterLease !== client) return;
-    invalidateDesktopCheckpoint();
-    databaseWriteHealthy = false;
-    interruptedWriteRequiresReview = true;
-    try { recordWriterLoss(runtimePaths.root); }
-    catch (recordError) { console.error('Writer loss recovery evidence could not be persisted. Do not restart before reconciliation.', recordError); }
-    console.error('Hardware POS single-writer lease connection lost; requests blocked and operator reconciliation required.', error);
+    flagWriterLeaseLoss(client,error);
   });
   client.on('end',()=>{connectionLost=true;flagWriterLeaseLoss(client,Error('Dedicated writer session ended.'));});
   try {

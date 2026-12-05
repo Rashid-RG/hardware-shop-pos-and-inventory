@@ -30,3 +30,5 @@ The sleep/resume root cause must be confirmed from incident evidence. Diagnostic
 - Same-boot ordinary restart is eligible only after a durable drained checkpoint, absent previous PID, no port-3000 listener, unchanged registered binding and existing protected database exclusion checks. Earlier-boot verification remains intact. Writer incidents and maintenance markers still block ordinary restart.
 - The Recovery Center runs diagnostics after a verified incident drain; original reconciliation gates remain.
 - Real writer-loss automatic resumption remains unimplemented. Do not reuse a stale in-memory application after a lost lease.
+
+- Writer-loss observation now records whether the exact durable checkpoint was idle, with no known active mutation, before invalidation. Observation is bound to the existing incident digest. Missing, changed or uncertain evidence remains unknown. It does not grant startup or recovery.

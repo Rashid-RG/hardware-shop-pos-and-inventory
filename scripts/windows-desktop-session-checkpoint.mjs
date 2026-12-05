@@ -94,6 +94,16 @@ export function createDesktopSessionCheckpoint({file,identity,mayIdle}){
    return (ok=true)=>{if(done)return;done=true;settle(ok);};
   },
   startupFinished(){settle(true);},
+  // Observation only, not permission to recover. Inspect the exact durable
+  // checkpoint before the caller invalidates it on writer loss.
+  observeBeforeWriterLoss(){
+   if(active!==0||fault||phase!=='idle'||!mayIdle())return {activity:'unsettled-or-unknown'};
+   try{
+    const saved=readDesktopEvidence(file);
+    if(saved.digest!==current)return {activity:'unsettled-or-unknown'};
+    return {activity:'idle-observed',checkpointDigest:current,sequence};
+   }catch{return {activity:'unsettled-or-unknown'};}
+  },
   invalidate(){fail();},
   finishShutdown(verifiedHealthy){
    if(verifiedHealthy!==true||active!==0||fault)return false;
