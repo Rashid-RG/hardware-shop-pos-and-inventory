@@ -124,6 +124,30 @@ try{
  fs.copyFileSync(path.join(state,'installation-identity.json'),path.join(newState,'installation-identity.json'),fs.constants.COPYFILE_EXCL);
  write(path.join(newState,'runtime-registration.json'),{schema:1,kind:'windows-fresh-runtime-registration',project,runtime:newRuntime,desktopSid,originalConfigurationRetained:true,activationAllowed:false,databaseBindingDigest,installationIdentityDigest});
  fs.copyFileSync(path.join(runtime,'.env.local'),path.join(newRuntime,'.env.local'),fs.constants.COPYFILE_EXCL);
+ // This recovery rehearsal requires existing normalized business data.
+ // Seed only the disposable fixture, before starting the incident session.
+ // Never seed inside protected reconstruction or relax its nonempty guard.
+ const fixtureProduct='writer-loss-ci-product',fixtureCustomer='writer-loss-ci-customer';
+ const seed=createClient();
+ try{
+  await seed.connect();
+  await seed.query('BEGIN');
+  await seed.query("INSERT INTO products(id,shop_id,name,sku,brand,category,cost_price,selling_price,quantity,reorder_level,warranty,description) VALUES($1,'shop-main','Synthetic recovery pipe','WRITER-LOSS-CI-01','ARS','Hardware',50,100,8,2,'None','CI recovery fixture')",[fixtureProduct]);
+  await seed.query("INSERT INTO customers(id,shop_id,name,loyalty_balance,purchase_count,credit_limit,credit_balance) VALUES($1,'shop-main','Synthetic recovery customer',0,0,10000,0)",[fixtureCustomer]);
+  await seed.query('COMMIT');
+ }finally{await seed.end();}
+ const readFixture=async()=>{
+  const reader=createClient();
+  try{
+   await reader.connect();
+   const product=await reader.query('SELECT id,name,sku,quantity::text AS quantity FROM products WHERE id=$1',[fixtureProduct]);
+   const customer=await reader.query('SELECT id,name,credit_balance::text AS credit FROM customers WHERE id=$1',[fixtureCustomer]);
+   assert.equal(product.rows.length,1);assert.equal(customer.rows.length,1);
+   assert.equal(Number(product.rows[0].quantity),8);assert.equal(Number(customer.rows[0].credit),0);
+   return {product:product.rows[0],customer:customer.rows[0]};
+  }finally{await reader.end();}
+ };
+ const seeded=await readFixture();
  const thirdFile=await start({local:newLocal,runtime:newRuntime,control:newControl,loc:newLoc,record:newRecord});
  const idle=inspectDesktopRestartCheckpoint(newLoc,project,version);
  assert.equal(idle.phase,'idle');
@@ -201,6 +225,7 @@ try{
  });
  assert.equal(result.hydration.baselineMatched,true);
  assert.equal(result.hydration.queryCount,18);
+ assert.deepEqual(await readFixture(),seeded,'Pre-incident synthetic stock and customer records must survive protected recovery review.');
  for(const flag of ['startupAllowed','recoveryAllowed','operationalReady','accountingVerified'])assert.equal(result[flag],false);
  assert.deepEqual(fs.readFileSync(incidentFile),incidentBytes);
  assert.deepEqual(fs.readFileSync(drainFile),drainBytes);
