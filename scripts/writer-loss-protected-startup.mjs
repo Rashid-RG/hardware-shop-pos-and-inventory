@@ -98,10 +98,11 @@ export async function retainRecoveryStartupPreflight(loc,attempt,proof,scope){
  const spawn=read(path.join(c.pending.folder,'startup-spawn-'+attempt.attemptDigest+'.json')),s=JSON.parse(spawn.raw.toString('utf8'));
  if(e.record.owner.pid!==scope.owner.pid||e.record.owner.started!==scope.owner.started||scope.signal.aborted||await scope.assertActive()!==true||s.kind!=='writer-loss-startup-spawn'||s.attemptDigest!==attempt.attemptDigest||s.authorizationDigest!==a.authorizationDigest||s.pid!==proof?.pid||proof.digest!==a.releaseDigest||proof.privatePreflightVerified!==true||proof.businessTrafficAllowed!==false||proof.processExited!==true||proof.writerReclaimed!==true)throw Error('Verified stopped preflight required.');
  const result={schema:1,kind:'writer-loss-startup-preflight',incidentDigest:a.incidentDigest,authorizationDigest:a.authorizationDigest,attemptDigest:attempt.attemptDigest,spawnDigest:spawn.digest,pid:s.pid,releaseDigest:a.releaseDigest,privatePreflightVerified:true,processExited:true,writerReclaimed:true,businessTrafficAllowed:false,operationalReady:false,recordedAt:new Date().toISOString()};
- retain(path.join(c.pending.folder,'startup-preflight-'+attempt.attemptDigest+'.json'),Buffer.from(JSON.stringify(result)+'\n'));
+ const raw=Buffer.from(JSON.stringify(result)+'\n');
+ retain(path.join(c.pending.folder,'startup-preflight-'+attempt.attemptDigest+'.json'),raw);
  if(await scope.assertActive()!==true||scope.signal.aborted)throw Error('Preflight protection lost.');
  c.pending.assertCurrent();
- assertRetainedRecoveryPreflight(loc,c.pending.folder,{authorization:c.authorization,authorizationDigest:a.authorizationDigest,pendingDigest:c.pendingDigest,attemptDigest:attempt.attemptDigest,preflightDigest:read(path.join(c.pending.folder,'startup-preflight-'+attempt.attemptDigest+'.json')).digest});
+ assertRetainedRecoveryPreflight(loc,c.pending.folder,{authorization:c.authorization,authorizationDigest:a.authorizationDigest,pendingDigest:c.pendingDigest,attemptDigest:attempt.attemptDigest,preflightDigest:hash(raw)});
  c.pending.assertCurrent();return result;
 }
 
