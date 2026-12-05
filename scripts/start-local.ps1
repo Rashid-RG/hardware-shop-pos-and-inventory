@@ -380,6 +380,25 @@ function Get-ArsDesktopReleaseReadiness([string]$Version, [int]$ProcessId) {
   & $arsNode (Join-Path $scriptDir 'verify-installed-release-readiness.mjs') $Version $ProcessId 3000 --business *> $null
   return [int]$LASTEXITCODE
 }
+function Test-ArsBoundStartupIncident([int]$ProcessId) {
+  if (-not $DesktopLaunch -or $RecoveryAuthorizationDigest -or -not $managedSelection -or $ProcessId -lt 1) {return $false}
+  # Fast path for routine connection checks. Invalid or mismatched evidence
+  # does not grant routing, and the ordinary startup checks still apply.
+  if (-not (Test-Path -LiteralPath (Join-Path $runtimeRoot '.ars-writer-loss.json'))) {return $false}
+  $entry=Join-Path $scriptDir 'verify-desktop-startup-incident.mjs'
+  $savedPreference=$ErrorActionPreference
+  try {
+    $ErrorActionPreference='Continue'
+    $PSNativeCommandUseErrorActionPreference=$false
+    $raw=@(& $arsNode $entry $runtimeRoot ([string]$ProcessId) 2>$null)
+    $code=$LASTEXITCODE
+  } finally {$ErrorActionPreference=$savedPreference}
+  if ($code -ne 0 -or $raw.Count -ne 1) {return $false}
+  try {
+    $incident=$raw[0]|ConvertFrom-Json
+    return ($incident.schema -eq 1 -and $incident.state -ceq 'desktop-incident-navigation' -and $incident.pid -eq $ProcessId -and $incident.incidentDigest -cmatch '^[a-f0-9]{64}$' -and $incident.startupAllowed -eq $false -and $incident.recoveryAllowed -eq $false)
+  } catch {return $false}
+}
 function Assert-ArsExistingDesktopIdentity($Record, [string]$Digest, $Owner) {
   $Owner.Refresh()
   $current=Get-Item -LiteralPath $recordPath -Force
@@ -432,6 +451,13 @@ if ($portProcess) {
         # Desktop host errors are intentionally not caught as port conflicts.
         Publish-ArsStartupStage 'window'
         Open-ArsDesktopWindow $owner.Id $existing.startedUtc
+        return
+      }
+      if ($existingReadiness -eq 2 -and (Test-ArsBoundStartupIncident $owner.Id)) {
+        Assert-ArsExistingDesktopIdentity $existing $existingDigest $owner
+        Publish-ArsStartupStage 'recovery'
+        if ($ownsLaunch) {$launchMutex.ReleaseMutex();$ownsLaunch=$false}
+        & (Join-Path $scriptDir 'show-windows-recovery-center.ps1')
         return
       }
       if ($existingReadiness -ne 2) {
@@ -536,6 +562,13 @@ if ($DesktopLaunch) {
       }
       Publish-ArsStartupStage 'window'
       if (-not $RecoveryAuthorizationDigest) {Open-ArsDesktopWindow $process.Id $record.startedUtc -RequireNewWindow}
+      return
+    }
+    if ($readinessExit -eq 2 -and (Test-ArsBoundStartupIncident $process.Id)) {
+      Assert-ArsExistingDesktopIdentity $record $recordDigest $process
+      Publish-ArsStartupStage 'recovery'
+      if ($ownsLaunch) {$launchMutex.ReleaseMutex();$ownsLaunch=$false}
+      & (Join-Path $scriptDir 'show-windows-recovery-center.ps1')
       return
     }
     if ($readinessExit -ne 2) { throw 'POS readiness does not match the expected release or process. No process was stopped.' }
