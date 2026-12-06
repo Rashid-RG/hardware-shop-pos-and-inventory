@@ -8,6 +8,9 @@ const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const idOk=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v);
 const versionOk=v=>typeof v==='string'&&/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(v);
 const same=(a,b)=>a.toLowerCase()===b.toLowerCase();
+// Full installed-tree hashing is disk-bound: physical acceptance measured 306.95s.
+// Keep a hard deadline, but allow slower shop PCs to complete every integrity check.
+export const WINDOWS_RELEASE_REVIEW_TIMEOUT_MS=20*60*1000;
 export function createWindowsNativeHost({loc,toolProject}={}){
  if(process.platform!=='win32'||loc?.platform!=='win32'||typeof toolProject!=='string'||!isAbsolute(toolProject))throw Error('Installed Windows native host required.');
  let worker,channel,entered=false,tail=Promise.resolve();
@@ -22,14 +25,17 @@ export function createWindowsNativeHost({loc,toolProject}={}){
   // The independent worker has no service/selection/DB mutation commands.
   const result=await new Promise((resolve,reject)=>{
    const child=spawn(exe,['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',script,'-Project',project,'-Version',version,'-Role',role],{cwd:toolProject,windowsHide:true,stdio:['ignore','pipe','pipe']});
-   let output=[],bytes=0,failed=false;
-   const timer=setTimeout(()=>{failed=true;child.kill();},300000);
-   child.stdout.on('data',chunk=>{bytes+=chunk.length;if(bytes>65536){failed=true;child.kill();}else output.push(chunk);});
+   let output=[],bytes=0,failure=null;
+   const abortReview=reason=>{if(!failure){failure=reason;child.kill();}};
+   const timer=setTimeout(()=>abortReview('timeout'),WINDOWS_RELEASE_REVIEW_TIMEOUT_MS);
+   child.stdout.on('data',chunk=>{bytes+=chunk.length;if(bytes>65536){abortReview('output-limit');}else if(!failure)output.push(chunk);});
    child.stderr.resume();
    child.once('error',error=>{clearTimeout(timer);reject(error);});
    child.once('close',(code,signal)=>{
     clearTimeout(timer);
-    if(failed||code!==0||signal){reject(Error('Read-only native release review failed.'));return;}
+    if(failure==='timeout'){reject(Object.assign(Error('Read-only native release review timed out.'),{code:'ARS-REVIEW-TIMEOUT'}));return;}
+    if(failure==='output-limit'){reject(Object.assign(Error('Native release review response exceeds limit.'),{code:'ARS-REVIEW-OUTPUT-LIMIT'}));return;}
+    if(code!==0||signal){reject(Object.assign(Error('Read-only native release review failed.'),{code:'ARS-REVIEW-FAILED'}));return;}
     try{resolve(JSON.parse(Buffer.concat(output).toString('utf8').replace(/^\uFEFF/,'')));}catch{reject(Error('Invalid native release review response.'));}
    });
   });
