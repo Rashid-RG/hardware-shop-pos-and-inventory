@@ -1,0 +1,9 @@
+# Windows 1.0.9 reliability acceptance candidate
+
+Scope: narrow fresh-installer acceptance candidate based on published 1.0.8 source and the two timeout/diagnostic follow-up commits. The larger protected toolkit migration remains on codex/windows-release-review-timeout at 275585a9e30b281b06fde573e7ced98e7aa7b5b2; none of its experimental staging, ACL, selection or diagnostic integrations enter this candidate. No policy relaxation, data removal, merge, signing or publication.
+
+Changes: 20-minute per-release review deadline with all previous integrity checks, version shown in confirmation, allowlisted coordinator stage and error codes, preparation-specific support codes, and package version 1.0.9. Existing test expectations are retained; new regression assertions cover sanitized preparation codes and failure behavior.
+
+Physical observations: V1.0.6 retained native toolkit performed an independently successful release review in 306.95 seconds, longer than its 300-second coordinator deadline. This strongly suggests but does not prove the observed failure was a timeout. V1.0.8 prepared but was never activated on the laptop. Updating the prepared application alone cannot replace that original V1.0.6 maintenance toolkit.
+
+Acceptance path: validate the exact candidate via full existing CI; obtain matching installer artifact; sign and review it before any installation. Test on an isolated Windows installation or clean test installation only with explicit owner approval and retention of prior state. Do not overwrite or reset an existing database. Exercise offline startup, sleep/restart, sample billing, invoice/PDF printing, backups, and real signed update/rollback rehearsal. Fresh installer acceptance does not establish in-place upgrade of V1.0.6. Continue the separate protected toolkit migration after the release baseline is stable. Production remains unapproved.

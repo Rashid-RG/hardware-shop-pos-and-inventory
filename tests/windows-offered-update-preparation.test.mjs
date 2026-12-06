@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {prepareOfferedWindowsUpdate} from '../scripts/windows-offered-update-preparation.mjs';
+import {prepareOfferedWindowsUpdate,preparationFailureCode} from '../scripts/windows-offered-update-preparation.mjs';
 function fixture({staged=false,prepared=false}={}){
  let offer={installationEnabled:true,state:'available',version:'1.0.6',installedVersion:'1.0.5'};
  const calls=[];
@@ -40,4 +40,19 @@ test('failed build or changed offer during preparation cannot proceed',async()=>
 test('incident preflight blocks preparation',async()=>{
  const f=fixture();f.deps.preflight=async()=>{throw Error('recovery required')};
  await assert.rejects(prepareOfferedWindowsUpdate('1.0.6',f.deps),/recovery required/);assert.deepEqual(f.calls,[]);
+});
+
+test('preparation exposes only fixed support codes and never raw error details',()=>{
+ for(const reason of ['runtime','inputs','signature','manifest','checksum','extraction','dependencies','build','fingerprint']){
+  assert.equal(preparationFailureCode({failureReason:reason}), 'ARS-PREP-'+reason.toUpperCase());
+  assert.equal(preparationFailureCode({stderr:'ARS_PREPARATION_FAILURE='+reason+'\n'}), 'ARS-PREP-'+reason.toUpperCase());
+ }
+ for(const error of [null,{},new Error('sensitive local path'),{failureReason:'secret'},{stderr:'ARS_PREPARATION_FAILURE=dependencies-secret'},{stderr:'prefixARS_PREPARATION_FAILURE=build'}]){
+  assert.equal(preparationFailureCode(error),'ARS-PREP-BLOCKED');
+ }
+});
+test('structured failed preparation remains a failure and never grants activation',async()=>{
+ const f=fixture();f.deps.prepare=async()=>({phase:'build-failed',failureReason:'dependencies'});
+ await assert.rejects(prepareOfferedWindowsUpdate('1.0.6',f.deps),e=>preparationFailureCode(e)==='ARS-PREP-DEPENDENCIES');
+ assert.deepEqual(f.calls,['preflight']);
 });

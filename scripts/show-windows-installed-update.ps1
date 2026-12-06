@@ -76,7 +76,7 @@ try {
       $event=$line|ConvertFrom-Json
       if ($event.schema -eq 1 -and $event.type -ceq 'progress' -and $event.label -is [string] -and $event.label.Length -lt 200) {$stage.Text=$event.label+' — do not shut down.'}
       if ($event.schema -eq 1 -and $event.type -ceq 'result') {$final=$event}
-      if ($event.schema -eq 1 -and $event.type -ceq 'error' -and $event.code -cin @('ARS-REVIEW-TIMEOUT','ARS-REVIEW-OUTPUT-LIMIT','ARS-REVIEW-FAILED','ARS-UPDATE-BLOCKED') -and $event.stage -cin @('initialization','checking-prerequisites','checking-release-pair','checking-compatibility-images','preparing-compatibility-images','preflight-reviewed','verifying-releases','stopping-billing','recovering','creating-final-backup','verifying-final-compatibility','switching-release','verifying-candidate','rolling-back','verifying-previous','retaining-restart-evidence','closing-maintenance','restarting-pos','complete')) {
+      if ($event.schema -eq 1 -and $event.type -ceq 'error' -and $event.code -cin @('ARS-REVIEW-TIMEOUT','ARS-REVIEW-OUTPUT-LIMIT','ARS-REVIEW-FAILED','ARS-UPDATE-BLOCKED','ARS-PREP-BLOCKED','ARS-PREP-RUNTIME','ARS-PREP-INPUTS','ARS-PREP-SIGNATURE','ARS-PREP-MANIFEST','ARS-PREP-CHECKSUM','ARS-PREP-EXTRACTION','ARS-PREP-DEPENDENCIES','ARS-PREP-BUILD','ARS-PREP-FINGERPRINT') -and $event.stage -cin @('initialization','checking-prerequisites','checking-release-pair','checking-compatibility-images','preparing-compatibility-images','preflight-reviewed','verifying-releases','stopping-billing','recovering','creating-final-backup','verifying-final-compatibility','switching-release','verifying-candidate','rolling-back','verifying-previous','retaining-restart-evidence','closing-maintenance','restarting-pos','complete','preparation-prerequisites','preparation-signature','preparation-download','preparation-extraction','preparation-build')) {
        $failure=[pscustomobject]@{code=$event.code;stage=$event.stage}
       }
      } catch {}
@@ -90,7 +90,10 @@ try {
  $prepEntry=Join-Path $PSScriptRoot 'windows-prepare-offered-update.mjs'
  Assert-ArsPlainPath $prepEntry
  $prepared=Invoke-ArsUpdateWorker ('"'+$prepEntry+'" '+$version) 'Preparing the verified update. Billing is not being stopped.'
- if ($prepared.exitCode -ne 0 -or $prepared.result.schema -ne 1 -or $prepared.result.mode -cne 'prepare' -or $prepared.result.version -cne $version -or $prepared.result.prepared -ne $true -or $prepared.result.activationAllowed -ne $false -or $prepared.result.operationalReady -ne $false) {throw 'Update preparation was not verified.'}
+ if ($prepared.exitCode -ne 0 -or $prepared.result.schema -ne 1 -or $prepared.result.mode -cne 'prepare' -or $prepared.result.version -cne $version -or $prepared.result.prepared -ne $true -or $prepared.result.activationAllowed -ne $false -or $prepared.result.operationalReady -ne $false) {
+  if ($prepared.failure) {$script:arsUpdateFailure=$prepared.failure}
+  throw 'Update preparation was not verified.'
+ }
  # Recheck the offer before the protected coordinator accepts the exact version.
  $raw=@(& $node $statusEntry)
  if ($LASTEXITCODE -ne 0) {throw 'Installed update status unavailable.'}
@@ -110,7 +113,7 @@ try {
 } catch {
  if (Get-Command Write-ArsDesktopFailure -ErrorAction SilentlyContinue) {Write-ArsDesktopFailure 'update' $(if ($installationStarted) {'operation'} else {'review'})}
  $warning=if ($installationStarted) {'Update operation failed. Review retained maintenance evidence before restarting the POS.'} else {'Update status or preparation could not be reviewed. No live installation was requested. Contact RS Nextward if this persists.'}
- if ($installationStarted -and $script:arsUpdateFailure) {
+ if ($script:arsUpdateFailure) {
   $warning+=[Environment]::NewLine+[Environment]::NewLine+'Support reference: '+$script:arsUpdateFailure.code+[Environment]::NewLine+'Stage: '+$script:arsUpdateFailure.stage
  }
  [void][Windows.Forms.MessageBox]::Show($warning,$title,'OK','Warning')

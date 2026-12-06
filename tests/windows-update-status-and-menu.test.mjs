@@ -130,3 +130,15 @@ test('native update confirmation names the exact version and failures show bound
  assert.match(entry,/stage:lastStage,code,message:/);
  assert.doesNotMatch(entry,/message:error\.message|stack:error\.stack/);
 });
+
+test('native preparation failure displays an allowlisted support reference without claiming installation began',async()=>{
+ const ui=await readFile(new URL('../scripts/show-windows-installed-update.ps1',import.meta.url),'utf8');
+ const cli=await readFile(new URL('../scripts/windows-prepare-offered-update.mjs',import.meta.url),'utf8');
+ assert.match(ui,/ARS-PREP-DEPENDENCIES/);
+ assert.match(ui,/preparation-prerequisites/);
+ assert.ok(ui.indexOf('$script:arsUpdateFailure=$prepared.failure')<ui.indexOf('$installationStarted=$true'));
+ assert.match(ui,/No live installation was requested/);
+ assert.match(ui,/if \(\$script:arsUpdateFailure\)/);
+ assert.match(cli,/stage:lastStage,code:preparationFailureCode\(error\)/);
+ assert.doesNotMatch(cli,/message:error\.message|stack:error\.stack/);
+});

@@ -6,9 +6,21 @@ import {createWindowsNativeHost} from './windows-installed-native-host.mjs';
 import {assertFreshCoordinatorPreflight} from './installed-coordinator-preflight.mjs';
 import {readWindowsUpdateStatus} from './windows-update-status.mjs';
 import {createDesktopDownload,prepareWindowsBuild} from './desktop-update-download.mjs';
-import {prepareOfferedWindowsUpdate} from './windows-offered-update-preparation.mjs';
+import {prepareOfferedWindowsUpdate,preparationFailureCode} from './windows-offered-update-preparation.mjs';
 const emit=e=>process.stdout.write(JSON.stringify(e)+'\n');
-const progress=label=>emit({schema:1,type:'progress',label});
+const stages=Object.freeze({
+ 'Checking release signature':'preparation-signature',
+ 'Downloading update':'preparation-download',
+ 'Extracting verified release':'preparation-extraction',
+ 'Preparing production build':'preparation-build',
+ 'Verifying staged signature and preparing build':'preparation-build',
+ 'Downloading and verifying signed release':'preparation-download'
+});
+let lastStage='preparation-prerequisites';
+const progress=label=>{
+ if(Object.hasOwn(stages,label))lastStage=stages[label];
+ emit({schema:1,type:'progress',label});
+};
 try{
  if(process.platform!=='win32'||process.argv.length!==3)throw Error('Windows preparation only.');
  const version=process.argv[2],loc=installedStartupLocations();
@@ -47,7 +59,7 @@ try{
   },onProgress:progress
  }));
  emit(result);
-}catch{
- emit({schema:1,type:'error',message:'Update preparation failed or the offer changed. Existing installation was not stopped.'});
+}catch(error){
+ emit({schema:1,type:'error',stage:lastStage,code:preparationFailureCode(error),message:'Update preparation failed or the offer changed. Existing installation was not stopped.'});
  process.exitCode=1;
 }
