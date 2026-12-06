@@ -42,14 +42,30 @@ async function stageVerifiedBundle({state,project,platform,version,bundle,trust}
  const target=join(state,'staged-releases',version);await plainDirectory(target);
  return {phase:windows?'source-staged':'build-staged',stagedAt:new Date().toISOString()};
 }
+// Observe a retained prepared candidate with the same signed-source and
+// fingerprint checks used by the native coordinator. Never grants activation.
+export async function inspectPreparedWindowsBuild({state,project,version}){
+ if(!/^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/.test(version))throw Error('Invalid prepared version.');
+ const target=join(state,'prepared-releases',version);
+ try{await lstat(target);}catch(error){if(error.code==='ENOENT')return null;throw error;}
+ try{
+  await plainDirectory(state);await plainDirectory(join(state,'prepared-releases'));await plainDirectory(target);
+  const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>['path','systemroot','windir','comspec','pathext','temp','tmp','home','userprofile','localappdata','appdata'].includes(key.toLowerCase())));
+  const {stdout}=await run('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',join(project,'scripts','review-windows-installed-release.ps1'),'-Project',target,'-Version',version,'-Role','candidate'],{cwd:project,env,windowsHide:true,maxBuffer:4*1024*1024});
+  const receipt=JSON.parse(stdout.trim());
+  if(receipt?.schema!==1||receipt.activationAllowed!==false||receipt.version!==version||receipt.provenance!=='signed-source-and-local-build'||typeof receipt.project!=='string'||receipt.project.toLowerCase()!==target.toLowerCase()||! /^[a-f0-9]{64}$/.test(receipt.digest)||! /^[a-f0-9]{64}$/.test(receipt.serverDigest))throw Error('Prepared review receipt invalid.');
+  return {phase:'build-staged',stagedAt:new Date().toISOString()};
+ }catch{const error=Error('Retained prepared release requires review; no files replaced.');error.stderr='ARS_PREPARATION_FAILURE=fingerprint';throw error;}
+}
 export async function prepareWindowsBuild({state,project,version}){
+ const retained=await inspectPreparedWindowsBuild({state,project,version});if(retained)return retained;
  const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>['path','systemroot','windir','comspec','pathext','temp','tmp','home','userprofile','localappdata','appdata'].includes(key.toLowerCase())));
  const {stdout}=await run('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',join(project,'scripts','verify-windows-staged-release.ps1'),'-Version',version,'-PrepareBuild','-ApprovedManagedBuild'],{cwd:project,env,windowsHide:true,maxBuffer:4*1024*1024});
  if(!stdout.includes('ARS_BUILD_PREPARED'))throw Error('Build preparation receipt unavailable.');
  await plainDirectory(join(state,'prepared-releases',version));
  return {phase:'build-staged',stagedAt:new Date().toISOString()};
 }
-export function createDesktopDownload({state,project=process.cwd(),platform,currentVersion,download=fetchSignedUpdate,configReader=readDesktopFeedConfig,stage=stageVerifiedBundle,build=prepareWindowsBuild}){
+export function createDesktopDownload({state,project=process.cwd(),platform,currentVersion,download=fetchSignedUpdate,configReader=readDesktopFeedConfig,stage=stageVerifiedBundle,build=prepareWindowsBuild,inspectPrepared=inspectPreparedWindowsBuild}){
  let status={phase:'idle',version:null,receivedBytes:0,totalBytes:null,bytesPerSecond:0},active=null,controller=null,stopped=false;
  async function recordFailure(phase,error){
   const match=typeof error?.stderr==='string'&&error.stderr.match(/ARS_PREPARATION_FAILURE=(runtime|inputs|signature|manifest|checksum|extraction|dependencies|build|fingerprint)\b/);
@@ -101,13 +117,20 @@ export function createDesktopDownload({state,project=process.cwd(),platform,curr
    if(stopped||!['windows','linux-mint'].includes(platform)||active||!isNewer(currentVersion,version))return false;
    const windows=platform==='windows';
    const resumable=windows?['verified','stage-failed','source-staged','build-failed']:['verified','stage-failed'];
-   const resume=status.version===version&&resumable.includes(status.phase);
+   const resume=status.version===version&&resumable.includes(status.phase)&&!!status.bundleFolder;
    if(status.version===version&&['build-staged','backup-ready','backup-failed'].includes(status.phase))return false;
    if(resume&&!status.bundleFolder)return false;
    const control=new AbortController();controller=control;
    const signal=control.signal;
    if(!resume)status={phase:'checking-signature',version,receivedBytes:0,totalBytes:null,bytesPerSecond:0};
    active=(async()=>{
+    if(windows&&!resume){
+     try{
+      const retained=await inspectPrepared({state,project,version});
+      if(signal.aborted)return;
+      if(retained){applyPreparationReceipt(retained,'build-staged');return;}
+     }catch(error){if(!signal.aborted)await recordFailure('build-failed',error);return;}
+    }
     if(!resume)await perform(version,signal);
     if(signal.aborted||status.version!==version)return;
     if(['verified','stage-failed'].includes(status.phase)){

@@ -92,7 +92,7 @@ try {
     New-Item -ItemType Directory -Path $prepared -Force | Out-Null
     if ((Get-Item -LiteralPath $prepared -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {throw 'Invalid prepared release directory.'}
     $target = Join-Path $prepared $Version
-    if (Test-Path -LiteralPath $target) { throw 'Prepared release already exists.' }
+    if (Test-Path -LiteralPath $target) { $diagnostic='fingerprint'; throw 'Prepared release already exists; review retained build before retrying.' }
     if (-not $ApprovedManagedBuild) {
       $answer = Read-Host 'Type PREPARE to compile this signed release (does not activate it)'
       if ($answer -cne 'PREPARE') { return }

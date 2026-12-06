@@ -153,3 +153,26 @@ test('isolated Windows build supplies separate empty npm user and global configu
  assert.match(build,/foreach \(\$key in \$saved.Keys\).*SetEnvironmentVariable/);
  assert.doesNotMatch(build,/\$emptyConfig/);
 });
+
+test('Windows one-click observes retained prepared release after restart without another download',async t=>{
+ const state=await mkdtemp(join(tmpdir(),'ars-retained-build-'));
+ const calls=[];
+ const updater=createDesktopDownload({state,platform:'windows',currentVersion:'1.0.6',
+  inspectPrepared:async({version})=>{calls.push(version);return {phase:'build-staged',activationApproved:true};},
+  download:async()=>assert.fail('unexpected download'),stage:async()=>assert.fail('unexpected staging'),build:async()=>assert.fail('unexpected build')});
+ t.after(async()=>{await updater.stop();await rm(state,{recursive:true,force:true});});
+ assert.equal(updater.prepareOneClick('1.0.7'),true);await updater.waitForIdle();
+ assert.equal(updater.status().phase,'build-staged');assert.deepEqual(calls,['1.0.7']);
+ assert.notEqual(updater.status().activationApproved,true);assert.equal(updater.status().backupAt,undefined);
+});
+test('invalid retained build stays blocked and can be reviewed again without overwriting',async t=>{
+ const state=await mkdtemp(join(tmpdir(),'ars-invalid-retained-build-'));let valid=false;
+ const updater=createDesktopDownload({state,platform:'windows',currentVersion:'1.0.6',
+  inspectPrepared:async()=>{if(!valid){const error=Error('fixture');error.stderr='ARS_PREPARATION_FAILURE=fingerprint';throw error;}return {phase:'build-staged'};},
+  download:async()=>assert.fail('unexpected download'),build:async()=>assert.fail('unexpected build')});
+ t.after(async()=>{await updater.stop();await rm(state,{recursive:true,force:true});});
+ assert.equal(updater.prepareOneClick('1.0.7'),true);await updater.waitForIdle();
+ assert.equal(updater.status().phase,'build-failed');assert.equal(updater.status().failureReason,'fingerprint');
+ valid=true;assert.equal(updater.prepareOneClick('1.0.7'),true);await updater.waitForIdle();
+ assert.equal(updater.status().phase,'build-staged');assert.equal(updater.status().failureReason,undefined);
+});
