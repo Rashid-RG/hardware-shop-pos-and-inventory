@@ -1,0 +1,673 @@
+# Offline recovery center; isolated tests and review evidence only, no POS startup, live restore or marker clearance.
+param()
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+. (Join-Path $PSScriptRoot 'windows-runtime-paths.ps1')
+. (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
+$form=New-Object Windows.Forms.Form
+$form.Text='ARS Distributors | RS Nextward'
+$form.AutoScaleMode='Dpi'
+$form.Font=New-Object Drawing.Font('Segoe UI',10)
+$form.ClientSize=New-Object Drawing.Size(720,625)
+$form.StartPosition='CenterScreen'
+$form.FormBorderStyle='Sizable'
+$form.MaximizeBox=$true
+$form.AutoScroll=$true
+. (Join-Path $PSScriptRoot 'windows-maintenance-viewport.ps1')
+Enable-ArsMaintenanceViewport $form
+$form.BackColor=[Drawing.Color]::White
+$title=New-Object Windows.Forms.Label
+$title.Text='Database Recovery Center'
+$title.Font=New-Object Drawing.Font('Segoe UI',20,[Drawing.FontStyle]::Bold)
+$title.SetBounds(24,18,590,42)
+$form.Controls.Add($title)
+$sub=New-Object Windows.Forms.Label
+$sub.Text='ARS Distributors  |  RS Nextward  |  Guided incident recovery'
+$sub.ForeColor=[Drawing.Color]::DimGray
+$sub.SetBounds(26,64,590,25)
+$form.Controls.Add($sub)
+$status=New-Object Windows.Forms.TextBox
+$status.Multiline=$true
+$status.ReadOnly=$true
+$status.ScrollBars='Vertical'
+$status.WordWrap=$true
+$status.TabStop=$true
+$status.BackColor=[Drawing.Color]::White
+$status.Text='Start with Run diagnostics. Follow the recommended step shown here. Existing business data and backups are retained.'
+$status.SetBounds(26,102,650,300)
+$form.Controls.Add($status)
+$notice=New-Object Windows.Forms.Label
+$notice.Text='Normal billing remains blocked until all required recovery checks pass.'
+$notice.ForeColor=[Drawing.Color]::DarkRed
+$notice.SetBounds(26,406,650,40)
+$form.Controls.Add($notice)
+$refresh=New-Object Windows.Forms.Button
+$refresh.Text='Run diagnostics'
+$refresh.SetBounds(26,450,145,36)
+$form.Controls.Add($refresh)
+$close=New-Object Windows.Forms.Button
+$close.Text='Close'
+$close.SetBounds(554,550,120,36)
+$form.Controls.Add($close)
+$activation=New-Object Windows.Forms.Button
+$activation.Text='Activation review'
+$activation.SetBounds(179,450,145,36)
+$form.Controls.Add($activation)
+$activation.Add_Click({
+ try { & (Join-Path $PSScriptRoot 'show-windows-activation-review.ps1') }
+ catch { [void][Windows.Forms.MessageBox]::Show('Activation review unavailable.','ARS Distributor') }
+})
+$close.Add_Click({$form.Close()})
+function Get-ArsRecoveryContext {
+  $project=Split-Path -Parent $PSScriptRoot
+  $state=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor'
+  $control=Join-Path $state 'desktop-control'
+  $registration=Join-Path $state 'runtime-registration.json'
+  if ((Test-Path -LiteralPath $registration) -or (Test-Path -LiteralPath (Join-Path $state 'runtime'))) {
+   . (Join-Path $PSScriptRoot 'windows-fresh-permanent-runtime.ps1')
+   $root=Get-ArsRegisteredPermanentRuntime $project $state
+  } else {
+   $root=Get-ArsWindowsRuntimeRoot $project
+  }
+  $binding=Join-Path $control 'database-binding.json'
+  $previousRuntime=[Environment]::GetEnvironmentVariable('ARS_RUNTIME_ROOT','Process')
+  try {
+   if ($root -ine $project) {$env:ARS_RUNTIME_ROOT=$root}
+   $verified=(@(& (Join-Path $PSScriptRoot 'windows-database-binding.ps1')) -join [Environment]::NewLine) | ConvertFrom-Json
+  } finally {[Environment]::SetEnvironmentVariable('ARS_RUNTIME_ROOT',$previousRuntime,'Process')}
+  if ($verified.schema -ne 1 -or $verified.bindingMatched -ne $true -or $verified.activationAllowed -ne $false) { throw 'Binding unavailable.' }
+  $file=Get-Item -LiteralPath $binding -Force
+  if ($file.PSIsContainer -or $file.Length -gt 8192 -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Invalid binding.' }
+  $saved=Get-Content -LiteralPath $binding -Raw | ConvertFrom-Json
+  if ($saved.schema -ne 1 -or $saved.database -cnotin @('hardware_pos','hardware_pos_ars') -or $saved.port -ne 5433 -or $saved.systemIdentifier -cnotmatch '^[0-9]{1,20}$' -or $saved.databaseOid -cnotmatch '^[0-9]{1,10}$') { throw 'Invalid identity.' }
+  return [pscustomobject]@{root=$root;saved=$saved}
+}
+$backupTest=New-Object Windows.Forms.Button
+$backupTest.Text='Test backup'
+$backupTest.SetBounds(332,450,145,36)
+$form.Controls.Add($backupTest)
+$backupTest.Add_Click({
+ $backupTest.Enabled=$false;$refresh.Enabled=$false;$activation.Enabled=$false
+ try {
+  $context=Get-ArsRecoveryContext
+  $picker=New-Object Windows.Forms.OpenFileDialog
+  try {
+   $picker.InitialDirectory=Join-Path $context.root 'backups'
+   $picker.Filter='ARS backup (*.dump)|*.dump'
+   $picker.CheckFileExists=$true;$picker.Multiselect=$false
+   if ($picker.ShowDialog($form) -ne [Windows.Forms.DialogResult]::OK) {return}
+   $chosen=[IO.Path]::GetFullPath($picker.FileName)
+  } finally {$picker.Dispose()}
+  if ((Split-Path -Parent $chosen) -ine (Join-Path $context.root 'backups')) {throw 'Choose a backup from the registered backup directory.'}
+  if ([Windows.Forms.MessageBox]::Show('Test this backup in a separate temporary database? Your operational database will not be restored or changed.','ARS Distributor','YesNo','Question') -ne 'Yes') {return}
+  $status.Text='Verifying and restoring the backup in an isolated database. Keep this window open.';$status.Refresh()
+  $node=(Resolve-ArsPlainNodeExecutable)
+  $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-backup-test.mjs') $context.root (Split-Path -Leaf $chosen) 'TEST ISOLATED BACKUP' 2>$null)
+  if ($LASTEXITCODE -ne 0) {throw 'Backup test failed.'}
+  $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+  if ($result.restoreTestPassed -ne $true -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Unexpected test result.'}
+  $status.Text='Backup restore test passed. Database and applicable uploaded files verified. Report retained. Normal startup remains blocked until incident reconciliation and authorization.'
+ } catch {$status.Text='Backup test unavailable or failed. No operational database restore was performed. Retain all evidence and contact support.'}
+ finally {$backupTest.Enabled=$true;$refresh.Enabled=$true;$activation.Enabled=$true}
+})
+# One review dialog, preserving all five independent operator findings.
+# No automatic attestation, credential input, recovery approval or file write.
+function Read-ArsIncidentReviewNotes([Windows.Forms.Form]$Owner,[string]$ArchiveName) {
+ $dialog=New-Object Windows.Forms.Form
+ $dialog.Text='ARS | Incident review'
+ $dialog.AutoScaleMode='Dpi'
+ $dialog.Font=$Owner.Font
+ $dialog.ClientSize=[Drawing.Size]::new(690,610)
+ $dialog.StartPosition='CenterParent'
+ $dialog.BackColor=[Drawing.Color]::White
+ Enable-ArsMaintenanceViewport $dialog
+ $inputs=[ordered]@{}
+ try {
+  $intro=New-Object Windows.Forms.Label
+  $intro.Text='Record findings from original business records. Automated checks are not independent approval. If a check is incomplete, say so. Do not include passwords or sensitive customer details.'
+  $intro.SetBounds(20,14,645,62);$dialog.Controls.Add($intro)
+  $backupLabel=New-Object Windows.Forms.Label
+  $backupLabel.Text='Selected backup: '+$ArchiveName
+  $backupLabel.SetBounds(20,79,645,44);$dialog.Controls.Add($backupLabel)
+  $prompts=[ordered]@{
+   previousSession='Previous POS session: how was the previous session confirmed settled?'
+   invoices='Invoices: compare the last invoices against printed or original records.'
+   payments='Payments: compare payments and outstanding balances against original records.'
+   inventory='Stock: compare stock changes against original records.'
+   accounting='Accounting: compare accounting entries against original records.'
+  }
+  $index=0
+  foreach ($key in $prompts.Keys) {
+   $y=126+77*$index
+   $label=New-Object Windows.Forms.Label
+   $label.Text=$prompts[$key]+' Enter findings and reference.'
+   $label.SetBounds(20,$y,645,40);$dialog.Controls.Add($label)
+   $input=New-Object Windows.Forms.TextBox
+   $input.MaxLength=2000
+   $input.SetBounds(20,($y+40),645,28);$dialog.Controls.Add($input)
+   $inputs[$key]=$input
+   $index++
+  }
+  $message=New-Object Windows.Forms.Label
+  $message.Text='All five findings are required. Saving does not authorize billing or live restore.'
+  $message.ForeColor=[Drawing.Color]::DarkRed
+  $message.SetBounds(20,512,645,38);$dialog.Controls.Add($message)
+  $save=New-Object Windows.Forms.Button
+  $save.Text='Review and continue'
+  $save.SetBounds(340,557,195,36);$dialog.Controls.Add($save)
+  $cancel=New-Object Windows.Forms.Button
+  $cancel.Text='Cancel';$cancel.DialogResult=[Windows.Forms.DialogResult]::Cancel
+  $cancel.SetBounds(545,557,120,36);$dialog.Controls.Add($cancel)
+  $dialog.CancelButton=$cancel
+  $dialog.AcceptButton=$save
+  $save.Add_Click({
+   foreach ($key in $inputs.Keys) {
+    $value=$inputs[$key].Text.Trim()
+    if ([string]::IsNullOrWhiteSpace($value) -or $value.Length -gt 2000 -or $value -match '[\x00-\x1f\x7f]') {
+     $message.Text='Enter actual findings for every section using plain, single-line text.'
+     $inputs[$key].Focus()
+     return
+    }
+   }
+   $dialog.DialogResult=[Windows.Forms.DialogResult]::OK
+   $dialog.Close()
+  })
+  if ($dialog.ShowDialog($Owner) -ne [Windows.Forms.DialogResult]::OK) {return}
+  $notes=[ordered]@{}
+  foreach ($key in $inputs.Keys) {
+   $value=$inputs[$key].Text.Trim()
+   if ([string]::IsNullOrWhiteSpace($value) -or $value.Length -gt 2000 -or $value -match '[\x00-\x1f\x7f]') {throw 'Invalid incident review finding.'}
+   $notes[$key]=$value
+  }
+  return $notes
+ } finally {
+  foreach ($input in $inputs.Values) {$input.Clear()}
+  $dialog.Dispose()
+ }
+}
+$review=New-Object Windows.Forms.Button
+$review.Text='Prepare incident review'
+$review.SetBounds(26,500,250,36)
+$form.Controls.Add($review)
+$review.Add_Click({
+ $review.Enabled=$false;$backupTest.Enabled=$false;$refresh.Enabled=$false;$activation.Enabled=$false
+ try {
+  $context=Get-ArsRecoveryContext
+  $node=(Resolve-ArsPlainNodeExecutable)
+  $saved=$context.saved
+  $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-offline-diagnostics.mjs') $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 2>$null)
+  $diagnostic=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+  if ($diagnostic.checks.databaseIdentityMatched -ne $true -or $diagnostic.checks.noDatabaseActivityObserved -ne $true) {
+   $status.Text='Review preparation requires a verified database and a settled previous POS session. Do not force-stop the database. Contact RS Nextward support.'
+   return
+  }
+  $picker=New-Object Windows.Forms.OpenFileDialog
+  try {
+   $picker.InitialDirectory=Join-Path $context.root 'backups'
+   $picker.Filter='ARS backup (*.dump)|*.dump';$picker.CheckFileExists=$true;$picker.Multiselect=$false
+   if ($picker.ShowDialog($form) -ne [Windows.Forms.DialogResult]::OK) {return}
+   $chosen=[IO.Path]::GetFullPath($picker.FileName)
+  } finally {$picker.Dispose()}
+  if ((Split-Path -Parent $chosen) -ine (Join-Path $context.root 'backups')) {throw 'Choose a managed backup.'}
+  $notes=Read-ArsIncidentReviewNotes $form (Split-Path -Leaf $chosen)
+  if ($null -eq $notes) {return}
+  if ([Windows.Forms.MessageBox]::Show('Retain these actual review findings? This does not authorize startup, recovery or a live restore.','ARS incident review','YesNo','Question') -ne 'Yes') {return}
+  $payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($notes|ConvertTo-Json -Compress)))
+  $status.Text='Verifying and retaining incident review evidence...';$status.Refresh()
+  $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-prepare-review.mjs') $context.root $saved.database $saved.systemIdentifier $saved.databaseOid (Split-Path -Leaf $chosen) $payload 'PREPARE INCIDENT REVIEW' 2>$null)
+  if ($LASTEXITCODE -ne 0) {throw 'Review preparation failed.'}
+  $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+  if ($result.reviewRecorded -ne $true -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Unexpected review result.'}
+  $status.Text='Incident review evidence retained. Independent review and formal isolated restore receipt remain required. Normal startup is not authorized.'
+ } catch {$status.Text='Review preparation blocked or failed. Existing evidence is retained. Contact RS Nextward support.'}
+ finally {$review.Enabled=$true;$backupTest.Enabled=$true;$refresh.Enabled=$true;$activation.Enabled=$true}
+})
+$verifyReview=New-Object Windows.Forms.Button
+$verifyReview.Text='Verify review and backup'
+$verifyReview.SetBounds(286,500,258,36)
+$form.Controls.Add($verifyReview)
+$verifyReview.Add_Click({
+ $verifyReview.Enabled=$false;$review.Enabled=$false;$backupTest.Enabled=$false;$refresh.Enabled=$false;$activation.Enabled=$false
+ try {
+  $context=Get-ArsRecoveryContext
+  $saved=$context.saved
+  if ([Windows.Forms.MessageBox]::Show('Verify the retained incident review, run its isolated restore test if needed, and retain reconciliation evidence? No live restore or restart is authorized.','ARS incident review','YesNo','Question') -ne 'Yes') {return}
+  $status.Text='Verifying review, backup and reconciliation. Keep this window open.';$status.Refresh()
+  $node=(Resolve-ArsPlainNodeExecutable)
+  $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-review-workflow.mjs') $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 'VERIFY INCIDENT REVIEW' 2>$null)
+  if ($LASTEXITCODE -ne 0) {throw 'Review verification failed.'}
+  $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+  if ($result.state -cne 'review-evidence-ready' -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Unexpected review result.'}
+  $lines=@('Isolated restore receipt verified.','Recovery review request retained.','Reconciliation snapshot retained.','')
+  foreach ($key in @('business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory')) {$lines+=($key+': '+$result.sections.$key)}
+  $lines+='';$lines+='Independent authorization and safe restart remain required.'
+  $status.Text=$lines -join [Environment]::NewLine
+ } catch {$status.Text='Review verification blocked or failed. Existing evidence is retained. Contact RS Nextward support.'}
+ finally {$verifyReview.Enabled=$true;$review.Enabled=$true;$backupTest.Enabled=$true;$refresh.Enabled=$true;$activation.Enabled=$true}
+})
+function Read-ArsReviewCredentials([switch]$SupportRequest) {
+ $dialog=New-Object Windows.Forms.Form
+ $dialog.Text='Independent administrator review';$dialog.ClientSize=New-Object Drawing.Size(490,340);$dialog.StartPosition='CenterParent';$dialog.FormBorderStyle='FixedDialog';$dialog.MaximizeBox=$false;$dialog.MinimizeBox=$false
+ $inputs=@()
+ $labels=if ($SupportRequest) {@('Operator email','Operator password')} else {@('Operator email','Operator password','Independent reviewer email','Reviewer password','Original records review reference')}
+ try {
+  for ($i=0;$i -lt $labels.Count;$i++) {
+   $label=New-Object Windows.Forms.Label;$label.Text=$labels[$i];$label.SetBounds(20,(12+55*$i),450,18);$dialog.Controls.Add($label)
+   $input=New-Object Windows.Forms.TextBox;$input.SetBounds(20,(32+55*$i),450,24);$input.MaxLength=254
+   if ($i -in @(1,3)) {$input.UseSystemPasswordChar=$true;$input.MaxLength=72}
+   elseif ($i -eq 4) {$input.MaxLength=240}
+   else {$input.MaxLength=160}
+   $dialog.Controls.Add($input);$inputs+= $input
+  }
+  $ok=New-Object Windows.Forms.Button;$ok.Text='Verify review';$ok.DialogResult=[Windows.Forms.DialogResult]::OK;$ok.SetBounds(230,295,115,30);$dialog.Controls.Add($ok);$dialog.AcceptButton=$ok
+  $cancel=New-Object Windows.Forms.Button;$cancel.Text='Cancel';$cancel.DialogResult=[Windows.Forms.DialogResult]::Cancel;$cancel.SetBounds(355,295,115,30);$dialog.Controls.Add($cancel);$dialog.CancelButton=$cancel
+  if ($dialog.ShowDialog($form) -ne [Windows.Forms.DialogResult]::OK) {return}
+  if ($SupportRequest) {return @{operator=@{email=$inputs[0].Text.Trim();password=$inputs[1].Text}}}
+  return @{operator=@{email=$inputs[0].Text.Trim();password=$inputs[1].Text};reviewer=@{email=$inputs[2].Text.Trim();password=$inputs[3].Text};reference=$inputs[4].Text.Trim()}
+ } finally {foreach ($input in $inputs) {$input.Clear()};$dialog.Dispose()}
+}
+$approval=New-Object Windows.Forms.Button
+$approval.Text='Administrator / support review'
+$approval.SetBounds(26,550,310,36)
+$form.Controls.Add($approval)
+$approval.Add_Click({
+ $approval.Enabled=$false;$verifyReview.Enabled=$false;$review.Enabled=$false;$backupTest.Enabled=$false;$refresh.Enabled=$false;$activation.Enabled=$false
+ $credentials=$null;$payload=$null
+ try {
+  $context=Get-ArsRecoveryContext;$saved=$context.saved
+  $node=(Resolve-ArsPlainNodeExecutable)
+  $entry=Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs'
+  $raw=@(& $node $entry $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 'INSPECT REVIEW APPROVAL' 2>$null)
+  if ($LASTEXITCODE -ne 0) {throw 'Review unavailable.'}
+  $state=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+  if ($state.state -cne 'approval-review-ready' -or $state.startupAllowed -ne $false -or $state.recoveryAllowed -ne $false) {throw 'Review not ready.'}
+  $choice=[Windows.Forms.MessageBox]::Show('Do you have two independent administrator accounts? Yes: independent administrator review. No: RS Nextward support. Cancel: return. Review alone does not authorize billing.','Recovery review method','YesNoCancel','Question')
+  if ($choice -eq 'Cancel') {return}
+  if ($choice -eq 'No') {
+   $credentials=Read-ArsReviewCredentials -SupportRequest
+   if ($null -eq $credentials) {return}
+   $credentials.evidenceDigest=$state.evidenceDigest
+   $import=[Windows.Forms.MessageBox]::Show('Do you already have a signed RS Nextward recovery approval file? Choose Yes to import it, No to create a new request, or Cancel.','Support recovery','YesNoCancel','Question')
+   if ($import -eq 'Cancel') {return}
+   $action='EXPORT SUPPORT RECOVERY REQUEST'
+   if ($import -eq 'Yes') {
+    $picker=New-Object Windows.Forms.OpenFileDialog
+    try {
+     $picker.Title='Select signed recovery approval';$picker.Filter='JSON approval (*.json)|*.json';$picker.CheckFileExists=$true
+     if ($picker.ShowDialog($form) -ne [Windows.Forms.DialogResult]::OK) {return}
+     $credentials.approvalPath=$picker.FileName
+    } finally {$picker.Dispose()}
+    $action='IMPORT SUPPORT RECOVERY APPROVAL'
+    if ($state.supportActivationAvailable -eq $true -and [Windows.Forms.MessageBox]::Show('Perform protected recovery and restart after verifying the signed approval and all database checks? No live database restore will be performed. Choose No to verify only.','Final recovery confirmation','YesNo','Warning') -eq 'Yes') {$action='CLOSE SIGNED SUPPORT INCIDENT'}
+   }
+   $payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($credentials|ConvertTo-Json -Depth 4 -Compress)))
+   $status.Text='Verifying support recovery evidence. Keep this window open.';$status.Refresh()
+   $raw=@($payload | & $node $entry $context.root $saved.database $saved.systemIdentifier $saved.databaseOid $action 2>$null)
+   if ($LASTEXITCODE -ne 0) {throw 'Support request unavailable.'}
+   $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+   if ($action -ceq 'CLOSE SIGNED SUPPORT INCIDENT') {
+    if ($result.state -cne 'incident-restarted' -or $result.operationalReady -ne $true -or $result.restartResultRetained -ne $true -or $result.liveRestorePerformed -ne $false) {throw 'Recovery readiness not verified.'}
+    $status.Text='Recovery completed. The verified POS is ready for normal billing.'
+    return
+   }
+   if ($action -ceq 'IMPORT SUPPORT RECOVERY APPROVAL') {
+    if ($result.state -cne 'protected-support-review-observed' -or $result.supportApprovalRetained -ne $true -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Support approval not verified.'}
+    $status.Text="Signed support review verified. Public tables matched: $($result.tableCount). Restart remains blocked."
+    return
+   }
+   if ($result.state -cne 'support-request-retained' -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Unexpected support request.'}
+   $status.Text="Support request saved. Send only this JSON file to RS Nextward support: "+[Environment]::NewLine+$result.requestFile+[Environment]::NewLine+'No password or business records are included. Restart remains blocked.'
+   return
+  }
+  $summary=@();foreach ($key in @('business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory')) {$summary+=($key+': '+$state.sections.$key)}
+  $message=($summary -join [Environment]::NewLine)+[Environment]::NewLine+[Environment]::NewLine+'Only continue if an independent reviewer has checked the original records. This records an approval observation, not permission to restart.'
+  if ([Windows.Forms.MessageBox]::Show($message,'Independent incident review','YesNo','Question') -ne 'Yes') {return}
+  $credentials=Read-ArsReviewCredentials
+  if ($null -eq $credentials) {return}
+  $credentials.evidenceDigest=$state.evidenceDigest
+  $payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($credentials|ConvertTo-Json -Depth 4 -Compress)))
+  $action='VERIFY ADMIN REVIEW'
+  if ($state.dualAdminActivationAvailable -eq $true -and [Windows.Forms.MessageBox]::Show('Perform protected recovery and restart after verifying both administrators and all database checks? No live database restore will be performed. Choose No to verify only.','Final recovery confirmation','YesNo','Warning') -eq 'Yes') {$action='CLOSE VERIFIED WRITER INCIDENT'}
+  $status.Text='Verifying distinct administrator accounts and protected review...';$status.Refresh()
+  $raw=@($payload | & $node $entry $context.root $saved.database $saved.systemIdentifier $saved.databaseOid $action 2>$null)
+  if ($LASTEXITCODE -ne 0) {throw 'Review verification failed.'}
+  $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+  if ($action -ceq 'CLOSE VERIFIED WRITER INCIDENT') {
+   if ($result.state -cne 'incident-restarted' -or $result.operationalReady -ne $true -or $result.restartResultRetained -ne $true -or $result.liveRestorePerformed -ne $false) {throw 'Recovery readiness not verified.'}
+   $status.Text='Recovery completed. The verified POS is ready for normal billing.'
+   return
+  }
+  if ($result.state -cne 'protected-review-observed' -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Protected review unavailable.'}
+  $status.Text="Distinct administrator credentials verified. Public database tables matched: $($result.tableCount). Protected observation retained. Live recovery and startup remain blocked."
+ } catch {$status.Text='Administrator review blocked or unavailable. Existing evidence retained. Contact RS Nextward support.'}
+ finally {$credentials=$null;$payload=$null;$approval.Enabled=$true;$verifyReview.Enabled=$true;$review.Enabled=$true;$backupTest.Enabled=$true;$refresh.Enabled=$true;$activation.Enabled=$true}
+})
+$drain=New-Object Windows.Forms.Button
+$drain.Text='Stop POS for review'
+$drain.SetBounds(344,550,200,36)
+$form.Controls.Add($drain)
+$drain.Add_Click({
+ $drain.Enabled=$false
+ try {
+  $null=Get-ArsRecoveryContext
+  $status.Text='Requesting protected session shutdown. Keep this window open.';$status.Refresh()
+  $result=& (Join-Path $PSScriptRoot 'stop-local.ps1') -IncidentReview
+  if ($null -eq $result) {$status.Text='Session shutdown cancelled.';return}
+  if ($result.state -cne 'incident-session-drained' -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Session drain unavailable.'}
+  $status.Text='Protected POS session closed. PostgreSQL remains running. Checking recovery diagnostics...'
+  $status.Refresh()
+  $refresh.PerformClick()
+  # The extra review is read-only and never replaces signed recovery approval.
+  try {
+   $node=Resolve-ArsPlainNodeExecutable
+   $raw=@(& $node (Join-Path $PSScriptRoot 'windows-idle-incident-review-entry.mjs') 2>$null)
+   if ($LASTEXITCODE -eq 0) {
+    $idle=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+    if ($idle.schema -eq 1 -and $idle.state -ceq 'protected-idle-observation' -and $idle.exclusiveReviewCompleted -eq $true -and $idle.accountingVerified -eq $false -and $idle.startupAllowed -eq $false -and $idle.recoveryAllowed -eq $false -and $idle.operationalReady -eq $false) {
+     $status.Text+=[Environment]::NewLine+'Protected idle-session review passed. Accounting verification and recovery authorization remain required.'
+     if ($idle.baselineRetained -eq $true -and $idle.baselineDigest -cmatch '^[a-f0-9]{64}$' -and $idle.tableCount -gt 0) {$status.Text+=[Environment]::NewLine+'Database and uploaded-file fingerprints retained for independent comparison. Existing business records were not changed.'}
+     if ($idle.hydrationRehearsalMatched -eq $true -and $idle.hydrationQueryCount -eq 18 -and $idle.hydrationReceiptDigest -cmatch '^[a-f0-9]{64}$') {$status.Text+=[Environment]::NewLine+'Business data reload rehearsal matched. No POS was started; billing remains protected.'}
+    }
+   }
+  } catch {}
+ } catch {$status.Text='Protected session shutdown not verified. Do not force-stop PostgreSQL. Contact RS Nextward support.'}
+ finally {$drain.Enabled=$true}
+})
+$freshBackup=New-Object Windows.Forms.Button
+$freshBackup.Text='Create verified backup'
+$freshBackup.SetBounds(485,450,189,36)
+$form.Controls.Add($freshBackup)
+$freshBackup.Add_Click({
+ $form.Enabled=$false
+ try {
+  $context=Get-ArsRecoveryContext;$saved=$context.saved
+  if ([Windows.Forms.MessageBox]::Show('Create a fresh protected backup and compare every public database table after an isolated restore? The POS must be stopped for incident review. Existing backups are retained. No live restore or startup will be performed.','ARS incident review','YesNo','Question') -ne 'Yes') {return}
+  $status.Text='Creating a protected backup and verifying every database table. Keep this window open.';$status.Refresh()
+  $node=(Resolve-ArsPlainNodeExecutable)
+  $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-final-backup.mjs') $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 'CREATE VERIFIED INCIDENT BACKUP' 2>$null)
+  if ($LASTEXITCODE -ne 0) {throw 'Backup preparation failed.'}
+  $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+  if ($result.state -cne 'fresh-incident-backup-verified' -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Unexpected backup verification result.'}
+  $status.Text="Fresh backup verified: $($result.archive)"+[Environment]::NewLine+"Public tables matched: $($result.tableCount)"+[Environment]::NewLine+'Choose this backup when preparing the incident review. Normal startup remains blocked.'
+ } catch {$status.Text='Fresh backup verification unavailable or failed. Existing backups and incident evidence retained. Contact RS Nextward support.'}
+ finally {$form.Enabled=$true}
+})
+$continuationImport=New-Object Windows.Forms.Button
+$continuationImport.Text='Import approval'
+$continuationImport.SetBounds(554,500,120,36)
+$form.Controls.Add($continuationImport)
+$continuationImport.Add_Click({
+ $form.Enabled=$false
+ try {
+  $context=Get-ArsRecoveryContext
+  $root=$context.root;$saved=$context.saved
+  $node=(Resolve-ArsPlainNodeExecutable)
+  $closureRaw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-closure-status.mjs') $root 2>$null)
+  if ($LASTEXITCODE -ne 0) {throw 'Recovery state unavailable.'}
+  $closure=($closureRaw -join [Environment]::NewLine)|ConvertFrom-Json
+  if ($closure.state -cne 'cold-start-initialization-interrupted' -or $closure.startupAllowed -ne $false -or $closure.recoveryAllowed -ne $false) {
+   $status.Text='An interrupted initialization review is not available for the current recovery state.'
+   return
+  }
+  $picker=New-Object Windows.Forms.OpenFileDialog
+  try {
+   $picker.Filter='Signed recovery review (*.json)|*.json'
+   $picker.CheckFileExists=$true;$picker.Multiselect=$false
+   if ($picker.ShowDialog($form) -ne [Windows.Forms.DialogResult]::OK) {return}
+   $chosen=[IO.Path]::GetFullPath($picker.FileName)
+  } finally {$picker.Dispose()}
+  if ([Windows.Forms.MessageBox]::Show('Verify the signed RS Nextward review against fresh protected database and backup observations? This saves review evidence, or performs a separately signed read-only hydration query rehearsal. It does not authorize billing, restart or restore.','Import interrupted recovery review','YesNo','Question') -ne 'Yes') {return}
+  $payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(([ordered]@{approvalPath=$chosen}|ConvertTo-Json -Compress)))
+  $status.Text='Verifying signed review and fresh protected comparison. Keep this window open.';$status.Refresh()
+  $raw=@($payload | & $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'VERIFY INTERRUPTED CONTINUATION REVIEW' 2>$null)
+  if ($LASTEXITCODE -ne 0) {throw 'Signed review unavailable.'}
+  $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+  if ($null -ne $result.restartPreparation) {
+   $p=$result.restartPreparation
+   if ($result.incidentDigest -cne $closure.incidentDigest -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false -or $p.state -cne 'read-only-restart-handoff-prepared' -or $p.receiptRetained -ne $true -or $p.receiptDigest -cnotmatch '^[a-f0-9]{64}$' -or $p.schemaReplayAllowed -ne $false -or $p.processLaunched -ne $false -or $p.businessTrafficAllowed -ne $false -or $p.startupAllowed -ne $false -or $p.recoveryAllowed -ne $false) {throw 'Unexpected restart preparation result.'}
+   $status.Text='Signed restart preparation retained. The original attempt and all committed stages are preserved. No POS process was launched. Billing remains locked pending verified operational handoff.'
+   return
+  }
+  if ($null -ne $result.hydrationRehearsal) {
+   $h=$result.hydrationRehearsal
+   if ($result.incidentDigest -cne $closure.incidentDigest -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false -or $result.automaticReplayAllowed -ne $false -or $h.state -cne 'hydration-state-reconstruction-verified' -or $h.stateReconstructed -ne $true -or $h.queryCount -ne 18 -or $h.receiptRetained -ne $true -or $h.receiptDigest -cnotmatch '^[a-f0-9]{64}$' -or $h.applicationHydrated -ne $false -or $h.startupAllowed -ne $false -or $h.recoveryAllowed -ne $false -or $h.automaticReplayAllowed -ne $false) {throw 'Unexpected hydration rehearsal result.'}
+   $status.Text='All 18 business-data loading queries and state reconstruction verified. Rehearsal receipt retained. No application was started or business data rewritten. Billing remains locked.'
+   return
+  }
+  $verified=$result.continuationReview
+  if ($result.incidentDigest -cne $closure.incidentDigest -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false -or $result.automaticReplayAllowed -ne $false -or $result.liveRestorePerformed -ne $false -or $null -eq $verified -or $verified.state -cne 'interrupted-review-signature-matched' -or $verified.receiptRetained -ne $true -or $verified.receiptDigest -cnotmatch '^[a-f0-9]{64}$' -or $verified.startupAllowed -ne $false -or $verified.recoveryAllowed -ne $false -or $verified.automaticReplayAllowed -ne $false -or $verified.fullSchemaVerified -ne $false) {throw 'Unexpected signed review result.'}
+  $status.Text='Signed review verified and retained. Selected integrity checks match. Full schema and recovery continuation verification remain required. Billing is still locked.'+[Environment]::NewLine+'Review reference: '+$verified.requestId
+ } catch {$status.Text='Signed review could not be verified or retained. The support signing key may not be provisioned, the review may have expired, or recovery evidence may have changed. Billing remains locked. Contact RS Nextward support.'}
+ finally {$form.Enabled=$true}
+})
+$refresh.Add_Click({
+ $refresh.Enabled=$false
+ $status.Text='Inspecting local database binding and incident evidence...'
+ $status.Refresh()
+ try {
+  $context=Get-ArsRecoveryContext
+  $root=$context.root
+  $saved=$context.saved
+  $node=(Resolve-ArsPlainNodeExecutable)
+  $closureRaw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-closure-status.mjs') $root 2>$null)
+  if ($LASTEXITCODE -ne 0) {throw 'Recovery closure status unavailable.'}
+  $closure=($closureRaw -join [Environment]::NewLine)|ConvertFrom-Json
+  if ($closure.startupAllowed -ne $false -or $closure.recoveryAllowed -ne $false) {throw 'Unexpected closure status.'}
+  if ($closure.state -cne 'no-closure-hold') {
+   if ($closure.state -in @('cold-start-awaiting-acknowledgement','cold-start-acknowledgement-retained')) {
+    $status.Text='Recovery initialization is recorded. Billing remains blocked until the exact running POS is verified. Do not launch a second instance.'
+    if ($closure.resumeAvailable -eq $true -and [Windows.Forms.MessageBox]::Show('Verify the existing running POS and finish the recovery acknowledgement? No new process will be launched.','Complete recovery','YesNo','Question') -eq 'Yes') {
+     $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'COMPLETE VERIFIED RESTART ACKNOWLEDGEMENT' 2>$null)
+     if ($LASTEXITCODE -ne 0) {throw 'Recovery acknowledgement unavailable.'}
+     $completed=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+     if ($completed.state -cne 'incident-restarted' -or $completed.operationalReady -ne $true) {throw 'Readiness not verified.'}
+     $status.Text='Recovery completed. The verified POS is ready for normal billing.'
+    }
+   } elseif ($closure.state -ceq 'interrupted-readiness-launch-prepared') {
+    $status.Text='A signed readiness-only launch is prepared. Billing remains locked.'
+    if ($closure.launchAvailable -eq $true -and $closure.preparationDigest -cmatch '^[a-f0-9]{64}$' -and [Windows.Forms.MessageBox]::Show('Start the verified POS in readiness-only mode? Completed schema operations will not be repeated and billing will remain locked.','Start protected recovery','YesNo','Question') -eq 'Yes') {
+     $payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(([ordered]@{preparationDigest=$closure.preparationDigest}|ConvertTo-Json -Compress)))
+     $status.Text='Verifying retained approval and starting protected readiness-only POS. Do not start another instance.';$status.Refresh()
+     $raw=@($payload | & $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'LAUNCH VERIFIED READINESS ONLY' 2>$null)
+     if ($LASTEXITCODE -ne 0) {throw 'Protected launch unavailable or interrupted. Do not retry before support verifies the current process.'}
+     $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+     if ($result.state -cne 'interrupted-readiness-observed' -or $result.incidentDigest -cne $closure.incidentDigest -or $result.preparationDigest -cne $closure.preparationDigest -or $result.receiptRetained -ne $true -or $result.businessBaselineMatched -ne $true -or $result.expandedCatalogMatched -ne $true -or $result.independentCatalogMatched -ne $true -or $result.uploadsMatched -ne $true -or $result.businessTrafficAllowed -ne $false -or $result.operationalReady -ne $false) {throw 'Unexpected protected launch result.'}
+     $status.Text='Protected POS started and reviewed database evidence independently verified. Billing remains locked pending operational authorization.'
+    }
+   } elseif ($closure.state -ceq 'interrupted-readiness-observation-required') {
+    $status.Text='A readiness-only process has been recorded. Billing remains locked. Do not start another instance.'
+    if ($closure.observationAvailable -eq $true -and [Windows.Forms.MessageBox]::Show('Independently verify the existing readiness-only process and its original database receipts? No restart or billing activation will occur.','Verify recovery process','YesNo','Question') -eq 'Yes') {
+     $observedRaw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'OBSERVE INTERRUPTED READINESS ONLY' 2>$null)
+     if ($LASTEXITCODE -ne 0) {throw 'Readiness-only observation unavailable.'}
+     $observed=($observedRaw -join [Environment]::NewLine)|ConvertFrom-Json
+     if ($observed.state -cne 'interrupted-readiness-observed' -or $observed.incidentDigest -cne $closure.incidentDigest -or $observed.pid -ne $closure.processId -or $observed.receiptRetained -ne $true -or $observed.receiptDigest -cnotmatch '^[a-f0-9]{64}$' -or $observed.businessBaselineMatched -ne $true -or $observed.expandedCatalogMatched -ne $true -or $observed.independentCatalogMatched -ne $true -or $observed.uploadsMatched -ne $true -or $observed.operationalReady -ne $false -or $observed.businessTrafficAllowed -ne $false -or $observed.startupAllowed -ne $false -or $observed.recoveryAllowed -ne $false) {throw 'Unexpected readiness-only observation.'}
+     $status.Text='Readiness-only process and database receipts independently verified. Evidence retained. Billing remains locked pending operational authorization.'
+     if ($closure.operationalReleaseAvailable -eq $true) {
+      $choice=[Windows.Forms.MessageBox]::Show('Do you already have a signed operational release approval from RS Nextward? Choose Yes to import it, No to export a new request, or Cancel to leave billing locked.','Operational recovery authorization','YesNoCancel','Question')
+      if ($choice -eq 'No') {
+       $requestRaw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'EXPORT OPERATIONAL RELEASE REQUEST' 2>$null)
+       if ($LASTEXITCODE -ne 0) {throw 'Operational release request unavailable.'}
+       $request=($requestRaw -join [Environment]::NewLine)|ConvertFrom-Json
+       if ($request.state -cne 'operational-request-retained' -or $request.incidentDigest -cne $closure.incidentDigest -or $request.requestId -cnotmatch '^[a-f0-9-]{36}$' -or $request.requestDigest -cnotmatch '^[a-f0-9]{64}$' -or $request.businessTrafficAllowed -ne $false -or $request.startupAllowed -ne $false -or $request.recoveryAllowed -ne $false) {throw 'Unexpected operational request.'}
+       $sourcePath=Join-Path (Join-Path (Join-Path $root 'writer-loss-closed') $closure.incidentDigest) 'interrupted-operational-request.json'
+       if ($sourcePath -ine $request.file) {throw 'Unexpected retained operational request path.'}
+       $picker=New-Object Windows.Forms.SaveFileDialog
+       try {
+        $picker.Filter='Operational release request (*.json)|*.json'
+        $picker.FileName='ARS-operational-'+$request.requestId+'.json'
+        $picker.OverwritePrompt=$true
+        if ($picker.ShowDialog($form) -eq [Windows.Forms.DialogResult]::OK) {
+         [IO.File]::Copy($sourcePath,$picker.FileName,$false)
+         $status.Text='Operational release request exported. Send it to RS Nextward support. Billing remains locked.'
+        }
+       } finally {$picker.Dispose()}
+      } elseif ($choice -eq 'Yes') {
+       $picker=New-Object Windows.Forms.OpenFileDialog
+       try {
+        $picker.Filter='Signed operational release (*.json)|*.json'
+        $picker.CheckFileExists=$true;$picker.Multiselect=$false
+        if ($picker.ShowDialog($form) -ne [Windows.Forms.DialogResult]::OK) {return}
+        $approvalPath=[IO.Path]::GetFullPath($picker.FileName)
+       } finally {$picker.Dispose()}
+       if ([Windows.Forms.MessageBox]::Show('Verify the signed approval and fresh database evidence before releasing billing for this exact recovered POS session? No database restore or initialization replay will occur.','Activate verified POS','YesNo','Question') -ne 'Yes') {return}
+       $payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(([ordered]@{approvalPath=$approvalPath}|ConvertTo-Json -Compress)))
+       $status.Text='Verifying final operational release. Do not open another POS window or retry while verification is in progress.';$status.Refresh()
+       $activatedRaw=@($payload | & $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'ACTIVATE VERIFIED OPERATIONAL RECOVERY' 2>$null)
+       if ($LASTEXITCODE -ne 0) {throw 'Operational activation could not be confirmed. Do not retry automatically; contact RS Nextward support.'}
+       $activated=($activatedRaw -join [Environment]::NewLine)|ConvertFrom-Json
+       if ($activated.state -cne 'interrupted-operational-release-verified' -or $activated.incidentDigest -cne $closure.incidentDigest -or $activated.processId -ne $closure.processId -or $activated.receiptDigest -cnotmatch '^[a-f0-9]{64}$' -or $activated.operationalReady -ne $true -or $activated.businessTrafficAllowed -ne $true -or $activated.schemaReplayAllowed -ne $false -or $activated.liveRestorePerformed -ne $false) {throw 'Unexpected operational activation result. Contact support before retrying.'}
+       $status.Text='Verified operational recovery complete. Close this Recovery Center and open the ARS POS shortcut. The existing POS is ready for billing.'
+      }
+     }
+    }
+   } elseif ($closure.state -ceq 'interrupted-readiness-attempt-incomplete') {
+    $status.Text='The readiness-only attempt did not retain completed initialization evidence. Do not launch another process. Contact RS Nextward support.'
+   } elseif ($closure.state -ceq 'cold-start-initialization-interrupted') {
+    $status.Text='Database initialization was interrupted. Billing remains locked. Do not restart or restore the database.'
+    if ($closure.progressKnown -eq $true -and $closure.totalStages -eq 21 -and $closure.recordedStages -ge 0 -and $closure.recordedStages -le 21) {
+     $status.Text+=[Environment]::NewLine+"Recorded initialization checkpoints: $($closure.recordedStages) of 21."
+    } else {$status.Text+=[Environment]::NewLine+'Initialization checkpoint history is unavailable.'}
+    $status.Text+=[Environment]::NewLine+'The last unrecorded operation may have committed. Keep all evidence and contact RS Nextward support for verification.'
+    if ($closure.stageIntentKnown -eq $true) {
+     if ($null -eq $closure.pendingStage) {$status.Text+=[Environment]::NewLine+'No incomplete stage start record was found. This is not restart authorization.'}
+     elseif ($closure.pendingStage -ge 1 -and $closure.pendingStage -le 21) {$status.Text+=[Environment]::NewLine+"Stage $($closure.pendingStage) may have started without a completion record."}
+     else {throw 'Invalid stage intent state.'}
+    }
+    if ($closure.incidentDigest -cmatch '^[a-f0-9]{64}$') {$status.Text+=[Environment]::NewLine+'Support reference: '+$closure.incidentDigest}
+    if ([Windows.Forms.MessageBox]::Show('Compare current database contents with an isolated restore of the retained backup? If selected checks match, a local support review request will be saved. No live restore or restart will occur.','Compare interrupted preparation','YesNo','Question') -eq 'Yes') {
+     $status.Text+=[Environment]::NewLine+'Verifying the isolated backup and protected live data...';$status.Refresh()
+     $comparisonRaw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'COMPARE INTERRUPTED INITIALIZATION' 2>$null)
+     if ($LASTEXITCODE -ne 0) {$status.Text+=[Environment]::NewLine+'Comparison unavailable. The previous POS must be fully stopped and its retained evidence verified. Contact support.'}
+     else {
+      $comparison=($comparisonRaw -join [Environment]::NewLine)|ConvertFrom-Json
+      if ($comparison.incidentDigest -cne $closure.incidentDigest -or $comparison.startupAllowed -ne $false -or $comparison.recoveryAllowed -ne $false -or $comparison.automaticReplayAllowed -ne $false -or $comparison.liveRestorePerformed -ne $false -or $comparison.schemaAndSequencesVerified -ne $false) {throw 'Unexpected comparison result.'}
+      if ($comparison.state -ceq 'interrupted-public-table-contents-match' -and $comparison.tableContentsMatched -eq $true) {$status.Text+=[Environment]::NewLine+'Reviewed public table contents match.'}
+      elseif ($comparison.state -ceq 'interrupted-public-table-contents-differ' -and $comparison.tableContentsMatched -eq $false) {$status.Text+=[Environment]::NewLine+'Public table contents differ. Independent reconciliation is required.'}
+      else {throw 'Invalid comparison result.'}
+      if ($comparison.schemaReceipts.state -ceq 'observed' -and $comparison.schemaReceipts.committedStages -ge 0 -and $comparison.schemaReceipts.totalStages -in @(20,21) -and $comparison.schemaReceipts.committedStages -le $comparison.schemaReceipts.totalStages -and $comparison.schemaReceipts.automaticReplayAllowed -eq $false) {
+       $status.Text+=[Environment]::NewLine+"Database-side initialization commit receipts: $($comparison.schemaReceipts.committedStages) of $($comparison.schemaReceipts.totalStages)."
+       if ($comparison.schemaReceipts.pendingCommitObserved -eq $true) {$status.Text+=[Environment]::NewLine+'The unfinished filesystem checkpoint has a matching database commit receipt. Do not replay it.'}
+      } elseif ($comparison.schemaReceipts.state -ceq 'legacy-unavailable') {$status.Text+=[Environment]::NewLine+'Database-side commit receipts are unavailable for this older attempt.'}
+      else {throw 'Unexpected database receipt evidence.'}
+      if ($comparison.continuationPlan.startupAllowed -ne $false -or $comparison.continuationPlan.recoveryAllowed -ne $false -or $comparison.continuationPlan.automaticReplayAllowed -ne $false -or $comparison.continuationPlan.fullSchemaVerified -ne $false) {throw 'Unexpected continuation plan.'}
+      switch -CaseSensitive ($comparison.continuationPlan.state) {
+       'legacy-evidence-unavailable' {$status.Text+=[Environment]::NewLine+'Older journal: independent support investigation required.'}
+       'unresolved-stage-effects' {$status.Text+=[Environment]::NewLine+'Unfinished stage has no matching commit receipt. Do not repeat it. Support must reconcile possible side effects.'}
+       'all-transactions-committed-rehydrate-review' {$status.Text+=[Environment]::NewLine+'All 21 transactions have receipts. A separately verified read-only hydration and restart plan is required.'}
+       'committed-stage-checkpoint-review' {$status.Text+=[Environment]::NewLine+'A committed stage is missing its filesystem completion. Preserve it; support must verify the checkpoint.'}
+       'initialization-not-entered-review' {$status.Text+=[Environment]::NewLine+'No stage intent or receipt recorded. A new-attempt safety review is required.'}
+       'recorded-boundary-review' {$status.Text+=[Environment]::NewLine+'Recorded stage boundary found. Support must verify the remaining operations.'}
+       default {throw 'Unknown continuation observation.'}
+      }
+      switch -CaseSensitive ($comparison.independentCatalogState) {
+       'matched' {$status.Text+=[Environment]::NewLine+'Portable schema definitions and sequence values match the isolated backup.'}
+       'different' {$status.Text+=[Environment]::NewLine+'Isolated backup schema or sequence values differ. Recovery remains blocked.'}
+       default {throw 'Independent schema comparison unavailable.'}
+      }
+      switch -CaseSensitive ($comparison.selectedCatalogState) {
+       'matched' {$status.Text+=[Environment]::NewLine+'Selected schema definitions and sequence values match the pre-initialization baseline.'}
+       'different' {$status.Text+=[Environment]::NewLine+'Selected schema definitions or sequence values differ. Support review required.'}
+       'baseline-unavailable' {$status.Text+=[Environment]::NewLine+'No retained schema and sequence baseline is available for this incident.'}
+       default {throw 'Unexpected catalog comparison result.'}
+      }
+      if ($comparison.restoredBaselineMatched -ne $true -or $comparison.backupUploadArchiveChecked -ne $true -or $comparison.backupLiveUploadsMatched -isnot [bool] -or $comparison.liveRestoredTablesMatched -ne $comparison.tableContentsMatched) {throw 'Unexpected isolated comparison result.'}
+      $status.Text+=[Environment]::NewLine+'Isolated backup restore matches the retained reviewed tables.'
+      if ($comparison.backupLiveUploadsMatched -eq $true) {$status.Text+=[Environment]::NewLine+'Archived and live uploaded-file contents match.'}
+      else {$status.Text+=[Environment]::NewLine+'Archived and live uploaded-file contents differ. Support review required.'}
+      switch -CaseSensitive ($comparison.backupBaselineUploadsState) {
+       'matched' {$status.Text+=[Environment]::NewLine+'Archived uploads match the pre-initialization inventory.'}
+       'different' {$status.Text+=[Environment]::NewLine+'Archived uploads differ from the pre-initialization inventory.'}
+       'baseline-unavailable' {$status.Text+=[Environment]::NewLine+'Archived uploads have no retained pre-initialization inventory to compare.'}
+       default {throw 'Unexpected archived upload comparison result.'}
+      }
+      switch -CaseSensitive ($comparison.uploadsState) {
+       'matched' {$status.Text+=[Environment]::NewLine+'Live uploaded files match the pre-initialization inventory.'}
+       'different' {$status.Text+=[Environment]::NewLine+'Uploaded file inventory differs. Support review required.'}
+       'baseline-unavailable' {$status.Text+=[Environment]::NewLine+'No retained uploaded-file baseline is available for this incident.'}
+       default {throw 'Unexpected upload comparison result.'}
+      }
+      if ($null -ne $comparison.continuationRequest) {
+       if ($comparison.continuationRequest.requestId -cnotmatch '^[a-f0-9-]{36}$' -or $comparison.continuationRequest.requestDigest -cnotmatch '^[a-f0-9]{64}$') {throw 'Unexpected continuation request.'}
+       $status.Text+=[Environment]::NewLine+'Selected checks match. A support review request was retained.'
+       $status.Text+=[Environment]::NewLine+'Request ID: '+$comparison.continuationRequest.requestId
+       $picker=New-Object Windows.Forms.SaveFileDialog
+       try {
+        $picker.Filter='Recovery review request (*.json)|*.json'
+        $picker.FileName='ARS-continuation-'+$comparison.continuationRequest.requestId+'.json'
+        $picker.OverwritePrompt=$true
+        if ($picker.ShowDialog($form) -eq [Windows.Forms.DialogResult]::OK) {
+         $sourcePath=Join-Path (Join-Path (Join-Path $root 'writer-loss-closed') $closure.incidentDigest) ('continuation-request-'+$comparison.continuationRequest.requestId+'.json')
+         if ($sourcePath -ine $comparison.continuationRequest.file) {throw 'Unexpected retained request path.'}
+         # Create a new export only; never replace a retained or existing file.
+         [IO.File]::Copy($sourcePath,$picker.FileName,$false)
+         $status.Text+=[Environment]::NewLine+'Review request exported. Send it to RS Nextward support.'
+        }
+       } finally {$picker.Dispose()}
+      }
+      $status.Text+=[Environment]::NewLine+'Full schema verification remains outstanding. Billing remains locked; no restart or restore was performed.'
+     }
+    }
+   } elseif ($closure.state -ceq 'cold-start-not-attempted') {
+    $status.Text='Recovery startup has not started. Billing remains protected. Contact RS Nextward support to verify the next step. Do not start another POS or restore the database.'
+   } elseif ($closure.state -ceq 'cold-start-invalid') {
+    $status.Text='Recovery information could not be verified. Billing remains protected. Retain all recovery files and contact RS Nextward support. Do not reinstall or restore the database.'
+   } elseif ($closure.state -in @('restart-pending-review','restart-acknowledgement-interrupted','restart-pending-invalid')) {
+    $status.Text='A previous recovery restart was interrupted or cannot be verified. Do not launch another POS or delete recovery records. Contact RS Nextward support. Business data has not been restored.'
+   } elseif ($closure.state -ceq 'closure-archive-matched') {
+    $status.Text='Recovery archive integrity matched. Startup is still locked pending independent restart authorization. Contact RS Nextward support.'
+   } else {
+    $status.Text='Interrupted or invalid recovery closure. All retained evidence must be reviewed. Do not restart, delete files or restore the live database. Contact RS Nextward support.'
+   }
+   return
+  }
+  $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-offline-diagnostics.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 2>$null)
+  $data=($raw -join [Environment]::NewLine) | ConvertFrom-Json
+  if ($data.startupAllowed -ne $false -or $data.recoveryAllowed -ne $false) { throw 'Unexpected diagnostic output.' }
+  if ($data.state -eq 'no-incident-record') { $status.Text='No writer-loss incident was found. This does not authorize startup.'; return }
+  if ($data.state -notin @('preflight-matched-review-required','preflight-blocked')) { throw 'Diagnostics unavailable.' }
+  $labels=[ordered]@{incidentRetained='Incident evidence retained';evidenceIntegrityMatched='Evidence integrity';restoreReceiptMatched='Isolated restore receipt';databaseIdentityMatched='Database identity';noDatabaseActivityObserved='Outstanding database activity check'}
+  $lines=@()
+  # This optional observation does not authorize recovery or restart.
+  try {
+   $observationRaw=@(& $node (Join-Path $PSScriptRoot 'show-writer-loss-activity.mjs') $root 2>$null)
+   if ($LASTEXITCODE -eq 0) {
+    $observation=($observationRaw -join [Environment]::NewLine)|ConvertFrom-Json
+    if ($observation.startupAllowed -eq $false -and $observation.recoveryAllowed -eq $false -and $observation.activity -ceq 'idle-observed') {
+     $lines+='Last local activity: idle observed before writer loss. Independent recovery checks remain required.'
+    } else {$lines+='Last local activity: not proven settled. Review required.'}
+    $lines+=''
+   }
+  } catch {}
+  foreach ($key in $labels.Keys) {
+   $result=if ($data.checks.$key -eq $true) {'Matched'} else {'Review required'}
+   $lines+=($labels[$key]+': '+$result)
+  }
+  $lines+=''
+  $lines+=if ($data.reconciliation.consistentAcrossSections -eq $true) {'Business reconciliation (one read-only snapshot):'} else {'Business reconciliation (snapshot unavailable):'}
+  $sections=[ordered]@{business='Invoices and stock integrity';financial='Cash and customer balances';stockPayables='Stock and supplier estimates';partnerPayroll='Partner and payroll links';partner='Partner capital and drawings';imports='Import creditor balances';payroll='Salary, advances, EPF and ETF';inventory='Variant and Box/Piece valuation'}
+  $states=@{'selected-checks-match'='Selected checks match';'estimate-review'='Estimate review';'no-coverage'='No coverage';'review-required'='Review required';'unavailable'='Unavailable'}
+  foreach ($key in $sections.Keys) {
+   $value=[string]$data.reconciliation.sections.$key
+   $label=if ($states.ContainsKey($value)) {$states[$value]} else {'Not inspected'}
+   $lines+=($sections[$key]+': '+$label)
+  }
+  $lines+=''
+  if ($data.checks.databaseIdentityMatched -ne $true) {$lines+='Next: Contact RS Nextward support. Database identity is not verified.'}
+  elseif ($data.checks.noDatabaseActivityObserved -ne $true) {$lines+='Next: Stop POS for review, then run diagnostics again.'}
+  elseif ($data.checks.evidenceIntegrityMatched -ne $true) {$lines+='Next: Create verified backup, then Prepare incident review.'}
+  else {
+   $approvalRaw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'INSPECT REVIEW APPROVAL' 2>$null)
+   if ($LASTEXITCODE -eq 0) {
+    $approvalState=($approvalRaw -join [Environment]::NewLine)|ConvertFrom-Json
+    if ($approvalState.state -ceq 'approval-review-ready' -and $approvalState.startupAllowed -eq $false -and $approvalState.recoveryAllowed -eq $false) {$lines+='Next: Administrator / support review.'}
+    else {$lines+='Next: Verify review and backup.'}
+   } else {$lines+='Next: Verify review and backup.'}
+  }
+  $lines+='External evidence and operator approval remain required.'
+  $status.Text=$lines -join [Environment]::NewLine
+ } catch {
+  $status.Text='Recovery diagnostics unavailable. A previously registered database binding, valid runtime and retained evidence are required. Contact RS Nextward support. No changes made.'
+ } finally { $refresh.Enabled=$true }
+})
+try { [void]$form.ShowDialog() } finally { $form.Dispose() }

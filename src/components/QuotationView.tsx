@@ -1,4 +1,14 @@
+import {printQuotation} from '../utils/quotationDocument';
+import { arsDisplayName } from '../utils/arsPrintLogo';
+import { reportDay } from '../utils/reporting';
+import { ReportExportMenu } from './ReportExportMenu';
+import type { BusinessReport } from '../utils/businessReport';
+import { invoiceTotals, roundMoney } from '../utils/invoiceTotals';
+import { notify } from '../utils/notifications';
+import { sellingTierRate, type SellingPriceTier } from '../utils/unitConversion';
+import {ConfirmationDialog,useConfirmationDialog} from './ConfirmationDialog';
 import React, { useState, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import {
   FileText,
   Plus,
@@ -10,14 +20,20 @@ import {
   Check,
   Clock,
 } from 'lucide-react';
-import { Product, Customer, Quotation, QuotationItem, StoreSettings } from '../types';
+import { Product, Customer, Employee, Quotation, QuotationItem, StoreSettings } from '../types';
+
+import type { EstimateDraft } from './CalculatorsView';
 
 interface QuotationViewProps {
+  initialDraft?: EstimateDraft | null;
+  onDraftOpened?: () => void;
   products: Product[];
   customers: Customer[];
+  employees: Employee[];
   quotations: Quotation[];
   taxConfig: StoreSettings;
   cashierName: string;
+  canSelectPriceTier: boolean;
   authToken: string;
   onRefreshDb: () => void;
 }
@@ -31,42 +47,78 @@ const STATUS_COLORS: Record<string, string> = {
 };
 
 export default function QuotationView({
+  initialDraft,
+  onDraftOpened,
   products,
   customers,
+  employees,
   quotations,
   taxConfig,
   cashierName,
+  canSelectPriceTier,
   authToken,
   onRefreshDb,
 }: QuotationViewProps) {
   const currencySymbol = 'Rs.';
+  const confirmation=useConfirmationDialog();
   const activeShopProfile = (taxConfig.shopProfiles || []).find((s) => s.id === taxConfig.activeShopId) || taxConfig.shopProfiles?.[0];
-  const shopName = activeShopProfile?.name || taxConfig.storeName;
+  const shopName = arsDisplayName(activeShopProfile?.name || taxConfig.storeName);
   const shopAddress = activeShopProfile?.address || '';
   const shopPhone = activeShopProfile?.phone || '';
 
   const authFetch = (url: string, init?: RequestInit) => {
     const headers = new Headers(init?.headers || {});
     headers.set('Authorization', `Bearer ${authToken}`);
+    if(taxConfig.activeShopId)headers.set('X-Shop-Id',taxConfig.activeShopId);
     if (!headers.has('Content-Type') && init?.body) headers.set('Content-Type', 'application/json');
-    return fetch(url, { ...init, headers });
+    return fetch(url, { ...init, headers }).then(async response => {
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.error || 'Quotation action was not completed.');
+      }
+      return response;
+    });
   };
 
-  const [isComposing, setIsComposing] = useState(false);
+  const [isComposing, setIsComposing] = useState(!!initialDraft);
+  React.useEffect(() => {
+    if (initialDraft) onDraftOpened?.();
+  }, [initialDraft, onDraftOpened]);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
 
   // Form state
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
-  const [quoteItems, setQuoteItems] = useState<QuotationItem[]>([]);
+  const [quoteItems, setQuoteItems] = useState<QuotationItem[]>(initialDraft ? [initialDraft.item] : []);
   const [quoteDiscount, setQuoteDiscount] = useState(0);
-  const [quoteNotes, setQuoteNotes] = useState('');
+  const [quoteNotes, setQuoteNotes] = useState(initialDraft?.notes ?? '');
   const [validUntil, setValidUntil] = useState('');
   const [prodSearch, setProdSearch] = useState('');
+  const [unitProduct,setUnitProduct]=useState<Product|null>(null);
+  const [unitQuantities,setUnitQuantities]=useState<Record<string,string>>({});
   const [isSaving, setIsSaving] = useState(false);
   const [convertingId, setConvertingId] = useState<string | null>(null);
+  const [selectedSalesRepId, setSelectedSalesRepId] = useState('');
+  const [paymentMethod,setPaymentMethod]=useState<'Cash'|'Bank Transfer'|'Credit Account'>('Cash');
+  const [accounts,setAccounts]=useState<{id:string;name:string;kind:string;active:boolean}[]>([]);
+  const [accountId,setAccountId]=useState('');
+  const [dueDate,setDueDate]=useState('');
+  const [creditEvidence,setCreditEvidence]=useState('');
+  const [accountError,setAccountError]=useState('');
+  const [accountsLoading,setAccountsLoading]=useState(false);
+  React.useEffect(()=>{
+    setAccounts([]);setAccountId('');setSelectedSalesRepId('');setDueDate('');setCreditEvidence('');setAccountError('');
+    if(!canSelectPriceTier||!taxConfig.activeShopId){setAccountsLoading(false);return;}
+    const controller=new AbortController();
+    setAccountsLoading(true);
+    authFetch('/api/financial-accounts',{signal:controller.signal,cache:'no-store'}).then(r=>r.json()).then(rows=>{if(!Array.isArray(rows))throw Error('Invalid account list.');if(!controller.signal.aborted)setAccounts(rows);}).catch(error=>{if(!controller.signal.aborted)setAccountError(error.message);}).finally(()=>{if(!controller.signal.aborted)setAccountsLoading(false);});
+    return()=>controller.abort();
+  },[authToken,taxConfig.activeShopId,canSelectPriceTier]);
+  const receivingAccounts=accounts.filter(a=>a.active&&a.kind===(paymentMethod==='Cash'?'Office Cash':'Bank'));
+  const selectedAccount=receivingAccounts.find(a=>a.id===accountId);
+  const activeSalesReps=employees.filter(rep=>rep.shopId===taxConfig.activeShopId && rep.name.trim());
 
-  const taxRate = (activeShopProfile?.taxRate ?? taxConfig.taxRate) / 100;
+  const taxRate = activeShopProfile?.taxRate ?? taxConfig.taxRate;
 
   const filteredProducts = useMemo(() =>
     prodSearch.length > 1
@@ -79,14 +131,29 @@ export default function QuotationView({
   );
 
   const addItem = (product: Product) => {
+    if(product.sharedStockUnits){setUnitProduct(product);setUnitQuantities({});setProdSearch('');return;}
     setQuoteItems((prev) => {
-      const existing = prev.find((i) => i.productId === product.id);
-      if (existing) return prev.map((i) => i.productId === product.id ? { ...i, quantity: i.quantity + 1 } : i);
+      const existing = prev.find((i) => i.productId === product.id && !i.sellingUnitId);
+      if (existing) return prev.map((i) => i === existing ? { ...i, quantity: Math.min(1_000_000_000,i.quantity + 1) } : i);
       return [...prev, { productId: product.id, productName: product.name, quantity: 1, sellingPrice: product.sellingPrice, discount: 0 }];
     });
     setProdSearch('');
   };
 
+  const addSelectedQuoteUnits=()=>{
+    if(!unitProduct?.sharedStockUnits)return;
+    const units=unitProduct.sharedStockUnits.units;
+    const selected=units.map(unit=>({unit,quantity:Number(unitQuantities[unit.id]||0)}));
+    if(selected.some(row=>!Number.isSafeInteger(row.quantity)||row.quantity<0||row.quantity>1_000_000_000)||!selected.some(row=>row.quantity>0)){notify.warning('Enter whole quantities for at least one selling unit.');return;}
+    const next=[...quoteItems];
+    for(const {unit,quantity} of selected.filter(row=>row.quantity>0)){
+      const idx=next.findIndex(item=>item.productId===unitProduct.id&&item.sellingUnitId===unit.id&&!item.priceTier&&item.sellingPrice===unit.sellingPrice&&item.discount===0&&!item.discountAmount);
+      if(idx>=0){if(next[idx].quantity+quantity>1_000_000_000){notify.warning('Quantity exceeds allowed range.');return;}next[idx]={...next[idx],quantity:next[idx].quantity+quantity};}
+      else next.push({productId:unitProduct.id,productName:unitProduct.name,quantity,sellingPrice:unit.sellingPrice,discount:0,sellingUnitId:unit.id,sellingUnitLabel:unit.label,baseUnitsPerSaleUnit:unit.baseUnits});
+    }
+    if(next.length>100){notify.warning('A quotation supports at most 100 lines.');return;}
+    setQuoteItems(next);setUnitProduct(null);
+  };
   const updateItem = (idx: number, patch: Partial<QuotationItem>) => {
     setQuoteItems((prev) => prev.map((item, i) => i === idx ? { ...item, ...patch } : item));
   };
@@ -96,16 +163,15 @@ export default function QuotationView({
   const { subtotal, tax, total } = useMemo(() => {
     const sub = quoteItems.reduce((sum, item) => {
       const line = item.sellingPrice * item.quantity * (1 - item.discount / 100) - (item.discountAmount || 0);
-      return sum + Math.max(0, line);
+      return sum + roundMoney(Math.max(0, line));
     }, 0);
-    const disc = Math.min(sub, quoteDiscount);
-    const discountedSub = sub - disc;
-    const t = discountedSub * taxRate;
-    return { subtotal: Math.round(sub * 100) / 100, tax: Math.round(t * 100) / 100, total: Math.round((discountedSub + t) * 100) / 100 };
+    return invoiceTotals(sub, taxRate, quoteDiscount);
   }, [quoteItems, quoteDiscount, taxRate]);
 
   const handleSave = async () => {
-    if (quoteItems.length === 0) return alert('Add at least one product to the quote.');
+    if (!selectedCustomer?.id) return notify.warning('Select a registered wholesale customer shop first.');
+    if (unitProduct) return notify.warning('Add or cancel the pending selling-unit selection before saving.');
+    if (quoteItems.length === 0) return notify.warning('Add at least one product to the quote.');
     setIsSaving(true);
     try {
       await authFetch('/api/quotations', {
@@ -123,26 +189,48 @@ export default function QuotationView({
       });
       setIsComposing(false);
       setQuoteItems([]);
+      setUnitProduct(null);setUnitQuantities({});
       setSelectedCustomer(null);
       setQuoteNotes('');
       setQuoteDiscount(0);
       setValidUntil('');
       onRefreshDb();
+    } catch (error) {
+      notify.warning(error instanceof Error ? error.message : 'Quotation was not saved.');
     } finally {
       setIsSaving(false);
     }
   };
 
   const handleUpdateStatus = async (id: string, status: string) => {
-    await authFetch(`/api/quotations/${id}/status`, { method: 'PUT', body: JSON.stringify({ status }) });
-    onRefreshDb();
+    try {
+      await authFetch(`/api/quotations/${id}/status`, { method: 'PUT', body: JSON.stringify({ status }) });
+      onRefreshDb();
+    } catch(error) {
+      notify.warning(error instanceof Error ? error.message : 'Quotation status could not be updated.');
+      onRefreshDb();
+    }
   };
 
   const handleConvert = async (q: Quotation) => {
-    if (!confirm(`Convert quote ${q.quoteNumber} to a sale? This will reduce stock.`)) return;
+    if (!activeSalesReps.some(rep=>rep.id===selectedSalesRepId)) {
+      notify.warning('Select the Sales Representative responsible for this invoice.');
+      return;
+    }
+    if(convertingId)return;
+    if(!canSelectPriceTier){notify.warning('A manager must authorize quotation conversion and payment.');return;}
+    const credit=paymentMethod==='Credit Account';
+    if(credit&&(!dueDate||dueDate<reportDay(new Date())||!creditEvidence.trim())){notify.warning('Enter agreed credit due date and evidence.');return;}
+    if(!credit&&(!selectedAccount||accountsLoading||q.total<=0)){notify.warning('Select an active receiving account for a positive paid invoice.');return;}
+    const payload={paymentMethod,salesRepId:selectedSalesRepId,...(credit?{creditTerms:{dueDate,evidence:creditEvidence.trim()}}:{destinationAccountId:accountId,paymentConfirmed:true})};
+    if (!await confirmation.ask({title:credit?'Convert quotation to credit invoice':'Convert quotation to paid invoice',message:credit?'Confirm the agreed credit terms. This posts a sale, reduces stock and increases the customer outstanding balance.':'Confirm full payment has been received. This posts a sale, reduces stock and records the funds in the selected account.',confirmLabel:credit?'Confirm credit sale':'Confirm paid sale',facts:[{label:'Quotation',value:q.quoteNumber},{label:'Customer',value:q.customerName},{label:credit?'Amount due':'Amount received',value:'Rs. '+q.total.toFixed(2)},{label:'Payment method',value:paymentMethod},credit?{label:'Due date',value:dueDate}:{label:'Receiving account',value:selectedAccount!.name}]})) return;
     setConvertingId(q.id);
     try {
-      await authFetch(`/api/quotations/${q.id}/convert`, { method: 'POST', body: JSON.stringify({ paymentMethod: 'Cash' }) });
+      await authFetch(`/api/quotations/${q.id}/convert`, { method: 'POST', body: JSON.stringify(payload) });
+      notify.success('Quotation converted to invoice.');
+      onRefreshDb();
+    } catch(error) {
+      notify.warning(error instanceof Error ? error.message : 'Quotation could not be converted. Check invoice history before retrying.');
       onRefreshDb();
     } finally {
       setConvertingId(null);
@@ -150,51 +238,15 @@ export default function QuotationView({
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm('Delete this quotation?')) return;
-    await authFetch(`/api/quotations/${id}`, { method: 'DELETE' });
-    onRefreshDb();
+    if (!await confirmation.ask({title:'Delete quotation',message:'Only an unconverted draft or expired quotation may be removed. No sale is reversed.',confirmLabel:'Delete quotation',destructive:true})) return;
+    try {
+      await authFetch(`/api/quotations/${id}`, { method: 'DELETE' });
+      onRefreshDb();
+    } catch(error) { notify.warning(error instanceof Error ? error.message : 'Could not delete quotation.'); }
   };
 
-  const printQuote = (q: Quotation) => {
-    const win = window.open('', '_blank', 'width=800,height=700');
-    if (!win) return;
-    const html = `<!DOCTYPE html><html><head><title>${q.quoteNumber}</title>
-    <style>
-      body { font-family: Arial, sans-serif; padding: 30px; color: #1e293b; font-size: 13px; }
-      h1 { font-size: 22px; margin: 0; } .meta { color: #64748b; font-size: 11px; margin-top: 4px; }
-      table { width: 100%; border-collapse: collapse; margin-top: 20px; }
-      th { background: #f1f5f9; padding: 8px 12px; text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
-      td { padding: 8px 12px; border-bottom: 1px solid #f1f5f9; }
-      .totals { margin-top: 20px; text-align: right; }
-      .totals div { margin-bottom: 4px; }
-      .total-line { font-size: 16px; font-weight: bold; }
-      @media print { body { padding: 12mm; } }
-    </style></head><body>
-    <div style="display:flex;justify-content:space-between;align-items:flex-start;">
-      <div><h1>${shopName}</h1><div class="meta">${shopAddress} | ${shopPhone}</div></div>
-      <div style="text-align:right;"><div style="font-size:20px;font-weight:bold;color:#6366f1">QUOTATION</div>
-        <div class="meta">${q.quoteNumber}</div>
-        <div class="meta">Date: ${q.date.split('T')[0]}</div>
-        ${q.validUntil ? `<div class="meta">Valid Until: ${q.validUntil}</div>` : ''}
-      </div>
-    </div>
-    <div style="margin-top:16px;"><strong>To:</strong> ${q.customerName}${q.customerPhone ? ` | ${q.customerPhone}` : ''}</div>
-    <table><thead><tr><th>Product</th><th>Qty</th><th>Unit Price</th><th>Disc%</th><th style="text-align:right">Total</th></tr></thead>
-    <tbody>${q.items.map((item) => {
-      const line = item.sellingPrice * item.quantity * (1 - item.discount / 100);
-      return `<tr><td>${item.productName}</td><td>${item.quantity}</td><td>Rs.${item.sellingPrice.toFixed(2)}</td><td>${item.discount}%</td><td style="text-align:right">Rs.${line.toFixed(2)}</td></tr>`;
-    }).join('')}</tbody></table>
-    <div class="totals">
-      <div>Subtotal: Rs.${q.subtotal.toFixed(2)}</div>
-      ${q.discountAmount > 0 ? `<div>Discount: -Rs.${q.discountAmount.toFixed(2)}</div>` : ''}
-      <div>Tax: Rs.${q.tax.toFixed(2)}</div>
-      <div class="total-line">TOTAL: Rs.${q.total.toFixed(2)}</div>
-    </div>
-    ${q.notes ? `<div style="margin-top:20px;padding:12px;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;font-size:12px;"><strong>Notes:</strong> ${q.notes}</div>` : ''}
-    <div style="margin-top:30px;font-size:11px;color:#94a3b8;text-align:center;">This is a quotation only — not a tax invoice. Prices valid until ${q.validUntil || 'further notice'}.</div>
-    <script>window.onload=()=>{window.print();}</script></body></html>`;
-    win.document.write(html);
-    win.document.close();
+  const printQuote = (q:Quotation) => {
+    try{printQuotation(q,taxConfig);}catch(error){notify.warning(error instanceof Error?error.message:'Unable to print quotation.');}
   };
 
   const displayed = quotations.filter((q) => {
@@ -204,21 +256,11 @@ export default function QuotationView({
   });
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="bg-white p-6 rounded-xl border border-slate-100 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-heading font-semibold text-slate-900 flex items-center gap-2">
-            <FileText className="w-5 h-5 text-indigo-500" /> Quotations & Estimates
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5">Create and manage price quotes before finalising sales.</p>
-        </div>
-        <button
-          onClick={() => setIsComposing(true)}
-          className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold px-4 py-2 rounded-lg transition"
-        >
-          <Plus className="w-4 h-4" /> New Quote
-        </button>
+    <div className="space-y-3">
+      {confirmation.request&&<ConfirmationDialog request={confirmation.request} onDecision={confirmation.settle}/>}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-2">
+        <span className="px-2 text-xs font-semibold text-slate-600">{displayed.length} matching quotations</span>
+        <button type="button" onClick={()=>setIsComposing(true)} className="flex items-center gap-1.5 rounded-lg bg-[#182a45] px-3 py-2 text-xs font-bold text-white"><Plus className="h-4 w-4"/>New Quote</button>
       </div>
 
       {/* Filters */}
@@ -232,54 +274,70 @@ export default function QuotationView({
         ))}
       </div>
 
+      <ReportExportMenu settings={taxConfig} report={()=>({title:'Quotation register',filename:'ars-quotations',period:'Matching quotations | '+statusFilter,headers:['Quotation','Date','Valid until','Customer','Subtotal (LKR)','Tax (LKR)','Discount (LKR)','Total (LKR)','Status','Converted invoice ID'],moneyColumns:[4,5,6,7],rows:displayed.map(q=>[q.quoteNumber,reportDay(q.date),q.validUntil||'',q.customerName,q.subtotal,q.tax,q.discountAmount,q.total,q.status,q.convertedToTxId||'']),summary:[{label:'Matching quotes',value:displayed.length},{label:'Converted quotes',value:displayed.filter(q=>q.status==='Converted').length}]})}/>
       {/* Quotations list */}
-      <div className="bg-white rounded-xl border border-slate-100 shadow-xs overflow-hidden">
+      <div className="bg-white rounded-xl border border-slate-100 shadow-xs max-h-[65dvh] overflow-auto">
         {displayed.length === 0 ? (
           <div className="text-center py-16 text-slate-400 text-sm">
             <FileText className="w-10 h-10 mx-auto mb-3 opacity-30" />
             No quotations yet. Create one to get started.
           </div>
         ) : (
-          <table className="w-full text-xs text-left">
-            <thead className="bg-slate-50 text-slate-400 text-[10px] uppercase tracking-wider">
+          <table className="w-full min-w-[760px] text-xs text-left"><caption className="caption-top px-4 pb-3 text-left text-xs font-semibold text-slate-700">
+              Sales Representative for invoice conversion
+              <select aria-label="Select Sales Representative for quotation invoice" value={selectedSalesRepId}
+                onChange={event=>setSelectedSalesRepId(event.target.value)}
+                className="ml-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
+                <option value="">Select representative</option>
+                {activeSalesReps.map(rep=><option key={rep.id} value={rep.id}>{rep.name}</option>)}
+              </select>
+              {activeSalesReps.length===0&&<span className="ml-2 text-rose-700">Register Sales Representatives in Staff first.</span>}
+              {canSelectPriceTier?<div className="mt-2 flex flex-wrap items-end gap-2">
+                <label>Payment method<select disabled={!!convertingId} value={paymentMethod} onChange={e=>{setPaymentMethod(e.target.value as typeof paymentMethod);setAccountId('');}} className="ml-2 rounded border p-2"><option>Cash</option><option>Bank Transfer</option><option>Credit Account</option></select></label>
+                {paymentMethod==='Credit Account'?<><label>Due date<input type="date" min={reportDay(new Date())} value={dueDate} disabled={!!convertingId} onChange={e=>setDueDate(e.target.value)} className="ml-2 rounded border p-2"/></label><label>Agreed terms / evidence<input value={creditEvidence} maxLength={500} disabled={!!convertingId} onChange={e=>setCreditEvidence(e.target.value)} placeholder="Agreed payment terms" className="ml-2 rounded border p-2"/></label></>:<label>Receiving account<select disabled={accountsLoading||!!convertingId} value={accountId} onChange={e=>setAccountId(e.target.value)} className="ml-2 rounded border p-2"><option value="">{accountsLoading?'Loading accounts…':'Select account'}</option>{receivingAccounts.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label>}
+                {accountError&&paymentMethod!=='Credit Account'&&<p role="alert" className="text-rose-700">{accountError}</p>}
+              </div>:<p className="mt-2 text-slate-600">A manager must convert quotations into invoices.</p>}
+            </caption>
+            
+            <thead className="sticky top-0 z-10 bg-slate-50 text-slate-400 text-[10px] uppercase tracking-wider">
               <tr>
-                <th className="px-4 py-3">Quote #</th>
-                <th className="px-4 py-3">Date</th>
-                <th className="px-4 py-3">Customer</th>
-                <th className="px-4 py-3 text-right">Total</th>
-                <th className="px-4 py-3">Valid Until</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3 text-right">Actions</th>
+                <th className="px-3 py-2">Quote #</th>
+                <th className="px-3 py-2">Date</th>
+                <th className="px-3 py-2">Customer</th>
+                <th className="px-3 py-2 text-right">Total</th>
+                <th className="px-3 py-2">Valid Until</th>
+                <th className="px-3 py-2">Status</th>
+                <th className="px-3 py-2 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-50">
               {displayed.map((q) => (
                 <tr key={q.id} className="hover:bg-slate-50/50">
-                  <td className="px-4 py-3 font-mono font-semibold text-indigo-600">{q.quoteNumber}</td>
-                  <td className="px-4 py-3 text-slate-500">{q.date.split('T')[0]}</td>
-                  <td className="px-4 py-3 font-medium text-slate-800">{q.customerName}</td>
-                  <td className="px-4 py-3 text-right font-mono font-bold text-slate-900">Rs.{q.total.toFixed(2)}</td>
-                  <td className="px-4 py-3 text-slate-500">{q.validUntil || '—'}</td>
-                  <td className="px-4 py-3">
+                  <td className="px-3 py-2 font-mono font-semibold text-indigo-600">{q.quoteNumber}</td>
+                  <td className="px-3 py-2 text-slate-500">{reportDay(q.date)}</td>
+                  <td className="px-3 py-2 font-medium text-slate-800">{q.customerName}</td>
+                  <td className="px-3 py-2 text-right font-mono font-bold text-slate-900">Rs.{q.total.toFixed(2)}</td>
+                  <td className="px-3 py-2 text-slate-500">{q.validUntil || '—'}</td>
+                  <td className="px-3 py-2">
                     <select
                       value={q.status}
                       onChange={(e) => handleUpdateStatus(q.id, e.target.value)}
                       disabled={q.status === 'Converted'}
                       className={`text-[10px] font-semibold px-2 py-1 rounded-full border-0 outline-none cursor-pointer ${STATUS_COLORS[q.status] || 'bg-slate-100 text-slate-600'}`}
                     >
-                      {['Draft', 'Sent', 'Accepted', 'Expired'].map((s) => <option key={s}>{s}</option>)}
+                      {[q.status, ...(({Draft:['Sent'],Sent:['Accepted','Expired'],Accepted:['Expired'],Expired:[],Converted:[]} as Record<string,string[]>)[q.status] || [])].map((status) => <option key={status} value={status}>{status}</option>)}
                       {q.status === 'Converted' && <option>Converted</option>}
                     </select>
                   </td>
-                  <td className="px-4 py-3 text-right">
+                  <td className="px-3 py-2 text-right">
                     <div className="flex items-center justify-end gap-1">
                       <button onClick={() => printQuote(q)} title="Print" className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded transition">
                         <Printer className="w-3.5 h-3.5" />
                       </button>
-                      {q.status !== 'Converted' && (
+                      {q.status === 'Accepted' && (
                         <button
                           onClick={() => handleConvert(q)}
-                          disabled={convertingId === q.id}
+                          disabled={!!convertingId||!canSelectPriceTier||!selectedSalesRepId||(paymentMethod==='Credit Account'?(!dueDate||!creditEvidence.trim()):!selectedAccount||accountsLoading)}
                           title="Convert to Sale"
                           className="p-1.5 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded transition"
                         >
@@ -301,14 +359,14 @@ export default function QuotationView({
       </div>
 
       {/* Compose Modal */}
-      {isComposing && (
-        <div className="fixed inset-0 bg-black/40 z-50 flex items-start justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl my-8">
-            <div className="flex items-center justify-between p-6 border-b border-slate-100">
+      {isComposing && createPortal(
+        <div className="fixed inset-0 bg-black/40 z-[120] flex items-center justify-center p-3 sm:p-5">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl flex max-h-[min(92dvh,900px)] flex-col overflow-hidden">
+            <div className="flex shrink-0 items-center justify-between px-3 py-2 sm:px-5 border-b border-slate-100">
               <h3 className="font-semibold text-slate-900">New Quotation</h3>
               <button onClick={() => setIsComposing(false)} className="p-1 rounded hover:bg-slate-100"><X className="w-4 h-4" /></button>
             </div>
-            <div className="p-6 space-y-5">
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-5 space-y-3">
               {/* Customer picker */}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Customer</label>
@@ -317,7 +375,7 @@ export default function QuotationView({
                   onChange={(e) => setSelectedCustomer(customers.find((c) => c.id === e.target.value) || null)}
                   className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-indigo-200"
                 >
-                  <option value="">Walk-in Customer</option>
+                  <option value="">Select registered customer shop</option>
                   {customers.filter((c) => c.id !== 'cust-walkin').map((c) => (
                     <option key={c.id} value={c.id}>{c.name}</option>
                   ))}
@@ -352,6 +410,7 @@ export default function QuotationView({
                   </div>
                 )}
               </div>
+              {unitProduct?.sharedStockUnits&&<section className="rounded-xl border p-3 space-y-2"><div className="flex justify-between"><strong>{unitProduct.name}</strong><button type="button" onClick={()=>setUnitProduct(null)}>Cancel</button></div><p className="text-xs text-slate-500">Enter Box and Piece quantities together. Quotations do not reserve stock; availability is checked when invoicing.</p><div className="grid grid-cols-2 gap-2">{unitProduct.sharedStockUnits.units.map(unit=><label key={unit.id} className="text-xs">{unit.label} ({unit.baseUnits}) · Rs. {unit.sellingPrice.toFixed(2)}<input type="number" min="0" step="1" value={unitQuantities[unit.id]||''} onChange={e=>setUnitQuantities(old=>({...old,[unit.id]:e.target.value}))} placeholder="0" className="block w-full rounded border p-2"/></label>)}</div><button type="button" onClick={addSelectedQuoteUnits} className="w-full rounded bg-[#182a45] p-2 text-xs font-bold text-white">Add selected units</button></section>}
               {/* Items table */}
               {quoteItems.length > 0 && (
                 <div className="border border-slate-100 rounded-lg overflow-hidden">
@@ -361,12 +420,13 @@ export default function QuotationView({
                     </thead>
                     <tbody className="divide-y divide-slate-50">
                       {quoteItems.map((item, idx) => {
-                        const lineTotal = item.sellingPrice * item.quantity * (1 - item.discount / 100);
+                        const lineTotal = item.sellingPrice * item.quantity * (1 - item.discount / 100)-(item.discountAmount||0);
+                        const selectedUnit=products.find(p=>p.id===item.productId)?.sharedStockUnits?.units.find(u=>u.id===item.sellingUnitId);
                         return (
                           <tr key={idx}>
-                            <td className="px-3 py-2 font-medium text-slate-800">{item.productName}</td>
+                            <td className="px-3 py-2 font-medium text-slate-800">{item.productName}{products.find(p=>p.id===item.productId)?.sharedStockUnits && <select aria-label="Quotation U/M" value={item.sellingUnitId || ''} onChange={e=>{const unit=products.find(p=>p.id===item.productId)?.sharedStockUnits?.units.find(u=>u.id===e.target.value);if(unit)updateItem(idx,{sellingUnitId:unit.id,sellingUnitLabel:unit.label,baseUnitsPerSaleUnit:unit.baseUnits,sellingPrice:unit.sellingPrice,priceTier:undefined,discount:0,discountAmount:0});}} className="block border rounded p-1 text-xs"><option value="">Select U/M</option>{products.find(p=>p.id===item.productId)?.sharedStockUnits?.units.map(u=><option key={u.id} value={u.id}>{u.label} ({u.baseUnits})</option>)}</select>}</td>
                             <td className="px-3 py-2"><input type="number" min="1" value={item.quantity} onChange={(e) => updateItem(idx, { quantity: Math.max(1, Number(e.target.value)) })} className="w-14 border border-slate-200 rounded px-1 py-0.5 text-center outline-none" /></td>
-                            <td className="px-3 py-2 font-mono text-slate-700">Rs.{item.sellingPrice.toFixed(2)}</td>
+                            <td className="px-3 py-2 font-mono text-slate-700">Rs.{item.sellingPrice.toFixed(2)}{canSelectPriceTier&&selectedUnit&&(selectedUnit.wholesalePrice!==undefined||selectedUnit.dealerPrice!==undefined)&&<select aria-label="Quotation price tier" value={item.priceTier||'standard'} onChange={e=>{const tier=e.target.value as SellingPriceTier;try{updateItem(idx,{priceTier:tier==='standard'?undefined:tier,sellingPrice:sellingTierRate(selectedUnit,tier),discount:0,discountAmount:0});}catch(error){notify.warning(String(error));}}} className="block rounded border p-1 text-xs"><option value="standard">Standard</option>{selectedUnit.wholesalePrice!==undefined&&<option value="wholesale">Wholesale</option>}{selectedUnit.dealerPrice!==undefined&&<option value="dealer">Dealer</option>}</select>}</td>
                             <td className="px-3 py-2"><input type="number" min="0" max="100" value={item.discount} onChange={(e) => updateItem(idx, { discount: Math.min(100, Number(e.target.value)) })} className="w-14 border border-slate-200 rounded px-1 py-0.5 text-center outline-none" /></td>
                             <td className="px-3 py-2 text-right font-mono font-bold text-slate-900">Rs.{lineTotal.toFixed(2)}</td>
                             <td className="px-3 py-2"><button onClick={() => removeItem(idx)} className="text-rose-400 hover:text-rose-600"><X className="w-3 h-3" /></button></td>
@@ -383,20 +443,22 @@ export default function QuotationView({
                   </div>
                 </div>
               )}
-              {/* Notes */}
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Notes (optional)</label>
-                <textarea rows={2} value={quoteNotes} onChange={(e) => setQuoteNotes(e.target.value)} placeholder="Terms, conditions, delivery notes..." className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-indigo-200 resize-none" />
-              </div>
+              {/* Less frequently needed details stay collapsed without discarding values. */}
+              <details className="rounded-lg border border-slate-200 p-3">
+                <summary className="cursor-pointer text-xs font-semibold text-slate-700">Additional notes (optional)</summary>
+                <label className="mt-2 block text-xs font-semibold text-slate-700 mb-1">Notes (optional)</label>
+                <textarea rows={2} value={quoteNotes} onChange={(e) => setQuoteNotes(e.target.value)} placeholder="Terms, conditions, delivery notes..." className="mt-1 w-full border border-slate-200 rounded-lg px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-indigo-200 resize-none" />
+              </details>
             </div>
-            <div className="flex justify-end gap-3 px-6 py-4 border-t border-slate-100">
-              <button onClick={() => setIsComposing(false)} className="px-4 py-2 text-xs text-slate-600 hover:bg-slate-100 rounded-lg transition">Cancel</button>
+            <div className="flex shrink-0 items-center justify-between gap-3 px-3 py-2 sm:px-5 border-t border-slate-100 bg-white">
+              <span className="text-xs font-semibold text-slate-600">{quoteItems.length} product(s) · Rs.{total.toFixed(2)}</span>
+              <div className="flex items-center gap-2"><button onClick={() => setIsComposing(false)} className="px-4 py-2 text-xs text-slate-600 hover:bg-slate-100 rounded-lg transition">Cancel</button>
               <button onClick={handleSave} disabled={isSaving || quoteItems.length === 0} className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg transition disabled:opacity-50">
                 <Check className="w-3.5 h-3.5" /> {isSaving ? 'Saving...' : 'Save Quotation'}
-              </button>
+              </button></div>
             </div>
           </div>
-        </div>
+        </div>, document.body
       )}
     </div>
   );

@@ -1,0 +1,3 @@
+# Return-aware cheque registration and refund visibility
+
+Linked new cheques use the original total less recorded payments and posted return credits, with the receipt date checked against return history. Existing customer-wide and invoice-specific reservation limits remain in force. Unallocated new cheques after posted returns are blocked. Partial returns while pending cheques exist, full cancellation after a prior partial return, and representative cash reversals remain blocked. The customer cheque register retains the original Cleared status and separately displays reconciled refund amounts; inconsistent movement evidence is flagged instead of being counted as a verified refund. No schema changes. Source tests updated, integration execution pending.

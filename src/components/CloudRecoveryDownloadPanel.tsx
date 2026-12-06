@@ -1,0 +1,34 @@
+import React,{useState,useRef} from 'react';
+type Result={id:string;stem:string;archive:string;folder:string;verifiedAt:string;bytes:number;includesUploads:boolean;restored:false};
+export function CloudRecoveryDownloadPanel({authToken,disabled,connected,canRestore,onSelectCopy}:{authToken:string;disabled:boolean;connected:boolean;canRestore:boolean;onSelectCopy:(copy:{stem:string;id:string})=>void}){
+ const [copies,setCopies]=useState<{stem:string;id:string;verifiedAt:string;bytes:number}[]>([]);
+ const [sets,setSets]=useState<string[]>([]),[selected,setSelected]=useState(''),[result,setResult]=useState<Result|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const locked=useRef(false);
+ async function run(download:boolean){
+  if(locked.current||disabled||!connected||(download&&!sets.includes(selected)))return;
+  locked.current=true;setBusy(true);setError('');
+  if(download)setResult(null);
+  else{setSelected('');setSets([]);}
+  try{
+   const r=await fetch('/api/backup/'+(download?'cloud-recovery-download':'cloud-recovery-sets'),{method:download?'POST':'GET',headers:{Authorization:'Bearer '+authToken,'Content-Type':'application/json'},cache:'no-store',...(download?{body:JSON.stringify({stem:selected,confirmation:'DOWNLOAD VERIFIED COPY'})}:{})});
+   const data=await r.json();if(!r.ok)throw Error(data.error||'Cloud recovery unavailable.');
+   if(download){if(!data.success||data.restored!==false||typeof data.folder!=='string'||typeof data.id!=='string'||typeof data.stem!=='string')throw Error('Download result unavailable.');setResult(data);}
+   else{if(!Array.isArray(data.sets)||data.sets.some((s:unknown)=>typeof s!=='string'))throw Error('Invalid backup list.');setSets(data.sets);if(!data.sets.length)setError('No managed encrypted backup sets found.');}
+  }catch(e){setError(e instanceof Error?e.message:'Cloud recovery unavailable.');}
+  finally{locked.current=false;setBusy(false);}
+ }
+ async function refreshCopies(){
+  if(locked.current||disabled||!canRestore)return;
+  locked.current=true;setBusy(true);setError('');
+  try{const r=await fetch('/api/backup/downloaded-recovery-copies',{headers:{Authorization:'Bearer '+authToken},cache:'no-store'});const d=await r.json();if(!r.ok||!Array.isArray(d.copies))throw Error(d.error||'Unable to list retained copies.');setCopies(d.copies);if(!d.copies.length)setError('No retained recovery copies with verification receipts.');}catch(e){setError(e instanceof Error?e.message:'Recovery list unavailable.');}finally{locked.current=false;setBusy(false);}
+ }
+ return <section className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+  <h4 className="font-semibold text-sm">Download from Google Drive</h4><p className="text-xs">Retrieve and verify a separate local recovery copy. This does not restore the database or replace any local backup.</p>
+  <button type="button" disabled={disabled||busy||!connected} onClick={()=>void run(false)} className="rounded border bg-white px-3 py-2 text-xs font-semibold disabled:opacity-40">Find encrypted backups</button>
+  {!!sets.length&&<><label className="block text-xs">Backup set<select value={selected} disabled={busy||disabled} onChange={e=>setSelected(e.target.value)} className="block w-full rounded border p-2"><option value="">Select backup</option>{sets.map(s=><option key={s}>{s}</option>)}</select></label><button type="button" disabled={disabled||busy||!connected||!selected} onClick={()=>void run(true)} className="rounded bg-slate-900 px-3 py-2 text-xs font-semibold text-white disabled:opacity-40">Download and verify copy</button></>}
+  {canRestore&&<><button type="button" disabled={disabled||busy} onClick={()=>void refreshCopies()} className="rounded border bg-white px-3 py-2 text-xs font-semibold">Find downloaded recovery copies</button>{copies.map(c=><div key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded border p-2 text-xs"><span>{c.stem} · {new Date(c.verifiedAt).toLocaleString()}</span><button type="button" disabled={disabled||busy} onClick={()=>onSelectCopy({stem:c.stem,id:c.id})} className="rounded border bg-white p-2">Select for isolated test</button></div>)}</>}
+  {busy&&<p role="status" className="text-xs">Checking or downloading encrypted backup. Keep the application open.</p>}
+  {error&&<p role="alert" className="text-xs text-rose-700">{error}</p>}
+  {result&&<div role="status" className="rounded border bg-white p-2 text-xs"><strong>Recovery copy checksums verified</strong><p>{result.archive} · {(result.bytes/1048576).toFixed(2)} MB</p><p className="break-all">{result.folder}</p><p>{result.includesUploads?'Includes uploads':'Database only'} · No database restore performed. Keep this decrypted copy private. A separate isolated restore test is still required.</p>{canRestore&&<button type="button" disabled={disabled||busy} onClick={()=>onSelectCopy({stem:result.stem,id:result.id})} className="mt-2 rounded border px-3 py-2 font-semibold">Select for isolated test</button>}</div>}
+ </section>;
+}
