@@ -41,6 +41,9 @@ jobs:
       - name: Early Windows installed lifecycle syntax and shutdown evidence checks
         shell: powershell
         run: ./scripts/test-windows-installed-lifecycle.ps1
+      - name: Verify real native toolkit NTFS stream and ACL boundaries
+        shell: powershell
+        run: ./scripts/test-windows-toolkit-filesystem.ps1
       - name: Verify recovery bootstrap filesystem and signature safeguards
         shell: powershell
         run: |
