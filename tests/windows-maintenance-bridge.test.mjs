@@ -4,7 +4,16 @@ import {readFileSync} from 'node:fs';
 const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
 test('native desktop exposes Maintenance Center only in its main window',()=>{
  const s=read('scripts/windows-desktop-host.cs');
- assert.match(s,/if \(!popup\) \{\s+var menu = new MenuStrip/);
+ // The popup branch contains only the document WebView; the mutually exclusive
+ // main branch owns the single native menu and reserves its own layout row.
+ const layout=s.slice(s.indexOf('view.Dock = DockStyle.Fill;'),s.indexOf('if (!popup) Shown +='));
+ assert.match(layout,/if \(popup\) \{\s*Controls.Add\(view\);\s*\} else \{[\s\S]*?var menu = new MenuStrip/);
+ assert.equal((s.match(/new MenuStrip\b/g)||[]).length,1);
+ assert.equal((s.match(/new ToolStripMenuItem\("Maintenance Center"\)/g)||[]).length,1);
+ assert.match(layout,/layout.Controls.Add\(menu, 0, 0\)/);
+ assert.match(layout,/layout.Controls.Add\(view, 0, 1\)/);
+ assert.match(layout,/Controls.Add\(layout\)/);
+ assert.match(layout,/MainMenuStrip = menu/);
  assert.match(s,/new ToolStripMenuItem\("Maintenance Center"\)/);
  assert.match(s,/maintenance\.Click \+= delegate \{ OpenMaintenanceCenter\(\); \}/);
  assert.match(s,/open-windows-registered-maintenance\.ps1/);
