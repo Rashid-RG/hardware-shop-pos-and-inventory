@@ -18,3 +18,6 @@ review-windows-maintenance-toolkit-migration.ps1 is an observation-only prerequi
 5. Add real compiled native Windows tests for successful transition, tampering, rollback and power-loss boundaries, and verify installed upgrade on test laptop before production.
 
 No change to published 1.0.8, active installation, database, existing recovery bootstrap or production policy. CI remains pending until development batch is complete.
+
+## Original identity separation (first integration)
+The JS coordinator now resolves the immutable original root from validated registration under the native mutex rather than inferring the original from the module directory. Registration and installation identity digests are retained and rechecked before orchestration. Existing original-only execution is explicitly preserved: resolveWindowsCoordinatorRoots rejects every alternative toolkit directory. Current-release selection uses the original root, independent of the selected application. Fixture tests cover mismatched roots and modified registration/database evidence. This is the first identity-separation step, not a completed migration; native worker, compatibility and backup still intentionally execute the verified original toolkit. No new activation authority is introduced.

@@ -55,6 +55,29 @@ export function inspectWindowsPermanentRegistration(loc,project){
  if(r?.schema!==1||!['windows-fresh-runtime-registration','windows-migrated-runtime-registration'].includes(r.kind)||!same(r.project,project)||!same(r.runtime,runtime)||typeof r.desktopSid!=='string'||!/^S-1-\d+(?:-\d+)+$/.test(r.desktopSid)||r.originalConfigurationRetained!==true||r.activationAllowed!==false||!hex(r.databaseBindingDigest)||r.databaseBindingDigest!==binding.digest||r.installationIdentityDigest!==identity.digest||i?.schema!==1||i.kind!=='windows-installation-identity-observation'||!same(i.installation,project)||i.desktopSid!==r.desktopSid||i.runtimeExcluded!==true||i.applicationRemovalAllowed!==false||i.databaseDeletionAllowed!==false)throw Error('Permanent repair runtime registration mismatch.');
  return Object.freeze({mode:'permanent',runtime,registrationDigest:reg.digest,installationIdentityDigest:identity.digest});
 }
+// Discover the immutable installation from retained registration, not from
+// the executing module's directory. Observation only: a different toolkit
+// is NOT permitted to execute merely because the original can be resolved.
+export function resolveWindowsRegisteredOriginal(loc){
+ if(loc?.platform!=='win32'||!path.isAbsolute(loc.state||'')||!same(loc.control,path.join(loc.state,'desktop-control'))||!same(loc.runtime,path.join(loc.state,'runtime')))throw Error('Managed Windows installation required.');
+ for(const p of [loc.state,loc.control,loc.runtime])plain(p,true);
+ const registration=path.join(loc.state,'runtime-registration.json');
+ const before=snapshot(registration),project=before.record?.project;
+ if(typeof project!=='string'||!path.isAbsolute(project)||!same(path.resolve(project),project))throw Error('Registered original installation required.');
+ plain(project,true);
+ const outside=(a,b)=>{const r=path.relative(a,b);return r==='..'||r.startsWith('..'+path.sep)||path.isAbsolute(r);};
+ if(!outside(project,loc.state)||!outside(loc.state,project))throw Error('Original installation overlaps permanent state.');
+ const proof=inspectWindowsPermanentRegistration(loc,project);
+ if(proof.registrationDigest!==before.digest||snapshot(registration).digest!==before.digest)throw Error('Original registration changed.');
+ return Object.freeze({originalProject:project,...proof});
+}
+// Preserve the existing execution restriction until independently signed
+// toolkit selection, native acceptance and durable migration are implemented.
+export function resolveWindowsCoordinatorRoots(loc,toolProject){
+ const original=resolveWindowsRegisteredOriginal(loc);
+ if(!same(original.originalProject,toolProject))throw Error('Replacement maintenance toolkit is not authorized.');
+ return Object.freeze({...original,toolProject:original.originalProject});
+}
 // The native mutex owner independently validates the current Windows SID,
 // registered path and Docker identity. JS evidence alone is not native proof.
 export function assertNativeRepairRuntime(local,native){

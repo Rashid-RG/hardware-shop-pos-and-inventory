@@ -13,6 +13,7 @@ import {executeActivationCommand} from './installed-activation-command.mjs';
 import {inspectInstalledRecovery} from './installed-recovery-review.mjs';
 import {requireRecoverableBinding,assertRecoveryPair,assertSameRecoveryReview} from './installed-recovery-entry-binding.mjs';
 import {installedActivationEnabled,installedActivationBlocker} from './installed-activation-policy.mjs';
+import {resolveWindowsCoordinatorRoots} from './windows-repair-runtime-binding.mjs';
 import pg from 'pg';
 import dotenv from 'dotenv';
 export async function runNativeCoordinator({candidateVersion,recoveryId,confirmation,reviewOnly=true,mintFds,windowsImages,onProgress=()=>{}}={}){
@@ -24,6 +25,7 @@ export async function runNativeCoordinator({candidateVersion,recoveryId,confirma
  return native.withMutex(async()=>{
   const progress=stage=>onProgress(Object.freeze({schema:1,stage}));
   await progress('checking-prerequisites');
+  const roots=loc.platform==='win32'?resolveWindowsCoordinatorRoots(loc,toolProject):{originalProject:toolProject,toolProject};
   let recoveryReview,recoveryBinding,current;
   if(recovering){
    recoveryReview=await inspectInstalledRecovery(loc,native.assertMutex,{includeBinding:true});
@@ -31,7 +33,7 @@ export async function runNativeCoordinator({candidateVersion,recoveryId,confirma
    current=recoveryBinding.previous;candidateVersion=recoveryBinding.candidate.version;
   }else{
    await assertFreshCoordinatorPreflight(loc);
-   current=await resolveCurrentInstalledRelease(loc,toolProject,native.assertMutex);
+   current=await resolveCurrentInstalledRelease(loc,roots.originalProject,native.assertMutex);
   }
   if(await native.assertNativeService()!==true)throw Error('Installed service or launcher verification failed.');
   const database=await createInstalledDatabaseHost({loc,native,Client:pg.Client,parseEnv:dotenv.parse});
@@ -63,9 +65,13 @@ export async function runNativeCoordinator({candidateVersion,recoveryId,confirma
    // Image preparation and signed-source scans can take minutes. Do not
    // rely on the earlier clean-state observation to stop the POS.
    await assertFreshCoordinatorPreflight(loc);
-   const latest=await resolveCurrentInstalledRelease(loc,toolProject,native.assertMutex);
+   const latest=await resolveCurrentInstalledRelease(loc,roots.originalProject,native.assertMutex);
    if(latest.project!==current.project||latest.version!==current.version)throw Error('Current installed release changed during preparation.');
    if(await database.verifyDatabase()!==true)throw Error('Installed database identity changed during preparation.');
+  }
+  if(loc.platform==='win32'){
+   const latestRoots=resolveWindowsCoordinatorRoots(loc,toolProject);
+   if(latestRoots.registrationDigest!==roots.registrationDigest||latestRoots.installationIdentityDigest!==roots.installationIdentityDigest||latestRoots.originalProject!==roots.originalProject)throw Error('Original installation binding changed during preparation.');
   }
   // Internal integration only. Do not connect public activation until the
   // native prerequisites and actual installed acceptance have passed.
