@@ -140,9 +140,16 @@ def main():
         docker=filedialog.askdirectory(title="Choose authorized internal Docker payload parent")
         if not docker:
             return
+        webview=filedialog.askdirectory(title="Choose verified Microsoft WebView2 standalone payload parent")
+        if not webview:
+            return
         output=filedialog.askdirectory(title="Choose empty installer output directory")
-        if output:
-            run(["powershell.exe","-NoProfile","-File",str(ROOT/"scripts/package-windows-internal-offline.ps1"),"-SourceZip",source,"-DockerPayload",docker,"-OutputDirectory",output,"-ConfirmAuthorizedInternalUse"])
+        if not output:
+            return
+        if any(Path(output).iterdir()):
+            messagebox.showerror("Release Center","Use an empty output directory.")
+            return
+        run(["powershell.exe","-NoProfile","-File",str(ROOT/"scripts/package-windows-internal-offline.ps1"),"-SourceZip",source,"-DockerPayload",docker,"-WebViewPayload",webview,"-OutputDirectory",output,"-ConfirmAuthorizedInternalUse"])
     for title,action in (("1. Collect locked npm dependencies",collect),("2. Collect Docker prerequisites",collect_docker),("3. Sign reviewed dependency bundle",sign),("4. Verify signed npm and PostgreSQL payload",verify),("5. Assemble verified offline release archive",assemble),("6. Build Linux Mint native DEB",mint_native),("7. Build Windows internal native EXE",windows_native)):
         button=ttk.Button(frame,text=title,command=action)
         button.pack(fill="x",pady=4)
