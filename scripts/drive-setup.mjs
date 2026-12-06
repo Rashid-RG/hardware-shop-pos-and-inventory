@@ -1,0 +1,219 @@
+import {execFile} from 'node:child_process';
+import {lstat,mkdir,mkdtemp,link,rm,appendFile,realpath,readFile,writeFile,rename,readdir} from 'node:fs/promises';
+import {resolve,dirname,relative,isAbsolute,sep,join} from 'node:path';
+import {homedir} from 'node:os';
+import {createHash} from 'node:crypto';
+import {verifyBackup} from './verify-backup.mjs';
+import {recoveryMembers,parseEncryptedSets} from './cloud-recovery-download.mjs';
+import {resolveBackupRclone,managedCredentialDirectory,protectManagedCredentials,prepareManagedConfigEncryption,managedPasswordCommand,managedConfigPasswordArgs,encryptedConfigHeader} from './backup-rclone.mjs';
+import {withDriveBackupLock} from './drive-backup-lock.mjs';
+
+const validKey=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
+const absent=async p=>{try{await lstat(p);return false;}catch(e){if(e.code==='ENOENT')return true;throw e;}};
+function run(exe,args,input,timeout=30000){
+ return new Promise((ok,fail)=>{
+  const child=execFile(exe,args,{windowsHide:true,timeout,maxBuffer:1024*1024},(error,stdout)=>error?fail(Error('Backup configuration command failed.')):ok(stdout));
+  child.stdin.on('error',()=>{});
+  child.stdin.end(input===undefined?undefined:input+'\n');
+ });
+}
+export function parseDefaultConfigPath(output,home=homedir()){
+ const lines=output.trim().split(/\r?\n/);
+ if(lines.length!==2||!/^Configuration file (?:is stored at|doesn't exist, but rclone will use this path):$/.test(lines[0]))throw Error('Unexpected backup configuration location.');
+ const target=lines[1];
+ if(!isAbsolute(target)||/[\r\n\0]/.test(target))throw Error('Invalid backup configuration location.');
+ const rel=relative(resolve(home),resolve(target));
+ if(!rel||rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel))throw Error('Backup configuration must be inside the local user profile.');
+ return resolve(target);
+}
+async function plainParents(target){
+ let p=dirname(target);
+ while(p!==dirname(p)){
+  try{const stat=await lstat(p);if(!stat.isDirectory()||stat.isSymbolicLink())throw Error('Redirected backup configuration path.');}
+  catch(e){if(e.code!=='ENOENT')throw e;}
+  p=dirname(p);
+ }
+}
+async function freshContext(project,backupRoot){
+ if(process.platform!=='win32')throw Error('Installed Windows required.');
+ if(Object.keys(process.env).some(k=>k.toUpperCase().startsWith('RCLONE_')))throw Error('Existing rclone environment settings require support review.');
+ const exe=await resolveBackupRclone(project);
+ if(!isAbsolute(exe))throw Error('Verified bundled backup utility required.');
+ const target=parseDefaultConfigPath(await run(exe,['config','file']));
+ await plainParents(target);
+ if(!await absent(managedCredentialDirectory()))return {available:false,message:'Managed cloud credentials already exist or setup was interrupted. Existing settings are retained; contact support if the connection is unavailable.'};
+ if(!await absent(target))return {available:false,message:'Existing backup configuration detected. Its credentials are protected. Use the existing connection or contact support; this wizard never replaces it.'};
+ if(!await absent(resolve(backupRoot,'drive-status.json'))||!await absent(resolve(backupRoot,'drive-history')))return {available:false,message:'Existing cloud backup history requires recovery review before changing encryption.'};
+ return {available:true,exe,target};
+}
+export async function freshDriveSetupStatus(project,backupRoot){
+ const context=await freshContext(project,backupRoot);
+ return context.available?{available:true,message:'Ready to connect a new Google Drive backup or recover an existing backup on this computer.'}:{available:false,message:context.message};
+}
+/** Create fresh settings only. Authorize in the host browser; no tokens or
+ * encryption secrets returned in command output or placed in process arguments. */
+export async function configureFreshDrive({project,backupRoot,password,salt,stillAllowed,recoveryOnly=false}){
+ if(!validKey(password)||!validKey(salt)||password===salt||!stillAllowed())throw Error('Invalid setup request.');
+ return withDriveBackupLock(backupRoot,async canonical=>{
+ const ctx=await freshContext(project,canonical);
+ if(!ctx.available)throw Error('Existing cloud configuration requires review.');
+ const parent=managedCredentialDirectory();
+ // Create and lock down the dedicated directory BEFORE any token is written.
+ // Failure or interruption retains the directory as evidence, blocking fallback.
+ await protectManagedCredentials(project,'Create');
+ if((await realpath(parent)).toLowerCase()!==parent.toLowerCase())throw Error('Redirected configuration directory.');
+ const stage=await mkdtemp(resolve(parent,'.ars-drive-setup-'));
+ const config=resolve(stage,'rclone.conf');
+ try{
+  // rclone uses a loopback callback in the system browser. Full Drive
+  // scope is needed to detect an existing backup folder from an older client.
+  const scope=recoveryOnly?'drive.readonly':'drive';
+  await run(ctx.exe,['--config',config,'config','create','ars-drive','drive','scope',scope,'config_is_local','true','config_change_team_drive','false','--no-output'],undefined,300000);
+  const dirs=await run(ctx.exe,['--config',config,'lsf','ars-drive:','--dirs-only','--max-depth','1']);
+  const matchingFolders=dirs.split(/\r?\n/).filter(n=>n.trim().replace(/\/$/,'').toLowerCase()==='ars-backups');
+  if(recoveryOnly?matchingFolders.length!==1:matchingFolders.length!==0)throw Error('Existing backup folder requires the original account and keys.');
+  const obscured=(await run(ctx.exe,['--config',config,'obscure','-'],password)).trim();
+  const obscuredSalt=(await run(ctx.exe,['--config',config,'obscure','-'],salt)).trim();
+  if(!/^[A-Za-z0-9_-]{30,200}$/.test(obscured)||!/^[A-Za-z0-9_-]{30,200}$/.test(obscuredSalt))throw Error('Encryption preparation failed.');
+  await appendFile(config,'\n[ars-encrypted]\ntype = crypt\nremote = ars-drive:ARS-Backups\nfilename_encryption = standard\ndirectory_name_encryption = true\npassword = '+obscured+'\npassword2 = '+obscuredSalt+'\n',{encoding:'utf8'});
+  const types=await run(ctx.exe,['--config',config,'listremotes','--long']);
+  if(!/^ars-drive:\s+drive\s*$/m.test(types)||!/^ars-encrypted:\s+crypt\s*$/m.test(types))throw Error('Encryption configuration incomplete.');
+  if(!stillAllowed())throw Error('Host protection changed.');
+  await protectManagedCredentials(project,'Verify');
+  if(!await absent(ctx.target)||!await absent(resolve(canonical,'drive-status.json'))||!await absent(resolve(canonical,'drive-history'))||await resolveBackupRclone(project)!==ctx.exe)throw Error('Configuration changed.');
+  // Atomic no-replace publication on the same volume. No existing config is
+  // renamed, truncated, merged or removed even in a concurrent setup race.
+  const stat=await lstat(config);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>1024*1024)throw Error('Invalid generated configuration.');
+  const settings=await readConfiguration(ctx.exe,config,[],scope);
+  if(recoveryOnly){
+   const sets=parseEncryptedSets(await run(ctx.exe,['--config',config,'lsf','ars-encrypted:daily','--dirs-only','--max-depth','1','--crypt-remote','ars-drive:ARS-Backups']));
+   if(!sets.length)throw Error('No readable managed backup sets found with the supplied keys.');
+   // Record recovery-only intent BEFORE publishing the configuration. The
+   // readonly OAuth scope and the independent upload guard both prevent writes.
+   await writeFile(resolve(parent,'recovery-only.json'),JSON.stringify({schema:1,mode:'recovery-only'}),{flag:'wx',mode:0o600});
+  }
+  const accountId=await googleAccountId(settings);
+  await writeFile(resolve(parent,'connection-binding.json'),JSON.stringify({schema:1,accountId,settingsHash:configurationHash(settings)}),{flag:'wx',mode:0o600});
+  await prepareManagedConfigEncryption(project);
+  await encryptStagedConfig(project,ctx.exe,config,settings);
+  await link(config,resolve(parent,'rclone.conf'));
+  await protectManagedCredentials(project,'Verify');
+ }finally{await rm(stage,{recursive:true,force:true}).catch(()=>{});}
+ });
+}
+
+const idPattern=/^[A-Za-z0-9_-]{5,200}$/;
+async function readSmall(file,max=1024*1024){
+ const s=await lstat(file);
+ if(!s.isFile()||s.isSymbolicLink()||s.size<1||s.size>max)throw Error('Invalid managed connection evidence.');
+ return readFile(file,'utf8');
+}
+async function readConfiguration(exe,config,passwordArgs=[],scope='drive'){
+ // Output contains credentials; never log or return it to the HTTP client.
+ const data=JSON.parse(await run(exe,['--config',config,...passwordArgs,'config','dump']));
+ if(!data||Object.keys(data).sort().join(',')!=='ars-drive,ars-encrypted'||data['ars-drive']?.type!=='drive'||data['ars-drive']?.scope!==scope||data['ars-encrypted']?.type!=='crypt'||data['ars-encrypted']?.remote!=='ars-drive:ARS-Backups'||typeof data['ars-encrypted']?.password!=='string'||typeof data['ars-encrypted']?.password2!=='string')throw Error('Managed connection settings require review.');
+ return data;
+}
+export function configurationHash(settings){
+ const entries=Object.keys(settings).sort().map(name=>[name,Object.entries(settings[name]).filter(([k])=>!(name==='ars-drive'&&k==='token')).sort(([a],[b])=>a.localeCompare(b))]);
+ return createHash('sha256').update(JSON.stringify(entries)).digest('hex');
+}
+async function googleAccountId(settings){
+ const token=JSON.parse(settings['ars-drive'].token||'{}');
+ if(typeof token.access_token!=='string'||!token.access_token||/[\r\n]/.test(token.access_token))throw Error('Google authorization not available.');
+ const response=await fetch('https://www.googleapis.com/drive/v3/about?fields=user(permissionId,me)',{headers:{Authorization:'Bearer '+token.access_token},redirect:'error',signal:AbortSignal.timeout(15000)});
+ if(!response.ok)throw Error('Google identity verification failed.');
+ const data=await response.json();
+ if(data?.user?.me!==true||typeof data.user.permissionId!=='string'||!idPattern.test(data.user.permissionId))throw Error('Google identity unavailable.');
+ return data.user.permissionId;
+}
+export function replaceManagedDriveToken(raw,token){
+ if(typeof raw!=='string'||typeof token!=='string'||/[\r\n]/.test(token))throw Error('Invalid token refresh.');
+ const parsed=JSON.parse(token);
+ if(typeof parsed.access_token!=='string'||!parsed.access_token||typeof parsed.refresh_token!=='string'||!parsed.refresh_token)throw Error('Incomplete Google token.');
+ const sections=raw.split(/(?=^\[[^\r\n]+\]\r?$)/m);
+ const drive=sections.filter(s=>/^\[ars-drive\]\r?\n/.test(s));
+ if(drive.length!==1||drive[0].split(/^token[ \t]*=.*$/m).length!==2)throw Error('Original Google token record requires review.');
+ return sections.map(s=>s===drive[0]?s.replace(/^token[ \t]*=.*$/m,()=> 'token = '+token):s).join('');
+}
+async function reconnectContext(project){
+ if(process.platform!=='win32'||Object.keys(process.env).some(k=>k.toUpperCase().startsWith('RCLONE_')))throw Error('Managed Windows connection required.');
+ const exe=await resolveBackupRclone(project);
+ if(!isAbsolute(exe))throw Error('Verified backup utility required.');
+ const parent=managedCredentialDirectory();
+ await protectManagedCredentials(project,'Verify');
+ const config=join(parent,'rclone.conf');
+ const binding=JSON.parse(await readSmall(join(parent,'connection-binding.json'),65536));
+ const original=await readSmall(config);
+ const passwordArgs=await managedConfigPasswordArgs(project,config);
+ const settings=await readConfiguration(exe,config,passwordArgs);
+ if(binding.schema!==1||!idPattern.test(binding.accountId||'')||binding.settingsHash!==configurationHash(settings))throw Error('Original account or encryption binding requires review.');
+ return {exe,parent,config,binding,original,settings,passwordArgs};
+}
+export async function managedReconnectStatus(project){
+ try{await reconnectContext(project);return {available:true,message:'Reconnect the same Google account without changing encryption keys.'};}
+ catch{return {available:false,message:'Original account binding is unavailable or inconsistent. Existing settings are retained; contact support.'};}
+}
+async function verifyPriorCloudCopy(exe,config,root,stage,passwordArgs=[]){
+ const statusFile=join(root,'drive-status.json'),history=join(root,'drive-history');
+ if(await absent(statusFile)&&await absent(history)){
+  const dirs=await run(exe,['--config',config,...passwordArgs,'lsf','ars-drive:','--dirs-only','--max-depth','1']);
+  if(dirs.split(/\r?\n/).some(n=>n.trim().replace(/\/$/,'').toLowerCase()==='ars-backups'))throw Error('Existing cloud folder has no local verification evidence.');
+  return;
+ }
+ const info=await lstat(history);
+ if(!info.isDirectory()||info.isSymbolicLink())throw Error('Invalid backup history.');
+ const candidates=[];
+ for(const file of (await readdir(history)).filter(n=>/^[a-f0-9-]{36}\.json$/.test(n))){
+  const record=JSON.parse(await readSmall(join(history,file),65536));
+  if(record.phase==='verified'&&record.attemptId+'.json'===file&&typeof record.archive==='string'&&record.archive.endsWith('.dump')&&Number.isFinite(Date.parse(record.verifiedAt))&&Date.parse(record.verifiedAt)<=Date.now())candidates.push(record);
+ }
+ candidates.sort((a,b)=>Date.parse(b.verifiedAt)-Date.parse(a.verifiedAt));
+ const previous=candidates[0];
+ if(!previous)throw Error('No previously verified cloud backup available.');
+ const stem=previous.archive.slice(0,-5),files=recoveryMembers(stem);
+ await verifyBackup(join(root,files[0]));
+ const list=join(stage,'verified-members.txt');
+ await writeFile(list,files.join('\n')+'\n',{flag:'wx'});
+ // Read-only comparison; never upload, delete or repair a remote during reconnect.
+ await run(exe,['--config',config,...passwordArgs,'check',root,'ars-encrypted:daily/'+stem,'--crypt-remote','ars-drive:ARS-Backups','--files-from-raw',list,'--download'],undefined,1800000);
+}
+export async function reconnectManagedDrive({project,backupRoot,stillAllowed}){
+ return withDriveBackupLock(backupRoot,async root=>{
+  if(!stillAllowed())throw Error('Host protection changed.');
+  const ctx=await reconnectContext(project),stage=await mkdtemp(join(ctx.parent,'.ars-reconnect-'));
+  try{
+   const fresh=join(stage,'fresh.conf'),candidate=join(stage,'candidate.conf');
+   await run(ctx.exe,['--config',fresh,'config','create','ars-drive','drive','scope','drive','config_is_local','true','config_change_team_drive','false','--no-output'],undefined,300000);
+   const data=JSON.parse(await run(ctx.exe,['--config',fresh,'config','dump']));
+   if(await googleAccountId(data)!==ctx.binding.accountId)throw Error('A different Google account was authorized.');
+   const source=ctx.passwordArgs.length?serializeManagedSettings(ctx.settings):ctx.original;
+   await writeFile(candidate,replaceManagedDriveToken(source,data['ars-drive'].token),{flag:'wx',mode:0o600});
+   if(ctx.passwordArgs.length)await encryptStagedConfig(project,ctx.exe,candidate,await readConfiguration(ctx.exe,candidate));
+   if(configurationHash(await readConfiguration(ctx.exe,candidate,ctx.passwordArgs))!==ctx.binding.settingsHash)throw Error('Encryption settings changed.');
+   await verifyPriorCloudCopy(ctx.exe,candidate,root,stage,ctx.passwordArgs);
+   const finalSettings=await readConfiguration(ctx.exe,candidate,ctx.passwordArgs);
+   if(configurationHash(finalSettings)!==ctx.binding.settingsHash||await googleAccountId(finalSettings)!==ctx.binding.accountId)throw Error('Connection identity changed.');
+   await protectManagedCredentials(project,'Verify');
+   if(!stillAllowed()||await readSmall(ctx.config)!==ctx.original||await resolveBackupRclone(project)!==ctx.exe)throw Error('Original connection changed.');
+   // Replace only the managed config after all checks; failure retains original.
+   await rename(candidate,ctx.config);
+  }finally{await rm(stage,{recursive:true,force:true}).catch(()=>{});}
+ });
+}
+
+export function serializeManagedSettings(settings){
+ if(!settings||Object.keys(settings).sort().join(',')!=='ars-drive,ars-encrypted')throw Error('Invalid managed settings.');
+ return ['ars-drive','ars-encrypted'].map(name=>'['+name+']\n'+Object.entries(settings[name]).map(([key,value])=>{
+  if(!/^[a-z][a-z0-9_]*$/.test(key)||typeof value!=='string'||/[\r\n\0]/.test(value))throw Error('Invalid managed configuration value.');
+  return key+' = '+value;
+ }).join('\n')).join('\n\n')+'\n';
+}
+async function encryptStagedConfig(project,exe,config,settings){
+ const args=['--config',config,'--password-command',managedPasswordCommand(project),'--ask-password=false'];
+ await run(exe,[...args,'config','encryption','set']);
+ if(!encryptedConfigHeader(await readSmall(config)))throw Error('Credential encryption was not completed.');
+ await run(exe,[...args,'config','encryption','check']);
+ const verified=await readConfiguration(exe,config,args.slice(2),settings['ars-drive'].scope);
+ if(configurationHash(verified)!==configurationHash(settings)||verified['ars-drive'].token!==settings['ars-drive'].token)throw Error('Encrypted configuration differs from original.');
+}

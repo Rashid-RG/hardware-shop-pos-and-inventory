@@ -1,0 +1,3 @@
+# V8 native Windows package repair
+
+Run 46814220324 passed all validation jobs and Mint packaging; native Windows packaging failed when opening an embedded ZIP member. PowerShell variable names are case insensitive, so assigning ZIP entries to `$matches` collides with the automatic `$Matches` populated by the subsequent scalar SHA-256 regex comparison. Use `$zipEntries` in both ZIP member loops; retain the Node version regex's intentional `$Matches[1]` use. No checksum, signature, inventory or corrupt-payload test is disabled. Add source regression checks against the variable collision. New native package execution is required to verify the fix. No merge or production changes.
