@@ -1,7 +1,8 @@
 # Trusted read-only NTFS observation; no candidate execution.
-param([Parameter(Mandatory=$true)][string]$Root)
+param([Parameter(Mandatory=$true)][string]$Root,[switch]$ProtectedStore)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
+. (Join-Path $PSScriptRoot 'windows-toolkit-protected-store.ps1')
 if ($Root -notmatch '^[A-Za-z]:\\' -or [IO.Path]::GetFullPath($Root).TrimEnd('\') -ine $Root) {throw 'Canonical local toolkit directory required.'}
 Assert-ArsPlainPath $Root
 if (-not (Get-Item -LiteralPath $Root -Force).PSIsContainer) {throw 'Toolkit directory required.'}
@@ -57,6 +58,8 @@ $trusted=@($sid,'S-1-5-18','S-1-5-32-544')
 # WRITE_OWNER and generic write/all. Same-user isolation is not claimed.
 $writeMask=[long]0x500D0156
 $sections=[Security.AccessControl.AccessControlSections]::Owner -bor [Security.AccessControl.AccessControlSections]::Group -bor [Security.AccessControl.AccessControlSections]::Access
+$ancestorDigest=$null
+if ($ProtectedStore) {$ancestorDigest=Get-ArsProtectedToolkitAncestorObservation $Root}
 $records=New-Object 'System.Collections.Generic.List[string]'
 $queue=New-Object 'System.Collections.Generic.Queue[string]'
 $queue.Enqueue($Root)
@@ -67,7 +70,10 @@ while ($queue.Count) {
  $relative=if ($path -ieq $Root) {'.'} else {$path.Substring($Root.Length+1).Replace('\','/')}
  if ($relative -match '[\r\n\t]' -or $records.Count -ge 200001) {throw 'Invalid or excessive native toolkit inventory.'}
  $acl=Get-Acl -LiteralPath $path
- if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -cnotin $trusted) {throw 'Unexpected toolkit owner.'}
+ if ($ProtectedStore) {
+  if ($path -ieq $Root) {Assert-ArsProtectedToolkitDescriptor $acl -Root} else {Assert-ArsProtectedToolkitDescriptor $acl}
+ }
+ if (-not $ProtectedStore -and $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -cnotin $trusted) {throw 'Unexpected toolkit owner.'}
  if ($path -ieq $Root -and -not $acl.AreAccessRulesProtected) {throw 'Toolkit root must have an explicit protected ACL.'}
  $raw=New-Object Security.AccessControl.RawSecurityDescriptor($acl.GetSecurityDescriptorBinaryForm(),0)
  if ($null -eq $raw.DiscretionaryAcl) {throw 'Unrestricted toolkit ACL.'}
@@ -86,8 +92,12 @@ while ($queue.Count) {
   }
  }
 }
+if ($ProtectedStore -and (Get-ArsProtectedToolkitAncestorObservation $Root) -cne $ancestorDigest) {throw 'Protected toolkit ancestor permissions changed.'}
+if ($ProtectedStore) {$records.Add(('protected-ancestors'+[char]9+$ancestorDigest))}
 $lines=$records.ToArray()
 [Array]::Sort($lines,[StringComparer]::Ordinal)
 $sha=[Security.Cryptography.SHA256]::Create()
 try {$digest=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($lines -join [char]10)))).Replace('-','').ToLowerInvariant()} finally {$sha.Dispose()}
-[ordered]@{schema=1;kind='windows-toolkit-filesystem-observation';root=$Root;entryCount=$lines.Length;metadataDigest=$digest;ntfsObserved=$true;alternateStreamsAbsent=$true;aclReviewed=$true;executionAllowed=$false;activationAllowed=$false}|ConvertTo-Json -Compress
+$observation=[ordered]@{schema=1;kind='windows-toolkit-filesystem-observation';root=$Root;entryCount=$lines.Length;metadataDigest=$digest;ntfsObserved=$true;alternateStreamsAbsent=$true;aclReviewed=$true;executionAllowed=$false;activationAllowed=$false}
+if ($ProtectedStore) {$observation.entryCount=$lines.Length-1;$observation.kind='windows-protected-toolkit-filesystem-observation';$observation.protectedStoreObserved=$true;$observation.ancestorDigest=$ancestorDigest}
+$observation|ConvertTo-Json -Compress

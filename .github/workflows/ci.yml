@@ -44,6 +44,9 @@ jobs:
       - name: Verify real native toolkit NTFS stream and ACL boundaries
         shell: powershell
         run: ./scripts/test-windows-toolkit-filesystem.ps1
+      - name: Verify protected toolkit storage ACL and ancestor policy
+        shell: powershell
+        run: ./scripts/test-windows-toolkit-protected-store.ps1
       - name: Verify recovery bootstrap filesystem and signature safeguards
         shell: powershell
         run: |
