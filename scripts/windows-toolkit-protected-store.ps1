@@ -51,3 +51,29 @@ function Assert-ArsNonElevatedToolkitCaller {
   if ($identity.IsSystem -or $identity.User.Value -cin @('S-1-5-19','S-1-5-20') -or $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {throw 'Toolkit execution requires a non-elevated desktop user.'}
  } finally {$identity.Dispose()}
 }
+
+# The evidence directory is a fixed sibling of the protected version tree,
+# not a path supplied by a package or untrusted registration.
+function Get-ArsProtectedToolkitEvidence([string]$Version) {
+ if ($Version -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$') {throw 'Exact stable toolkit version required.'}
+ $root=Join-Path (Get-ArsProtectedToolkitBase) $Version
+ $null=Get-ArsProtectedToolkitAncestorObservation $root
+ $folder=Join-Path (Get-ArsProtectedToolkitBase) ($Version+'-evidence')
+ Assert-ArsPlainPath $folder
+ if (-not (Get-Item -LiteralPath $folder -Force).PSIsContainer) {throw 'Protected toolkit evidence directory required.'}
+ Assert-ArsProtectedToolkitDescriptor (Get-Acl -LiteralPath $folder) -Root
+ $expected=@('staging-observation.json','toolkit-inventory.json','toolkit-inventory.sig')
+ $actual=@(Get-ChildItem -LiteralPath $folder -Force)
+ if ($actual.Count -ne $expected.Count -or @($actual | Where-Object {$_.Name -cnotin $expected -or $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)}).Count) {throw 'Unexpected protected toolkit evidence inventory.'}
+ $result=[ordered]@{}
+ $limits=@{'staging-observation.json'=8192;'toolkit-inventory.json'=64MB;'toolkit-inventory.sig'=16KB}
+ foreach ($name in $expected) {
+  $p=Join-Path $folder $name
+  Assert-ArsPlainPath $p
+  Assert-ArsProtectedToolkitDescriptor (Get-Acl -LiteralPath $p)
+  $item=Get-Item -LiteralPath $p -Force
+  if ($item.Length -lt 1 -or $item.Length -gt $limits[$name]) {throw 'Invalid protected toolkit evidence size.'}
+  $result[$name]=(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()
+ }
+ return [pscustomobject]@{root=$root;folder=$folder;digests=($result|ConvertTo-Json -Compress)}
+}

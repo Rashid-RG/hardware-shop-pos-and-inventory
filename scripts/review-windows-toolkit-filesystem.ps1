@@ -77,9 +77,9 @@ while ($queue.Count) {
  if ($path -ieq $Root -and -not $acl.AreAccessRulesProtected) {throw 'Toolkit root must have an explicit protected ACL.'}
  $raw=New-Object Security.AccessControl.RawSecurityDescriptor($acl.GetSecurityDescriptorBinaryForm(),0)
  if ($null -eq $raw.DiscretionaryAcl) {throw 'Unrestricted toolkit ACL.'}
- foreach ($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+ if (-not $ProtectedStore) {foreach ($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
   if ($rule.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and $rule.IdentityReference.Value -cnotin $trusted -and (([long]$rule.FileSystemRights -band $writeMask) -ne 0)) {throw 'Untrusted principal has toolkit write access.'}
- }
+ }}
  [ArsToolkitStreamAudit]::AssertUnnamedOnly($path,[bool]$item.PSIsContainer)
  $size=if ($item.PSIsContainer) {0} else {$item.Length}
  $sddl=$acl.GetSecurityDescriptorSddlForm($sections)
