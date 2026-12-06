@@ -4,6 +4,7 @@ import {lstat,readFile,open,realpath} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {verifyPublishedUpdateFeed} from './verify-published-update-feed.mjs';
+import {fetchUpdateFeedStatus} from './download-signed-update.mjs';
 const base='https://ars-distributors-updates.onrender.com/';
 const fingerprint='5585a52128cf936b283116885a9c6f47555827ea1f092e9e82651ef77a0a9fb6';
 const feed=new URL('windows/',base).href;
@@ -34,11 +35,35 @@ export async function provisionWindowsUpdateFeed({state,version,commit,confirmat
  }
  return {configured:true,version,commit,activationAllowed:false};
 }
+// Configuring a trusted channel is distinct from approving or applying an update.
+// Only an already-published baseline at or below the installed version is eligible.
+// Untrusted status is a discovery hint; exact signature, archive and status verification
+// is still performed by the original provisioning function.
+export async function provisionWindowsPublishedBaseline({state,installedVersion,confirmation,readStatus=fetchUpdateFeedStatus,verifyPublication=verifyPublishedUpdateFeed}){
+ const stable=/^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/;
+ if(confirmation!=='CONNECT VERIFIED EXISTING WINDOWS FEED'||!stable.test(installedVersion))throw Error('Explicit existing-feed connection approval required.');
+ await installedTrust(state);
+ const status=await readStatus(new URL(base));
+ if(status?.product!=='ARS Distributors'||status.channel!=='production'||status.status!=='published'||typeof status.version!=='string'||!stable.test(status.version)||! /^[a-f0-9]{40}$/.test(status.commit??''))throw Error('Published baseline identity unavailable.');
+ const platforms=status.platforms;
+ if(!Array.isArray(platforms)||!(platforms.length===1&&platforms[0]==='windows'||platforms.length===2&&platforms.includes('windows')&&platforms.includes('linux-mint')))throw Error('Published baseline platform scope is invalid.');
+ const installed=installedVersion.split('.').map(Number),published=status.version.split('.').map(Number);
+ const difference=published.findIndex((part,index)=>part!==installed[index]);
+ if(difference>=0&&published[difference]>installed[difference])throw Error('Newer publication needs exact owner-approved release verification.');
+ return provisionWindowsUpdateFeed({state,version:status.version,commit:status.commit,confirmation:'PROVISION VERIFIED WINDOWS FEED',windowsOnly:platforms.length===1,verifyPublication});
+}
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  try{
-  const [version,commit,confirmation,...extra]=process.argv.slice(2);
+  const args=process.argv.slice(2);
+  if(args[0]==='--connect-existing'){
+   if(process.platform!=='win32'||!process.env.LOCALAPPDATA||args.length!==3)throw Error('Run on the registered Windows installation.');
+   const [,installedVersion,confirmation]=args;
+   console.log(JSON.stringify(await provisionWindowsPublishedBaseline({state:join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor'),installedVersion,confirmation})));
+  }else{
+  const [version,commit,confirmation,...extra]=args;
   const windowsOnly=extra.length===1 && extra[0]==='--windows-only';
   if(process.platform!=='win32'||!process.env.LOCALAPPDATA||(extra.length&&!windowsOnly))throw Error('Run on the registered Windows installation.');
   console.log(JSON.stringify(await provisionWindowsUpdateFeed({state:join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor'),version,commit,confirmation,windowsOnly})));
+  }
  }catch(error){console.error(error.message);process.exitCode=1;}
 }

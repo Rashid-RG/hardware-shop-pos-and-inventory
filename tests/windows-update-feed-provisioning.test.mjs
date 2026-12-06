@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,copyFile,writeFile,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {provisionWindowsUpdateFeed} from '../scripts/provision-windows-update-feed.mjs';
+import {provisionWindowsUpdateFeed,provisionWindowsPublishedBaseline} from '../scripts/provision-windows-update-feed.mjs';
 test('provisioning requires exact approved publication and never overwrites another feed',async()=>{
  const state=await mkdtemp(join(tmpdir(),'ars-provision-'));
  const version='1.1.0',commit='a'.repeat(40),confirmation='PROVISION VERIFIED WINDOWS FEED';
@@ -39,5 +39,29 @@ test('Windows-only provisioning requires explicit scope and verified Windows pub
    return {...receipt,platforms:['windows']};
   }});
   assert.equal(result.activationAllowed,false);
+ }finally{await rm(state,{recursive:true,force:true});}
+});
+
+test('connecting to a previously published baseline verifies the exact archive and never authorizes a downgrade',async()=>{
+ const state=await mkdtemp(join(tmpdir(),'ars-provision-baseline-'));
+ const version='1.0.5',commit='c'.repeat(40);
+ const status={product:'ARS Distributors',channel:'production',status:'published',version,commit,platforms:['windows']};
+ const args={state,installedVersion:'1.0.6',confirmation:'CONNECT VERIFIED EXISTING WINDOWS FEED',readStatus:async()=>status};
+ let verified=0;
+ const verifyPublication=async(base,v,key,c,scope)=>{
+  assert.equal(v,version);assert.equal(c,commit);assert.deepEqual(scope,{windowsOnly:true});verified++;
+  return {version,commit,platforms:['windows'],signaturesVerified:true,archivesVerified:true,statusVerified:true};
+ };
+ try{
+  await copyFile(new URL('../release-trust/release-signing-public.pem',import.meta.url),join(state,'release-signing-public.pem'));
+  await assert.rejects(()=>provisionWindowsPublishedBaseline({...args,confirmation:'',verifyPublication}),/approval/);
+  await assert.rejects(()=>provisionWindowsPublishedBaseline({...args,readStatus:async()=>({...status,version:'1.0.7'}),verifyPublication}),/Newer publication/);
+  await assert.rejects(()=>provisionWindowsPublishedBaseline({...args,readStatus:async()=>({...status,channel:'test'}),verifyPublication}),/identity/);
+  await assert.rejects(()=>provisionWindowsPublishedBaseline({...args,verifyPublication:async()=>({version,commit})}),/incomplete/);
+  await assert.rejects(()=>readFile(join(state,'release-feed-url.txt')),/ENOENT/);
+  const result=await provisionWindowsPublishedBaseline({...args,verifyPublication});
+  assert.deepEqual(result,{configured:true,version,commit,activationAllowed:false});
+  assert.equal(verified,1);
+  assert.equal((await readFile(join(state,'release-feed-url.txt'),'utf8')).trim(),'https://ars-distributors-updates.onrender.com/windows/');
  }finally{await rm(state,{recursive:true,force:true});}
 });

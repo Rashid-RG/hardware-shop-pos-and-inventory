@@ -420,6 +420,7 @@ try {
  Write-ArsSetupCheckpoint 'registration-ready'
  Write-ArsSetupCheckpoint 'completed'
  # Optional exact owner-approved publication; offline setup remains usable.
+ $implicitFeedIdentity=$false
  $feedSummary='Software updates are not configured by this setup.'
  # Bind the normal setup to its own verified package identity. The matching
  # publisher-signed release must exist before automatic feed provisioning.
@@ -435,6 +436,7 @@ try {
    $ApprovedFeedVersion=[string]$package.version
    $ApprovedFeedCommit=[string]$release.commit
    $ApprovedWindowsOnlyFeed=$true
+   $implicitFeedIdentity=$true
   } catch {
    $feedSummary='Software update identity could not be verified. No feed configuration was requested.'
   }
@@ -455,6 +457,22 @@ try {
     $feedSummary='Approved signed update feed verified and configured. Live activation remains locked.'
    } catch {
     $feedSummary='Software updates could not be configured. Offline billing remains available; contact RS Nextward.'
+    # A fresh acceptance build may legitimately be ahead of the published feed.
+    # Preserve explicit exact-release approval semantics; never silently substitute.
+    if ($implicitFeedIdentity -and -not $offlineEdition) {
+     if ([Windows.Forms.MessageBox]::Show('This installed version could not be matched to an exact signed publication. Connect to the existing verified official update channel instead? This does not install an older version or authorize any update.','Software updates','YesNo','Question') -eq 'Yes') {
+      try {
+       Set-ArsProgress 4 'Verifying the existing official signed update channel...'
+       $raw=@(& $node $provision '--connect-existing' $ApprovedFeedVersion 'CONNECT VERIFIED EXISTING WINDOWS FEED')
+       if ($LASTEXITCODE -ne 0) {throw 'Existing signed publication could not be verified.'}
+       $receipt=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+       if ($receipt.configured -ne $true -or $receipt.activationAllowed -ne $false -or $receipt.commit -cnotmatch '^[a-f0-9]{40}$' -or $receipt.version -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$' -or [version]$receipt.version -gt [version]$ApprovedFeedVersion) {throw 'Invalid existing feed receipt.'}
+       $feedSummary='Official signed update channel configured. No downgrade or update activation was performed.'
+      } catch {
+       $feedSummary='The official update channel could not be verified. Offline billing remains available; contact RS Nextward.'
+      }
+     }
+    }
    }
   } else {
    $feedSummary='Software update approval is incomplete. No feed configuration was requested.'
