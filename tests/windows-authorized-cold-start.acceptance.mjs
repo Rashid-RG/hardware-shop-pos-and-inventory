@@ -142,11 +142,11 @@ try{
  }
  for(const n of ['.ars-writer-loss-review.json','.ars-recovery-request.json','.ars-reconciliation-evidence.json'])files[n]=save(path.join(folder,n),{fixture:true,kind:n});
  const evidenceDigest=files['.ars-reconciliation-evidence.json'],finalBackupDigest=h('synthetic backup inventory');
- const request=makeSupportRequest({incidentDigest,evidenceDigest,archiveSha256:h('synthetic backup archive'),backupInventoryDigest:finalBackupDigest,releaseDigest,database:db,operator:{id:'synthetic-recovery-admin',revisionDigest:h('synthetic revision')}});
- const approval={schema:1,kind:'rs-nextward-recovery-review-approval',requestId:request.requestId,requestDigest:supportRequestDigest(request),decision:'approve-independent-review',reviewReference:'CI-RECOVERY-'+randomUUID(),issuedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+3600000).toISOString()};
+ const supportRequest=makeSupportRequest({incidentDigest,evidenceDigest,archiveSha256:h('synthetic backup archive'),backupInventoryDigest:finalBackupDigest,releaseDigest,database:db,operator:{id:'synthetic-recovery-admin',revisionDigest:h('synthetic revision')}});
+ const approval={schema:1,kind:'rs-nextward-recovery-review-approval',requestId:supportRequest.requestId,requestDigest:supportRequestDigest(supportRequest),decision:'approve-independent-review',reviewReference:'CI-RECOVERY-'+randomUUID(),issuedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+3600000).toISOString()};
  approval.signature=sign('sha256',supportApprovalPayload(approval),{key:signer.privateKey,padding:constants.RSA_PKCS1_PSS_PADDING,saltLength:32}).toString('base64');
- assert.equal(verifyConfiguredSupportApproval(request,approval).state,'support-approval-denied','Production trust must reject the disposable signer.');
- const archivedReview={schema:1,kind:'signed-support-closure-review',incidentDigest,evidenceDigest,request,response:approval,signatureReviewDigest:h(JSON.stringify([supportRequestDigest(request),approval.signature])),recordedAt:new Date().toISOString(),startupAllowed:false,recoveryAllowed:false,accountingVerified:false};
+ assert.equal(verifyConfiguredSupportApproval(supportRequest,approval).state,'support-approval-denied','Production trust must reject the disposable signer.');
+ const archivedReview={schema:1,kind:'signed-support-closure-review',incidentDigest,evidenceDigest,request:supportRequest,response:approval,signatureReviewDigest:h(JSON.stringify([supportRequestDigest(supportRequest),approval.signature])),recordedAt:new Date().toISOString(),startupAllowed:false,recoveryAllowed:false,accountingVerified:false};
  files['.ars-support-review.json']=save(path.join(folder,'.ars-support-review.json'),archivedReview);
  const binding={schema:1,reviewMode:'signed-support',incidentDigest,reviewDigest:files['.ars-support-review.json'],reconciliationDigest:evidenceDigest,finalBackupDigest,releaseDigest,database:db};
  const decision={schema:1,kind:'writer-loss-closure-decision',binding,files,retainedAt:new Date().toISOString(),liveRestorePerformed:false,operationalReady:false};
