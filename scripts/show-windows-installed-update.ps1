@@ -7,6 +7,7 @@ $state=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor'
 $entry=Join-Path $PSScriptRoot 'installed-coordinator-entry.mjs'
 $title='RS Nextward | ARS Distributors Update'
 $installationStarted=$false
+$script:arsUpdateFailure=$null
 try {
  . (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
  Assert-ArsPlainPath $entry
@@ -49,7 +50,7 @@ try {
  # Preparation is isolated; the coordinator independently checks all
  # prerequisites again before stopping billing or switching a release.
  if ([Windows.Forms.MessageBox]::Show(
-  "Install ARS Distributors $version?`n`nFinish all open invoices first. The update will be downloaded, verified and prepared automatically. Billing will stop temporarily for a protected backup and installation.",
+  "Install ARS Distributors ${version}?`n`nFinish all open invoices first. The update will be downloaded, verified and prepared automatically. Billing will stop temporarily for a protected backup and installation.",
   $title,'YesNo','Question') -ne 'Yes') {return}
  function Invoke-ArsUpdateWorker([string]$Arguments,[string]$InitialLabel) {
   $progress=New-Object Windows.Forms.Form;$progress.Text=$title;$progress.Size=New-Object Drawing.Size(560,210);$progress.StartPosition='CenterScreen';$progress.ControlBox=$false
@@ -60,7 +61,7 @@ try {
   $info.FileName=$node;$info.Arguments=$Arguments
   $info.WorkingDirectory=$root;$info.UseShellExecute=$false;$info.CreateNoWindow=$true;$info.RedirectStandardOutput=$true
   $info.EnvironmentVariables.Remove('NODE_OPTIONS');$info.EnvironmentVariables.Remove('NODE_PATH')
-  $worker=$null;$final=$null
+  $worker=$null;$final=$null;$failure=$null
   try {
    $worker=[Diagnostics.Process]::Start($info)
    $progress.Show()
@@ -75,12 +76,15 @@ try {
       $event=$line|ConvertFrom-Json
       if ($event.schema -eq 1 -and $event.type -ceq 'progress' -and $event.label -is [string] -and $event.label.Length -lt 200) {$stage.Text=$event.label+' — do not shut down.'}
       if ($event.schema -eq 1 -and $event.type -ceq 'result') {$final=$event}
+      if ($event.schema -eq 1 -and $event.type -ceq 'error' -and $event.code -cin @('ARS-REVIEW-TIMEOUT','ARS-REVIEW-OUTPUT-LIMIT','ARS-REVIEW-FAILED','ARS-UPDATE-BLOCKED') -and $event.stage -cin @('initialization','checking-prerequisites','checking-release-pair','checking-compatibility-images','preparing-compatibility-images','preflight-reviewed','verifying-releases','stopping-billing','recovering','creating-final-backup','verifying-final-compatibility','switching-release','verifying-candidate','rolling-back','verifying-previous','retaining-restart-evidence','closing-maintenance','restarting-pos','complete')) {
+       $failure=[pscustomobject]@{code=$event.code;stage=$event.stage}
+      }
      } catch {}
     }
     $lineTask=$worker.StandardOutput.ReadLineAsync()
    }
    $worker.WaitForExit()
-   return [pscustomobject]@{exitCode=$worker.ExitCode;result=$final}
+   return [pscustomobject]@{exitCode=$worker.ExitCode;result=$final;failure=$failure}
   } finally {$progress.Close();$progress.Dispose();if ($worker) {$worker.Dispose()}}
  }
  $prepEntry=Join-Path $PSScriptRoot 'windows-prepare-offered-update.mjs'
@@ -99,9 +103,15 @@ try {
  if ($success) {
   $text=if ($final.status -ceq 'completed') {'Update installed: '+$final.version} else {'Previous version recovered: '+$final.version}
   [void][Windows.Forms.MessageBox]::Show($text+'. Billing readiness verified.',$title,'OK','Information')
- } else {throw 'Update did not report verified operational readiness.'}
+ } else {
+  if ($completed.failure) {$script:arsUpdateFailure=$completed.failure}
+  throw 'Update did not report verified operational readiness.'
+ }
 } catch {
  if (Get-Command Write-ArsDesktopFailure -ErrorAction SilentlyContinue) {Write-ArsDesktopFailure 'update' $(if ($installationStarted) {'operation'} else {'review'})}
  $warning=if ($installationStarted) {'Update operation failed. Review retained maintenance evidence before restarting the POS.'} else {'Update status or preparation could not be reviewed. No live installation was requested. Contact RS Nextward if this persists.'}
+ if ($installationStarted -and $script:arsUpdateFailure) {
+  $warning+=[Environment]::NewLine+[Environment]::NewLine+'Support reference: '+$script:arsUpdateFailure.code+[Environment]::NewLine+'Stage: '+$script:arsUpdateFailure.stage
+ }
  [void][Windows.Forms.MessageBox]::Show($warning,$title,'OK','Warning')
 }

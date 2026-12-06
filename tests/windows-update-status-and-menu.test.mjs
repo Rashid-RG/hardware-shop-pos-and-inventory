@@ -116,3 +116,17 @@ test('normal setup binds automatic feed provisioning to its own verified package
  assert.match(setup,/\$release.liveUpdatesApproved -ne \$false/);
  assert.match(setup,/\$ApprovedWindowsOnlyFeed=\$true/);
 });
+
+test('native update confirmation names the exact version and failures show bounded stage and code',async()=>{
+ const ui=await readFile(new URL('../scripts/show-windows-installed-update.ps1',import.meta.url),'utf8');
+ const entry=await readFile(new URL('../scripts/installed-coordinator-entry.mjs',import.meta.url),'utf8');
+ assert.match(ui,/Install ARS Distributors \$\{version\}\?/);
+ assert.match(ui,/\$event\.code -cin @\('ARS-REVIEW-TIMEOUT'/);
+ assert.match(ui,/\$event\.stage -cin @\('initialization'/);
+ assert.match(ui,/Support reference: '\+\$script:arsUpdateFailure\.code/);
+ assert.match(ui,/Review retained maintenance evidence before restarting/i);
+ assert.match(entry,/lastStage=event\.stage/);
+ assert.match(entry,/knownCodes\.includes\(error\?\.code\)/);
+ assert.match(entry,/stage:lastStage,code,message:/);
+ assert.doesNotMatch(entry,/message:error\.message|stack:error\.stack/);
+});

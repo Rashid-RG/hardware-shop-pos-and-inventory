@@ -79,11 +79,17 @@ export async function runNativeCoordinator({candidateVersion,recoveryId,confirma
 }
 // Structured native desktop protocol, never exposed to the browser server.
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
- const emit=event=>process.stdout.write(JSON.stringify(event)+'\n');
+ let lastStage='initialization';
+ const emit=event=>{
+  if(event.type==='progress')lastStage=event.stage;
+  process.stdout.write(JSON.stringify(event)+'\n');
+ };
  try{
   await executeActivationCommand(process.argv.slice(2),{run:runNativeCoordinator,emit,mintFds:process.platform==='linux'?[3,4]:undefined});
- }catch{
-  emit({schema:1,type:'error',message:'Update operation blocked or failed. Review retained evidence before restarting.'});
+ }catch(error){
+  const knownCodes=['ARS-REVIEW-TIMEOUT','ARS-REVIEW-OUTPUT-LIMIT','ARS-REVIEW-FAILED'];
+  const code=knownCodes.includes(error?.code)?error.code:'ARS-UPDATE-BLOCKED';
+  emit({schema:1,type:'error',stage:lastStage,code,message:'Update operation blocked or failed. Review retained evidence before restarting.'});
   process.exitCode=1;
  }
 }
