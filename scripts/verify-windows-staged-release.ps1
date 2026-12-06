@@ -103,8 +103,12 @@ try {
       # Explicit environment allowlist. This is process hygiene, not an OS sandbox.
       $buildHome = Join-Path $work 'build-home'
       New-Item -ItemType Directory -Path $buildHome | Out-Null
-      $emptyConfig = Join-Path $buildHome 'npmrc'
-      [IO.File]::WriteAllText($emptyConfig,'')
+      # npm rejects the same path loaded as both user and global config.
+      # Keep both empty and separate; never inherit the owner's npm credentials.
+      $userConfig = Join-Path $buildHome 'user.npmrc'
+      $globalConfig = Join-Path $buildHome 'global.npmrc'
+      [IO.File]::WriteAllText($userConfig,'')
+      [IO.File]::WriteAllText($globalConfig,'')
       $allowed = @('SystemRoot','WINDIR','ComSpec','PATHEXT','PROCESSOR_ARCHITECTURE','NUMBER_OF_PROCESSORS','OS')
       $saved = @{}
       foreach ($entry in Get-ChildItem Env:) { $saved[$entry.Name] = $entry.Value }
@@ -117,8 +121,8 @@ try {
         $env:LOCALAPPDATA = $buildHome
         $env:TEMP = $buildHome
         $env:TMP = $buildHome
-        $env:NPM_CONFIG_USERCONFIG = $emptyConfig
-        $env:NPM_CONFIG_GLOBALCONFIG = $emptyConfig
+        $env:NPM_CONFIG_USERCONFIG = $userConfig
+        $env:NPM_CONFIG_GLOBALCONFIG = $globalConfig
         $env:NPM_CONFIG_CACHE = Join-Path $buildHome 'npm-cache'
         Push-Location -LiteralPath $pending
         try {

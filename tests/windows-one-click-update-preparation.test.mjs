@@ -133,3 +133,23 @@ test('Mint one-click retries signed isolated staging without a second download o
  assert.notEqual(updater.status().activationApproved,true);assert.equal(updater.status().backupAt,undefined);
  assert.equal(updater.prepareOneClick('1.1.0'),false);
 });
+
+test('isolated Windows build supplies separate empty npm user and global configuration files',async()=>{
+ const source=await (await import('node:fs/promises')).readFile(new URL('../scripts/verify-windows-staged-release.ps1',import.meta.url),'utf8');
+ const start=source.indexOf('$buildHome = Join-Path');
+ const end=source.indexOf("$diagnostic='fingerprint'",start);
+ assert.ok(start>=0&&end>start);
+ const build=source.slice(start,end);
+ assert.match(build,/\$userConfig = Join-Path \$buildHome 'user\.npmrc'/);
+ assert.match(build,/\$globalConfig = Join-Path \$buildHome 'global\.npmrc'/);
+ assert.match(build,/\[IO\.File\]::WriteAllText\(\$userConfig,''\)/);
+ assert.match(build,/\[IO\.File\]::WriteAllText\(\$globalConfig,''\)/);
+ assert.match(build,/\$env:NPM_CONFIG_USERCONFIG = \$userConfig/);
+ assert.match(build,/\$env:NPM_CONFIG_GLOBALCONFIG = \$globalConfig/);
+ assert.match(build,/\$env:NPM_CONFIG_CACHE = Join-Path \$buildHome 'npm-cache'/);
+ assert.match(build,/if \(\$key -notin \$allowed\)/);
+ assert.match(build,/ci --include=dev --ignore-scripts --no-audit --no-fund/);
+ assert.match(build,/--ignore-scripts run build/);
+ assert.match(build,/foreach \(\$key in \$saved.Keys\).*SetEnvironmentVariable/);
+ assert.doesNotMatch(build,/\$emptyConfig/);
+});
