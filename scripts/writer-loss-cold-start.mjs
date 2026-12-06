@@ -12,7 +12,7 @@ import {assertRecoveryDatabaseIdle} from './recovery-activity-check.mjs';
 import {fingerprintPublicTables,fingerprintRecoveryCatalog,compareRecoveryCatalog,validRecoveryCatalog,fingerprintRecoveryUploads,compareRecoveryUploads,validRecoveryUploads} from './uninstall-table-fingerprints.mjs';
 import {verifyInstalledRelease} from './verify-installed-release-readiness.mjs';
 import {writerLossClosureEnabled,writerLossClosureBlocker,interruptedReadinessLaunchEnabled,interruptedOperationalReleaseEnabled} from './writer-loss-closure-policy.mjs';
-import {supportBackupInventoryDigest,interruptedContinuationRequestDigest,verifyConfiguredInterruptedContinuation,makeInterruptedReviewReceipt,verifyConfiguredInterruptedHydration,verifyConfiguredRestartPreparation} from './writer-loss-support-approval.mjs';
+import {matchesConfiguredArchivedSupportReview,supportBackupInventoryDigest,interruptedContinuationRequestDigest,verifyConfiguredInterruptedContinuation,makeInterruptedReviewReceipt,verifyConfiguredInterruptedHydration,verifyConfiguredRestartPreparation} from './writer-loss-support-approval.mjs';
 import {classifyInterruptedContinuation,interruptedPlanDigest} from './interrupted-continuation-plan.mjs';
 import {processDefinitelyAbsent} from './installed-process-recovery.mjs';
 import {makeOperationalApprovalRequest,operationalRequestDigest,operationalRequestMatchesObservation,verifyConfiguredOperationalApproval} from './recovery-operational-approval.mjs';
@@ -68,6 +68,10 @@ function snapshot(loc){
  if(decision.digest!==ar.decisionDigest||decision.record().kind!=='writer-loss-closure-decision')throw Error('Closure decision changed.');
  const files=decision.record().files;
  if(!validClosureInventory(ar.binding,files)||Object.entries(files).some(([n,d])=>!/^\.ars-[a-z-]+\.json$/.test(n)||!hex(d)||read(path.join(folder,n)).digest!==d))throw Error('Archived incident changed.');
+ if(ar.binding.reviewMode==='signed-support'){
+  const review=read(path.join(folder,'.ars-support-review.json'));
+  if(review.digest!==ar.binding.reviewDigest||!matchesConfiguredArchivedSupportReview(review.record(),ar.binding,decision.record()))throw Error('Archived signed support approval differs.');
+ }
  const ref=ar.protectedReview;
  if(!ref||!/^protected-review-[a-f0-9-]{36}\.json$/.test(ref.name??'')||ref.digest!==c.reviewDigest||read(path.join(loc.runtime,'writer-loss-evidence',c.incidentDigest,ref.name)).digest!==c.reviewDigest)throw Error('Review observation changed.');
  const prepared=p.record();

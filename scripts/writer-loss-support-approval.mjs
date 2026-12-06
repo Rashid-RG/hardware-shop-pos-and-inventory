@@ -40,6 +40,28 @@ export function verifyConfiguredSupportApproval(request,approval){
  return verifySupportApproval(request,approval,supportRecoveryPublicKey,supportRecoveryKeyFingerprint);
 }
 
+// Verify a previously accepted signed review against the exact archived closure.
+// Evaluate the signature at BOTH retained review and closure times: expiry
+// cannot invalidate a legitimately completed closure midway through recovery,
+// but a signature that was expired before closure never becomes acceptable.
+// This historical check confers no new approval or startup permission.
+export function matchesArchivedSupportReview(record,binding,decision,pem,pin,now=Date.now()){
+ try{
+  const r=record?.request,a=record?.response;
+  if(binding?.reviewMode!=='signed-support'||!dbOk(binding.database)||record?.schema!==1||record.kind!=='signed-support-closure-review'||record.incidentDigest!==binding.incidentDigest||record.evidenceDigest!==binding.reconciliationDigest||Object.keys(blocked).some(k=>record[k]!==false)||decision?.schema!==1||decision.kind!=='writer-loss-closure-decision'||decision.liveRestorePerformed!==false||decision.operationalReady!==false)throw Error('Invalid archived signed review.');
+  const d=decision.binding;
+  if(!dbOk(d?.database)||['schema','reviewMode','incidentDigest','reviewDigest','reconciliationDigest','finalBackupDigest','releaseDigest'].some(k=>d[k]!==binding[k])||['database','systemIdentifier','databaseOid'].some(k=>d.database[k]!==binding.database[k])||decision.files?.['.ars-support-review.json']!==binding.reviewDigest)throw Error('Archived closure binding differs.');
+  if(r?.incidentDigest!==binding.incidentDigest||r.evidenceDigest!==binding.reconciliationDigest||r.releaseDigest!==binding.releaseDigest||r.backupInventoryDigest!==binding.finalBackupDigest||!dbOk(r.database)||['database','systemIdentifier','databaseOid'].some(k=>r.database[k]!==binding.database[k]))throw Error('Archived request binding differs.');
+  const reviewed=Date.parse(record.recordedAt),closed=Date.parse(decision.retainedAt);
+  if(!Number.isFinite(now)||!Number.isFinite(reviewed)||!Number.isFinite(closed)||reviewed>closed||closed>now)throw Error('Archived approval times differ.');
+  if(record.signatureReviewDigest!==hash(JSON.stringify([supportRequestDigest(r),a.signature])))throw Error('Archived review digest differs.');
+  return [reviewed,closed].every(at=>verifySupportApproval(r,a,pem,pin,at).state==='support-signature-matched');
+ }catch{return false;}
+}
+export function matchesConfiguredArchivedSupportReview(record,binding,decision){
+ return !!supportRecoveryPublicKey&&hex(supportRecoveryKeyFingerprint)&&matchesArchivedSupportReview(record,binding,decision,supportRecoveryPublicKey,supportRecoveryKeyFingerprint);
+}
+
 export function supportBackupInventoryDigest(inventory){
  const entries=Object.entries(inventory??{}).sort(([a],[b])=>a<b?-1:a>b?1:0);
  if(![4,6].includes(entries.length)||entries.some(([n,d])=>!/^ars-[A-Za-z0-9_.-]+$/.test(n)||!hex(d)))throw Error('Complete backup inventory required.');

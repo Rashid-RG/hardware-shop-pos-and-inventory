@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {generateKeyPairSync,createHash,sign,constants} from 'node:crypto';
-import {makeSupportRequest,supportRequestDigest,supportApprovalPayload,verifySupportApproval,verifyConfiguredSupportApproval,supportBackupInventoryDigest,supportRequestMatchesCurrent} from '../scripts/writer-loss-support-approval.mjs';
+import {makeSupportRequest,supportRequestDigest,supportApprovalPayload,verifySupportApproval,verifyConfiguredSupportApproval,matchesArchivedSupportReview,matchesConfiguredArchivedSupportReview,supportBackupInventoryDigest,supportRequestMatchesCurrent} from '../scripts/writer-loss-support-approval.mjs';
 test('support approval is bound to the request, trusted key, purpose and time',()=>{
  const h=c=>c.repeat(64),r=makeSupportRequest({incidentDigest:h('a'),evidenceDigest:h('b'),archiveSha256:h('c'),backupInventoryDigest:h('1'),releaseDigest:h('2'),database:{database:'hardware_pos_ars',systemIdentifier:'123',databaseOid:'456'},operator:{id:'one-admin',revisionDigest:h('d')}});
  const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:3072});
@@ -83,4 +83,31 @@ test('restart preparation requires a distinct signature and exact prior evidence
  assert.equal(check(evidence,{...binding,attemptDigest:h('8')}).state,'restart-preparation-denied');
  assert.equal(check(evidence,binding,{...approval,kind:'rs-nextward-interrupted-hydration-approval'}).state,'restart-preparation-denied');
  assert.equal(check(evidence,binding,approval,now+60001).state,'restart-preparation-denied');
+});
+
+test('archived support signature remains bound to closure time and exact evidence',()=>{
+ const h=c=>c.repeat(64),database={database:'hardware_pos_ars',systemIdentifier:'123',databaseOid:'456'};
+ const request=makeSupportRequest({incidentDigest:h('a'),evidenceDigest:h('b'),archiveSha256:h('c'),backupInventoryDigest:h('d'),releaseDigest:h('e'),database,operator:{id:'fixture',revisionDigest:h('f')}});
+ const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:3072});
+ const pem=publicKey.export({type:'spki',format:'pem'}),pin=createHash('sha256').update(publicKey.export({type:'spki',format:'der'})).digest('hex'),start=Date.parse(request.createdAt)+1000;
+ const response={schema:1,kind:'rs-nextward-recovery-review-approval',requestId:request.requestId,requestDigest:supportRequestDigest(request),decision:'approve-independent-review',reviewReference:'ARCHIVE-CI',issuedAt:new Date(start).toISOString(),expiresAt:new Date(start+60000).toISOString()};
+ response.signature=sign('sha256',supportApprovalPayload(response),{key:privateKey,padding:constants.RSA_PKCS1_PSS_PADDING,saltLength:32}).toString('base64');
+ const record={schema:1,kind:'signed-support-closure-review',incidentDigest:h('a'),evidenceDigest:h('b'),request,response,recordedAt:new Date(start+500).toISOString(),signatureReviewDigest:createHash('sha256').update(JSON.stringify([supportRequestDigest(request),response.signature])).digest('hex'),startupAllowed:false,recoveryAllowed:false,accountingVerified:false};
+ const binding={schema:1,reviewMode:'signed-support',incidentDigest:h('a'),reviewDigest:h('1'),reconciliationDigest:h('b'),finalBackupDigest:h('d'),releaseDigest:h('e'),database};
+ const decision={schema:1,kind:'writer-loss-closure-decision',binding,files:{'.ars-support-review.json':h('1')},retainedAt:new Date(start+1000).toISOString(),liveRestorePerformed:false,operationalReady:false};
+ const check=(r=record,b=binding,d=decision,at=start+120000,key=pem,pinned=pin)=>matchesArchivedSupportReview(r,b,d,key,pinned,at);
+ assert.equal(check(),true,'Previously valid closure is not invalidated by later expiry');
+ assert.equal(check(record,binding,{...decision,retainedAt:response.expiresAt}),false);
+ assert.equal(check({...record,recordedAt:new Date(start-1).toISOString()}),false);
+ assert.equal(check(record,binding,decision,start),false);
+ assert.equal(check({...record,response:{...response,reviewReference:'altered'}}),false);
+ assert.equal(check({...record,signatureReviewDigest:h('2')}),false);
+ assert.equal(check({...record,recoveryAllowed:true}),false);
+ for(const patch of [{incidentDigest:h('2')},{reconciliationDigest:h('2')},{finalBackupDigest:h('2')},{releaseDigest:h('2')},{database:{...database,databaseOid:'457'}}]){
+  const changed={...binding,...patch};
+  assert.equal(check(record,changed,{...decision,binding:changed}),false);
+ }
+ assert.equal(check(record,binding,{...decision,files:{'.ars-support-review.json':h('2')}}),false);
+ assert.equal(check(record,binding,decision,start+120000,pem,h('3')),false);
+ assert.equal(matchesConfiguredArchivedSupportReview(record,binding,decision),false);
 });

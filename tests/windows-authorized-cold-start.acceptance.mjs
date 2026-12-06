@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {spawn} from 'node:child_process';
-import {createHash,randomUUID} from 'node:crypto';
+import {createHash,randomUUID,generateKeyPairSync,sign,constants} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {build} from 'esbuild';
 import pg from 'pg';
@@ -19,6 +19,7 @@ import {observeRecoveryWriter,sameRecoveryWriter} from '../scripts/recovery-writ
 import {verifyInstalledRelease} from '../scripts/verify-installed-release-readiness.mjs';
 import * as productionPolicy from '../scripts/writer-loss-closure-policy.mjs';
 import {createWindowsNativeHost} from '../scripts/windows-installed-native-host.mjs';
+import {makeSupportRequest,supportRequestDigest,supportApprovalPayload,verifyConfiguredSupportApproval} from '../scripts/writer-loss-support-approval.mjs';
 const env=process.env;
 assert.equal(process.platform,'win32');
 assert.equal(env.GITHUB_ACTIONS,'true');
@@ -43,6 +44,7 @@ const state=path.join(local,'RS Nextward','ARS Distributor'),control=path.join(s
 const project=path.join(app,'ci-recovery-only-'+randomUUID()),dist=path.join(project,'dist');
 const serverPath=path.join(dist,'server.cjs'),helperPath=path.join(project,'recovery-ci-only.mjs');
 const originalServer=path.join(app,'dist','server.cjs'),originalDigest=digestFile(originalServer),policyPath=path.join(source,'scripts','writer-loss-closure-policy.mjs'),originalPolicyDigest=digestFile(policyPath);
+const trustPath=path.join(source,'scripts','writer-loss-support-trust.mjs'),originalTrustDigest=digestFile(trustPath);
 const previousRuntime=path.join(root,'desktop-writer-loss-local','RS Nextward','ARS Distributor','runtime');
 const originalIncident=path.join(previousRuntime,'.ars-writer-loss.json'),originalDrain=path.join(previousRuntime,'.ars-writer-drain.json');
 const originalIncidentDigest=digestFile(originalIncident),originalDrainDigest=digestFile(originalDrain);
@@ -74,7 +76,15 @@ try{
  fs.copyFileSync(path.join(app,'dist','index.html'),path.join(dist,'index.html'));
  // No on-disk source changes, no environment switch in production code.
  // The alternate policy is compile-time generated for this exact runner fixture.
+ // Ephemeral independent test signer: private key stays in memory. The
+ // real configured trust module is never written or included in the test key.
+ const signer=generateKeyPairSync('rsa',{modulusLength:3072});
+ const pem=signer.publicKey.export({type:'spki',format:'pem'}),pin=h(signer.publicKey.export({type:'spki',format:'der'}));
  const policy={name:'disposable-recovery-fixture-policy',setup(b){
+  b.onLoad({filter:/writer-loss-support-trust\.mjs$/},args=>{
+   if(path.resolve(args.path).toLowerCase()!==trustPath.toLowerCase())throw Error('Unexpected recovery trust module.');
+   return {loader:'js',contents:'export const supportRecoveryPublicKey='+JSON.stringify(pem)+';\nexport const supportRecoveryKeyFingerprint='+JSON.stringify(pin)+';'};
+  });
   b.onLoad({filter:/writer-loss-closure-policy\.mjs$/},args=>{
    if(path.resolve(args.path).toLowerCase()!==policyPath.toLowerCase())throw Error('Unexpected recovery policy module.');
    return {loader:'js',contents:[
@@ -88,7 +98,7 @@ try{
  }};
  const common={absWorkingDir:source,bundle:true,platform:'node',packages:'external',plugins:[policy],logLevel:'warning'};
  await build({...common,entryPoints:['server.ts'],format:'cjs',outfile:serverPath});
- await build({...common,stdin:{contents:"export {completeRecoveryColdStart,assertUnattemptedColdLaunch,observeSchemaTransactionReceipts} from './scripts/writer-loss-cold-start.mjs';",resolveDir:source,loader:'js'},format:'esm',outfile:helperPath});
+ await build({...common,stdin:{contents:"export {completeRecoveryColdStart,assertUnattemptedColdLaunch,observeSchemaTransactionReceipts} from './scripts/writer-loss-cold-start.mjs'; export {matchesConfiguredArchivedSupportReview} from './scripts/writer-loss-support-approval.mjs';",resolveDir:source,loader:'js'},format:'esm',outfile:helperPath});
  env.DATABASE_URL=conn;env.ARS_RUNTIME_ROOT=runtime;
  const recovery=await import(pathToFileURL(helperPath).href);
  const version=JSON.parse(fs.readFileSync(path.join(project,'package.json'),'utf8')).version;
@@ -130,9 +140,20 @@ try{
  for(const [n,from] of [['.ars-writer-loss.json',originalIncident],['.ars-writer-drain.json',originalDrain]]){
   const p=path.join(folder,n);fs.copyFileSync(from,p,fs.constants.COPYFILE_EXCL);files[n]=digestFile(p);
  }
- for(const n of ['.ars-writer-loss-review.json','.ars-recovery-request.json','.ars-reconciliation-evidence.json','.ars-recovery-review-decision.json','.ars-authenticated-review.json'])files[n]=save(path.join(folder,n),{fixture:true,kind:n});
- const binding={schema:1,incidentDigest,reviewDigest:files['.ars-authenticated-review.json'],reconciliationDigest:files['.ars-reconciliation-evidence.json'],finalBackupDigest:h('synthetic backup inventory'),releaseDigest,database:db};
- const decisionDigest=save(path.join(folder,'closure-decision.json'),{schema:1,kind:'writer-loss-closure-decision',binding,files,retainedAt:new Date().toISOString(),liveRestorePerformed:false,operationalReady:false});
+ for(const n of ['.ars-writer-loss-review.json','.ars-recovery-request.json','.ars-reconciliation-evidence.json'])files[n]=save(path.join(folder,n),{fixture:true,kind:n});
+ const evidenceDigest=files['.ars-reconciliation-evidence.json'],finalBackupDigest=h('synthetic backup inventory');
+ const request=makeSupportRequest({incidentDigest,evidenceDigest,archiveSha256:h('synthetic backup archive'),backupInventoryDigest:finalBackupDigest,releaseDigest,database:db,operator:{id:'synthetic-recovery-admin',revisionDigest:h('synthetic revision')}});
+ const approval={schema:1,kind:'rs-nextward-recovery-review-approval',requestId:request.requestId,requestDigest:supportRequestDigest(request),decision:'approve-independent-review',reviewReference:'CI-RECOVERY-'+randomUUID(),issuedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+3600000).toISOString()};
+ approval.signature=sign('sha256',supportApprovalPayload(approval),{key:signer.privateKey,padding:constants.RSA_PKCS1_PSS_PADDING,saltLength:32}).toString('base64');
+ assert.equal(verifyConfiguredSupportApproval(request,approval).state,'support-approval-denied','Production trust must reject the disposable signer.');
+ const archivedReview={schema:1,kind:'signed-support-closure-review',incidentDigest,evidenceDigest,request,response:approval,signatureReviewDigest:h(JSON.stringify([supportRequestDigest(request),approval.signature])),recordedAt:new Date().toISOString(),startupAllowed:false,recoveryAllowed:false,accountingVerified:false};
+ files['.ars-support-review.json']=save(path.join(folder,'.ars-support-review.json'),archivedReview);
+ const binding={schema:1,reviewMode:'signed-support',incidentDigest,reviewDigest:files['.ars-support-review.json'],reconciliationDigest:evidenceDigest,finalBackupDigest,releaseDigest,database:db};
+ const decision={schema:1,kind:'writer-loss-closure-decision',binding,files,retainedAt:new Date().toISOString(),liveRestorePerformed:false,operationalReady:false};
+ assert.equal(recovery.matchesConfiguredArchivedSupportReview(archivedReview,binding,decision),true);
+ assert.equal(recovery.matchesConfiguredArchivedSupportReview({...archivedReview,response:{...approval,reviewReference:'tampered'}},binding,decision),false);
+ assert.equal(recovery.matchesConfiguredArchivedSupportReview(archivedReview,{...binding,releaseDigest:h('different release')},decision),false);
+ const decisionDigest=save(path.join(folder,'closure-decision.json'),decision);
  const reviewName='protected-review-'+randomUUID()+'.json',reviewDigest=save(path.join(reviewFolder,reviewName),{schema:1,fixture:true,closureBinding:binding});
  const authorizationRecord={schema:1,kind:'writer-loss-restart-authorization',protectedReview:{name:reviewName,digest:reviewDigest},binding,decisionDigest,holdDigest:h('synthetic hold'),project,version,serverDigest,previousPid:previous.pid,instanceDigest:null,authorizedAt:new Date().toISOString(),liveRestorePerformed:false,operationalReady:false};
  const authorizationDigest=save(path.join(folder,'restart-authorization.json'),authorizationRecord);
@@ -230,7 +251,7 @@ try{
  assert.equal(digestFile(originalIncident),originalIncidentDigest);
  assert.equal(digestFile(originalDrain),originalDrainDigest);
  assert.equal(await native.assertMutex(),true);
- console.log('Positive disposable recovery engine: real Windows launcher mutex and competing owner exclusion, 21 committed initialization stages, writer-bound acknowledgement, billing unlock, authenticated credit invoice and duplicate prevention passed. Synthetic authorization, not installed native approval.');
+ console.log('Positive disposable recovery engine: real Windows launcher mutex and competing owner exclusion, 21 committed initialization stages, writer-bound acknowledgement, billing unlock, authenticated credit invoice and duplicate prevention passed. Ephemeral RSA signed archived review verified; synthetic prior evidence, not installed native approval.');
  });
  assert.equal(await native.assertMutex(),false);
 }finally{
@@ -240,6 +261,7 @@ try{
  fs.rmSync(project,{recursive:true,force:true,maxRetries:5,retryDelay:200});
  assert.equal(digestFile(originalServer),originalDigest);
  assert.equal(digestFile(policyPath),originalPolicyDigest);
+ assert.equal(digestFile(trustPath),originalTrustDigest);
  assert.equal(digestFile(originalIncident),originalIncidentDigest);
  assert.equal(digestFile(originalDrain),originalDrainDigest);
 }
