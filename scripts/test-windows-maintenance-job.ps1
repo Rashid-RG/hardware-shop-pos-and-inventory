@@ -18,7 +18,12 @@ try {
   $source=switch ($case) {
    'exit' {'process.exit(7)'}
    'timeout' {$timeout=500;'setInterval(()=>{},1000)'}
-   'descendant' {'const c=require("node:child_process").spawn(process.execPath,["-e","setInterval(()=>{},1000)"],{stdio:"ignore",windowsHide:true});require("node:fs").writeFileSync(process.argv[1],String(c.pid));c.unref()'}
+   'descendant' {
+    # A PID returned by spawn does not prove the child reached its running
+    # loop. Wait for the actual descendant to publish its own readiness.
+    # Keep it alive independently, then explicitly exit the parent normally.
+    'const fs=require("node:fs"),file=process.argv[1],ready=file+".ready";const source="const fs=require(\"node:fs\"),p=process.argv[1];setInterval(()=>{},1000);fs.writeFileSync(p+\".tmp\",String(process.pid),{flag:\"wx\"});fs.renameSync(p+\".tmp\",p)";const c=require("node:child_process").spawn(process.execPath,["-e",source,ready],{stdio:"ignore",windowsHide:true});c.on("error",()=>process.exit(8));c.on("exit",()=>process.exit(9));const end=Date.now()+10000;const timer=setInterval(()=>{if(Date.now()>end)process.exit(10);if(!fs.existsSync(ready))return;if(Number(fs.readFileSync(ready,"utf8"))!==c.pid)process.exit(11);try{process.kill(c.pid,0)}catch{process.exit(12)}fs.writeFileSync(file,String(c.pid),{flag:"wx"});clearInterval(timer);c.unref();process.exit(0)},25)'
+   }
   }
   $blocked=$false
   try {[RSNextward.Maintenance.SuspendedWorker]::Run($node,[string[]]@('-e',$source,$pidFile),$fixture,$timeout)} catch {
@@ -30,6 +35,7 @@ try {
   if (-not $blocked) {throw "Unsafe worker completion: $case"}
   if ($case -eq 'descendant') {
    $childId=[int](Get-Content -LiteralPath $pidFile -Raw)
+   if ($childId -lt 1 -or [int](Get-Content -LiteralPath ($pidFile+'.ready') -Raw) -ne $childId) {throw 'Descendant did not independently verify readiness.'}
    $deadline=[DateTime]::UtcNow.AddSeconds(10)
    do {
     $child=Get-Process -Id $childId -ErrorAction SilentlyContinue
