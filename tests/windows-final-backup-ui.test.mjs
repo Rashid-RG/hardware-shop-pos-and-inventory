@@ -1,0 +1,24 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const read=name=>readFileSync(new URL('../scripts/'+name,import.meta.url),'utf8');
+test('graphical final backup uses exact approved worker and verifies published evidence',()=>{
+ const ui=read('show-windows-final-backup.ps1'),worker=read('prepare-windows-final-backup.ps1'),center=read('windows-maintenance-center.ps1');
+ assert.match(center,/show-windows-final-backup\.ps1/);
+ assert.match(ui,/Assert-ArsPreActivationCancellation \$binding/);
+ assert.match(ui,/-Confirmation "FINAL BACKUP"/);
+ assert.match(worker,/\$Confirmation -cne 'FINAL BACKUP'/);
+ assert.match(worker,/Assert-ArsPreActivationCancellation \$binding/);
+ assert.match(worker,/ARS_FINAL_RECOVERY=/);
+ assert.match(ui,/ReadToEndAsync\(\)/);
+ assert.match(ui,/Windows.Forms.Timer/);
+ assert.match(ui,/\$bar.Style='Marquee'/);
+ assert.match(ui,/\$job.process.ExitCode -ne 0/);
+ assert.match(ui,/\$meta.protectedReceiptSha256 -cne \$receipt.digest/);
+ assert.match(ui,/\$receipt.record.backupSetVerified -isnot \[bool\]/);
+ assert.match(ui,/\$receipt.record.activationAllowed -isnot \[bool\]/);
+ assert.match(ui,/Maintenance remains active; installation is not yet enabled/);
+ assert.doesNotMatch(ui,/\.Kill\(|Stop-Process|Remove-Item|Start-ArsInstalledLifecycle/);
+ const published=worker.indexOf('[IO.Directory]::Move($pending,$target)');
+ assert.ok(published>=0&&worker.indexOf("Write-Output ('ARS_FINAL_RECOVERY='")>published);
+});

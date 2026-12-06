@@ -1,0 +1,117 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const source=readFileSync(new URL('../scripts/show-windows-recovery-center.ps1',import.meta.url),'utf8');
+test('offline recovery center uses verified binding and read-only diagnostics',()=>{
+ assert.match(source,/windows-database-binding\.ps1/);
+ assert.match(source,/bindingMatched -ne \$true/);
+ assert.match(source,/writer-loss-offline-diagnostics\.mjs/);
+ assert.match(source,/startupAllowed -ne \$false/);
+ assert.doesNotMatch(source,/-Register|Remove-Item|Start-Process|runIncidentRestore|docker compose up/);
+});
+
+test('Windows recovery center recognizes installed pilot binding and registered runtime without authorizing startup',()=>{
+ assert.ok(source.includes("$saved.database -cnotin @('hardware_pos','hardware_pos_ars') -or $saved.port -ne 5433"));
+ assert.match(source,/Get-ArsRegisteredPermanentRuntime \$project \$state/);
+ assert.match(source,/finally \{\[Environment\]::SetEnvironmentVariable\('ARS_RUNTIME_ROOT',\$previousRuntime,'Process'\)\}/);
+});
+
+test('graphical backup test selects a managed archive and never authorizes live restore',()=>{
+ assert.match(source,/Windows.Forms.OpenFileDialog/);
+ assert.match(source,/TEST ISOLATED BACKUP/);
+ assert.match(source,/writer-loss-backup-test\.mjs/);
+ assert.match(source,/result\.recoveryAllowed -ne \$false/);
+});
+
+test('Windows recovery has a single diagnostics handler and a guarded review preparation action',()=>{
+ assert.equal((source.match(/\$refresh\.Add_Click\(/g)||[]).length,1);
+ assert.equal((source.match(/\$form\.ShowDialog\(/g)||[]).length,1);
+ assert.match(source,/noDatabaseActivityObserved -ne \$true/);
+ assert.match(source,/writer-loss-prepare-review\.mjs/);
+ assert.match(source,/PREPARE INCIDENT REVIEW/);
+});
+
+test('graphical verification retains review evidence without enabling startup',()=>{
+ assert.match(source,/Verify review and backup/);
+ assert.match(source,/writer-loss-review-workflow\.mjs/);
+ assert.match(source,/VERIFY INCIDENT REVIEW/);
+ assert.match(source,/result\.state -cne 'review-evidence-ready'/);
+});
+
+test('Windows administrator review masks passwords and sends credentials through stdin',()=>{
+ assert.match(source,/UseSystemPasswordChar=\$true/);
+ assert.match(source,/\$payload \| & \$node \$entry/);
+ assert.match(source,/VERIFY ADMIN REVIEW/);
+ assert.match(source,/protected-review-observed/);
+});
+
+test('graphical final backup does not grant recovery',()=>{
+ assert.match(source,/Create verified backup/);
+ assert.match(source,/writer-loss-final-backup\.mjs/);
+ assert.match(source,/CREATE VERIFIED INCIDENT BACKUP/);
+});
+
+test('Windows explains interrupted initialization separately without offering replay',()=>{
+ const start=source.indexOf("} elseif ($closure.state -ceq 'cold-start-initialization-interrupted')");
+ const end=source.indexOf("} elseif ($closure.state -in @('restart-pending-review'",start);
+ assert.ok(start>=0&&end>start);
+ const block=source.slice(start,end);
+ assert.match(block,/Recorded initialization checkpoints/);
+ assert.match(block,/last unrecorded operation may have committed/);
+ assert.match(block,/Support reference/);
+ assert.match(block,/cold-start-not-attempted/);
+ assert.match(block,/cold-start-invalid/);
+ assert.doesNotMatch(block,/Start-Process|Remove-Item|COMPLETE VERIFIED RESTART ACKNOWLEDGEMENT|CLOSE VERIFIED WRITER INCIDENT|CLOSE SIGNED SUPPORT INCIDENT/);
+ assert.match(block,/COMPARE INTERRUPTED INITIALIZATION/);
+ assert.match(block,/automaticReplayAllowed -ne \$false/);
+ assert.match(block,/schemaAndSequencesVerified -ne \$false/);
+});
+
+test('recovery center retains one complete support reference predicate and a single dialog',()=>{
+ assert.equal((source.match(/\$closure\.incidentDigest -cmatch '\^\[a-f0-9\]\{64\}\$'/g)||[]).length,1);
+ assert.equal((source.match(/\$form\.ShowDialog\(/g)||[]).length,1);
+});
+
+test('graphical interrupted review import retains evidence without starting the POS',()=>{
+ const block=source.slice(source.indexOf('$continuationImport.Add_Click({'),source.indexOf('$refresh.Add_Click({'));
+ assert.match(block,/VERIFY INTERRUPTED CONTINUATION REVIEW/);
+ assert.match(block,/receiptRetained -ne \$true/);
+ assert.match(block,/automaticReplayAllowed -ne \$false/);
+ assert.match(block,/cold-start-initialization-interrupted/);
+ assert.doesNotMatch(block,/Start-Process|Remove-Item|COMPLETE VERIFIED RESTART ACKNOWLEDGEMENT|CLOSE SIGNED SUPPORT INCIDENT/);
+});
+
+test('final graphical operational handoff requires explicit consent and verified receipt',()=>{
+ const b=source.slice(source.indexOf("} elseif ($closure.state -ceq 'interrupted-readiness-observation-required')"),source.indexOf("} elseif ($closure.state -ceq 'interrupted-readiness-attempt-incomplete')"));
+ assert.match(b,/\$closure.operationalReleaseAvailable -eq \$true/);
+ assert.match(b,/EXPORT OPERATIONAL RELEASE REQUEST/);
+ assert.match(b,/Windows.Forms.SaveFileDialog/);
+ assert.match(b,/Windows.Forms.OpenFileDialog/);
+ assert.match(b,/Activate verified POS/);
+ assert.match(b,/ACTIVATE VERIFIED OPERATIONAL RECOVERY/);
+ assert.match(b,/\$activated.businessTrafficAllowed -ne \$true/);
+ assert.match(b,/\$activated.operationalReady -ne \$true/);
+ assert.match(b,/\$activated.schemaReplayAllowed -ne \$false/);
+ assert.match(b,/\$activated.liveRestorePerformed -ne \$false/);
+ assert.doesNotMatch(b,/Start-Process|Remove-Item|Stop-Process/);
+});
+
+test('incident review uses one scrollable form with all five actual findings and no sequential prompts',()=>{
+ const dialog=source.slice(source.indexOf('function Read-ArsIncidentReviewNotes'),source.indexOf('$review=New-Object Windows.Forms.Button'));
+ const action=source.slice(source.indexOf('$review.Add_Click({'),source.indexOf('$verifyReview=New-Object Windows.Forms.Button'));
+ assert.ok(dialog.length>0&&action.length>0);
+ for(const key of ['previousSession','invoices','payments','inventory','accounting'])assert.ok(dialog.includes(key+'='),key);
+ assert.match(dialog,/Enable-ArsMaintenanceViewport \$dialog/);
+ assert.equal((dialog.match(/\$dialog\.ShowDialog\(\$Owner\)/g)||[]).length,1);
+ assert.match(dialog,/\$input\.MaxLength=2000/);
+ assert.match(dialog,/IsNullOrWhiteSpace\(\$value\)/);
+ assert.match(dialog,/\$notes\[\$key\]=\$value/);
+ assert.match(dialog,/DialogResult\]::Cancel/);
+ assert.doesNotMatch(dialog,/InputBox|writer-loss-prepare-review\.mjs|WriteAll|Remove-Item/);
+ assert.doesNotMatch(action,/InputBox/);
+ assert.ok(action.indexOf('if ($null -eq $notes) {return}')<action.indexOf('Retain these actual review findings?'));
+ assert.match(action,/noDatabaseActivityObserved -ne \$true/);
+ assert.match(action,/PREPARE INCIDENT REVIEW/);
+ assert.match(action,/result\.startupAllowed -ne \$false/);
+ assert.match(action,/result\.recoveryAllowed -ne \$false/);
+});

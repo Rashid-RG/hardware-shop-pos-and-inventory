@@ -1,0 +1,3 @@
+# Consolidated CI repair 2
+
+Run 46813155214 passed dependency audit, hosted validation, database validation, maintenance, Mint scripts and offline dependency collection. Remaining blockers were a malformed regex in windows-rclone-runtime.ps1, JSX key typing on the refund and FIFO payment components, and two unknown-value trim calls. Restore the complete SHA-256 pattern, retain file/member checks, preserve keyed remount behavior, and explicitly narrow input map values before trimming. No test or safety gate was removed. Compilation, Windows parsing, tests and installer build require confirmation on the new commit.

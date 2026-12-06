@@ -1,0 +1,285 @@
+using System;
+using System.Drawing;
+using System.Diagnostics;
+using System.Threading;
+using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+[assembly: System.Reflection.AssemblyTitle("ARS Distributors")]
+[assembly: System.Reflection.AssemblyProduct("ARS Distributors POS")]
+[assembly: System.Reflection.AssemblyCompany("RS Nextward")]
+
+internal static class ArsDesktop {
+    internal const string AppId = "RSNextward.ARSDistributors.POS";
+    internal const string Origin = "http://localhost:3000";
+    [DllImport("shell32.dll", CharSet=CharSet.Unicode)]
+    private static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
+    [STAThread]
+    private static int Main(string[] args) {
+        if (args.Length == 1 && args[0] == "--check-runtime") {
+            try { return String.IsNullOrWhiteSpace(CoreWebView2Environment.GetAvailableBrowserVersionString()) ? 1 : 0; }
+            catch { return 1; }
+        }
+        if (args.Length == 1 && args[0] == "--launch") {
+            try {
+                Marshal.ThrowExceptionForHR(SetCurrentProcessExplicitAppUserModelID(AppId));
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                string project=Directory.GetParent(Directory.GetParent(AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).FullName).FullName;
+                using(var mutex=new Mutex(false,@"Local\ARSDistributorPOSStartupWindow")) {
+                    bool owns;
+                    try{owns=mutex.WaitOne(0);}catch(AbandonedMutexException){owns=true;}
+                    if(!owns)return 0;
+                    try{Application.Run(new ArsStartupWindow(project));}finally{mutex.ReleaseMutex();}
+                }
+                return 0;
+            } catch(Exception ex) {
+                MessageBox.Show(ex.Message,"ARS Distributors",MessageBoxButtons.OK,MessageBoxIcon.Error);
+                return 1;
+            }
+        }
+        int serverPid; long startedTicks;
+        if (args.Length != 2 || !Int32.TryParse(args[0], NumberStyles.None, CultureInfo.InvariantCulture, out serverPid) || serverPid < 1 || !Int64.TryParse(args[1], NumberStyles.None, CultureInfo.InvariantCulture, out startedTicks) || startedTicks < 1) return 2;
+        try {
+            Marshal.ThrowExceptionForHR(SetCurrentProcessExplicitAppUserModelID(AppId));
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            string profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RS Nextward", "ARS Distributor", "webview2-profile");
+            Directory.CreateDirectory(profile);
+            for (DirectoryInfo d = new DirectoryInfo(profile); d != null; d = d.Parent)
+                if ((d.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("Unexpected linked ARS desktop profile.");
+            // At most one main desktop window can own a shutdown request.
+            using (var windowMutex = new Mutex(false, @"Local\ARSDistributorPOSDesktopWindow")) {
+                bool owns;
+                try { owns = windowMutex.WaitOne(0); } catch (AbandonedMutexException) { owns = true; }
+                if (!owns) return 0;
+                try { Application.Run(new ArsWindow(profile, null, false, serverPid, startedTicks)); }
+                finally { windowMutex.ReleaseMutex(); }
+            }
+            return 0;
+        } catch (Exception ex) {
+            MessageBox.Show(ex.Message, "ARS Distributors | RS Nextward", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return 1;
+        }
+    }
+}
+internal sealed class ArsWindow : Form {
+    private readonly WebView2 view = new WebView2();
+    private readonly string profile;
+    private readonly bool popup;
+    private readonly CoreWebView2Environment sharedEnvironment;
+    private readonly int serverPid;
+    private readonly long startedTicks;
+    private Task shutdownTask;
+    private Process boundServer;
+    private System.Windows.Forms.Timer serverMonitor;
+    private bool closing, shutdownComplete, boundServerExited, windowsSessionEnding;
+    private Process maintenanceWindow;
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    private static extern bool ShutdownBlockReasonCreate(IntPtr window, string reason);
+    [DllImport("user32.dll")]
+    private static extern bool ShutdownBlockReasonDestroy(IntPtr window);
+    internal ArsWindow(string profilePath, CoreWebView2Environment environment = null, bool isPopup = false, int boundPid = 0, long boundTicks = 0) {
+        profile = profilePath; sharedEnvironment = environment; popup = isPopup;
+        serverPid = boundPid; startedTicks = boundTicks;
+        if (!popup && (serverPid < 1 || startedTicks < 1)) throw new ArgumentException("Managed server identity required.");
+        Text = popup ? "ARS Distributors | Document preview" : "ARS Distributors";
+        Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        ShowIcon = true;
+        ShowInTaskbar = !popup;
+        StartPosition = FormStartPosition.CenterScreen;
+        Width = 1280; Height = 850; MinimumSize = new Size(640, 480);
+        if (!popup) {
+            WindowState = FormWindowState.Maximized;
+            // Track the real process object, not a PID that could be reused.
+            boundServer=Process.GetProcessById(serverPid);
+            try {
+                if(boundServer.Handle==IntPtr.Zero||boundServer.HasExited||
+                   boundServer.StartTime.ToUniversalTime().Ticks!=startedTicks||
+                   !String.Equals(boundServer.ProcessName,"node",StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("The POS window no longer matches the running server.");
+                serverMonitor=new System.Windows.Forms.Timer {Interval=250};
+                serverMonitor.Tick+=delegate {ObserveBoundServer();};
+                serverMonitor.Start();
+            } catch {boundServer.Dispose();boundServer=null;throw;}
+        }
+        view.Dock = DockStyle.Fill;
+        view.Margin = System.Windows.Forms.Padding.Empty;
+        if (popup) {
+            Controls.Add(view);
+        } else {
+            // Explicit rows prevent the native menu from covering the web header
+            // regardless of docking order, window size or display scaling.
+            var layout = new TableLayoutPanel {
+                Dock = DockStyle.Fill, Margin = System.Windows.Forms.Padding.Empty, Padding = System.Windows.Forms.Padding.Empty,
+                ColumnCount = 1, RowCount = 2, GrowStyle = TableLayoutPanelGrowStyle.FixedSize
+            };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            var menu = new MenuStrip { Dock = DockStyle.Fill, Margin = System.Windows.Forms.Padding.Empty };
+            var maintenance = new ToolStripMenuItem("Maintenance Center");
+            maintenance.Click += delegate { OpenMaintenanceCenter(); };
+            menu.Items.Add(maintenance);
+            layout.Controls.Add(menu, 0, 0);
+            layout.Controls.Add(view, 0, 1);
+            Controls.Add(layout);
+            MainMenuStrip = menu;
+        }
+        if (!popup) Shown += async delegate {
+            try {
+                await InitializeView();
+                if(!IsDisposed&&!boundServerExited) view.CoreWebView2.Navigate(ArsDesktop.Origin);
+            } catch (Exception ex) {
+                if(IsDisposed||boundServerExited)return;
+                MessageBox.Show(this, "The ARS desktop window could not start. Verify Microsoft Edge WebView2 Runtime is installed.\n\n" + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Close();
+            }
+        };
+    }
+    private void ObserveBoundServer() {
+        if (boundServer==null||boundServerExited||shutdownComplete||closing) return;
+        // External maintenance owns its own authenticated shutdown receipt.
+        // Closing a dead server's UI is not a shutdown/recovery authorization.
+        bool exited;
+        try {exited=boundServer.HasExited;} catch {return;}
+        if(!exited)return;
+        boundServerExited=true;
+        serverMonitor.Stop();
+        Close();
+    }
+    protected override void OnFormClosed(FormClosedEventArgs e) {
+        if(serverMonitor!=null){serverMonitor.Stop();serverMonitor.Dispose();serverMonitor=null;}
+        if(boundServer!=null){boundServer.Dispose();boundServer=null;}
+        // The maintenance UI may outlive the billing window. Never terminate
+        // its process merely because an update stopped the bound server.
+        if(maintenanceWindow!=null){maintenanceWindow.Dispose();maintenanceWindow=null;}
+        base.OnFormClosed(e);
+    }
+    private void StartGracefulShutdown() {
+        if (shutdownTask != null) return;
+        var project = Directory.GetParent(Directory.GetParent(AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).FullName).FullName;
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        // No child process is created once Windows begins ending the session.
+        shutdownTask = Task.Run(() => ArsNativeShutdown.Close(project, local, serverPid, startedTicks));
+    }
+    protected override void OnFormClosing(FormClosingEventArgs e) {
+        base.OnFormClosing(e);
+        if (popup || shutdownComplete || e.Cancel) return;
+        if(boundServerExited) return;
+        e.Cancel = true;
+        if (e.CloseReason == CloseReason.WindowsShutDown) {
+            windowsSessionEnding = true;
+            try {
+                ShutdownBlockReasonCreate(Handle, "ARS is finishing database operations.");
+                StartGracefulShutdown();
+                if (shutdownTask.Wait(4000)) {
+                    shutdownComplete = true; e.Cancel = false;
+                    ShutdownBlockReasonDestroy(Handle);
+                    return;
+                }
+            } catch { }
+            // If Windows cancels the restart, continue waiting in the same
+            // native process. Never launch PowerShell during session ending.
+        }
+        if (closing) return;
+        closing = true;
+        Enabled = false;
+        Text = "ARS Distributors | Finishing database operations...";
+        FinishGracefulShutdown();
+    }
+    private async void FinishGracefulShutdown() {
+        try {
+            StartGracefulShutdown();
+            await shutdownTask;
+            shutdownComplete = true;
+            if (IsHandleCreated) ShutdownBlockReasonDestroy(Handle);
+            if (!IsDisposed) Close();
+        } catch (ArsRecoveryRequiredException ex) {
+            if (IsHandleCreated) ShutdownBlockReasonDestroy(Handle);
+            if (!IsDisposed && !windowsSessionEnding &&
+                MessageBox.Show(this, ex.Message + "\n\nOpen the Database Recovery Center now? No records will be restored or changed by opening it.", "ARS Distributors", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes) {
+                try { OpenRecoveryCenter(); }
+                catch { MessageBox.Show(this, "Recovery Center could not open. Open RS Nextward Maintenance Center from the Start menu.", "ARS Distributors", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+            }
+        } catch (Exception ex) {
+            if (IsHandleCreated) ShutdownBlockReasonDestroy(Handle);
+            if (!IsDisposed) MessageBox.Show(this, ex.Message, "ARS Distributors", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        } finally {
+            shutdownTask = null;
+            closing = false;
+            windowsSessionEnding = false;
+            if (!IsDisposed) { Enabled = true; Text = "ARS Distributors"; }
+        }
+    }
+    private void OpenMaintenanceCenter() {
+        if (closing || windowsSessionEnding || boundServerExited) return;
+        try {
+            if (maintenanceWindow != null) {
+                if (!maintenanceWindow.HasExited) {
+                    MessageBox.Show(this,"Maintenance Center is already opening or open. Select its window from the taskbar.",Text,MessageBoxButtons.OK,MessageBoxIcon.Information);
+                    return;
+                }
+                maintenanceWindow.Dispose(); maintenanceWindow=null;
+            }
+            var project=Directory.GetParent(Directory.GetParent(AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).FullName).FullName;
+            var script=Path.Combine(project,"scripts","open-windows-registered-maintenance.ps1");
+            var powershell=Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe");
+            if(!File.Exists(script)||!File.Exists(powershell))throw new IOException("Maintenance Center entry is unavailable.");
+            var info=new ProcessStartInfo(powershell,"-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File \""+script+"\"") {
+                WorkingDirectory=project,UseShellExecute=false,CreateNoWindow=true
+            };
+            maintenanceWindow=Process.Start(info);
+            if(maintenanceWindow==null)throw new IOException("Maintenance Center could not open.");
+        } catch {
+            MessageBox.Show(this,"Maintenance Center could not open. Contact RS Nextward support. No update was requested and no database was changed.",Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);
+        }
+    }
+    private static void OpenRecoveryCenter() {
+        var project = Directory.GetParent(Directory.GetParent(AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).FullName).FullName;
+        var script=Path.Combine(project,"scripts","show-windows-recovery-center.ps1");
+        var powershell=Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe");
+        if(!File.Exists(script)||!File.Exists(powershell))throw new IOException("Recovery Center unavailable.");
+        var info=new ProcessStartInfo(powershell,"-NoProfile -STA -ExecutionPolicy Bypass -File \""+script+"\"") {
+            WorkingDirectory=project,UseShellExecute=false,CreateNoWindow=false
+        };
+        using(var launched=Process.Start(info)) { if(launched==null)throw new IOException("Recovery Center unavailable."); }
+    }
+    private static bool Allowed(string value, bool allowBlank) {
+        if (allowBlank && (value == "about:blank" || value.StartsWith("blob:" + ArsDesktop.Origin + "/", StringComparison.Ordinal))) return true;
+        Uri uri;
+        return Uri.TryCreate(value, UriKind.Absolute, out uri) && uri.Scheme == "http" && uri.Host == "localhost" && uri.Port == 3000 && String.IsNullOrEmpty(uri.UserInfo);
+    }
+    internal async Task InitializeView() {
+        CoreWebView2Environment env = sharedEnvironment ?? await CoreWebView2Environment.CreateAsync(null, profile);
+        await view.EnsureCoreWebView2Async(env);
+        CoreWebView2 core = view.CoreWebView2;
+        core.Settings.AreDevToolsEnabled = false;
+        core.Settings.AreHostObjectsAllowed = false;
+        core.Settings.IsWebMessageEnabled = false;
+        core.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs e) {
+            if (!Allowed(e.Uri, true)) e.Cancel = true;
+        };
+        core.NewWindowRequested += async delegate(object sender, CoreWebView2NewWindowRequestedEventArgs e) {
+            e.Handled = true;
+            if (!Allowed(e.Uri, true)) return;
+            CoreWebView2Deferral deferral = e.GetDeferral();
+            ArsWindow child = null;
+            try {
+                child = new ArsWindow(profile, env, true);
+                child.Show(this);
+                await child.InitializeView();
+                e.NewWindow = child.view.CoreWebView2;
+            } catch {
+                if (child != null) child.Dispose();
+                MessageBox.Show(this, "Unable to open document preview.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            } finally { deferral.Complete(); }
+        };
+        core.WindowCloseRequested += delegate { if (popup) Close(); };
+    }
+}
