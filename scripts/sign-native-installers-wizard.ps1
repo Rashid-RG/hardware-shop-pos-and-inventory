@@ -20,7 +20,9 @@ try {
  $base='https://api.github.com/repos/Rashid-RG/hardware-shop-pos-and-inventory/actions/runs/'+$runId
  $headers=@{'Accept'='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28';'User-Agent'='RS-Nextward-Installer-Signer'}
  $run=Invoke-RestMethod -Uri $base -Headers $headers
- if ($run.status -cne 'completed' -or $run.conclusion -cne 'success' -or $run.name -cne 'Hardware POS checks' -or $run.head_branch -cnotin @('codex/shop-opening-pilot','codex/v8-update-development') -or $run.head_repository.full_name -cne 'Rashid-RG/hardware-shop-pos-and-inventory' -or $run.head_sha -cnotmatch '^[a-f0-9]{40}$') {throw 'The requested CI run is not a successful approved-branch candidate.'}
+ if ($run.status -cne 'completed' -or $run.conclusion -cne 'success' -or $run.name -cne 'Hardware POS checks' -or $run.head_branch -cnotin @('codex/shop-opening-pilot','codex/v8-update-development','codex/windows-v1.0.9-reliability') -or $run.head_repository.full_name -cne 'Rashid-RG/hardware-shop-pos-and-inventory' -or $run.head_sha -cnotmatch '^[a-f0-9]{40}$') {throw 'The requested CI run is not a successful approved-branch candidate.'}
+ # This separate owner tool authorizes only the exact reviewed 1.0.9 acceptance artifact.
+ if ($run.head_branch -ceq 'codex/windows-v1.0.9-reliability' -and ($run.head_sha -cne 'a170cacee384db05923847f410a5908782b60f86' -or $runId -cne '47700636612')) {throw 'The Windows 1.0.9 candidate is not the exact reviewed acceptance run.'}
  $commit=$run.head_sha
  $expected=[Microsoft.VisualBasic.Interaction]::InputBox('Enter the exact reviewed 40-character release commit. It must match the successful CI run.','RS Nextward | Confirm release commit')
  if ($expected -cne $commit) {throw 'Reviewed commit does not match CI.'}
@@ -33,7 +35,7 @@ try {
   return $digest.Substring(7)
  }
  $windowsDigest=Get-ArtifactDigest 'ars-distributor-windows-native-pilot'
- $windowsOnly=$run.head_branch -ceq 'codex/v8-update-development'
+ $windowsOnly=$run.head_branch -cin @('codex/v8-update-development','codex/windows-v1.0.9-reliability')
  if (-not $windowsOnly) { $mintDigest=Get-ArtifactDigest 'ars-distributor-mint-native-pilot' }
  if ([Windows.Forms.MessageBox]::Show("Sign acceptance packages from verified CI run $runId, commit $commit. This does not publish, install, activate accounting, or approve live updates.",$title,'OKCancel','Information') -ne 'OK') {return}
  $windowsZip=Pick-File 'Select original Windows CI artifact ZIP' 'ZIP archive (*.zip)|*.zip'
