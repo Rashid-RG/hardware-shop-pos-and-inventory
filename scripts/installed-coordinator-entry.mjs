@@ -13,19 +13,37 @@ import {executeActivationCommand} from './installed-activation-command.mjs';
 import {inspectInstalledRecovery} from './installed-recovery-review.mjs';
 import {requireRecoverableBinding,assertRecoveryPair,assertSameRecoveryReview} from './installed-recovery-entry-binding.mjs';
 import {installedActivationEnabled,installedActivationBlocker} from './installed-activation-policy.mjs';
-import {resolveWindowsCoordinatorRoots} from './windows-repair-runtime-binding.mjs';
+import {resolveWindowsCoordinatorRoots,resolveWindowsRegisteredOriginal} from './windows-repair-runtime-binding.mjs';
 import pg from 'pg';
 import dotenv from 'dotenv';
-export async function runNativeCoordinator({candidateVersion,recoveryId,confirmation,reviewOnly=true,mintFds,windowsImages,onProgress=()=>{}}={}){
+export async function runNativeCoordinator(options={}){
+ return runCoordinator(options);
+}
+// This separate entry is diagnostic only. The ordinary install/recover
+// capability policy is deliberately unchanged. The original native worker
+// owns the mutex, registration and lifecycle identity; only the new JS
+// coordinator's review timeout and diagnostic reporting are used.
+export async function runOriginalAnchoredPreflight({candidateVersion,onProgress=()=>{}}={}){
+ if(process.platform!=='win32')throw Error('Windows original-anchored preflight required.');
+ return runCoordinator({candidateVersion,onProgress,reviewOnly:true},true);
+}
+async function runCoordinator({candidateVersion,recoveryId,confirmation,reviewOnly=true,mintFds,windowsImages,onProgress=()=>{}}={},originalAnchoredReview=false){
  const recovering=recoveryId!==undefined;
  if((recovering?(!/^[a-f0-9]{32}$/.test(recoveryId)||candidateVersion!==undefined||reviewOnly):!/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/.test(candidateVersion||''))||typeof reviewOnly!=='boolean'||typeof onProgress!=='function'||(!reviewOnly&&confirmation!==(recovering?'RECOVER VERIFIED UPDATE':'INSTALL VERIFIED UPDATE')))throw Error('Explicit managed candidate or recovery approval required.');
  if(!reviewOnly&&!installedActivationEnabled)throw Error(installedActivationBlocker);
- const loc=installedStartupLocations(),toolProject=await realpath(fileURLToPath(new URL('../',import.meta.url)));
+ const loc=installedStartupLocations(),executingProject=await realpath(fileURLToPath(new URL('../',import.meta.url)));
+ if(originalAnchoredReview&&(loc.platform!=='win32'||!reviewOnly||recovering))throw Error('Original-anchored operation is diagnostic only.');
+ const initialOriginal=originalAnchoredReview?resolveWindowsRegisteredOriginal(loc):null;
+ const toolProject=initialOriginal?.originalProject??executingProject;
+ // The new coordinator never redirects the native worker to an arbitrary
+ // candidate root. The original tree was fully checked by trusted support
+ // before entry; its registration is rechecked under the existing mutex.
  const native=process.platform==='win32'?createWindowsNativeHost({loc,toolProject}):createMintNativeHost({loc,toolProject,fds:mintFds});
  return native.withMutex(async()=>{
   const progress=stage=>onProgress(Object.freeze({schema:1,stage}));
   await progress('checking-prerequisites');
   const roots=loc.platform==='win32'?resolveWindowsCoordinatorRoots(loc,toolProject):{originalProject:toolProject,toolProject};
+  if(initialOriginal&&(roots.originalProject!==initialOriginal.originalProject||roots.registrationDigest!==initialOriginal.registrationDigest||roots.installationIdentityDigest!==initialOriginal.installationIdentityDigest))throw Error('Original registration changed before native preflight.');
   let recoveryReview,recoveryBinding,current;
   if(recovering){
    recoveryReview=await inspectInstalledRecovery(loc,native.assertMutex,{includeBinding:true});
@@ -57,6 +75,11 @@ export async function runNativeCoordinator({candidateVersion,recoveryId,confirma
    async withMutex(work){if(await native.assertMutex()!==true)throw Error('Native mutex lost.');return work();}
   });
   if(reviewOnly){
+   if(originalAnchoredReview){
+    await assertFreshCoordinatorPreflight(loc);
+    const latest=resolveWindowsCoordinatorRoots(loc,toolProject);
+    if(latest.originalProject!==roots.originalProject||latest.registrationDigest!==roots.registrationDigest||latest.installationIdentityDigest!==roots.installationIdentityDigest||await native.assertMutex()!==true)throw Error('Original registration or native protection changed during review.');
+   }
    await progress('preflight-reviewed');
    return {schema:1,kind:'installed-coordinator-preflight',previous,candidate,preflightPassed:true,activationAllowed:false,operationalReady:false};
   }
