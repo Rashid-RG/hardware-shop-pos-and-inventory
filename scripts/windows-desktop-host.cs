@@ -109,20 +109,20 @@ internal sealed class ArsWindow : Form {
             } catch {boundServer.Dispose();boundServer=null;throw;}
         }
         view.Dock = DockStyle.Fill;
-        view.Margin = Padding.Empty;
+        view.Margin = System.Windows.Forms.Padding.Empty;
         if (popup) {
             Controls.Add(view);
         } else {
             // Explicit rows prevent the native menu from covering the web header
             // regardless of docking order, window size or display scaling.
             var layout = new TableLayoutPanel {
-                Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = Padding.Empty,
+                Dock = DockStyle.Fill, Margin = System.Windows.Forms.Padding.Empty, Padding = System.Windows.Forms.Padding.Empty,
                 ColumnCount = 1, RowCount = 2, GrowStyle = TableLayoutPanelGrowStyle.FixedSize
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            var menu = new MenuStrip { Dock = DockStyle.Fill, Margin = Padding.Empty };
+            var menu = new MenuStrip { Dock = DockStyle.Fill, Margin = System.Windows.Forms.Padding.Empty };
             var maintenance = new ToolStripMenuItem("Maintenance Center");
             maintenance.Click += delegate { OpenMaintenanceCenter(); };
             menu.Items.Add(maintenance);
