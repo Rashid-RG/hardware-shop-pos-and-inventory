@@ -32,10 +32,12 @@ class NativeSigningTests(unittest.TestCase):
             file.write_bytes(file.name.encode())
             file.with_name(file.name + ".sha256").write_text(signer.digest(file) + "  " + file.name)
         self.output = self.root / "output"
-    def run_signer(self, fingerprint=None, windows_only=False):
-        args = ["signer", "--windows", str(self.windows), "--mint", str(self.mint), "--private-key", str(self.private), "--public-key", str(self.public), "--output", str(self.output), "--commit", "a"*40]
+    def run_signer(self, fingerprint=None, windows_only=False, internal=False, commit="a"*40):
+        args = ["signer", "--windows", str(self.windows), "--mint", str(self.mint), "--private-key", str(self.private), "--public-key", str(self.public), "--output", str(self.output), "--commit", commit]
         if windows_only:
             del args[3:5]
+        if internal:
+            args.append("--internal-offline")
         with patch.object(sys, "argv", args), patch.object(signer, "FINGERPRINT", self.fingerprint if fingerprint is None else fingerprint):
             signer.main()
     def test_signed_files_and_tamper_rejection(self):
@@ -56,6 +58,32 @@ class NativeSigningTests(unittest.TestCase):
         self.assertEqual(set(record["installers"]), {"windows"})
         self.assertFalse(record["liveUpdatesApproved"])
         self.assertEqual(record["installers"]["windows"]["sha256"], signer.digest(self.windows))
+
+    def test_internal_offline_signing_and_normal_limit_retained(self):
+        self.windows = self.root / signer.INTERNAL_NAME
+        self.windows.write_bytes(b"offline acceptance fixture")
+        self.windows.with_name(self.windows.name + ".sha256").write_text(signer.digest(self.windows))
+        with patch.object(signer, "STANDARD_LIMIT", 1):
+            with self.assertRaises(ValueError):
+                self.run_signer(windows_only=True)
+            self.assertFalse(self.output.exists())
+            self.run_signer(windows_only=True, internal=True, commit=signer.INTERNAL_COMMIT)
+        record = json.loads((self.output/"installers.json").read_text())
+        self.assertEqual(record["channel"], "internal-acceptance-only")
+        self.assertFalse(record["liveUpdatesApproved"])
+        self.assertEqual(record["installers"]["windows"]["file"], signer.INTERNAL_NAME)
+        self.assertEqual(signer.digest(self.output/signer.INTERNAL_NAME), signer.digest(self.windows))
+
+    def test_internal_mode_rejects_wrong_identity(self):
+        with self.assertRaises(ValueError):
+            self.run_signer(windows_only=True, internal=True, commit=signer.INTERNAL_COMMIT)
+        self.windows = self.root / signer.INTERNAL_NAME
+        self.windows.write_bytes(b"fixture")
+        with self.assertRaises(ValueError):
+            self.run_signer(windows_only=True, internal=True)
+        with self.assertRaises(ValueError):
+            self.run_signer(internal=True, commit=signer.INTERNAL_COMMIT)
+        self.assertFalse(self.output.exists())
 
     def test_modified_package_rejected(self):
         self.windows.write_bytes(b"tampered")
