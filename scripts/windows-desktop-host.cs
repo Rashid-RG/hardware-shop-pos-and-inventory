@@ -109,16 +109,27 @@ internal sealed class ArsWindow : Form {
             } catch {boundServer.Dispose();boundServer=null;throw;}
         }
         view.Dock = DockStyle.Fill;
-        Controls.Add(view);
-        if (!popup) {
-            var menu = new MenuStrip();
-            menu.Dock = DockStyle.Top;
+        view.Margin = Padding.Empty;
+        if (popup) {
+            Controls.Add(view);
+        } else {
+            // Explicit rows prevent the native menu from covering the web header
+            // regardless of docking order, window size or display scaling.
+            var layout = new TableLayoutPanel {
+                Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = Padding.Empty,
+                ColumnCount = 1, RowCount = 2, GrowStyle = TableLayoutPanelGrowStyle.FixedSize
+            };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            var menu = new MenuStrip { Dock = DockStyle.Fill, Margin = Padding.Empty };
             var maintenance = new ToolStripMenuItem("Maintenance Center");
             maintenance.Click += delegate { OpenMaintenanceCenter(); };
             menu.Items.Add(maintenance);
+            layout.Controls.Add(menu, 0, 0);
+            layout.Controls.Add(view, 0, 1);
+            Controls.Add(layout);
             MainMenuStrip = menu;
-            Controls.Add(menu);
-            menu.BringToFront();
         }
         if (!popup) Shown += async delegate {
             try {

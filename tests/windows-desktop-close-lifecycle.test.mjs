@@ -60,3 +60,19 @@ test('external maintenance retires only its old desktop window, preserving all r
  assert.match(window,/if \(-not \$owned\) \{throw 'The previous ARS window is still open/);
  assert.match(window,/\$process.WaitForExit\(1000\) -and \(\$RequireNewWindow -or \$process.ExitCode -ne 0\)/);
 });
+
+test('native menu has its own auto-sized row above the WebView while document previews remain full-size',()=>{
+ const host=read('windows-desktop-host.cs');
+ const layout=host.slice(host.indexOf('view.Dock = DockStyle.Fill;'),host.indexOf('if (!popup) Shown +='));
+ assert.match(layout,/if \(popup\) \{\s*Controls.Add\(view\);\s*\} else/);
+ assert.match(layout,/new TableLayoutPanel/);
+ assert.match(layout,/RowCount = 2/);
+ assert.match(layout,/RowStyles.Add\(new RowStyle\(SizeType.AutoSize\)\)/);
+ assert.match(layout,/RowStyles.Add\(new RowStyle\(SizeType.Percent, 100F\)\)/);
+ assert.match(layout,/layout.Controls.Add\(menu, 0, 0\)/);
+ assert.match(layout,/layout.Controls.Add\(view, 0, 1\)/);
+ assert.match(layout,/Controls.Add\(layout\)/);
+ assert.match(layout,/MainMenuStrip = menu/);
+ assert.match(layout,/OpenMaintenanceCenter\(\)/);
+ assert.doesNotMatch(layout,/menu.BringToFront|Controls.Add\(menu\);/);
+});
