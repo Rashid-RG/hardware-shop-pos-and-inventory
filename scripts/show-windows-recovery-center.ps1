@@ -111,6 +111,81 @@ $backupTest.Add_Click({
  } catch {$status.Text='Backup test unavailable or failed. No operational database restore was performed. Retain all evidence and contact support.'}
  finally {$backupTest.Enabled=$true;$refresh.Enabled=$true;$activation.Enabled=$true}
 })
+# One review dialog, preserving all five independent operator findings.
+# No automatic attestation, credential input, recovery approval or file write.
+function Read-ArsIncidentReviewNotes([Windows.Forms.Form]$Owner,[string]$ArchiveName) {
+ $dialog=New-Object Windows.Forms.Form
+ $dialog.Text='ARS | Incident review'
+ $dialog.AutoScaleMode='Dpi'
+ $dialog.Font=$Owner.Font
+ $dialog.ClientSize=[Drawing.Size]::new(690,610)
+ $dialog.StartPosition='CenterParent'
+ $dialog.BackColor=[Drawing.Color]::White
+ Enable-ArsMaintenanceViewport $dialog
+ $inputs=[ordered]@{}
+ try {
+  $intro=New-Object Windows.Forms.Label
+  $intro.Text='Record findings from original business records. Automated checks are not independent approval. If a check is incomplete, say so. Do not include passwords or sensitive customer details.'
+  $intro.SetBounds(20,14,645,62);$dialog.Controls.Add($intro)
+  $backupLabel=New-Object Windows.Forms.Label
+  $backupLabel.Text='Selected backup: '+$ArchiveName
+  $backupLabel.SetBounds(20,79,645,44);$dialog.Controls.Add($backupLabel)
+  $prompts=[ordered]@{
+   previousSession='Previous POS session: how was the previous session confirmed settled?'
+   invoices='Invoices: compare the last invoices against printed or original records.'
+   payments='Payments: compare payments and outstanding balances against original records.'
+   inventory='Stock: compare stock changes against original records.'
+   accounting='Accounting: compare accounting entries against original records.'
+  }
+  $index=0
+  foreach ($key in $prompts.Keys) {
+   $y=126+77*$index
+   $label=New-Object Windows.Forms.Label
+   $label.Text=$prompts[$key]+' Enter findings and reference.'
+   $label.SetBounds(20,$y,645,40);$dialog.Controls.Add($label)
+   $input=New-Object Windows.Forms.TextBox
+   $input.MaxLength=2000
+   $input.SetBounds(20,($y+40),645,28);$dialog.Controls.Add($input)
+   $inputs[$key]=$input
+   $index++
+  }
+  $message=New-Object Windows.Forms.Label
+  $message.Text='All five findings are required. Saving does not authorize billing or live restore.'
+  $message.ForeColor=[Drawing.Color]::DarkRed
+  $message.SetBounds(20,512,645,38);$dialog.Controls.Add($message)
+  $save=New-Object Windows.Forms.Button
+  $save.Text='Review and continue'
+  $save.SetBounds(340,557,195,36);$dialog.Controls.Add($save)
+  $cancel=New-Object Windows.Forms.Button
+  $cancel.Text='Cancel';$cancel.DialogResult=[Windows.Forms.DialogResult]::Cancel
+  $cancel.SetBounds(545,557,120,36);$dialog.Controls.Add($cancel)
+  $dialog.CancelButton=$cancel
+  $dialog.AcceptButton=$save
+  $save.Add_Click({
+   foreach ($key in $inputs.Keys) {
+    $value=$inputs[$key].Text.Trim()
+    if ([string]::IsNullOrWhiteSpace($value) -or $value.Length -gt 2000 -or $value -match '[\x00-\x1f\x7f]') {
+     $message.Text='Enter actual findings for every section using plain, single-line text.'
+     $inputs[$key].Focus()
+     return
+    }
+   }
+   $dialog.DialogResult=[Windows.Forms.DialogResult]::OK
+   $dialog.Close()
+  })
+  if ($dialog.ShowDialog($Owner) -ne [Windows.Forms.DialogResult]::OK) {return}
+  $notes=[ordered]@{}
+  foreach ($key in $inputs.Keys) {
+   $value=$inputs[$key].Text.Trim()
+   if ([string]::IsNullOrWhiteSpace($value) -or $value.Length -gt 2000 -or $value -match '[\x00-\x1f\x7f]') {throw 'Invalid incident review finding.'}
+   $notes[$key]=$value
+  }
+  return $notes
+ } finally {
+  foreach ($input in $inputs.Values) {$input.Clear()}
+  $dialog.Dispose()
+ }
+}
 $review=New-Object Windows.Forms.Button
 $review.Text='Prepare incident review'
 $review.SetBounds(26,500,250,36)
@@ -135,14 +210,8 @@ $review.Add_Click({
    $chosen=[IO.Path]::GetFullPath($picker.FileName)
   } finally {$picker.Dispose()}
   if ((Split-Path -Parent $chosen) -ine (Join-Path $context.root 'backups')) {throw 'Choose a managed backup.'}
-  Add-Type -AssemblyName Microsoft.VisualBasic
-  $prompts=[ordered]@{previousSession='How was the previous POS session confirmed settled?';invoices='Compare the last invoices against printed or original records. Enter findings and reference.';payments='Compare payments and outstanding balances against original records. Enter findings and reference.';inventory='Compare stock changes against original records. Enter findings and reference.';accounting='Compare accounting entries against original records. Enter findings and reference.'}
-  $notes=[ordered]@{}
-  foreach ($key in $prompts.Keys) {
-   $value=[Microsoft.VisualBasic.Interaction]::InputBox($prompts[$key]+' Do not include passwords or sensitive customer details.','ARS incident review','')
-   if ([string]::IsNullOrWhiteSpace($value)) {return}
-   $notes[$key]=$value.Trim()
-  }
+  $notes=Read-ArsIncidentReviewNotes $form (Split-Path -Leaf $chosen)
+  if ($null -eq $notes) {return}
   if ([Windows.Forms.MessageBox]::Show('Retain these actual review findings? This does not authorize startup, recovery or a live restore.','ARS incident review','YesNo','Question') -ne 'Yes') {return}
   $payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($notes|ConvertTo-Json -Compress)))
   $status.Text='Verifying and retaining incident review evidence...';$status.Refresh()

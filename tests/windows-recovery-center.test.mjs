@@ -95,3 +95,23 @@ test('final graphical operational handoff requires explicit consent and verified
  assert.match(b,/\$activated.liveRestorePerformed -ne \$false/);
  assert.doesNotMatch(b,/Start-Process|Remove-Item|Stop-Process/);
 });
+
+test('incident review uses one scrollable form with all five actual findings and no sequential prompts',()=>{
+ const dialog=source.slice(source.indexOf('function Read-ArsIncidentReviewNotes'),source.indexOf('$review=New-Object Windows.Forms.Button'));
+ const action=source.slice(source.indexOf('$review.Add_Click({'),source.indexOf('$verifyReview=New-Object Windows.Forms.Button'));
+ assert.ok(dialog.length>0&&action.length>0);
+ for(const key of ['previousSession','invoices','payments','inventory','accounting'])assert.ok(dialog.includes(key+'='),key);
+ assert.match(dialog,/Enable-ArsMaintenanceViewport \$dialog/);
+ assert.equal((dialog.match(/\$dialog\.ShowDialog\(\$Owner\)/g)||[]).length,1);
+ assert.match(dialog,/\$input\.MaxLength=2000/);
+ assert.match(dialog,/IsNullOrWhiteSpace\(\$value\)/);
+ assert.match(dialog,/\$notes\[\$key\]=\$value/);
+ assert.match(dialog,/DialogResult\]::Cancel/);
+ assert.doesNotMatch(dialog,/InputBox|writer-loss-prepare-review\.mjs|WriteAll|Remove-Item/);
+ assert.doesNotMatch(action,/InputBox/);
+ assert.ok(action.indexOf('if ($null -eq $notes) {return}')<action.indexOf('Retain these actual review findings?'));
+ assert.match(action,/noDatabaseActivityObserved -ne \$true/);
+ assert.match(action,/PREPARE INCIDENT REVIEW/);
+ assert.match(action,/result\.startupAllowed -ne \$false/);
+ assert.match(action,/result\.recoveryAllowed -ne \$false/);
+});
