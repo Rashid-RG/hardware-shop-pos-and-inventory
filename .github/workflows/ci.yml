@@ -81,6 +81,8 @@ jobs:
         run: node tests/offline-postgres-docker.integration.mjs
       - name: Verify offline archive embedding
         run: python3 scripts/test-offline-archive.py
+      - name: Verify toolkit packaging boundaries
+        run: python3 scripts/test-windows-toolkit-packaging.py
       - name: Check Python syntax
         run: python3 -m compileall -q scripts/mint
       - name: Check shell syntax
@@ -420,7 +422,7 @@ jobs:
   package-windows-exe:
     needs: [package-pilot]
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -490,6 +492,25 @@ jobs:
           '${{ github.event.pull_request.head.sha || github.sha }}' | Set-Content -Encoding ascii -LiteralPath (Join-Path native-package 'release-commit.txt')
           Remove-Item -LiteralPath $icon,$windowsPayload
           ((Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()+'  ARS-Distributor-Setup.exe') | Set-Content -Encoding ascii -LiteralPath ($exe+'.sha256')
+      - name: Build exact Windows toolkit dependencies and compiled output for publisher
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          npm ci --include=dev --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) {throw 'Toolkit dependency build failed.'}
+          npm --ignore-scripts run build
+          if ($LASTEXITCODE -ne 0) {throw 'Toolkit compilation failed.'}
+          $target=Join-Path $env:RUNNER_TEMP 'ars-toolkit-build'
+          New-Item -ItemType Directory -Path $target | Out-Null
+          $archive=Join-Path $target 'windows-toolkit-build.zip'
+          python scripts/package-windows-toolkit.py export-ci --root "$PWD" --output $archive --commit "${{ github.event.pull_request.head.sha || github.sha }}"
+          if ($LASTEXITCODE -ne 0) {throw 'Toolkit CI archive export failed.'}
+          ((Get-FileHash -LiteralPath $archive).Hash.ToLowerInvariant()+'  windows-toolkit-build.zip') | Set-Content -Encoding ascii -LiteralPath ($archive+'.sha256')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ars-windows-toolkit-ci-build
+          path: ${{ runner.temp }}/ars-toolkit-build/
+          retention-days: 14
       - uses: actions/upload-artifact@v4
         with:
           name: ars-distributor-windows-native-pilot
