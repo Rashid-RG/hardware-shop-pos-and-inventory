@@ -127,9 +127,9 @@ export function createDesktopDownload({state,project=process.cwd(),platform,curr
     if(windows&&!resume){
      try{
       const retained=await inspectPrepared({state,project,version});
-      if(signal.aborted)return;
+      if(signal.aborted){status={...status,phase:'cancelled',finishedAt:new Date().toISOString()};return;}
       if(retained){applyPreparationReceipt(retained,'build-staged');return;}
-     }catch(error){if(!signal.aborted)await recordFailure('build-failed',error);return;}
+     }catch(error){if(!signal.aborted)await recordFailure('build-failed',error);else status={...status,phase:'cancelled',finishedAt:new Date().toISOString()};return;}
     }
     if(!resume)await perform(version,signal);
     if(signal.aborted||status.version!==version)return;

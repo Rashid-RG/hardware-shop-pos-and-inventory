@@ -47,6 +47,8 @@ jobs:
           ./scripts/test-windows-recovery-bootstrap-transaction.ps1
           node --test tests/windows-detached-signature.test.mjs tests/recovery-bootstrap-transition.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'Recovery bootstrap regression failed.' }
+      - name: Exercise signed staged Windows build with actual isolated npm and retained review
+        run: node tests/windows-managed-preparation.integration.mjs
       - run: npm ci
       - run: npm run build
       - name: Smart download manager regression tests
