@@ -1,5 +1,5 @@
 name: Windows recovery focused acceptance
-# Acceptance retry after correcting disposable port and preserving abandoned-operation assertions.
+# Verify same-session ownership transfer and a new fenced stock transaction.
 
 on:
   workflow_dispatch:
