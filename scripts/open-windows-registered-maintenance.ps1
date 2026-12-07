@@ -47,13 +47,79 @@ try {
  $entryProof=$manifest.PSObject.Properties['scripts/windows-maintenance-center.ps1']
  if (-not $entryProof -or $entryProof.Value.sha256 -notmatch '^[a-fA-F0-9]{64}$' -or (Get-FileHash -LiteralPath $entry -Algorithm SHA256).Hash -ine $entryProof.Value.sha256) {throw 'Original maintenance entry differs.'}
  if ((Get-FileHash -LiteralPath $registration -Algorithm SHA256).Hash -cne $registrationDigest -or (Get-ArsRegisteredPermanentRuntime $original $state) -ine $runtime) {throw 'Registration changed.'}
- # No selected-release or recovery markers are removed, including during
- # an interrupted update. The original UI handles them itself.
+ # Prefer a compatible, verified selected presentation. The original
+ # registered toolkit remains the only operational dispatch root.
+ # Never retry another toolkit after a child has begun an operation.
+ $launchEntry=$entry
+ $launchArguments=''
+ $bridgeProject=Split-Path -Parent $PSScriptRoot
+ if ($bridgeProject -ine $original) {
+  try {
+   $label.Text='Verifying updated Maintenance Center. Original recovery tools remain protected.'
+   $form.Refresh()
+   $receiptPath=Join-Path $state 'desktop-control\installed-operational-release.json'
+   Assert-ArsPlainPath $receiptPath
+   $receiptFile=Get-Item -LiteralPath $receiptPath -Force
+   if ($receiptFile.PSIsContainer -or $receiptFile.Length -lt 1 -or $receiptFile.Length -gt 65536) {throw 'Invalid operational receipt.'}
+   $receiptDigest=(Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash
+   $receipt=Get-Content -LiteralPath $receiptPath -Raw|ConvertFrom-Json
+   # The original, already identity-verified resolver must authorize the
+   # selection. Do not execute an unverified candidate resolver.
+   . (Join-Path $original 'scripts\windows-detached-signature.ps1')
+   $node=Resolve-ArsPlainNodeExecutable
+   $resolver=Join-Path $original 'scripts\resolve-installed-operational-release.mjs'
+   Assert-ArsPlainPath $resolver
+   $probe=New-Object Diagnostics.ProcessStartInfo
+   $probe.FileName=$node;$probe.Arguments='"'+$resolver+'"'
+   $probe.WorkingDirectory=$original;$probe.UseShellExecute=$false;$probe.CreateNoWindow=$true;$probe.RedirectStandardOutput=$true
+   foreach ($key in @('NODE_OPTIONS','NODE_PATH','NODE_CHANNEL_FD','NODE_UNIQUE_ID','ARS_RUNTIME_ROOT')) {$probe.EnvironmentVariables.Remove($key)}
+   $observer=[Diagnostics.Process]::Start($probe)
+   if (-not $observer) {throw 'Release observation unavailable.'}
+   try {
+    $raw=$observer.StandardOutput.ReadToEndAsync()
+    if (-not $observer.WaitForExit(30000)) {throw 'Release observation timed out.'}
+    $output=$raw.GetAwaiter().GetResult()
+    if ($observer.ExitCode -ne 0 -or $output.Length -gt 65536) {throw 'Release observation failed.'}
+   } finally {$observer.Dispose()}
+   $selected=$output|ConvertFrom-Json
+   if ($selected.managed -isnot [bool] -or -not $selected.managed -or $selected.project -ine $bridgeProject -or $selected.runtime -ine $runtime -or $selected.project -ine $receipt.release.project -or $selected.version -cne $receipt.release.version -or $selected.serverDigest -cne $receipt.release.serverDigest -or (Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash -cne $receiptDigest) {throw 'Operational release selection differs.'}
+   # The independent original reviewer authenticates the candidate, including
+   # its signed source, prepared build and exact authorized digest.
+   . (Join-Path $original 'scripts\windows-installed-release-review.ps1')
+   $review=Get-ArsInstalledReleaseReview $selected.project $selected.version 'candidate' $state
+   if ($review.schema -ne 1 -or $review.activationAllowed -isnot [bool] -or $review.activationAllowed -or $review.provenance -cne 'signed-source-and-local-build' -or $review.project -ine $selected.project -or $review.version -cne $selected.version -or $review.digest -cne $receipt.release.digest -or $review.serverDigest -cne $selected.serverDigest) {throw 'Updated toolkit provenance differs.'}
+   $candidateEntry=Join-Path $review.project 'scripts\windows-maintenance-center.ps1'
+   Assert-ArsPlainPath $candidateEntry
+   $candidateText=Get-Content -LiteralPath $candidateEntry -Raw
+   if (-not $candidateText.Contains('# Compatibility contract v1: newer presentation, original registered operations.') -or -not $candidateText.Contains("param([string]`$RegisteredOriginalProject='')")) {throw 'Updated toolkit compatibility unavailable.'}
+   if ((Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash -cne $receiptDigest -or (Get-FileHash -LiteralPath $registration -Algorithm SHA256).Hash -cne $registrationDigest -or (Get-ArsRegisteredPermanentRuntime $original $state) -ine $runtime) {throw 'Maintenance binding changed.'}
+   # Re-observe terminal release selection after the potentially long review.
+   $observer=[Diagnostics.Process]::Start($probe)
+   if (-not $observer) {throw 'Release observation unavailable.'}
+   try {
+    $raw=$observer.StandardOutput.ReadToEndAsync()
+    if (-not $observer.WaitForExit(30000)) {throw 'Release observation timed out.'}
+    $output=$raw.GetAwaiter().GetResult()
+    if ($observer.ExitCode -ne 0 -or $output.Length -gt 65536) {throw 'Release observation failed.'}
+   } finally {$observer.Dispose()}
+   $again=$output|ConvertFrom-Json
+   if ($again.managed -ne $true -or $again.project -ine $selected.project -or $again.runtime -ine $runtime -or $again.version -cne $selected.version -or $again.serverDigest -cne $selected.serverDigest -or (Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash -cne $receiptDigest) {throw 'Release changed before maintenance launch.'}
+   $launchEntry=$candidateEntry
+   $launchArguments=' -RegisteredOriginalProject "'+$original+'"'
+  } catch {
+   # A missing, incompatible, interrupted or unverifiable selected toolkit
+   # must never prevent access to the independently verified original.
+   $label.Text='Using the original protected Maintenance Center.'
+   $form.Refresh()
+  }
+ }
+ # No selected-release or recovery markers are removed.
+ if ((Get-FileHash -LiteralPath $registration -Algorithm SHA256).Hash -cne $registrationDigest -or (Get-ArsRegisteredPermanentRuntime $original $state) -ine $runtime -or (Get-FileHash -LiteralPath $entry -Algorithm SHA256).Hash -ine $entryProof.Value.sha256) {throw 'Original maintenance binding changed.'}
  $form.Close();$form.Dispose();$form=$null
  $exe=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
  Assert-ArsPlainPath $exe
  $info=New-Object Diagnostics.ProcessStartInfo
- $info.FileName=$exe;$info.Arguments='-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "'+$entry+'"'
+ $info.FileName=$exe;$info.Arguments='-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "'+$launchEntry+'"'+$launchArguments
  $info.WorkingDirectory=$original;$info.UseShellExecute=$false;$info.CreateNoWindow=$true
  # The original toolkit independently resolves its registered runtime.
  $info.EnvironmentVariables.Remove('ARS_RUNTIME_ROOT')
