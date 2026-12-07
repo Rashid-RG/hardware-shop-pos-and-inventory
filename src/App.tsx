@@ -1388,6 +1388,12 @@ export default function App() {
               </div>
             </div>
             <div className="flex items-center gap-3">
+              {['localhost','127.0.0.1'].includes(window.location.hostname)&&(
+                <span role="status" className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-semibold text-slate-700" title="Local database readiness; does not authorize a transaction">
+                  <span aria-hidden="true" className={'h-2 w-2 rounded-full '+(desktopConnection==='ready'?'bg-emerald-500':desktopConnection==='recovery-required'?'bg-red-500':desktopConnection==='unknown'?'bg-slate-400':'bg-amber-500')}/>
+                  <span>{desktopConnection==='ready'?'System ready':desktopConnection==='recovery-required'?'Recovery needed':desktopConnection==='protected'?'Maintenance':desktopConnection==='checking'?'Reconnecting':desktopConnection==='unknown'?'Checking system':'Service unavailable'}</span>
+                </span>
+              )}
               {desktopUpdate&&currentRole==='Super Admin'&&<button type="button" onClick={()=>setActiveTab('software-update')} className="rounded-lg bg-blue-50 border border-blue-200 px-2 py-1.5 text-xs font-bold text-blue-900">Update {desktopUpdate} available</button>}
               <span className="hidden sm:flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs font-semibold text-slate-600"><Store className="h-4 w-4 text-amber-600" /> <span className="max-w-[170px] truncate">{taxConfig.storeName}</span></span>
               {(['Super Admin', 'Store Manager', 'Cashier'] as Role[]).includes(currentRole) && (
