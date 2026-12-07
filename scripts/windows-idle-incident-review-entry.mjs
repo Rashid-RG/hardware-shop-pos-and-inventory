@@ -97,7 +97,7 @@ export async function runWindowsIdleIncidentReview({verifyReplacement=false}={})
   const candidate=db.createClient();
   const {reconstructProtectedState}=await import(pathToFileURL(hydrationModule).href);
   if(typeof reconstructProtectedState!=='function')throw Error('Replacement state loader unavailable.');
-  let retained;
+  let retained,handoffRetained;
   const replacement=await withIdleReplacementWriter({
    client:candidate,previousClient:c,expected:db.expected,preparation,assertLocal:verifyLocal,
    reconstruct:(client,verify,_incident,signal)=>compareIdleReplacement({
@@ -116,11 +116,23 @@ export async function runWindowsIdleIncidentReview({verifyReplacement=false}={})
     if(read(file).digest!==saved.digest)throw Error('Replacement receipt changed.');
     retained={file,digest:saved.digest};
     return true;
+   },
+   observeHandoff:async proof=>{
+    if(!retained||read(retained.file).digest!==retained.digest||await verifyLocal()!==true)throw Error('Replacement observation changed before handoff.');
+    const record={...proof,kind:'idle-writer-handoff-observation',incidentDigest:marker.digest,replacementReceiptDigest:retained.digest,baselineDigest:preparation.baselineDigest,hydrationReceiptDigest:preparation.hydrationReceiptDigest,recordedAt:new Date().toISOString()};
+    const file=path.join(loc.runtime,'idle-handoff-'+marker.digest+'-'+randomUUID()+'.json'),raw=Buffer.from(JSON.stringify(record)+'\n');
+    const fd=fs.openSync(file,'wx',0o600);
+    try{fs.writeFileSync(fd,raw);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+    const saved=read(file);
+    if(!saved.raw.equals(raw)||await verifyLocal()!==true)throw Error('Handoff receipt unavailable.');
+    handoffRetained={file,digest:saved.digest};
+    return true;
    }
   });
   await verifyLocal();
   if(!retained||read(retained.file).digest!==retained.digest||replacement.observationDigest!==hydration.observationDigest)throw Error('Replacement receipt not verified.');
-  return {...summary,...retainedObservation,replacementWriterVerified:true,replacementReceiptDigest:retained.digest};
+  if(replacement.handoffRehearsed!==true||replacement.writerRetainedDuringHandoff!==true||!handoffRetained||read(handoffRetained.file).digest!==handoffRetained.digest)throw Error('Candidate handoff rehearsal not verified.');
+  return {...summary,...retainedObservation,replacementWriterVerified:true,replacementReceiptDigest:retained.digest,handoffRehearsed:true,handoffReceiptDigest:handoffRetained.digest};
  });
  return result;
 }
