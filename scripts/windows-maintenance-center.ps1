@@ -394,7 +394,10 @@ $maintenanceStage='checking installation'
        } catch {}
       }
      }
-     if ($matched.Count -gt 0 -and (Show-ArsSetupPage 'Continue protected preparation' 'A protected final backup already exists for this shutdown. Continue with the retained archive? All checks will be repeated before preparation.' 'Continue preparation')) {
+     if ($matched.Count -gt 0) {
+      # Declining a retained archive must not start a different backup wizard.
+      # Return to the maintenance menu with the existing hold intact.
+      if (-not (Show-ArsSetupPage 'Continue protected preparation' 'A protected final backup already exists for this shutdown. Continue with the retained archive? All checks will be repeated before preparation.' 'Continue preparation')) {continue}
       & (Join-Path $PSScriptRoot 'show-windows-activation-review.ps1') -PreferredRecoveryId $matched[0]
      } else {
       $completed=@(& (Join-Path $PSScriptRoot 'show-windows-final-backup.ps1'))
