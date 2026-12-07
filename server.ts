@@ -20,6 +20,7 @@ import { confirmIdleWriterHeartbeat, confirmRegisteredIdleWriterHeartbeat, deskt
 import { inspectWriterLoss } from './scripts/writer-loss-inspection.mjs';
 import {classifyWriterLossObservation,retainWriterLossObservation} from './scripts/writer-loss-activity-observation.mjs';
 import {verifyReadinessDatabase} from './scripts/desktop-readiness-database.mjs';
+import {createMutationAdmissionTracker} from './scripts/mutation-admission-evidence.mjs';
 import {observeRecoveryWriter} from './scripts/recovery-writer-identity.mjs';
 import { drainIncidentSession, INCIDENT_DRAIN_EXIT } from './scripts/writer-loss-drain.mjs';
 import { inspectIncidentDrainRequest } from './scripts/writer-loss-drain-request.mjs';
@@ -260,6 +261,7 @@ app.use((req,res,next)=>{
 });
 // Cover all admitted API work, including GET endpoints that can update
 // audit or session state. An abandoned response is never marked settled.
+const mutationAdmission=createMutationAdmissionTracker();
 app.use('/api', (req,res,next)=>{
   // These two endpoints are diagnostic reads, never business mutations. A 503
   // readiness response is not an interrupted write. Writer-loss handlers still
@@ -278,8 +280,8 @@ app.use('/api', (req,res,next)=>{
   if(!desktopCheckpoint)return next();
   let finish: ((ok?:boolean)=>void)|undefined;
   try{finish=beginDesktopActivity();}catch{return res.status(503).json({error:'Desktop session protection unavailable.'});}
-  res.once('finish',()=>finish?.(res.statusCode<500));
-  res.once('close',()=>{if(!res.writableFinished)finish?.(false);});
+  res.once('finish',()=>finish?.(mutationAdmission.responseSettled(res,true)));
+  res.once('close',()=>{if(!res.writableFinished)finish?.(mutationAdmission.responseSettled(res,false));});
   next();
 });
 app.use(express.json({ limit: '2mb' }));
@@ -2596,6 +2598,7 @@ app.use('/api', (req, res, next) => {
     return res.status(503).json({ error: 'Database recovery required. Writes are temporarily disabled.' });
   }
 
+  mutationAdmission.queued(res);
   writerActivityEpoch++;
   pendingMutationRequests++;
   let counted=true;
@@ -2617,7 +2620,7 @@ app.use('/api', (req, res, next) => {
     if (res.destroyed) return release();
     res.once('finish', release);
     res.once('close', () => {
-      if (!res.writableFinished) {
+      if (!res.writableFinished && !mutationAdmission.neverAdmitted(res)) {
         interruptedWriteRequiresReview = true;
         databaseWriteHealthy = false;
         try { recordWriterLoss(runtimePaths.root, 'interrupted-write'); }
@@ -2628,19 +2631,24 @@ app.use('/api', (req, res, next) => {
     });
     // A prior queued request may have failed while this request was waiting.
     if (shutdownRequested) {
+      mutationAdmission.refused(res);
       res.status(503).json({error:'Application is shutting down. No queued operation was accepted.'});
       return;
     }
     if (writerHeartbeatRetrying) {
+      mutationAdmission.refused(res);
       res.status(503).set('Retry-After','5').json({ error: 'Checking database connection. No new operation was accepted.', code: 'DATABASE_CONNECTION_CHECKING' });
       return;
     }
-    if (!databaseWriteHealthy) {
+    if (!databaseWriteHealthy || interruptedWriteRequiresReview) {
+      mutationAdmission.refused(res);
       res.status(503).json({ error: 'Database recovery required. Writes are temporarily disabled.' });
       return;
     }
+    mutationAdmission.admitted(res);
     next();
   }).catch((error) => {
+    mutationAdmission.uncertain(res);
     settleMutation();
     releaseWrite();
     next(error);
