@@ -142,6 +142,16 @@ function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
    rearm=createIdleRearmTracker();
    return Object.freeze({schema:1,state:'idle-checkpoint-rearmed-busy',checkpointDigest:current,sequence,incidentDigest:evidence.incidentDigest,publicationReceiptDigest:publication.receiptDigest,startupAllowed:false,recoveryAllowed:false,operationalReady:false,businessTrafficAllowed:false});
   },
+  // Only after final publication, with the replacement writer owned by
+  // the server. No request has yet entered, and the original busy checkpoint
+  // must be the exact one that was rearmed.
+  finishProtectedIdlePublication(rearmed,assertReleased){
+   if(!fixtureOnly&&(!writerLossClosureEnabled||!interruptedOperationalReleaseEnabled||!liveIdleOperationalPublicationEnabled))throw Error('Live checkpoint release awaits native acceptance.');
+   if(fixtureOnly)assertDisposableCheckpoint(file);
+   if(rearmed?.state!=='idle-checkpoint-rearmed-busy'||rearmed.checkpointDigest!==current||rearmed.sequence!==sequence||active!==0||fault||phase!=='busy'||typeof assertReleased!=='function'||assertReleased()!==true||!mayIdle()||readDesktopEvidence(file).digest!==current)throw Error('Rearmed checkpoint cannot settle.');
+   publish('idle');
+   return true;
+  },
   finishShutdown(verifiedHealthy){
    if(verifiedHealthy!==true||active!==0||fault)return false;
    publish('drained');return true;
