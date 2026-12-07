@@ -4,7 +4,7 @@ const blocked=Object.freeze({startupAllowed:false,recoveryAllowed:false,operatio
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 function bound(i){return i?.state==='reconciliation-required'&&hex(i.incidentDigest)&&Number.isSafeInteger(i.pid)&&i.pid>0;}
 function blockedAt(stage){return {schema:1,state:'idle-preparation-blocked',stage,...blocked};}
-export async function prepareIdleRecovery({inspect,observe,verifyDrain,review}){
+export async function prepareIdleRecovery({inspect,observe,verifyDrain,review,requireReplacement=false}){
  let stage='incident';
  try{
   const observed=await inspect();
@@ -23,6 +23,7 @@ export async function prepareIdleRecovery({inspect,observe,verifyDrain,review}){
   // fence, locks public tables, verifies identity and reconstructs normalized
   // state without publishing it. It closes the review client on completion.
   if(result?.schema!==1||result.state!=='protected-idle-observation'||result.incidentDigest!==initial.incidentDigest||result.databaseIdentityMatched!==true||result.drainedSessionMatched!==true||result.exclusiveReviewCompleted!==true||result.baselineRetained!==true||!hex(result.baselineDigest)||!Number.isSafeInteger(result.tableCount)||result.tableCount<1||result.hydrationRehearsalMatched!==true||result.hydrationQueryCount!==18||!hex(result.hydrationReceiptDigest)||Object.keys(blocked).some(k=>result[k]!==false)||!await same())return blockedAt(stage);
-  return {schema:1,state:'idle-preparation-verified',incidentDigest:initial.incidentDigest,tableCount:result.tableCount,baselineDigest:result.baselineDigest,hydrationReceiptDigest:result.hydrationReceiptDigest,automaticReplayAllowed:false,...blocked};
+  if(requireReplacement&&(result.replacementWriterVerified!==true||!hex(result.replacementReceiptDigest)))return blockedAt(stage);
+  return {schema:1,state:'idle-preparation-verified',incidentDigest:initial.incidentDigest,tableCount:result.tableCount,baselineDigest:result.baselineDigest,hydrationReceiptDigest:result.hydrationReceiptDigest,automaticReplayAllowed:false,...(requireReplacement?{replacementWriterVerified:true,replacementReceiptDigest:result.replacementReceiptDigest}:{}),...blocked};
  }catch{return blockedAt(stage);}
 }
