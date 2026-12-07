@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash,randomUUID} from 'node:crypto';
-import {prepareLiveIdleOperationalPublication,rehearseIdleOperationalPublication,observeIdlePublicationProtection,finalizeLiveIdleOperationalPublication,rehearseIdleOperationalFinalization} from '../scripts/idle-operational-publication.mjs';
+import {prepareLiveIdleOperationalPublication,rehearseIdleOperationalPublication,observeIdlePublicationProtection,finalizeLiveIdleOperationalPublication,rehearseIdleOperationalFinalization,assertNoUnsettledIdlePublication,rehearseIdlePublicationSettlement,retainLiveIdlePublicationSettlement} from '../scripts/idle-operational-publication.mjs';
 import {checkpointName,createDesktopSessionCheckpoint,createDisposableIdlePublicationCheckpoint,readDesktopEvidence,parseDesktopEvidence} from '../scripts/windows-desktop-session-checkpoint.mjs';
 import {retainWriterLossObservation} from '../scripts/writer-loss-activity-observation.mjs';
 import {validateLiveIdleIncident} from '../scripts/live-idle-incident-evidence.mjs';
@@ -130,8 +130,25 @@ test('actual checkpoint publication and rearm keep the durable hold, including o
     const finalized=rehearseIdleOperationalFinalization(root,publicationBinding,rearmed,scope);
     assert.equal(finalized.businessTrafficAllowed,false);
     assert.equal(fs.existsSync(holdFile),false);
+    // Simulate process loss between hold removal and durable settlement.
+    assert.throws(()=>assertNoUnsettledIdlePublication(root),/Startup blocked/);
     assert.equal(c.finishProtectedIdlePublication(rearmed,()=>!fs.existsSync(holdFile)),true);
-    assert.equal(parseDesktopEvidence(readDesktopEvidence(file)).phase,'idle');
+    const saved=readDesktopEvidence(file),record=parseDesktopEvidence(saved);
+    assert.equal(record.phase,'idle');
+    // Even an idle checkpoint without its publication settlement is blocked.
+    assert.throws(()=>assertNoUnsettledIdlePublication(root),/Startup blocked/);
+    const settled={phase:record.phase,sequence:record.sequence,checkpointDigest:saved.digest};
+    const verify=()=>readDesktopEvidence(file).digest===saved.digest&&!fs.existsSync(holdFile);
+    assert.throws(()=>retainLiveIdlePublicationSettlement(root,finalized,rearmed,settled,verify),/awaits native acceptance/);
+    assert.throws(()=>rehearseIdlePublicationSettlement(root,finalized,rearmed,{...settled,sequence:record.sequence+1},verify),/Verified idle settlement required/);
+    assert.equal(rehearseIdlePublicationSettlement(root,finalized,rearmed,settled,verify),true);
+    assert.equal(assertNoUnsettledIdlePublication(root),true);
+    const proof=path.join(root,'idle-publication-'+marker.digest,'publication-settled.json');
+    const original=fs.readFileSync(proof);
+    fs.writeFileSync(proof,JSON.stringify({...JSON.parse(original.toString()),completionDigest:'f'.repeat(64)}));
+    assert.throws(()=>assertNoUnsettledIdlePublication(root),/Startup blocked/);
+    fs.writeFileSync(proof,original);
+    assert.equal(assertNoUnsettledIdlePublication(root),true);
     assert.equal(c.observeBeforeWriterLoss().activity,'idle-observed');
     assert.throws(()=>c.finishProtectedIdlePublication(rearmed,()=>true),/cannot settle/);
    }
@@ -178,4 +195,18 @@ test('finalization refuses changed protection or checkpoint and remains locked i
    }
   }finally{f.close();}
  }
+});
+
+test('partial publication and malformed archive names cannot authorize startup',async()=>{
+ const f=fixture();
+ try{
+  assert.equal(assertNoUnsettledIdlePublication(f.root),true);
+  await rehearseIdleOperationalPublication(f.root,f.binding,f.scope);
+  assert.throws(()=>assertNoUnsettledIdlePublication(f.root),/Startup blocked/);
+ }finally{f.close();}
+ const other=fixture();
+ try{
+  fs.mkdirSync(path.join(other.root,'idle-publication-invalid'));
+  assert.throws(()=>assertNoUnsettledIdlePublication(other.root),/Startup blocked/);
+ }finally{other.close();}
 });
