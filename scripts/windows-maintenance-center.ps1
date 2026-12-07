@@ -4,18 +4,6 @@ param([string]$RegisteredOriginalProject='')
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 $operationScripts=$PSScriptRoot
-if ($RegisteredOriginalProject) {
- # The bridge verifies publisher provenance before launching this entry.
- # Independently bind operational dispatch to the registered original.
- . (Join-Path $PSScriptRoot 'windows-fresh-permanent-runtime.ps1')
- $state=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor'
- if ([IO.Path]::GetFullPath($RegisteredOriginalProject) -ine $RegisteredOriginalProject) {throw 'Invalid registered maintenance origin.'}
- Assert-ArsPlainPath $RegisteredOriginalProject
- $null=Get-ArsRegisteredPermanentRuntime $RegisteredOriginalProject $state
- $root=$RegisteredOriginalProject
- $operationScripts=Join-Path $root 'scripts'
- Assert-ArsPlainPath $operationScripts
-}
 $title='RS Nextward | ARS Distributors Maintenance Center'
 $maintenanceWindowMutex=$null
 $ownsMaintenanceWindow=$false
@@ -35,6 +23,19 @@ try {
   [void][Windows.Forms.MessageBox]::Show('Maintenance Center is already open. Select its window from the Windows taskbar.',$title,'OK','Information')
   return
  }
+ $maintenanceStage='checking registered maintenance origin'
+if ($RegisteredOriginalProject) {
+ # The bridge verifies publisher provenance before launching this entry.
+ # Independently bind operational dispatch to the registered original.
+ . (Join-Path $PSScriptRoot 'windows-fresh-permanent-runtime.ps1')
+ $state=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor'
+ if ([IO.Path]::GetFullPath($RegisteredOriginalProject) -ine $RegisteredOriginalProject) {throw 'Invalid registered maintenance origin.'}
+ Assert-ArsPlainPath $RegisteredOriginalProject
+ $null=Get-ArsRegisteredPermanentRuntime $RegisteredOriginalProject $state
+ $root=$RegisteredOriginalProject
+ $operationScripts=Join-Path $root 'scripts'
+ Assert-ArsPlainPath $operationScripts
+}
  $maintenanceStage='loading tools'
 . (Join-Path $PSScriptRoot 'windows-setup-ui.ps1')
 . (Join-Path $PSScriptRoot 'windows-maintenance-viewport.ps1')
