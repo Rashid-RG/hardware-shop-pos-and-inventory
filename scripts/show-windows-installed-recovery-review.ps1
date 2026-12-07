@@ -35,9 +35,15 @@ try {
   'no-pending-update' {'No pending installed update was found. This is not a billing readiness check.'}
   default {throw 'Unknown recovery state.'}
  }
- [void][Windows.Forms.MessageBox]::Show(($text+[Environment]::NewLine+[Environment]::NewLine+'Journal phase: '+$report.phase+[Environment]::NewLine+'No release, database or maintenance evidence was changed.'),$title,'OK','Information')
- if ($report.state -cin @('preparation-retry-review','protected-rollback-review','restart-closure-review') -and $report.id -cmatch '^[a-f0-9]{32}$') {
-  & (Join-Path $PSScriptRoot 'show-windows-installed-recovery.ps1') -RecoveryId $report.id
+ if ($report.state -cin @('preparation-retry-review','protected-rollback-review','restart-closure-review') -and $report.id -cmatch '^[a-f0-9]{32}
+} catch {
+ [void][Windows.Forms.MessageBox]::Show('Installed update recovery review unavailable. Retain maintenance evidence and contact RS Nextward support.',$title,'OK','Warning')
+}
+) {
+  # Present the diagnosis inside the existing approval, not a separate OK dialog.
+  & (Join-Path $PSScriptRoot 'show-windows-installed-recovery.ps1') -RecoveryId $report.id -ReviewState $report.state
+ } else {
+  [void][Windows.Forms.MessageBox]::Show(($text+[Environment]::NewLine+[Environment]::NewLine+'Journal phase: '+$report.phase+[Environment]::NewLine+'No release, database or maintenance evidence was changed.'),$title,'OK','Information')
  }
 } catch {
  [void][Windows.Forms.MessageBox]::Show('Installed update recovery review unavailable. Retain maintenance evidence and contact RS Nextward support.',$title,'OK','Warning')
