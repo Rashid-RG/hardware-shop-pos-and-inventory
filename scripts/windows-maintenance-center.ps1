@@ -81,7 +81,7 @@ function Get-ArsMaintenanceSummary {
  $incidentState='not-observed'
  try {
   if (Test-Path -LiteralPath $runtime) {
-   Assert-ArsPlainPath $runtime
+   Assert-ArsAdapterPlainPath $runtime
    if (@(Get-ChildItem -LiteralPath $runtime -Force -ErrorAction Stop | Where-Object {$_.Name -in $incidentNames}).Count) {$incidentState='review-required';$held=$true}
   } elseif (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $control) 'runtime-registration.json')) {$incidentState='unknown';$held=$true}
  } catch {$incidentState='unknown';$held=$true}
@@ -89,7 +89,8 @@ function Get-ArsMaintenanceSummary {
   if (Test-Path -LiteralPath (Join-Path $control $name)) { $held=$true }
  }
  $build=(Test-Path -LiteralPath (Join-Path $root 'dist/server.cjs') -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $root 'dist/index.html') -PathType Leaf)
- $config=Test-Path -LiteralPath (Join-Path $root '.env.local') -PathType Leaf
+ $configRoot=if (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $control) 'runtime-registration.json')) {$runtime} else {$root}
+ $config=Test-Path -LiteralPath (Join-Path $configRoot '.env.local') -PathType Leaf
  $ready=$false
  if (-not $held -and -not $interruption) {
   try {
@@ -106,7 +107,7 @@ function Get-ArsMaintenanceSummary {
      $count=$reader.ReadBlock($buffer,0,$buffer.Length)
      if ($count -gt 0 -and $count -lt $buffer.Length) {
       $data=(-join $buffer[0..($count-1)]) | ConvertFrom-Json
-      $ready=$data.ok -eq $true -and $data.status -eq 'ready' -and $data.database -eq 'reachable' -and $data.sourceOfTruth -eq 'normalized'
+      $ready=$data.ok -eq $true -and $data.status -eq 'ready' -and $data.database -eq 'reachable' -and $data.sourceOfTruth -eq 'normalized' -and $data.businessTrafficAllowed -eq $true
      }
     } finally { $reader.Dispose() }
    } finally { $response.Dispose() }
@@ -293,18 +294,32 @@ $maintenanceStage='checking installation'
   # A verified ordinary shutdown is not an interrupted release switch.
   # The cancellation tool independently rechecks all evidence under its mutex.
   $ordinary=$false
-  try {
-   $binding=Get-ArsInstalledLifecycleBinding $root $control
-   $null=Assert-ArsPreActivationCancellation $binding
-   $ordinary=$true
-  } catch {}
-  # Recover an interrupted ordinary cancellation only; never clear the hold.
   $proofReview=$null
+  # A normal menu launch does not need to attempt two full shutdown reviews
+  # when their mandatory hold is conclusively absent. This is only UI routing:
+  # every action still runs its existing checks and acquires its own mutex.
+  # If directory inspection fails, retain the previous full-review path.
+  $mayHaveHold=$true
   try {
-   $binding=Get-ArsInstalledLifecycleBinding $root $control
-   Assert-ArsAdapterDefaultControl $binding
-   $proofReview=Get-ArsCancellationProofRecovery $binding
+   Assert-ArsAdapterPlainPath $control
+   $controlEntries=@(Get-ChildItem -LiteralPath $control -Force -ErrorAction Stop)
+   $mayHaveHold=@($controlEntries | Where-Object {$_.Name -ieq 'maintenance.json'}).Count -gt 0
   } catch {}
+  if ($mayHaveHold) {
+   try {
+    $binding=Get-ArsInstalledLifecycleBinding $root $control
+    $null=Assert-ArsPreActivationCancellation $binding
+    $ordinary=$true
+   } catch {}
+   # Recover an interrupted ordinary cancellation only; never clear the hold.
+   if (-not $ordinary) {
+    try {
+     $binding=Get-ArsInstalledLifecycleBinding $root $control
+     Assert-ArsAdapterDefaultControl $binding
+     $proofReview=Get-ArsCancellationProofRecovery $binding
+    } catch {}
+   }
+  }
   if ($proofReview) {
    if (Show-ArsSetupPage 'Interrupted maintenance cancellation' 'A retained archive matches the stopped application and its maintenance hold. Restore the missing shutdown proof? The existing POS remains stopped. No database restore, release switch or automatic startup is performed.' 'Restore shutdown proof') {
     try {
