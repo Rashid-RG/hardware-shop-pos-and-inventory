@@ -42,7 +42,7 @@ export async function withIdleReplacementWriter({client,previousClient,expected,
    // This scope does not publish the returned business state to live routes.
    const verify=async()=>{await scope.assertActive();await assertActive();};
    await verify();
-   const rebuilt=await reconstruct(client,verify,incident);
+   const rebuilt=await reconstruct(client,verify,incident,scope.signal);
    const proof=rebuilt?.observation;
    if(!rebuilt?.state||proof?.state!=='hydration-state-reconstruction-verified'||proof.queryCount!==18||proof.stateReconstructed!==true||proof.observationVersion!==2||!hex(proof.observationDigest)||proof.applicationHydrated!==false||proof.startupAllowed!==false||proof.recoveryAllowed!==false||proof.automaticReplayAllowed!==false)throw Error('Replacement reconstruction unavailable.');
    await verify();
