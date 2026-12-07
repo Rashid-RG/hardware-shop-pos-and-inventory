@@ -1,5 +1,5 @@
 name: Windows recovery focused acceptance
-# Retest native acceptance after restoring the cold-start fixture's disabled idle-policy export.
+# Verify crash-safe publication settlement and ordinary startup refusal before settlement.
 
 on:
   workflow_dispatch:
