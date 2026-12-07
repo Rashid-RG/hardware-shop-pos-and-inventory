@@ -1,5 +1,5 @@
 name: Windows recovery focused acceptance
-# Acceptance retry after the Recovery Center parser and heartbeat type fixes.
+# Acceptance retry after correcting disposable port and preserving abandoned-operation assertions.
 
 on:
   workflow_dispatch:
