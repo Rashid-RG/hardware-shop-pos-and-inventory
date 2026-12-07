@@ -106,3 +106,20 @@ test('combined repair reopening approval retains all restart protection gates',(
  assert.match(branch,/\$closed\.digest -cne \$prepared\.selectedDigest/);
  assert.equal((branch.match(/'YesNo'/g)||[]).length,1);
 });
+
+test('installed update recovery combines diagnosis with explicit default-decline approval',()=>{
+ const review=read('scripts/show-windows-installed-recovery-review.ps1');
+ const action=review.slice(review.indexOf("if ($report.state -cin @("));
+ const dispatch=action.indexOf('-RecoveryId $report.id -ReviewState $report.state');
+ const fallback=action.indexOf('} else {');
+ assert.ok(dispatch>=0&&fallback>dispatch);
+ assert.doesNotMatch(action.slice(0,fallback),/MessageBox/);
+ const recovery=read('scripts/show-windows-installed-recovery.ps1');
+ const capability=recovery.indexOf('$cap.installationEnabled -ne $true');
+ const approval=recovery.indexOf("Show($question,$title,'YesNo','Question','Button2')");
+ const launch=recovery.indexOf('[Diagnostics.Process]::Start($info)');
+ assert.ok(capability>=0&&approval>capability&&launch>approval);
+ assert.match(recovery,/Show\(\$question,\$title,'YesNo','Question','Button2'\) -ne 'Yes'\) \{return\}/);
+ assert.match(recovery,/--confirmation "RECOVER VERIFIED UPDATE"/);
+ assert.match(recovery,/\$final\.operationalReady -eq \$true/);
+});
