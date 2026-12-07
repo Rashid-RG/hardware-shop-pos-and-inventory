@@ -39,7 +39,7 @@ test('updated maintenance presentation retains original as the privileged operat
  assert.match(s,/\$operationScripts=Join-Path \$root 'scripts'/);
  const body=s.slice(s.indexOf("$title='RS Nextward"));
  const selectedImports=[...body.matchAll(/Join-Path \$PSScriptRoot '([^']+)'/g)].map(m=>m[1]);
- assert.deepEqual(selectedImports,['windows-fresh-permanent-runtime.ps1','windows-setup-ui.ps1','windows-maintenance-viewport.ps1']);
+ assert.deepEqual(selectedImports,['windows-fresh-permanent-runtime.ps1','windows-setup-ui.ps1','windows-maintenance-viewport.ps1','show-windows-installed-update.ps1']);
  for(const name of ['show-windows-installed-update.ps1','show-windows-installed-recovery-review.ps1','show-windows-recovery-center.ps1','start-local.ps1','cancel-windows-maintenance.ps1','windows-protected-repair-execution-entry.mjs']){
   assert.ok(body.includes("Join-Path $operationScripts '"+name+"'"),name);
  }
@@ -72,7 +72,22 @@ test('compatibility initialization is inside the maintenance window guard and al
  const imports=menu.indexOf(". (Join-Path $PSScriptRoot 'windows-setup-ui.ps1')");
  assert.ok(guard>=0&&origin>guard&&bind>origin&&imports>bind);
  const bridge=read('scripts/open-windows-registered-maintenance.ps1');
- assert.match(bridge,/@\('windows-maintenance-center\.ps1','windows-setup-ui\.ps1','windows-maintenance-viewport\.ps1','windows-fresh-permanent-runtime\.ps1','windows-runtime-paths\.ps1','windows-setup-destination\.ps1'\)/);
+ assert.match(bridge,/@\('windows-maintenance-center\.ps1','windows-setup-ui\.ps1','windows-maintenance-viewport\.ps1','windows-fresh-permanent-runtime\.ps1','windows-runtime-paths\.ps1','windows-setup-destination\.ps1','show-windows-installed-update\.ps1'\)/);
  assert.equal((bridge.match(/foreach \(\$name in \$presentationProof\.Keys\)/g)||[]).length,2);
  assert.equal((bridge.match(/-cne \$presentationProof\[\$name\]/g)||[]).length,2);
+});
+
+test('updated update dialog retains original verified status, preparation and coordinator',()=>{
+ const menu=read('scripts/windows-maintenance-center.ps1');
+ assert.match(menu,/Join-Path \$PSScriptRoot 'show-windows-installed-update\.ps1'\) -RegisteredOriginalProject \$root/);
+ const update=read('scripts/show-windows-installed-update.ps1');
+ const binding=update.indexOf('Get-ArsRegisteredPermanentRuntime $RegisteredOriginalProject $state');
+ const entry=update.indexOf("Join-Path $operationScripts 'installed-coordinator-entry.mjs'");
+ assert.ok(binding>=0&&entry>binding);
+ for(const name of ['windows-update-status.mjs','windows-prepare-offered-update.mjs','installed-coordinator-entry.mjs']){
+  assert.ok(update.includes("Join-Path $operationScripts '"+name+"'"));
+  assert.ok(!update.includes("Join-Path $PSScriptRoot '"+name+"'"));
+ }
+ assert.match(update,/\$cap\.installationEnabled -ne \$true/);
+ assert.match(update,/--confirmation "INSTALL VERIFIED UPDATE"/);
 });
