@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import {assertNoUnsettledIdlePublication} from '../scripts/idle-operational-publication.mjs';
 
 // A missing directory is normal for fresh installations. Any existing marker,
 // including malformed or unreadable evidence, blocks ordinary startup.
@@ -48,6 +49,7 @@ export function assertOrdinaryStartupAllowed() {
 // Runtime-local incident evidence follows the business storage, not the release.
 // Existing or partial evidence is never overwritten.
 export function assertNoWriterLoss(runtimeRoot: string) {
+  assertNoUnsettledIdlePublication(runtimeRoot);
   assertNoMaintenanceEvidence(runtimeRoot, ['.ars-writer-loss.json', '.ars-writer-drain.json', '.ars-writer-drain-request.json', '.ars-writer-recovery-pending.json', '.ars-writer-restart-pending.json','.ars-support-review.json','.ars-writer-cold-start.json']);
 }
 export function recordWriterLoss(runtimeRoot: string, reason: 'writer-lease-lost'|'interrupted-write' = 'writer-lease-lost') {
