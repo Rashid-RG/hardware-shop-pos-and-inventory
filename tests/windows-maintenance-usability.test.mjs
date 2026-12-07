@@ -110,6 +110,7 @@ test('combined repair reopening approval retains all restart protection gates',(
 test('installed update recovery combines diagnosis with explicit default-decline approval',()=>{
  const review=read('scripts/show-windows-installed-recovery-review.ps1');
  const action=review.slice(review.indexOf("if ($report.state -cin @("));
+ assert.match(action,/\$report\.id -is \[string\] -and \$report\.id -cmatch '\^\[a-f0-9\]\{32\}\$'\) \{/);
  const dispatch=action.indexOf('-RecoveryId $report.id -ReviewState $report.state');
  const fallback=action.indexOf('} else {');
  assert.ok(dispatch>=0&&fallback>dispatch);
