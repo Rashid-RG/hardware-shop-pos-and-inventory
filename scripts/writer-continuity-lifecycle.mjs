@@ -1,7 +1,7 @@
 // The optional witness never changes the existing writer-loss decision.
  // It is acquired after ordinary startup and disposed on every managed exit.
 export function createWriterContinuityLifecycle(){
- let current=null,starting=null,closing=null,stopped=false;
+ let current=null,starting=null,closing=null,observing=null,stopped=false;
  const start=async(factory,eligible)=>{
   if(typeof factory!=='function'||typeof eligible!=='function')throw Error('Continuity lifecycle callbacks required.');
   if(stopped)return false;
@@ -24,12 +24,26 @@ export function createWriterContinuityLifecycle(){
   stopped=true;
   if(!closing)closing=(async()=>{
    try{if(starting)await starting;}catch{/* establishment closes its own session */}
+   try{if(observing)await observing;}catch{/* candidate closes its own session */}
    const witness=current;current=null;
    if(witness)await witness.close();
   })();
   return closing;
  };
- return Object.freeze({start,close,assertContinuous:async()=>{
+ // A candidate operation is single-flight and tied to this exact witness.
+ // Shutdown marks the scope unavailable before waiting for its cleanup.
+ const observeCandidate=async work=>{
+  const witness=current;
+  if(stopped||!witness||observing||typeof work!=='function')return null;
+  const assertContinuous=async()=>!stopped&&current===witness&&await witness.assertContinuous()===true&&!stopped&&current===witness;
+  observing=(async()=>{
+   if(!await assertContinuous())return null;
+   const result=await work(Object.freeze({guardian:witness.owner,previous:witness.previous,assertContinuous}));
+   return await assertContinuous()?result:null;
+  })();
+  try{return await observing;}finally{observing=null;}
+ };
+ return Object.freeze({start,close,observeCandidate,assertContinuous:async()=>{
   const witness=current;
   if(stopped||!witness)return false;
   try{
