@@ -367,10 +367,36 @@ export default function App() {
     try {
       const response=await fetch('/api/ready',{cache:'no-store',signal:AbortSignal.timeout(8000)});
       const data=await response.json();
-      setLoginDatabaseStatus(response.ok&&data.status==='ready'?'ready':data.database==='recovery-required'?'recovery-required':data.database==='connection-checking'?'checking':'unavailable');
+      setLoginDatabaseStatus(response.ok&&data.status==='ready'&&data.businessTrafficAllowed===true?'ready':data.database==='recovery-required'?'recovery-required':data.database==='connection-checking'?'checking':'unavailable');
     } catch {setLoginDatabaseStatus('unavailable');}
     finally {setCheckingLoginDatabase(false);}
   };
+
+  // Readiness polling never resubmits credentials or a transaction. A healthy
+  // reply permits the user to sign in again; recovery-required stays protected.
+  useEffect(() => {
+    if (loginDatabaseStatus !== 'checking' && loginDatabaseStatus !== 'unavailable') return;
+    const controller = new AbortController();
+    let pending = false;
+    const poll = async () => {
+      if (pending || controller.signal.aborted) return;
+      pending = true;
+      try {
+        const response = await fetch('/api/ready', {cache:'no-store',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(8000)])});
+        const data = await response.json();
+        if (controller.signal.aborted) return;
+        setLoginDatabaseStatus(current => {
+          if (current !== 'checking' && current !== 'unavailable') return current;
+          return response.ok && data.status === 'ready' && data.businessTrafficAllowed === true ? 'ready' :
+            data.database === 'recovery-required' ? 'recovery-required' :
+            data.database === 'connection-checking' ? 'checking' : 'unavailable';
+        });
+      } catch { /* no credentials, replay, or protection changes */ }
+      finally { pending = false; }
+    };
+    const timer = window.setInterval(() => void poll(), 3000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [loginDatabaseStatus]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1048,7 +1074,7 @@ export default function App() {
 
           {loginDatabaseStatus ? <section role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-slate-800 space-y-2">
             <p className="font-bold">{loginDatabaseStatus==='ready'?'Connection verified':loginDatabaseStatus==='checking'?'Checking database connection':loginDatabaseStatus==='recovery-required'?'Business data protection is active':'Service temporarily unavailable'}</p>
-            <p>{loginDatabaseStatus==='ready'?'You can try signing in again.':loginDatabaseStatus==='checking'?'The system is checking its connection. Do not repeat any unconfirmed sale or payment.':loginDatabaseStatus==='recovery-required'?'Do not reinstall or reset the database. Open the desktop Recovery Center or contact RS Nextward support. Do not repeat an unconfirmed transaction.':'Check the service again. If unavailable, contact RS Nextward support.'}</p>
+            <p>{loginDatabaseStatus==='ready'?'You can try signing in again.':loginDatabaseStatus==='checking'?'The system is checking its connection. Do not repeat any unconfirmed sale or payment.':loginDatabaseStatus==='recovery-required'?'Do not reinstall or reset the database. Open Help & maintenance → Maintenance Center → Database Recovery Center, or contact RS Nextward support. Do not repeat an unconfirmed transaction.':'Check the service again. If unavailable, contact RS Nextward support.'}</p>
             <button type="button" disabled={checkingLoginDatabase||isLoggingIn} onClick={checkLoginDatabase} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold disabled:opacity-50">{checkingLoginDatabase?'Checking…':'Check connection'}</button>
           </section> : loginError && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{loginError}</p>}
 
