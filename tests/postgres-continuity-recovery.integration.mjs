@@ -2,6 +2,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import {tmpdir} from 'node:os';
+import {randomUUID} from 'node:crypto';
+import {checkpointName,createDisposableIdlePublicationCheckpoint,readDesktopEvidence,parseDesktopEvidence} from '../scripts/windows-desktop-session-checkpoint.mjs';
+import {retainWriterLossObservation} from '../scripts/writer-loss-activity-observation.mjs';
+import {validateLiveIdleIncident} from '../scripts/live-idle-incident-evidence.mjs';
+import {rehearseIdleOperationalPublication} from '../scripts/idle-operational-publication.mjs';
 import {setTimeout as sleep} from 'node:timers/promises';
 import pg from 'pg';
 import {establishWriterContinuity} from '../scripts/writer-continuity-guard.mjs';
@@ -22,7 +30,7 @@ test('real writer termination, surviving guardian and production state reconstru
  const close=async c=>{if(clients.delete(c))await c.end();};
  const adminUrl=new URL(url);adminUrl.pathname='/postgres';
  const admin=await open(adminUrl.href);
- let child,guard,output='',identity;
+ let child,guard,fixtureRoot,output='',identity;
  try{
   const setup=await open();
   assert.equal((await setup.query("SELECT count(*)::int AS n FROM pg_tables WHERE schemaname='public'")).rows[0].n,0,'Expected a new disposable service database.');
@@ -92,11 +100,38 @@ test('real writer termination, surviving guardian and production state reconstru
   // must remain locked even on this disposable runner.
   await assert.rejects(transferLiveContinuityWriter({...options,client:fresh(),observeHandoff:async()=>true},()=>true),/awaits native acceptance/);
   await assert.rejects(rehearseContinuityWriterTransfer({...options,client:fresh(),observeHandoff:async()=>true},()=>false),/ownership transfer not accepted/);
+  // Exercise the actual on-disk checkpoint and publication functions while
+  // the same replacement session remains open. This directory is disposable;
+  // no native installation, live policy override or application release.
+  fixtureRoot=fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(),'ars-idle-publication-test-')));
+  const pipe='ars-pos-'+randomUUID().replaceAll('-',''),pid=process.pid;
+  const binding={project:fixtureRoot,runtime:fixtureRoot,version:'fixture',database:identity};
+  const checkpointFile=path.join(fixtureRoot,checkpointName(pipe));
+  const checkpoint=createDisposableIdlePublicationCheckpoint({file:checkpointFile,identity:{...binding,pid,pipe},mayIdle:()=>true});
+  const write=(name,record)=>{
+   const file=path.join(fixtureRoot,name);
+   fs.writeFileSync(file,JSON.stringify(record)+'\n',{flag:'wx'});
+   return readDesktopEvidence(file);
+  };
+  checkpoint.startupFinished();
+  const observed=checkpoint.observeBeforeWriterLoss();
+  assert.equal(observed.activity,'idle-observed');
+  checkpoint.invalidate();
+  const marker=write('.ars-writer-loss.json',{schema:1,pid,reason:'writer-lease-lost',reconciliationRequired:true});
+  retainWriterLossObservation(fixtureRoot,pid,observed);
+  const activity=readDesktopEvidence(path.join(fixtureRoot,'writer-loss-observation-'+marker.digest+'.json'));
+  const instance=write('instance.json',{schema:1,pid,pipe,project:fixtureRoot,startedUtc:'12345'});
+  const busy=readDesktopEvidence(checkpointFile);
+  const evidence=validateLiveIdleIncident({incident:parseDesktopEvidence(marker),observation:parseDesktopEvidence(activity),instance:parseDesktopEvidence(instance),invalidatedCheckpoint:parseDesktopEvidence(busy),binding,pid,pipe,incidentDigest:marker.digest,observationDigest:activity.digest,instanceDigest:instance.digest,checkpointDigest:busy.digest});
+  const handoffName='continuity-handoff-'+marker.digest+'-'+randomUUID()+'.json';
+  let retainedHandoff;
   const transferred=fresh();
   clients.add(transferred);
   let activeWriter,acceptedState,writerFailed=false;
-  const transfer=await rehearseContinuityWriterTransfer({...options,client:transferred,observeHandoff:async(proof,verify)=>{
-   await verify();assert.equal(proof.businessTrafficAllowed,false);return true;
+  const transfer=await rehearseContinuityWriterTransfer({...options,incidentDigest:marker.digest,client:transferred,observeHandoff:async(proof,verify)=>{
+   await verify();assert.equal(proof.businessTrafficAllowed,false);
+   retainedHandoff=write(handoffName,{...proof,liveIdleEvidence:evidence});
+   await verify();return true;
   }},({client,state,observation})=>{
    assert.equal(client,transferred);
    assert.equal(observation.writerRetained,true);
@@ -117,6 +152,23 @@ test('real writer termination, surviving guardian and production state reconstru
    assert.equal(proof.rows[0].owned,true);
   };
   await verifyTransferred();
+  const publication=await rehearseIdleOperationalPublication(fixtureRoot,{incidentDigest:marker.digest,activityDigest:activity.digest,handoffName,handoffDigest:retainedHandoff.digest},{
+   signal:new AbortController().signal,
+   assertProtected:async()=>{await verifyTransferred();return readDesktopEvidence(checkpointFile).digest===busy.digest;}
+  });
+  const holdFile=path.join(fixtureRoot,'.ars-writer-recovery-pending.json');
+  const hold=readDesktopEvidence(holdFile);
+  const assertProtected=()=>!writerFailed&&readDesktopEvidence(holdFile).digest===hold.digest;
+  await verifyTransferred();
+  const rearmed=checkpoint.rearmAfterProtectedIdlePublication({evidence,publication,assertProtected});
+  assert.equal(rearmed.state,'idle-checkpoint-rearmed-busy');
+  assert.equal(rearmed.businessTrafficAllowed,false);
+  assert.equal(parseDesktopEvidence(readDesktopEvidence(checkpointFile)).phase,'busy');
+  assert.equal(rearmed.sequence,evidence.sequence+2);
+  assert.throws(()=>checkpoint.rearmAfterProtectedIdlePublication({evidence,publication,assertProtected}),/cannot be rearmed/);
+  assert.equal(assertProtected(),true);
+  // The following is a direct disposable SQL transaction, not POS billing.
+  // The publication hold remains intact throughout the exercise.
   const transaction=await open();
   await transaction.query('BEGIN');
   await transaction.query('SELECT pg_advisory_xact_lock_shared($1::integer,$2::integer)',[HANDOFF_CLASS,TRANSACTION_FENCE_ID]);
@@ -130,6 +182,7 @@ test('real writer termination, surviving guardian and production state reconstru
   await close(transaction);
   await verifyTransferred();
   assert.equal((await activeWriter.query('SELECT quantity FROM products WHERE id=$1',[product])).rows[0].quantity,7);
+  assert.equal(assertProtected(),true);
   await close(transferred);
   // Also simulate loss of both sessions. A reconnected PostgreSQL client
   // must never be mistaken for uninterrupted protection from this witness.
@@ -157,6 +210,7 @@ test('real writer termination, surviving guardian and production state reconstru
   if(child&&child.exitCode===null&&child.signalCode===null){child.kill('SIGTERM');for(let i=0;i<50&&child.exitCode===null&&child.signalCode===null;i++)await sleep(100);if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');}
   if(guard)await guard.close().catch(()=>{});
   for(const c of clients)await c.end().catch(()=>{});
+  if(fixtureRoot)fs.rmSync(fixtureRoot,{recursive:true,force:true});
   // The dedicated GitHub Actions service container is destroyed by the runner.
  }
 });
