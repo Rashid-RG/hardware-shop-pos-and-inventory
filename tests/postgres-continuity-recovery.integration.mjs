@@ -9,7 +9,7 @@ import {randomUUID} from 'node:crypto';
 import {checkpointName,createDisposableIdlePublicationCheckpoint,readDesktopEvidence,parseDesktopEvidence} from '../scripts/windows-desktop-session-checkpoint.mjs';
 import {retainWriterLossObservation} from '../scripts/writer-loss-activity-observation.mjs';
 import {validateLiveIdleIncident} from '../scripts/live-idle-incident-evidence.mjs';
-import {rehearseIdleOperationalPublication} from '../scripts/idle-operational-publication.mjs';
+import {rehearseIdleOperationalPublication,rehearseIdleOperationalFinalization,observeIdlePublicationProtection} from '../scripts/idle-operational-publication.mjs';
 import {setTimeout as sleep} from 'node:timers/promises';
 import pg from 'pg';
 import {establishWriterContinuity} from '../scripts/writer-continuity-guard.mjs';
@@ -183,6 +183,24 @@ test('real writer termination, surviving guardian and production state reconstru
   await verifyTransferred();
   assert.equal((await activeWriter.query('SELECT quantity FROM products WHERE id=$1',[product])).rows[0].quantity,7);
   assert.equal(assertProtected(),true);
+  // The final boundary is exercised with the same live replacement writer
+  // and a disposable on-disk checkpoint. Never enable the production policy.
+  await verifyTransferred();
+  const publicationBinding={incidentDigest:marker.digest,activityDigest:activity.digest,handoffName,handoffDigest:retainedHandoff.digest};
+  assert.equal(observeIdlePublicationProtection(fixtureRoot,publicationBinding).state,'publication-hold-retained');
+  const finalized=rehearseIdleOperationalFinalization(fixtureRoot,publicationBinding,rearmed,{signal:new AbortController().signal,assertProtected,assertRearmedCheckpoint:record=>{
+   const saved=readDesktopEvidence(checkpointFile),data=parseDesktopEvidence(saved);
+   return saved.digest===record.checkpointDigest&&data.phase==='busy'&&data.sequence===record.sequence&&data.pid===pid&&data.pipe===pipe;
+  }});
+  assert.equal(finalized.state,'idle-publication-finalized');
+  assert.equal(finalized.businessTrafficAllowed,false);
+  assert.equal(fs.existsSync(holdFile),false);
+  const completion=path.join(fixtureRoot,'idle-publication-'+marker.digest,'publication-completed.json');
+  assert.equal(readDesktopEvidence(completion).digest,finalized.completionDigest);
+  assert.equal(checkpoint.finishProtectedIdlePublication(rearmed,()=>!writerFailed&&!fs.existsSync(holdFile)&&readDesktopEvidence(completion).digest===finalized.completionDigest),true);
+  assert.equal(parseDesktopEvidence(readDesktopEvidence(checkpointFile)).phase,'idle');
+  assert.throws(()=>checkpoint.finishProtectedIdlePublication(rearmed,()=>true),/cannot settle/);
+  await verifyTransferred();
   await close(transferred);
   // Also simulate loss of both sessions. A reconnected PostgreSQL client
   // must never be mistaken for uninterrupted protection from this witness.
