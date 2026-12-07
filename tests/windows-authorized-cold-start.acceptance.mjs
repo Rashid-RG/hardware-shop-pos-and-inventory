@@ -29,6 +29,7 @@ assert.equal(process.argv.length,4);
 assert.equal(productionPolicy.writerLossClosureEnabled,false);
 assert.equal(productionPolicy.interruptedReadinessLaunchEnabled,false);
 assert.equal(productionPolicy.interruptedOperationalReleaseEnabled,false);
+assert.equal(productionPolicy.liveIdleOperationalPublicationEnabled,false);
 const root=fs.realpathSync(process.argv[3]),app=fs.realpathSync(process.argv[2]),temp=fs.realpathSync(env.RUNNER_TEMP);
 assert.equal(path.dirname(root).toLowerCase(),temp.toLowerCase());
 assert.match(path.basename(root),/^ars-native-smoke-[a-f0-9]{32}$/);
@@ -92,7 +93,8 @@ try{
     'export const writerLossClosureEnabled = fixture;',
     'export const writerLossClosureBlocker = "Disposable recovery test only";',
     'export const interruptedReadinessLaunchEnabled = false;',
-    'export const interruptedOperationalReleaseEnabled = false;'
+    'export const interruptedOperationalReleaseEnabled = false;',
+    'export const liveIdleOperationalPublicationEnabled = false;'
    ].join('\n')};
   });
  }};
