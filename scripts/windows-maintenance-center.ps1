@@ -1,6 +1,21 @@
 # Windows Maintenance Center for diagnostics and explicitly approved maintenance tools.
+# Compatibility contract v1: newer presentation, original registered operations.
+param([string]$RegisteredOriginalProject='')
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
+$operationScripts=$PSScriptRoot
+if ($RegisteredOriginalProject) {
+ # The bridge verifies publisher provenance before launching this entry.
+ # Independently bind operational dispatch to the registered original.
+ . (Join-Path $PSScriptRoot 'windows-fresh-permanent-runtime.ps1')
+ $state=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor'
+ if ([IO.Path]::GetFullPath($RegisteredOriginalProject) -ine $RegisteredOriginalProject) {throw 'Invalid registered maintenance origin.'}
+ Assert-ArsPlainPath $RegisteredOriginalProject
+ $null=Get-ArsRegisteredPermanentRuntime $RegisteredOriginalProject $state
+ $root=$RegisteredOriginalProject
+ $operationScripts=Join-Path $root 'scripts'
+ Assert-ArsPlainPath $operationScripts
+}
 $title='RS Nextward | ARS Distributors Maintenance Center'
 $maintenanceWindowMutex=$null
 $ownsMaintenanceWindow=$false
@@ -23,13 +38,13 @@ try {
  $maintenanceStage='loading tools'
 . (Join-Path $PSScriptRoot 'windows-setup-ui.ps1')
 . (Join-Path $PSScriptRoot 'windows-maintenance-viewport.ps1')
-. (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
-. (Join-Path $PSScriptRoot 'windows-uninstall-preview.ps1')
-. (Join-Path $PSScriptRoot 'windows-repair-activation-plan.ps1')
-. (Join-Path $PSScriptRoot 'windows-repair-interruption.ps1')
-. (Join-Path $PSScriptRoot 'windows-switch-inspection.ps1')
-. (Join-Path $PSScriptRoot 'windows-prepared-fingerprint.ps1')
-. (Join-Path $PSScriptRoot 'windows-installed-lifecycle.ps1')
+. (Join-Path $operationScripts 'windows-setup-destination.ps1')
+. (Join-Path $operationScripts 'windows-uninstall-preview.ps1')
+. (Join-Path $operationScripts 'windows-repair-activation-plan.ps1')
+. (Join-Path $operationScripts 'windows-repair-interruption.ps1')
+. (Join-Path $operationScripts 'windows-switch-inspection.ps1')
+. (Join-Path $operationScripts 'windows-prepared-fingerprint.ps1')
+. (Join-Path $operationScripts 'windows-installed-lifecycle.ps1')
 
 function Invoke-ArsProtectedRepairAction([string]$folder,[string]$mode) {
  if ($mode -cnotin @('execute','recover')) {throw 'Invalid repair action.'}
@@ -38,7 +53,7 @@ function Invoke-ArsProtectedRepairAction([string]$folder,[string]$mode) {
  if ((Split-Path -Parent $folder) -ine $state -or $name -cnotmatch '^repair-preparation-[a-f0-9]{32}$') {throw 'Managed repair folder required.'}
  Assert-ArsAdapterPlainPath $folder
  $node=(Resolve-ArsPlainNodeExecutable)
- $entry=Join-Path $PSScriptRoot 'windows-protected-repair-execution-entry.mjs'
+ $entry=Join-Path $operationScripts 'windows-protected-repair-execution-entry.mjs'
  Assert-ArsAdapterPlainPath $node
  Assert-ArsAdapterPlainPath $entry
  $raw=@(& $node $entry '--status')
@@ -214,7 +229,7 @@ function Show-ArsMaintenanceMenu([switch]$Stopped) {
 $maintenanceStage='checking installation'
  $installedControl=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor\desktop-control'
  if (Test-Path -LiteralPath (Join-Path $installedControl 'installed-update-pending.json')) {
-  & (Join-Path $PSScriptRoot 'show-windows-installed-recovery-review.ps1')
+  & (Join-Path $operationScripts 'show-windows-installed-recovery-review.ps1')
   return
  }
  while ($true) {
@@ -226,7 +241,7 @@ $maintenanceStage='checking installation'
   }
   # Recheck pending native update evidence before every normal action.
   if (Test-Path -LiteralPath (Join-Path $installedControl 'installed-update-pending.json')) {
-   & (Join-Path $PSScriptRoot 'show-windows-installed-recovery-review.ps1')
+   & (Join-Path $operationScripts 'show-windows-installed-recovery-review.ps1')
    break
   }
   $control=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor\desktop-control'
@@ -240,7 +255,7 @@ $maintenanceStage='checking installation'
     $completed=@(Get-ChildItem -LiteralPath $folder -Force -ErrorAction Stop | Where-Object Name -like 'repair-completion-*')
     if ($completed.Count) {
      $node=(Resolve-ArsPlainNodeExecutable)
-     $entry=Join-Path $PSScriptRoot 'windows-protected-repair-execution-entry.mjs'
+     $entry=Join-Path $operationScripts 'windows-protected-repair-execution-entry.mjs'
      Assert-ArsAdapterPlainPath $node
      Assert-ArsAdapterPlainPath $entry
      $closurePath=Join-Path $control 'repair-operational-authorization.json'
@@ -256,7 +271,7 @@ $maintenanceStage='checking installation'
        if ($LASTEXITCODE -ne 0 -or $raw.Count -ne 1) {throw 'Interrupted repair restart blocked.'}
        $closed=$raw[0]|ConvertFrom-Json
        if ($closed.status -cne 'restart-authorized' -or $closed.digest -cne $authorization.selectedDigest -or $closed.operationalReady -ne $false) {throw 'Invalid resumed restart authorization.'}
-       & (Join-Path $PSScriptRoot 'start-local.ps1') -DesktopLaunch
+       & (Join-Path $operationScripts 'start-local.ps1') -DesktopLaunch
       }
       break
      }
@@ -282,7 +297,7 @@ $maintenanceStage='checking installation'
        if ($LASTEXITCODE -ne 0 -or $raw.Count -ne 1) {throw 'Protected restart closure blocked.'}
        $closed=$raw[0]|ConvertFrom-Json
        if ($closed.status -cne 'restart-authorized' -or $closed.digest -cne $prepared.selectedDigest -or $closed.operationalReady -ne $false) {throw 'Invalid restart authorization.'}
-       & (Join-Path $PSScriptRoot 'start-local.ps1') -DesktopLaunch
+       & (Join-Path $operationScripts 'start-local.ps1') -DesktopLaunch
       }
      }
     } else {
@@ -343,7 +358,7 @@ $maintenanceStage='checking installation'
    elseif ($archived.interruptionBoundary -ceq 'rollback-pointer-replaced') {$summary+='; previous pointer restored before rollback journal commit. Startup remains blocked.'}
    if ($archived.canCancelPreparedIntent -or $archived.canResumePreparation) {
     if (Show-ArsSetupPage 'Prepared update review' ($summary+[Environment]::NewLine+'The previous release remains selected. Resume verified preparation or review the retained intent; live installation remains locked.') 'Open activation review') {
-     & (Join-Path $PSScriptRoot 'show-windows-activation-review.ps1')
+     & (Join-Path $operationScripts 'show-windows-activation-review.ps1')
     }
    } else {
     [void][Windows.Forms.MessageBox]::Show(($summary+[Environment]::NewLine+'Keep maintenance active. Archive evidence is incomplete, advanced or unverifiable. Contact RS Nextward; do not cancel or resume billing.'),$title,'OK','Warning')
@@ -360,14 +375,14 @@ $maintenanceStage='checking installation'
     default {'Update evidence could not be verified.'}
    }
    $reviewable=$interruption.historyVerified -eq $true -and -not [string]::IsNullOrWhiteSpace($interruption.evidenceInventory)
-   $trust=Get-ArsRecoveryTrustReview $control $PSScriptRoot
+   $trust=Get-ArsRecoveryTrustReview $control $operationScripts
    $trustText=if ($trust.toolsMatched) {'Recovery tool fingerprint: matches retained intent (local integrity only).'} else {'Recovery tool fingerprint: missing, modified, or unverifiable. Recovery execution is not authorized.'}
    $button=if ($reviewable -or $trust.toolsMatched) {'Recheck evidence'} else {'Close'}
    $confirmed=Show-ArsSetupPage 'Interrupted update review' ($reason+[Environment]::NewLine+[Environment]::NewLine+
     'Keep billing stopped. Contact RS Nextward support and retain the backup and update records.'+
     [Environment]::NewLine+[Environment]::NewLine+$trustText+[Environment]::NewLine+'Update records: '+$control) $button
    if ($confirmed -and ($reviewable -or $trust.toolsMatched)) {
-    $check=Confirm-ArsRecoveryEvidenceReview $control $PSScriptRoot $interruption $trust
+    $check=Confirm-ArsRecoveryEvidenceReview $control $operationScripts $interruption $trust
     if ($check.reviewMatched) {
      [void][Windows.Forms.MessageBox]::Show('Reviewed evidence still matches. This is read-only verification; startup and rollback remain locked.',$title,'OK','Information')
     } else {
@@ -400,11 +415,11 @@ $maintenanceStage='checking installation'
       # Declining a retained archive must not start a different backup wizard.
       # Return to the maintenance menu with the existing hold intact.
       if (-not (Show-ArsSetupPage 'Continue protected preparation' 'A protected final backup already exists for this shutdown. Continue with the retained archive? All checks will be repeated before preparation.' 'Continue preparation')) {continue}
-      & (Join-Path $PSScriptRoot 'show-windows-activation-review.ps1') -PreferredRecoveryId $matched[0]
+      & (Join-Path $operationScripts 'show-windows-activation-review.ps1') -PreferredRecoveryId $matched[0]
      } else {
-      $completed=@(& (Join-Path $PSScriptRoot 'show-windows-final-backup.ps1'))
+      $completed=@(& (Join-Path $operationScripts 'show-windows-final-backup.ps1'))
       if ($completed.Count -eq 1 -and $completed[0] -cmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-[a-f0-9]{32}$') {
-       & (Join-Path $PSScriptRoot 'show-windows-activation-review.ps1') -PreferredRecoveryId $completed[0]
+       & (Join-Path $operationScripts 'show-windows-activation-review.ps1') -PreferredRecoveryId $completed[0]
       }
      }
     }
@@ -413,7 +428,7 @@ $maintenanceStage='checking installation'
    }
    if ($action -ceq 'cancel-preparation') {
     if (Show-ArsSetupPage 'Update preparation paused' 'The existing POS is safely stopped. You may cancel preparation and reopen the unchanged installation. All recovery archives will be retained. No release will be switched and no database will be restored.' 'Cancel preparation') {
-     & (Join-Path $PSScriptRoot 'cancel-windows-maintenance.ps1') -DesktopLaunch
+     & (Join-Path $operationScripts 'cancel-windows-maintenance.ps1') -DesktopLaunch
     }
     break
    }
@@ -422,15 +437,15 @@ $maintenanceStage='checking installation'
   if (-not $ordinary) {$action=Show-ArsMaintenanceMenu}
   if ($action -ceq 'close') {break}
   if ($action -ceq 'update') {
-   & (Join-Path $PSScriptRoot 'show-windows-installed-update.ps1')
+   & (Join-Path $operationScripts 'show-windows-installed-update.ps1')
    continue
   }
   if ($action -ceq 'recovery') {
-   & (Join-Path $PSScriptRoot 'show-windows-installed-recovery-review.ps1')
+   & (Join-Path $operationScripts 'show-windows-installed-recovery-review.ps1')
    continue
   }
   if ($action -ceq 'database-recovery') {
-   & (Join-Path $PSScriptRoot 'show-windows-recovery-center.ps1')
+   & (Join-Path $operationScripts 'show-windows-recovery-center.ps1')
    continue
   }
   if ($action -ceq 'shutdown') {
@@ -460,7 +475,7 @@ $maintenanceStage='checking installation'
     $planFile=Join-Path $folder 'activation-plan.json'
     if ($ordinary -and (Test-Path -LiteralPath $planFile)) {
      $node=(Resolve-ArsPlainNodeExecutable)
-     $entry=Join-Path $PSScriptRoot 'windows-protected-repair-review-entry.mjs'
+     $entry=Join-Path $operationScripts 'windows-protected-repair-review-entry.mjs'
      Assert-ArsAdapterPlainPath $node
      Assert-ArsAdapterPlainPath $entry
      if ((Split-Path -Parent $folder) -ine (Split-Path -Parent $control)) {throw 'Managed repair folder required.'}
@@ -470,7 +485,7 @@ $maintenanceStage='checking installation'
      $review=($result -join [Environment]::NewLine)|ConvertFrom-Json
      if ($review.schema -ne 1 -or $review.kind -cne 'protected-repair-review' -or $review.repairFolder -cne $folderName -or $review.evidenceMatched -ne $true -or $review.observationOnly -ne $true -or $review.activationAllowed -ne $false) {throw 'Invalid protected repair review result.'}
      if ([Windows.Forms.MessageBox]::Show('The protected repair review passed. Stage the tested application files for this installation?',$title,'YesNo','Question','Button2') -eq 'Yes') {
-      . (Join-Path $PSScriptRoot 'windows-stage-repair-build.ps1')
+      . (Join-Path $operationScripts 'windows-stage-repair-build.ps1')
       $digest=Stage-ArsRepairBuild $root $folder
       [void][Windows.Forms.MessageBox]::Show(('Repair build staged and verified. The POS remains stopped.'+[Environment]::NewLine+'Build SHA-256 '+$digest),$title,'OK','Information')
       Invoke-ArsProtectedRepairAction $folder 'execute'
