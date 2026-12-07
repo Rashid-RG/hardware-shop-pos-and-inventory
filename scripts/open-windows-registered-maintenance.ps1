@@ -86,7 +86,7 @@ try {
    $candidateEntry=Join-Path $selected.project 'scripts\windows-maintenance-center.ps1'
    Assert-ArsPlainPath $candidateEntry
    $presentationProof=@{}
-   foreach ($name in @('windows-maintenance-center.ps1','windows-setup-ui.ps1','windows-maintenance-viewport.ps1','windows-fresh-permanent-runtime.ps1','windows-runtime-paths.ps1','windows-setup-destination.ps1')) {
+   foreach ($name in @('windows-maintenance-center.ps1','windows-setup-ui.ps1','windows-maintenance-viewport.ps1','windows-fresh-permanent-runtime.ps1','windows-runtime-paths.ps1','windows-setup-destination.ps1','show-windows-installed-update.ps1')) {
     $file=Join-Path (Join-Path $selected.project 'scripts') $name
     Assert-ArsPlainPath $file
     $presentationProof[$name]=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
