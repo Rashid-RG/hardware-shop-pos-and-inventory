@@ -45,7 +45,7 @@ function Get-ArsInstallationIdentity([string]$project,[string]$state) {
  $queue.Enqueue($project)
  $entries=New-Object 'System.Collections.Generic.List[string]'
  while ($queue.Count) {
-  foreach ($item in Get-ChildItem -LiteralPath ($queue.Dequeue()) -Force -ErrorAction Stop) {
+  foreach ($item in ([IO.DirectoryInfo]::new($queue.Dequeue())).EnumerateFileSystemInfos()) {
    $relative=$item.FullName.Substring($project.Length+1).Replace('\','/')
    # Runtime contents are excluded, not claimed as owned application files.
    if ($relative -in @('.env.local','uploads','backups')) {
@@ -54,7 +54,7 @@ function Get-ArsInstallationIdentity([string]$project,[string]$state) {
    }
    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint -or $relative -match '[\r\n\t]') {throw 'Unsupported application entry.'}
    if ($entries.Count -ge 200000) {throw 'Installation exceeds identity limit.'}
-   if ($item.PSIsContainer) {$entries.Add('D|'+$relative);$queue.Enqueue($item.FullName)}
+   if ($item.Attributes -band [IO.FileAttributes]::Directory) {$entries.Add('D|'+$relative);$queue.Enqueue($item.FullName)}
    else {$entries.Add('F|'+$relative+'|'+$item.Length+'|'+(Get-ArsIdentityFileHash $item.FullName))}
   }
  }
