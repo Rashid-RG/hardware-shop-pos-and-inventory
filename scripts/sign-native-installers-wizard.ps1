@@ -20,7 +20,7 @@ try {
  $base='https://api.github.com/repos/Rashid-RG/hardware-shop-pos-and-inventory/actions/runs/'+$runId
  $headers=@{'Accept'='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28';'User-Agent'='RS-Nextward-Installer-Signer'}
  $run=Invoke-RestMethod -Uri $base -Headers $headers
- if ($run.status -cne 'completed' -or $run.conclusion -cne 'success' -or $run.name -cne 'Hardware POS checks' -or $run.head_branch -cnotin @('codex/shop-opening-pilot','codex/v8-update-development') -or $run.head_repository.full_name -cne 'Rashid-RG/hardware-shop-pos-and-inventory' -or $run.head_sha -cnotmatch '^[a-f0-9]{40}$') {throw 'The requested CI run is not a successful approved-branch candidate.'}
+ if ($run.status -cne 'completed' -or $run.conclusion -cne 'success' -or $run.name -cne 'Hardware POS checks' -or $run.head_branch -cnotin @('codex/shop-opening-pilot','codex/v8-update-development','codex/windows-v1.0.10-recovery-reliability') -or $run.head_repository.full_name -cne 'Rashid-RG/hardware-shop-pos-and-inventory' -or $run.head_sha -cnotmatch '^[a-f0-9]{40}$') {throw 'The requested CI run is not a successful approved-branch candidate.'}
  $commit=$run.head_sha
  $expected=[Microsoft.VisualBasic.Interaction]::InputBox('Enter the exact reviewed 40-character release commit. It must match the successful CI run.','RS Nextward | Confirm release commit')
  if ($expected -cne $commit) {throw 'Reviewed commit does not match CI.'}
@@ -33,7 +33,7 @@ try {
   return $digest.Substring(7)
  }
  $windowsDigest=Get-ArtifactDigest 'ars-distributor-windows-native-pilot'
- $windowsOnly=$run.head_branch -ceq 'codex/v8-update-development'
+ $windowsOnly=$run.head_branch -cin @('codex/v8-update-development','codex/windows-v1.0.10-recovery-reliability')
  if (-not $windowsOnly) { $mintDigest=Get-ArtifactDigest 'ars-distributor-mint-native-pilot' }
  if ([Windows.Forms.MessageBox]::Show("Sign acceptance packages from verified CI run $runId, commit $commit. This does not publish, install, activate accounting, or approve live updates.",$title,'OKCancel','Information') -ne 'OK') {return}
  $windowsZip=Pick-File 'Select original Windows CI artifact ZIP' 'ZIP archive (*.zip)|*.zip'

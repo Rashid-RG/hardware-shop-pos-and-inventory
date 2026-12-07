@@ -2,6 +2,12 @@ name: Hardware POS checks
 
 on:
   workflow_dispatch:
+  # Explicit release-candidate trigger; ordinary development commits do not rerun full CI.
+  push:
+    branches:
+      - codex/windows-v1.0.10-recovery-reliability
+    paths:
+      - .github/workflows/ci.yml
   # Pull requests validate the proposed merge; use workflow_dispatch for branches without a PR.
   pull_request:
     branches:
