@@ -1,7 +1,10 @@
 // Native read-only preflight; never closes or archives an incident.
 import fs from 'node:fs';
 import path from 'node:path';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
+import {withIdleReplacementWriter} from './idle-replacement-writer.mjs';
+import {compareIdleReplacement} from './idle-replacement-comparison.mjs';
 import {Client} from 'pg';
 import dotenv from 'dotenv';
 import {fileURLToPath,pathToFileURL} from 'node:url';
@@ -18,7 +21,7 @@ import {makeIdleIncidentBaseline} from './idle-incident-baseline.mjs';
 import {retainProtectedIdleObservation,assertRetainedIdleObservation} from './idle-incident-retention.mjs';
 import {fingerprintPublicTables,fingerprintRecoveryCatalog,fingerprintRecoveryUploads} from './uninstall-table-fingerprints.mjs';
 const digest=b=>createHash('sha256').update(b).digest('hex');
-export async function runWindowsIdleIncidentReview(){
+export async function runWindowsIdleIncidentReview({verifyReplacement=false}={}){
  if(process.platform!=='win32')throw Error('Registered Windows review required.');
  const loc=installedStartupLocations(),project=fs.realpathSync(fileURLToPath(new URL('../',import.meta.url)));
  const read=(p,max)=>readDesktopEvidence(p,max),parse=p=>parseDesktopEvidence(read(p));
@@ -52,17 +55,18 @@ export async function runWindowsIdleIncidentReview(){
    if(read(hydrationModule,256*1024*1024).digest!==hydrationModuleDigest)throw Error('Recovery loader changed.');
   };
   const retainObservation=({baseline,hydration},scope)=>retainProtectedIdleObservation({runtime:loc.runtime,incidentDigest:marker.digest,baseline,hydration,loaderDigest:hydrationModuleDigest,scope,assertNative,assertLoader:assertHydrationModule});
-  const receipt=await reviewDrainedIdleIncident({snapshot,assertNative,retainObservation,verifyDatabase:binding=>verifyDesktopSessionDatabase(c,binding),
-   captureBaseline:async(first,scope)=>{
+  const captureBaseline=async(client,first,scope)=>{
     await scope.assertActive();
-    const tables=await fingerprintPublicTables(c);
+    const tables=await fingerprintPublicTables(client);
     await scope.assertActive();
-    const catalog=await fingerprintRecoveryCatalog(c,{schema:2});
+    const catalog=await fingerprintRecoveryCatalog(client,{schema:2});
     await scope.assertActive();
     const uploads=await fingerprintRecoveryUploads(path.join(loc.runtime,'uploads'),scope);
     await scope.assertActive();
     return makeIdleIncidentBaseline({incidentDigest:first.incident.digest,evidence:first,tables,catalog,uploads});
-   },
+  };
+  const receipt=await reviewDrainedIdleIncident({snapshot,assertNative,retainObservation,verifyDatabase:binding=>verifyDesktopSessionDatabase(c,binding),
+   captureBaseline:(first,scope)=>captureBaseline(c,first,scope),
    rehearseHydration:async scope=>{
     await scope.assertActive();assertHydrationModule();
     const {rehearseReconstructedState}=await import(pathToFileURL(hydrationModule).href);
@@ -79,7 +83,44 @@ export async function runWindowsIdleIncidentReview(){
   if(!retainedObservation||await assertNative()!==true)throw Error('Protected observation unavailable.');
   assertHydrationModule();
   assertRetainedIdleObservation({runtime:loc.runtime,incidentDigest:marker.digest,retainedObservation});
-  return {...summary,...retainedObservation};
+  if(!verifyReplacement)return {...summary,...retainedObservation};
+  // Exercise a NEW dedicated session without releasing the native mutex.
+  // The original review has closed its database client. Both the durable
+  // review and the freshly reconstructed database must still match.
+  const first=snapshot();
+  const preparation={state:'idle-preparation-verified',incidentDigest:marker.digest,baselineDigest:retainedObservation.baselineDigest,hydrationReceiptDigest:retainedObservation.hydrationReceiptDigest,startupAllowed:false,recoveryAllowed:false,operationalReady:false,accountingVerified:false,automaticReplayAllowed:false};
+  const verifyLocal=async()=>{
+   if(await assertNative()!==true||!isDeepStrictEqual(first,snapshot()))throw Error('Replacement incident context changed.');
+   assertHydrationModule();
+   return assertRetainedIdleObservation({runtime:loc.runtime,incidentDigest:marker.digest,retainedObservation});
+  };
+  const candidate=db.createClient();
+  const {reconstructProtectedState}=await import(pathToFileURL(hydrationModule).href);
+  if(typeof reconstructProtectedState!=='function')throw Error('Replacement state loader unavailable.');
+  let retained;
+  const replacement=await withIdleReplacementWriter({
+   client:candidate,previousClient:c,expected:db.expected,preparation,assertLocal:verifyLocal,
+   reconstruct:(client,verify,_incident,signal)=>compareIdleReplacement({
+    baseline,hydration,capture:()=>captureBaseline(client,first,{assertActive:verify,signal}),
+    reconstruct:()=>reconstructProtectedState(client,verify),assertActive:verify
+   }),
+   observe:async scope=>{
+    await scope.assertActive();
+    const record={schema:1,kind:'idle-replacement-observation',incidentDigest:marker.digest,baselineDigest:preparation.baselineDigest,hydrationReceiptDigest:preparation.hydrationReceiptDigest,observationDigest:scope.observation.observationDigest,backendPid:scope.owner.pid,backendStarted:scope.owner.started,recordedAt:new Date().toISOString(),startupAllowed:false,recoveryAllowed:false,operationalReady:false,accountingVerified:false,automaticReplayAllowed:false};
+    const file=path.join(loc.runtime,'idle-replacement-'+marker.digest+'-'+randomUUID()+'.json'),raw=Buffer.from(JSON.stringify(record)+'\n');
+    const fd=fs.openSync(file,'wx',0o600);
+    try{fs.writeFileSync(fd,raw);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+    const saved=read(file);
+    if(!saved.raw.equals(raw))throw Error('Replacement receipt unavailable.');
+    await scope.assertActive();
+    if(read(file).digest!==saved.digest)throw Error('Replacement receipt changed.');
+    retained={file,digest:saved.digest};
+    return true;
+   }
+  });
+  await verifyLocal();
+  if(!retained||read(retained.file).digest!==retained.digest||replacement.observationDigest!==hydration.observationDigest)throw Error('Replacement receipt not verified.');
+  return {...summary,...retainedObservation,replacementWriterVerified:true,replacementReceiptDigest:retained.digest};
  });
  return result;
 }
