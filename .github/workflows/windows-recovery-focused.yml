@@ -1,5 +1,5 @@
 name: Windows recovery focused acceptance
-# Verify server recovery integration, final publication and settled checkpoint with production policy locked.
+# Verify installation identity digest compatibility with the existing recovery regression suite.
 
 on:
   workflow_dispatch:
@@ -95,6 +95,7 @@ jobs:
       - name: Desktop startup and maintenance regression tests
         shell: powershell
         run: |
+          ./scripts/test-windows-installation-identity.ps1
           ./scripts/test-windows-desktop-registration.ps1
           ./scripts/test-windows-maintenance-shortcut.ps1
           ./scripts/test-windows-direct-maintenance-shortcut.ps1
