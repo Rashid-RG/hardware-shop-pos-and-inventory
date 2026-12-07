@@ -5,7 +5,7 @@ import {spawn} from 'node:child_process';
 import {setTimeout as sleep} from 'node:timers/promises';
 import pg from 'pg';
 import {establishWriterContinuity} from '../scripts/writer-continuity-guard.mjs';
-import {observeContinuityProtectedCandidate} from '../scripts/continuity-protected-candidate.mjs';
+import {observeContinuityProtectedCandidate,rehearseContinuityWriterTransfer,transferLiveContinuityWriter} from '../scripts/continuity-protected-candidate.mjs';
 import {HANDOFF_CLASS,HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID} from '../scripts/database-handoff-gate.mjs';
 import {reconstructProtectedState} from '../backend/normalizedState.ts';
 const url='postgresql://postgres:ci-continuity-only@127.0.0.1:55433/hardware_pos_ars';
@@ -88,6 +88,49 @@ test('real writer termination, surviving guardian and production state reconstru
   assert.equal(receipt.businessTrafficAllowed,false);
   assert.equal(receipt.operationalReady,false);
   assert.equal(receipt.automaticReplayAllowed,false);
+  // Rehearse ownership of the exact replacement session; production entry
+  // must remain locked even on this disposable runner.
+  await assert.rejects(transferLiveContinuityWriter({...options,client:fresh(),observeHandoff:async()=>true},()=>true),/awaits native acceptance/);
+  await assert.rejects(rehearseContinuityWriterTransfer({...options,client:fresh(),observeHandoff:async()=>true},()=>false),/ownership transfer not accepted/);
+  const transferred=fresh();
+  clients.add(transferred);
+  let activeWriter,acceptedState,writerFailed=false;
+  const transfer=await rehearseContinuityWriterTransfer({...options,client:transferred,observeHandoff:async(proof,verify)=>{
+   await verify();assert.equal(proof.businessTrafficAllowed,false);return true;
+  }},({client,state,observation})=>{
+   assert.equal(client,transferred);
+   assert.equal(observation.writerRetained,true);
+   assert.equal(observation.businessTrafficAllowed,false);
+   client.on('error',()=>{writerFailed=true;});client.on('end',()=>{writerFailed=true;});
+   activeWriter=client;acceptedState=state;
+   return true;
+  });
+  assert.equal(transfer.writerOwnershipTransferred,true);
+  assert.equal(transfer.businessTrafficAllowed,false);
+  assert.equal(activeWriter,transferred);
+  assert.equal(acceptedState.products.find(p=>p.id===product).quantity,8);
+  const verifyTransferred=async()=>{
+   assert.equal(writerFailed,false);
+   assert.equal(await guard.assertContinuous(),true);
+   const proof=await activeWriter.query("SELECT pg_backend_pid() AS pid, EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND pid=pg_backend_pid() AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid=$2::oid AND objsubid=2 AND mode='ExclusiveLock' AND granted) AS owned",[HANDOFF_CLASS,WRITER_ID]);
+   assert.equal(proof.rows[0].pid,transfer.backendPid);
+   assert.equal(proof.rows[0].owned,true);
+  };
+  await verifyTransferred();
+  const transaction=await open();
+  await transaction.query('BEGIN');
+  await transaction.query('SELECT pg_advisory_xact_lock_shared($1::integer,$2::integer)',[HANDOFF_CLASS,TRANSACTION_FENCE_ID]);
+  try{
+   await verifyTransferred();
+   const changed=await transaction.query('UPDATE products SET quantity=quantity-1 WHERE id=$1 AND quantity=8 RETURNING quantity',[product]);
+   assert.equal(changed.rowCount,1);assert.equal(changed.rows[0].quantity,7);
+   await verifyTransferred();
+   await transaction.query('COMMIT');
+  }catch(error){await transaction.query('ROLLBACK');throw error;}
+  await close(transaction);
+  await verifyTransferred();
+  assert.equal((await activeWriter.query('SELECT quantity FROM products WHERE id=$1',[product])).rows[0].quantity,7);
+  await close(transferred);
   // Also simulate loss of both sessions. A reconnected PostgreSQL client
   // must never be mistaken for uninterrupted protection from this witness.
   const lostGuardian=guard.owner;
@@ -108,7 +151,7 @@ test('real writer termination, surviving guardian and production state reconstru
   await guard.close();guard=null;
   const final=await open();
   for(const id of [HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID])assert.equal(await lock(final,id),true,'Diagnostic candidate must release all locks');
-  assert.equal((await final.query('SELECT quantity FROM products WHERE id=$1',[product])).rows[0].quantity,8);
+  assert.equal((await final.query('SELECT quantity FROM products WHERE id=$1',[product])).rows[0].quantity,7);
   await close(final);
  }finally{
   if(child&&child.exitCode===null&&child.signalCode===null){child.kill('SIGTERM');for(let i=0;i<50&&child.exitCode===null&&child.signalCode===null;i++)await sleep(100);if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');}
