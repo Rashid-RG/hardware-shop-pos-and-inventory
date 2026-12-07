@@ -131,6 +131,51 @@ function finalizePrepared(root,binding,rearmed,scope){
   throw error;
  }
 }
+// A completion receipt precedes hold removal. It is NOT proof that the
+// replacement writer was installed and its checkpoint settled. On a later
+// ordinary start, require the separate durable settlement receipt as well.
+function publicationCompletion(root,incidentDigest){
+ if(!hex(incidentDigest))throw Error('Invalid publication identity.');
+ const archive=path.join(root,'idle-publication-'+incidentDigest);
+ plain(archive,true);
+ const completed=read(path.join(archive,'publication-completed.json'));
+ const c=completed.record;
+ if(c?.schema!==1||c.kind!=='idle-publication-completion'||c.incidentDigest!==incidentDigest||!hex(c.receiptDigest)||!hex(c.holdDigest)||!hex(c.checkpointDigest)||!Number.isSafeInteger(c.checkpointSequence)||c.checkpointSequence<4||Object.keys(flags).some(k=>c[k]!==false))throw Error('Invalid publication completion.');
+ return {archive,completed,c};
+}
+export function assertNoUnsettledIdlePublication(root){
+ let entries;
+ try{entries=fs.readdirSync(root);}catch(error){if(error.code==='ENOENT')return true;throw error;}
+ for(const name of entries){
+  if(!/^idle-publication-/i.test(name))continue;
+  if(!/^idle-publication-[a-f0-9]{64}$/.test(name))throw Error('Unresolved idle publication evidence. Startup blocked.');
+  try{
+   const incidentDigest=name.slice('idle-publication-'.length);
+   const {archive,completed,c}=publicationCompletion(root,incidentDigest);
+   const settled=read(path.join(archive,'publication-settled.json')).record;
+   if(settled?.schema!==1||settled.kind!=='idle-publication-settled'||settled.incidentDigest!==incidentDigest||settled.completionDigest!==completed.digest||settled.rearmedCheckpointDigest!==c.checkpointDigest||settled.sequence!==c.checkpointSequence+1||!hex(settled.checkpointDigest)||settled.phase!=='idle'||Object.keys(flags).some(k=>settled[k]!==false))throw Error('Publication not settled.');
+  }catch{throw Error('Unresolved idle publication evidence. Startup blocked.');}
+ }
+ return true;
+}
+function retainSettlement(root,finalized,rearmed,settled,assertSettled){
+ if(finalized?.state!=='idle-publication-finalized'||rearmed?.state!=='idle-checkpoint-rearmed-busy'||finalized.incidentDigest!==rearmed.incidentDigest||typeof assertSettled!=='function'||assertSettled()!==true||settled?.phase!=='idle'||settled.sequence!==rearmed.sequence+1||!hex(settled.checkpointDigest)||settled.checkpointDigest===rearmed.checkpointDigest||Object.keys(flags).some(k=>finalized[k]!==false))throw Error('Verified idle settlement required.');
+ const {archive,completed,c}=publicationCompletion(root,finalized.incidentDigest);
+ if(completed.digest!==finalized.completionDigest||c.checkpointDigest!==rearmed.checkpointDigest||c.checkpointSequence!==rearmed.sequence||c.receiptDigest!==rearmed.publicationReceiptDigest||exists(path.join(root,names.marker))||exists(path.join(root,names.hold))||other.some(n=>exists(path.join(root,n))))throw Error('Finalized publication context changed.');
+ const raw=json({schema:1,kind:'idle-publication-settled',incidentDigest:c.incidentDigest,completionDigest:completed.digest,rearmedCheckpointDigest:c.checkpointDigest,checkpointDigest:settled.checkpointDigest,sequence:settled.sequence,phase:'idle',...flags});
+ retain(path.join(archive,'publication-settled.json'),raw);
+ if(assertSettled()!==true)throw Error('Idle settlement protection lost.');
+ return true;
+}
+export function retainLiveIdlePublicationSettlement(root,finalized,rearmed,settled,assertSettled){
+ if(!liveIdleOperationalPublicationEnabled)throw Error('Live idle settlement awaits native acceptance.');
+ return retainSettlement(root,finalized,rearmed,settled,assertSettled);
+}
+export function rehearseIdlePublicationSettlement(root,finalized,rearmed,settled,assertSettled){
+ const real=fs.realpathSync(root),temp=fs.realpathSync(tmpdir());
+ if(!same(real,root)||!same(path.dirname(real),temp)||!/^ars-idle-publication-test-[A-Za-z0-9]+$/.test(path.basename(real)))throw Error('Disposable idle publication fixture required.');
+ return retainSettlement(real,finalized,rearmed,settled,assertSettled);
+}
 export function finalizeLiveIdleOperationalPublication(root,binding,rearmed,scope){
  if(!liveIdleOperationalPublicationEnabled)throw Error('Live idle operational finalization awaits native acceptance.');
  return finalizePrepared(root,binding,rearmed,scope);
