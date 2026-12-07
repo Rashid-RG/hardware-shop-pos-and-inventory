@@ -74,6 +74,17 @@ function Get-ArsMaintenanceSummary {
  $control=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor\desktop-control'
  $held=$false
  $interruption=Get-ArsUpdateInterruption $control
+ # Runtime incident markers live outside desktop-control. Presence alone is
+ # enough to report protection, never enough to authorize a recovery.
+ $runtime=Join-Path (Split-Path -Parent $control) 'runtime'
+ $incidentNames=@('.ars-writer-loss.json','.ars-writer-drain.json','.ars-writer-drain-request.json','.ars-writer-recovery-pending.json','.ars-writer-restart-pending.json','.ars-support-review.json','.ars-writer-cold-start.json')
+ $incidentState='not-observed'
+ try {
+  if (Test-Path -LiteralPath $runtime) {
+   Assert-ArsPlainPath $runtime
+   if (@(Get-ChildItem -LiteralPath $runtime -Force -ErrorAction Stop | Where-Object {$_.Name -in $incidentNames}).Count) {$incidentState='review-required';$held=$true}
+  } elseif (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $control) 'runtime-registration.json')) {$incidentState='unknown';$held=$true}
+ } catch {$incidentState='unknown';$held=$true}
  foreach ($name in @('maintenance.json','runtime-activation-interrupted.json','runtime-switch-intent.json','handoff-pending.json','repair-interrupted.json')) {
   if (Test-Path -LiteralPath (Join-Path $control $name)) { $held=$true }
  }
@@ -109,7 +120,7 @@ function Get-ArsMaintenanceSummary {
  @(
   ('Package build: '+$buildId+'   |   Production files: '+$(if ($build) {'Present'} else {'Review required'}))
   ('Runtime configuration: '+$(if ($config) {'Present (not validated)'} else {'Review required'}))
-  ('Maintenance evidence: '+$(if ($held -or $interruption) {'Review required'} else {'No listed marker found'}))
+  ('Maintenance evidence: '+$(if ($incidentState -ceq 'review-required') {'Database recovery required'} elseif ($incidentState -ceq 'unknown') {'Runtime evidence not verified'} elseif ($held -or $interruption) {'Review required'} else {'No listed marker found'}))
   ('Database readiness: '+$(if ($ready) {'Endpoint reports ready'} else {'Not confirmed'}))
   ''
   'Diagnostics and isolated repair preparation. Repair activation and uninstall remain locked.'
