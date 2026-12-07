@@ -53,3 +53,27 @@ test('Recovery Center handles unfinished publication before ordinary offline inc
  assert.ok(branch>=0&&preflight>branch);
  assert.match(diagnostic.slice(branch,branch+650),/Repeating shutdown, reinstalling or restoring a backup will not complete this verification/);
 });
+
+test('declining a retained backup returns to maintenance without launching another backup',()=>{
+ const source=read('scripts/windows-maintenance-center.ps1');
+ const start=source.indexOf('if ($matched.Count -gt 0) {');
+ const end=source.indexOf("if ($action -ceq 'cancel-preparation')",start);
+ assert.ok(start>=0&&end>start);
+ const branch=source.slice(start,end);
+ assert.match(branch,/if \(-not \(Show-ArsSetupPage 'Continue protected preparation'[^\n]+\)\) \{continue\}/);
+ const cancel=branch.indexOf('{continue}');
+ const activation=branch.indexOf('show-windows-activation-review.ps1');
+ const fallback=branch.indexOf('} else {',activation);
+ const backup=branch.indexOf('show-windows-final-backup.ps1');
+ assert.ok(cancel>=0&&activation>cancel&&fallback>activation&&backup>fallback);
+});
+test('direct Maintenance Center navigation matches recovery guidance',()=>{
+ const host=read('scripts/windows-desktop-host.cs');
+ const layout=host.slice(host.indexOf('view.Dock = DockStyle.Fill;'),host.indexOf('if (!popup) Shown +='));
+ assert.match(layout,/menu\.Items\.Add\(maintenance\)/);
+ assert.doesNotMatch(layout,/help\.DropDownItems\.Add\(maintenance\)/);
+ const app=read('src/App.tsx');
+ assert.match(app,/Open Maintenance Center → Database Recovery Center/);
+ assert.match(app,/Open Maintenance Center for recovery/);
+ assert.doesNotMatch(app,/Open Help & maintenance/);
+});
