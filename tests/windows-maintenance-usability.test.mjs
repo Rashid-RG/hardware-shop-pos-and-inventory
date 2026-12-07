@@ -41,3 +41,15 @@ test('diagnostic GETs do not mark the desktop session checkpoint as a failed bus
  }
 
 });
+
+test('Recovery Center handles unfinished publication before ordinary offline incident review',()=>{
+ const status=read('scripts/writer-loss-closure-status.mjs');
+ assert.match(status,/assertNoUnsettledIdlePublication\(root\)/);
+ assert.match(status,/state:'idle-publication-unsettled',startupAllowed:false,recoveryAllowed:false,operationalReady:false,businessTrafficAllowed:false,automaticReplayAllowed:false/);
+ const recovery=read('scripts/show-windows-recovery-center.ps1');
+ const diagnostic=recovery.slice(recovery.indexOf('$refresh.Add_Click({'));
+ const branch=diagnostic.indexOf("$closure.state -ceq 'idle-publication-unsettled'");
+ const preflight=diagnostic.indexOf("$diagnosticStage='offline-preflight'");
+ assert.ok(branch>=0&&preflight>branch);
+ assert.match(diagnostic.slice(branch,branch+650),/Repeating shutdown, reinstalling or restoring a backup will not complete this verification/);
+});
