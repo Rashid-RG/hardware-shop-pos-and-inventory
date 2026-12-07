@@ -1,4 +1,5 @@
 export {inspectRecoveryPayrollControls} from './recoveryPayrollControls';
 export {inspectRecoveryInventory} from './recoveryInventoryValuation';
 
-export {rehearseReconstructedState} from './normalizedState';
+// Both recovery entry points are bundled for the native, protected recovery tools.
+export {rehearseReconstructedState,reconstructProtectedState} from './normalizedState';
