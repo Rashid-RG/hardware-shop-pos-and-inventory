@@ -7,8 +7,9 @@ function blockedAt(stage){return {schema:1,state:'idle-preparation-blocked',stag
 export async function prepareIdleRecovery({inspect,observe,verifyDrain,review}){
  let stage='incident';
  try{
-  const initial=await inspect();
-  if(!bound(initial))return blockedAt(stage);
+  const observed=await inspect();
+  if(!bound(observed))return blockedAt(stage);
+  const initial=Object.freeze({state:observed.state,pid:observed.pid,incidentDigest:observed.incidentDigest});
   const same=async()=>{const current=await inspect();return bound(current)&&current.pid===initial.pid&&current.incidentDigest===initial.incidentDigest;};
   stage='idle-evidence';
   const activity=await observe();
