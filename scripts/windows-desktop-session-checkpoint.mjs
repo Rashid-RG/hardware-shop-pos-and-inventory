@@ -9,6 +9,7 @@ import {inspectWindowsRepairRuntime} from './windows-repair-runtime-binding.mjs'
 import {validateInstalledDatabaseBinding} from './installed-database-host.mjs';
 import {createIdleRearmTracker} from './desktop-idle-rearm.mjs';
 import {liveIdleOperationalPublicationEnabled} from './writer-loss-closure-policy.mjs';
+import {assertNoUnsettledIdlePublication} from './idle-operational-publication.mjs';
 const digest=b=>createHash('sha256').update(b).digest('hex');
 const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&(process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b);
 const stable=(a,b)=>['dev','ino','size','mtimeMs','ctimeMs'].every(k=>a[k]===b[k]);
@@ -40,6 +41,7 @@ export function assertNoDesktopRestartIncident(loc){
  };
  check(loc.control,controls,/^(runtime-switch-pending-|journal-history-|handoff-stage-|handoff-closure)/i);
  check(loc.runtime,runtime);
+ assertNoUnsettledIdlePublication(loc.runtime);
 }
 function readSessionBinding(loc,project,version,requireOrdinary){
  project=fs.realpathSync(project);
