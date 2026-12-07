@@ -119,10 +119,13 @@ function Get-ArsMaintenanceSummary {
 function Show-ArsMaintenanceMenu([switch]$Stopped) {
  $form=New-ArsSetupForm 'Maintenance Center'
  try {
-  $form.ClientSize=New-Object Drawing.Size(660,647)
+  $form.ClientSize=New-Object Drawing.Size(660,700)
    Enable-ArsMaintenanceViewport $form
   $summary=New-Object Windows.Forms.Label
-  $summary.SetBounds(26,130,586,135)
+  $summary.SetBounds(26,130,586,145)
+  $summary.BackColor=[Drawing.Color]::FromArgb(242,246,250)
+  $summary.ForeColor=[Drawing.Color]::FromArgb(34,51,72)
+  $summary.Padding=New-Object Windows.Forms.Padding(12)
   $summary.Text='Checking installed application and local database status...'
   $form.Controls.Add($summary)
   # Paint the window before probing the local endpoint. Keep all existing
@@ -133,40 +136,64 @@ function Show-ArsMaintenanceMenu([switch]$Stopped) {
    try {$summary.Text=Get-ArsMaintenanceSummary}
    catch {$summary.Text='Application status could not be verified. Use Software updates or Database Recovery Center for a protected review. No changes were made.'}
   }.GetNewClosure())
+  # Normal operators see two everyday actions. Advanced tools remain
+  # available, but none is executed merely by revealing the group.
   $items=@(
-   @{id='update';label='Software updates'},
-   @{id='recovery';label='Review interrupted update'},
-   @{id='shutdown';label='Prepare maintenance shutdown'},
-   @{id='uninstall';label='Uninstall preview'},
-   @{id='repair-review';label='Review repair readiness'},
-   @{id='repair-new';label='Prepare repair files'},
-   @{id='repair-test';label='Test isolated repair'},
-   @{id='repair-backup';label='Review repair backup'},
-   @{id='database-recovery';label='Database Recovery Center'}
+   @{id='update';label='Software updates';primary=$true},
+   @{id='database-recovery';label='Database recovery';primary=$true},
+   @{id='recovery';label='Review interrupted update';primary=$false},
+   @{id='shutdown';label='Prepare maintenance shutdown';primary=$false},
+   @{id='uninstall';label='Uninstall preview';primary=$false},
+   @{id='repair-review';label='Review repair readiness';primary=$false},
+   @{id='repair-new';label='Prepare repair files';primary=$false},
+   @{id='repair-test';label='Test isolated repair';primary=$false},
+   @{id='repair-backup';label='Review repair backup';primary=$false}
   )
   if ($Stopped) {
    $items=@(
-    @{id='backup';label='Create or review update backup'},
-    @{id='cancel-preparation';label='Cancel maintenance preparation'},
-    @{id='repair-new';label='Prepare repair files'},
-    @{id='repair-backup';label='Review repair backup'},
-    @{id='repair-test';label='Test isolated repair'},
-    @{id='repair-review';label='Review protected repair'}
+    @{id='backup';label='Create or review update backup';primary=$true},
+    @{id='cancel-preparation';label='Cancel maintenance preparation';primary=$true},
+    @{id='repair-new';label='Prepare repair files';primary=$false},
+    @{id='repair-backup';label='Review repair backup';primary=$false},
+    @{id='repair-test';label='Test isolated repair';primary=$false},
+    @{id='repair-review';label='Review protected repair';primary=$false}
    )
   }
-  for ($i=0;$i -lt $items.Count;$i++) {
-   $item=$items[$i]
+  $caption=New-Object Windows.Forms.Label
+  $caption.Text='Common actions';$caption.SetBounds(26,291,586,26)
+  $caption.Font=New-Object Drawing.Font('Segoe UI',11,[Drawing.FontStyle]::Bold)
+  $form.Controls.Add($caption)
+  $advancedPanel=New-Object Windows.Forms.Panel
+  $advancedPanel.SetBounds(26,420,586,208)
+  $advancedPanel.Visible=$false
+  $advancedPanel.AutoScroll=$true
+  $form.Controls.Add($advancedPanel)
+  $advanced=New-Object Windows.Forms.CheckBox
+  $advanced.Text='Show advanced tools (administrator / support)'
+  $advanced.SetBounds(26,382,586,30)
+  $form.Controls.Add($advanced)
+  $advanced.Add_CheckedChanged({$advancedPanel.Visible=$advanced.Checked}.GetNewClosure())
+  $primaryIndex=0;$advancedIndex=0
+  foreach ($item in $items) {
    $button=New-Object Windows.Forms.Button
-   $button.SetBounds((26+($i%2)*298),(270+[int][Math]::Floor($i/2)*57),286,48)
    $button.Text=$item.label
    $button.Tag=$item.id
    $button.FlatStyle='Flat'
-   if ($item.id -ceq 'update') {$button.BackColor=[Drawing.Color]::FromArgb(24,51,79);$button.ForeColor=[Drawing.Color]::White}
+   $button.FlatAppearance.BorderColor=[Drawing.Color]::FromArgb(190,198,208)
+   if ($item.primary) {
+    $button.SetBounds((26+$primaryIndex*298),320,286,50)
+    $primaryIndex++
+    $button.BackColor=[Drawing.Color]::FromArgb(24,51,79);$button.ForeColor=[Drawing.Color]::White
+    $form.Controls.Add($button)
+   } else {
+    $button.SetBounds((($advancedIndex%2)*288),([int][Math]::Floor($advancedIndex/2)*48),278,42)
+    $advancedIndex++
+    $advancedPanel.Controls.Add($button)
+   }
    $button.Add_Click({param($sender,$eventArgs) $parent=$sender.FindForm();$parent.Tag=[string]$sender.Tag;$parent.DialogResult=[Windows.Forms.DialogResult]::OK})
-   $form.Controls.Add($button)
   }
   $close=New-Object Windows.Forms.Button
-  $close.Text='Close';$close.SetBounds(482,571,128,48);$close.DialogResult='Cancel'
+  $close.Text='Close';$close.SetBounds(482,642,128,42);$close.DialogResult='Cancel'
   $form.Controls.Add($close);$form.CancelButton=$close;$form.ActiveControl=$close
   if ($form.ShowDialog() -eq 'OK') {return [string]$form.Tag}
   return 'close'
