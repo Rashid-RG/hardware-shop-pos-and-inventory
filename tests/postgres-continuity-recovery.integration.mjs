@@ -17,8 +17,9 @@ const fresh=(connectionString=url)=>{
 const lock=async(c,id)=>(await c.query('SELECT pg_try_advisory_lock($1::integer,$2::integer) AS acquired',[HANDOFF_CLASS,id])).rows[0].acquired;
 const product='ci-continuity-fixture';
 test('real writer termination, surviving guardian and production state reconstruction', {timeout:180000},async()=>{
- const clients=[];
- const open=async(connectionString=url)=>{const c=fresh(connectionString);clients.push(c);await c.connect();return c;};
+ const clients=new Set();
+ const open=async(connectionString=url)=>{const c=fresh(connectionString);clients.add(c);await c.connect();return c;};
+ const close=async c=>{if(clients.delete(c))await c.end();};
  const adminUrl=new URL(url);adminUrl.pathname='/postgres';
  const admin=await open(adminUrl.href);
  let child,guard,output='',identity;
@@ -26,7 +27,7 @@ test('real writer termination, surviving guardian and production state reconstru
   const setup=await open();
   assert.equal((await setup.query("SELECT count(*)::int AS n FROM pg_tables WHERE schemaname='public'")).rows[0].n,0,'Expected a new disposable service database.');
   identity=(await setup.query('SELECT current_database() AS database,system_identifier::text AS "systemIdentifier",(SELECT oid::text FROM pg_database WHERE datname=current_database()) AS "databaseOid" FROM pg_control_system()')).rows[0];
-  await setup.end();
+  await close(setup);
   child=spawn(process.execPath,['--import','tsx','server.ts'],{env:{...process.env,NODE_ENV:'production',PORT:'0',ARS_LISTEN_HOST:'127.0.0.1',JWT_SECRET:'ci-continuity-6ec527f510634d87aa325c785fa50c66'},stdio:['ignore','pipe','pipe']});
   child.stdout.on('data',b=>output+=b);child.stderr.on('data',b=>output+=b);
   let ready=false;
@@ -42,9 +43,9 @@ test('real writer termination, surviving guardian and production state reconstru
   assert.equal(child.exitCode,0,'Ordinary shutdown must complete before test setup: '+output.slice(-2000));
   const seed=await open();
   await seed.query("INSERT INTO products(id,shop_id,name,sku,brand,category,cost_price,selling_price,quantity,reorder_level,warranty,description) VALUES($1,'shop-main','CI fixture',$1,'CI','Parts',10,20,8,1,'None','Test only')",[product]);
-  await seed.end();
+  await close(seed);
   const writer=await open(),guardian=fresh();
-  clients.push(guardian);
+  // The continuity guard owns guardian cleanup, including establishment failures.
   assert.equal(await lock(writer,WRITER_ID),true);
   guard=await establishWriterContinuity({writer,guardian,expected:identity,assertLocal:async()=>true});
   assert.equal((await admin.query('SELECT pg_terminate_backend($1::integer) AS terminated',[guard.previous.pid])).rows[0].terminated,true);
@@ -62,7 +63,7 @@ test('real writer termination, surviving guardian and production state reconstru
   await rival.query('BEGIN');
   await rival.query('SELECT pg_advisory_xact_lock_shared($1::integer,$2::integer)',[HANDOFF_CLASS,TRANSACTION_FENCE_ID]);
   await assert.rejects(observeContinuityProtectedCandidate({...options,client:fresh()}),/Other database sessions|Outstanding writer/);
-  await rival.query('ROLLBACK');await rival.end();
+  await rival.query('ROLLBACK');await close(rival);
   let restored,handoff;
   const receipt=await observeContinuityProtectedCandidate({...options,client:fresh(),reconstruct:async(c,verify)=>{
    const result=await reconstructProtectedState(c,verify);
@@ -87,11 +88,28 @@ test('real writer termination, surviving guardian and production state reconstru
   assert.equal(receipt.businessTrafficAllowed,false);
   assert.equal(receipt.operationalReady,false);
   assert.equal(receipt.automaticReplayAllowed,false);
+  // Also simulate loss of both sessions. A reconnected PostgreSQL client
+  // must never be mistaken for uninterrupted protection from this witness.
+  const lostGuardian=guard.owner;
+  assert.equal((await admin.query('SELECT pg_terminate_backend($1::integer) AS terminated',[lostGuardian.pid])).rows[0].terminated,true);
+  let guardianGone=false;
+  for(let i=0;i<100;i++){
+   const r=await admin.query('SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1::integer AND backend_start=$2::timestamptz) AS active',[lostGuardian.pid,lostGuardian.started]);
+   if(!r.rows[0].active){guardianGone=true;break;}
+   await sleep(100);
+  }
+  assert.equal(guardianGone,true,'Independent guardian backend survived termination');
+  await assert.rejects(guard.assertContinuous());
+  // The same diagnostic path must reject a replacement before reconstruction
+  // even though PostgreSQL is reachable and the advisory locks are now free.
+  let reconstructionAttempted=false;
+  await assert.rejects(observeContinuityProtectedCandidate({...options,client:fresh(),reconstruct:async()=>{reconstructionAttempted=true;throw Error('Unexpected reconstruction after continuity loss');}}),/Continuity protection unavailable|Continuous recovery protection unavailable|Connection terminated|terminating connection|Client has encountered a connection error/i);
+  assert.equal(reconstructionAttempted,false);
   await guard.close();guard=null;
   const final=await open();
   for(const id of [HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID])assert.equal(await lock(final,id),true,'Diagnostic candidate must release all locks');
   assert.equal((await final.query('SELECT quantity FROM products WHERE id=$1',[product])).rows[0].quantity,8);
-  await final.end();
+  await close(final);
  }finally{
   if(child&&child.exitCode===null&&child.signalCode===null){child.kill('SIGTERM');for(let i=0;i<50&&child.exitCode===null&&child.signalCode===null;i++)await sleep(100);if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');}
   if(guard)await guard.close().catch(()=>{});
