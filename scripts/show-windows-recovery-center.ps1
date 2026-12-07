@@ -360,7 +360,17 @@ $form.Controls.Add($drain)
 $drain.Add_Click({
  $drain.Enabled=$false
  try {
-  $null=Get-ArsRecoveryContext
+  $context=Get-ArsRecoveryContext
+  if (Test-Path -LiteralPath (Join-Path $context.root '.ars-writer-drain.json')) {
+   $node=Resolve-ArsPlainNodeExecutable
+   $status.Text='Checking the retained protected shutdown...';$status.Refresh()
+   $raw=@(& $node (Join-Path $PSScriptRoot 'verify-windows-incident-drain.mjs'))
+   if ($LASTEXITCODE -ne 0) {throw 'Retained protected shutdown unavailable.'}
+   $retained=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+   if ($retained.state -cne 'retained-drain-verified' -or $retained.startupAllowed -ne $false -or $retained.recoveryAllowed -ne $false -or $retained.operationalReady -ne $false) {throw 'Retained shutdown not verified.'}
+   $status.Text='POS is already stopped and protected shutdown is verified. No second shutdown is needed. PostgreSQL remains running. Continue with recovery diagnostics. Billing remains protected.'
+   return
+  }
   $status.Text='Requesting protected session shutdown. Keep this window open.';$status.Refresh()
   $result=& (Join-Path $PSScriptRoot 'stop-local.ps1') -IncidentReview
   if ($null -eq $result) {$status.Text='Session shutdown cancelled.';return}
@@ -412,7 +422,9 @@ $continuationImport.Add_Click({
  try {
   $context=Get-ArsRecoveryContext
   $root=$context.root;$saved=$context.saved
+  $diagnosticStage='node-runtime'
   $node=(Resolve-ArsPlainNodeExecutable)
+  $diagnosticStage='closure-status'
   $closureRaw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-closure-status.mjs') $root 2>$null)
   if ($LASTEXITCODE -ne 0) {throw 'Recovery state unavailable.'}
   $closure=($closureRaw -join [Environment]::NewLine)|ConvertFrom-Json
@@ -453,6 +465,7 @@ $continuationImport.Add_Click({
 })
 $refresh.Add_Click({
  $refresh.Enabled=$false
+ $diagnosticStage='runtime-or-database-binding'
  $status.Text='Inspecting local database binding and incident evidence...'
  $status.Refresh()
  try {
@@ -631,6 +644,7 @@ $refresh.Add_Click({
    }
    return
   }
+  $diagnosticStage='offline-preflight'
   $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-offline-diagnostics.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 2>$null)
   $data=($raw -join [Environment]::NewLine) | ConvertFrom-Json
   if ($data.startupAllowed -ne $false -or $data.recoveryAllowed -ne $false) { throw 'Unexpected diagnostic output.' }
@@ -672,12 +686,22 @@ $refresh.Add_Click({
     $approvalState=($approvalRaw -join [Environment]::NewLine)|ConvertFrom-Json
     if ($approvalState.state -ceq 'approval-review-ready' -and $approvalState.startupAllowed -eq $false -and $approvalState.recoveryAllowed -eq $false) {$lines+='Next: Administrator / support review.'}
     else {$lines+='Next: Verify review and backup.'}
-   } else {$lines+='Next: Verify review and backup.'}
+   } else {
+    $diagnosticStage='approval-preflight'
+    $diagnosticRaw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'DIAGNOSE REVIEW APPROVAL')
+    if ($LASTEXITCODE -eq 0) {
+     $details=($diagnosticRaw -join [Environment]::NewLine)|ConvertFrom-Json
+     if ($details.state -ceq 'approval-preflight-blocked' -and $details.startupAllowed -eq $false -and $details.recoveryAllowed -eq $false) {
+      $lines+='Next: Recovery review is blocked. Repeating backup or shutdown will not supply missing reconciliation coverage. Contact support.'
+      $lines+=('Sections requiring review: '+(@($details.sections | Where-Object {$_ -cin @('business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory')}) -join ', '))
+     } else {$lines+='Next: Review approval status with support.'}
+    } else {$lines+='Next: Review approval status with support.'}
+   }
   }
   $lines+='External evidence and operator approval remain required.'
   $status.Text=$lines -join [Environment]::NewLine
  } catch {
-  $status.Text='Recovery diagnostics unavailable. A previously registered database binding, valid runtime and retained evidence are required. Contact RS Nextward support. No changes made.'
+  $status.Text='Recovery diagnostics unavailable at stage: '+$diagnosticStage+'. Contact RS Nextward support. Existing data and evidence retained; no recovery authorized.'
  } finally { $refresh.Enabled=$true }
 })
 try { [void]$form.ShowDialog() } finally { $form.Dispose() }
