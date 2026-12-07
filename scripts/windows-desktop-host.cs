@@ -80,6 +80,11 @@ internal sealed class ArsWindow : Form {
     private System.Windows.Forms.Timer serverMonitor;
     private bool closing, shutdownComplete, boundServerExited, windowsSessionEnding;
     private Process maintenanceWindow;
+    private bool automaticSleepPrevented;
+    private DateTime nextPowerPolicyCheck=DateTime.MinValue;
+    private const uint ES_CONTINUOUS=0x80000000, ES_SYSTEM_REQUIRED=0x00000001;
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern uint SetThreadExecutionState(uint flags);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     private static extern bool ShutdownBlockReasonCreate(IntPtr window, string reason);
     [DllImport("user32.dll")]
@@ -104,7 +109,7 @@ internal sealed class ArsWindow : Form {
                    !String.Equals(boundServer.ProcessName,"node",StringComparison.OrdinalIgnoreCase))
                     throw new IOException("The POS window no longer matches the running server.");
                 serverMonitor=new System.Windows.Forms.Timer {Interval=250};
-                serverMonitor.Tick+=delegate {ObserveBoundServer();};
+                serverMonitor.Tick+=delegate {ObserveBoundServer();RefreshAutomaticSleepPolicy();};
                 serverMonitor.Start();
             } catch {boundServer.Dispose();boundServer=null;throw;}
         }
@@ -134,6 +139,7 @@ internal sealed class ArsWindow : Form {
             MainMenuStrip = menu;
         }
         if (!popup) Shown += async delegate {
+            RefreshAutomaticSleepPolicy();
             try {
                 await InitializeView();
                 if(!IsDisposed&&!boundServerExited) view.CoreWebView2.Navigate(ArsDesktop.Origin);
@@ -143,6 +149,31 @@ internal sealed class ArsWindow : Form {
                 Close();
             }
         };
+    }
+    // A thread-local, temporary Windows power request. It leaves the display
+    // timeout unchanged, does not block explicit Sleep or lid-close, and never
+    // modifies the user's power plan. Battery operation is left untouched.
+    private void RefreshAutomaticSleepPolicy() {
+        if (popup || IsDisposed) return;
+        if (boundServerExited || shutdownComplete || windowsSessionEnding) {
+            ReleaseAutomaticSleepPolicy();
+            return;
+        }
+        var now=DateTime.UtcNow;
+        if (now<nextPowerPolicyCheck && nextPowerPolicyCheck-now<TimeSpan.FromSeconds(10)) return;
+        nextPowerPolicyCheck=now.AddSeconds(5);
+        bool onAC;
+        try {onAC=SystemInformation.PowerStatus.PowerLineStatus==PowerLineStatus.Online;} catch {onAC=false;}
+        if (!onAC) {ReleaseAutomaticSleepPolicy();return;}
+        if (!automaticSleepPrevented) {
+            try {automaticSleepPrevented=SetThreadExecutionState(ES_CONTINUOUS|ES_SYSTEM_REQUIRED)!=0;}
+            catch {automaticSleepPrevented=false;}
+        }
+    }
+    private void ReleaseAutomaticSleepPolicy() {
+        if (!automaticSleepPrevented) return;
+        try {if(SetThreadExecutionState(ES_CONTINUOUS)!=0)automaticSleepPrevented=false;}
+        catch { /* Windows clears the thread-local request when the thread exits. */ }
     }
     private void ObserveBoundServer() {
         if (boundServer==null||boundServerExited||shutdownComplete||closing) return;
@@ -156,6 +187,7 @@ internal sealed class ArsWindow : Form {
         Close();
     }
     protected override void OnFormClosed(FormClosedEventArgs e) {
+        if(!popup)ReleaseAutomaticSleepPolicy();
         if(serverMonitor!=null){serverMonitor.Stop();serverMonitor.Dispose();serverMonitor=null;}
         if(boundServer!=null){boundServer.Dispose();boundServer=null;}
         // The maintenance UI may outlive the billing window. Never terminate
@@ -177,6 +209,7 @@ internal sealed class ArsWindow : Form {
         e.Cancel = true;
         if (e.CloseReason == CloseReason.WindowsShutDown) {
             windowsSessionEnding = true;
+            ReleaseAutomaticSleepPolicy();
             try {
                 ShutdownBlockReasonCreate(Handle, "ARS is finishing database operations.");
                 StartGracefulShutdown();
