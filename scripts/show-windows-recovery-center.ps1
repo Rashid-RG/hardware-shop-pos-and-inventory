@@ -278,18 +278,20 @@ $approval.Add_Click({
   $context=Get-ArsRecoveryContext;$saved=$context.saved
   $node=(Resolve-ArsPlainNodeExecutable)
   $entry=Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs'
-  $raw=@(& $node $entry $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 'INSPECT REVIEW APPROVAL' 2>$null)
-  if ($LASTEXITCODE -ne 0) {
-   $diagnostic=@(& $node $entry $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 'DIAGNOSE REVIEW APPROVAL' 2>$null)
-   if ($LASTEXITCODE -ne 0) {throw 'Review unavailable.'}
-   $details=($diagnostic -join [Environment]::NewLine)|ConvertFrom-Json
-   if ($details.state -cne 'approval-preflight-blocked' -or $details.startupAllowed -ne $false -or $details.recoveryAllowed -ne $false) {throw 'Review unavailable.'}
+  # A blocked preflight is a normal diagnostic result, not native stderr.
+  $diagnostic=@(& $node $entry $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 'DIAGNOSE REVIEW APPROVAL')
+  if ($LASTEXITCODE -ne 0) {throw 'Review unavailable.'}
+  $details=($diagnostic -join [Environment]::NewLine)|ConvertFrom-Json
+  if ($details.startupAllowed -ne $false -or $details.recoveryAllowed -ne $false -or $details.state -cnotin @('approval-preflight-blocked','approval-preflight-matched')) {throw 'Review unavailable.'}
+  if ($details.state -ceq 'approval-preflight-blocked') {
    $allowed=@('retained-evidence-unverified','incident-preflight-unverified','reconciliation-unavailable','reconciliation-incomplete-or-changed','review-unavailable')
    $sections=@('business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory')
    if (@($details.reasons | Where-Object {$_ -cnotin $allowed}).Count -or @($details.sections | Where-Object {$_ -cnotin $sections}).Count) {throw 'Review unavailable.'}
    $status.Text='Approval remains blocked. Checks: '+($details.reasons -join ', ')+[Environment]::NewLine+'Sections requiring review: '+($details.sections -join ', ')+[Environment]::NewLine+'No recovery or startup authorized. Retain evidence; contact support.'
    return
   }
+  $raw=@(& $node $entry $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 'INSPECT REVIEW APPROVAL')
+  if ($LASTEXITCODE -ne 0) {throw 'Review unavailable.'}
   $state=($raw -join [Environment]::NewLine)|ConvertFrom-Json
   if ($state.state -cne 'approval-review-ready' -or $state.startupAllowed -ne $false -or $state.recoveryAllowed -ne $false) {throw 'Review not ready.'}
   $choice=[Windows.Forms.MessageBox]::Show('Do you have two independent administrator accounts? Yes: independent administrator review. No: RS Nextward support. Cancel: return. Review alone does not authorize billing.','Recovery review method','YesNoCancel','Question')
@@ -681,21 +683,16 @@ $refresh.Add_Click({
   elseif ($data.checks.noDatabaseActivityObserved -ne $true) {$lines+='Next: Stop POS for review, then run diagnostics again.'}
   elseif ($data.checks.evidenceIntegrityMatched -ne $true) {$lines+='Next: Create verified backup, then Prepare incident review.'}
   else {
-   $approvalRaw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'INSPECT REVIEW APPROVAL' 2>$null)
-   if ($LASTEXITCODE -eq 0) {
-    $approvalState=($approvalRaw -join [Environment]::NewLine)|ConvertFrom-Json
-    if ($approvalState.state -ceq 'approval-review-ready' -and $approvalState.startupAllowed -eq $false -and $approvalState.recoveryAllowed -eq $false) {$lines+='Next: Administrator / support review.'}
-    else {$lines+='Next: Verify review and backup.'}
-   } else {
-    $diagnosticStage='approval-preflight'
-    $diagnosticRaw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'DIAGNOSE REVIEW APPROVAL')
-    if ($LASTEXITCODE -eq 0) {
-     $details=($diagnosticRaw -join [Environment]::NewLine)|ConvertFrom-Json
-     if ($details.state -ceq 'approval-preflight-blocked' -and $details.startupAllowed -eq $false -and $details.recoveryAllowed -eq $false) {
-      $lines+='Next: Recovery review is blocked. Repeating backup or shutdown will not supply missing reconciliation coverage. Contact support.'
-      $lines+=('Sections requiring review: '+(@($details.sections | Where-Object {$_ -cin @('business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory')}) -join ', '))
-     } else {$lines+='Next: Review approval status with support.'}
-    } else {$lines+='Next: Review approval status with support.'}
+   $diagnosticStage='approval-preflight'
+   $diagnosticRaw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'DIAGNOSE REVIEW APPROVAL')
+   if ($LASTEXITCODE -ne 0) {throw 'Approval preflight unavailable.'}
+   $details=($diagnosticRaw -join [Environment]::NewLine)|ConvertFrom-Json
+   if ($details.startupAllowed -ne $false -or $details.recoveryAllowed -ne $false -or $details.state -cnotin @('approval-preflight-blocked','approval-preflight-matched')) {throw 'Unexpected approval diagnostic.'}
+   if ($details.state -ceq 'approval-preflight-matched') {$lines+='Next: Administrator / support review.'}
+   elseif ($details.reasons -ccontains 'retained-evidence-unverified' -or $details.reasons -ccontains 'incident-preflight-unverified') {$lines+='Next: Verify review and backup. Retained evidence must match.'}
+   else {
+    $lines+='Next: Recovery review is blocked. Repeating backup or shutdown will not supply missing reconciliation coverage. Contact support.'
+    $lines+=('Sections requiring review: '+(@($details.sections | Where-Object {$_ -cin @('business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory')}) -join ', '))
    }
   }
   $lines+='External evidence and operator approval remain required.'
