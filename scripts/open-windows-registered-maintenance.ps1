@@ -59,6 +59,8 @@ try {
  $info.EnvironmentVariables.Remove('ARS_RUNTIME_ROOT')
  $info.EnvironmentVariables.Remove('NODE_OPTIONS')
  $info.EnvironmentVariables.Remove('NODE_PATH')
+ $info.EnvironmentVariables.Remove('NODE_CHANNEL_FD')
+ $info.EnvironmentVariables.Remove('NODE_UNIQUE_ID')
  $child=[Diagnostics.Process]::Start($info)
  if (-not $child) {throw 'Maintenance Center launch failed.'}
  $maintenanceStarted=$true
