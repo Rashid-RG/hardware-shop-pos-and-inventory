@@ -38,11 +38,11 @@ export function assertNoDesktopRestartIncident(loc){
  check(loc.control,controls,/^(runtime-switch-pending-|journal-history-|handoff-stage-|handoff-closure)/i);
  check(loc.runtime,runtime);
 }
-export function captureDesktopSessionBinding(loc,project,version){
+function readSessionBinding(loc,project,version,requireOrdinary){
  project=fs.realpathSync(project);
  const registered=inspectWindowsRepairRuntime(loc,project);
  if(registered.mode!=='permanent'||!same(registered.runtime,loc.runtime))throw Error('Registered permanent desktop runtime required.');
- assertNoDesktopRestartIncident(loc);
+ if(requireOrdinary)assertNoDesktopRestartIncident(loc);
  const binding=readDesktopEvidence(path.join(loc.control,'database-binding.json'));
  const db=validateInstalledDatabaseBinding('win32',parseDesktopEvidence(binding));
  const config=readDesktopEvidence(path.join(loc.runtime,'.env.local'));
@@ -50,6 +50,15 @@ export function captureDesktopSessionBinding(loc,project,version){
  const pkg=parseDesktopEvidence(readDesktopEvidence(path.join(project,'package.json')));
  if(typeof version!=='string'||pkg.version!==version)throw Error('Desktop restart release mismatch.');
  return Object.freeze({project,runtime:loc.runtime,version,serverDigest:server.digest,configurationDigest:config.digest,databaseBindingDigest:binding.digest,registrationDigest:registered.registrationDigest,installationIdentityDigest:registered.installationIdentityDigest,database:{database:db.database,databaseOid:db.databaseOid,systemIdentifier:db.systemIdentifier}});
+}
+export function captureDesktopSessionBinding(loc,project,version){
+ return readSessionBinding(loc,project,version,true);
+}
+// Observation only for an already protected incident in the same process.
+// Unlike ordinary startup, it can inspect the registration with an incident
+// present. It is never used to authorize startup or bypass the marker guard.
+export function observeProtectedDesktopSessionBinding(loc,project,version){
+ return readSessionBinding(loc,project,version,false);
 }
 export async function verifyDesktopSessionDatabase(client,identity){
  const q=await client.query("SELECT current_database() AS database, system_identifier::text AS \"systemIdentifier\", (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS \"databaseOid\" FROM pg_control_system()");
