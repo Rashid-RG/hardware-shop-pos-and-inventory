@@ -1398,8 +1398,8 @@ export default function App() {
             </div>
           </div>
           {desktopConnection!=='unknown'&&desktopConnection!=='ready'&&<div role="status" className="mx-auto mt-2 max-w-[1800px] rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-slate-800">
-            <strong>{desktopConnection==='recovery-required'?'Business data protected':desktopConnection==='checking'?'Checking local connection':desktopConnection==='protected'?'Maintenance in progress':'Local service not confirmed'}</strong>
-            <span className="ml-2">{desktopConnection==='recovery-required'?'Billing is paused. Open Help & maintenance for recovery; do not reinstall.':'The application will recheck the connection automatically.'} Do not repeat an unconfirmed sale or payment. Your workspace remains open.</span>
+            <strong>{desktopConnection==='recovery-required'?'Recovery needs attention':desktopConnection==='checking'?'Restoring connection':desktopConnection==='protected'?'Maintenance in progress':'Connection temporarily unavailable'}</strong>
+            <span className="ml-2">{desktopConnection==='recovery-required'?'Billing is paused to protect your records. Open Help & maintenance for recovery; do not reinstall.':desktopConnection==='protected'?'Billing is paused until maintenance completes.':desktopConnection==='checking'?'The system is checking the database automatically. No restart is needed while checking.':'The system will check the connection again automatically.'} Your workspace remains open. Do not repeat an unconfirmed sale or payment.</span>
           </div>}
         </header>
         <div className="p-2 sm:p-3 lg:p-4">
