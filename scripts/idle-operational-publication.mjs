@@ -37,6 +37,33 @@ function retain(p,raw){
  if(!read(p).raw.equals(raw))throw Error('Publication evidence not retained.');
 }
 const json=r=>Buffer.from(JSON.stringify(r)+'\n');
+// Verify the transition using the exact evidence retained by prepare().
+ // During publication the original incident can coexist with its hold.
+ // Once it is absent, the full archive and preparation receipt are mandatory.
+export function observeIdlePublicationProtection(root,binding){
+ if(!path.isAbsolute(root)||!hex(binding?.incidentDigest)||!hex(binding?.activityDigest)||!hex(binding?.handoffDigest)||typeof binding.handoffName!=='string'||!new RegExp('^continuity-handoff-'+binding.incidentDigest+'-[a-f0-9-]{36}\\.json$').test(binding.handoffName))throw Error('Bound publication evidence required.');
+ plain(root,true);
+ if(other.some(n=>exists(path.join(root,n))))throw Error('Other recovery evidence requires review.');
+ const marker=path.join(root,names.marker),hold=path.join(root,names.hold);
+ const activity=read(path.join(root,'writer-loss-observation-'+binding.incidentDigest+'.json'));
+ const handoff=read(path.join(root,binding.handoffName));
+ if(activity.digest!==binding.activityDigest||handoff.digest!==binding.handoffDigest)throw Error('Publication activity or handoff changed.');
+ const holdRaw=json({schema:1,kind:'live-idle-operational-publication-pending',incidentDigest:binding.incidentDigest,activityDigest:binding.activityDigest,handoffDigest:binding.handoffDigest,...flags});
+ const held=exists(hold);
+ if(held&&!read(hold).raw.equals(holdRaw))throw Error('Publication hold changed.');
+ if(exists(marker)){
+  if(read(marker,8192).digest!==binding.incidentDigest)throw Error('Original publication incident changed.');
+  return Object.freeze({state:held?'incident-and-hold':'incident-retained',incidentDigest:binding.incidentDigest,...flags});
+ }
+ if(!held)throw Error('No durable publication protection.');
+ const archive=path.join(root,'idle-publication-'+binding.incidentDigest);
+ plain(archive,true);
+ const archived={marker:read(path.join(archive,'incident.json'),8192),activity:read(path.join(archive,'activity.json')),handoff:read(path.join(archive,'handoff.json'))};
+ if(archived.marker.digest!==binding.incidentDigest||!archived.activity.raw.equals(activity.raw)||!archived.handoff.raw.equals(handoff.raw))throw Error('Publication archive changed.');
+ const receiptRaw=json({schema:1,kind:'idle-operational-publication-prepared',incidentDigest:binding.incidentDigest,holdDigest:hash(holdRaw),files:{marker:binding.incidentDigest,activity:binding.activityDigest,handoff:binding.handoffDigest},...flags});
+ if(!read(path.join(archive,'publication-prepared.json')).raw.equals(receiptRaw))throw Error('Publication preparation receipt changed.');
+ return Object.freeze({state:'publication-hold-retained',incidentDigest:binding.incidentDigest,holdDigest:hash(holdRaw),receiptDigest:hash(receiptRaw),...flags});
+}
 async function prepare(root,binding,scope){
  if(!path.isAbsolute(root)||!hex(binding?.incidentDigest)||!hex(binding?.activityDigest)||!hex(binding?.handoffDigest)||typeof scope?.assertProtected!=='function'||!scope.signal)throw Error('Protected idle publication required.');
  plain(root,true);
