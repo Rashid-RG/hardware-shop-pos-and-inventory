@@ -23,7 +23,7 @@ import {verifyReadinessDatabase} from './scripts/desktop-readiness-database.mjs'
 import {establishWriterContinuity} from './scripts/writer-continuity-guard.mjs';
 import {createWriterContinuityLifecycle} from './scripts/writer-continuity-lifecycle.mjs';
 import {observeContinuityProtectedCandidate,transferLiveContinuityWriter} from './scripts/continuity-protected-candidate.mjs';
-import {observeIdlePublicationProtection,prepareLiveIdleOperationalPublication,finalizeLiveIdleOperationalPublication} from './scripts/idle-operational-publication.mjs';
+import {observeIdlePublicationProtection,prepareLiveIdleOperationalPublication,finalizeLiveIdleOperationalPublication,retainLiveIdlePublicationSettlement} from './scripts/idle-operational-publication.mjs';
 import {liveIdleOperationalPublicationEnabled} from './scripts/writer-loss-closure-policy.mjs';
 import {validateLiveIdleIncident,assertLiveIdleIncidentUnchanged} from './scripts/live-idle-incident-evidence.mjs';
 import {idleWriterLossOrigin,isDuplicateIdleWriterLoss} from './scripts/writer-loss-notification.mjs';
@@ -555,11 +555,17 @@ async function inspectIdleContinuityCandidate(incident:ContinuityIncident){
       return saved.digest===record.checkpointDigest&&data.phase==='busy'&&data.sequence===record.sequence&&data.pid===process.pid&&data.pipe===pipe&&data.activationAllowed===false;
     }});
     if(finalized.state!=='idle-publication-finalized'||finalized.incidentDigest!==incident.digest||stagedFailed||shutdownRequested||continuityIncident!==incident||writerActivityEpoch!==incident.epoch||!currentRegistration())throw Error('Finalized idle publication changed.');
-    assertOrdinaryStartupAllowed();assertNoWriterLoss(loc.runtime);
+    assertOrdinaryStartupAllowed();
+    // The unsettled publication archive still blocks any competing startup.
+    // Keep admissions synchronous until the settled checkpoint is retained.
     singleWriterLease=replacement.client;
     db=replacement.state;
     databaseWriteHealthy=true;interruptedWriteRequiresReview=false;writerHeartbeatRetrying=false;
-    checkpoint.finishProtectedIdlePublication(rearmed,()=>singleWriterLease===replacement.client&&!stagedFailed&&!shutdownRequested&&currentRegistration());
+    const assertSettled=()=>singleWriterLease===replacement.client&&!stagedFailed&&!shutdownRequested&&currentRegistration();
+    checkpoint.finishProtectedIdlePublication(rearmed,assertSettled);
+    const settledSaved=readDesktopEvidence(path.join(loc.control,checkpointName(pipe))),settledRecord=parseDesktopEvidence(settledSaved);
+    retainLiveIdlePublicationSettlement(loc.runtime,finalized,rearmed,{phase:settledRecord.phase,sequence:settledRecord.sequence,checkpointDigest:settledSaved.digest},()=>assertSettled()&&readDesktopEvidence(path.join(loc.control,checkpointName(pipe))).digest===settledSaved.digest);
+    assertNoWriterLoss(loc.runtime);
     continuityIncident=null;
     writerContinuity=nextLifecycle;
     startWriterLeaseWatchdog(replacement.client);
