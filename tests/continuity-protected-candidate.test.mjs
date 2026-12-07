@@ -13,7 +13,8 @@ function fixture(){
   if(sql.includes(' AS witness'))return {rows:[{visible:!flags.hidden,quiet:!flags.busy,witness:!flags.noWitness}]};
   if(sql.includes('pg_stat_clear_snapshot()'))return {rows:[]};
   if(sql.includes('pg_try_advisory_lock')){calls.push('lock:'+args[1]);if(flags.block===args[1])return {rows:[{acquired:false}]};locks.add(args[1]);return {rows:[{acquired:true}]};}
-  if(sql.includes(' AS locks FROM pg_locks'))return {rows:[{locks:locks.size}]};
+  if(sql.includes(' AS locks')&&sql.includes('FROM pg_locks'))return {rows:[{locks:[...locks].sort((a,b)=>a-b)}]};
+  if(sql.includes('pg_advisory_unlock')){calls.push('unlock:'+args[1]);return {rows:[{released:!flags.releaseFailed&&locks.delete(args[1])}]};}
   if(sql.includes('FROM pg_tables'))return {rows:[{schemaname:'public',tablename:'products'}]};
   if(sql.includes('count(DISTINCT c.oid)'))return {rows:[{count:flags.tableLost?0:1}]};
   if(sql==='BEGIN'||sql==='ROLLBACK'||sql.startsWith('SET LOCAL')||sql.startsWith('LOCK TABLE')){calls.push(sql);return {rows:[]};}
@@ -48,5 +49,33 @@ test('candidate connection failure and incomplete hydration fail closed',async()
   const f=fixture(),original=f.input.reconstruct;
   f.input.reconstruct=async(...args)=>{const r=await original(...args);if(mode==='connection')f.client.emit('error',Error('lost'));else r.observation.queryCount=17;return r;};
   await assert.rejects(observeContinuityProtectedCandidate(f.input));assert.equal(f.calls.at(-1),'end');
+ }
+});
+
+test('continuity handoff retains only the candidate writer while independent gate survives',async()=>{
+ const f=fixture();
+ f.input.observeHandoff=async(proof,verify)=>{
+  assert.deepEqual([...f.locks],[1]);
+  assert.equal(proof.writerRetained,true);assert.equal(proof.transactionFenceReleased,true);
+  assert.equal(proof.businessTrafficAllowed,false);
+  await verify();return true;
+ };
+ const r=await observeContinuityProtectedCandidate(f.input);
+ assert.equal(r.handoffObserved,true);assert.equal(r.writerRetainedDuringHandoff,true);assert.equal(r.operationalReady,false);
+ assert.equal(f.calls.at(-2),'unlock:3');assert.equal(f.calls.at(-1),'end');
+});
+test('failed fence release or evidence retention never reports handoff success',async()=>{
+ for(const reason of ['release','receipt','writer','guardian']){
+  const f=fixture();let observed=false;
+  if(reason==='release')f.flags.releaseFailed=true;
+  f.input.observeHandoff=async()=>{
+   observed=true;
+   if(reason==='receipt')return false;
+   if(reason==='writer')f.locks.delete(1);
+   if(reason==='guardian')f.flags.continuityLost=true;
+   return true;
+  };
+  await assert.rejects(observeContinuityProtectedCandidate(f.input));
+  assert.equal(observed,reason!=='release');assert.equal(f.calls.at(-1),'end');assert.equal(f.locks.size,0);
  }
 });
