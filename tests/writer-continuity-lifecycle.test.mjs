@@ -61,3 +61,20 @@ test('late verification cannot succeed after shutdown',async()=>{
  await f.lifecycle.close();finish(true);
  assert.equal(await checking,false);
 });
+
+test('candidate scope binds the exact guardian and original writer',async()=>{
+ const f=fixture();f.witness.owner={pid:10};f.witness.previous={pid:20};
+ await f.lifecycle.start(f.factory,()=>true);
+ const result=await f.lifecycle.observeCandidate(async scope=>{assert.equal(scope.guardian.pid,10);assert.equal(scope.previous.pid,20);assert.equal(await scope.assertContinuous(),true);return 'verified';});
+ assert.equal(result,'verified');await f.lifecycle.close();
+});
+test('shutdown waits for active candidate cleanup and invalidates late result',async()=>{
+ const f=fixture();await f.lifecycle.start(f.factory,()=>true);
+ let enter,finish;
+ const entered=new Promise(r=>{enter=r;}),gate=new Promise(r=>{finish=r;});
+ const checking=f.lifecycle.observeCandidate(async scope=>{enter();await gate;assert.equal(await scope.assertContinuous(),false);f.calls.push('candidate-cleaned');return 'verified';});
+ await entered;
+ assert.equal(await f.lifecycle.observeCandidate(async()=>true),null);
+ const closing=f.lifecycle.close();finish();
+ assert.equal(await checking,null);await closing;assert.deepEqual(f.calls,['start','candidate-cleaned','close']);
+});
