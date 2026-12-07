@@ -21,6 +21,32 @@ try {
   $rejected=$false
   try { $null=Assert-ArsPreparedFingerprint $root } catch { $rejected=$true }
   if (-not $rejected) { throw 'Missing file accepted.' }
+  # Compare the optimized enumerator against the previous digest format
+  # using nested paths, hidden files and empty directories.
+  $compat=Join-Path $root 'compatibility'
+  [void][IO.Directory]::CreateDirectory((Join-Path $compat 'nested/empty'))
+  [IO.File]::WriteAllText((Join-Path $compat 'nested/file.txt'),'nested content')
+  $hidden=Join-Path $compat 'hidden.txt'
+  [IO.File]::WriteAllText($hidden,'hidden content')
+  [IO.File]::SetAttributes($hidden,[IO.FileAttributes]::Hidden)
+  $records=@(Get-ChildItem -LiteralPath $compat -Force -Recurse -File | ForEach-Object {
+    $relative=$_.FullName.Substring($compat.Length+1).Replace('\','/')
+    "$relative`t$($_.Length)`t$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())"
+  })
+  [Array]::Sort($records,[StringComparer]::Ordinal)
+  $sha=[Security.Cryptography.SHA256]::Create()
+  try {
+    $expected=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($records -join "`n")))).Replace('-','').ToLowerInvariant()
+  } finally {$sha.Dispose()}
+  $actual=Get-ArsPreparedFingerprint $compat
+  if ($actual.files -ne 2 -or $actual.digest -cne $expected) {throw 'Optimized fingerprint differs from legacy inventory.'}
+  Get-ArsPreparedFingerprint $compat | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $compat '.ars-prepared-fingerprint.json')
+  $null=Assert-ArsPreparedFingerprint $compat
+  [IO.File]::SetAttributes($hidden,[IO.FileAttributes]::Normal)
+  [IO.File]::WriteAllText($hidden,'hidden changed')
+  $rejected=$false
+  try {$null=Assert-ArsPreparedFingerprint $compat} catch {$rejected=$true}
+  if (-not $rejected) {throw 'Same-length hidden file modification accepted.'}
   $scripts=Join-Path $root 'scripts'
   [void][IO.Directory]::CreateDirectory($scripts)
   $helper=Join-Path $scripts 'helper.ps1'
