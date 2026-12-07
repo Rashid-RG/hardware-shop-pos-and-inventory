@@ -158,13 +158,23 @@ try{
  const idleBytes=fs.readFileSync(thirdFile);
  const initialInstance=readDesktopEvidence(newRecord);
  const killedPid=child.pid;
+ let originalWriter,originalGuardian;
  const killer=admin();
  try{
   await killer.connect();
-  // Select exactly one writer lease in the explicitly isolated fixture DB.
-  const locks=await killer.query("SELECT l.pid FROM pg_locks l JOIN pg_database d ON d.oid=l.database WHERE d.datname='hardware_pos_ars' AND l.locktype='advisory' AND l.classid=1642958133::oid AND l.objid=1::oid AND l.objsubid=2 AND l.mode='ExclusiveLock' AND l.granted");
-  assert.equal(locks.rows.length,1);
-  assert.equal((await killer.query('SELECT pg_terminate_backend($1::integer) AS terminated',[locks.rows[0].pid])).rows[0].terminated,true);
+  // Wait for both real dedicated sessions and the retirement of ordinary
+  // pool clients. The production policy remains disabled throughout.
+  let writer,guardian;
+  await until(async()=>{
+   const locks=await killer.query("SELECT l.pid,l.objid::int AS id,l.mode,a.backend_start::text AS started FROM pg_locks l JOIN pg_database d ON d.oid=l.database JOIN pg_stat_activity a ON a.pid=l.pid WHERE d.datname='hardware_pos_ars' AND l.locktype='advisory' AND l.classid=1642958133::oid AND l.objid IN (1,2) AND l.objsubid=2 AND l.granted");
+   writer=locks.rows.find(row=>row.id===1&&row.mode==='ExclusiveLock');
+   guardian=locks.rows.find(row=>row.id===2&&row.mode==='ShareLock');
+   const clients=await killer.query("SELECT pid FROM pg_stat_activity WHERE datname='hardware_pos_ars' AND backend_type='client backend'");
+   return !!writer&&!!guardian&&writer.pid!==guardian.pid&&locks.rows.length===2&&clients.rows.length===2&&clients.rows.every(row=>[writer.pid,guardian.pid].includes(row.pid));
+  },'Registered production writer and independent guardian were not both available: '+logs);
+  originalWriter=writer;
+  originalGuardian=guardian;
+  assert.equal((await killer.query('SELECT pg_terminate_backend($1::integer) AS terminated',[writer.pid])).rows[0].terminated,true);
  }finally{await killer.end();}
  const incidentFile=path.join(newRuntime,'.ars-writer-loss.json');
  let observed;
@@ -184,6 +194,39 @@ try{
  const refused=await fetch('http://127.0.0.1:3000/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',signal:AbortSignal.timeout(5000)});
  assert.equal(refused.status,503);await refused.arrayBuffer();
  assert.deepEqual(fs.readFileSync(incidentFile),incidentBytes);
+ // The running, unmodified production server must now complete its
+ // protected observation, but must NOT publish a new operational writer.
+ await until(async()=>{
+  const response=await fetch('http://127.0.0.1:3000/api/ready',{signal:AbortSignal.timeout(5000)});
+  assert.equal(response.status,503);
+  const body=await response.json();
+  assert.equal(body.database,'recovery-required');
+  return body.independentContinuityObservedAtIdleLoss===true&&body.protectedCandidateObservedAtIdleLoss===true;
+ },'Protected candidate observation did not complete in the compiled server: '+logs);
+ const receipts=fs.readdirSync(newRuntime).filter(n=>n.startsWith('continuity-handoff-'+observed.incidentDigest+'-')&&n.endsWith('.json'));
+ assert.equal(receipts.length,1);
+ const handoff=parseDesktopEvidence(readDesktopEvidence(path.join(newRuntime,receipts[0])));
+ assert.equal(handoff.incidentDigest,observed.incidentDigest);
+ assert.equal(handoff.kind,'continuity-writer-handoff-observation');
+ assert.equal(handoff.guardianPid,originalGuardian.pid);
+ assert.equal(handoff.guardianStarted,originalGuardian.started);
+ assert.notEqual(handoff.backendPid,originalWriter.pid);
+ assert.equal(handoff.writerRetained,true);
+ assert.equal(handoff.transactionFenceReleased,true);
+ assert.equal(handoff.queryCount,18);
+ for(const flag of ['startupAllowed','recoveryAllowed','operationalReady','businessTrafficAllowed','automaticReplayAllowed'])assert.equal(handoff[flag],false);
+ assert.equal(handoff.liveIdleEvidence.idleCheckpointDigest,sha(idleBytes));
+ assert.equal(handoff.liveIdleEvidence.checkpointDigest,readDesktopEvidence(thirdFile).digest);
+ assert.equal(handoff.liveIdleEvidence.instanceDigest,initialInstance.digest);
+ assert.deepEqual(fs.readFileSync(incidentFile),incidentBytes);
+ assert.equal(fs.existsSync(path.join(newRuntime,'.ars-writer-recovery-pending.json')),false);
+ const checkGuardian=admin();
+ try{
+  await checkGuardian.connect();
+  const remaining=await checkGuardian.query("SELECT l.pid,l.objid::int AS id,l.mode FROM pg_locks l JOIN pg_database d ON d.oid=l.database WHERE d.datname='hardware_pos_ars' AND l.locktype='advisory' AND l.classid=1642958133::oid AND l.objid IN (1,2,3) AND l.objsubid=2 AND l.granted");
+  assert.deepEqual(remaining.rows,[{pid:originalGuardian.pid,id:2,mode:'ShareLock'}]);
+ }finally{await checkGuardian.end();}
+ console.log('Compiled Windows server retained independent protection, reconstructed a candidate, and refused operational publication as required.');
  // Authenticated incident drain, not a normal shutdown or force termination.
  const reply=await new Promise((resolve,reject)=>{
   const socket=net.createConnection('\\\\.\\pipe\\'+activePipe);
