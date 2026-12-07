@@ -128,11 +128,14 @@ internal sealed class ArsWindow : Form {
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             var menu = new MenuStrip { Dock = DockStyle.Fill, Margin = System.Windows.Forms.Padding.Empty };
-            var help = new ToolStripMenuItem("Help & maintenance") { Alignment = ToolStripItemAlignment.Right, AccessibleName = "Help and maintenance" };
-            var maintenance = new ToolStripMenuItem("Maintenance Center");
+            var maintenance = new ToolStripMenuItem("Maintenance Center") {
+                Alignment = ToolStripItemAlignment.Right,
+                AccessibleName = "Maintenance Center",
+                ToolTipText = "Open system health, updates and recovery tools"
+            };
             maintenance.Click += delegate { OpenMaintenanceCenter(); };
-            help.DropDownItems.Add(maintenance);
-            menu.Items.Add(help);
+            menu.ShowItemToolTips = true;
+            menu.Items.Add(maintenance);
             layout.Controls.Add(menu, 0, 0);
             layout.Controls.Add(view, 0, 1);
             Controls.Add(layout);
