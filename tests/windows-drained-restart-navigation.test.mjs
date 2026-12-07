@@ -14,8 +14,16 @@ test('same-boot restart requires drained receipt and independent database exclus
  const gate=source.indexOf("$review.phase -cne 'drained'");
  assert.ok(gate>=0&&source.indexOf('[IO.File]::Move($recordPath,$archive)')>gate);
 });
-test('incident shutdown still requires receipt before refreshing diagnostics',()=>{
+test('incident shutdown still requires receipt before protected recovery diagnostics',()=>{
  const source=read('scripts/show-windows-recovery-center.ps1');
- const verify=source.indexOf("$result.state -cne 'incident-session-drained'");
- assert.ok(verify>=0&&source.indexOf('$refresh.PerformClick()',verify)>verify);
+ const handler=source.slice(source.indexOf('$drain.Add_Click({'),source.indexOf('$freshBackup=New-Object'));
+ const prepare=handler.indexOf('Invoke-ArsIdleRecoveryPreparation');
+ assert.ok(prepare>0);
+ const checks=handler.slice(0,prepare);
+ assert.ok(checks.includes("if ($retained.state -cne 'retained-drain-verified' -or $retained.startupAllowed -ne $false -or $retained.recoveryAllowed -ne $false -or $retained.operationalReady -ne $false) {throw 'Retained shutdown not verified.'}"));
+ assert.ok(checks.includes("if ($null -eq $result) {$status.Text='Session shutdown cancelled.';return}"));
+ assert.ok(checks.includes("if ($result.state -cne 'incident-session-drained' -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Session drain unavailable.'}"));
+ assert.ok(!checks.includes('$refresh.PerformClick()'));
+ assert.ok(source.includes("function Invoke-ArsIdleRecoveryPreparation {"));
+ assert.ok(source.includes("'windows-idle-recovery-preparation-entry.mjs'"));
 });

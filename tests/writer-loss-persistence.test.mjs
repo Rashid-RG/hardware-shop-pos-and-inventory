@@ -3,10 +3,8 @@ import assert from 'node:assert/strict';
 import {readFileSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {transformSync} from 'esbuild';
-const source=readFileSync(new URL('../backend/maintenanceStartupGuard.ts',import.meta.url),'utf8');
-const compiled=transformSync(source,{loader:'ts',format:'esm'}).code;
-const {assertNoWriterLoss,recordWriterLoss}=await import('data:text/javascript;base64,'+Buffer.from(compiled).toString('base64'));
+import {tsImport} from 'tsx/esm/api';
+const {assertNoWriterLoss,recordWriterLoss}=await tsImport('../backend/maintenanceStartupGuard.ts',import.meta.url);
 test('writer incident evidence persists and is never overwritten',()=>{
  const dir=mkdtempSync(join(tmpdir(),'ars-writer-loss-'));
  try{

@@ -1,4 +1,5 @@
 name: Hardware POS checks
+# Validate v1.0.10 with the current recovery and admission safeguards.
 
 on:
   workflow_dispatch:

@@ -60,5 +60,5 @@ test('heartbeat retry excludes queued mutations, scheduled work and startup',()=
  assert.match(watchdog,/pendingMutationRequests===0&&!backgroundMutationActive&&!manualBackupRunning&&!startupGateHeld/);
  assert.match(source,/pendingMutationRequests\+\+/);
  assert.match(source,/pendingMutationRequests--/);
- assert.match(source,/if \(shutdownRequested\) \{\s+res.status\(503\).json\(\{error:'Application is shutting down. No queued operation was accepted.'/);
+ assert.match(source,/if \(shutdownRequested\) \{\s+mutationAdmission\.refused\(res\);\s+res.status\(503\).json\(\{error:'Application is shutting down. No queued operation was accepted.'/);
 });

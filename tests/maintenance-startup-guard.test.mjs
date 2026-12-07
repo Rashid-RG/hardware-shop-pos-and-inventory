@@ -3,10 +3,9 @@ import assert from 'node:assert/strict';
 import {readFileSync,mkdtempSync,writeFileSync,mkdirSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {transformSync} from 'esbuild';
+import {tsImport} from 'tsx/esm/api';
 const source=readFileSync(new URL('../backend/maintenanceStartupGuard.ts',import.meta.url),'utf8');
-const compiled=transformSync(source,{loader:'ts',format:'esm'}).code;
-const {assertNoMaintenanceEvidence}=await import('data:text/javascript;base64,'+Buffer.from(compiled).toString('base64'));
+const {assertNoMaintenanceEvidence}=await tsImport('../backend/maintenanceStartupGuard.ts',import.meta.url);
 test('persistent maintenance evidence blocks ordinary startup even when malformed',()=>{
  const dir=mkdtempSync(join(tmpdir(),'ars-maintenance-'));
  try{
