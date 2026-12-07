@@ -77,3 +77,14 @@ test('direct Maintenance Center navigation matches recovery guidance',()=>{
  assert.match(app,/Open Maintenance Center for recovery/);
  assert.doesNotMatch(app,/Open Help & maintenance/);
 });
+
+test('maintenance diagnostics suppress readiness probing during retained update holds',()=>{
+ const source=read('scripts/windows-maintenance-center.ps1');
+ const summary=source.slice(source.indexOf('function Get-ArsMaintenanceSummary {'),source.indexOf('function Show-ArsMaintenanceMenu'));
+ const hold=summary.indexOf("foreach ($name in @('maintenance.json','maintenance-shutdown.json','installed-update-pending.json'");
+ const probe=summary.indexOf('if (-not $held -and -not $interruption)');
+ assert.ok(hold>=0&&probe>hold);
+ assert.match(summary.slice(hold,probe),/\$held=\$true/);
+ assert.match(summary.slice(probe),/http:\/\/127\.0\.0\.1:3000\/api\/ready/);
+ assert.match(summary,/if \(\$ready\) \{'Endpoint reports ready'\} else \{'Not confirmed'\}/);
+});
