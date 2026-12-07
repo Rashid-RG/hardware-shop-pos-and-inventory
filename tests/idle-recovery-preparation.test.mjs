@@ -35,9 +35,15 @@ test('registered replacement preparation requires a verified receipt',async()=>{
  const {opts}=fixture();
  assert.equal((await prepareIdleRecovery({...opts,requireReplacement:true})).state,'idle-preparation-blocked');
  const review=opts.review;
- opts.review=async()=>({...await review(),replacementWriterVerified:true,replacementReceiptDigest:digest});
+ opts.review=async()=>({...await review(),replacementWriterVerified:true,replacementReceiptDigest:digest,handoffRehearsed:true,handoffReceiptDigest:digest});
  const result=await prepareIdleRecovery({...opts,requireReplacement:true});
  assert.equal(result.state,'idle-preparation-verified');
  assert.equal(result.replacementReceiptDigest,digest);
  assert.equal(result.operationalReady,false);
+});
+
+test('replacement receipt alone cannot satisfy handoff preparation',async()=>{
+ const {opts}=fixture(),review=opts.review;
+ opts.review=async()=>({...await review(),replacementWriterVerified:true,replacementReceiptDigest:digest});
+ assert.equal((await prepareIdleRecovery({...opts,requireReplacement:true})).state,'idle-preparation-blocked');
 });
