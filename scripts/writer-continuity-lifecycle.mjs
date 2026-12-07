@@ -10,13 +10,18 @@ export function createWriterContinuityLifecycle(){
   starting=(async()=>{
    if(!eligible())return false;
    const witness=await factory();
-   if(!witness||typeof witness.assertContinuous!=='function'||typeof witness.close!=='function')throw Error('Invalid continuity witness.');
-   if(stopped||!eligible()){
-    await witness.close();
-    return false;
+   let published=false;
+   try{
+    if(!witness||typeof witness.assertContinuous!=='function'||typeof witness.close!=='function')throw Error('Invalid continuity witness.');
+    if(stopped||!eligible())return false;
+    current=witness;
+    published=true;
+    return true;
+   }finally{
+    // Even an exception in the post-connect eligibility check must not
+    // leave a shared maintenance gate held by an unpublished connection.
+    if(!published&&typeof witness?.close==='function')await witness.close();
    }
-   current=witness;
-   return true;
   })();
   try{return await starting;}finally{starting=null;}
  };
