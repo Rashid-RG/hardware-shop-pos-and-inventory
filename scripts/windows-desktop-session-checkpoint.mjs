@@ -69,7 +69,7 @@ export async function verifyDesktopSessionDatabase(client,identity){
 export function createDesktopSessionCheckpoint({file,identity,mayIdle}){
  if(!identity||!pipeOk(identity.pipe)||!Number.isSafeInteger(identity.pid)||identity.pid<1||path.basename(file)!==checkpointName(identity.pipe)||typeof mayIdle!=='function')throw Error('Invalid desktop checkpoint session.');
  let sequence=0,active=1,fault=false,phase='busy',current;
- const rearm=createIdleRearmTracker();
+ let rearm=createIdleRearmTracker();
  // Keep a single durable record. A torn overwrite fails JSON/digest checks.
  // Flush the busy transition before admitting any new operation.
  const publish=(next,initial=false)=>{
@@ -137,6 +137,7 @@ export function createDesktopSessionCheckpoint({file,identity,mayIdle}){
    publish('busy');
    if(assertProtected()!==true)throw Error('Checkpoint rearm protection lost.');
    fault=false;
+   rearm=createIdleRearmTracker();
    return Object.freeze({schema:1,state:'idle-checkpoint-rearmed-busy',checkpointDigest:current,sequence,incidentDigest:evidence.incidentDigest,publicationReceiptDigest:publication.receiptDigest,startupAllowed:false,recoveryAllowed:false,operationalReady:false,businessTrafficAllowed:false});
   },
   finishShutdown(verifiedHealthy){
