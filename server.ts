@@ -364,7 +364,7 @@ let pendingMutationRequests=0;
 let backgroundMutationActive=false;
 // A completed operation must not disappear from an in-flight timeout check.
 let writerActivityEpoch=0n;
-const invalidateDesktopCheckpoint=()=>{try{desktopCheckpoint?.invalidate();}catch(error){console.error('Desktop checkpoint could not be invalidated.',error);}};
+const invalidateDesktopCheckpoint=()=>{continuityIncident=null;try{desktopCheckpoint?.invalidate();}catch(error){console.error('Desktop checkpoint could not be invalidated.',error);}};
 const desktopCheckpointFailure=(error:unknown)=>{
   databaseWriteHealthy=false;interruptedWriteRequiresReview=true;
   invalidateDesktopCheckpoint();
