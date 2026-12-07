@@ -1,5 +1,5 @@
 name: Windows recovery focused acceptance
-# Verify installation identity digest compatibility with the existing recovery regression suite.
+# Include the existing native production-server smoke harness and protected candidate regression.
 
 on:
   workflow_dispatch:
@@ -62,7 +62,7 @@ jobs:
         run: node --import tsx --test tests/postgres-continuity-recovery.integration.mjs
   recovery-windows:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -101,3 +101,12 @@ jobs:
           ./scripts/test-windows-direct-maintenance-shortcut.ps1
           node --test tests/windows-maintenance-launcher-reliability.test.mjs tests/windows-maintenance-bridge.test.mjs tests/windows-maintenance-usability.test.mjs tests/desktop-startup-incident.test.mjs tests/windows-desktop-resume.test.mjs tests/windows-writer-loss-observation.test.mjs tests/desktop-readiness-database.test.mjs tests/windows-idle-incident-review.test.mjs tests/idle-operational-publication.test.mjs
           if ($LASTEXITCODE -ne 0) {throw 'Desktop recovery regression failed.'}
+
+      - name: Actual compiled Windows server startup, transactions and protected writer-loss acceptance
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $postgresRoot=Join-Path $env:ProgramFiles 'PostgreSQL'
+          $bin=Get-ChildItem -LiteralPath $postgresRoot -Directory | Where-Object {Test-Path (Join-Path $_.FullName 'bin/initdb.exe')} | Sort-Object {[int]$_.Name} -Descending | Select-Object -First 1
+          if (-not $bin) {throw 'Native PostgreSQL tools unavailable.'}
+          ./scripts/test-windows-native-startup-ci.ps1 -Project (Get-Location).Path -PostgresBin (Join-Path $bin.FullName 'bin')
