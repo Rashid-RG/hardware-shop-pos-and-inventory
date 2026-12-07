@@ -100,6 +100,46 @@ async function prepare(root,binding,scope){
  if(exists(marker)||!read(receipt).raw.equals(receiptRaw))throw Error('Publication evidence changed.');
  return Object.freeze({schema:1,state:'idle-publication-prepared',incidentDigest:binding.incidentDigest,receiptDigest:hash(receiptRaw),startupHoldRetained:true,...flags});
 }
+// Last synchronous filesystem boundary. It does not set server readiness or
+// authorize replay. Caller must still own both database sessions, keep all
+// admissions paused, and have flushed the exact rearmed busy checkpoint.
+function finalizePrepared(root,binding,rearmed,scope){
+ if(typeof scope?.assertProtected!=='function'||typeof scope?.assertRearmedCheckpoint!=='function'||!scope.signal||rearmed?.state!=='idle-checkpoint-rearmed-busy'||rearmed.incidentDigest!==binding?.incidentDigest||!hex(rearmed.checkpointDigest)||!hex(rearmed.publicationReceiptDigest)||!Number.isSafeInteger(rearmed.sequence)||rearmed.sequence<4||rearmed.businessTrafficAllowed!==false||rearmed.operationalReady!==false||rearmed.startupAllowed!==false||rearmed.recoveryAllowed!==false)throw Error('Bound rearmed checkpoint required.');
+ const check=()=>{scope.signal.throwIfAborted();if(scope.assertProtected()!==true||scope.assertRearmedCheckpoint(rearmed)!==true)throw Error('Final publication protection unavailable.');scope.signal.throwIfAborted();};
+ check();
+ const proof=observeIdlePublicationProtection(root,binding);
+ if(proof.state!=='publication-hold-retained'||proof.receiptDigest!==rearmed.publicationReceiptDigest)throw Error('Prepared publication differs.');
+ const hold=path.join(root,names.hold),holdRaw=read(hold).raw;
+ const archive=path.join(root,'idle-publication-'+binding.incidentDigest);
+ const completed=path.join(archive,'publication-completed.json');
+ const raw=json({schema:1,kind:'idle-publication-completion',incidentDigest:binding.incidentDigest,receiptDigest:proof.receiptDigest,holdDigest:proof.holdDigest,checkpointDigest:rearmed.checkpointDigest,checkpointSequence:rearmed.sequence,...flags});
+ retain(completed,raw);
+ check();
+ const current=observeIdlePublicationProtection(root,binding);
+ if(current.state!==proof.state||current.holdDigest!==proof.holdDigest||current.receiptDigest!==proof.receiptDigest||!read(completed).raw.equals(raw))throw Error('Final publication evidence changed.');
+ // No asynchronous boundary between removing the hold and returning to the
+ // caller. A process crash still leaves the checkpoint busy and the full
+ // archive retained. Native crash/restart acceptance is required before use.
+ try{
+  fs.unlinkSync(hold);syncDir(root);
+  if(exists(hold)||exists(path.join(root,names.marker))||other.some(n=>exists(path.join(root,n)))||!read(completed).raw.equals(raw))throw Error('Final publication context changed.');
+  return Object.freeze({schema:1,state:'idle-publication-finalized',incidentDigest:binding.incidentDigest,completionDigest:hash(raw),checkpointDigest:rearmed.checkpointDigest,...flags});
+ }catch(error){
+  // An uncertain removal is not permission to operate. Re-establish the
+  // identical hold when possible; never overwrite other recovery evidence.
+  if(!exists(hold))retain(hold,holdRaw);
+  throw error;
+ }
+}
+export function finalizeLiveIdleOperationalPublication(root,binding,rearmed,scope){
+ if(!writerLossClosureEnabled||!interruptedOperationalReleaseEnabled||!liveIdleOperationalPublicationEnabled)throw Error('Live idle operational finalization awaits native acceptance.');
+ return finalizePrepared(root,binding,rearmed,scope);
+}
+export function rehearseIdleOperationalFinalization(root,binding,rearmed,scope){
+ const real=fs.realpathSync(root),temp=fs.realpathSync(tmpdir());
+ if(!same(real,root)||!same(path.dirname(real),temp)||!/^ars-idle-publication-test-[A-Za-z0-9]+$/.test(path.basename(real)))throw Error('Disposable idle publication fixture required.');
+ return finalizePrepared(root,binding,rearmed,scope);
+}
 export async function prepareLiveIdleOperationalPublication(root,binding,scope){
  if(!writerLossClosureEnabled||!interruptedOperationalReleaseEnabled||!liveIdleOperationalPublicationEnabled)throw Error('Live idle operational publication awaits native acceptance.');
  // The policy switches are intentionally not changed by this development.
