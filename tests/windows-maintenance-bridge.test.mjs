@@ -39,7 +39,7 @@ test('updated maintenance presentation retains original as the privileged operat
  assert.match(s,/\$operationScripts=Join-Path \$root 'scripts'/);
  const body=s.slice(s.indexOf("$title='RS Nextward"));
  const selectedImports=[...body.matchAll(/Join-Path \$PSScriptRoot '([^']+)'/g)].map(m=>m[1]);
- assert.deepEqual(selectedImports,['windows-setup-ui.ps1','windows-maintenance-viewport.ps1']);
+ assert.deepEqual(selectedImports,['windows-fresh-permanent-runtime.ps1','windows-setup-ui.ps1','windows-maintenance-viewport.ps1']);
  for(const name of ['show-windows-installed-update.ps1','show-windows-installed-recovery-review.ps1','show-windows-recovery-center.ps1','start-local.ps1','cancel-windows-maintenance.ps1','windows-protected-repair-execution-entry.mjs']){
   assert.ok(body.includes("Join-Path $operationScripts '"+name+"'"),name);
  }
