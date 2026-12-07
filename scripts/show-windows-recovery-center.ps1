@@ -484,7 +484,9 @@ $refresh.Add_Click({
   $closure=($closureRaw -join [Environment]::NewLine)|ConvertFrom-Json
   if ($closure.startupAllowed -ne $false -or $closure.recoveryAllowed -ne $false) {throw 'Unexpected closure status.'}
   if ($closure.state -cne 'no-closure-hold') {
-   if ($closure.state -in @('cold-start-awaiting-acknowledgement','cold-start-acknowledgement-retained')) {
+   if ($closure.state -ceq 'idle-publication-unsettled') {
+    $status.Text='Database recovery was interrupted before its final verification. Billing is protected. Keep the existing database and recovery records. Contact RS Nextward support for the retained recovery evidence review. Repeating shutdown, reinstalling or restoring a backup will not complete this verification.'
+   } elseif ($closure.state -in @('cold-start-awaiting-acknowledgement','cold-start-acknowledgement-retained')) {
     $status.Text='Recovery initialization is recorded. Billing remains blocked until the exact running POS is verified. Do not launch a second instance.'
     if ($closure.resumeAvailable -eq $true -and [Windows.Forms.MessageBox]::Show('Verify the existing running POS and finish the recovery acknowledgement? No new process will be launched.','Complete recovery','YesNo','Question') -eq 'Yes') {
      $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'COMPLETE VERIFIED RESTART ACKNOWLEDGEMENT' 2>$null)
