@@ -85,13 +85,22 @@ try {
    if ($selected.managed -isnot [bool] -or -not $selected.managed -or $selected.project -ine $bridgeProject -or $selected.runtime -ine $runtime -or $selected.project -ine $receipt.release.project -or $selected.version -cne $receipt.release.version -or $selected.serverDigest -cne $receipt.release.serverDigest -or (Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash -cne $receiptDigest) {throw 'Operational release selection differs.'}
    $candidateEntry=Join-Path $selected.project 'scripts\windows-maintenance-center.ps1'
    Assert-ArsPlainPath $candidateEntry
-   $candidateDigest=(Get-FileHash -LiteralPath $candidateEntry -Algorithm SHA256).Hash
+   $presentationProof=@{}
+   foreach ($name in @('windows-maintenance-center.ps1','windows-setup-ui.ps1','windows-maintenance-viewport.ps1')) {
+    $file=Join-Path (Join-Path $selected.project 'scripts') $name
+    Assert-ArsPlainPath $file
+    $presentationProof[$name]=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+   }
    # The independent original reviewer authenticates the candidate, including
    # its signed source, prepared build and exact authorized digest.
    . (Join-Path $original 'scripts\windows-installed-release-review.ps1')
    $review=Get-ArsInstalledReleaseReview $selected.project $selected.version 'candidate' $state
    if ($review.schema -ne 1 -or $review.activationAllowed -isnot [bool] -or $review.activationAllowed -or $review.provenance -cne 'signed-source-and-local-build' -or $review.project -ine $selected.project -or $review.version -cne $selected.version -or $review.digest -cne $receipt.release.digest -or $review.serverDigest -cne $selected.serverDigest) {throw 'Updated toolkit provenance differs.'}
-   if ((Get-FileHash -LiteralPath $candidateEntry -Algorithm SHA256).Hash -cne $candidateDigest) {throw 'Maintenance entry changed during review.'}
+   foreach ($name in $presentationProof.Keys) {
+    $file=Join-Path (Join-Path $selected.project 'scripts') $name
+    Assert-ArsPlainPath $file
+    if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -cne $presentationProof[$name]) {throw 'Maintenance entry changed during review.'}
+   }
    $candidateText=Get-Content -LiteralPath $candidateEntry -Raw
    if (-not $candidateText.Contains('# Compatibility contract v1: newer presentation, original registered operations.') -or -not $candidateText.Contains("param([string]`$RegisteredOriginalProject='')")) {throw 'Updated toolkit compatibility unavailable.'}
    if ((Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash -cne $receiptDigest -or (Get-FileHash -LiteralPath $registration -Algorithm SHA256).Hash -cne $registrationDigest -or (Get-ArsRegisteredPermanentRuntime $original $state) -ine $runtime) {throw 'Maintenance binding changed.'}
@@ -106,7 +115,11 @@ try {
    } finally {$observer.Dispose()}
    $again=$output|ConvertFrom-Json
    if ($again.managed -ne $true -or $again.project -ine $selected.project -or $again.runtime -ine $runtime -or $again.version -cne $selected.version -or $again.serverDigest -cne $selected.serverDigest -or (Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash -cne $receiptDigest) {throw 'Release changed before maintenance launch.'}
-   if ((Get-FileHash -LiteralPath $candidateEntry -Algorithm SHA256).Hash -cne $candidateDigest) {throw 'Maintenance entry changed before launch.'}
+   foreach ($name in $presentationProof.Keys) {
+    $file=Join-Path (Join-Path $selected.project 'scripts') $name
+    Assert-ArsPlainPath $file
+    if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -cne $presentationProof[$name]) {throw 'Maintenance entry changed before launch.'}
+   }
    $launchEntry=$candidateEntry
    $launchArguments=' -RegisteredOriginalProject "'+$original+'"'
   } catch {
