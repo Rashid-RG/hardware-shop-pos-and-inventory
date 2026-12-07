@@ -16,7 +16,7 @@ try{
  const inspect=()=>inspectWriterLoss(loc.runtime);
  const result=await prepareIdleRecovery({inspect,observe:()=>readWriterLossObservation(loc.runtime),
   verifyDrain:()=>verifyRetainedIncidentDrain({readIncident:inspect,native:createWindowsNativeHost({loc,toolProject:project})}),
-  review:runWindowsIdleIncidentReview});
+  review:()=>runWindowsIdleIncidentReview({verifyReplacement:true}),requireReplacement:true});
  console.log(JSON.stringify(result));
  if(result.state!=='idle-preparation-verified')process.exitCode=1;
 }catch{console.log(JSON.stringify({schema:1,state:'idle-preparation-blocked',stage:'registered-runtime',startupAllowed:false,recoveryAllowed:false,operationalReady:false,accountingVerified:false}));process.exitCode=1;}
