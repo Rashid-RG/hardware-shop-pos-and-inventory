@@ -362,7 +362,23 @@ function Invoke-ArsIdleRecoveryPreparation {
  $exit=$LASTEXITCODE
  $idle=($raw -join [Environment]::NewLine)|ConvertFrom-Json
  if ($idle.schema -ne 1 -or $idle.startupAllowed -ne $false -or $idle.recoveryAllowed -ne $false -or $idle.operationalReady -ne $false -or $idle.accountingVerified -ne $false) {throw 'Unexpected protected preparation result.'}
- if ($exit -eq 0 -and $idle.state -ceq 'idle-preparation-verified' -and $idle.automaticReplayAllowed -eq $false -and $idle.tableCount -gt 0 -and $idle.baselineDigest -cmatch '^[a-f0-9]{64}$' -and $idle.hydrationReceiptDigest -cmatch '^[a-f0-9]{64}$') {
+ if ($exit -eq 0 -and $idle.state -ceq 'idle-preparation-verified' -and $idle.automaticReplayAllowed -eq $false -and $idle.tableCount -gt 0 -and $idle.baselineDigest -cmatch '^[a-f0-9]{64}$' -and $idle.hydrationReceiptDigest -cmatch '^[a-f0-9]{64}
+  $status.Text="Idle recovery preparation verified. Public tables inspected: $($idle.tableCount). Replacement database session and business-state reconstruction matched. No live restore or replay was performed. Billing remains protected; operational restart is not yet authorized."
+  return
+ }
+ $stages=@('incident','idle-evidence','protected-drain','replacement-writer-review','registered-runtime')
+ if ($idle.state -cne 'idle-preparation-blocked' -or $idle.stage -cnotin $stages) {throw 'Protected preparation unavailable.'}
+ $status.Text='Automatic idle preparation could not be verified: '+$idle.stage+'. No restart or restore was performed. Use Run diagnostics for protected review. Do not repeat an unconfirmed transaction.'
+}
+ -and $idle.replacementWriterVerified -eq $true -and $idle.replacementReceiptDigest -cmatch '^[a-f0-9]{64}
+  $status.Text="Idle recovery preparation verified. Public tables inspected: $($idle.tableCount). Business-state reconstruction matched. No live restore or replay was performed. Operational recovery remains locked pending authorization."
+  return
+ }
+ $stages=@('incident','idle-evidence','protected-drain','replacement-writer-review','registered-runtime')
+ if ($idle.state -cne 'idle-preparation-blocked' -or $idle.stage -cnotin $stages) {throw 'Protected preparation unavailable.'}
+ $status.Text='Automatic idle preparation could not be verified: '+$idle.stage+'. No restart or restore was performed. Use Run diagnostics for protected review. Do not repeat an unconfirmed transaction.'
+}
+) {
   $status.Text="Idle recovery preparation verified. Public tables inspected: $($idle.tableCount). Business-state reconstruction matched. No live restore or replay was performed. Operational recovery remains locked pending authorization."
   return
  }
