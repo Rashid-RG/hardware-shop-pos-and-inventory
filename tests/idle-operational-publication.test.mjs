@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash,randomUUID} from 'node:crypto';
-import {prepareLiveIdleOperationalPublication,rehearseIdleOperationalPublication} from '../scripts/idle-operational-publication.mjs';
+import {prepareLiveIdleOperationalPublication,rehearseIdleOperationalPublication,observeIdlePublicationProtection,finalizeLiveIdleOperationalPublication,rehearseIdleOperationalFinalization} from '../scripts/idle-operational-publication.mjs';
 import {checkpointName,createDesktopSessionCheckpoint,createDisposableIdlePublicationCheckpoint,readDesktopEvidence,parseDesktopEvidence} from '../scripts/windows-desktop-session-checkpoint.mjs';
 import {retainWriterLossObservation} from '../scripts/writer-loss-activity-observation.mjs';
 import {validateLiveIdleIncident} from '../scripts/live-idle-incident-evidence.mjs';
@@ -123,5 +123,46 @@ test('actual checkpoint publication and rearm keep the durable hold, including o
    assert.equal(parseDesktopEvidence(readDesktopEvidence(file)).phase,'busy');
    assert.equal(readDesktopEvidence(holdFile).digest,hold.digest);
   }finally{fs.rmSync(root,{recursive:true,force:true});}
+ }
+});
+
+test('publication protection follows the exact incident and hold across preparation',async()=>{
+ const f=fixture();try{
+  assert.equal(observeIdlePublicationProtection(f.root,f.binding).state,'incident-retained');
+  f.scope.assertProtected=async stage=>{
+   const p=observeIdlePublicationProtection(f.root,f.binding);
+   assert.equal(p.state,stage==='before-hold'?'incident-retained':stage==='after-marker-removal'?'publication-hold-retained':'incident-and-hold');
+   return true;
+  };
+  const publication=await rehearseIdleOperationalPublication(f.root,f.binding,f.scope);
+  assert.equal(observeIdlePublicationProtection(f.root,f.binding).receiptDigest,publication.receiptDigest);
+  fs.appendFileSync(path.join(f.archive,'incident.json'),' ');
+  assert.throws(()=>observeIdlePublicationProtection(f.root,f.binding),/archive changed/);
+  assert.equal(fs.existsSync(f.hold),true);
+ }finally{f.close();}
+});
+test('finalization refuses changed protection or checkpoint and remains locked in production',async()=>{
+ for(const mode of ['lost-protection','changed-checkpoint','changed-receipt','production-locked','success']){
+  const f=fixture();try{
+   const p=await rehearseIdleOperationalPublication(f.root,f.binding,f.scope);
+   const rearmed={state:'idle-checkpoint-rearmed-busy',incidentDigest:f.binding.incidentDigest,publicationReceiptDigest:p.receiptDigest,checkpointDigest:'c'.repeat(64),sequence:4,...flags};
+   let checks=0;
+   const scope={signal:new AbortController().signal,assertProtected:()=>mode!=='lost-protection'||++checks===1,assertRearmedCheckpoint:r=>mode!=='changed-checkpoint'&&r.checkpointDigest===rearmed.checkpointDigest};
+   if(mode==='changed-receipt')fs.appendFileSync(path.join(f.archive,'publication-prepared.json'),' ');
+   if(mode==='success'){
+    const result=rehearseIdleOperationalFinalization(f.root,f.binding,rearmed,scope);
+    assert.equal(result.state,'idle-publication-finalized');
+    for(const k of Object.keys(flags))assert.equal(result[k],false);
+    assert.equal(fs.existsSync(f.marker),false);
+    assert.equal(fs.existsSync(f.hold),false);
+    assert.equal(hash(fs.readFileSync(path.join(f.archive,'publication-completed.json'))),result.completionDigest);
+    assert.throws(()=>rehearseIdleOperationalFinalization(f.root,f.binding,rearmed,scope),/No durable publication protection/);
+   }else{
+    const finalize=mode==='production-locked'?finalizeLiveIdleOperationalPublication:rehearseIdleOperationalFinalization;
+    assert.throws(()=>finalize(f.root,f.binding,rearmed,scope));
+    assert.equal(fs.existsSync(f.hold),true);
+    assert.equal(fs.existsSync(path.join(f.archive,'incident.json')),true);
+   }
+  }finally{f.close();}
  }
 });
