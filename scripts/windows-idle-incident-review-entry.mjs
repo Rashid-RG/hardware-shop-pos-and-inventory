@@ -18,8 +18,8 @@ import {makeIdleIncidentBaseline} from './idle-incident-baseline.mjs';
 import {retainProtectedIdleObservation,assertRetainedIdleObservation} from './idle-incident-retention.mjs';
 import {fingerprintPublicTables,fingerprintRecoveryCatalog,fingerprintRecoveryUploads} from './uninstall-table-fingerprints.mjs';
 const digest=b=>createHash('sha256').update(b).digest('hex');
-try{
- if(process.platform!=='win32'||process.argv.length!==2)throw Error('Registered Windows review required.');
+export async function runWindowsIdleIncidentReview(){
+ if(process.platform!=='win32')throw Error('Registered Windows review required.');
  const loc=installedStartupLocations(),project=fs.realpathSync(fileURLToPath(new URL('../',import.meta.url)));
  const read=(p,max)=>readDesktopEvidence(p,max),parse=p=>parseDesktopEvidence(read(p));
  const marker=read(path.join(loc.runtime,'.ars-writer-loss.json'),8192),incident={...parseDesktopEvidence(marker),digest:marker.digest};
@@ -81,5 +81,11 @@ try{
   assertRetainedIdleObservation({runtime:loc.runtime,incidentDigest:marker.digest,retainedObservation});
   return {...summary,...retainedObservation};
  });
- console.log(JSON.stringify(result));
-}catch{console.log(JSON.stringify({schema:1,state:'protected-idle-review-unavailable',startupAllowed:false,recoveryAllowed:false,operationalReady:false}));process.exitCode=1;}
+ return result;
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
+ try{
+  if(process.argv.length!==2)throw Error('Unexpected arguments.');
+  console.log(JSON.stringify(await runWindowsIdleIncidentReview()));
+ }catch{console.log(JSON.stringify({schema:1,state:'protected-idle-review-unavailable',startupAllowed:false,recoveryAllowed:false,operationalReady:false}));process.exitCode=1;}
+}
