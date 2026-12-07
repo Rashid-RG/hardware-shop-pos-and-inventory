@@ -24,6 +24,7 @@ import {establishWriterContinuity} from './scripts/writer-continuity-guard.mjs';
 import {createWriterContinuityLifecycle} from './scripts/writer-continuity-lifecycle.mjs';
 import {observeContinuityProtectedCandidate} from './scripts/continuity-protected-candidate.mjs';
 import {validateLiveIdleIncident,assertLiveIdleIncidentUnchanged} from './scripts/live-idle-incident-evidence.mjs';
+import {idleWriterLossOrigin,isDuplicateIdleWriterLoss} from './scripts/writer-loss-notification.mjs';
 import {createMutationAdmissionTracker} from './scripts/mutation-admission-evidence.mjs';
 import {observeRecoveryWriter} from './scripts/recovery-writer-identity.mjs';
 import { drainIncidentSession, INCIDENT_DRAIN_EXIT } from './scripts/writer-loss-drain.mjs';
@@ -377,11 +378,14 @@ const beginDesktopActivity=()=>{
   return (ok=true)=>{try{finish!(ok);}catch(error){desktopCheckpointFailure(error);}};
 };
 
-const flagWriterLeaseLoss = (client:Client, error:unknown) => {
+const flagWriterLeaseLoss = (client:Client, error:unknown, origin:'transport'|'heartbeat'|'commit'|'startup') => {
   if(singleWriterLease!==client)return;
+  // Multiple reports of the same durable idle incident must not invalidate
+  // its checkpoint twice. A commit or initialization failure is distinct.
+  if(isDuplicateIdleWriterLoss({origin,incident:continuityIncident,client,epoch:writerActivityEpoch,healthy:databaseWriteHealthy,interrupted:interruptedWriteRequiresReview,assertCurrent:assertContinuityIncidentLocal}))return;
   const firstLoss=databaseWriteHealthy&&!interruptedWriteRequiresReview;
   const observation=classifyWriterLossObservation(desktopCheckpoint,{
-    eligible:firstLoss&&!shutdownRequested&&!startupGateHeld&&pendingMutationRequests===0&&!backgroundMutationActive&&!manualBackupRunning
+    eligible:idleWriterLossOrigin(origin)&&firstLoss&&!shutdownRequested&&!startupGateHeld&&pendingMutationRequests===0&&!backgroundMutationActive&&!manualBackupRunning
   });
   // The observation is not recovery authority. No await or admission before
   // invalidating the old writer and retaining the existing incident marker.
@@ -490,11 +494,11 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
         },
         onRetry:()=>{writerHeartbeatRetrying=true;console.warn('Writer heartbeat delayed; verifying the same session. New requests temporarily paused.');}
       });
-      if(!owned){flagWriterLeaseLoss(client,Error('Writer heartbeat ownership not verified.'));return false;}
+      if(!owned){flagWriterLeaseLoss(client,Error('Writer heartbeat ownership not verified.'),'heartbeat');return false;}
       if(singleWriterLease!==client||!databaseWriteHealthy||interruptedWriteRequiresReview||shutdownRequested)return false;
       lastWriterVerificationAt=Date.now();
       return true;
-    }catch(error){flagWriterLeaseLoss(client,error);return false;}
+    }catch(error){flagWriterLeaseLoss(client,error,'heartbeat');return false;}
     finally{if(singleWriterLease===client)writerHeartbeatRetrying=false;}
   });
 };
@@ -518,9 +522,9 @@ const acquireSingleWriterLease = async () => {
   let connectionLost = false;
   client.on('error', (error) => {
     connectionLost = true;
-    flagWriterLeaseLoss(client,error);
+    flagWriterLeaseLoss(client,error,'transport');
   });
-  client.on('end',()=>{connectionLost=true;flagWriterLeaseLoss(client,Error('Dedicated writer session ended.'));});
+  client.on('end',()=>{connectionLost=true;flagWriterLeaseLoss(client,Error('Dedicated writer session ended.'),'transport');});
   try {
     await client.connect();
     if(nativeHandoffRequested()){
@@ -643,7 +647,7 @@ const assertWriterBeforeCommit = async () => {
   const result = await lease.query<{ owned: boolean }>(
     "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid=$2::oid AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()) AS owned",
     [SINGLE_WRITER_LOCK_CLASS, SINGLE_WRITER_LOCK_ID]
-  ).catch(error=>{flagWriterLeaseLoss(lease,error);throw error;});
+  ).catch(error=>{flagWriterLeaseLoss(lease,error,'commit');throw error;});
   if (result.rows.length !== 1 || result.rows[0]?.owned !== true || singleWriterLease !== lease || !databaseWriteHealthy || interruptedWriteRequiresReview) {
     databaseWriteHealthy = false;
     interruptedWriteRequiresReview = true;
@@ -8914,9 +8918,9 @@ async function startServer() {
     const ownership=await lease.query<{owned:boolean}>(
       "SELECT count(DISTINCT objid)=2 AS owned FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid IN (1,2) AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()",
       [SINGLE_WRITER_LOCK_CLASS]
-    ).catch(error=>{flagWriterLeaseLoss(lease,error);throw error;});
+    ).catch(error=>{flagWriterLeaseLoss(lease,error,'startup');throw error;});
     if(ownership.rows.length!==1||ownership.rows[0]?.owned!==true||singleWriterLease!==lease||!startupGateHeld||shutdownRequested||!databaseWriteHealthy||interruptedWriteRequiresReview){
-      flagWriterLeaseLoss(lease,Error('Recovery initialization ownership not verified.'));
+      flagWriterLeaseLoss(lease,Error('Recovery initialization ownership not verified.'),'startup');
       throw Error('Recovery initialization ownership not verified.');
     }
     recoveryColdStart.assertCurrent();
