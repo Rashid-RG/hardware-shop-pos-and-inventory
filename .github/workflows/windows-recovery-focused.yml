@@ -1,5 +1,5 @@
 name: Windows recovery focused acceptance
-# Include the existing native production-server smoke harness and protected candidate regression.
+# Retest native acceptance after restoring the cold-start fixture's disabled idle-policy export.
 
 on:
   workflow_dispatch:
