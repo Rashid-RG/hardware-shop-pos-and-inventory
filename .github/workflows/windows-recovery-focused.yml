@@ -1,4 +1,5 @@
 name: Windows recovery focused acceptance
+# Acceptance retry after the Recovery Center parser and heartbeat type fixes.
 
 on:
   workflow_dispatch:
