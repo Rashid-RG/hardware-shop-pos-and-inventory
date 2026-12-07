@@ -438,7 +438,12 @@ $maintenanceStage='checking installation'
   if (-not $ordinary) {$action=Show-ArsMaintenanceMenu}
   if ($action -ceq 'close') {break}
   if ($action -ceq 'update') {
-   & (Join-Path $operationScripts 'show-windows-installed-update.ps1')
+   if ($RegisteredOriginalProject) {
+    # New dialog, original authenticated update status, preparation and coordinator.
+    & (Join-Path $PSScriptRoot 'show-windows-installed-update.ps1') -RegisteredOriginalProject $root
+   } else {
+    & (Join-Path $operationScripts 'show-windows-installed-update.ps1')
+   }
    continue
   }
   if ($action -ceq 'recovery') {
