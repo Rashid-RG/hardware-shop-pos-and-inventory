@@ -16,7 +16,7 @@ import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupV
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
 import {operationalBackgroundAllowed,runOperationalStages} from './scripts/operational-background-guard.mjs';
 import {captureDesktopSessionBinding,checkpointName,createDesktopSessionCheckpoint,verifyDesktopSessionDatabase} from './scripts/windows-desktop-session-checkpoint.mjs';
-import { confirmIdleWriterHeartbeat, desktopWriterCheckDue, createWriterReadSingleFlight } from './scripts/writer-heartbeat-recheck.mjs';
+import { confirmIdleWriterHeartbeat, confirmRegisteredIdleWriterHeartbeat, desktopWriterCheckDue, createWriterReadSingleFlight } from './scripts/writer-heartbeat-recheck.mjs';
 import { inspectWriterLoss } from './scripts/writer-loss-inspection.mjs';
 import {classifyWriterLossObservation,retainWriterLossObservation} from './scripts/writer-loss-activity-observation.mjs';
 import {verifyReadinessDatabase} from './scripts/desktop-readiness-database.mjs';
@@ -397,9 +397,14 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
         const result=await client.query<{owned:boolean}>("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid=$2::oid AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()) AS owned",[SINGLE_WRITER_LOCK_CLASS,SINGLE_WRITER_LOCK_ID]);
         return result.rows.length===1&&result.rows[0]?.owned===true;
       };
-      const owned=await confirmIdleWriterHeartbeat(probe,{
+      const confirm=desktopCheckpoint?confirmRegisteredIdleWriterHeartbeat:confirmIdleWriterHeartbeat;
+      const owned=await confirm(probe,{
         eligible:()=>singleWriterLease===client&&databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested&&pendingMutationRequests===0&&!backgroundMutationActive&&!manualBackupRunning&&!startupGateHeld,
         activityEpoch:()=>writerActivityEpoch,
+        idleCheckpoint:()=>{
+          const observed=desktopCheckpoint?.observeBeforeWriterLoss();
+          return observed?.activity==='idle-observed'?observed.checkpointDigest:undefined;
+        },
         onRetry:()=>{writerHeartbeatRetrying=true;console.warn('Writer heartbeat delayed; verifying the same session. New requests temporarily paused.');}
       });
       if(!owned){flagWriterLeaseLoss(client,Error('Writer heartbeat ownership not verified.'));return false;}
