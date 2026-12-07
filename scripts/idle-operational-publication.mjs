@@ -1,0 +1,85 @@
+// Operational publication filesystem primitive. The production entry remains
+// locked until native acceptance; the fixture entry never accepts a live path.
+import fs from 'node:fs';
+import path from 'node:path';
+import {tmpdir} from 'node:os';
+import {createHash} from 'node:crypto';
+import {writerLossClosureEnabled,interruptedOperationalReleaseEnabled} from './writer-loss-closure-policy.mjs';
+const hash=b=>createHash('sha256').update(b).digest('hex');
+const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
+const names=Object.freeze({marker:'.ars-writer-loss.json',hold:'.ars-writer-recovery-pending.json'});
+const flags={startupAllowed:false,recoveryAllowed:false,operationalReady:false,businessTrafficAllowed:false,automaticReplayAllowed:false};
+const other=['.ars-writer-drain.json','.ars-writer-drain-request.json','.ars-writer-restart-pending.json','.ars-support-review.json','.ars-writer-cold-start.json','.ars-writer-loss-review.json','.ars-recovery-request.json','.ars-reconciliation-evidence.json','.ars-recovery-review-decision.json','.ars-authenticated-review.json'];
+function exists(p){try{fs.lstatSync(p);return true;}catch(e){if(e.code==='ENOENT')return false;throw e;}}
+function plain(p,dir=false){
+ const st=fs.lstatSync(p);
+ if(!path.isAbsolute(p)||!same(fs.realpathSync(p),p)||(dir?!st.isDirectory():!st.isFile()||st.nlink!==1))throw Error('Invalid publication path.');
+ return st;
+}
+function read(p,max=98304){
+ const before=plain(p);
+ if(before.size<1||before.size>max)throw Error('Invalid publication evidence size.');
+ const fd=fs.openSync(p,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW??0));
+ const match=s=>['dev','ino','size','mtimeMs','ctimeMs'].every(k=>before[k]===s[k]);
+ try{
+  if(!match(fs.fstatSync(fd)))throw Error('Publication evidence replaced.');
+  const raw=fs.readFileSync(fd);
+  if(raw.length!==before.size||!match(fs.fstatSync(fd))||!match(plain(p)))throw Error('Publication evidence changed.');
+  return {raw,digest:hash(raw),record:JSON.parse(raw.toString('utf8'))};
+ }finally{fs.closeSync(fd);}
+}
+function syncDir(p){if(process.platform!=='win32'){const fd=fs.openSync(p,'r');try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}}
+function retain(p,raw){
+ const fd=fs.openSync(p,'wx',0o600);
+ try{fs.writeFileSync(fd,raw);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+ syncDir(path.dirname(p));
+ if(!read(p).raw.equals(raw))throw Error('Publication evidence not retained.');
+}
+const json=r=>Buffer.from(JSON.stringify(r)+'\n');
+async function prepare(root,binding,scope){
+ if(!path.isAbsolute(root)||!hex(binding?.incidentDigest)||!hex(binding?.activityDigest)||!hex(binding?.handoffDigest)||typeof scope?.assertProtected!=='function'||!scope.signal)throw Error('Protected idle publication required.');
+ plain(root,true);
+ const marker=path.join(root,names.marker),hold=path.join(root,names.hold);
+ const activity=path.join(root,'writer-loss-observation-'+binding.incidentDigest+'.json');
+ // The caller supplies the exact receipt filename, not an arbitrary path.
+ if(typeof binding.handoffName!=='string'||!new RegExp('^continuity-handoff-'+binding.incidentDigest+'-[a-f0-9-]{36}\\.json$').test(binding.handoffName))throw Error('Bound handoff receipt required.');
+ const handoff=path.join(root,binding.handoffName);
+ const original={marker:read(marker,8192),activity:read(activity),handoff:read(handoff)};
+ if(original.marker.digest!==binding.incidentDigest||original.activity.digest!==binding.activityDigest||original.handoff.digest!==binding.handoffDigest||original.marker.record.reason!=='writer-lease-lost'||original.marker.record.reconciliationRequired!==true||original.activity.record.activity!=='idle-observed'||original.activity.record.incidentDigest!==binding.incidentDigest||original.handoff.record.kind!=='continuity-writer-handoff-observation'||original.handoff.record.incidentDigest!==binding.incidentDigest||original.handoff.record.writerRetained!==true||original.handoff.record.transactionFenceReleased!==true||Object.keys(flags).some(k=>original.handoff.record[k]!==false))throw Error('Idle publication evidence mismatch.');
+ if(exists(hold)||other.some(n=>exists(path.join(root,n))))throw Error('Other recovery evidence requires review.');
+ const check=async stage=>{scope.signal.throwIfAborted();if(await scope.assertProtected(stage)!==true)throw Error('Idle publication protection unavailable.');scope.signal.throwIfAborted();};
+ const verifyOriginal=()=>{for(const [key,file] of Object.entries({marker,activity,handoff}))if(!read(file).raw.equals(original[key].raw))throw Error('Original publication evidence changed.');};
+ await check('before-hold');verifyOriginal();
+ // The original incident is never removed before this independent hold has
+ // been flushed and read back. Every later failure retains the hold.
+ const holdRaw=json({schema:1,kind:'live-idle-operational-publication-pending',incidentDigest:binding.incidentDigest,activityDigest:binding.activityDigest,handoffDigest:binding.handoffDigest,...flags});
+ retain(hold,holdRaw);
+ const verifyHold=()=>{if(!read(hold).raw.equals(holdRaw))throw Error('Publication hold changed.');};
+ const archive=path.join(root,'idle-publication-'+binding.incidentDigest);
+ fs.mkdirSync(archive,{mode:0o700});syncDir(root);plain(archive,true);
+ const archived={marker:path.join(archive,'incident.json'),activity:path.join(archive,'activity.json'),handoff:path.join(archive,'handoff.json')};
+ for(const [key,file] of Object.entries(archived)){await check('archive-'+key);verifyHold();verifyOriginal();retain(file,original[key].raw);}
+ const verifyArchive=()=>{for(const [key,file] of Object.entries(archived))if(!read(file).raw.equals(original[key].raw))throw Error('Publication archive changed.');};
+ const receipt=path.join(archive,'publication-prepared.json');
+ const receiptRaw=json({schema:1,kind:'idle-operational-publication-prepared',incidentDigest:binding.incidentDigest,holdDigest:hash(holdRaw),files:Object.fromEntries(Object.entries(original).map(([k,v])=>[k,v.digest])),...flags});
+ retain(receipt,receiptRaw);
+ await check('before-marker-removal');verifyHold();verifyOriginal();verifyArchive();
+ if(!read(receipt).raw.equals(receiptRaw)||other.some(n=>exists(path.join(root,n))))throw Error('Publication context changed.');
+ fs.unlinkSync(marker);syncDir(root);
+ // No completion/activation here: the independent hold must remain until
+ // native application ownership, checkpoint rearming and release are proven.
+ await check('after-marker-removal');verifyHold();verifyArchive();
+ if(exists(marker)||!read(receipt).raw.equals(receiptRaw))throw Error('Publication evidence changed.');
+ return Object.freeze({schema:1,state:'idle-publication-prepared',incidentDigest:binding.incidentDigest,receiptDigest:hash(receiptRaw),startupHoldRetained:true,...flags});
+}
+export async function prepareLiveIdleOperationalPublication(root,binding,scope){
+ if(!writerLossClosureEnabled||!interruptedOperationalReleaseEnabled)throw Error('Live idle operational publication awaits native acceptance.');
+ // The policy switches are intentionally not changed by this development.
+ return prepare(root,binding,scope);
+}
+export async function rehearseIdleOperationalPublication(root,binding,scope){
+ const real=fs.realpathSync(root),temp=fs.realpathSync(tmpdir());
+ if(!same(real,root)||!same(path.dirname(real),temp)||!/^ars-idle-publication-test-[A-Za-z0-9]+$/.test(path.basename(real)))throw Error('Disposable idle publication fixture required.');
+ return prepare(real,binding,scope);
+}
