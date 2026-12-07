@@ -363,7 +363,7 @@ function Invoke-ArsIdleRecoveryPreparation {
  $idle=($raw -join [Environment]::NewLine)|ConvertFrom-Json
  if ($idle.schema -ne 1 -or $idle.startupAllowed -ne $false -or $idle.recoveryAllowed -ne $false -or $idle.operationalReady -ne $false -or $idle.accountingVerified -ne $false) {throw 'Unexpected protected preparation result.'}
  if ($exit -eq 0 -and $idle.state -ceq 'idle-preparation-verified' -and $idle.automaticReplayAllowed -eq $false -and $idle.tableCount -gt 0 -and $idle.baselineDigest -cmatch '^[a-f0-9]{64}$' -and $idle.hydrationReceiptDigest -cmatch '^[a-f0-9]{64}
-  $status.Text="Idle recovery preparation verified. Public tables inspected: $($idle.tableCount). Replacement database session and business-state reconstruction matched. No live restore or replay was performed. Billing remains protected; operational restart is not yet authorized."
+  $status.Text="Idle recovery preparation verified. Public tables inspected: $($idle.tableCount). Replacement database session, business-state reconstruction and protected writer handoff rehearsal matched. No live restore or replay was performed. Billing remains protected; operational restart is not yet authorized."
   return
  }
  $stages=@('incident','idle-evidence','protected-drain','replacement-writer-review','registered-runtime')
