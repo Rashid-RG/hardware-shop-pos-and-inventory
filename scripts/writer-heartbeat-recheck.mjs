@@ -36,3 +36,26 @@ export function createWriterReadSingleFlight(){
   return entry.promise;
  };
 }
+
+// Ordinary registered Windows idle sessions may need longer for a VM to wake.
+// This is still a SAME-SESSION ownership check, not a replacement writer.
+// A real connection error, false ownership, activity or changed checkpoint
+// terminates the attempt immediately. Existing two-probe policy is unchanged.
+export async function confirmRegisteredIdleWriterHeartbeat(probe,{eligible,onRetry,activityEpoch=()=>0n,idleCheckpoint}){
+ const epoch=activityEpoch(),checkpoint=idleCheckpoint();
+ const unchanged=()=>eligible()&&activityEpoch()===epoch&&typeof checkpoint==='string'&&/^[a-f0-9]{64}$/.test(checkpoint)&&idleCheckpoint()===checkpoint;
+ if(!unchanged())return confirmIdleWriterHeartbeat(probe,{eligible,onRetry,activityEpoch});
+ // Four bounded pg query deadlines (5 seconds each in server.ts).
+ // Do not sleep or extend a transaction deadline.
+ for(let attempt=0;attempt<4;attempt++){
+  try{
+   const owned=await probe();
+   return owned===true&&(attempt===0||unchanged());
+  }catch(error){
+   if(error?.message!=='Query read timeout'||attempt===3||!unchanged())throw error;
+   if(attempt===0)onRetry();
+   if(!unchanged())throw error;
+  }
+ }
+ return false;
+}
