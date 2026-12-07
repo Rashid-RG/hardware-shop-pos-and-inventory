@@ -123,9 +123,11 @@ internal sealed class ArsWindow : Form {
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             var menu = new MenuStrip { Dock = DockStyle.Fill, Margin = System.Windows.Forms.Padding.Empty };
+            var help = new ToolStripMenuItem("Help & maintenance") { Alignment = ToolStripItemAlignment.Right, AccessibleName = "Help and maintenance" };
             var maintenance = new ToolStripMenuItem("Maintenance Center");
             maintenance.Click += delegate { OpenMaintenanceCenter(); };
-            menu.Items.Add(maintenance);
+            help.DropDownItems.Add(maintenance);
+            menu.Items.Add(help);
             layout.Controls.Add(menu, 0, 0);
             layout.Controls.Add(view, 0, 1);
             Controls.Add(layout);
@@ -222,7 +224,7 @@ internal sealed class ArsWindow : Form {
         try {
             if (maintenanceWindow != null) {
                 if (!maintenanceWindow.HasExited) {
-                    MessageBox.Show(this,"Maintenance Center is already opening or open. Select its window from the taskbar.",Text,MessageBoxButtons.OK,MessageBoxIcon.Information);
+                    // A second click must not spawn another verification or dialog.
                     return;
                 }
                 maintenanceWindow.Dispose(); maintenanceWindow=null;
