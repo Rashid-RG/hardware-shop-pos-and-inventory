@@ -1,5 +1,5 @@
 name: Windows recovery focused acceptance
-# Recheck the consolidated v1.0.10 Windows recovery changes.
+# Verify v1.0.10 Windows recovery, signed publishing and fingerprint checks.
 # Verify guardian startup retry and interrupted-recovery operator guidance.
 
 on:
