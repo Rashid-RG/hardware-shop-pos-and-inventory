@@ -12,6 +12,8 @@ function fixture(){
  client.query=async(sql,args)=>{
   if(sql.includes('pg_control_system()'))return {rows:[{...expected,...options.identity}]};
   if(sql.includes('pg_try_advisory_lock')){const id=args[1];calls.push('lock:'+id);if(options.blockLock===id)return {rows:[{acquired:false}]};locks.add(id);return {rows:[{acquired:true}]};}
+  if(sql.includes('ARRAY(SELECT objid::int'))return {rows:[{pid:77,started:'2026-12-07 01:00:00+00',database:expected.database,databaseOid:expected.databaseOid,locks:[...locks].sort()}]};
+  if(sql.includes('pg_advisory_unlock')){const id=args[1];calls.push('unlock:'+id);return {rows:[{released:locks.delete(id)}]};}
   if(sql.includes('AS locks FROM pg_stat_activity'))return {rows:[{pid:77,started:'2026-12-07 01:00:00+00',database:expected.database,database_oid:expected.databaseOid,locks:locks.size}]};
   if(sql.includes('FROM pg_tables'))return {rows:[{schemaname:'public',tablename:'products'}]};
   if(sql.includes('AS busy'))return {rows:[{busy:!!options.busy}]};
@@ -57,4 +59,18 @@ test('rejects previous writer, pooled client and unverified preparation without 
   if(change==='preparation')f.input.preparation={...preparation,operationalReady:true};
   await assert.rejects(withIdleReplacementWriter(f.input));assert.deepEqual(f.calls,[]);
  }
+});
+test('integrated candidate rehearses handoff and closes with billing still blocked',async()=>{
+ const f=fixture();
+ f.input.observeHandoff=async proof=>{f.calls.push('handoff');assert.deepEqual([...f.locks],[1]);assert.equal(proof.businessTrafficAllowed,false);return true;};
+ const result=await withIdleReplacementWriter(f.input);
+ assert.equal(result.handoffRehearsed,true);assert.equal(result.writerRetainedDuringHandoff,true);
+ assert.deepEqual(f.calls,['connect','lock:2','lock:1','lock:3','reconstruct','observe','unlock:3','unlock:2','handoff','end']);
+ assert.equal(f.locks.size,0);assert.equal(result.operationalReady,false);
+});
+test('integrated handoff loss closes candidate and refuses successful completion',async()=>{
+ const f=fixture();
+ f.input.observeHandoff=async()=>{f.locks.delete(1);return true;};
+ await assert.rejects(withIdleReplacementWriter(f.input),/ownership differs/);
+ assert.equal(f.calls.at(-1),'end');assert.equal(f.locks.size,0);
 });
