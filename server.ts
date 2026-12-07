@@ -22,6 +22,7 @@ import {classifyWriterLossObservation,retainWriterLossObservation} from './scrip
 import {verifyReadinessDatabase} from './scripts/desktop-readiness-database.mjs';
 import {establishWriterContinuity} from './scripts/writer-continuity-guard.mjs';
 import {createWriterContinuityLifecycle} from './scripts/writer-continuity-lifecycle.mjs';
+import {observeContinuityProtectedCandidate} from './scripts/continuity-protected-candidate.mjs';
 import {createMutationAdmissionTracker} from './scripts/mutation-admission-evidence.mjs';
 import {observeRecoveryWriter} from './scripts/recovery-writer-identity.mjs';
 import { drainIncidentSession, INCIDENT_DRAIN_EXIT } from './scripts/writer-loss-drain.mjs';
@@ -93,7 +94,7 @@ import express from 'express';
 import path from 'path';
 import fs from 'fs';
 import { resolveRuntimePaths, assertExternalRuntimeConfiguration } from './backend/runtimePaths';
-import { assertOrdinaryStartupAllowed, assertNoWriterLoss, recordWriterLoss } from './backend/maintenanceStartupGuard';
+import { assertOrdinaryStartupAllowed, assertNoWriterLoss, assertNoMaintenanceEvidence, recordWriterLoss } from './backend/maintenanceStartupGuard';
 import {assertOperationalStartup} from './scripts/installed-operational-restart.mjs';
 import {installedStartupLocations} from './scripts/installed-startup-evidence.mjs';
 import {captureRecoveryColdStart,verifyRecoveryColdStartDatabase} from './scripts/writer-loss-cold-start.mjs';
@@ -350,7 +351,8 @@ const DATABASE_HANDOFF_GATE_ID = 2;
 const DATABASE_TRANSACTION_FENCE_ID = 3;
 let singleWriterLease: Client | null = null;
 const writerContinuity=createWriterContinuityLifecycle();
-let continuityIncident: {digest:string;primary:Client;observed:boolean}|null=null;
+type ContinuityIncident={digest:string;primary:Client;observed:boolean;candidateObserved:boolean;epoch:bigint};
+let continuityIncident: ContinuityIncident|null=null;
 let startupGateHeld = false;
 let writerLeaseWatchdog: ReturnType<typeof setInterval> | null = null;
 let writerHeartbeatRetrying = false;
@@ -393,18 +395,50 @@ const flagWriterLeaseLoss = (client:Client, error:unknown) => {
         const saved=readDesktopEvidence(path.join(runtimePaths.root,'.ars-writer-loss.json'),8192);
         const marker=parseDesktopEvidence(saved);
         if(marker.schema===1&&marker.pid===process.pid&&marker.reason==='writer-lease-lost'&&marker.reconciliationRequired===true){
-          const incident={digest:saved.digest,primary:client,observed:false};
+          const incident:ContinuityIncident={digest:saved.digest,primary:client,observed:false,candidateObserved:false,epoch:writerActivityEpoch};
           continuityIncident=incident;
-          // A diagnostic only. Both existing incident and traffic holds remain.
-          void writerContinuity.assertContinuous().then(ok=>{
-            if(continuityIncident===incident&&!shutdownRequested&&singleWriterLease===client)incident.observed=ok;
-          });
+          // Automatically prepare a candidate only for this exact idle incident.
+          // No live state is published, no incident marker removed, no replay.
+          void inspectIdleContinuityCandidate(incident).catch(error=>console.warn('Protected candidate observation unavailable; recovery hold retained.',error instanceof Error?error.message:'Unknown candidate failure.'));
         }
       }
     }
   } catch (recordError) { console.error('Writer loss evidence could not be fully persisted. Do not restart before reconciliation.', recordError); }
   console.error('Dedicated writer ownership unavailable; reconciliation required.',error);
 };
+// Local incident eligibility is rechecked throughout the observation. The
+// normal pool is not ended or replaced: wait only for its idle clients to
+// expire. A surviving pool client, old writer or foreign session blocks review.
+function assertContinuityIncidentLocal(incident:ContinuityIncident){
+  if(continuityIncident!==incident||singleWriterLease!==incident.primary||writerActivityEpoch!==incident.epoch||shutdownRequested||startupGateHeld||pendingMutationRequests!==0||backgroundMutationActive||manualBackupRunning||databaseWriteHealthy||!interruptedWriteRequiresReview)return false;
+  assertOrdinaryStartupAllowed();
+  assertNoMaintenanceEvidence(runtimePaths.root,['.ars-writer-drain.json','.ars-writer-drain-request.json','.ars-writer-recovery-pending.json','.ars-writer-restart-pending.json','.ars-support-review.json','.ars-writer-cold-start.json']);
+  const saved=readDesktopEvidence(path.join(runtimePaths.root,'.ars-writer-loss.json'),8192);
+  return saved.digest===incident.digest;
+}
+async function inspectIdleContinuityCandidate(incident:ContinuityIncident){
+  if(!assertContinuityIncidentLocal(incident))return;
+  if(!await writerContinuity.assertContinuous())return;
+  if(!assertContinuityIncidentLocal(incident))return;
+  incident.observed=true;
+  // pg-pool normally retires idle connections within ten seconds. Bound
+  // this wait and do not forcibly terminate any session.
+  const deadline=Date.now()+15000;
+  while(pool.totalCount!==0){
+    if(!assertContinuityIncidentLocal(incident)||pool.waitingCount!==0||pool.totalCount!==pool.idleCount||Date.now()>=deadline)return;
+    await new Promise<void>(resolve=>setTimeout(resolve,250));
+  }
+  if(!assertContinuityIncidentLocal(incident))return;
+  const binding=observeProtectedDesktopSessionBinding(installedStartupLocations(),process.cwd(),buildPackage.version);
+  const result=await writerContinuity.observeCandidate(scope=>observeContinuityProtectedCandidate({
+    ...scope,
+    client:new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true}),
+    expected:binding.database,incidentDigest:incident.digest,
+    assertLocal:()=>pool.totalCount===0&&pool.waitingCount===0&&assertContinuityIncidentLocal(incident),
+    reconstruct:reconstructProtectedState
+  }));
+  if(result?.state==='continuity-candidate-observed'&&result.incidentDigest===incident.digest&&result.operationalReady===false&&result.businessTrafficAllowed===false&&assertContinuityIncidentLocal(incident))incident.candidateObserved=true;
+}
 // A clock gap on the registered desktop is not evidence of writer loss. Pause
 // new work and re-prove the same session; never reacquire a lost writer here.
 const registeredDesktopNeedsWriterCheck=()=>!!desktopCheckpoint&&!!singleWriterLease&&databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested&&!startupGateHeld&&desktopWriterCheckDue(lastWriterVerificationAt);
@@ -2785,7 +2819,7 @@ app.get('/api/ready', async (req, res) => {
       ok: false,
       status: 'degraded',
       database: 'recovery-required',
-      ...(['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&continuityIncident?.observed===true?{independentContinuityObservedAtIdleLoss:true}:{}),
+      ...(['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&continuityIncident?.observed===true?{independentContinuityObservedAtIdleLoss:true,protectedCandidateObservedAtIdleLoss:continuityIncident.candidateObserved}:{}),
     });
   }
   if (writerHeartbeatRetrying) return res.status(503).json({ok:false,status:'checking',database:'connection-checking'});
@@ -8973,7 +9007,7 @@ async function startServer() {
           return JSON.stringify(current)===JSON.stringify(binding);
         }
         const incident=continuityIncident;
-        if(!incident||incident.primary!==primary||singleWriterLease!==primary||shutdownRequested||!interruptedWriteRequiresReview||databaseWriteHealthy)return false;
+        if(!incident||incident.primary!==primary||!assertContinuityIncidentLocal(incident))return false;
         const marker=readDesktopEvidence(path.join(loc.runtime,'.ars-writer-loss.json'),8192);
         const current=observeProtectedDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
         return marker.digest===incident.digest&&JSON.stringify(current)===JSON.stringify(binding)&&continuityIncident===incident;
