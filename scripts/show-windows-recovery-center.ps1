@@ -355,12 +355,27 @@ $approval.Add_Click({
  } catch {$status.Text='Administrator review blocked or unavailable. Existing evidence retained. Contact RS Nextward support.'}
  finally {$credentials=$null;$payload=$null;$approval.Enabled=$true;$verifyReview.Enabled=$true;$review.Enabled=$true;$backupTest.Enabled=$true;$refresh.Enabled=$true;$activation.Enabled=$true}
 })
+function Invoke-ArsIdleRecoveryPreparation {
+ $node=Resolve-ArsPlainNodeExecutable
+ $status.Text='Checking protected writer recovery and reconstructing business state. Existing records are not being changed.';$status.Refresh()
+ $raw=@(& $node (Join-Path $PSScriptRoot 'windows-idle-recovery-preparation-entry.mjs'))
+ $exit=$LASTEXITCODE
+ $idle=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+ if ($idle.schema -ne 1 -or $idle.startupAllowed -ne $false -or $idle.recoveryAllowed -ne $false -or $idle.operationalReady -ne $false -or $idle.accountingVerified -ne $false) {throw 'Unexpected protected preparation result.'}
+ if ($exit -eq 0 -and $idle.state -ceq 'idle-preparation-verified' -and $idle.automaticReplayAllowed -eq $false -and $idle.tableCount -gt 0 -and $idle.baselineDigest -cmatch '^[a-f0-9]{64}$' -and $idle.hydrationReceiptDigest -cmatch '^[a-f0-9]{64}$') {
+  $status.Text="Idle recovery preparation verified. Public tables inspected: $($idle.tableCount). Business-state reconstruction matched. No live restore or replay was performed. Operational recovery remains locked pending authorization."
+  return
+ }
+ $stages=@('incident','idle-evidence','protected-drain','replacement-writer-review','registered-runtime')
+ if ($idle.state -cne 'idle-preparation-blocked' -or $idle.stage -cnotin $stages) {throw 'Protected preparation unavailable.'}
+ $status.Text='Automatic idle preparation could not be verified: '+$idle.stage+'. No restart or restore was performed. Use Run diagnostics for protected review. Do not repeat an unconfirmed transaction.'
+}
 $drain=New-Object Windows.Forms.Button
-$drain.Text='Stop POS for review'
+$drain.Text='Stop & check recovery'
 $drain.SetBounds(344,550,200,36)
 $form.Controls.Add($drain)
 $drain.Add_Click({
- $drain.Enabled=$false
+ $form.Enabled=$false
  try {
   $context=Get-ArsRecoveryContext
   if (Test-Path -LiteralPath (Join-Path $context.root '.ars-writer-drain.json')) {
@@ -370,31 +385,15 @@ $drain.Add_Click({
    if ($LASTEXITCODE -ne 0) {throw 'Retained protected shutdown unavailable.'}
    $retained=($raw -join [Environment]::NewLine)|ConvertFrom-Json
    if ($retained.state -cne 'retained-drain-verified' -or $retained.startupAllowed -ne $false -or $retained.recoveryAllowed -ne $false -or $retained.operationalReady -ne $false) {throw 'Retained shutdown not verified.'}
-   $status.Text='POS is already stopped and protected shutdown is verified. No second shutdown is needed. PostgreSQL remains running. Continue with recovery diagnostics. Billing remains protected.'
-   return
+  } else {
+   $status.Text='Requesting protected session shutdown. Keep this window open.';$status.Refresh()
+   $result=& (Join-Path $PSScriptRoot 'stop-local.ps1') -IncidentReview
+   if ($null -eq $result) {$status.Text='Session shutdown cancelled.';return}
+   if ($result.state -cne 'incident-session-drained' -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Session drain unavailable.'}
   }
-  $status.Text='Requesting protected session shutdown. Keep this window open.';$status.Refresh()
-  $result=& (Join-Path $PSScriptRoot 'stop-local.ps1') -IncidentReview
-  if ($null -eq $result) {$status.Text='Session shutdown cancelled.';return}
-  if ($result.state -cne 'incident-session-drained' -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Session drain unavailable.'}
-  $status.Text='Protected POS session closed. PostgreSQL remains running. Checking recovery diagnostics...'
-  $status.Refresh()
-  $refresh.PerformClick()
-  # The extra review is read-only and never replaces signed recovery approval.
-  try {
-   $node=Resolve-ArsPlainNodeExecutable
-   $raw=@(& $node (Join-Path $PSScriptRoot 'windows-idle-incident-review-entry.mjs') 2>$null)
-   if ($LASTEXITCODE -eq 0) {
-    $idle=($raw -join [Environment]::NewLine)|ConvertFrom-Json
-    if ($idle.schema -eq 1 -and $idle.state -ceq 'protected-idle-observation' -and $idle.exclusiveReviewCompleted -eq $true -and $idle.accountingVerified -eq $false -and $idle.startupAllowed -eq $false -and $idle.recoveryAllowed -eq $false -and $idle.operationalReady -eq $false) {
-     $status.Text+=[Environment]::NewLine+'Protected idle-session review passed. Accounting verification and recovery authorization remain required.'
-     if ($idle.baselineRetained -eq $true -and $idle.baselineDigest -cmatch '^[a-f0-9]{64}$' -and $idle.tableCount -gt 0) {$status.Text+=[Environment]::NewLine+'Database and uploaded-file fingerprints retained for independent comparison. Existing business records were not changed.'}
-     if ($idle.hydrationRehearsalMatched -eq $true -and $idle.hydrationQueryCount -eq 18 -and $idle.hydrationReceiptDigest -cmatch '^[a-f0-9]{64}$') {$status.Text+=[Environment]::NewLine+'Business data reload rehearsal matched. No POS was started; billing remains protected.'}
-    }
-   }
-  } catch {}
- } catch {$status.Text='Protected session shutdown not verified. Do not force-stop PostgreSQL. Contact RS Nextward support.'}
- finally {$drain.Enabled=$true}
+  Invoke-ArsIdleRecoveryPreparation
+ } catch {$status.Text='Protected recovery preparation could not be verified. Existing evidence retained. Do not force-stop PostgreSQL or restart billing. Run diagnostics or contact support.'}
+ finally {$form.Enabled=$true}
 })
 $freshBackup=New-Object Windows.Forms.Button
 $freshBackup.Text='Create verified backup'
@@ -680,7 +679,7 @@ $refresh.Add_Click({
   }
   $lines+=''
   if ($data.checks.databaseIdentityMatched -ne $true) {$lines+='Next: Contact RS Nextward support. Database identity is not verified.'}
-  elseif ($data.checks.noDatabaseActivityObserved -ne $true) {$lines+='Next: Stop POS for review, then run diagnostics again.'}
+  elseif ($data.checks.noDatabaseActivityObserved -ne $true) {$lines+='Next: Stop & check recovery, then run diagnostics if needed.'}
   elseif ($data.checks.evidenceIntegrityMatched -ne $true) {$lines+='Next: Create verified backup, then Prepare incident review.'}
   else {
    $diagnosticStage='approval-preflight'
