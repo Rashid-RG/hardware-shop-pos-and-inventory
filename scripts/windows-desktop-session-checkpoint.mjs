@@ -8,7 +8,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {inspectWindowsRepairRuntime} from './windows-repair-runtime-binding.mjs';
 import {validateInstalledDatabaseBinding} from './installed-database-host.mjs';
 import {createIdleRearmTracker} from './desktop-idle-rearm.mjs';
-import {writerLossClosureEnabled,interruptedOperationalReleaseEnabled,liveIdleOperationalPublicationEnabled} from './writer-loss-closure-policy.mjs';
+import {liveIdleOperationalPublicationEnabled} from './writer-loss-closure-policy.mjs';
 const digest=b=>createHash('sha256').update(b).digest('hex');
 const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&(process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b);
 const stable=(a,b)=>['dev','ino','size','mtimeMs','ctimeMs'].every(k=>a[k]===b[k]);
@@ -127,7 +127,7 @@ function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
   // retain its startup hold and own the actual replacement writer throughout.
   // A rearmed checkpoint is not permission to open business traffic.
   rearmAfterProtectedIdlePublication({evidence,publication,assertProtected}){
-   if(!fixtureOnly&&(!writerLossClosureEnabled||!interruptedOperationalReleaseEnabled||!liveIdleOperationalPublicationEnabled))throw Error('Live checkpoint rearming awaits native acceptance.');
+   if(!fixtureOnly&&(!liveIdleOperationalPublicationEnabled))throw Error('Live checkpoint rearming awaits native acceptance.');
    if(fixtureOnly)assertDisposableCheckpoint(file);
    if(evidence?.state!=='live-idle-evidence-matched'||evidence.pid!==identity.pid||evidence.pipe!==identity.pipe||publication?.state!=='idle-publication-prepared'||publication.incidentDigest!==evidence.incidentDigest||publication.startupHoldRetained!==true||publication.operationalReady!==false||publication.businessTrafficAllowed!==false||!hex(publication.receiptDigest)||typeof assertProtected!=='function'||assertProtected()!==true)throw Error('Protected idle publication required for checkpoint rearming.');
    const saved=readDesktopEvidence(file);
@@ -146,7 +146,7 @@ function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
   // the server. No request has yet entered, and the original busy checkpoint
   // must be the exact one that was rearmed.
   finishProtectedIdlePublication(rearmed,assertReleased){
-   if(!fixtureOnly&&(!writerLossClosureEnabled||!interruptedOperationalReleaseEnabled||!liveIdleOperationalPublicationEnabled))throw Error('Live checkpoint release awaits native acceptance.');
+   if(!fixtureOnly&&(!liveIdleOperationalPublicationEnabled))throw Error('Live checkpoint release awaits native acceptance.');
    if(fixtureOnly)assertDisposableCheckpoint(file);
    if(rearmed?.state!=='idle-checkpoint-rearmed-busy'||rearmed.checkpointDigest!==current||rearmed.sequence!==sequence||active!==0||fault||phase!=='busy'||typeof assertReleased!=='function'||assertReleased()!==true||!mayIdle()||readDesktopEvidence(file).digest!==current)throw Error('Rearmed checkpoint cannot settle.');
    publish('idle');
