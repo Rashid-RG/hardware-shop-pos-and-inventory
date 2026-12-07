@@ -88,3 +88,21 @@ test('maintenance diagnostics suppress readiness probing during retained update 
  assert.match(summary.slice(probe),/http:\/\/127\.0\.0\.1:3000\/api\/ready/);
  assert.match(summary,/if \(\$ready\) \{'Endpoint reports ready'\} else \{'Not confirmed'\}/);
 });
+
+test('combined repair reopening approval retains all restart protection gates',()=>{
+ const source=read('scripts/windows-maintenance-center.ps1');
+ const start=source.indexOf('The completed repair matches the selected application. Prepare the verified restart archive, then reopen billing');
+ const end=source.indexOf('Invoke-ArsProtectedRepairAction $folder',start);
+ assert.ok(start>=0&&end>start);
+ const branch=source.slice(start,end);
+ const prepare=branch.indexOf("'prepare-restart'");
+ const archive=branch.indexOf('$prepared.archiveVerified -ne $true');
+ const policy=branch.indexOf('if (-not $policy.enabled)');
+ const finalize=branch.indexOf("'finalize-restart'");
+ const closure=branch.indexOf("$closed.status -cne 'restart-authorized'");
+ const launch=branch.indexOf("'start-local.ps1'");
+ assert.ok(prepare>=0&&archive>prepare&&policy>archive&&finalize>policy&&closure>finalize&&launch>closure);
+ assert.match(branch,/\$prepared\.selectedDigest -cne \$review\.selectedDigest/);
+ assert.match(branch,/\$closed\.digest -cne \$prepared\.selectedDigest/);
+ assert.equal((branch.match(/'YesNo'/g)||[]).length,1);
+});
