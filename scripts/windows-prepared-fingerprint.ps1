@@ -6,12 +6,12 @@ function Get-ArsPreparedFingerprint([string]$Root) {
   $queue.Enqueue($rootPath)
   $records = New-Object 'System.Collections.Generic.List[string]'
   while ($queue.Count) {
-    foreach ($item in Get-ChildItem -LiteralPath ($queue.Dequeue()) -Force) {
+    foreach ($item in ([IO.DirectoryInfo]::new($queue.Dequeue())).EnumerateFileSystemInfos()) {
       if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Prepared release contains a reparse point.' }
       $relative = $item.FullName.Substring($rootPath.Length+1).Replace('\','/')
       if ($relative -match '[\r\n\t]') { throw 'Invalid fingerprint path.' }
-      if ($relative -ceq '.ars-prepared-fingerprint.json') { if ($item.PSIsContainer) { throw 'Invalid fingerprint record.' }; continue }
-      if ($item.PSIsContainer) { $queue.Enqueue($item.FullName); continue }
+      if ($relative -ceq '.ars-prepared-fingerprint.json') { if ($item.Attributes -band [IO.FileAttributes]::Directory) { throw 'Invalid fingerprint record.' }; continue }
+      if ($item.Attributes -band [IO.FileAttributes]::Directory) { $queue.Enqueue($item.FullName); continue }
       if ($records.Count -ge 200000) { throw 'Prepared release exceeds fingerprint file limit.' }
       $hash = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
       $records.Add("$relative`t$($item.Length)`t$hash")
