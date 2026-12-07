@@ -6,6 +6,8 @@ import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {inspectWindowsRepairRuntime} from './windows-repair-runtime-binding.mjs';
 import {validateInstalledDatabaseBinding} from './installed-database-host.mjs';
+import {createIdleRearmTracker} from './desktop-idle-rearm.mjs';
+import {writerLossClosureEnabled,interruptedOperationalReleaseEnabled,liveIdleOperationalPublicationEnabled} from './writer-loss-closure-policy.mjs';
 const digest=b=>createHash('sha256').update(b).digest('hex');
 const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&(process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b);
 const stable=(a,b)=>['dev','ino','size','mtimeMs','ctimeMs'].every(k=>a[k]===b[k]);
@@ -67,6 +69,7 @@ export async function verifyDesktopSessionDatabase(client,identity){
 export function createDesktopSessionCheckpoint({file,identity,mayIdle}){
  if(!identity||!pipeOk(identity.pipe)||!Number.isSafeInteger(identity.pid)||identity.pid<1||path.basename(file)!==checkpointName(identity.pipe)||typeof mayIdle!=='function')throw Error('Invalid desktop checkpoint session.');
  let sequence=0,active=1,fault=false,phase='busy',current;
+ const rearm=createIdleRearmTracker();
  // Keep a single durable record. A torn overwrite fails JSON/digest checks.
  // Flush the busy transition before admitting any new operation.
  const publish=(next,initial=false)=>{
@@ -97,6 +100,7 @@ export function createDesktopSessionCheckpoint({file,identity,mayIdle}){
   enter(){
    // A prior uncertain operation keeps the checkpoint busy; ordinary
    // application safety guards still decide whether further work is allowed.
+   rearm.activity();
    if(phase!=='busy')publish('busy');
    active++;
    let done=false;
@@ -110,10 +114,31 @@ export function createDesktopSessionCheckpoint({file,identity,mayIdle}){
    try{
     const saved=readDesktopEvidence(file);
     if(saved.digest!==current)return {activity:'unsettled-or-unknown'};
+    rearm.observe({digest:current,sequence,active,fault,phase});
     return {activity:'idle-observed',checkpointDigest:current,sequence,checkpointSnapshot:saved.raw.toString('base64')};
    }catch{return {activity:'unsettled-or-unknown'};}
   },
-  invalidate(){fail();},
+  invalidate(){
+   rearm.invalidate({digest:current,sequence,active,fault,phase});
+   fail();
+  },
+  // Future same-process publication only. The recovery coordinator must
+  // retain its startup hold and own the actual replacement writer throughout.
+  // A rearmed checkpoint is not permission to open business traffic.
+  rearmAfterProtectedIdlePublication({evidence,publication,assertProtected}){
+   if(!writerLossClosureEnabled||!interruptedOperationalReleaseEnabled||!liveIdleOperationalPublicationEnabled)throw Error('Live checkpoint rearming awaits native acceptance.');
+   if(evidence?.state!=='live-idle-evidence-matched'||evidence.pid!==identity.pid||evidence.pipe!==identity.pipe||publication?.state!=='idle-publication-prepared'||publication.incidentDigest!==evidence.incidentDigest||publication.startupHoldRetained!==true||publication.operationalReady!==false||publication.businessTrafficAllowed!==false||!hex(publication.receiptDigest)||typeof assertProtected!=='function'||assertProtected()!==true)throw Error('Protected idle publication required for checkpoint rearming.');
+   const saved=readDesktopEvidence(file);
+   if(saved.digest!==current)throw Error('Desktop checkpoint changed before rearming.');
+   rearm.consume({idleDigest:evidence.idleCheckpointDigest,idleSequence:evidence.sequence,busyDigest:current,expectedBusyDigest:evidence.checkpointDigest,sequence,active,fault,phase});
+   // Keep a durable busy checkpoint while the publication hold exists.
+   // A subsequent ordinary activity may settle it only after the application
+   // has independently been released. No uncertain prior activity is reset.
+   publish('busy');
+   if(assertProtected()!==true)throw Error('Checkpoint rearm protection lost.');
+   fault=false;
+   return Object.freeze({schema:1,state:'idle-checkpoint-rearmed-busy',checkpointDigest:current,sequence,incidentDigest:evidence.incidentDigest,publicationReceiptDigest:publication.receiptDigest,startupAllowed:false,recoveryAllowed:false,operationalReady:false,businessTrafficAllowed:false});
+  },
   finishShutdown(verifiedHealthy){
    if(verifiedHealthy!==true||active!==0||fault)return false;
    publish('drained');return true;
