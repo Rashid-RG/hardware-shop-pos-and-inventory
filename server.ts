@@ -20,6 +20,8 @@ import { confirmIdleWriterHeartbeat, confirmRegisteredIdleWriterHeartbeat, deskt
 import { inspectWriterLoss } from './scripts/writer-loss-inspection.mjs';
 import {classifyWriterLossObservation,retainWriterLossObservation} from './scripts/writer-loss-activity-observation.mjs';
 import {verifyReadinessDatabase} from './scripts/desktop-readiness-database.mjs';
+import {establishWriterContinuity} from './scripts/writer-continuity-guard.mjs';
+import {createWriterContinuityLifecycle} from './scripts/writer-continuity-lifecycle.mjs';
 import {createMutationAdmissionTracker} from './scripts/mutation-admission-evidence.mjs';
 import {observeRecoveryWriter} from './scripts/recovery-writer-identity.mjs';
 import { drainIncidentSession, INCIDENT_DRAIN_EXIT } from './scripts/writer-loss-drain.mjs';
@@ -347,6 +349,7 @@ const SINGLE_WRITER_LOCK_ID = 1;
 const DATABASE_HANDOFF_GATE_ID = 2;
 const DATABASE_TRANSACTION_FENCE_ID = 3;
 let singleWriterLease: Client | null = null;
+const writerContinuity=createWriterContinuityLifecycle();
 let startupGateHeld = false;
 let writerLeaseWatchdog: ReturnType<typeof setInterval> | null = null;
 let writerHeartbeatRetrying = false;
@@ -8936,6 +8939,25 @@ async function startServer() {
   if(recoveryColdStart)await runRecoverySchemaTransaction(pool,()=>assertRecoveryInitializationProtected(false),database=>recoveryColdStart!.verifySchemaTransactions(database));
   await finishStartupTransition();
   desktopCheckpoint?.startupFinished();
+  // Optional witness for ordinary registered Windows installations only.
+  // Existing protection still handles all incidents. Witness failure never
+  // relaxes startup checks, and does not delay normal desktop launch.
+  if(desktopCheckpoint&&singleWriterLease){
+    const primary=singleWriterLease;
+    const eligible=()=>singleWriterLease===primary&&databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested&&!startupGateHeld;
+    void writerContinuity.start(async()=>{
+      const loc=installedStartupLocations();
+      const binding=captureDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
+      const guardian=new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true});
+      return establishWriterContinuity({writer:primary,guardian,expected:binding.database,assertLocal:()=>{
+        // Establishment must match the original registered runtime. A future
+        // incident-specific recovery must independently validate its marker.
+        if(!eligible())return false;
+        const current=captureDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
+        return JSON.stringify(current)===JSON.stringify(binding);
+      }});
+    },eligible).catch(error=>console.warn('Optional writer continuity witness unavailable; existing protection remains active.',error instanceof Error?error.message:'Unknown witness failure.'));
+  }
   const listenHost = process.env.ARS_LISTEN_HOST || '0.0.0.0';
   const server = app.listen(PORT, listenHost, () => {
     const address = server.address();
@@ -9004,6 +9026,7 @@ async function startServer() {
             drainPool:()=>pool.end(),
             closeWriter:async()=>{
               stopWriterLeaseWatchdog();
+              await writerContinuity.close();
               const client=singleWriterLease;
               if(client)await client.end();
               singleWriterLease=null;startupGateHeld=false;
@@ -9021,6 +9044,8 @@ async function startServer() {
         }
         await pool.end();
         if (interruptedWriteRequiresReview) throw new Error('Writer loss during pool drain requires reconciliation.');
+        await writerContinuity.close();
+        if(interruptedWriteRequiresReview)throw Error('Writer loss during continuity shutdown requires reconciliation.');
         await releaseSingleWriterLease();
         if(desktopCheckpoint&&!desktopCheckpoint.finishShutdown(databaseWriteHealthy&&!interruptedWriteRequiresReview)){
           // The database was closed, but ordinary shutdown is not proven.
@@ -9120,6 +9145,7 @@ process.on('uncaughtException', (error) => {
 startServer().catch(async (error) => {
   console.error('Server startup failed:', error);
   try {
+    await writerContinuity.close();
     await pool.end();
     await releaseSingleWriterLease();
   } catch (shutdownError) {
