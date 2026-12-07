@@ -3,7 +3,7 @@
 // separately policy-locked or restricted to disposable hosted acceptance.
 import {HANDOFF_CLASS,HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID} from './database-handoff-gate.mjs';
 import {isDeepStrictEqual} from 'node:util';
-import {writerLossClosureEnabled,interruptedOperationalReleaseEnabled,liveIdleOperationalPublicationEnabled} from './writer-loss-closure-policy.mjs';
+import {liveIdleOperationalPublicationEnabled} from './writer-loss-closure-policy.mjs';
 const blocked=Object.freeze({startupAllowed:false,recoveryAllowed:false,operationalReady:false,businessTrafficAllowed:false,automaticReplayAllowed:false});
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const ownerOk=o=>Number.isSafeInteger(o?.pid)&&o.pid>0&&typeof o.started==='string'&&o.started.length>0&&o.started.length<=128;
@@ -96,10 +96,10 @@ async function inspectCandidate({client,guardian,previous,expected,incidentDiges
 export function observeContinuityProtectedCandidate(options){
  return inspectCandidate(options,undefined);
 }
-// Production cannot use this entry until the full native operational
-// release and separate idle publication policy have been accepted.
+// Production cannot use this entry until the separate same-process idle
+// publication policy has been accepted. General incident closure stays locked.
 export async function transferLiveContinuityWriter(options,acceptOwnership){
- if(!writerLossClosureEnabled||!interruptedOperationalReleaseEnabled||!liveIdleOperationalPublicationEnabled)throw Error('Live writer transfer awaits native acceptance.');
+ if(!liveIdleOperationalPublicationEnabled)throw Error('Live writer transfer awaits native acceptance.');
  if(typeof acceptOwnership!=='function')throw Error('Ownership recipient required.');
  return inspectCandidate(options,acceptOwnership);
 }
