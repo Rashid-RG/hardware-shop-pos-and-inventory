@@ -5,12 +5,14 @@ import {acquireHandoffGate,acquireMaintenanceTransactionFence,assertMaintenanceO
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
 import {withExclusiveDesktopReview} from './desktop-exclusive-review.mjs';
 import {isDeepStrictEqual} from 'node:util';
+import {rehearseIdleWriterHandoff} from './idle-writer-handoff-rehearsal.mjs';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const blocked={startupAllowed:false,recoveryAllowed:false,operationalReady:false,accountingVerified:false,automaticReplayAllowed:false};
 const validDb=d=>d?.database==='hardware_pos_ars'&&/^\d{1,20}$/.test(d.systemIdentifier??'')&&/^\d{1,10}$/.test(d.databaseOid??'');
 // A new candidate must be created by the registered database host, not a pool.
-export async function withIdleReplacementWriter({client,previousClient,expected,preparation,assertLocal,reconstruct,observe}){
+export async function withIdleReplacementWriter({client,previousClient,expected,preparation,assertLocal,reconstruct,observe,observeHandoff}){
  if(!client||client===previousClient||typeof client.release==='function'||typeof client.connect!=='function'||typeof client.end!=='function'||typeof client.on!=='function'||typeof client.off!=='function'||!validDb(expected)||preparation?.state!=='idle-preparation-verified'||!hex(preparation.incidentDigest)||!hex(preparation.baselineDigest)||!hex(preparation.hydrationReceiptDigest)||preparation.startupAllowed!==false||preparation.recoveryAllowed!==false||preparation.operationalReady!==false||preparation.accountingVerified!==false||preparation.automaticReplayAllowed!==false||typeof assertLocal!=='function'||typeof reconstruct!=='function'||typeof observe!=='function')throw Error('Bound idle replacement writer required.');
+ if(observeHandoff!==undefined&&typeof observeHandoff!=='function')throw Error('Invalid handoff observer.');
  const binding=Object.freeze({database:expected.database,systemIdentifier:expected.systemIdentifier,databaseOid:expected.databaseOid});
  const incident=Object.freeze({incidentDigest:preparation.incidentDigest,baselineDigest:preparation.baselineDigest,hydrationReceiptDigest:preparation.hydrationReceiptDigest});
  const controller=new AbortController();
@@ -52,6 +54,16 @@ export async function withIdleReplacementWriter({client,previousClient,expected,
    return {schema:1,state:'replacement-writer-observed',incidentDigest:incident.incidentDigest,observationDigest:proof.observationDigest,backendPid:owner.pid,queryCount:18,...blocked};
   }));
   await assertActive();
+  if(observeHandoff){
+   // The table transaction is now rolled back. Rehearse the normal startup
+   // lock transition without exposing this candidate to the business server.
+   const handoff=await rehearseIdleWriterHandoff(client,owner,{
+    signal:controller.signal,
+    assertLocal:async()=>{await checkLocal();await identity();await checkLocal();return true;},
+    observe:observeHandoff
+   });
+   return {...result,handoffRehearsed:true,writerRetainedDuringHandoff:handoff.writerRetained};
+  }
   return result;
  }finally{
   active=false;controller.abort();
