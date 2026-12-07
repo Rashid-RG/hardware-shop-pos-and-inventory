@@ -15,7 +15,7 @@ import {freshDriveSetupStatus,configureFreshDrive,managedReconnectStatus,reconne
 import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified,verifiedDownloadedRecovery,listDownloadedRecoveryCopies} from './scripts/cloud-recovery-download.mjs';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
 import {operationalBackgroundAllowed,runOperationalStages} from './scripts/operational-background-guard.mjs';
-import {captureDesktopSessionBinding,checkpointName,createDesktopSessionCheckpoint,verifyDesktopSessionDatabase} from './scripts/windows-desktop-session-checkpoint.mjs';
+import {captureDesktopSessionBinding,observeProtectedDesktopSessionBinding,readDesktopEvidence,parseDesktopEvidence,checkpointName,createDesktopSessionCheckpoint,verifyDesktopSessionDatabase} from './scripts/windows-desktop-session-checkpoint.mjs';
 import { confirmIdleWriterHeartbeat, confirmRegisteredIdleWriterHeartbeat, desktopWriterCheckDue, createWriterReadSingleFlight } from './scripts/writer-heartbeat-recheck.mjs';
 import { inspectWriterLoss } from './scripts/writer-loss-inspection.mjs';
 import {classifyWriterLossObservation,retainWriterLossObservation} from './scripts/writer-loss-activity-observation.mjs';
@@ -350,6 +350,7 @@ const DATABASE_HANDOFF_GATE_ID = 2;
 const DATABASE_TRANSACTION_FENCE_ID = 3;
 let singleWriterLease: Client | null = null;
 const writerContinuity=createWriterContinuityLifecycle();
+let continuityIncident: {digest:string;primary:Client;observed:boolean}|null=null;
 let startupGateHeld = false;
 let writerLeaseWatchdog: ReturnType<typeof setInterval> | null = null;
 let writerHeartbeatRetrying = false;
@@ -386,7 +387,21 @@ const flagWriterLeaseLoss = (client:Client, error:unknown) => {
   invalidateDesktopCheckpoint();
   try {
     recordWriterLoss(runtimePaths.root);
-    if(firstLoss&&desktopCheckpoint)retainWriterLossObservation(runtimePaths.root,process.pid,observation);
+    if(firstLoss&&desktopCheckpoint){
+      retainWriterLossObservation(runtimePaths.root,process.pid,observation);
+      if(observation.activity==='idle-observed'){
+        const saved=readDesktopEvidence(path.join(runtimePaths.root,'.ars-writer-loss.json'),8192);
+        const marker=parseDesktopEvidence(saved);
+        if(marker.schema===1&&marker.pid===process.pid&&marker.reason==='writer-lease-lost'&&marker.reconciliationRequired===true){
+          const incident={digest:saved.digest,primary:client,observed:false};
+          continuityIncident=incident;
+          // A diagnostic only. Both existing incident and traffic holds remain.
+          void writerContinuity.assertContinuous().then(ok=>{
+            if(continuityIncident===incident&&!shutdownRequested&&singleWriterLease===client)incident.observed=ok;
+          });
+        }
+      }
+    }
   } catch (recordError) { console.error('Writer loss evidence could not be fully persisted. Do not restart before reconciliation.', recordError); }
   console.error('Dedicated writer ownership unavailable; reconciliation required.',error);
 };
@@ -2770,6 +2785,7 @@ app.get('/api/ready', async (req, res) => {
       ok: false,
       status: 'degraded',
       database: 'recovery-required',
+      ...(['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&continuityIncident?.observed===true?{independentContinuityObservedAtIdleLoss:true}:{}),
     });
   }
   if (writerHeartbeatRetrying) return res.status(503).json({ok:false,status:'checking',database:'connection-checking'});
@@ -8952,9 +8968,16 @@ async function startServer() {
       return establishWriterContinuity({writer:primary,guardian,expected:binding.database,assertLocal:()=>{
         // Establishment must match the original registered runtime. A future
         // incident-specific recovery must independently validate its marker.
-        if(!eligible())return false;
-        const current=captureDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
-        return JSON.stringify(current)===JSON.stringify(binding);
+        if(eligible()){
+          const current=captureDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
+          return JSON.stringify(current)===JSON.stringify(binding);
+        }
+        const incident=continuityIncident;
+        if(!incident||incident.primary!==primary||singleWriterLease!==primary||shutdownRequested||!interruptedWriteRequiresReview||databaseWriteHealthy)return false;
+        const marker=readDesktopEvidence(path.join(loc.runtime,'.ars-writer-loss.json'),8192);
+        const current=observeProtectedDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
+        return marker.digest===incident.digest&&JSON.stringify(current)===JSON.stringify(binding)&&continuityIncident===incident;
+
       }});
     },eligible).catch(error=>console.warn('Optional writer continuity witness unavailable; existing protection remains active.',error instanceof Error?error.message:'Unknown witness failure.'));
   }
