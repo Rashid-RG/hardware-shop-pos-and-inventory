@@ -1,5 +1,5 @@
 name: Windows recovery focused acceptance
-# Verify crash-safe publication settlement and ordinary startup refusal before settlement.
+# Verify guardian startup retry and interrupted-recovery operator guidance.
 
 on:
   workflow_dispatch:
@@ -48,6 +48,7 @@ jobs:
           node --test
           tests/writer-continuity-guard.test.mjs
           tests/writer-continuity-lifecycle.test.mjs
+          tests/writer-continuity-startup-retry.test.mjs
           tests/writer-continuity-cleanup.test.mjs
           tests/continuity-protected-candidate.test.mjs
           tests/live-idle-incident-evidence.test.mjs
