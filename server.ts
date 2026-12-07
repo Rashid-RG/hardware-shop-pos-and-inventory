@@ -22,6 +22,7 @@ import {classifyWriterLossObservation,retainWriterLossObservation} from './scrip
 import {verifyReadinessDatabase} from './scripts/desktop-readiness-database.mjs';
 import {establishWriterContinuity} from './scripts/writer-continuity-guard.mjs';
 import {createWriterContinuityLifecycle} from './scripts/writer-continuity-lifecycle.mjs';
+import {createContinuityStartupRetry} from './scripts/writer-continuity-startup-retry.mjs';
 import {observeContinuityProtectedCandidate,transferLiveContinuityWriter} from './scripts/continuity-protected-candidate.mjs';
 import {observeIdlePublicationProtection,prepareLiveIdleOperationalPublication,finalizeLiveIdleOperationalPublication,retainLiveIdlePublicationSettlement} from './scripts/idle-operational-publication.mjs';
 import {liveIdleOperationalPublicationEnabled} from './scripts/writer-loss-closure-policy.mjs';
@@ -355,6 +356,7 @@ const DATABASE_HANDOFF_GATE_ID = 2;
 const DATABASE_TRANSACTION_FENCE_ID = 3;
 let singleWriterLease: Client | null = null;
 let writerContinuity=createWriterContinuityLifecycle();
+let continuityStartupRetry:ReturnType<typeof createContinuityStartupRetry>|undefined;
 type IdlePublicationBinding={incidentDigest:string;activityDigest:string;handoffDigest:string;handoffName:string};
 type ContinuityIncident={digest:string;primary:Client;observed:boolean;candidateObserved:boolean;epoch:bigint;publication?:IdlePublicationBinding};
 const liveIdleRecoveryEnabled=()=>liveIdleOperationalPublicationEnabled;
@@ -368,7 +370,7 @@ let pendingMutationRequests=0;
 let backgroundMutationActive=false;
 // A completed operation must not disappear from an in-flight timeout check.
 let writerActivityEpoch=0n;
-const invalidateDesktopCheckpoint=()=>{continuityIncident=null;try{desktopCheckpoint?.invalidate();}catch(error){console.error('Desktop checkpoint could not be invalidated.',error);}};
+const invalidateDesktopCheckpoint=()=>{continuityStartupRetry?.stop();continuityIncident=null;try{desktopCheckpoint?.invalidate();}catch(error){console.error('Desktop checkpoint could not be invalidated.',error);}};
 const desktopCheckpointFailure=(error:unknown)=>{
   databaseWriteHealthy=false;interruptedWriteRequiresReview=true;
   invalidateDesktopCheckpoint();
@@ -614,6 +616,7 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
   });
 };
 const stopWriterLeaseWatchdog=()=>{
+  continuityStartupRetry?.stop();continuityStartupRetry=undefined;
   if(writerLeaseWatchdog!==null){clearInterval(writerLeaseWatchdog);writerLeaseWatchdog=null;}
   lastWriterVerificationAt=0;
 };
@@ -622,7 +625,9 @@ const startWriterLeaseWatchdog=(client:Client)=>{
   lastWriterVerificationAt=Date.now();
   writerLeaseWatchdog=setInterval(()=>{
     if(singleWriterLease!==client||interruptedWriteRequiresReview||shutdownRequested)return;
-    void verifyWriterRead(client,registeredDesktopNeedsWriterCheck());
+    void verifyWriterRead(client,registeredDesktopNeedsWriterCheck()).then(owned=>{
+      if(owned&&singleWriterLease===client&&!shutdownRequested&&!interruptedWriteRequiresReview)void continuityStartupRetry?.tick();
+    });
   },2000);
   writerLeaseWatchdog.unref();
 };
@@ -9138,8 +9143,9 @@ async function startServer() {
   // relaxes startup checks, and does not delay normal desktop launch.
   if(desktopCheckpoint&&singleWriterLease){
     const primary=singleWriterLease;
-    const eligible=()=>singleWriterLease===primary&&databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested&&!startupGateHeld;
-    void writerContinuity.start(async()=>{
+    const lifecycle=writerContinuity;
+    const eligible=()=>writerContinuity===lifecycle&&singleWriterLease===primary&&databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested&&!startupGateHeld;
+    continuityStartupRetry=createContinuityStartupRetry({eligible,establish:()=>lifecycle.start(async()=>{
       const loc=installedStartupLocations();
       const binding=captureDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
       const guardian=new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true});
@@ -9156,7 +9162,8 @@ async function startServer() {
         return JSON.stringify(current)===JSON.stringify(binding)&&continuityIncident===incident;
 
       }});
-    },eligible).catch(error=>console.warn('Optional writer continuity witness unavailable; existing protection remains active.',error instanceof Error?error.message:'Unknown witness failure.'));
+    },eligible),onError:error=>console.warn('Optional writer continuity witness unavailable; existing protection remains active.',error instanceof Error?error.message:'Unknown witness failure.')});
+    void continuityStartupRetry.tick();
   }
   const listenHost = process.env.ARS_LISTEN_HOST || '0.0.0.0';
   const server = app.listen(PORT, listenHost, () => {
