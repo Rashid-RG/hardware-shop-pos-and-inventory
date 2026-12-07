@@ -1,5 +1,5 @@
 name: Windows recovery focused acceptance
-# Verify retained writer, durable publication and real checkpoint rearming together.
+# Verify server recovery integration, final publication and settled checkpoint with production policy locked.
 
 on:
   workflow_dispatch:
