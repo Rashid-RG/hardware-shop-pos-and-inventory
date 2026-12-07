@@ -484,16 +484,17 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
         const result=await client.query<{owned:boolean}>("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid=$2::oid AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()) AS owned",[SINGLE_WRITER_LOCK_CLASS,SINGLE_WRITER_LOCK_ID]);
         return result.rows.length===1&&result.rows[0]?.owned===true;
       };
-      const confirm=desktopCheckpoint?confirmRegisteredIdleWriterHeartbeat:confirmIdleWriterHeartbeat;
-      const owned=await confirm(probe,{
+      const heartbeatOptions={
         eligible:()=>singleWriterLease===client&&databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested&&pendingMutationRequests===0&&!backgroundMutationActive&&!manualBackupRunning&&!startupGateHeld,
         activityEpoch:()=>writerActivityEpoch,
-        idleCheckpoint:()=>{
+        onRetry:()=>{writerHeartbeatRetrying=true;console.warn('Writer heartbeat delayed; verifying the same session. New requests temporarily paused.');}
+      };
+      const owned=desktopCheckpoint
+        ? await confirmRegisteredIdleWriterHeartbeat(probe,{...heartbeatOptions,idleCheckpoint:()=>{
           const observed=desktopCheckpoint?.observeBeforeWriterLoss();
           return observed?.activity==='idle-observed'?observed.checkpointDigest:undefined;
-        },
-        onRetry:()=>{writerHeartbeatRetrying=true;console.warn('Writer heartbeat delayed; verifying the same session. New requests temporarily paused.');}
-      });
+        }})
+        : await confirmIdleWriterHeartbeat(probe,heartbeatOptions);
       if(!owned){flagWriterLeaseLoss(client,Error('Writer heartbeat ownership not verified.'),'heartbeat');return false;}
       if(singleWriterLease!==client||!databaseWriteHealthy||interruptedWriteRequiresReview||shutdownRequested)return false;
       lastWriterVerificationAt=Date.now();
