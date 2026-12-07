@@ -63,3 +63,16 @@ test('selected maintenance presentation is chosen only after original trust and 
  assert.match(s,/\$launchArguments=' -RegisteredOriginalProject "'\+\$original\+'"'/);
  assert.equal((s.match(/\[Diagnostics\.Process\]::Start\(\$info\)/g)||[]).length,1);
 });
+
+test('compatibility initialization is inside the maintenance window guard and all presentation inputs are rechecked',()=>{
+ const menu=read('scripts/windows-maintenance-center.ps1');
+ const guard=menu.indexOf('$maintenanceWindowMutex.WaitOne(0)');
+ const origin=menu.indexOf('if ($RegisteredOriginalProject) {');
+ const bind=menu.indexOf('Get-ArsRegisteredPermanentRuntime $RegisteredOriginalProject $state');
+ const imports=menu.indexOf(". (Join-Path $PSScriptRoot 'windows-setup-ui.ps1')");
+ assert.ok(guard>=0&&origin>guard&&bind>origin&&imports>bind);
+ const bridge=read('scripts/open-windows-registered-maintenance.ps1');
+ assert.match(bridge,/@\('windows-maintenance-center\.ps1','windows-setup-ui\.ps1','windows-maintenance-viewport\.ps1'\)/);
+ assert.equal((bridge.match(/foreach \(\$name in \$presentationProof\.Keys\)/g)||[]).length,2);
+ assert.equal((bridge.match(/-cne \$presentationProof\[\$name\]/g)||[]).length,2);
+});
