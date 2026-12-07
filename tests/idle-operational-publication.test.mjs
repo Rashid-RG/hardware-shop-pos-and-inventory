@@ -5,6 +5,9 @@ import path from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash,randomUUID} from 'node:crypto';
 import {prepareLiveIdleOperationalPublication,rehearseIdleOperationalPublication} from '../scripts/idle-operational-publication.mjs';
+import {checkpointName,createDesktopSessionCheckpoint,createDisposableIdlePublicationCheckpoint,readDesktopEvidence,parseDesktopEvidence} from '../scripts/windows-desktop-session-checkpoint.mjs';
+import {retainWriterLossObservation} from '../scripts/writer-loss-activity-observation.mjs';
+import {validateLiveIdleIncident} from '../scripts/live-idle-incident-evidence.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const flags={startupAllowed:false,recoveryAllowed:false,operationalReady:false,businessTrafficAllowed:false,automaticReplayAllowed:false};
 function fixture(){
@@ -81,4 +84,44 @@ test('duplicate attempt and mismatched receipt fail without replacing evidence',
   assert.deepEqual(fs.readFileSync(f.hold),retained);
   assert.equal(fs.existsSync(f.marker),true);
  }finally{f.close();}
+});
+
+test('actual checkpoint publication and rearm keep the durable hold, including on Windows',async()=>{
+ for(const mode of ['success','protection-lost','production-locked']){
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(),'ars-idle-publication-test-')));
+  try{
+   const pipe='ars-pos-'+randomUUID().replaceAll('-',''),pid=process.pid,binding={project:root,runtime:root,version:'fixture'};
+   const file=path.join(root,checkpointName(pipe));
+   const create=mode==='production-locked'?createDesktopSessionCheckpoint:createDisposableIdlePublicationCheckpoint;
+   const c=create({file,identity:{...binding,pid,pipe},mayIdle:()=>true});
+   const write=(name,record)=>{const target=path.join(root,name);fs.writeFileSync(target,JSON.stringify(record)+'\n',{flag:'wx'});return readDesktopEvidence(target);};
+   c.startupFinished();
+   const observed=c.observeBeforeWriterLoss();
+   assert.equal(observed.activity,'idle-observed');
+   c.invalidate();
+   const marker=write('.ars-writer-loss.json',{schema:1,pid,reason:'writer-lease-lost',reconciliationRequired:true});
+   retainWriterLossObservation(root,pid,observed);
+   const activity=readDesktopEvidence(path.join(root,'writer-loss-observation-'+marker.digest+'.json'));
+   const instance=write('instance.json',{schema:1,pid,pipe,project:root,startedUtc:'12345'});
+   const busy=readDesktopEvidence(file);
+   const evidence=validateLiveIdleIncident({incident:parseDesktopEvidence(marker),observation:parseDesktopEvidence(activity),instance:parseDesktopEvidence(instance),invalidatedCheckpoint:parseDesktopEvidence(busy),binding,pid,pipe,incidentDigest:marker.digest,observationDigest:activity.digest,instanceDigest:instance.digest,checkpointDigest:busy.digest});
+   const handoffName='continuity-handoff-'+marker.digest+'-'+randomUUID()+'.json';
+   const handoff=write(handoffName,{kind:'continuity-writer-handoff-observation',incidentDigest:marker.digest,writerRetained:true,transactionFenceReleased:true,...flags});
+   const publication=await rehearseIdleOperationalPublication(root,{incidentDigest:marker.digest,activityDigest:activity.digest,handoffName,handoffDigest:handoff.digest},{signal:new AbortController().signal,assertProtected:async()=>true});
+   const holdFile=path.join(root,'.ars-writer-recovery-pending.json'),hold=readDesktopEvidence(holdFile);
+   let checks=0;
+   const assertProtected=()=>readDesktopEvidence(holdFile).digest===hold.digest&&(mode!=='protection-lost'||++checks===1);
+   if(mode==='success'){
+    const result=c.rearmAfterProtectedIdlePublication({evidence,publication,assertProtected});
+    assert.equal(result.sequence,evidence.sequence+2);
+    assert.equal(result.businessTrafficAllowed,false);
+    assert.throws(()=>c.rearmAfterProtectedIdlePublication({evidence,publication,assertProtected}),/cannot be rearmed/);
+   }else{
+    assert.throws(()=>c.rearmAfterProtectedIdlePublication({evidence,publication,assertProtected}),mode==='production-locked'?/awaits native acceptance/:/protection lost/);
+    assert.equal(c.observeBeforeWriterLoss().activity,'unsettled-or-unknown');
+   }
+   assert.equal(parseDesktopEvidence(readDesktopEvidence(file)).phase,'busy');
+   assert.equal(readDesktopEvidence(holdFile).digest,hold.digest);
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
+ }
 });
