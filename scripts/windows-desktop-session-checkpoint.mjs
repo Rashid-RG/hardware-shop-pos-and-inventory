@@ -2,6 +2,7 @@
 // A busy/torn/missing checkpoint is never proof that an interrupted operation settled.
 import fs from 'node:fs';
 import path from 'node:path';
+import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {inspectWindowsRepairRuntime} from './windows-repair-runtime-binding.mjs';
@@ -66,7 +67,7 @@ export async function verifyDesktopSessionDatabase(client,identity){
  const q=await client.query("SELECT current_database() AS database, system_identifier::text AS \"systemIdentifier\", (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS \"databaseOid\" FROM pg_control_system()");
  if(q.rows?.length!==1||!isDeepStrictEqual(q.rows[0],identity.database))throw Error('Registered desktop database identity differs.');
 }
-export function createDesktopSessionCheckpoint({file,identity,mayIdle}){
+function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
  if(!identity||!pipeOk(identity.pipe)||!Number.isSafeInteger(identity.pid)||identity.pid<1||path.basename(file)!==checkpointName(identity.pipe)||typeof mayIdle!=='function')throw Error('Invalid desktop checkpoint session.');
  let sequence=0,active=1,fault=false,phase='busy',current;
  let rearm=createIdleRearmTracker();
@@ -126,7 +127,8 @@ export function createDesktopSessionCheckpoint({file,identity,mayIdle}){
   // retain its startup hold and own the actual replacement writer throughout.
   // A rearmed checkpoint is not permission to open business traffic.
   rearmAfterProtectedIdlePublication({evidence,publication,assertProtected}){
-   if(!writerLossClosureEnabled||!interruptedOperationalReleaseEnabled||!liveIdleOperationalPublicationEnabled)throw Error('Live checkpoint rearming awaits native acceptance.');
+   if(!fixtureOnly&&(!writerLossClosureEnabled||!interruptedOperationalReleaseEnabled||!liveIdleOperationalPublicationEnabled))throw Error('Live checkpoint rearming awaits native acceptance.');
+   if(fixtureOnly)assertDisposableCheckpoint(file);
    if(evidence?.state!=='live-idle-evidence-matched'||evidence.pid!==identity.pid||evidence.pipe!==identity.pipe||publication?.state!=='idle-publication-prepared'||publication.incidentDigest!==evidence.incidentDigest||publication.startupHoldRetained!==true||publication.operationalReady!==false||publication.businessTrafficAllowed!==false||!hex(publication.receiptDigest)||typeof assertProtected!=='function'||assertProtected()!==true)throw Error('Protected idle publication required for checkpoint rearming.');
    const saved=readDesktopEvidence(file);
    if(saved.digest!==current)throw Error('Desktop checkpoint changed before rearming.');
@@ -145,6 +147,18 @@ export function createDesktopSessionCheckpoint({file,identity,mayIdle}){
    publish('drained');return true;
   }
  });
+}
+// The production constructor never accepts a policy override.
+export function createDesktopSessionCheckpoint(options){
+ return createCheckpoint(options);
+}
+function assertDisposableCheckpoint(file){
+ const root=path.dirname(file),temp=fs.realpathSync(tmpdir());
+ if(!path.isAbsolute(file)||!same(root,fs.realpathSync(root))||!same(path.dirname(root),temp)||!/^ars-idle-publication-test-[A-Za-z0-9]+$/.test(path.basename(root)))throw Error('Disposable checkpoint fixture required.');
+}
+export function createDisposableIdlePublicationCheckpoint(options){
+ assertDisposableCheckpoint(options.file);
+ return createCheckpoint(options,true);
 }
 export function inspectDesktopRestartCheckpoint(loc,project,version){
  const binding=captureDesktopSessionBinding(loc,project,version);
