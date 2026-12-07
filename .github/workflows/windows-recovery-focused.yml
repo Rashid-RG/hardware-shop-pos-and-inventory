@@ -1,0 +1,101 @@
+name: Windows recovery focused acceptance
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - codex/windows-v1.0.10-recovery-reliability
+    paths:
+      - .github/workflows/windows-recovery-focused.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-recovery-focused-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  recovery-postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: hardware_pos_ars
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-continuity-only
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hardware_pos_ars"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+      - name: Recovery component regression checks
+        run: >-
+          node --test
+          tests/writer-continuity-guard.test.mjs
+          tests/writer-continuity-lifecycle.test.mjs
+          tests/writer-continuity-cleanup.test.mjs
+          tests/continuity-protected-candidate.test.mjs
+          tests/live-idle-incident-evidence.test.mjs
+          tests/desktop-idle-rearm.test.mjs
+          tests/idle-operational-publication.test.mjs
+          tests/writer-loss-notification.test.mjs
+          tests/mutation-admission-evidence.test.mjs
+          tests/desktop-connection-presentation.test.mjs
+      - name: Real PostgreSQL continuity acceptance
+        env:
+          DATABASE_URL: postgresql://postgres:ci-continuity-only@127.0.0.1:55433/hardware_pos_ars
+        run: node --import tsx --test tests/postgres-continuity-recovery.integration.mjs
+  recovery-windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Parse PowerShell without running shop operations
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          Get-ChildItem -Path scripts -Recurse -Filter '*.ps1' | ForEach-Object {
+            $errorsFound=$null
+            $tokens=$null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$tokens,[ref]$errorsFound)
+            if ($errorsFound) {throw "$($_.Name): $($errorsFound.Message)"}
+          }
+      - run: npm ci
+      - run: npm run build
+      - name: Compile native desktop host with verified SDK
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $icon=Join-Path $env:RUNNER_TEMP 'ars-desktop.ico'
+          if (-not (Test-Path 'public/ars-desktop.ico' -PathType Leaf)) {
+            Add-Type -AssemblyName System.Drawing
+            $stream=[IO.File]::Open($icon,[IO.FileMode]::CreateNew)
+            try {[Drawing.SystemIcons]::Application.Save($stream)} finally {$stream.Dispose()}
+          } else {Copy-Item 'public/ars-desktop.ico' $icon}
+          ./scripts/build-windows-desktop-host.ps1 -Destination (Join-Path $env:RUNNER_TEMP 'ars-focused-desktop') -Icon $icon
+      - name: Desktop startup and maintenance regression tests
+        shell: powershell
+        run: |
+          ./scripts/test-windows-desktop-registration.ps1
+          ./scripts/test-windows-maintenance-shortcut.ps1
+          ./scripts/test-windows-direct-maintenance-shortcut.ps1
+          node --test tests/windows-maintenance-launcher-reliability.test.mjs tests/windows-maintenance-bridge.test.mjs tests/windows-maintenance-usability.test.mjs tests/desktop-startup-incident.test.mjs tests/windows-desktop-resume.test.mjs tests/windows-writer-loss-observation.test.mjs tests/desktop-readiness-database.test.mjs tests/windows-idle-incident-review.test.mjs
+          if ($LASTEXITCODE -ne 0) {throw 'Desktop recovery regression failed.'}
