@@ -30,3 +30,14 @@ test('rejects an overclaiming receipt, missing baseline, or missing incident',as
  }
  const {opts,calls}=fixture();opts.inspect=async()=>({state:'absent'});assert.equal((await prepareIdleRecovery(opts)).stage,'incident');assert.deepEqual(calls,[]);
 });
+
+test('registered replacement preparation requires a verified receipt',async()=>{
+ const {opts}=fixture();
+ assert.equal((await prepareIdleRecovery({...opts,requireReplacement:true})).state,'idle-preparation-blocked');
+ const review=opts.review;
+ opts.review=async()=>({...await review(),replacementWriterVerified:true,replacementReceiptDigest:digest});
+ const result=await prepareIdleRecovery({...opts,requireReplacement:true});
+ assert.equal(result.state,'idle-preparation-verified');
+ assert.equal(result.replacementReceiptDigest,digest);
+ assert.equal(result.operationalReady,false);
+});
