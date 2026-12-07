@@ -2617,7 +2617,7 @@ app.use('/api', (req, res, next) => {
       releaseWrite();
     };
     // A request abandoned before admission never executed a mutation.
-    if (res.destroyed) return release();
+    if (res.destroyed || res.writableEnded) return release();
     res.once('finish', release);
     res.once('close', () => {
       if (!res.writableFinished && !mutationAdmission.neverAdmitted(res)) {
@@ -2635,6 +2635,9 @@ app.use('/api', (req, res, next) => {
       res.status(503).json({error:'Application is shutting down. No queued operation was accepted.'});
       return;
     }
+    // A queued request may have waited across a suspend/resume gap.
+    // Re-prove the current writer before handing it to a business handler.
+    if(registeredDesktopNeedsWriterCheck()&&singleWriterLease)void verifyWriterRead(singleWriterLease,true);
     if (writerHeartbeatRetrying) {
       mutationAdmission.refused(res);
       res.status(503).set('Retry-After','5').json({ error: 'Checking database connection. No new operation was accepted.', code: 'DATABASE_CONNECTION_CHECKING' });
@@ -3780,6 +3783,9 @@ async function dailyInstalledCloudBackup(){
  const pending=status?.phase==='upload-failed'||status?.phase==='local-failed';
  if(!pending&&(clock<'20:00'||(status?.phase==='verified'&&Number.isFinite(Date.parse(status.verifiedAt))&&reportDay(new Date(status.verifiedAt))===day)))return;
  if(status&&!pending&&status.phase!=='verified')return;
+ // Schedule and status reads above yield to the event loop. Recheck all
+ // admission conditions after those reads before starting an actual backup.
+ if(manualBackupRunning||interruptedWriteRequiresReview||shutdownRequested||!databaseWriteHealthy||writerHeartbeatRetrying||registeredDesktopNeedsWriterCheck()||!recoveryBusinessAllowed())return;
  lastCloudAttempt=Date.now();writerActivityEpoch++;manualBackupRunning=true;
  try{await installedCloudRun();}catch(e){console.error('Installed cloud backup failed; retained archive or recovery evidence available.',e);}
  finally{manualBackupRunning=false;}
