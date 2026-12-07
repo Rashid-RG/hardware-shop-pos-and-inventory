@@ -1,19 +1,22 @@
-// Read-only verification of a fresh writer while an independent shared gate
-// survives. The candidate is never published to the operational application.
+// Verify a fresh writer while an independent shared gate survives.
+// Ordinary observation always closes the candidate. Ownership transfer is
+// separately policy-locked or restricted to disposable hosted acceptance.
 import {HANDOFF_CLASS,HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID} from './database-handoff-gate.mjs';
 import {isDeepStrictEqual} from 'node:util';
+import {writerLossClosureEnabled,interruptedOperationalReleaseEnabled,liveIdleOperationalPublicationEnabled} from './writer-loss-closure-policy.mjs';
 const blocked=Object.freeze({startupAllowed:false,recoveryAllowed:false,operationalReady:false,businessTrafficAllowed:false,automaticReplayAllowed:false});
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const ownerOk=o=>Number.isSafeInteger(o?.pid)&&o.pid>0&&typeof o.started==='string'&&o.started.length>0&&o.started.length<=128;
 const tableSql="SELECT schemaname,tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename";
 const ident=s=>'"'+s.replaceAll('"','""')+'"';
-export async function observeContinuityProtectedCandidate({client,guardian,previous,expected,incidentDigest,assertContinuous,assertLocal,reconstruct,observeHandoff}){
+async function inspectCandidate({client,guardian,previous,expected,incidentDigest,assertContinuous,assertLocal,reconstruct,observeHandoff},acceptOwnership){
  if(!ownerOk(guardian)||!ownerOk(previous)||guardian.pid===previous.pid||expected?.database!=='hardware_pos_ars'||!/^\d{1,20}$/.test(expected.systemIdentifier??'')||!/^\d{1,10}$/.test(expected.databaseOid??'')||!hex(incidentDigest)||typeof client?.connect!=='function'||typeof client?.end!=='function'||typeof client?.release==='function'||typeof assertContinuous!=='function'||typeof assertLocal!=='function'||typeof reconstruct!=='function')throw Error('Bound continuity candidate required.');
  if(observeHandoff!==undefined&&typeof observeHandoff!=='function')throw Error('Invalid handoff observer.');
  const witness=Object.freeze({pid:guardian.pid,started:guardian.started});
  const original=Object.freeze({pid:previous.pid,started:previous.started});
  const database=Object.freeze({database:expected.database,systemIdentifier:expected.systemIdentifier,databaseOid:expected.databaseOid});
- let failed=false,begun=false,owner;
+ let failed=false,begun=false,retained=false,owner;
+ if(acceptOwnership!==undefined&&(typeof acceptOwnership!=='function'||typeof observeHandoff!=='function'))throw Error('Protected ownership transfer requires a handoff observer.');
  const lose=()=>{failed=true;};
  client.on('error',lose);client.on('end',lose);
  const protectedLocal=async()=>{
@@ -72,11 +75,36 @@ export async function observeContinuityProtectedCandidate({client,guardian,previ
    const observation=Object.freeze({...receipt,kind:'continuity-writer-handoff-observation',backendStarted:owner.started,guardianPid:witness.pid,guardianStarted:witness.started,writerRetained:true,transactionFenceReleased:true});
    if(await observeHandoff(observation,verifyHandoff)!==true)throw Error('Candidate handoff observation not retained.');
    await verifyHandoff();
-   return {...receipt,handoffObserved:true,writerRetainedDuringHandoff:true};
+   const result={...receipt,handoffObserved:true,writerRetainedDuringHandoff:true};
+   if(acceptOwnership){
+    // The recipient must install its own failure listeners and take ownership
+    // synchronously. No promise, no await, and no gap in writer ownership.
+    // This transfers the connection, NOT authority to admit business traffic.
+    if(failed||acceptOwnership(Object.freeze({client,state:rebuilt.state,observation}))!==true||failed)throw Error('Candidate ownership transfer not accepted.');
+    retained=true;
+    return {...result,writerOwnershipTransferred:true};
+   }
+   return result;
   }
   return receipt;
  }finally{
   try{if(begun)await client.query('ROLLBACK');}
-  finally{try{await client.end();}finally{client.off('error',lose);client.off('end',lose);}}
+  finally{try{if(!retained)await client.end();}finally{client.off('error',lose);client.off('end',lose);}}
  }
+}
+
+export function observeContinuityProtectedCandidate(options){
+ return inspectCandidate(options,undefined);
+}
+// Production cannot use this entry until the full native operational
+// release and separate idle publication policy have been accepted.
+export async function transferLiveContinuityWriter(options,acceptOwnership){
+ if(!writerLossClosureEnabled||!interruptedOperationalReleaseEnabled||!liveIdleOperationalPublicationEnabled)throw Error('Live writer transfer awaits native acceptance.');
+ if(typeof acceptOwnership!=='function')throw Error('Ownership recipient required.');
+ return inspectCandidate(options,acceptOwnership);
+}
+export async function rehearseContinuityWriterTransfer(options,acceptOwnership){
+ if(process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||process.platform!=='linux'||process.env.DATABASE_URL!=='postgresql://postgres:ci-continuity-only@127.0.0.1:55433/hardware_pos_ars')throw Error('Disposable hosted continuity CI required.');
+ if(typeof acceptOwnership!=='function'||options?.client?.connectionParameters?.database!=='hardware_pos_ars'||options.client.connectionParameters.host!=='127.0.0.1'||options.client.connectionParameters.port!==55433)throw Error('Disposable writer recipient required.');
+ return inspectCandidate(options,acceptOwnership);
 }
