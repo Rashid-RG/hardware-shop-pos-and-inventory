@@ -72,7 +72,7 @@ test('compatibility initialization is inside the maintenance window guard and al
  const imports=menu.indexOf(". (Join-Path $PSScriptRoot 'windows-setup-ui.ps1')");
  assert.ok(guard>=0&&origin>guard&&bind>origin&&imports>bind);
  const bridge=read('scripts/open-windows-registered-maintenance.ps1');
- assert.match(bridge,/@\('windows-maintenance-center\.ps1','windows-setup-ui\.ps1','windows-maintenance-viewport\.ps1'\)/);
+ assert.match(bridge,/@\('windows-maintenance-center\.ps1','windows-setup-ui\.ps1','windows-maintenance-viewport\.ps1','windows-fresh-permanent-runtime\.ps1','windows-runtime-paths\.ps1','windows-setup-destination\.ps1'\)/);
  assert.equal((bridge.match(/foreach \(\$name in \$presentationProof\.Keys\)/g)||[]).length,2);
  assert.equal((bridge.match(/-cne \$presentationProof\[\$name\]/g)||[]).length,2);
 });
