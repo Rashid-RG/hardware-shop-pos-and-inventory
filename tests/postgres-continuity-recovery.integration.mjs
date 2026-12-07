@@ -8,7 +8,7 @@ import {establishWriterContinuity} from '../scripts/writer-continuity-guard.mjs'
 import {observeContinuityProtectedCandidate} from '../scripts/continuity-protected-candidate.mjs';
 import {HANDOFF_CLASS,HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID} from '../scripts/database-handoff-gate.mjs';
 import {reconstructProtectedState} from '../backend/normalizedState.ts';
-const url='postgresql://postgres:ci-continuity-only@127.0.0.1:5432/hardware_pos_ars';
+const url='postgresql://postgres:ci-continuity-only@127.0.0.1:55433/hardware_pos_ars';
 if(process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||process.env.DATABASE_URL!==url||process.platform!=='linux')throw Error('Disposable hosted continuity CI required.');
 const fresh=(connectionString=url)=>{
  const c=new pg.Client({connectionString,connectionTimeoutMillis:5000,query_timeout:10000});
