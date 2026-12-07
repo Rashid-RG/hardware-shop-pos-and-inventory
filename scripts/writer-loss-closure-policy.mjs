@@ -7,3 +7,6 @@ export const interruptedReadinessLaunchEnabled=false;
 
 // Requires actual native acceptance and full integrity review before a release can enable it.
 export const interruptedOperationalReleaseEnabled=false;
+
+// Separate same-process idle publication requires its own native acceptance.
+export const liveIdleOperationalPublicationEnabled=false;
