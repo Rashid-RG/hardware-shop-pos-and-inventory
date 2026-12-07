@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
-import {writerLossClosureEnabled,interruptedOperationalReleaseEnabled} from './writer-loss-closure-policy.mjs';
+import {writerLossClosureEnabled,interruptedOperationalReleaseEnabled,liveIdleOperationalPublicationEnabled} from './writer-loss-closure-policy.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
@@ -74,7 +74,7 @@ async function prepare(root,binding,scope){
  return Object.freeze({schema:1,state:'idle-publication-prepared',incidentDigest:binding.incidentDigest,receiptDigest:hash(receiptRaw),startupHoldRetained:true,...flags});
 }
 export async function prepareLiveIdleOperationalPublication(root,binding,scope){
- if(!writerLossClosureEnabled||!interruptedOperationalReleaseEnabled)throw Error('Live idle operational publication awaits native acceptance.');
+ if(!writerLossClosureEnabled||!interruptedOperationalReleaseEnabled||!liveIdleOperationalPublicationEnabled)throw Error('Live idle operational publication awaits native acceptance.');
  // The policy switches are intentionally not changed by this development.
  return prepare(root,binding,scope);
 }
