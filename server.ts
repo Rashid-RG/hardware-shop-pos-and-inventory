@@ -23,6 +23,7 @@ import {verifyReadinessDatabase} from './scripts/desktop-readiness-database.mjs'
 import {establishWriterContinuity} from './scripts/writer-continuity-guard.mjs';
 import {createWriterContinuityLifecycle} from './scripts/writer-continuity-lifecycle.mjs';
 import {observeContinuityProtectedCandidate} from './scripts/continuity-protected-candidate.mjs';
+import {validateLiveIdleIncident,assertLiveIdleIncidentUnchanged} from './scripts/live-idle-incident-evidence.mjs';
 import {createMutationAdmissionTracker} from './scripts/mutation-admission-evidence.mjs';
 import {observeRecoveryWriter} from './scripts/recovery-writer-identity.mjs';
 import { drainIncidentSession, INCIDENT_DRAIN_EXIT } from './scripts/writer-loss-drain.mjs';
@@ -429,29 +430,43 @@ async function inspectIdleContinuityCandidate(incident:ContinuityIncident){
     await new Promise<void>(resolve=>setTimeout(resolve,250));
   }
   if(!assertContinuityIncidentLocal(incident))return;
-  const binding=observeProtectedDesktopSessionBinding(installedStartupLocations(),process.cwd(),buildPackage.version);
+  const loc=installedStartupLocations();
+  const binding=observeProtectedDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
+  const pipe=(process.env.ARS_DESKTOP_SHUTDOWN_PIPE||'').split('\\').pop()||'';
+  const snapshot=()=>{
+    const marker=readDesktopEvidence(path.join(loc.runtime,'.ars-writer-loss.json'),8192);
+    const activity=readDesktopEvidence(path.join(loc.runtime,'writer-loss-observation-'+incident.digest+'.json'),98304);
+    const instance=readDesktopEvidence(path.join(loc.control,'instance.json'),8192);
+    const checkpoint=readDesktopEvidence(path.join(loc.control,checkpointName(pipe)));
+    if(marker.digest!==incident.digest)throw Error('Live incident identity changed.');
+    return validateLiveIdleIncident({incident:parseDesktopEvidence(marker),observation:parseDesktopEvidence(activity),instance:parseDesktopEvidence(instance),invalidatedCheckpoint:parseDesktopEvidence(checkpoint),binding,pid:process.pid,pipe,incidentDigest:marker.digest,observationDigest:activity.digest,instanceDigest:instance.digest,checkpointDigest:checkpoint.digest});
+  };
+  const evidence=snapshot();
+  const verifyLocal=()=>pool.totalCount===0&&pool.waitingCount===0&&assertContinuityIncidentLocal(incident)&&assertLiveIdleIncidentUnchanged(evidence,snapshot());
+  let retained:{file:string;digest:string}|undefined;
   const result=await writerContinuity.observeCandidate(scope=>observeContinuityProtectedCandidate({
     ...scope,
     client:new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true}),
     expected:binding.database,incidentDigest:incident.digest,
-    assertLocal:()=>pool.totalCount===0&&pool.waitingCount===0&&assertContinuityIncidentLocal(incident),
+    assertLocal:verifyLocal,
     reconstruct:reconstructProtectedState,
     observeHandoff:async (observation,verify)=>{
       await verify();
       if(observation.incidentDigest!==incident.digest||observation.writerRetained!==true||observation.transactionFenceReleased!==true||observation.businessTrafficAllowed!==false||!assertContinuityIncidentLocal(incident))throw Error('Continuity handoff observation unavailable.');
       // An immutable diagnostic record, not authorization or a restart token.
       const file=path.join(runtimePaths.root,'continuity-handoff-'+incident.digest+'-'+randomUUID()+'.json');
-      const raw=Buffer.from(JSON.stringify({...observation,recordedAt:new Date().toISOString()})+'\n');
+      const raw=Buffer.from(JSON.stringify({...observation,liveIdleEvidence:evidence,recordedAt:new Date().toISOString()})+'\n');
       const fd=fs.openSync(file,'wx',0o600);
       try{fs.writeFileSync(fd,raw);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
       const saved=readDesktopEvidence(file);
       if(!saved.raw.equals(raw))throw Error('Continuity handoff record not retained.');
       await verify();
-      if(readDesktopEvidence(file).digest!==saved.digest||!assertContinuityIncidentLocal(incident))throw Error('Continuity handoff record changed.');
+      if(readDesktopEvidence(file).digest!==saved.digest||!verifyLocal())throw Error('Continuity handoff record changed.');
+      retained={file,digest:saved.digest};
       return true;
     }
   }));
-  if(result?.state==='continuity-candidate-observed'&&result.incidentDigest===incident.digest&&result.handoffObserved===true&&result.writerRetainedDuringHandoff===true&&result.operationalReady===false&&result.businessTrafficAllowed===false&&assertContinuityIncidentLocal(incident))incident.candidateObserved=true;
+  if(result?.state==='continuity-candidate-observed'&&result.incidentDigest===incident.digest&&result.handoffObserved===true&&result.writerRetainedDuringHandoff===true&&result.operationalReady===false&&result.businessTrafficAllowed===false&&verifyLocal()&&retained&&readDesktopEvidence(retained.file).digest===retained.digest)incident.candidateObserved=true;
 }
 // A clock gap on the registered desktop is not evidence of writer loss. Pause
 // new work and re-prove the same session; never reacquire a lost writer here.
