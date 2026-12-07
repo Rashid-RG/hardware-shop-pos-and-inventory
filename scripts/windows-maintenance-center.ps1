@@ -264,7 +264,7 @@ $maintenanceStage='checking installation'
      if ($LASTEXITCODE -ne 0 -or $raw.Count -ne 1) {throw 'Protected completion review blocked.'}
      $review=$raw[0]|ConvertFrom-Json
      if ($review.schema -ne 1 -or $review.kind -cne 'windows-repair-completion-review' -or $review.completionMatched -ne $true -or $review.maintenanceRetained -ne $true -or $review.activationAllowed -ne $false -or $review.startupAllowed -ne $false -or $review.businessTrafficAllowed -ne $false) {throw 'Invalid repair completion review.'}
-     if ([Windows.Forms.MessageBox]::Show('The completed repair matches the selected application. Prepare the verified restart archive?',$title,'YesNo','Question','Button2') -eq 'Yes') {
+     if ([Windows.Forms.MessageBox]::Show('The completed repair matches the selected application. Prepare the verified restart archive, then reopen billing if the protected restart checks pass? If reopening is disabled, the verified archive will be retained.',$title,'YesNo','Question','Button2') -eq 'Yes') {
       $raw=@(& $node $entry $marker.repairFolder 'prepare-restart')
       if ($LASTEXITCODE -ne 0 -or $raw.Count -ne 1) {throw 'Protected restart preparation blocked.'}
       $prepared=$raw[0]|ConvertFrom-Json
@@ -275,7 +275,9 @@ $maintenanceStage='checking installation'
       if ($policy.schema -ne 1 -or $policy.kind -cne 'windows-repair-execution-policy' -or $policy.enabled -isnot [bool]) {throw 'Invalid repair policy.'}
       if (-not $policy.enabled) {
        [void][Windows.Forms.MessageBox]::Show('Restart archive verified and retained. Billing remains stopped until operational restart is enabled.',$title,'OK','Information')
-      } elseif ([Windows.Forms.MessageBox]::Show('Reopen the verified application for billing? All recovery records will be retained.',$title,'YesNo','Question','Button2') -eq 'Yes') {
+      } else {
+       # The initial approval covers preparation and verified reopening.
+       # Policy, archive, selected digest and protected closure remain mandatory.
        $raw=@(& $node $entry $marker.repairFolder 'finalize-restart' $prepared.preparationDigest)
        if ($LASTEXITCODE -ne 0 -or $raw.Count -ne 1) {throw 'Protected restart closure blocked.'}
        $closed=$raw[0]|ConvertFrom-Json
