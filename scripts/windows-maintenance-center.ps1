@@ -85,7 +85,7 @@ function Get-ArsMaintenanceSummary {
    if (@(Get-ChildItem -LiteralPath $runtime -Force -ErrorAction Stop | Where-Object {$_.Name -in $incidentNames}).Count) {$incidentState='review-required';$held=$true}
   } elseif (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $control) 'runtime-registration.json')) {$incidentState='unknown';$held=$true}
  } catch {$incidentState='unknown';$held=$true}
- foreach ($name in @('maintenance.json','runtime-activation-interrupted.json','runtime-switch-intent.json','handoff-pending.json','repair-interrupted.json')) {
+ foreach ($name in @('maintenance.json','maintenance-shutdown.json','installed-update-pending.json','runtime-activation-interrupted.json','runtime-switch-intent.json','handoff-pending.json','repair-interrupted.json')) {
   if (Test-Path -LiteralPath (Join-Path $control $name)) { $held=$true }
  }
  $build=(Test-Path -LiteralPath (Join-Path $root 'dist/server.cjs') -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $root 'dist/index.html') -PathType Leaf)
