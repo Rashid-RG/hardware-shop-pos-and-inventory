@@ -1,5 +1,5 @@
 name: Windows recovery focused acceptance
-# Verify same-session ownership transfer and a new fenced stock transaction.
+# Verify retained writer, durable publication and real checkpoint rearming together.
 
 on:
   workflow_dispatch:
@@ -98,5 +98,5 @@ jobs:
           ./scripts/test-windows-desktop-registration.ps1
           ./scripts/test-windows-maintenance-shortcut.ps1
           ./scripts/test-windows-direct-maintenance-shortcut.ps1
-          node --test tests/windows-maintenance-launcher-reliability.test.mjs tests/windows-maintenance-bridge.test.mjs tests/windows-maintenance-usability.test.mjs tests/desktop-startup-incident.test.mjs tests/windows-desktop-resume.test.mjs tests/windows-writer-loss-observation.test.mjs tests/desktop-readiness-database.test.mjs tests/windows-idle-incident-review.test.mjs
+          node --test tests/windows-maintenance-launcher-reliability.test.mjs tests/windows-maintenance-bridge.test.mjs tests/windows-maintenance-usability.test.mjs tests/desktop-startup-incident.test.mjs tests/windows-desktop-resume.test.mjs tests/windows-writer-loss-observation.test.mjs tests/desktop-readiness-database.test.mjs tests/windows-idle-incident-review.test.mjs tests/idle-operational-publication.test.mjs
           if ($LASTEXITCODE -ne 0) {throw 'Desktop recovery regression failed.'}
