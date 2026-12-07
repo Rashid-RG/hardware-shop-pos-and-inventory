@@ -28,13 +28,13 @@ test('real writer termination, surviving guardian and production state reconstru
   assert.equal((await setup.query("SELECT count(*)::int AS n FROM pg_tables WHERE schemaname='public'")).rows[0].n,0,'Expected a new disposable service database.');
   identity=(await setup.query('SELECT current_database() AS database,system_identifier::text AS "systemIdentifier",(SELECT oid::text FROM pg_database WHERE datname=current_database()) AS "databaseOid" FROM pg_control_system()')).rows[0];
   await close(setup);
-  child=spawn(process.execPath,['--import','tsx','server.ts'],{env:{...process.env,NODE_ENV:'production',PORT:'0',ARS_LISTEN_HOST:'127.0.0.1',JWT_SECRET:'ci-continuity-6ec527f510634d87aa325c785fa50c66'},stdio:['ignore','pipe','pipe']});
+  child=spawn(process.execPath,['--import','tsx','server.ts'],{env:{...process.env,NODE_ENV:'production',PORT:'31087',ARS_LISTEN_HOST:'127.0.0.1',JWT_SECRET:'ci-continuity-6ec527f510634d87aa325c785fa50c66'},stdio:['ignore','pipe','pipe']});
   child.stdout.on('data',b=>output+=b);child.stderr.on('data',b=>output+=b);
   let ready=false;
   for(let i=0;i<180;i++){
    if(child.exitCode!==null)break;
    const bound=output.match(/Server fully functional on http:\/\/127\.0\.0\.1:(\d+)/);
-   if(bound){try{const r=await fetch('http://127.0.0.1:'+bound[1]+'/api/ready',{signal:AbortSignal.timeout(1000)});if(r.ok&&(await r.json()).businessTrafficAllowed===true){ready=true;break;}}catch{}}
+   if(bound?.[1]==='31087'){try{const r=await fetch('http://127.0.0.1:31087/api/ready',{signal:AbortSignal.timeout(1000)});const body=await r.json();if(r.ok&&body.processId===child.pid&&body.businessTrafficAllowed===true){ready=true;break;}}catch{}}
    await sleep(300);
   }
   assert.ok(ready,'Disposable application initialization failed: '+output.slice(-2000));
