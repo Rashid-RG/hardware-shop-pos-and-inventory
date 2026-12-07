@@ -111,8 +111,10 @@ test('actual checkpoint publication and rearm keep the durable hold, including o
    const holdFile=path.join(root,'.ars-writer-recovery-pending.json'),hold=readDesktopEvidence(holdFile);
    let checks=0;
    const assertProtected=()=>readDesktopEvidence(holdFile).digest===hold.digest&&(mode!=='protection-lost'||++checks===1);
+   let rearmed;
    if(mode==='success'){
     const result=c.rearmAfterProtectedIdlePublication({evidence,publication,assertProtected});
+    rearmed=result;
     assert.equal(result.sequence,evidence.sequence+2);
     assert.equal(result.businessTrafficAllowed,false);
     assert.throws(()=>c.rearmAfterProtectedIdlePublication({evidence,publication,assertProtected}),/cannot be rearmed/);
@@ -122,6 +124,17 @@ test('actual checkpoint publication and rearm keep the durable hold, including o
    }
    assert.equal(parseDesktopEvidence(readDesktopEvidence(file)).phase,'busy');
    assert.equal(readDesktopEvidence(holdFile).digest,hold.digest);
+   if(rearmed){
+    const publicationBinding={incidentDigest:marker.digest,activityDigest:activity.digest,handoffName,handoffDigest:handoff.digest};
+    const scope={signal:new AbortController().signal,assertProtected,assertRearmedCheckpoint:r=>readDesktopEvidence(file).digest===r.checkpointDigest};
+    const finalized=rehearseIdleOperationalFinalization(root,publicationBinding,rearmed,scope);
+    assert.equal(finalized.businessTrafficAllowed,false);
+    assert.equal(fs.existsSync(holdFile),false);
+    assert.equal(c.finishProtectedIdlePublication(rearmed,()=>!fs.existsSync(holdFile)),true);
+    assert.equal(parseDesktopEvidence(readDesktopEvidence(file)).phase,'idle');
+    assert.equal(c.observeBeforeWriterLoss().activity,'idle-observed');
+    assert.throws(()=>c.finishProtectedIdlePublication(rearmed,()=>true),/cannot settle/);
+   }
   }finally{fs.rmSync(root,{recursive:true,force:true});}
  }
 });
