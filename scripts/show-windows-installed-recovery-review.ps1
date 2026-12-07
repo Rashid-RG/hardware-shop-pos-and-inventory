@@ -35,11 +35,7 @@ try {
   'no-pending-update' {'No pending installed update was found. This is not a billing readiness check.'}
   default {throw 'Unknown recovery state.'}
  }
- if ($report.state -cin @('preparation-retry-review','protected-rollback-review','restart-closure-review') -and $report.id -cmatch '^[a-f0-9]{32}
-} catch {
- [void][Windows.Forms.MessageBox]::Show('Installed update recovery review unavailable. Retain maintenance evidence and contact RS Nextward support.',$title,'OK','Warning')
-}
-) {
+ if ($report.state -cin @('preparation-retry-review','protected-rollback-review','restart-closure-review') -and $report.id -is [string] -and $report.id -cmatch '^[a-f0-9]{32}$') {
   # Present the diagnosis inside the existing approval, not a separate OK dialog.
   & (Join-Path $PSScriptRoot 'show-windows-installed-recovery.ps1') -RecoveryId $report.id -ReviewState $report.state
  } else {
