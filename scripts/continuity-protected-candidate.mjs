@@ -7,8 +7,9 @@ const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const ownerOk=o=>Number.isSafeInteger(o?.pid)&&o.pid>0&&typeof o.started==='string'&&o.started.length>0&&o.started.length<=128;
 const tableSql="SELECT schemaname,tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename";
 const ident=s=>'"'+s.replaceAll('"','""')+'"';
-export async function observeContinuityProtectedCandidate({client,guardian,previous,expected,incidentDigest,assertContinuous,assertLocal,reconstruct}){
+export async function observeContinuityProtectedCandidate({client,guardian,previous,expected,incidentDigest,assertContinuous,assertLocal,reconstruct,observeHandoff}){
  if(!ownerOk(guardian)||!ownerOk(previous)||guardian.pid===previous.pid||expected?.database!=='hardware_pos_ars'||!/^\d{1,20}$/.test(expected.systemIdentifier??'')||!/^\d{1,10}$/.test(expected.databaseOid??'')||!hex(incidentDigest)||typeof client?.connect!=='function'||typeof client?.end!=='function'||typeof client?.release==='function'||typeof assertContinuous!=='function'||typeof assertLocal!=='function'||typeof reconstruct!=='function')throw Error('Bound continuity candidate required.');
+ if(observeHandoff!==undefined&&typeof observeHandoff!=='function')throw Error('Invalid handoff observer.');
  const witness=Object.freeze({pid:guardian.pid,started:guardian.started});
  const original=Object.freeze({pid:previous.pid,started:previous.started});
  const database=Object.freeze({database:expected.database,systemIdentifier:expected.systemIdentifier,databaseOid:expected.databaseOid});
@@ -31,11 +32,11 @@ export async function observeContinuityProtectedCandidate({client,guardian,previ
   const q=await client.query("SELECT (SELECT rolsuper OR pg_has_role(current_user,'pg_read_all_stats','USAGE') FROM pg_roles WHERE rolname=current_user) AS visible, NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND backend_type='client backend' AND pid<>pg_backend_pid() AND NOT (pid=$1::integer AND backend_start=$2::timestamptz AND state='idle')) AND NOT EXISTS (SELECT 1 FROM pg_prepared_xacts WHERE database=current_database()) AS quiet, EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE l.locktype='advisory' AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND l.classid=$3::oid AND l.objid=$4::oid AND l.objsubid=2 AND l.mode='ShareLock' AND l.granted AND l.pid=$1::integer AND a.backend_start=$2::timestamptz) AS witness",[witness.pid,witness.started,HANDOFF_CLASS,HANDOFF_ID]);
   if(q.rows?.length!==1||q.rows[0]?.visible!==true||q.rows[0]?.quiet!==true||q.rows[0]?.witness!==true)throw Error('Other database sessions or uncertain transactions detected.');
  };
- const own=async()=>{
-  const q=await client.query("SELECT count(DISTINCT objid)::int AS locks FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid IN (1,3) AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()",[HANDOFF_CLASS]);
-  if(q.rows?.length!==1||q.rows[0]?.locks!==2)throw Error('Candidate writer or transaction fence lost.');
+ const own=async(ids)=>{
+  const q=await client.query("SELECT ARRAY(SELECT objid::int FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid IN (1,2,3) AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid() ORDER BY objid) AS locks",[HANDOFF_CLASS]);
+  if(q.rows?.length!==1||!isDeepStrictEqual(q.rows[0]?.locks,ids))throw Error('Candidate writer or transaction fence lost.');
  };
- const check=async()=>{await protectedLocal();await identity();await own();await quiet();await protectedLocal();};
+ const check=async(ids=[WRITER_ID,TRANSACTION_FENCE_ID])=>{await protectedLocal();await identity();await own(ids);await quiet();await protectedLocal();};
  try{
   await protectedLocal();await client.connect();owner=await identity();await quiet();
   for(const id of [WRITER_ID,TRANSACTION_FENCE_ID]){
@@ -60,7 +61,20 @@ export async function observeContinuityProtectedCandidate({client,guardian,previ
   await verify();
   await client.query('ROLLBACK');begun=false;
   await check();
-  return {schema:1,state:'continuity-candidate-observed',incidentDigest,backendPid:owner.pid,queryCount:p.queryCount,tableCount:tables.length,observationDigest:p.observationDigest,...blocked};
+  const receipt={schema:1,state:'continuity-candidate-observed',incidentDigest,backendPid:owner.pid,queryCount:p.queryCount,tableCount:tables.length,observationDigest:p.observationDigest,...blocked};
+  if(observeHandoff){
+   // Rollback completed above. The independent gate remains held; release
+   // only the candidate's exclusive transaction fence, never its writer.
+   const released=await client.query('SELECT pg_advisory_unlock($1::integer,$2::integer) AS released',[HANDOFF_CLASS,TRANSACTION_FENCE_ID]);
+   if(released.rows?.length!==1||released.rows[0]?.released!==true)throw Error('Candidate fence release not verified.');
+   const verifyHandoff=()=>check([WRITER_ID]);
+   await verifyHandoff();
+   const observation=Object.freeze({...receipt,kind:'continuity-writer-handoff-observation',backendStarted:owner.started,guardianPid:witness.pid,guardianStarted:witness.started,writerRetained:true,transactionFenceReleased:true});
+   if(await observeHandoff(observation,verifyHandoff)!==true)throw Error('Candidate handoff observation not retained.');
+   await verifyHandoff();
+   return {...receipt,handoffObserved:true,writerRetainedDuringHandoff:true};
+  }
+  return receipt;
  }finally{
   try{if(begun)await client.query('ROLLBACK');}
   finally{try{await client.end();}finally{client.off('error',lose);client.off('end',lose);}}
