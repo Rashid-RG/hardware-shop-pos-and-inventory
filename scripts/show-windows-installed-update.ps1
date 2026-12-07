@@ -1,19 +1,30 @@
 # Native graphical installer; independent of the browser POS.
+param([string]$RegisteredOriginalProject='')
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $root=Split-Path -Parent $PSScriptRoot
 $state=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor'
-$entry=Join-Path $PSScriptRoot 'installed-coordinator-entry.mjs'
+$operationScripts=$PSScriptRoot
 $title='RS Nextward | ARS Distributors Update'
 $installationStarted=$false
 $script:arsUpdateFailure=$null
 try {
  . (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
+ if ($RegisteredOriginalProject) {
+  . (Join-Path $PSScriptRoot 'windows-fresh-permanent-runtime.ps1')
+  if ([IO.Path]::GetFullPath($RegisteredOriginalProject) -ine $RegisteredOriginalProject) {throw 'Invalid registered update origin.'}
+  Assert-ArsPlainPath $RegisteredOriginalProject
+  $null=Get-ArsRegisteredPermanentRuntime $RegisteredOriginalProject $state
+  $root=$RegisteredOriginalProject
+  $operationScripts=Join-Path $root 'scripts'
+  Assert-ArsPlainPath $operationScripts
+ }
+ $entry=Join-Path $operationScripts 'installed-coordinator-entry.mjs'
  Assert-ArsPlainPath $entry
  $node=(Resolve-ArsPlainNodeExecutable)
  Assert-ArsPlainPath $node
- $statusEntry=Join-Path $PSScriptRoot 'windows-update-status.mjs'
+ $statusEntry=Join-Path $operationScripts 'windows-update-status.mjs'
  Assert-ArsPlainPath $statusEntry
  $raw=@(& $node $statusEntry)
  if ($LASTEXITCODE -ne 0) {throw 'Installed update status unavailable.'}
@@ -60,7 +71,7 @@ try {
   $info=New-Object Diagnostics.ProcessStartInfo
   $info.FileName=$node;$info.Arguments=$Arguments
   $info.WorkingDirectory=$root;$info.UseShellExecute=$false;$info.CreateNoWindow=$true;$info.RedirectStandardOutput=$true
-  $info.EnvironmentVariables.Remove('NODE_OPTIONS');$info.EnvironmentVariables.Remove('NODE_PATH')
+  foreach ($key in @('NODE_OPTIONS','NODE_PATH','NODE_CHANNEL_FD','NODE_UNIQUE_ID','ARS_RUNTIME_ROOT')) {$info.EnvironmentVariables.Remove($key)}
   $worker=$null;$final=$null;$failure=$null
   try {
    $worker=[Diagnostics.Process]::Start($info)
@@ -87,7 +98,7 @@ try {
    return [pscustomobject]@{exitCode=$worker.ExitCode;result=$final;failure=$failure}
   } finally {$progress.Close();$progress.Dispose();if ($worker) {$worker.Dispose()}}
  }
- $prepEntry=Join-Path $PSScriptRoot 'windows-prepare-offered-update.mjs'
+ $prepEntry=Join-Path $operationScripts 'windows-prepare-offered-update.mjs'
  Assert-ArsPlainPath $prepEntry
  $prepared=Invoke-ArsUpdateWorker ('"'+$prepEntry+'" '+$version) 'Preparing the verified update. Billing is not being stopped.'
  if ($prepared.exitCode -ne 0 -or $prepared.result.schema -ne 1 -or $prepared.result.mode -cne 'prepare' -or $prepared.result.version -cne $version -or $prepared.result.prepared -ne $true -or $prepared.result.activationAllowed -ne $false -or $prepared.result.operationalReady -ne $false) {
