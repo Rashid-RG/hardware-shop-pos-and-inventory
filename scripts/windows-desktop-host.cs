@@ -272,6 +272,10 @@ internal sealed class ArsWindow : Form {
             var info=new ProcessStartInfo(powershell,"-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File \""+script+"\"") {
                 WorkingDirectory=project,UseShellExecute=false,CreateNoWindow=true
             };
+            // Do not allow inherited Node loader or IPC settings to affect
+            // the independent PowerShell maintenance verification process.
+            foreach(var key in new[]{"NODE_OPTIONS","NODE_PATH","NODE_CHANNEL_FD","NODE_UNIQUE_ID"})
+                info.EnvironmentVariables.Remove(key);
             maintenanceWindow=Process.Start(info);
             if(maintenanceWindow==null)throw new IOException("Maintenance Center could not open.");
         } catch {
