@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$RecoveryId)
+param([Parameter(Mandatory=$true)][string]$RecoveryId,[ValidateSet('','preparation-retry-review','protected-rollback-review','restart-closure-review')][string]$ReviewState='')
 # Native graphical installer; independent of the browser POS.
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms
@@ -20,7 +20,14 @@ try {
   return
  }
  if ($RecoveryId -cnotmatch '^[a-f0-9]{32}$') {throw 'Invalid recovery ID.'}
- if ([Windows.Forms.MessageBox]::Show('Recover the retained update? The coordinator will reverify process exit, the database, backups and exact releases. No business database restore is authorized. Do not shut down the computer.',$title,'YesNo','Question') -ne 'Yes') {return}
+ $diagnosis=switch -CaseSensitive ($ReviewState) {
+  'preparation-retry-review' {'Update preparation needs to resume with a verified backup.'}
+  'protected-rollback-review' {'An interrupted release switch needs protected rollback review.'}
+  'restart-closure-review' {'A retained restart receipt needs verification.'}
+  default {'A retained update needs recovery.'}
+ }
+ $question=$diagnosis+[Environment]::NewLine+[Environment]::NewLine+'Recover the retained update? The coordinator will reverify process exit, the database, backups and exact releases. No business database restore is authorized. Do not shut down the computer.'
+ if ([Windows.Forms.MessageBox]::Show($question,$title,'YesNo','Question','Button2') -ne 'Yes') {return}
  $progress=New-Object Windows.Forms.Form;$progress.Text=$title;$progress.Size=New-Object Drawing.Size(560,210);$progress.StartPosition='CenterScreen';$progress.ControlBox=$false
  $stage=New-Object Windows.Forms.Label;$stage.SetBounds(20,20,510,55);$stage.Text='Checking prerequisites. Do not shut down the computer.'
  $bar=New-Object Windows.Forms.ProgressBar;$bar.SetBounds(20,95,510,20);$bar.Style='Marquee'
