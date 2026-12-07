@@ -36,3 +36,23 @@ test('backward clock adjustment does not cause a retry storm',async()=>{
  await retry.tick();time=100;await retry.tick();time=1099;await retry.tick();assert.equal(calls,1);
  time=1100;await retry.tick();assert.equal(calls,2);
 });
+
+test('startup failure reports the original error and remains retryable',async()=>{
+ const failure=new Error('Temporary guardian connection failure');
+ let time=1000,calls=0;
+ const reported=[];
+ const retry=createContinuityStartupRetry({now:()=>time,intervalMs:1000,eligible:()=>true,onError:error=>reported.push(error),establish:async()=>{if(++calls===1)throw failure;return true;}});
+ assert.equal(await retry.tick(),false);
+ assert.deepEqual(reported,[failure]);
+ time+=1000;
+ assert.equal(await retry.tick(),true);
+ assert.equal(calls,2);
+});
+test('default error callback permits safe retry without an operator prompt',async()=>{
+ let time=1000,calls=0;
+ const retry=createContinuityStartupRetry({now:()=>time,intervalMs:1000,eligible:()=>true,establish:async()=>{if(++calls===1)throw Error('Temporary failure');return true;}});
+ assert.equal(await retry.tick(),false);
+ time+=1000;
+ assert.equal(await retry.tick(),true);
+ assert.equal(calls,2);
+});
