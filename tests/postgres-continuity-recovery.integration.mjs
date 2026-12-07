@@ -63,13 +63,26 @@ test('real writer termination, surviving guardian and production state reconstru
   await rival.query('SELECT pg_advisory_xact_lock_shared($1::integer,$2::integer)',[HANDOFF_CLASS,TRANSACTION_FENCE_ID]);
   await assert.rejects(observeContinuityProtectedCandidate({...options,client:fresh()}),/Other database sessions|Outstanding writer/);
   await rival.query('ROLLBACK');await rival.end();
-  let restored;
+  let restored,handoff;
   const receipt=await observeContinuityProtectedCandidate({...options,client:fresh(),reconstruct:async(c,verify)=>{
    const result=await reconstructProtectedState(c,verify);
    restored=result.state.products.find(p=>p.id===product);
    return result;
+  },observeHandoff:async(proof,verify)=>{
+   // Query from the separate postgres database, not a new client in the
+   // protected fixture database. Inspect actual session locks.
+   await verify();
+   const locks=await admin.query("SELECT pid,objid::int AS id,mode FROM pg_locks WHERE locktype='advisory' AND database=$1::oid AND classid=$2::oid AND objsubid=2 AND granted AND pid IN ($3::integer,$4::integer) ORDER BY pid,objid",[identity.databaseOid,HANDOFF_CLASS,proof.backendPid,proof.guardianPid]);
+   assert.deepEqual(locks.rows.filter(r=>r.pid===proof.backendPid).map(r=>[r.id,r.mode]),[[WRITER_ID,'ExclusiveLock']]);
+   assert.deepEqual(locks.rows.filter(r=>r.pid===proof.guardianPid).map(r=>[r.id,r.mode]),[[HANDOFF_ID,'ShareLock']]);
+   assert.equal(proof.businessTrafficAllowed,false);
+   handoff=proof;
+   await verify();return true;
   }});
   assert.equal(restored?.quantity,8);
+  assert.equal(handoff?.writerRetained,true);
+  assert.equal(receipt.handoffObserved,true);
+  assert.equal(receipt.writerRetainedDuringHandoff,true);
   assert.equal(receipt.queryCount,18);
   assert.equal(receipt.businessTrafficAllowed,false);
   assert.equal(receipt.operationalReady,false);
