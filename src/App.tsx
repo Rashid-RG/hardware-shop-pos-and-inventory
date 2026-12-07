@@ -58,7 +58,7 @@ export default function App() {
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
-  const [loginDatabaseStatus, setLoginDatabaseStatus] = useState<'checking'|'recovery-required'|'ready'|'unavailable'|null>(null);
+  const [loginDatabaseStatus, setLoginDatabaseStatus] = useState<'checking'|'recovery-required'|'ready'|'unavailable'|'protected'|null>(null);
   const [checkingLoginDatabase, setCheckingLoginDatabase] = useState(false);
   const [desktopUpdate, setDesktopUpdate] = useState<string | null>(null);
   const [desktopConnection,setDesktopConnection]=useState('unknown');
@@ -394,36 +394,34 @@ export default function App() {
     try {
       const response=await fetch('/api/ready',{cache:'no-store',signal:AbortSignal.timeout(8000)});
       const data=await response.json();
-      setLoginDatabaseStatus(response.ok&&data.status==='ready'&&data.businessTrafficAllowed===true?'ready':data.database==='recovery-required'?'recovery-required':data.database==='connection-checking'?'checking':'unavailable');
-    } catch {setLoginDatabaseStatus('unavailable');}
+      setLoginDatabaseStatus(current=>desktopConnectionStatus(response.ok,data,current||'unknown'));
+    } catch {setLoginDatabaseStatus(current=>desktopConnectionStatus(false,null,current||'unknown'));}
     finally {setCheckingLoginDatabase(false);}
   };
 
   // Readiness polling never resubmits credentials or a transaction. A healthy
   // reply permits the user to sign in again; recovery-required stays protected.
   useEffect(() => {
-    if (loginDatabaseStatus !== 'checking' && loginDatabaseStatus !== 'unavailable') return;
+    if (sessionToken || checkingLoginDatabase || loginDatabaseStatus===null || loginDatabaseStatus==='ready') return;
     const controller = new AbortController();
     let pending = false;
     const poll = async () => {
-      if (pending || controller.signal.aborted) return;
+      if (pending || controller.signal.aborted || document.visibilityState==='hidden') return;
       pending = true;
       try {
         const response = await fetch('/api/ready', {cache:'no-store',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(8000)])});
         const data = await response.json();
         if (controller.signal.aborted) return;
         setLoginDatabaseStatus(current => {
-          if (current !== 'checking' && current !== 'unavailable') return current;
-          return response.ok && data.status === 'ready' && data.businessTrafficAllowed === true ? 'ready' :
-            data.database === 'recovery-required' ? 'recovery-required' :
-            data.database === 'connection-checking' ? 'checking' : 'unavailable';
+          if (current===null||current==='ready')return current;
+          return desktopConnectionStatus(response.ok,data,current);
         });
       } catch { /* no credentials, replay, or protection changes */ }
       finally { pending = false; }
     };
     const timer = window.setInterval(() => void poll(), 3000);
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [loginDatabaseStatus]);
+  }, [loginDatabaseStatus,sessionToken,checkingLoginDatabase]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1100,14 +1098,14 @@ export default function App() {
           </div>
 
           {loginDatabaseStatus ? <section role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-slate-800 space-y-2">
-            <p className="font-bold">{loginDatabaseStatus==='ready'?'Connection verified':loginDatabaseStatus==='checking'?'Checking database connection':loginDatabaseStatus==='recovery-required'?'Business data protection is active':'Service temporarily unavailable'}</p>
+            <p className="font-bold">{loginDatabaseStatus==='ready'?'Connection verified':loginDatabaseStatus==='checking'?'Checking database connection':loginDatabaseStatus==='recovery-required'?'Business data protection is active':loginDatabaseStatus==='protected'?'Maintenance in progress':'Service temporarily unavailable'}</p>
             <p>{loginDatabaseStatus==='ready'?'You can try signing in again.':loginDatabaseStatus==='checking'?'The system is checking its connection. Do not repeat any unconfirmed sale or payment.':loginDatabaseStatus==='recovery-required'?'Do not reinstall or reset the database. Open Help & maintenance → Maintenance Center → Database Recovery Center, or contact RS Nextward support. Do not repeat an unconfirmed transaction.':'Check the service again. If unavailable, contact RS Nextward support.'}</p>
             <button type="button" disabled={checkingLoginDatabase||isLoggingIn} onClick={checkLoginDatabase} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold disabled:opacity-50">{checkingLoginDatabase?'Checking…':'Check connection'}</button>
           </section> : loginError && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{loginError}</p>}
 
           <button
             type="submit"
-            disabled={isLoggingIn||checkingLoginDatabase||loginDatabaseStatus==='recovery-required'||loginDatabaseStatus==='checking'}
+            disabled={isLoggingIn||checkingLoginDatabase||loginDatabaseStatus==='recovery-required'||loginDatabaseStatus==='checking'||loginDatabaseStatus==='protected'}
             className="w-full flex items-center justify-center gap-2 rounded-xl py-3.5 bg-[#182a45] text-white text-sm font-bold hover:bg-[#243c60] transition shadow-lg shadow-slate-950/10 disabled:opacity-60"
           >
             {isLoggingIn ? 'Signing in...' : <>Secure Sign In <ArrowUpRight className="h-4 w-4" /></>}
