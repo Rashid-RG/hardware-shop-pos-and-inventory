@@ -1,4 +1,5 @@
 import { arsDisplayName } from './utils/arsPrintLogo';
+import {desktopConnectionStatus} from '../scripts/desktop-connection-presentation.mjs';
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import Sidebar from './components/Sidebar';
 import NotificationCenter from './components/NotificationCenter';
@@ -60,6 +61,32 @@ export default function App() {
   const [loginDatabaseStatus, setLoginDatabaseStatus] = useState<'checking'|'recovery-required'|'ready'|'unavailable'|null>(null);
   const [checkingLoginDatabase, setCheckingLoginDatabase] = useState(false);
   const [desktopUpdate, setDesktopUpdate] = useState<string | null>(null);
+  const [desktopConnection,setDesktopConnection]=useState('unknown');
+  // Local diagnostic only: preserve the open invoice/workspace and never
+  // retry a mutation, sign the user out, or reset database protection.
+  useEffect(()=>{
+    setDesktopConnection('unknown');
+    if(!sessionToken||!['localhost','127.0.0.1'].includes(window.location.hostname))return;
+    const controller=new AbortController();
+    let pending=false;
+    const check=async()=>{
+      if(pending||controller.signal.aborted||document.visibilityState==='hidden')return;
+      pending=true;
+      try{
+        const response=await fetch('/api/ready',{cache:'no-store',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(25000)])});
+        const body=await response.json().catch(()=>null);
+        if(!controller.signal.aborted)setDesktopConnection(previous=>desktopConnectionStatus(response.ok,body,previous));
+      }catch{
+        if(!controller.signal.aborted)setDesktopConnection(previous=>desktopConnectionStatus(false,null,previous));
+      }finally{pending=false;}
+    };
+    void check();
+    const timer=window.setInterval(()=>void check(),15000);
+    const wake=()=>void check();
+    window.addEventListener('focus',wake);
+    document.addEventListener('visibilitychange',wake);
+    return ()=>{controller.abort();window.clearInterval(timer);window.removeEventListener('focus',wake);document.removeEventListener('visibilitychange',wake);};
+  },[sessionToken]);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [setupRequired, setSetupRequired] = useState(false);
   const [setupName, setSetupName] = useState('');
@@ -1012,7 +1039,7 @@ export default function App() {
                 <p className="mt-4 max-w-md text-sm leading-6 text-slate-300">Manage international purchasing, warehouse inventory, wholesale distribution and financial reporting in one secure workspace.</p>
               </div>
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/15 pt-3 text-sm text-slate-300"><div className="flex items-center gap-3"><ShieldCheck className="h-5 w-5 shrink-0 text-amber-300" /><span>Secure staff access · PostgreSQL-backed</span></div><div className="text-right"><svg role="img" aria-label="RS Nextward" viewBox="0 0 158 28" className="ml-auto block h-7 w-[122px] text-white"><text x="157" y="17" textAnchor="end" fill="currentColor" fontFamily="Helvetica, Arial, sans-serif" fontSize="16" fontWeight="bold" fontStyle="italic">RS Nextward</text><path d="M91 24 Q121 16 158 20 Q123 18 91 25 Z" fill="currentColor" /></svg><span className="block text-[10px] text-slate-300">Smart systems for business.</span></div></div>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/15 pt-3 text-sm text-slate-300"><div className="flex items-center gap-3"><ShieldCheck className="h-5 w-5 shrink-0 text-amber-300" /><span>Secure staff access · PostgreSQL-backed</span></div><div className="text-right"><svg role="img" aria-label="RS Nextward" viewBox="0 0 158 28" className="ml-auto block h-7 w-[122px] text-white"><text x="157" y="17" textAnchor="end" fill="currentColor" fontFamily="Helvetica, Arial, sans-serif" fontSize="16" fontWeight="bold" fontStyle="italic">RS Nextward</text><path d="M91 24 Q121 16 158 20 Q123 18 91 25 Z" fill="currentColor" /></svg></div></div>
           </section>
           <div className="bg-white p-5 text-slate-900 sm:p-6 xl:p-8 flex flex-col justify-center">
             <div className="mb-4">
@@ -1372,6 +1399,10 @@ export default function App() {
               )}
             </div>
           </div>
+          {desktopConnection!=='unknown'&&desktopConnection!=='ready'&&<div role="status" className="mx-auto mt-2 max-w-[1800px] rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-slate-800">
+            <strong>{desktopConnection==='recovery-required'?'Business data protected':desktopConnection==='checking'?'Checking local connection':desktopConnection==='protected'?'Maintenance in progress':'Local service not confirmed'}</strong>
+            <span className="ml-2">{desktopConnection==='recovery-required'?'Billing is paused. Open Help & maintenance for recovery; do not reinstall.':'The application will recheck the connection automatically.'} Do not repeat an unconfirmed sale or payment. Your workspace remains open.</span>
+          </div>}
         </header>
         <div className="p-2 sm:p-3 lg:p-4">
         {isLoading ? (
