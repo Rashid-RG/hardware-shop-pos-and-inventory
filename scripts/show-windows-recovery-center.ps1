@@ -279,7 +279,17 @@ $approval.Add_Click({
   $node=(Resolve-ArsPlainNodeExecutable)
   $entry=Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs'
   $raw=@(& $node $entry $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 'INSPECT REVIEW APPROVAL' 2>$null)
-  if ($LASTEXITCODE -ne 0) {throw 'Review unavailable.'}
+  if ($LASTEXITCODE -ne 0) {
+   $diagnostic=@(& $node $entry $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 'DIAGNOSE REVIEW APPROVAL' 2>$null)
+   if ($LASTEXITCODE -ne 0) {throw 'Review unavailable.'}
+   $details=($diagnostic -join [Environment]::NewLine)|ConvertFrom-Json
+   if ($details.state -cne 'approval-preflight-blocked' -or $details.startupAllowed -ne $false -or $details.recoveryAllowed -ne $false) {throw 'Review unavailable.'}
+   $allowed=@('retained-evidence-unverified','incident-preflight-unverified','reconciliation-unavailable','reconciliation-incomplete-or-changed','review-unavailable')
+   $sections=@('business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory')
+   if (@($details.reasons | Where-Object {$_ -cnotin $allowed}).Count -or @($details.sections | Where-Object {$_ -cnotin $sections}).Count) {throw 'Review unavailable.'}
+   $status.Text='Approval remains blocked. Checks: '+($details.reasons -join ', ')+[Environment]::NewLine+'Sections requiring review: '+($details.sections -join ', ')+[Environment]::NewLine+'No recovery or startup authorized. Retain evidence; contact support.'
+   return
+  }
   $state=($raw -join [Environment]::NewLine)|ConvertFrom-Json
   if ($state.state -cne 'approval-review-ready' -or $state.startupAllowed -ne $false -or $state.recoveryAllowed -ne $false) {throw 'Review not ready.'}
   $choice=[Windows.Forms.MessageBox]::Show('Do you have two independent administrator accounts? Yes: independent administrator review. No: RS Nextward support. Cancel: return. Review alone does not authorize billing.','Recovery review method','YesNoCancel','Question')
