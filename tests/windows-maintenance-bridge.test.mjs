@@ -30,3 +30,36 @@ test('bridge uses verified original toolkit and retains original registration',(
  assert.match(s,/EnvironmentVariables\.Remove\('ARS_RUNTIME_ROOT'\)/);
  assert.doesNotMatch(s,/(Remove-Item|Move-Item|Copy-Item|Set-Content|Stop-Process|docker\s)/i);
 });
+
+test('updated maintenance presentation retains original as the privileged operations root',()=>{
+ const s=read('scripts/windows-maintenance-center.ps1');
+ assert.match(s,/param\(\[string\]\$RegisteredOriginalProject=''\)/);
+ assert.match(s,/Get-ArsRegisteredPermanentRuntime \$RegisteredOriginalProject \$state/);
+ assert.match(s,/\$root=\$RegisteredOriginalProject/);
+ assert.match(s,/\$operationScripts=Join-Path \$root 'scripts'/);
+ const body=s.slice(s.indexOf("$title='RS Nextward"));
+ const selectedImports=[...body.matchAll(/Join-Path \$PSScriptRoot '([^']+)'/g)].map(m=>m[1]);
+ assert.deepEqual(selectedImports,['windows-setup-ui.ps1','windows-maintenance-viewport.ps1']);
+ for(const name of ['show-windows-installed-update.ps1','show-windows-installed-recovery-review.ps1','show-windows-recovery-center.ps1','start-local.ps1','cancel-windows-maintenance.ps1','windows-protected-repair-execution-entry.mjs']){
+  assert.ok(body.includes("Join-Path $operationScripts '"+name+"'"),name);
+ }
+});
+test('selected maintenance presentation is chosen only after original trust and exact signed release checks',()=>{
+ const s=read('scripts/open-windows-registered-maintenance.ps1');
+ const original=s.indexOf('Review-ArsInstallationIdentity $original $state');
+ const fallback=s.indexOf('$launchEntry=$entry');
+ const resolver=s.indexOf("Join-Path $original 'scripts\\resolve-installed-operational-release.mjs'");
+ const review=s.indexOf("Get-ArsInstalledReleaseReview $selected.project $selected.version 'candidate' $state");
+ const contract=s.indexOf('# Compatibility contract v1: newer presentation, original registered operations.');
+ const reobserve=s.indexOf('$again=$output|ConvertFrom-Json');
+ const choose=s.indexOf('$launchEntry=$candidateEntry');
+ const launch=s.indexOf('[Diagnostics.Process]::Start($info)');
+ assert.ok(original>=0&&fallback>original&&resolver>fallback&&review>resolver&&contract>review&&reobserve>contract&&choose>reobserve&&launch>choose);
+ assert.match(s,/\$review\.digest -cne \$receipt\.release\.digest/);
+ assert.match(s,/\$review\.serverDigest -cne \$selected\.serverDigest/);
+ assert.match(s,/\$selected\.project -ine \$bridgeProject/);
+ assert.match(s,/\$selected\.runtime -ine \$runtime/);
+ assert.match(s,/Maintenance entry changed before launch/);
+ assert.match(s,/\$launchArguments=' -RegisteredOriginalProject "'\+\$original\+'"'/);
+ assert.equal((s.match(/\[Diagnostics\.Process\]::Start\(\$info\)/g)||[]).length,1);
+});
