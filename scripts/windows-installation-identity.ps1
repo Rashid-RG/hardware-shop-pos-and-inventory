@@ -1,5 +1,24 @@
 # Fresh setup identity evidence only. Never grants permission to remove files.
 . (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
+# Use the same SHA-256 digest and uppercase representation as Get-FileHash.
+# Avoid creating a PowerShell cmdlet invocation and result object for every
+# dependency file. Open read-only, disallow concurrent writes/deletes, and
+# retain the length and timestamp checks around each full-file read.
+function Get-ArsIdentityFileHash([string]$file) {
+ $before=New-Object IO.FileInfo($file)
+ if (-not $before.Exists -or ($before.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'Unsupported identity file.'}
+ $length=$before.Length
+ $modified=$before.LastWriteTimeUtc
+ $stream=[IO.File]::Open($file,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+ try {
+  if ($stream.Length -ne $length) {throw 'Identity file length changed.'}
+  $sha=[Security.Cryptography.SHA256]::Create()
+  try {$value=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','')} finally {$sha.Dispose()}
+  $before.Refresh()
+  if (-not $before.Exists -or $before.Length -ne $length -or $before.LastWriteTimeUtc -ne $modified -or $stream.Length -ne $length -or ($before.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'Identity file changed.'}
+  return $value
+ } finally {$stream.Dispose()}
+}
 function Get-ArsInstallationIdentity([string]$project,[string]$state) {
  $project=[IO.Path]::GetFullPath($project).TrimEnd('\')
  $state=[IO.Path]::GetFullPath($state).TrimEnd('\')
@@ -8,7 +27,7 @@ function Get-ArsInstallationIdentity([string]$project,[string]$state) {
  $manifestPath=Join-Path $project 'PILOT-FILES.json'
  Assert-ArsPlainPath $manifestPath
  if ((Get-Item -LiteralPath $manifestPath).Length -gt 16777216) {throw 'Manifest too large.'}
- $manifestHash=(Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash
+ $manifestHash=(Get-ArsIdentityFileHash $manifestPath)
  $manifest=Get-Content -LiteralPath $manifestPath -Raw|ConvertFrom-Json
  $records=@($manifest.PSObject.Properties)
  foreach ($required in @('package.json','package-lock.json','PILOT-RELEASE.json','scripts/setup-wizard.ps1','Launch-Hardware-POS.vbs')) {
@@ -19,7 +38,7 @@ function Get-ArsInstallationIdentity([string]$project,[string]$state) {
   if ($name -match '[\\:*?"<>|\x00-\x1f]' -or $name.StartsWith('/') -or $name -match '(^|/)(\.{1,2}|\.git|node_modules|dist|uploads|backups|\.env\.local)(/|$)' -or $name -match '(^|/)[^/]*[. ](/|$)' -or $name.Contains('//')) {throw 'Unsafe package path.'}
   $file=Join-Path $project $name
   Assert-ArsPlainPath $file
-  if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $record.Value.sha256) {throw 'Package file changed.'}
+  if ((Get-ArsIdentityFileHash $file) -ine $record.Value.sha256) {throw 'Package file changed.'}
  }
  foreach ($name in @('dist/server.cjs','dist/index.html')) {Assert-ArsPlainPath (Join-Path $project $name)}
  $queue=New-Object 'System.Collections.Generic.Queue[string]'
@@ -36,14 +55,14 @@ function Get-ArsInstallationIdentity([string]$project,[string]$state) {
    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint -or $relative -match '[\r\n\t]') {throw 'Unsupported application entry.'}
    if ($entries.Count -ge 200000) {throw 'Installation exceeds identity limit.'}
    if ($item.PSIsContainer) {$entries.Add('D|'+$relative);$queue.Enqueue($item.FullName)}
-   else {$entries.Add('F|'+$relative+'|'+$item.Length+'|'+(Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash)}
+   else {$entries.Add('F|'+$relative+'|'+$item.Length+'|'+(Get-ArsIdentityFileHash $item.FullName))}
   }
  }
  $lines=$entries.ToArray()
  [Array]::Sort($lines,[StringComparer]::Ordinal)
  $sha=[Security.Cryptography.SHA256]::Create()
  try {$digest=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($lines -join [char]10)))).Replace('-','').ToLowerInvariant()} finally {$sha.Dispose()}
- if ((Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash -cne $manifestHash) {throw 'Manifest changed.'}
+ if ((Get-ArsIdentityFileHash $manifestPath) -cne $manifestHash) {throw 'Manifest changed.'}
  [ordered]@{schema=1;kind='windows-installation-identity-observation';installation=$project;desktopSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value;packageManifestDigest=$manifestHash;applicationTreeDigest=$digest;entryCount=$lines.Length;runtimeExcluded=$true;installationOwnershipCertified=$false;applicationRemovalAllowed=$false;serviceRemovalAllowed=$false;databaseDeletionAllowed=$false}
 }
 function Write-ArsInstallationIdentity([string]$project,[string]$state) {
