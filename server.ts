@@ -24,7 +24,7 @@ import {establishWriterContinuity} from './scripts/writer-continuity-guard.mjs';
 import {createWriterContinuityLifecycle} from './scripts/writer-continuity-lifecycle.mjs';
 import {observeContinuityProtectedCandidate,transferLiveContinuityWriter} from './scripts/continuity-protected-candidate.mjs';
 import {observeIdlePublicationProtection,prepareLiveIdleOperationalPublication,finalizeLiveIdleOperationalPublication} from './scripts/idle-operational-publication.mjs';
-import {writerLossClosureEnabled,interruptedOperationalReleaseEnabled,liveIdleOperationalPublicationEnabled} from './scripts/writer-loss-closure-policy.mjs';
+import {liveIdleOperationalPublicationEnabled} from './scripts/writer-loss-closure-policy.mjs';
 import {validateLiveIdleIncident,assertLiveIdleIncidentUnchanged} from './scripts/live-idle-incident-evidence.mjs';
 import {idleWriterLossOrigin,isDuplicateIdleWriterLoss} from './scripts/writer-loss-notification.mjs';
 import {createMutationAdmissionTracker} from './scripts/mutation-admission-evidence.mjs';
@@ -357,7 +357,7 @@ let singleWriterLease: Client | null = null;
 let writerContinuity=createWriterContinuityLifecycle();
 type IdlePublicationBinding={incidentDigest:string;activityDigest:string;handoffDigest:string;handoffName:string};
 type ContinuityIncident={digest:string;primary:Client;observed:boolean;candidateObserved:boolean;epoch:bigint;publication?:IdlePublicationBinding};
-const liveIdleRecoveryEnabled=()=>writerLossClosureEnabled&&interruptedOperationalReleaseEnabled&&liveIdleOperationalPublicationEnabled;
+const liveIdleRecoveryEnabled=()=>liveIdleOperationalPublicationEnabled;
 let continuityIncident: ContinuityIncident|null=null;
 let startupGateHeld = false;
 let writerLeaseWatchdog: ReturnType<typeof setInterval> | null = null;
@@ -407,7 +407,7 @@ const flagWriterLeaseLoss = (client:Client, error:unknown, origin:'transport'|'h
           const incident:ContinuityIncident={digest:saved.digest,primary:client,observed:false,candidateObserved:false,epoch:writerActivityEpoch};
           continuityIncident=incident;
           // Automatically prepare a candidate only for this exact idle incident.
-          // No live state is published, no incident marker removed, no replay.
+          // Observation remains the default; only the separate idle publication policy can permit protected adoption.
           void inspectIdleContinuityCandidate(incident).catch(error=>console.warn('Protected candidate observation unavailable; recovery hold retained.',error instanceof Error?error.message:'Unknown candidate failure.'));
         }
       }
