@@ -97,6 +97,7 @@ jobs:
         shell: powershell
         run: |
           ./scripts/test-windows-installation-identity.ps1
+          ./scripts/test-windows-prepared-fingerprint.ps1
           ./scripts/test-windows-desktop-registration.ps1
           ./scripts/test-windows-maintenance-shortcut.ps1
           ./scripts/test-windows-direct-maintenance-shortcut.ps1
