@@ -435,9 +435,23 @@ async function inspectIdleContinuityCandidate(incident:ContinuityIncident){
     client:new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true}),
     expected:binding.database,incidentDigest:incident.digest,
     assertLocal:()=>pool.totalCount===0&&pool.waitingCount===0&&assertContinuityIncidentLocal(incident),
-    reconstruct:reconstructProtectedState
+    reconstruct:reconstructProtectedState,
+    observeHandoff:async (observation,verify)=>{
+      await verify();
+      if(observation.incidentDigest!==incident.digest||observation.writerRetained!==true||observation.transactionFenceReleased!==true||observation.businessTrafficAllowed!==false||!assertContinuityIncidentLocal(incident))throw Error('Continuity handoff observation unavailable.');
+      // An immutable diagnostic record, not authorization or a restart token.
+      const file=path.join(runtimePaths.root,'continuity-handoff-'+incident.digest+'-'+randomUUID()+'.json');
+      const raw=Buffer.from(JSON.stringify({...observation,recordedAt:new Date().toISOString()})+'\n');
+      const fd=fs.openSync(file,'wx',0o600);
+      try{fs.writeFileSync(fd,raw);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+      const saved=readDesktopEvidence(file);
+      if(!saved.raw.equals(raw))throw Error('Continuity handoff record not retained.');
+      await verify();
+      if(readDesktopEvidence(file).digest!==saved.digest||!assertContinuityIncidentLocal(incident))throw Error('Continuity handoff record changed.');
+      return true;
+    }
   }));
-  if(result?.state==='continuity-candidate-observed'&&result.incidentDigest===incident.digest&&result.operationalReady===false&&result.businessTrafficAllowed===false&&assertContinuityIncidentLocal(incident))incident.candidateObserved=true;
+  if(result?.state==='continuity-candidate-observed'&&result.incidentDigest===incident.digest&&result.handoffObserved===true&&result.writerRetainedDuringHandoff===true&&result.operationalReady===false&&result.businessTrafficAllowed===false&&assertContinuityIncidentLocal(incident))incident.candidateObserved=true;
 }
 // A clock gap on the registered desktop is not evidence of writer loss. Pause
 // new work and re-prove the same session; never reacquire a lost writer here.
