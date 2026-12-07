@@ -22,7 +22,9 @@ import {classifyWriterLossObservation,retainWriterLossObservation} from './scrip
 import {verifyReadinessDatabase} from './scripts/desktop-readiness-database.mjs';
 import {establishWriterContinuity} from './scripts/writer-continuity-guard.mjs';
 import {createWriterContinuityLifecycle} from './scripts/writer-continuity-lifecycle.mjs';
-import {observeContinuityProtectedCandidate} from './scripts/continuity-protected-candidate.mjs';
+import {observeContinuityProtectedCandidate,transferLiveContinuityWriter} from './scripts/continuity-protected-candidate.mjs';
+import {observeIdlePublicationProtection,prepareLiveIdleOperationalPublication,finalizeLiveIdleOperationalPublication} from './scripts/idle-operational-publication.mjs';
+import {writerLossClosureEnabled,interruptedOperationalReleaseEnabled,liveIdleOperationalPublicationEnabled} from './scripts/writer-loss-closure-policy.mjs';
 import {validateLiveIdleIncident,assertLiveIdleIncidentUnchanged} from './scripts/live-idle-incident-evidence.mjs';
 import {idleWriterLossOrigin,isDuplicateIdleWriterLoss} from './scripts/writer-loss-notification.mjs';
 import {createMutationAdmissionTracker} from './scripts/mutation-admission-evidence.mjs';
@@ -352,8 +354,10 @@ const SINGLE_WRITER_LOCK_ID = 1;
 const DATABASE_HANDOFF_GATE_ID = 2;
 const DATABASE_TRANSACTION_FENCE_ID = 3;
 let singleWriterLease: Client | null = null;
-const writerContinuity=createWriterContinuityLifecycle();
-type ContinuityIncident={digest:string;primary:Client;observed:boolean;candidateObserved:boolean;epoch:bigint};
+let writerContinuity=createWriterContinuityLifecycle();
+type IdlePublicationBinding={incidentDigest:string;activityDigest:string;handoffDigest:string;handoffName:string};
+type ContinuityIncident={digest:string;primary:Client;observed:boolean;candidateObserved:boolean;epoch:bigint;publication?:IdlePublicationBinding};
+const liveIdleRecoveryEnabled=()=>writerLossClosureEnabled&&interruptedOperationalReleaseEnabled&&liveIdleOperationalPublicationEnabled;
 let continuityIncident: ContinuityIncident|null=null;
 let startupGateHeld = false;
 let writerLeaseWatchdog: ReturnType<typeof setInterval> | null = null;
@@ -417,6 +421,11 @@ const flagWriterLeaseLoss = (client:Client, error:unknown, origin:'transport'|'h
 function assertContinuityIncidentLocal(incident:ContinuityIncident){
   if(continuityIncident!==incident||singleWriterLease!==incident.primary||writerActivityEpoch!==incident.epoch||shutdownRequested||startupGateHeld||pendingMutationRequests!==0||backgroundMutationActive||manualBackupRunning||databaseWriteHealthy||!interruptedWriteRequiresReview)return false;
   assertOrdinaryStartupAllowed();
+  if(incident.publication){
+    if(!liveIdleRecoveryEnabled()||incident.publication.incidentDigest!==incident.digest)return false;
+    const proof=observeIdlePublicationProtection(runtimePaths.root,incident.publication);
+    return proof.incidentDigest===incident.digest&&proof.businessTrafficAllowed===false;
+  }
   assertNoMaintenanceEvidence(runtimePaths.root,['.ars-writer-drain.json','.ars-writer-drain-request.json','.ars-writer-recovery-pending.json','.ars-writer-restart-pending.json','.ars-support-review.json','.ars-writer-cold-start.json']);
   const saved=readDesktopEvidence(path.join(runtimePaths.root,'.ars-writer-loss.json'),8192);
   return saved.digest===incident.digest;
@@ -448,29 +457,124 @@ async function inspectIdleContinuityCandidate(incident:ContinuityIncident){
   const evidence=snapshot();
   const verifyLocal=()=>pool.totalCount===0&&pool.waitingCount===0&&assertContinuityIncidentLocal(incident)&&assertLiveIdleIncidentUnchanged(evidence,snapshot());
   let retained:{file:string;digest:string}|undefined;
-  const result=await writerContinuity.observeCandidate(scope=>observeContinuityProtectedCandidate({
-    ...scope,
-    client:new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true}),
-    expected:binding.database,incidentDigest:incident.digest,
-    assertLocal:verifyLocal,
-    reconstruct:reconstructProtectedState,
-    observeHandoff:async (observation,verify)=>{
-      await verify();
-      if(observation.incidentDigest!==incident.digest||observation.writerRetained!==true||observation.transactionFenceReleased!==true||observation.businessTrafficAllowed!==false||!assertContinuityIncidentLocal(incident))throw Error('Continuity handoff observation unavailable.');
-      // An immutable diagnostic record, not authorization or a restart token.
-      const file=path.join(runtimePaths.root,'continuity-handoff-'+incident.digest+'-'+randomUUID()+'.json');
-      const raw=Buffer.from(JSON.stringify({...observation,liveIdleEvidence:evidence,recordedAt:new Date().toISOString()})+'\n');
-      const fd=fs.openSync(file,'wx',0o600);
-      try{fs.writeFileSync(fd,raw);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
-      const saved=readDesktopEvidence(file);
-      if(!saved.raw.equals(raw))throw Error('Continuity handoff record not retained.');
-      await verify();
-      if(readDesktopEvidence(file).digest!==saved.digest||!verifyLocal())throw Error('Continuity handoff record changed.');
-      retained={file,digest:saved.digest};
+  const previousLifecycle=writerContinuity;
+  const checkpoint=desktopCheckpoint;
+  const allowTransfer=liveIdleRecoveryEnabled()&&!!checkpoint;
+  let staged:{client:Client;state:DBState;observation:{backendPid:number;backendStarted:string;guardianPid:number;guardianStarted:string;incidentDigest:string}}|undefined;
+  let stagedFailed=false,installed=false;
+  const nextLifecycle=createWriterContinuityLifecycle();
+  let nextGuardian:{pid:number;started:string}|undefined;
+  const controller=new AbortController();
+  const loseStaged=(client:Client,error:unknown)=>{
+    stagedFailed=true;controller.abort();
+    if(singleWriterLease===client)flagWriterLeaseLoss(client,error,'transport');
+    else if(continuityIncident===incident&&incident.publication)desktopCheckpointFailure(error);
+  };
+  try{
+    const result=await previousLifecycle.observeCandidate(scope=>{
+      const options={
+        ...scope,
+        client:new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true}),
+        expected:binding.database,incidentDigest:incident.digest,
+        assertLocal:verifyLocal,
+        reconstruct:reconstructProtectedState,
+        observeHandoff:async (observation,verify)=>{
+          await verify();
+          if(observation.incidentDigest!==incident.digest||observation.writerRetained!==true||observation.transactionFenceReleased!==true||observation.businessTrafficAllowed!==false||!assertContinuityIncidentLocal(incident))throw Error('Continuity handoff observation unavailable.');
+          const file=path.join(runtimePaths.root,'continuity-handoff-'+incident.digest+'-'+randomUUID()+'.json');
+          const raw=Buffer.from(JSON.stringify({...observation,liveIdleEvidence:evidence,recordedAt:new Date().toISOString()})+'\n');
+          const fd=fs.openSync(file,'wx',0o600);
+          try{fs.writeFileSync(fd,raw);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+          const saved=readDesktopEvidence(file);
+          if(!saved.raw.equals(raw))throw Error('Continuity handoff record not retained.');
+          await verify();
+          if(readDesktopEvidence(file).digest!==saved.digest||!verifyLocal())throw Error('Continuity handoff record changed.');
+          retained={file,digest:saved.digest};
+          return true;
+        }
+      };
+      if(!allowTransfer)return observeContinuityProtectedCandidate(options);
+      return transferLiveContinuityWriter(options,({client,state,observation})=>{
+        if(!verifyLocal()||!retained||observation.incidentDigest!==incident.digest||observation.businessTrafficAllowed!==false)return false;
+        client.on('error',error=>loseStaged(client,error));
+        client.on('end',()=>loseStaged(client,Error('Replacement writer session ended.')));
+        staged={client,state,observation};
+        return true;
+      });
+    });
+    if(result?.state!=='continuity-candidate-observed'||result.incidentDigest!==incident.digest||result.handoffObserved!==true||result.writerRetainedDuringHandoff!==true||result.operationalReady!==false||result.businessTrafficAllowed!==false||!verifyLocal()||!retained||readDesktopEvidence(retained.file).digest!==retained.digest)return;
+    incident.candidateObserved=true;
+    if(!allowTransfer)return;
+    // This path remains policy-locked until native crash/restart acceptance.
+    // Never release ordinary incident review or restore/replay a transaction.
+    if(!checkpoint||!staged||stagedFailed||result.writerOwnershipTransferred!==true||staged.observation.backendPid!==result.backendPid)throw Error('Replacement writer transfer unavailable.');
+    const replacement=staged;
+    const publicationBinding={incidentDigest:incident.digest,activityDigest:evidence.observationDigest,handoffDigest:retained.digest,handoffName:path.basename(retained.file)};
+    incident.publication=publicationBinding;
+    let expectedCheckpointDigest=evidence.checkpointDigest;
+    const currentRegistration=()=>JSON.stringify(observeProtectedDesktopSessionBinding(loc,process.cwd(),buildPackage.version))===JSON.stringify(binding)&&readDesktopEvidence(path.join(loc.control,'instance.json'),8192).digest===evidence.instanceDigest;
+    const localProtected=(checkCheckpoint=true)=>!stagedFailed&&!controller.signal.aborted&&desktopCheckpoint===checkpoint&&pool.totalCount===0&&pool.waitingCount===0&&assertContinuityIncidentLocal(incident)&&currentRegistration()&&(!checkCheckpoint||readDesktopEvidence(path.join(loc.control,checkpointName(pipe))).digest===expectedCheckpointDigest);
+    const verifyReplacement=async()=>{
+      if(!localProtected()||!await previousLifecycle.assertContinuous())throw Error('Replacement publication protection unavailable.');
+      const client=replacement.client;
+      await verifyDesktopSessionDatabase(client,binding);
+      await client.query('SELECT pg_catalog.pg_stat_clear_snapshot()');
+      const check=await client.query<{pid:number;started:string;owned:boolean;visible:boolean;quiet:boolean}>(
+        "SELECT pg_backend_pid() AS pid, backend_start::text AS started, EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid=$2::oid AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()) AS owned, (SELECT rolsuper OR pg_has_role(current_user,'pg_read_all_stats','USAGE') FROM pg_roles WHERE rolname=current_user) AS visible, NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND backend_type='client backend' AND pid<>pg_backend_pid() AND NOT ((pid=$3::integer AND backend_start=$4::timestamptz AND state='idle') OR (pid=$5::integer AND backend_start=$6::timestamptz AND state='idle'))) AND NOT EXISTS (SELECT 1 FROM pg_prepared_xacts WHERE database=current_database()) AS quiet FROM pg_stat_activity WHERE pid=pg_backend_pid()",
+        [SINGLE_WRITER_LOCK_CLASS,SINGLE_WRITER_LOCK_ID,replacement.observation.guardianPid,replacement.observation.guardianStarted,nextGuardian?.pid??0,nextGuardian?.started??'1970-01-01T00:00:00Z']);
+      const row=check.rows[0];
+      if(check.rows.length!==1||row?.pid!==replacement.observation.backendPid||row.started!==replacement.observation.backendStarted||row.owned!==true||row.visible!==true||row.quiet!==true||!await previousLifecycle.assertContinuous()||!localProtected())throw Error('Replacement writer or exclusive publication context changed.');
       return true;
+    };
+    const publication=await prepareLiveIdleOperationalPublication(loc.runtime,publicationBinding,{signal:controller.signal,assertProtected:verifyReplacement});
+    await verifyReplacement();
+    const rearmed=checkpoint.rearmAfterProtectedIdlePublication({evidence,publication,assertProtected:()=>localProtected(false)&&observeIdlePublicationProtection(loc.runtime,publicationBinding).state==='publication-hold-retained'});
+    expectedCheckpointDigest=rearmed.checkpointDigest;
+    // Establish a fresh independent witness bound to the replacement writer
+    // before releasing the old witness. This permits later idle incidents to
+    // be treated independently without losing the shared maintenance gate.
+    const nextEligible=()=>singleWriterLease===replacement.client&&databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested&&!startupGateHeld;
+    const newWitness=await nextLifecycle.start(async()=>{
+      const guardian=new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true});
+      const witness=await establishWriterContinuity({writer:replacement.client,guardian,expected:binding.database,assertLocal:()=>{
+        if(nextEligible())return JSON.stringify(captureDesktopSessionBinding(loc,process.cwd(),buildPackage.version))===JSON.stringify(binding);
+        if(continuityIncident===incident)return localProtected();
+        const later=continuityIncident;
+        return !!later&&later.primary===replacement.client&&assertContinuityIncidentLocal(later)&&JSON.stringify(observeProtectedDesktopSessionBinding(loc,process.cwd(),buildPackage.version))===JSON.stringify(binding);
+      }});
+      nextGuardian=witness.owner;
+      return witness;
+    },()=>localProtected());
+    if(!newWitness||!await nextLifecycle.assertContinuous())throw Error('Replacement continuity witness unavailable.');
+    await verifyReplacement();
+    if(!await nextLifecycle.assertContinuous()||!localProtected())throw Error('Replacement release protection unavailable.');
+    // The following boundary is synchronous. No request or background job
+    // can be admitted between verified hold removal and application adoption.
+    const finalized=finalizeLiveIdleOperationalPublication(loc.runtime,publicationBinding,rearmed,{signal:controller.signal,assertProtected:localProtected,assertRearmedCheckpoint:record=>{
+      const saved=readDesktopEvidence(path.join(loc.control,checkpointName(pipe))),data=parseDesktopEvidence(saved);
+      return saved.digest===record.checkpointDigest&&data.phase==='busy'&&data.sequence===record.sequence&&data.pid===process.pid&&data.pipe===pipe&&data.activationAllowed===false;
+    }});
+    if(finalized.state!=='idle-publication-finalized'||finalized.incidentDigest!==incident.digest||stagedFailed||shutdownRequested||continuityIncident!==incident||writerActivityEpoch!==incident.epoch||!currentRegistration())throw Error('Finalized idle publication changed.');
+    assertOrdinaryStartupAllowed();assertNoWriterLoss(loc.runtime);
+    singleWriterLease=replacement.client;
+    db=replacement.state;
+    databaseWriteHealthy=true;interruptedWriteRequiresReview=false;writerHeartbeatRetrying=false;
+    checkpoint.finishProtectedIdlePublication(rearmed,()=>singleWriterLease===replacement.client&&!stagedFailed&&!shutdownRequested&&currentRegistration());
+    continuityIncident=null;
+    writerContinuity=nextLifecycle;
+    startWriterLeaseWatchdog(replacement.client);
+    installed=true;
+    void previousLifecycle.close().catch(error=>console.warn('Previous continuity witness cleanup unavailable.',error));
+    console.log('Verified idle replacement writer and state adopted; no previous operation replayed.');
+  }catch(error){
+    if(allowTransfer&&staged)desktopCheckpointFailure(error);
+    throw error;
+  }finally{
+    if(!installed){
+      await nextLifecycle.close().catch(()=>{});
+      if(staged)await staged.client.end().catch(()=>{});
     }
-  }));
-  if(result?.state==='continuity-candidate-observed'&&result.incidentDigest===incident.digest&&result.handoffObserved===true&&result.writerRetainedDuringHandoff===true&&result.operationalReady===false&&result.businessTrafficAllowed===false&&verifyLocal()&&retained&&readDesktopEvidence(retained.file).digest===retained.digest)incident.candidateObserved=true;
+  }
 }
 // A clock gap on the registered desktop is not evidence of writer loss. Pause
 // new work and re-prove the same session; never reacquire a lost writer here.
@@ -9042,9 +9146,8 @@ async function startServer() {
         }
         const incident=continuityIncident;
         if(!incident||incident.primary!==primary||!assertContinuityIncidentLocal(incident))return false;
-        const marker=readDesktopEvidence(path.join(loc.runtime,'.ars-writer-loss.json'),8192);
         const current=observeProtectedDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
-        return marker.digest===incident.digest&&JSON.stringify(current)===JSON.stringify(binding)&&continuityIncident===incident;
+        return JSON.stringify(current)===JSON.stringify(binding)&&continuityIncident===incident;
 
       }});
     },eligible).catch(error=>console.warn('Optional writer continuity witness unavailable; existing protection remains active.',error instanceof Error?error.message:'Unknown witness failure.'));
