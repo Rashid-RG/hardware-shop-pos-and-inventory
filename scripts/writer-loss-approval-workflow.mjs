@@ -45,6 +45,22 @@ const normalize=x=>typeof x==='string'?x.trim().toLowerCase():'';
 export function acceptableEvidence(e,r){
  return e?.state==='evidence-matched'&&/^[a-f0-9]{64}$/.test(e.evidenceDigest??'')&&e.allSectionsAvailable===true&&settledReview(r)&&r.checks.restoreReceiptMatched===true&&keys.every(k=>['selected-checks-match','estimate-review'].includes(e.sections?.[k])&&e.sections[k]===r.reconciliation.sections?.[k]);
 }
+// Diagnostic-only result. Never grants an approval or changes retained evidence.
+export function describeApprovalBlockers(e,r){
+ const reasons=[];
+ if(e?.state!=='evidence-matched'||!/^[a-f0-9]{64}$/.test(e.evidenceDigest??''))reasons.push('retained-evidence-unverified');
+ if(!settledReview(r)||r?.checks?.restoreReceiptMatched!==true)reasons.push('incident-preflight-unverified');
+ if(e?.allSectionsAvailable!==true)reasons.push('reconciliation-unavailable');
+ const sections=keys.filter(k=>!['selected-checks-match','estimate-review'].includes(e?.sections?.[k])||e?.sections?.[k]!==r?.reconciliation?.sections?.[k]);
+ if(sections.length)reasons.push('reconciliation-incomplete-or-changed');
+ const eligible=acceptableEvidence(e,r);
+ if(!eligible&&!reasons.length)reasons.push('review-unavailable');
+ return {state:eligible?'approval-preflight-matched':'approval-preflight-blocked',reasons,sections,...blocked};
+}
+export async function diagnoseApproval(root,expected){
+ if(typeof root!=='string'||!isAbsolute(root))throw Error('Absolute runtime required.');
+ return describeApprovalBlockers(await inspectReconciliationEvidence(root),await offlineRecoveryDiagnostics(root,expected));
+}
 export function validApprovalInput(x){
  const valid=c=>typeof c?.email==='string'&&normalize(c.email).length>0&&c.email.length<=160&&typeof c.password==='string'&&Buffer.byteLength(c.password,'utf8')>=1&&Buffer.byteLength(c.password,'utf8')<=72;
  return !!(valid(x?.operator)&&valid(x?.reviewer)&&normalize(x.operator.email)!==normalize(x.reviewer.email)&&typeof x.reference==='string'&&x.reference===x.reference.trim()&&x.reference.length>0&&x.reference.length<=240&&!/[\x00-\x1f\x7f]/.test(x.reference)&&/^[a-f0-9]{64}$/.test(x.evidenceDigest??''));
@@ -470,6 +486,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
   else if(action==='OBSERVE INTERRUPTED READINESS ONLY')console.log(JSON.stringify(await observeRecoveredReadiness(root,action)));
   else if(action==='COMPARE INTERRUPTED INITIALIZATION')console.log(JSON.stringify(await compareInterruptedInitialization(root,expected,action)));
   else if(action==='VERIFY INTERRUPTED CONTINUATION REVIEW')console.log(JSON.stringify(await compareInterruptedInitialization(root,expected,action,(await readInput()).approvalPath)));
+  else if(action==='DIAGNOSE REVIEW APPROVAL')console.log(JSON.stringify(await diagnoseApproval(root,expected)));
   else if(action==='INSPECT REVIEW APPROVAL')console.log(JSON.stringify(await inspectApproval(root,expected)));
   else if(['IMPORT SUPPORT RECOVERY APPROVAL','CLOSE SIGNED SUPPORT INCIDENT'].includes(action))console.log(JSON.stringify(await importSupportApproval(root,expected,await readInput(),action)));
   else if(action==='EXPORT SUPPORT RECOVERY REQUEST')console.log(JSON.stringify(await prepareSupportRequest(root,expected,await readInput(),action)));
