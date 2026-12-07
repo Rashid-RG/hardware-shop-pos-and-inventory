@@ -23,7 +23,7 @@ export async function prepareIdleRecovery({inspect,observe,verifyDrain,review,re
   // fence, locks public tables, verifies identity and reconstructs normalized
   // state without publishing it. It closes the review client on completion.
   if(result?.schema!==1||result.state!=='protected-idle-observation'||result.incidentDigest!==initial.incidentDigest||result.databaseIdentityMatched!==true||result.drainedSessionMatched!==true||result.exclusiveReviewCompleted!==true||result.baselineRetained!==true||!hex(result.baselineDigest)||!Number.isSafeInteger(result.tableCount)||result.tableCount<1||result.hydrationRehearsalMatched!==true||result.hydrationQueryCount!==18||!hex(result.hydrationReceiptDigest)||Object.keys(blocked).some(k=>result[k]!==false)||!await same())return blockedAt(stage);
-  if(requireReplacement&&(result.replacementWriterVerified!==true||!hex(result.replacementReceiptDigest)))return blockedAt(stage);
-  return {schema:1,state:'idle-preparation-verified',incidentDigest:initial.incidentDigest,tableCount:result.tableCount,baselineDigest:result.baselineDigest,hydrationReceiptDigest:result.hydrationReceiptDigest,automaticReplayAllowed:false,...(requireReplacement?{replacementWriterVerified:true,replacementReceiptDigest:result.replacementReceiptDigest}:{}),...blocked};
+  if(requireReplacement&&(result.replacementWriterVerified!==true||!hex(result.replacementReceiptDigest)||result.handoffRehearsed!==true||!hex(result.handoffReceiptDigest)))return blockedAt(stage);
+  return {schema:1,state:'idle-preparation-verified',incidentDigest:initial.incidentDigest,tableCount:result.tableCount,baselineDigest:result.baselineDigest,hydrationReceiptDigest:result.hydrationReceiptDigest,automaticReplayAllowed:false,...(requireReplacement?{replacementWriterVerified:true,replacementReceiptDigest:result.replacementReceiptDigest,handoffRehearsed:true,handoffReceiptDigest:result.handoffReceiptDigest}:{}),...blocked};
  }catch{return blockedAt(stage);}
 }
