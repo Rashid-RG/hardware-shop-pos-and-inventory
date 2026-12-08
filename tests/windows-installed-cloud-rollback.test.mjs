@@ -28,7 +28,10 @@ test('candidate staging is opt-in and stays within the original protected mainte
  assert.ok(source.indexOf('const candidate=stageCandidate?')<source.indexOf('const admission=await observeWindowsCloudCutoverAdmission('));
  assert.match(source,/if\(!candidate\)return Object.freeze/);
  assert.match(wrapper,/STAGE VERIFIED CLOUD CANDIDATE/);
- assert.match(wrapper,/if \(\$stageCandidate\) \{\$arguments\+= 'stage-verified-candidate'\}/);
+ assert.match(wrapper,/if \(\$stageCandidate\) \{\$arguments\+= 'stage-verified-candidate';if \(\$RequestId\) \{\$arguments\+=\$RequestId\}\}/);
+ assert.match(wrapper,/if \(\$RequestId -and \(-not \$stageCandidate -or \$RequestId -cnotmatch \$uuid\)\) \{throw/);
+ assert.ok(wrapper.indexOf('Invalid protected maintenance request.')<wrapper.indexOf('WaitOne(0)'));
+ assert.match(wrapper,/\$prepared\.maintenanceRequestId -cne \$RequestId -or \$prepared\.maintenanceRequestDigest -cnotmatch/);
  assert.ok(wrapper.indexOf('WaitOne(0)')<wrapper.indexOf('@arguments)'));
  assert.match(wrapper,/\$prepared\.operationalRecoveryAuthorized -ne \$false/);
 });
