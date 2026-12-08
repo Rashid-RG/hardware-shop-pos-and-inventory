@@ -30,12 +30,13 @@ test('Google identity requires authentic signature, registered audience, verifie
 async function fixture(t){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  db.exec(await readFile(new URL('../cloud/account-broker/migrations/0001_identity.sql',import.meta.url),'utf8'));
+ db.exec(await readFile(new URL('../cloud/account-broker/migrations/0002_device_approval.sql',import.meta.url),'utf8'));
  db.prepare('INSERT INTO business_owners(owner_id,google_subject,email) VALUES(?,?,?)').run('owner-1','registered-subject','owner@example.com');
  const env={PUBLIC_ORIGIN:origin,GOOGLE_CLIENT_ID:clientId,GOOGLE_CLIENT_SECRET:'fixture-only-secret',DB:{prepare(sql){return{bind(...args){return{async first(){return db.prepare(sql).get(...args)??null;},async run(){return db.prepare(sql).run(...args);}};}};}}};
  const send=(path,opts={},deps={})=>handleRequest(new Request(origin+path,opts),env,{fetchKeys,...deps});
  const post=(path,value)=>send(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
- async function begin(){
-  const verifier=randomSecret(),start=await post('/v1/device/start',{deviceChallenge:await sha256(verifier)});
+ async function begin(enrollmentCode){
+  const verifier=randomSecret(),start=await post('/v1/device/start',{deviceChallenge:await sha256(verifier),...(enrollmentCode?{enrollmentCode}:{})});
   assert.equal(start.status,201);const created=await start.json();assert.equal(created.recoveryAuthorized,false);
   const url=new URL(created.authorizationUrl),browser=await send(url.pathname+url.search);
   assert.equal(browser.status,302);const google=new URL(browser.headers.get('Location'));
@@ -75,4 +76,57 @@ test('matching email with another Google subject, and expired requests, cannot a
  assert.equal((await f.send(b.path,{headers:{Cookie:b.cookie}},{fetchToken:async()=>{calls++;throw Error('unexpected');}})).status,400);
  assert.equal(calls,0);assert.equal((await (await b.status()).json()).status,'expired');
  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM business_owners').get().n,1);
+});
+
+async function googleComplete(f,a,extra={}){
+ return f.send(a.path,{headers:{Cookie:a.cookie}},{fetchToken:async()=>Response.json({id_token:await sign(claims(a.google.searchParams.get('nonce'),extra))})});
+}
+async function bootstrapApproval(f,a,owner='owner-1'){
+ const code=randomSecret(),revision=f.db.prepare('SELECT revision FROM business_owners WHERE owner_id=?').get(owner).revision;
+ f.db.prepare('INSERT INTO device_approval_codes(approval_hash,request_id,owner_id,owner_revision,expires_at) VALUES(?,?,?,?,?)').run(await sha256(code),a.created.requestId,owner,revision,current()+300);
+ return code;
+}
+const redeem=(f,a,code,verifier=a.verifier)=>f.post('/v1/device/approve',{requestId:a.created.requestId,deviceVerifier:verifier,approvalCode:code});
+test('one-time enrollment is bound to independently provisioned email, subject and invitation',async t=>{
+ const f=await fixture(t),code=randomSecret();
+ f.db.prepare('INSERT INTO owner_enrollment_invites(invite_hash,owner_id,email,expires_at) VALUES(?,?,?,?)').run(await sha256(code),'owner-2','new@example.com',current()+600);
+ const wrong=await f.begin(code);
+ assert.equal((await googleComplete(f,wrong,{sub:'new-subject',email:'wrong@example.com'})).status,403);
+ assert.equal(f.db.prepare('SELECT consumed_at FROM owner_enrollment_invites').get().consumed_at,null);
+ const a=await f.begin(code);
+ assert.equal((await googleComplete(f,a,{sub:'new-subject',email:'new@example.com'})).status,200);
+ assert.equal(f.db.prepare("SELECT google_subject FROM business_owners WHERE owner_id='owner-2'").get().google_subject,'new-subject');
+ assert.ok(f.db.prepare('SELECT consumed_at FROM owner_enrollment_invites').get().consumed_at);
+ assert.equal((await f.post('/v1/device/start',{deviceChallenge:await sha256(randomSecret()),enrollmentCode:code})).status,409);
+ assert.equal((await (await a.status()).json()).deviceAuthorized,false);
+ const approval=await bootstrapApproval(f,a,'owner-2');
+ assert.equal((await redeem(f,a,approval)).status,201);
+ assert.equal((await redeem(f,a,approval)).status,403);
+ assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM business_owners').get().n,2);
+});
+test('approval is one-time and device-bound, and revoked issuers cannot authorize new devices',async t=>{
+ const f=await fixture(t),a=await f.begin();
+ assert.equal((await googleComplete(f,a)).status,200);
+ const code=await bootstrapApproval(f,a);
+ assert.equal((await redeem(f,a,code,randomSecret())).status,403);
+ const first=await redeem(f,a,code);assert.equal(first.status,201);
+ const d=await first.json();assert.equal(d.recoveryAuthorized,false);
+ assert.equal((await redeem(f,a,code)).status,403);
+ assert.equal((await (await a.status()).json()).deviceId,d.deviceId);
+ const b=await f.begin();assert.equal((await googleComplete(f,b)).status,200);
+ const issue=()=>f.post('/v1/device/issue-approval',{deviceId:d.deviceId,deviceVerifier:a.verifier,requestId:b.created.requestId});
+ const issued=await issue();assert.equal(issued.status,201);
+ const nextCode=(await issued.json()).approvalCode;
+ assert.equal((await issue()).status,403);
+ const second=await redeem(f,b,nextCode);assert.equal(second.status,201);
+ const e=await second.json();
+ const c=await f.begin();assert.equal((await googleComplete(f,c)).status,200);
+ const third=await f.post('/v1/device/issue-approval',{deviceId:e.deviceId,deviceVerifier:b.verifier,requestId:c.created.requestId});
+ assert.equal(third.status,201);const thirdCode=(await third.json()).approvalCode;
+ assert.equal((await f.post('/v1/device/revoke',{deviceId:d.deviceId,deviceVerifier:a.verifier,targetDeviceId:e.deviceId})).status,200);
+ assert.equal((await redeem(f,c,thirdCode)).status,403);
+ assert.equal((await f.post('/v1/device/check',{deviceId:e.deviceId,deviceVerifier:b.verifier})).status,403);
+ f.db.exec('UPDATE business_owners SET revision=revision+1');
+ assert.equal((await f.post('/v1/device/check',{deviceId:d.deviceId,deviceVerifier:a.verifier})).status,403);
+ assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM authorized_devices').get().n,2);
 });
