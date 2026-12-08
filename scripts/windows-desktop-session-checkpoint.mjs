@@ -176,7 +176,19 @@ function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
    return true;
   },
   finishShutdown(verifiedHealthy){
-   if(verifiedHealthy!==true||active!==0||fault||hasRetainedDesktopCommitIntent(path.dirname(file)))return false;
+   // Non-authorizing, bounded diagnostics: one record per failed shutdown.
+   // Never change the checkpoint or grant startup because a diagnostic exists.
+   const retainedIntent=hasRetainedDesktopCommitIntent(path.dirname(file));
+   if(verifiedHealthy!==true||active!==0||fault||retainedIntent){
+    try{
+     const report=path.join(path.dirname(file),'shutdown-diagnostic-'+identity.pipe.slice(8)+'.json');
+     const raw=Buffer.from(JSON.stringify({schema:1,kind:'windows-desktop-shutdown-diagnostic',pid:identity.pid,sequence,phase,active,fault,verifiedHealthy:verifiedHealthy===true,retainedIntent,startupAllowed:false,recoveryAllowed:false})+'\n');
+     if(!same(fs.realpathSync(path.dirname(file)),path.dirname(file)))throw Error('Invalid diagnostic directory.');
+     const fd=fs.openSync(report,'wx',0o600);
+     try{fs.writeFileSync(fd,raw);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+    }catch{/* Diagnostic failure cannot change the failed shutdown decision. */}
+    return false;
+   }
    publish('drained');return true;
   }
  });

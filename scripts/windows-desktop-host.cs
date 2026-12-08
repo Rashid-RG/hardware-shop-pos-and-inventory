@@ -255,6 +255,10 @@ internal sealed class ArsWindow : Form {
             if(exited&&!IsDisposed) {
                 boundServerExited=true;
                 if(serverMonitor!=null)serverMonitor.Stop();
+                // Do not present an unsuccessful graceful exit as a normal close.
+                if (!windowsSessionEnding) MessageBox.Show(this,
+                    "ARS closed, but safe completion of the previous session could not be verified. Your database and recovery records are retained. Open Maintenance Center for review.",
+                    "ARS Distributors", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 Close();
             } else if (!IsDisposed) MessageBox.Show(this, ex.Message, "ARS Distributors", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         } finally {

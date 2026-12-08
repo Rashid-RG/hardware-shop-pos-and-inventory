@@ -172,3 +172,28 @@ test('idle projection peek never rearms recovery and becomes unavailable on any 
  assert.equal(c.peekSettledCheckpoint(),undefined);
  assert.equal(c.observeBeforeWriterLoss().activity,'unsettled-or-unknown');
 });
+
+
+test('failed shutdown retains busy evidence and records bounded non-authorizing diagnostics',t=>{
+ const f=fixture(t),c=f.create();c.startupFinished();
+ const pending=c.enter();
+ const before=fs.readFileSync(f.file);
+ assert.equal(c.finishShutdown(true),false);
+ const report=path.join(f.loc.control,'shutdown-diagnostic-'+'a'.repeat(32)+'.json');
+ const raw=fs.readFileSync(report);const d=JSON.parse(raw);
+ assert.equal(d.kind,'windows-desktop-shutdown-diagnostic');
+ assert.equal(d.active,1);assert.equal(d.fault,false);assert.equal(d.verifiedHealthy,true);
+ assert.equal(d.retainedIntent,false);assert.equal(d.startupAllowed,false);assert.equal(d.recoveryAllowed,false);
+ assert.deepEqual(fs.readFileSync(f.file),before);
+ assert.throws(f.inspect,{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
+ pending(false);assert.equal(c.finishShutdown(true),false);
+ assert.deepEqual(fs.readFileSync(report),raw);
+ assert.throws(f.inspect,{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
+});
+test('faulted shutdown diagnostics distinguish a completed but uncertain operation',t=>{
+ const f=fixture(t),c=f.create();c.startupFinished();c.enter()(false);
+ assert.equal(c.finishShutdown(true),false);
+ const d=JSON.parse(fs.readFileSync(path.join(f.loc.control,'shutdown-diagnostic-'+'a'.repeat(32)+'.json'),'utf8'));
+ assert.equal(d.active,0);assert.equal(d.fault,true);
+ assert.throws(f.inspect,{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
+});
