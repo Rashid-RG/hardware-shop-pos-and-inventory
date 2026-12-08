@@ -42,7 +42,7 @@ export function installedStartupLocations(platform=process.platform,environment=
 const holdKeys=['id','previous','candidate'];
 function validHold(h){return h?.schema===1&&h.kind==='installed-update-pending'&&idOk(h.id)&&hex(h.previous)&&hex(h.candidate)&&h.previous!==h.candidate&&h.activationAllowed===false;}
 function compare(a,b,keys){return keys.every(k=>a[k]===b[k]);}
-const blocked=['activation.json','handoff-pending.json','runtime-switch-intent.json','runtime-switch-journal.json','runtime-active.json','release-selection.json','repair-interrupted.json','runtime-activation-interrupted.json','runtime-previous.json','runtime-failed-candidate.json','switch-journal.json','runtime-migration-interrupted.json'];
+const blocked=['activation.json','handoff-pending.json','cloud-recovery-pending.json','runtime-switch-intent.json','runtime-switch-journal.json','runtime-active.json','release-selection.json','repair-interrupted.json','runtime-activation-interrupted.json','runtime-previous.json','runtime-failed-candidate.json','switch-journal.json','runtime-migration-interrupted.json'];
 export function observeInstalledStartupInventory(loc){
  plain(loc.state,true);plain(loc.control,true);plain(loc.runtime,true);
  for(const name of blocked)if(present(path.join(loc.control,name)))throw Error('Unrelated recovery evidence blocks protected startup.');
