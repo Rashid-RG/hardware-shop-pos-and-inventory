@@ -8,7 +8,7 @@ export function databaseCutoverNames(recoveryId){
  if(!id(recoveryId))throw Error('Invalid recovery identifier.');
  return Object.freeze({active:'hardware_pos_ci',candidate:'ars_cloud_ci_candidate_'+recoveryId,previous:'ars_cloud_ci_previous_'+recoveryId});
 }
-export function classifyDatabaseCutover(rows,{recoveryId,previousOid,candidateOid}={}){
+export function classifyDatabaseCutover(rows,{recoveryId,previousOid,candidateOid,allowBetween=false}={}){
  if(!oid(previousOid)||!oid(candidateOid)||previousOid===candidateOid||!Array.isArray(rows))throw Error('Invalid database pair.');
  const names=databaseCutoverNames(recoveryId);
  const map=new Map();
@@ -20,10 +20,11 @@ export function classifyDatabaseCutover(rows,{recoveryId,previousOid,candidateOi
  const a=map.get(names.active),b=map.get(names.candidate),c=map.get(names.previous);
  if(a?.oid===previousOid&&b?.oid===candidateOid&&!c)return 'previous';
  if(a?.oid===candidateOid&&c?.oid===previousOid&&!b)return 'candidate';
+ if(allowBetween===true&&!a&&b?.oid===candidateOid&&c?.oid===previousOid&&b.allowConnections===false&&c.allowConnections===false)return 'between';
  throw Error('Database identities differ from approved pair.');
 }
-export async function switchDisposableCloudDatabase(client,{recoveryId,previousOid,candidateOid,systemIdentifier,direction,assertProtected,signal}={}){
- if(process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||process.env.ARS_CLOUD_CUTOVER_CI!=='disposable-postgres'||client?.connectionParameters?.database!=='postgres'||client.connectionParameters.host!=='127.0.0.1'||String(client.connectionParameters.port)!=='55439'||!system(systemIdentifier)||!['previous','candidate'].includes(direction)||typeof assertProtected!=='function'||!signal)throw Error('Disposable cloud cutover CI fixture required.');
+export async function switchDisposableCloudDatabase(client,{recoveryId,previousOid,candidateOid,systemIdentifier,direction,assertProtected,assertRenameBoundary=assertProtected,signal}={}){
+ if(process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||process.env.ARS_CLOUD_CUTOVER_CI!=='disposable-postgres'||client?.connectionParameters?.database!=='postgres'||client.connectionParameters.host!=='127.0.0.1'||String(client.connectionParameters.port)!=='55439'||!system(systemIdentifier)||!['previous','candidate'].includes(direction)||typeof assertProtected!=='function'||typeof assertRenameBoundary!=='function'||!signal)throw Error('Disposable cloud cutover CI fixture required.');
  const names=databaseCutoverNames(recoveryId),all=Object.values(names);
  const check=async()=>{signal.throwIfAborted();if(await assertProtected()!==true)throw Error('Cutover protection lost.');signal.throwIfAborted();};
  const query=async()=> (await client.query('SELECT datname AS name,oid::text AS oid,datallowconn AS "allowConnections" FROM pg_database WHERE datname=ANY($1::text[]) ORDER BY datname',[all])).rows;
@@ -46,7 +47,10 @@ export async function switchDisposableCloudDatabase(client,{recoveryId,previousO
    // Names are fixed/generated ASCII identifiers, never arbitrary SQL input.
    const move=(from,to)=>client.query('ALTER DATABASE "'+from+'" RENAME TO "'+to+'"');
    await move(names.active,direction==='candidate'?names.previous:names.candidate);
-   await check();
+   signal.throwIfAborted();
+   if(classifyDatabaseCutover(await query(),{recoveryId,previousOid,candidateOid,allowBetween:true})!=='between')throw Error('Unexpected intermediate rename inventory.');
+   if(await assertRenameBoundary()!==true)throw Error('Cutover protection lost.');
+   signal.throwIfAborted();
    await move(direction==='candidate'?names.candidate:names.previous,names.active);
   }
   const observed=await query();
