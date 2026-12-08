@@ -8,6 +8,7 @@ import {installedCloudBackupDecision} from './scripts/installed-cloud-backup-pol
 import {inspectInstalledBackupStorage} from './scripts/installed-backup-storage.mjs';
 import {inspectInstalledCloudQuota,cloudBackupCapacity} from './scripts/installed-cloud-quota.mjs';
 import {observeBusinessBackupChanges,retainBusinessBackupBaseline,inspectBusinessBackupChanges} from './scripts/installed-backup-change-tracking.mjs';
+import {frequentIntervalMs,frequentBackupDecision,recentCloudAttemptCount} from './scripts/installed-frequent-backup-policy.mjs';
 import {initOutstandingReports,outstandingSchedule,setOutstandingSchedule,readOutstandingSnapshot,runOutstandingSchedules} from './backend/outstandingReports';
 import {initCollectionAssignments} from './backend/collectionAssignments';
 import {initFifoCollections} from './backend/fifoCollections';
@@ -4292,6 +4293,10 @@ async function readInstalledCloudSchedule(){
  const row=(await pool.query("SELECT enabled FROM ars_installed_cloud_schedule WHERE id='local'")).rows[0];
  return row?.enabled===true;
 }
+async function readFrequentCloudSchedule(){
+ const row=(await pool.query("SELECT enabled,frequent_enabled FROM ars_installed_cloud_schedule WHERE id='local'")).rows[0];
+ return row?.enabled===true&&row?.frequent_enabled===true;
+}
 const backupChangeObservationAllowed=()=>databaseWriteHealthy&&!shutdownRequested&&!interruptedWriteRequiresReview&&!writerHeartbeatRetrying&&!!singleWriterLease&&recoveryBusinessAllowed();
 async function installedCloudRun(){
  await assertCloudUploadAllowed();
@@ -4319,9 +4324,9 @@ async function installedCloudRun(){
  await runBackupTool(process.execPath,[path.resolve('scripts/drive-backup.mjs'),'--upload-existing',archive]);
  if(observation)try{await retainBusinessBackupBaseline(backupRoot,archive,observation,backupChangeObservationAllowed);}catch{/* optional baseline only */}
 }
-let lastCloudAttempt=0;
+let lastCloudAttempt=0,lastFrequentCheck=0;
 async function dailyInstalledCloudBackup(){
- if(!installedBackupMode()||manualBackupRunning||shutdownRequested||!databaseWriteHealthy||Date.now()-lastCloudAttempt<20*60*1000)return;
+ if(!installedBackupMode()||manualBackupRunning||shutdownRequested||!databaseWriteHealthy||Date.now()-lastCloudAttempt<frequentIntervalMs)return;
  if(!await readInstalledCloudSchedule())return;
  let status:any=null;
  try{
@@ -4331,7 +4336,17 @@ async function dailyInstalledCloudBackup(){
   status=JSON.parse(await fs.promises.readFile(file,'utf8'));
   if(status===null)return;
  }catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')return;}
- if(!installedCloudBackupDecision(status).run)return;
+ const normal=installedCloudBackupDecision(status);
+ if(!normal.run){
+  if(normal.reason!=='current'||recoveryColdStart||Date.now()-lastFrequentCheck<frequentIntervalMs||!await readFrequentCloudSchedule())return;
+  lastFrequentCheck=Date.now();
+  const attemptCount=await recentCloudAttemptCount(backupRoot);
+  if(attemptCount===null||attemptCount>=4)return;
+  const change=await inspectBusinessBackupChanges(pool,backupRoot,()=>backupChangeObservationAllowed()&&!manualBackupRunning);
+  if(!frequentBackupDecision({enabled:true,status,change,attemptCount}))return;
+ }
+ // Failed transfer retries retain the original twenty-minute backoff.
+ if(normal.reason==='retry'&&Date.now()-lastCloudAttempt<20*60*1000)return;
  // Do not create another full archive when the disk cannot safely accommodate
  // the estimated set. Retrying an existing failed upload needs no new dump.
  if(status?.phase!=='upload-failed'){
@@ -4340,6 +4355,8 @@ async function dailyInstalledCloudBackup(){
  // Schedule and status reads above yield to the event loop. Recheck all
  // admission conditions after those reads before starting an actual backup.
  if(manualBackupRunning||interruptedWriteRequiresReview||shutdownRequested||!databaseWriteHealthy||writerHeartbeatRetrying||registeredDesktopNeedsWriterCheck()||!recoveryBusinessAllowed())return;
+ if(!normal.run&&!await readFrequentCloudSchedule())return;
+ if(manualBackupRunning||!backupChangeObservationAllowed()||registeredDesktopNeedsWriterCheck())return;
  lastCloudAttempt=Date.now();writerActivityEpoch++;manualBackupRunning=true;
  try{await installedCloudRun();}catch(e){console.error('Installed cloud backup failed; retained archive or recovery evidence available.',e);}
  finally{manualBackupRunning=false;}
@@ -4420,7 +4437,7 @@ app.get('/api/backup/business-changes',requireRole(['Super Admin']),async(req,re
  res.set('Cache-Control','no-store');
  const auth=(req as AppRequest).authUser;
  if(!auth||auth.scopedShopId||auth.fixedShopId||(auth.allowedShopIds||[]).length||!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')||!installedBackupMode()||!backupChangeObservationAllowed()||manualBackupRunning)return res.status(403).json({error:'Business change observation is unavailable.'});
- return res.json({state:await inspectBusinessBackupChanges(pool,backupRoot,()=>backupChangeObservationAllowed()&&!manualBackupRunning),frequentBackupsEnabled:false});
+ return res.json({state:await inspectBusinessBackupChanges(pool,backupRoot,()=>backupChangeObservationAllowed()&&!manualBackupRunning),frequentBackupsEnabled:await readFrequentCloudSchedule()});
 });
 app.get('/api/backup/cloud-quota',requireRole(['Super Admin']),async(req,res)=>{
  res.set('Cache-Control','no-store');
@@ -4442,7 +4459,7 @@ app.get('/api/backup/cloud-readiness', requireRole(['Super Admin']), async (_req
     const types = await readCloudRemoteTypes();
     const configured = /^ars-drive:\s+drive\s*$/m.test(types) && /^ars-encrypted:\s+crypt\s*$/m.test(types);
     const recoveryOnly=await recoveryOnlyConnection();
-    res.json({ installed: true, configured, ready: configured, recoveryOnly, checked:true, scheduleAvailable:!recoveryOnly&&backupScheduleAvailable(),schedulePolicy:installedBackupMode()?'rolling-daily':'legacy-fixed',scheduled:installedBackupMode()?await readInstalledCloudSchedule():null,firstVerified:!recoveryOnly&&configured&&await firstCloudBackupVerified(backupRoot) });
+    res.json({ installed: true, configured, ready: configured, recoveryOnly, checked:true, scheduleAvailable:!recoveryOnly&&backupScheduleAvailable(),schedulePolicy:installedBackupMode()?'rolling-daily':'legacy-fixed',scheduled:installedBackupMode()?await readInstalledCloudSchedule():null,frequentEnabled:installedBackupMode()&&!recoveryOnly?await readFrequentCloudSchedule():false,firstVerified:!recoveryOnly&&configured&&await firstCloudBackupVerified(backupRoot) });
   } catch { res.json({ installed: false, configured: false, ready: false, checked:true, scheduleAvailable:backupScheduleAvailable() }); }
 });
 app.post('/api/backup/cloud-run', requireRole(['Super Admin']), async (_req, res) => {
@@ -4458,6 +4475,27 @@ app.post('/api/backup/cloud-run', requireRole(['Super Admin']), async (_req, res
   } catch { res.status(500).json({ error: 'Encrypted cloud backup failed. Check the Google Drive setup and backup status.' }); }
   finally { manualBackupRunning = false; }
 });
+app.post('/api/backup/frequent-schedule',requireRole(['Super Admin']),async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ const enabled=req.body?.enabled,confirmation=req.body?.confirmation;
+ if(typeof enabled!=='boolean'||confirmation!==(enabled?'ENABLE BOUNDED FREQUENT BACKUPS':'DISABLE FREQUENT BACKUPS'))return res.status(400).json({error:'Confirm the backup frequency change.'});
+ if(!cloudWizardAvailable(req)||!backupChangeObservationAllowed()||manualBackupRunning||recoveryColdStart)return res.status(403).json({error:'Installed owner computer and normal backup operation required.'});
+ writerActivityEpoch++;manualBackupRunning=true;
+ try{
+  if(enabled){
+   if(!await verifiedCloudOwner(req)||!await readInstalledCloudSchedule()||!await firstCloudBackupVerified(backupRoot))return res.status(409).json({error:'Verify your business email and enable daily encrypted backup first.'});
+   await assertCloudUploadAllowed();
+   const storage=await inspectInstalledBackupStorage(backupRoot);
+   if(!storage.capacity.allowed)return res.status(409).json({error:'Insufficient estimated local backup capacity.'});
+   const quota=await inspectInstalledCloudQuota(process.cwd(),backupRoot,backupChangeObservationAllowed);
+   if(!cloudBackupCapacity(quota,Math.max(64*1024**2,storage.largestSetBytes)).allowed)return res.status(409).json({error:'Insufficient estimated Google storage.'});
+  }
+  if(!backupChangeObservationAllowed()||!cloudWizardAvailable(req))return res.status(409).json({error:'Backup protection changed.'});
+  const result=await pool.query("UPDATE ars_installed_cloud_schedule SET frequent_enabled=$1,changed_at=NOW() WHERE id='local' AND ($1=false OR enabled=true) RETURNING id",[enabled]);
+  return result.rowCount===1?res.json({success:true,enabled}):res.status(409).json({error:'Daily schedule unavailable.'});
+ }catch{return res.status(503).json({error:'Backup frequency could not be changed.'});}
+ finally{manualBackupRunning=false;}
+});
 app.post('/api/backup/cloud-schedule', requireRole(['Super Admin']), async (req, res) => {
   res.set('Cache-Control', 'no-store');
   if (!manualBackupAvailable()) return res.status(403).json({ error: 'Backup tools are disabled.' });
@@ -4465,7 +4503,7 @@ app.post('/api/backup/cloud-schedule', requireRole(['Super Admin']), async (req,
   if(installedBackupMode()&&req.body?.confirmation==='DISABLE DAILY BACKUP'){
     if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
     if(manualBackupRunning)return res.status(409).json({error:'Wait for the active backup to finish.'});
-    await pool.query("INSERT INTO ars_installed_cloud_schedule(id,enabled) VALUES('local',false) ON CONFLICT(id) DO UPDATE SET enabled=false,changed_at=NOW()");
+    await pool.query("INSERT INTO ars_installed_cloud_schedule(id,enabled) VALUES('local',false) ON CONFLICT(id) DO UPDATE SET enabled=false,frequent_enabled=false,changed_at=NOW()");
     return res.json({success:true});
   }
   if (req.body?.confirmation !== 'ENABLE DAILY BACKUP') return res.status(400).json({ error: 'Confirmation required.' });
@@ -9476,6 +9514,8 @@ async function startServer() {
   await runRecoverySchemaStage(database=>initWhatsAppReminders(database));
   await assertRecoveryInitializationProtected();
   await runRecoverySchemaStage(database=>database.query("CREATE TABLE IF NOT EXISTS ars_installed_cloud_schedule(id TEXT PRIMARY KEY CHECK(id='local'),enabled BOOLEAN NOT NULL DEFAULT FALSE,changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW())"));
+  await assertRecoveryInitializationProtected();
+  await runRecoverySchemaStage(database=>database.query("ALTER TABLE ars_installed_cloud_schedule ADD COLUMN IF NOT EXISTS frequent_enabled BOOLEAN NOT NULL DEFAULT FALSE"));
   await assertRecoveryInitializationProtected();
   await runRecoverySchemaStage(database=>initPositionRegisters(database));
   await assertRecoveryInitializationProtected();
