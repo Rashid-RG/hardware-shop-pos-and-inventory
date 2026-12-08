@@ -1,6 +1,6 @@
 // Internal native Windows recovery selection coordinator.
-// No UI/CLI entry point, no application startup, no removal of a recovery
-// hold. Both business databases remain closed after selection or rollback.
+// No UI/CLI entry point. Selection alone retains the recovery hold.
+// Explicit operational confirmation permits independently verified closure.
 import pg from 'pg';
 import dotenv from 'dotenv';
 import {execFile} from 'node:child_process';
@@ -102,10 +102,12 @@ export async function runWindowsCloudProtectedSelection({root,recoveryId,signal,
     // The normal launcher independently resolves the authorized release and
     // verifies actual database identity under its own startup gate.
     await assertNativeMutex();
+    const selected=parse(readBoundFile(join(control,'cloud-operational-restart.json'),65536));
+    if(selected.authorizationDigest!==approved||selected.recoveryId!==recoveryId||!['candidate','previous'].includes(selected.selection))throw Error('Cloud restart selection differs.');
     const ready=await native.restartCloudAndVerify(authorized.release,approved);
-    return Object.freeze({status:'operational',recoveryId,selection:initial.registrationSelection,database:authorized.database,protectedReadinessVerified:true,operationalReady:true,processId:ready.pid});
+    return Object.freeze({status:'operational',recoveryId,selection:selected.selection,database:authorized.database,protectedReadinessVerified:true,operationalReady:true,processId:ready.pid});
    };
-   if(authorizationDigest!==undefined)return finish(authorizationDigest);
+   if(authorizationDigest!==undefined)return await finish(authorizationDigest);
    const transferExists=await exists(join(folder,'cloud-cluster-handoff.json'));
    if(rollback&&!transferExists)throw Error('No completed original maintenance transfer for rollback.');
    const handoffOriginal=transferExists?undefined:async disable=>{
@@ -180,7 +182,7 @@ export async function runWindowsCloudProtectedSelection({root,recoveryId,signal,
    if(result.selectionVerified!==true||result.connectionsDisabled!==true||result.startupAllowed!==false||result.operationalRecoveryAuthorized!==false||result.operationalReady!==false)throw Error('Protected selection result differs.');
    if(reopen){
     if(result.protectedReadinessVerified!==true||!result.readiness?.restartAuthorization?.authorizationDigest)throw Error('Cloud restart authorization unavailable.');
-    return finish(result.readiness.restartAuthorization.authorizationDigest);
+    return await finish(result.readiness.restartAuthorization.authorizationDigest);
    }
    return result;
   }finally{await admin.end().catch(()=>{});}
