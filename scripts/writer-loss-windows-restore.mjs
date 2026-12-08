@@ -26,9 +26,14 @@ async function fingerprintDockerTable(endpoint,id,table){
   child.on('close',code=>{clearTimeout(timer);if(failed||code!==0||!Number.isSafeInteger(rows))reject(Error('Isolated fingerprint query failed.'));else resolve({rows,sha256:hash.digest('hex')});});
  });
 }
-export async function runWindowsIsolatedRestore(root,backup,{includeFingerprints=false}={}){
+export async function runWindowsIsolatedRestore(root,backup,{includeFingerprints=false,archiveDirectory=join(root,'backups')}={}){
  if(process.platform!=='win32'||backup.state!=='archive-integrity-matched'||!/^ars-[A-Za-z0-9_-]+\.dump$/.test(backup.archive)||! /^[a-f0-9]{64}$/.test(backup.archiveSha256))throw Error('Verified Windows backup required.');
 
+ const folder=await realpath(archiveDirectory);
+ const folderInfo=await lstat(archiveDirectory);
+ if(!folderInfo.isDirectory()||folderInfo.isSymbolicLink()||folder.toLowerCase()!==archiveDirectory.toLowerCase())throw Error('Invalid isolated archive directory.');
+ const archivePath=join(folder,backup.archive),archiveInfo=await lstat(archivePath);
+ if(!archiveInfo.isFile()||archiveInfo.isSymbolicLink()||(await realpath(archivePath)).toLowerCase()!==archivePath.toLowerCase())throw Error('Invalid isolated archive file.');
  const invokeDocker=async(args,timeout=900000)=>(await run('docker.exe',args,{timeout,maxBuffer:1048576,windowsHide:true})).stdout.trim();
  if(process.env.DOCKER_HOST||process.env.DOCKER_CONTEXT)throw Error('Docker endpoint override not allowed.');
  const context=await invokeDocker(['context','show'],5000);
@@ -47,13 +52,13 @@ export async function runWindowsIsolatedRestore(root,backup,{includeFingerprints
   let ready=false;
   for(let i=0;i<90;i++){try{await docker(['exec',id,'pg_isready','-h','127.0.0.1','-U','restore_admin','-d','ars_rehearsal'],5000);ready=true;break;}catch{await delay(2000);}}
   if(!ready)throw Error('Test database unavailable.');
-  await docker(['cp',join(root,'backups',backup.archive),id+':/tmp/incident.dump']);
+  await docker(['cp',archivePath,id+':/tmp/incident.dump']);
   const copied=await docker(['exec',id,'sha256sum','/tmp/incident.dump']);
   if(copied.split(/\s+/)[0]!==backup.archiveSha256)throw Error('Copied archive mismatch.');
   await docker(['exec',id,'pg_restore','-U','restore_admin','-d','ars_rehearsal','--single-transaction','--exit-on-error','--no-owner','--no-acl','/tmp/incident.dump']);
   let uploadArchiveChecked=false;
   if(backup.uploadsIncluded){
-   const zip=join(root,'backups',backup.archive.slice(0,-5)+'-uploads.zip');
+   const zip=join(folder,backup.archive.slice(0,-5)+'-uploads.zip');
    const sidecar=zip+'.sha256';
    const stat=await lstat(zip),meta=await lstat(sidecar);
    if(!stat.isFile()||!meta.isFile()||meta.size>4096||(await realpath(zip)).toLowerCase()!==zip.toLowerCase()||(await realpath(sidecar)).toLowerCase()!==sidecar.toLowerCase())throw Error('Invalid upload archive.');

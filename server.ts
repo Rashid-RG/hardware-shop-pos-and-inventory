@@ -23,7 +23,8 @@ import { homedir } from 'node:os';
 import {createDesktopDownload} from './scripts/desktop-update-download.mjs';
 import {resolveBackupRcloneArgs,recoveryOnlyConnection,assertCloudUploadAllowed} from './scripts/backup-rclone.mjs';
 import {freshDriveSetupStatus,configureFreshDrive,managedReconnectStatus,reconnectManagedDrive} from './scripts/drive-setup.mjs';
-import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified,verifiedDownloadedRecovery,listDownloadedRecoveryCopies,describeRecoverySets} from './scripts/cloud-recovery-download.mjs';
+import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified,listDownloadedRecoveryCopies,describeRecoverySets} from './scripts/cloud-recovery-download.mjs';
+import {testDownloadedCloudRecovery} from './scripts/cloud-recovery-isolated-test.mjs';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
 import {operationalBackgroundAllowed,runOperationalStages} from './scripts/operational-background-guard.mjs';
 import {captureDesktopSessionBinding,observeProtectedDesktopSessionBinding,readDesktopEvidence,parseDesktopEvidence,checkpointName,createDesktopSessionCheckpoint,verifyDesktopSessionDatabase,hasRetainedDesktopCommitIntent} from './scripts/windows-desktop-session-checkpoint.mjs';
@@ -4565,9 +4566,7 @@ app.post('/api/backup/recovery-test', requireRole(['Super Admin']), async (req, 
     let name:string,archive:string;
     if(cloud!==undefined){
       if(!localCloudRecoveryAllowed(req)||manualBackupMode()!=='windows-installed'||req.body?.archive!==undefined||typeof cloud?.stem!=='string'||typeof cloud?.id!=='string'||req.body?.trustedBackupConfirmed!==true)return res.status(403).json({error:'Confirm a trusted downloaded backup on the installed Windows database host.'});
-      const copy=await verifiedDownloadedRecovery(backupRoot,cloud.stem,cloud.id);
-      name=path.basename(copy.archive);archive=copy.archive;
-      if(!localCloudRecoveryAllowed(req))throw Error('Host protection changed.');
+      return res.json(await testDownloadedCloudRecovery({backupRoot,stem:cloud.stem,id:cloud.id,stillAllowed:()=>localCloudRecoveryAllowed(req)}));
     }else{
       name=String(req.body?.archive||'');
       await verifyManagedBackup(name);
@@ -4623,7 +4622,7 @@ app.post('/api/backup/recovery-test', requireRole(['Super Admin']), async (req, 
       }
       res.json({success:true, target, counts:counts.rows[0], packaging, includesUploads:name.endsWith('-with-uploads.dump'), verifiedAt:new Date().toISOString(),operationalRecoveryAuthorized:false});
     } finally { await testPool.end(); }
-  } catch { res.status(500).json({error:'Recovery test did not complete. An isolated test database may remain; the operational database connection was not switched.'}); }
+  } catch { res.status(500).json({error:'Recovery test did not complete. Isolated recovery evidence may remain; the operational database connection was not switched.'}); }
   finally { manualBackupRunning = false; }
 });
 
