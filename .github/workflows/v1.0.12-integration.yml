@@ -48,6 +48,8 @@ jobs:
           tests/cloud-recovery-latest-selection.test.mjs
           tests/cloud-recovery-preflight.test.mjs
           tests/cloud-recovery-rollback-preparation.test.mjs
+          tests/cloud-recovery-source-verification.test.mjs
+          tests/cloud-recovery-protected-rollback.test.mjs
           tests/desktop-work-state.test.mjs
           tests/installed-backup-change-tracking.test.mjs
           tests/installed-backup-storage.test.mjs
