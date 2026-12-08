@@ -1,0 +1,41 @@
+// Local, non-archive notification evidence. Do not recreate a missing
+// enrollment automatically from restored database records.
+import {createHash} from 'node:crypto';
+import {open,lstat,realpath,mkdir,readFile} from 'node:fs/promises';
+import {join} from 'node:path';
+const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
+const identity=x=>x?.database==='hardware_pos_ars'&&typeof x.system_identifier==='string'&&/^\d+$/.test(x.system_identifier)&&typeof x.database_oid==='string'&&/^\d+$/.test(x.database_oid);
+const samePath=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
+async function folder(root,create=false){
+ const canonical=await realpath(root),dir=join(canonical,'business-email-delivery-evidence');
+ if(create)await mkdir(dir,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e;});
+ const stat=await lstat(dir);
+ if(!stat.isDirectory()||stat.isSymbolicLink()||!samePath(await realpath(dir),dir))throw Error('Invalid notification evidence storage.');
+ return dir;
+}
+async function writeExclusive(p,value){
+ const file=await open(p,'wx',0o600);
+ try{await file.writeFile(JSON.stringify(value));await file.sync();}finally{await file.close();}
+}
+export async function createEmailDeliveryBinding(root,revision,dbIdentity){
+ if(!uuid(revision)||!identity(dbIdentity))throw Error('Invalid notification enrollment identity.');
+ const dir=await folder(root,true);
+ await writeExclusive(join(dir,'binding.json'),{schema:1,revision,database:dbIdentity});
+}
+export async function openEmailDeliveryGuard(root,revision,dbIdentity){
+ if(!uuid(revision)||!identity(dbIdentity))return null;
+ try{
+  const dir=await folder(root),p=join(dir,'binding.json'),stat=await lstat(p);
+  if(!stat.isFile()||stat.isSymbolicLink()||stat.size<1||stat.size>8192||!samePath(await realpath(p),p))return null;
+  const r=JSON.parse(await readFile(p,'utf8'));
+  if(r.schema!==1||r.revision!==revision||!identity(r.database)||r.database.system_identifier!==dbIdentity.system_identifier||r.database.database_oid!==dbIdentity.database_oid)return null;
+  return {async reserve(job){
+   if(job?.owner_revision!==revision||typeof job.id!=='string'||!job.id||job.id.length>512)throw Error('Notification binding changed.');
+   // One durable intent per job; no recipient address or business payload.
+   // A crash before submission can cause a false positive, intentionally.
+   const key=createHash('sha256').update(JSON.stringify([revision,job.id])).digest('hex');
+   try{await writeExclusive(join(dir,key+'.intent'),{schema:1,key,createdAt:new Date().toISOString()});return true;}
+   catch(e){if(e.code==='EEXIST')return false;throw e;}
+  }};
+ }catch{return null;}
+}

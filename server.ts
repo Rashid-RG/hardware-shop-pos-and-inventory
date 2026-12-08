@@ -2,6 +2,7 @@ import {initWhatsAppReminders,listReminderQueue,saveReminderConsent,runWhatsAppR
 import {invoiceEmail,passwordRecoveryEmail,validNotificationEmail,ownerVerificationEmail,registrationEmail} from './backend/services/businessEmail.mjs';
 import {initBusinessEmailOutbox,enqueueInvoiceOwnerEmail,enqueueBusinessOwnerEvent} from './backend/services/businessEmailOutbox.mjs';
 import {runInvoiceEmailWorker} from './backend/services/businessEmailWorker.mjs';
+import {createEmailDeliveryBinding,openEmailDeliveryGuard} from './backend/services/businessEmailReplayGuard.mjs';
 import {queueDailyBusinessDigests} from './backend/services/businessEmailDigest.mjs';
 import {inspectDriveBackupHealth} from './scripts/drive-backup-health.mjs';
 import {installedCloudBackupDecision} from './scripts/installed-cloud-backup-policy.mjs';
@@ -3681,14 +3682,23 @@ const requireBusinessEmailOwner:express.RequestHandler=(req,res,next)=>{
 };
 const ownerEmailDigest=(id:string,revision:string,code:string)=>createHmac('sha256',JWT_SECRET).update(JSON.stringify(['ARS business email verification v1',id,revision,code])).digest('hex');
 const ownerEmailAccount=(req:express.Request)=>db.users.find(u=>u.email.toLowerCase()===(req as AppRequest).authUser?.email.toLowerCase()&&u.role==='Super Admin');
+async function currentEmailDeliveryGuard(revision?:string){
+ if(!installedBackupMode()||!databaseWriteHealthy||shutdownRequested||interruptedWriteRequiresReview)return null;
+ try{
+  if(!revision){const row=(await pool.query("SELECT revision FROM ars_business_email_owner WHERE id='owner' AND enabled")).rows[0];revision=row?.revision;}
+  if(!revision)return null;
+  return await openEmailDeliveryGuard(runtimePaths.root,revision,await activeBackupIdentity());
+ }catch{return null;}
+}
 const ownerEmailTransport=(config:LocalRecoveryConfig)=>nodemailer.createTransport({host:config.host,port:config.port,secure:config.secure,requireTLS:!config.secure,auth:{user:config.user,pass:config.pass},connectionTimeout:10000,greetingTimeout:10000,socketTimeout:15000});
 app.get('/api/admin/business-email',requireRole(['Super Admin']),requireBusinessEmailOwner,async(req,res)=>{
  const account=ownerEmailAccount(req);
  if(!account)return res.status(403).json({error:'Account unavailable.'});
  try{
-  const result=await pool.query("SELECT o.enabled,o.verified_at FROM ars_business_email_owner o JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email WHERE o.id='owner' AND u.id=$1 AND u.email=$2 AND u.role='Super Admin'",[account.id,account.email]);
+  const result=await pool.query("SELECT o.enabled,o.verified_at,o.revision FROM ars_business_email_owner o JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email WHERE o.id='owner' AND u.id=$1 AND u.email=$2 AND u.role='Super Admin'",[account.id,account.email]);
   const counts=result.rowCount===1?await pool.query("SELECT j.state,count(*)::integer AS count FROM ars_business_email_outbox j JOIN ars_business_email_owner o ON o.revision=j.owner_revision AND o.email=j.recipient JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin' WHERE o.user_id=$1 AND o.email=$2 GROUP BY j.state",[account.id,account.email]):null;
-  return res.json({email:account.email,verified:result.rowCount===1,enabled:result.rows[0]?.enabled===true,transportConfigured:!!recoveryConfig(),counts:Object.fromEntries((counts?.rows||[]).map(row=>[row.state,row.count]))});
+  const deliveryGuard=result.rows[0]?.enabled===true?await currentEmailDeliveryGuard(result.rows[0].revision):null;
+  return res.json({email:account.email,verified:result.rowCount===1,enabled:result.rows[0]?.enabled===true,deliveryProtected:!!deliveryGuard,transportConfigured:!!recoveryConfig(),counts:Object.fromEntries((counts?.rows||[]).map(row=>[row.state,row.count]))});
  }catch{return res.status(503).json({error:'Business email status unavailable.'});}
 });
 app.post('/api/admin/business-email/request',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,async(req,res)=>{
@@ -3720,6 +3730,7 @@ app.post('/api/admin/business-email/request',requireRole(['Super Admin']),requir
 app.post('/api/admin/business-email/verify',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,async(req,res)=>{
  const account=ownerEmailAccount(req),config=recoveryConfig();
  const code=typeof req.body?.code==='string'?req.body.code:'',challenge=typeof req.body?.challengeId==='string'?req.body.challengeId:'';
+ const ownerRevision=randomUUID();
  if(!account||!config||!/^\d{6}$/.test(code)||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(challenge))return res.status(400).json({error:'Invalid verification request.'});
  let client:PoolClient|undefined;
  try{
@@ -3735,17 +3746,23 @@ app.post('/api/admin/business-email/verify',requireRole(['Super Admin']),require
   if(!/^[0-9a-f]{64}$/.test(observed)||!timingSafeEqual(Buffer.from(expected,'hex'),Buffer.from(observed,'hex'))){
    await client.query("UPDATE ars_business_email_verification SET attempts=attempts+1 WHERE id='owner' AND challenge_id=$1",[challenge]);await client.query('COMMIT');return res.status(400).json({error:'Incorrect verification code.'});
   }
-  const inserted=await client.query("INSERT INTO ars_business_email_owner(id,user_id,user_created_at,email,verified_at,enabled,revision) VALUES('owner',$1,$2,$3,NOW(),TRUE,$4) ON CONFLICT(id) DO NOTHING RETURNING id",[account.id,current.rows[0].created_at,account.email,randomUUID()]);
+  const inserted=await client.query("INSERT INTO ars_business_email_owner(id,user_id,user_created_at,email,verified_at,enabled,revision) VALUES('owner',$1,$2,$3,NOW(),TRUE,$4) ON CONFLICT(id) DO NOTHING RETURNING id",[account.id,current.rows[0].created_at,account.email,ownerRevision]);
   if(!inserted.rowCount){await client.query('ROLLBACK');return res.status(409).json({error:'An owner email is already registered.'});}
   await client.query("DELETE FROM ars_business_email_verification WHERE id='owner' AND challenge_id=$1",[challenge]);
   await client.query('COMMIT');
  }catch{if(client)await client.query('ROLLBACK').catch(()=>{});return res.status(503).json({error:'Verification could not be completed.'});}
  finally{client?.release();}
+ // Never create this binding when a restored owner merely signs in.
+ // Enrollment alone can create it; failure pauses automatic delivery.
+ let deliveryProtected=false;
+ if(installedBackupMode()&&databaseWriteHealthy&&!shutdownRequested&&!interruptedWriteRequiresReview){
+  try{await createEmailDeliveryBinding(runtimePaths.root,ownerRevision,await activeBackupIdentity());deliveryProtected=true;}catch{/* verified owner remains; automatic sending stays paused */}
+ }
  const transport=ownerEmailTransport(config);
  let welcomeAccepted=false;
  try{await transport.sendMail({from:config.from,to:account.email,...registrationEmail({name:account.name,verified:true})});welcomeAccepted=true;}catch{/* Enrollment is already committed. Never undo it or promise delivery. */}
  finally{transport.close();}
- return res.json({verified:true,enabled:true,welcomeAccepted});
+ return res.json({verified:true,enabled:true,welcomeAccepted,deliveryProtected});
 });
 
 // Safe, read-only support snapshot. Requires an active authorized session and
@@ -9655,7 +9672,9 @@ async function startServer() {
     if(!IS_PRODUCTION||listenHost!=='127.0.0.1'||!backgroundAllowed()||recoveryColdStart)return;
     const config=recoveryConfig();
     if(!config)return;
-    await runInvoiceEmailWorker({db:pool,allowed:backgroundAllowed,transport:ownerEmailTransport(config),from:config.from,
+    const guard=await currentEmailDeliveryGuard();
+    if(!guard||!backgroundAllowed())return;
+    await runInvoiceEmailWorker({db:pool,allowed:backgroundAllowed,transport:ownerEmailTransport(config),from:config.from,reserveDelivery:job=>guard.reserve(job),
       render:async(invoice:SalesTransaction,shopName:string)=>{
         const shop=(db.settings.shopProfiles||[]).find(item=>item.id===invoice.shopId);
         if(!shop)throw Error('Invoice branch unavailable.');

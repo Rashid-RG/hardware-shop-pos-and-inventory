@@ -2,7 +2,7 @@
 // Provider acceptance is not proof of inbox delivery.
 import {claimInvoiceEmail,beginInvoiceEmailSend,settleInvoiceEmail,recoverInterruptedEmailJobs,dailyDigestSource} from './businessEmailOutbox.mjs';
 import {validNotificationEmail,invoiceEmail,businessEventEmail,dailyBusinessDigestEmail} from './businessEmail.mjs';
-export async function runInvoiceEmailWorker({db,allowed,transport,from,render}){
+export async function runInvoiceEmailWorker({db,allowed,transport,from,render,reserveDelivery=null}){
  if(!transport)return 'paused';
  try{
   if(!allowed())return 'paused';
@@ -39,6 +39,14 @@ export async function runInvoiceEmailWorker({db,allowed,transport,from,render}){
   if(!await beginInvoiceEmailSend(db,job)){
    if(allowed())await settleInvoiceEmail(db,job,'blocked');
    return 'blocked';
+  }
+  if(!allowed())return 'paused';
+  // Retain the intent outside the PostgreSQL backup before submitting mail.
+  // Missing or ambiguous evidence must never lead to a resend.
+  if(reserveDelivery){
+   let reserved=false;
+   try{reserved=await reserveDelivery(job);}catch{/* fail closed */}
+   if(!reserved){if(allowed())await settleInvoiceEmail(db,job,'uncertain');return 'uncertain';}
   }
   if(!allowed())return 'paused';
   let accepted=false;

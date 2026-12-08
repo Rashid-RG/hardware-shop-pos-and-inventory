@@ -21,3 +21,9 @@ test('ambiguous submission is never queued again',async()=>{
 test('paused delivery closes unused transport without querying or sending',async()=>{
  const {calls,options}=fixture();assert.equal(await runInvoiceEmailWorker({...options,allowed:()=>false}),'paused');assert.deepEqual(calls,['close']);
 });
+
+test('retained intent prevents a restored job from reaching SMTP',async()=>{
+ const {calls,options}=fixture();
+ assert.equal(await runInvoiceEmailWorker({...options,reserveDelivery:async()=>{calls.push('reserve');return false;}}),'uncertain');
+ assert.deepEqual(calls,['recover','claim','verify','intent','reserve','uncertain','close']);
+});
