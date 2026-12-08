@@ -52,8 +52,9 @@ export async function freshDriveSetupStatus(project,backupRoot){
 }
 /** Create fresh settings only. Authorize in the host browser; no tokens or
  * encryption secrets returned in command output or placed in process arguments. */
-export async function configureFreshDrive({project,backupRoot,password,salt,stillAllowed,recoveryOnly=false,expectedOwnerEmail,verifyOwnerStillCurrent}){
+export async function configureFreshDrive({project,backupRoot,password,salt,stillAllowed,recoveryOnly=false,expectedOwnerEmail,verifyOwnerStillCurrent,expectedRecoveryAccountId}){
  if(!validKey(password)||!validKey(salt)||password===salt||!stillAllowed())throw Error('Invalid setup request.');
+ if(expectedRecoveryAccountId!==undefined&&(!recoveryOnly||typeof expectedRecoveryAccountId!=='string'||!idPattern.test(expectedRecoveryAccountId)))throw Error('Invalid recovered Google Drive account binding.');
  if(!recoveryOnly&&(!validOwnerEmail(expectedOwnerEmail)||typeof verifyOwnerStillCurrent!=='function'))throw Error('Verified business owner required for new cloud connection.');
  return withDriveBackupLock(backupRoot,async canonical=>{
  const ctx=await freshContext(project,canonical);
@@ -86,6 +87,8 @@ export async function configureFreshDrive({project,backupRoot,password,salt,stil
   // renamed, truncated, merged or removed even in a concurrent setup race.
   const stat=await lstat(config);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>1024*1024)throw Error('Invalid generated configuration.');
   const settings=await readConfiguration(ctx.exe,config,[],scope);
+  const accountId=await googleAccountId(settings,recoveryOnly?undefined:expectedOwnerEmail);
+  assertRecoveredDriveAccount(accountId,expectedRecoveryAccountId);
   if(recoveryOnly){
    const sets=parseEncryptedSets(await run(ctx.exe,['--config',config,'lsf','ars-encrypted:daily','--dirs-only','--max-depth','1','--crypt-remote','ars-drive:ARS-Backups']));
    if(!sets.length)throw Error('No readable managed backup sets found with the supplied keys.');
@@ -93,7 +96,6 @@ export async function configureFreshDrive({project,backupRoot,password,salt,stil
    // readonly OAuth scope and the independent upload guard both prevent writes.
    await writeFile(resolve(parent,'recovery-only.json'),JSON.stringify({schema:1,mode:'recovery-only'}),{flag:'wx',mode:0o600});
   }
-  const accountId=await googleAccountId(settings,recoveryOnly?undefined:expectedOwnerEmail);
   if(!recoveryOnly&&(!stillAllowed()||!await verifyOwnerStillCurrent()))throw Error('Verified business owner changed during authorization.');
   await writeFile(resolve(parent,'connection-binding.json'),JSON.stringify({schema:1,accountId,settingsHash:configurationHash(settings),...(!recoveryOnly?{verifiedOwnerEmail:expectedOwnerEmail}:{} )}),{flag:'wx',mode:0o600});
   await prepareManagedConfigEncryption(project);
@@ -106,6 +108,12 @@ export async function configureFreshDrive({project,backupRoot,password,salt,stil
 }
 
 const idPattern=/^[A-Za-z0-9_-]{5,200}$/;
+// Account-recovery envelopes retain the original Drive permission ID.
+// Readable encrypted names are not sufficient to accept a different account.
+export function assertRecoveredDriveAccount(actual,expected){
+ if(typeof actual!=='string'||!idPattern.test(actual)||expected!==undefined&&(typeof expected!=='string'||!idPattern.test(expected)||actual!==expected))throw Error('Original Google Drive account differs from recovered binding.');
+ return true;
+}
 async function readSmall(file,max=1024*1024){
  const s=await lstat(file);
  if(!s.isFile()||s.isSymbolicLink()||s.size<1||s.size>max)throw Error('Invalid managed connection evidence.');
