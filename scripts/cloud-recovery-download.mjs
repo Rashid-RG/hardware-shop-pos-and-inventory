@@ -49,6 +49,36 @@ async function remoteSets(run){
 export async function listEncryptedRecoverySets(project,backupRoot){
  return withDriveBackupLock(backupRoot,async()=>remoteSets(await runner(project)));
 }
+// One lock covers the remote listing and local verified history observation.
+// Remote directories never grant deletion authority. Keep all copies during
+// any retained downloaded-recovery inventory, including unknown entries.
+export async function inspectEncryptedCloudRetention(project,backupRoot,stillAllowed){
+ if(typeof stillAllowed!=='function')throw Error('Bound retention review required.');
+ return withDriveBackupLock(backupRoot,async canonical=>{
+  const check=()=>{if(stillAllowed()!==true)throw Error('Retention review protection changed.');};
+  check();const sets=await remoteSets(await runner(project));check();
+  const folder=join(canonical,'drive-history'),history=[];
+  let names=[];
+  try{const s=await lstat(folder);if(!s.isDirectory()||s.isSymbolicLink()||await realpath(folder)!==folder)throw Error('Invalid backup history directory.');names=await readdir(folder);}
+  catch(e){if(e.code!=='ENOENT')throw e;}
+  if(names.length>50000||names.some(n=>!uuidPattern.test(n.slice(0,-5))||!n.endsWith('.json')))throw Error('Backup history requires review.');
+  for(const name of names){
+   check();const p=join(folder,name),s=await lstat(p);
+   if(!s.isFile()||s.isSymbolicLink()||s.nlink!==1||s.size<1||s.size>65536||await realpath(p)!==p)throw Error('Invalid backup history.');
+   const raw=await readFile(p),after=await lstat(p);
+   if(['dev','ino','size','mtimeMs','ctimeMs'].some(k=>s[k]!==after[k])||raw.length!==s.size)throw Error('Backup history changed.');
+   const h=JSON.parse(raw.toString('utf8'));
+   if(h.attemptId+'.json'!==name)throw Error('Backup history identity differs.');
+   history.push(h);
+  }
+  let recoveryActive=false;
+  try{await lstat(join(canonical,'downloaded-recovery'));recoveryActive=true;}catch(e){if(e.code!=='ENOENT')throw e;}
+  check();
+  const {planCloudRetention}=await import('./cloud-retention-policy.mjs');
+  const plan=planCloudRetention({sets,history,recoveryActive});
+  check();return plan;
+ });
+}
 export async function firstCloudBackupVerified(backupRoot){
  try{
   const p=join(backupRoot,'drive-status.json'),s=await lstat(p);
