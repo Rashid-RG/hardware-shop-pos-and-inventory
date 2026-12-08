@@ -154,6 +154,24 @@ function Assert-ArsLocalDockerContext {
   if ($records.Count -ne 1 -or $records[0].Endpoints.docker.Host -notmatch '^npipe://') {throw 'Installed ARS requires a local Windows Docker endpoint.'}
 }
 
+# Read-only observation of the exact previously provisioned container.
+# A transient daemon failure is retryable; a mismatched identity never is.
+function Get-ArsPilotContainer([string]$ExpectedId='') {
+  Assert-ArsLocalDockerContext
+  $inspection=Invoke-ArsDockerProbe 'inspect ars-windows-pilot-postgres'
+  if (-not $inspection.success -or -not $inspection.output) {return $null}
+  $containers=@($inspection.output|ConvertFrom-Json)
+  if ($containers.Count -ne 1 -or $containers[0].Name -cne '/ars-windows-pilot-postgres' -or $containers[0].Id -cnotmatch '^[a-f0-9]{64}$') {throw 'Unexpected pilot database container.'}
+  $candidate=$containers[0]
+  if ($candidate.Config.Labels.'com.docker.compose.project' -cne 'ars-windows-pilot' -or $candidate.Config.Labels.'com.docker.compose.service' -cne 'postgres') { throw 'Unexpected pilot container identity.' }
+  $mount=@($candidate.Mounts | Where-Object { $_.Destination -eq '/var/lib/postgresql/data' })
+  if ($mount.Count -ne 1 -or $mount[0].Type -ne 'volume' -or $mount[0].Name -cne 'ars-windows-pilot_pilot_pgdata') { throw 'Pilot database volume binding mismatch.' }
+  $ports=@($candidate.HostConfig.PortBindings.'5432/tcp')
+  if ($ports.Count -ne 1 -or $ports[0].HostIp -cne '127.0.0.1' -or $ports[0].HostPort -cne '5433') { throw 'Pilot database network binding mismatch.' }
+  if ($ExpectedId -and $candidate.Id -cne $ExpectedId) {throw 'Registered ARS container changed during startup. No replacement was started.'}
+  return $candidate
+}
+
 function Start-DockerDesktopIfAvailable {
   $dockerDesktopPaths = @(
     'C:\Program Files\Docker\Docker\Docker Desktop.exe',
@@ -188,7 +206,8 @@ function Try-StartDockerCompose {
   if ($windowsPilot) {
     # Start only the already provisioned container. Never create or replace a database on launch.
     try {
-      return (Invoke-ArsDockerProbe 'start ars-windows-pilot-postgres' 20000).success
+      if ($pilotContainerId -cnotmatch '^[a-f0-9]{64}$') {return $false}
+      return (Invoke-ArsDockerProbe ('start '+$pilotContainerId) 20000).success
     } catch { return $false }
   }
   try {
@@ -251,18 +270,16 @@ if ($windowsPilot) {
       Start-Sleep -Milliseconds 750
     }
   }
-  # Bind startup to the expected existing Compose container and named data volume.
-  Assert-ArsLocalDockerContext
-  $inspection=Invoke-ArsDockerProbe 'inspect ars-windows-pilot-postgres'
-  if (-not $inspection.success -or -not $inspection.output) { throw 'Pilot database container missing. Use recovery support; setup must not recreate it.' }
-  $containers=@($inspection.output|ConvertFrom-Json)
-  if ($containers.Count -ne 1 -or $containers[0].Name -cne '/ars-windows-pilot-postgres' -or $containers[0].Id -cnotmatch '^[a-f0-9]{64}$') {throw 'Unexpected pilot database container.'}
-  $db=$containers[0]
-  if ($db.Config.Labels.'com.docker.compose.project' -cne 'ars-windows-pilot' -or $db.Config.Labels.'com.docker.compose.service' -cne 'postgres') { throw 'Unexpected pilot container identity.' }
-  $mount=@($db.Mounts | Where-Object { $_.Destination -eq '/var/lib/postgresql/data' })
-  if ($mount.Count -ne 1 -or $mount[0].Type -ne 'volume' -or $mount[0].Name -cne 'ars-windows-pilot_pilot_pgdata') { throw 'Pilot database volume binding mismatch.' }
-  $ports=@($db.HostConfig.PortBindings.'5432/tcp')
-  if ($ports.Count -ne 1 -or $ports[0].HostIp -cne '127.0.0.1' -or $ports[0].HostPort -cne '5433') { throw 'Pilot database network binding mismatch.' }
+  # The engine can answer info before the VM's container inventory is
+  # ready after hibernation. Wait without creating any resources.
+  $inventoryDeadline=[Diagnostics.Stopwatch]::StartNew()
+  $db=Get-ArsPilotContainer
+  while ($null -eq $db) {
+    if ($inventoryDeadline.Elapsed.TotalSeconds -ge 45) {throw 'Existing ARS database container is unavailable. No database was created or replaced.'}
+    Start-Sleep -Milliseconds 750
+    $db=Get-ArsPilotContainer
+  }
+  $pilotContainerId=$db.Id
 }
 
 $jwtLine = $envLines | Where-Object { $_ -match '^\s*JWT_SECRET\s*=' } | Select-Object -First 1
@@ -282,13 +299,31 @@ if ($windowsPilot) {
   # The exact registered local endpoint needs authentication, not an extra
   # Test-NetConnection process. A successful connection is followed by the
   # independent physical binding check below.
-  if (-not $db.State.Running) {
-    Assert-ArsLocalDockerContext
-    if (-not (Try-StartDockerCompose)) {throw 'The registered ARS database could not start. Open Docker Desktop and review the existing container.'}
-  }
   $databaseDeadline=[Diagnostics.Stopwatch]::StartNew()
-  while (-not (Test-PostgresAuth $dbUrl)) {
+  $nextContainerCheck=0
+  $verifiedRunning=$false
+  while ($true) {
     if ($databaseDeadline.Elapsed.TotalSeconds -ge 90) {throw 'PostgreSQL is not ready or the registered credentials were rejected. No replacement database was created.'}
+    if ($databaseDeadline.Elapsed.TotalSeconds -ge $nextContainerCheck) {
+      $current=Get-ArsPilotContainer $pilotContainerId
+      $verifiedRunning=$false
+      if ($null -ne $current) {
+        if ($current.State.Paused) {throw 'The registered database is paused. Resume the existing container in Docker Desktop.'}
+        if ($current.State.Running -and -not $current.State.Restarting) {$verifiedRunning=$true}
+        elseif (-not $current.State.Restarting) {
+          # Start only the exact inspected ID. A failed or timed-out start
+          # is not proof it failed; re-inspect before trying again.
+          $null=Try-StartDockerCompose
+        }
+      }
+      $nextContainerCheck=$databaseDeadline.Elapsed.TotalSeconds+2
+    }
+    if ($verifiedRunning -and (Test-PostgresAuth $dbUrl)) {
+      $confirmed=Get-ArsPilotContainer $pilotContainerId
+      if ($null -ne $confirmed -and $confirmed.State.Running -and -not $confirmed.State.Restarting -and -not $confirmed.State.Paused) {break}
+      $verifiedRunning=$false
+      $nextContainerCheck=0
+    }
     Start-Sleep -Milliseconds 500
   }
   $dbReady=$true

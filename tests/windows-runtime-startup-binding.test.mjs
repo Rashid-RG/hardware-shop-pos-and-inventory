@@ -13,10 +13,11 @@ test('Windows startup resolves explicit runtime before configuration creation an
   const launch=s.slice(s.indexOf('function Try-StartDockerCompose'),s.indexOf('function Test-PostgresAuth'));
   const guard=launch.indexOf("throw 'Release-relative Docker startup is prohibited with external runtime.'");
   const pilot=launch.indexOf('if ($windowsPilot)');
-  const boundedStart=launch.indexOf("return (Invoke-ArsDockerProbe 'start ars-windows-pilot-postgres' 20000).success");
+  const boundedStart=launch.indexOf("return (Invoke-ArsDockerProbe ('start '+$pilotContainerId) 20000).success");
   const legacyCompose=launch.indexOf('docker compose up -d');
   assert.ok(guard>=0 && pilot>guard && boundedStart>pilot && legacyCompose>boundedStart);
-  assert.match(launch,/if \(\$windowsPilot\) \{[\s\S]*?return \(Invoke-ArsDockerProbe 'start ars-windows-pilot-postgres' 20000\)\.success[\s\S]*?catch \{ return \$false \}[\s\S]*?\}\s*try \{\s*cmd \/c "docker compose up -d"/);
+  assert.match(launch,/if \(\$windowsPilot\) \{[\s\S]*?return \(Invoke-ArsDockerProbe \('start '\+\$pilotContainerId\) 20000\)\.success[\s\S]*?catch \{ return \$false \}[\s\S]*?\}\s*try \{\s*cmd \/c "docker compose up -d"/);
+  assert.match(launch,/\$pilotContainerId -cnotmatch '\^\[a-f0-9\]\{64\}\$'/);
   const probe=s.slice(s.indexOf('function Invoke-ArsDockerProbe'),s.indexOf('function Test-DockerDaemon'));
   assert.match(probe,/\$info\.FileName=\$docker\.Source/);
   assert.match(probe,/\$info\.Arguments=\$arguments/);
