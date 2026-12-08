@@ -23,7 +23,7 @@ import {readOverdueCreditPolicy,setOverdueCreditPolicy} from './backend/receivab
 import { homedir } from 'node:os';
 import {createDesktopDownload} from './scripts/desktop-update-download.mjs';
 import {resolveBackupRcloneArgs,recoveryOnlyConnection,assertCloudUploadAllowed} from './scripts/backup-rclone.mjs';
-import {freshDriveSetupStatus,configureFreshDrive,managedReconnectStatus,reconnectManagedDrive} from './scripts/drive-setup.mjs';
+import {freshDriveSetupStatus,configureFreshDrive,managedReconnectStatus,reconnectManagedDrive,withVerifiedManagedRecoveryKeys} from './scripts/drive-setup.mjs';
 import {createAccountBrokerClient} from './scripts/account-broker-client.mjs';
 import {createWindowsAccountCredentialStore,accountIdValid} from './scripts/windows-account-credentials.mjs';
 import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified,listDownloadedRecoveryCopies,describeRecoverySets,inspectEncryptedCloudRetention} from './scripts/cloud-recovery-download.mjs';
@@ -4443,9 +4443,10 @@ app.get('/api/admin/cloud-account',requireRole(['Super Admin']),requireBusinessE
 app.post('/api/admin/cloud-account/:action',requireRole(['Super Admin']),requireBusinessEmailOwner,accountBrokerLimiter,async(req,res)=>{
  if(!accountBrokerEnabled()||!backupChangeObservationAllowed()||!cloudWizardAvailable(req))return res.status(403).json({error:'Account connection is unavailable on this computer.'});
  const action=req.params.action;
- if(!['start','status','approve','inspect','issue'].includes(action))return res.status(404).json({error:'Unsupported account action.'});
+ if(!['start','status','approve','inspect','issue','publish-recovery','retry-recovery','connect-recovery'].includes(action))return res.status(404).json({error:'Unsupported account action.'});
  if(accountOperation)return res.status(409).json({error:'Another account operation is running.'});
  accountOperation=true;
+ let ownsBackupOperation=false;
  try{
   const account=ownerEmailAccount(req),owner=await verifiedCloudOwner(req);
   if(!account||!owner)return res.status(403).json({error:'Verify the registered administrator email first.'});
@@ -4484,12 +4485,44 @@ app.post('/api/admin/cloud-account/:action',requireRole(['Super Admin']),require
    const id=req.body?.deviceId;
    if(!accountIdValid(id))return res.status(400).json({error:'Invalid device identifier.'});
    if(action==='inspect')result=await broker.inspectDevice({deviceId:id,expectedEmail:owner.email});
-   else result=await broker.issueApproval({deviceId:id,expectedEmail:owner.email,requestId:req.body?.requestId});
+   else if(action==='issue')result=await broker.issueApproval({deviceId:id,expectedEmail:owner.email,requestId:req.body?.requestId});
+   else{
+    const args={deviceId:id,expectedEmail:owner.email},code=req.body?.recoveryCode;
+    if(action!=='retry-recovery'&&(typeof code!=='string'||! /^[A-Za-z0-9_-]{43}$/.test(code)))return res.status(400).json({error:'Enter a valid saved recovery code.'});
+    if(req.body?.confirmation!==(action==='connect-recovery'?'CONNECT ORIGINAL READ ONLY':'SAVED OFFLINE RECOVERY CODE'))return res.status(400).json({error:'Confirm the protected recovery action.'});
+    if(manualBackupRunning)return res.status(409).json({error:'Another backup operation is running.'});
+    writerActivityEpoch++;manualBackupRunning=true;ownsBackupOperation=true;
+    const checkDevice=async()=>{
+     if(!await stillCurrent())return false;
+     try{await broker.inspectDevice(args);return await stillCurrent();}catch{return false;}
+    };
+    if(!await checkDevice())throw Error('Device authorization changed.');
+    if(action==='retry-recovery'){
+     // The saved envelope is immutable. A lost publication response can
+     // be retried, but no new keys are derived or overwritten.
+     result=await broker.retryEnvelopePublication(args);
+    }else if(action==='publish-recovery'){
+     if(await recoveryOnlyConnection())throw Error('Original writable backup connection required.');
+     result=await withVerifiedManagedRecoveryKeys({project:process.cwd(),backupRoot,expectedOwnerEmail:owner.email,assertCurrent:checkDevice,work:async(keys:{password:string;salt:string;driveAccountId:string})=>{
+      const envelope=await broker.prepareEnvelope({...args,recoveryCode:code,...keys});
+      if(!await checkDevice())throw Error('Device authorization changed.');
+      return broker.publishEnvelope({...args,envelope,recoveryCode:code});
+     }});
+    }else{
+     if(await readInstalledCloudSchedule())throw Error('Existing schedule requires review.');
+     const fresh=await freshDriveSetupStatus(process.cwd(),backupRoot);
+     if(!fresh.available)throw Error('Existing Drive configuration requires review.');
+     const keys=await broker.recoverKeys({...args,recoveryCode:code});
+     if(!await checkDevice())throw Error('Device authorization changed.');
+     await configureFreshDrive({project:process.cwd(),backupRoot,password:keys.password,salt:keys.salt,recoveryOnly:true,expectedOwnerEmail:owner.email,verifyOwnerStillCurrent:stillCurrent,stillAllowed:()=>cloudWizardAvailable(req)&&backupChangeObservationAllowed(),expectedRecoveryAccountId:keys.driveAccountId,verifyRecoveryStillCurrent:checkDevice});
+     result={connected:true,recoveryOnly:true,operationalRecoveryAuthorized:false};
+    }
+   }
   }
   if(!await stillCurrent())throw Error('Owner changed.');
   return res.json(result);
  }catch{return res.status(409).json({error:'Account operation could not be confirmed. Check the connection and registered account, then retry.'});}
- finally{accountOperation=false;}
+ finally{if(ownsBackupOperation)manualBackupRunning=false;accountOperation=false;}
 });
 app.get('/api/backup/cloud-reconnect',requireRole(['Super Admin']),async(req,res)=>{
  res.set('Cache-Control','no-store');
