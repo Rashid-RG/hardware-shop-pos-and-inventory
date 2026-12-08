@@ -10,7 +10,7 @@ CREATE TABLE owner_enrollment_invites (
 ALTER TABLE device_signin_requests ADD COLUMN enrollment_hash TEXT REFERENCES owner_enrollment_invites(invite_hash);
 CREATE TABLE owner_enrollment_claims (
   invite_hash TEXT PRIMARY KEY REFERENCES owner_enrollment_invites(invite_hash),
-  request_id TEXT NOT NULL UNIQUE REFERENCES device_signin_requests(request_id) ON DELETE RESTRICT,
+  request_id TEXT NOT NULL UNIQUE,
   google_subject TEXT NOT NULL UNIQUE,
   email TEXT NOT NULL COLLATE NOCASE,
   claimed_at INTEGER NOT NULL
