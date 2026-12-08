@@ -52,7 +52,7 @@ export async function freshDriveSetupStatus(project,backupRoot){
 }
 /** Create fresh settings only. Authorize in the host browser; no tokens or
  * encryption secrets returned in command output or placed in process arguments. */
-export async function configureFreshDrive({project,backupRoot,password,salt,stillAllowed,recoveryOnly=false,expectedOwnerEmail,verifyOwnerStillCurrent,expectedRecoveryAccountId}){
+export async function configureFreshDrive({project,backupRoot,password,salt,stillAllowed,recoveryOnly=false,expectedOwnerEmail,verifyOwnerStillCurrent,expectedRecoveryAccountId=undefined}){
  if(!validKey(password)||!validKey(salt)||password===salt||!stillAllowed())throw Error('Invalid setup request.');
  if(expectedRecoveryAccountId!==undefined&&(!recoveryOnly||typeof expectedRecoveryAccountId!=='string'||!idPattern.test(expectedRecoveryAccountId)))throw Error('Invalid recovered Google Drive account binding.');
  if(!recoveryOnly&&(!validOwnerEmail(expectedOwnerEmail)||typeof verifyOwnerStillCurrent!=='function'))throw Error('Verified business owner required for new cloud connection.');
