@@ -38,7 +38,8 @@ test('account recovery keeps original key material in backend and pins recovered
  assert.match(drive,/await firstCloudBackupVerified\(root\)/);
  assert.match(drive,/await verifyPriorCloudCopy\(ctx.exe,ctx.config,root,stage,ctx.passwordArgs\)/);
  assert.match(drive,/current.binding.verifiedOwnerEmail!==ctx.binding.verifiedOwnerEmail/);
- assert.ok(drive.indexOf('await checkRecovery();\n  await link(config,')>=0);
+ // Keep the final authorization check adjacent to publication on CRLF and LF checkouts.
+ assert.match(drive,/await checkRecovery\(\);[ \t]*\r?\n[ \t]*await link\(config,resolve\(parent,'rclone\.conf'\)\);/);
  const ui=await read('src/components/CloudAccountPanel.tsx');
  assert.match(ui,/crypto.getRandomValues\(new Uint8Array\(32\)\)/);
  assert.match(ui,/!saved\|\|recoveryCode.length!==43/);
