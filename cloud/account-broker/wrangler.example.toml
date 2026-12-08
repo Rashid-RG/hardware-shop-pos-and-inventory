@@ -1,0 +1,18 @@
+# Example only. Replace all placeholders in private deployment configuration.
+name = "ars-account-broker-staging"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+[vars]
+PUBLIC_ORIGIN = "https://YOUR-BROKER-HOST"
+GOOGLE_CLIENT_ID = "YOUR_CLIENT_ID.apps.googleusercontent.com"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ars-account-broker-staging"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[triggers]
+crons = ["17 3 * * *"]
