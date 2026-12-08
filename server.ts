@@ -4322,7 +4322,15 @@ async function dailyInstalledCloudBackup(){
 }
 // Fresh connection only: local operator, verified installed host, no replacement.
 function cloudWizardAvailable(req:express.Request){
- return ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&installedBackupMode()&&process.platform==='win32'&&databaseWriteHealthy&&!shutdownRequested&&!interruptedWriteRequiresReview;
+ const auth=(req as AppRequest).authUser;
+ return !!auth&&auth.role==='Super Admin'&&!auth.scopedShopId&&!auth.fixedShopId&&!(auth.allowedShopIds||[]).length&&['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&installedBackupMode()&&process.platform==='win32'&&databaseWriteHealthy&&!shutdownRequested&&!interruptedWriteRequiresReview;
+}
+async function verifiedCloudOwner(req:express.Request){
+ const auth=(req as AppRequest).authUser;
+ if(!auth||!cloudWizardAvailable(req))return null;
+ const result=await pool.query("SELECT o.email,o.revision FROM ars_business_email_owner o JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin' WHERE o.id='owner' AND o.enabled AND u.email=$1",[auth.email]);
+ const owner=result.rows[0];
+ return owner&&validNotificationEmail(owner.email)?{email:String(owner.email),revision:String(owner.revision)}:null;
 }
 app.get('/api/backup/cloud-reconnect',requireRole(['Super Admin']),async(req,res)=>{
  res.set('Cache-Control','no-store');
@@ -4343,7 +4351,7 @@ app.post('/api/backup/cloud-reconnect',requireRole(['Super Admin']),async(req,re
 app.get('/api/backup/cloud-setup',requireRole(['Super Admin']),async(req,res)=>{
  res.set('Cache-Control','no-store');
  if(!cloudWizardAvailable(req))return res.json({available:false,message:'Connect Google Drive on the installed Windows database computer.'});
- try{return res.json(await freshDriveSetupStatus(process.cwd(),backupRoot));}
+ try{const status=await freshDriveSetupStatus(process.cwd(),backupRoot);const owner=await verifiedCloudOwner(req);return res.json({...status,verifiedOwnerEmail:owner?.email||null});}
  catch{return res.json({available:false,message:'Backup utility or configuration requires support review.'});}
 });
 app.post('/api/backup/cloud-setup',requireRole(['Super Admin']),async(req,res)=>{
@@ -4355,7 +4363,9 @@ app.post('/api/backup/cloud-setup',requireRole(['Super Admin']),async(req,res)=>
  writerActivityEpoch++;manualBackupRunning=true;
  try{
   if(await readInstalledCloudSchedule())return res.status(409).json({error:'Existing schedule requires review before a fresh connection.'});
-  await configureFreshDrive({project:process.cwd(),backupRoot,password:req.body.password,salt:req.body.salt,recoveryOnly,stillAllowed:()=>cloudWizardAvailable(req)});
+  const owner=recoveryOnly?null:await verifiedCloudOwner(req);
+  if(!recoveryOnly&&!owner)return res.status(409).json({error:'Verify your registered business email in Business email & notifications before connecting a new Google Drive backup.'});
+  await configureFreshDrive({project:process.cwd(),backupRoot,password:req.body.password,salt:req.body.salt,recoveryOnly,expectedOwnerEmail:owner?.email,verifyOwnerStillCurrent:async()=>{const current=await verifiedCloudOwner(req);return !!owner&&current?.email===owner.email&&current?.revision===owner.revision;},stillAllowed:()=>cloudWizardAvailable(req)});
   return res.json({success:true});
  }catch{return res.status(409).json({error:'Connection not completed. Check the Google browser authorization, existing backup folder or configuration. No existing settings were overwritten.'});}
  finally{manualBackupRunning=false;}

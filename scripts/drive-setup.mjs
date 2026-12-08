@@ -52,8 +52,9 @@ export async function freshDriveSetupStatus(project,backupRoot){
 }
 /** Create fresh settings only. Authorize in the host browser; no tokens or
  * encryption secrets returned in command output or placed in process arguments. */
-export async function configureFreshDrive({project,backupRoot,password,salt,stillAllowed,recoveryOnly=false}){
+export async function configureFreshDrive({project,backupRoot,password,salt,stillAllowed,recoveryOnly=false,expectedOwnerEmail,verifyOwnerStillCurrent}){
  if(!validKey(password)||!validKey(salt)||password===salt||!stillAllowed())throw Error('Invalid setup request.');
+ if(!recoveryOnly&&(!validOwnerEmail(expectedOwnerEmail)||typeof verifyOwnerStillCurrent!=='function'))throw Error('Verified business owner required for new cloud connection.');
  return withDriveBackupLock(backupRoot,async canonical=>{
  const ctx=await freshContext(project,canonical);
  if(!ctx.available)throw Error('Existing cloud configuration requires review.');
@@ -92,10 +93,12 @@ export async function configureFreshDrive({project,backupRoot,password,salt,stil
    // readonly OAuth scope and the independent upload guard both prevent writes.
    await writeFile(resolve(parent,'recovery-only.json'),JSON.stringify({schema:1,mode:'recovery-only'}),{flag:'wx',mode:0o600});
   }
-  const accountId=await googleAccountId(settings);
-  await writeFile(resolve(parent,'connection-binding.json'),JSON.stringify({schema:1,accountId,settingsHash:configurationHash(settings)}),{flag:'wx',mode:0o600});
+  const accountId=await googleAccountId(settings,recoveryOnly?undefined:expectedOwnerEmail);
+  if(!recoveryOnly&&(!stillAllowed()||!await verifyOwnerStillCurrent()))throw Error('Verified business owner changed during authorization.');
+  await writeFile(resolve(parent,'connection-binding.json'),JSON.stringify({schema:1,accountId,settingsHash:configurationHash(settings),...(!recoveryOnly?{verifiedOwnerEmail:expectedOwnerEmail}:{} )}),{flag:'wx',mode:0o600});
   await prepareManagedConfigEncryption(project);
   await encryptStagedConfig(project,ctx.exe,config,settings);
+  if(!stillAllowed()||(!recoveryOnly&&!await verifyOwnerStillCurrent()))throw Error('Business owner or host protection changed before publication.');
   await link(config,resolve(parent,'rclone.conf'));
   await protectManagedCredentials(project,'Verify');
  }finally{await rm(stage,{recursive:true,force:true}).catch(()=>{});}
@@ -118,14 +121,19 @@ export function configurationHash(settings){
  const entries=Object.keys(settings).sort().map(name=>[name,Object.entries(settings[name]).filter(([k])=>!(name==='ars-drive'&&k==='token')).sort(([a],[b])=>a.localeCompare(b))]);
  return createHash('sha256').update(JSON.stringify(entries)).digest('hex');
 }
-async function googleAccountId(settings){
+const validOwnerEmail=value=>typeof value==='string'&&value.length<=254&&/^[^\s@<>,;:"\\]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(value);
+export function verifyGoogleDriveOwner(data,expectedEmail){
+ if(data?.user?.me!==true||typeof data.user.permissionId!=='string'||!idPattern.test(data.user.permissionId))throw Error('Google identity unavailable.');
+ if(expectedEmail!==undefined&&(!validOwnerEmail(expectedEmail)||!validOwnerEmail(data.user.emailAddress)||data.user.emailAddress.toLowerCase()!==expectedEmail.toLowerCase()))throw Error('Google account differs from the verified business email.');
+ return data.user.permissionId;
+}
+async function googleAccountId(settings,expectedEmail){
  const token=JSON.parse(settings['ars-drive'].token||'{}');
  if(typeof token.access_token!=='string'||!token.access_token||/[\r\n]/.test(token.access_token))throw Error('Google authorization not available.');
- const response=await fetch('https://www.googleapis.com/drive/v3/about?fields=user(permissionId,me)',{headers:{Authorization:'Bearer '+token.access_token},redirect:'error',signal:AbortSignal.timeout(15000)});
+ const response=await fetch('https://www.googleapis.com/drive/v3/about?fields=user(permissionId,me,emailAddress)',{headers:{Authorization:'Bearer '+token.access_token},redirect:'error',signal:AbortSignal.timeout(15000)});
  if(!response.ok)throw Error('Google identity verification failed.');
  const data=await response.json();
- if(data?.user?.me!==true||typeof data.user.permissionId!=='string'||!idPattern.test(data.user.permissionId))throw Error('Google identity unavailable.');
- return data.user.permissionId;
+ return verifyGoogleDriveOwner(data,expectedEmail);
 }
 export function replaceManagedDriveToken(raw,token){
  if(typeof raw!=='string'||typeof token!=='string'||/[\r\n]/.test(token))throw Error('Invalid token refresh.');
@@ -186,14 +194,14 @@ export async function reconnectManagedDrive({project,backupRoot,stillAllowed}){
    const fresh=join(stage,'fresh.conf'),candidate=join(stage,'candidate.conf');
    await run(ctx.exe,['--config',fresh,'config','create','ars-drive','drive','scope','drive','config_is_local','true','config_change_team_drive','false','--no-output'],undefined,300000);
    const data=JSON.parse(await run(ctx.exe,['--config',fresh,'config','dump']));
-   if(await googleAccountId(data)!==ctx.binding.accountId)throw Error('A different Google account was authorized.');
+   if(await googleAccountId(data,ctx.binding.verifiedOwnerEmail)!==ctx.binding.accountId)throw Error('A different Google account was authorized.');
    const source=ctx.passwordArgs.length?serializeManagedSettings(ctx.settings):ctx.original;
    await writeFile(candidate,replaceManagedDriveToken(source,data['ars-drive'].token),{flag:'wx',mode:0o600});
    if(ctx.passwordArgs.length)await encryptStagedConfig(project,ctx.exe,candidate,await readConfiguration(ctx.exe,candidate));
    if(configurationHash(await readConfiguration(ctx.exe,candidate,ctx.passwordArgs))!==ctx.binding.settingsHash)throw Error('Encryption settings changed.');
    await verifyPriorCloudCopy(ctx.exe,candidate,root,stage,ctx.passwordArgs);
    const finalSettings=await readConfiguration(ctx.exe,candidate,ctx.passwordArgs);
-   if(configurationHash(finalSettings)!==ctx.binding.settingsHash||await googleAccountId(finalSettings)!==ctx.binding.accountId)throw Error('Connection identity changed.');
+   if(configurationHash(finalSettings)!==ctx.binding.settingsHash||await googleAccountId(finalSettings,ctx.binding.verifiedOwnerEmail)!==ctx.binding.accountId)throw Error('Connection identity changed.');
    await protectManagedCredentials(project,'Verify');
    if(!stillAllowed()||await readSmall(ctx.config)!==ctx.original||await resolveBackupRclone(project)!==ctx.exe)throw Error('Original connection changed.');
    // Replace only the managed config after all checks; failure retains original.
