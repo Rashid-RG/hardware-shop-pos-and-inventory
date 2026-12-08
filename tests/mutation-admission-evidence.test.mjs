@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createMutationAdmissionTracker,bindAdmittedDesktopResponse} from '../scripts/mutation-admission-evidence.mjs';
+import {createMutationAdmissionTracker,bindAdmittedDesktopResponse,isAuditedDesktopReadRequest} from '../scripts/mutation-admission-evidence.mjs';
 import {EventEmitter} from 'node:events';
 import {readFileSync} from 'node:fs';
 test('explicit pre-admission refusal does not fault the checkpoint',()=>{
@@ -78,5 +78,23 @@ test('durable request admission occurs after body parsing and the write queue ch
  assert.ok(parser>0&&queue>parser&&gate>queue);
  assert.ok(s.indexOf('mutationAdmission.admitted(res)',gate)>gate);
  assert.ok(!s.slice(s.indexOf('const mutationAdmission='),parser).includes('beginDesktopActivity()'));
+ assert.match(s,/installTransactionFence\(pool, assertWriterBeforeCommit, acquireTransactionFence, verifyTransactionFenceOwnership,beginDesktopActivity,\s*async query=>desktopCommitEvidence\?\.prepare\(query\)\)/);
+});
+
+
+test('only exact audited read routes omit HTTP response uncertainty; mutations and unknown GETs stay protected',()=>{
+ for(const p of ['/auth/setup-status','/desktop-update/status','/desktop-update/details']){
+  assert.equal(isAuditedDesktopReadRequest('GET',p),true);
+  for(const method of ['POST','PUT','PATCH','DELETE','HEAD','OPTIONS'])assert.equal(isAuditedDesktopReadRequest(method,p),false);
+  for(const other of [p+'/',p+'/extra',p.toUpperCase()])assert.equal(isAuditedDesktopReadRequest('GET',other),false);
+ }
+ for(const p of ['/db','/sales','/auth/login','/desktop-update/check','/desktop-update/download','/desktop-update/prepare','/backup/daily-local-status'])assert.equal(isAuditedDesktopReadRequest('GET',p),false);
+});
+test('audited response omission occurs after health admission and does not bypass the database fence',()=>{
+ const s=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const gate=s.indexOf('if(isAuditedDesktopReadRequest(req.method,req.path))return next();');
+ assert.ok(gate>s.indexOf('if (shutdownRequested) return res.status(503).json'));
+ assert.ok(gate<s.indexOf('bindAdmittedDesktopResponse(res,mutationAdmission,beginDesktopActivity)',gate));
+ assert.ok(gate<s.indexOf('mutationAdmission.queued(res)',gate));
  assert.match(s,/installTransactionFence\(pool, assertWriterBeforeCommit, acquireTransactionFence, verifyTransactionFenceOwnership,beginDesktopActivity,\s*async query=>desktopCommitEvidence\?\.prepare\(query\)\)/);
 });

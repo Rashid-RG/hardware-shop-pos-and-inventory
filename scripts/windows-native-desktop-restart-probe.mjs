@@ -414,7 +414,36 @@ try{
   try{await readLocker.query('ROLLBACK');}finally{await readLocker.end();}
  }
  const completed=await fetch('http://127.0.0.1:3000/api/auth/setup-status',{signal:AbortSignal.timeout(10000)});
- assert.equal(completed.status,200);await completed.json();
+ assert.equal(completed.status,200);assert.equal((await completed.json()).setupRequired,true);
+ const ciAdmin={name:'Cancellation CI Administrator',email:'cancel-'+randomUUID()+'@example.invalid',password:randomUUID()};
+ const createAdmin=await fetch('http://127.0.0.1:3000/api/auth/setup-admin',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...ciAdmin,confirmPassword:ciAdmin.password}),signal:AbortSignal.timeout(15000)});
+ assert.equal(createAdmin.status,201);await createAdmin.json();
+ const login=await fetch('http://127.0.0.1:3000/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...ciAdmin,shopId:'shop-main'}),signal:AbortSignal.timeout(15000)});
+ assert.equal(login.status,200);
+ const token=(await login.json()).token;assert.equal(typeof token,'string');
+ const auth={Authorization:'Bearer '+token};
+ const pollLocker=createClient();
+ try{
+  await pollLocker.connect();
+  await pollLocker.query('BEGIN');
+  await pollLocker.query('LOCK TABLE public.auth_sessions IN ACCESS EXCLUSIVE MODE');
+  pendingRequest=http.get({hostname:'127.0.0.1',port:3000,path:'/api/desktop-update/details',headers:auth});
+  pendingRequest.on('error',()=>{});
+  pendingRequest.on('response',response=>response.resume());
+  await until(async()=>{
+   await pollLocker.query('SELECT pg_stat_clear_snapshot()');
+   const q=await pollLocker.query("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND query LIKE '%SELECT id FROM auth_sessions WHERE%') AS waiting");
+   return q.rows[0]?.waiting===true;
+  },'Update details cancellation never reached authenticated database read.');
+  assert.equal(parseDesktopEvidence(readDesktopEvidence(cancelFile)).phase,'busy','Actual DB work must retain busy checkpoint.');
+  const closed=new Promise(resolve=>pendingRequest.once('close',resolve));
+  pendingRequest.destroy();await closed;pendingRequest=null;
+  await delay(750);
+ }finally{
+  try{await pollLocker.query('ROLLBACK');}finally{await pollLocker.end();}
+ }
+ const poll=await fetch('http://127.0.0.1:3000/api/desktop-update/details',{headers:auth,signal:AbortSignal.timeout(10000)});
+ assert.equal(poll.status,200);assert.equal((await poll.json()).installedVersion,version);
  assert.deepEqual(await readFixture(),seeded);
  const normalReply=await new Promise((resolve,reject)=>{
   const socket=net.createConnection('\\\\.\\pipe\\'+activePipe);

@@ -42,3 +42,11 @@ export function bindAdmittedDesktopResponse(response,tracker,beginActivity){
  response.once('finish',()=>finish(tracker.responseSettled(response,true)));
  response.once('close',()=>{if(!response.writableFinished)finish(tracker.responseSettled(response,false));});
 }
+
+// Exact server-owned allowlist, relative to the /api admission middleware.
+// These handlers and their authentication middleware have no business writes
+// or deferred business side effects. The independent transaction fence is
+// never bypassed. Re-audit this list if any handler gains side effects.
+export function isAuditedDesktopReadRequest(method,route){
+ return method==='GET'&&(route==='/auth/setup-status'||route==='/desktop-update/status'||route==='/desktop-update/details');
+}

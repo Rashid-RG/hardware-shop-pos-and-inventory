@@ -32,7 +32,7 @@ import {transferLiveFullOutageWriter,observeFullOutageIdleDatabase,retryIdleOuta
 import {captureIdleTableEvidence,captureIdleCatalogEvidence} from './scripts/idle-table-content-evidence.mjs';
 import {captureIdleProjection,readIdleProjectionBaseline} from './scripts/desktop-idle-projection-baseline.mjs';
 import {idleWriterLossOrigin,isDuplicateIdleWriterLoss} from './scripts/writer-loss-notification.mjs';
-import {createMutationAdmissionTracker, bindAdmittedDesktopResponse} from './scripts/mutation-admission-evidence.mjs';
+import {createMutationAdmissionTracker, bindAdmittedDesktopResponse, isAuditedDesktopReadRequest} from './scripts/mutation-admission-evidence.mjs';
 import {observeRecoveryWriter} from './scripts/recovery-writer-identity.mjs';
 import { drainIncidentSession, INCIDENT_DRAIN_EXIT } from './scripts/writer-loss-drain.mjs';
 import { inspectIncidentDrainRequest } from './scripts/writer-loss-drain-request.mjs';
@@ -2963,7 +2963,12 @@ app.use('/api', (req, res, next) => {
   if (interruptedWriteRequiresReview) return res.status(503).json({error:'Database recovery required. No new operation was accepted.',code:'DATABASE_RECOVERY_REQUIRED'});
   if (writerHeartbeatRetrying) return res.status(503).set('Retry-After','5').json({error:'Checking database connection. No new operation was accepted.',code:'DATABASE_CONNECTION_CHECKING'});
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
-    // Do not classify other methods as read-only: GET handlers may mutate.
+    // Only explicitly audited routes have no business side effects beyond
+    // their independently fenced database reads. A disconnected HTTP client
+    // is not an uncertain transaction for these routes. Pool checkout and
+    // commit evidence still track the real database work until it settles.
+    if(isAuditedDesktopReadRequest(req.method,req.path))return next();
+    // All other methods/routes retain conservative response tracking.
     try {bindAdmittedDesktopResponse(res,mutationAdmission,beginDesktopActivity);} catch {return res.status(503).json({error:'Desktop session protection unavailable.'});}
     return next();
   }
