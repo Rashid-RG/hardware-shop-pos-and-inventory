@@ -86,6 +86,7 @@ jobs:
       - name: Real disposable PostgreSQL combined cutover and rollback
         env:
           ARS_CLOUD_CUTOVER_CI: disposable-postgres
+          ARS_CLOUD_CUTOVER_CONTAINER: ${{ job.services.postgres.id }}
         run: node --test tests/cloud-recovery-database-switch.test.mjs tests/windows-cloud-registration-switch.test.mjs
   application-build:
     runs-on: windows-latest
