@@ -24,7 +24,11 @@ export function createWindowsAccountCredentialStore(project){
  const run=async(mode,name,input)=>{
   if(!nameOk(name)||!same(await realpath(project),project)||!same(await realpath(worker),worker)||!(await lstat(worker)).isFile()||!same(await realpath(exe),exe)||!(await lstat(exe)).isFile())throw Error('Invalid account credential worker.');
   return new Promise((resolve,reject)=>{
-   const child=execFile(exe,['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',worker,'-Mode',mode,'-Record',name],{windowsHide:true,timeout:30000,maxBuffer:8192},(error,stdout)=>error?reject(Error('Protected account credential unavailable.')):resolve(stdout));
+   const child=execFile(exe,['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',worker,'-Mode',mode,'-Record',name],{windowsHide:true,timeout:30000,maxBuffer:8192},(error,stdout,stderr)=>{
+    if(!error)return resolve(stdout);
+    const stage=/^Protected account credential unavailable: (initialize|create-acl|verify-acl|read-pipe|protect|write-file|verify-written-acl|read-file|unprotect)\s*$/.exec(stderr);
+    reject(Error('Protected account credential unavailable'+(stage?': '+stage[1]:'.')));
+   });
    child.stdin.on('error',()=>{});child.stdin.end(input);
   });
  };
