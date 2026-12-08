@@ -14,6 +14,8 @@ import {executeCloudCutoverRehearsal} from '../scripts/cloud-recovery-cutover-re
 import {prepareWindowsCloudRegistrationPair,classifyWindowsCloudRegistration} from '../scripts/windows-cloud-registration-pair.mjs';
 import {switchDisposableWindowsCloudRegistration} from '../scripts/windows-cloud-registration-switch-rehearsal.mjs';
 import {withDisposableCloudClusterFence} from '../scripts/cloud-recovery-cluster-fence.mjs';
+import {withMaintenanceSession} from '../scripts/database-maintenance-session.mjs';
+import {withMaintenanceTableFence} from '../scripts/database-maintenance-table-fence.mjs';
 import pg from 'pg';
 import {databaseCutoverNames,classifyDatabaseCutover,switchDisposableCloudDatabase} from '../scripts/cloud-recovery-database-switch.mjs';
 const recoveryId='a'.repeat(32),names=databaseCutoverNames(recoveryId);
@@ -175,7 +177,33 @@ test('real PostgreSQL cutover retains original records and reverses selection', 
   }finally{await busy.end();}
   const allowed=async name=>(await admin.query('SELECT datallowconn AS allowed FROM pg_database WHERE datname=$1',[name])).rows[0].allowed;
   assert.equal(await allowed(names.active),true);assert.equal(await allowed(names.candidate),true);
-  await withDisposableCloudClusterFence(admin,{...fenceArgs,work:async scope=>{
+  // Candidate staging leaves its own database inaccessible. The original
+  // maintenance client must remain connected until its fence is durable.
+  await allow(names.candidate,false);
+  const handoffOriginal=async disable=>{
+   const original=new pg.Client({...options,database:names.active});
+   return withMaintenanceSession(original,names.active,session=>withMaintenanceTableFence(original,session,async scope=>{
+    assert.equal(await allowed(names.active),true);
+    assert.equal((await original.query('SELECT value FROM recovery_fixture')).rows[0].value,'original');
+    await disable(scope);
+    assert.equal(await allowed(names.active),false);
+    assert.equal((await original.query('SELECT value FROM recovery_fixture')).rows[0].value,'original');
+    const rejected=new pg.Client({...options,database:names.active});
+    try{await assert.rejects(rejected.connect(),error=>error.code==='55000');}finally{await rejected.end().catch(()=>{});}
+    await scope.assertActive();
+   }));
+  };
+  // Refuse an invented owner before any connection setting is changed.
+  await assert.rejects(withDisposableCloudClusterFence(admin,{...fenceArgs,handoffOriginal:async disable=>disable({owner:{database:names.active,databaseOid:previousOid,pid:1,started:'2026-12-01T00:00:00Z'},signal:new AbortController().signal,assertActive:async()=>true}),work:async()=>assert.fail('Unverified owner cannot transfer protection')}),/not exclusive/);
+  assert.equal(await allowed(names.active),true);
+  // Interrupt after fencing and closing the original, before cutover begins.
+  // The original remains preserved and both databases remain closed.
+  await assert.rejects(withDisposableCloudClusterFence(admin,{...fenceArgs,handoffOriginal:async disable=>{await handoffOriginal(disable);throw Error('simulated handoff interruption');},work:async()=>assert.fail('Interrupted transfer cannot switch')}),/simulated handoff interruption/);
+  assert.equal(await allowed(names.active),false);assert.equal(await allowed(names.candidate),false);
+  assert.equal(await oid(names.active),previousOid);assert.equal(await oid(names.candidate),candidateOid);
+  // Reopening here is test-only; verify the uninterrupted transition too.
+  await allow(names.active,true);
+  await withDisposableCloudClusterFence(admin,{...fenceArgs,handoffOriginal,work:async scope=>{
    assert.equal(await scope.assertActive(),true);
    assert.equal(await allowed(names.active),false);assert.equal(await allowed(names.candidate),false);
    const contender=new pg.Client(options);await contender.connect();
