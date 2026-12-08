@@ -74,6 +74,7 @@ test('reopen exact retained activation evidence in original, intermediate and ca
   await mkdir(join(project,'dist'),{recursive:true});
   const server=Buffer.from('fixture server');
   await writeFile(join(project,'dist','server.cjs'),server);
+  await writeFile(join(project,'dist','index.html'),'<html>fixture</html>');
   const pkg=raw({version:'1.2.3'});await writeFile(join(project,'package.json'),pkg);
   const holdDigest=digest(raw(hold));
   const transfer=raw({schema:1,kind:'windows-cloud-cluster-handoff',recoveryId,holdDigest,originalDatabaseOid:'1234',candidateDatabaseOid:'5678',systemIdentifier:'1234567890',connectionsDisabled:true,originalPreserved:true,operationalRecoveryAuthorized:false,startupAllowed:false});
