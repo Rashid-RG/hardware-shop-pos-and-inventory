@@ -21,7 +21,25 @@ $owned=$false
 try {
  try {$owned=$mutex.WaitOne(0)} catch [System.Threading.AbandonedMutexException] {$owned=$true;throw 'Abandoned launcher operation; review maintenance before retrying.'}
  if (-not $owned) {throw 'Another startup or maintenance operation is active.'}
- $binding=Get-ArsInstalledLifecycleBinding $root $control
+ # The supervisor remains in the original installation. The shutdown
+ # proof belongs to the selected, authorized application release.
+ $project=$root
+ $pointer=Join-Path $control 'installed-selected-release.json'
+ $receipt=Join-Path $control 'installed-operational-release.json'
+ if ((Test-Path -LiteralPath $pointer) -ne (Test-Path -LiteralPath $receipt)) {throw 'Incomplete selected release authorization.'}
+ if (Test-Path -LiteralPath $pointer) {
+  foreach ($file in @($pointer,$receipt)) {
+   Assert-ArsAdapterPlainPath $file
+   $item=Get-Item -LiteralPath $file -Force
+   if ($item.PSIsContainer -or $item.Length -lt 1 -or $item.Length -gt 65536) {throw 'Invalid selected release evidence.'}
+  }
+  $selected=Get-Content -LiteralPath $pointer -Raw|ConvertFrom-Json
+  $authorized=Get-Content -LiteralPath $receipt -Raw|ConvertFrom-Json
+  if ($selected.kind -cne 'installed-release-pointer' -or $selected.activationAllowed -ne $false -or $authorized.kind -cne 'installed-cold-restart-authorization' -or $authorized.activationAllowed -ne $false -or $selected.project -ine $authorized.release.project -or $selected.version -cne $authorized.release.version -or $selected.serverDigest -cne $authorized.release.serverDigest -or $selected.digest -cne $authorized.release.digest) {throw 'Selected recovery release differs.'}
+  if ($selected.version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$' -or ($selected.project -ine $root -and $selected.project -ine (Join-Path (Join-Path $state 'prepared-releases') $selected.version))) {throw 'Invalid selected recovery project.'}
+  $project=$selected.project
+ }
+ $binding=Get-ArsInstalledLifecycleBinding $project $control
  Assert-ArsAdapterDefaultControl $binding
  $maintenanceDigest=Assert-ArsPreActivationCancellation $binding
  if (Test-Path Env:ARS_RUNTIME_ROOT) {throw 'Unexpected runtime override.'}
