@@ -100,3 +100,9 @@ test('busy session receives a precise diagnostic but cannot authorize startup',t
  assert.throws(f.inspect,{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
  assert.equal(c.finishShutdown(true),false);
 });
+
+test('an unresolved commit intent independently blocks an otherwise settled checkpoint',t=>{
+ const f=fixture(t),c=f.create();c.startupFinished();
+ const p=path.join(f.loc.control,'commit-intent-retained.json');fs.writeFileSync(p,'{}');
+ assert.throws(f.inspect,/commit intent/);assert.equal(fs.existsSync(p),true);
+});

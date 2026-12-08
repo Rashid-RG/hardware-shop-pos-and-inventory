@@ -16,6 +16,7 @@ import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupV
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
 import {operationalBackgroundAllowed,runOperationalStages} from './scripts/operational-background-guard.mjs';
 import {captureDesktopSessionBinding,observeProtectedDesktopSessionBinding,readDesktopEvidence,parseDesktopEvidence,checkpointName,createDesktopSessionCheckpoint,verifyDesktopSessionDatabase} from './scripts/windows-desktop-session-checkpoint.mjs';
+import {createDesktopCommitEvidence} from './scripts/windows-desktop-commit-evidence.mjs';
 import { confirmIdleWriterHeartbeat, confirmRegisteredIdleWriterHeartbeat, desktopWriterCheckDue, createWriterReadSingleFlight } from './scripts/writer-heartbeat-recheck.mjs';
 import { inspectWriterLoss } from './scripts/writer-loss-inspection.mjs';
 import {classifyWriterLossObservation,retainWriterLossObservation} from './scripts/writer-loss-activity-observation.mjs';
@@ -162,6 +163,7 @@ const PORT = Number(process.env.PORT || 3000);
 const SHUTDOWN_WARNING_MS = 10_000;
 let shutdownRequested = false;
 let desktopCheckpoint: ReturnType<typeof createDesktopSessionCheckpoint>|undefined;
+let desktopCommitEvidence: ReturnType<typeof createDesktopCommitEvidence>|undefined;
 let desktopUpdateMonitor: ReturnType<typeof startDesktopUpdateMonitor> | undefined;
 let desktopUpdateDownload:ReturnType<typeof createDesktopDownload>|undefined;
 const PROCESS_STARTED_AT = Date.now();
@@ -779,7 +781,8 @@ const acquireTransactionFence = async (client: PoolClient) => {
   if (result.rows[0]?.acquired !== true) throw new Error('Database transaction fence unavailable.');
   await assertWriterBeforeCommit();
 };
-installTransactionFence(pool, assertWriterBeforeCommit, acquireTransactionFence, verifyTransactionFenceOwnership,beginDesktopActivity);
+installTransactionFence(pool, assertWriterBeforeCommit, acquireTransactionFence, verifyTransactionFenceOwnership,beginDesktopActivity,
+  async query=>desktopCommitEvidence?.prepare(query));
 const LOGIN_ATTEMPT_LIMIT = 5;
 const LOGIN_LOCK_WINDOW_MS = 15 * 60 * 1000;
 const loginAttempts = new Map<string, { failedCount: number; lockUntil: number }>();
@@ -9034,6 +9037,7 @@ async function startServer() {
       const binding=captureDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
       await verifyDesktopSessionDatabase(singleWriterLease,binding);
       desktopCheckpoint=createDesktopSessionCheckpoint({file:path.join(loc.control,checkpointName(pipe)),identity:{...binding,pid:process.pid,pipe},mayIdle:()=>databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested&&!!singleWriterLease&&!startupGateHeld});
+      desktopCommitEvidence=createDesktopCommitEvidence({control:loc.control,identity:{...binding,pid:process.pid,pipe}});
     }
   }
   // Recovery initialization may already have committed a previous stage.

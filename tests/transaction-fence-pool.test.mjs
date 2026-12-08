@@ -5,7 +5,7 @@ import {transformSync} from 'esbuild';
 import {EventEmitter} from 'node:events';
 const source=readFileSync(new URL('../backend/transactionFence.ts',import.meta.url),'utf8');
 const {installTransactionFence}=await import('data:text/javascript;base64,'+Buffer.from(transformSync(source,{loader:'ts',format:'esm'}).code).toString('base64'));
-function fixture(beginActivity){
+function fixture(beginActivity,prepareCommitEvidence){
  const pool=new EventEmitter(), calls=[], released=[];
  const flags={admission:false,check:false,commit:false,rollback:false,wrongCommand:false,fenceLost:false};
  const client={query:async sql=>{
@@ -14,7 +14,7 @@ function fixture(beginActivity){
    return {command:sql==='COMMIT'&&flags.wrongCommand?'ROLLBACK':sql};
  },release:err=>released.push(err)};
  pool.connect=callback=>{if(callback){callback(undefined,client);return;}return Promise.resolve(client);};
- installTransactionFence(pool,async()=>{calls.push('check');if(flags.check)throw Error('lost');},async()=>{calls.push('fence');if(flags.admission)throw Error('lost');},async()=>{if(flags.fenceLost)throw Error('Transaction fence ownership not verified');},beginActivity);
+ installTransactionFence(pool,async()=>{calls.push('check');if(flags.check)throw Error('lost');},async()=>{calls.push('fence');if(flags.admission)throw Error('lost');},async()=>{if(flags.fenceLost)throw Error('Transaction fence ownership not verified');},beginActivity,prepareCommitEvidence);
  pool.emit('connect',client);pool.emit('acquire',client);
  return {client,flags,calls,released,pool};
 }
@@ -118,4 +118,26 @@ test('uncertain transaction release remains unsettled; failed admission never pe
  const failed=fixture(()=>{throw Error('Cannot persist busy checkpoint');});
  await assert.rejects(failed.pool.connect(),/Cannot persist busy checkpoint/);
  assert.deepEqual(failed.released,[true]);assert.deepEqual(failed.calls,[]);
+});
+
+test('commit evidence must be durable before COMMIT and acknowledged only on success',async()=>{
+ const events=[];
+ const {client,pool,calls,flags}=fixture(undefined,async()=>{events.push('intent');return ()=>events.push('ack');});
+ await pool.connect();await client.query('BEGIN');await client.query('COMMIT');client.release();
+ assert.deepEqual(events,['intent','ack']);
+ assert.deepEqual(calls,['BEGIN','fence','check','COMMIT']);
+ await pool.connect();await client.query('BEGIN');flags.commit=true;
+ await assert.rejects(client.query('COMMIT'));client.release();
+ assert.deepEqual(events,['intent','ack','intent']);
+});
+test('failed durable evidence prevents COMMIT, and writer rejection never acknowledges it',async()=>{
+ const first=fixture(undefined,async()=>{throw Error('evidence unavailable');});
+ await first.pool.connect();await first.client.query('BEGIN');
+ await assert.rejects(first.client.query('COMMIT'),/evidence unavailable/);
+ assert.deepEqual(first.calls,['BEGIN','fence']);await first.client.query('ROLLBACK');first.client.release();
+ let ack=0;const second=fixture(undefined,async()=>()=>ack++);
+ await second.pool.connect();await second.client.query('BEGIN');second.flags.check=true;
+ await assert.rejects(second.client.query('COMMIT'),/lost/);
+ assert.equal(ack,0);assert.deepEqual(second.calls,['BEGIN','fence','check']);
+ await second.client.query('ROLLBACK');second.client.release();
 });

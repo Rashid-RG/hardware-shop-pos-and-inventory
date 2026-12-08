@@ -1,5 +1,5 @@
 // Register only on the main server pool. Independent test pools remain unaffected.
-export function installTransactionFence(pool: import('pg').Pool, beforeWrite: () => Promise<void>, acquireFence: (client: import('pg').PoolClient) => Promise<void>, verifyFence: (query: (sql: string, values: number[]) => Promise<import('pg').QueryResult>) => Promise<void>, beginActivity?: () => ((settled?: boolean) => void) | undefined) {
+export function installTransactionFence(pool: import('pg').Pool, beforeWrite: () => Promise<void>, acquireFence: (client: import('pg').PoolClient) => Promise<void>, verifyFence: (query: (sql: string, values: number[]) => Promise<import('pg').QueryResult>) => Promise<void>, beginActivity?: () => ((settled?: boolean) => void) | undefined, prepareCommitEvidence?: (query: (sql: string) => Promise<import('pg').QueryResult>) => Promise<(() => void) | undefined>) {
   if (typeof verifyFence !== 'function') throw new Error('Transaction-local fence verifier required.');
   const states = new WeakMap<import('pg').PoolClient, { active: boolean; uncertain: boolean; boundary: boolean; pending: number }>();
   pool.on('connect', (client) => {
@@ -41,11 +41,15 @@ export function installTransactionFence(pool: import('pg').Pool, beforeWrite: ()
         if (sql === 'COMMIT') {
           if (!state.active) throw new Error('Commit without admitted transaction.');
           await verifyFence((sql, values) => original(sql, values));
+          // Persist the assigned transaction ID before sending COMMIT. A
+          // failed evidence write must not reach the commit boundary.
+          const acknowledge = await prepareCommitEvidence?.(sql => original(sql));
           await beforeWrite();
           try {
             const result = await original('COMMIT');
             state.active = false;
             if (result.command !== 'COMMIT') throw new Error('PostgreSQL did not confirm COMMIT.');
+            acknowledge?.();
             return result;
           } catch (error) {
             state.uncertain = true;
