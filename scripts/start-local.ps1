@@ -144,20 +144,28 @@ function Test-DockerDaemon {
   try {return (Invoke-ArsDockerProbe 'info --format "{{.ServerVersion}}"').success}
   catch {return $false}
 }
-function Assert-ArsLocalDockerContext {
+function Assert-ArsLocalDockerContext([switch]$AllowUnavailable) {
   if ($env:DOCKER_HOST -or $env:DOCKER_CONTEXT) {throw 'Docker environment overrides are unsupported for installed ARS. Select the local Docker Desktop context.'}
   $context=Invoke-ArsDockerProbe 'context show'
-  if (-not $context.success -or $context.output -cnotmatch '^[A-Za-z0-9_.-]+$') {throw 'Local Docker context could not be verified.'}
+  if (-not $context.success) {
+    if ($AllowUnavailable) {return $false}
+    throw 'Local Docker context could not be verified.'
+  }
+  if ($context.output -cnotmatch '^[A-Za-z0-9_.-]+$') {throw 'Invalid local Docker context.'}
   $observed=Invoke-ArsDockerProbe ('context inspect '+$context.output)
-  if (-not $observed.success) {throw 'Docker context could not be inspected.'}
+  if (-not $observed.success) {
+    if ($AllowUnavailable) {return $false}
+    throw 'Docker context could not be inspected.'
+  }
   $records=@($observed.output|ConvertFrom-Json)
   if ($records.Count -ne 1 -or $records[0].Endpoints.docker.Host -notmatch '^npipe://') {throw 'Installed ARS requires a local Windows Docker endpoint.'}
+  if ($AllowUnavailable) {return $true}
 }
 
 # Read-only observation of the exact previously provisioned container.
 # A transient daemon failure is retryable; a mismatched identity never is.
 function Get-ArsPilotContainer([string]$ExpectedId='') {
-  Assert-ArsLocalDockerContext
+  if (-not (Assert-ArsLocalDockerContext -AllowUnavailable)) {return $null}
   $inspection=Invoke-ArsDockerProbe 'inspect ars-windows-pilot-postgres'
   if (-not $inspection.success -or -not $inspection.output) {return $null}
   $containers=@($inspection.output|ConvertFrom-Json)
@@ -302,10 +310,18 @@ if ($windowsPilot) {
   $databaseDeadline=[Diagnostics.Stopwatch]::StartNew()
   $nextContainerCheck=0
   $verifiedRunning=$false
+  $firstContainerObservation=$true
   while ($true) {
     if ($databaseDeadline.Elapsed.TotalSeconds -ge 90) {throw 'PostgreSQL is not ready or the registered credentials were rejected. No replacement database was created.'}
     if ($databaseDeadline.Elapsed.TotalSeconds -ge $nextContainerCheck) {
-      $current=Get-ArsPilotContainer $pilotContainerId
+      # Reuse the just-verified initial inspection for the fast path. On
+      # every retry, fetch fresh state; authenticate and confirm again below.
+      if ($firstContainerObservation) {
+        $current=$db
+        $firstContainerObservation=$false
+        # Never start from an old stopped-state observation.
+        if (-not $current.State.Running) {$current=Get-ArsPilotContainer $pilotContainerId}
+      } else {$current=Get-ArsPilotContainer $pilotContainerId}
       $verifiedRunning=$false
       if ($null -ne $current) {
         if ($current.State.Paused) {throw 'The registered database is paused. Resume the existing container in Docker Desktop.'}

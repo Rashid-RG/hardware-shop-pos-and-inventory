@@ -60,3 +60,13 @@ test('resume recovery repeatedly inspects only the pinned database container and
  assert.ok(a.indexOf('$confirmed=Get-ArsPilotContainer')<a.indexOf('$dbReady=$true'));
  assert.doesNotMatch(a,/docker compose up|docker rm|docker restart|docker volume/);
 });
+
+test('temporary Docker context inspection failure may retry but an invalid or remote context is rejected',()=>{
+ const s=read('scripts/start-local.ps1');
+ const context=s.slice(s.indexOf('function Assert-ArsLocalDockerContext'),s.indexOf('function Get-ArsPilotContainer'));
+ assert.match(context,/\$env:DOCKER_HOST -or \$env:DOCKER_CONTEXT/);
+ assert.match(context,/if \(-not \$context.success\) \{\s*if \(\$AllowUnavailable\) \{return \$false\}/);
+ assert.match(context,/Invalid local Docker context/);
+ assert.match(context,/requires a local Windows Docker endpoint/);
+ assert.match(s,/if \(-not \(Assert-ArsLocalDockerContext -AllowUnavailable\)\) \{return \$null\}/);
+});
