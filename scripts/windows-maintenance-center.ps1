@@ -248,6 +248,7 @@ function Show-ArsMaintenanceMenu([switch]$Stopped) {
    @{id='update';label='Software updates';primary=$true},
    @{id='database-recovery';label='Check / recover database';primary=$true},
    @{id='recovery';label='Review interrupted update';primary=$false},
+   @{id='cloud-request-review';label='Review cloud recovery request';primary=$false},
    @{id='shutdown';label='Prepare maintenance shutdown';primary=$false},
    @{id='uninstall';label='Uninstall (review only)';primary=$false},
    @{id='repair-review';label='Review repair readiness';primary=$false},
@@ -260,6 +261,7 @@ function Show-ArsMaintenanceMenu([switch]$Stopped) {
     @{id='backup';label='Create or review update backup';primary=$true},
     @{id='cancel-preparation';label='Cancel maintenance preparation';primary=$true},
     @{id='repair-new';label='Prepare repair files';primary=$false},
+    @{id='cloud-request-review';label='Review cloud recovery request';primary=$false},
     @{id='repair-backup';label='Review repair backup';primary=$false},
     @{id='repair-test';label='Test isolated repair';primary=$false},
     @{id='repair-review';label='Review protected repair';primary=$false}
@@ -526,6 +528,269 @@ $maintenanceStage='checking installation'
   }
   if ($action -ceq 'recovery') {
    & (Join-Path $operationScripts 'show-windows-installed-recovery-review.ps1')
+   continue
+  }
+  if ($action -ceq 'cloud-request-review') {
+   try {
+    $requestRoot=Join-Path (Split-Path -Parent $control) 'runtime\backups\cloud-recovery-handoffs'
+    Assert-ArsAdapterPlainPath $requestRoot
+    $picker=New-Object Windows.Forms.OpenFileDialog
+    try {
+     $picker.Title='Select saved cloud recovery request'
+     $picker.InitialDirectory=$requestRoot
+     $picker.Filter='Recovery request (*.json)|*.json'
+     $picker.CheckFileExists=$true;$picker.Multiselect=$false
+     if ($picker.ShowDialog() -ne [Windows.Forms.DialogResult]::OK) {continue}
+     $chosen=[IO.Path]::GetFullPath($picker.FileName)
+    } finally {$picker.Dispose()}
+    if ((Split-Path -Parent $chosen) -ine $requestRoot -or (Split-Path -Leaf $chosen) -cnotmatch '^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.json
+   & (Join-Path $operationScripts 'show-windows-recovery-center.ps1')
+   continue
+  }
+  if ($action -ceq 'shutdown') {
+   if ([Windows.Forms.MessageBox]::Show('Prepare a graceful POS shutdown for maintenance? Finish all billing first. PostgreSQL and business data will be retained.',$title,'YesNo','Question','Button2') -ne 'Yes') {continue}
+   try {
+    $binding=Get-ArsInstalledLifecycleBinding $root $control
+    Stop-ArsInstalledLifecycle $binding
+    $null=Assert-ArsInstalledLifecycleStopped $binding
+    [void][Windows.Forms.MessageBox]::Show('Managed POS shutdown verified. Maintenance remains active; no update or database restore was applied.',$title,'OK','Information')
+   } catch {
+    [void][Windows.Forms.MessageBox]::Show('Shutdown was cancelled or could not be verified. Retain all maintenance evidence and contact RS Nextward if needed.',$title,'OK','Warning')
+   }
+   break
+  }
+  if ($action -ceq 'uninstall') {
+   Show-ArsUninstallPreview $root
+   continue
+  }
+  if ($action -ceq 'repair-review') {
+   $folder=Select-ArsManagedRepairFolder 'review'
+   if (-not $folder) {continue}
+   try {
+    $planFile=Join-Path $folder 'activation-plan.json'
+    if ($ordinary -and (Test-Path -LiteralPath $planFile)) {
+     $node=(Resolve-ArsPlainNodeExecutable)
+     $entry=Join-Path $operationScripts 'windows-protected-repair-review-entry.mjs'
+     Assert-ArsAdapterPlainPath $node
+     Assert-ArsAdapterPlainPath $entry
+     if ((Split-Path -Parent $folder) -ine (Split-Path -Parent $control)) {throw 'Managed repair folder required.'}
+     $folderName=Split-Path -Leaf $folder
+     $result=@(& $node $entry $folderName)
+     if ($LASTEXITCODE -ne 0) {throw 'Protected repair review failed.'}
+     $review=($result -join [Environment]::NewLine)|ConvertFrom-Json
+     if ($review.schema -ne 1 -or $review.kind -cne 'protected-repair-review' -or $review.repairFolder -cne $folderName -or $review.evidenceMatched -ne $true -or $review.observationOnly -ne $true -or $review.activationAllowed -ne $false) {throw 'Invalid protected repair review result.'}
+     if ([Windows.Forms.MessageBox]::Show('The protected repair review passed. Stage the tested application files for this installation?',$title,'YesNo','Question','Button2') -eq 'Yes') {
+      . (Join-Path $operationScripts 'windows-stage-repair-build.ps1')
+      $digest=Stage-ArsRepairBuild $root $folder
+      [void][Windows.Forms.MessageBox]::Show(('Repair build staged and verified. The POS remains stopped.'+[Environment]::NewLine+'Build SHA-256 '+$digest),$title,'OK','Information')
+      Invoke-ArsProtectedRepairAction $folder 'execute'
+     }
+     continue
+    }
+    $review=Get-ArsRepairReadiness $root $folder
+    if (Test-Path -LiteralPath (Join-Path $folder 'rollback-preparation.json')) {
+     if ([Windows.Forms.MessageBox]::Show('Prepare or verify the protected repair activation plan? No files will be switched.',$title,'YesNo','Question') -eq 'Yes') {
+      $null=Prepare-ArsRepairActivationPlan $root $folder
+      [void][Windows.Forms.MessageBox]::Show('Activation plan verified. Live file switching, startup and rollback remain locked.',$title,'OK','Information')
+     }
+     continue
+    }
+    if ([Windows.Forms.MessageBox]::Show('Prepare rollback evidence and the protected activation plan for the previous tested application? This does not apply a repair or rollback.',$title,'YesNo','Question') -eq 'Yes') {
+     $null=Prepare-ArsRepairRollback $root $folder
+     $null=Prepare-ArsRepairActivationPlan $root $folder
+     [void][Windows.Forms.MessageBox]::Show('Previous executable, isolated rollback evidence and protected activation plan verified. No live files have been switched. Live activation remains locked.',$title,'OK','Information')
+     continue
+    }
+    [void][Windows.Forms.MessageBox]::Show('Repair evidence, tested container image, native Node version and server syntax matched. Native dependency loading, Windows startup, writer exclusion and rollback are not certified. Activation remains locked.',$title,'OK','Information')
+   } catch {
+    [void][Windows.Forms.MessageBox]::Show('Repair readiness review blocked. Missing, stale or altered evidence. No repair applied.',$title,'OK','Error')
+   }
+   continue
+  }
+  if ($action -cin @('repair-test','repair-backup')) {
+   if ($action -ceq 'repair-test') {
+    $repairFolder=Select-ArsManagedRepairFolder 'test'
+    if (-not $repairFolder) {continue}
+    if (-not (Show-ArsSetupPage 'Isolated repair test' 'Build the exact repair package and restore into a disposable disconnected database? Internet access for dependencies is required. No live repair will be applied.' 'Run test')) { continue }
+    try {
+     Invoke-ArsRepairRehearsal $root $repairFolder
+     [void][Windows.Forms.MessageBox]::Show('Isolated repair rehearsal completed. Activation remains locked.',$title,'OK','Information')
+    } catch {
+     [void][Windows.Forms.MessageBox]::Show('Repair rehearsal blocked or failed. No live repair applied. Contact RS Nextward support.',$title,'OK','Error')
+    }
+    continue
+   }
+   $repairFolder=Select-ArsManagedRepairFolder 'backup'
+   if (-not $repairFolder) {continue}
+   $recoveryFolder=Select-ArsManagedRepairFolder 'recovery'
+   if (-not $recoveryFolder) {continue}
+   try {
+    $expected=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor\update-recovery'
+    if ((Split-Path -Parent $recoveryFolder) -ine $expected) { throw 'Managed recovery folder required.' }
+    Review-ArsRepairBackup $root $repairFolder (Split-Path -Leaf $recoveryFolder)
+    [void][Windows.Forms.MessageBox]::Show('Existing backup evidence matched. Repair candidate restoration testing is still required. Activation remains locked.',$title,'OK','Information')
+   } catch {
+    [void][Windows.Forms.MessageBox]::Show('Backup review blocked. Existing verified maintenance and restoration evidence is required. No repair applied.',$title,'OK','Error')
+   }
+   continue
+  }
+  if ($action -cne 'repair-new') {continue}
+  $picker=New-Object Windows.Forms.FolderBrowserDialog
+  try {
+   $picker.Description='Select extracted exact-version ARS installation package'
+   if ($picker.ShowDialog() -ne [Windows.Forms.DialogResult]::OK) { continue }
+   $source=$picker.SelectedPath
+  } finally { $picker.Dispose() }
+  if (-not (Show-ArsSetupPage 'Prepare isolated repair' 'Verify and copy the exact installed package? No live files or database will be replaced. A verified backup is required before activation.' 'Prepare')) { continue }
+  try {
+   $state=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor'
+   # State may be absent before the first POS launch; do not silently create it.
+   $folder=Prepare-ArsRepair $root $source $state
+   [void][Windows.Forms.MessageBox]::Show(('Repair source prepared. No repair applied. Backup and activation review required.'+[Environment]::NewLine+$folder),$title,'OK','Information')
+  } catch {
+   [void][Windows.Forms.MessageBox]::Show('Repair preparation blocked. Existing application and database retained. Contact RS Nextward support.',$title,'OK','Error')
+  }
+ }
+} catch {
+ if (Get-Command Write-ArsDesktopFailure -ErrorAction SilentlyContinue) {Write-ArsDesktopFailure 'maintenance' 'startup'}
+ try {
+  [void][Windows.Forms.MessageBox]::Show(('Maintenance Center could not complete '+$maintenanceStage+'. Close this window and try opening Maintenance Center again. If the problem persists, contact RS Nextward. Do not reinstall or reset the database.'),$title,'OK','Error')
+ } catch {throw 'Maintenance Center startup failed before the graphical error could be displayed.'}
+} finally {
+ if ($ownsMaintenanceWindow -and $maintenanceWindowMutex) {$maintenanceWindowMutex.ReleaseMutex()}
+ if ($maintenanceWindowMutex) {$maintenanceWindowMutex.Dispose()}
+}
+) {throw 'Choose a managed recovery request.'}
+    Assert-ArsAdapterPlainPath $chosen
+    $requestId=[IO.Path]::GetFileNameWithoutExtension($chosen)
+    $node=Resolve-ArsPlainNodeExecutable
+    $entry=Join-Path $operationScripts 'windows-cloud-request-review.mjs'
+    Assert-ArsAdapterPlainPath $entry
+    $raw=@(& $node $entry $requestId)
+    if ($LASTEXITCODE -ne 0 -or $raw.Count -ne 1) {throw 'Recovery request review failed.'}
+    $reviewed=$raw[0]|ConvertFrom-Json
+    if ($reviewed.schema -ne 1 -or $reviewed.kind -cne 'windows-cloud-request-review' -or $reviewed.requestId -cne $requestId -or $reviewed.requestDigest -cnotmatch '^[a-f0-9]{64}
+   & (Join-Path $operationScripts 'show-windows-recovery-center.ps1')
+   continue
+  }
+  if ($action -ceq 'shutdown') {
+   if ([Windows.Forms.MessageBox]::Show('Prepare a graceful POS shutdown for maintenance? Finish all billing first. PostgreSQL and business data will be retained.',$title,'YesNo','Question','Button2') -ne 'Yes') {continue}
+   try {
+    $binding=Get-ArsInstalledLifecycleBinding $root $control
+    Stop-ArsInstalledLifecycle $binding
+    $null=Assert-ArsInstalledLifecycleStopped $binding
+    [void][Windows.Forms.MessageBox]::Show('Managed POS shutdown verified. Maintenance remains active; no update or database restore was applied.',$title,'OK','Information')
+   } catch {
+    [void][Windows.Forms.MessageBox]::Show('Shutdown was cancelled or could not be verified. Retain all maintenance evidence and contact RS Nextward if needed.',$title,'OK','Warning')
+   }
+   break
+  }
+  if ($action -ceq 'uninstall') {
+   Show-ArsUninstallPreview $root
+   continue
+  }
+  if ($action -ceq 'repair-review') {
+   $folder=Select-ArsManagedRepairFolder 'review'
+   if (-not $folder) {continue}
+   try {
+    $planFile=Join-Path $folder 'activation-plan.json'
+    if ($ordinary -and (Test-Path -LiteralPath $planFile)) {
+     $node=(Resolve-ArsPlainNodeExecutable)
+     $entry=Join-Path $operationScripts 'windows-protected-repair-review-entry.mjs'
+     Assert-ArsAdapterPlainPath $node
+     Assert-ArsAdapterPlainPath $entry
+     if ((Split-Path -Parent $folder) -ine (Split-Path -Parent $control)) {throw 'Managed repair folder required.'}
+     $folderName=Split-Path -Leaf $folder
+     $result=@(& $node $entry $folderName)
+     if ($LASTEXITCODE -ne 0) {throw 'Protected repair review failed.'}
+     $review=($result -join [Environment]::NewLine)|ConvertFrom-Json
+     if ($review.schema -ne 1 -or $review.kind -cne 'protected-repair-review' -or $review.repairFolder -cne $folderName -or $review.evidenceMatched -ne $true -or $review.observationOnly -ne $true -or $review.activationAllowed -ne $false) {throw 'Invalid protected repair review result.'}
+     if ([Windows.Forms.MessageBox]::Show('The protected repair review passed. Stage the tested application files for this installation?',$title,'YesNo','Question','Button2') -eq 'Yes') {
+      . (Join-Path $operationScripts 'windows-stage-repair-build.ps1')
+      $digest=Stage-ArsRepairBuild $root $folder
+      [void][Windows.Forms.MessageBox]::Show(('Repair build staged and verified. The POS remains stopped.'+[Environment]::NewLine+'Build SHA-256 '+$digest),$title,'OK','Information')
+      Invoke-ArsProtectedRepairAction $folder 'execute'
+     }
+     continue
+    }
+    $review=Get-ArsRepairReadiness $root $folder
+    if (Test-Path -LiteralPath (Join-Path $folder 'rollback-preparation.json')) {
+     if ([Windows.Forms.MessageBox]::Show('Prepare or verify the protected repair activation plan? No files will be switched.',$title,'YesNo','Question') -eq 'Yes') {
+      $null=Prepare-ArsRepairActivationPlan $root $folder
+      [void][Windows.Forms.MessageBox]::Show('Activation plan verified. Live file switching, startup and rollback remain locked.',$title,'OK','Information')
+     }
+     continue
+    }
+    if ([Windows.Forms.MessageBox]::Show('Prepare rollback evidence and the protected activation plan for the previous tested application? This does not apply a repair or rollback.',$title,'YesNo','Question') -eq 'Yes') {
+     $null=Prepare-ArsRepairRollback $root $folder
+     $null=Prepare-ArsRepairActivationPlan $root $folder
+     [void][Windows.Forms.MessageBox]::Show('Previous executable, isolated rollback evidence and protected activation plan verified. No live files have been switched. Live activation remains locked.',$title,'OK','Information')
+     continue
+    }
+    [void][Windows.Forms.MessageBox]::Show('Repair evidence, tested container image, native Node version and server syntax matched. Native dependency loading, Windows startup, writer exclusion and rollback are not certified. Activation remains locked.',$title,'OK','Information')
+   } catch {
+    [void][Windows.Forms.MessageBox]::Show('Repair readiness review blocked. Missing, stale or altered evidence. No repair applied.',$title,'OK','Error')
+   }
+   continue
+  }
+  if ($action -cin @('repair-test','repair-backup')) {
+   if ($action -ceq 'repair-test') {
+    $repairFolder=Select-ArsManagedRepairFolder 'test'
+    if (-not $repairFolder) {continue}
+    if (-not (Show-ArsSetupPage 'Isolated repair test' 'Build the exact repair package and restore into a disposable disconnected database? Internet access for dependencies is required. No live repair will be applied.' 'Run test')) { continue }
+    try {
+     Invoke-ArsRepairRehearsal $root $repairFolder
+     [void][Windows.Forms.MessageBox]::Show('Isolated repair rehearsal completed. Activation remains locked.',$title,'OK','Information')
+    } catch {
+     [void][Windows.Forms.MessageBox]::Show('Repair rehearsal blocked or failed. No live repair applied. Contact RS Nextward support.',$title,'OK','Error')
+    }
+    continue
+   }
+   $repairFolder=Select-ArsManagedRepairFolder 'backup'
+   if (-not $repairFolder) {continue}
+   $recoveryFolder=Select-ArsManagedRepairFolder 'recovery'
+   if (-not $recoveryFolder) {continue}
+   try {
+    $expected=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor\update-recovery'
+    if ((Split-Path -Parent $recoveryFolder) -ine $expected) { throw 'Managed recovery folder required.' }
+    Review-ArsRepairBackup $root $repairFolder (Split-Path -Leaf $recoveryFolder)
+    [void][Windows.Forms.MessageBox]::Show('Existing backup evidence matched. Repair candidate restoration testing is still required. Activation remains locked.',$title,'OK','Information')
+   } catch {
+    [void][Windows.Forms.MessageBox]::Show('Backup review blocked. Existing verified maintenance and restoration evidence is required. No repair applied.',$title,'OK','Error')
+   }
+   continue
+  }
+  if ($action -cne 'repair-new') {continue}
+  $picker=New-Object Windows.Forms.FolderBrowserDialog
+  try {
+   $picker.Description='Select extracted exact-version ARS installation package'
+   if ($picker.ShowDialog() -ne [Windows.Forms.DialogResult]::OK) { continue }
+   $source=$picker.SelectedPath
+  } finally { $picker.Dispose() }
+  if (-not (Show-ArsSetupPage 'Prepare isolated repair' 'Verify and copy the exact installed package? No live files or database will be replaced. A verified backup is required before activation.' 'Prepare')) { continue }
+  try {
+   $state=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor'
+   # State may be absent before the first POS launch; do not silently create it.
+   $folder=Prepare-ArsRepair $root $source $state
+   [void][Windows.Forms.MessageBox]::Show(('Repair source prepared. No repair applied. Backup and activation review required.'+[Environment]::NewLine+$folder),$title,'OK','Information')
+  } catch {
+   [void][Windows.Forms.MessageBox]::Show('Repair preparation blocked. Existing application and database retained. Contact RS Nextward support.',$title,'OK','Error')
+  }
+ }
+} catch {
+ if (Get-Command Write-ArsDesktopFailure -ErrorAction SilentlyContinue) {Write-ArsDesktopFailure 'maintenance' 'startup'}
+ try {
+  [void][Windows.Forms.MessageBox]::Show(('Maintenance Center could not complete '+$maintenanceStage+'. Close this window and try opening Maintenance Center again. If the problem persists, contact RS Nextward. Do not reinstall or reset the database.'),$title,'OK','Error')
+ } catch {throw 'Maintenance Center startup failed before the graphical error could be displayed.'}
+} finally {
+ if ($ownsMaintenanceWindow -and $maintenanceWindowMutex) {$maintenanceWindowMutex.ReleaseMutex()}
+ if ($maintenanceWindowMutex) {$maintenanceWindowMutex.Dispose()}
+}
+ -or $reviewed.shutdownAuthorized -isnot [bool] -or $reviewed.shutdownAuthorized -or $reviewed.startupAllowed -isnot [bool] -or $reviewed.startupAllowed -or $reviewed.operationalRecoveryAuthorized -isnot [bool] -or $reviewed.operationalRecoveryAuthorized) {throw 'Unexpected recovery review result.'}
+    [void][Windows.Forms.MessageBox]::Show('Recovery request verified. The existing database remains unchanged. This review does not authorize shutdown, restoration or restart.',$title,'OK','Information')
+   } catch {
+    [void][Windows.Forms.MessageBox]::Show('Recovery request could not be verified. It may have expired, already been used, or no longer match this installation. No shutdown or restoration was requested.',$title,'OK','Warning')
+   }
    continue
   }
   if ($action -ceq 'database-recovery') {
