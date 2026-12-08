@@ -136,6 +136,25 @@ export async function finalizeInstalledRestart({loc,id,client,expected,assertMut
   return {status:'restart-authorized',digest:r.release.digest,operationalReady:false};
  });
 }
+// Cloud recovery may change only the registered database OID, never the
+// selected application release. Observe the old authorization while the
+// independent cloud hold is still active; this is not a startup grant.
+export async function observePriorCloudOperationalRelease(loc,{database,project,version,serverDigest,assertProtected}={}){
+ if(loc?.platform!=='win32'||typeof assertProtected!=='function'||database?.database!=='hardware_pos_ars'||!path.isAbsolute(project||'')||!hex(serverDigest))throw Error('Bound prior operational release review required.');
+ const check=async()=>{if(await assertProtected()!==true)throw Error('Prior operational release protection lost.');return true;};
+ await check();
+ if(exists(path.join(loc.control,'repair-operational-authorization.json')))throw Error('Existing repair authorization requires a separate compatibility review.');
+ const p=path.join(loc.control,operational),pointer=path.join(loc.control,'installed-selected-release.json');
+ const hasReceipt=exists(p),hasPointer=exists(pointer);
+ if(hasReceipt!==hasPointer)throw Error('Incomplete previous operational release.');
+ if(!hasReceipt){await check();if(exists(p)||exists(pointer))throw Error('Prior operational release changed.');return Object.freeze({mode:'initial-installation',receiptDigest:null,pointerDigest:null,activationAllowed:false});}
+ const saved=read(p),selected=read(pointer),r=receiptValid(saved.record(),loc);
+ if(!equal(r.database,database,dbKeys)||!samePath(r.release.project,project)||r.release.version!==version||r.release.serverDigest!==serverDigest||!read(path.join(archive(loc,r.id),'cold-restart.json')).raw.equals(saved.raw))throw Error('Prior operational release or original database differs.');
+ await verifyTerminal(loc,r,check);
+ if(!read(p).raw.equals(saved.raw)||!read(pointer).raw.equals(selected.raw))throw Error('Prior operational release changed.');
+ await check();
+ return Object.freeze({mode:'managed-release',receiptDigest:saved.digest,pointerDigest:selected.digest,activationAllowed:false});
+}
 // Ordinary startup must use the exact authorized selected release. The old
 // installation without a managed pointer/receipt retains its legacy path.
 export async function inspectOperationalRelease(loc,assertProtected,coldAuthorizationDigest){
