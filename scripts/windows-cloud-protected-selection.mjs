@@ -75,16 +75,18 @@ export async function runWindowsCloudProtectedSelection({root,recoveryId,signal,
   const container=await observeNative();
   if(container.containerId!==initial.candidate.native?.containerId)throw Error('Staged recovery container differs.');
   const assertNativeDatabase=async()=>{if(!isDeepStrictEqual(await observeNative(),container))throw Error('Native cluster restarted during recovery.');return true;};
+  const project=initial.handoff.release?.project??root;
   let release,verifyRelease;
   if(verifyReadiness){
-   const version=parse(readBoundFile(join(root,'package.json'),65536)).version;
-   const reviewed=await native.reviewNativeRelease(root,version,'previous');
+   const version=parse(readBoundFile(join(project,'package.json'),65536)).version;
+   const reviewed=await native.reviewNativeRelease(project,version,'previous');
    const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
-   const serverDigest=createHash('sha256').update(await (await import('node:fs/promises')).readFile(join(root,'dist','server.cjs'))).digest('hex');
-   const distDigest=await buildDigest(join(root,'dist'));
-   if(reviewed.schema!==1||reviewed.activationAllowed!==false||!same(reviewed.project,root)||reviewed.version!==version||!hex(reviewed.digest)||!hex(distDigest)||reviewed.serverDigest!==serverDigest||!['retained-initial-installation','signed-source-and-local-build'].includes(reviewed.provenance))throw Error('Installed application release review differs.');
-   release=Object.freeze({project:root,version,digest:distDigest,serverDigest});
-   verifyRelease=async supplied=>await assertNativeMutex()===true&&same(supplied.project,root)&&supplied.version===version&&supplied.digest===distDigest&&supplied.serverDigest===serverDigest&&await buildDigest(join(root,'dist'))===distDigest;
+   const serverDigest=createHash('sha256').update(await (await import('node:fs/promises')).readFile(join(project,'dist','server.cjs'))).digest('hex');
+   const distDigest=await buildDigest(join(project,'dist'));
+   if(reviewed.schema!==1||reviewed.activationAllowed!==false||!same(reviewed.project,project)||reviewed.version!==version||!hex(reviewed.digest)||!hex(distDigest)||reviewed.serverDigest!==serverDigest||!['retained-initial-installation','signed-source-and-local-build'].includes(reviewed.provenance))throw Error('Installed application release review differs.');
+   if(initial.handoff.release&&(initial.handoff.release.version!==version||initial.handoff.release.serverDigest!==serverDigest))throw Error('Prepared cloud release identity changed.');
+   release=Object.freeze({project,version,digest:distDigest,serverDigest});
+   verifyRelease=async supplied=>await assertNativeMutex()===true&&same(supplied.project,project)&&supplied.version===version&&supplied.digest===distDigest&&supplied.serverDigest===serverDigest&&await buildDigest(join(project,'dist'))===distDigest;
   }
   const admin=new pg.Client({...connection,database:'postgres',query_timeout:15000});
   try{
@@ -92,13 +94,13 @@ export async function runWindowsCloudProtectedSelection({root,recoveryId,signal,
    const finish=async approved=>{
     const loc={platform:'win32',state,control,runtime};
     if(await exists(holdPath)){
-     await finalizeWindowsCloudOperationalRestart(admin,{loc,project:root,recoveryId,authorizationDigest:approved,confirmation:operationalConfirmation,signal,assertNativeStopped,assertNativeDatabase,verifyRelease});
+     await finalizeWindowsCloudOperationalRestart(admin,{loc,project,recoveryId,authorizationDigest:approved,confirmation:operationalConfirmation,signal,assertNativeStopped,assertNativeDatabase,verifyRelease});
     }else{
      const receipt=parse(readBoundFile(join(control,'cloud-operational-restart.json'),65536));
      if(receipt.recoveryId!==recoveryId||receipt.authorizationDigest!==approved)throw Error('Completed cloud closure differs.');
     }
     const authorized=await inspectOperationalRelease(loc,assertNativeMutex);
-    if(authorized?.cloudRecoveryId!==recoveryId||authorized.release.serverDigest!==release.serverDigest||authorized.release.version!==release.version||!same(authorized.release.project,root))throw Error('Cloud operational release differs.');
+    if(authorized?.cloudRecoveryId!==recoveryId||authorized.release.serverDigest!==release.serverDigest||authorized.release.version!==release.version||!same(authorized.release.project,project))throw Error('Cloud operational release differs.');
     // The normal launcher independently resolves the authorized release and
     // verifies actual database identity under its own startup gate.
     await assertNativeMutex();
@@ -145,7 +147,7 @@ export async function runWindowsCloudProtectedSelection({root,recoveryId,signal,
      const assertProtected=async()=>await scope.assertActive()===true&&await assertNativeStopped()===true;
      await assertPriorCloudProcessesExited({folder,recoveryId,assertProtected});
      const loc={platform:'win32',state,control,runtime};
-     const observation=await inspectCompletedCloudReadiness(loc,{recoveryId,project:root,revision:proof.revision,signal:scope.signal,assertProtected});
+     const observation=await inspectCompletedCloudReadiness(loc,{recoveryId,project,revision:proof.revision,signal:scope.signal,assertProtected});
      if(observation.selection!==selection.selection||observation.releaseDigest!==release.digest||observation.serverDigest!==release.serverDigest||observation.holdDigest!==scope.holdDigest)throw Error('Completed cloud readiness selection differs.');
      const receipt=Buffer.from(JSON.stringify(observation)+'\n');
      const receiptPath=join(folder,'cloud-completed-readiness-'+observation.terminalDigest+'.json');
@@ -153,10 +155,10 @@ export async function runWindowsCloudProtectedSelection({root,recoveryId,signal,
       const file=await open(receiptPath,'wx',0o600);
       try{await file.writeFile(receipt);await file.sync();}finally{await file.close();}
      }
-     if(!readBoundFile(receiptPath,65536).equals(receipt)||await assertProtected()!==true||!isDeepStrictEqual(await inspectCompletedCloudReadiness(loc,{recoveryId,project:root,revision:proof.revision,signal:scope.signal,assertProtected}),observation))throw Error('Completed cloud readiness publication unconfirmed.');
+     if(!readBoundFile(receiptPath,65536).equals(receipt)||await assertProtected()!==true||!isDeepStrictEqual(await inspectCompletedCloudReadiness(loc,{recoveryId,project,revision:proof.revision,signal:scope.signal,assertProtected}),observation))throw Error('Completed cloud readiness publication unconfirmed.');
      const completion=Object.freeze({...observation,completionDigest:createHash('sha256').update(receipt).digest('hex')});
-     const restartPreparation=await prepareCloudOperationalRestart(admin,{loc,project:root,recoveryId,scope,completion,assertStopped:assertNativeStopped});
-     const restartAuthorization=await retainCloudRestartAuthorization(admin,{loc,project:root,recoveryId,scope,preparation:restartPreparation,assertStopped:assertNativeStopped});
+     const restartPreparation=await prepareCloudOperationalRestart(admin,{loc,project,recoveryId,scope,completion,assertStopped:assertNativeStopped});
+     const restartAuthorization=await retainCloudRestartAuthorization(admin,{loc,project,recoveryId,scope,preparation:restartPreparation,assertStopped:assertNativeStopped});
      return Object.freeze({...completion,restartPreparation,restartAuthorization});
     };
     // A completed receipt is reusable only after full protected reinspection.
