@@ -75,7 +75,16 @@ export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock}
    const {auth,c}=await boundDevice(deviceId,expectedEmail),e=validateRecoveryEnvelope(envelope);
    // Verify the code locally before publishing any immutable ciphertext.
    await openRecoveryKeys(e,{ownerId:c.ownerId,recoveryCode});
-   await store.write('recovery-'+deviceId,{schema:1,kind:'recovery',id:deviceId,origin,ownerId:c.ownerId,recoveryCode});
+   await store.write('recovery-'+deviceId,{schema:1,kind:'recovery',id:deviceId,origin,ownerId:c.ownerId,recoveryCode,envelope:e});
+   const r=await post('/v1/recovery/publish',{...auth,envelope:e});
+   if(r.stored!==true||r.envelopeDigest!==await sha256(JSON.stringify(e)))throw Error('Recovery envelope publication unconfirmed.');
+   return Object.freeze({stored:true,envelopeDigest:r.envelopeDigest});
+  },
+  async retryEnvelopePublication({deviceId,expectedEmail}){
+   const {auth,c}=await boundDevice(deviceId,expectedEmail),saved=await read('recovery',deviceId);
+   if(saved.ownerId!==c.ownerId)throw Error('Protected recovery owner differs.');
+   const e=validateRecoveryEnvelope(saved.envelope);
+   await openRecoveryKeys(e,{ownerId:c.ownerId,recoveryCode:saved.recoveryCode});
    const r=await post('/v1/recovery/publish',{...auth,envelope:e});
    if(r.stored!==true||r.envelopeDigest!==await sha256(JSON.stringify(e)))throw Error('Recovery envelope publication unconfirmed.');
    return Object.freeze({stored:true,envelopeDigest:r.envelopeDigest});
