@@ -28,3 +28,22 @@ This separate Cloudflare Worker authenticates Google identities, not POS session
 The Worker uses no npm dependencies. The scheduled cleanup removes expired device requests only, never owner bindings. Do not treat Google identity verification as permission to restore business data.
 
 References: https://developers.google.com/identity/openid-connect/openid-connect and https://developers.cloudflare.com/d1/worker-api/.
+
+## Staging provisioning runbook (owner-operated)
+
+Use Node 22 and Wrangler 4.36.0 or newer. Run from `cloud/account-broker` in the checked-out development branch, not from an installed POS. Use a dedicated staging Worker, D1 database, custom HTTPS subdomain, and Google web OAuth client. Keep staging off production POS installations.
+
+1. Authenticate locally using `npx wrangler@4 login` and confirm the selected Cloudflare account using `npx wrangler@4 whoami`. Create only the new staging database with `npx wrangler@4 d1 create ars-account-broker-staging`. Record the returned database UUID.
+2. Configure the Google OAuth consent screen for your staging test account. Create a Web application OAuth client with the exact redirect URI shown in the next step. Keep the client secret in your password manager, not in the terminal command line or repository.
+3. Generate the private config with `node prepare-staging-config.mjs HTTPS_ORIGIN GOOGLE_CLIENT_ID D1_UUID REQUEST_NAMESPACE SENSITIVE_NAMESPACE`. Replace all five arguments with the actual values. The two namespace IDs must be distinct and unused in this Cloudflare account. The generator refuses to overwrite an existing config. Confirm `git check-ignore wrangler.toml` succeeds. No Google client secret belongs in this file.
+4. Run `npx wrangler@4 deploy --dry-run --config wrangler.toml` and inspect the resulting binding summary. Apply staging migrations with `npx wrangler@4 d1 migrations apply DB --remote --config wrangler.toml` and verify `npx wrangler@4 d1 migrations list DB --remote --config wrangler.toml` has no pending migrations. Verify the account/database identity before confirming.
+5. Deploy without public routes using `npx wrangler@4 deploy --config wrangler.toml`. Add `GOOGLE_CLIENT_SECRET` using `npx wrangler@4 secret put GOOGLE_CLIENT_SECRET --config wrangler.toml` and the interactive secret prompt. Keep workers.dev and preview URLs disabled. In the Cloudflare dashboard, verify the two rate limiter bindings, D1 binding, disabled observability and absence of request URL/body logs. Do not create a public domain until these checks pass.
+6. Attach the exact staging custom domain in Workers & Pages under the Worker's Domains & Routes settings. Do not attach any production route. Verify HTTPS and Google redirect URI. A malformed device request must return 400, an unknown route 404 and no route may grant recovery authorization. Test a single independently approved staging identity, replay rejection, device approval, encrypted-envelope publication/retrieval and revocation. Do not upload shop records.
+7. Retain redacted acceptance results. Production rollout is a separate decision and requires installed recovery acceptance, verified backup retention, and explicit first-device enrollment procedures. Never bypass the existing owner and device approvals to make staging easier.
+
+Rate limit bindings use approximate per-location counters; they are not strict global quotas. Configure independent platform-level abuse protection as appropriate before production exposure.
+
+Cloudflare references:
+- https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/
+- https://developers.cloudflare.com/d1/reference/migrations/
+- https://developers.cloudflare.com/workers/wrangler/configuration/
