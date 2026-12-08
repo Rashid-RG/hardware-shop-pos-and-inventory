@@ -1,12 +1,30 @@
 // Cluster-level cutover fence. Tested only on the disposable PostgreSQL CI service.
 // Holds a separate maintenance-database advisory lock while the two business
 // databases reject connections. Never terminates sessions or drops a database.
-import {databaseCutoverNames,classifyDatabaseCutover} from './cloud-recovery-database-switch.mjs';
+import {recoveryDatabaseNames,classifyDatabaseCutover} from './cloud-recovery-database-switch.mjs';
+import {captureWindowsCloudRecoveryProtection} from './windows-cloud-recovery-hold.mjs';
 import {HANDOFF_CLASS} from './database-handoff-gate.mjs';
 const lockClass=194972731,lockId=2;
 export async function withDisposableCloudClusterFence(client,{recoveryId,previousOid,candidateOid,systemIdentifier,assertMaintenanceHold,signal,work,handoffOriginal}={}){
  if(process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||process.env.ARS_CLOUD_CUTOVER_CI!=='disposable-postgres'||client?.connectionParameters?.database!=='postgres'||client.connectionParameters.host!=='127.0.0.1'||String(client.connectionParameters.port)!=='55439'||typeof systemIdentifier!=='string'||!/^[1-9][0-9]{0,19}$/.test(systemIdentifier)||!signal||typeof assertMaintenanceHold!=='function'||typeof work!=='function'||handoffOriginal!==undefined&&typeof handoffOriginal!=='function')throw Error('Disposable cluster cutover protection required.');
- const names=databaseCutoverNames(recoveryId),all=Object.values(names);
+ return withBoundCloudClusterFence(client,{recoveryId,previousOid,candidateOid,systemIdentifier,assertMaintenanceHold,signal,work,handoffOriginal,profile:'disposable'});
+}
+// Native internal adapter. Never creates the hold or releases the launch block.
+// Fresh transfer requires an existing original maintenance owner; interrupted
+// transfer may resume only if both exact databases already reject connections.
+export async function withInstalledCloudClusterFence(client,{state,recoveryId,signal,assertNativeStopped,assertNativeDatabase,work,handoffOriginal}={}){
+ if(process.platform!=='win32'||client?.connectionParameters?.database!=='postgres'||client.connectionParameters.host!=='127.0.0.1'||String(client.connectionParameters.port)!=='5433'||client.connectionParameters.user!=='ars'||!signal||typeof assertNativeStopped!=='function'||typeof assertNativeDatabase!=='function'||typeof work!=='function'||handoffOriginal!==undefined&&typeof handoffOriginal!=='function')throw Error('Protected installed Windows cluster coordinator required.');
+ const protection=await captureWindowsCloudRecoveryProtection({state,recoveryId,signal,assertNativeStopped});
+ const evidence=await protection.observe(),h=evidence.handoff;
+ const assertMaintenanceHold=async()=>{
+  await protection.assertActive();
+  if(await assertNativeDatabase(evidence)!==true)throw Error('Registered Windows cluster identity unavailable.');
+  await protection.assertActive();return true;
+ };
+ return withBoundCloudClusterFence(client,{recoveryId,previousOid:h.originalDatabaseOid,candidateOid:h.candidateDatabaseOid,systemIdentifier:h.systemIdentifier,assertMaintenanceHold,signal,work,handoffOriginal,profile:'installed-windows',holdDigest:protection.holdDigest});
+}
+async function withBoundCloudClusterFence(client,{recoveryId,previousOid,candidateOid,systemIdentifier,assertMaintenanceHold,signal,work,handoffOriginal,profile,holdDigest}){
+ const names=recoveryDatabaseNames(recoveryId,profile),all=Object.values(names);
  const controller=new AbortController(),combined=AbortSignal.any([signal,controller.signal]);
  let held=false,owner;
  const lost=()=>controller.abort();
@@ -27,7 +45,7 @@ export async function withDisposableCloudClusterFence(client,{recoveryId,previou
  };
  const inventory=async(allowBetween=false)=>{
   const rows=(await client.query('SELECT datname AS name,oid::text AS oid,datallowconn AS "allowConnections" FROM pg_database WHERE datname=ANY($1::text[]) ORDER BY datname',[all])).rows;
-  const selection=classifyDatabaseCutover(rows,{recoveryId,previousOid,candidateOid,allowBetween});
+  const selection=classifyDatabaseCutover(rows,{recoveryId,previousOid,candidateOid,allowBetween,profile});
   return {rows,selection};
  };
  const noSessions=async()=>{
@@ -81,6 +99,7 @@ export async function withDisposableCloudClusterFence(client,{recoveryId,previou
    await client.query("SET LOCAL lock_timeout='5s'");
    await client.query("SET LOCAL statement_timeout='15s'");
    const before=await inventory();
+   if(profile==='installed-windows'&&before.rows.some(r=>r.allowConnections!==false))throw Error('Installed cutover requires completed original maintenance transfer.');
    // Refuse existing sessions. Disabling access is not permission to kill them.
    await noSessions();await check();
    for(const row of before.rows)if(row.allowConnections)await client.query('ALTER DATABASE "'+row.name+'" ALLOW_CONNECTIONS false');
@@ -89,7 +108,7 @@ export async function withDisposableCloudClusterFence(client,{recoveryId,previou
   await assertFenced();
   // A connection that raced the transaction commit causes a blocked state.
   // Leave connections disabled and retain evidence rather than reopen blindly.
-  const result=await work(Object.freeze({signal:combined,assertActive:()=>assertFenced(),assertRenameBoundary:()=>assertFenced(true),owner:Object.freeze({...owner})}));
+  const result=await work(Object.freeze({signal:combined,assertActive:()=>assertFenced(),assertRenameBoundary:()=>assertFenced(true),owner:Object.freeze({...owner}),profile,recoveryId,previousOid,candidateOid,systemIdentifier,holdDigest,operationalRecoveryAuthorized:false,startupAllowed:false}));
   await assertFenced();return result;
  }finally{
   controller.abort();
