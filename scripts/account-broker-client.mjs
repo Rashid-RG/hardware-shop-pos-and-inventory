@@ -1,0 +1,95 @@
+// Internal desktop-side client. No browser-facing secrets or POS session grants.
+import {randomSecret,secretValid,sha256,normalizedEmail} from '../cloud/account-broker/google-identity.mjs';
+import {validateRecoveryEnvelope,openRecoveryKeys,sealRecoveryKeys} from '../cloud/account-broker/recovery-envelope.mjs';
+import {accountIdValid,validateAccountCredential} from './windows-account-credentials.mjs';
+const clock=()=>Math.floor(Date.now()/1000);
+const ownerOk=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
+export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock}={}){
+ const base=new URL(origin);
+ if(base.origin!==origin||base.protocol!=='https:'||typeof store?.read!=='function'||typeof store?.write!=='function'||typeof fetcher!=='function')throw Error('Bound account broker client required.');
+ async function post(route,data){
+  const r=await fetcher(origin+route,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify(data),signal:AbortSignal.timeout(15000)});
+  if(!r.ok)throw Error('Account service request unavailable.');
+  const text=await r.text();
+  if(text.length>8192)throw Error('Invalid account service response.');
+  const out=JSON.parse(text);
+  if(!out||typeof out!=='object'||Array.isArray(out)||out.recoveryAuthorized!==false)throw Error('Unexpected account service authorization.');
+  return out;
+ }
+ async function read(kind,id){
+  if(!accountIdValid(id))throw Error('Invalid account credential identifier.');
+  const name=kind+'-'+id,r=validateAccountCredential(name,await store.read(name));
+  if(r.origin!==origin||r.expiresAt!==undefined&&r.expiresAt<=now())throw Error('Account credential expired or broker changed.');
+  return r;
+ }
+ async function context(auth){
+  const r=await post('/v1/recovery/context',auth);
+  if(!ownerOk(r.ownerId)||typeof r.envelopeExists!=='boolean')throw Error('Invalid verified owner context.');
+  return {...r,email:normalizedEmail(r.email)};
+ }
+ const credentials=d=>({deviceId:d.id,deviceVerifier:d.deviceVerifier});
+ async function boundDevice(deviceId,expectedEmail){
+  const d=await read('device',deviceId),auth=credentials(d),c=await context(auth);
+  if(c.ownerId!==d.ownerId||c.email!==d.email||c.email!==normalizedEmail(expectedEmail))throw Error('Verified business owner differs.');
+  return {d,auth,c};
+ }
+ return Object.freeze({
+  async start({enrollmentCode}={}){
+   if(enrollmentCode!==undefined&&!secretValid(enrollmentCode))throw Error('Invalid enrollment code.');
+   const deviceVerifier=randomSecret(),r=await post('/v1/device/start',{deviceChallenge:await sha256(deviceVerifier),...(enrollmentCode!==undefined?{enrollmentCode}:{})});
+   const url=new URL(r.authorizationUrl);
+   if(!accountIdValid(r.requestId)||!Number.isSafeInteger(r.expiresAt)||r.expiresAt<=now()||r.expiresAt>now()+660||url.origin!==origin||url.pathname!=='/v1/google/authorize'||url.hash||url.username||url.password||[...url.searchParams.keys()].join(',')!=='state'||!secretValid(url.searchParams.get('state')))throw Error('Invalid browser authorization.');
+   await store.write('pending-'+r.requestId,{schema:1,kind:'pending',id:r.requestId,origin,deviceVerifier,expiresAt:r.expiresAt});
+   return Object.freeze({requestId:r.requestId,authorizationUrl:url.href,expiresAt:r.expiresAt});
+  },
+  async status(requestId){
+   const p=await read('pending',requestId),r=await post('/v1/device/status',{requestId,deviceVerifier:p.deviceVerifier});
+   if(!['waiting','pending-approval','denied','expired','approved'].includes(r.status))throw Error('Unknown account status.');
+   return Object.freeze({status:r.status});
+  },
+  async approve({requestId,approvalCode,expectedEmail}){
+   const email=normalizedEmail(expectedEmail),p=await read('pending',requestId);
+   if(approvalCode!==undefined&&!secretValid(approvalCode))throw Error('Invalid approval code.');
+   const base={requestId,deviceVerifier:p.deviceVerifier};
+   // A previously consumed code may have lost its response. Status can
+   // retrieve the approved device identity using the same verifier.
+   let r=await post('/v1/device/status',base);
+   if(r.status!=='approved'){
+    if(!approvalCode||r.status!=='pending-approval')throw Error('Device approval unavailable.');
+    r=await post('/v1/device/approve',{...base,approvalCode});
+   }
+   if(r.deviceAuthorized!==true||!accountIdValid(r.deviceId)||!Number.isSafeInteger(r.expiresAt)||r.expiresAt<=now()||r.expiresAt>now()+31*86400)throw Error('Invalid device approval.');
+   const c=await context({deviceId:r.deviceId,deviceVerifier:p.deviceVerifier});
+   if(c.email!==email)throw Error('Verified business owner differs.');
+   await store.write('device-'+r.deviceId,{schema:1,kind:'device',id:r.deviceId,origin,deviceVerifier:p.deviceVerifier,expiresAt:r.expiresAt,ownerId:c.ownerId,email:c.email});
+   return Object.freeze({deviceId:r.deviceId,ownerId:c.ownerId,email:c.email,expiresAt:r.expiresAt,envelopeExists:c.envelopeExists});
+  },
+  async issueApproval({deviceId,expectedEmail,requestId}){
+   if(!accountIdValid(requestId))throw Error('Invalid pending request.');
+   const {auth}=await boundDevice(deviceId,expectedEmail);
+   const r=await post('/v1/device/issue-approval',{...auth,requestId});
+   if(r.requestId!==requestId||!secretValid(r.approvalCode)||!Number.isSafeInteger(r.expiresAt)||r.expiresAt<=now()||r.expiresAt>now()+360)throw Error('Invalid device approval.');
+   return {approvalCode:r.approvalCode,expiresAt:r.expiresAt};
+  },
+  async publishEnvelope({deviceId,expectedEmail,envelope,recoveryCode}){
+   const {auth,c}=await boundDevice(deviceId,expectedEmail),e=validateRecoveryEnvelope(envelope);
+   // Verify the code locally before publishing any immutable ciphertext.
+   await openRecoveryKeys(e,{ownerId:c.ownerId,recoveryCode});
+   await store.write('recovery-'+deviceId,{schema:1,kind:'recovery',id:deviceId,origin,ownerId:c.ownerId,recoveryCode});
+   const r=await post('/v1/recovery/publish',{...auth,envelope:e});
+   if(r.stored!==true||r.envelopeDigest!==await sha256(JSON.stringify(e)))throw Error('Recovery envelope publication unconfirmed.');
+   return Object.freeze({stored:true,envelopeDigest:r.envelopeDigest});
+  },
+  async prepareEnvelope({deviceId,expectedEmail,recoveryCode,password,salt,driveAccountId}){
+   const {c}=await boundDevice(deviceId,expectedEmail);
+   if(c.envelopeExists)throw Error('Existing recovery record must be preserved.');
+   return sealRecoveryKeys({ownerId:c.ownerId,recoveryCode,password,salt,driveAccountId});
+  },
+  async recoverKeys({deviceId,expectedEmail,recoveryCode}){
+   const {auth,c}=await boundDevice(deviceId,expectedEmail);
+   const r=await post('/v1/recovery/read',auth),e=validateRecoveryEnvelope(r.envelope);
+   if(r.envelopeDigest!==await sha256(JSON.stringify(e)))throw Error('Recovery envelope digest differs.');
+   return openRecoveryKeys(e,{ownerId:c.ownerId,recoveryCode});
+  }
+ });
+}
