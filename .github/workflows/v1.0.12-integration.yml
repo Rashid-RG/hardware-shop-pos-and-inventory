@@ -88,7 +88,7 @@ jobs:
           tests/windows-desktop-close-lifecycle.test.mjs
           tests/windows-maintenance-usability.test.mjs
           tests/windows-strict-offline-setup.test.mjs
-      # Verify archived closure recovery, prior release compatibility and restart authorization preparation.
+      # Verify actual ordered cloud closure, durable receipt and interrupted marker removal.
       - name: Real disposable PostgreSQL combined cutover and rollback
         env:
           ARS_CLOUD_CUTOVER_CI: disposable-postgres
