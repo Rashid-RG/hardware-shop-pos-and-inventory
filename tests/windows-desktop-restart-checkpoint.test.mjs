@@ -262,3 +262,31 @@ test('crash diagnostic alone cannot change the checkpoint or authorize restart',
   assert.match(handler,/desktopCheckpointFailure\(error\)/);
  }
 });
+
+test('explicit interrupted business review checks nine invariants and saved drafts, but grants no authority',async()=>{
+ const {inspectInterruptedBusinessSummary}=await import('../scripts/windows-desktop-restart-protection.mjs');
+ const {recoveryChecks}=await import('../scripts/writer-loss-business-reconciliation.mjs');
+ for(const exception of [false,true]){
+  const calls=[];let guardCalls=0;
+  const c={query:async sql=>{
+   calls.push(sql);
+   if(Object.values(recoveryChecks).includes(sql))return {rows:[{n:exception&&sql===recoveryChecks.unbalancedJournals?'1':'0'}]};
+   assert.equal(sql,'SELECT count(*)::text AS saved FROM public.ars_editable_invoice_drafts');
+   return {rows:[{saved:'2'}]};
+  }};
+  const report=await inspectInterruptedBusinessSummary(c,async()=>{guardCalls++;});
+  assert.equal(report.state,exception?'exceptions-detected':'structural-checks-matched');
+  assert.equal(Object.keys(report.checks).length,9);
+  assert.equal(report.savedDraftCount,'2');
+  assert.equal(report.startupAllowed,false);
+  assert.equal(report.recoveryAllowed,false);
+  assert.equal(report.accountingVerified,false);
+  assert.equal(report.automaticReplayAllowed,false);
+  assert.equal(calls.length,10);
+  assert.equal(guardCalls,20);
+  assert.ok(calls.every(sql=>sql.startsWith('SELECT ')));
+ }
+ const malformed={query:async sql=>({rows:[Object.values(recoveryChecks).includes(sql)?{n:'0'}:{saved:null}]})};
+ await assert.rejects(inspectInterruptedBusinessSummary(malformed,async()=>{}),/Invalid saved draft count/);
+ await assert.rejects(inspectInterruptedBusinessSummary(malformed,async()=>{throw Error('fence lost');}),/fence lost/);
+});
