@@ -1,5 +1,5 @@
 import {initWhatsAppReminders,listReminderQueue,saveReminderConsent,runWhatsAppReminders} from './backend/whatsappReminders';
-import {invoiceEmail,passwordRecoveryEmail,validNotificationEmail} from './backend/services/businessEmail.mjs';
+import {invoiceEmail,passwordRecoveryEmail,validNotificationEmail,ownerVerificationEmail,registrationEmail} from './backend/services/businessEmail.mjs';
 import {initBusinessEmailOutbox,enqueueInvoiceOwnerEmail} from './backend/services/businessEmailOutbox.mjs';
 import {initOutstandingReports,outstandingSchedule,setOutstandingSchedule,readOutstandingSnapshot,runOutstandingSchedules} from './backend/outstandingReports';
 import {initCollectionAssignments} from './backend/collectionAssignments';
@@ -3660,6 +3660,81 @@ app.post('/api/admin/email-recovery', requireLocalRecoveryOwner, recoveryLimiter
   } catch { return res.status(503).json({error:'Could not securely save recovery settings. Existing files have been retained.'}); }
 });
 
+
+// Owner notification enrollment is separate from local login. An offline
+// installation must not be locked out by a third-party mail outage.
+const requireBusinessEmailOwner:express.RequestHandler=(req,res,next)=>{
+ const auth=(req as AppRequest).authUser;
+ if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')||!auth||auth.role!=='Super Admin'||auth.scopedShopId||auth.fixedShopId||(auth.allowedShopIds||[]).length)return res.status(403).json({error:'Local unrestricted administrator required.'});
+ res.setHeader('Cache-Control','no-store');next();
+};
+const ownerEmailDigest=(id:string,revision:string,code:string)=>createHmac('sha256',JWT_SECRET).update(JSON.stringify(['ARS business email verification v1',id,revision,code])).digest('hex');
+const ownerEmailAccount=(req:express.Request)=>db.users.find(u=>u.email.toLowerCase()===(req as AppRequest).authUser?.email.toLowerCase()&&u.role==='Super Admin');
+const ownerEmailTransport=(config:LocalRecoveryConfig)=>nodemailer.createTransport({host:config.host,port:config.port,secure:config.secure,requireTLS:!config.secure,auth:{user:config.user,pass:config.pass},connectionTimeout:10000,greetingTimeout:10000,socketTimeout:15000});
+app.get('/api/admin/business-email',requireRole(['Super Admin']),requireBusinessEmailOwner,async(req,res)=>{
+ const account=ownerEmailAccount(req);
+ if(!account)return res.status(403).json({error:'Account unavailable.'});
+ try{
+  const result=await pool.query("SELECT o.enabled,o.verified_at FROM ars_business_email_owner o JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email WHERE o.id='owner' AND u.id=$1 AND u.email=$2 AND u.role='Super Admin'",[account.id,account.email]);
+  return res.json({email:account.email,verified:result.rowCount===1,enabled:result.rows[0]?.enabled===true,transportConfigured:!!recoveryConfig()});
+ }catch{return res.status(503).json({error:'Business email status unavailable.'});}
+});
+app.post('/api/admin/business-email/request',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,async(req,res)=>{
+ const account=ownerEmailAccount(req),config=recoveryConfig();
+ const password=typeof req.body?.currentPassword==='string'?req.body.currentPassword:'';
+ if(!account||!validNotificationEmail(account.email)||!password||password.length>128||!await bcrypt.compare(password,account.passwordHash))return res.status(401).json({error:'Current administrator password is incorrect.'});
+ if(!config)return res.status(503).json({error:'Configure the protected email connection first.'});
+ const code=String(randomInt(0,1000000)).padStart(6,'0'),challenge=randomUUID(),revision=getAuthRevision(account);
+ let client:PoolClient|undefined;
+ try{
+  client=await pool.connect();await client.query('BEGIN');await acquireTransactionFence(client);
+  await client.query('SELECT pg_advisory_xact_lock($1)',[5412928]);
+  const current=await client.query("SELECT id,created_at FROM users WHERE id=$1 AND email=$2 AND password_hash=$3 AND role='Super Admin' FOR UPDATE",[account.id,account.email,account.passwordHash]);
+  if(current.rowCount!==1){await client.query('ROLLBACK');return res.status(409).json({error:'Account changed. Sign in again.'});}
+  const owner=await client.query("SELECT id FROM ars_business_email_owner WHERE id='owner'");
+  if(owner.rowCount){await client.query('ROLLBACK');return res.status(409).json({error:'An owner email is already registered. Owner transfer requires a separate protected process.'});}
+  const result=await client.query("INSERT INTO ars_business_email_verification(id,user_id,user_created_at,email,auth_revision,challenge_id,digest,expires_at) VALUES('owner',$1,$2,$3,$4,$5,$6,NOW()+INTERVAL '10 minutes') ON CONFLICT(id) DO UPDATE SET user_id=EXCLUDED.user_id,user_created_at=EXCLUDED.user_created_at,email=EXCLUDED.email,auth_revision=EXCLUDED.auth_revision,challenge_id=EXCLUDED.challenge_id,digest=EXCLUDED.digest,requested_at=NOW(),expires_at=EXCLUDED.expires_at,attempts=0 WHERE ars_business_email_verification.requested_at<NOW()-INTERVAL '2 minutes' RETURNING id",[account.id,current.rows[0].created_at,account.email,revision,challenge,ownerEmailDigest(challenge,revision,code)]);
+  await client.query('COMMIT');
+  if(!result.rowCount)return res.status(429).json({error:'Wait two minutes before requesting another code.'});
+ }catch{if(client)await client.query('ROLLBACK').catch(()=>{});return res.status(503).json({error:'Verification could not be prepared.'});}
+ finally{client?.release();}
+ const transport=ownerEmailTransport(config);
+ try{
+  await transport.sendMail({from:config.from,to:account.email,...ownerVerificationEmail(code)});
+  return res.json({challengeId:challenge,message:'Verification email accepted by mail provider.'});
+ }catch{return res.status(502).json({error:'Email could not be confirmed. Retry after two minutes.'});}
+ finally{transport.close();}
+});
+app.post('/api/admin/business-email/verify',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,async(req,res)=>{
+ const account=ownerEmailAccount(req),config=recoveryConfig();
+ const code=typeof req.body?.code==='string'?req.body.code:'',challenge=typeof req.body?.challengeId==='string'?req.body.challengeId:'';
+ if(!account||!config||!/^\d{6}$/.test(code)||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(challenge))return res.status(400).json({error:'Invalid verification request.'});
+ let client:PoolClient|undefined;
+ try{
+  client=await pool.connect();await client.query('BEGIN');await acquireTransactionFence(client);
+  await client.query('SELECT pg_advisory_xact_lock($1)',[5412928]);
+  const current=await client.query("SELECT id,created_at FROM users WHERE id=$1 AND email=$2 AND password_hash=$3 AND role='Super Admin' FOR UPDATE",[account.id,account.email,account.passwordHash]);
+  if(current.rowCount!==1){await client.query('ROLLBACK');return res.status(409).json({error:'Account changed. Sign in again.'});}
+  const revision=getAuthRevision(account);
+  const record=await client.query("SELECT digest FROM ars_business_email_verification WHERE id='owner' AND user_id=$1 AND user_created_at=$2 AND email=$3 AND auth_revision=$4 AND challenge_id=$5 AND expires_at>NOW() AND attempts<5 FOR UPDATE",[account.id,current.rows[0].created_at,account.email,revision,challenge]);
+  if(!record.rowCount){await client.query('ROLLBACK');return res.status(400).json({error:'Code expired or unavailable. Request a new code.'});}
+  const expected=ownerEmailDigest(challenge,revision,code);
+  const observed=String(record.rows[0].digest);
+  if(!/^[0-9a-f]{64}$/.test(observed)||!timingSafeEqual(Buffer.from(expected,'hex'),Buffer.from(observed,'hex'))){
+   await client.query("UPDATE ars_business_email_verification SET attempts=attempts+1 WHERE id='owner' AND challenge_id=$1",[challenge]);await client.query('COMMIT');return res.status(400).json({error:'Incorrect verification code.'});
+  }
+  const inserted=await client.query("INSERT INTO ars_business_email_owner(id,user_id,user_created_at,email,verified_at,enabled,revision) VALUES('owner',$1,$2,$3,NOW(),TRUE,$4) ON CONFLICT(id) DO NOTHING RETURNING id",[account.id,current.rows[0].created_at,account.email,randomUUID()]);
+  if(!inserted.rowCount){await client.query('ROLLBACK');return res.status(409).json({error:'An owner email is already registered.'});}
+  await client.query("DELETE FROM ars_business_email_verification WHERE id='owner' AND challenge_id=$1",[challenge]);
+  await client.query('COMMIT');
+ }catch{if(client)await client.query('ROLLBACK').catch(()=>{});return res.status(503).json({error:'Verification could not be completed.'});}
+ finally{client?.release();}
+ const transport=ownerEmailTransport(config);
+ let welcomeAccepted=false;
+ try{await transport.sendMail({from:config.from,to:account.email,...registrationEmail({name:account.name,verified:true})});welcomeAccepted=true;}catch{/* Enrollment is already committed. Never undo it or promise delivery. */}
+ finally{transport.close();}
+ return res.json({verified:true,enabled:true,welcomeAccepted});
+});
 
 // Safe, read-only support snapshot. Requires an active authorized session and
 // deliberately excludes credentials, host names, customer records and tokens.

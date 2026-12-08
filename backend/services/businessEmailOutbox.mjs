@@ -6,6 +6,7 @@ import {validNotificationEmail} from './businessEmail.mjs';
 
 export async function initBusinessEmailOutbox(db){
  await db.query("CREATE TABLE IF NOT EXISTS ars_business_email_owner (id TEXT PRIMARY KEY CHECK(id='owner'), user_id TEXT NOT NULL, user_created_at TIMESTAMPTZ NOT NULL, email TEXT NOT NULL, verified_at TIMESTAMPTZ NOT NULL, enabled BOOLEAN NOT NULL DEFAULT FALSE, revision UUID NOT NULL)");
+ await db.query("CREATE TABLE IF NOT EXISTS ars_business_email_verification (id TEXT PRIMARY KEY CHECK(id='owner'), user_id TEXT NOT NULL, user_created_at TIMESTAMPTZ NOT NULL, email TEXT NOT NULL, auth_revision TEXT NOT NULL, challenge_id UUID NOT NULL, digest TEXT NOT NULL, requested_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), expires_at TIMESTAMPTZ NOT NULL, attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts>=0))");
  await db.query("CREATE TABLE IF NOT EXISTS ars_business_email_outbox (id TEXT PRIMARY KEY, invoice_id TEXT NOT NULL, shop_id TEXT NOT NULL, owner_revision UUID NOT NULL, recipient TEXT NOT NULL, snapshot JSONB NOT NULL, state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','preparing','sending','accepted','uncertain','blocked')), attempt_id UUID, attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts>=0), next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), accepted_at TIMESTAMPTZ, UNIQUE(invoice_id,owner_revision))");
 }
 // No foreign keys: legacy normalized state saves can truncate users and sales.

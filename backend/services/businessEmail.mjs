@@ -25,6 +25,10 @@ export function passwordRecoveryEmail(code){
  if(!/^\d{6}$/.test(code))throw Error('Invalid recovery code.');
  return compose({title:'Password recovery',subject:'ARS Distributors password recovery',intro:'Use this verification code to reset your password.',rows:[['Verification code',code],['Expires in','5 minutes']],footer:'If you did not request a password reset, ignore this email. Never share this code.'});
 }
+export function ownerVerificationEmail(code){
+ if(!/^\d{6}$/.test(code))throw Error('Invalid verification code.');
+ return compose({title:'Verify your business email',subject:'ARS Distributors | Verify your email',intro:'Enter this code in the ARS application to verify your business notification email.',rows:[['Verification code',code],['Expires in','10 minutes']],footer:'Never share this code. Ignore this email if you did not request verification.'});
+}
 export function registrationEmail({name,verified=false}){
  return compose({title:verified?'Welcome to ARS Distributors':'Your administrator account was created',subject:verified?'Welcome to ARS Distributors':'ARS Distributors | Account registration',intro:'Hello '+String(name||'Business Owner')+',',message:verified?'Your email address has been verified. Your business workspace is ready.':'Your local administrator account has been created. Email ownership has not yet been verified.',footer:'If you did not register this account, contact RS Nextward support.'});
 }
