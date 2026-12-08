@@ -53,3 +53,22 @@ test('portable independent catalog retains structural checks but not remapped ow
  altered.query=async(q,args)=>q.includes('FROM pg_policy p')?{rows:[{value:'changed'}]}:query(q,args);
  assert.equal(compareRecoveryCatalog(portable,await fingerprintIsolatedPortableCatalog(altered)),'different');
 });
+
+test('portable catalog excludes only numeric internal pg_attver, never other column settings',async()=>{
+ const strict=mock(),portable=mock();
+ const a=await fingerprintRecoveryCatalog(strict,{schema:2});
+ const b=await fingerprintRecoveryCatalog(portable,{schema:2,portable:true});
+ const original=strict.sql.find(q=>q.includes('a.attstorage,a.attcompression'));
+ const normalized=portable.sql.find(q=>q.includes('a.attstorage,a.attcompression'));
+ assert.ok(original&&normalized);
+ assert.match(original,/a\.attacl::text,a\.attoptions,a\.attfdwoptions/);
+ assert.doesNotMatch(original,/pg_attver/);
+ assert.ok(normalized.includes("av.option ~ '^pg_attver=[0-9]+$'"));
+ assert.ok(normalized.includes("av.option !~ '^pg_attver=[0-9]+$'"));
+ assert.ok(normalized.includes('ORDER BY av.position'));
+ assert.ok(normalized.includes('ELSE a.attoptions END,a.attfdwoptions,a.attstorage,a.attcompression'));
+ assert.notEqual(a.catalogDigest,b.catalogDigest);
+ const changed=mock(),query=changed.query;
+ changed.query=async(q,args)=>q.includes('a.attstorage,a.attcompression')?{rows:[{value:'changed application column setting'}]}:query(q,args);
+ assert.equal(compareRecoveryCatalog(b,await fingerprintRecoveryCatalog(changed,{schema:2,portable:true})),'different');
+});
