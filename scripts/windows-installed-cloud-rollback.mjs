@@ -5,7 +5,7 @@ import pg from 'pg';
 import dotenv from 'dotenv';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {join,resolve,dirname,basename,isAbsolute} from 'node:path';
-import {lstat,realpath,readdir} from 'node:fs/promises';
+import {lstat,realpath,readdir,open} from 'node:fs/promises';
 import {isDeepStrictEqual} from 'node:util';
 import {readRegisteredFinalBackupBinding} from './windows-final-backup-binding.mjs';
 import {resolveWindowsMaintenanceDatabase} from './windows-maintenance-database-config.mjs';
@@ -52,7 +52,11 @@ export async function runInstalledCloudRollbackPreparation({root,destination,mai
   await scope.assertActive();
   const observation=await prepareProtectedCloudRollback(client,scope,{root,backupRoot,destination,stem,id,drillId});
   await scope.assertActive();
-  return Object.freeze({...observation,maintenanceDigest,configDigest,sharedProtectionScopeObserved:true,operationalRecoveryAuthorized:false,finalRollbackBackupVerified:false,continuousExclusionVerified:false});
+  const record={...observation,maintenanceDigest,configDigest,sharedProtectionScopeObserved:true,operationalRecoveryAuthorized:false,finalRollbackBackupVerified:false,continuousExclusionVerified:false};
+  const evidence=await open(join(destination,'cloud-recovery-maintenance-binding.json'),'wx',0o600);
+  try{await evidence.writeFile(JSON.stringify(record)+'\n');await evidence.sync();}finally{await evidence.close();}
+  await scope.assertActive();
+  return Object.freeze(record);
  }));
 }
 async function main(){
