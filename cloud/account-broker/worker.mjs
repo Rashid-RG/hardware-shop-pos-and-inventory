@@ -27,7 +27,7 @@ function cookie(req){
  return values.length===1?values[0].slice(tokenCookie.length+1):null;
 }
 const now=()=>Math.floor(Date.now()/1000);
-export async function handleRequest(req,env,{fetchToken=fetch,fetchKeys=googlePublicKeys}={}){
+export async function handleRequest(req,env,{fetchToken=(url,options)=>globalThis.fetch(url,options),fetchKeys=googlePublicKeys}={}){
  try{
   const c=config(env),url=new URL(req.url);
   if(url.origin!==c.origin)return json({error:'Unavailable'},404);
@@ -58,7 +58,10 @@ export async function handleRequest(req,env,{fetchToken=fetch,fetchKeys=googlePu
    if(!r)return plain('Sign-in was not completed. Start a new request.',400);
    let pending=false,diagnostic='TOKEN-EXCHANGE';
    try{
-    const response=await fetchToken('https://oauth2.googleapis.com/token',{method:'POST',redirect:'error',headers:{'Content-Type':'application/x-www-form-urlencoded',Accept:'application/json'},body:new URLSearchParams({code,client_id:c.clientId,client_secret:c.secret,redirect_uri:c.redirect,grant_type:'authorization_code',code_verifier:r.pkce_verifier}),signal:AbortSignal.timeout(10000)});
+    const response=await fetchToken('https://oauth2.googleapis.com/token',{method:'POST',redirect:'manual',headers:{'Content-Type':'application/x-www-form-urlencoded',Accept:'application/json'},body:new URLSearchParams({code,client_id:c.clientId,client_secret:c.secret,redirect_uri:c.redirect,grant_type:'authorization_code',code_verifier:r.pkce_verifier}),signal:AbortSignal.timeout(10000)});
+    // Cloudflare compatibility dates before 2026-12-22 may reject redirect:'error'.
+    // Manual redirects plus explicit rejection never forward OAuth credentials.
+    if(response.status>=300&&response.status<400){diagnostic='TOKEN-REDIRECT-BLOCKED';throw Error('Token exchange redirect rejected.');}
     if(!response.ok){
      // Only fixed provider error categories; never expose provider error descriptions or credentials.
      const failure=await response.json().catch(()=>null);
