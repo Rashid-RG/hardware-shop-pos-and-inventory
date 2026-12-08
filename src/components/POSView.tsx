@@ -356,7 +356,7 @@ export default function POSView({
       if(!managerFinancialPosting&&(draft.chequeSelected||draft.mixedSelected||draft.creditDueDate||draft.creditEvidence||draft.invoiceAccountId))throw Error('Saved payment arrangement requires manager authorization. Draft retained.');
       const issue=stockIssue(restored.cart);
       const notes=[...restored.warnings,...(issue?[issue]:[])];
-      if(!await confirmation.ask({title:'Recover saved invoice draft',message:(cart.length?'Replace the current editing workspace with this saved copy? ':'Open this saved copy for editing? ')+ 'No invoice will be posted. Review current stock, prices and payment details before checkout.'+(notes.length?' '+notes.slice(0,4).join(' '):''),confirmLabel:'Continue editing',facts:[{label:'Saved lines',value:String(restored.cart.length)}]}))return;
+      if(!await confirmation.ask({title:'Recover saved invoice draft',message:'Open this saved copy for editing? Current editor values will be replaced. '+ 'No invoice will be posted. Review current stock, prices and payment details before checkout.'+(notes.length?' '+notes.slice(0,4).join(' '):''),confirmLabel:'Continue editing',facts:[{label:'Saved lines',value:String(restored.cart.length)}]}))return;
       if(generation!==savedGeneration.current||checkoutLock.current||savedAction.current)return;
       setCart(restored.cart);setSelectedCustomer(customer||{id:'',name:'',phone:'',email:'',address:'',loyaltyBalance:0,purchaseCount:0});
       setSelectedSalesRepId(draft.salesRepId||'');setDiscountMode(draft.discountMode);setDiscountInput(draft.discountInput);

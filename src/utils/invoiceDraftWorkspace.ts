@@ -1,5 +1,5 @@
 import type {CartItem,Product} from '../types';
-import {sellingTierRate} from './unitConversion';
+import {sellingTierRate} from './unitConversion.ts';
 export type DraftPaymentMethod='Cash'|'Credit Card'|'Debit Card'|'QR Code'|'Bank Transfer'|'Mobile Wallet'|'Credit Account';
 export type EditableDraftLine={productId:string;sellingUnitId?:string;variantId?:string;quantity:number;discount:number;discountAmount?:number;customUnitPrice?:number;priceTier?:'wholesale'|'dealer';priceOverrideReason?:string;invoiceDescription?:string;catalogUnitPrice?:number;baseUnitsPerSaleUnit?:number};
 export type EditableInvoiceDraft={

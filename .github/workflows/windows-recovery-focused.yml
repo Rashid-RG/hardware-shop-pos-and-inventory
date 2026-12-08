@@ -76,6 +76,8 @@ jobs:
           tests/windows-update-feed-provisioning.test.mjs
           tests/windows-update-status-and-menu.test.mjs
           tests/windows-strict-offline-setup.test.mjs
+      - name: Invoice draft repository and billing workspace tests
+        run: node --import tsx --test tests/desktop-work-state.test.mjs tests/invoice-draft-store.test.mjs tests/invoice-draft-workspace.test.mjs tests/ars-billing-workspace.test.mjs tests/ars-two-stage-billing-ui.test.mjs tests/atomic-checkout.test.mjs
       - name: Real PostgreSQL continuity acceptance
         env:
           DATABASE_URL: postgresql://postgres:ci-continuity-only@127.0.0.1:55433/hardware_pos_ars
@@ -135,3 +137,38 @@ jobs:
           $bin=Get-ChildItem -LiteralPath $postgresRoot -Directory | Where-Object {Test-Path (Join-Path $_.FullName 'bin/initdb.exe')} | Sort-Object {[int]$_.Name} -Descending | Select-Object -First 1
           if (-not $bin) {throw 'Native PostgreSQL tools unavailable.'}
           ./scripts/test-windows-native-startup-ci.ps1 -Project (Get-Location).Path -PostgresBin (Join-Path $bin.FullName 'bin')
+
+  invoice-draft-postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [postgres-auth-session, postgres-checkout]
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: hardware_pos_ci
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-test-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Real isolated draft and transaction acceptance
+        env:
+          DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci
+          JWT_SECRET: ci-secret-not-for-production-long-random-placeholder
+        run: node --import tsx --test tests/${{ matrix.suite }}.integration.mjs
