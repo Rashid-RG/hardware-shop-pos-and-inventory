@@ -22,6 +22,7 @@ import {withInstalledUpdateProtection} from './installed-update-protection.mjs';
 import {createWindowsCloudProcessLifecycle} from './windows-cloud-process-lifecycle.mjs';
 import {buildDigest} from './windows-repair-build-switch.mjs';
 import {inspectCompletedCloudReadiness} from './windows-cloud-startup-evidence.mjs';
+import {inspectCloudCutoverJournal} from './cloud-recovery-cutover-rehearsal.mjs';
 import {assertPriorCloudProcessesExited} from './windows-cloud-process-lifecycle.mjs';
 import {open} from 'node:fs/promises';
 const run=promisify(execFile);
@@ -124,11 +125,22 @@ export async function runWindowsCloudProtectedSelection({root,recoveryId,signal,
      if(observation.selection!==selection.selection||observation.releaseDigest!==release.digest||observation.serverDigest!==release.serverDigest||observation.holdDigest!==scope.holdDigest)throw Error('Completed cloud readiness selection differs.');
      const receipt=Buffer.from(JSON.stringify(observation)+'\n');
      const receiptPath=join(folder,'cloud-completed-readiness-'+observation.terminalDigest+'.json');
-     const file=await open(receiptPath,'wx',0o600);
-     try{await file.writeFile(receipt);await file.sync();}finally{await file.close();}
+     if(!await exists(receiptPath)){
+      const file=await open(receiptPath,'wx',0o600);
+      try{await file.writeFile(receipt);await file.sync();}finally{await file.close();}
+     }
      if(!readBoundFile(receiptPath,65536).equals(receipt)||await assertProtected()!==true||!isDeepStrictEqual(await inspectCompletedCloudReadiness(loc,{recoveryId,project:root,revision:proof.revision,signal:scope.signal,assertProtected}),observation))throw Error('Completed cloud readiness publication unconfirmed.');
      return Object.freeze({...observation,completionDigest:createHash('sha256').update(receipt).digest('hex')});
     };
+    // A completed receipt is reusable only after full protected reinspection.
+    // Never launch a second child for an already verified terminal selection.
+    const terminal=await inspectCloudCutoverJournal(folder,scope.holdDigest);
+    const completedPath=join(folder,'cloud-completed-readiness-'+terminal.previous+'.json');
+    if(await exists(completedPath)){
+     const saved=parse(readBoundFile(completedPath,65536));
+     const readiness=await complete({revision:saved.revision});
+     return Object.freeze({...selection,protectedReadinessVerified:true,readiness,completionReverified:true});
+    }
     const tested=await verifySelected(selection.selection);
     if(tested.value.readinessFailed){
      if(selection.selection!=='candidate')throw Error('Original protected readiness failed; retained hold requires review.');
