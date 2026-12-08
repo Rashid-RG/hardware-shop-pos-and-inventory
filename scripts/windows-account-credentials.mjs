@@ -26,8 +26,8 @@ export function createWindowsAccountCredentialStore(project){
   return new Promise((resolve,reject)=>{
    const child=execFile(exe,['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',worker,'-Mode',mode,'-Record',name],{windowsHide:true,timeout:30000,maxBuffer:8192},(error,stdout,stderr)=>{
     if(!error)return resolve(stdout);
-    const stage=/^Protected account credential unavailable: (initialize|create-acl|verify-acl|read-pipe|protect|write-file|verify-written-acl|read-file|unprotect)\s*$/.exec(stderr);
-    reject(Error('Protected account credential unavailable'+(stage?': '+stage[1]:'.')));
+    const stage=/^Protected account credential unavailable: (initialize|create-acl|verify-acl|read-pipe|protect|write-file|verify-written-acl|read-file|unprotect) \/ (owner|inheritance|acl-missing|access-rule|owner-access|redirected-directory|redirected-member|input|record|decoded-record|access-denied|io|missing|cryptographic|other)\s*$/.exec(stderr);
+    reject(Error('Protected account credential unavailable'+(stage?': '+stage[1]+' / '+stage[2]:'.')));
    });
    child.stdin.on('error',()=>{});child.stdin.end(input);
   });
