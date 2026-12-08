@@ -5,13 +5,15 @@ param(
  [Parameter(Mandatory=$true)][string]$CopyId,
  [Parameter(Mandatory=$true)][string]$DrillId,
  [Parameter(Mandatory=$true)][string]$Confirmation,
- [string]$RequestId=''
+ [string]$RequestId='',
+ [string]$RequestDigest=''
 )
 $ErrorActionPreference='Stop'
 if ($Confirmation -cnotin @('PREPARE PROTECTED CLOUD ROLLBACK','STAGE VERIFIED CLOUD CANDIDATE')) {throw 'Explicit protected recovery preparation approval required.'}
 $stageCandidate=$Confirmation -ceq 'STAGE VERIFIED CLOUD CANDIDATE'
 $uuid='^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$'
 if ($RequestId -and (-not $stageCandidate -or $RequestId -cnotmatch $uuid)) {throw 'Invalid protected maintenance request.'}
+if (($RequestId -and $RequestDigest -cnotmatch '^[a-f0-9]{64}$') -or (-not $RequestId -and $RequestDigest)) {throw 'Exact reviewed request digest required.'}
 if ($CopyId -cnotmatch $uuid -or $DrillId -cnotmatch $uuid -or $Stem -cnotmatch '^ars-[A-Za-z0-9_-]+-with-uploads$') {throw 'Invalid tested cloud copy.'}
 . (Join-Path $PSScriptRoot 'windows-installed-lifecycle.ps1')
 . (Join-Path $PSScriptRoot 'windows-runtime-paths.ps1')
@@ -56,7 +58,7 @@ try {
  New-Item -ItemType Directory -Path $folder | Out-Null
  Assert-ArsAdapterPlainPath $folder
  $arguments=@($folder,$maintenanceDigest,$configDigest,$Stem,$CopyId,$DrillId)
- if ($stageCandidate) {$arguments+= 'stage-verified-candidate';if ($RequestId) {$arguments+=$RequestId}}
+ if ($stageCandidate) {$arguments+= 'stage-verified-candidate';if ($RequestId) {$arguments+=$RequestId;$arguments+=$RequestDigest}}
  $result=@(& node (Join-Path $PSScriptRoot 'windows-installed-cloud-rollback.mjs') @arguments)
  if ($LASTEXITCODE -ne 0) {throw 'Protected rollback preparation failed; retained files must not be removed.'}
  $records=@($result | Where-Object {$_ -is [string] -and $_.StartsWith('ARS_CLOUD_ROLLBACK=')})
@@ -70,7 +72,7 @@ try {
   Assert-ArsAdapterPlainPath $handoff
   $prepared=Get-Content -LiteralPath $handoff -Raw | ConvertFrom-Json
   if ($prepared.kind -cne 'windows-cloud-prepared-candidate' -or $prepared.recoveryId -cne (Split-Path -Leaf $folder) -or $prepared.copyId -cne $CopyId -or $prepared.drillId -cne $DrillId -or $prepared.candidateDatabaseOid -cne $record.candidateDatabaseOid -or $prepared.connectionsDisabled -ne $true -or $prepared.originalPreserved -ne $true -or $prepared.startupAllowed -ne $false -or $prepared.operationalRecoveryAuthorized -ne $false) {throw 'Candidate handoff observation differs.'}
-  if ($RequestId -and ($prepared.maintenanceRequestId -cne $RequestId -or $prepared.maintenanceRequestDigest -cnotmatch '^[a-f0-9]{64}$')) {throw 'Prepared maintenance request differs.'}
+  if ($RequestId -and ($prepared.maintenanceRequestId -cne $RequestId -or $prepared.maintenanceRequestDigest -cnotmatch '^[a-f0-9]{64}$' -or $prepared.maintenanceRequestDigest -cne $RequestDigest)) {throw 'Prepared maintenance request differs.'}
   Write-Host 'Verified candidate and original registration retained. Operational activation remains disabled.'
  }
  Write-Output ('ARS_CLOUD_ROLLBACK_FOLDER='+$folder)
