@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash,randomUUID} from 'node:crypto';
-import {prepareLiveIdleOperationalPublication,rehearseIdleOperationalPublication,observeIdlePublicationProtection,finalizeLiveIdleOperationalPublication,rehearseIdleOperationalFinalization,assertNoUnsettledIdlePublication,rehearseIdlePublicationSettlement,retainLiveIdlePublicationSettlement} from '../scripts/idle-operational-publication.mjs';
+import {rehearseFullOutagePublicationPreparation,prepareLiveIdleOperationalPublication,rehearseIdleOperationalPublication,observeIdlePublicationProtection,finalizeLiveIdleOperationalPublication,rehearseIdleOperationalFinalization,assertNoUnsettledIdlePublication,rehearseIdlePublicationSettlement,retainLiveIdlePublicationSettlement} from '../scripts/idle-operational-publication.mjs';
 import {checkpointName,createDesktopSessionCheckpoint,createDisposableIdlePublicationCheckpoint,readDesktopEvidence,parseDesktopEvidence} from '../scripts/windows-desktop-session-checkpoint.mjs';
 import {retainWriterLossObservation} from '../scripts/writer-loss-activity-observation.mjs';
 import {validateLiveIdleIncident} from '../scripts/live-idle-incident-evidence.mjs';
@@ -209,4 +209,43 @@ test('partial publication and malformed archive names cannot authorize startup',
   fs.mkdirSync(path.join(other.root,'idle-publication-invalid'));
   assert.throws(()=>assertNoUnsettledIdlePublication(other.root),/Startup blocked/);
  }finally{other.close();}
+});
+
+function fullOutageFixture(){
+ const f=fixture(),d='d'.repeat(64),c='c'.repeat(64);
+ const handoffName='full-outage-handoff-'+f.binding.incidentDigest+'-'+randomUUID()+'.json';
+ const handoff=path.join(f.root,handoffName);
+ const record={schema:1,kind:'full-outage-writer-handoff-observation',incidentDigest:f.binding.incidentDigest,
+ continuousWitnessVerified:false,newGuardianEstablished:true,writerRetained:true,transactionFenceReleased:true,accountingVerified:false,
+ databaseIdentityMatched:true,exclusiveReviewCompleted:true,reconstructionMatched:true,preOutageProjectionMatched:true,
+ publicTableBaselineStatus:'matched',catalogBaselineStatus:'matched',observationDigest:d,projectionBaselineDigest:c,
+ publicTableBaselineDigest:d,returnedTableDigest:d,preOutageCatalog:{catalogDigest:c,sequenceDigest:d},returnedCatalog:{catalogDigest:c,sequenceDigest:d},
+ structuralReview:{state:'structural-checks-matched'},...flags};
+ const write=r=>{const raw=Buffer.from(JSON.stringify(r)+'\n');fs.writeFileSync(handoff,raw);return {...f.binding,handoffName,handoffDigest:hash(raw)};};
+ return {...f,record,write,binding:write(record)};
+}
+test('full outage preparation keeps a distinct durable hold and cannot be finalized through continuity',async()=>{
+ const f=fullOutageFixture();
+ try{
+  await assert.rejects(rehearseIdleOperationalPublication(f.root,f.binding,f.scope),/Bound handoff receipt/);
+  const r=await rehearseFullOutagePublicationPreparation(f.root,f.binding,f.scope);
+  assert.equal(r.startupHoldRetained,true);
+  assert.equal(fs.existsSync(f.marker),false);
+  assert.equal(JSON.parse(fs.readFileSync(f.hold,'utf8')).kind,'full-outage-publication-rehearsal-pending');
+  assert.throws(()=>observeIdlePublicationProtection(f.root,f.binding),/Bound publication evidence/);
+  assert.throws(()=>assertNoUnsettledIdlePublication(f.root),/Startup blocked/);
+  for(const k of Object.keys(flags))assert.equal(r[k],false);
+ }finally{f.close();}
+});
+test('full outage preparation rejects changed evidence and retains a hold across interruptions',async()=>{
+ for(const change of [{catalogBaselineStatus:'different'},{continuousWitnessVerified:true},{businessTrafficAllowed:true},{returnedTableDigest:'0'.repeat(64)}]){
+  const f=fullOutageFixture();
+  try{await assert.rejects(rehearseFullOutagePublicationPreparation(f.root,f.write({...f.record,...change}),f.scope),/evidence mismatch/);assert.equal(fs.existsSync(f.marker),true);assert.equal(fs.existsSync(f.hold),false);}
+  finally{f.close();}
+ }
+ for(const stage of ['before-hold','archive-marker','archive-activity','archive-handoff','before-marker-removal','after-marker-removal']){
+  const f=fullOutageFixture();
+  try{f.scope.assertProtected=async s=>s!==stage;await assert.rejects(rehearseFullOutagePublicationPreparation(f.root,f.binding,f.scope),/protection unavailable/);assert.ok(fs.existsSync(f.marker)||fs.existsSync(f.hold),stage);}
+  finally{f.close();}
+ }
 });
