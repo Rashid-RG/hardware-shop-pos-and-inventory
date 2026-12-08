@@ -71,6 +71,44 @@ function assertColdMarker(loc,digest){
  if(!present||digest===undefined)throw Error('Unrelated recovery incident blocks restart.');
  return inspectRecoveryColdRelease(loc,digest);
 }
+// The next signed update must adopt the recovered database identity, not
+// leave a cloud startup grant pinned to the earlier application executable.
+// Capture before publishing the update hold, while the old release is
+// independently verifiable; retire only under the new terminal hold.
+const cloudReceiptName='cloud-operational-restart.json';
+const cloudTransferName='cloud-update-continuity.json';
+const cloudArchivedName='previous-cloud-operational-restart.json';
+export async function retainCloudUpdateContinuity(loc,{id,previous,candidate,expected,assertProtected}={}){
+ if(loc?.platform!=='win32')return null;
+ if(!idOk(id)||typeof assertProtected!=='function'||!hex(previous?.digest)||!hex(candidate?.digest)||previous.digest===candidate.digest)throw Error('Bound cloud update continuity required.');
+ const p=path.join(loc.control,cloudReceiptName);
+ if(!exists(p))return null;
+ const folder=archive(loc,id),saved=read(p);
+ const current=await inspectOperationalRelease(loc,assertProtected);
+ if(!current?.cloudRecoveryId||!equal(current.database,expected,dbKeys)||!samePath(current.release.project,previous.project)||!equal(current.release,previous,['version','serverDigest']))throw Error('Cloud recovery identity differs from current update release.');
+ if(await assertProtected()!==true||!read(p).raw.equals(saved.raw))throw Error('Cloud update continuity protection lost.');
+ const record={schema:1,kind:'cloud-update-continuity',id,previous:previous.digest,candidate:candidate.digest,recoveryId:current.cloudRecoveryId,database:{...expected},receiptDigest:saved.digest,activationAllowed:false};
+ retain(path.join(folder,cloudArchivedName),saved.raw);
+ retain(path.join(folder,cloudTransferName),Buffer.from(JSON.stringify(record)+'\n'));
+ if(await assertProtected()!==true||!read(p).raw.equals(saved.raw))throw Error('Cloud update continuity changed.');
+ return Object.freeze(record);
+}
+function observeCloudUpdateContinuity(loc,folder,r,published){
+ if(loc.platform!=='win32')return null;
+ const p=path.join(loc.control,cloudReceiptName),a=path.join(folder,cloudTransferName),b=path.join(folder,cloudArchivedName);
+ if(!exists(a)&&!exists(b)){
+  if(exists(p))throw Error('Cloud update continuity was not retained before update.');
+  return null;
+ }
+ const saved=read(a),transfer=saved.record(),archived=read(b),cloud=archived.record(),binding=read(path.join(folder,'release-binding.json')).record();
+ if(transfer?.schema!==1||transfer.kind!=='cloud-update-continuity'||transfer.id!==r.id||transfer.previous!==r.journal.previous||transfer.candidate!==r.journal.candidate||transfer.activationAllowed!==false||!equal(transfer.database,r.database,dbKeys)||transfer.receiptDigest!==archived.digest||cloud?.schema!==1||cloud.kind!=='windows-cloud-operational-restart'||cloud.recoveryId!==transfer.recoveryId||typeof cloud.recoveryId!=='string'||! /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(cloud.recoveryId)||!equal(cloud.database,r.database,dbKeys)||!samePath(cloud.runtime,loc.runtime)||!samePath(cloud.project,binding.previous?.project)||!equal(cloud,binding.previous,['version','serverDigest'])||cloud.operationalReady!==false)throw Error('Cloud update continuity differs.');
+ const retained=read(path.join(loc.state,'cloud-recovery-rollback',cloud.recoveryId,cloudReceiptName));
+ if(!retained.raw.equals(archived.raw))throw Error('Original cloud restart archive differs.');
+ const live=exists(p);
+ if(live&&!read(p).raw.equals(archived.raw))throw Error('Live cloud restart authorization changed.');
+ if(!live&&(!exists(published)||!read(published).raw.equals(read(path.join(folder,'cold-restart.json')).raw)))throw Error('Cloud restart authorization disappeared before replacement.');
+ return {path:p,live,raw:archived.raw,digest:saved.digest};
+}
 // Idempotent closure: a crash after any legacy marker removal can continue
 // only from its identical archived bytes. The global blocker is removed LAST.
 // Called inside the native desktop mutex, after the protected transaction
@@ -102,6 +140,8 @@ export async function finalizeInstalledRestart({loc,id,client,expected,assertMut
     if((exists(live)&&read(live).digest!==wanted(n))||(exists(saved)&&read(saved).digest!==wanted(n)))throw Error('Maintenance evidence changed.');
    }
   };
+  const continuity=()=>observeCloudUpdateContinuity(loc,folder,r,published);
+  const initialCloud=continuity();
   await verifyEvidence();
   // A resumed closure is not exempt from release/backup verification.
   if(await verifyRelease(r.release,guard)!==true||await verifyBackup(r.journal,guard)!==true)throw Error('Verified restart release or backup unavailable.');
@@ -125,6 +165,15 @@ export async function finalizeInstalledRestart({loc,id,client,expected,assertMut
    }
   }else write(published,receipt.raw);
   if(!read(published).raw.equals(receipt.raw))throw Error('Permanent operational receipt not verified.');
+  // Only the replacement receipt, already archived and published with the
+  // exact recovered OID, may supersede the old cloud launch grant.
+  if(initialCloud){
+   await verifyEvidence();
+   const current=continuity();
+   if(!current||current.digest!==initialCloud.digest||!current.raw.equals(initialCloud.raw)||!read(published).raw.equals(receipt.raw)||!exists(global))throw Error('Cloud update continuity changed.');
+   if(current.live){fs.unlinkSync(current.path);syncDir(loc.control);}
+   if(continuity()?.live!==false)throw Error('Cloud authorization retirement unconfirmed.');
+  }else if(continuity())throw Error('Unexpected cloud update continuity.');
   for(const n of names){
    await verifyEvidence();
    if(!read(published).raw.equals(receipt.raw)||read(retained(n)).digest!==wanted(n))throw Error('Operational closure evidence changed.');
