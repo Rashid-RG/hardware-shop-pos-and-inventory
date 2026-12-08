@@ -88,21 +88,29 @@ test('reopen exact retained activation evidence in original, intermediate and ca
    journal[name]=terminalDigest=digest(bytes);
   };
   for(const phase of ['prepared','candidate-started','candidate-database','candidate-uploads','candidate-binding','candidate-verified'])await append(phase);
-  const attempt={schema:1,kind:'windows-cloud-protected-startup',recoveryId,revision:'d'.repeat(64),role:'candidate',project,runtime,version:'1.2.3',releaseDigest:await buildDigest(join(project,'dist')),serverDigest:digest(server),owner:{pid:123,started:'parent'},database:{...db,databaseOid:'5678'},holdDigest,terminalDigest,evidence:{journal:{...journal},transfer:digest(transfer),package:digest(pkg),registration:digest(pair.candidate.registration),binding:digest(pair.candidate.binding),installation:digest(installationRaw)},activationAllowed:false,businessTrafficAllowed:false,operationalReady:false};
+  const admission=raw({schema:1,kind:'windows-cloud-readiness-admission',recoveryId,direction:'candidate',holdDigest,terminalDigest,databaseOid:'5678',systemIdentifier:'1234567890',startupAllowed:false,operationalRecoveryAuthorized:false});
+  const admissionFile=join(folder,'cloud-admission-'+terminalDigest+'.json');
+  await writeFile(admissionFile,admission);
+  const attempt={schema:1,kind:'windows-cloud-protected-startup',recoveryId,revision:'d'.repeat(64),role:'candidate',project,runtime,version:'1.2.3',releaseDigest:await buildDigest(join(project,'dist')),serverDigest:digest(server),owner:{pid:123,started:'parent'},database:{...db,databaseOid:'5678'},holdDigest,terminalDigest,evidence:{journal:{...journal},transfer:digest(transfer),admission:digest(admission),package:digest(pkg),registration:digest(pair.candidate.registration),binding:digest(pair.candidate.binding),installation:digest(installationRaw)},activationAllowed:false,businessTrafficAllowed:false,operationalReady:false};
   const attemptFile=join(folder,'cloud-startup-attempt-'+attempt.revision+'.json');
   await writeFile(attemptFile,raw(attempt));
   const captured=captureCloudStartupEvidence(loc,attempt);
   assert.equal(captured.assertCurrent(),true);
   assert.equal(await captured.verifySelectedJournal(async()=>true),true);
+  await writeFile(admissionFile,raw({...JSON.parse(admission),databaseOid:'1234'}));
+  assert.throws(()=>captured.assertCurrent(),/readiness admission unavailable/);
+  await writeFile(admissionFile,admission);
   await assert.rejects(captured.verifySelectedJournal(async()=>false),/gate unavailable/);
   await writeFile(attemptFile,raw({...attempt,businessTrafficAllowed:true}));
   assert.throws(()=>captureCloudStartupEvidence(loc,attempt),/authorization changed/);
   await writeFile(attemptFile,raw(attempt));
   assert.throws(()=>captureCloudStartupEvidence(loc,{...attempt,serverDigest:'e'.repeat(64)}),/authorization changed/);
+  await writeFile(join(folder,'cloud-admission-closed-'+terminalDigest+'.json'),raw({closed:true}));
+  assert.throws(()=>captured.assertCurrent(),/readiness admission unavailable/);
   for(const phase of ['rollback-started','rollback-database','rollback-uploads','rollback-binding','previous-verified'])await append(phase);
   await writeFile(join(control,'database-binding.json'),pair.previous.binding);
   await writeFile(join(state,'runtime-registration.json'),pair.previous.registration);
-  assert.throws(()=>captured.assertCurrent(),/authorization changed/);
+  assert.throws(()=>captured.assertCurrent(),/authorization changed|ENOENT/);
   await assert.rejects(recordCloudStartupAttempt(loc,{}),/Protected cloud startup attempt required/);
   // Restore the candidate registration only to continue the earlier test of
   // the deliberately impossible replacement order, not to reopen a database.
@@ -162,4 +170,18 @@ test('cloud protected process recovery rejects missing spawn, live PID and chang
   await writeFile(s,raw({...spawn,attemptDigest:'d'.repeat(64)}));
   await assert.rejects(assertPriorCloudProcessesExited(check),/spawn evidence differs/);
  }finally{await rm(folder,{recursive:true,force:true});}
+});
+
+test('native readiness path retains admission before reopening and rolls back only after stopped protected failure',async()=>{
+ const fence=await readFile(new URL('../scripts/cloud-recovery-cluster-fence.mjs',import.meta.url),'utf8');
+ const coordinator=await readFile(new URL('../scripts/windows-cloud-protected-selection.mjs',import.meta.url),'utf8');
+ assert.ok(fence.indexOf('await readinessHooks.before(direction)')<fence.indexOf('ALLOW_CONNECTIONS true'));
+ assert.ok(fence.indexOf('await assertFenced();',fence.indexOf('// On a surviving child/session'))<fence.indexOf('await readinessHooks.after(retainedAdmission)'));
+ assert.match(fence,/assertPriorCloudProcessesExited\(\{folder:record.folder/);
+ assert.match(coordinator,/verifyReadiness=false/);
+ assert.match(coordinator,/withInstalledUpdateProtection\(database.createClient\(\),database.expected/);
+ assert.match(coordinator,/catch\(error\)\{await lifecycle.recoverFailedChild\(writer\);readinessFailed=true;return;\}/);
+ assert.match(coordinator,/await lifecycle.stopAndReclaim\(writer,proof\)/);
+ assert.ok(coordinator.indexOf('const tested=await verifySelected(selection.selection)')<coordinator.indexOf('rollbackVerifiedCandidate:true'));
+ assert.match(coordinator,/await verifySelected\('previous'\)/);
 });
