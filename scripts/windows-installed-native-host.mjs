@@ -159,6 +159,12 @@ export function createWindowsNativeHost({loc,toolProject}={}){
    if(authorization?.state!=='restart-authorized'||!hex(preparationDigest)||!hex(authorization.incidentDigest)||!hex(authorization.authorizationDigest)||!hex(release?.digest)||!hex(release.serverDigest)||!versionOk(release.version)||!isAbsolute(release.project))throw Error('Bound readiness preparation required.');
    return call('restart-incident',{incidentDigest:authorization.incidentDigest,authorizationDigest:authorization.authorizationDigest,project:release.project,version:release.version,digest:release.digest,serverDigest:release.serverDigest,preparationDigest},360000);
   },
+  async restartCloudAndVerify(release,authorizationDigest){
+   if(!entered||!hex(authorizationDigest)||!hex(release?.digest)||!hex(release.serverDigest)||!versionOk(release.version)||!isAbsolute(release.project))throw Error('Bound Windows cloud restart required.');
+   const r=await call('restart-cloud',{project:release.project,version:release.version,digest:release.digest,serverDigest:release.serverDigest,authorizationDigest},360000);
+   if(r.verified!==true||r.version!==release.version||r.digest!==release.digest||!Number.isSafeInteger(r.pid)||r.pid<1)throw Error('Cloud operational readiness unconfirmed.');
+   return r;
+  },
   async restartAndVerify(release){
    if(!hex(release?.digest)||!hex(release.serverDigest)||!versionOk(release.version)||!isAbsolute(release.project))throw Error('Bound Windows restart required.');
    return call('restart',{project:release.project,version:release.version,digest:release.digest,serverDigest:release.serverDigest},360000);
