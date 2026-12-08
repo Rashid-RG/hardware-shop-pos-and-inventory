@@ -23,3 +23,14 @@ test('unknown or degraded results cannot erase known incident protection',()=>{
  }
  assert.equal(desktopConnectionStatus(true,{...ready,businessTrafficAllowed:false},'recovery-required'),'recovery-required');
 });
+
+test('automatic outage review is a distinct protected presentation and never readiness',()=>{
+ const reviewing={ok:false,status:'degraded',database:'recovery-required',automaticOutageReviewInProgress:true};
+ assert.equal(desktopConnectionStatus(false,reviewing,'recovery-required'),'recovery-checking');
+ assert.equal(desktopConnectionStatus(false,reviewing,'recovery-checking'),'recovery-checking');
+ assert.equal(desktopConnectionStatus(false,{...reviewing,returnedDatabaseObservedAfterIdleOutage:true},'recovery-checking'),'recovery-required');
+ assert.equal(desktopConnectionStatus(false,null,'recovery-checking'),'recovery-required');
+ assert.equal(desktopConnectionStatus(false,{...reviewing,automaticOutageReviewInProgress:false},'recovery-checking'),'recovery-required');
+ assert.equal(desktopConnectionStatus(true,ready,'recovery-checking'),'ready');
+ assert.notEqual(desktopConnectionStatus(false,{...ready,automaticOutageReviewInProgress:true},'recovery-checking'),'ready');
+});

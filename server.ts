@@ -359,7 +359,7 @@ let singleWriterLease: Client | null = null;
 let writerContinuity=createWriterContinuityLifecycle();
 let continuityStartupRetry:ReturnType<typeof createContinuityStartupRetry>|undefined;
 type IdlePublicationBinding={incidentDigest:string;activityDigest:string;handoffDigest:string;handoffName:string};
-type ContinuityIncident={digest:string;primary:Client;observed:boolean;candidateObserved:boolean;epoch:bigint;publication?:IdlePublicationBinding;outageObserved?:boolean};
+type ContinuityIncident={digest:string;primary:Client;observed:boolean;candidateObserved:boolean;epoch:bigint;publication?:IdlePublicationBinding;outageObserved?:boolean;outageReviewRunning?:boolean};
 const liveIdleRecoveryEnabled=()=>allowLiveIdleOperationalPublication(runtimePaths.root);
 let continuityIncident: ContinuityIncident|null=null;
 let startupGateHeld = false;
@@ -477,18 +477,22 @@ async function inspectFullOutageIdleCandidate(incident:ContinuityIncident){
     try{return assertContinuityIncidentLocal(incident)&&!incident.publication&&!incident.candidateObserved&&!hasRetainedDesktopCommitIntent(loc.control)&&pool.waitingCount===0&&pool.totalCount===pool.idleCount&&assertLiveIdleIncidentUnchanged(evidence,snapshot());}catch{return false;}
   };
   const baseline=readIdleProjectionBaseline({control:loc.control,checkpoint:{checkpointDigest:evidence.idleCheckpointDigest,sequence:evidence.sequence,pid:evidence.pid,pipe:evidence.pipe},binding});
-  const result=await retryIdleOutageObservationWhileEligible({eligible,observe:async()=>{
-    if(!eligible()||pool.totalCount!==0||await writerContinuity.assertContinuous())return null;
-    const assertLocal=()=>eligible()&&pool.totalCount===0&&JSON.stringify(observeProtectedDesktopSessionBinding(loc,process.cwd(),buildPackage.version))===JSON.stringify(binding);
-    return observeFullOutageIdleDatabase({client:new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true}),binding,evidence,assertLocal,reconstruct:reconstructProtectedState,baseline});
-  }});
-  if(!result||!eligible()||pool.totalCount!==0)return;
-  const file=path.join(loc.runtime,'full-outage-observation-'+incident.digest+'-'+randomUUID()+'.json');
-  const raw=Buffer.from(JSON.stringify({...result,recordedAt:new Date().toISOString()})+'\n');
-  const fd=fs.openSync(file,'wx',0o600);
-  try{fs.writeFileSync(fd,raw);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
-  if(!readDesktopEvidence(file).raw.equals(raw)||!eligible())throw Error('Outage observation retention failed.');
-  incident.outageObserved=true;
+  if(!eligible()||incident.outageReviewRunning)return;
+  incident.outageReviewRunning=true;
+  try{
+    const result=await retryIdleOutageObservationWhileEligible({eligible,observe:async()=>{
+      if(!eligible()||pool.totalCount!==0||await writerContinuity.assertContinuous())return null;
+      const assertLocal=()=>eligible()&&pool.totalCount===0&&JSON.stringify(observeProtectedDesktopSessionBinding(loc,process.cwd(),buildPackage.version))===JSON.stringify(binding);
+      return observeFullOutageIdleDatabase({client:new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true}),binding,evidence,assertLocal,reconstruct:reconstructProtectedState,baseline});
+    }});
+    if(!result||!eligible()||pool.totalCount!==0)return;
+    const file=path.join(loc.runtime,'full-outage-observation-'+incident.digest+'-'+randomUUID()+'.json');
+    const raw=Buffer.from(JSON.stringify({...result,recordedAt:new Date().toISOString()})+'\n');
+    const fd=fs.openSync(file,'wx',0o600);
+    try{fs.writeFileSync(fd,raw);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+    if(!readDesktopEvidence(file).raw.equals(raw)||!eligible())throw Error('Outage observation retention failed.');
+    incident.outageObserved=true;
+  }finally{incident.outageReviewRunning=false;}
 }
 async function inspectIdleContinuityCandidate(incident:ContinuityIncident){
   if(!assertContinuityIncidentLocal(incident))return;
@@ -3063,6 +3067,7 @@ app.get('/api/ready', async (req, res) => {
       status: 'degraded',
       database: 'recovery-required',
       ...(['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&continuityIncident?.observed===true?{independentContinuityObservedAtIdleLoss:true,protectedCandidateObservedAtIdleLoss:continuityIncident.candidateObserved}:{}),
+      ...(['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&continuityIncident?.outageReviewRunning===true?{automaticOutageReviewInProgress:true}:{}),
       ...(['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&continuityIncident?.outageObserved===true?{returnedDatabaseObservedAfterIdleOutage:true}:{}),
     });
   }

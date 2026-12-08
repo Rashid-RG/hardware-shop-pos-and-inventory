@@ -58,7 +58,7 @@ export default function App() {
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
-  const [loginDatabaseStatus, setLoginDatabaseStatus] = useState<'checking'|'recovery-required'|'ready'|'unavailable'|'protected'|null>(null);
+  const [loginDatabaseStatus, setLoginDatabaseStatus] = useState<'checking'|'recovery-required'|'recovery-checking'|'ready'|'unavailable'|'protected'|null>(null);
   const [checkingLoginDatabase, setCheckingLoginDatabase] = useState(false);
   const [desktopUpdate, setDesktopUpdate] = useState<string | null>(null);
   const [desktopConnection,setDesktopConnection]=useState('unknown');
@@ -1098,14 +1098,14 @@ export default function App() {
           </div>
 
           {loginDatabaseStatus ? <section role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-slate-800 space-y-2">
-            <p className="font-bold">{loginDatabaseStatus==='ready'?'Connection verified':loginDatabaseStatus==='checking'?'Checking database connection':loginDatabaseStatus==='recovery-required'?'Business data protection is active':loginDatabaseStatus==='protected'?'Maintenance in progress':'Service temporarily unavailable'}</p>
-            <p>{loginDatabaseStatus==='ready'?'You can try signing in again.':loginDatabaseStatus==='checking'?'The system is checking its connection. Do not repeat any unconfirmed sale or payment.':loginDatabaseStatus==='recovery-required'?'Do not reinstall or reset the database. Open Maintenance Center → Database Recovery Center, or contact RS Nextward support. Do not repeat an unconfirmed transaction.':'Check the service again. If unavailable, contact RS Nextward support.'}</p>
+            <p className="font-bold">{loginDatabaseStatus==='ready'?'Connection verified':loginDatabaseStatus==='checking'?'Checking database connection':loginDatabaseStatus==='recovery-checking'?'Checking recovery automatically':loginDatabaseStatus==='recovery-required'?'Business data protection is active':loginDatabaseStatus==='protected'?'Maintenance in progress':'Service temporarily unavailable'}</p>
+            <p>{loginDatabaseStatus==='ready'?'You can try signing in again.':loginDatabaseStatus==='checking'?'The system is checking its connection. Do not repeat any unconfirmed sale or payment.':loginDatabaseStatus==='recovery-checking'?'Billing is paused while the system checks the database. Keep the application open. Do not repeat an unconfirmed transaction. If checks continue for a long time, open Maintenance Center.':loginDatabaseStatus==='recovery-required'?'Do not reinstall or reset the database. Open Maintenance Center → Database Recovery Center, or contact RS Nextward support. Do not repeat an unconfirmed transaction.':'Check the service again. If unavailable, contact RS Nextward support.'}</p>
             <button type="button" disabled={checkingLoginDatabase||isLoggingIn} onClick={checkLoginDatabase} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold disabled:opacity-50">{checkingLoginDatabase?'Checking…':'Check connection'}</button>
           </section> : loginError && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{loginError}</p>}
 
           <button
             type="submit"
-            disabled={isLoggingIn||checkingLoginDatabase||loginDatabaseStatus==='recovery-required'||loginDatabaseStatus==='checking'||loginDatabaseStatus==='protected'}
+            disabled={isLoggingIn||checkingLoginDatabase||loginDatabaseStatus==='recovery-required'||loginDatabaseStatus==='recovery-checking'||loginDatabaseStatus==='checking'||loginDatabaseStatus==='protected'}
             className="w-full flex items-center justify-center gap-2 rounded-xl py-3.5 bg-[#182a45] text-white text-sm font-bold hover:bg-[#243c60] transition shadow-lg shadow-slate-950/10 disabled:opacity-60"
           >
             {isLoggingIn ? 'Signing in...' : <>Secure Sign In <ArrowUpRight className="h-4 w-4" /></>}
@@ -1391,7 +1391,7 @@ export default function App() {
               {['localhost','127.0.0.1'].includes(window.location.hostname)&&(
                 <span role="status" className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-semibold text-slate-700" title="Local database readiness; does not authorize a transaction">
                   <span aria-hidden="true" className={'h-2 w-2 rounded-full '+(desktopConnection==='ready'?'bg-emerald-500':desktopConnection==='recovery-required'?'bg-red-500':desktopConnection==='unknown'?'bg-slate-400':'bg-amber-500')}/>
-                  <span>{desktopConnection==='ready'?'System ready':desktopConnection==='recovery-required'?'Recovery needed':desktopConnection==='protected'?'Maintenance':desktopConnection==='checking'?'Reconnecting':desktopConnection==='unknown'?'Checking system':'Service unavailable'}</span>
+                  <span>{desktopConnection==='ready'?'System ready':desktopConnection==='recovery-checking'?'Checking recovery':desktopConnection==='recovery-required'?'Recovery needed':desktopConnection==='protected'?'Maintenance':desktopConnection==='checking'?'Reconnecting':desktopConnection==='unknown'?'Checking system':'Service unavailable'}</span>
                 </span>
               )}
               {desktopUpdate&&currentRole==='Super Admin'&&<button type="button" onClick={()=>setActiveTab('software-update')} className="rounded-lg bg-blue-50 border border-blue-200 px-2 py-1.5 text-xs font-bold text-blue-900">Update {desktopUpdate} available</button>}
@@ -1404,8 +1404,8 @@ export default function App() {
             </div>
           </div>
           {desktopConnection!=='unknown'&&desktopConnection!=='ready'&&<div role="status" className="mx-auto mt-2 max-w-[1800px] rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-slate-800">
-            <strong>{desktopConnection==='recovery-required'?'Recovery needs attention':desktopConnection==='checking'?'Restoring connection':desktopConnection==='protected'?'Maintenance in progress':'Connection temporarily unavailable'}</strong>
-            <span className="ml-2">{desktopConnection==='recovery-required'?'Billing is paused to protect your records. Open Maintenance Center for recovery; do not reinstall.':desktopConnection==='protected'?'Billing is paused until maintenance completes.':desktopConnection==='checking'?'The system is checking the database automatically. No restart is needed while checking.':'The system will check the connection again automatically.'} Your workspace remains open. Do not repeat an unconfirmed sale or payment.</span>
+            <strong>{desktopConnection==='recovery-checking'?'Automatic recovery checks in progress':desktopConnection==='recovery-required'?'Recovery needs attention':desktopConnection==='checking'?'Restoring connection':desktopConnection==='protected'?'Maintenance in progress':'Connection temporarily unavailable'}</strong>
+            <span className="ml-2">{desktopConnection==='recovery-checking'?'Billing is paused while the system checks the database. Keep this window open; if checks continue for a long time, open Maintenance Center.':desktopConnection==='recovery-required'?'Billing is paused to protect your records. Open Maintenance Center for recovery; do not reinstall.':desktopConnection==='protected'?'Billing is paused until maintenance completes.':desktopConnection==='checking'?'The system is checking the database automatically. No restart is needed while checking.':'The system will check the connection again automatically.'} Your workspace remains open. Do not repeat an unconfirmed sale or payment.</span>
           </div>}
         </header>
         <div className="p-2 sm:p-3 lg:p-4">
