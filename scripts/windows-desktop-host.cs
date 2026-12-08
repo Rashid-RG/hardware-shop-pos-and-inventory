@@ -230,7 +230,62 @@ internal sealed class ArsWindow : Form {
         closing = true;
         Enabled = false;
         Text = "ARS Distributors | Finishing database operations...";
-        FinishGracefulShutdown();
+        if (windowsSessionEnding) FinishGracefulShutdown();
+        else ConfirmWorkThenShutdown();
+    }
+    private async Task<string> ReadCloseReply(string script) {
+        var core=view.CoreWebView2;
+        if(core==null||!Allowed(core.Source,false))return "unavailable";
+        var request=core.ExecuteScriptAsync(script);
+        if(await Task.WhenAny(request,Task.Delay(3000))!=request)return "unavailable";
+        if(IsDisposed||boundServerExited||core!=view.CoreWebView2||!Allowed(core.Source,false))return "unavailable";
+        string reply=await request;
+        // Accept only the fixed JSON-string vocabulary, not arbitrary page data.
+        foreach(string token in new[]{"clean","dirty","busy","unconfirmed","offscreen","unavailable","accepted","rejected","verified","failed"})
+            if(reply=="\\\""+token+"\\\"")return token;
+        return "unavailable";
+    }
+    private string AskCloseChoice() {
+        using(var dialog=new Form {Text="ARS Distributors",StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MinimizeBox=false,MaximizeBox=false,ShowInTaskbar=false,AutoScaleMode=AutoScaleMode.Dpi,ClientSize=new Size(470,155)}) {
+            var message=new Label {Text="Save changes to your unfinished invoice?\\n\\nYou can continue a saved draft the next time you open Billing.",AutoSize=false,Location=new Point(16,16),Size=new Size(438,77)};
+            var save=new Button {Text="Save && Exit",DialogResult=DialogResult.Yes,Location=new Point(16,105),Size=new Size(140,32)};
+            var discard=new Button {Text="Don't Save",DialogResult=DialogResult.No,Location=new Point(165,105),Size=new Size(140,32)};
+            var cancel=new Button {Text="Cancel",DialogResult=DialogResult.Cancel,Location=new Point(314,105),Size=new Size(140,32)};
+            dialog.Controls.AddRange(new Control[]{message,save,discard,cancel});dialog.AcceptButton=save;dialog.CancelButton=cancel;
+            var result=dialog.ShowDialog(this);
+            return result==DialogResult.Yes?"save":result==DialogResult.No?"discard":"cancel";
+        }
+    }
+    private async void ConfirmWorkThenShutdown() {
+        bool proceed=false;
+        try {
+            string state=await ReadCloseReply("window.__arsDesktopClose ? window.__arsDesktopClose.inspect() : 'unavailable'");
+            if(state=="clean")proceed=true;
+            else if(state=="dirty") {
+                string choice=AskCloseChoice();
+                if(choice=="cancel")return;
+                string id=Guid.NewGuid().ToString("N");
+                string accepted=await ReadCloseReply("window.__arsDesktopClose ? window.__arsDesktopClose.begin('"+choice+"','"+id+"') : 'unavailable'");
+                if(accepted=="accepted") {
+                    var timer=Stopwatch.StartNew();
+                    while(timer.ElapsedMilliseconds<15000&&!IsDisposed&&!boundServerExited) {
+                        string result=await ReadCloseReply("window.__arsDesktopClose ? window.__arsDesktopClose.poll('"+id+"') : 'unavailable'");
+                        if(result=="verified"){proceed=true;break;}
+                        if(result!="busy")break;
+                        await Task.Delay(100);
+                    }
+                }
+                if(!proceed)MessageBox.Show(this,"The draft operation could not be verified. Your application is still open; check the draft in Billing.","ARS Distributors",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+            } else {
+                string message=state=="offscreen"?"Open Billing in the shop and account containing your unfinished invoice, then save or discard it.":state=="unconfirmed"?"An invoice payment or checkout is not yet confirmed. Resolve it in Billing before closing.":state=="busy"?"Finish the current operation or close the open dialog before closing ARS.":"ARS could not verify unfinished work. The application remains open.";
+                MessageBox.Show(this,message,"ARS Distributors",MessageBoxButtons.OK,MessageBoxIcon.Information);
+            }
+        } catch {
+            if(!IsDisposed)MessageBox.Show(this,"ARS could not verify unfinished work. The application remains open.","ARS Distributors",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+        } finally {
+            if(proceed&&!IsDisposed&&!boundServerExited)FinishGracefulShutdown();
+            else if(!IsDisposed){closing=false;Enabled=true;Text="ARS Distributors";}
+        }
     }
     private async void FinishGracefulShutdown() {
         try {

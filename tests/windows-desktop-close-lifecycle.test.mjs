@@ -76,3 +76,15 @@ test('native menu has its own auto-sized row above the WebView while document pr
  assert.match(layout,/OpenMaintenanceCenter\(\)/);
  assert.doesNotMatch(layout,/menu.BringToFront|Controls.Add\(menu\);/);
 });
+
+test('ordinary desktop close checks billing work before protected shutdown without enabling host objects or web messages',()=>{
+ const host=read('windows-desktop-host.cs');
+ assert.match(host,/else ConfirmWorkThenShutdown\(\)/);
+ assert.match(host,/__arsDesktopClose\.inspect\(\)/);
+ assert.match(host,/__arsDesktopClose\.begin/);
+ assert.match(host,/__arsDesktopClose\.poll/);
+ assert.match(host,/if\(result=="verified"\)\{proceed=true;break;\}/);
+ assert.match(host,/if\(proceed&&!IsDisposed&&!boundServerExited\)FinishGracefulShutdown\(\)/);
+ assert.match(host,/AreHostObjectsAllowed = false/);
+ assert.match(host,/IsWebMessageEnabled = false/);
+});

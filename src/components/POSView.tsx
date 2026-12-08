@@ -7,6 +7,7 @@ import { invoiceFooter } from '../utils/invoiceFooter';
 import { notify } from '../utils/notifications';
 import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog';
 import { billingLayoutPreference, billingShortcut } from '../utils/billingWorkspace';
+import {desktopCloseBridge} from '../utils/desktopCloseBridge.mjs';
 import { snapshotInvoiceLines,restoreInvoiceLines,canCheckoutWithSavedDraft,validateSavedInvoiceDraft,restoreLocalInvoicePayment,type SavedInvoiceDraft,type EditableInvoiceDraft } from '../utils/invoiceDraftWorkspace';
 import { sanitizeImageSrc } from '../utils/sanitizeImageSrc';
 import { invoiceTotals, roundMoney } from '../utils/invoiceTotals';
@@ -332,7 +333,7 @@ export default function POSView({
     chequeSelected,chequeRows,multipleChequeAmounts,mixedSelected,mixedCash,mixedBank,mixedCashAccount,mixedBankAccount
   });
   const saveEditableDraft=async()=>{
-    if(!draftCanCheckout||checkoutUncertain||checkoutLock.current||isSubmitting||savedAction.current||(!cart.length&&!selectedCustomer.id&&!selectedSalesRepId))return;
+    if(!draftCanCheckout||checkoutUncertain||checkoutLock.current||isSubmitting||savedAction.current||(!cart.length&&!selectedCustomer.id&&!selectedSalesRepId))return false;
     savedAction.current=true;setSavedBusy(true);
     const generation=++savedGeneration.current;
     try{
@@ -342,10 +343,41 @@ export default function POSView({
       const value=await r.json();
       if(value.state!=='saved')throw Error('Save could not be confirmed.');
       const verified=validateSavedInvoiceDraft(value);
-      if(generation===savedGeneration.current){setSavedInvoice(verified);setSavedAttached(true);setSavedError('');notify.success('Invoice draft saved. No sale or stock change was posted.');}
-    }catch(e){if(generation===savedGeneration.current){setSavedError(e instanceof Error?e.message:'Unable to confirm draft save.');notify.warning('Your current work is still open. Check saved draft status before retrying.');}}
+      if(generation!==savedGeneration.current)return false;
+      setSavedInvoice(verified);setSavedAttached(true);setSavedError('');notify.success('Invoice draft saved. No sale or stock change was posted.');return true;
+    }catch(e){if(generation===savedGeneration.current){setSavedError(e instanceof Error?e.message:'Unable to confirm draft save.');notify.warning('Your current work is still open. Check saved draft status before retrying.');}return false;}
     finally{savedAction.current=false;if(generation===savedGeneration.current)setSavedBusy(false);}
   };
+  // Native close checks the live editor, not only the asynchronously persisted cart.
+  // Explicit discard clears the editable workspace, never the saved database copy.
+  React.useLayoutEffect(()=>{
+    if(!draftKey)return;
+    try{return desktopCloseBridge().register({
+      key:draftKey,
+      inspect:()=>{
+        if(checkoutUncertain||pendingCheckoutBody||checkoutLock.current||isSubmitting)return 'unconfirmed';
+        if(savedAction.current)return 'busy';
+        if(document.querySelector('[aria-modal="true"],dialog[open]'))return 'busy';
+        const hasWork=cart.length>0||!!selectedSalesRepId||(!receiptModel&&!!selectedCustomer.id);
+        if(!hasWork)return 'clean';
+        if(savedAttached&&savedInvoice&&JSON.stringify(makeEditableDraft())===JSON.stringify(savedInvoice.draft))return 'clean';
+        return 'dirty';
+      },
+      resolve:async(choice:string)=>{
+        if(checkoutUncertain||pendingCheckoutBody||checkoutLock.current||isSubmitting||savedAction.current)return false;
+        if(choice==='save')return await saveEditableDraft();
+        if(choice!=='discard')return false;
+        try{sessionStorage.removeItem(draftKey);if(sessionStorage.getItem(draftKey)!==null)return false;}catch{return false;}
+        setCart([]);setSelectedCustomer({id:'',name:'',phone:'',email:'',address:'',loyaltyBalance:0,purchaseCount:0});
+        setSelectedSalesRepId('');setBillingCustomerName('');setBillingCustomerPhone('');setBillingCustomerAddress('');
+        setDiscountMode('amount');setDiscountInput('0');setPaymentMethod('Credit Account');setInvoiceAccountId('');
+        setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeRows([blankCheque()]);setMultipleChequeAmounts(false);resetMixed();
+        setWholesaleMetaDraft({transportCharges:'',deliveryCharges:'',warrantyInformation:'',dispatchMethod:'',vehicleNumber:'',deliveryNoteNumber:'',batchNumber:'',supplierReference:'',deliveryStatus:''});
+        setSavedAttached(false);setIsReviewOpen(false);setReceiptModel(null);setEditingDescriptionKey(null);setDescriptionDraft('');
+        return true;
+      }
+    });}catch{/* Native host refuses an unverifiable close. */}
+  });
   const restoreEditableDraft=async()=>{
     if(!savedInvoice||savedBusy||savedError||checkoutUncertain||checkoutLock.current||isSubmitting||savedAction.current)return;
     const generation=savedGeneration.current, draft=savedInvoice.draft;

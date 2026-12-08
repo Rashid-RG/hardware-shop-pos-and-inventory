@@ -1,4 +1,5 @@
 import { arsDisplayName } from './utils/arsPrintLogo';
+import {installDesktopCloseBridge} from './utils/desktopCloseBridge.mjs';
 import {desktopConnectionStatus} from '../scripts/desktop-connection-presentation.mjs';
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import Sidebar from './components/Sidebar';
@@ -246,6 +247,7 @@ export default function App() {
   });
 
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  React.useLayoutEffect(()=>{try{return installDesktopCloseBridge(window);}catch{/* Native host keeps the window open if inspection is unavailable. */}},[]);
 
   useEffect(() => {
     // Status only enables setup when PostgreSQL has no accounts.

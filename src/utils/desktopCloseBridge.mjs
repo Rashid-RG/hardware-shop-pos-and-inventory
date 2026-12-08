@@ -1,0 +1,44 @@
+// No host objects, credentials, invoice contents or database authority cross this interface.
+const prefix='ars:invoice-draft:v1:';
+export function createDesktopCloseBridge(storage){
+ let editor=null, operation=null;
+ function inspect(){
+  try{
+   if(operation?.pending)return 'busy';
+   const active=editor?editor.inspect():'clean';
+   if(!['clean','dirty','busy','unconfirmed','unavailable'].includes(active))return 'unavailable';
+   if(active==='busy'||active==='unconfirmed'||active==='unavailable')return active;
+   // Never read or discard another operator's or shop's workspace here.
+   for(let i=0;i<storage.length;i++){
+    const key=storage.key(i);
+    if(typeof key!=='string')return 'unavailable';
+    if(key.startsWith(prefix)&&key!==editor?.key)return 'offscreen';
+   }
+   return active;
+  }catch{return 'unavailable';}
+ }
+ return {
+  register(value){editor=value;return ()=>{if(editor===value)editor=null;};},
+  inspect,
+  begin(choice,id){
+   if(!['save','discard'].includes(choice)||typeof id!=='string'||!id||operation?.pending||inspect()!=='dirty'||!editor)return 'rejected';
+   const bound=editor;const current={id,pending:true,result:'failed'};operation=current;
+   Promise.resolve().then(()=>bound.resolve(choice)).then(ok=>{
+    current.result=ok===true&&editor?.key===bound.key?'verified':'failed';
+   }).catch(()=>{current.result='failed';}).finally(()=>{current.pending=false;});
+   return 'accepted';
+  },
+  poll(id){return operation?.id===id?(operation.pending?'busy':operation.result):'failed';}
+ };
+}
+let bridge;
+export function desktopCloseBridge(){
+ if(!bridge)bridge=createDesktopCloseBridge(window.sessionStorage);
+ return bridge;
+}
+export function installDesktopCloseBridge(target){
+ const value=desktopCloseBridge();
+ const api=Object.freeze({inspect:()=>value.inspect(),begin:(choice,id)=>value.begin(choice,id),poll:id=>value.poll(id)});
+ Object.defineProperty(target,'__arsDesktopClose',{value:api,configurable:true});
+ return ()=>{if(target.__arsDesktopClose===api)delete target.__arsDesktopClose;};
+}
