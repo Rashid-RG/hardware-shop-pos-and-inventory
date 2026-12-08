@@ -277,3 +277,41 @@ test('restart preparation checks rollback archive and all four exact retained me
   await assert.rejects(verifyCloudRestartRollback(folder,{archiveDigests},signal,check),/Checksum mismatch/);
  }finally{await rm(folder,{recursive:true,force:true});}
 });
+
+test('operational closure retains receipt, refuses unopened database and resumes ordered interruption',async()=>{
+ const {closeCloudRestartMarkers,finalizeWindowsCloudOperationalRestart}=await import('../scripts/windows-cloud-operational-closure.mjs');
+ await assert.rejects(finalizeWindowsCloudOperationalRestart(null),/Explicit native cloud operational restart required/);
+ const state=await mkdtemp(join(tmpdir(),'ars-cloud-closure-'));
+ const control=join(state,'control'),folder=join(state,'retained');
+ const names=['maintenance-shutdown.json','maintenance.json','cloud-recovery-pending.json'];
+ const hash=b=>createHash('sha256').update(b).digest('hex');
+ try{
+  await mkdir(control);await mkdir(folder);
+  const markerDigests={};
+  for(const n of names){
+   const b=Buffer.from(n+'\n');markerDigests[n]=hash(b);
+   await writeFile(join(control,n),b);await writeFile(join(folder,'restart-archived-'+n),b);
+  }
+  const receipt=Buffer.from('{"fixture":true}\n');
+  let opened=false;
+  const options={control,folder,markerDigests,receipt,assertProtected:async()=>true,assertOpened:async()=>opened};
+  await assert.rejects(closeCloudRestartMarkers(options),/opening not verified/);
+  for(const n of names)assert.equal(hash(await readFile(join(control,n))),markerDigests[n]);
+  opened=true;
+  // Interrupt just after the first marker has been removed, while the
+  // global blocker remains. Both authorization copies must already exist.
+  const interrupted={...options,assertProtected:async()=>{
+   try{await readFile(join(control,names[0]));return true;}catch(e){if(e.code==='ENOENT')return false;throw e;}
+  }};
+  await assert.rejects(closeCloudRestartMarkers(interrupted),/protection lost/);
+  await assert.rejects(readFile(join(control,names[0])),/ENOENT/);
+  assert.equal(hash(await readFile(join(control,names[2]))),markerDigests[names[2]]);
+  await assert.rejects(closeCloudRestartMarkers({...options,receipt:Buffer.from('changed')}),/receipt differs/);
+  const result=await closeCloudRestartMarkers(options);
+  assert.equal(result.status,'restart-authorized');assert.equal(result.operationalReady,false);
+  for(const n of names)await assert.rejects(readFile(join(control,n)),/ENOENT/);
+  assert.deepEqual(await readFile(join(control,'cloud-operational-restart.json')),receipt);
+  assert.deepEqual(await readFile(join(folder,'cloud-operational-restart.json')),receipt);
+  assert.equal((await closeCloudRestartMarkers(options)).status,'restart-authorized');
+ }finally{await rm(state,{recursive:true,force:true});}
+});
