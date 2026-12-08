@@ -148,7 +148,7 @@ function Get-ArsInterruptedDesktopObservation([string]$Project,[string]$State) {
   Push-Location -LiteralPath $Project
   try {
    $ErrorActionPreference='Continue'
-   $raw=@(& $node $entry $version 2>$null)
+   $raw=@(& $node $entry $version '--business-review' 2>$null)
    $code=$LASTEXITCODE
   } finally {Pop-Location;$ErrorActionPreference=$previous}
   if ($code -ne 1 -or $raw.Count -ne 1) {throw 'Interrupted desktop review unavailable.'}
@@ -162,6 +162,17 @@ function Get-ArsInterruptedDesktopObservation([string]$Project,[string]$State) {
    $total+=$n
   }
   if ($total -ne $o.intentCount -or $total -gt 64) {throw 'Commit inventory differs.'}
+  $business=$o.business
+  if ($business.state -cnotin @('structural-checks-matched','exceptions-detected') -or $business.savedDraftCount -isnot [string] -or $business.savedDraftCount -cnotmatch '^(0|[1-9][0-9]{0,18})$' -or $business.accountingVerified -isnot [bool] -or $business.accountingVerified -or $business.startupAllowed -isnot [bool] -or $business.startupAllowed -or $business.recoveryAllowed -isnot [bool] -or $business.recoveryAllowed -or $business.automaticReplayAllowed -isnot [bool] -or $business.automaticReplayAllowed) {throw 'Business review not verified.'}
+  $checkNames=@('emptyCompletedInvoices','invalidInvoiceLines','negativeInvoiceAmounts','customerPaymentReferences','supplierPaymentReferences','negativeProductStock','stockLogReferences','unbalancedJournals','invalidJournalLines')
+  if (@($business.checks.PSObject.Properties).Count -ne $checkNames.Count) {throw 'Unexpected structural check inventory.'}
+  $exceptions=0
+  foreach ($name in $checkNames) {
+   $n=$business.checks.$name
+   if ($n -isnot [string] -or $n -cnotmatch '^(0|[1-9][0-9]{0,18})$') {throw 'Invalid structural count.'}
+   if ($n -cne '0') {$exceptions++}
+  }
+  if (($exceptions -eq 0) -ne ($business.state -ceq 'structural-checks-matched')) {throw 'Structural review state differs.'}
   if ((Get-ArsDesktopBootTicks) -ne $boot -or (Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $digest -or (Get-FileHash -LiteralPath $checkpoint -Algorithm SHA256).Hash.ToLowerInvariant() -cne $checkpointDigest -or (Get-ArsRegisteredPermanentRuntime $Project $State) -ine $runtime) {throw 'Interrupted session changed.'}
   if ($started -ge $boot) {Assert-ArsSameBootDrainedProcessAbsent $record $boot}
   else {Assert-ArsPreviousDesktopBoot $record $boot}
