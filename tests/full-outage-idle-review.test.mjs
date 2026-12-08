@@ -1,8 +1,13 @@
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {retryIdleOutageObservation,retryIdleOutageObservationWhileEligible,observeFullOutageIdleDatabase} from '../scripts/full-outage-idle-review.mjs';
+import {retryIdleOutageObservation,retryIdleOutageObservationWhileEligible,inspectProtectedOutageFinancialControls,observeFullOutageIdleDatabase} from '../scripts/full-outage-idle-review.mjs';
 import {inspectProtectedStructuralCounts,recoveryChecks} from '../scripts/writer-loss-business-reconciliation.mjs';
+import {controlComparisonSql} from '../scripts/writer-loss-financial-reconciliation.mjs';
+import {stockPayablesSql} from '../scripts/writer-loss-stock-payables.mjs';
+import {partnerPayrollSql} from '../scripts/writer-loss-partner-payroll.mjs';
+import {partnerControlSql} from '../scripts/writer-loss-partner-controls.mjs';
+import {importControlSql} from '../scripts/writer-loss-import-controls.mjs';
 const receipt={kind:'full-outage-idle-observation',startupAllowed:false,recoveryAllowed:false,operationalReady:false,businessTrafficAllowed:false,automaticReplayAllowed:false};
 test('waits for the database to return and retains only non-authorizing observation',async()=>{
  let time=0,calls=0;
@@ -61,4 +66,24 @@ test('clean structural counts are not accounting clearance and loss of scope abo
  let boundary=0;
  await assert.rejects(inspectProtectedStructuralCounts(client,async()=>{if(++boundary===2)throw Error('Protection lost');}),/Protection lost/);
  await assert.rejects(inspectProtectedStructuralCounts({query:async()=>({rows:[{n:'invalid'}]})},async()=>{}),/Invalid reconciliation count/);
+});
+
+test('protected financial review preserves coverage gaps and exceptions without authorizing billing',async()=>{
+ const payroll={invalid_capital:'0',capital_without_journal:'1',profit_allocation_exceptions:'0',salary_payment_exceptions:'0',advance_recovery_exceptions:'0',statutory_settlement_exceptions:'0'};
+ const events=[];
+ const client={query:async sql=>{events.push(sql);return {rows:sql===partnerPayrollSql?[payroll]:sql===controlComparisonSql?[{status:'mismatch'}]:[]};}};
+ const r=await inspectProtectedOutageFinancialControls(client,async()=>{events.push('verify');});
+ assert.deepEqual(events,[controlComparisonSql,stockPayablesSql,partnerPayrollSql,partnerControlSql,importControlSql].flatMap(sql=>['verify',sql,'verify']));
+ assert.equal(r.sections.financial.state,'control-review-required');
+ assert.equal(r.sections.stockPayables.state,'no-coverage');
+ assert.equal(r.sections.partnerPayroll.state,'partner-payroll-review-required');
+ assert.equal(r.sections.partner.state,'no-coverage');
+ assert.equal(r.sections.imports.state,'no-coverage');
+ for(const k of ['accountingVerified','startupAllowed','recoveryAllowed','businessTrafficAllowed','automaticReplayAllowed'])assert.equal(r[k],false);
+});
+test('financial observation stops immediately if the protection changes or a result is invalid',async()=>{
+ let queries=0,checks=0;
+ await assert.rejects(inspectProtectedOutageFinancialControls({query:async()=>{queries++;return {rows:[]};}},async()=>{if(++checks===2)throw Error('Protection lost');}),/Protection lost/);
+ assert.equal(queries,1);
+ await assert.rejects(inspectProtectedOutageFinancialControls({query:async()=>({rows:[{status:'unknown'}]})},async()=>{}),/Invalid or oversized control results/);
 });

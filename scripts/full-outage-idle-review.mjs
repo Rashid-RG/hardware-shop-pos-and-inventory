@@ -6,12 +6,41 @@ import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs'
 import {withExclusiveDesktopReview} from './desktop-exclusive-review.mjs';
 import {verifyDesktopSessionDatabase} from './windows-desktop-session-checkpoint.mjs';
 import {inspectProtectedStructuralCounts} from './writer-loss-business-reconciliation.mjs';
+import {controlComparisonSql,summarizeControlComparison} from './writer-loss-financial-reconciliation.mjs';
+import {stockPayablesSql,summarizeStockPayables} from './writer-loss-stock-payables.mjs';
+import {partnerPayrollSql,summarizePartnerPayroll} from './writer-loss-partner-payroll.mjs';
+import {partnerControlSql,summarizePartnerControls} from './writer-loss-partner-controls.mjs';
+import {importControlSql,summarizeImportControls} from './writer-loss-import-controls.mjs';
 import {compareIdleProjection} from './desktop-idle-projection-baseline.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {performance} from 'node:perf_hooks';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const blocked={startupAllowed:false,recoveryAllowed:false,operationalReady:false,businessTrafficAllowed:false,automaticReplayAllowed:false};
 const validObservation=o=>o?.state==='hydration-state-reconstruction-verified'&&o.queryCount===18&&o.observationVersion===2&&hex(o.observationDigest)&&o.stateReconstructed===true&&o.applicationHydrated===false&&o.startupAllowed===false&&o.recoveryAllowed===false&&o.automaticReplayAllowed===false;
+// Reuse established read-only control queries under the outage table fence.
+// Do not invoke the standalone transaction helpers inside this transaction.
+// Selected checks, estimates and missing coverage are never accounting clearance.
+export async function inspectProtectedOutageFinancialControls(client,verify){
+ if(typeof client?.query!=='function'||typeof verify!=='function')throw Error('Protected financial review required.');
+ const sections={};
+ const checks=[
+  ['financial',controlComparisonSql,summarizeControlComparison],
+  ['stockPayables',stockPayablesSql,summarizeStockPayables],
+  ['partnerPayroll',partnerPayrollSql,rows=>{if(rows.length!==1)throw Error('Unexpected partner payroll result.');return summarizePartnerPayroll(rows[0]);}],
+  ['partner',partnerControlSql,summarizePartnerControls],
+  ['imports',importControlSql,summarizeImportControls]
+ ];
+ for(const [name,sql,summarize] of checks){
+  await verify();
+  const result=await client.query(sql);
+  if(!Array.isArray(result?.rows))throw Error('Invalid financial review rows.');
+  const report=summarize(result.rows);
+  await verify();
+  if(report.accountingVerified!==false||report.startupAllowed!==false||report.recoveryAllowed!==false)throw Error('Invalid financial review authority.');
+  sections[name]=report;
+ }
+ return Object.freeze({sections:Object.freeze(sections),externalDocumentsReconciled:false,accountingVerified:false,...blocked});
+}
 export async function observeFullOutageIdleDatabase({client,binding,evidence,assertLocal,reconstruct,baseline=undefined}){
  if(evidence?.state!=='live-idle-evidence-matched'||!hex(evidence.incidentDigest)||Object.entries(blocked).some(([k,v])=>k!=='automaticReplayAllowed'&&evidence[k]!==v)||binding?.database?.database!=='hardware_pos_ars'||typeof assertLocal!=='function'||typeof reconstruct!=='function')throw Error('Bound idle outage evidence required.');
  const local=()=>{if(assertLocal()!==true)throw Error('Idle outage context changed.');};
@@ -28,9 +57,10 @@ export async function observeFullOutageIdleDatabase({client,binding,evidence,ass
    if(!validObservation(b)||a.observationDigest!==b.observationDigest)throw Error('Returned database reconstruction changed.');
    await verify();
    const structural=await inspectProtectedStructuralCounts(client,verify);
+   const financial=await inspectProtectedOutageFinancialControls(client,verify);
    await verify();
    const projection=compareIdleProjection(baseline,a.observationDigest);
-   return Object.freeze({schema:1,kind:'full-outage-idle-observation',incidentDigest:evidence.incidentDigest,checkpointDigest:evidence.checkpointDigest,observationDigest:a.observationDigest,queryCount:18,databaseIdentityMatched:true,exclusiveReviewCompleted:true,reconstructionMatched:true,continuousWitnessVerified:false,preOutageBaselineMatched:false,preOutageProjectionMatched:projection.matched,projectionBaselineStatus:projection.status,projectionBaselineDigest:projection.baselineDigest,structuralReview:structural,accountingVerified:false,...blocked});
+   return Object.freeze({schema:1,kind:'full-outage-idle-observation',incidentDigest:evidence.incidentDigest,checkpointDigest:evidence.checkpointDigest,observationDigest:a.observationDigest,queryCount:18,databaseIdentityMatched:true,exclusiveReviewCompleted:true,reconstructionMatched:true,continuousWitnessVerified:false,preOutageBaselineMatched:false,preOutageProjectionMatched:projection.matched,projectionBaselineStatus:projection.status,projectionBaselineDigest:projection.baselineDigest,structuralReview:structural,financialReview:financial,accountingVerified:false,...blocked});
   }));
  });
 }
