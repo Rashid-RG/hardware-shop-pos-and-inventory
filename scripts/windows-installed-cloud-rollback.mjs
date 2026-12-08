@@ -7,14 +7,16 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {join,resolve,dirname,basename,isAbsolute} from 'node:path';
 import {lstat,realpath,readdir,open} from 'node:fs/promises';
 import {isDeepStrictEqual} from 'node:util';
-import {readRegisteredFinalBackupBinding} from './windows-final-backup-binding.mjs';
+import {readRegisteredFinalBackupBinding,readBoundFile} from './windows-final-backup-binding.mjs';
+import {createHash} from 'node:crypto';
 import {resolveWindowsMaintenanceDatabase} from './windows-maintenance-database-config.mjs';
 import {withMaintenanceSession} from './database-maintenance-session.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
 import {prepareProtectedCloudRollback} from './cloud-recovery-protected-rollback.mjs';
 import {stageCloudRecoveryUploads} from './cloud-recovery-stage-uploads.mjs';
 import {observeWindowsCloudCutoverAdmission} from './windows-cloud-cutover-admission.mjs';
-import {readBoundFile} from './windows-final-backup-binding.mjs';
+import {stageWindowsCloudCandidate,windowsCloudCandidateNames} from './windows-cloud-candidate-stage.mjs';
+import {prepareWindowsCloudRegistrationPair} from './windows-cloud-registration-pair.mjs';
 import {validateInstalledDatabaseBinding} from './installed-database-host.mjs';
 import {reviewCurrentWindowsMaintenanceInstallation} from './windows-maintenance-current-identity.mjs';
 const same=(a,b)=>a.toLowerCase()===b.toLowerCase();
@@ -26,15 +28,19 @@ async function plainDirectory(p){
  const st=await lstat(p);
  if(!st.isDirectory()||st.isSymbolicLink()||!same(await realpath(p),p))throw Error('Invalid managed cloud rollback directory.');
 }
-export async function runInstalledCloudRollbackPreparation({root,destination,maintenanceDigest,configDigest,stem,id,drillId,signal}={}){
- if(process.platform!=='win32'||!signal||signal.aborted||!isAbsolute(process.env.LOCALAPPDATA||'')||['ARS_RUNTIME_ROOT','DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH'].some(k=>process.env[k]!==undefined)||!uuid(id)||!uuid(drillId))throw Error('Unsupported installed cloud recovery request.');
+export async function runInstalledCloudRollbackPreparation({root,destination,maintenanceDigest,configDigest,stem,id,drillId,signal,stageCandidate=false}={}){
+ if(typeof stageCandidate!=='boolean'||process.platform!=='win32'||!signal||signal.aborted||!isAbsolute(process.env.LOCALAPPDATA||'')||['ARS_RUNTIME_ROOT','DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH'].some(k=>process.env[k]!==undefined)||!uuid(id)||!uuid(drillId))throw Error('Unsupported installed cloud recovery request.');
  const state=join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor'),control=join(state,'desktop-control'),loc={platform:'win32',state,control};
  assertCloudRollbackLocation(state,destination);
  for(const p of [root,state,control,dirname(destination),destination])await plainDirectory(p);
  if((await readdir(destination)).length)throw Error('Retained recovery evidence must not be overwritten.');
  const initial=readRegisteredFinalBackupBinding(root,loc,maintenanceDigest,configDigest);
  if(initial.runtimeBinding.mode!=='permanent')throw Error('Registered permanent Windows runtime required.');
- const registered=validateInstalledDatabaseBinding('win32',JSON.parse(readBoundFile(join(control,'database-binding.json'),65536).toString('utf8').replace(/^\uFEFF/,'')));
+ const registrationPaths={binding:join(control,'database-binding.json'),registration:join(state,'runtime-registration.json'),installation:join(state,'installation-identity.json')};
+ const original=Object.fromEntries(Object.entries(registrationPaths).map(([k,p])=>[k,readBoundFile(p,65536)]));
+ const digest=raw=>createHash('sha256').update(raw).digest('hex');
+ if(digest(original.registration)!==initial.runtimeBinding.registrationDigest||digest(original.installation)!==initial.runtimeBinding.installationIdentityDigest)throw Error('Registered runtime identity changed.');
+ const registered=validateInstalledDatabaseBinding('win32',JSON.parse(original.binding.toString('utf8').replace(/^\uFEFF/,'')));
  const installation=await reviewCurrentWindowsMaintenanceInstallation(root);
  const config=resolveWindowsMaintenanceDatabase(dotenv.parse(initial.configRaw));
  if(config.database!=='hardware_pos_ars')throw Error('Installed ARS database required.');
@@ -44,7 +50,7 @@ export async function runInstalledCloudRollbackPreparation({root,destination,mai
  const check=async()=>{
   signal.throwIfAborted();
   const bound=readRegisteredFinalBackupBinding(root,loc,maintenanceDigest,configDigest);
-  if(!isDeepStrictEqual(initial.runtimeBinding,bound.runtimeBinding))throw Error('Recovery runtime changed.');
+  if(!isDeepStrictEqual(initial.runtimeBinding,bound.runtimeBinding)||Object.entries(registrationPaths).some(([k,p])=>!readBoundFile(p,65536).equals(original[k])))throw Error('Recovery runtime changed.');
   const current=await reviewCurrentWindowsMaintenanceInstallation(root);
   for(const key of ['installation','desktopSid','identityDigest','manifestDigest','executable','sha256'])if(current[key]!==installation[key])throw Error('Recovery installation changed.');
   const entries=await readdir(control);
@@ -65,22 +71,50 @@ export async function runInstalledCloudRollbackPreparation({root,destination,mai
   const evidence=await open(join(destination,'cloud-recovery-maintenance-binding.json'),'wx',0o600);
   try{await evidence.writeFile(JSON.stringify(record)+'\n');await evidence.sync();}finally{await evidence.close();}
   await scope.assertActive();
+  // Optional candidate staging requires explicit native operator approval.
+  // It runs before final admission, while the original database and files
+  // remain protected by the same maintenance session.
+  const candidate=stageCandidate?await stageWindowsCloudCandidate(scope,{destination,backupRoot,stem,id,drillId,registered,connection:config.connection}):null;
+  await scope.assertActive();
   const admission=await observeWindowsCloudCutoverAdmission(client,scope,{destination,backupRoot,uploadsRoot,maintenanceDigest,configDigest});
   for(const key of ['database','databaseOid','systemIdentifier'])if(admission.database[key]!==registered[key])throw Error('Registered database identity differs from recovery target.');
   const admitted=await open(join(destination,'cloud-recovery-cutover-admission.json'),'wx',0o600);
   try{await admitted.writeFile(JSON.stringify(admission)+'\n');await admitted.sync();}finally{await admitted.close();}
   await scope.assertActive();
-  return Object.freeze({...record,cutoverAdmissionObserved:true});
+  if(!candidate)return Object.freeze({...record,cutoverAdmissionObserved:true});
+  const recoveryId=basename(destination),names=windowsCloudCandidateNames(recoveryId);
+  if(candidate.kind!=='cloud-restored-candidate-observation'||candidate.recoveryId!==recoveryId||candidate.copyId!==id||candidate.drillId!==drillId||!isDeepStrictEqual(candidate.names,names)||candidate.originalDatabaseOid!==registered.databaseOid||candidate.database?.database!==names.candidate||candidate.database.systemIdentifier!==registered.systemIdentifier||candidate.connectionsDisabled!==true||candidate.startupAllowed!==false||candidate.operationalRecoveryAuthorized!==false||!isDeepStrictEqual(candidate.sourceEvidence,admission.sourceEvidence))throw Error('Candidate and rollback observations disagree.');
+  const pair=prepareWindowsCloudRegistrationPair({bindingRaw:original.binding,registrationRaw:original.registration,installationRaw:original.installation,previousOid:registered.databaseOid,candidateOid:candidate.database.databaseOid});
+  const members={
+   'cloud-original-database-binding.json':pair.previous.binding,
+   'cloud-original-runtime-registration.json':pair.previous.registration,
+   'cloud-candidate-database-binding.json':pair.candidate.binding,
+   'cloud-candidate-runtime-registration.json':pair.candidate.registration
+  };
+  for(const [name,raw] of Object.entries(members)){
+   await scope.assertActive();
+   const file=await open(join(destination,name),'wx',0o600);
+   try{await file.writeFile(raw);await file.sync();}finally{await file.close();}
+  }
+  const evidenceNames=['cloud-recovery-protected-rollback.json','cloud-recovery-maintenance-binding.json','cloud-recovery-cutover-admission.json','cloud-candidate-intent.json','cloud-candidate-created.json','cloud-candidate-verified.json',...Object.keys(members)];
+  const evidenceDigests=Object.fromEntries(evidenceNames.map(name=>[name,digest(readBoundFile(join(destination,name),65536))]));
+  for(const [name,raw] of Object.entries(members))if(evidenceDigests[name]!==digest(raw))throw Error('Retained registration pair differs.');
+  await scope.assertActive();
+  const handoff={schema:1,kind:'windows-cloud-prepared-candidate',recoveryId,copyId:id,drillId,stem,names,originalDatabaseOid:registered.databaseOid,candidateDatabaseOid:pair.candidateOid,systemIdentifier:registered.systemIdentifier,installationDigest:pair.installationDigest,maintenanceDigest,configDigest,evidenceDigests,connectionsDisabled:true,originalPreserved:true,operationalRecoveryAuthorized:false,startupAllowed:false,continuousExclusionVerified:false};
+  const prepared=await open(join(destination,'cloud-candidate-handoff.json'),'wx',0o600);
+  try{await prepared.writeFile(JSON.stringify(handoff)+'\n');await prepared.sync();}finally{await prepared.close();}
+  await scope.assertActive();
+  return Object.freeze({...record,cutoverAdmissionObserved:true,candidateStaged:true,candidateDatabaseOid:pair.candidateOid,registrationPairRetained:true,startupAllowed:false});
  }));
 }
 async function main(){
- if(process.argv.length!==8)throw Error('Invalid cloud rollback preparation request.');
- const [destination,maintenanceDigest,configDigest,stem,id,drillId]=process.argv.slice(2);
+ if(![8,9].includes(process.argv.length)||process.argv.length===9&&process.argv[8]!=='stage-verified-candidate')throw Error('Invalid cloud rollback preparation request.');
+ const [destination,maintenanceDigest,configDigest,stem,id,drillId,mode]=process.argv.slice(2);
  const root=await realpath(fileURLToPath(new URL('../',import.meta.url)));
  const controller=new AbortController(),interrupt=()=>controller.abort();
  process.on('SIGINT',interrupt);process.on('SIGTERM',interrupt);
  try{
-  const result=await runInstalledCloudRollbackPreparation({root,destination,maintenanceDigest,configDigest,stem,id,drillId,signal:controller.signal});
+  const result=await runInstalledCloudRollbackPreparation({root,destination,maintenanceDigest,configDigest,stem,id,drillId,signal:controller.signal,stageCandidate:mode==='stage-verified-candidate'});
   controller.signal.throwIfAborted();
   console.log('ARS_CLOUD_ROLLBACK='+JSON.stringify(result));
  }finally{process.off('SIGINT',interrupt);process.off('SIGTERM',interrupt);}
