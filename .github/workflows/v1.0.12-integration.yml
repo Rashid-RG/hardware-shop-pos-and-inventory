@@ -78,7 +78,8 @@ jobs:
           tests/windows-desktop-close-lifecycle.test.mjs
           tests/windows-maintenance-usability.test.mjs
           tests/windows-strict-offline-setup.test.mjs
-      - name: Real disposable PostgreSQL database switching and rollback
+      # Includes combined database, upload and binding fixture cutover and interrupted journal recovery.
+      - name: Real disposable PostgreSQL combined cutover and rollback
         env:
           ARS_CLOUD_CUTOVER_CI: disposable-postgres
         run: node --test tests/cloud-recovery-database-switch.test.mjs
