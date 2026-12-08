@@ -5,33 +5,48 @@ if (-not $env:LOCALAPPDATA -or $env:LOCALAPPDATA -notmatch '^[A-Za-z]:[\\/]') {t
 $state=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor'
 $folder=Join-Path $state $(if ($Store -eq 'Account') {'account-credentials'} else {'cloud-credentials'})
 $user=[Security.Principal.WindowsIdentity]::GetCurrent().User
-$system=New-Object Security.Principal.SecurityIdentifier('S-1-5-18')
+$system=[Security.Principal.SecurityIdentifier]::new('S-1-5-18')
 function Assert-PlainDirectory([string]$Path) {
- $item=Get-Item -LiteralPath $Path -Force -ErrorAction Stop
- if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'Redirected credential storage rejected.'}
+ $attributes=[IO.File]::GetAttributes($Path)
+ if (-not ($attributes -band [IO.FileAttributes]::Directory) -or ($attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'Redirected credential storage rejected.'}
 }
-$cursor=$state
-while ($cursor) {
- Assert-PlainDirectory $cursor
- $cursor=Split-Path -Parent $cursor
+# Walk actual filesystem ancestors, including the drive root. Avoid the
+# PowerShell provider's Split-Path/Get-Item drive-root semantics.
+$cursor=[IO.DirectoryInfo]::new($state)
+while ($null -ne $cursor) {
+ Assert-PlainDirectory $cursor.FullName
+ $cursor=$cursor.Parent
 }
 if ($Mode -eq 'Create') {
- # New-Item without -Force fails when another setup has already created it.
- [void](New-Item -Path $folder -ItemType Directory -ErrorAction Stop)
- Assert-PlainDirectory $folder
- $acl=New-Object Security.AccessControl.DirectorySecurity
+ if (Test-Path -LiteralPath $folder) {throw 'Credential directory already exists.'}
+ # Construct the explicit descriptor before creating the directory. The
+ # .NET Framework overload supplies it at creation, rather than briefly
+ # exposing an inherited directory and changing it with Set-Acl afterward.
+ $acl=[Security.AccessControl.DirectorySecurity]::new()
  $acl.SetOwner($user)
  $acl.SetAccessRuleProtection($true,$false)
+ $inheritance=[Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit
  foreach ($sid in @($user,$system)) {
-  $rule=New-Object Security.AccessControl.FileSystemAccessRule($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow')
-  [void]$acl.AddAccessRule($rule)
+  $rule=[Security.AccessControl.FileSystemAccessRule]::new(
+   $sid,[Security.AccessControl.FileSystemRights]::FullControl,
+   $inheritance,[Security.AccessControl.PropagationFlags]::None,
+   [Security.AccessControl.AccessControlType]::Allow)
+  $acl.AddAccessRule($rule)
  }
- Set-Acl -LiteralPath $folder -AclObject $acl
+ [void][IO.Directory]::CreateDirectory($folder,$acl)
+ # CreateDirectory does not replace an existing directory's descriptor in
+ # a race. The full owner/ACL/reparse verification below is still mandatory.
 }
 Assert-PlainDirectory $folder
 $allowed=@($user.Value,$system.Value)
 function Assert-PrivateAcl([string]$Path,[bool]$IsRoot) {
- $acl=Get-Acl -LiteralPath $Path
+ $sections=[Security.AccessControl.AccessControlSections]::Owner -bor [Security.AccessControl.AccessControlSections]::Access
+ $attributes=[IO.File]::GetAttributes($Path)
+ if ($attributes -band [IO.FileAttributes]::Directory) {
+  $acl=[IO.Directory]::GetAccessControl($Path,$sections)
+ } else {
+  $acl=[IO.File]::GetAccessControl($Path,$sections)
+ }
  if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $user.Value) {throw 'Unexpected credential owner.'}
  if ($IsRoot -and -not $acl.AreAccessRulesProtected) {throw 'Credential directory inheritance must be disabled.'}
  $rules=@($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))
