@@ -1,0 +1,30 @@
+// Shared, transport-independent transactional email formatting.
+// Never include credentials, bearer tokens, backup keys or payment account numbers.
+const escapeHtml=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const cleanHeader=value=>String(value??'').replace(/[\r\n\u0000-\u001f\u007f]/g,' ').trim().slice(0,180);
+export function validNotificationEmail(value){
+ return typeof value==='string'&&value.length<=254&&/^[^\s@<>,;:"\\]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(value);
+}
+function compose({title,subject,intro,rows=[],message='',footer='This is an automated notification from your business workspace.',brand='ARS Distributors'}){
+ const safeBrand=escapeHtml(brand);
+ const table=rows.map(([label,value])=>'<tr><td style="padding:10px;color:#475569;border-bottom:1px solid #e2e8f0">'+escapeHtml(label)+'</td><td align="right" style="padding:10px;color:#10243e;font-weight:600;border-bottom:1px solid #e2e8f0">'+escapeHtml(value)+'</td></tr>').join('');
+ return {subject:cleanHeader(subject),text:[brand,title,intro,...rows.map(([k,v])=>k+': '+v),message,footer,'Powered by RS Nextward'].filter(Boolean).join('\n\n'),
+ html:'<!doctype html><html lang="en"><body style="margin:0;padding:24px 12px;background:#f1f5f9;font-family:Arial,sans-serif;color:#172b42"><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center"><table role="presentation" width="600" style="width:100%;max-width:600px;background:#ffffff;border:1px solid #dce4ed;border-radius:12px;overflow:hidden" cellspacing="0" cellpadding="0"><tr><td style="padding:24px;background:#10253e;color:#ffffff;font-size:24px;font-weight:bold">'+safeBrand+'</td></tr><tr><td style="padding:24px"><h1 style="font-size:21px;margin:0 0 16px">'+escapeHtml(title)+'</h1><p style="line-height:1.6">'+escapeHtml(intro)+'</p>'+(rows.length?'<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:18px 0;background:#f8fafc">'+table+'</table>':'')+(message?'<p style="white-space:pre-wrap;line-height:1.6">'+escapeHtml(message)+'</p>':'')+'</td></tr><tr><td style="background:#f8fafc;padding:20px;text-align:center;color:#475569;font-size:12px;line-height:1.6">'+escapeHtml(footer)+'<p style="margin-bottom:0;font-weight:bold">Powered by RS Nextward</p></td></tr></table></td></tr></table></body></html>'};
+}
+export function invoiceEmail({invoice,shopName='ARS Distributors',copyType='Duplicate Copy',message='',subject=''}){
+ const total=Number(invoice.total);
+ if(!Number.isFinite(total)||total<0||!invoice.invoiceNumber)throw Error('Invalid invoice notification.');
+ const date=new Date(invoice.date);
+ if(!Number.isFinite(date.getTime()))throw Error('Invalid invoice date.');
+ return compose({brand:shopName,title:'Sales invoice',subject:subject||'ARS Distributors | Invoice '+invoice.invoiceNumber+' — '+copyType,
+ intro:'Please find the invoice PDF attached for your records.',
+ rows:[['Invoice number',invoice.invoiceNumber],['Copy type',copyType],['Customer',invoice.customerName||'Customer'],['Date',new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Colombo'}).format(date)],['Payment method',invoice.paymentMethod||'Not specified'],['Total','LKR '+total.toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2})]],message,
+ footer:'Keep this invoice for your business records. Thank you for choosing ARS Distributors.'});
+}
+export function passwordRecoveryEmail(code){
+ if(!/^\d{6}$/.test(code))throw Error('Invalid recovery code.');
+ return compose({title:'Password recovery',subject:'ARS Distributors password recovery',intro:'Use this verification code to reset your password.',rows:[['Verification code',code],['Expires in','5 minutes']],footer:'If you did not request a password reset, ignore this email. Never share this code.'});
+}
+export function registrationEmail({name,verified=false}){
+ return compose({title:verified?'Welcome to ARS Distributors':'Your administrator account was created',subject:verified?'Welcome to ARS Distributors':'ARS Distributors | Account registration',intro:'Hello '+String(name||'Business Owner')+',',message:verified?'Your email address has been verified. Your business workspace is ready.':'Your local administrator account has been created. Email ownership has not yet been verified.',footer:'If you did not register this account, contact RS Nextward support.'});
+}

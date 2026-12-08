@@ -1,4 +1,5 @@
 import {initWhatsAppReminders,listReminderQueue,saveReminderConsent,runWhatsAppReminders} from './backend/whatsappReminders';
+import {invoiceEmail,passwordRecoveryEmail,validNotificationEmail} from './backend/services/businessEmail.mjs';
 import {initOutstandingReports,outstandingSchedule,setOutstandingSchedule,readOutstandingSnapshot,runOutstandingSchedules} from './backend/outstandingReports';
 import {initCollectionAssignments} from './backend/collectionAssignments';
 import {initFifoCollections} from './backend/fifoCollections';
@@ -3415,8 +3416,7 @@ app.post('/api/auth/recovery/request', recoveryLimiter, async (req, res) => {
       const transport = nodemailer.createTransport({host:config.host,port:config.port,secure:config.secure,
         requireTLS:!config.secure,auth:{user:config.user,pass:config.pass},connectionTimeout:10000,greetingTimeout:10000,socketTimeout:15000});
       // Delivery is intentionally outside the request response; failures fail closed.
-      void transport.sendMail({from:config.from,to:account.email,subject:'ARS Distributors password recovery',
-        text:'Your verification code is '+code+'. It expires in 5 minutes. Ignore this email if you did not request it.'})
+      void transport.sendMail({from:config.from,to:account.email,...passwordRecoveryEmail(code)})
         .catch(() => { console.warn('Password recovery email delivery failed.'); });
     }
   } catch { console.warn('Password recovery request could not be processed.'); }
@@ -5931,7 +5931,7 @@ app.post('/api/transactions/:id/share/email', requireRole(['Super Admin', 'Store
   }
 
   const to = String(req.body?.to || '').trim();
-  if (!to || !to.includes('@')) {
+  if (!validNotificationEmail(to)) {
     return res.status(400).json({ error: 'Valid recipient email is required' });
   }
 
@@ -5939,14 +5939,16 @@ app.post('/api/transactions/:id/share/email', requireRole(['Super Admin', 'Store
   const subject = String(req.body?.subject || '').trim() || `Invoice ${tx.invoiceNumber} - ${copyType}`;
   const customMessage = String(req.body?.message || '').trim();
 
-  const smtpHost = String(process.env.EMAIL_SMTP_HOST || '').trim();
-  const smtpPort = Number(process.env.EMAIL_SMTP_PORT || 587);
-  const smtpSecure = String(process.env.EMAIL_SMTP_SECURE || 'false').trim().toLowerCase() === 'true';
-  const smtpUser = String(process.env.EMAIL_SMTP_USER || '').trim();
-  const smtpPass = String(process.env.EMAIL_SMTP_PASS || '').trim();
-  const fromEmail = String(process.env.EMAIL_FROM || smtpUser).trim();
+  // Reuse the owner-configured, encrypted Brevo connection where available.
+  const configured=recoveryConfig();
+  const smtpHost = configured?.host || String(process.env.EMAIL_SMTP_HOST || '').trim();
+  const smtpPort = configured?.port || Number(process.env.EMAIL_SMTP_PORT || 587);
+  const smtpSecure = configured?.secure ?? (smtpPort===465 || String(process.env.EMAIL_SMTP_SECURE || 'false').trim().toLowerCase() === 'true');
+  const smtpUser = configured?.user || String(process.env.EMAIL_SMTP_USER || '').trim();
+  const smtpPass = configured?.pass || String(process.env.EMAIL_SMTP_PASS || '').trim();
+  const fromEmail = configured?.from || String(process.env.EMAIL_FROM || smtpUser).trim();
   if (!smtpHost || !smtpPort || !smtpUser || !smtpPass || !fromEmail) {
-    return res.status(400).json({ error: 'SMTP configuration is missing. Set EMAIL_SMTP_HOST, EMAIL_SMTP_PORT, EMAIL_SMTP_USER, EMAIL_SMTP_PASS, EMAIL_FROM.' });
+    return res.status(400).json({ error: 'Email delivery is not configured. Ask the administrator to configure the email connection.' });
   }
 
   let deliveryCompleted = false;
@@ -5959,39 +5961,19 @@ app.post('/api/transactions/:id/share/email', requireRole(['Super Admin', 'Store
     }, (activeShopProfile?.logoUrl || db.settings.logoUrl || ''), activeShopProfile?.invoiceCompanyMeta, activeShopProfile || db.settings);
 
     const transporter = nodemailer.createTransport({
-      host: smtpHost,
-      port: smtpPort,
-      secure: smtpSecure,
-      auth: {
-        user: smtpUser,
-        pass: smtpPass,
-      },
+      host:smtpHost,port:smtpPort,secure:smtpSecure,requireTLS:!smtpSecure,
+      auth:{user:smtpUser,pass:smtpPass},connectionTimeout:10000,greetingTimeout:10000,socketTimeout:15000
     });
-
-    const htmlBody = `
-      <div style="font-family:Segoe UI,Tahoma,sans-serif;color:#0f172a;">
-        <h2 style="margin:0 0 8px;">${activeShopName}</h2>
-        <p style="margin:0 0 10px;">Invoice <strong>${tx.invoiceNumber}</strong> (${copyType})</p>
-        <p style="margin:0 0 6px;">Customer: ${tx.customerName}</p>
-        <p style="margin:0 0 6px;">Date: ${new Date(tx.date).toLocaleString()}</p>
-        <p style="margin:0 0 10px;">Total: Rs.${Number(tx.total).toFixed(2)}</p>
-        <p style="margin:10px 0 0;">${customMessage || 'Please find the invoice attached.'}</p>
-      </div>
-    `;
-
-    await transporter.sendMail({
-      from: fromEmail,
-      to,
-      subject,
-      html: htmlBody,
-      attachments: [
-        {
-          filename: `${tx.invoiceNumber}-${copyType.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.pdf`,
-          content: pdfBuffer,
-          contentType: 'application/pdf',
-        },
-      ],
-    });
+    try {
+      await transporter.sendMail({
+        from:fromEmail,to,
+        ...invoiceEmail({invoice:tx,shopName:activeShopName,copyType,message:customMessage,subject}),
+        attachments:[{
+          filename:`${tx.invoiceNumber}-${copyType.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.pdf`,
+          content:pdfBuffer,contentType:'application/pdf'
+        }]
+      });
+    } finally { transporter.close(); }
 
     deliveryCompleted = true;
     await recordInvoiceShareAudit(activeShopId,authUser,'Invoice Shared via Email',
@@ -6001,7 +5983,7 @@ app.post('/api/transactions/:id/share/email', requireRole(['Super Admin', 'Store
   } catch (error) {
     res.status(deliveryCompleted ? 503 : 502).json({ error: deliveryCompleted
       ? 'Email was accepted by the mail provider, but audit recording failed. Do not send it again without checking.'
-      : `Could not send invoice email: ${String(error)}` });
+      : 'Could not send invoice email. Check the configured email connection.' });
   }
 });
 
