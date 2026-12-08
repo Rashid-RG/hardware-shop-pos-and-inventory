@@ -19,6 +19,7 @@ import {stageWindowsCloudCandidate,windowsCloudCandidateNames} from './windows-c
 import {prepareWindowsCloudRegistrationPair} from './windows-cloud-registration-pair.mjs';
 import {validateInstalledDatabaseBinding} from './installed-database-host.mjs';
 import {reviewCurrentWindowsMaintenanceInstallation} from './windows-maintenance-current-identity.mjs';
+import {readCloudMaintenanceRequest} from './cloud-recovery-maintenance-request.mjs';
 const same=(a,b)=>a.toLowerCase()===b.toLowerCase();
 const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
 export function assertCloudRollbackLocation(state,destination){
@@ -28,7 +29,7 @@ async function plainDirectory(p){
  const st=await lstat(p);
  if(!st.isDirectory()||st.isSymbolicLink()||!same(await realpath(p),p))throw Error('Invalid managed cloud rollback directory.');
 }
-export async function runInstalledCloudRollbackPreparation({root,destination,maintenanceDigest,configDigest,stem,id,drillId,signal,stageCandidate=false}={}){
+export async function runInstalledCloudRollbackPreparation({root,destination,maintenanceDigest,configDigest,stem,id,drillId,signal,stageCandidate=false,requestId}={}){
  if(typeof stageCandidate!=='boolean'||process.platform!=='win32'||!signal||signal.aborted||!isAbsolute(process.env.LOCALAPPDATA||'')||['ARS_RUNTIME_ROOT','DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH'].some(k=>process.env[k]!==undefined)||!uuid(id)||!uuid(drillId))throw Error('Unsupported installed cloud recovery request.');
  const state=join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor'),control=join(state,'desktop-control'),loc={platform:'win32',state,control,runtime:join(state,'runtime')};
  assertCloudRollbackLocation(state,destination);
@@ -48,6 +49,9 @@ export async function runInstalledCloudRollbackPreparation({root,destination,mai
  const backupRoot=join(initial.runtimeBinding.runtime,'backups'),uploadsRoot=join(initial.runtimeBinding.runtime,'uploads');
  await plainDirectory(backupRoot);
  await plainDirectory(uploadsRoot);
+ const requestDatabase={database:registered.database,systemIdentifier:registered.systemIdentifier,databaseOid:registered.databaseOid};
+ const request=requestId===undefined?null:await readCloudMaintenanceRequest(backupRoot,requestId,requestDatabase);
+ if(request&&(!stageCandidate||request.stem!==stem||request.copyId!==id||request.drillId!==drillId))throw Error('Selected recovery request differs.');
  const check=async()=>{
   signal.throwIfAborted();
   const bound=await readCloudFinalBackupBinding(root,loc,maintenanceDigest,configDigest,checkSignal);
@@ -63,6 +67,13 @@ export async function runInstalledCloudRollbackPreparation({root,destination,mai
  return withMaintenanceSession(client,config.database,session=>withMaintenanceTableFence(client,session,async fence=>{
   const combined=AbortSignal.any([signal,fence.signal]);
   const scope=Object.freeze({owner:fence.owner,signal:combined,assertActive:async()=>{combined.throwIfAborted();await fence.assertActive();await check();await fence.assertActive();combined.throwIfAborted();}});
+  await scope.assertActive();
+  if(request){
+   const current=await readCloudMaintenanceRequest(backupRoot,requestId,requestDatabase);
+   if(!isDeepStrictEqual(current,request))throw Error('Recovery request changed before protected preparation.');
+   const retained=await open(join(destination,'cloud-maintenance-request.json'),'wx',0o600);
+   try{await retained.writeFile(JSON.stringify(request)+'\n');await retained.sync();}finally{await retained.close();}
+  }
   await scope.assertActive();
   const observation=await prepareProtectedCloudRollback(client,scope,{root,backupRoot,uploadsRoot,destination,stem,id,drillId});
   await scope.assertActive();
@@ -101,7 +112,7 @@ export async function runInstalledCloudRollbackPreparation({root,destination,mai
   const evidenceDigests=Object.fromEntries(evidenceNames.map(name=>[name,digest(readBoundFile(join(destination,name),65536))]));
   for(const [name,raw] of Object.entries(members))if(evidenceDigests[name]!==digest(raw))throw Error('Retained registration pair differs.');
   await scope.assertActive();
-  const handoff={schema:1,kind:'windows-cloud-prepared-candidate',recoveryId,copyId:id,drillId,stem,names,originalDatabaseOid:registered.databaseOid,candidateDatabaseOid:pair.candidateOid,systemIdentifier:registered.systemIdentifier,installationDigest:pair.installationDigest,release:initial.release,maintenanceDigest,configDigest,evidenceDigests,connectionsDisabled:true,originalPreserved:true,operationalRecoveryAuthorized:false,startupAllowed:false,continuousExclusionVerified:false};
+  const handoff={schema:1,kind:'windows-cloud-prepared-candidate',recoveryId,copyId:id,drillId,stem,names,originalDatabaseOid:registered.databaseOid,candidateDatabaseOid:pair.candidateOid,systemIdentifier:registered.systemIdentifier,installationDigest:pair.installationDigest,release:initial.release,...(request?{maintenanceRequestId:request.requestId,maintenanceRequestDigest:request.requestDigest}:{}),maintenanceDigest,configDigest,evidenceDigests,connectionsDisabled:true,originalPreserved:true,operationalRecoveryAuthorized:false,startupAllowed:false,continuousExclusionVerified:false};
   const prepared=await open(join(destination,'cloud-candidate-handoff.json'),'wx',0o600);
   try{await prepared.writeFile(JSON.stringify(handoff)+'\n');await prepared.sync();}finally{await prepared.close();}
   await scope.assertActive();
@@ -109,13 +120,13 @@ export async function runInstalledCloudRollbackPreparation({root,destination,mai
  }));
 }
 async function main(){
- if(![8,9].includes(process.argv.length)||process.argv.length===9&&process.argv[8]!=='stage-verified-candidate')throw Error('Invalid cloud rollback preparation request.');
- const [destination,maintenanceDigest,configDigest,stem,id,drillId,mode]=process.argv.slice(2);
+ if(![8,9,10].includes(process.argv.length)||process.argv.length>=9&&process.argv[8]!=='stage-verified-candidate'||process.argv.length===10&&!uuid(process.argv[9]))throw Error('Invalid cloud rollback preparation request.');
+ const [destination,maintenanceDigest,configDigest,stem,id,drillId,mode,requestId]=process.argv.slice(2);
  const root=await realpath(fileURLToPath(new URL('../',import.meta.url)));
  const controller=new AbortController(),interrupt=()=>controller.abort();
  process.on('SIGINT',interrupt);process.on('SIGTERM',interrupt);
  try{
-  const result=await runInstalledCloudRollbackPreparation({root,destination,maintenanceDigest,configDigest,stem,id,drillId,signal:controller.signal,stageCandidate:mode==='stage-verified-candidate'});
+  const result=await runInstalledCloudRollbackPreparation({root,destination,maintenanceDigest,configDigest,stem,id,drillId,signal:controller.signal,stageCandidate:mode==='stage-verified-candidate',requestId});
   controller.signal.throwIfAborted();
   console.log('ARS_CLOUD_ROLLBACK='+JSON.stringify(result));
  }finally{process.off('SIGINT',interrupt);process.off('SIGTERM',interrupt);}
