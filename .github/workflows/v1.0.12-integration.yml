@@ -67,6 +67,7 @@ jobs:
           tests/cloud-recovery-stage-uploads.test.mjs
           tests/cloud-recovery-upload-switch.test.mjs
           tests/windows-installed-cloud-rollback.test.mjs
+          tests/windows-cloud-cutover-admission.test.mjs
           tests/controlled-startup-readiness.test.mjs
           tests/installed-protected-process.test.mjs
           tests/windows-cloud-registration-switch.test.mjs
