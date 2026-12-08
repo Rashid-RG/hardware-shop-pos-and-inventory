@@ -1,0 +1,70 @@
+// Cluster-level cutover fence. Tested only on the disposable PostgreSQL CI service.
+// Holds a separate maintenance-database advisory lock while the two business
+// databases reject connections. Never terminates sessions or drops a database.
+import {databaseCutoverNames,classifyDatabaseCutover} from './cloud-recovery-database-switch.mjs';
+const lockClass=194972731,lockId=2;
+export async function withDisposableCloudClusterFence(client,{recoveryId,previousOid,candidateOid,systemIdentifier,assertMaintenanceHold,signal,work}={}){
+ if(process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||process.env.ARS_CLOUD_CUTOVER_CI!=='disposable-postgres'||client?.connectionParameters?.database!=='postgres'||client.connectionParameters.host!=='127.0.0.1'||String(client.connectionParameters.port)!=='55439'||typeof systemIdentifier!=='string'||!/^[1-9][0-9]{0,19}$/.test(systemIdentifier)||!signal||typeof assertMaintenanceHold!=='function'||typeof work!=='function')throw Error('Disposable cluster cutover protection required.');
+ const names=databaseCutoverNames(recoveryId),all=Object.values(names);
+ const controller=new AbortController(),combined=AbortSignal.any([signal,controller.signal]);
+ let held=false,owner;
+ const lost=()=>controller.abort();
+ client.on('error',lost);client.on('end',lost);
+ const observe=async()=>{
+  const q=await client.query("SELECT pg_backend_pid() AS pid,backend_start::text AS started,current_database() AS database,system_identifier::text AS identity FROM pg_stat_activity,pg_control_system() WHERE pid=pg_backend_pid()");
+  if(q.rows?.length!==1||q.rows[0].database!=='postgres'||q.rows[0].identity!==systemIdentifier||!Number.isSafeInteger(q.rows[0].pid)||typeof q.rows[0].started!=='string')throw Error('Cluster fence identity mismatch.');
+  return q.rows[0];
+ };
+ const check=async()=>{
+  combined.throwIfAborted();
+  if(await assertMaintenanceHold()!==true||!held)throw Error('Cluster maintenance hold unavailable.');
+  const q=await client.query("SELECT EXISTS(SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE l.pid=pg_backend_pid() AND l.locktype='advisory' AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND l.classid=$1::oid AND l.objid=$2::oid AND l.objsubid=2 AND l.mode='ExclusiveLock' AND l.granted AND a.pid=$3 AND a.backend_start=$4::timestamptz) AS held",[lockClass,lockId,owner.pid,owner.started]);
+  if(q.rows?.length!==1||q.rows[0].held!==true)throw Error('Cluster fence lost.');
+  const actual=await observe();
+  if(actual.pid!==owner.pid||actual.started!==owner.started)throw Error('Cluster fence session changed.');
+  combined.throwIfAborted();return true;
+ };
+ const inventory=async()=>{
+  const rows=(await client.query('SELECT datname AS name,oid::text AS oid,datallowconn AS "allowConnections" FROM pg_database WHERE datname=ANY($1::text[]) ORDER BY datname',[all])).rows;
+  const selection=classifyDatabaseCutover(rows,{recoveryId,previousOid,candidateOid});
+  return {rows,selection};
+ };
+ const noSessions=async()=>{
+  const q=await client.query("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=ANY($1::text[])) OR EXISTS(SELECT 1 FROM pg_prepared_xacts WHERE database=ANY($1::text[])) AS busy",[all]);
+  if(q.rows?.length!==1||q.rows[0].busy!==false)throw Error('Existing database sessions block cutover; no sessions terminated.');
+ };
+ const assertFenced=async()=>{
+  await check();
+  const result=await inventory();
+  if(result.rows.some(r=>r.allowConnections!==false))throw Error('Database connection fence not established.');
+  await noSessions();await check();return true;
+ };
+ try{
+  combined.throwIfAborted();
+  if(await assertMaintenanceHold()!==true)throw Error('Cluster maintenance hold unavailable.');
+  owner=await observe();
+  const lock=await client.query('SELECT pg_try_advisory_lock($1::integer,$2::integer) AS acquired',[lockClass,lockId]);
+  if(lock.rows?.length!==1||lock.rows[0].acquired!==true)throw Error('Another cluster recovery coordinator is active.');
+  held=true;await check();
+  await client.query('BEGIN');
+  let committed=false;
+  try{
+   await client.query("SET LOCAL lock_timeout='5s'");
+   await client.query("SET LOCAL statement_timeout='15s'");
+   const before=await inventory();
+   // Refuse existing sessions. Disabling access is not permission to kill them.
+   await noSessions();await check();
+   for(const row of before.rows)if(row.allowConnections)await client.query('ALTER DATABASE "'+row.name+'" ALLOW_CONNECTIONS false');
+   await assertFenced();await client.query('COMMIT');committed=true;
+  }finally{if(!committed)await client.query('ROLLBACK');}
+  await assertFenced();
+  // A connection that raced the transaction commit causes a blocked state.
+  // Leave connections disabled and retain evidence rather than reopen blindly.
+  const result=await work(Object.freeze({signal:combined,assertActive:assertFenced,owner:Object.freeze({...owner})}));
+  await assertFenced();return result;
+ }finally{
+  controller.abort();
+  try{if(held){const q=await client.query('SELECT pg_advisory_unlock($1::integer,$2::integer) AS released',[lockClass,lockId]);if(q.rows?.length!==1||q.rows[0].released!==true)throw Error('Cluster fence release unconfirmed.');}}
+  finally{client.off('error',lost);client.off('end',lost);}
+ }
+}
