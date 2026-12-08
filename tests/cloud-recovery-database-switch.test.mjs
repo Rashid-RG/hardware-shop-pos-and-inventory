@@ -9,6 +9,7 @@ import {switchCloudRecoveryUploads} from '../scripts/cloud-recovery-upload-switc
 import {executeCloudCutoverRehearsal} from '../scripts/cloud-recovery-cutover-rehearsal.mjs';
 import {prepareWindowsCloudRegistrationPair,classifyWindowsCloudRegistration} from '../scripts/windows-cloud-registration-pair.mjs';
 import {switchDisposableWindowsCloudRegistration} from '../scripts/windows-cloud-registration-switch-rehearsal.mjs';
+import {withDisposableCloudClusterFence} from '../scripts/cloud-recovery-cluster-fence.mjs';
 import pg from 'pg';
 import {databaseCutoverNames,classifyDatabaseCutover,switchDisposableCloudDatabase} from '../scripts/cloud-recovery-database-switch.mjs';
 const recoveryId='a'.repeat(32),names=databaseCutoverNames(recoveryId);
@@ -45,7 +46,25 @@ test('real PostgreSQL cutover retains original records and reverses selection', 
   const oid=async name=>(await admin.query('SELECT oid::text AS oid FROM pg_database WHERE datname=$1',[name])).rows[0].oid;
   const previousOid=await oid(names.active),candidateOid=await oid(names.candidate);
   const allow=(name,value)=>admin.query('ALTER DATABASE "'+name+'" ALLOW_CONNECTIONS '+(value?'true':'false'));
-  await allow(names.active,false);await allow(names.candidate,false);
+  const fenceArgs={recoveryId,previousOid,candidateOid,systemIdentifier:cluster,signal:new AbortController().signal,assertMaintenanceHold:async()=>true};
+  const busy=new pg.Client({...options,database:names.active});await busy.connect();
+  try{
+   await assert.rejects(withDisposableCloudClusterFence(admin,{...fenceArgs,work:async()=>assert.fail('Busy database cannot enter recovery')}),/Existing database sessions/);
+   assert.equal((await busy.query('SELECT value FROM recovery_fixture')).rows[0].value,'original');
+  }finally{await busy.end();}
+  const allowed=async name=>(await admin.query('SELECT datallowconn AS allowed FROM pg_database WHERE datname=$1',[name])).rows[0].allowed;
+  assert.equal(await allowed(names.active),true);assert.equal(await allowed(names.candidate),true);
+  await withDisposableCloudClusterFence(admin,{...fenceArgs,work:async scope=>{
+   assert.equal(await scope.assertActive(),true);
+   assert.equal(await allowed(names.active),false);assert.equal(await allowed(names.candidate),false);
+   const contender=new pg.Client(options);await contender.connect();
+   try{
+    await assert.rejects(withDisposableCloudClusterFence(contender,{...fenceArgs,work:async()=>assert.fail('Competing coordinator cannot enter recovery')}),/Another cluster recovery coordinator/);
+   }finally{await contender.end();}
+   const rejected=new pg.Client({...options,database:names.active});
+   try{await assert.rejects(rejected.connect(),error=>error.code==='55000');}finally{await rejected.end().catch(()=>{});}
+  }});
+  assert.equal(await allowed(names.active),false);assert.equal(await allowed(names.candidate),false);
   const args={recoveryId,previousOid,candidateOid,systemIdentifier:cluster,signal:new AbortController().signal,assertProtected:async()=>true};
   // Force an interruption between renames; the transaction must restore both names.
   let count=0;
