@@ -377,6 +377,70 @@ try{
  await stopSynthetic();
  console.log('Both real PostgreSQL protection sessions lost: returned database reviewed under exclusive locks, no business state published, incident retained.');
 
+ // Regression for an abandoned, genuinely read-only request followed by
+ // ordinary shutdown. Preserve all previous negative interruption tests.
+ // Run only against the disposable CI database and a distinct runtime.
+ const cancelLocal=path.join(root,'desktop-read-cancel-local');
+ const cancelState=path.join(cancelLocal,'RS Nextward','ARS Distributor');
+ const cancelControl=path.join(cancelState,'desktop-control'),cancelRuntime=path.join(cancelState,'runtime');
+ const cancelRecord=path.join(cancelControl,'instance.json');
+ const cancelLoc={platform:'win32',state:cancelState,control:cancelControl,runtime:cancelRuntime};
+ for(const p of [cancelControl,path.join(cancelRuntime,'uploads'),path.join(cancelRuntime,'backups')])fs.mkdirSync(p,{recursive:true});
+ fs.copyFileSync(path.join(control,'database-binding.json'),path.join(cancelControl,'database-binding.json'),fs.constants.COPYFILE_EXCL);
+ fs.copyFileSync(path.join(state,'installation-identity.json'),path.join(cancelState,'installation-identity.json'),fs.constants.COPYFILE_EXCL);
+ write(path.join(cancelState,'runtime-registration.json'),{schema:1,kind:'windows-fresh-runtime-registration',project,runtime:cancelRuntime,desktopSid,originalConfigurationRetained:true,activationAllowed:false,databaseBindingDigest,installationIdentityDigest});
+ fs.copyFileSync(path.join(runtime,'.env.local'),path.join(cancelRuntime,'.env.local'),fs.constants.COPYFILE_EXCL);
+ const cancelFile=await start({local:cancelLocal,runtime:cancelRuntime,control:cancelControl,loc:cancelLoc,record:cancelRecord});
+ const readLocker=createClient();
+ try{
+  await readLocker.connect();
+  await readLocker.query('BEGIN');
+  await readLocker.query('LOCK TABLE public.users IN ACCESS EXCLUSIVE MODE');
+  pendingRequest=http.get({hostname:'127.0.0.1',port:3000,path:'/api/auth/setup-status'});
+  pendingRequest.on('error',()=>{});
+  pendingRequest.on('response',response=>response.resume());
+  await until(async()=>{
+   await readLocker.query('SELECT pg_stat_clear_snapshot()');
+   const q=await readLocker.query("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND query LIKE '%SELECT EXISTS(SELECT 1 FROM users)%') AS waiting");
+   return q.rows[0]?.waiting===true;
+  },'Read-only cancellation reproduction never reached the real database.');
+  const closed=new Promise(resolve=>pendingRequest.once('close',resolve));
+  pendingRequest.destroy();
+  await closed;pendingRequest=null;
+  // Keep the DB query blocked briefly so the server sees the disconnected
+  // HTTP client before the read transaction is allowed to finish.
+  await delay(750);
+ }finally{
+  try{await readLocker.query('ROLLBACK');}finally{await readLocker.end();}
+ }
+ const completed=await fetch('http://127.0.0.1:3000/api/auth/setup-status',{signal:AbortSignal.timeout(10000)});
+ assert.equal(completed.status,200);await completed.json();
+ assert.deepEqual(await readFixture(),seeded);
+ const normalReply=await new Promise((resolve,reject)=>{
+  const socket=net.createConnection('\\\\.\\pipe\\'+activePipe);
+  let result='';
+  socket.setTimeout(5000,()=>socket.destroy(Error('Ordinary shutdown pipe timed out.')));
+  socket.on('error',reject);
+  socket.on('connect',()=>socket.write(activeSecret+'\n'));
+  socket.on('data',b=>{result+=b.toString('utf8');if(result.length>128)socket.destroy(Error('Invalid shutdown reply.'));});
+  socket.on('end',()=>resolve(result));
+ });
+ assert.equal(normalReply,'SHUTDOWN_REQUESTED\n');
+ await until(()=>child.exitCode!==null||child.signalCode!==null,'Cancelled-read shutdown did not exit.');
+ const finalCheckpoint=parseDesktopEvidence(readDesktopEvidence(cancelFile));
+ const diagnosticPath=path.join(cancelControl,'shutdown-diagnostic-'+activePipe.slice(8)+'.json');
+ const diagnostic=fs.existsSync(diagnosticPath)?parseDesktopEvidence(readDesktopEvidence(diagnosticPath)):null;
+ console.log('Cancelled read shutdown result:',JSON.stringify({exitCode:child.exitCode,phase:finalCheckpoint.phase,diagnostic}));
+ // This must fail on the defective baseline if the hypothesized mechanism
+ // is reproduced. Never relax this requirement to make the suite green.
+ assert.equal(child.exitCode,0,'Read-only response cancellation prevented ordinary shutdown.');
+ assert.equal(finalCheckpoint.phase,'drained');
+ await stopSynthetic();
+ assert.equal((await reviewDesktopRestartUnderProtection(createClient(),cancelLoc,project,version)).phase,'drained');
+ assert.deepEqual(await readFixture(),seeded);
+ console.log('Abandoned read-only request settled safely; authenticated shutdown and protected restart review passed.');
+
+
 }finally{
  pendingRequest?.destroy();
  if(child)await stopSynthetic();
