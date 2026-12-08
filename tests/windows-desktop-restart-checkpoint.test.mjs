@@ -197,3 +197,25 @@ test('faulted shutdown diagnostics distinguish a completed but uncertain operati
  assert.equal(d.active,0);assert.equal(d.fault,true);
  assert.throws(f.inspect,{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
 });
+
+test('interrupted desktop maintenance review never authorizes or performs a restart',()=>{
+ const native=fs.readFileSync(new URL('../scripts/windows-desktop-restart-review.ps1',import.meta.url),'utf8');
+ const review=native.slice(native.indexOf('function Get-ArsInterruptedDesktopObservation('));
+ assert.ok(review.length>100);
+ assert.match(review,/Local\\ARSDistributorPOSLauncher/);
+ assert.match(review,/\$mutex\.WaitOne\(0\)/);
+ assert.match(review,/Assert-ArsSameBootDrainedProcessAbsent/);
+ assert.match(review,/Assert-ArsPreviousDesktopBoot/);
+ assert.match(review,/windows-desktop-restart-review\.mjs/);
+ assert.match(review,/\$o\.recordDigest -cne \$digest/);
+ assert.match(review,/\$o\.checkpointDigest -cne \$checkpointDigest/);
+ assert.match(review,/\$o\.automaticReplayAllowed -isnot \[bool\]/);
+ assert.match(review,/\$total -ne \$o\.intentCount/);
+ assert.doesNotMatch(review,/Complete-ArsVerifiedDesktopRestart|Move-Item|Remove-Item|Start-Process|start-local\.ps1|Stop-Process/);
+ const menu=fs.readFileSync(new URL('../scripts/windows-maintenance-center.ps1',import.meta.url),'utf8');
+ const branch=menu.slice(menu.indexOf('if ($busyStopped) {'),menu.indexOf('$action=Show-ArsMaintenanceMenu -Stopped'));
+ assert.match(branch,/Check previous session/);
+ assert.match(branch,/Get-ArsInterruptedDesktopObservation/);
+ assert.match(branch,/Billing remains stopped pending recovery review/);
+ assert.doesNotMatch(branch,/Start-ArsInstalledLifecycle|Remove-Item|start-local\.ps1/);
+});
