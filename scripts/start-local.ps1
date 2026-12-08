@@ -67,7 +67,7 @@ if ($RecoveryAuthorizationDigest) {
 }
 if ($DesktopLaunch) {
   $resolver=Join-Path $scriptDir 'resolve-installed-operational-release.mjs'
-  if (Test-Path -LiteralPath (Join-Path $controlPath 'installed-selected-release.json')) {
+  if ((Test-Path -LiteralPath (Join-Path $controlPath 'installed-selected-release.json')) -or (Test-Path -LiteralPath (Join-Path $controlPath 'cloud-operational-restart.json'))) {
     $raw=if ($RecoveryAuthorizationDigest) {@(& $arsNode $resolver $RecoveryAuthorizationDigest)} else {@(& $arsNode $resolver)}
     if ($LASTEXITCODE -ne 0) {throw 'Selected installed release could not be verified.'}
     $selected=($raw -join "`n") | ConvertFrom-Json
