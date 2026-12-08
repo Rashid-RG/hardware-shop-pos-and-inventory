@@ -17,3 +17,7 @@ test('offline preflight retries without submitting',async()=>{
 test('ambiguous submission is never queued again',async()=>{
  const {calls,options}=fixture({ambiguous:true});assert.equal(await runInvoiceEmailWorker(options),'uncertain');assert.deepEqual(calls,['recover','claim','verify','intent','send','uncertain','close']);
 });
+
+test('paused delivery closes unused transport without querying or sending',async()=>{
+ const {calls,options}=fixture();assert.equal(await runInvoiceEmailWorker({...options,allowed:()=>false}),'paused');assert.deepEqual(calls,['close']);
+});

@@ -3,8 +3,9 @@
 import {claimInvoiceEmail,beginInvoiceEmailSend,settleInvoiceEmail,recoverInterruptedEmailJobs,dailyDigestSource} from './businessEmailOutbox.mjs';
 import {validNotificationEmail,invoiceEmail,businessEventEmail,dailyBusinessDigestEmail} from './businessEmail.mjs';
 export async function runInvoiceEmailWorker({db,allowed,transport,from,render}){
- if(!allowed()||!transport)return 'paused';
+ if(!transport)return 'paused';
  try{
+  if(!allowed())return 'paused';
   // The caller serializes worker invocations and owns the database writer.
   // Previous send intent is ambiguous; never resend it automatically.
   await recoverInterruptedEmailJobs(db);

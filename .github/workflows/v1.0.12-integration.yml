@@ -1,0 +1,80 @@
+name: v1.0.12 focused integration verification
+# Run once per explicit verification commit, not on ordinary development.
+# This does not replace or weaken the existing full release CI.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - codex/windows-v1.0.12-reliability
+    paths:
+      - .github/workflows/v1.0.12-integration.yml
+permissions:
+  contents: read
+concurrency:
+  group: v1012-integration-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  focused-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Verify accumulated development regressions
+        run: >-
+          node --test
+          tests/ars-cloud-config-encryption.test.mjs
+          tests/ars-cloud-recovery-download.test.mjs
+          tests/ars-drive-reconnect.test.mjs
+          tests/ars-drive-setup.test.mjs
+          tests/ars-replacement-cloud-recovery.test.mjs
+          tests/business-email-digest.test.mjs
+          tests/business-email-outbox.test.mjs
+          tests/business-email-owner.test.mjs
+          tests/business-email-worker.test.mjs
+          tests/business-email.test.mjs
+          tests/business-event-collection-return.test.mjs
+          tests/business-event-email.test.mjs
+          tests/business-google-owner-binding.test.mjs
+          tests/cloud-recovery-isolated-test.test.mjs
+          tests/cloud-recovery-latest-selection.test.mjs
+          tests/cloud-recovery-preflight.test.mjs
+          tests/cloud-recovery-rollback-preparation.test.mjs
+          tests/desktop-work-state.test.mjs
+          tests/installed-backup-change-tracking.test.mjs
+          tests/installed-backup-storage.test.mjs
+          tests/installed-cloud-backup-policy.test.mjs
+          tests/installed-cloud-quota.test.mjs
+          tests/installed-frequent-backup-policy.test.mjs
+          tests/invoice-draft-workspace.test.mjs
+          tests/windows-desktop-close-lifecycle.test.mjs
+          tests/windows-maintenance-usability.test.mjs
+          tests/windows-strict-offline-setup.test.mjs
+  application-build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Compile TypeScript
+        run: npm run lint
+      - name: Build application
+        run: npm run build
+      - name: Parse Windows PowerShell scripts
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-ChildItem -Path scripts -Recurse -Filter '*.ps1' | ForEach-Object {
+            $errorsFound = $null
+            $tokens = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errorsFound)
+            if ($errorsFound) { throw "$($_.Name): $($errorsFound.Message)" }
+          }
