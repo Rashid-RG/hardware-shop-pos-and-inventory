@@ -248,6 +248,8 @@ VALUES('native-history-customer','shop-main','Synthetic historical customer',0,0
  Invoke-NativeChecked $node @((Join-Path $Project 'tests\windows-authorized-cold-start.acceptance.mjs'),$build,$root)
  # Exercise actual live writer replacement in a separate fixture-only bundle.
  Invoke-NativeChecked $node @((Join-Path $Project 'tests\windows-live-idle-publication.acceptance.mjs'),$build,$root)
+ # Independently exercise actual pre-outage evidence and loss of both sessions.
+ Invoke-NativeChecked $node @((Join-Path $Project 'tests\windows-live-idle-publication.acceptance.mjs'),$build,$root,'--full-outage-observation')
 
 } finally {
  if ($process) {

@@ -18,7 +18,8 @@ import * as productionPolicy from '../scripts/writer-loss-closure-policy.mjs';
 const env=process.env;
 assert.equal(process.platform,'win32');
 assert.equal(env.GITHUB_ACTIONS,'true');assert.equal(env.RUNNER_ENVIRONMENT,'github-hosted');assert.equal(env.RUNNER_OS,'Windows');
-assert.equal(process.argv.length,4);
+assert.ok(process.argv.length===4||process.argv.length===5&&process.argv[4]==='--full-outage-observation');
+const fullOutage=process.argv[4]==='--full-outage-observation';
 for(const flag of ['writerLossClosureEnabled','interruptedReadinessLaunchEnabled','interruptedOperationalReleaseEnabled'])assert.equal(productionPolicy[flag],false);
 assert.equal(productionPolicy.liveIdleOperationalPublicationEnabled,true);
 const root=fs.realpathSync(process.argv[3]),app=fs.realpathSync(process.argv[2]),temp=fs.realpathSync(env.RUNNER_TEMP);
@@ -162,6 +163,61 @@ try{
  const rep=await request('/api/employees','POST',{name:'Live recovery rep '+suffix,role:'Cashier',salary:0},201);
  const invoice={requestId:randomUUID(),cartItems:[{product:{id:product.id,name:product.name},quantity:2,discount:0}],customerId:customer.id,salesRepId:rep.id,paymentMethod:'Credit Account',discountAmount:0};
  const prior=await request('/api/transactions','POST',invoice);assert.ok(prior.id);
+ if(fullOutage){
+  // A genuinely retained baseline from the running compiled server, before
+  // terminating both sessions. The administrative connection is external
+  // to the shop database, and no fixture baseline is synthesized.
+  const observer=createClient(conn.replace('/hardware_pos_ars','/postgres'));
+  let original,baseline;
+  try{
+   await observer.connect();
+   await until(async()=>{
+    try{
+     const settled=readDesktopEvidence(checkpoint),record=JSON.parse(settled.raw);
+     if(record.phase!=='idle')return false;
+     const saved=readDesktopEvidence(path.join(control,'idle-projection-'+pipe.slice(8)+'.json'),8192);
+     const candidate=JSON.parse(saved.raw);
+     if(candidate.checkpointDigest!==settled.digest||candidate.pid!==child.pid||candidate.sequence!==record.sequence||!candidate.tableEvidence||!candidate.catalogEvidence)return false;
+     original=await pair(observer);
+     if(!original)return false;
+     baseline={...candidate,digest:saved.digest};
+     return true;
+    }catch{return false;}
+   },'Actual settled pre-outage baseline unavailable',180000);
+   // Terminate the guardian first so no surviving-witness path can adopt a
+   // new writer. The writer loss must enter the separate outage review.
+   assert.equal((await observer.query('SELECT pg_terminate_backend($1::integer) AS terminated',[original.guardian.pid])).rows[0].terminated,true);
+   assert.equal((await observer.query('SELECT pg_terminate_backend($1::integer) AS terminated',[original.writer.pid])).rows[0].terminated,true);
+  }finally{await observer.end();}
+  let observed;
+  await until(async()=>{
+   try{
+    const r=await fetch('http://127.0.0.1:3000/api/ready',{signal:AbortSignal.timeout(5000)});
+    const body=await r.json();
+    if(r.status!==503||body.database!=='recovery-required'||body.returnedDatabaseObservedAfterIdleOutage!==true)return false;
+    const name=fs.readdirSync(runtime).find(n=>/^full-outage-observation-[a-f0-9]{64}-[a-f0-9-]{36}\.json$/.test(n));
+    if(!name)return false;
+    observed=JSON.parse(readDesktopEvidence(path.join(runtime,name)).raw);
+    return true;
+   }catch{return false;}
+  },'Native full outage protected observation did not complete',180000);
+  assert.equal(observed.projectionBaselineDigest,baseline.digest);
+  assert.equal(observed.preOutageProjectionMatched,true);
+  assert.equal(observed.publicTableBaselineStatus,'matched');
+  assert.equal(observed.catalogBaselineStatus,'matched');
+  assert.equal(observed.continuousWitnessVerified,false);
+  for(const k of ['startupAllowed','recoveryAllowed','operationalReady','businessTrafficAllowed','automaticReplayAllowed','accountingVerified'])assert.equal(observed[k],false);
+  assert.equal(fs.existsSync(marker),true);
+  assert.equal(fs.readdirSync(runtime).filter(n=>/^idle-publication-/.test(n)).length,0);
+  assert.throws(()=>inspectDesktopRestartCheckpoint(loc,project,version),/publication|recovery|incident/i);
+  const reader=createClient();
+  try{
+   await reader.connect();
+   assert.equal(Number((await reader.query('SELECT quantity FROM products WHERE id=$1',[product.id])).rows[0].quantity),8);
+   assert.equal(Number((await reader.query('SELECT count(*) FROM sales_transactions WHERE id=$1',[prior.id])).rows[0].count),1);
+  }finally{await reader.end();}
+  console.log('Actual compiled Windows full outage review matched a real pre-outage baseline; original invoice, stock and recovery hold retained.');
+ }else{
  await recover(version,1);
  // Previous login may be reconstructed from durable session state. Sign
  // in explicitly rather than assuming an in-memory token survived.
@@ -222,6 +278,7 @@ try{
   assert.equal(Number((await afterCrash.query('SELECT count(*) FROM sales_transactions WHERE id IN ($1,$2)',[prior.id,next.id])).rows[0].count),2);
  }finally{await afterCrash.end();}
  console.log('Actual compiled process interruption after idle checkpoint and before durable settlement: direct restart rejected, original evidence and billing records preserved.');
+ }
 }finally{
  if(child){if(child.exitCode===null&&child.signalCode===null)child.kill();await exited;}
  assert.equal(fileDigest(original),originalDigest);
