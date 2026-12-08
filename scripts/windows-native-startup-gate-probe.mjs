@@ -253,7 +253,7 @@ try{
   const wrong=version==='9.9.9'?'9.9.8':'9.9.9';
   await assert.rejects(waitForInstalledRelease(wrong,candidate.pid,{port:30123,timeoutMs:90000,assertActive:assertGate}),/Readiness does not match the expected POS process and release/);
   trace('candidate rejected by version check');
- }else await waitForInstalledRelease(version,candidate.pid,{port:30123,timeoutMs:90000,assertActive:assertGate});
+ }else await waitForInstalledRelease(version,candidate.pid,{port:30123,timeoutMs:90000,assertActive:assertGate,protectedOnly:true});
  assert.equal((await contender.query('SELECT pg_try_advisory_lock(1642958133,1) AS acquired')).rows[0].acquired,false,'Actual candidate owns writer');
  const boundWriter=(await coordinator.query("SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE l.locktype='advisory' AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND l.classid=1642958133 AND l.objid=1 AND l.objsubid=2 AND l.mode='ExclusiveLock' AND l.granted AND l.pid=$1::integer AND a.backend_start=$2::timestamptz AND a.datname=current_database()) AS owned",[childSession.pid,childSession.started])).rows[0];
  assert.equal(boundWriter.owned,true,'Ready writer must be the authenticated child session');
