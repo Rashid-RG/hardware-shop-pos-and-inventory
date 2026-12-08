@@ -48,6 +48,30 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
   const [recoveryError,setRecoveryError] = useState('');
   const [recoveryPreflight,setRecoveryPreflight]=useState<{existingCoreRecords:boolean;blockers:string[];currentCounts:Record<string,string>;operationalRecoveryAuthorized:false}|null>(null);
   const [rollbackCandidate,setRollbackCandidate]=useState<{archive:string;testedAt:string;counts:Record<string,number>}|null>(null);
+  const guidedRecoveryRunning=React.useRef(false);
+  async function prepareGuidedRecovery(stem:string){
+    if(guidedRecoveryRunning.current||action||busy||cloudBusy||local?.running||local?.mode!=='windows-installed')return;
+    guidedRecoveryRunning.current=true;
+    try{
+      if(!await confirmation.ask({title:'Prepare trusted business backup',message:'Only continue if this backup belongs to your business and you trust its origin. ARS will download the selected copy, verify its files, test restoration in a separate PostgreSQL instance and review this computer. No live data will be replaced. Backup: '+stem,confirmLabel:'Prepare and verify backup'}))return;
+      setAction('guided-recovery');setRecoveryError('');setRecoveryResult(null);setRecoveryPreflight(null);setRollbackCandidate(null);setDownloadedCopy(null);setRecoveryArchive('');setRecoveryConfirmation('');setTrustedBackupConfirmed(false);
+      const r=await fetch('/api/backup/cloud-recovery-prepare',{method:'POST',headers:{Authorization:'Bearer '+authToken,'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify({stem,trustedBackupConfirmed:true,confirmation:'PREPARE TRUSTED RECOVERY COPY'})});
+      const data=await r.json();
+      if(!r.ok||data.operationalRecoveryAuthorized!==false||!['review-complete','incomplete'].includes(data.state))throw Error(data.error||'Recovery preparation unavailable.');
+      if(data.copy?.stem===stem&&typeof data.copy.id==='string'){
+        setDownloadedCopy({stem,id:data.copy.id});setTrustedBackupConfirmed(true);
+        if(data.drill?.success===true&&data.drill.operationalRecoveryAuthorized===false&&typeof data.drill.drillId==='string')setRecoveryResult(data.drill);
+      }
+      if(data.state==='review-complete'){
+        if(!data.copy||!data.drill||data.review?.operationalRecoveryAuthorized!==false||data.review.drillId!==data.drill.drillId)throw Error('Recovery review unavailable.');
+        setRecoveryPreflight(data.review);
+      }else{
+        const label:Record<string,string>={'download':'Download and checksum verification','isolated-test':'Isolated restore test','review':'Recovery readiness review'};
+        setRecoveryError((label[data.failedStage]||'Recovery preparation')+' was not confirmed. Verified copies are retained. Use Find downloaded recovery copies or retry the remaining check. No operational data was replaced.');
+      }
+    }catch(error){setRecoveryError(error instanceof Error?error.message:'Recovery preparation unavailable.');}
+    finally{setAction('');guidedRecoveryRunning.current=false;}
+  }
   async function prepareRollbackCandidate(){
     if(!downloadedCopy||!recoveryResult?.drillId||!recoveryPreflight||action)return;
     if(!await confirmation.ask({title:'Prepare rollback candidate',message:'Create and test a separate local backup of this computer. Current billing data will not be replaced. A final backup after safe shutdown will still be required.',confirmLabel:'Prepare backup'}))return;
@@ -354,7 +378,8 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
     </section>}
     {local?.enabled && <section hidden={workspace!=='recovery'} className="rounded-xl border border-slate-200 bg-white p-3 space-y-3">
       <h3 className="font-bold text-slate-900">Recovery test wizard</h3>
-      <CloudRecoveryDownloadPanel authToken={authToken} disabled={busy||cloudBusy||!!action||local.running} connected={!!cloudReady?.ready} canRestore={local.mode==='windows-installed'} onSelectCopy={copy=>{setDownloadedCopy(copy);setRecoveryArchive('');setTrustedBackupConfirmed(false);setRecoveryConfirmation('');setRecoveryResult(null);}}/>
+      <CloudRecoveryDownloadPanel authToken={authToken} disabled={busy||cloudBusy||!!action||local.running} connected={!!cloudReady?.ready} canRestore={local.mode==='windows-installed'} onGuidedPrepare={prepareGuidedRecovery} onSelectCopy={copy=>{setDownloadedCopy(copy);setRecoveryArchive('');setTrustedBackupConfirmed(false);setRecoveryConfirmation('');setRecoveryResult(null);setRecoveryPreflight(null);setRollbackCandidate(null);}}/>
+      {action==='guided-recovery'&&<p role="status" className="rounded-lg bg-slate-100 p-3 text-xs">Preparing the selected backup: download, isolated restoration and recovery review. Keep the application open. Your working database is not being replaced.</p>}
       <p className="text-xs text-slate-600">Restore a verified backup into a new isolated database. This does not replace the working database. Local archive tests retain their test database for inspection. Downloaded cloud copies use a disposable separate PostgreSQL instance without network access or live database volumes.</p>
       <label className="block text-xs font-semibold">1. Choose a complete backup<select className="mt-1 block w-full rounded border p-2" value={recoveryArchive} disabled={!!action||busy||cloudBusy} onChange={e=>{setDownloadedCopy(null);setTrustedBackupConfirmed(false);setRecoveryArchive(e.target.value);setRecoveryConfirmation('');setRecoveryResult(null);}}><option value="">Select a backup</option>{history.filter(row=>row.complete).map(row=><option key={row.name} value={row.name}>{new Date(row.createdAt).toLocaleString()} · {row.name}</option>)}</select></label>
       {downloadedCopy&&<div className="rounded border border-amber-300 bg-amber-50 p-3 text-xs"><strong>Selected downloaded copy: {downloadedCopy.stem}</strong><label className="mt-2 flex items-start gap-2"><input type="checkbox" checked={trustedBackupConfirmed} disabled={!!action||local.running} onChange={e=>setTrustedBackupConfirmed(e.target.checked)}/> I trust the origin of this backup and confirm it is an ARS backup from our business. Checksums alone do not establish that a database archive is safe to execute.</label><button type="button" disabled={!!action} onClick={()=>{setDownloadedCopy(null);setTrustedBackupConfirmed(false);setRecoveryConfirmation('');}} className="mt-2 underline">Clear selection</button></div>}
