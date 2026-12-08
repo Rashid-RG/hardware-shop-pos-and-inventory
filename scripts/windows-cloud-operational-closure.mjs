@@ -1,6 +1,6 @@
 // Internal closure of a completed cloud recovery. No CLI or UI entry point.
 // The previous database remains closed. Global launch hold is removed last.
-// Managed-release OID rebinding is intentionally not enabled by this adapter.
+// Managed releases retain their exact original pointer and authorization.
 import {join,isAbsolute,resolve} from 'node:path';
 import {open,lstat,unlink} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
@@ -93,7 +93,10 @@ export async function finalizeWindowsCloudOperationalRestart(client,{loc,project
   const prior=await observePriorCloudOperationalRelease(loc,{database:initial.admission.database,project,version:prep.version,serverDigest:prep.serverDigest,assertProtected:check});
   const expected={schema:1,kind:'windows-cloud-restart-authorization-preparation',recoveryId,project,runtime:loc.runtime,version:prep.version,releaseDigest:prep.releaseDigest,serverDigest:prep.serverDigest,originalDatabase:initial.admission.database,database:prep.database,selection:prep.selection,holdDigest:prep.holdDigest,terminalDigest:prep.terminalDigest,preparationDigest:prep.preparationDigest,priorOperationalRelease:prior,markers:prep.markers,activationAllowed:false,startupAllowed:false,operationalRecoveryAuthorized:false,operationalReady:false};
   if(hash(aRaw)!==authorizationDigest||!isDeepStrictEqual(a,expected))throw Error('Cloud closure authorization differs.');
-  if(prior.mode!=='initial-installation')throw Error('Managed release database rebinding is not enabled.');
+  if(prior.mode==='managed-release'){
+   if(!initial.handoff.release||!isDeepStrictEqual(initial.handoff.release.prior,prior))throw Error('Managed release recovery was not bound before staging.');
+   for(const [name,digest] of [['installed-operational-release.json',prior.receiptDigest],['installed-selected-release.json',prior.pointerDigest]])if(hash(readBoundFile(join(folder,'restart-archived-'+name),65536))!==digest)throw Error('Cloud prior release archive differs.');
+  }else if(prior.mode!=='initial-installation')throw Error('Unsupported cloud release provenance.');
   if(!prep.markerPresence['cloud-recovery-pending.json'])throw Error('Cloud recovery has no live closure hold.');
   if(await verifyRelease({project,version:prep.version,digest:prep.releaseDigest,serverDigest:prep.serverDigest})!==true)throw Error('Cloud closure release review failed.');
   await assertPriorCloudProcessesExited({folder,recoveryId,assertProtected:check});
