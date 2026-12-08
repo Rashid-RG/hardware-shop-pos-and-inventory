@@ -3,6 +3,7 @@ import {initOutstandingReports,outstandingSchedule,setOutstandingSchedule,readOu
 import {initCollectionAssignments} from './backend/collectionAssignments';
 import {initFifoCollections} from './backend/fifoCollections';
 import {initCustomerAdvances} from './backend/customerAdvances';
+import {initInvoiceDraftStore,readInvoiceDraft,saveInvoiceDraft,discardInvoiceDraft,parseEditableInvoiceDraft,validInvoiceDraftRevision,invoiceDraftShopAllowed} from './backend/invoiceDraftStore.mjs';
 import {normalizeCheckoutCheque,normalizeCheckoutCheques,planChequeAllocation,type CheckoutCheque,type CheckoutChequeAllocation} from './src/utils/checkoutCheque';
 import {normalizeImmediateCheckoutPayments,planMixedCheckout,type ImmediateCheckoutPayment} from './src/utils/mixedCheckout';
 import {postFifoCollection} from './backend/fifoCollections';
@@ -2082,6 +2083,7 @@ const getActiveShopContext = (state: DBState, req?: express.Request) => {
 };
 
 const initPostgres = async (database:Pool|PoolClient=pool) => {
+  await initInvoiceDraftStore(database);
   await database.query(`
     CREATE TABLE IF NOT EXISTS app_state (
       id TEXT PRIMARY KEY,
@@ -3512,6 +3514,64 @@ app.post('/api/auth/offline-recovery/complete', recoveryLimiter, async (req,res)
 });
 
 app.use('/api', requireAuth);
+
+// Editable drafts have no invoice number or business posting authority.
+// Explicit shop required: never fall back to a different shop on bad input.
+const invoiceDraftAccess: express.RequestHandler = (req,res,next)=>{
+ const auth=(req as AppRequest).authUser;
+ const account=db.users.find(u=>u.email.toLowerCase()===auth?.email.toLowerCase());
+ const shop=req.headers['x-shop-id'];
+ if(!auth||!account||typeof shop!=='string'||!invoiceDraftShopAllowed(shop,auth,db.settings.shopProfiles?.map(s=>s.id)||[],getUserAllowedShops(account),getUserFixedShop(account.email))){
+  return res.status(403).json({error:'Invoice draft shop access denied.'});
+ }
+ res.setHeader('Cache-Control','no-store');
+ next();
+};
+const invoiceDraftScope=async(client:PoolClient,req:express.Request)=>{
+ const auth=(req as AppRequest).authUser!;
+ const account=db.users.find(u=>u.email.toLowerCase()===auth.email.toLowerCase());
+ const session=(req as AppRequest).authSessionId;
+ const shop=req.headers['x-shop-id'];
+ if(!account||!session||typeof shop!=='string'||!invoiceDraftShopAllowed(shop,auth,db.settings.shopProfiles?.map(s=>s.id)||[],getUserAllowedShops(account),getUserFixedShop(account.email)))return null;
+ // Recheck the persisted account and session inside the same fenced transaction.
+ // Millisecond precision matches the normalized user model used by legacy saves.
+ const q=await client.query("SELECT u.id,u.created_at FROM users u JOIN auth_sessions s ON s.user_id=u.id WHERE u.id=$1 AND lower(u.email)=$2 AND u.role=$3 AND u.password_hash=$4 AND s.id=$5 AND s.revoked_at IS NULL AND s.expires_at>NOW() FOR SHARE OF u,s",[account.id,auth.email.toLowerCase(),auth.role,account.passwordHash,session]);
+ const row=q.rows[0];
+ if(q.rows.length!==1||!(row.created_at instanceof Date)||!Number.isFinite(row.created_at.getTime()))return null;
+ return {ownerId:row.id,ownerCreatedAt:row.created_at.toISOString(),shopId:shop};
+};
+const runInvoiceDraftOperation=async(req:express.Request,res:express.Response,operation:(client:PoolClient,scope:{ownerId:string;ownerCreatedAt:string;shopId:string})=>Promise<unknown>)=>{
+ let client:PoolClient|undefined;
+ try{
+  client=await pool.connect();
+  await client.query('BEGIN');
+  const scope=await invoiceDraftScope(client,req);
+  if(!scope){await client.query('ROLLBACK');return res.status(403).json({error:'Invoice draft account or shop access changed.'});}
+  const result=await operation(client,scope);
+  await client.query('COMMIT');
+  if((result as {state?:string}|null)?.state==='conflict')return res.status(409).json({error:'Invoice draft changed. Reload the latest revision before saving or discarding.'});
+  return res.json(result);
+ }catch{
+  if(client)await client.query('ROLLBACK').catch(()=>{});
+  return res.status(503).json({error:'Invoice draft operation could not be confirmed. Retain your work and check the latest saved revision.'});
+ }finally{client?.release();}
+};
+app.get('/api/invoice-draft',requireRole(['Super Admin','Store Manager','Cashier']),invoiceDraftAccess,async(req,res)=>{
+ return runInvoiceDraftOperation(req,res,(client,scope)=>readInvoiceDraft(client,scope));
+});
+app.put('/api/invoice-draft',requireRole(['Super Admin','Store Manager','Cashier']),invoiceDraftAccess,async(req,res)=>{
+ const body=req.body;
+ if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!['draft','expectedRevision'].includes(k))||(body.expectedRevision!==null&&!validInvoiceDraftRevision(body.expectedRevision)))return res.status(400).json({error:'Expected draft revision and editable invoice required.'});
+ let draft:ReturnType<typeof parseEditableInvoiceDraft>;
+ try{draft=parseEditableInvoiceDraft(body.draft);}catch{return res.status(400).json({error:'Invalid editable invoice draft. Submitted transactions cannot be saved as drafts.'});}
+ return runInvoiceDraftOperation(req,res,(client,scope)=>saveInvoiceDraft(client,scope,draft,body.expectedRevision));
+});
+app.delete('/api/invoice-draft',requireRole(['Super Admin','Store Manager','Cashier']),invoiceDraftAccess,async(req,res)=>{
+ const body=req.body;
+ if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>k!=='expectedRevision')||!validInvoiceDraftRevision(body.expectedRevision))return res.status(400).json({error:'Exact draft revision required for discard.'});
+ return runInvoiceDraftOperation(req,res,(client,scope)=>discardInvoiceDraft(client,scope,body.expectedRevision));
+});
+
 const requireLocalRecoveryOwner: express.RequestHandler = (req,res,next) => {
   const auth=(req as AppRequest).authUser;
   if (!localRecoverySupported() || !['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '') ||

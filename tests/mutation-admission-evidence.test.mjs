@@ -83,7 +83,7 @@ test('durable request admission occurs after body parsing and the write queue ch
 
 
 test('only exact audited read routes omit HTTP response uncertainty; mutations and unknown GETs stay protected',()=>{
- for(const p of ['/auth/setup-status','/desktop-update/status','/desktop-update/details']){
+ for(const p of ['/auth/setup-status','/desktop-update/status','/desktop-update/details','/invoice-draft']){
   assert.equal(isAuditedDesktopReadRequest('GET',p),true);
   for(const method of ['POST','PUT','PATCH','DELETE','HEAD','OPTIONS'])assert.equal(isAuditedDesktopReadRequest(method,p),false);
   for(const other of [p+'/',p+'/extra',p.toUpperCase()])assert.equal(isAuditedDesktopReadRequest('GET',other),false);

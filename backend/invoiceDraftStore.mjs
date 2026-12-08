@@ -4,6 +4,15 @@
 import {randomUUID} from 'node:crypto';
 const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&Object.getPrototypeOf(v)===Object.prototype;
 const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
+export const validInvoiceDraftRevision=uuid;
+// No default shop, no inferred permission from an empty filtered role list.
+export function invoiceDraftShopAllowed(shop,auth,shops,roleShops,fixedShop){
+ if(typeof shop!=='string'||!shop||!Array.isArray(shops)||!shops.includes(shop)||!auth||!['Super Admin','Store Manager','Cashier'].includes(auth.role))return false;
+ if((auth.scopedShopId&&auth.scopedShopId!==shop)||(auth.fixedShopId&&auth.fixedShopId!==shop)||(fixedShop&&fixedShop!==shop))return false;
+ if(Array.isArray(auth.allowedShopIds)&&!auth.allowedShopIds.includes(shop))return false;
+ if(Array.isArray(roleShops)&&!roleShops.includes(shop))return false;
+ return true;
+}
 function keys(v,allowed){
  if(!object(v)||Object.keys(v).some(k=>!allowed.includes(k)))throw Error('Unsupported invoice draft fields.');
 }

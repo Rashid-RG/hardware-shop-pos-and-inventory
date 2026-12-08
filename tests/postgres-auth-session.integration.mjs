@@ -108,6 +108,37 @@ test('real login, logout and password rotation revoke previous session tokens', 
     assert.equal(adminLogin.status,200,'Administrator login failed');
     const adminSession=await adminLogin.json();assert.equal(adminSession.user.scopedShopId,'shop-main');
     const adminHeaders={...withToken(adminSession.token),'X-Shop-Id':'shop-main'};
+    // Durable editable draft API: real authenticated PostgreSQL operations,
+    // no sale, counter allocation, inventory movement or ledger posting.
+    const draftEndpoint=origin+'/api/invoice-draft';
+    const cashierHeaders={...withToken(firstJson.token),'X-Shop-Id':'shop-main'};
+    const readDraft=async(headers)=>{const r=await fetch(draftEndpoint,{headers});assert.equal(r.status,200);assert.match(r.headers.get('cache-control')||'',/no-store/);return r.json();};
+    const draftWrite=(method,headers,body)=>fetch(draftEndpoint,{method,headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const editable={schema:1,lines:[{productId:'ci-draft-item-'+suffix,quantity:2,discount:0,sellingUnitId:'box',customUnitPrice:25}],discountMode:'amount',discountInput:'0',paymentMethod:'Credit Account'};
+    const businessEvidence=async()=> (await pool.query("SELECT (SELECT count(*) FROM sales_transactions)::text AS sales,(SELECT count(*) FROM stock_logs)::text AS stock,(SELECT coalesce(sum(last_number),0) FROM ars_invoice_counter)::text AS counter")).rows[0];
+    const businessBefore=await businessEvidence();
+    assert.equal((await fetch(draftEndpoint)).status,401);
+    assert.equal((await fetch(draftEndpoint,{headers:withToken(firstJson.token)})).status,403);
+    assert.equal((await fetch(draftEndpoint,{headers:{...cashierHeaders,'X-Shop-Id':'unauthorized-'+suffix}})).status,403);
+    assert.equal(await readDraft(cashierHeaders),null);
+    assert.equal(await readDraft(adminHeaders),null);
+    assert.equal((await draftWrite('PUT',cashierHeaders,{draft:{...editable,pending:true},expectedRevision:null})).status,400);
+    assert.equal((await draftWrite('PUT',cashierHeaders,{draft:editable,expectedRevision:null,ownerId:'forged'})).status,400);
+    const saved=await draftWrite('PUT',cashierHeaders,{draft:editable,expectedRevision:null});assert.equal(saved.status,200);
+    const v1=await saved.json();assert.equal(v1.state,'saved');assert.deepEqual(v1.draft,editable);
+    assert.equal((await readDraft(cashierHeaders)).revision,v1.revision);
+    assert.equal(await readDraft(adminHeaders),null,'Other account cannot read cashier draft');
+    assert.equal((await draftWrite('DELETE',adminHeaders,{expectedRevision:v1.revision})).status,409);
+    assert.equal((await draftWrite('PUT',cashierHeaders,{draft:editable,expectedRevision:null})).status,409);
+    const revised={...editable,discountInput:'5'};
+    const update=await draftWrite('PUT',cashierHeaders,{draft:revised,expectedRevision:v1.revision});assert.equal(update.status,200);
+    const v2=await update.json();assert.notEqual(v2.revision,v1.revision);assert.deepEqual(v2.draft,revised);
+    assert.equal((await draftWrite('DELETE',cashierHeaders,{expectedRevision:v1.revision})).status,409);
+    assert.equal((await readDraft(cashierHeaders)).revision,v2.revision);
+    assert.equal((await draftWrite('DELETE',cashierHeaders,{expectedRevision:v2.revision})).status,200);
+    assert.equal(await readDraft(cashierHeaders),null);
+    assert.deepEqual(await businessEvidence(),businessBefore);
+
     for(const path of ['accounting-overview','salary-payable/reconciliation','advances/reconciliation','statutory-settlements/controls','monthly-report?period=1901-01','reconciliation?period=1901-01']){
       const response=await fetch(origin+'/api/ars/payroll/'+path,{headers:adminHeaders});
       assert.equal(response.status,200,path+' administrator read failed');
