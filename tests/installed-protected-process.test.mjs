@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {launchProtectedProcess} from '../scripts/installed-protected-process.mjs';
+import net from 'node:net';
 const expected={database:'hardware_pos_ci',databaseOid:'12345',systemIdentifier:'1234567890123456789'};
 const session={pid:4321,started:'child',database:expected.database,databaseOid:expected.databaseOid};
 const digest='a'.repeat(64),version='1.2.3';
@@ -40,4 +41,31 @@ test('wrong observed PostgreSQL cluster fails closed',async t=>{
 test('wrong executable digest or inherited Node preload rejected before child launch',async t=>{
  const options=await fixture(t);await assert.rejects(launchProtectedProcess({...options,serverDigest:'b'.repeat(64)}),/identity mismatch/);
  await assert.rejects(launchProtectedProcess({...options,environment:{...options.environment,NODE_OPTIONS:'--require something'}}),/Unsafe/);
+});
+
+test('protected process transport rejects operational or missing billing-lock indicators',async t=>{
+ const reserve=net.createServer();
+ await new Promise((resolve,reject)=>{reserve.once('error',reject);reserve.listen(0,'127.0.0.1',resolve);});
+ const port=reserve.address().port;
+ await new Promise((resolve,reject)=>reserve.close(error=>error?reject(error):resolve()));
+ const options=await fixture(t);
+ const entry=join(options.project,'dist','server.cjs');
+ const {readFile}=await import('node:fs/promises');
+ const source=await readFile(entry,'utf8');
+ // Exercise the real HTTP verifier through the authenticated process
+ // transport, with each response bound to the child PID and build version.
+ for(const flags of [{businessTrafficAllowed:true,operationalReady:true},{businessTrafficAllowed:false},{businessTrafficAllowed:false,operationalReady:false}]){
+  const script=source+";require('node:http').createServer((req,res)=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify({ok:true,status:'ready',database:'reachable',sourceOfTruth:'normalized',buildVersion:'1.2.3',processId:process.pid,..."+JSON.stringify(flags)+"}));}).listen(Number(process.env.PORT),'127.0.0.1');";
+  await writeFile(entry,script);
+  const child=await launchProtectedProcess({...options,port,serverDigest:createHash('sha256').update(script).digest('hex'),environment:{...options.environment,PORT:String(port)}});
+  try{
+   await child.authenticate(child.binding);
+   const auth={pid:session.pid,started:session.started,processPid:child.binding.pid,digest};
+   await child.accept(auth);await child.acknowledge(auth);
+   if(flags.businessTrafficAllowed===false&&flags.operationalReady===false){
+    const proof=await child.ready();
+    assert.equal(await child.verifyCommitReadiness(auth,proof),true);
+   }else await assert.rejects(child.ready(),/explicit billing lock/);
+  }finally{await child.stop(child.binding);}
+ }
 });
