@@ -28,6 +28,7 @@ import {createAccountBrokerClient} from './scripts/account-broker-client.mjs';
 import {createWindowsAccountCredentialStore,accountIdValid} from './scripts/windows-account-credentials.mjs';
 import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified,listDownloadedRecoveryCopies,describeRecoverySets,inspectEncryptedCloudRetention} from './scripts/cloud-recovery-download.mjs';
 import {testDownloadedCloudRecovery} from './scripts/cloud-recovery-isolated-test.mjs';
+import {prepareGuidedCloudRecovery} from './scripts/cloud-recovery-guided.mjs';
 import {readCloudDrillReceipt,observeLocalRecoveryTarget,describeRecoveryPreflight} from './scripts/cloud-recovery-preflight.mjs';
 import {prepareCloudRecoveryRollback} from './scripts/cloud-recovery-rollback-preparation.mjs';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
@@ -4588,6 +4589,24 @@ app.get('/api/backup/cloud-retention-review',requireRole(['Super Admin']),async(
   if(!current||current.email!==owner.email||current.revision!==owner.revision||!localCloudRecoveryAllowed(req))throw Error('Owner protection changed.');
   return res.json(result);
  }catch{return res.status(409).json({error:'Retention review unavailable. No backups were deleted.'});}
+ finally{manualBackupRunning=false;}
+});
+app.post('/api/backup/cloud-recovery-prepare',requireRole(['Super Admin']),requireBusinessEmailOwner,async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ if(!localCloudRecoveryAllowed(req)||manualBackupMode()!=='windows-installed'||!backupChangeObservationAllowed()||manualBackupRunning||recoveryColdStart)return res.status(403).json({error:'Installed owner computer required for guided recovery.'});
+ const stem=req.body?.stem;
+ if(typeof stem!=='string'||req.body?.trustedBackupConfirmed!==true||req.body?.confirmation!=='PREPARE TRUSTED RECOVERY COPY')return res.status(400).json({error:'Confirm the selected trusted business backup.'});
+ writerActivityEpoch++;manualBackupRunning=true;
+ const allowed=()=>localCloudRecoveryAllowed(req)&&backupChangeObservationAllowed();
+ try{
+  const result=await prepareGuidedCloudRecovery({stem,stillAllowed:allowed,
+   download:(selected:string)=>downloadEncryptedRecoverySet({project:process.cwd(),backupRoot,stem:selected,stillAllowed:allowed}),
+   testCopy:(copy:{stem:string;id:string})=>testDownloadedCloudRecovery({backupRoot,stem:copy.stem,id:copy.id,stillAllowed:allowed,validatePackaging:parsePackagingDraft}),
+   readReceipt:(copy:{stem:string;id:string},drillId:string)=>readCloudDrillReceipt(backupRoot,copy.stem,copy.id,drillId),
+   observeTarget:()=>observeLocalRecoveryTarget(pool,allowed),describeReview:describeRecoveryPreflight});
+  if(!allowed())return res.status(409).json({error:'Recovery protection changed. Retained copies remain available for review.'});
+  return res.json(result);
+ }catch{return res.status(409).json({error:'Guided recovery could not be prepared. Existing data and backups were retained.'});}
  finally{manualBackupRunning=false;}
 });
 app.post('/api/backup/cloud-recovery-download',requireRole(['Super Admin']),async(req,res)=>{
