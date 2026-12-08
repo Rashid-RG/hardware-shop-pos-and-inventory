@@ -13,6 +13,9 @@ import {withMaintenanceSession} from './database-maintenance-session.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
 import {prepareProtectedCloudRollback} from './cloud-recovery-protected-rollback.mjs';
 import {stageCloudRecoveryUploads} from './cloud-recovery-stage-uploads.mjs';
+import {observeWindowsCloudCutoverAdmission} from './windows-cloud-cutover-admission.mjs';
+import {readBoundFile} from './windows-final-backup-binding.mjs';
+import {validateInstalledDatabaseBinding} from './installed-database-host.mjs';
 import {reviewCurrentWindowsMaintenanceInstallation} from './windows-maintenance-current-identity.mjs';
 const same=(a,b)=>a.toLowerCase()===b.toLowerCase();
 const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
@@ -30,6 +33,8 @@ export async function runInstalledCloudRollbackPreparation({root,destination,mai
  for(const p of [root,state,control,dirname(destination),destination])await plainDirectory(p);
  if((await readdir(destination)).length)throw Error('Retained recovery evidence must not be overwritten.');
  const initial=readRegisteredFinalBackupBinding(root,loc,maintenanceDigest,configDigest);
+ if(initial.runtimeBinding.mode!=='permanent')throw Error('Registered permanent Windows runtime required.');
+ const registered=validateInstalledDatabaseBinding('win32',JSON.parse(readBoundFile(join(control,'database-binding.json'),65536).toString('utf8').replace(/^\uFEFF/,'')));
  const installation=await reviewCurrentWindowsMaintenanceInstallation(root);
  const config=resolveWindowsMaintenanceDatabase(dotenv.parse(initial.configRaw));
  if(config.database!=='hardware_pos_ars')throw Error('Installed ARS database required.');
@@ -60,7 +65,12 @@ export async function runInstalledCloudRollbackPreparation({root,destination,mai
   const evidence=await open(join(destination,'cloud-recovery-maintenance-binding.json'),'wx',0o600);
   try{await evidence.writeFile(JSON.stringify(record)+'\n');await evidence.sync();}finally{await evidence.close();}
   await scope.assertActive();
-  return Object.freeze(record);
+  const admission=await observeWindowsCloudCutoverAdmission(client,scope,{destination,backupRoot,uploadsRoot,maintenanceDigest,configDigest});
+  for(const key of ['database','databaseOid','systemIdentifier'])if(admission.database[key]!==registered[key])throw Error('Registered database identity differs from recovery target.');
+  const admitted=await open(join(destination,'cloud-recovery-cutover-admission.json'),'wx',0o600);
+  try{await admitted.writeFile(JSON.stringify(admission)+'\n');await admitted.sync();}finally{await admitted.close();}
+  await scope.assertActive();
+  return Object.freeze({...record,cutoverAdmissionObserved:true});
  }));
 }
 async function main(){
