@@ -40,7 +40,7 @@ jobs:
           cache: npm
       - name: Check JavaScript syntax before installing dependencies
         run: |
-          find scripts tests -type f -name '*.mjs' -print0 | xargs -0 -r -n 1 -P 4 node --check
+          find scripts tests cloud -type f -name '*.mjs' -print0 | xargs -0 -r -n 1 -P 4 node --check
       - run: npm ci
       - name: Verify accumulated development regressions
         run: >-
@@ -84,13 +84,14 @@ jobs:
           tests/installed-backup-storage.test.mjs
           tests/installed-cloud-backup-policy.test.mjs
           tests/cloud-retention-policy.test.mjs
+          tests/cloud-account-broker.test.mjs
           tests/installed-cloud-quota.test.mjs
           tests/installed-frequent-backup-policy.test.mjs
           tests/invoice-draft-workspace.test.mjs
           tests/windows-desktop-close-lifecycle.test.mjs
           tests/windows-maintenance-usability.test.mjs
           tests/windows-strict-offline-setup.test.mjs
-      # Verify corrected managed release fixture and read-only cloud retention policy.
+      # Verify Google account broker signature, browser flow and device pending approval.
       - name: Real disposable PostgreSQL combined cutover and rollback
         env:
           ARS_CLOUD_CUTOVER_CI: disposable-postgres
