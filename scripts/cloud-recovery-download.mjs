@@ -10,7 +10,7 @@ import {managedArchiveCaptureTime} from './installed-cloud-backup-policy.mjs';
 const exec=promisify(execFile);
 const remote='ars-encrypted:daily',backing='ars-drive:ARS-Backups';
 const uuidPattern=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
-const validStem=s=>typeof s==='string'&&s.length<=160&&/^ars-[a-z0-9_-]+-(with-uploads|database-only)$/.test(s);
+const validStem=s=>typeof s==='string'&&s.length<=160&&/^ars-[a-z0-9_-]+-(with-uploads|database-only)$/i.test(s);
 export function recoveryMembers(stem){
  if(!validStem(stem))throw Error('Invalid encrypted backup name.');
  const files=[stem+'.dump',stem+'.dump.sha256'];

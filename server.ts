@@ -26,6 +26,7 @@ import {freshDriveSetupStatus,configureFreshDrive,managedReconnectStatus,reconne
 import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified,listDownloadedRecoveryCopies,describeRecoverySets} from './scripts/cloud-recovery-download.mjs';
 import {testDownloadedCloudRecovery} from './scripts/cloud-recovery-isolated-test.mjs';
 import {readCloudDrillReceipt,observeLocalRecoveryTarget,describeRecoveryPreflight} from './scripts/cloud-recovery-preflight.mjs';
+import {prepareCloudRecoveryRollback} from './scripts/cloud-recovery-rollback-preparation.mjs';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
 import {operationalBackgroundAllowed,runOperationalStages} from './scripts/operational-background-guard.mjs';
 import {captureDesktopSessionBinding,observeProtectedDesktopSessionBinding,readDesktopEvidence,parseDesktopEvidence,checkpointName,createDesktopSessionCheckpoint,verifyDesktopSessionDatabase,hasRetainedDesktopCommitIntent} from './scripts/windows-desktop-session-checkpoint.mjs';
@@ -4569,6 +4570,21 @@ app.post('/api/backup/cloud-recovery-preflight',requireRole(['Super Admin']),asy
   if(!allowed())throw Error('Recovery context changed.');
   return res.json(describeRecoveryPreflight(receipt,currentCounts));
  }catch{return res.status(409).json({error:'Recovery review unavailable or retained evidence changed. No operational data was modified.'});}
+ finally{manualBackupRunning=false;}
+});
+app.post('/api/backup/cloud-recovery-rollback-candidate',requireRole(['Super Admin']),async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ const copy=req.body?.downloadedCopy,drillId=req.body?.drillId;
+ if(!localCloudRecoveryAllowed(req)||manualBackupMode()!=='windows-installed'||!backupChangeObservationAllowed()||manualBackupRunning||recoveryColdStart)return res.status(403).json({error:'Installed owner computer required for rollback preparation.'});
+ if(req.body?.confirmation!=='PREPARE ROLLBACK CANDIDATE'||typeof copy?.stem!=='string'||typeof copy?.id!=='string'||typeof drillId!=='string')return res.status(400).json({error:'Confirm preparation for the tested recovery copy.'});
+ writerActivityEpoch++;manualBackupRunning=true;
+ const allowed=()=>localCloudRecoveryAllowed(req)&&backupChangeObservationAllowed();
+ try{
+  const storage=await inspectInstalledBackupStorage(backupRoot);
+  if(!storage.capacity.allowed)return res.status(409).json({error:'Insufficient estimated local backup capacity.'});
+  const result=await prepareCloudRecoveryRollback({backupRoot,stem:copy.stem,id:copy.id,drillId,readIdentity:activeBackupIdentity,createLocalBackup:createVerifiedLocalBackup,stillAllowed:allowed});
+  return res.json(result);
+ }catch{return res.status(409).json({error:'Rollback candidate could not be verified. Retained backups were not removed; operational data was not replaced.'});}
  finally{manualBackupRunning=false;}
 });
 app.post('/api/backup/recovery-test', requireRole(['Super Admin']), async (req, res) => {
