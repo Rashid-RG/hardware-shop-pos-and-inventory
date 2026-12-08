@@ -16,7 +16,13 @@ const oid=x=>typeof x==='string'&&/^[1-9][0-9]{0,9}$/.test(x)&&BigInt(x)<=429496
 const members=['cloud-recovery-protected-rollback.json','cloud-recovery-maintenance-binding.json','cloud-recovery-cutover-admission.json','cloud-candidate-intent.json','cloud-candidate-created.json','cloud-candidate-verified.json','cloud-original-database-binding.json','cloud-original-runtime-registration.json','cloud-candidate-database-binding.json','cloud-candidate-runtime-registration.json'];
 export function validatePreparedCloudHandoff(record,recoveryId){
  if(record?.schema!==1||record.kind!=='windows-cloud-prepared-candidate'||record.recoveryId!==recoveryId||!isDeepStrictEqual(record.names,windowsCloudCandidateNames(recoveryId))||!oid(record.originalDatabaseOid)||!oid(record.candidateDatabaseOid)||record.originalDatabaseOid===record.candidateDatabaseOid||typeof record.systemIdentifier!=='string'||!/^[1-9][0-9]{0,19}$/.test(record.systemIdentifier)||!hex(record.installationDigest)||! /^[A-F0-9]{64}:[A-F0-9]{64}$/.test(record.maintenanceDigest||'')||! /^[A-F0-9]{64}$/.test(record.configDigest||'')||record.connectionsDisabled!==true||record.originalPreserved!==true||record.operationalRecoveryAuthorized!==false||record.startupAllowed!==false||record.continuousExclusionVerified!==false||Object.keys(record.evidenceDigests||{}).length!==members.length||!members.every(n=>hex(record.evidenceDigests[n])))throw Error('Invalid prepared cloud handoff.');
+ if((record.maintenanceRequestId!==undefined||record.maintenanceRequestDigest!==undefined)&&(!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(record.maintenanceRequestId||'')||!hex(record.maintenanceRequestDigest)))throw Error('Invalid retained maintenance request.');
  return true;
+}
+function verifyRetainedMaintenanceRequest(folder,handoff){
+ if(handoff.maintenanceRequestId===undefined)return;
+ const raw=readBoundFile(join(folder,'cloud-maintenance-request.json'),65536),record=JSON.parse(raw.toString('utf8'));
+ if(hash(raw)!==handoff.maintenanceRequestDigest||record.kind!=='windows-cloud-maintenance-request'||record.requestId!==handoff.maintenanceRequestId||record.stem!==handoff.stem||record.copyId!==handoff.copyId||record.drillId!==handoff.drillId||record.database?.database!=='hardware_pos_ars'||record.database?.databaseOid!==handoff.originalDatabaseOid||record.database?.systemIdentifier!==handoff.systemIdentifier||record.shutdownAuthorized!==false||record.startupAllowed!==false||record.operationalRecoveryAuthorized!==false)throw Error('Retained maintenance request differs.');
 }
 // Bind the stopped application release to the original installation without
 // allowing a mutable selected pointer to change a prepared recovery target.
@@ -56,6 +62,7 @@ export async function prepareWindowsCloudRecoveryHold({state,recoveryId,signal,a
  }
  const path=join(folder,'cloud-candidate-handoff.json'),raw=readBoundFile(path,65536),record=JSON.parse(raw.toString('utf8'));
  validatePreparedCloudHandoff(record,recoveryId);
+ verifyRetainedMaintenanceRequest(folder,record);
  for(const name of members)if(hash(readBoundFile(join(folder,name),65536))!==record.evidenceDigests[name])throw Error('Prepared recovery evidence changed.');
  const originalBinding=readBoundFile(join(control,'database-binding.json'),65536),originalRegistration=readBoundFile(join(state,'runtime-registration.json'),65536);
  if(hash(originalBinding)!==record.evidenceDigests['cloud-original-database-binding.json']||hash(originalRegistration)!==record.evidenceDigests['cloud-original-runtime-registration.json']||hash(readBoundFile(join(state,'installation-identity.json'),65536))!==record.installationDigest)throw Error('Original registration changed.');
@@ -109,6 +116,7 @@ function readRecoveryEvidence(state,recoveryId,archived){
  const parse=b=>JSON.parse(b.toString('utf8').replace(/^\uFEFF/,''));
  const hold=parse(holdRaw),handoff=parse(handoffRaw);
  validatePreparedCloudHandoff(handoff,recoveryId);
+ verifyRetainedMaintenanceRequest(folder,handoff);
  const expected={schema:1,kind:'windows-cloud-recovery-pending',phase:'prepared',recoveryId,handoffDigest:hash(handoffRaw),maintenanceDigest:handoff.maintenanceDigest,configDigest:handoff.configDigest,originalDatabaseOid:handoff.originalDatabaseOid,candidateDatabaseOid:handoff.candidateDatabaseOid,systemIdentifier:handoff.systemIdentifier,operationalRecoveryAuthorized:false,startupAllowed:false};
  if(!isDeepStrictEqual(hold,expected))throw Error('Durable cloud recovery hold differs from prepared handoff.');
  const retained=Object.fromEntries(members.map(n=>[n,readBoundFile(join(folder,n),65536)]));
