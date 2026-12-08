@@ -10,7 +10,8 @@ import {installedDatabaseConnection} from './installed-database-host.mjs';
 import {inspectDesktopRestartCheckpoint,observeDesktopRestartEvidence,readDesktopEvidence} from './windows-desktop-session-checkpoint.mjs';
 import {reviewDesktopRestartUnderProtection,observeBlockedDesktopUnderProtection} from './windows-desktop-restart-protection.mjs';
 async function main(){
- if(process.platform!=='win32'||process.argv.length!==3)throw Error('Windows desktop restart review required.');
+ const businessReview=process.argv.length===4&&process.argv[3]==='--business-review';
+ if(process.platform!=='win32'||(process.argv.length!==3&&!businessReview))throw Error('Windows desktop restart review required.');
  const loc=installedStartupLocations(),project=fs.realpathSync(process.cwd()),version=process.argv[2];
  let first;
  try{first=inspectDesktopRestartCheckpoint(loc,project,version);}
@@ -21,13 +22,14 @@ async function main(){
   if(config.digest!==blocked.binding.configurationDigest)throw Error('Desktop configuration changed.');
   const client=new Client(installedDatabaseConnection('win32',dotenv.parse(config.raw)));
   let observation;
-  try{observation=await observeBlockedDesktopUnderProtection(client,loc,project,version,blocked);}
+  try{observation=await observeBlockedDesktopUnderProtection(client,loc,project,version,blocked,{businessReview});}
   catch{throw error;}
   console.log(JSON.stringify({schema:1,kind:'windows-desktop-restart-blocked',code:error.code,startupAllowed:false,observation}));
   // Let redirected JSON output drain; observation cannot authorize startup.
   process.exitCode=1;
   return;
  }
+ if(businessReview)throw Error('No blocked desktop session to review.');
  const config=readDesktopEvidence(path.join(loc.runtime,'.env.local'));
  if(config.digest!==first.binding.configurationDigest)throw Error('Desktop configuration changed.');
  const c=new Client(installedDatabaseConnection('win32',dotenv.parse(config.raw)));
