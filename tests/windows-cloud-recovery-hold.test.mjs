@@ -132,3 +132,34 @@ test('native selection is internal, explicit, and retains the launch hold',async
  assert.match(source,/result.operationalReady!==false/);
  assert.doesNotMatch(source,/process\.argv|unlink\(|restartAndVerify\(|ALLOW_CONNECTIONS true/);
 });
+
+test('cloud protected process recovery rejects missing spawn, live PID and changed completion',async()=>{
+ const {assertPriorCloudProcessesExited,validateCloudSpawn,createWindowsCloudProcessLifecycle}=await import('../scripts/windows-cloud-process-lifecycle.mjs');
+ assert.throws(()=>createWindowsCloudProcessLifecycle(),/Bound Windows cloud process lifecycle required/);
+ const folder=await mkdtemp(join(tmpdir(),'ars-cloud-process-'));
+ const check={folder,recoveryId,assertProtected:async()=>true,observeAbsent:async()=>true};
+ const raw=x=>Buffer.from(JSON.stringify(x)+'\n'),digest=x=>createHash('sha256').update(x).digest('hex');
+ const revision='a'.repeat(64),attempt={schema:1,kind:'windows-cloud-protected-startup',recoveryId,revision,terminalDigest:'b'.repeat(64),releaseDigest:'c'.repeat(64),activationAllowed:false,businessTrafficAllowed:false};
+ const attemptRaw=raw(attempt),attemptDigest=digest(attemptRaw);
+ const spawn={schema:1,kind:'windows-cloud-protected-spawn',recoveryId,revision,terminalDigest:attempt.terminalDigest,attemptDigest,releaseDigest:attempt.releaseDigest,pid:34567,activationAllowed:false,businessTrafficAllowed:false};
+ const spawnRaw=raw(spawn),spawnDigest=digest(spawnRaw);
+ const a=join(folder,'cloud-startup-attempt-'+revision+'.json'),s=join(folder,'cloud-startup-spawn-'+revision+'.json'),c=join(folder,'cloud-startup-stopped-'+revision+'.json');
+ try{
+  assert.equal(await assertPriorCloudProcessesExited(check),true);
+  await writeFile(a,attemptRaw);
+  await assert.rejects(assertPriorCloudProcessesExited(check),/Incomplete prior/);
+  assert.equal(validateCloudSpawn(attempt,spawn,attemptDigest),true);
+  assert.throws(()=>validateCloudSpawn(attempt,{...spawn,businessTrafficAllowed:true},attemptDigest),/evidence differs/);
+  await writeFile(s,spawnRaw);
+  await assert.rejects(assertPriorCloudProcessesExited({...check,observeAbsent:async()=>false}),/exit unconfirmed/);
+  assert.equal(await assertPriorCloudProcessesExited(check),true);
+  const completed={schema:1,kind:'windows-cloud-protected-stopped',recoveryId,revision,attemptDigest,spawnDigest,pid:spawn.pid,processExited:true,writerReclaimed:true,protectedReadinessVerified:true,businessTrafficAllowed:false,operationalReady:false,startupAllowed:false};
+  await writeFile(c,raw(completed));
+  assert.equal(await assertPriorCloudProcessesExited(check),true);
+  await writeFile(c,raw({...completed,writerReclaimed:false}));
+  await assert.rejects(assertPriorCloudProcessesExited(check),/completion differs/);
+  await writeFile(c,raw(completed));
+  await writeFile(s,raw({...spawn,attemptDigest:'d'.repeat(64)}));
+  await assert.rejects(assertPriorCloudProcessesExited(check),/spawn evidence differs/);
+ }finally{await rm(folder,{recursive:true,force:true});}
+});
