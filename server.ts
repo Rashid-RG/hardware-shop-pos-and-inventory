@@ -29,7 +29,7 @@ import {observeIdlePublicationProtection,prepareLiveIdleOperationalPublication,f
 import {allowLiveIdleOperationalPublication} from './scripts/writer-loss-closure-policy.mjs';
 import {validateLiveIdleIncident,assertLiveIdleIncidentUnchanged} from './scripts/live-idle-incident-evidence.mjs';
 import {observeFullOutageIdleDatabase,retryIdleOutageObservationWhileEligible} from './scripts/full-outage-idle-review.mjs';
-import {captureIdleTableEvidence} from './scripts/idle-table-content-evidence.mjs';
+import {captureIdleTableEvidence,captureIdleCatalogEvidence} from './scripts/idle-table-content-evidence.mjs';
 import {captureIdleProjection,readIdleProjectionBaseline} from './scripts/desktop-idle-projection-baseline.mjs';
 import {idleWriterLossOrigin,isDuplicateIdleWriterLoss} from './scripts/writer-loss-notification.mjs';
 import {createMutationAdmissionTracker, bindAdmittedDesktopResponse} from './scripts/mutation-admission-evidence.mjs';
@@ -454,7 +454,7 @@ async function captureCurrentIdleProjection(primary:Client){
     const binding=captureDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
     const owner=await primary.query<{pid:number;started:string}>('SELECT pg_backend_pid() AS pid,backend_start::text AS started FROM pg_stat_activity WHERE pid=pg_backend_pid()');
     if(owner.rows.length!==1||!assertLocal())return;
-    const receipt=await captureIdleProjection({control:loc.control,checkpoint,binding,client:new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true}),writerOwner:owner.rows[0],assertLocal,reconstruct:reconstructProtectedState,captureTables:captureIdleTableEvidence});
+    const receipt=await captureIdleProjection({control:loc.control,checkpoint,binding,client:new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true}),writerOwner:owner.rows[0],assertLocal,reconstruct:reconstructProtectedState,captureTables:captureIdleTableEvidence,captureCatalog:captureIdleCatalogEvidence});
     if(receipt&&assertLocal())lastIdleProjectionDigest=checkpoint.checkpointDigest;
   }catch{/* Optional diagnostic never changes operational readiness. */}
   finally{idleProjectionRunning=false;}

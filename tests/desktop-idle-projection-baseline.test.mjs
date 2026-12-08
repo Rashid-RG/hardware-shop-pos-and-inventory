@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {EventEmitter} from 'node:events';
-import {summarizeIdleTableFingerprints,compareIdleTableEvidence,captureIdleTableEvidence} from '../scripts/idle-table-content-evidence.mjs';
+import {summarizeIdleTableFingerprints,compareIdleTableEvidence,captureIdleTableEvidence,compareIdleCatalogEvidence} from '../scripts/idle-table-content-evidence.mjs';
 import {captureIdleProjection,readIdleProjectionBaseline,compareIdleProjection} from '../scripts/desktop-idle-projection-baseline.mjs';
 function fixture(t){
  const control=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ars-idle-projection-')));
@@ -62,4 +62,20 @@ test('expired evidence budget aborts before further database queries',async()=>{
  let now=0,calls=0;
  await assert.rejects(captureIdleTableEvidence({query:async()=>{calls++;now=10;return {rows:[]};}},async()=>{},{budgetMs:10,now:()=>now}),/budget exhausted/);
  assert.equal(calls,1);
+});
+
+test('catalog and sequence evidence must both match the current registered baseline',()=>{
+ const a={schema:2,catalogDigest:'a'.repeat(64),sequenceDigest:'b'.repeat(64),catalogCount:10,sequenceCount:1};
+ assert.equal(compareIdleCatalogEvidence(a,{...a}),'matched');
+ assert.equal(compareIdleCatalogEvidence(a,{...a,sequenceDigest:'c'.repeat(64)}),'different');
+ assert.equal(compareIdleCatalogEvidence(a,{...a,catalogDigest:'c'.repeat(64)}),'different');
+ assert.equal(compareIdleCatalogEvidence(undefined,a),'unavailable');
+ assert.equal(compareIdleCatalogEvidence({...a,profile:'restore-portable-v1'},a),'unavailable');
+});
+test('catalog evidence is retained only against the exact settled checkpoint',async t=>{
+ const f=fixture(t),catalogEvidence={schema:2,catalogDigest:'a'.repeat(64),sequenceDigest:'b'.repeat(64),catalogCount:10,sequenceCount:1};
+ const r=await captureIdleProjection({...f.options,captureCatalog:async(_c,verify)=>{await verify();return catalogEvidence;}});
+ assert.deepEqual(r.catalogEvidence,catalogEvidence);
+ assert.deepEqual(readIdleProjectionBaseline(f.options),r);
+ assert.equal(readIdleProjectionBaseline({...f.options,checkpoint:{...f.checkpoint,sequence:3}}),undefined);
 });

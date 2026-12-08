@@ -17,7 +17,7 @@ import {establishWriterContinuity} from '../scripts/writer-continuity-guard.mjs'
 import {observeContinuityProtectedCandidate,rehearseContinuityWriterTransfer,transferLiveContinuityWriter} from '../scripts/continuity-protected-candidate.mjs';
 import {HANDOFF_CLASS,HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID} from '../scripts/database-handoff-gate.mjs';
 import {observeFullOutageIdleDatabase,retryIdleOutageObservation,rehearseFullOutageWriterHandover} from '../scripts/full-outage-idle-review.mjs';
-import {captureIdleTableEvidence,compareIdleTableEvidence} from '../scripts/idle-table-content-evidence.mjs';
+import {captureIdleTableEvidence,compareIdleTableEvidence,captureIdleCatalogEvidence,compareIdleCatalogEvidence} from '../scripts/idle-table-content-evidence.mjs';
 import {reconstructProtectedState} from '../backend/normalizedState.ts';
 const url='postgresql://postgres:ci-continuity-only@127.0.0.1:55433/hardware_pos_ars';
 if(process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||process.env.DATABASE_URL!==url||process.platform!=='linux')throw Error('Disposable hosted continuity CI required.');
@@ -79,6 +79,17 @@ test('real writer termination, surviving guardian and production state reconstru
   await seed.query("UPDATE ci_outage_evidence_fixture SET value='after' WHERE id=1");
   assert.equal(compareIdleTableEvidence(before,await scan()),'different');
   await seed.query('DROP TABLE ci_outage_evidence_fixture');
+  await seed.query('CREATE SEQUENCE ci_outage_sequence_fixture');
+  const scanCatalog=async()=>{
+   await seed.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+   try{return await captureIdleCatalogEvidence(seed,async()=>{});}
+   finally{await seed.query('ROLLBACK');}
+  };
+  const beforeSequence=await scanCatalog();
+  assert.equal(compareIdleCatalogEvidence(beforeSequence,await scanCatalog()),'matched');
+  await seed.query("SELECT nextval('ci_outage_sequence_fixture')");
+  assert.equal(compareIdleCatalogEvidence(beforeSequence,await scanCatalog()),'different');
+  await seed.query('DROP SEQUENCE ci_outage_sequence_fixture');
   await close(seed);
   const writer=await open(),guardian=fresh();
   // The continuity guard owns guardian cleanup, including establishment failures.
@@ -266,13 +277,14 @@ test('real writer termination, surviving guardian and production state reconstru
   await beforeReview.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
   try{
    const projection=(await reconstructProtectedState(beforeReview,async()=>{})).observation;
-   outageBaseline={digest:'f'.repeat(64),observationDigest:projection.observationDigest,tableEvidence:await captureIdleTableEvidence(beforeReview,async()=>{})};
+   outageBaseline={digest:'f'.repeat(64),observationDigest:projection.observationDigest,tableEvidence:await captureIdleTableEvidence(beforeReview,async()=>{}),catalogEvidence:await captureIdleCatalogEvidence(beforeReview,async()=>{})};
   }finally{await beforeReview.query('ROLLBACK');await close(beforeReview);}
   const outage=await observeFullOutageIdleDatabase({...outageOptions,client:fresh(),baseline:outageBaseline});
   assert.equal(outage.databaseIdentityMatched,true);
   assert.equal(outage.exclusiveReviewCompleted,true);
   assert.equal(outage.preOutageProjectionMatched,true);
   assert.equal(outage.publicTableBaselineStatus,'matched');
+  assert.equal(outage.catalogBaselineStatus,'matched');
   assert.equal(outage.continuousWitnessVerified,false);
   for(const k of ['startupAllowed','recoveryAllowed','operationalReady','businessTrafficAllowed','automaticReplayAllowed','accountingVerified'])assert.equal(outage[k],false);
   // Focused recovery CI supplies its exact service ID; ordinary full CI
@@ -310,13 +322,14 @@ test('real writer termination, surviving guardian and production state reconstru
    },intervalMs:1000,windowMs:60000});
    assert.ok(recovered,'Protected observation must complete after actual restart');
    assert.equal(recovered.publicTableBaselineStatus,'matched');
+   assert.equal(recovered.catalogBaselineStatus,'matched');
    assert.equal(recovered.preOutageProjectionMatched,true);
    assert.equal(recovered.continuousWitnessVerified,false);
    assert.equal(recovered.businessTrafficAllowed,false);
   }
   // Rehearse a fresh writer and guardian under the same exclusive review.
   // Baseline comes from the disposable fixture, not real production evidence.
-  for(const baseline of [undefined,{...outageBaseline,observationDigest:'0'.repeat(64)},{...outageBaseline,tableEvidence:{...outageBaseline.tableEvidence,digest:'0'.repeat(64)}}]){
+  for(const baseline of [undefined,{...outageBaseline,catalogEvidence:undefined},{...outageBaseline,catalogEvidence:{...outageBaseline.catalogEvidence,sequenceDigest:'0'.repeat(64)}},{...outageBaseline,observationDigest:'0'.repeat(64)},{...outageBaseline,tableEvidence:{...outageBaseline.tableEvidence,digest:'0'.repeat(64)}}]){
    await assert.rejects(rehearseFullOutageWriterHandover({...outageOptions,client:fresh(),guardian:fresh(),baseline}),/Matching baseline and structural evidence required/);
    const released=await open();
    try{for(const id of [HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID])assert.equal(await lock(released,id),true,'Rejected handover must release every lock');}

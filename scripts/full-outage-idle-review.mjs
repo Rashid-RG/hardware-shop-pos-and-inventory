@@ -13,7 +13,7 @@ import {stockPayablesSql,summarizeStockPayables} from './writer-loss-stock-payab
 import {partnerPayrollSql,summarizePartnerPayroll} from './writer-loss-partner-payroll.mjs';
 import {partnerControlSql,summarizePartnerControls} from './writer-loss-partner-controls.mjs';
 import {importControlSql,summarizeImportControls} from './writer-loss-import-controls.mjs';
-import {captureIdleTableEvidence,compareIdleTableEvidence} from './idle-table-content-evidence.mjs';
+import {captureIdleTableEvidence,compareIdleTableEvidence,captureIdleCatalogEvidence,compareIdleCatalogEvidence} from './idle-table-content-evidence.mjs';
 import {compareIdleProjection} from './desktop-idle-projection-baseline.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {performance} from 'node:perf_hooks';
@@ -60,8 +60,10 @@ async function inspectOutageUnderFence({client,binding,evidence,local,reconstruc
  const projection=compareIdleProjection(baseline,a.observationDigest);
  const returnedTables=baseline?.tableEvidence?await captureIdleTableEvidence(client,verify):undefined;
  const publicTableBaselineStatus=compareIdleTableEvidence(baseline?.tableEvidence,returnedTables);
+ const returnedCatalog=baseline?.catalogEvidence?await captureIdleCatalogEvidence(client,verify):undefined;
+ const catalogBaselineStatus=compareIdleCatalogEvidence(baseline?.catalogEvidence,returnedCatalog);
  await verify();
- return Object.freeze({schema:1,kind:'full-outage-idle-observation',incidentDigest:evidence.incidentDigest,checkpointDigest:evidence.checkpointDigest,observationDigest:a.observationDigest,queryCount:18,databaseIdentityMatched:true,exclusiveReviewCompleted:true,reconstructionMatched:true,continuousWitnessVerified:false,preOutageBaselineMatched:false,preOutageProjectionMatched:projection.matched,projectionBaselineStatus:projection.status,projectionBaselineDigest:projection.baselineDigest,structuralReview:structural,financialReview:financial,publicTableBaselineStatus,publicTableBaselineDigest:baseline?.tableEvidence?.digest??null,returnedTableDigest:returnedTables?.digest??null,accountingVerified:false,...blocked});
+ return Object.freeze({schema:1,kind:'full-outage-idle-observation',incidentDigest:evidence.incidentDigest,checkpointDigest:evidence.checkpointDigest,observationDigest:a.observationDigest,queryCount:18,databaseIdentityMatched:true,exclusiveReviewCompleted:true,reconstructionMatched:true,continuousWitnessVerified:false,preOutageBaselineMatched:false,preOutageProjectionMatched:projection.matched,projectionBaselineStatus:projection.status,projectionBaselineDigest:projection.baselineDigest,structuralReview:structural,financialReview:financial,publicTableBaselineStatus,publicTableBaselineDigest:baseline?.tableEvidence?.digest??null,returnedTableDigest:returnedTables?.digest??null,catalogBaselineStatus,preOutageCatalog:baseline?.catalogEvidence??null,returnedCatalog:returnedCatalog??null,accountingVerified:false,...blocked});
 }
 export async function observeFullOutageIdleDatabase({client,binding,evidence,assertLocal,reconstruct,baseline=undefined}){
  if(evidence?.state!=='live-idle-evidence-matched'||!hex(evidence.incidentDigest)||Object.entries(blocked).some(([k,v])=>k!=='automaticReplayAllowed'&&evidence[k]!==v)||binding?.database?.database!=='hardware_pos_ars'||typeof assertLocal!=='function'||typeof reconstruct!=='function')throw Error('Bound idle outage evidence required.');
@@ -141,7 +143,7 @@ export async function rehearseFullOutageWriterHandover({client,guardian,binding,
   owner=await assertMaintenanceOwner(client);await assertActive();
   const receipt=await withMaintenanceTableFence(client,{owner,signal:controller.signal,assertActive},fence=>withExclusiveDesktopReview(client,fence,strict=>inspectOutageUnderFence({client,binding,evidence,local,reconstruct,baseline,strict})));
   await assertActive();await assertDesktopReviewQuiet(client);
-  if(receipt.preOutageProjectionMatched!==true||receipt.publicTableBaselineStatus!=='matched'||receipt.structuralReview?.state!=='structural-checks-matched')throw Error('Matching baseline and structural evidence required for rehearsal.');
+  if(receipt.preOutageProjectionMatched!==true||receipt.publicTableBaselineStatus!=='matched'||receipt.catalogBaselineStatus!=='matched'||receipt.structuralReview?.state!=='structural-checks-matched')throw Error('Matching baseline and structural evidence required for rehearsal.');
   // Downgrade only this session's gate while retaining writer and fence.
   // A shared lock is acquired BEFORE releasing its exclusive counterpart.
   await lock(HANDOFF_ID,true);
