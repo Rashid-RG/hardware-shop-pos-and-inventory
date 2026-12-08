@@ -12,7 +12,7 @@ export function createWriterContinuityLifecycle(){
   if(current&&current.isLost?.()!==true)return true;
   if(observing)return false;
   starting=(async()=>{
-   if(!eligible()||stopped)return false;
+   if(stopped)return false;
    if(current){
     const previous=current;
     if(previous.isLost?.()!==true||observing)return false;
