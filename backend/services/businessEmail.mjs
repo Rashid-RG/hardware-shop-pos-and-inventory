@@ -32,3 +32,13 @@ export function ownerVerificationEmail(code){
 export function registrationEmail({name,verified=false}){
  return compose({title:verified?'Welcome to ARS Distributors':'Your administrator account was created',subject:verified?'Welcome to ARS Distributors':'ARS Distributors | Account registration',intro:'Hello '+String(name||'Business Owner')+',',message:verified?'Your email address has been verified. Your business workspace is ready.':'Your local administrator account has been created. Email ownership has not yet been verified.',footer:'If you did not register this account, contact RS Nextward support.'});
 }
+
+export function businessEventEmail(event,shopName='ARS Distributors'){
+ if(!event||!['customer-payment','invoice-refund'].includes(event.kind)||typeof event.reference!=='string'||!event.reference||!Number.isFinite(event.amount)||event.amount<0)throw Error('Invalid business notification.');
+ const amount='LKR '+event.amount.toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2});
+ const common=[['Reference',event.reference],['Customer',event.customerName||'Customer'],['Date',event.date]];
+ if(event.kind==='customer-payment'){
+  return compose({brand:shopName,title:'Customer payment recorded',subject:'ARS Distributors | Payment '+event.reference,intro:'A customer payment has been recorded successfully.',rows:[...common,...(event.invoiceNumber?[['Invoice',event.invoiceNumber]]:[]),['Payment method',event.method],['Amount received',amount],...(Number.isFinite(event.balanceAfter)?[['Remaining balance','LKR '+event.balanceAfter.toFixed(2)]]:[])]});
+ }
+ return compose({brand:shopName,title:'Invoice cancelled / refunded',subject:'ARS Distributors | Invoice cancellation '+event.reference,intro:'The full invoice cancellation has been recorded. The original invoice value below is not necessarily the amount of cash returned.',rows:[...common,['Original invoice value',amount],['Status','Refunded']],message:'Review the payment and accounting history for actual fund movements.'});
+}

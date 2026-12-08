@@ -1356,7 +1356,7 @@ export const updateCustomerCreditLimit = async (customerId: string, shopId: stri
   if (!result.rowCount) throw new Error('Customer not found in this shop.');
 };
 
-export const addCustomerCreditPayment = async (p: CustomerCreditPayment, replaySafe = false, destinationAccountId?: string, chequeClearance?: {chequeId:string;eventId:string;recordedBy:string}, representative?:{userId:string}) => {
+export const addCustomerCreditPayment = async (p: CustomerCreditPayment, replaySafe = false, destinationAccountId?: string, chequeClearance?: {chequeId:string;eventId:string;recordedBy:string}, representative?:{userId:string},queuePaymentEmail?:(client:PoolClient,event:{kind:string;id:string;shopId:string;reference:string;customerName:string;date:string;amount:number;method:string;invoiceNumber?:string;balanceAfter:number})=>Promise<unknown>) => {
   if (!p.shopId || !Number.isFinite(p.amount) || p.amount <= 0 ||
       !Number.isSafeInteger(Math.round(p.amount * 100)) ||
       Math.abs(p.amount * 100 - Math.round(p.amount * 100)) > 0.00001) {
@@ -1497,6 +1497,7 @@ export const addCustomerCreditPayment = async (p: CustomerCreditPayment, replayS
       await client.query("INSERT INTO ars_customer_cheque_events(id,shop_id,cheque_id,previous_status,next_status,effective_date,recorded_by,note) VALUES($1,$2,$3,'Deposited','Cleared',$4,$5,$6)",[chequeClearance.eventId,p.shopId,chequeClearance.chequeId,p.date,chequeClearance.recordedBy,p.note||null]);
     }
     await postFinancialJournal(client,p.shopId,p.id,'CustomerCollection');
+    if(queuePaymentEmail)await queuePaymentEmail(client,{kind:'customer-payment',id:p.id,shopId:p.shopId,reference:p.id,customerName:result.rows[0].name,date:p.date,amount:p.amount,method:p.paymentMethod,invoiceNumber,balanceAfter:receiptSnapshot.balanceAfter});
     await client.query('COMMIT');
     return receiptSnapshot;
   } catch (error) {
@@ -2097,7 +2098,7 @@ export async function previewMixedInvoiceRefund(txId:string,shopId:string,actor:
  }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }
 
-export const refundTransaction = async (txId: string, shopId: string, reason: string, cashierName: string, cashierRole: string, refundFundsConfirmed = false, refundReviewFingerprint?:unknown) => {
+export const refundTransaction = async (txId: string, shopId: string, reason: string, cashierName: string, cashierRole: string, refundFundsConfirmed = false, refundReviewFingerprint?:unknown,queueRefundEmail?:(client:PoolClient,event:{kind:string;id:string;shopId:string;reference:string;customerName:string;date:string;amount:number})=>Promise<unknown>) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -2240,6 +2241,7 @@ export const refundTransaction = async (txId: string, shopId: string, reason: st
       }
     }
     await postSaleRefund(client,shopId,txId,cashierName,reason);
+    if(queueRefundEmail)await queueRefundEmail(client,{kind:'invoice-refund',id:txId,shopId,reference:tx.invoice_number,customerName:tx.customer_name,date:new Date().toISOString(),amount:Number(tx.total)});
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');

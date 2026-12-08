@@ -1,0 +1,35 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {businessEventEmail} from '../backend/services/businessEmail.mjs';
+import {enqueueBusinessOwnerEvent} from '../backend/services/businessEmailOutbox.mjs';
+import {runInvoiceEmailWorker} from '../backend/services/businessEmailWorker.mjs';
+const payment={kind:'customer-payment',id:'cpay-1',shopId:'shop-1',reference:'cpay-1',customerName:'A & B',date:'2026-12-08',amount:500,method:'Cheque',invoiceNumber:'10010',balanceAfter:100,chequeNumber:'secret'};
+test('payment and cancellation emails describe only committed event facts',()=>{
+ const mail=businessEventEmail(payment);
+ assert.match(mail.html,/A &amp; B/);assert.match(mail.text,/Amount received: LKR 500\.00/);
+ assert.doesNotMatch(mail.text,/secret/);
+ const refund=businessEventEmail({...payment,kind:'invoice-refund',reference:'10010'});
+ assert.match(refund.text,/Original invoice value/);assert.match(refund.text,/not necessarily the amount of cash returned/);
+ assert.doesNotMatch(refund.text,/Amount received/);
+});
+test('event source is namespaced, deduplicated and snapshots only allowed fields',async()=>{
+ const calls=[];const client={async query(sql,args){calls.push({sql,args});return calls.length===1?{rows:[{email:'owner@example.com',revision:'r'}]}:{rowCount:1};}};
+ assert.equal(await enqueueBusinessOwnerEvent(client,payment,'ARS'),true);
+ assert.equal(calls[1].args[1],'customer-payment:cpay-1');
+ assert.match(calls[1].sql,/ON CONFLICT\(invoice_id,owner_revision\) DO NOTHING/);
+ assert.equal(JSON.parse(calls[1].args[5]).event.chequeNumber,undefined);
+});
+test('event worker sends a summary without rendering a PDF',async()=>{
+ const calls=[];
+ const job={id:'j',attempt_id:'a',invoice_id:'customer-payment:cpay-1',shop_id:'shop-1',recipient:'owner@example.com',snapshot:{schema:2,shopName:'ARS',event:payment}};
+ const db={async query(sql,args){if(sql.startsWith('WITH candidate'))return {rows:[job]};if(args?.length===4)calls.push(args[2]);return {rowCount:1};}};
+ const transport={async verify(){},async sendMail(mail){assert.equal(mail.attachments,undefined);assert.match(mail.text,/Customer payment recorded/);return {accepted:['owner@example.com']};},close(){}};
+ assert.equal(await runInvoiceEmailWorker({db,allowed:()=>true,transport,from:'sender@example.com',render:()=>{throw Error('Unexpected PDF');}}),'accepted');
+ assert.deepEqual(calls,['accepted']);
+});
+test('payment and full refund notifications queue before the financial commit',()=>{
+ const src=readFileSync(new URL('../backend/db.ts',import.meta.url),'utf8');
+ assert.match(src,/await postFinancialJournal\(client,p.shopId,p.id,'CustomerCollection'\);\s+if\(queuePaymentEmail\)[^\n]+\s+await client.query\('COMMIT'\)/);
+ assert.match(src,/await postSaleRefund\(client,shopId,txId,cashierName,reason\);\s+if\(queueRefundEmail\)[^\n]+\s+await client.query\('COMMIT'\)/);
+});

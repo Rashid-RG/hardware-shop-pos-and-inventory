@@ -1,6 +1,6 @@
 import {initWhatsAppReminders,listReminderQueue,saveReminderConsent,runWhatsAppReminders} from './backend/whatsappReminders';
 import {invoiceEmail,passwordRecoveryEmail,validNotificationEmail,ownerVerificationEmail,registrationEmail} from './backend/services/businessEmail.mjs';
-import {initBusinessEmailOutbox,enqueueInvoiceOwnerEmail} from './backend/services/businessEmailOutbox.mjs';
+import {initBusinessEmailOutbox,enqueueInvoiceOwnerEmail,enqueueBusinessOwnerEvent} from './backend/services/businessEmailOutbox.mjs';
 import {runInvoiceEmailWorker} from './backend/services/businessEmailWorker.mjs';
 import {initOutstandingReports,outstandingSchedule,setOutstandingSchedule,readOutstandingSnapshot,runOutstandingSchedules} from './backend/outstandingReports';
 import {initCollectionAssignments} from './backend/collectionAssignments';
@@ -6286,7 +6286,7 @@ app.post('/api/transactions/:id/refund', requireRole(['Super Admin', 'Store Mana
   // full-state save here; it would truncate invoice and stock history.
   try {
     await refundTransaction(tx.id, activeShopId, String(reason || 'Not provided'),
-      authUser?.name || 'Manager', authUser?.role || 'Store Manager', req.body?.refundFundsConfirmed === true, req.body?.refundReviewFingerprint);
+      authUser?.name || 'Manager', authUser?.role || 'Store Manager', req.body?.refundFundsConfirmed === true, req.body?.refundReviewFingerprint,(client,event)=>enqueueBusinessOwnerEvent(client,event,getActiveShopContext(db,req).activeShopName));
   } catch (error) {
     return res.status(409).json({ error: (error as Error).message || 'Refund could not be completed' });
   }
@@ -7004,7 +7004,7 @@ app.post('/api/customers/:id/credit-payment', requireRole(['Super Admin', 'Store
     createdBy: authUser?.name,
   };
   try {
-    payment.receiptSnapshot = await addCustomerCreditPayment(payment,Boolean(requestId),destinationAccountId,undefined,representative);
+    payment.receiptSnapshot = await addCustomerCreditPayment(payment,Boolean(requestId),destinationAccountId,undefined,representative,(client,event)=>enqueueBusinessOwnerEvent(client,event,getActiveShopContext(db,req).activeShopName));
   } catch (error) {
     return res.status(409).json({ error: (error as Error).message });
   }
@@ -8152,7 +8152,7 @@ app.post('/api/customer-cheques/:id/clear',requireRole(['Super Admin','Store Man
       invoiceId:cheque.invoice_id||undefined,amount:Number(cheque.amount),date:effectiveDate,paymentMethod:'Cheque',
       note:'Cheque '+cheque.cheque_number+' / '+cheque.issuing_bank,createdBy:scope.recordedBy
     };
-    payment.receiptSnapshot=await addCustomerCreditPayment(payment,true,cheque.deposit_account_id,{chequeId:cheque.id,eventId:'cheque-event-'+requestId,recordedBy:scope.recordedBy});
+    payment.receiptSnapshot=await addCustomerCreditPayment(payment,true,cheque.deposit_account_id,{chequeId:cheque.id,eventId:'cheque-event-'+requestId,recordedBy:scope.recordedBy},undefined,(client,event)=>enqueueBusinessOwnerEvent(client,event,(db.settings.shopProfiles||[]).find(shop=>shop.id===scope.shopId)?.name||'ARS Distributors'));
     try{
       const fresh=await loadStateFromNormalized();
       if(!fresh)throw Error('Unable to reload cleared cheque payment.');
