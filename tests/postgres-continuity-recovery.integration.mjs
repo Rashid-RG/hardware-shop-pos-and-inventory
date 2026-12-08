@@ -10,7 +10,7 @@ import {randomUUID} from 'node:crypto';
 import {checkpointName,createDisposableIdlePublicationCheckpoint,readDesktopEvidence,parseDesktopEvidence} from '../scripts/windows-desktop-session-checkpoint.mjs';
 import {retainWriterLossObservation} from '../scripts/writer-loss-activity-observation.mjs';
 import {validateLiveIdleIncident} from '../scripts/live-idle-incident-evidence.mjs';
-import {rehearseIdleOperationalPublication,rehearseIdleOperationalFinalization,observeIdlePublicationProtection,assertNoUnsettledIdlePublication,rehearseIdlePublicationSettlement} from '../scripts/idle-operational-publication.mjs';
+import {rehearseFullOutagePublicationPreparation,rehearseIdleOperationalPublication,rehearseIdleOperationalFinalization,observeIdlePublicationProtection,assertNoUnsettledIdlePublication,rehearseIdlePublicationSettlement} from '../scripts/idle-operational-publication.mjs';
 import {setTimeout as sleep} from 'node:timers/promises';
 import pg from 'pg';
 import {establishWriterContinuity} from '../scripts/writer-continuity-guard.mjs';
@@ -340,7 +340,7 @@ test('real writer termination, surviving guardian and production state reconstru
    assert.equal(await lock(competing,WRITER_ID),true);
    await assert.rejects(rehearseFullOutageWriterHandover({...outageOptions,client:fresh(),guardian:fresh(),baseline:outageBaseline}),/Replacement ownership unavailable/);
   }finally{await close(competing);}
-  const handover=await rehearseFullOutageWriterHandover({...outageOptions,client:fresh(),guardian:fresh(),baseline:outageBaseline,exerciseReplacement:async({client,state,observation,verify})=>{
+  const handover=await rehearseFullOutageWriterHandover({...outageOptions,client:fresh(),guardian:fresh(),baseline:outageBaseline,exerciseReplacement:async({client,state,observation,handoff,signal,verify})=>{
    assert.equal(observation.businessTrafficAllowed,false);
    assert.equal(state.products.find(p=>p.id===product)?.quantity,7);
    await verify();
@@ -355,6 +355,26 @@ test('real writer termination, surviving guardian and production state reconstru
    }finally{await client.query('ROLLBACK');}
    assert.equal((await client.query('SELECT quantity FROM products WHERE id=$1',[product])).rows[0].quantity,7);
    await verify();
+   // Use a separate disposable directory for the full outage publication.
+   // Replay only the synthetic incident files, never a shop's recovery data.
+   const root=fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(),'ars-idle-publication-test-')));
+   try{
+    fs.writeFileSync(path.join(root,'.ars-writer-loss.json'),marker.raw,{flag:'wx'});
+    fs.writeFileSync(path.join(root,'writer-loss-observation-'+marker.digest+'.json'),activity.raw,{flag:'wx'});
+    const name='full-outage-handoff-'+marker.digest+'-'+randomUUID()+'.json';
+    const handoffPath=path.join(root,name);
+    const fd=fs.openSync(handoffPath,'wx',0o600);
+    try{fs.writeFileSync(fd,JSON.stringify(handoff)+'\n');fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+    const retained=readDesktopEvidence(handoffPath);
+    const prepared=await rehearseFullOutagePublicationPreparation(root,{incidentDigest:marker.digest,activityDigest:activity.digest,handoffName:name,handoffDigest:retained.digest},{signal,assertProtected:async()=>{await verify();return true;}});
+    assert.equal(prepared.startupHoldRetained,true);
+    assert.equal(prepared.businessTrafficAllowed,false);
+    assert.equal(fs.existsSync(path.join(root,'.ars-writer-loss.json')),false);
+    assert.equal(fs.existsSync(path.join(root,'.ars-writer-recovery-pending.json')),true);
+    assert.throws(()=>assertNoUnsettledIdlePublication(root),/Startup blocked/);
+    assert.equal(readDesktopEvidence(path.join(root,'idle-publication-'+marker.digest,'handoff.json')).digest,retained.digest);
+    await verify();
+   }finally{fs.rmSync(root,{recursive:true,force:true});}
    return true;
   }});
   assert.equal(handover.replacementExercised,true);

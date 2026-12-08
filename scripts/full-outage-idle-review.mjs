@@ -176,7 +176,8 @@ export async function rehearseFullOutageWriterHandover({client,guardian,binding,
   // Only a disposable callback may exercise the recovered state and writer.
   // It must complete before cleanup; no live connection is returned.
   if(exerciseReplacement){
-   if(await exerciseReplacement(Object.freeze({client,state:rebuiltState,observation:receipt,verify:()=>verifyNewOwnership(false)}))!==true)throw Error('Disposable replacement exercise not accepted.');
+   const handoff=Object.freeze({...receipt,kind:'full-outage-writer-handoff-observation',newGuardianEstablished:true,writerRetained:true,transactionFenceReleased:true,backendPid:owner.pid,backendStarted:owner.started,guardianPid:witness.owner.pid,guardianStarted:witness.owner.started});
+   if(await exerciseReplacement(Object.freeze({client,state:rebuiltState,observation:receipt,handoff,signal:controller.signal,verify:()=>verifyNewOwnership(false)}))!==true)throw Error('Disposable replacement exercise not accepted.');
    await verifyNewOwnership(false);
   }
   return Object.freeze({kind:'full-outage-new-writer-handover-rehearsed',incidentDigest:evidence.incidentDigest,newGuardianEstablished:true,writerRetained:true,transactionFenceReleased:true,replacementExercised:typeof exerciseReplacement==='function',continuousWitnessVerified:false,accountingVerified:false,...blocked});
