@@ -5,12 +5,13 @@ import {withMaintenanceSession} from './database-maintenance-session.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
 import {withExclusiveDesktopReview} from './desktop-exclusive-review.mjs';
 import {verifyDesktopSessionDatabase} from './windows-desktop-session-checkpoint.mjs';
+import {compareIdleProjection} from './desktop-idle-projection-baseline.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {performance} from 'node:perf_hooks';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const blocked={startupAllowed:false,recoveryAllowed:false,operationalReady:false,businessTrafficAllowed:false,automaticReplayAllowed:false};
 const validObservation=o=>o?.state==='hydration-state-reconstruction-verified'&&o.queryCount===18&&o.observationVersion===2&&hex(o.observationDigest)&&o.stateReconstructed===true&&o.applicationHydrated===false&&o.startupAllowed===false&&o.recoveryAllowed===false&&o.automaticReplayAllowed===false;
-export async function observeFullOutageIdleDatabase({client,binding,evidence,assertLocal,reconstruct}){
+export async function observeFullOutageIdleDatabase({client,binding,evidence,assertLocal,reconstruct,baseline=undefined}){
  if(evidence?.state!=='live-idle-evidence-matched'||!hex(evidence.incidentDigest)||Object.entries(blocked).some(([k,v])=>k!=='automaticReplayAllowed'&&evidence[k]!==v)||binding?.database?.database!=='hardware_pos_ars'||typeof assertLocal!=='function'||typeof reconstruct!=='function')throw Error('Bound idle outage evidence required.');
  const local=()=>{if(assertLocal()!==true)throw Error('Idle outage context changed.');};
  local();
@@ -25,7 +26,8 @@ export async function observeFullOutageIdleDatabase({client,binding,evidence,ass
    const b=(await reconstruct(client,verify))?.observation;
    if(!validObservation(b)||a.observationDigest!==b.observationDigest)throw Error('Returned database reconstruction changed.');
    await verify();
-   return Object.freeze({schema:1,kind:'full-outage-idle-observation',incidentDigest:evidence.incidentDigest,checkpointDigest:evidence.checkpointDigest,observationDigest:a.observationDigest,queryCount:18,databaseIdentityMatched:true,exclusiveReviewCompleted:true,reconstructionMatched:true,continuousWitnessVerified:false,preOutageBaselineMatched:false,accountingVerified:false,...blocked});
+   const projection=compareIdleProjection(baseline,a.observationDigest);
+   return Object.freeze({schema:1,kind:'full-outage-idle-observation',incidentDigest:evidence.incidentDigest,checkpointDigest:evidence.checkpointDigest,observationDigest:a.observationDigest,queryCount:18,databaseIdentityMatched:true,exclusiveReviewCompleted:true,reconstructionMatched:true,continuousWitnessVerified:false,preOutageBaselineMatched:false,preOutageProjectionMatched:projection.matched,projectionBaselineStatus:projection.status,projectionBaselineDigest:projection.baselineDigest,accountingVerified:false,...blocked});
   }));
  });
 }

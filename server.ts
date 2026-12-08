@@ -29,6 +29,7 @@ import {observeIdlePublicationProtection,prepareLiveIdleOperationalPublication,f
 import {liveIdleOperationalPublicationEnabled} from './scripts/writer-loss-closure-policy.mjs';
 import {validateLiveIdleIncident,assertLiveIdleIncidentUnchanged} from './scripts/live-idle-incident-evidence.mjs';
 import {observeFullOutageIdleDatabase,retryIdleOutageObservation} from './scripts/full-outage-idle-review.mjs';
+import {captureIdleProjection,readIdleProjectionBaseline} from './scripts/desktop-idle-projection-baseline.mjs';
 import {idleWriterLossOrigin,isDuplicateIdleWriterLoss} from './scripts/writer-loss-notification.mjs';
 import {createMutationAdmissionTracker, bindAdmittedDesktopResponse} from './scripts/mutation-admission-evidence.mjs';
 import {observeRecoveryWriter} from './scripts/recovery-writer-identity.mjs';
@@ -364,6 +365,7 @@ let startupGateHeld = false;
 let writerLeaseWatchdog: ReturnType<typeof setInterval> | null = null;
 let writerHeartbeatRetrying = false;
 let lastWriterVerificationAt=0;
+let idleProjectionRunning=false,lastIdleProjectionAttempt=-Infinity,lastIdleProjectionDigest='';
 const singleFlightWriterRead=createWriterReadSingleFlight();
 let pendingMutationRequests=0;
 let backgroundMutationActive=false;
@@ -436,6 +438,26 @@ function assertContinuityIncidentLocal(incident:ContinuityIncident){
   const saved=readDesktopEvidence(path.join(runtimePaths.root,'.ars-writer-loss.json'),8192);
   return saved.digest===incident.digest;
 }
+// Optional observation runs only in a settled registered session. It does
+// not change readiness, hold an exclusive transaction fence, or delay
+// foreground admission. A new activity invalidates the checkpoint proof.
+async function captureCurrentIdleProjection(primary:Client){
+  if(idleProjectionRunning||performance.now()-lastIdleProjectionAttempt<60000||!desktopCheckpoint||singleWriterLease!==primary||!databaseWriteHealthy||interruptedWriteRequiresReview||shutdownRequested||startupGateHeld||writerHeartbeatRetrying||pendingMutationRequests!==0||backgroundMutationActive||manualBackupRunning||pool.waitingCount!==0||pool.totalCount!==pool.idleCount)return;
+  const checkpoint=desktopCheckpoint.peekSettledCheckpoint();
+  if(!checkpoint||checkpoint.checkpointDigest===lastIdleProjectionDigest)return;
+  const session=desktopCheckpoint;
+  const assertLocal=()=>desktopCheckpoint===session&&singleWriterLease===primary&&databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested&&!startupGateHeld&&!writerHeartbeatRetrying&&pendingMutationRequests===0&&!backgroundMutationActive&&!manualBackupRunning&&pool.waitingCount===0&&pool.totalCount===pool.idleCount&&session.peekSettledCheckpoint()?.checkpointDigest===checkpoint.checkpointDigest;
+  idleProjectionRunning=true;lastIdleProjectionAttempt=performance.now();
+  try{
+    const loc=installedStartupLocations();
+    const binding=captureDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
+    const owner=await primary.query<{pid:number;started:string}>('SELECT pg_backend_pid() AS pid,backend_start::text AS started FROM pg_stat_activity WHERE pid=pg_backend_pid()');
+    if(owner.rows.length!==1||!assertLocal())return;
+    const receipt=await captureIdleProjection({control:loc.control,checkpoint,binding,client:new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true}),writerOwner:owner.rows[0],assertLocal,reconstruct:reconstructProtectedState});
+    if(receipt&&assertLocal())lastIdleProjectionDigest=checkpoint.checkpointDigest;
+  }catch{/* Optional diagnostic never changes operational readiness. */}
+  finally{idleProjectionRunning=false;}
+}
 async function inspectFullOutageIdleCandidate(incident:ContinuityIncident){
   if(!assertContinuityIncidentLocal(incident)||await writerContinuity.assertContinuous())return;
   const loc=installedStartupLocations();
@@ -453,10 +475,11 @@ async function inspectFullOutageIdleCandidate(incident:ContinuityIncident){
   const eligible=()=>{
     try{return assertContinuityIncidentLocal(incident)&&!incident.publication&&!incident.candidateObserved&&!hasRetainedDesktopCommitIntent(loc.control)&&pool.waitingCount===0&&pool.totalCount===pool.idleCount&&assertLiveIdleIncidentUnchanged(evidence,snapshot());}catch{return false;}
   };
+  const baseline=readIdleProjectionBaseline({control:loc.control,checkpoint:{checkpointDigest:evidence.idleCheckpointDigest,sequence:evidence.sequence,pid:evidence.pid,pipe:evidence.pipe},binding});
   const result=await retryIdleOutageObservation({eligible,observe:async()=>{
     if(!eligible()||pool.totalCount!==0||await writerContinuity.assertContinuous())return null;
     const assertLocal=()=>eligible()&&pool.totalCount===0&&JSON.stringify(observeProtectedDesktopSessionBinding(loc,process.cwd(),buildPackage.version))===JSON.stringify(binding);
-    return observeFullOutageIdleDatabase({client:new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true}),binding,evidence,assertLocal,reconstruct:reconstructProtectedState});
+    return observeFullOutageIdleDatabase({client:new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true}),binding,evidence,assertLocal,reconstruct:reconstructProtectedState,baseline});
   }});
   if(!result||!eligible()||pool.totalCount!==0)return;
   const file=path.join(loc.runtime,'full-outage-observation-'+incident.digest+'-'+randomUUID()+'.json');
@@ -664,6 +687,7 @@ const startWriterLeaseWatchdog=(client:Client)=>{
         try{desktopCheckpoint?.refreshSettledAfterWriterVerification();}
         catch(error){desktopCheckpointFailure(error);return;}
         void continuityStartupRetry?.tick();
+        void captureCurrentIdleProjection(client);
       }
     });
   },2000);

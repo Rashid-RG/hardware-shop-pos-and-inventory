@@ -104,7 +104,17 @@ function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
   active--;
   if(active===0&&!fault&&mayIdle()&&phase!=='idle'&&!hasRetainedDesktopCommitIntent(path.dirname(file)))publish('idle');
  };
+ const peekSettledCheckpoint=()=>{
+  if(active!==0||fault||phase!=='idle'||!mayIdle())return undefined;
+  try{
+   if(hasRetainedDesktopCommitIntent(path.dirname(file)))return undefined;
+   const saved=readDesktopEvidence(file);
+   if(saved.digest!==current)return undefined;
+   return Object.freeze({checkpointDigest:current,sequence,pid:identity.pid,pipe:identity.pipe});
+  }catch{return undefined;}
+ };
  return Object.freeze({
+  peekSettledCheckpoint,
   enter(){
    // A prior uncertain operation keeps the checkpoint busy; ordinary
    // application safety guards still decide whether further work is allowed.
@@ -124,7 +134,7 @@ function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
   // Observation only, not permission to recover. Inspect the exact durable
   // checkpoint before the caller invalidates it on writer loss.
   observeBeforeWriterLoss(){
-   if(active!==0||fault||phase!=='idle'||!mayIdle())return {activity:'unsettled-or-unknown'};
+   if(!peekSettledCheckpoint())return {activity:'unsettled-or-unknown'};
    try{
     const saved=readDesktopEvidence(file);
     if(saved.digest!==current)return {activity:'unsettled-or-unknown'};

@@ -1,0 +1,43 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {EventEmitter} from 'node:events';
+import {captureIdleProjection,readIdleProjectionBaseline,compareIdleProjection} from '../scripts/desktop-idle-projection-baseline.mjs';
+function fixture(t){
+ const control=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ars-idle-projection-')));
+ t.after(()=>fs.rmSync(control,{recursive:true,force:true}));
+ const checkpoint={checkpointDigest:'a'.repeat(64),sequence:2,pid:123,pipe:'ars-pos-'+'b'.repeat(32)};
+ const binding={databaseBindingDigest:'c'.repeat(64),database:{database:'hardware_pos_ars',systemIdentifier:'1234',databaseOid:'16384'}};
+ const writerOwner={pid:111,started:'2026-12-08 00:00:00+00'};
+ const calls=[];let eligible=true;
+ const client=Object.assign(new EventEmitter(),{connect:async()=>{calls.push('connect');},end:async()=>{calls.push('end');client.emit('end');},query:async sql=>{calls.push(sql);if(sql.includes('pg_control_system'))return {rows:[binding.database]};if(sql.includes(' AS owned'))return {rows:[{owned:true}]};return {rows:[]};}});
+ const observation={state:'hydration-state-reconstruction-verified',queryCount:18,observationVersion:2,observationDigest:'d'.repeat(64),stateReconstructed:true,applicationHydrated:false,startupAllowed:false,recoveryAllowed:false,automaticReplayAllowed:false};
+ const options={control,checkpoint,binding,client,writerOwner,assertLocal:()=>eligible,reconstruct:async(_client,verify)=>{await verify();return {observation};}};
+ return {options,checkpoint,binding,control,calls,observation,change:()=>{eligible=false;}};
+}
+test('read-only normalized projection retained against exact settled checkpoint',async t=>{
+ const f=fixture(t),receipt=await captureIdleProjection(f.options);
+ assert.equal(receipt.observationDigest,f.observation.observationDigest);
+ assert.deepEqual(readIdleProjectionBaseline(f.options),receipt);
+ assert.ok(f.calls.includes('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY'));
+ assert.ok(f.calls.includes('ROLLBACK'));assert.ok(!f.calls.some(s=>/pg_try_advisory_lock|LOCK TABLE|^COMMIT/.test(s)));
+ assert.equal(f.calls.at(-1),'end');
+ assert.equal(readIdleProjectionBaseline({...f.options,checkpoint:{...f.checkpoint,sequence:3}}),undefined);
+ assert.equal(readIdleProjectionBaseline({...f.options,binding:{...f.binding,databaseBindingDigest:'e'.repeat(64)}}),undefined);
+ assert.deepEqual(compareIdleProjection(receipt,f.observation.observationDigest),{status:'matched',matched:true,baselineDigest:receipt.digest});
+ assert.equal(compareIdleProjection(receipt,'e'.repeat(64)).status,'different');
+ assert.equal(compareIdleProjection(undefined,'e'.repeat(64)).status,'unavailable');
+});
+test('activity during reconstruction prevents retaining a stale snapshot and closes connection',async t=>{
+ const f=fixture(t);
+ await assert.rejects(captureIdleProjection({...f.options,reconstruct:async()=>{f.change();return {observation:f.observation};}}),/context changed/);
+ assert.deepEqual(fs.readdirSync(f.control),[]);assert.ok(f.calls.includes('ROLLBACK'));assert.equal(f.calls.at(-1),'end');
+});
+test('mismatched database or lost writer does not produce a baseline',async t=>{
+ const f=fixture(t);
+ f.options.client.query=async sql=>({rows:[sql.includes(' AS owned')?{owned:false}:{}]});
+ await assert.rejects(captureIdleProjection(f.options),/ownership not verified/);
+ assert.deepEqual(fs.readdirSync(f.control),[]);
+});

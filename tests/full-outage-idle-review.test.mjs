@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {retryIdleOutageObservation,observeFullOutageIdleDatabase} from '../scripts/full-outage-idle-review.mjs';
@@ -18,4 +19,9 @@ test('no publication or replay result can be accepted',async()=>{
  let time=0;
  assert.equal(await retryIdleOutageObservation({eligible:()=>true,observe:async()=>({...receipt,startupAllowed:true}),intervalMs:1000,windowMs:2000,now:()=>time,wait:async n=>{time+=n;}}),null);
  await assert.rejects(observeFullOutageIdleDatabase({evidence:{state:'unknown'}}),/Bound idle outage evidence/);
+});
+
+test('projection comparison cannot substitute for full pre-outage or accounting verification',()=>{
+ const source=String.raw`preOutageBaselineMatched:false,preOutageProjectionMatched:projection.matched`;
+ assert.ok(readFileSync(new URL('../scripts/full-outage-idle-review.mjs',import.meta.url),'utf8').includes(source));
 });

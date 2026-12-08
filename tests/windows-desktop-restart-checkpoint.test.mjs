@@ -160,3 +160,15 @@ test('idle and drained are eligible only when no retained commit or incident exi
  fs.writeFileSync(path.join(f.loc.runtime,'.ars-writer-loss.json'),'{}');
  assert.throws(f.inspect,/recovery evidence/);
 });
+
+test('idle projection peek never rearms recovery and becomes unavailable on any activity',t=>{
+ const f=fixture(t),c=f.create();assert.equal(c.peekSettledCheckpoint(),undefined);
+ c.startupFinished();const before=c.peekSettledCheckpoint();
+ assert.equal(before.checkpointDigest,f.inspect().checkpointDigest);
+ assert.deepEqual(c.peekSettledCheckpoint(),before);
+ const finish=c.enter();assert.equal(c.peekSettledCheckpoint(),undefined);
+ finish();assert.notEqual(c.peekSettledCheckpoint().checkpointDigest,before.checkpointDigest);
+ fs.writeFileSync(path.join(f.loc.control,'commit-intent-retained.json'),'{}');
+ assert.equal(c.peekSettledCheckpoint(),undefined);
+ assert.equal(c.observeBeforeWriterLoss().activity,'unsettled-or-unknown');
+});
