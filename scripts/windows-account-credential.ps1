@@ -25,7 +25,7 @@ try {
     $used+=$n
    }
    if ($used -lt 1 -or $used -gt 4096) {throw 'Invalid credential input.'}
-   $text=New-Object string($buffer,0,$used)
+   $text=[string]::new($buffer,0,$used)
    $bytes=[Text.Encoding]::UTF8.GetBytes($text)
    try {
     $encrypted=[Security.Cryptography.ProtectedData]::Protect($bytes,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
