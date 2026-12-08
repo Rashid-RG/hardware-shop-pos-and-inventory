@@ -5,6 +5,7 @@ import {withMaintenanceSession} from './database-maintenance-session.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
 import {withExclusiveDesktopReview} from './desktop-exclusive-review.mjs';
 import {verifyDesktopSessionDatabase} from './windows-desktop-session-checkpoint.mjs';
+import {inspectProtectedStructuralCounts} from './writer-loss-business-reconciliation.mjs';
 import {compareIdleProjection} from './desktop-idle-projection-baseline.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {performance} from 'node:perf_hooks';
@@ -26,8 +27,10 @@ export async function observeFullOutageIdleDatabase({client,binding,evidence,ass
    const b=(await reconstruct(client,verify))?.observation;
    if(!validObservation(b)||a.observationDigest!==b.observationDigest)throw Error('Returned database reconstruction changed.');
    await verify();
+   const structural=await inspectProtectedStructuralCounts(client,verify);
+   await verify();
    const projection=compareIdleProjection(baseline,a.observationDigest);
-   return Object.freeze({schema:1,kind:'full-outage-idle-observation',incidentDigest:evidence.incidentDigest,checkpointDigest:evidence.checkpointDigest,observationDigest:a.observationDigest,queryCount:18,databaseIdentityMatched:true,exclusiveReviewCompleted:true,reconstructionMatched:true,continuousWitnessVerified:false,preOutageBaselineMatched:false,preOutageProjectionMatched:projection.matched,projectionBaselineStatus:projection.status,projectionBaselineDigest:projection.baselineDigest,accountingVerified:false,...blocked});
+   return Object.freeze({schema:1,kind:'full-outage-idle-observation',incidentDigest:evidence.incidentDigest,checkpointDigest:evidence.checkpointDigest,observationDigest:a.observationDigest,queryCount:18,databaseIdentityMatched:true,exclusiveReviewCompleted:true,reconstructionMatched:true,continuousWitnessVerified:false,preOutageBaselineMatched:false,preOutageProjectionMatched:projection.matched,projectionBaselineStatus:projection.status,projectionBaselineDigest:projection.baselineDigest,structuralReview:structural,accountingVerified:false,...blocked});
   }));
  });
 }

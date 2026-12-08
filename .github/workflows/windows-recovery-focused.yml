@@ -56,6 +56,8 @@ jobs:
           tests/live-idle-incident-evidence.test.mjs
           tests/desktop-idle-rearm.test.mjs
           tests/idle-operational-publication.test.mjs
+          tests/full-outage-idle-review.test.mjs
+          tests/desktop-idle-projection-baseline.test.mjs
           tests/writer-loss-notification.test.mjs
           tests/mutation-admission-evidence.test.mjs
           tests/desktop-connection-presentation.test.mjs

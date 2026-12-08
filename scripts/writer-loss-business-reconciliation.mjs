@@ -11,6 +11,21 @@ export const recoveryChecks=Object.freeze({
  invalidJournalLines:"SELECT count(*)::text AS n FROM ars_gl_lines l WHERE l.debit IS NULL OR l.credit IS NULL OR NOT ((l.debit>0 AND l.credit=0) OR (l.credit>0 AND l.debit=0)) OR NOT EXISTS(SELECT 1 FROM ars_gl_journals j WHERE j.shop_id=l.shop_id AND j.id=l.journal_id) OR NOT EXISTS(SELECT 1 FROM ars_gl_accounts a WHERE a.shop_id=l.shop_id AND a.code=l.account_code)"
 });
 const blocked={startupAllowed:false,recoveryAllowed:false,accountingVerified:false,externalDocumentsReconciled:false,continuousExclusionVerified:false};
+// The caller owns the protected database scope. Verify that scope before
+// and after each read; these structural counts never authorize recovery.
+export async function inspectProtectedStructuralCounts(client,assertProtected){
+ if(typeof client?.query!=='function'||typeof assertProtected!=='function')throw Error('Protected structural review required.');
+ const checks={};
+ for(const [key,sql] of Object.entries(recoveryChecks)){
+  await assertProtected();
+  const result=await client.query(sql);
+  const n=result.rows[0]?.n;
+  if(result.rows.length!==1||typeof n!=='string'||!/^(0|[1-9][0-9]{0,18})$/.test(n))throw Error('Invalid reconciliation count.');
+  await assertProtected();
+  checks[key]=n;
+ }
+ return Object.freeze({state:Object.values(checks).every(n=>n==='0')?'structural-checks-matched':'exceptions-detected',checks:Object.freeze(checks),...blocked});
+}
 export async function inspectRecoveryBusinessRecords(client,expected,sharedSnapshot=false){
  let begun=false;
  try{
