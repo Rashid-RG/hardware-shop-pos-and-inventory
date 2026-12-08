@@ -86,13 +86,14 @@ jobs:
           tests/cloud-retention-policy.test.mjs
           tests/cloud-account-broker.test.mjs
           tests/cloud-account-integration.test.mjs
+          tests/ars-private-cloud-credentials.test.mjs
           tests/installed-cloud-quota.test.mjs
           tests/installed-frequent-backup-policy.test.mjs
           tests/invoice-draft-workspace.test.mjs
           tests/windows-desktop-close-lifecycle.test.mjs
           tests/windows-maintenance-usability.test.mjs
           tests/windows-strict-offline-setup.test.mjs
-      # Verify typed broker integration and independent Windows credential diagnostics.
+      # Verify native credential directory creation with explicit ACL and actual DPAPI storage.
       - name: Real disposable PostgreSQL combined cutover and rollback
         env:
           ARS_CLOUD_CUTOVER_CI: disposable-postgres
