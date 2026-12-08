@@ -76,6 +76,9 @@ function Assert-NativeHold($request) {
 function Get-NativeReady($request) {
   $receipt=Read-NativeRecord (Join-Path $control 'installed-operational-release.json')
   if ($receipt.kind -cne 'installed-cold-restart-authorization' -or $receipt.release.project -ine $request.project -or $receipt.release.version -cne $request.version -or $receipt.release.digest -cne $request.digest -or $receipt.release.serverDigest -cne $request.serverDigest) {throw 'Authorized release does not match restart request.'}
+  Get-NativeReadyInstance $request
+}
+function Get-NativeReadyInstance($request) {
   $instancePath=Join-Path $control 'instance.json'
   $record=Read-NativeRecord $instancePath
   $hash=(Get-FileHash -LiteralPath $instancePath -Algorithm SHA256).Hash
@@ -254,6 +257,24 @@ try {
           & (Join-Path $PSScriptRoot 'start-local.ps1') -DesktopLaunch *> $null
         }
         $result=Get-NativeReady $request
+      }
+      'restart-cloud' {
+        if ($request.digest -cnotmatch '^[a-f0-9]{64}$' -or $request.serverDigest -cnotmatch '^[a-f0-9]{64}$' -or $request.authorizationDigest -cnotmatch '^[a-f0-9]{64}$') {throw 'Invalid cloud restart identity.'}
+        $null=New-ArsInstalledLifecycle $request.project $control $request.version
+        $receipt=Read-NativeRecord (Join-Path $control 'cloud-operational-restart.json')
+        if ($receipt.schema -ne 1 -or $receipt.kind -cne 'windows-cloud-operational-restart' -or $receipt.project -ine $request.project -or $receipt.version -cne $request.version -or $receipt.serverDigest -cne $request.serverDigest -or $receipt.authorizationDigest -cne $request.authorizationDigest -or $receipt.operationalReady -isnot [bool] -or $receipt.operationalReady) {throw 'Cloud restart receipt mismatch.'}
+        foreach ($name in @('cloud-recovery-pending.json','maintenance.json','maintenance-shutdown.json','installed-update-pending.json')) {
+          if (Test-Path -LiteralPath (Join-Path $control $name)) {throw 'Recovery closure incomplete.'}
+        }
+        $resolved=@(& node (Join-Path $PSScriptRoot 'resolve-installed-operational-release.mjs'))
+        if ($LASTEXITCODE -ne 0) {throw 'Cloud release authorization could not be verified.'}
+        $selected=($resolved -join "`n") | ConvertFrom-Json
+        if ($selected.managed -ne $true -or $selected.project -ine $request.project -or $selected.version -cne $request.version -or $selected.serverDigest -cne $request.serverDigest) {throw 'Cloud selected release differs.'}
+        if (-not (Test-Path -LiteralPath (Join-Path $control 'instance.json'))) {
+          $null=Assert-NativeStopped
+          & (Join-Path $PSScriptRoot 'start-local.ps1') -DesktopLaunch *> $null
+        }
+        $result=Get-NativeReadyInstance $request
       }
       default {throw 'Unknown native lifecycle operation.'}
     }
