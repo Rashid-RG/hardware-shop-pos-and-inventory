@@ -92,7 +92,7 @@ jobs:
           tests/windows-desktop-close-lifecycle.test.mjs
           tests/windows-maintenance-usability.test.mjs
           tests/windows-strict-offline-setup.test.mjs
-      # Verify verified local administrator integration, desktop panel and native credential diagnostics.
+      # Verify typed broker integration and independent Windows credential diagnostics.
       - name: Real disposable PostgreSQL combined cutover and rollback
         env:
           ARS_CLOUD_CUTOVER_CI: disposable-postgres
@@ -112,8 +112,6 @@ jobs:
         run: npm run lint
       - name: Build application
         run: npm run build
-      - name: Exercise isolated Windows DPAPI credential storage
-        run: node --test tests/windows-account-credential-native.test.mjs
       - name: Parse Windows PowerShell scripts
         shell: powershell
         run: |
@@ -124,3 +122,23 @@ jobs:
             [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errorsFound)
             if ($errorsFound) { throw "$($_.Name): $($errorsFound.Message)" }
           }
+  native-account-credentials:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Parse account credential workers
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($file in @('scripts/windows-account-credential.ps1','scripts/windows-cloud-credential-acl.ps1')) {
+            $errorsFound = $null
+            $tokens = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $file).Path,[ref]$tokens,[ref]$errorsFound)
+            if ($errorsFound) { throw 'Account credential worker syntax invalid.' }
+          }
+      - name: Exercise isolated Windows DPAPI credential storage
+        run: node --test tests/windows-account-credential-native.test.mjs
