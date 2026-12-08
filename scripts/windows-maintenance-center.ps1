@@ -501,6 +501,40 @@ $maintenanceStage='checking installation'
    }
    break
   }
+  # Route a stopped, busy desktop session directly to its protected review.
+  # This presentation check grants no startup authority and the native review
+  # independently checks the process, registration, evidence and database.
+  $busyStopped=$false
+  if (-not $ordinary -and (Test-Path -LiteralPath (Join-Path $control 'instance.json'))) {
+   try {
+    $instancePath=Join-Path $control 'instance.json'
+    Assert-ArsAdapterPlainPath $instancePath
+    $instance=Get-Item -LiteralPath $instancePath -Force
+    if ($instance.PSIsContainer -or $instance.Length -lt 1 -or $instance.Length -gt 8192) {throw 'Invalid instance evidence.'}
+    $record=Get-Content -LiteralPath $instancePath -Raw|ConvertFrom-Json
+    if ($record.schema -eq 1 -and $record.project -ieq $root -and $record.pipe -cmatch '^ars-pos-[a-f0-9]{32}$' -and ($record.pid -is [int] -or $record.pid -is [long]) -and $record.pid -gt 0 -and $record.pid -le [int]::MaxValue) {
+     $checkpointPath=Join-Path $control ('session-checkpoint-'+$record.pipe.Substring(8)+'.json')
+     Assert-ArsAdapterPlainPath $checkpointPath
+     $checkpointFile=Get-Item -LiteralPath $checkpointPath -Force
+     if ($checkpointFile.PSIsContainer -or $checkpointFile.Length -lt 1 -or $checkpointFile.Length -gt 65536) {throw 'Invalid checkpoint evidence.'}
+     $checkpoint=Get-Content -LiteralPath $checkpointPath -Raw|ConvertFrom-Json
+     $busyStopped=$checkpoint.pid -eq $record.pid -and $checkpoint.pipe -ceq $record.pipe -and $checkpoint.phase -ceq 'busy' -and @(Get-CimInstance -ClassName Win32_Process -Filter ('ProcessId = '+[int]$record.pid) -ErrorAction Stop).Count -eq 0 -and @(Get-NetTCPConnection -State Listen -ErrorAction Stop|Where-Object LocalPort -eq 3000).Count -eq 0
+    }
+   } catch {}
+  }
+  if ($busyStopped) {
+   if (Show-ArsSetupPage 'Previous session interrupted' 'ARS retained your database and previous session records. The application is stopped. Check the database and retained transaction outcomes before attempting recovery. No invoices will be replayed or deleted.' 'Check previous session') {
+    try {
+     . (Join-Path $operationScripts 'windows-desktop-restart-review.ps1')
+     $observation=Get-ArsInterruptedDesktopObservation $root (Split-Path -Parent $control)
+     $message="Database identity and exclusive access verified. Retained transaction records: $($observation.intentCount)."+[Environment]::NewLine+"Committed: $($observation.counts.committed); rolled back: $($observation.counts.aborted); unknown: $($observation.counts.unknown); in progress: $($observation.counts.inProgress)."+[Environment]::NewLine+'The previous session is still not proven settled. No data was changed. Billing remains stopped pending recovery review.'
+     [void][Windows.Forms.MessageBox]::Show($message,$title,'OK','Information')
+    } catch {
+     [void][Windows.Forms.MessageBox]::Show('The protected review could not be completed. All evidence is retained. Do not reset the database or delete the previous session records. Contact RS Nextward.',$title,'OK','Warning')
+    }
+   }
+   break
+  }
   if ($ordinary) {
    $action=Show-ArsMaintenanceMenu -Stopped
    if ($action -ceq 'close') {break}
