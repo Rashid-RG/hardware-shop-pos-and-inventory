@@ -1,0 +1,89 @@
+// Durable editable invoice drafts only. No checkout, inventory, ledger, invoice
+// numbering, or pending transaction replay. Call through the fenced server pool.
+// Routes must derive scope from current authenticated account and shop access.
+import {randomUUID} from 'node:crypto';
+const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&Object.getPrototypeOf(v)===Object.prototype;
+const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
+function keys(v,allowed){
+ if(!object(v)||Object.keys(v).some(k=>!allowed.includes(k)))throw Error('Unsupported invoice draft fields.');
+}
+function text(v,max=200,required=false){
+ if(typeof v!=='string'||v.length>max||v.includes('\0')||(required&&!v.trim()))throw Error('Invalid invoice draft text.');
+ return v;
+}
+function number(v,min,max,integer=false){
+ if(typeof v!=='number'||!Number.isFinite(v)||v<min||v>max||(integer&&!Number.isSafeInteger(v)))throw Error('Invalid invoice draft number.');
+ return v;
+}
+function optionalTexts(v,names,max=200){
+ return Object.fromEntries(names.filter(k=>v[k]!==undefined).map(k=>[k,text(v[k],max)]));
+}
+const methods=['Cash','Credit Card','Debit Card','QR Code','Bank Transfer','Mobile Wallet','Credit Account'];
+const shipping=['transportCharges','deliveryCharges','warrantyInformation','dispatchMethod','vehicleNumber','deliveryNoteNumber','batchNumber','supplierReference','deliveryStatus'];
+const lineFields=['productId','sellingUnitId','variantId','quantity','discount','discountAmount','customUnitPrice','priceTier','priceOverrideReason','invoiceDescription'];
+export function parseEditableInvoiceDraft(raw){
+ keys(raw,['schema','lines','customerId','salesRepId','customerName','customerPhone','customerAddress','discountMode','discountInput','paymentMethod','invoiceAccountId','creditDueDate','creditEvidence','wholesaleMeta','chequeSelected','chequeRows','multipleChequeAmounts','mixedSelected','mixedCash','mixedBank','mixedCashAccount','mixedBankAccount']);
+ if(raw.schema!==1||!Array.isArray(raw.lines)||raw.lines.length>500)throw Error('Unsupported invoice draft schema or line count.');
+ const lines=raw.lines.map(line=>{
+  keys(line,lineFields);
+  const result={productId:text(line.productId,200,true),quantity:number(line.quantity,1,2147483647,true),discount:number(line.discount,0,100),...optionalTexts(line,['sellingUnitId','variantId','priceOverrideReason'],500),...optionalTexts(line,['invoiceDescription'],2000)};
+  for(const k of ['discountAmount','customUnitPrice'])if(line[k]!==undefined)result[k]=number(line[k],0,1e12);
+  if(line.priceTier!==undefined){
+   if(!['wholesale','dealer'].includes(line.priceTier))throw Error('Invalid draft price tier.');
+   result.priceTier=line.priceTier;
+  }
+  return result;
+ });
+ if(!['amount','percent'].includes(raw.discountMode)||!methods.includes(raw.paymentMethod))throw Error('Invalid draft payment or discount mode.');
+ const draft={schema:1,lines,discountMode:raw.discountMode,discountInput:text(raw.discountInput,64),paymentMethod:raw.paymentMethod,
+  ...optionalTexts(raw,['customerId','salesRepId','customerName','customerPhone','invoiceAccountId','creditDueDate','mixedCashAccount','mixedBankAccount'],200),
+  ...optionalTexts(raw,['customerAddress','creditEvidence'],500),...optionalTexts(raw,['mixedCash','mixedBank'],64)};
+ for(const k of ['chequeSelected','multipleChequeAmounts','mixedSelected']){
+  if(raw[k]!==undefined){if(typeof raw[k]!=='boolean')throw Error('Invalid invoice draft flag.');draft[k]=raw[k];}
+ }
+ if(raw.wholesaleMeta!==undefined){keys(raw.wholesaleMeta,shipping);draft.wholesaleMeta=optionalTexts(raw.wholesaleMeta,shipping,1000);}
+ if(raw.chequeRows!==undefined){
+  if(!Array.isArray(raw.chequeRows)||raw.chequeRows.length>20)throw Error('Invalid draft cheque count.');
+  draft.chequeRows=raw.chequeRows.map(row=>{
+   const fields=['chequeNumber','issuingBank','drawerName','dueDate','note','amount'];keys(row,fields);
+   return optionalTexts(row,fields,500);
+  });
+ }
+ if(Buffer.byteLength(JSON.stringify(draft),'utf8')>512*1024)throw Error('Invoice draft exceeds storage limit.');
+ return draft;
+}
+// No foreign key to users: existing legacy saves truncate users. The route
+// must verify the current account incarnation and authorization each time.
+function scoped(scope){
+ keys(scope,['ownerId','ownerCreatedAt','shopId']);
+ return [text(scope.ownerId,200,true),text(scope.ownerCreatedAt,100,true),text(scope.shopId,200,true)];
+}
+export async function initInvoiceDraftStore(database){
+ await database.query("CREATE TABLE IF NOT EXISTS ars_editable_invoice_drafts (owner_id TEXT NOT NULL, owner_created_at TEXT NOT NULL, shop_id TEXT NOT NULL, revision UUID NOT NULL, payload JSONB NOT NULL CHECK(jsonb_typeof(payload)='object'), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY(owner_id,owner_created_at,shop_id))");
+}
+function readRow(row){
+ if(!row)return null;
+ if(!uuid(row.revision))throw Error('Stored invoice draft revision invalid.');
+ return {revision:row.revision,draft:parseEditableInvoiceDraft(row.payload),updatedAt:row.updated_at};
+}
+export async function readInvoiceDraft(database,scope){
+ const q=await database.query('SELECT revision,payload,updated_at FROM ars_editable_invoice_drafts WHERE owner_id=$1 AND owner_created_at=$2 AND shop_id=$3',scoped(scope));
+ return readRow(q.rows[0]);
+}
+// Compare-and-swap: stale windows cannot overwrite or discard newer work.
+// A null expected revision means create only. Never silently replace.
+export async function saveInvoiceDraft(database,scope,raw,expectedRevision){
+ const args=scoped(scope),draft=parseEditableInvoiceDraft(raw),revision=randomUUID();
+ if(expectedRevision!==null&&!uuid(expectedRevision))throw Error('Expected invoice draft revision required.');
+ const payload=JSON.stringify(draft);
+ const q=expectedRevision===null
+  ?await database.query('INSERT INTO ars_editable_invoice_drafts(owner_id,owner_created_at,shop_id,revision,payload) VALUES($1,$2,$3,$4,$5::jsonb) ON CONFLICT DO NOTHING RETURNING revision,payload,updated_at',[...args,revision,payload])
+  :await database.query('UPDATE ars_editable_invoice_drafts SET revision=$4,payload=$5::jsonb,updated_at=NOW() WHERE owner_id=$1 AND owner_created_at=$2 AND shop_id=$3 AND revision=$6 RETURNING revision,payload,updated_at',[...args,revision,payload,expectedRevision]);
+ return q.rows.length?{state:'saved',...readRow(q.rows[0])}:{state:'conflict'};
+}
+export async function discardInvoiceDraft(database,scope,expectedRevision){
+ const args=scoped(scope);
+ if(!uuid(expectedRevision))throw Error('Expected invoice draft revision required.');
+ const q=await database.query('DELETE FROM ars_editable_invoice_drafts WHERE owner_id=$1 AND owner_created_at=$2 AND shop_id=$3 AND revision=$4 RETURNING revision',[...args,expectedRevision]);
+ return {state:q.rows.length?'discarded':'conflict'};
+}
