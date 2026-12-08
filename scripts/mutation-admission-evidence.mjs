@@ -37,7 +37,7 @@ export function createMutationAdmissionTracker(){
  // to settle. Never use an HTTP status to excuse an abandoned admitted route.
 export function bindAdmittedDesktopResponse(response,tracker,beginActivity){
  if(response.destroyed||response.writableEnded)throw Error('Response unavailable before business admission.');
- const finish=beginActivity();
+ const finish=beginActivity('request');
  if(!finish)return;
  response.once('finish',()=>finish(tracker.responseSettled(response,true)));
  response.once('close',()=>{if(!response.writableFinished)finish(tracker.responseSettled(response,false));});
