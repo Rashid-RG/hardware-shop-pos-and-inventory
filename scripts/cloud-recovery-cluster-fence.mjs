@@ -2,9 +2,10 @@
 // Holds a separate maintenance-database advisory lock while the two business
 // databases reject connections. Never terminates sessions or drops a database.
 import {databaseCutoverNames,classifyDatabaseCutover} from './cloud-recovery-database-switch.mjs';
+import {HANDOFF_CLASS} from './database-handoff-gate.mjs';
 const lockClass=194972731,lockId=2;
-export async function withDisposableCloudClusterFence(client,{recoveryId,previousOid,candidateOid,systemIdentifier,assertMaintenanceHold,signal,work}={}){
- if(process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||process.env.ARS_CLOUD_CUTOVER_CI!=='disposable-postgres'||client?.connectionParameters?.database!=='postgres'||client.connectionParameters.host!=='127.0.0.1'||String(client.connectionParameters.port)!=='55439'||typeof systemIdentifier!=='string'||!/^[1-9][0-9]{0,19}$/.test(systemIdentifier)||!signal||typeof assertMaintenanceHold!=='function'||typeof work!=='function')throw Error('Disposable cluster cutover protection required.');
+export async function withDisposableCloudClusterFence(client,{recoveryId,previousOid,candidateOid,systemIdentifier,assertMaintenanceHold,signal,work,handoffOriginal}={}){
+ if(process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||process.env.ARS_CLOUD_CUTOVER_CI!=='disposable-postgres'||client?.connectionParameters?.database!=='postgres'||client.connectionParameters.host!=='127.0.0.1'||String(client.connectionParameters.port)!=='55439'||typeof systemIdentifier!=='string'||!/^[1-9][0-9]{0,19}$/.test(systemIdentifier)||!signal||typeof assertMaintenanceHold!=='function'||typeof work!=='function'||handoffOriginal!==undefined&&typeof handoffOriginal!=='function')throw Error('Disposable cluster cutover protection required.');
  const names=databaseCutoverNames(recoveryId),all=Object.values(names);
  const controller=new AbortController(),combined=AbortSignal.any([signal,controller.signal]);
  let held=false,owner;
@@ -47,6 +48,33 @@ export async function withDisposableCloudClusterFence(client,{recoveryId,previou
   const lock=await client.query('SELECT pg_try_advisory_lock($1::integer,$2::integer) AS acquired',[lockClass,lockId]);
   if(lock.rows?.length!==1||lock.rows[0].acquired!==true)throw Error('Another cluster recovery coordinator is active.');
   held=true;await check();
+  if(handoffOriginal){
+   let disabled=false;
+   // Hold the cluster coordinator lock BEFORE the original maintenance
+   // session is acquired. Disable new connections while that session still
+   // owns all three advisory locks and its public table fence.
+   await handoffOriginal(async scope=>{
+    if(disabled||typeof scope?.assertActive!=='function'||!scope.signal||scope.owner?.database!==names.active||scope.owner.databaseOid!==previousOid||!Number.isSafeInteger(scope.owner.pid)||scope.owner.pid<1||typeof scope.owner.started!=='string')throw Error('Exact original maintenance owner required.');
+    const verifyOwner=async(expectedAllowed)=>{
+     combined.throwIfAborted();scope.signal.throwIfAborted();
+     await scope.assertActive();await check();
+     const {rows,selection}=await inventory();
+     if(selection!=='previous'||rows.find(r=>r.name===names.active)?.allowConnections!==expectedAllowed||rows.find(r=>r.name===names.candidate)?.allowConnections!==false)throw Error('Original handoff inventory differs.');
+     const q=await client.query("SELECT (SELECT count(*)::int FROM pg_stat_activity WHERE datname=$1 AND pid=$3 AND backend_start=$4::timestamptz AND backend_type='client backend') AS own,(SELECT count(*)::int FROM pg_stat_activity WHERE datname=ANY($2::text[]) AND pid<>$3) AS others,(SELECT count(*)::int FROM pg_prepared_xacts WHERE database=ANY($2::text[])) AS prepared,(SELECT count(DISTINCT objid)::int FROM pg_locks WHERE database=$5::oid AND pid=$3 AND locktype='advisory' AND classid=$6::oid AND objid IN (1,2,3) AND objsubid=2 AND mode='ExclusiveLock' AND granted) AS locks",[names.active,all,scope.owner.pid,scope.owner.started,previousOid,HANDOFF_CLASS]);
+     const v=q.rows?.[0];
+     if(q.rows?.length!==1||v?.own!==1||v.others!==0||v.prepared!==0||v.locks!==3)throw Error('Original maintenance session is not exclusive.');
+     await scope.assertActive();await check();scope.signal.throwIfAborted();
+    };
+    await verifyOwner(true);
+    // Autocommit makes the connection fence durable before releasing the
+    // existing original session. Never reopen on an uncertain result.
+    await client.query('ALTER DATABASE "'+names.active+'" ALLOW_CONNECTIONS false');
+    await verifyOwner(false);
+    disabled=true;
+   });
+   if(!disabled)throw Error('Original maintenance handoff was not completed.');
+   await assertFenced();
+  }
   await client.query('BEGIN');
   let committed=false;
   try{
