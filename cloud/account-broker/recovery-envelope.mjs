@@ -4,7 +4,7 @@
 import {b64url,randomSecret} from './google-identity.mjs';
 const enc=new TextEncoder(),dec=new TextDecoder('utf-8',{fatal:true});
 const ownerOk=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
-const driveOk=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,256}$/.test(x);
+const driveOk=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{5,200}$/.test(x);
 const keyOk=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 function decode(s,len){
  if(typeof s!=='string'||s.length!==Math.ceil(len*8/6)||!/^[A-Za-z0-9_-]+$/.test(s))throw Error('Invalid recovery encoding.');
