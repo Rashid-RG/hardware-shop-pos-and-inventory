@@ -18,6 +18,20 @@ jobs:
   focused-regression:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-cloud-cutover-only
+          POSTGRES_DB: hardware_pos_ci
+        ports:
+          - 55439:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hardware_pos_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -50,6 +64,8 @@ jobs:
           tests/cloud-recovery-rollback-preparation.test.mjs
           tests/cloud-recovery-source-verification.test.mjs
           tests/cloud-recovery-protected-rollback.test.mjs
+          tests/cloud-recovery-stage-uploads.test.mjs
+          tests/cloud-recovery-upload-switch.test.mjs
           tests/windows-installed-cloud-rollback.test.mjs
           tests/windows-backup-source-snapshot.test.mjs
           tests/desktop-work-state.test.mjs
@@ -62,6 +78,10 @@ jobs:
           tests/windows-desktop-close-lifecycle.test.mjs
           tests/windows-maintenance-usability.test.mjs
           tests/windows-strict-offline-setup.test.mjs
+      - name: Real disposable PostgreSQL database switching and rollback
+        env:
+          ARS_CLOUD_CUTOVER_CI: disposable-postgres
+        run: node --test tests/cloud-recovery-database-switch.test.mjs
   application-build:
     runs-on: windows-latest
     timeout-minutes: 20
