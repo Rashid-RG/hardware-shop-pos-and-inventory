@@ -28,7 +28,7 @@ import {observeContinuityProtectedCandidate,transferLiveContinuityWriter} from '
 import {observeIdlePublicationProtection,prepareLiveIdleOperationalPublication,finalizeLiveIdleOperationalPublication,retainLiveIdlePublicationSettlement} from './scripts/idle-operational-publication.mjs';
 import {allowLiveIdleOperationalPublication} from './scripts/writer-loss-closure-policy.mjs';
 import {validateLiveIdleIncident,assertLiveIdleIncidentUnchanged} from './scripts/live-idle-incident-evidence.mjs';
-import {observeFullOutageIdleDatabase,retryIdleOutageObservation} from './scripts/full-outage-idle-review.mjs';
+import {observeFullOutageIdleDatabase,retryIdleOutageObservationWhileEligible} from './scripts/full-outage-idle-review.mjs';
 import {captureIdleProjection,readIdleProjectionBaseline} from './scripts/desktop-idle-projection-baseline.mjs';
 import {idleWriterLossOrigin,isDuplicateIdleWriterLoss} from './scripts/writer-loss-notification.mjs';
 import {createMutationAdmissionTracker, bindAdmittedDesktopResponse} from './scripts/mutation-admission-evidence.mjs';
@@ -476,7 +476,7 @@ async function inspectFullOutageIdleCandidate(incident:ContinuityIncident){
     try{return assertContinuityIncidentLocal(incident)&&!incident.publication&&!incident.candidateObserved&&!hasRetainedDesktopCommitIntent(loc.control)&&pool.waitingCount===0&&pool.totalCount===pool.idleCount&&assertLiveIdleIncidentUnchanged(evidence,snapshot());}catch{return false;}
   };
   const baseline=readIdleProjectionBaseline({control:loc.control,checkpoint:{checkpointDigest:evidence.idleCheckpointDigest,sequence:evidence.sequence,pid:evidence.pid,pipe:evidence.pipe},binding});
-  const result=await retryIdleOutageObservation({eligible,observe:async()=>{
+  const result=await retryIdleOutageObservationWhileEligible({eligible,observe:async()=>{
     if(!eligible()||pool.totalCount!==0||await writerContinuity.assertContinuous())return null;
     const assertLocal=()=>eligible()&&pool.totalCount===0&&JSON.stringify(observeProtectedDesktopSessionBinding(loc,process.cwd(),buildPackage.version))===JSON.stringify(binding);
     return observeFullOutageIdleDatabase({client:new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true}),binding,evidence,assertLocal,reconstruct:reconstructProtectedState,baseline});

@@ -36,16 +36,37 @@ export async function observeFullOutageIdleDatabase({client,binding,evidence,ass
 export async function retryIdleOutageObservation({eligible,observe,intervalMs=3000,windowMs=120000,now=()=>performance.now(),wait=delay}){
  if(typeof eligible!=='function'||typeof observe!=='function'||typeof now!=='function'||typeof wait!=='function'||!Number.isSafeInteger(intervalMs)||intervalMs<1000||!Number.isSafeInteger(windowMs)||windowMs<intervalMs||windowMs>120000)throw Error('Invalid outage observation retry.');
  const start=now(),deadline=start+windowMs;
- if(!Number.isFinite(start))return null;
+ if(!Number.isFinite(start)||!Number.isFinite(deadline))return null;
+ const inWindow=()=>{const current=now();return Number.isFinite(current)&&current>=start&&current<deadline;};
  for(let attempts=0;attempts<Math.ceil(windowMs/intervalMs)+1;attempts++){
-  if(!eligible()||!Number.isFinite(now())||now()<start||now()>=deadline)return null;
+  if(!eligible()||!inWindow())return null;
   try{
    const result=await observe();
-   if(!eligible()||now()>=deadline)return null;
+   if(!eligible()||!inWindow())return null;
    if(result?.kind==='full-outage-idle-observation'&&Object.entries(blocked).every(([k,v])=>result[k]===v))return result;
   }catch{/* Existing incident is retained on all failures. */}
-  if(!eligible()||now()>=deadline)return null;
+  if(!eligible()||!inWindow())return null;
   await wait(Math.min(intervalMs,Math.max(0,deadline-now())));
+ }
+ return null;
+}
+
+// A full outage can outlast one bounded observation window. Keep the same
+// incident under review, with a quiet cooldown between windows, until a
+// non-authorizing receipt is obtained or local evidence is no longer eligible.
+// This never releases a writer, clears an incident or enables billing.
+export async function retryIdleOutageObservationWhileEligible({eligible,observe,intervalMs=3000,windowMs=120000,cooldownMs=30000,now=()=>performance.now(),wait=ms=>delay(ms,undefined,{ref:false})}){
+ if(typeof eligible!=='function'||typeof observe!=='function'||typeof now!=='function'||typeof wait!=='function'||!Number.isSafeInteger(cooldownMs)||cooldownMs<1000||cooldownMs>120000)throw Error('Invalid outage observation cooldown.');
+ while(eligible()){
+  const start=now();
+  if(!Number.isFinite(start))return null;
+  const result=await retryIdleOutageObservation({eligible,observe,intervalMs,windowMs,now,wait});
+  const ended=now();
+  if(!eligible()||!Number.isFinite(ended)||ended<start)return null;
+  if(result)return result;
+  await wait(cooldownMs);
+  const resumed=now();
+  if(!Number.isFinite(resumed)||resumed<=ended)return null;
  }
  return null;
 }
