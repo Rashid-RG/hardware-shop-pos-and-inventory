@@ -71,10 +71,25 @@ test('real PostgreSQL cutover retains original records and reverses selection', 
    if(sql.startsWith('SELECT ')&&!sql.includes('current_setting')&&!sql.includes('set_config')){
     const key=createHash('sha256').update(sql).digest('hex').slice(0,12);
     const digest=createHash('sha256').update(JSON.stringify(result.rows.map(row=>JSON.stringify(row)).sort())).digest('hex');
-    sections.set(key,{kind:sql.match(/FROM\s+(\w+)/i)?.[1]||'sequence',digest,count:result.rows.length});
+    sections.set(key,{kind:sql.match(/FROM\s+(\w+)/i)?.[1]||'sequence',digest,count:result.rows.length,...(sql.includes('a.attstorage,a.attcompression')?{columnAttributes:result.rows.map(row=>JSON.parse(row.value))}:{})});
    }
    return result;
   }},{schema:2,portable:true});
+  // Only this synthetic CI fixture logs catalog metadata; never business rows.
+  const reportAttributeDifferences=(left,right,label)=>{
+   for(const [key,section] of left){
+    const other=right.get(key);
+    if(!section.columnAttributes||!other?.columnAttributes||section.digest===other.digest)continue;
+    const index=rows=>new Map(rows.map(row=>[JSON.stringify(row.slice(0,3)),row]));
+    const a=index(section.columnAttributes),b=index(other.columnAttributes);
+    const changed=[...new Set([...a.keys(),...b.keys()])].sort().flatMap(k=>{
+     const first=a.get(k),second=b.get(k);
+     if(JSON.stringify(first)===JSON.stringify(second))return [];
+     return [{attribute:JSON.parse(k),before:first?.slice(3),after:second?.slice(3)}];
+    });
+    console.log(label+' column metadata [options,fdwOptions,storage,compression]: '+JSON.stringify(changed));
+   }
+  };
   const sourceSections=new Map(),referenceSections=new Map();
   try{
    for(const table of core){
@@ -105,6 +120,7 @@ test('real PostgreSQL cutover retains original records and reverses selection', 
    if(compareRecoveryCatalog(sourceCatalog,referenceCatalog)!=='matched'){
     const changed=[...new Set([...sourceSections.keys(),...referenceSections.keys()])].filter(key=>sourceSections.get(key)?.digest!==referenceSections.get(key)?.digest).map(key=>({section:sourceSections.get(key)?.kind||referenceSections.get(key)?.kind,key,sourceCount:sourceSections.get(key)?.count,restoredCount:referenceSections.get(key)?.count}));
     console.log('Source-to-restore portable catalog diagnostic: '+JSON.stringify({catalogMatched:sourceCatalog.catalogDigest===referenceCatalog.catalogDigest,sequenceMatched:sourceCatalog.sequenceDigest===referenceCatalog.sequenceDigest,changed}));
+    reportAttributeDifferences(sourceSections,referenceSections,'Source-to-reference');
    }
   }finally{await referenceClient.end();}
   await docker('pg_restore','-U','postgres','-d',names.candidate,'--single-transaction','--exit-on-error','--no-owner','--no-acl',archivePath);
@@ -112,6 +128,17 @@ test('real PostgreSQL cutover retains original records and reverses selection', 
   try{
    const candidateOid=(await admin.query('SELECT oid::text AS oid FROM pg_database WHERE datname=$1',[names.candidate])).rows[0].oid;
    const evidenceArgs={expectedIdentity:{database:names.candidate,databaseOid:candidateOid,systemIdentifier:cluster},manifest,sourceEvidence,archive,archiveDigest,signal:new AbortController().signal,assertProtected:async()=>true};
+   // Capture both independently restored catalogs before making any changes.
+   const candidateSections=new Map();
+   await candidate.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+   try{
+    const observed=await catalogSections(candidate,candidateSections);
+    if(compareRecoveryCatalog(sourceEvidence.portableCatalog,observed)!=='matched'){
+     const changed=[...new Set([...referenceSections.keys(),...candidateSections.keys()])].filter(key=>referenceSections.get(key)?.digest!==candidateSections.get(key)?.digest).map(key=>({section:referenceSections.get(key)?.kind||candidateSections.get(key)?.kind,key,referenceCount:referenceSections.get(key)?.count,candidateCount:candidateSections.get(key)?.count}));
+     console.log('Reference-to-candidate catalog diagnostic: '+JSON.stringify(changed));
+     reportAttributeDifferences(referenceSections,candidateSections,'Reference-to-candidate');
+    }
+   }finally{await candidate.query('ROLLBACK');}
    const verified=await observeRestoredCandidate(candidate,evidenceArgs);
    assert.equal(verified.operationalRecoveryAuthorized,false);
    assert.deepEqual(verified.sourceEvidence,sourceEvidence);
