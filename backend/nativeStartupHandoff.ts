@@ -6,12 +6,14 @@ import { readFileSync } from 'node:fs';
 import { captureInstalledStartupEvidence, installedStartupLocations } from '../scripts/installed-startup-evidence.mjs';
 import {captureWriterRecoveryStartupEvidence} from '../scripts/writer-loss-protected-startup.mjs';
 import {captureRepairStartupEvidence} from '../scripts/windows-repair-startup-evidence.mjs';
+import {captureCloudStartupEvidence} from '../scripts/windows-cloud-startup-evidence.mjs';
 import {windowsRepairExecutionEnabled,windowsRepairExecutionBlocker} from '../scripts/windows-repair-startup-policy.mjs';
-let installedEvidence: ReturnType<typeof captureInstalledStartupEvidence>|ReturnType<typeof captureWriterRecoveryStartupEvidence>|ReturnType<typeof captureRepairStartupEvidence>|null=null;
+let installedEvidence: ReturnType<typeof captureInstalledStartupEvidence>|ReturnType<typeof captureWriterRecoveryStartupEvidence>|ReturnType<typeof captureRepairStartupEvidence>|ReturnType<typeof captureCloudStartupEvidence>|null=null;
 const repairHandoffRequested=()=>process.env.ARS_REPAIR_PROTECTED_STARTUP==='1';
+const cloudHandoffRequested=()=>process.env.ARS_CLOUD_PROTECTED_STARTUP==='1';
 export function incidentHandoffRequested(){return process.env.ARS_INCIDENT_PROTECTED_STARTUP==='1';}
 export function assertIncidentStartupStillBound(){if(!incidentHandoffRequested()||!installedEvidence)throw Error('Incident startup evidence unavailable.');installedEvidence.assertCurrent();}
-export function installedHandoffRequested(){return process.env.ARS_INSTALLED_PROTECTED_STARTUP==='1'||repairHandoffRequested();}
+export function installedHandoffRequested(){return process.env.ARS_INSTALLED_PROTECTED_STARTUP==='1'||repairHandoffRequested()||cloudHandoffRequested();}
 export function assertInstalledStartupStillBound(){if(!installedEvidence)throw Error('Installed startup evidence unavailable.');installedEvidence.assertCurrent();}
 type Owner={pid:number;started:string};
 type Grant=Owner & {token:string};
@@ -86,13 +88,14 @@ export async function receiveNativeStartupHandoff(client:Client,version:string):
  // Only the private parent IPC channel can supply a challenge or acceptance.
  const digest=createHash('sha256').update(readFileSync(process.argv[1])).digest('hex');
  if(installedHandoffRequested()||incidentHandoffRequested()){
-  if(Number(process.env.ARS_INSTALLED_PROTECTED_STARTUP==='1')+Number(incidentHandoffRequested())+Number(repairHandoffRequested())!==1)throw Error('Conflicting protected startup modes.');
+  if(Number(process.env.ARS_INSTALLED_PROTECTED_STARTUP==='1')+Number(incidentHandoffRequested())+Number(repairHandoffRequested())+Number(cloudHandoffRequested())!==1)throw Error('Conflicting protected startup modes.');
   if(repairHandoffRequested()&&!windowsRepairExecutionEnabled)throw Error(windowsRepairExecutionBlocker);
   if(process.env.ARS_CI_PROTECTED_STARTUP!==undefined||process.env.NODE_ENV!=='production'||process.env.PORT!=='3000'||process.env.ARS_LISTEN_HOST!=='127.0.0.1'||typeof process.send!=='function'||!process.connected||(!repairHandoffRequested()&&!process.env.ARS_RUNTIME_ROOT))throw Error('Private installed protected startup required.');
   const loc=installedStartupLocations();
   const url=new URL(process.env.DATABASE_URL||'');
   if(url.protocol!=='postgresql:'||url.hostname!=='127.0.0.1'||url.port!==(loc.platform==='win32'?'5433':'5434')||url.pathname!=='/hardware_pos_ars'||url.username!=='ars')throw Error('Managed local database required.');
-  installedEvidence=repairHandoffRequested()?captureRepairStartupEvidence(loc,{id:process.env.ARS_REPAIR_ID,role:process.env.ARS_REPAIR_ROLE,revision:process.env.ARS_REPAIR_REVISION,project:process.cwd(),runtime:process.env.ARS_RUNTIME_ROOT??process.cwd(),version,serverDigest:digest}):incidentHandoffRequested()?captureWriterRecoveryStartupEvidence(loc,{incidentDigest:process.env.ARS_INCIDENT_DIGEST,authorizationDigest:process.env.ARS_INCIDENT_AUTHORIZATION_DIGEST,attemptDigest:process.env.ARS_INCIDENT_ATTEMPT_DIGEST,project:process.cwd(),runtime:process.env.ARS_RUNTIME_ROOT,version,serverDigest:digest}):captureInstalledStartupEvidence(loc,{id:process.env.ARS_INSTALLED_UPDATE_ID,attempt:process.env.ARS_INSTALLED_UPDATE_ATTEMPT,revision:process.env.ARS_INSTALLED_UPDATE_REVISION,project:process.cwd(),runtime:process.env.ARS_RUNTIME_ROOT,version,serverDigest:digest});
+  if(cloudHandoffRequested()&&loc.platform!=='win32')throw Error('Protected cloud startup requires Windows.');
+  installedEvidence=cloudHandoffRequested()?captureCloudStartupEvidence(loc,{recoveryId:process.env.ARS_CLOUD_RECOVERY_ID,revision:process.env.ARS_CLOUD_STARTUP_REVISION,project:process.cwd(),runtime:process.env.ARS_RUNTIME_ROOT,version,serverDigest:digest}):repairHandoffRequested()?captureRepairStartupEvidence(loc,{id:process.env.ARS_REPAIR_ID,role:process.env.ARS_REPAIR_ROLE,revision:process.env.ARS_REPAIR_REVISION,project:process.cwd(),runtime:process.env.ARS_RUNTIME_ROOT??process.cwd(),version,serverDigest:digest}):incidentHandoffRequested()?captureWriterRecoveryStartupEvidence(loc,{incidentDigest:process.env.ARS_INCIDENT_DIGEST,authorizationDigest:process.env.ARS_INCIDENT_AUTHORIZATION_DIGEST,attemptDigest:process.env.ARS_INCIDENT_ATTEMPT_DIGEST,project:process.cwd(),runtime:process.env.ARS_RUNTIME_ROOT,version,serverDigest:digest}):captureInstalledStartupEvidence(loc,{id:process.env.ARS_INSTALLED_UPDATE_ID,attempt:process.env.ARS_INSTALLED_UPDATE_ATTEMPT,revision:process.env.ARS_INSTALLED_UPDATE_REVISION,project:process.cwd(),runtime:process.env.ARS_RUNTIME_ROOT,version,serverDigest:digest});
   await assertNativeCoordinatorGate(client,installedEvidence.record.owner);
   await installedEvidence.verifySelectedJournal(async()=>{await assertNativeCoordinatorGate(client,installedEvidence!.record.owner);return true;});
  }else assertFixture();
