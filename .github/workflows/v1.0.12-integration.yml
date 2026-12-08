@@ -83,13 +83,14 @@ jobs:
           tests/installed-backup-change-tracking.test.mjs
           tests/installed-backup-storage.test.mjs
           tests/installed-cloud-backup-policy.test.mjs
+          tests/cloud-retention-policy.test.mjs
           tests/installed-cloud-quota.test.mjs
           tests/installed-frequent-backup-policy.test.mjs
           tests/invoice-draft-workspace.test.mjs
           tests/windows-desktop-close-lifecycle.test.mjs
           tests/windows-maintenance-usability.test.mjs
           tests/windows-strict-offline-setup.test.mjs
-      # Verify selected updated release recovery binding and continued backup protection.
+      # Verify corrected managed release fixture and read-only cloud retention policy.
       - name: Real disposable PostgreSQL combined cutover and rollback
         env:
           ARS_CLOUD_CUTOVER_CI: disposable-postgres
