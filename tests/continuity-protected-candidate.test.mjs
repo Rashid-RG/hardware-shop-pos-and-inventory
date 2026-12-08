@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
-import {observeContinuityProtectedCandidate} from '../scripts/continuity-protected-candidate.mjs';
+import {observeContinuityProtectedCandidate,transferLiveContinuityWriter} from '../scripts/continuity-protected-candidate.mjs';
 const digest='a'.repeat(64),expected={database:'hardware_pos_ars',systemIdentifier:'123',databaseOid:'456'};
 const guardian={pid:10,started:'2026-12-07 01:00:00+00'},previous={pid:20,started:guardian.started};
 function fixture(){
@@ -78,4 +78,10 @@ test('failed fence release or evidence retention never reports handoff success',
   await assert.rejects(observeContinuityProtectedCandidate(f.input));
   assert.equal(observed,reason!=='release');assert.equal(f.calls.at(-1),'end');assert.equal(f.locks.size,0);
  }
+});
+
+test('live writer transfer rejects unregistered runtime before connecting',async()=>{
+ const f=fixture();
+ await assert.rejects(transferLiveContinuityWriter({...f.input,runtime:'not-a-registered-runtime'},()=>true),/awaits native acceptance/);
+ assert.equal(f.calls.length,0);
 });

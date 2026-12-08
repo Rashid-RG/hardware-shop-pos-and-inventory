@@ -3,7 +3,7 @@
 // separately policy-locked or restricted to disposable hosted acceptance.
 import {HANDOFF_CLASS,HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID} from './database-handoff-gate.mjs';
 import {isDeepStrictEqual} from 'node:util';
-import {liveIdleOperationalPublicationEnabled} from './writer-loss-closure-policy.mjs';
+import {allowLiveIdleOperationalPublication} from './writer-loss-closure-policy.mjs';
 const blocked=Object.freeze({startupAllowed:false,recoveryAllowed:false,operationalReady:false,businessTrafficAllowed:false,automaticReplayAllowed:false});
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const ownerOk=o=>Number.isSafeInteger(o?.pid)&&o.pid>0&&typeof o.started==='string'&&o.started.length>0&&o.started.length<=128;
@@ -99,7 +99,7 @@ export function observeContinuityProtectedCandidate(options){
 // Production cannot use this entry until the separate same-process idle
 // publication policy has been accepted. General incident closure stays locked.
 export async function transferLiveContinuityWriter(options,acceptOwnership){
- if(!liveIdleOperationalPublicationEnabled)throw Error('Live writer transfer awaits native acceptance.');
+ if(!allowLiveIdleOperationalPublication(options?.runtime))throw Error('Live writer transfer awaits native acceptance for this registered Windows runtime.');
  if(typeof acceptOwnership!=='function')throw Error('Ownership recipient required.');
  return inspectCandidate(options,acceptOwnership);
 }

@@ -15,6 +15,7 @@ import pg from 'pg';
 import {establishWriterContinuity} from '../scripts/writer-continuity-guard.mjs';
 import {observeContinuityProtectedCandidate,rehearseContinuityWriterTransfer,transferLiveContinuityWriter} from '../scripts/continuity-protected-candidate.mjs';
 import {HANDOFF_CLASS,HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID} from '../scripts/database-handoff-gate.mjs';
+import {observeFullOutageIdleDatabase} from '../scripts/full-outage-idle-review.mjs';
 import {captureIdleTableEvidence,compareIdleTableEvidence} from '../scripts/idle-table-content-evidence.mjs';
 import {reconstructProtectedState} from '../backend/normalizedState.ts';
 const url='postgresql://postgres:ci-continuity-only@127.0.0.1:55433/hardware_pos_ars';
@@ -239,6 +240,28 @@ test('real writer termination, surviving guardian and production state reconstru
   await assert.rejects(observeContinuityProtectedCandidate({...options,client:fresh(),reconstruct:async()=>{reconstructionAttempted=true;throw Error('Unexpected reconstruction after continuity loss');}}),/Continuity protection unavailable|Continuous recovery protection unavailable|Connection terminated|terminating connection|Client has encountered a connection error/i);
   assert.equal(reconstructionAttempted,false);
   await guard.close();guard=null;
+  // This fixture uses the actual PostgreSQL maintenance scope after both
+  // protection sessions have been terminated. Local incident evidence is
+  // synthetic; no installed incident is cleared or application reopened.
+  const outageOptions={binding,evidence,assertLocal:()=>true,reconstruct:reconstructProtectedState};
+  const rivalAfterLoss=await open();
+  assert.equal(await lock(rivalAfterLoss,HANDOFF_ID),true);
+  await assert.rejects(observeFullOutageIdleDatabase({...outageOptions,client:fresh()}),/handoff gate is already held/);
+  await close(rivalAfterLoss);
+  const beforeReview=await open();
+  let outageBaseline;
+  await beforeReview.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+  try{
+   const projection=(await reconstructProtectedState(beforeReview,async()=>{})).observation;
+   outageBaseline={digest:'f'.repeat(64),observationDigest:projection.observationDigest,tableEvidence:await captureIdleTableEvidence(beforeReview,async()=>{})};
+  }finally{await beforeReview.query('ROLLBACK');await close(beforeReview);}
+  const outage=await observeFullOutageIdleDatabase({...outageOptions,client:fresh(),baseline:outageBaseline});
+  assert.equal(outage.databaseIdentityMatched,true);
+  assert.equal(outage.exclusiveReviewCompleted,true);
+  assert.equal(outage.preOutageProjectionMatched,true);
+  assert.equal(outage.publicTableBaselineStatus,'matched');
+  assert.equal(outage.continuousWitnessVerified,false);
+  for(const k of ['startupAllowed','recoveryAllowed','operationalReady','businessTrafficAllowed','automaticReplayAllowed','accountingVerified'])assert.equal(outage[k],false);
   const final=await open();
   for(const id of [HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID])assert.equal(await lock(final,id),true,'Diagnostic candidate must release all locks');
   assert.equal((await final.query('SELECT quantity FROM products WHERE id=$1',[product])).rows[0].quantity,7);

@@ -554,7 +554,7 @@ async function inspectIdleContinuityCandidate(incident:ContinuityIncident){
         }
       };
       if(!allowTransfer)return observeContinuityProtectedCandidate(options);
-      return transferLiveContinuityWriter(options,({client,state,observation})=>{
+      return transferLiveContinuityWriter({...options,runtime:loc.runtime},({client,state,observation})=>{
         if(!verifyLocal()||!retained||observation.incidentDigest!==incident.digest||observation.businessTrafficAllowed!==false)return false;
         client.on('error',error=>loseStaged(client,error));
         client.on('end',()=>loseStaged(client,Error('Replacement writer session ended.')));
