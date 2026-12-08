@@ -72,8 +72,11 @@ export async function runInstalledCloudRollbackPreparation({root,destination,mai
    const current=await readCloudMaintenanceRequest(backupRoot,requestId,requestDatabase);
    if(!isDeepStrictEqual(current,request))throw Error('Recovery request changed before protected preparation.');
    await claimCloudMaintenanceRequest(backupRoot,request,basename(destination),scope.assertActive);
+   const {requestDigest,...requestRecord}=request;
+   const raw=Buffer.from(JSON.stringify(requestRecord)+'\n');
+   if(digest(raw)!==requestDigest)throw Error('Retained maintenance request digest differs.');
    const retained=await open(join(destination,'cloud-maintenance-request.json'),'wx',0o600);
-   try{await retained.writeFile(JSON.stringify(request)+'\n');await retained.sync();}finally{await retained.close();}
+   try{await retained.writeFile(raw);await retained.sync();}finally{await retained.close();}
   }
   await scope.assertActive();
   const observation=await prepareProtectedCloudRollback(client,scope,{root,backupRoot,uploadsRoot,destination,stem,id,drillId});
