@@ -23,7 +23,7 @@ import { homedir } from 'node:os';
 import {createDesktopDownload} from './scripts/desktop-update-download.mjs';
 import {resolveBackupRcloneArgs,recoveryOnlyConnection,assertCloudUploadAllowed} from './scripts/backup-rclone.mjs';
 import {freshDriveSetupStatus,configureFreshDrive,managedReconnectStatus,reconnectManagedDrive} from './scripts/drive-setup.mjs';
-import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified,verifiedDownloadedRecovery,listDownloadedRecoveryCopies} from './scripts/cloud-recovery-download.mjs';
+import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified,verifiedDownloadedRecovery,listDownloadedRecoveryCopies,describeRecoverySets} from './scripts/cloud-recovery-download.mjs';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
 import {operationalBackgroundAllowed,runOperationalStages} from './scripts/operational-background-guard.mjs';
 import {captureDesktopSessionBinding,observeProtectedDesktopSessionBinding,readDesktopEvidence,parseDesktopEvidence,checkpointName,createDesktopSessionCheckpoint,verifyDesktopSessionDatabase,hasRetainedDesktopCommitIntent} from './scripts/windows-desktop-session-checkpoint.mjs';
@@ -4412,24 +4412,26 @@ app.post('/api/backup/cloud-setup',requireRole(['Super Admin']),async(req,res)=>
  finally{manualBackupRunning=false;}
 });
 function localCloudRecoveryAllowed(req:express.Request){
- return ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&installedBackupMode()&&!shutdownRequested&&!interruptedWriteRequiresReview&&databaseWriteHealthy;
+ const auth=(req as AppRequest).authUser;
+ return !!auth&&auth.role==='Super Admin'&&!auth.scopedShopId&&!auth.fixedShopId&&!(auth.allowedShopIds||[]).length&&['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&installedBackupMode()&&!shutdownRequested&&!interruptedWriteRequiresReview&&databaseWriteHealthy&&!writerHeartbeatRetrying&&recoveryBusinessAllowed();
 }
 app.get('/api/backup/cloud-recovery-sets',requireRole(['Super Admin']),async(req,res)=>{
  res.set('Cache-Control','no-store');
  if(!localCloudRecoveryAllowed(req))return res.status(403).json({error:'Open recovery on the installed database computer.'});
  if(manualBackupRunning)return res.status(409).json({error:'Another backup operation is running.'});
  writerActivityEpoch++;manualBackupRunning=true;
- try{return res.json({sets:await listEncryptedRecoverySets(process.cwd(),backupRoot)});}
+ try{const sets=await listEncryptedRecoverySets(process.cwd(),backupRoot);if(!localCloudRecoveryAllowed(req))throw Error('Host protection changed.');return res.json({sets,...describeRecoverySets(sets)});}
  catch{return res.status(409).json({error:'Unable to list encrypted backups. Check the connection or retained backup lock.'});}
  finally{manualBackupRunning=false;}
 });
 app.post('/api/backup/cloud-recovery-download',requireRole(['Super Admin']),async(req,res)=>{
  res.set('Cache-Control','no-store');
  if(!localCloudRecoveryAllowed(req))return res.status(403).json({error:'Open recovery on the installed database computer.'});
- if(req.body?.confirmation!=='DOWNLOAD VERIFIED COPY'||typeof req.body?.stem!=='string')return res.status(400).json({error:'Select and confirm a backup set.'});
+ const latest=req.body?.confirmation==='DOWNLOAD LATEST DATED COPY'&&req.body?.stem===undefined;
+ if(!latest&&(req.body?.confirmation!=='DOWNLOAD VERIFIED COPY'||typeof req.body?.stem!=='string'))return res.status(400).json({error:'Select and confirm a backup set.'});
  if(manualBackupRunning)return res.status(409).json({error:'Another backup operation is running.'});
  writerActivityEpoch++;manualBackupRunning=true;
- try{return res.json({success:true,...await downloadEncryptedRecoverySet({project:process.cwd(),backupRoot,stem:req.body.stem,stillAllowed:()=>localCloudRecoveryAllowed(req)})});}
+ try{return res.json({success:true,...await downloadEncryptedRecoverySet({project:process.cwd(),backupRoot,stem:req.body.stem,latest,stillAllowed:()=>localCloudRecoveryAllowed(req)})});}
  catch{return res.status(409).json({error:'Cloud recovery copy was not confirmed. Check Drive access, available storage and backup integrity. Existing data and backups were not replaced.'});}
  finally{manualBackupRunning=false;}
 });
@@ -9513,9 +9515,10 @@ async function startServer() {
   await assertRecoveryInitializationProtected();
   await runRecoverySchemaStage(database=>initWhatsAppReminders(database));
   await assertRecoveryInitializationProtected();
-  await runRecoverySchemaStage(database=>database.query("CREATE TABLE IF NOT EXISTS ars_installed_cloud_schedule(id TEXT PRIMARY KEY CHECK(id='local'),enabled BOOLEAN NOT NULL DEFAULT FALSE,changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW())"));
-  await assertRecoveryInitializationProtected();
-  await runRecoverySchemaStage(database=>database.query("ALTER TABLE ars_installed_cloud_schedule ADD COLUMN IF NOT EXISTS frequent_enabled BOOLEAN NOT NULL DEFAULT FALSE"));
+  await runRecoverySchemaStage(async database=>{
+    await database.query("CREATE TABLE IF NOT EXISTS ars_installed_cloud_schedule(id TEXT PRIMARY KEY CHECK(id='local'),enabled BOOLEAN NOT NULL DEFAULT FALSE,changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
+    await database.query("ALTER TABLE ars_installed_cloud_schedule ADD COLUMN IF NOT EXISTS frequent_enabled BOOLEAN NOT NULL DEFAULT FALSE");
+  });
   await assertRecoveryInitializationProtected();
   await runRecoverySchemaStage(database=>initPositionRegisters(database));
   await assertRecoveryInitializationProtected();

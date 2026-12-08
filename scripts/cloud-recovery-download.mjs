@@ -6,6 +6,7 @@ import {randomUUID} from 'node:crypto';
 import {resolveBackupRcloneArgs} from './backup-rclone.mjs';
 import {verifyBackup} from './verify-backup.mjs';
 import {withDriveBackupLock} from './drive-backup-lock.mjs';
+import {managedArchiveCaptureTime} from './installed-cloud-backup-policy.mjs';
 const exec=promisify(execFile);
 const remote='ars-encrypted:daily',backing='ars-drive:ARS-Backups';
 const uuidPattern=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -20,6 +21,18 @@ export function recoveryMembers(stem){
 export function parseEncryptedSets(output){
  if(typeof output!=='string'||output.length>1024*1024)throw Error('Invalid remote directory list.');
  return [...new Set(output.split(/\r?\n/).map(s=>s.replace(/\/$/,'')).filter(validStem))].sort().reverse();
+}
+// A name provides a capture-time hint, never evidence of upload success.
+export function describeRecoverySets(sets,now=Date.now()){
+ const entries=[...new Set(sets)].filter(validStem).map(stem=>{
+  const time=managedArchiveCaptureTime(stem+'.dump');
+  return {stem,capturedAt:time!==null&&time<=now?new Date(time).toISOString():null,includesUploads:stem.endsWith('-with-uploads')};
+ });
+ entries.sort((a,b)=>(b.capturedAt||'').localeCompare(a.capturedAt||'')||a.stem.localeCompare(b.stem));
+ const dated=entries.filter(x=>x.capturedAt!==null);
+ // Never silently choose between same-time backups from different hosts.
+ const latest=dated.length&&(!dated[1]||dated[0].capturedAt!==dated[1].capturedAt)?dated[0]:null;
+ return {entries,latest};
 }
 async function runner(project){
  const {exe,args:prefix}=await resolveBackupRcloneArgs(project);
@@ -44,12 +57,15 @@ export async function firstCloudBackupVerified(backupRoot){
   return r.phase==='verified'&&typeof r.archive==='string'&&r.archive.endsWith('.dump')&&validStem(r.archive.slice(0,-5))&&typeof r.verifiedAt==='string'&&Number.isFinite(Date.parse(r.verifiedAt))&&Date.parse(r.verifiedAt)<=Date.now();
  }catch{return false;}
 }
-export async function downloadEncryptedRecoverySet({project,backupRoot,stem,stillAllowed}){
- const files=recoveryMembers(stem);
+export async function downloadEncryptedRecoverySet({project,backupRoot,stem,stillAllowed,latest=false}){
+ if(latest?stem!==undefined:!validStem(stem))throw Error('Invalid recovery selection.');
  return withDriveBackupLock(backupRoot,async canonical=>{
   if(!stillAllowed())throw Error('Host protection changed.');
   const run=await runner(project);
-  if(!(await remoteSets(run)).includes(stem))throw Error('Select an existing encrypted backup.');
+  const sets=await remoteSets(run);
+  if(latest){const choice=describeRecoverySets(sets).latest;if(!choice)throw Error('Latest dated backup is ambiguous or unavailable.');stem=choice.stem;}
+  if(!sets.includes(stem))throw Error('Select an existing encrypted backup.');
+  const files=recoveryMembers(stem);
   const parent=join(canonical,'downloaded-recovery');
   await mkdir(parent,{recursive:false,mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e;});
   const p=await lstat(parent);
