@@ -24,6 +24,8 @@ import { homedir } from 'node:os';
 import {createDesktopDownload} from './scripts/desktop-update-download.mjs';
 import {resolveBackupRcloneArgs,recoveryOnlyConnection,assertCloudUploadAllowed} from './scripts/backup-rclone.mjs';
 import {freshDriveSetupStatus,configureFreshDrive,managedReconnectStatus,reconnectManagedDrive} from './scripts/drive-setup.mjs';
+import {createAccountBrokerClient} from './scripts/account-broker-client.mjs';
+import {createWindowsAccountCredentialStore,accountIdValid} from './scripts/windows-account-credentials.mjs';
 import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified,listDownloadedRecoveryCopies,describeRecoverySets,inspectEncryptedCloudRetention} from './scripts/cloud-recovery-download.mjs';
 import {testDownloadedCloudRecovery} from './scripts/cloud-recovery-isolated-test.mjs';
 import {readCloudDrillReceipt,observeLocalRecoveryTarget,describeRecoveryPreflight} from './scripts/cloud-recovery-preflight.mjs';
@@ -4421,6 +4423,74 @@ async function verifiedCloudOwner(req:express.Request){
  const owner=result.rows[0];
  return owner&&validNotificationEmail(owner.email)?{email:String(owner.email),revision:String(owner.revision)}:null;
 }
+// Cloud identity is optional and never replaces the existing local POS session.
+// The deployment origin is configuration, not caller-provided network input.
+const accountBrokerOrigin=String(process.env.ARS_ACCOUNT_BROKER_ORIGIN||'');
+const accountBrokerEnabled=()=>process.env.ARS_ACCOUNT_BROKER_ENABLED==='true'&&process.platform==='win32'&&/^https:\/\/[a-z0-9.-]+$/i.test(accountBrokerOrigin);
+const accountBrokerLimiter=rateLimit({windowMs:15*60*1000,max:60,standardHeaders:true,legacyHeaders:false});
+let accountOperation=false;
+const accountPending=new Map<string,{email:string;revision:string;authRevision:string;expiresAt:number}>();
+app.get('/api/admin/cloud-account',requireRole(['Super Admin']),requireBusinessEmailOwner,async(req,res)=>{
+ if(!accountBrokerEnabled())return res.json({available:false,reason:'not-configured'});
+ try{
+  const owner=await verifiedCloudOwner(req);
+  if(!owner||!backupChangeObservationAllowed())return res.json({available:false,reason:'verify-owner'});
+  const store=createWindowsAccountCredentialStore(process.cwd()),now=Math.floor(Date.now()/1000);
+  const records=await store.listDevices();
+  return res.json({available:true,email:owner.email,devices:records.filter(d=>d.origin===accountBrokerOrigin&&d.email===owner.email.toLowerCase()&&d.expiresAt>now).map(d=>({deviceId:d.id,expiresAt:d.expiresAt})),pending:[...accountPending].filter(([,p])=>p.email===owner.email&&p.revision===owner.revision&&p.authRevision===getAuthRevision(ownerEmailAccount(req)!)&&p.expiresAt>now).map(([requestId,p])=>({requestId,expiresAt:p.expiresAt}))});
+ }catch{return res.status(503).json({error:'Protected account storage unavailable.'});}
+});
+app.post('/api/admin/cloud-account/:action',requireRole(['Super Admin']),requireBusinessEmailOwner,accountBrokerLimiter,async(req,res)=>{
+ if(!accountBrokerEnabled()||!backupChangeObservationAllowed()||!cloudWizardAvailable(req))return res.status(403).json({error:'Account connection is unavailable on this computer.'});
+ const action=req.params.action;
+ if(!['start','status','approve','inspect','issue'].includes(action))return res.status(404).json({error:'Unsupported account action.'});
+ if(accountOperation)return res.status(409).json({error:'Another account operation is running.'});
+ accountOperation=true;
+ try{
+  const account=ownerEmailAccount(req),owner=await verifiedCloudOwner(req);
+  if(!account||!owner)return res.status(403).json({error:'Verify the registered administrator email first.'});
+  const authRevision=getAuthRevision(account);
+  const stillCurrent=async()=>{
+   const current=await verifiedCloudOwner(req),user=ownerEmailAccount(req);
+   return !!current&&!!user&&current.email===owner.email&&current.revision===owner.revision&&getAuthRevision(user)===authRevision&&backupChangeObservationAllowed()&&cloudWizardAvailable(req);
+  };
+  if(action!=='status'&&action!=='inspect'){
+   const password=req.body?.currentPassword;
+   if(typeof password!=='string'||!password||password.length>128||!await bcrypt.compare(password,account.passwordHash))return res.status(401).json({error:'Current administrator password is incorrect.'});
+  }
+  if(!await stillCurrent())throw Error('Owner changed.');
+  const store=createWindowsAccountCredentialStore(process.cwd()),broker=createAccountBrokerClient({origin:accountBrokerOrigin,store});
+  const now=Math.floor(Date.now()/1000);
+  for(const [id,p] of accountPending)if(p.expiresAt<=now)accountPending.delete(id);
+  let result:unknown;
+  if(action==='start'){
+   if(accountPending.size>=8)return res.status(409).json({error:'Too many pending sign-in requests.'});
+   const code=req.body?.enrollmentCode;
+   if(code!==undefined&&typeof code!=='string')return res.status(400).json({error:'Invalid enrollment code.'});
+   const started=await broker.start({enrollmentCode:code});
+   if(!await stillCurrent())throw Error('Owner changed.');
+   accountPending.set(started.requestId,{email:owner.email,revision:owner.revision,authRevision,expiresAt:started.expiresAt});
+   result=started;
+  }else if(action==='status'||action==='approve'){
+   const id=req.body?.requestId,p=accountPending.get(id);
+   if(!accountIdValid(id)||!p||p.email!==owner.email||p.revision!==owner.revision||p.authRevision!==authRevision)return res.status(403).json({error:'Start a new sign-in request.'});
+   if(action==='status')result=await broker.status(id);
+   else{
+    result=await broker.approve({requestId:id,approvalCode:req.body?.approvalCode,expectedEmail:owner.email});
+    if(!await stillCurrent())throw Error('Owner changed.');
+    accountPending.delete(id);
+   }
+  }else{
+   const id=req.body?.deviceId;
+   if(!accountIdValid(id))return res.status(400).json({error:'Invalid device identifier.'});
+   if(action==='inspect')result=await broker.inspectDevice({deviceId:id,expectedEmail:owner.email});
+   else result=await broker.issueApproval({deviceId:id,expectedEmail:owner.email,requestId:req.body?.requestId});
+  }
+  if(!await stillCurrent())throw Error('Owner changed.');
+  return res.json(result);
+ }catch{return res.status(409).json({error:'Account operation could not be confirmed. Check the connection and registered account, then retry.'});}
+ finally{accountOperation=false;}
+});
 app.get('/api/backup/cloud-reconnect',requireRole(['Super Admin']),async(req,res)=>{
  res.set('Cache-Control','no-store');
  if(!cloudWizardAvailable(req))return res.json({available:false,message:'Reconnect on the installed Windows database computer.'});
