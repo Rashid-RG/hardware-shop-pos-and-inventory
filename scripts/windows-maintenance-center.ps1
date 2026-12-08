@@ -577,7 +577,17 @@ $maintenanceStage='checking installation'
      $request=$reviewed.request
      $uuid='^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$'
      if ($request.requestId -cnotmatch $uuid -or $request.copyId -cnotmatch $uuid -or $request.drillId -cnotmatch $uuid -or $request.stem -cnotmatch '^ars-[A-Za-z0-9_-]{1,140}-with-uploads$') {throw 'Invalid reviewed recovery identifiers.'}
-     $question='Prepare a verified recovery candidate from '+$request.stem+'? Finish or save all unsaved work first. ARS will request a graceful shutdown if needed. The original database will be preserved and billing will remain stopped. This does not activate the recovered database.'
+     $selectionEntry=Join-Path $operationScripts 'windows-cloud-selection-entry.mjs'
+     Assert-ArsAdapterPlainPath $selectionEntry
+     $policyRaw=@(& $node $selectionEntry '--status')
+     if ($LASTEXITCODE -ne 0 -or $policyRaw.Count -ne 1) {throw 'Cloud recovery policy unavailable.'}
+     $policy=$policyRaw[0]|ConvertFrom-Json
+     if ($policy.schema -ne 1 -or $policy.kind -cne 'windows-cloud-selection-policy' -or $policy.enabled -isnot [bool]) {throw 'Invalid cloud recovery policy.'}
+     if (-not $policy.enabled) {
+      [void][Windows.Forms.MessageBox]::Show('Recovery request verified. Full restoration is not enabled in this release. The POS and original database will not be changed.',$title,'OK','Information')
+      continue
+     }
+     $question='Restore the verified backup '+$request.stem+'? Save unfinished work first. ARS will stop billing, preserve the original database, verify the restored candidate and reopen only after readiness checks. If candidate readiness fails, the original database will be verified before reopening.'
      if ([Windows.Forms.MessageBox]::Show($question,$title,'YesNo','Question','Button2') -ne 'Yes') {continue}
      $binding=Get-ArsCloudShutdownBinding $root $control
      $entries=@(Get-ChildItem -LiteralPath $control -Force -ErrorAction Stop)
@@ -595,7 +605,23 @@ $maintenanceStage='checking installation'
      Assert-ArsAdapterPlainPath $stage
      $result=@(& $stage -Stem $request.stem -CopyId $request.copyId -DrillId $request.drillId -Confirmation 'STAGE VERIFIED CLOUD CANDIDATE' -RequestId $request.requestId -RequestDigest $request.requestDigest)
      if ($result.Count -ne 1 -or $result[0] -cnotmatch '^ARS_CLOUD_ROLLBACK_FOLDER=.+$') {throw 'Recovery preparation result could not be verified.'}
-     [void][Windows.Forms.MessageBox]::Show('Recovery candidate prepared and verified. The original database is preserved. Maintenance remains active; live restoration and restart are not authorized.',$title,'OK','Information')
+     $folder=$result[0].Substring('ARS_CLOUD_ROLLBACK_FOLDER='.Length)
+     $parent=Join-Path (Split-Path -Parent $control) 'cloud-recovery-rollback'
+     if ([IO.Path]::GetFullPath($folder) -ine $folder -or (Split-Path -Parent $folder) -ine $parent -or (Split-Path -Leaf $folder) -cnotmatch $uuid) {throw 'Invalid staged recovery location.'}
+     Assert-ArsAdapterPlainPath $folder
+     $recoveryId=Split-Path -Leaf $folder
+     $handoffPath=Join-Path $folder 'cloud-candidate-handoff.json'
+     Assert-ArsAdapterPlainPath $handoffPath
+     $handoffFile=Get-Item -LiteralPath $handoffPath -Force
+     if ($handoffFile.PSIsContainer -or $handoffFile.Length -lt 1 -or $handoffFile.Length -gt 65536) {throw 'Invalid staged recovery evidence.'}
+     $handoff=Get-Content -LiteralPath $handoffPath -Raw|ConvertFrom-Json
+     if ($handoff.kind -cne 'windows-cloud-prepared-candidate' -or $handoff.recoveryId -cne $recoveryId -or $handoff.maintenanceRequestId -cne $request.requestId -or $handoff.maintenanceRequestDigest -cne $request.requestDigest -or $handoff.originalPreserved -isnot [bool] -or -not $handoff.originalPreserved -or $handoff.operationalRecoveryAuthorized -isnot [bool] -or $handoff.operationalRecoveryAuthorized) {throw 'Staged recovery request differs.'}
+     $closed=@(& $node $selectionEntry $recoveryId 'select' 'SELECT VERIFIED CLOUD CANDIDATE')
+     if ($LASTEXITCODE -ne 0 -or $closed.Count -ne 1) {throw 'Protected recovery completion unavailable.'}
+     $final=$closed[0]|ConvertFrom-Json
+     if ($final.schema -ne 1 -or $final.kind -cne 'windows-cloud-selection-result' -or $final.status -cne 'operational' -or $final.recoveryId -cne $recoveryId -or $final.operationalReady -isnot [bool] -or -not $final.operationalReady -or $final.protectedReadinessVerified -isnot [bool] -or -not $final.protectedReadinessVerified -or $final.selection -cnotin @('candidate','previous')) {throw 'Operational recovery result could not be verified.'}
+     $message=if ($final.selection -ceq 'candidate') {'Verified cloud recovery completed. The POS is ready.'} else {'The recovered database did not pass readiness. The original database was restored and verified; the POS is ready.'}
+     [void][Windows.Forms.MessageBox]::Show($message,$title,'OK','Information')
      break
     } else {throw 'Invalid recovery discovery status.'}
    } catch {
