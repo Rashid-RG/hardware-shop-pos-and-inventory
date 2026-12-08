@@ -88,7 +88,7 @@ jobs:
           tests/windows-desktop-close-lifecycle.test.mjs
           tests/windows-maintenance-usability.test.mjs
           tests/windows-strict-offline-setup.test.mjs
-      # Verify completed readiness evidence, closure tamper rejection and protected completion reinspection.
+      # Verify exact restart preparation markers and retained rollback archive integrity.
       - name: Real disposable PostgreSQL combined cutover and rollback
         env:
           ARS_CLOUD_CUTOVER_CI: disposable-postgres
