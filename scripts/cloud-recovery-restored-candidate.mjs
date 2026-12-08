@@ -12,7 +12,11 @@ export function verifyRestoredCandidateEvidence({manifest,sourceEvidence,observe
  if(!tables||!core.every(k=>Object.hasOwn(tables,k)))throw Error('Candidate table inventory incomplete.');
  const counts=Object.fromEntries(core.map(k=>[k,tables[k].rows]));
  const actual=restoredSourceEvidence({backup:archive,sha256:archiveDigest,tableFingerprints:tables,counts,portableCatalog:observed.catalog},manifest);
- if(actual.tableCount!==sourceEvidence.tableCount||actual.tableDigest!==sourceEvidence.tableDigest||compareRecoveryCatalog(sourceEvidence.portableCatalog,actual.portableCatalog)!=='matched')throw Error('Candidate differs from verified isolated recovery.');
+ if(actual.tableCount!==sourceEvidence.tableCount||actual.tableDigest!==sourceEvidence.tableDigest)throw Error('Candidate table inventory differs from verified isolated recovery.');
+ if(compareRecoveryCatalog(sourceEvidence.portableCatalog,actual.portableCatalog)!=='matched'){
+  if(actual.portableCatalog.sequenceDigest!==sourceEvidence.portableCatalog.sequenceDigest||actual.portableCatalog.sequenceCount!==sourceEvidence.portableCatalog.sequenceCount)throw Error('Candidate sequence state differs from verified isolated recovery.');
+  throw Error('Candidate catalog differs from verified isolated recovery.');
+ }
  return Object.freeze({schema:1,kind:'cloud-restored-candidate-observation',database:expectedIdentity,archive,archiveDigest,sourceEvidence:actual,operationalRecoveryAuthorized:false,startupAllowed:false});
 }
 export async function observeRestoredCandidate(client,{expectedIdentity,manifest,sourceEvidence,archive,archiveDigest,signal,assertProtected}={}){
