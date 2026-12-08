@@ -1,4 +1,5 @@
 name: Windows recovery focused acceptance
+# Verify current recovery integration with existing protected acceptance suite.
 # Revalidate corrected diagnostic callback types after successful native outage acceptance.
 # Verify bounded Windows outage observation and distinct recovery finalization.
 # Exercise real compiled Windows pre-outage baseline and loss of both protection sessions.
