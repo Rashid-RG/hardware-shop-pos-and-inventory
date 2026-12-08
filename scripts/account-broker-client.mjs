@@ -64,6 +64,10 @@ export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock}
    await store.write('device-'+r.deviceId,{schema:1,kind:'device',id:r.deviceId,origin,deviceVerifier:p.deviceVerifier,expiresAt:r.expiresAt,ownerId:c.ownerId,email:c.email});
    return Object.freeze({deviceId:r.deviceId,ownerId:c.ownerId,email:c.email,expiresAt:r.expiresAt,envelopeExists:c.envelopeExists});
   },
+  async inspectDevice({deviceId,expectedEmail}){
+   const {d,c}=await boundDevice(deviceId,expectedEmail);
+   return Object.freeze({deviceId:d.id,ownerId:c.ownerId,email:c.email,expiresAt:d.expiresAt,envelopeExists:c.envelopeExists});
+  },
   async issueApproval({deviceId,expectedEmail,requestId}){
    if(!accountIdValid(requestId))throw Error('Invalid pending request.');
    const {auth}=await boundDevice(deviceId,expectedEmail);
