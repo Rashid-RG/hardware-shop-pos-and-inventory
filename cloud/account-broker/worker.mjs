@@ -175,7 +175,7 @@ export async function handleEdgeRequest(req,env){
   const routes=new Map([
    ['POST /v1/device/start','sensitive'],['GET /v1/google/authorize','sensitive'],['GET /v1/google/callback','sensitive'],
    ['POST /v1/device/issue-approval','sensitive'],['POST /v1/device/approve','sensitive'],['POST /v1/device/revoke','sensitive'],
-   ['POST /v1/recovery/publish','sensitive'],['POST /v1/recovery/context','sensitive'],['POST /v1/device/check','poll'],['POST /v1/device/status','poll']
+   ['POST /v1/recovery/publish','sensitive'],['POST /v1/recovery/context','sensitive'],['POST /v1/recovery/read','sensitive'],['POST /v1/device/check','poll'],['POST /v1/device/status','poll']
   ]);
   const group=routes.get(req.method+' '+url.pathname);
   if(!group)return json({error:'Unavailable'},404);
