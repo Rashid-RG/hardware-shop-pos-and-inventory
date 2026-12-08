@@ -122,6 +122,7 @@ test('real PostgreSQL cutover retains original records and reverses selection', 
     console.log('Source-to-restore portable catalog diagnostic: '+JSON.stringify({catalogMatched:sourceCatalog.catalogDigest===referenceCatalog.catalogDigest,sequenceMatched:sourceCatalog.sequenceDigest===referenceCatalog.sequenceDigest,changed}));
     reportAttributeDifferences(sourceSections,referenceSections,'Source-to-reference');
    }
+   assert.equal(compareRecoveryCatalog(sourceCatalog,referenceCatalog),'matched','Original and independently restored portable catalogs must match');
   }finally{await referenceClient.end();}
   await docker('pg_restore','-U','postgres','-d',names.candidate,'--single-transaction','--exit-on-error','--no-owner','--no-acl',archivePath);
   const candidate=new pg.Client({...options,database:names.candidate});await candidate.connect();
@@ -152,6 +153,14 @@ test('real PostgreSQL cutover retains original records and reverses selection', 
    await candidate.query('ALTER TABLE public.products ADD CONSTRAINT recovery_label_nonempty CHECK (length(label)>0)');
    await assert.rejects(observeRestoredCandidate(candidate,evidenceArgs),/catalog differs/);
    await candidate.query('ALTER TABLE public.products DROP CONSTRAINT recovery_label_nonempty');
+   assert.deepEqual((await observeRestoredCandidate(candidate,evidenceArgs)).sourceEvidence,sourceEvidence);
+   await candidate.query('ALTER TABLE public.products ALTER COLUMN label SET (n_distinct = 0.5)');
+   await assert.rejects(observeRestoredCandidate(candidate,evidenceArgs),/catalog differs/);
+   await candidate.query('ALTER TABLE public.products ALTER COLUMN label RESET (n_distinct)');
+   assert.deepEqual((await observeRestoredCandidate(candidate,evidenceArgs)).sourceEvidence,sourceEvidence);
+   await candidate.query('ALTER TABLE public.products ALTER COLUMN label SET STORAGE PLAIN');
+   await assert.rejects(observeRestoredCandidate(candidate,evidenceArgs),/catalog differs/);
+   await candidate.query('ALTER TABLE public.products ALTER COLUMN label SET STORAGE EXTENDED');
    assert.deepEqual((await observeRestoredCandidate(candidate,evidenceArgs)).sourceEvidence,sourceEvidence);
   }finally{await candidate.end();}
   assert.equal(await get(names.active),'original');
