@@ -78,6 +78,25 @@ function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
  if(!identity||!pipeOk(identity.pipe)||!Number.isSafeInteger(identity.pid)||identity.pid<1||path.basename(file)!==checkpointName(identity.pipe)||typeof mayIdle!=='function')throw Error('Invalid desktop checkpoint session.');
  let sequence=0,active=1,fault=false,phase='busy',current;
  let rearm=createIdleRearmTracker();
+ // Diagnostic counters do not participate in authorization or checkpoint schema.
+ const categories=['startup','database','request','background','unspecified'];
+ const pending=Object.fromEntries(categories.map(k=>[k,k==='startup'?1:0]));
+ const reasons=['activity-failed','uncaught-exception','unhandled-rejection','background-stage-failed'];
+ const stages=['outstanding-schedules','local-backup','cloud-backup','whatsapp-reminders','owner-digest','invoice-email'];
+ let backgroundStage=null;
+ const diagnostic=(reason,category)=>{
+  if(!reasons.includes(reason)||!categories.includes(category))return false;
+  try{
+   const saved=readDesktopEvidence(file);
+   if(saved.digest!==current)return false;
+   const report=path.join(path.dirname(file),'session-diagnostic-'+identity.pipe.slice(8)+'-'+reason+'.json');
+   const raw=Buffer.from(JSON.stringify({schema:1,kind:'windows-desktop-session-diagnostic',pid:identity.pid,pipe:identity.pipe,sequence,checkpointDigest:current,phase,reason,category,backgroundStage,active,activeByCategory:{...pending},fault,startupAllowed:false,recoveryAllowed:false,automaticReplayAllowed:false})+'\n');
+   if(!same(fs.realpathSync(path.dirname(file)),path.dirname(file)))return false;
+   const fd=fs.openSync(report,'wx',0o600);
+   try{if(fs.writeSync(fd,raw,0,raw.length,0)!==raw.length)throw Error('Incomplete session diagnostic.');fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+   return true;
+  }catch{return false;}
+ };
  // Keep a single durable record. A torn overwrite fails JSON/digest checks.
  // Flush the busy transition before admitting any new operation.
  const publish=(next,initial=false)=>{
@@ -98,9 +117,11 @@ function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
  };
  publish('busy',true);
  const fail=()=>{fault=true;if(phase!=='busy')publish('busy');};
- const settle=(ok=true)=>{
+ const settle=(ok=true,category='unspecified')=>{
   if(!ok)fault=true;
-  if(active<1){fail();throw Error('Unbalanced desktop activity.');}
+  if(active<1||pending[category]<1){fail();throw Error('Unbalanced desktop activity.');}
+  if(!ok)diagnostic('activity-failed',category);
+  pending[category]--;
   active--;
   if(active===0&&!fault&&mayIdle()&&phase!=='idle'&&!hasRetainedDesktopCommitIntent(path.dirname(file)))publish('idle');
  };
@@ -115,16 +136,22 @@ function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
  };
  return Object.freeze({
   peekSettledCheckpoint,
-  enter(){
+  recordDiagnostic(reason){return diagnostic(reason,'unspecified');},
+  setBackgroundStage(stage){
+   if(stage!==null&&!stages.includes(stage))throw Error('Invalid background diagnostic stage.');
+   backgroundStage=stage;
+  },
+  enter(category='unspecified'){
+   if(!categories.includes(category)||category==='startup')throw Error('Invalid desktop activity category.');
    // A prior uncertain operation keeps the checkpoint busy; ordinary
    // application safety guards still decide whether further work is allowed.
    rearm.activity();
    if(phase!=='busy')publish('busy');
-   active++;
+   active++;pending[category]++;
    let done=false;
-   return (ok=true)=>{if(done)return;done=true;settle(ok);};
+   return (ok=true)=>{if(done)return;done=true;settle(ok,category);};
   },
-  startupFinished(){settle(true);},
+  startupFinished(){settle(true,'startup');},
   // Only this still-running session can settle a transiently unhealthy
   // checkpoint. No fault is reset and no prior process is reinterpreted.
   refreshSettledAfterWriterVerification(){
