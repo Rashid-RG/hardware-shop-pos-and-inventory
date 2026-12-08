@@ -1,5 +1,5 @@
 name: Hardware POS checks
-# Validate v1.0.10 with the current recovery and admission safeguards.
+# Validate the accumulated Windows reliability changes before release; all existing checks remain enabled.
 
 on:
   workflow_dispatch:
@@ -7,6 +7,7 @@ on:
   push:
     branches:
       - codex/windows-v1.0.10-recovery-reliability
+      - codex/windows-v1.0.11-reliability
     paths:
       - .github/workflows/ci.yml
   # Pull requests validate the proposed merge; use workflow_dispatch for branches without a PR.
