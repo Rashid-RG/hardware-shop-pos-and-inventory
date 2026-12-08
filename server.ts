@@ -24,7 +24,7 @@ import { homedir } from 'node:os';
 import {createDesktopDownload} from './scripts/desktop-update-download.mjs';
 import {resolveBackupRcloneArgs,recoveryOnlyConnection,assertCloudUploadAllowed} from './scripts/backup-rclone.mjs';
 import {freshDriveSetupStatus,configureFreshDrive,managedReconnectStatus,reconnectManagedDrive} from './scripts/drive-setup.mjs';
-import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified,listDownloadedRecoveryCopies,describeRecoverySets} from './scripts/cloud-recovery-download.mjs';
+import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified,listDownloadedRecoveryCopies,describeRecoverySets,inspectEncryptedCloudRetention} from './scripts/cloud-recovery-download.mjs';
 import {testDownloadedCloudRecovery} from './scripts/cloud-recovery-isolated-test.mjs';
 import {readCloudDrillReceipt,observeLocalRecoveryTarget,describeRecoveryPreflight} from './scripts/cloud-recovery-preflight.mjs';
 import {prepareCloudRecoveryRollback} from './scripts/cloud-recovery-rollback-preparation.mjs';
@@ -4470,6 +4470,21 @@ app.get('/api/backup/cloud-recovery-sets',requireRole(['Super Admin']),async(req
  writerActivityEpoch++;manualBackupRunning=true;
  try{const sets=await listEncryptedRecoverySets(process.cwd(),backupRoot);if(!localCloudRecoveryAllowed(req))throw Error('Host protection changed.');return res.json({sets,...describeRecoverySets(sets)});}
  catch{return res.status(409).json({error:'Unable to list encrypted backups. Check the connection or retained backup lock.'});}
+ finally{manualBackupRunning=false;}
+});
+app.get('/api/backup/cloud-retention-review',requireRole(['Super Admin']),async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ if(!localCloudRecoveryAllowed(req)||!await verifiedCloudOwner(req))return res.status(403).json({error:'Retention review requires the verified business owner on the installed computer.'});
+ if(manualBackupRunning)return res.status(409).json({error:'Another backup operation is running.'});
+ writerActivityEpoch++;manualBackupRunning=true;
+ try{
+  const owner=await verifiedCloudOwner(req);
+  if(!owner||await recoveryOnlyConnection())throw Error('Normal owner backup connection required.');
+  const result=await inspectEncryptedCloudRetention(process.cwd(),backupRoot,()=>localCloudRecoveryAllowed(req));
+  const current=await verifiedCloudOwner(req);
+  if(!current||current.email!==owner.email||current.revision!==owner.revision||!localCloudRecoveryAllowed(req))throw Error('Owner protection changed.');
+  return res.json(result);
+ }catch{return res.status(409).json({error:'Retention review unavailable. No backups were deleted.'});}
  finally{manualBackupRunning=false;}
 });
 app.post('/api/backup/cloud-recovery-download',requireRole(['Super Admin']),async(req,res)=>{
