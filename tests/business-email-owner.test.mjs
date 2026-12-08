@@ -18,3 +18,21 @@ test('owner binding requires local unrestricted role, fresh password, and matchi
  assert.match(code,/ON CONFLICT\(id\) DO NOTHING RETURNING id/);
  assert.match(code,/await client.query\('COMMIT'\);[\s\S]*registrationEmail\(\{name:account.name,verified:true\}\)/);
 });
+
+test('registration OTP starts only from matching successful unrestricted administrator login',()=>{
+ const app=readFileSync(new URL('../src/App.tsx',import.meta.url),'utf8');
+ const panel=readFileSync(new URL('../src/components/BusinessEmailPanel.tsx',import.meta.url),'utf8');
+ const login=app.slice(app.indexOf('const handleLogin = async'),app.indexOf('const handleLogin = async')+4000);
+ const approved=login.indexOf('const user: AuthUser = data.user');
+ const match=login.indexOf('user.email.toLowerCase()===registrationEmailPending',approved);
+ const request=login.indexOf('beginRegistrationEmailVerification(token,user.email,loginPassword)',match);
+ assert.ok(approved>=0&&match>approved&&request>match);
+ assert.match(login.slice(match,request),/user.role==='Super Admin'.*!user.scopedShopId.*!user.fixedShopId/);
+ const helper=panel.slice(panel.indexOf('export async function beginRegistrationEmailVerification'),panel.indexOf('export default function BusinessEmailPanel'));
+ assert.match(helper,/status\.verified!==false\|\|status\.transportConfigured!==true/);
+ assert.match(helper,/status\.email\.toLowerCase\(\)!==email\.toLowerCase\(\)/);
+ assert.match(helper,/currentPassword,reactivate:false/);
+ assert.doesNotMatch(helper,/localStorage|sessionStorage|console\./);
+ assert.match(panel,/const initial=registrationVerification\?\?/);
+ assert.match(app,/Finish later/);
+});
