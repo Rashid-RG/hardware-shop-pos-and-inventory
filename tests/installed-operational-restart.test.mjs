@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {EventEmitter} from 'node:events';
+import {createHash} from 'node:crypto';
 import {openInstalledUpdateJournal} from '../scripts/installed-update-journal.mjs';
 import {prepareInstalledStartupHold} from '../scripts/installed-startup-evidence.mjs';
 import {retainColdRestartAuthorization,finalizeInstalledRestart,inspectOperationalRelease} from '../scripts/installed-operational-restart.mjs';
@@ -23,9 +24,12 @@ class Client extends EventEmitter{
 async function fixture(t){
  const state=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ars-operational-restart-')));t.after(()=>fs.rmSync(state,{recursive:true,force:true}));
  const loc={state,control:state,runtime:path.join(state,'runtime'),platform:'win32'};
- const previous={project:path.join(state,'old'),version:'1.0.0',digest:intent.previous,serverDigest:'e'.repeat(64)},release={project:path.join(state,'prepared-releases','2.0.0'),version:'2.0.0',digest:intent.candidate,serverDigest:'f'.repeat(64)};
+ const previous={project:path.join(state,'old'),version:'1.0.0',digest:intent.previous,serverDigest:'e'.repeat(64)},release={project:path.join(state,'prepared-releases','2.0.0'),version:'2.0.0',digest:intent.candidate,serverDigest:createHash('sha256').update('selected server fixture').digest('hex')};
  const folder=path.join(state,'installed-update-recovery',intent.id);
  for(const d of [previous.project,release.project,loc.runtime,path.join(folder,'journal')])fs.mkdirSync(d,{recursive:true});
+ fs.mkdirSync(path.join(release.project,'dist'));
+ fs.writeFileSync(path.join(release.project,'dist','server.cjs'),'selected server fixture');
+ fs.writeFileSync(path.join(release.project,'package.json'),JSON.stringify({version:release.version}));
  const put=(p,r)=>fs.writeFileSync(p,JSON.stringify(r));
  put(path.join(state,'installed-selected-release.json'),{schema:1,kind:'installed-release-pointer',...release,activationAllowed:false});
  put(path.join(folder,'release-binding.json'),{schema:1,kind:'installed-release-binding',id:intent.id,previous,candidate:release,activationAllowed:false});
@@ -133,4 +137,34 @@ test('next update preserves recovered database identity and retires only its exa
  assert.equal((await f.finalize()).status,'restart-authorized');
  fs.writeFileSync(live,raw);
  await assert.rejects(f.finalize(),/Unrecognized interrupted restart closure/);
+});
+
+test('cloud backup binding distinguishes original registered installation from a verified updated application',async t=>{
+ const f=await fixture(t);await f.receipt();await f.finalize();
+ const {readCloudFinalBackupBinding,readRegisteredFinalBackupBinding}=await import('../scripts/windows-final-backup-binding.mjs');
+ const original=path.join(f.state,'old'),selected=path.join(f.state,'prepared-releases','2.0.0');
+ const hash=b=>createHash('sha256').update(b).digest('hex');
+ const raw=x=>Buffer.from(JSON.stringify(x)+'\n');
+ const installation=raw({schema:1,kind:'windows-installation-identity-observation',installation:original,desktopSid:'S-1-5-21-123',runtimeExcluded:true,applicationRemovalAllowed:false,databaseDeletionAllowed:false});
+ fs.writeFileSync(path.join(f.state,'installation-identity.json'),installation);
+ const binding=fs.readFileSync(path.join(f.loc.control,'database-binding.json'));
+ fs.writeFileSync(path.join(f.state,'runtime-registration.json'),raw({schema:1,kind:'windows-fresh-runtime-registration',project:original,runtime:f.loc.runtime,desktopSid:'S-1-5-21-123',originalConfigurationRetained:true,activationAllowed:false,databaseBindingDigest:hash(binding),installationIdentityDigest:hash(installation)}));
+ const hold={schema:1,project:selected,pid:1234,startedUtc:'123456789',requestedAt:'2026-12-01T00:00:00Z',shutdownVerified:false,activationApproved:false};
+ const proof={...hold,shutdownVerified:true,completedAt:'2026-12-01T00:00:01Z'};
+ fs.writeFileSync(path.join(f.loc.control,'maintenance.json'),raw(hold));
+ fs.writeFileSync(path.join(f.loc.control,'maintenance-shutdown.json'),raw(proof));
+ const maintenance=hash(raw(hold)).toUpperCase()+':'+hash(raw(proof)).toUpperCase(),config=hash(fs.readFileSync(path.join(f.loc.runtime,'.env.local'))).toUpperCase();
+ const args=[original,f.loc,maintenance,config,async()=>true];
+ const observed=await readCloudFinalBackupBinding(...args);
+ assert.equal(observed.runtimeBinding.runtime,f.loc.runtime);
+ assert.equal(observed.release.project,selected);
+ assert.equal(observed.release.prior.mode,'managed-release');
+ assert.throws(()=>readRegisteredFinalBackupBinding(original,f.loc,maintenance,config),/dedicated recovery workflow/);
+ await assert.rejects(readCloudFinalBackupBinding(original,f.loc,maintenance,config,async()=>false),/protection lost/);
+ const server=path.join(selected,'dist','server.cjs');
+ fs.writeFileSync(server,'changed executable');
+ await assert.rejects(readCloudFinalBackupBinding(...args),/selected release differs/);
+ fs.writeFileSync(server,'selected server fixture');
+ fs.writeFileSync(path.join(f.loc.control,'maintenance.json'),raw({...hold,project:original}));
+ await assert.rejects(readCloudFinalBackupBinding(...args),/Matching ordinary shutdown evidence required/);
 });
