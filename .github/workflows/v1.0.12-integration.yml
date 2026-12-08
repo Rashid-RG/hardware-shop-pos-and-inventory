@@ -88,7 +88,7 @@ jobs:
           tests/windows-desktop-close-lifecycle.test.mjs
           tests/windows-maintenance-usability.test.mjs
           tests/windows-strict-offline-setup.test.mjs
-      # Verify controlled selected-database readiness admission and reclosure under real cluster lock.
+      # Verify native protected readiness integration, durable admission and rollback boundaries.
       - name: Real disposable PostgreSQL combined cutover and rollback
         env:
           ARS_CLOUD_CUTOVER_CI: disposable-postgres
