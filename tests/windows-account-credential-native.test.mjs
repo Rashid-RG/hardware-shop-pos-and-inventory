@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,readFile,copyFile,rm,realpath} from 'node:fs/promises';
+import {mkdtemp,mkdir,readFile,rm,realpath} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -30,7 +30,7 @@ test('native ACL setup protects both credential stores and refuses an unexpected
   }
   // Introduce a deliberately forbidden SID on a synthetic directory.
   // Use the child environment rather than constructing a PowerShell path.
-  const cmd="$p=Join-Path $env:LOCALAPPDATA 'RS Nextward\\ARS Distributor\\account-credentials';$a=Get-Acl -LiteralPath $p;$sid=[Security.Principal.SecurityIdentifier]::new('S-1-1-0');$r=[Security.AccessControl.FileSystemAccessRule]::new($sid,[Security.AccessControl.FileSystemRights]::Read,[Security.AccessControl.AccessControlType]::Allow);$a.AddAccessRule($r);Set-Acl -LiteralPath $p -AclObject $a";
+  const cmd="$ErrorActionPreference='Stop';$p=Join-Path $env:LOCALAPPDATA 'RS Nextward\\ARS Distributor\\account-credentials';$a=[IO.Directory]::GetAccessControl($p);$sid=[Security.Principal.SecurityIdentifier]::new('S-1-1-0');$r=[Security.AccessControl.FileSystemAccessRule]::new($sid,[Security.AccessControl.FileSystemRights]::Read,[Security.AccessControl.AccessControlType]::Allow);$a.AddAccessRule($r);[IO.Directory]::SetAccessControl($p,$a)";
   await run(exe,['-NoProfile','-NonInteractive','-Command',cmd],opts);
   await assert.rejects(acl('Verify','Account'),/Unexpected credential access rule/);
   await acl('Verify','Drive');
@@ -53,9 +53,17 @@ test('real Windows DPAPI protects account records and rejects copied or replaced
   const cipher=await readFile(join(folder,name+'.dpapi'));
   assert.equal(cipher.includes(Buffer.from(record.deviceVerifier)),false);
   const another='pending-'+randomUUID();
-  await copyFile(join(folder,name+'.dpapi'),join(folder,another+'.dpapi'));
-  await assert.rejects(store.read(another),/unavailable/);
+  // Copy only ciphertext with the same verified private descriptor. An
+  // ordinary copy could acquire the runner's default Administrators owner
+  // and fail the ACL check before exercising record-bound DPAPI entropy.
+  const exe=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
+  const cmd="$ErrorActionPreference='Stop';$src=$env:ARS_FIXTURE_SOURCE;$dst=$env:ARS_FIXTURE_DESTINATION;$acl=[IO.File]::GetAccessControl($src);$bytes=[IO.File]::ReadAllBytes($src);$f=[IO.FileStream]::new($dst,[IO.FileMode]::CreateNew,[Security.AccessControl.FileSystemRights]::FullControl,[IO.FileShare]::None,4096,[IO.FileOptions]::None,$acl);try{$f.Write($bytes,0,$bytes.Length);$f.Flush($true)}finally{$f.Dispose()}";
+  await promisify(execFile)(exe,['-NoProfile','-NonInteractive','-Command',cmd],{windowsHide:true,timeout:30000,env:{...process.env,ARS_FIXTURE_SOURCE:join(folder,name+'.dpapi'),ARS_FIXTURE_DESTINATION:join(folder,another+'.dpapi')}});
+  await assert.rejects(store.read(another),/unprotect/);
   assert.deepEqual(await store.read(name),record);
+  const deviceId=randomUUID(),device={schema:1,kind:'device',id:deviceId,origin:record.origin,deviceVerifier:record.deviceVerifier,expiresAt:record.expiresAt,ownerId:'fixture-owner',email:'owner@example.com'};
+  assert.equal(await store.write('device-'+deviceId,device),true);
+  assert.deepEqual(await store.listDevices(),[device]);
  }finally{
   if(old===undefined)delete process.env.LOCALAPPDATA;else process.env.LOCALAPPDATA=old;
   await rm(root,{recursive:true,force:true});
