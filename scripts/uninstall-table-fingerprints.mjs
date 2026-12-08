@@ -116,6 +116,263 @@ async function scanRecoveryCatalog(client,{schema,portable}){
   };
   const change=substitutions[kind];
   if(change){if(sql.split(change).length!==2)throw Error('Portable catalog projection differs.');sql=sql.replace(change,'');}
+  // Independent restores can regenerate the numeric internal pg_attver
+  // column option. Exclude ONLY that exact option in the portable profile.
+  // Preserve NULL/empty semantics for ordinary columns, ordering and every
+  // other option; the full same-cluster catalog remains byte-for-byte strict.
+  if(kind==='column-security'){
+   const field='a.attoptions,';
+   if(sql.split(field).length!==2)throw Error('Portable column option projection differs.');
+   sql=sql.replace(field,"CASE WHEN EXISTS(SELECT 1 FROM unnest(a.attoptions) AS av(option) WHERE av.option ~ '^pg_attver=[0-9]+
+ }):queries;
+ const catalog=[];
+ for(const [kind,sql] of portableQueries){
+  const q=await client.query(sql);
+  if(!Array.isArray(q?.rows)||q.rows.some(r=>typeof r?.value!=='string'))throw Error('Incomplete catalog observation.');
+  const values=q.rows.map(r=>r.value).sort();
+  catalog.push([kind,values]);
+ }
+ const sequenceNames=await client.query("SELECT c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='S'");
+ if(!Array.isArray(sequenceNames?.rows)||sequenceNames.rows.some(r=>typeof r?.name!=='string'||!r.name||r.name.includes('\0')))throw Error('Incomplete sequence inventory.');
+ const names=sequenceNames.rows.map(r=>r.name).sort();
+ if(new Set(names).size!==names.length||names.length!==catalog.find(([kind])=>kind==='sequence-definitions')[1].length)throw Error('Sequence inventory differs.');
+ const sequences=[];
+ for(const name of names){
+  const q=await client.query('SELECT last_value::text AS value,is_called FROM public.'+quoteIdent(name));
+  const row=q?.rows?.[0];
+  if(q?.rows?.length!==1||typeof row?.value!=='string'||! /^-?\d+$/.test(row.value)||typeof row.is_called!=='boolean')throw Error('Incomplete sequence state.');
+  sequences.push([name,row.value,row.is_called]);
+ }
+ const result={schema,...(portable?{profile:'restore-portable-v1'}:{}),catalogDigest:catalogHash(portable?['restore-portable-v1',catalog]:schema===1?catalog:[schema,catalog]),sequenceDigest:catalogHash(sequences),catalogCount:catalog.reduce((n,[,v])=>n+v.length,0),sequenceCount:names.length};
+ if(!validRecoveryCatalog(result))throw Error('Invalid recovery catalog fingerprint.');
+ return result;
+}
+
+// Live upload inventory for interrupted-start comparison. Never follows links,
+// writes files or publishes filenames. The caller holds native maintenance locks.
+const sameUploadPath=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
+const sameUploadStat=(a,b)=>['dev','ino','size','mtimeNs','ctimeNs','mode','nlink'].every(k=>a[k]===b[k]);
+const uploadStat=p=>lstat(p,{bigint:true});
+export function validRecoveryUploads(v){
+ return v?.schema===1&&catalogHex(v.digest)&&Number.isSafeInteger(v.fileCount)&&v.fileCount>=0&&Number.isSafeInteger(v.directoryCount)&&v.directoryCount>=1;
+}
+export function compareRecoveryUploads(expected,actual){
+ if(!validRecoveryUploads(actual))throw Error('Invalid observed upload evidence.');
+ if(expected===undefined)return 'baseline-unavailable';
+ if(!validRecoveryUploads(expected))throw Error('Invalid retained upload evidence.');
+ return expected.digest===actual.digest&&expected.fileCount===actual.fileCount&&expected.directoryCount===actual.directoryCount?'matched':'different';
+}
+export async function fingerprintRecoveryUploads(root,{signal,assertActive=async()=>{}}={}){
+ if(typeof root!=='string'||!isAbsolute(root)||typeof assertActive!=='function')throw Error('Absolute upload root required.');
+ const check=async()=>{if(signal?.aborted)throw Error('Upload observation interrupted.');await assertActive();if(signal?.aborted)throw Error('Upload observation interrupted.');};
+ const records=[],observed=[];
+ let fileCount=0,directoryCount=0;
+ async function walk(p,relative,depth){
+  await check();
+  if(depth>64||records.length>=100000)throw Error('Upload inventory limit exceeded.');
+  const before=await uploadStat(p);
+  if(!sameUploadPath(await realpath(p),p)||before.isSymbolicLink())throw Error('Unsafe upload path.');
+  if(before.isDirectory()){
+   directoryCount++;
+   const names=(await readdir(p)).sort();
+   records.push(['directory',relative]);
+   for(const name of names)await walk(join(p,name),relative?relative+'/'+name:name,depth+1);
+   if(JSON.stringify((await readdir(p)).sort())!==JSON.stringify(names))throw Error('Upload directory changed.');
+   observed.push({p,before,names});
+  }else if(before.isFile()&&before.nlink===1n){
+   const fd=await open(p,constants.O_RDONLY|(constants.O_NOFOLLOW??0));
+   try{
+    if(!sameUploadStat(before,await fd.stat({bigint:true})))throw Error('Upload file changed.');
+    const hash=createHash('sha256'),buffer=Buffer.allocUnsafe(256*1024);
+    let count=0n;
+    for(;;){
+     const {bytesRead}=await fd.read(buffer,0,buffer.length,null);
+     if(!bytesRead)break;
+     hash.update(buffer.subarray(0,bytesRead));count+=BigInt(bytesRead);
+     if(count>before.size||signal?.aborted)throw Error('Upload file changed or observation interrupted.');
+    }
+    if(count!==before.size||!sameUploadStat(before,await fd.stat({bigint:true})))throw Error('Upload file changed.');
+    records.push(['file',relative,count.toString(),hash.digest('hex')]);fileCount++;
+    observed.push({p,before});
+   }finally{await fd.close();}
+  }else throw Error('Unsupported upload entry.');
+  if(!sameUploadStat(before,await uploadStat(p))||!sameUploadPath(await realpath(p),p))throw Error('Upload entry changed.');
+ }
+ await walk(root,'',0);
+ for(const item of observed){
+  if(!sameUploadStat(item.before,await uploadStat(item.p))||!sameUploadPath(await realpath(item.p),item.p)||item.names&&JSON.stringify((await readdir(item.p)).sort())!==JSON.stringify(item.names))throw Error('Upload inventory changed.');
+ }
+ await check();
+ return {schema:1,digest:catalogHash(records),fileCount,directoryCount};
+}
+
+// Convert a streamed Windows ZIP inventory to exactly the live tree digest.
+// The Windows backup writer includes the top-level uploads directory.
+export function fingerprintArchivedUploads(entries){
+ if(!Array.isArray(entries)||entries.length>100000)throw Error('Invalid archive inventory.');
+ const nodes=new Map([['',{kind:'directory',children:new Set()}]]),explicit=new Set(),casePaths=new Map([['','']]);
+ function add(relative,kind,size,digest){
+  const key=relative.toLowerCase();
+  if(casePaths.has(key)&&casePaths.get(key)!==relative)throw Error('Ambiguous archive path.');
+  casePaths.set(key,relative);
+  const existing=nodes.get(relative);
+  if(existing){if(existing.kind!==kind)throw Error('Conflicting archive path.');return;}
+  if(nodes.size>=100000)throw Error('Archive inventory limit exceeded.');
+  const slash=relative.lastIndexOf('/'),parent=slash<0?'':relative.slice(0,slash),name=relative.slice(slash+1);
+  if(parent)add(parent,'directory');
+  if(nodes.get(parent)?.kind!=='directory')throw Error('Conflicting archive parent.');
+  nodes.get(parent).children.add(name);
+  nodes.set(relative,kind==='directory'?{kind,children:new Set()}:{kind,size,digest});
+ }
+ for(const entry of entries){
+  if(typeof entry?.name!=='string'||entry.name.length>32767||!['file','directory'].includes(entry.kind))throw Error('Invalid archive entry.');
+  const name=entry.name.replaceAll('\\','/');
+  const parts=name.replace(/\/$/,'').split('/');
+  if(parts[0]!=='uploads'||parts.length>65||parts.some(v=>!v||v==='.'||v==='..'||/[\x00-\x1f<>:"|?*]/.test(v)||/[. ]$/.test(v)||/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(v)))throw Error('Unsafe archive path.');
+  const relative=parts.slice(1).join('/');
+  if(explicit.has(relative)||(!relative&&entry.kind!=='directory')||(entry.kind==='directory')!==name.endsWith('/'))throw Error('Duplicate or malformed archive entry.');
+  explicit.add(relative);
+  if(entry.kind==='file'&&(typeof entry.size!=='string'||! /^\d+$/.test(entry.size)||!catalogHex(entry.digest)))throw Error('Invalid archive file evidence.');
+  add(relative,entry.kind,entry.size,entry.digest);
+ }
+ // A truly empty ZIP may be emitted for an empty uploads directory.
+ const records=[];let fileCount=0,directoryCount=0;
+ function visit(relative){
+  const v=nodes.get(relative);
+  if(v.kind==='directory'){
+   records.push(['directory',relative]);directoryCount++;
+   for(const name of [...v.children].sort())visit(relative?relative+'/'+name:name);
+  }else{records.push(['file',relative,v.size,v.digest]);fileCount++;}
+ }
+ visit('');
+ return {schema:1,digest:catalogHash(records),fileCount,directoryCount};
+}
+) THEN NULLIF(ARRAY(SELECT av.option FROM unnest(a.attoptions) WITH ORDINALITY AS av(option,position) WHERE av.option !~ '^pg_attver=[0-9]+
+ }):queries;
+ const catalog=[];
+ for(const [kind,sql] of portableQueries){
+  const q=await client.query(sql);
+  if(!Array.isArray(q?.rows)||q.rows.some(r=>typeof r?.value!=='string'))throw Error('Incomplete catalog observation.');
+  const values=q.rows.map(r=>r.value).sort();
+  catalog.push([kind,values]);
+ }
+ const sequenceNames=await client.query("SELECT c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='S'");
+ if(!Array.isArray(sequenceNames?.rows)||sequenceNames.rows.some(r=>typeof r?.name!=='string'||!r.name||r.name.includes('\0')))throw Error('Incomplete sequence inventory.');
+ const names=sequenceNames.rows.map(r=>r.name).sort();
+ if(new Set(names).size!==names.length||names.length!==catalog.find(([kind])=>kind==='sequence-definitions')[1].length)throw Error('Sequence inventory differs.');
+ const sequences=[];
+ for(const name of names){
+  const q=await client.query('SELECT last_value::text AS value,is_called FROM public.'+quoteIdent(name));
+  const row=q?.rows?.[0];
+  if(q?.rows?.length!==1||typeof row?.value!=='string'||! /^-?\d+$/.test(row.value)||typeof row.is_called!=='boolean')throw Error('Incomplete sequence state.');
+  sequences.push([name,row.value,row.is_called]);
+ }
+ const result={schema,...(portable?{profile:'restore-portable-v1'}:{}),catalogDigest:catalogHash(portable?['restore-portable-v1',catalog]:schema===1?catalog:[schema,catalog]),sequenceDigest:catalogHash(sequences),catalogCount:catalog.reduce((n,[,v])=>n+v.length,0),sequenceCount:names.length};
+ if(!validRecoveryCatalog(result))throw Error('Invalid recovery catalog fingerprint.');
+ return result;
+}
+
+// Live upload inventory for interrupted-start comparison. Never follows links,
+// writes files or publishes filenames. The caller holds native maintenance locks.
+const sameUploadPath=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
+const sameUploadStat=(a,b)=>['dev','ino','size','mtimeNs','ctimeNs','mode','nlink'].every(k=>a[k]===b[k]);
+const uploadStat=p=>lstat(p,{bigint:true});
+export function validRecoveryUploads(v){
+ return v?.schema===1&&catalogHex(v.digest)&&Number.isSafeInteger(v.fileCount)&&v.fileCount>=0&&Number.isSafeInteger(v.directoryCount)&&v.directoryCount>=1;
+}
+export function compareRecoveryUploads(expected,actual){
+ if(!validRecoveryUploads(actual))throw Error('Invalid observed upload evidence.');
+ if(expected===undefined)return 'baseline-unavailable';
+ if(!validRecoveryUploads(expected))throw Error('Invalid retained upload evidence.');
+ return expected.digest===actual.digest&&expected.fileCount===actual.fileCount&&expected.directoryCount===actual.directoryCount?'matched':'different';
+}
+export async function fingerprintRecoveryUploads(root,{signal,assertActive=async()=>{}}={}){
+ if(typeof root!=='string'||!isAbsolute(root)||typeof assertActive!=='function')throw Error('Absolute upload root required.');
+ const check=async()=>{if(signal?.aborted)throw Error('Upload observation interrupted.');await assertActive();if(signal?.aborted)throw Error('Upload observation interrupted.');};
+ const records=[],observed=[];
+ let fileCount=0,directoryCount=0;
+ async function walk(p,relative,depth){
+  await check();
+  if(depth>64||records.length>=100000)throw Error('Upload inventory limit exceeded.');
+  const before=await uploadStat(p);
+  if(!sameUploadPath(await realpath(p),p)||before.isSymbolicLink())throw Error('Unsafe upload path.');
+  if(before.isDirectory()){
+   directoryCount++;
+   const names=(await readdir(p)).sort();
+   records.push(['directory',relative]);
+   for(const name of names)await walk(join(p,name),relative?relative+'/'+name:name,depth+1);
+   if(JSON.stringify((await readdir(p)).sort())!==JSON.stringify(names))throw Error('Upload directory changed.');
+   observed.push({p,before,names});
+  }else if(before.isFile()&&before.nlink===1n){
+   const fd=await open(p,constants.O_RDONLY|(constants.O_NOFOLLOW??0));
+   try{
+    if(!sameUploadStat(before,await fd.stat({bigint:true})))throw Error('Upload file changed.');
+    const hash=createHash('sha256'),buffer=Buffer.allocUnsafe(256*1024);
+    let count=0n;
+    for(;;){
+     const {bytesRead}=await fd.read(buffer,0,buffer.length,null);
+     if(!bytesRead)break;
+     hash.update(buffer.subarray(0,bytesRead));count+=BigInt(bytesRead);
+     if(count>before.size||signal?.aborted)throw Error('Upload file changed or observation interrupted.');
+    }
+    if(count!==before.size||!sameUploadStat(before,await fd.stat({bigint:true})))throw Error('Upload file changed.');
+    records.push(['file',relative,count.toString(),hash.digest('hex')]);fileCount++;
+    observed.push({p,before});
+   }finally{await fd.close();}
+  }else throw Error('Unsupported upload entry.');
+  if(!sameUploadStat(before,await uploadStat(p))||!sameUploadPath(await realpath(p),p))throw Error('Upload entry changed.');
+ }
+ await walk(root,'',0);
+ for(const item of observed){
+  if(!sameUploadStat(item.before,await uploadStat(item.p))||!sameUploadPath(await realpath(item.p),item.p)||item.names&&JSON.stringify((await readdir(item.p)).sort())!==JSON.stringify(item.names))throw Error('Upload inventory changed.');
+ }
+ await check();
+ return {schema:1,digest:catalogHash(records),fileCount,directoryCount};
+}
+
+// Convert a streamed Windows ZIP inventory to exactly the live tree digest.
+// The Windows backup writer includes the top-level uploads directory.
+export function fingerprintArchivedUploads(entries){
+ if(!Array.isArray(entries)||entries.length>100000)throw Error('Invalid archive inventory.');
+ const nodes=new Map([['',{kind:'directory',children:new Set()}]]),explicit=new Set(),casePaths=new Map([['','']]);
+ function add(relative,kind,size,digest){
+  const key=relative.toLowerCase();
+  if(casePaths.has(key)&&casePaths.get(key)!==relative)throw Error('Ambiguous archive path.');
+  casePaths.set(key,relative);
+  const existing=nodes.get(relative);
+  if(existing){if(existing.kind!==kind)throw Error('Conflicting archive path.');return;}
+  if(nodes.size>=100000)throw Error('Archive inventory limit exceeded.');
+  const slash=relative.lastIndexOf('/'),parent=slash<0?'':relative.slice(0,slash),name=relative.slice(slash+1);
+  if(parent)add(parent,'directory');
+  if(nodes.get(parent)?.kind!=='directory')throw Error('Conflicting archive parent.');
+  nodes.get(parent).children.add(name);
+  nodes.set(relative,kind==='directory'?{kind,children:new Set()}:{kind,size,digest});
+ }
+ for(const entry of entries){
+  if(typeof entry?.name!=='string'||entry.name.length>32767||!['file','directory'].includes(entry.kind))throw Error('Invalid archive entry.');
+  const name=entry.name.replaceAll('\\','/');
+  const parts=name.replace(/\/$/,'').split('/');
+  if(parts[0]!=='uploads'||parts.length>65||parts.some(v=>!v||v==='.'||v==='..'||/[\x00-\x1f<>:"|?*]/.test(v)||/[. ]$/.test(v)||/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(v)))throw Error('Unsafe archive path.');
+  const relative=parts.slice(1).join('/');
+  if(explicit.has(relative)||(!relative&&entry.kind!=='directory')||(entry.kind==='directory')!==name.endsWith('/'))throw Error('Duplicate or malformed archive entry.');
+  explicit.add(relative);
+  if(entry.kind==='file'&&(typeof entry.size!=='string'||! /^\d+$/.test(entry.size)||!catalogHex(entry.digest)))throw Error('Invalid archive file evidence.');
+  add(relative,entry.kind,entry.size,entry.digest);
+ }
+ // A truly empty ZIP may be emitted for an empty uploads directory.
+ const records=[];let fileCount=0,directoryCount=0;
+ function visit(relative){
+  const v=nodes.get(relative);
+  if(v.kind==='directory'){
+   records.push(['directory',relative]);directoryCount++;
+   for(const name of [...v.children].sort())visit(relative?relative+'/'+name:name);
+  }else{records.push(['file',relative,v.size,v.digest]);fileCount++;}
+ }
+ visit('');
+ return {schema:1,digest:catalogHash(records),fileCount,directoryCount};
+}
+ ORDER BY av.position),ARRAY[]::text[]) ELSE a.attoptions END,");
+  }
   return [kind,sql];
  }):queries;
  const catalog=[];
