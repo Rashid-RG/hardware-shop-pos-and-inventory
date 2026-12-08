@@ -7,17 +7,19 @@ This separate Cloudflare Worker authenticates Google identities, not POS session
 - The desktop creates a random 32-byte device verifier and submits its SHA-256 base64url challenge.
 - The Worker returns a short-lived browser authorization URL.
 - Google authorization uses a fixed callback, state, browser-bound cookie, PKCE S256 and nonce.
-- The Worker verifies the signed Google ID token with Google's published public keys. Both the pre-enrolled stable Google subject and verified email must match.
-- D1 atomically consumes the sign-in request. The original device can read pending status using its verifier. No device, recovery, or billing grant is issued.
-- Account enrollment, explicit device approval/revocation, encrypted recovery-key transfer and the native desktop UI are not yet implemented.
+- The Worker verifies the signed Google ID token with Google's published public keys. Existing owners must match the stable Google subject and verified email. New owners need a separately provisioned, expiring enrollment invitation tied to their independently verified email.
+- D1 atomically consumes the sign-in request and enrollment invitation. Google sign-in only reaches pending device approval.
+- A separate approval code, bound to the request and owner revision, authorizes possession of the original device verifier for 30 days. An existing authorized device can issue a single-use approval code for another verified request belonging to the same owner. Revoking an issuing device invalidates its outstanding codes.
+- First-device approval and enrollment invitations must be provisioned through a trusted administrative channel; no public self-enrollment or bootstrap endpoint exists. The device verifier is a secret, not a hardware attestation. The desktop must protect it before deployment.
+- Encrypted recovery-key transfer, automatic local owner enrollment integration, device credential storage and the native desktop UI remain unimplemented. No recovery or billing grant is issued.
 
 ## Deployment prerequisites (not provisioned)
 
-1. Create a separate Cloudflare D1 database and apply `migrations/0001_identity.sql`.
+1. Create a separate Cloudflare D1 database and apply both migrations in order (`0001_identity.sql`, `0002_device_approval.sql`).
 2. Create a Google OAuth web application with the exact HTTPS redirect URI `https://YOUR-BROKER-HOST/v1/google/callback` and scopes `openid email`.
 3. Copy `wrangler.example.toml` to a private deployment configuration and replace the placeholders. Bind D1 as `DB`. Set `GOOGLE_CLIENT_SECRET` using the Worker secret store; never embed it in the POS or Git.
-4. Configure abuse limits on the public start, authorize, callback and status routes; test the HTTPS origin and disable sensitive request URL/body logging. Do not deploy publicly until these protections and enrollment are ready.
-5. For isolated staging only, provision a test owner with the independently verified Google subject and exact registered email. Do not use email alone as authorization for enrollment.
+4. Configure abuse limits on the public start, authorize, callback, status, approve, issue-approval, check and revoke routes; test the HTTPS origin and disable sensitive request URL/body logging. Do not deploy publicly until these protections and enrollment are ready.
+5. For isolated staging only, provision a test owner or an enrollment invitation after independently verifying the owner. Generate a random 32-byte base64url code, retain only its SHA-256 base64url hash in D1, and deliver the code through a trusted out-of-band channel. A first-device approval must likewise be provisioned against its exact pending request and owner revision. Never issue invitations or approvals merely because an email or request ID was supplied.
 6. Run the regression suite and actual browser sign-in against a staging account.
 
 The Worker uses no npm dependencies. The scheduled cleanup removes expired device requests only, never owner bindings. Do not treat Google identity verification as permission to restore business data.
