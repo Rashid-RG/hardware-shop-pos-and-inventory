@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {createMutationAdmissionTracker} from '../scripts/mutation-admission-evidence.mjs';
+import {createMutationAdmissionTracker,bindAdmittedDesktopResponse} from '../scripts/mutation-admission-evidence.mjs';
+import {EventEmitter} from 'node:events';
 const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
 test('Windows maintenance and recovery share a scrollable, screen-bounded viewport',()=>{
  const helper=read('scripts/windows-maintenance-viewport.ps1');
@@ -20,14 +21,21 @@ test('Windows maintenance and recovery share a scrollable, screen-bounded viewpo
 test('diagnostic GETs do not mark the desktop session checkpoint as a failed business operation',()=>{
  const server=read('server.ts');
  const guard=server.indexOf("if(req.method==='GET' && (req.path==='/health'||req.path==='/ready'))return next();");
- const enter=server.indexOf('finish=beginDesktopActivity();',guard);
+ const enter=server.indexOf('bindAdmittedDesktopResponse(res,mutationAdmission,beginDesktopActivity)',guard);
  assert.ok(guard>=0&&enter>guard);
  const pause=server.indexOf('if(writerHeartbeatRetrying && !interruptedWriteRequiresReview)',guard);
  assert.ok(pause>guard&&pause<enter);
  assert.match(server,/if\s*\(!databaseWriteHealthy \|\| interruptedWriteRequiresReview \|\| !singleWriterLease\)/);
  // Preserve the original fail-closed invariant for every admitted or
  // unclassified request; only proven pre-admission cancellation is exempt.
- assert.match(server,/res\.once\('close',\(\)=>\{if\(!res\.writableFinished\)finish\?\.\(mutationAdmission\.responseSettled\(res,false\)\);\}\)/);
+ const admission=read('scripts/mutation-admission-evidence.mjs');
+ assert.match(admission,/response\.once\('close',\(\)=>\{if\(!response\.writableFinished\)finish\(tracker\.responseSettled\(response,false\)\);\}\)/);
+ const finalGate=server.lastIndexOf("if (req.method==='GET' && (req.path==='/health'||req.path==='/ready')) return next();",enter);
+ assert.ok(finalGate>guard&&finalGate<enter);
+ const queued=server.indexOf('mutationAdmission.queued(res)',enter);
+ const admitted=server.indexOf('mutationAdmission.admitted(res)',queued);
+ const bound=server.indexOf('bindAdmittedDesktopResponse(res,mutationAdmission,beginDesktopActivity)',queued);
+ assert.ok(queued>enter&&bound>queued&&admitted>bound);
  const tracker=createMutationAdmissionTracker();
  for(const statusCode of [200,400,503]){
   const unknown={statusCode},admitted={statusCode},queued={statusCode},refused={statusCode};
@@ -38,6 +46,17 @@ test('diagnostic GETs do not mark the desktop session checkpoint as a failed bus
   assert.equal(tracker.responseSettled(admitted,false),false);
   assert.equal(tracker.responseSettled(queued,false),true);
   assert.equal(tracker.responseSettled(refused,false),true);
+  // Exercise the actual relocated response lifecycle for each state.
+  for(const state of ['unknown','admitted','queued','refused']){
+   const response=Object.assign(new EventEmitter(),{statusCode,writableFinished:false});
+   if(state!=='unknown')tracker.queued(response);
+   if(state==='admitted')tracker.admitted(response);
+   if(state==='refused')tracker.refused(response);
+   const settled=[];
+   bindAdmittedDesktopResponse(response,tracker,()=>ok=>settled.push(ok));
+   response.emit('close');
+   assert.deepEqual(settled,[state==='queued'||state==='refused']);
+  }
  }
 
 });
