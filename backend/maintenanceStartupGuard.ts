@@ -33,7 +33,7 @@ export function assertOrdinaryStartupAllowed() {
     const base = process.env.LOCALAPPDATA;
     if (!base || !path.isAbsolute(base)) throw new Error('Local maintenance location unavailable. Startup blocked.');
     assertNoMaintenanceEvidence(path.join(base, 'RS Nextward', 'ARS Distributor', 'desktop-control'), [
-      'maintenance.json', 'maintenance-shutdown.json', 'activation.json', 'handoff-pending.json', 'installed-update-pending.json',
+      'maintenance.json', 'maintenance-shutdown.json', 'activation.json', 'handoff-pending.json', 'installed-update-pending.json', 'cloud-recovery-pending.json',
       'runtime-switch-intent.json', 'runtime-switch-journal.json', 'runtime-active.json', 'release-selection.json', 'repair-interrupted.json',
       'runtime-activation-interrupted.json', 'runtime-previous.json', 'runtime-failed-candidate.json',
       'switch-journal.json', 'runtime-migration-interrupted.json',
