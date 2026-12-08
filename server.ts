@@ -7095,7 +7095,7 @@ app.get('/api/outstanding-report-schedule/:day',requireRole(['Super Admin','Stor
 app.post('/api/fifo-collections',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
  const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'FIFO collection access denied.'});
  if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
- try{const result=await postFifoCollection(pool,scope.shopId,scope.recordedBy,req.body);
+ try{const result=await postFifoCollection(pool,scope.shopId,scope.recordedBy,req.body,(client,event)=>enqueueBusinessOwnerEvent(client,event,(db.settings.shopProfiles||[]).find(shop=>shop.id===scope.shopId)?.name||'ARS Distributors'));
  try{const refreshed=await loadStateFromNormalized();if(!refreshed)throw Error('State reload failed');db=refreshed;}catch(e){databaseWriteHealthy=false;console.error('FIFO committed but refresh failed',e);}
  return res.status(result.replayed?200:201).json(result);
  }catch(e){const msg=e instanceof Error?e.message:'';if(['Invalid FIFO collection.','FIFO request already used.','Customer not found.','Resolve pending customer cheques before FIFO allocation.','Reconcile customer account before FIFO allocation.','FIFO amount exceeds outstanding.','FIFO allocation changed. Refresh balances and review again.','Select an active matching receiving account.'].includes(msg))return res.status(409).json({error:msg});console.error('FIFO collection failed',e);return res.status(503).json({error:'Collection not confirmed. Retry exactly the same request.'});}

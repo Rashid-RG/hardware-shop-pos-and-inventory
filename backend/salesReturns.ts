@@ -1,4 +1,5 @@
-import type {Pool} from 'pg';
+import type {Pool,PoolClient} from 'pg';
+import {createHash} from 'node:crypto';
 import {moneyCents} from './generalLedger';
 import {decimal} from './supplierAdvance';
 import {reconcileReturnReceivable} from './salesReturnReconciliation';
@@ -9,7 +10,7 @@ import {postJournal} from './ledgerPosting';
 import {assertNoPendingCustomerChequesForPartialReturn} from './salesReturnProtection';
 
 type Input={shopId:string;id:string;invoiceId:string;date:string;actor:string;reason:string;evidence:string;items:{lineIndex:number;baseQuantity:number}[]};
-export async function recordPartialSalesReturn(db:Pool,i:Input){
+export async function recordPartialSalesReturn(db:Pool,i:Input,queueReturnEmail?:(client:PoolClient,event:{kind:string;id:string;shopId:string;reference:string;customerName:string;date:string;amount:number;invoiceNumber:string;receivableReduction:number})=>Promise<unknown>){
  if(![i.shopId,i.id,i.invoiceId,i.actor,i.reason,i.evidence].every(v=>typeof v==='string'&&v.trim()&&v.length<=500)||typeof i.date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(i.date)||!Number.isFinite(Date.parse(i.date))||new Date(i.date).toISOString().slice(0,10)!==i.date||!Array.isArray(i.items)||!i.items.length||i.items.length>200)throw Error('Valid sales return details required.');
  const requested=[...i.items].sort((a,b)=>a.lineIndex-b.lineIndex);
  if(requested.some(x=>!Number.isSafeInteger(x.lineIndex)||x.lineIndex<0||!Number.isSafeInteger(x.baseQuantity)||x.baseQuantity<=0)||new Set(requested.map(x=>x.lineIndex)).size!==requested.length)throw Error('Valid unique return lines required.');
@@ -56,6 +57,9 @@ export async function recordPartialSalesReturn(db:Pool,i:Input){
  await c.query('UPDATE customers SET credit_balance=credit_balance-$1,updated_at=NOW() WHERE shop_id=$2 AND id=$3',[decimal(applied),i.shopId,original.customerId]);
  await c.query('UPDATE sales_transactions SET payment_status=$1 WHERE shop_id=$2 AND id=$3',[original.outstandingReceivable===applied?'PAID':'PARTIALLY PAID',i.shopId,i.invoiceId]);
  }
+ // Optional integration for the authorized posting caller. This does not
+ // activate accounting or expose a new sales return endpoint.
+ if(queueReturnEmail)await queueReturnEmail(c,{kind:'partial-sales-return',id:createHash('sha256').update(JSON.stringify([i.shopId,i.id])).digest('hex'),shopId:i.shopId,reference:i.id,customerName:original.invoice.customer_name,date:i.date,amount:Number(decimal(total)),invoiceNumber:original.invoice.invoice_number,receivableReduction:Number(decimal(applied))});
  await c.query('COMMIT');return {id:i.id,replayed:false};
  }catch(error){await c.query('ROLLBACK');throw error;}finally{c.release();}
 }

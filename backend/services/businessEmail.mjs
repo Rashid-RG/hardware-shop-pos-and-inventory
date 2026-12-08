@@ -34,11 +34,15 @@ export function registrationEmail({name,verified=false}){
 }
 
 export function businessEventEmail(event,shopName='ARS Distributors'){
- if(!event||!['customer-payment','invoice-refund'].includes(event.kind)||typeof event.reference!=='string'||!event.reference||!Number.isFinite(event.amount)||event.amount<0)throw Error('Invalid business notification.');
+ if(!event||!['customer-payment','invoice-refund','partial-sales-return'].includes(event.kind)||typeof event.reference!=='string'||!event.reference||!Number.isFinite(event.amount)||event.amount<0)throw Error('Invalid business notification.');
  const amount='LKR '+event.amount.toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2});
  const common=[['Reference',event.reference],['Customer',event.customerName||'Customer'],['Date',event.date]];
  if(event.kind==='customer-payment'){
   return compose({brand:shopName,title:'Customer payment recorded',subject:'ARS Distributors | Payment '+event.reference,intro:'A customer payment has been recorded successfully.',rows:[...common,...(event.invoiceNumber?[['Invoice',event.invoiceNumber]]:[]),['Payment method',event.method],['Amount received',amount],...(Number.isFinite(event.balanceAfter)?[['Remaining balance','LKR '+event.balanceAfter.toFixed(2)]]:[])]});
+ }
+ if(event.kind==='partial-sales-return'){
+  if(!Number.isFinite(event.receivableReduction)||event.receivableReduction<0||event.receivableReduction>event.amount)throw Error('Invalid return allocation.');
+  return compose({brand:shopName,title:'Partial sales return recorded',subject:'ARS Distributors | Sales return '+event.reference,intro:'Returned items and the corresponding accounting adjustment have been recorded.',rows:[...common,['Invoice',event.invoiceNumber||'Not specified'],['Return value',amount],['Receivable reduction','LKR '+event.receivableReduction.toFixed(2)]],message:'This is a return adjustment, not confirmation of a cash refund.'});
  }
  return compose({brand:shopName,title:'Invoice cancelled / refunded',subject:'ARS Distributors | Invoice cancellation '+event.reference,intro:'The full invoice cancellation has been recorded. The original invoice value below is not necessarily the amount of cash returned.',rows:[...common,['Original invoice value',amount],['Status','Refunded']],message:'Review the payment and accounting history for actual fund movements.'});
 }

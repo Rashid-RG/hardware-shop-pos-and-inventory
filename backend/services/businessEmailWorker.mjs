@@ -14,7 +14,7 @@ export async function runInvoiceEmailWorker({db,allowed,transport,from,render}){
   if(!allowed())return 'paused';
   const {invoice,shopName,schema,event}=job.snapshot||{};
   const validInvoice=schema===1&&invoice&&invoice.id===job.invoice_id&&invoice.shopId===job.shop_id;
-  const validEvent=schema===2&&event&&['customer-payment','invoice-refund'].includes(event.kind)&&event.kind+':'+event.id===job.invoice_id&&event.shopId===job.shop_id;
+  const validEvent=schema===2&&event&&['customer-payment','invoice-refund','partial-sales-return'].includes(event.kind)&&event.kind+':'+event.id===job.invoice_id&&event.shopId===job.shop_id;
   if((!validInvoice&&!validEvent)||!validNotificationEmail(job.recipient)){
    await settleInvoiceEmail(db,job,'blocked');return 'blocked';
   }

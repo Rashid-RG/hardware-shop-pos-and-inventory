@@ -7,7 +7,7 @@ export async function initFifoCollections(db:Pool|PoolClient){
 }
 const cents=(n:unknown)=>Math.round(Number(n)*100);
 const validId=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=200;
-export async function postFifoCollection(db:Pool,shopId:string,actor:string,input:any){
+export async function postFifoCollection(db:Pool,shopId:string,actor:string,input:any,queuePaymentEmail?:(client:PoolClient,event:{kind:string;id:string;shopId:string;reference:string;customerName:string;date:string;amount:number;method:string;balanceAfter:number})=>Promise<unknown>){
  const {requestId,customerId,accountId,method,amount,expected}=input||{};
  if(!validId(requestId)||!validId(customerId)||!validId(accountId)||!['Cash','Bank Transfer'].includes(method)||typeof amount!=='number'||!Number.isSafeInteger(cents(amount))||amount<=0||amount>9999999999.99||Math.abs(amount*100-cents(amount))>0.00001||!Array.isArray(expected)||!expected.length||expected.length>500||expected.some(x=>!validId(x?.id)||!['Sale','Historical'].includes(x.source)||typeof x.amount!=='number'||x.amount<=0||Math.abs(x.amount*100-cents(x.amount))>0.00001))throw Error('Invalid FIFO collection.');
  const canonical={customerId,accountId,method,amount,expected:expected.map(x=>({id:x.id,source:x.source,amount:x.amount}))};
@@ -54,6 +54,8 @@ export async function postFifoCollection(db:Pool,shopId:string,actor:string,inpu
  await c.query('UPDATE customers SET credit_balance=credit_balance-$1,updated_at=NOW() WHERE shop_id=$2 AND id=$3',[amount,shopId,customerId]);
  const result={receipts,total:amount,balanceAfter:(cents(customer.credit_balance)-cents(amount))/100,day};
  await c.query('INSERT INTO ars_fifo_collections(shop_id,request_id,actor,input,result) VALUES($1,$2,$3,$4::jsonb,$5::jsonb)',[shopId,requestId,actor,JSON.stringify(canonical),JSON.stringify(result)]);
+ // One notification for the entire collection, not one per allocated bill.
+ if(queuePaymentEmail)await queuePaymentEmail(c,{kind:'customer-payment',id:'fifo-batch-'+createHash('sha256').update(JSON.stringify([shopId,requestId])).digest('hex'),shopId,reference:requestId,customerName:customer.name,date:day,amount,method,balanceAfter:result.balanceAfter});
  await c.query('COMMIT');return {...result,replayed:false};
  }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
 }
