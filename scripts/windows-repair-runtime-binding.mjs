@@ -30,7 +30,7 @@ export function inspectWindowsRepairRuntime(loc,project){
  for(const p of [loc.state,loc.control,project])plain(p,true);
  // Versioned installed updates have their own signed release-selection
  // protocol. Do not reinterpret a selected release as same-version repair.
- for(const name of ['installed-selected-release.json','installed-operational-release.json','installed-update-pending.json']){
+ for(const name of ['installed-selected-release.json','installed-operational-release.json','installed-update-pending.json','cloud-recovery-pending.json']){
   if(exists(path.join(loc.control,name)))throw Error('Managed release selection requires its dedicated recovery workflow.');
  }
  const registration=path.join(loc.state,'runtime-registration.json'),runtime=path.join(loc.state,'runtime');
