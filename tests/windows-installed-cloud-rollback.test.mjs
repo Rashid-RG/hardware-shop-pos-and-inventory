@@ -18,3 +18,27 @@ test('Windows wrapper retains original maintenance mutex and requires stopped li
  assert.ok(wrapper.indexOf('Assert-ArsPreActivationCancellation')<wrapper.indexOf('windows-installed-cloud-rollback.mjs'));
  assert.doesNotMatch(wrapper,/Stop-Process|Remove-Item|Start-ArsInstalledLifecycle/);
 });
+
+test('candidate staging is opt-in and stays within the original protected maintenance scope',async()=>{
+ const source=await readFile(new URL('../scripts/windows-installed-cloud-rollback.mjs',import.meta.url),'utf8');
+ const wrapper=await readFile(new URL('../scripts/prepare-windows-cloud-rollback.ps1',import.meta.url),'utf8');
+ assert.match(source,/stageCandidate=false/);
+ assert.match(source,/const candidate=stageCandidate\?await stageWindowsCloudCandidate\(scope,/);
+ assert.ok(source.indexOf('const candidate=stageCandidate?')>source.indexOf('await prepareProtectedCloudRollback('));
+ assert.ok(source.indexOf('const candidate=stageCandidate?')<source.indexOf('const admission=await observeWindowsCloudCutoverAdmission('));
+ assert.match(source,/if\(!candidate\)return Object.freeze/);
+ assert.match(wrapper,/STAGE VERIFIED CLOUD CANDIDATE/);
+ assert.match(wrapper,/if \(\$stageCandidate\) \{\$arguments\+= 'stage-verified-candidate'\}/);
+ assert.ok(wrapper.indexOf('WaitOne(0)')<wrapper.indexOf('@arguments)'));
+ assert.match(wrapper,/\$prepared\.operationalRecoveryAuthorized -ne \$false/);
+});
+test('prepared handoff retains both registration pairs without replacing installed registration',async()=>{
+ const source=await readFile(new URL('../scripts/windows-installed-cloud-rollback.mjs',import.meta.url),'utf8');
+ for(const name of ['cloud-original-database-binding.json','cloud-original-runtime-registration.json','cloud-candidate-database-binding.json','cloud-candidate-runtime-registration.json'])assert.ok(source.includes(name));
+ assert.match(source,/prepareWindowsCloudRegistrationPair\(\{bindingRaw:original.binding,registrationRaw:original.registration,installationRaw:original.installation/);
+ assert.match(source,/!readBoundFile\(p,65536\).equals\(original\[k\]\)/);
+ assert.match(source,/evidenceDigests\[name\]!==digest\(raw\)/);
+ assert.match(source,/open\(join\(destination,'cloud-candidate-handoff.json'\),'wx'/);
+ assert.match(source,/originalPreserved:true,operationalRecoveryAuthorized:false,startupAllowed:false,continuousExclusionVerified:false/);
+ assert.doesNotMatch(source,/rename\(|unlink\(|DROP DATABASE|ALTER DATABASE/);
+});
