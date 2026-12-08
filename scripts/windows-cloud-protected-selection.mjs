@@ -21,6 +21,9 @@ import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs'
 import {withInstalledUpdateProtection} from './installed-update-protection.mjs';
 import {createWindowsCloudProcessLifecycle} from './windows-cloud-process-lifecycle.mjs';
 import {buildDigest} from './windows-repair-build-switch.mjs';
+import {inspectCompletedCloudReadiness} from './windows-cloud-startup-evidence.mjs';
+import {assertPriorCloudProcessesExited} from './windows-cloud-process-lifecycle.mjs';
+import {open} from 'node:fs/promises';
 const run=promisify(execFile);
 const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.toLowerCase()===b.toLowerCase();
 const parse=b=>JSON.parse(b.toString('utf8').replace(/^\uFEFF/,''));
@@ -113,15 +116,28 @@ export async function runWindowsCloudProtectedSelection({root,recoveryId,signal,
      if(await lifecycle.noProtectedChild()!==true||await assertNativeStopped()!==true||await assertCluster()!==true)throw Error('Protected application shutdown unconfirmed.');
      return Object.freeze({readinessFailed,proof});
     }});
+    const complete=async(proof)=>{
+     const assertProtected=async()=>await scope.assertActive()===true&&await assertNativeStopped()===true;
+     await assertPriorCloudProcessesExited({folder,recoveryId,assertProtected});
+     const loc={platform:'win32',state,control,runtime};
+     const observation=await inspectCompletedCloudReadiness(loc,{recoveryId,project:root,revision:proof.revision,signal:scope.signal,assertProtected});
+     if(observation.selection!==selection.selection||observation.releaseDigest!==release.digest||observation.serverDigest!==release.serverDigest||observation.holdDigest!==scope.holdDigest)throw Error('Completed cloud readiness selection differs.');
+     const receipt=Buffer.from(JSON.stringify(observation)+'\n');
+     const receiptPath=join(folder,'cloud-completed-readiness-'+observation.terminalDigest+'.json');
+     const file=await open(receiptPath,'wx',0o600);
+     try{await file.writeFile(receipt);await file.sync();}finally{await file.close();}
+     if(!readBoundFile(receiptPath,65536).equals(receipt)||await assertProtected()!==true||!isDeepStrictEqual(await inspectCompletedCloudReadiness(loc,{recoveryId,project:root,revision:proof.revision,signal:scope.signal,assertProtected}),observation))throw Error('Completed cloud readiness publication unconfirmed.');
+     return Object.freeze({...observation,completionDigest:createHash('sha256').update(receipt).digest('hex')});
+    };
     const tested=await verifySelected(selection.selection);
     if(tested.value.readinessFailed){
      if(selection.selection!=='candidate')throw Error('Original protected readiness failed; retained hold requires review.');
      selection=await executeInstalledCloudCutover(admin,{state,scope,rollbackVerifiedCandidate:true});
      const restored=await verifySelected('previous');
      if(restored.value.readinessFailed)throw Error('Rollback protected readiness failed; retained hold requires review.');
-     return Object.freeze({...selection,protectedReadinessVerified:true,readiness:restored.value.proof,rolledBackAfterReadinessFailure:true});
+     return Object.freeze({...selection,protectedReadinessVerified:true,readiness:await complete(restored.value.proof),rolledBackAfterReadinessFailure:true});
     }
-    return Object.freeze({...selection,protectedReadinessVerified:true,readiness:tested.value.proof,rolledBackAfterReadinessFailure:false});
+    return Object.freeze({...selection,protectedReadinessVerified:true,readiness:await complete(tested.value.proof),rolledBackAfterReadinessFailure:false});
    }});
    await assertNativeStopped();
    if(result.selectionVerified!==true||result.connectionsDisabled!==true||result.startupAllowed!==false||result.operationalRecoveryAuthorized!==false||result.operationalReady!==false)throw Error('Protected selection result differs.');
