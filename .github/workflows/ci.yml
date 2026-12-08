@@ -1,4 +1,5 @@
 name: Hardware POS checks
+# Build and verify the version-aligned 1.0.11 release candidate; no safety checks removed.
 # Release candidate verification after passing focused Windows and PostgreSQL recovery acceptance.
 # Revalidate the corrected admission regression and guided recovery interface; all existing checks remain enabled.
 
