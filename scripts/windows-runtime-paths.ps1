@@ -31,7 +31,7 @@ function Get-ArsWindowsBackupRuntimeRoot([string]$ProjectRoot,[switch]$Protected
   $permanent=Join-Path $state 'runtime'
   $explicit=[Environment]::GetEnvironmentVariable('ARS_RUNTIME_ROOT','Process')
   if (Test-Path -LiteralPath $control) {
-    $blocked=@(Get-ChildItem -LiteralPath $control -Force | Where-Object {$_.Name -in @('runtime-migration-interrupted.json','runtime-activation-interrupted.json','repair-interrupted.json','handoff-pending.json','installed-update-pending.json')})
+    $blocked=@(Get-ChildItem -LiteralPath $control -Force | Where-Object {$_.Name -in @('runtime-migration-interrupted.json','runtime-activation-interrupted.json','repair-interrupted.json','handoff-pending.json','installed-update-pending.json','cloud-recovery-pending.json')})
     if ($blocked.Count -and -not $ProtectedMaintenance) {throw 'Backup blocked by retained update or migration evidence.'}
     if ($ProtectedMaintenance -and @($blocked | Where-Object {$_.Name -ne 'installed-update-pending.json'}).Count) {throw 'Unrelated migration or recovery incident blocks protected backup.'}
   }
