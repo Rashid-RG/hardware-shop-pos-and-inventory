@@ -33,7 +33,7 @@ import {retainCloudMaintenanceRequest} from './scripts/cloud-recovery-maintenanc
 import {readCloudDrillReceipt,observeLocalRecoveryTarget,describeRecoveryPreflight} from './scripts/cloud-recovery-preflight.mjs';
 import {prepareCloudRecoveryRollback} from './scripts/cloud-recovery-rollback-preparation.mjs';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
-import {operationalBackgroundAllowed,runOperationalStages} from './scripts/operational-background-guard.mjs';
+import {operationalBackgroundAllowed,runOperationalStages,desktopBackgroundCycleAllowed,DESKTOP_BACKGROUND_INITIAL_DELAY_MS} from './scripts/operational-background-guard.mjs';
 import {captureDesktopSessionBinding,observeProtectedDesktopSessionBinding,readDesktopEvidence,parseDesktopEvidence,checkpointName,createDesktopSessionCheckpoint,verifyDesktopSessionDatabase,hasRetainedDesktopCommitIntent} from './scripts/windows-desktop-session-checkpoint.mjs';
 import {createDesktopCommitEvidence} from './scripts/windows-desktop-commit-evidence.mjs';
 import { confirmIdleWriterHeartbeat, confirmRegisteredIdleWriterHeartbeat, desktopWriterCheckDue, createWriterReadSingleFlight } from './scripts/writer-heartbeat-recheck.mjs';
@@ -9881,6 +9881,7 @@ async function startServer() {
   let reportWork:Promise<void>|null=null;
   const reportTick=()=>{
     if(nativeCoordinator||!recoveryBusinessAllowed()||!backgroundAllowed()||reportWork)return;
+    if(!desktopBackgroundCycleAllowed({registeredDesktop:!!desktopCheckpoint,pendingMutationRequests,manualBackupRunning,poolTotalCount:pool.totalCount,poolIdleCount:pool.idleCount,poolWaitingCount:pool.waitingCount}))return;
     startOperationalDesktopServices();
     let finish: ((ok?:boolean)=>void)|undefined;
     try{finish=beginDesktopActivity('background');}catch{return;}
@@ -9890,13 +9891,18 @@ async function startServer() {
   };
   const outstandingReportTimer=setInterval(reportTick,60000);
   outstandingReportTimer.unref();
-  reportTick();
+  // Allow the managed Windows desktop to establish readiness and load its
+  // initial screen before competing with scheduled backup/report work.
+  const initialDesktopReportTimer=desktopCheckpoint?setTimeout(reportTick,DESKTOP_BACKGROUND_INITIAL_DELAY_MS):null;
+  initialDesktopReportTimer?.unref();
+  if(!initialDesktopReportTimer)reportTick();
   const shutdown = (signal: string, incidentDigest?: string) => {
     if (shutdownRequested) return;
     shutdownRequested = true;
     desktopUpdateMonitor?.stop();
     const downloadStopped=desktopUpdateDownload?.stop();
     clearInterval(outstandingReportTimer);
+    if(initialDesktopReportTimer)clearTimeout(initialDesktopReportTimer);
     console.log(`${signal} received. Rejecting new requests and closing application listener.`);
     // A slow request is not permission to terminate the process during business operations.
     const warning = setTimeout(() => {
