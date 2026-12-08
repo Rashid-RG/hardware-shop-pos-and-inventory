@@ -25,6 +25,7 @@ import {resolveBackupRcloneArgs,recoveryOnlyConnection,assertCloudUploadAllowed}
 import {freshDriveSetupStatus,configureFreshDrive,managedReconnectStatus,reconnectManagedDrive} from './scripts/drive-setup.mjs';
 import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified,listDownloadedRecoveryCopies,describeRecoverySets} from './scripts/cloud-recovery-download.mjs';
 import {testDownloadedCloudRecovery} from './scripts/cloud-recovery-isolated-test.mjs';
+import {readCloudDrillReceipt,observeLocalRecoveryTarget,describeRecoveryPreflight} from './scripts/cloud-recovery-preflight.mjs';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
 import {operationalBackgroundAllowed,runOperationalStages} from './scripts/operational-background-guard.mjs';
 import {captureDesktopSessionBinding,observeProtectedDesktopSessionBinding,readDesktopEvidence,parseDesktopEvidence,checkpointName,createDesktopSessionCheckpoint,verifyDesktopSessionDatabase,hasRetainedDesktopCommitIntent} from './scripts/windows-desktop-session-checkpoint.mjs';
@@ -4555,6 +4556,21 @@ app.get('/api/backup/downloaded-recovery-copies',requireRole(['Super Admin']),as
  catch{return res.status(409).json({error:'Downloaded recovery storage requires review.'});}
 });
 
+app.post('/api/backup/cloud-recovery-preflight',requireRole(['Super Admin']),async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ const copy=req.body?.downloadedCopy,drillId=req.body?.drillId;
+ if(!localCloudRecoveryAllowed(req)||manualBackupMode()!=='windows-installed'||!backupChangeObservationAllowed()||manualBackupRunning)return res.status(403).json({error:'Installed owner computer required for recovery review.'});
+ if(typeof copy?.stem!=='string'||typeof copy?.id!=='string'||typeof drillId!=='string')return res.status(400).json({error:'Select a tested recovery copy.'});
+ writerActivityEpoch++;manualBackupRunning=true;
+ const allowed=()=>localCloudRecoveryAllowed(req)&&backupChangeObservationAllowed();
+ try{
+  const receipt=await readCloudDrillReceipt(backupRoot,copy.stem,copy.id,drillId);
+  const currentCounts=await observeLocalRecoveryTarget(pool,allowed);
+  if(!allowed())throw Error('Recovery context changed.');
+  return res.json(describeRecoveryPreflight(receipt,currentCounts));
+ }catch{return res.status(409).json({error:'Recovery review unavailable or retained evidence changed. No operational data was modified.'});}
+ finally{manualBackupRunning=false;}
+});
 app.post('/api/backup/recovery-test', requireRole(['Super Admin']), async (req, res) => {
   res.set('Cache-Control', 'no-store');
   if (!manualBackupAvailable()) return res.status(403).json({ error: 'Local recovery tools are disabled.' });
