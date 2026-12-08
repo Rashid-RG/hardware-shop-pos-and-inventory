@@ -2,8 +2,9 @@ import React,{useEffect,useRef,useState} from 'react';
 import {ShieldCheck,ExternalLink,RefreshCw} from 'lucide-react';
 type Device={deviceId:string;expiresAt:number};
 type Status={available:boolean;reason?:string;email?:string;devices?:Device[];pending?:{requestId:string;expiresAt:number}[]};
-export function CloudAccountPanel({authToken}:{authToken:string}){
+export function CloudAccountPanel({authToken,onRecoveryConnected}:{authToken:string;onRecoveryConnected?:()=>void}){
  const [state,setState]=useState<Status|null>(null),[open,setOpen]=useState(false),[password,setPassword]=useState(''),[enrollment,setEnrollment]=useState(''),[approval,setApproval]=useState(''),[pending,setPending]=useState(''),[url,setUrl]=useState(''),[phase,setPhase]=useState(''),[device,setDevice]=useState(''),[target,setTarget]=useState(''),[issued,setIssued]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false);
+ const [recoveryCode,setRecoveryCode]=useState(''),[saved,setSaved]=useState(false),[recoveryMode,setRecoveryMode]=useState<'publish'|'connect'|null>(null);
  const running=useRef(false),active=useRef<AbortController|null>(null);
  useEffect(()=>()=>{active.current?.abort();},[authToken]);
  async function call(action='',body?:object){
@@ -25,14 +26,21 @@ export function CloudAccountPanel({authToken}:{authToken:string}){
     const data=await call('inspect',{deviceId:device});setMessage(data.envelopeExists?'Device authorized. An encrypted recovery record exists.':'Device authorized. No encrypted recovery record has been published.');
    }else if(action==='issue'){
     const data=await call('issue',{deviceId:device,requestId:target.trim(),currentPassword:password});setIssued(data.approvalCode);setTarget('');setMessage('Give the single-use approval code only to the replacement computer you intend to authorize.');
+   }else if(action==='publish-recovery'||action==='retry-recovery'||action==='connect-recovery'){
+    const data=await call(action,{deviceId:device,currentPassword:password,...(action==='retry-recovery'?{}:{recoveryCode:recoveryCode.trim()}),confirmation:action==='connect-recovery'?'CONNECT ORIGINAL READ ONLY':'SAVED OFFLINE RECOVERY CODE'});
+    if(action==='connect-recovery'){
+     if(data.connected!==true||data.recoveryOnly!==true)throw Error('Recovery connection unavailable.');
+     onRecoveryConnected?.();setMessage('Original Drive connected read-only. Select and verify a backup below before restoring business data.');
+    }else{if(data.stored!==true)throw Error('Encrypted recovery publication unavailable.');setMessage('Encrypted recovery record verified. Keep your recovery code safe offline.');}
+    setRecoveryMode(null);setSaved(false);
    }
   }catch(e){if(!(e instanceof Error&&e.name==='AbortError'))setMessage(e instanceof Error?e.message:'Account operation unavailable.');}
-  finally{setPassword('');setEnrollment('');setApproval('');setBusy(false);running.current=false;active.current=null;}
+  finally{setPassword('');setEnrollment('');setApproval('');setRecoveryCode('');setSaved(false);setBusy(false);running.current=false;active.current=null;}
  }
  const input='mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm';
  const button='rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold disabled:opacity-40';
  return <section className="rounded-xl border bg-white p-4 space-y-3">
-  <button type="button" disabled={busy} className="flex w-full items-center gap-2 text-left font-semibold text-slate-900" onClick={()=>{if(open){setOpen(false);setPassword('');setEnrollment('');setApproval('');setIssued('');}else{setOpen(true);void run('load');}}}><ShieldCheck size={20}/> Business account & device authorization <span className="ml-auto text-xs text-slate-500">{open?'Close':'Open'}</span></button>
+  <button type="button" disabled={busy} className="flex w-full items-center gap-2 text-left font-semibold text-slate-900" onClick={()=>{if(open){setOpen(false);setPassword('');setEnrollment('');setApproval('');setIssued('');setRecoveryCode('');setSaved(false);setRecoveryMode(null);}else{setOpen(true);void run('load');}}}><ShieldCheck size={20}/> Business account & device authorization <span className="ml-auto text-xs text-slate-500">{open?'Close':'Open'}</span></button>
   {open&&<div className="space-y-3">
    <p className="text-xs text-slate-600">Connect the registered business account for protected recovery. Your normal offline login and billing are unchanged.</p>
    {!state?.available?<p role="status">{busy?'Checking account settings…':state?.reason==='verify-owner'?'Verify your registered business email in Business email & notifications first.':'Account service is not configured on this installation.'}</p>:<>
@@ -49,6 +57,22 @@ export function CloudAccountPanel({authToken}:{authToken:string}){
     {!!state.devices?.length&&<div className="space-y-2 border-t pt-3">
      <label className="block">Stored device<select className={input} disabled={busy} value={device} onChange={e=>setDevice(e.target.value)}><option value="">Select device</option>{state.devices.map(d=><option key={d.deviceId} value={d.deviceId}>{d.deviceId.slice(0,8)} · expires {new Date(d.expiresAt*1000).toLocaleDateString()}</option>)}</select></label>
      <button className={button} disabled={busy||!device} onClick={()=>void run('inspect')}>Verify device authorization</button>
+     <div className="rounded-lg border p-3 space-y-2">
+      <h4 className="font-semibold">Encrypted backup recovery</h4>
+      <p className="text-xs text-slate-600">After a verified cloud backup, save one private recovery code. An approved replacement computer can use it to reconnect without manually entering the original encryption keys.</p>
+      <div className="flex flex-wrap gap-2">
+       <button type="button" className={button} disabled={busy||!device} onClick={()=>{setRecoveryMode('publish');setRecoveryCode('');setSaved(false);}}>Protect existing backup keys</button>
+       <button type="button" className={button} disabled={busy||!device} onClick={()=>{setRecoveryMode('connect');setRecoveryCode('');setSaved(false);}}>Connect a replacement computer</button>
+      </div>
+      {recoveryMode&&<>
+       {recoveryMode==='publish'&&<button type="button" className={button} disabled={busy} onClick={()=>{const bytes=crypto.getRandomValues(new Uint8Array(32));setRecoveryCode(btoa(String.fromCharCode(...bytes)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''));setSaved(false);}}>Generate private recovery code</button>}
+       <label className="block">{recoveryMode==='publish'?'Recovery code — save securely offline':'Your saved recovery code'}<input type={recoveryMode==='publish'?'text':'password'} autoComplete="off" spellCheck={false} maxLength={43} className={input+' font-mono'} disabled={busy} value={recoveryCode} readOnly={recoveryMode==='publish'} onChange={e=>{setRecoveryCode(e.target.value.trim());setSaved(false);}}/></label>
+       <label className="flex gap-2 text-xs"><input type="checkbox" checked={saved} disabled={busy} onChange={e=>setSaved(e.target.checked)}/>{recoveryMode==='publish'?'I saved this code separately and understand that losing every copy may prevent recovery.':'I will authorize the original Google account for read-only backup access.'}</label>
+       <button type="button" className={button} disabled={busy||!device||!password||!saved||recoveryCode.length!==43} onClick={()=>void run(recoveryMode==='publish'?'publish-recovery':'connect-recovery')}>{busy?'Verifying recovery…':recoveryMode==='publish'?'Save encrypted recovery record':'Connect original Drive read-only'}</button>
+       {recoveryMode==='publish'&&<button type="button" className="ml-2 text-xs underline" disabled={busy||!device||!password} onClick={()=>void run('retry-recovery')}>Retry previously saved record</button>}
+       <button type="button" className="ml-2 text-xs underline" disabled={busy} onClick={()=>{setRecoveryMode(null);setRecoveryCode('');setSaved(false);}}>Cancel</button>
+      </>}
+     </div>
      <label className="block">New computer request ID<input className={input} maxLength={36} disabled={busy} value={target} onChange={e=>setTarget(e.target.value)}/></label>
      <button className={button} disabled={busy||!device||!password||target.trim().length!==36} onClick={()=>void run('issue')}>Issue one-time device approval</button>
      {issued&&<div className="rounded-lg border p-3"><p className="text-xs">Private approval code — expires within five minutes.</p><code className="block select-all break-all">{issued}</code><button className="mt-2 underline text-xs" onClick={()=>setIssued('')}>Hide code</button></div>}
