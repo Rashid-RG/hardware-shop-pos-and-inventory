@@ -41,9 +41,8 @@ function Test-ArsVanishedDesktopListener($Record,[string]$RecordPath,[string]$Di
 # Accept only the same exact successful protected review envelope. The
 # ordinary idle path is NOT the writer-loss incident closure path.
 function Assert-ArsSameBootSettledReview($Review,$Record,[long]$BootTicks) {
- if ($Review.phase -cne 'drained') {
-  if ($Review.phase -cne 'idle' -or $Review.databaseVerified -isnot [bool] -or -not $Review.databaseVerified -or $Review.activationAllowed -isnot [bool] -or $Review.activationAllowed -or $Review.pid -ne $Record.pid -or $Review.startedUtc -cne $Record.startedUtc) {throw 'Same-boot session is not proven settled. Incident review remains required.'}
- }
+ if ($Review.phase -cne 'drained' -and $Review.phase -cne 'idle') {throw 'Same-boot session is not proven settled. Incident review remains required.'}
+ if ($Review.databaseVerified -isnot [bool] -or -not $Review.databaseVerified -or $Review.activationAllowed -isnot [bool] -or $Review.activationAllowed -or $Review.pid -ne $Record.pid -or $Review.startedUtc -cne $Record.startedUtc) {throw 'Same-boot review identity or database proof is invalid.'}
  Assert-ArsSameBootDrainedProcessAbsent $Record $BootTicks
 }
 function Complete-ArsVerifiedDesktopRestart([string]$Project,[string]$State,[string]$Version) {

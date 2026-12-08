@@ -54,7 +54,16 @@ foreach ($phase in @('busy','unknown')) {
 $receipt.phase='idle';$receipt.databaseVerified=$false;$rejected=$false
 try {Assert-ArsSameBootSettledReview $receipt $settled $boot} catch {$rejected=$true}
 if (-not $rejected) {throw 'Unverified database accepted.'}
-$receipt.databaseVerified=$true;$settled.pid=$PID;$receipt.pid=$PID;$rejected=$false
+$receipt.phase='drained';$rejected=$false
+try {Assert-ArsSameBootSettledReview $receipt $settled $boot} catch {$rejected=$true}
+if (-not $rejected) {throw 'Drained receipt without verified database accepted.'}
+$receipt.phase='idle';$receipt.databaseVerified=$true;$receipt.pid=1;$rejected=$false
+try {Assert-ArsSameBootSettledReview $receipt $settled $boot} catch {$rejected=$true}
+if (-not $rejected) {throw 'Mismatched receipt PID accepted.'}
+$receipt.pid=$settled.pid;$receipt.activationAllowed=$true;$rejected=$false
+try {Assert-ArsSameBootSettledReview $receipt $settled $boot} catch {$rejected=$true}
+if (-not $rejected) {throw 'Unexpected activation permission accepted.'}
+$receipt.activationAllowed=$false;$settled.pid=$PID;$receipt.pid=$PID;$rejected=$false
 try {Assert-ArsSameBootSettledReview $receipt $settled $boot} catch {$rejected=$true}
 if (-not $rejected) {throw 'Live process accepted.'}
 Write-Host 'Native same-boot settled-session policy checks passed.'
