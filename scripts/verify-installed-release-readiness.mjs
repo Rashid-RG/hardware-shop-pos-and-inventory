@@ -35,8 +35,9 @@ function validateTarget(version,pid,port){
  }
 }
 
-export async function verifyInstalledRelease(version,pid,port=3000,{signal,timeoutMs=3000,businessOnly=false}={}){
+export async function verifyInstalledRelease(version,pid,port=3000,{signal,timeoutMs=3000,businessOnly=false,protectedOnly=false}={}){
  validateTarget(version,pid,port);
+ if(typeof protectedOnly!=='boolean'||typeof businessOnly!=='boolean'||protectedOnly&&businessOnly)throw Error('Conflicting readiness modes.');
  if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>3000)throw Error('Invalid readiness request timeout.');
  const deadline=AbortSignal.timeout(timeoutMs);
  const combined=signal?AbortSignal.any([signal,deadline]):deadline;
@@ -57,13 +58,14 @@ export async function verifyInstalledRelease(version,pid,port=3000,{signal,timeo
  // recovery-only indication is never accepted for opening a business window.
  const hasBusinessFlags=Object.hasOwn(result,'businessTrafficAllowed')||Object.hasOwn(result,'operationalReady');
  if(businessOnly&&((hasBusinessFlags&&(result.businessTrafficAllowed!==true||result.operationalReady!==true))||result.recoveryReadinessOnly===true||result.recoveryColdStartDigest!==undefined))throw Error('POS is ready for protected recovery only; billing is locked.');
+ if(protectedOnly&&(result.businessTrafficAllowed!==false||result.operationalReady!==false))throw Error('Protected POS readiness requires explicit billing lock.');
  if(combined.aborted)throw Error('Startup readiness cancelled or expired.');
  return result;
 }
 
 // A successful observation is not authorization to switch releases or start
 // a writer. Retry only unavailable service/503, never wrong identity or malformed data.
-export async function waitForInstalledRelease(version,pid,{port=3000,timeoutMs=60000,intervalMs=250,signal,assertActive}={}){
+export async function waitForInstalledRelease(version,pid,{port=3000,timeoutMs=60000,intervalMs=250,signal,assertActive,protectedOnly=false}={}){
  validateTarget(version,pid,port);
  if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>300000||!Number.isSafeInteger(intervalMs)||intervalMs<10||intervalMs>5000||typeof assertActive!=='function')throw Error('Invalid protected startup wait.');
  const start=performance.now();
@@ -77,7 +79,7 @@ export async function waitForInstalledRelease(version,pid,{port=3000,timeoutMs=6
   await check();
   const remaining=Math.max(1,Math.floor(timeoutMs-(performance.now()-start)));
   let ready=false;
-  try{await verifyInstalledRelease(version,pid,port,{signal,timeoutMs:Math.min(3000,remaining)});ready=true;}
+  try{await verifyInstalledRelease(version,pid,port,{signal,timeoutMs:Math.min(3000,remaining),protectedOnly});ready=true;}
   catch(error){if(!(error instanceof RetryableReadinessError))throw error;}
   await check();
   if(ready)return;
