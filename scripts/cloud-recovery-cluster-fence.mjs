@@ -137,7 +137,46 @@ async function withBoundCloudClusterFence(client,{recoveryId,previousOid,candida
   await assertFenced();
   // A connection that raced the transaction commit causes a blocked state.
   // Leave connections disabled and retain evidence rather than reopen blindly.
-  const scope=Object.freeze({signal:combined,assertActive:()=>assertFenced(),assertRenameBoundary:()=>assertFenced(true),owner:Object.freeze({...owner}),profile,recoveryId,previousOid,candidateOid,systemIdentifier,holdDigest,operationalRecoveryAuthorized:false,startupAllowed:false});
+  // Rehearse a bounded readiness window under the SAME cluster lock.
+  // Only the selected business database may admit sessions; the retained
+  // database remains inaccessible. The installed adapter cannot use this
+  // until its independent native child/intent checks are integrated.
+  let readinessWindow=false;
+  const withReadinessAdmission=async({direction,verifyStopped,work:readiness}={})=>{
+   if(profile!=='disposable'||readinessWindow||!['candidate','previous'].includes(direction)||typeof verifyStopped!=='function'||typeof readiness!=='function')throw Error('Disposable readiness admission required.');
+   await assertFenced();
+   if((await inventory()).selection!==direction||await verifyStopped()!==true)throw Error('Selected readiness database or stopped proof differs.');
+   readinessWindow=true;
+   const assertWindow=async()=>{
+    await check();
+    const current=await inventory();
+    if(current.selection!==direction||current.rows.find(r=>r.name===names.active)?.allowConnections!==true||current.rows.some(r=>r.name!==names.active&&r.allowConnections!==false))throw Error('Readiness connection admission differs.');
+    const q=await client.query("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=ANY($1::text[]) AND datname<>$2) OR EXISTS(SELECT 1 FROM pg_prepared_xacts WHERE database=ANY($1::text[])) AS busy",[all,names.active]);
+    if(q.rows?.length!==1||q.rows[0].busy!==false)throw Error('Retained database or prepared transaction blocks readiness.');
+    await check();return true;
+   };
+   let value,failed=false,failure;
+   try{
+    await check();await noSessions();
+    await client.query('ALTER DATABASE "'+names.active+'" ALLOW_CONNECTIONS true');
+    await assertWindow();
+    try{value=await readiness(Object.freeze({signal:combined,assertActive:assertWindow,database:names.active,databaseOid:direction==='candidate'?candidateOid:previousOid,systemIdentifier,businessTrafficAllowed:false,startupAllowed:false}));}
+    catch(error){failed=true;failure=error;}
+   }finally{
+    // On a surviving child/session, close admission but never terminate it.
+    // If protection itself was lost, leave the durable outer hold intact.
+    await check();
+    const current=await inventory();
+    if(current.selection!==direction||current.rows.some(r=>r.name!==names.active&&r.allowConnections!==false))throw Error('Readiness selection changed; retained protection required.');
+    if(current.rows.find(r=>r.name===names.active)?.allowConnections===true)await client.query('ALTER DATABASE "'+names.active+'" ALLOW_CONNECTIONS false');
+    await assertFenced();
+    if(await verifyStopped()!==true)throw Error('Readiness child shutdown unconfirmed.');
+    readinessWindow=false;
+   }
+   if(failed)throw failure;
+   return Object.freeze({value,selection:direction,connectionsDisabled:true,startupAllowed:false,operationalRecoveryAuthorized:false});
+  };
+  const scope=Object.freeze({signal:combined,assertActive:()=>assertFenced(),assertRenameBoundary:()=>assertFenced(true),owner:Object.freeze({...owner}),profile,recoveryId,previousOid,candidateOid,systemIdentifier,holdDigest,operationalRecoveryAuthorized:false,startupAllowed:false,withReadinessAdmission});
   if(profile==='installed-windows')installedScopes.set(scope,client);
   try{const result=await work(scope);await assertFenced();return result;}
   finally{installedScopes.delete(scope);}
