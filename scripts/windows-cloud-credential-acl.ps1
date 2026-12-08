@@ -1,9 +1,9 @@
 # Dedicated app-owned credential storage only; never change legacy config ACLs.
-param([Parameter(Mandatory=$true)][ValidateSet('Create','Verify')][string]$Mode)
+param([Parameter(Mandatory=$true)][ValidateSet('Create','Verify')][string]$Mode,[ValidateSet('Drive','Account')][string]$Store='Drive')
 $ErrorActionPreference='Stop'
 if (-not $env:LOCALAPPDATA -or $env:LOCALAPPDATA -notmatch '^[A-Za-z]:[\\/]') {throw 'Local user profile unavailable.'}
 $state=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor'
-$folder=Join-Path $state 'cloud-credentials'
+$folder=Join-Path $state $(if ($Store -eq 'Account') {'account-credentials'} else {'cloud-credentials'})
 $user=[Security.Principal.WindowsIdentity]::GetCurrent().User
 $system=New-Object Security.Principal.SecurityIdentifier('S-1-5-18')
 function Assert-PlainDirectory([string]$Path) {
