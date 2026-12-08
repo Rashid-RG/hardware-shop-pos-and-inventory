@@ -565,7 +565,18 @@ if ($DesktopLaunch) {
     }
     . (Join-Path $scriptDir 'windows-desktop-restart-review.ps1')
     Publish-ArsStartupStage 'recovery'
-    Complete-ArsVerifiedDesktopRestart (Get-Location).Path $statePath $version
+    try {
+      Complete-ArsVerifiedDesktopRestart (Get-Location).Path $statePath $version
+    } catch {
+      # Only a typed refusal from the protected reviewer can route directly.
+      # Release the launcher mutex before opening the read-only maintenance UI;
+      # the review acquires its own mutex and must reverify all evidence.
+      $blockedCode=$_.Exception.Data['ArsDesktopRestartBlockedCode']
+      if ($blockedCode -cnotin @('ARS-DESKTOP-CHECKPOINT-BUSY','ARS-DESKTOP-COMMIT-INTENT')) {throw}
+      if ($ownsLaunch) {$launchMutex.ReleaseMutex();$ownsLaunch=$false}
+      & (Join-Path $scriptDir 'windows-maintenance-center.ps1')
+      return
+    }
     if (Test-Path -LiteralPath $recordPath) {throw 'Previous desktop control record remains; startup blocked.'}
   }
   Publish-ArsStartupStage 'server'
