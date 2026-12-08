@@ -3563,6 +3563,7 @@ const runInvoiceDraftOperation=async(req:express.Request,res:express.Response,op
  try{
   client=await pool.connect();
   await client.query('BEGIN');
+  await acquireTransactionFence(client);
   const scope=await invoiceDraftScope(client,req);
   if(!scope){await client.query('ROLLBACK');return res.status(403).json({error:'Invoice draft account or shop access changed.'});}
   const result=await operation(client,scope);
