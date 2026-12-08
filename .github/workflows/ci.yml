@@ -1,4 +1,5 @@
 name: Hardware POS checks
+# Release candidate verification after passing focused Windows and PostgreSQL recovery acceptance.
 # Revalidate the corrected admission regression and guided recovery interface; all existing checks remain enabled.
 
 on:
@@ -161,7 +162,7 @@ jobs:
         ports:
           - 55433:5432
         options: >-
-          --health-cmd "pg_isready -U postgres -d hardware_pos_ars"
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d postgres"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 15
@@ -190,6 +191,7 @@ jobs:
       - name: Real idle writer termination and protected replacement (disposable PostgreSQL)
         env:
           DATABASE_URL: postgresql://postgres:ci-continuity-only@127.0.0.1:55433/hardware_pos_ars
+          ARS_CI_CONTINUITY_CONTAINER: ${{ job.services.postgres-continuity.id }}
         run: node --import tsx --test tests/postgres-continuity-recovery.integration.mjs
   application-validation:
     runs-on: ubuntu-24.04
