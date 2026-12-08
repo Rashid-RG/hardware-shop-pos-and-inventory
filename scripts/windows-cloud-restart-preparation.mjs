@@ -6,11 +6,12 @@ import {open,lstat,realpath} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {isDeepStrictEqual} from 'node:util';
 import {readBoundFile} from './windows-final-backup-binding.mjs';
-import {readWindowsCloudRecoveryEvidence} from './windows-cloud-recovery-hold.mjs';
-import {inspectCompletedCloudReadiness} from './windows-cloud-startup-evidence.mjs';
+import {readWindowsCloudRecoveryEvidence,readArchivedWindowsCloudRecoveryEvidence} from './windows-cloud-recovery-hold.mjs';
+import {inspectCompletedCloudReadiness,inspectArchivedCloudReadiness} from './windows-cloud-startup-evidence.mjs';
 import {assertPriorCloudProcessesExited} from './windows-cloud-process-lifecycle.mjs';
 import {assertInstalledCloudClusterScope} from './cloud-recovery-cluster-fence.mjs';
 import {verifyBackup} from './verify-backup.mjs';
+import {inspectCloudCutoverJournal} from './cloud-recovery-cutover-rehearsal.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&(process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b);
@@ -77,4 +78,26 @@ export async function prepareCloudOperationalRestart(client,{loc,project,recover
  for(const name of markers)if(!readBoundFile(join(evidence.folder,'restart-archived-'+name),65536).equals(first.raw[name]))throw Error('Archived restart marker changed.');
  if(!readBoundFile(path,65536).equals(raw))throw Error('Restart preparation publication unconfirmed.');
  await check();return Object.freeze({...record,preparationDigest:hash(raw)});
+}
+
+// Read-only recovery of the final restart preparation, including an
+// interrupted prefix of marker removal. No live launch grant is returned.
+export async function inspectCloudOperationalPreparation(loc,{project,recoveryId,signal,assertProtected}={}){
+ if(loc?.platform!=='win32'||!same(loc.control,join(loc.state,'desktop-control'))||!same(loc.runtime,join(loc.state,'runtime'))||!signal||typeof assertProtected!=='function')throw Error('Bound cloud operational preparation review required.');
+ const check=async()=>{signal.throwIfAborted();if(await assertProtected()!==true)throw Error('Cloud operational preparation protection lost.');signal.throwIfAborted();return true;};
+ await check();
+ const evidence=readArchivedWindowsCloudRecoveryEvidence(loc.state,recoveryId);
+ const journal=await inspectCloudCutoverJournal(evidence.folder,evidence.holdDigest);
+ if(!['candidate-verified','previous-verified'].includes(journal.phase)||!hex(journal.previous))throw Error('Completed cloud selection unavailable.');
+ const completionPath=join(evidence.folder,'cloud-completed-readiness-'+journal.previous+'.json'),prepPath=join(evidence.folder,'cloud-restart-preparation-'+journal.previous+'.json');
+ const completionRaw=readBoundFile(completionPath,65536),prepRaw=readBoundFile(prepPath,65536);
+ const completion=JSON.parse(completionRaw.toString('utf8'));
+ const observation=await inspectArchivedCloudReadiness(loc,{recoveryId,project,revision:completion.revision,signal,assertProtected:check});
+ if(!isDeepStrictEqual(completion,observation))throw Error('Retained cloud readiness completion differs.');
+ const markerDigests=Object.fromEntries(markers.map(n=>[n,hash(readBoundFile(join(evidence.folder,'restart-archived-'+n),65536))]));
+ const expected={schema:1,kind:'windows-cloud-restart-preparation',recoveryId,project,runtime:loc.runtime,selection:observation.selection,database:observation.database,version:observation.version,releaseDigest:observation.releaseDigest,serverDigest:observation.serverDigest,holdDigest:observation.holdDigest,terminalDigest:observation.terminalDigest,completionDigest:hash(completionRaw),markers:markerDigests,rollbackArchiveDigests:evidence.admission.archiveDigests,maintenanceRetained:true,connectionsDisabled:true,protectedReadinessVerified:true,startupAllowed:false,operationalRecoveryAuthorized:false,operationalReady:false};
+ if(!isDeepStrictEqual(JSON.parse(prepRaw.toString('utf8')),expected)||!hex(expected.holdDigest)||markerDigests['cloud-recovery-pending.json']!==expected.holdDigest||markerDigests['maintenance.json'].toUpperCase()+':'+markerDigests['maintenance-shutdown.json'].toUpperCase()!==evidence.handoff.maintenanceDigest||!expected.rollbackArchiveDigests||Object.keys(expected.rollbackArchiveDigests).length!==4||!Object.values(expected.rollbackArchiveDigests).every(hex))throw Error('Retained restart preparation differs.');
+ await check();
+ if(!readBoundFile(completionPath,65536).equals(completionRaw)||!readBoundFile(prepPath,65536).equals(prepRaw)||!isDeepStrictEqual(readArchivedWindowsCloudRecoveryEvidence(loc.state,recoveryId),evidence))throw Error('Retained restart preparation changed.');
+ return Object.freeze({...expected,preparationDigest:hash(prepRaw),markerPresence:Object.freeze({...evidence.markerPresence})});
 }
