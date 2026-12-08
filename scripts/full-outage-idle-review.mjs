@@ -84,7 +84,7 @@ export async function observeFullOutageIdleDatabase({client,binding,evidence,ass
 }
 // Fixed, bounded retry. A new dedicated client is supplied for each attempt.
 // Never retry after local evidence changes; never treat timeout as permission.
-export async function retryIdleOutageObservation({eligible,observe,intervalMs=3000,windowMs=120000,now=()=>performance.now(),wait=delay,onFailure=()=>{}}){
+export async function retryIdleOutageObservation({eligible,observe,intervalMs=3000,windowMs=120000,now=()=>performance.now(),wait=delay,onFailure=/** @type {(error:unknown)=>void} */(()=>{})}){
  if(typeof eligible!=='function'||typeof observe!=='function'||typeof now!=='function'||typeof wait!=='function'||typeof onFailure!=='function'||!Number.isSafeInteger(intervalMs)||intervalMs<1000||!Number.isSafeInteger(windowMs)||windowMs<intervalMs||windowMs>120000)throw Error('Invalid outage observation retry.');
  const start=now(),deadline=start+windowMs;
  if(!Number.isFinite(start)||!Number.isFinite(deadline))return null;
@@ -106,7 +106,7 @@ export async function retryIdleOutageObservation({eligible,observe,intervalMs=30
 // incident under review, with a quiet cooldown between windows, until a
 // non-authorizing receipt is obtained or local evidence is no longer eligible.
 // This never releases a writer, clears an incident or enables billing.
-export async function retryIdleOutageObservationWhileEligible({eligible,observe,intervalMs=3000,windowMs=120000,cooldownMs=30000,now=()=>performance.now(),wait=ms=>delay(ms,undefined,{ref:false}),onFailure=()=>{}}){
+export async function retryIdleOutageObservationWhileEligible({eligible,observe,intervalMs=3000,windowMs=120000,cooldownMs=30000,now=()=>performance.now(),wait=ms=>delay(ms,undefined,{ref:false}),onFailure=/** @type {(error:unknown)=>void} */(()=>{})}){
  if(typeof eligible!=='function'||typeof observe!=='function'||typeof now!=='function'||typeof wait!=='function'||!Number.isSafeInteger(cooldownMs)||cooldownMs<1000||cooldownMs>120000)throw Error('Invalid outage observation cooldown.');
  while(eligible()){
   const start=now();
