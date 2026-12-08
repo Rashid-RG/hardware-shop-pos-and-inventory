@@ -160,20 +160,30 @@ export async function observePriorCloudOperationalRelease(loc,{database,project,
 export async function inspectOperationalRelease(loc,assertProtected,coldAuthorizationDigest){
  const cold=assertColdMarker(loc,coldAuthorizationDigest);
  const p=path.join(loc.control,operational);
+ const cloud=loc.platform==='win32'&&exists(path.join(loc.control,'cloud-operational-restart.json'));
+ const inspectCloud=async priorRelease=>{
+  unrelated(loc,coldAuthorizationDigest);
+  const {inspectCloudOperationalRestart}=await import('./windows-cloud-operational-closure.mjs');
+  const result=await inspectCloudOperationalRestart(loc,{assertProtected,priorRelease});
+  if(!result)throw Error('Cloud operational receipt disappeared.');
+  if(cold&&(!samePath(cold.project,result.release.project)||!equal(cold,result.release,['version','digest','serverDigest'])||!equal(cold.database,result.database,dbKeys)))throw Error('Cloud cold-start release differs.');
+  assertColdMarker(loc,coldAuthorizationDigest);
+  return result;
+ };
  if(!exists(p)){
   if(loc.platform==='win32'&&exists(path.join(loc.control,'installed-selected-release.json')))throw Error('Selected release has no operational authorization.');
-  return null;
+  return cloud?inspectCloud(null):null;
  }
  const raw=read(p),r=receiptValid(raw.record(),loc);
  const folder=archive(loc,r.id);
  if(!read(path.join(folder,'cold-restart.json')).raw.equals(raw.raw))throw Error('Operational restart receipt differs.');
  unrelated(loc,coldAuthorizationDigest);
- if(cold&&(!samePath(cold.project,r.release.project)||!equal(cold,r.release,['version','digest','serverDigest'])||!equal(cold.database,r.database,dbKeys)))throw Error('Cold-start release differs from operational selection.');
+ if(!cloud&&cold&&(!samePath(cold.project,r.release.project)||!equal(cold,r.release,['version','digest','serverDigest'])||!equal(cold.database,r.database,dbKeys)))throw Error('Cold-start release differs from operational selection.');
  for(const n of [...markerNames(loc),globalHold])if(exists(path.join(loc.control,n)))throw Error('Installed restart closure incomplete.');
  await verifyTerminal(loc,r,assertProtected);
  if(!read(p).raw.equals(raw.raw))throw Error('Operational release changed.');
  assertColdMarker(loc,coldAuthorizationDigest);
- return r;
+ return cloud?inspectCloud(r):r;
 }
 export async function assertOperationalStartup(client,{project,runtime,version,serverPath,coldAuthorizationDigest}){
  if(!['win32','linux'].includes(process.platform))return;
