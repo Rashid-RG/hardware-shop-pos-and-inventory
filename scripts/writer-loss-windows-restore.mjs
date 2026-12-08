@@ -26,7 +26,7 @@ async function fingerprintDockerTable(endpoint,id,table){
   child.on('close',code=>{clearTimeout(timer);if(failed||code!==0||!Number.isSafeInteger(rows))reject(Error('Isolated fingerprint query failed.'));else resolve({rows,sha256:hash.digest('hex')});});
  });
 }
-export async function runWindowsIsolatedRestore(root,backup,{includeFingerprints=false,archiveDirectory=join(root,'backups')}={}){
+export async function runWindowsIsolatedRestore(root,backup,{includeFingerprints=false,archiveDirectory=join(root,'backups'),inspectBusiness=null}={}){
  if(process.platform!=='win32'||backup.state!=='archive-integrity-matched'||!/^ars-[A-Za-z0-9_-]+\.dump$/.test(backup.archive)||! /^[a-f0-9]{64}$/.test(backup.archiveSha256))throw Error('Verified Windows backup required.');
 
  const folder=await realpath(archiveDirectory);
@@ -81,6 +81,16 @@ export async function runWindowsIsolatedRestore(root,backup,{includeFingerprints
    if(!/^\d+$/.test(n)||!Number.isSafeInteger(Number(n)))throw Error('Invalid restored count.');
    counts[t]=Number(n);
   }
+  let businessIntegrity;
+  if(inspectBusiness){
+   const query=async sql=>{
+    if(typeof sql!=='string'||!sql.startsWith('SELECT '))throw Error('Unexpected isolated business query.');
+    const statement="BEGIN READ ONLY; SET LOCAL search_path=pg_catalog; SET LOCAL statement_timeout='30s'; SELECT COALESCE(json_agg(q),'[]'::json) FROM ("+sql+") q; ROLLBACK;";
+    const rows=JSON.parse(await docker(['exec',id,'psql','-XqAt','-U','restore_admin','-d','ars_rehearsal','-v','ON_ERROR_STOP=1','-c',statement],40000));
+    if(!Array.isArray(rows))throw Error('Invalid isolated business observation.');return rows;
+   };
+   businessIntegrity=await inspectBusiness(query);
+  }
   let tableFingerprints,portableCatalog;
   if(includeFingerprints){
    const names=JSON.parse(await docker(['exec',id,'psql','-XqAt','-U','restore_admin','-d','ars_rehearsal','-v','ON_ERROR_STOP=1','-c',"SELECT COALESCE(json_agg(tablename ORDER BY tablename COLLATE \"C\"),'[]'::json) FROM pg_tables WHERE schemaname='public'"]));
@@ -97,7 +107,7 @@ export async function runWindowsIsolatedRestore(root,backup,{includeFingerprints
    portableCatalog=await fingerprintIsolatedPortableCatalog(isolated);
    if(JSON.stringify(await fingerprintIsolatedPortableCatalog(isolated))!==JSON.stringify(portableCatalog))throw Error('Isolated catalog observation changed.');
   }
-  return {...(includeFingerprints?{tableFingerprints,portableCatalog}:{}),backup:backup.archive,sha256:backup.archiveSha256,testedAt:new Date().toISOString(),restoreTestPassed:true,liveRestoreApproved:false,isolation:'separate-postgres-instance',liveVolumeMounted:false,publishedPort:false,counts,uploadArchiveChecked};
+  return {...(includeFingerprints?{tableFingerprints,portableCatalog}:{}),...(inspectBusiness?{businessIntegrity}:{}),backup:backup.archive,sha256:backup.archiveSha256,testedAt:new Date().toISOString(),restoreTestPassed:true,liveRestoreApproved:false,isolation:'separate-postgres-instance',liveVolumeMounted:false,publishedPort:false,counts,uploadArchiveChecked};
  }catch{throw Error('Isolated Windows restore failed; no recovery authorized.');}
  finally{if(/^[a-f0-9]{64}$/.test(id??''))await docker(['rm','-f','-v',id],120000);}
 }

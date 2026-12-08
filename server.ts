@@ -4643,7 +4643,7 @@ app.post('/api/backup/recovery-test', requireRole(['Super Admin']), async (req, 
     let name:string,archive:string;
     if(cloud!==undefined){
       if(!localCloudRecoveryAllowed(req)||manualBackupMode()!=='windows-installed'||req.body?.archive!==undefined||typeof cloud?.stem!=='string'||typeof cloud?.id!=='string'||req.body?.trustedBackupConfirmed!==true)return res.status(403).json({error:'Confirm a trusted downloaded backup on the installed Windows database host.'});
-      return res.json(await testDownloadedCloudRecovery({backupRoot,stem:cloud.stem,id:cloud.id,stillAllowed:()=>localCloudRecoveryAllowed(req)}));
+      return res.json(await testDownloadedCloudRecovery({backupRoot,stem:cloud.stem,id:cloud.id,stillAllowed:()=>localCloudRecoveryAllowed(req),validatePackaging:parsePackagingDraft}));
     }else{
       name=String(req.body?.archive||'');
       await verifyManagedBackup(name);
