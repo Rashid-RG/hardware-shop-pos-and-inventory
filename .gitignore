@@ -11,3 +11,10 @@ coverage/
 /backups/
 /uploads/
 /pos-connection-qr.png
+
+# Protected account and Drive credentials; private Worker deployment configuration
+account-credentials/
+cloud-credentials/
+*.dpapi
+/cloud/account-broker/wrangler.toml
+/cloud/account-broker/.dev.vars
