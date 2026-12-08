@@ -272,3 +272,29 @@ test('callback gives fixed diagnostic categories without exposing provider respo
  assert.equal(f.db.prepare('SELECT consumed_at FROM owner_enrollment_invites').get().consumed_at,null);
  assert.equal((await (await b.status()).json()).status,'denied');
 });
+
+test('Google token and signing-key requests support older Workers redirect handling without following redirects',async t=>{
+ const f=await fixture(t),a=await f.begin();
+ let calls=0;
+ const response=await f.send(a.path,{headers:{Cookie:a.cookie}},{fetchToken:async(url,options)=>{
+  calls++;
+  assert.equal(url,'https://oauth2.googleapis.com/token');
+  assert.equal(options.redirect,'manual');
+  return new Response(null,{status:302,headers:{Location:'https://unexpected.example/'}});
+ }});
+ assert.equal(response.status,403);
+ assert.match(await response.text(),/ARS-TOKEN-REDIRECT-BLOCKED/);
+ assert.equal(calls,1);
+ assert.equal((await (await a.status()).json()).status,'denied');
+ const {googlePublicKeys}=await import('../cloud/account-broker/google-identity.mjs');
+ const originalFetch=globalThis.fetch;
+ try{
+  globalThis.fetch=async function(url,options){
+   assert.equal(this,globalThis);
+   assert.equal(url,'https://www.googleapis.com/oauth2/v3/certs');
+   assert.equal(options.redirect,'manual');
+   return new Response(null,{status:302,headers:{Location:'https://unexpected.example/'}});
+  };
+  await assert.rejects(googlePublicKeys(),/Google signing keys unavailable/);
+ }finally{globalThis.fetch=originalFetch;}
+});
