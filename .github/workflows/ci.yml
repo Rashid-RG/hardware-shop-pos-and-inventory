@@ -1,5 +1,5 @@
 name: Hardware POS checks
-# Validate the accumulated Windows reliability changes before release; all existing checks remain enabled.
+# Revalidate the corrected admission regression and guided recovery interface; all existing checks remain enabled.
 
 on:
   workflow_dispatch:
