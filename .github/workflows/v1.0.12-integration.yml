@@ -76,6 +76,7 @@ jobs:
           tests/windows-cloud-recovery-hold.test.mjs
           tests/controlled-startup-readiness.test.mjs
           tests/installed-protected-process.test.mjs
+          tests/installed-operational-restart.test.mjs
           tests/windows-cloud-registration-switch.test.mjs
           tests/windows-backup-source-snapshot.test.mjs
           tests/desktop-work-state.test.mjs
@@ -88,7 +89,7 @@ jobs:
           tests/windows-desktop-close-lifecycle.test.mjs
           tests/windows-maintenance-usability.test.mjs
           tests/windows-strict-offline-setup.test.mjs
-      # Verify ordinary startup receipt resolution, native restart and recovered database identity.
+      # Verify cloud recovery authorization continuity across subsequent signed updates.
       - name: Real disposable PostgreSQL combined cutover and rollback
         env:
           ARS_CLOUD_CUTOVER_CI: disposable-postgres
