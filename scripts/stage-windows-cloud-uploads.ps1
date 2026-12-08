@@ -38,7 +38,7 @@ try {
     $type=($entry.ExternalAttributes -shr 16) -band 61440
     if ($parts[0] -cne 'uploads' -or $parts.Count -gt 65 -or ($parts.Count -eq 1 -and -not $dir) -or $name.EndsWith('//') -or ($entry.ExternalAttributes -band 1024) -ne 0 -or $type -notin @(0,16384,32768) -or ($type -eq 16384 -and -not $dir) -or ($type -eq 32768 -and $dir)) {throw 'Unsafe archive member.'}
     foreach ($part in $parts) {
-     if (-not $part -or $part -match '^\.{1,2}$|[\x00-\x1f<>:"|?*]|[. ]$|^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$)(\.|$)') {throw 'Unsafe Windows archive path.'}
+     if (-not $part -or $part -match '^\.{1,2}$|[\x00-\x1f<>:"|?*]|[. ]$|^(con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3]|conin\$|conout\$)(\.|$)') {throw 'Unsafe Windows archive path.'}
     }
     if (-not $seen.Add($name.TrimEnd('/')) -or $entry.Length -lt 0 -or ($dir -and $entry.Length -ne 0) -or $entry.Length -gt (68719476736-$total)) {throw 'Invalid archive inventory or size.'}
     $total+=$entry.Length
