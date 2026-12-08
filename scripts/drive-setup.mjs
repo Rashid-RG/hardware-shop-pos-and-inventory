@@ -2,9 +2,9 @@ import {execFile} from 'node:child_process';
 import {lstat,mkdir,mkdtemp,link,rm,appendFile,realpath,readFile,writeFile,rename,readdir} from 'node:fs/promises';
 import {resolve,dirname,relative,isAbsolute,sep,join} from 'node:path';
 import {homedir} from 'node:os';
-import {createHash} from 'node:crypto';
+import {createHash,createDecipheriv} from 'node:crypto';
 import {verifyBackup} from './verify-backup.mjs';
-import {recoveryMembers,parseEncryptedSets} from './cloud-recovery-download.mjs';
+import {recoveryMembers,parseEncryptedSets,firstCloudBackupVerified} from './cloud-recovery-download.mjs';
 import {resolveBackupRclone,managedCredentialDirectory,protectManagedCredentials,prepareManagedConfigEncryption,managedPasswordCommand,managedConfigPasswordArgs,encryptedConfigHeader} from './backup-rclone.mjs';
 import {withDriveBackupLock} from './drive-backup-lock.mjs';
 
@@ -52,9 +52,12 @@ export async function freshDriveSetupStatus(project,backupRoot){
 }
 /** Create fresh settings only. Authorize in the host browser; no tokens or
  * encryption secrets returned in command output or placed in process arguments. */
-export async function configureFreshDrive({project,backupRoot,password,salt,stillAllowed,recoveryOnly=false,expectedOwnerEmail,verifyOwnerStillCurrent,expectedRecoveryAccountId=undefined}){
+export async function configureFreshDrive({project,backupRoot,password,salt,stillAllowed,recoveryOnly=false,expectedOwnerEmail,verifyOwnerStillCurrent,expectedRecoveryAccountId=undefined,verifyRecoveryStillCurrent=undefined}){
  if(!validKey(password)||!validKey(salt)||password===salt||!stillAllowed())throw Error('Invalid setup request.');
  if(expectedRecoveryAccountId!==undefined&&(!recoveryOnly||typeof expectedRecoveryAccountId!=='string'||!idPattern.test(expectedRecoveryAccountId)))throw Error('Invalid recovered Google Drive account binding.');
+ if(verifyRecoveryStillCurrent!==undefined&&(!recoveryOnly||typeof verifyRecoveryStillCurrent!=='function'||expectedRecoveryAccountId===undefined))throw Error('Invalid account recovery protection.');
+ const checkRecovery=async()=>{if(verifyRecoveryStillCurrent!==undefined&&!await verifyRecoveryStillCurrent())throw Error('Account recovery authorization changed.');};
+ await checkRecovery();
  if(!recoveryOnly&&(!validOwnerEmail(expectedOwnerEmail)||typeof verifyOwnerStillCurrent!=='function'))throw Error('Verified business owner required for new cloud connection.');
  return withDriveBackupLock(backupRoot,async canonical=>{
  const ctx=await freshContext(project,canonical);
@@ -90,10 +93,12 @@ export async function configureFreshDrive({project,backupRoot,password,salt,stil
   const accountId=await googleAccountId(settings,recoveryOnly?undefined:expectedOwnerEmail);
   assertRecoveredDriveAccount(accountId,expectedRecoveryAccountId);
   if(recoveryOnly){
+   await checkRecovery();
    const sets=parseEncryptedSets(await run(ctx.exe,['--config',config,'lsf','ars-encrypted:daily','--dirs-only','--max-depth','1','--crypt-remote','ars-drive:ARS-Backups']));
    if(!sets.length)throw Error('No readable managed backup sets found with the supplied keys.');
    // Record recovery-only intent BEFORE publishing the configuration. The
    // readonly OAuth scope and the independent upload guard both prevent writes.
+   await checkRecovery();
    await writeFile(resolve(parent,'recovery-only.json'),JSON.stringify({schema:1,mode:'recovery-only'}),{flag:'wx',mode:0o600});
   }
   if(!recoveryOnly&&(!stillAllowed()||!await verifyOwnerStillCurrent()))throw Error('Verified business owner changed during authorization.');
@@ -101,6 +106,7 @@ export async function configureFreshDrive({project,backupRoot,password,salt,stil
   await prepareManagedConfigEncryption(project);
   await encryptStagedConfig(project,ctx.exe,config,settings);
   if(!stillAllowed()||(!recoveryOnly&&!await verifyOwnerStillCurrent()))throw Error('Business owner or host protection changed before publication.');
+  await checkRecovery();
   await link(config,resolve(parent,'rclone.conf'));
   await protectManagedCredentials(project,'Verify');
  }finally{await rm(stage,{recursive:true,force:true}).catch(()=>{});}
@@ -232,4 +238,41 @@ async function encryptStagedConfig(project,exe,config,settings){
  await run(exe,[...args,'config','encryption','check']);
  const verified=await readConfiguration(exe,config,args.slice(2),settings['ars-drive'].scope);
  if(configurationHash(verified)!==configurationHash(settings)||verified['ars-drive'].token!==settings['ars-drive'].token)throw Error('Encrypted configuration differs from original.');
+}
+
+// rclone's documented obscure format is reversible AES-CTR, not encryption
+// at rest. Format reference: rclone/fs/config/obscure/obscure.go.
+// Only decode the two managed 32-byte hex keys AFTER DPAPI config access,
+// exact local binding validation and remote account/backup verification.
+export function revealManagedCryptKey(value){
+ if(typeof value!=='string'||!/^[A-Za-z0-9_-]{107}$/.test(value))throw Error('Managed encryption key format differs.');
+ const bytes=Buffer.from(value,'base64url');
+ if(bytes.length!==80||bytes.toString('base64url')!==value)throw Error('Managed encryption key format differs.');
+ const key=Buffer.from('9c935b48730a554d6bfd7c63c886a92bd390198eb8128afbf4de162b8b95f638','hex');
+ // Public upstream format key, never a business secret.
+ const d=createDecipheriv('aes-256-ctr',key,bytes.subarray(0,16)),plain=Buffer.concat([d.update(bytes.subarray(16)),d.final()]);
+ try{const result=plain.toString('utf8');if(!validKey(result))throw Error('Managed encryption key format differs.');return result;}
+ finally{plain.fill(0);}
+}
+export async function withVerifiedManagedRecoveryKeys({project,backupRoot,expectedOwnerEmail,assertCurrent,work}){
+ if(!validOwnerEmail(expectedOwnerEmail)||typeof assertCurrent!=='function'||typeof work!=='function')throw Error('Verified recovery key access required.');
+ const check=async()=>{if(await assertCurrent()!==true)throw Error('Recovery owner protection changed.');};
+ return withDriveBackupLock(backupRoot,async root=>{
+  await check();
+  if(!await firstCloudBackupVerified(root))throw Error('Complete a verified cloud backup first.');
+  const ctx=await reconnectContext(project);
+  if(!ctx.passwordArgs.length||!encryptedConfigHeader(ctx.original)||ctx.binding.verifiedOwnerEmail?.toLowerCase()!==expectedOwnerEmail.toLowerCase())throw Error('Original encrypted owner connection required.');
+  const stage=await mkdtemp(join(root,'.ars-recovery-key-review-'));
+  try{
+   await verifyPriorCloudCopy(ctx.exe,ctx.config,root,stage,ctx.passwordArgs);
+   await check();
+   const current=await reconnectContext(project);
+   if(current.binding.settingsHash!==ctx.binding.settingsHash||current.binding.accountId!==ctx.binding.accountId||current.binding.verifiedOwnerEmail!==ctx.binding.verifiedOwnerEmail||await googleAccountId(current.settings,expectedOwnerEmail)!==ctx.binding.accountId)throw Error('Original cloud account changed.');
+   const password=revealManagedCryptKey(current.settings['ars-encrypted'].password),salt=revealManagedCryptKey(current.settings['ars-encrypted'].password2);
+   if(password===salt)throw Error('Invalid original encryption pair.');
+   await check();
+   const result=await work({password,salt,driveAccountId:current.binding.accountId});
+   await check();return result;
+  }finally{await rm(stage,{recursive:true,force:true}).catch(()=>{});}
+ });
 }
