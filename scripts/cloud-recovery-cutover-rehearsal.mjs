@@ -22,7 +22,7 @@ const transitions={
  'rollback-database':['rollback-uploads'],
  'rollback-uploads':['rollback-binding'],
  'rollback-binding':['previous-verified'],
- 'candidate-verified':[],
+ 'candidate-verified':['rollback-started'],
  'previous-verified':[]
 };
 const name=n=>'cloud-cutover-'+String(n).padStart(4,'0')+'.json';
@@ -59,14 +59,14 @@ async function append(directory,bindingDigest,expected,phase){
  if(verified.phase!==phase||verified.sequence!==record.sequence)throw Error('Cutover journal publication uncertain.');
  return verified;
 }
-export async function executeCloudCutoverRehearsal({directory,bindingDigest,signal,assertProtected,switchDatabase,switchUploads,switchBinding,verifySelection}={}){
- if(process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||process.env.ARS_CLOUD_CUTOVER_CI!=='disposable-postgres'||!signal||![assertProtected,switchDatabase,switchUploads,switchBinding,verifySelection].every(f=>typeof f==='function'))throw Error('Disposable protected cutover rehearsal required.');
- return executeBoundCloudCutover({directory,bindingDigest,signal,assertProtected,switchDatabase,switchUploads,switchBinding,verifySelection});
+export async function executeCloudCutoverRehearsal({directory,bindingDigest,signal,assertProtected,switchDatabase,switchUploads,switchBinding,verifySelection,rollbackVerifiedCandidate=false}={}){
+ if(process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||process.env.ARS_CLOUD_CUTOVER_CI!=='disposable-postgres'||typeof rollbackVerifiedCandidate!=='boolean'||!signal||![assertProtected,switchDatabase,switchUploads,switchBinding,verifySelection].every(f=>typeof f==='function'))throw Error('Disposable protected cutover rehearsal required.');
+ return executeBoundCloudCutover({directory,bindingDigest,signal,assertProtected,switchDatabase,switchUploads,switchBinding,verifySelection,rollbackVerifiedCandidate});
 }
 // Protected selection only: the selected database stays disconnected.
 // A journal completion is NOT operational readiness or permission to reopen.
-export async function executeInstalledCloudCutover(client,{state,scope}={}){
- if(process.platform!=='win32'||!process.env.LOCALAPPDATA||!isAbsolute(state||'')||!same(state,join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor')))throw Error('Protected installed Windows cutover required.');
+export async function executeInstalledCloudCutover(client,{state,scope,rollbackVerifiedCandidate=false}={}){
+ if(typeof rollbackVerifiedCandidate!=='boolean'||process.platform!=='win32'||!process.env.LOCALAPPDATA||!isAbsolute(state||'')||!same(state,join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor')))throw Error('Protected installed Windows cutover required.');
  await assertInstalledCloudClusterScope(client,scope);
  const evidence=readWindowsCloudRecoveryEvidence(state,scope.recoveryId);
  if(evidence.holdDigest!==scope.holdDigest)throw Error('Installed recovery journal binding differs.');
@@ -83,10 +83,10 @@ export async function executeInstalledCloudCutover(client,{state,scope}={}){
   await assertProtected();
   return uploads.selection===direction||uploads.selection==='unchanged';
  };
- const result=await executeBoundCloudCutover({directory:evidence.folder,bindingDigest:evidence.holdDigest,signal:scope.signal,assertProtected,switchDatabase:direction=>switchInstalledCloudDatabase(client,{scope,direction}),switchUploads:direction=>switchCloudRecoveryUploads({...uploadOptions,direction}),switchBinding:direction=>switchInstalledWindowsCloudRegistration(client,{state,scope,direction}),verifySelection});
+ const result=await executeBoundCloudCutover({directory:evidence.folder,bindingDigest:evidence.holdDigest,signal:scope.signal,assertProtected,switchDatabase:direction=>switchInstalledCloudDatabase(client,{scope,direction}),switchUploads:direction=>switchCloudRecoveryUploads({...uploadOptions,direction}),switchBinding:direction=>switchInstalledWindowsCloudRegistration(client,{state,scope,direction}),verifySelection,rollbackVerifiedCandidate});
  return Object.freeze({...result,selectionVerified:true,connectionsDisabled:true,operationalReady:false});
 }
-async function executeBoundCloudCutover({directory,bindingDigest,signal,assertProtected,switchDatabase,switchUploads,switchBinding,verifySelection}){
+async function executeBoundCloudCutover({directory,bindingDigest,signal,assertProtected,switchDatabase,switchUploads,switchBinding,verifySelection,rollbackVerifiedCandidate=false}){
  const check=async()=>{signal.throwIfAborted();if(await assertProtected()!==true)throw Error('Cutover protection lost.');signal.throwIfAborted();};
  await check();
  let current=await inspect(directory,bindingDigest);
@@ -99,7 +99,17 @@ async function executeBoundCloudCutover({directory,bindingDigest,signal,assertPr
   await check();
  };
  const result=()=>Object.freeze({phase:current.phase,selection:current.phase==='candidate-verified'?'candidate':'previous',operationalRecoveryAuthorized:false,startupAllowed:false});
- if(['candidate-verified','previous-verified'].includes(current.phase)){await verify(current.phase==='candidate-verified'?'candidate':'previous');return result();}
+ if(current.phase==='previous-verified'){await verify('previous');return result();}
+ if(current.phase==='candidate-verified'){
+  await verify('candidate');
+  if(!rollbackVerifiedCandidate)return result();
+  // A later protected startup failure may require rollback after selection
+  // has already been journaled. Caller must first prove the child stopped
+  // and the cluster scope requires both databases closed and session-free.
+  await persist('rollback-started');
+ }else if(rollbackVerifiedCandidate&&current.phase===null){
+  throw Error('No verified candidate exists for post-selection rollback.');
+ }
  // An existing journal indicates an interrupted attempt. Roll back rather
  // than assume the candidate was fully selected or retry forward automatically.
  const fresh=current.phase===null;
