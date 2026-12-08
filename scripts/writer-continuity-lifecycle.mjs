@@ -5,10 +5,21 @@ export function createWriterContinuityLifecycle(){
  const start=async(factory,eligible)=>{
   if(typeof factory!=='function'||typeof eligible!=='function')throw Error('Continuity lifecycle callbacks required.');
   if(stopped)return false;
-  if(current)return true;
   if(starting)return starting;
+  if(!eligible())return false;
+  // Replace only a witness that has reported definite loss. Never replace
+  // a healthy witness, or establish new continuity during candidate review.
+  if(current&&current.isLost?.()!==true)return true;
+  if(observing)return false;
   starting=(async()=>{
-   if(!eligible())return false;
+   if(!eligible()||stopped)return false;
+   if(current){
+    const previous=current;
+    if(previous.isLost?.()!==true||observing)return false;
+    await previous.close();
+    if(current===previous)current=null;
+    if(stopped||!eligible()||observing)return false;
+   }
    const witness=await factory();
    let published=false;
    try{

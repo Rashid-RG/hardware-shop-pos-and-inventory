@@ -50,7 +50,7 @@ export async function establishWriterContinuity({writer,guardian,expected,assert
   await owns(writer,previous,WRITER_ID,'ExclusiveLock');
   await owns(guardian,previous,WRITER_ID,'ExclusiveLock');
   await check();
-  return Object.freeze({previous,owner,assertContinuous:async()=>{
+  return Object.freeze({previous,owner,isLost:()=>lost||closed,assertContinuous:async()=>{
    try{return await check();}catch(e){lost=true;throw e;}
   },close});
  }catch(error){await close();throw error;}

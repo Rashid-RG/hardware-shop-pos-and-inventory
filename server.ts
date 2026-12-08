@@ -988,6 +988,14 @@ const escapeCsvCell = (value: unknown): string => {
 
 pool.on('error', (error) => {
   console.error('Unexpected PostgreSQL pool error:', error);
+  // pg-pool reports errors from idle clients here, and removes those
+  // clients. Do not reset the writer or infer an interrupted transaction.
+  // A registered desktop must pause new business admission until the same
+  // dedicated writer has been independently checked.
+  const writer=singleWriterLease;
+  if(desktopCheckpoint&&writer&&databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested&&!startupGateHeld){
+    void verifyWriterRead(writer,true);
+  }
 });
 
 const parseAllowedShops = (value?: string): string[] | undefined => {
@@ -9171,7 +9179,7 @@ async function startServer() {
     const primary=singleWriterLease;
     const lifecycle=writerContinuity;
     const eligible=()=>writerContinuity===lifecycle&&singleWriterLease===primary&&databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested&&!startupGateHeld;
-    continuityStartupRetry=createContinuityStartupRetry({eligible,establish:()=>lifecycle.start(async()=>{
+    continuityStartupRetry=createContinuityStartupRetry({eligible,keepChecking:true,establish:()=>lifecycle.start(async()=>{
       const loc=installedStartupLocations();
       const binding=captureDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
       const guardian=new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true});

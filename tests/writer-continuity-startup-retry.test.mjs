@@ -56,3 +56,13 @@ test('default error callback permits safe retry without an operator prompt',asyn
  assert.equal(await retry.tick(),true);
  assert.equal(calls,2);
 });
+
+test('registered healthy maintenance rechecks at bounded intervals after success and stops on incident',async()=>{
+ let now=1000,healthy=true,calls=0;
+ const retry=createContinuityStartupRetry({now:()=>now,eligible:()=>healthy,intervalMs:1000,keepChecking:true,establish:async()=>{calls++;return true;}});
+ assert.equal(await retry.tick(),true);
+ now+=999;assert.equal(await retry.tick(),false);assert.equal(calls,1);
+ now++;assert.equal(await retry.tick(),true);assert.equal(calls,2);
+ healthy=false;now+=1000;assert.equal(await retry.tick(),false);
+ healthy=true;now+=1000;assert.equal(await retry.tick(),false);assert.equal(calls,2);
+});

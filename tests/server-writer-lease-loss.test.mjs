@@ -62,3 +62,12 @@ test('heartbeat retry excludes queued mutations, scheduled work and startup',()=
  assert.match(source,/pendingMutationRequests--/);
  assert.match(source,/if \(shutdownRequested\) \{\s+mutationAdmission\.refused\(res\);\s+res.status\(503\).json\(\{error:'Application is shutting down. No queued operation was accepted.'/);
 });
+
+test('idle pool transport failure pauses registered business admission and checks only the current writer',()=>{
+ const section=source.slice(source.indexOf("pool.on('error', (error) => {"),source.indexOf('const parseAllowedShops'));
+ assert.match(section,/const writer=singleWriterLease/);
+ assert.match(section,/desktopCheckpoint&&writer&&databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested&&!startupGateHeld/);
+ assert.match(section,/void verifyWriterRead\(writer,true\)/);
+ assert.doesNotMatch(section,/new Client|recordWriterLoss|databaseWriteHealthy\s*=\s*true|interruptedWriteRequiresReview\s*=\s*false/);
+ assert.match(source,/createContinuityStartupRetry\(\{eligible,keepChecking:true/);
+});

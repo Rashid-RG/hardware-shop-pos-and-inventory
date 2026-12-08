@@ -78,3 +78,37 @@ test('shutdown waits for active candidate cleanup and invalidates late result',a
  const closing=f.lifecycle.close();finish();
  assert.equal(await checking,null);await closing;assert.deepEqual(f.calls,['start','candidate-cleaned','close']);
 });
+
+test('lost witness can be replaced while the original writer remains eligible',async()=>{
+ const lifecycle=createWriterContinuityLifecycle(),events=[];
+ let lost=false,eligible=true;
+ const first={isLost:()=>lost,assertContinuous:async()=>!lost,close:async()=>{events.push('old-close');}};
+ const second={isLost:()=>false,assertContinuous:async()=>true,close:async()=>{events.push('new-close');}};
+ let starts=0;const factory=async()=>{starts++;return starts===1?first:second;};
+ assert.equal(await lifecycle.start(factory,()=>eligible),true);
+ assert.equal(await lifecycle.start(factory,()=>eligible),true);
+ assert.equal(starts,1);lost=true;
+ assert.deepEqual(await Promise.all([lifecycle.start(factory,()=>eligible),lifecycle.start(factory,()=>eligible)]),[true,true]);
+ assert.equal(starts,2);assert.deepEqual(events,['old-close']);
+ eligible=false;assert.equal(await lifecycle.start(factory,()=>eligible),false);
+ await lifecycle.close();assert.deepEqual(events,['old-close','new-close']);
+});
+test('loss of eligibility during old witness cleanup prevents replacement',async()=>{
+ const lifecycle=createWriterContinuityLifecycle();let lost=false,eligible=true,starts=0,finish;
+ const gate=new Promise(resolve=>{finish=resolve;});
+ const factory=async()=>{starts++;return {isLost:()=>lost,assertContinuous:async()=>!lost,close:()=>gate};};
+ await lifecycle.start(factory,()=>eligible);lost=true;
+ const restarting=lifecycle.start(factory,()=>eligible);eligible=false;finish();
+ assert.equal(await restarting,false);assert.equal(starts,1);await lifecycle.close();
+});
+test('candidate review cannot be displaced by a lost-witness refresh',async()=>{
+ const lifecycle=createWriterContinuityLifecycle();let lost=false,starts=0,finish,entered;
+ const gate=new Promise(r=>{finish=r;}),begin=new Promise(r=>{entered=r;});
+ const factory=async()=>{starts++;return {isLost:()=>lost,assertContinuous:async()=>!lost,close:async()=>{}};};
+ await lifecycle.start(factory,()=>true);
+ const observation=lifecycle.observeCandidate(async()=>{entered();await gate;return 'observed';});
+ await begin;lost=true;
+ assert.equal(await lifecycle.start(factory,()=>true),false);
+ assert.equal(starts,1);finish();assert.equal(await observation,null);
+ await lifecycle.close();
+});
