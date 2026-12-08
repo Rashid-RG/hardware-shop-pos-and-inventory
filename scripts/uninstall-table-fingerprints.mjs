@@ -123,7 +123,10 @@ async function scanRecoveryCatalog(client,{schema,portable}){
   if(kind==='column-security'){
    const field='a.attoptions,';
    if(sql.split(field).length!==2)throw Error('Portable column option projection differs.');
-   sql=sql.replace(field,"CASE WHEN EXISTS(SELECT 1 FROM unnest(a.attoptions) AS av(option) WHERE av.option ~ '^pg_attver=[0-9]+
+   const projection="CASE WHEN EXISTS(SELECT 1 FROM unnest(a.attoptions) AS av(option) WHERE av.option ~ '^pg_attver=[0-9]+$') THEN NULLIF(ARRAY(SELECT av.option FROM unnest(a.attoptions) WITH ORDINALITY AS av(option,position) WHERE av.option !~ '^pg_attver=[0-9]+$' ORDER BY av.position),ARRAY[]::text[]) ELSE a.attoptions END,";
+   sql=sql.replace(field,()=>projection);
+  }
+  return [kind,sql];
  }):queries;
  const catalog=[];
  for(const [kind,sql] of portableQueries){
