@@ -1,8 +1,8 @@
 import {initWhatsAppReminders,listReminderQueue,saveReminderConsent,runWhatsAppReminders} from './backend/whatsappReminders';
 import {invoiceEmail,passwordRecoveryEmail,validNotificationEmail,ownerVerificationEmail,registrationEmail} from './backend/services/businessEmail.mjs';
-import {initBusinessEmailOutbox,enqueueInvoiceOwnerEmail,enqueueBusinessOwnerEvent} from './backend/services/businessEmailOutbox.mjs';
+import {initBusinessEmailOutbox,enqueueInvoiceOwnerEmail,enqueueBusinessOwnerEvent,quarantinePreviousOwnerJobs} from './backend/services/businessEmailOutbox.mjs';
 import {runInvoiceEmailWorker} from './backend/services/businessEmailWorker.mjs';
-import {createEmailDeliveryBinding,openEmailDeliveryGuard} from './backend/services/businessEmailReplayGuard.mjs';
+import {createEmailDeliveryBinding,openEmailDeliveryGuard,replaceEmailDeliveryBinding} from './backend/services/businessEmailReplayGuard.mjs';
 import {queueDailyBusinessDigests} from './backend/services/businessEmailDigest.mjs';
 import {inspectDriveBackupHealth} from './scripts/drive-backup-health.mjs';
 import {installedCloudBackupDecision} from './scripts/installed-cloud-backup-policy.mjs';
@@ -3690,13 +3690,25 @@ async function currentEmailDeliveryGuard(revision?:string){
   return await openEmailDeliveryGuard(runtimePaths.root,revision,await activeBackupIdentity());
  }catch{return null;}
 }
+// Run inside the existing owner advisory transaction lock. Bind the OTP to
+// the exact stored owner revision and destination database, never just email.
+async function emailReactivationContext(client:PoolClient,account:{id:string;email:string},createdAt:unknown){
+ if(!backupChangeObservationAllowed()||!installedBackupMode()||recoveryColdStart)throw Error('Normal installed recovery context required.');
+ const owner=(await client.query("SELECT revision FROM ars_business_email_owner WHERE id='owner' AND user_id=$1 AND email=$2 AND user_created_at=$3 AND enabled FOR UPDATE",[account.id,account.email,createdAt])).rows[0];
+ if(!owner)throw Error('Original verified business owner required.');
+ const identity=(await client.query("SELECT current_database() AS database,system_identifier::text AS system_identifier,(SELECT oid::text FROM pg_catalog.pg_database WHERE datname=current_database()) AS database_oid FROM pg_catalog.pg_control_system()")).rows[0];
+ if(identity?.database!=='hardware_pos_ars'||!/^\d+$/.test(identity.system_identifier)||!/^\d+$/.test(identity.database_oid))throw Error('Database identity unavailable.');
+ if(await openEmailDeliveryGuard(runtimePaths.root,owner.revision,identity))throw Error('Automatic delivery is already protected.');
+ return {ownerRevision:String(owner.revision),identity};
+}
+const emailReactivationRevision=(authRevision:string,context:{ownerRevision:string;identity:unknown})=>createHash('sha256').update(JSON.stringify(['email-reactivation-v1',authRevision,context.ownerRevision,context.identity])).digest('hex');
 const ownerEmailTransport=(config:LocalRecoveryConfig)=>nodemailer.createTransport({host:config.host,port:config.port,secure:config.secure,requireTLS:!config.secure,auth:{user:config.user,pass:config.pass},connectionTimeout:10000,greetingTimeout:10000,socketTimeout:15000});
 app.get('/api/admin/business-email',requireRole(['Super Admin']),requireBusinessEmailOwner,async(req,res)=>{
  const account=ownerEmailAccount(req);
  if(!account)return res.status(403).json({error:'Account unavailable.'});
  try{
   const result=await pool.query("SELECT o.enabled,o.verified_at,o.revision FROM ars_business_email_owner o JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email WHERE o.id='owner' AND u.id=$1 AND u.email=$2 AND u.role='Super Admin'",[account.id,account.email]);
-  const counts=result.rowCount===1?await pool.query("SELECT j.state,count(*)::integer AS count FROM ars_business_email_outbox j JOIN ars_business_email_owner o ON o.revision=j.owner_revision AND o.email=j.recipient JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin' WHERE o.user_id=$1 AND o.email=$2 GROUP BY j.state",[account.id,account.email]):null;
+  const counts=result.rowCount===1?await pool.query("SELECT j.state,count(*)::integer AS count FROM ars_business_email_outbox j JOIN ars_business_email_owner o ON o.email=j.recipient JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin' WHERE o.user_id=$1 AND o.email=$2 GROUP BY j.state",[account.id,account.email]):null;
   const deliveryGuard=result.rows[0]?.enabled===true?await currentEmailDeliveryGuard(result.rows[0].revision):null;
   return res.json({email:account.email,verified:result.rowCount===1,enabled:result.rows[0]?.enabled===true,deliveryProtected:!!deliveryGuard,transportConfigured:!!recoveryConfig(),counts:Object.fromEntries((counts?.rows||[]).map(row=>[row.state,row.count]))});
  }catch{return res.status(503).json({error:'Business email status unavailable.'});}
@@ -3706,15 +3718,19 @@ app.post('/api/admin/business-email/request',requireRole(['Super Admin']),requir
  const password=typeof req.body?.currentPassword==='string'?req.body.currentPassword:'';
  if(!account||!validNotificationEmail(account.email)||!password||password.length>128||!await bcrypt.compare(password,account.passwordHash))return res.status(401).json({error:'Current administrator password is incorrect.'});
  if(!config)return res.status(503).json({error:'Configure the protected email connection first.'});
- const code=String(randomInt(0,1000000)).padStart(6,'0'),challenge=randomUUID(),revision=getAuthRevision(account);
+ const reactivate=req.body?.reactivate===true;
+ const code=String(randomInt(0,1000000)).padStart(6,'0'),challenge=randomUUID();let revision=getAuthRevision(account);
  let client:PoolClient|undefined;
  try{
   client=await pool.connect();await client.query('BEGIN');await acquireTransactionFence(client);
   await client.query('SELECT pg_advisory_xact_lock($1)',[5412928]);
   const current=await client.query("SELECT id,created_at FROM users WHERE id=$1 AND email=$2 AND password_hash=$3 AND role='Super Admin' FOR UPDATE",[account.id,account.email,account.passwordHash]);
   if(current.rowCount!==1){await client.query('ROLLBACK');return res.status(409).json({error:'Account changed. Sign in again.'});}
-  const owner=await client.query("SELECT id FROM ars_business_email_owner WHERE id='owner'");
-  if(owner.rowCount){await client.query('ROLLBACK');return res.status(409).json({error:'An owner email is already registered. Owner transfer requires a separate protected process.'});}
+  if(reactivate){revision=emailReactivationRevision(revision,await emailReactivationContext(client,account,current.rows[0].created_at));}
+  else{
+   const owner=await client.query("SELECT id FROM ars_business_email_owner WHERE id='owner'");
+   if(owner.rowCount){await client.query('ROLLBACK');return res.status(409).json({error:'An owner email is already registered. Owner transfer requires a separate protected process.'});}
+  }
   const result=await client.query("INSERT INTO ars_business_email_verification(id,user_id,user_created_at,email,auth_revision,challenge_id,digest,expires_at) VALUES('owner',$1,$2,$3,$4,$5,$6,NOW()+INTERVAL '10 minutes') ON CONFLICT(id) DO UPDATE SET user_id=EXCLUDED.user_id,user_created_at=EXCLUDED.user_created_at,email=EXCLUDED.email,auth_revision=EXCLUDED.auth_revision,challenge_id=EXCLUDED.challenge_id,digest=EXCLUDED.digest,requested_at=NOW(),expires_at=EXCLUDED.expires_at,attempts=0 WHERE ars_business_email_verification.requested_at<NOW()-INTERVAL '2 minutes' RETURNING id",[account.id,current.rows[0].created_at,account.email,revision,challenge,ownerEmailDigest(challenge,revision,code)]);
   await client.query('COMMIT');
   if(!result.rowCount)return res.status(429).json({error:'Wait two minutes before requesting another code.'});
@@ -3730,7 +3746,7 @@ app.post('/api/admin/business-email/request',requireRole(['Super Admin']),requir
 app.post('/api/admin/business-email/verify',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,async(req,res)=>{
  const account=ownerEmailAccount(req),config=recoveryConfig();
  const code=typeof req.body?.code==='string'?req.body.code:'',challenge=typeof req.body?.challengeId==='string'?req.body.challengeId:'';
- const ownerRevision=randomUUID();
+ const ownerRevision=randomUUID(),reactivate=req.body?.reactivate===true;
  if(!account||!config||!/^\d{6}$/.test(code)||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(challenge))return res.status(400).json({error:'Invalid verification request.'});
  let client:PoolClient|undefined;
  try{
@@ -3738,7 +3754,8 @@ app.post('/api/admin/business-email/verify',requireRole(['Super Admin']),require
   await client.query('SELECT pg_advisory_xact_lock($1)',[5412928]);
   const current=await client.query("SELECT id,created_at FROM users WHERE id=$1 AND email=$2 AND password_hash=$3 AND role='Super Admin' FOR UPDATE",[account.id,account.email,account.passwordHash]);
   if(current.rowCount!==1){await client.query('ROLLBACK');return res.status(409).json({error:'Account changed. Sign in again.'});}
-  const revision=getAuthRevision(account);
+  const context=reactivate?await emailReactivationContext(client,account,current.rows[0].created_at):null;
+  const revision=context?emailReactivationRevision(getAuthRevision(account),context):getAuthRevision(account);
   const record=await client.query("SELECT digest FROM ars_business_email_verification WHERE id='owner' AND user_id=$1 AND user_created_at=$2 AND email=$3 AND auth_revision=$4 AND challenge_id=$5 AND expires_at>NOW() AND attempts<5 FOR UPDATE",[account.id,current.rows[0].created_at,account.email,revision,challenge]);
   if(!record.rowCount){await client.query('ROLLBACK');return res.status(400).json({error:'Code expired or unavailable. Request a new code.'});}
   const expected=ownerEmailDigest(challenge,revision,code);
@@ -3746,12 +3763,23 @@ app.post('/api/admin/business-email/verify',requireRole(['Super Admin']),require
   if(!/^[0-9a-f]{64}$/.test(observed)||!timingSafeEqual(Buffer.from(expected,'hex'),Buffer.from(observed,'hex'))){
    await client.query("UPDATE ars_business_email_verification SET attempts=attempts+1 WHERE id='owner' AND challenge_id=$1",[challenge]);await client.query('COMMIT');return res.status(400).json({error:'Incorrect verification code.'});
   }
-  const inserted=await client.query("INSERT INTO ars_business_email_owner(id,user_id,user_created_at,email,verified_at,enabled,revision) VALUES('owner',$1,$2,$3,NOW(),TRUE,$4) ON CONFLICT(id) DO NOTHING RETURNING id",[account.id,current.rows[0].created_at,account.email,ownerRevision]);
-  if(!inserted.rowCount){await client.query('ROLLBACK');return res.status(409).json({error:'An owner email is already registered.'});}
+  if(context){
+   if(req.body?.confirmation!=='RESUME NEW NOTIFICATIONS ONLY'){await client.query('ROLLBACK');return res.status(400).json({error:'Confirm that older notifications will be held for review.'});}
+   await quarantinePreviousOwnerJobs(client);
+   const changed=await client.query("UPDATE ars_business_email_owner SET revision=$1,verified_at=NOW() WHERE id='owner' AND revision=$2 RETURNING id",[ownerRevision,context.ownerRevision]);
+   if(changed.rowCount!==1||!backupChangeObservationAllowed())throw Error('Owner protection changed.');
+   // File first, then database commit: either matching new evidence or
+   // mismatch and pause. Do not activate on incomplete publication.
+   await replaceEmailDeliveryBinding(runtimePaths.root,ownerRevision,context.identity);
+  }else{
+   const inserted=await client.query("INSERT INTO ars_business_email_owner(id,user_id,user_created_at,email,verified_at,enabled,revision) VALUES('owner',$1,$2,$3,NOW(),TRUE,$4) ON CONFLICT(id) DO NOTHING RETURNING id",[account.id,current.rows[0].created_at,account.email,ownerRevision]);
+   if(!inserted.rowCount){await client.query('ROLLBACK');return res.status(409).json({error:'An owner email is already registered.'});}
+  }
   await client.query("DELETE FROM ars_business_email_verification WHERE id='owner' AND challenge_id=$1",[challenge]);
   await client.query('COMMIT');
  }catch{if(client)await client.query('ROLLBACK').catch(()=>{});return res.status(503).json({error:'Verification could not be completed.'});}
  finally{client?.release();}
+ if(reactivate)return res.json({verified:true,enabled:true,reactivated:true,deliveryProtected:!!await currentEmailDeliveryGuard(ownerRevision)});
  // Never create this binding when a restored owner merely signs in.
  // Enrollment alone can create it; failure pauses automatic delivery.
  let deliveryProtected=false;

@@ -17,7 +17,7 @@ test('invoice job binds the verified owner and immutable invoice snapshot',async
  const {db,calls}=fixture([{rows:[{email:'owner@example.com',revision:'revision'}]},{rows:[],rowCount:1}]);
  assert.equal(await enqueueInvoiceOwnerEmail(db,invoice,'ARS'),true);
  const q=calls[1];
- assert.match(q.sql,/ON CONFLICT\(invoice_id,owner_revision\) DO NOTHING/);
+ assert.match(q.sql,/ON CONFLICT DO NOTHING/);
  assert.deepEqual(q.params.slice(0,5),['invoice-owner:tx-1','tx-1','shop-1','revision','owner@example.com']);
  assert.deepEqual(JSON.parse(q.params[5]),{schema:1,invoice,shopName:'ARS'});
 });

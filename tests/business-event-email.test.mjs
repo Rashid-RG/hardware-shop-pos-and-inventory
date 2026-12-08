@@ -17,7 +17,7 @@ test('event source is namespaced, deduplicated and snapshots only allowed fields
  const calls=[];const client={async query(sql,args){calls.push({sql,args});return calls.length===1?{rows:[{email:'owner@example.com',revision:'r'}]}:{rowCount:1};}};
  assert.equal(await enqueueBusinessOwnerEvent(client,payment,'ARS'),true);
  assert.equal(calls[1].args[1],'customer-payment:cpay-1');
- assert.match(calls[1].sql,/ON CONFLICT\(invoice_id,owner_revision\) DO NOTHING/);
+ assert.match(calls[1].sql,/ON CONFLICT DO NOTHING/);
  assert.equal(JSON.parse(calls[1].args[5]).event.chequeNumber,undefined);
 });
 test('event worker sends a summary without rendering a PDF',async()=>{
