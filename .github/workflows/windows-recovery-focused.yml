@@ -1,12 +1,13 @@
 name: Windows recovery focused acceptance
 # Verify v1.0.10 Windows recovery, signed publishing and fingerprint checks.
-# Verify guardian startup retry and interrupted-recovery operator guidance.
+# Exercise real same-process recovery and repeated invoice acceptance without packaging.
 
 on:
   workflow_dispatch:
   push:
     branches:
       - codex/windows-v1.0.10-recovery-reliability
+      - codex/windows-v1.0.11-reliability
     paths:
       - .github/workflows/windows-recovery-focused.yml
 
