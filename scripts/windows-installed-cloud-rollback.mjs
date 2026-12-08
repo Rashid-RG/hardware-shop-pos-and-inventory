@@ -7,7 +7,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {join,resolve,dirname,basename,isAbsolute} from 'node:path';
 import {lstat,realpath,readdir,open} from 'node:fs/promises';
 import {isDeepStrictEqual} from 'node:util';
-import {readRegisteredFinalBackupBinding,readBoundFile} from './windows-final-backup-binding.mjs';
+import {readCloudFinalBackupBinding,readBoundFile} from './windows-final-backup-binding.mjs';
 import {createHash} from 'node:crypto';
 import {resolveWindowsMaintenanceDatabase} from './windows-maintenance-database-config.mjs';
 import {withMaintenanceSession} from './database-maintenance-session.mjs';
@@ -34,7 +34,8 @@ export async function runInstalledCloudRollbackPreparation({root,destination,mai
  assertCloudRollbackLocation(state,destination);
  for(const p of [root,state,control,dirname(destination),destination])await plainDirectory(p);
  if((await readdir(destination)).length)throw Error('Retained recovery evidence must not be overwritten.');
- const initial=readRegisteredFinalBackupBinding(root,loc,maintenanceDigest,configDigest);
+ const checkSignal=async()=>{signal.throwIfAborted();return true;};
+ const initial=await readCloudFinalBackupBinding(root,loc,maintenanceDigest,configDigest,checkSignal);
  if(initial.runtimeBinding.mode!=='permanent')throw Error('Registered permanent Windows runtime required.');
  const registrationPaths={binding:join(control,'database-binding.json'),registration:join(state,'runtime-registration.json'),installation:join(state,'installation-identity.json')};
  const original=Object.fromEntries(Object.entries(registrationPaths).map(([k,p])=>[k,readBoundFile(p,65536)]));
@@ -49,8 +50,8 @@ export async function runInstalledCloudRollbackPreparation({root,destination,mai
  await plainDirectory(uploadsRoot);
  const check=async()=>{
   signal.throwIfAborted();
-  const bound=readRegisteredFinalBackupBinding(root,loc,maintenanceDigest,configDigest);
-  if(!isDeepStrictEqual(initial.runtimeBinding,bound.runtimeBinding)||Object.entries(registrationPaths).some(([k,p])=>!readBoundFile(p,65536).equals(original[k])))throw Error('Recovery runtime changed.');
+  const bound=await readCloudFinalBackupBinding(root,loc,maintenanceDigest,configDigest,checkSignal);
+  if(!isDeepStrictEqual(initial.release,bound.release)||!isDeepStrictEqual(initial.runtimeBinding,bound.runtimeBinding)||Object.entries(registrationPaths).some(([k,p])=>!readBoundFile(p,65536).equals(original[k])))throw Error('Recovery runtime changed.');
   const current=await reviewCurrentWindowsMaintenanceInstallation(root);
   for(const key of ['installation','desktopSid','identityDigest','manifestDigest','executable','sha256'])if(current[key]!==installation[key])throw Error('Recovery installation changed.');
   const entries=await readdir(control);
@@ -100,7 +101,7 @@ export async function runInstalledCloudRollbackPreparation({root,destination,mai
   const evidenceDigests=Object.fromEntries(evidenceNames.map(name=>[name,digest(readBoundFile(join(destination,name),65536))]));
   for(const [name,raw] of Object.entries(members))if(evidenceDigests[name]!==digest(raw))throw Error('Retained registration pair differs.');
   await scope.assertActive();
-  const handoff={schema:1,kind:'windows-cloud-prepared-candidate',recoveryId,copyId:id,drillId,stem,names,originalDatabaseOid:registered.databaseOid,candidateDatabaseOid:pair.candidateOid,systemIdentifier:registered.systemIdentifier,installationDigest:pair.installationDigest,maintenanceDigest,configDigest,evidenceDigests,connectionsDisabled:true,originalPreserved:true,operationalRecoveryAuthorized:false,startupAllowed:false,continuousExclusionVerified:false};
+  const handoff={schema:1,kind:'windows-cloud-prepared-candidate',recoveryId,copyId:id,drillId,stem,names,originalDatabaseOid:registered.databaseOid,candidateDatabaseOid:pair.candidateOid,systemIdentifier:registered.systemIdentifier,installationDigest:pair.installationDigest,release:initial.release,maintenanceDigest,configDigest,evidenceDigests,connectionsDisabled:true,originalPreserved:true,operationalRecoveryAuthorized:false,startupAllowed:false,continuousExclusionVerified:false};
   const prepared=await open(join(destination,'cloud-candidate-handoff.json'),'wx',0o600);
   try{await prepared.writeFile(JSON.stringify(handoff)+'\n');await prepared.sync();}finally{await prepared.close();}
   await scope.assertActive();
