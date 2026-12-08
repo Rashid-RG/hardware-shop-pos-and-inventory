@@ -3,6 +3,9 @@ param([string]$ApprovedFeedVersion,[string]$ApprovedFeedCommit,[switch]$Approved
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 $root = Split-Path -Parent $PSScriptRoot
+$setupSource=$root
+$nativeStaging=$env:ARS_NATIVE_SETUP_STAGING
+$setupCompleted=$false
 $title = 'RS Nextward | ARS Distributors Setup'
 $mutex = New-Object System.Threading.Mutex($false,'Local\ARSDistributorFreshSetup')
 $owned = $false
@@ -302,6 +305,10 @@ try {
   Set-ArsProgress 3 'Checking the existing database...'
   Assert-ArsRecoveryDatabase
  } else {
+ . (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
+ # System drive is the default Docker/Windows prerequisite storage location.
+ # Check before running installers; custom Docker storage is not inferred.
+ Assert-ArsSetupDiskSpace $env:WINDIR 8GB
  Open-ArsProgress
  Set-ArsProgress 0 'Checking and preparing system prerequisites...'
  $prerequisitesReady=Install-ArsMissingPrerequisites
@@ -338,6 +345,11 @@ try {
   $destination=$recoveryDestination
  }
  if (-not (Show-ArsSetupPage 'Ready to install' ('Install permanently in: '+$destination+[Environment]::NewLine+'Setup copies verified files and prepares a fresh private database.') 'Install')) { return }
+ # Reserve additional build/dependency space on the selected drive.
+ # If the destination shares the Windows volume, combine the reserves.
+ $sameVolume=[IO.Path]::GetPathRoot($destination) -ieq [IO.Path]::GetPathRoot($env:WINDIR)
+ $script:arsFreshSetupReserve=if ($sameVolume) {11GB} else {3GB}
+ Assert-ArsSetupDiskSpace $destination $script:arsFreshSetupReserve
  Open-ArsProgress
  Set-ArsProgress 0 'Verifying database safety before copying files...'
  Assert-Fresh
@@ -419,6 +431,7 @@ try {
  [void](Initialize-ArsFreshPermanentRuntime $root $state $script:setupAttemptId)
  Write-ArsSetupCheckpoint 'registration-ready'
  Write-ArsSetupCheckpoint 'completed'
+ $setupCompleted=$true
  # Local channel discovery is distinct from exact owner-approved publication.
  # Normal setup does not download a release or require internet access.
  $implicitFeedIdentity=$false
@@ -492,3 +505,7 @@ try {
  if ($owned) { $mutex.ReleaseMutex() }
  $mutex.Dispose()
 }
+# Only the native launcher understands this completion signal. A direct or
+# reboot-resumed wizard keeps its normal exit behavior. Never signal cleanup
+# if the source itself became the permanent installation.
+if ($setupCompleted -and $nativeStaging -and $nativeStaging -ieq $setupSource -and $root -ine $setupSource -and -not $root.StartsWith((Split-Path -Parent $setupSource)+'\',[StringComparison]::OrdinalIgnoreCase)) {exit 23}

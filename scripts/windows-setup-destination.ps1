@@ -16,6 +16,19 @@ function Assert-ArsPlainPath([string]$path) {
   $cursor=Split-Path -Parent $cursor
  }
 }
+# Conservative planning floor, not a prediction of Docker's eventual VHD size.
+function Assert-ArsFreeBytes([string]$drive,[long]$available,[long]$required) {
+ if ($required -lt 0 -or $available -lt 0) {throw 'Invalid disk-space observation.'}
+ if ($available -lt $required) {
+  throw ('Not enough free disk space on {0}. Required: {1:N2} GB; available: {2:N2} GB. Free space and reopen Setup. Existing business files will be retained.' -f $drive,($required/1GB),($available/1GB))
+ }
+}
+function Assert-ArsSetupDiskSpace([string]$path,[long]$required) {
+ $volume=[IO.Path]::GetPathRoot([IO.Path]::GetFullPath($path))
+ $drive=New-Object IO.DriveInfo($volume)
+ if (-not $drive.IsReady -or $drive.DriveType -ne [IO.DriveType]::Fixed) {throw 'Choose a ready local fixed drive for ARS setup.'}
+ Assert-ArsFreeBytes $drive.Name $drive.AvailableFreeSpace $required
+}
 function Copy-ArsPilotRelease([string]$source,[string]$destination) {
  $source=[IO.Path]::GetFullPath($source).TrimEnd('\')
  $destination=[IO.Path]::GetFullPath($destination).TrimEnd('\')
@@ -32,6 +45,7 @@ function Copy-ArsPilotRelease([string]$source,[string]$destination) {
  }
  Publish-ArsCopyProgress "Verifying" 0 $records.Count
  $verified=0
+ [long]$copyBytes=(Get-Item -LiteralPath $manifestPath).Length
  $seen=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
  foreach ($record in $records) {
   $name=$record.Name
@@ -40,12 +54,15 @@ function Copy-ArsPilotRelease([string]$source,[string]$destination) {
   $file=Join-Path $source $name
   Assert-ArsPlainPath $file
   if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $record.Value.sha256) { throw "Package integrity mismatch: $name" }
+  $copyBytes+=(Get-Item -LiteralPath $file).Length
   $verified++
   if ($script:progressForm -and ($verified % 10 -eq 0 -or $verified -eq $records.Count)) {
    Publish-ArsCopyProgress "Verified" $verified $records.Count
   }
  }
  # Never overwrite an existing file. Retain incomplete copies on failure.
+ $reserve=if ($script:arsFreshSetupReserve) {[long]$script:arsFreshSetupReserve} else {256MB}
+ Assert-ArsSetupDiskSpace $destination ($copyBytes+$reserve)
  New-Item -ItemType Directory -Path $destination -ErrorAction Stop | Out-Null
  Publish-ArsCopyProgress "Copying" 0 ($records.Count+1)
  $copied=0

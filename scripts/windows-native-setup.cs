@@ -139,10 +139,44 @@ internal static class Setup {
             return root;
         }
     }
+    static void CheckExtractionSpace(string path, long bytes) {
+        var drive=new DriveInfo(Path.GetPathRoot(Path.GetFullPath(path)));
+        long required=checked(bytes+Math.Max(256L*1024*1024,bytes/10));
+        if(!drive.IsReady || drive.DriveType!=DriveType.Fixed)
+            throw new IOException("A local fixed drive is required for setup staging.");
+        long available=drive.AvailableFreeSpace;
+        if(available<required)
+            throw new IOException(String.Format("Not enough free space on {0} for setup extraction. Required: {1:F2} GB; available: {2:F2} GB. Free space and reopen Setup.",drive.Name,required/1073741824.0,available/1073741824.0));
+    }
+    // Check every directory before traversing it. Never follow junctions or
+    // delete anything except the current launcher's unique staging directory.
+    static void AssertUnlinkedTree(string path) {
+        if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)
+            throw new IOException("Linked staging path; files retained.");
+        foreach(string child in Directory.GetFileSystemEntries(path)) {
+            var attrs=File.GetAttributes(child);
+            if((attrs&FileAttributes.ReparsePoint)!=0)throw new IOException("Linked staging entry; files retained.");
+            if((attrs&FileAttributes.Directory)!=0)AssertUnlinkedTree(child);
+        }
+    }
+    static void CleanupCompletedStaging(string root) {
+        string folder=Path.GetDirectoryName(root);
+        string local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if(!String.Equals(Path.GetDirectoryName(folder),local,StringComparison.OrdinalIgnoreCase)||
+           !System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(folder),"^AS[0-9a-f]{10}$")||
+           Path.GetFileName(root)!="ARS-Distributor")return;
+        try {
+            for(var d=new DirectoryInfo(folder);d!=null;d=d.Parent)
+                if((d.Attributes&FileAttributes.ReparsePoint)!=0)return;
+            AssertUnlinkedTree(folder);
+            Directory.Delete(folder,true);
+        } catch(IOException) {} catch(UnauthorizedAccessException) {}
+    }
     static string Prepare(bool verify, Action<int,string> report) {
             using (var stream = OpenPayload())
             using (var zip = new ZipArchive(stream, ZipArchiveMode.Read)) {
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                long expandedBytes=0;
                 foreach (var item in zip.Entries) {
                     var name = item.FullName;
                     if (!name.StartsWith("ARS-Distributor/", StringComparison.Ordinal) ||
@@ -152,6 +186,7 @@ internal static class Setup {
                         if (part.Length == 0 || part == "." || part == ".." || part.EndsWith(".") || part.EndsWith(" "))
                             throw new InvalidDataException("Invalid embedded package path.");
                     }
+                    expandedBytes=checked(expandedBytes+item.Length);
                     using (var input = item.Open()) { input.CopyTo(Stream.Null); }
                 }
                 foreach (var required in new string[] {"Setup-ARS-Distributor.vbs", "PILOT-FILES.json", "scripts/setup-wizard.ps1"})
@@ -161,6 +196,7 @@ internal static class Setup {
                 // Keep the source across restart, using a short per-user staging
                 // path compatible with legacy .NET Framework and PowerShell 5.1.
                 string baseFolder = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                CheckExtractionSpace(baseFolder,expandedBytes);
                 string folder = Path.Combine(baseFolder, "AS" + Guid.NewGuid().ToString("N").Substring(0,10));
                 foreach (var item in zip.Entries) {
                     string target = Path.Combine(folder, item.FullName.Replace('/', Path.DirectorySeparatorChar));
@@ -184,7 +220,7 @@ internal static class Setup {
                 return Path.Combine(folder, "ARS-Distributor");
                 } catch {
                     // Only remove this attempt’s newly created staging folder.
-                    try { Directory.Delete(folder,true); } catch (IOException) {} catch (UnauthorizedAccessException) {}
+                    CleanupCompletedStaging(Path.Combine(folder,"ARS-Distributor"));
                     throw;
                 }
             }
@@ -209,9 +245,13 @@ internal static class Setup {
                 info.Arguments = "\"" + Path.Combine(root, "Setup-ARS-Distributor.vbs") + "\"";
                 info.WorkingDirectory = root;
                 info.UseShellExecute = false;
+                info.EnvironmentVariables["ARS_NATIVE_SETUP_STAGING"]=root;
                 using (var process = Process.Start(info)) {
                     if (process == null) throw new InvalidOperationException("Unable to launch Setup.");
                     process.WaitForExit();
+                    // Only a completed wizard explicitly requests cleanup. Exit 0
+                    // also represents cancellation or a pending reboot; retain those sources.
+                    if(process.ExitCode==23){CleanupCompletedStaging(root);return 0;}
                     return process.ExitCode;
                 }
         } catch (Exception error) {

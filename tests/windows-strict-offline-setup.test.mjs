@@ -76,3 +76,24 @@ test('installed PostgreSQL health probe uses TCP and the separate administrative
  assert.match(compose,/pilot_pgdata:\/var\/lib\/postgresql\/data/);
  assert.match(stage,/compose -p ars-windows-pilot --env-file \.env\.local -f scripts\/windows-pilot-compose\.yml up -d --wait/);
 });
+
+test('native extraction checks expanded payload size and only cleans the current completed staging attempt',()=>{
+ const native=read('windows-native-setup.cs'),wizard=read('setup-wizard.ps1');
+ assert.ok(native.indexOf('CheckExtractionSpace(baseFolder,expandedBytes)')<native.indexOf('Directory.CreateDirectory(folder)'));
+ assert.match(native,/expandedBytes=checked\(expandedBytes\+item.Length\)/);
+ assert.match(native,/drive.AvailableFreeSpace/);
+ assert.match(native,/if\(process.ExitCode==23\)\{CleanupCompletedStaging\(root\);return 0;\}/);
+ assert.match(native,/AssertUnlinkedTree\(folder\);\s*Directory.Delete\(folder,true\)/);
+ assert.match(native,/ARS_NATIVE_SETUP_STAGING/);
+ assert.match(wizard,/Write-ArsSetupCheckpoint 'completed'\s+\$setupCompleted=\$true/);
+ assert.match(wizard,/if \(\$setupCompleted -and \$nativeStaging -and \$nativeStaging -ieq \$setupSource -and \$root -ine \$setupSource/);
+ assert.match(wizard,/\{exit 23\}/);
+});
+test('fresh setup checks capacity before prerequisites and copies while repair retains its own smaller copy reserve',()=>{
+ const wizard=read('setup-wizard.ps1'),copy=read('windows-setup-destination.ps1');
+ assert.ok(wizard.indexOf('Assert-ArsSetupDiskSpace $env:WINDIR 8GB')<wizard.indexOf('$prerequisitesReady=Install-ArsMissingPrerequisites'));
+ assert.match(wizard,/\$script:arsFreshSetupReserve=if \(\$sameVolume\) \{11GB\} else \{3GB\}/);
+ assert.ok(copy.indexOf('Assert-ArsSetupDiskSpace $destination ($copyBytes+$reserve)')<copy.indexOf('New-Item -ItemType Directory -Path $destination'));
+ assert.match(copy,/\$copyBytes\+=\(Get-Item -LiteralPath \$file\).Length/);
+ assert.match(copy,/\$drive.AvailableFreeSpace/);
+});

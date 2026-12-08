@@ -31,3 +31,8 @@ try {
  try { Copy-ArsPilotRelease $source (Join-Path $fixture 'other') } catch { $blocked=$true }
  if (-not $blocked -or (Test-Path -LiteralPath (Join-Path $fixture 'other'))) { throw 'Tampered package was not rejected before copying.' }
 } finally { Remove-Item -LiteralPath $fixture -Recurse -Force }
+
+Assert-ArsFreeBytes 'C:\\' 100 100
+$blocked=$false
+try { Assert-ArsFreeBytes 'C:\\' 99 100 } catch { $blocked=$_.Exception.Message -like '*Not enough free disk space*' }
+if (-not $blocked) {throw 'Insufficient disk space was not rejected.'}
