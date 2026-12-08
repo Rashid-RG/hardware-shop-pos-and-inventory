@@ -154,7 +154,7 @@ test('encrypted recovery envelope is immutable and isolated by current owner and
  const code=generateRecoveryCode(),keys={password:'c'.repeat(64),salt:'d'.repeat(64),driveAccountId:'original-drive-account'};
  const envelope=await sealRecoveryKeys({ownerId:'owner-1',recoveryCode:code,...keys});
  assert.equal((await f.post('/v1/recovery/read',auth)).status,403);
- assert.deepEqual(await (await f.post('/v1/recovery/context',auth)).json(),{ownerId:'owner-1',envelopeExists:false,recoveryAuthorized:false});
+ assert.deepEqual(await (await f.post('/v1/recovery/context',auth)).json(),{ownerId:'owner-1',email:'owner@example.com',envelopeExists:false,recoveryAuthorized:false});
  const wrong={...auth,deviceVerifier:randomSecret()};
  assert.equal((await f.post('/v1/recovery/publish',{...wrong,envelope})).status,403);
  assert.equal((await f.post('/v1/recovery/publish',{...auth,envelope:{...envelope,recoveryCode:code}})).status,400);
@@ -184,4 +184,53 @@ test('encrypted recovery envelope is immutable and isolated by current owner and
  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM owner_recovery_envelopes').get().n,1);
  assert.throws(()=>f.db.exec('DELETE FROM owner_recovery_envelopes'),/removal requires migration/);
  assert.throws(()=>f.db.exec("UPDATE owner_recovery_envelopes SET envelope='corrupt'"),/immutable/);
+});
+
+test('desktop client stores credentials before returning approval and retries exact encrypted publication',async t=>{
+ const {createAccountBrokerClient}=await import('../scripts/account-broker-client.mjs');
+ const {validateAccountCredential}=await import('../scripts/windows-account-credentials.mjs');
+ const f=await fixture(t),records=new Map(),requests=[];
+ const store={async read(name){if(!records.has(name))throw Error('Missing record');return records.get(name);},async write(name,value){validateAccountCredential(name,value);if(records.has(name))assert.deepEqual(records.get(name),value);else records.set(name,value);return true;}};
+ let losePublication=false;
+ const client=createAccountBrokerClient({origin,store,fetcher:async(url,opts)=>{
+  const path=new URL(url).pathname;requests.push({path,body:JSON.parse(opts.body)});
+  const result=await f.send(path,opts);
+  if(losePublication&&path==='/v1/recovery/publish'){losePublication=false;throw Error('Lost response');}
+  return result;
+ }});
+ const started=await client.start();
+ assert.equal(Object.hasOwn(started,'deviceVerifier'),false);
+ const pending=records.get('pending-'+started.requestId);
+ assert.ok(pending.deviceVerifier);
+ const url=new URL(started.authorizationUrl),browser=await f.send(url.pathname+url.search),google=new URL(browser.headers.get('Location'));
+ const callback='/v1/google/callback?state='+google.searchParams.get('state')+'&code=fixture-code';
+ assert.equal((await f.send(callback,{headers:{Cookie:browser.headers.get('Set-Cookie').split(';')[0]}},{fetchToken:async()=>Response.json({id_token:await sign(claims(google.searchParams.get('nonce')))})})).status,200);
+ const code=await bootstrapApproval(f,{created:started});
+ await assert.rejects(client.approve({requestId:started.requestId,approvalCode:code,expectedEmail:'wrong@example.com'}),/owner differs/);
+ assert.equal([...records.keys()].filter(k=>k.startsWith('device-')).length,0);
+ const approved=await client.approve({requestId:started.requestId,expectedEmail:'owner@example.com'});
+ assert.equal(Object.hasOwn(approved,'deviceVerifier'),false);
+ assert.equal(records.get('device-'+approved.deviceId).deviceVerifier,pending.deviceVerifier);
+ const args={deviceId:approved.deviceId,expectedEmail:'owner@example.com'},recoveryCode=randomSecret(),keys={password:'e'.repeat(64),salt:'f'.repeat(64),driveAccountId:'original-drive-account'};
+ const envelope=await client.prepareEnvelope({...args,recoveryCode,...keys});
+ losePublication=true;
+ await assert.rejects(client.publishEnvelope({...args,recoveryCode,envelope}),/Lost response/);
+ const saved=records.get('recovery-'+approved.deviceId);
+ assert.deepEqual(saved.envelope,envelope);
+ assert.equal((await client.retryEnvelopePublication(args)).stored,true);
+ assert.deepEqual(await client.recoverKeys({...args,recoveryCode}),keys);
+ assert.ok(!JSON.stringify(requests).includes(recoveryCode));
+ assert.ok(!JSON.stringify(requests).includes(keys.password));
+ await assert.rejects(client.recoverKeys({...args,expectedEmail:'other@example.com',recoveryCode}),/owner differs/);
+ assert.throws(()=>validateAccountCredential('../device-'+approved.deviceId,records.get('device-'+approved.deviceId)),/Invalid protected/);
+});
+test('Windows credential worker uses CurrentUser DPAPI, fixed record names and private pipe input',async()=>{
+ const worker=await readFile(new URL('../scripts/windows-account-credential.ps1',import.meta.url),'utf8');
+ const adapter=await readFile(new URL('../scripts/windows-account-credentials.mjs',import.meta.url),'utf8');
+ assert.match(worker,/DataProtectionScope\]::CurrentUser/);
+ assert.match(worker,/FileMode\]::CreateNew/);
+ assert.match(worker,/Console\]::In.Read/);
+ assert.match(worker,/-Store Account/);
+ assert.match(adapter,/child.stdin.end\(input\)/);
+ assert.match(adapter,/'-Record',name\]/);
 });
