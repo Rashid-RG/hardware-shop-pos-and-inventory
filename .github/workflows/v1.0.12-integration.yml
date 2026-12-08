@@ -93,7 +93,7 @@ jobs:
           tests/windows-desktop-close-lifecycle.test.mjs
           tests/windows-maintenance-usability.test.mjs
           tests/windows-strict-offline-setup.test.mjs
-      # Verify explicit DPAPI file owner, native ACL tampering and record-specific ciphertext rejection.
+      # Verify account-based backup key protection, original Drive identity and read-only recovery connection.
       - name: Real disposable PostgreSQL combined cutover and rollback
         env:
           ARS_CLOUD_CUTOVER_CI: disposable-postgres
