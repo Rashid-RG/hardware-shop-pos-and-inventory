@@ -154,14 +154,14 @@ export async function launchProtectedProcess({project,version,digest,serverDiges
    async ready(){
     if(incidentPreflight)throw Error('Incident preflight cannot certify operational readiness.');
     if(phase!=='initializing'&&phase!=='ready')throw Error('Protected process initialization not confirmed.');
-    await waitForInstalledRelease(version,binding.pid,{port,timeoutMs:Math.min(300000,timeoutMs*5),signal:scope.signal,assertActive:async()=>{alive();await checkRelease();}});
+    await waitForInstalledRelease(version,binding.pid,{port,timeoutMs:Math.min(300000,timeoutMs*5),signal:scope.signal,protectedOnly:true,assertActive:async()=>{alive();await checkRelease();}});
     alive();phase='ready';return Object.freeze({pid:binding.pid,digest});
    },
    // Commit verifier is already inside the non-reentrant protection scope.
    async verifyCommitReadiness(auth,receipt){
     if(phase!=='ready'||auth?.pid!==session.pid||auth.started!==session.started||auth.processPid!==binding.pid||receipt?.pid!==binding.pid||receipt.digest!==digest)return false;
     alive();await verifySession();if(await executableDigest(entry)!==serverDigest)return false;
-    await verifyInstalledRelease(version,binding.pid,port,{signal:scope.signal});
+    await verifyInstalledRelease(version,binding.pid,port,{signal:scope.signal,protectedOnly:true});
     alive();return true;
    },
    async stop(receipt){
