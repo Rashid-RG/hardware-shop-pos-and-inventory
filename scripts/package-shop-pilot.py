@@ -37,7 +37,7 @@ def allowed(name):
         return False
     if p.name.startswith(".env") and p.name not in {".env.example", ".env.local.example"}:
         return False
-    if any(part.casefold()=="cloud-credentials" for part in p.parts) or p.name.casefold()=="rclone.conf" or p.suffix.lower()==".dpapi":
+    if any(part.casefold() in {"cloud-credentials","account-credentials"} for part in p.parts) or p.name.casefold()=="rclone.conf" or p.suffix.lower()==".dpapi":
         return False
     if name == public_key:
         return True
