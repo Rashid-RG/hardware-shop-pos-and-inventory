@@ -34,6 +34,10 @@ async function readRecord(path){
  if(raw.length!==st.size||['dev','ino','size','mtimeMs','ctimeMs'].some(k=>st[k]!==after[k]))throw Error('Cutover journal changed.');
  return {raw,record:JSON.parse(raw.toString('utf8'))};
 }
+export async function inspectCloudCutoverJournal(directory,bindingDigest){
+ const observed=await inspect(directory,bindingDigest);
+ return Object.freeze({...observed,operationalRecoveryAuthorized:false,startupAllowed:false});
+}
 async function inspect(directory,bindingDigest){
  if(!hex(bindingDigest)||!isAbsolute(directory)||!same(resolve(directory),directory)||!same(await realpath(directory),directory)||(await lstat(directory)).isDirectory()!==true)throw Error('Bound recovery journal directory required.');
  const entries=(await readdir(directory)).filter(n=>/^cloud-cutover-/i.test(n)).sort();
