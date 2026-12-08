@@ -101,10 +101,24 @@ export async function stageWindowsCloudCandidate(scope,{destination,backupRoot,s
   let observation;
   try{
    await candidate.connect();
-   observation=await observeRestoredCandidate(candidate,{expectedIdentity:{database:names.candidate,databaseOid:candidateOid,systemIdentifier:binding.systemIdentifier},manifest,sourceEvidence:drill.sourceEvidence,archive,archiveDigest,signal:scope.signal,assertProtected:async()=>{await assertOriginal();return true;}});
+   const session=(await candidate.query('SELECT pg_backend_pid() AS pid')).rows[0]?.pid;
+   if(!Number.isSafeInteger(session)||session<1)throw Error('Candidate verifier session unavailable.');
+   await assertOriginal();
+   // Existing verifier stays connected, but new connections are rejected
+   // before fingerprinting. Refuse any competing sessions or prepared work.
+   await admin.query('ALTER DATABASE "'+names.candidate+'" ALLOW_CONNECTIONS false');
+   const assertCandidateFence=async()=>{
+    const rows=await assertOriginal();
+    const q=await admin.query("SELECT count(*) FILTER (WHERE pid=$2)::int AS own,count(*) FILTER (WHERE pid<>$2)::int AS other,(SELECT count(*)::int FROM pg_prepared_xacts WHERE database=$1) AS prepared FROM pg_stat_activity WHERE datname=$1",[names.candidate,session]);
+    const v=q.rows?.[0];
+    if(rows.find(r=>r.name===names.candidate)?.allowed!==false||v?.own!==1||v.other!==0||v.prepared!==0)throw Error('Candidate verifier is not exclusively connected.');
+    return true;
+   };
+   await assertCandidateFence();
+   observation=await observeRestoredCandidate(candidate,{expectedIdentity:{database:names.candidate,databaseOid:candidateOid,systemIdentifier:binding.systemIdentifier},manifest,sourceEvidence:drill.sourceEvidence,archive,archiveDigest,signal:scope.signal,assertProtected:assertCandidateFence});
+   await assertCandidateFence();
   }finally{await candidate.end();}
   await assertOriginal();
-  await admin.query('ALTER DATABASE "'+names.candidate+'" ALLOW_CONNECTIONS false');
   const after=await assertOriginal();
   const activity=await admin.query('SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=$1) OR EXISTS(SELECT 1 FROM pg_prepared_xacts WHERE database=$1) AS busy',[names.candidate]);
   if(after.find(r=>r.name===names.candidate)?.allowed!==false||activity.rows?.[0]?.busy!==false)throw Error('Candidate connection fence requires review.');
