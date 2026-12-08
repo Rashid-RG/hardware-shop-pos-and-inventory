@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {randomBytes} from 'node:crypto';
+import {randomBytes,randomUUID,createHash} from 'node:crypto';
+import {mkdtemp,mkdir,writeFile,readFile,rename,rm} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {fingerprintRecoveryUploads} from '../scripts/uninstall-table-fingerprints.mjs';
+import {switchCloudRecoveryUploads} from '../scripts/cloud-recovery-upload-switch.mjs';
+import {executeCloudCutoverRehearsal} from '../scripts/cloud-recovery-cutover-rehearsal.mjs';
 import pg from 'pg';
 import {databaseCutoverNames,classifyDatabaseCutover,switchDisposableCloudDatabase} from '../scripts/cloud-recovery-database-switch.mjs';
 const recoveryId='a'.repeat(32),names=databaseCutoverNames(recoveryId);
@@ -51,5 +57,52 @@ test('real PostgreSQL cutover retains original records and reverses selection', 
   assert.equal((await switchDisposableCloudDatabase(admin,{...args,direction:'previous'})).selection,'previous');
   assert.equal(await oid(names.active),previousOid);assert.equal(await oid(names.candidate),candidateOid);
   await allow(names.active,true);assert.equal(await get(names.active),'original');
+  await allow(names.active,false);
+  const state=await mkdtemp(join(tmpdir(),'ars-cloud-combined-ci-'));
+  try{
+   const runtime=join(state,'runtime'),destination=join(state,'cloud-recovery-rollback',randomUUID());
+   const live=join(runtime,'uploads'),staged=join(destination,'candidate-uploads');
+   await mkdir(live,{recursive:true});await mkdir(staged,{recursive:true});
+   await writeFile(join(live,'item.txt'),'original');await writeFile(join(staged,'item.txt'),'recovered');
+   const receipt={kind:'cloud-recovery-protected-rollback-observation',sharedProtectionScopeObserved:true,operationalRecoveryAuthorized:false,finalRollbackBackupVerified:false,continuousExclusionVerified:false,originalUploads:await fingerprintRecoveryUploads(live),stagedUploads:{inventory:await fingerprintRecoveryUploads(staged),stagedFilesMatched:true,operationalUploadsChanged:false}};
+   const binding=join(state,'fixture-binding.json');
+   await writeFile(binding,JSON.stringify({databaseOid:previousOid}));
+   const bindingDigest=createHash('sha256').update(JSON.stringify({recoveryId,previousOid,candidateOid,receipt})).digest('hex');
+   const selected=direction=>direction==='candidate'?candidateOid:previousOid;
+   const expected=direction=>direction==='candidate'?'recovered':'original';
+   await admin.query('SELECT pg_advisory_lock(194972731,1)');
+   const assertProtected=async()=> (await admin.query("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND pid=pg_backend_pid() AND classid=194972731 AND objid=1 AND objsubid=2 AND granted) AS held")).rows[0].held;
+   const signal=new AbortController().signal;
+   const verifySelection=async direction=>{
+    if(await oid(names.active)!==selected(direction)||JSON.parse(await readFile(binding,'utf8')).databaseOid!==selected(direction)||await readFile(join(live,'item.txt'),'utf8')!==expected(direction))return false;
+    await allow(names.active,true);
+    try{return await get(names.active)===expected(direction);}finally{await allow(names.active,false);}
+   };
+   const stages={directory:destination,bindingDigest,signal,assertProtected,
+    switchDatabase:direction=>switchDisposableCloudDatabase(admin,{...args,direction,signal,assertProtected}),
+    switchUploads:direction=>switchCloudRecoveryUploads({state,runtime,destination,receipt,signal,assertProtected,direction}),
+    switchBinding:async direction=>{
+     const tmp=binding+'.pending';
+     await writeFile(tmp,JSON.stringify({databaseOid:selected(direction)}),{flag:'wx'});
+     await rename(tmp,binding);
+     return {selection:direction,startupAllowed:false,operationalRecoveryAuthorized:false};
+    },verifySelection};
+   const outcome=await executeCloudCutoverRehearsal({...stages,verifySelection:async direction=>{
+    const verified=await verifySelection(direction);
+    return direction==='candidate'?false:verified;
+   }});
+   assert.equal(outcome.phase,'previous-verified');
+   assert.equal(await verifySelection('previous'),true);
+   assert.equal(await oid(names.candidate),candidateOid);
+   assert.equal(await readFile(join(staged,'item.txt'),'utf8'),'recovered');
+   assert.equal((await executeCloudCutoverRehearsal(stages)).phase,'previous-verified');
+   // Separate journal for a successful attempt using the same verified pair.
+   const journal=join(destination,'success-journal');await mkdir(journal);
+   const success=await executeCloudCutoverRehearsal({...stages,directory:journal});
+   assert.equal(success.phase,'candidate-verified');
+   assert.equal(success.startupAllowed,false);
+   assert.equal(await verifySelection('candidate'),true);
+   assert.equal(await oid(names.previous),previousOid);
+  }finally{await rm(state,{recursive:true,force:true});}
  }finally{await admin.end();}
 });
