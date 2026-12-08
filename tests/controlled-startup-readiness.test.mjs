@@ -246,3 +246,22 @@ test('ordinary desktop readiness rejects an explicitly protected recovery listen
  }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
  assert.match(source,/businessTrafficAllowed:operationalReady/);
 });
+
+test('strict protected readiness rejects ordinary or ambiguous operational listeners',async()=>{
+ const {createServer}=await import('node:http');
+ const {verifyInstalledRelease,waitForInstalledRelease}=await import('../scripts/verify-installed-release-readiness.mjs');
+ const ready={ok:true,status:'ready',database:'reachable',sourceOfTruth:'normalized',buildVersion:'1.2.3',processId:4123};
+ let response={...ready,businessTrafficAllowed:false,operationalReady:false};
+ const server=createServer((_req,res)=>res.end(JSON.stringify(response)));
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ try{
+  const port=server.address().port;
+  await verifyInstalledRelease('1.2.3',4123,port,{protectedOnly:true});
+  await waitForInstalledRelease('1.2.3',4123,{port,protectedOnly:true,assertActive:async()=>true});
+  for(const flags of [{},{businessTrafficAllowed:false},{operationalReady:false},{businessTrafficAllowed:true,operationalReady:true},{businessTrafficAllowed:false,operationalReady:true},{businessTrafficAllowed:'false',operationalReady:false}]){
+   response={...ready,...flags};
+   await assert.rejects(verifyInstalledRelease('1.2.3',4123,port,{protectedOnly:true}),/explicit billing lock/);
+  }
+  await assert.rejects(verifyInstalledRelease('1.2.3',4123,port,{protectedOnly:true,businessOnly:true}),/Conflicting/);
+ }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+});
