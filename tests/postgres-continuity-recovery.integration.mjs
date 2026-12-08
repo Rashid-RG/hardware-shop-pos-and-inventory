@@ -16,7 +16,7 @@ import pg from 'pg';
 import {establishWriterContinuity} from '../scripts/writer-continuity-guard.mjs';
 import {observeContinuityProtectedCandidate,rehearseContinuityWriterTransfer,transferLiveContinuityWriter} from '../scripts/continuity-protected-candidate.mjs';
 import {HANDOFF_CLASS,HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID} from '../scripts/database-handoff-gate.mjs';
-import {observeFullOutageIdleDatabase,retryIdleOutageObservation} from '../scripts/full-outage-idle-review.mjs';
+import {observeFullOutageIdleDatabase,retryIdleOutageObservation,rehearseFullOutageWriterHandover} from '../scripts/full-outage-idle-review.mjs';
 import {captureIdleTableEvidence,compareIdleTableEvidence} from '../scripts/idle-table-content-evidence.mjs';
 import {reconstructProtectedState} from '../backend/normalizedState.ts';
 const url='postgresql://postgres:ci-continuity-only@127.0.0.1:55433/hardware_pos_ars';
@@ -314,6 +314,14 @@ test('real writer termination, surviving guardian and production state reconstru
    assert.equal(recovered.continuousWitnessVerified,false);
    assert.equal(recovered.businessTrafficAllowed,false);
   }
+  // Rehearse a fresh writer and guardian under the same exclusive review.
+  // Baseline comes from the disposable fixture, not real production evidence.
+  const handover=await rehearseFullOutageWriterHandover({...outageOptions,client:fresh(),guardian:fresh(),baseline:outageBaseline});
+  assert.equal(handover.newGuardianEstablished,true);
+  assert.equal(handover.writerRetained,true);
+  assert.equal(handover.transactionFenceReleased,true);
+  assert.equal(handover.continuousWitnessVerified,false);
+  assert.equal(handover.businessTrafficAllowed,false);
   const final=await open();
   for(const id of [HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID])assert.equal(await lock(final,id),true,'Diagnostic candidate must release all locks');
   assert.equal((await final.query('SELECT quantity FROM products WHERE id=$1',[product])).rows[0].quantity,7);

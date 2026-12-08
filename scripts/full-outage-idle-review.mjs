@@ -3,7 +3,9 @@
 // a writer, modifies records, replays an operation or removes an incident.
 import {withMaintenanceSession} from './database-maintenance-session.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
-import {withExclusiveDesktopReview} from './desktop-exclusive-review.mjs';
+import {acquireHandoffGate,releaseHandoffGate,acquireMaintenanceTransactionFence,assertMaintenanceOwner,assertGateOwner,HANDOFF_CLASS,HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID} from './database-handoff-gate.mjs';
+import {establishWriterContinuity} from './writer-continuity-guard.mjs';
+import {withExclusiveDesktopReview,assertDesktopReviewQuiet} from './desktop-exclusive-review.mjs';
 import {verifyDesktopSessionDatabase} from './windows-desktop-session-checkpoint.mjs';
 import {inspectProtectedStructuralCounts} from './writer-loss-business-reconciliation.mjs';
 import {controlComparisonSql,summarizeControlComparison} from './writer-loss-financial-reconciliation.mjs';
@@ -42,6 +44,25 @@ export async function inspectProtectedOutageFinancialControls(client,verify){
  }
  return Object.freeze({sections:Object.freeze(sections),externalDocumentsReconciled:false,accountingVerified:false,...blocked});
 }
+// Same protected review is used by observation and the disposable handover rehearsal.
+async function inspectOutageUnderFence({client,binding,evidence,local,reconstruct,baseline,strict}){
+ const verify=async()=>{local();await strict.assertActive();local();};
+ await verify();
+ const a=(await reconstruct(client,verify))?.observation;
+ if(!validObservation(a))throw Error('Database reconstruction unavailable.');
+ await verify();await verifyDesktopSessionDatabase(client,binding);
+ const b=(await reconstruct(client,verify))?.observation;
+ if(!validObservation(b)||a.observationDigest!==b.observationDigest)throw Error('Returned database reconstruction changed.');
+ await verify();
+ const structural=await inspectProtectedStructuralCounts(client,verify);
+ const financial=await inspectProtectedOutageFinancialControls(client,verify);
+ await verify();
+ const projection=compareIdleProjection(baseline,a.observationDigest);
+ const returnedTables=baseline?.tableEvidence?await captureIdleTableEvidence(client,verify):undefined;
+ const publicTableBaselineStatus=compareIdleTableEvidence(baseline?.tableEvidence,returnedTables);
+ await verify();
+ return Object.freeze({schema:1,kind:'full-outage-idle-observation',incidentDigest:evidence.incidentDigest,checkpointDigest:evidence.checkpointDigest,observationDigest:a.observationDigest,queryCount:18,databaseIdentityMatched:true,exclusiveReviewCompleted:true,reconstructionMatched:true,continuousWitnessVerified:false,preOutageBaselineMatched:false,preOutageProjectionMatched:projection.matched,projectionBaselineStatus:projection.status,projectionBaselineDigest:projection.baselineDigest,structuralReview:structural,financialReview:financial,publicTableBaselineStatus,publicTableBaselineDigest:baseline?.tableEvidence?.digest??null,returnedTableDigest:returnedTables?.digest??null,accountingVerified:false,...blocked});
+}
 export async function observeFullOutageIdleDatabase({client,binding,evidence,assertLocal,reconstruct,baseline=undefined}){
  if(evidence?.state!=='live-idle-evidence-matched'||!hex(evidence.incidentDigest)||Object.entries(blocked).some(([k,v])=>k!=='automaticReplayAllowed'&&evidence[k]!==v)||binding?.database?.database!=='hardware_pos_ars'||typeof assertLocal!=='function'||typeof reconstruct!=='function')throw Error('Bound idle outage evidence required.');
  const local=()=>{if(assertLocal()!==true)throw Error('Idle outage context changed.');};
@@ -49,22 +70,7 @@ export async function observeFullOutageIdleDatabase({client,binding,evidence,ass
  return withMaintenanceSession(client,'hardware_pos_ars',async session=>{
   local();await verifyDesktopSessionDatabase(client,binding);
   return withMaintenanceTableFence(client,session,fence=>withExclusiveDesktopReview(client,fence,async strict=>{
-   const verify=async()=>{local();await strict.assertActive();local();};
-   await verify();
-   const a=(await reconstruct(client,verify))?.observation;
-   if(!validObservation(a))throw Error('Database reconstruction unavailable.');
-   await verify();await verifyDesktopSessionDatabase(client,binding);
-   const b=(await reconstruct(client,verify))?.observation;
-   if(!validObservation(b)||a.observationDigest!==b.observationDigest)throw Error('Returned database reconstruction changed.');
-   await verify();
-   const structural=await inspectProtectedStructuralCounts(client,verify);
-   const financial=await inspectProtectedOutageFinancialControls(client,verify);
-   await verify();
-   const projection=compareIdleProjection(baseline,a.observationDigest);
-   const returnedTables=baseline?.tableEvidence?await captureIdleTableEvidence(client,verify):undefined;
-   const publicTableBaselineStatus=compareIdleTableEvidence(baseline?.tableEvidence,returnedTables);
-   await verify();
-   return Object.freeze({schema:1,kind:'full-outage-idle-observation',incidentDigest:evidence.incidentDigest,checkpointDigest:evidence.checkpointDigest,observationDigest:a.observationDigest,queryCount:18,databaseIdentityMatched:true,exclusiveReviewCompleted:true,reconstructionMatched:true,continuousWitnessVerified:false,preOutageBaselineMatched:false,preOutageProjectionMatched:projection.matched,projectionBaselineStatus:projection.status,projectionBaselineDigest:projection.baselineDigest,structuralReview:structural,financialReview:financial,publicTableBaselineStatus,publicTableBaselineDigest:baseline?.tableEvidence?.digest??null,returnedTableDigest:returnedTables?.digest??null,accountingVerified:false,...blocked});
+   return inspectOutageUnderFence({client,binding,evidence,local,reconstruct,baseline,strict});
   }));
  });
 }
@@ -106,4 +112,53 @@ export async function retryIdleOutageObservationWhileEligible({eligible,observe,
   if(!Number.isFinite(resumed)||resumed<=ended)return null;
  }
  return null;
+}
+
+// Disposable hosted acceptance only. Rehearse continuous NEW ownership
+// after a full outage, not continuity of the original lost sessions.
+// Never return a live client, remove incident evidence or authorize billing.
+export async function rehearseFullOutageWriterHandover({client,guardian,binding,evidence,assertLocal,reconstruct,baseline}){
+ const disposable=c=>c?.connectionParameters?.database==='hardware_pos_ars'&&c.connectionParameters.host==='127.0.0.1'&&c.connectionParameters.port===55433&&c.connectionParameters.user==='postgres'&&typeof c.release!=='function';
+ if(process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||process.platform!=='linux'||process.env.DATABASE_URL!=='postgresql://postgres:ci-continuity-only@127.0.0.1:55433/hardware_pos_ars'||!disposable(client)||!disposable(guardian)||client===guardian)throw Error('Disposable hosted outage handover required.');
+ if(evidence?.state!=='live-idle-evidence-matched'||!hex(evidence.incidentDigest)||Object.entries(blocked).some(([k,v])=>k!=='automaticReplayAllowed'&&evidence[k]!==v)||binding?.database?.database!=='hardware_pos_ars'||typeof assertLocal!=='function'||typeof reconstruct!=='function')throw Error('Bound outage handover evidence required.');
+ const controller=new AbortController();
+ let witness,owner,guardianStarted=false;
+ const lose=()=>controller.abort();
+ client.on('error',lose);client.on('end',lose);
+ const local=()=>{if(controller.signal.aborted||assertLocal()!==true)throw Error('Outage handover protection lost.');};
+ const assertActive=async()=>{local();await assertMaintenanceOwner(client,owner);local();};
+ const lock=async(id,shared=false)=>{
+  const q=await client.query('SELECT '+(shared?'pg_try_advisory_lock_shared':'pg_try_advisory_lock')+'($1::integer,$2::integer) AS acquired',[HANDOFF_CLASS,id]);
+  if(q.rows?.length!==1||q.rows[0]?.acquired!==true)throw Error('Replacement ownership unavailable.');
+ };
+ const unlock=async(id,shared=false)=>{
+  const q=await client.query('SELECT '+(shared?'pg_advisory_unlock_shared':'pg_advisory_unlock')+'($1::integer,$2::integer) AS released',[HANDOFF_CLASS,id]);
+  if(q.rows?.length!==1||q.rows[0]?.released!==true)throw Error('Replacement lock release not verified.');
+ };
+ try{
+  local();await client.connect();await verifyDesktopSessionDatabase(client,binding);
+  await acquireHandoffGate(client);await lock(WRITER_ID);await acquireMaintenanceTransactionFence(client);
+  owner=await assertMaintenanceOwner(client);await assertActive();
+  const receipt=await withMaintenanceTableFence(client,{owner,signal:controller.signal,assertActive},fence=>withExclusiveDesktopReview(client,fence,strict=>inspectOutageUnderFence({client,binding,evidence,local,reconstruct,baseline,strict})));
+  await assertActive();await assertDesktopReviewQuiet(client);
+  if(receipt.preOutageProjectionMatched!==true||receipt.publicTableBaselineStatus!=='matched'||receipt.structuralReview?.state!=='structural-checks-matched')throw Error('Matching baseline and structural evidence required for rehearsal.');
+  // Downgrade only this session's gate while retaining writer and fence.
+  // A shared lock is acquired BEFORE releasing its exclusive counterpart.
+  await lock(HANDOFF_ID,true);
+  await assertActive();
+  await releaseHandoffGate(client);
+  local();await assertGateOwner(client,owner,{lockId:WRITER_ID});await assertGateOwner(client,owner,{lockId:TRANSACTION_FENCE_ID});
+  guardianStarted=true;
+  witness=await establishWriterContinuity({writer:client,guardian,expected:binding.database,assertLocal:async()=>{local();return true;}});
+  await witness.assertContinuous();await assertGateOwner(client,owner,{lockId:WRITER_ID});
+  await unlock(HANDOFF_ID,true);
+  await witness.assertContinuous();await assertGateOwner(client,owner,{lockId:TRANSACTION_FENCE_ID});
+  await unlock(TRANSACTION_FENCE_ID);
+  await witness.assertContinuous();await assertGateOwner(client,owner,{lockId:WRITER_ID});local();
+  return Object.freeze({kind:'full-outage-new-writer-handover-rehearsed',incidentDigest:evidence.incidentDigest,newGuardianEstablished:true,writerRetained:true,transactionFenceReleased:true,continuousWitnessVerified:false,accountingVerified:false,...blocked});
+ }finally{
+  controller.abort();
+  try{if(witness)await witness.close();else if(!guardianStarted)await guardian.end();}
+  finally{try{await client.end();}finally{client.off('error',lose);client.off('end',lose);}}
+ }
 }
