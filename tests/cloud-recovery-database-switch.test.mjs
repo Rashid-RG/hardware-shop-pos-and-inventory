@@ -63,6 +63,13 @@ test('real PostgreSQL cutover retains original records and reverses selection', 
    }finally{await contender.end();}
    const rejected=new pg.Client({...options,database:names.active});
    try{await assert.rejects(rejected.connect(),error=>error.code==='55000');}finally{await rejected.end().catch(()=>{});}
+   const bound={recoveryId,previousOid,candidateOid,systemIdentifier:cluster,signal:scope.signal,assertProtected:scope.assertActive};
+   assert.equal((await switchDisposableCloudDatabase(admin,{...bound,direction:'candidate'})).selection,'candidate');
+   assert.equal(await scope.assertActive(),true);
+   assert.equal(await oid(names.active),candidateOid);assert.equal(await oid(names.previous),previousOid);
+   assert.equal((await switchDisposableCloudDatabase(admin,{...bound,direction:'previous'})).selection,'previous');
+   assert.equal(await scope.assertActive(),true);
+   assert.equal(await oid(names.active),previousOid);assert.equal(await oid(names.candidate),candidateOid);
   }});
   assert.equal(await allowed(names.active),false);assert.equal(await allowed(names.candidate),false);
   const args={recoveryId,previousOid,candidateOid,systemIdentifier:cluster,signal:new AbortController().signal,assertProtected:async()=>true};
