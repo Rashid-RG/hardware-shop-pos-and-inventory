@@ -4,7 +4,17 @@
 import {recoveryDatabaseNames,classifyDatabaseCutover} from './cloud-recovery-database-switch.mjs';
 import {captureWindowsCloudRecoveryProtection} from './windows-cloud-recovery-hold.mjs';
 import {HANDOFF_CLASS} from './database-handoff-gate.mjs';
+import {observeWindowsCloudCutoverAdmission} from './windows-cloud-cutover-admission.mjs';
+import {readBoundFile} from './windows-final-backup-binding.mjs';
+import {isDeepStrictEqual} from 'node:util';
+import {join} from 'node:path';
+import {open} from 'node:fs/promises';
 const lockClass=194972731,lockId=2;
+const installedScopes=new WeakMap();
+export async function assertInstalledCloudClusterScope(client,scope){
+ if(!scope||installedScopes.get(scope)!==client||await scope.assertActive()!==true)throw Error('Installed cluster scope is not owned by this coordinator.');
+ return true;
+}
 export async function withDisposableCloudClusterFence(client,{recoveryId,previousOid,candidateOid,systemIdentifier,assertMaintenanceHold,signal,work,handoffOriginal}={}){
  if(process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||process.env.ARS_CLOUD_CUTOVER_CI!=='disposable-postgres'||client?.connectionParameters?.database!=='postgres'||client.connectionParameters.host!=='127.0.0.1'||String(client.connectionParameters.port)!=='55439'||typeof systemIdentifier!=='string'||!/^[1-9][0-9]{0,19}$/.test(systemIdentifier)||!signal||typeof assertMaintenanceHold!=='function'||typeof work!=='function'||handoffOriginal!==undefined&&typeof handoffOriginal!=='function')throw Error('Disposable cluster cutover protection required.');
  return withBoundCloudClusterFence(client,{recoveryId,previousOid,candidateOid,systemIdentifier,assertMaintenanceHold,signal,work,handoffOriginal,profile:'disposable'});
@@ -21,7 +31,26 @@ export async function withInstalledCloudClusterFence(client,{state,recoveryId,si
   if(await assertNativeDatabase(evidence)!==true)throw Error('Registered Windows cluster identity unavailable.');
   await protection.assertActive();return true;
  };
- return withBoundCloudClusterFence(client,{recoveryId,previousOid:h.originalDatabaseOid,candidateOid:h.candidateDatabaseOid,systemIdentifier:h.systemIdentifier,assertMaintenanceHold,signal,work,handoffOriginal,profile:'installed-windows',holdDigest:protection.holdDigest});
+ const transferPath=join(evidence.folder,'cloud-cluster-handoff.json');
+ const expectedTransfer={schema:1,kind:'windows-cloud-cluster-handoff',recoveryId,holdDigest:protection.holdDigest,originalDatabaseOid:h.originalDatabaseOid,candidateDatabaseOid:h.candidateDatabaseOid,systemIdentifier:h.systemIdentifier,connectionsDisabled:true,originalPreserved:true,operationalRecoveryAuthorized:false,startupAllowed:false};
+ const verifyTransfer=()=>{
+  const actual=JSON.parse(readBoundFile(transferPath,8192).toString('utf8'));
+  if(!isDeepStrictEqual(actual,expectedTransfer))throw Error('Durable original maintenance transfer differs.');
+ };
+ const transfer=handoffOriginal?async disable=>handoffOriginal(async(originalClient,scope)=>{
+  await assertMaintenanceHold();
+  if(evidence.registrationSelection!=='previous')throw Error('Fresh original transfer requires original registration.');
+  const admission=await observeWindowsCloudCutoverAdmission(originalClient,scope,{destination:evidence.folder,backupRoot:join(state,'runtime','backups'),uploadsRoot:join(state,'runtime','uploads'),maintenanceDigest:h.maintenanceDigest,configDigest:h.configDigest});
+  if(!isDeepStrictEqual(admission,evidence.admission))throw Error('Fresh cutover admission differs from retained evidence.');
+  await assertMaintenanceHold();
+  await disable(scope);
+  await scope.assertActive();
+  const file=await open(transferPath,'wx',0o600);
+  try{await file.writeFile(JSON.stringify(expectedTransfer)+'\n');await file.sync();}finally{await file.close();}
+  verifyTransfer();await scope.assertActive();
+ }):undefined;
+ if(!transfer)verifyTransfer();
+ return withBoundCloudClusterFence(client,{recoveryId,previousOid:h.originalDatabaseOid,candidateOid:h.candidateDatabaseOid,systemIdentifier:h.systemIdentifier,assertMaintenanceHold,signal,handoffOriginal:transfer,profile:'installed-windows',holdDigest:protection.holdDigest,work:async scope=>{verifyTransfer();await scope.assertActive();const result=await work(scope);verifyTransfer();return result;}});
 }
 async function withBoundCloudClusterFence(client,{recoveryId,previousOid,candidateOid,systemIdentifier,assertMaintenanceHold,signal,work,handoffOriginal,profile,holdDigest}){
  const names=recoveryDatabaseNames(recoveryId,profile),all=Object.values(names);
@@ -108,8 +137,10 @@ async function withBoundCloudClusterFence(client,{recoveryId,previousOid,candida
   await assertFenced();
   // A connection that raced the transaction commit causes a blocked state.
   // Leave connections disabled and retain evidence rather than reopen blindly.
-  const result=await work(Object.freeze({signal:combined,assertActive:()=>assertFenced(),assertRenameBoundary:()=>assertFenced(true),owner:Object.freeze({...owner}),profile,recoveryId,previousOid,candidateOid,systemIdentifier,holdDigest,operationalRecoveryAuthorized:false,startupAllowed:false}));
-  await assertFenced();return result;
+  const scope=Object.freeze({signal:combined,assertActive:()=>assertFenced(),assertRenameBoundary:()=>assertFenced(true),owner:Object.freeze({...owner}),profile,recoveryId,previousOid,candidateOid,systemIdentifier,holdDigest,operationalRecoveryAuthorized:false,startupAllowed:false});
+  if(profile==='installed-windows')installedScopes.set(scope,client);
+  try{const result=await work(scope);await assertFenced();return result;}
+  finally{installedScopes.delete(scope);}
  }finally{
   controller.abort();
   try{if(held){const q=await client.query('SELECT pg_advisory_unlock($1::integer,$2::integer) AS released',[lockClass,lockId]);if(q.rows?.length!==1||q.rows[0].released!==true)throw Error('Cluster fence release unconfirmed.');}}
