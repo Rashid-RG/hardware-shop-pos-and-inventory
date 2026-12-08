@@ -339,7 +339,7 @@ test('real writer termination, surviving guardian and production state reconstru
   // exclusive review. The CI health probe runs against the separate admin DB.
   const unexpected=await open();
   try{
-   await assert.rejects(rehearseFullOutageWriterHandover({...outageOptions,client:fresh(),guardian:fresh(),baseline:outageBaseline}),/Database session exclusion not verified/);
+   await assert.rejects(rehearseFullOutageWriterHandover({...outageOptions,client:fresh(),guardian:fresh(),baseline:outageBaseline}),/Other database clients or prepared transactions detected/);
   }finally{await close(unexpected);}
   const competing=await open();
   try{
