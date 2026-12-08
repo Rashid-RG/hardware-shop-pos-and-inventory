@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ConfirmationDialog,useConfirmationDialog } from './ConfirmationDialog';
 import {GoogleDriveSetupWizard} from './GoogleDriveSetupWizard';
 import {CloudRecoveryDownloadPanel} from './CloudRecoveryDownloadPanel';
+import {CloudAccountPanel} from './CloudAccountPanel';
 import { Copy, DatabaseBackup, ShieldCheck, Cloud, HardDrive, RefreshCw, History, Settings, Search } from 'lucide-react';
 
 const backupScript = 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts/backup-local-postgres.ps1';
@@ -290,6 +291,7 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
   const path = '"backups/' + archive + '"';
   const card = 'min-w-0 space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm';
   return <div className="space-y-3 text-sm text-slate-700">
+    <CloudAccountPanel authToken={authToken}/>
     {confirmation.request&&<ConfirmationDialog request={confirmation.request} onDecision={confirmation.settle}/>}
     {workspace!=='backup'&&workspace!=='advanced'&&!local?.enabled&&<p className="rounded border bg-white p-3 text-xs">Managed local backup is not available. Check the backup setup before using history or recovery.</p>}
     <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
