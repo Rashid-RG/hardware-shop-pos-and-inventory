@@ -4,6 +4,11 @@
 import {createHash} from 'node:crypto';
 import {open,lstat,realpath,readdir,readFile} from 'node:fs/promises';
 import {join,resolve,isAbsolute} from 'node:path';
+import {assertInstalledCloudClusterScope} from './cloud-recovery-cluster-fence.mjs';
+import {switchInstalledCloudDatabase,recoveryDatabaseNames,classifyDatabaseCutover} from './cloud-recovery-database-switch.mjs';
+import {readWindowsCloudRecoveryEvidence} from './windows-cloud-recovery-hold.mjs';
+import {switchInstalledWindowsCloudRegistration} from './windows-cloud-registration-switch-rehearsal.mjs';
+import {observeCloudRecoveryUploads,switchCloudRecoveryUploads} from './cloud-recovery-upload-switch.mjs';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const hash=x=>createHash('sha256').update(x).digest('hex');
 const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
@@ -56,6 +61,32 @@ async function append(directory,bindingDigest,expected,phase){
 }
 export async function executeCloudCutoverRehearsal({directory,bindingDigest,signal,assertProtected,switchDatabase,switchUploads,switchBinding,verifySelection}={}){
  if(process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||process.env.ARS_CLOUD_CUTOVER_CI!=='disposable-postgres'||!signal||![assertProtected,switchDatabase,switchUploads,switchBinding,verifySelection].every(f=>typeof f==='function'))throw Error('Disposable protected cutover rehearsal required.');
+ return executeBoundCloudCutover({directory,bindingDigest,signal,assertProtected,switchDatabase,switchUploads,switchBinding,verifySelection});
+}
+// Protected selection only: the selected database stays disconnected.
+// A journal completion is NOT operational readiness or permission to reopen.
+export async function executeInstalledCloudCutover(client,{state,scope}={}){
+ if(process.platform!=='win32'||!process.env.LOCALAPPDATA||!isAbsolute(state||'')||!same(state,join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor')))throw Error('Protected installed Windows cutover required.');
+ await assertInstalledCloudClusterScope(client,scope);
+ const evidence=readWindowsCloudRecoveryEvidence(state,scope.recoveryId);
+ if(evidence.holdDigest!==scope.holdDigest)throw Error('Installed recovery journal binding differs.');
+ const assertProtected=()=>assertInstalledCloudClusterScope(client,scope);
+ const uploadOptions={state,runtime:join(state,'runtime'),destination:evidence.folder,receipt:evidence.rollback,signal:scope.signal,assertProtected};
+ const names=recoveryDatabaseNames(scope.recoveryId,'installed-windows');
+ const verifySelection=async direction=>{
+  await assertProtected();
+  const actual=readWindowsCloudRecoveryEvidence(state,scope.recoveryId);
+  if(actual.holdDigest!==evidence.holdDigest||actual.registrationSelection!==direction)return false;
+  const rows=(await client.query('SELECT datname AS name,oid::text AS oid,datallowconn AS "allowConnections" FROM pg_database WHERE datname=ANY($1::text[])',[Object.values(names)])).rows;
+  if(rows.some(r=>r.allowConnections!==false)||classifyDatabaseCutover(rows,{recoveryId:scope.recoveryId,previousOid:scope.previousOid,candidateOid:scope.candidateOid,profile:'installed-windows'})!==direction)return false;
+  const uploads=await observeCloudRecoveryUploads(uploadOptions);
+  await assertProtected();
+  return uploads.selection===direction||uploads.selection==='unchanged';
+ };
+ const result=await executeBoundCloudCutover({directory:evidence.folder,bindingDigest:evidence.holdDigest,signal:scope.signal,assertProtected,switchDatabase:direction=>switchInstalledCloudDatabase(client,{scope,direction}),switchUploads:direction=>switchCloudRecoveryUploads({...uploadOptions,direction}),switchBinding:direction=>switchInstalledWindowsCloudRegistration(client,{state,scope,direction}),verifySelection});
+ return Object.freeze({...result,selectionVerified:true,connectionsDisabled:true,operationalReady:false});
+}
+async function executeBoundCloudCutover({directory,bindingDigest,signal,assertProtected,switchDatabase,switchUploads,switchBinding,verifySelection}){
  const check=async()=>{signal.throwIfAborted();if(await assertProtected()!==true)throw Error('Cutover protection lost.');signal.throwIfAborted();};
  await check();
  let current=await inspect(directory,bindingDigest);
