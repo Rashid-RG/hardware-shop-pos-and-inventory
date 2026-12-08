@@ -1,0 +1,70 @@
+// Installed Windows cloud recovery rollback preparation only.
+// Caller owns the launcher mutex and has verified ordinary graceful shutdown.
+// Never removes maintenance markers, writes business records or activates a restore.
+import pg from 'pg';
+import dotenv from 'dotenv';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {join,resolve,dirname,basename,isAbsolute} from 'node:path';
+import {lstat,realpath,readdir} from 'node:fs/promises';
+import {isDeepStrictEqual} from 'node:util';
+import {readRegisteredFinalBackupBinding} from './windows-final-backup-binding.mjs';
+import {resolveWindowsMaintenanceDatabase} from './windows-maintenance-database-config.mjs';
+import {withMaintenanceSession} from './database-maintenance-session.mjs';
+import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
+import {prepareProtectedCloudRollback} from './cloud-recovery-protected-rollback.mjs';
+import {reviewCurrentWindowsMaintenanceInstallation} from './windows-maintenance-current-identity.mjs';
+const same=(a,b)=>a.toLowerCase()===b.toLowerCase();
+const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
+export function assertCloudRollbackLocation(state,destination){
+ if(!isAbsolute(state)||!isAbsolute(destination)||!same(resolve(destination),destination)||!same(dirname(destination),join(state,'cloud-recovery-rollback'))||!uuid(basename(destination)))throw Error('Managed cloud rollback directory required.');
+}
+async function plainDirectory(p){
+ const st=await lstat(p);
+ if(!st.isDirectory()||st.isSymbolicLink()||!same(await realpath(p),p))throw Error('Invalid managed cloud rollback directory.');
+}
+export async function runInstalledCloudRollbackPreparation({root,destination,maintenanceDigest,configDigest,stem,id,drillId,signal}={}){
+ if(process.platform!=='win32'||!signal||signal.aborted||!isAbsolute(process.env.LOCALAPPDATA||'')||['ARS_RUNTIME_ROOT','DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH'].some(k=>process.env[k]!==undefined)||!uuid(id)||!uuid(drillId))throw Error('Unsupported installed cloud recovery request.');
+ const state=join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor'),control=join(state,'desktop-control'),loc={platform:'win32',state,control};
+ assertCloudRollbackLocation(state,destination);
+ for(const p of [root,state,control,dirname(destination),destination])await plainDirectory(p);
+ if((await readdir(destination)).length)throw Error('Retained recovery evidence must not be overwritten.');
+ const initial=readRegisteredFinalBackupBinding(root,loc,maintenanceDigest,configDigest);
+ const installation=await reviewCurrentWindowsMaintenanceInstallation(root);
+ const config=resolveWindowsMaintenanceDatabase(dotenv.parse(initial.configRaw));
+ if(config.database!=='hardware_pos_ars')throw Error('Installed ARS database required.');
+ const backupRoot=join(initial.runtimeBinding.runtime,'backups');
+ await plainDirectory(backupRoot);
+ const check=async()=>{
+  signal.throwIfAborted();
+  const bound=readRegisteredFinalBackupBinding(root,loc,maintenanceDigest,configDigest);
+  if(!isDeepStrictEqual(initial.runtimeBinding,bound.runtimeBinding))throw Error('Recovery runtime changed.');
+  const current=await reviewCurrentWindowsMaintenanceInstallation(root);
+  for(const key of ['installation','desktopSid','identityDigest','manifestDigest','executable','sha256'])if(current[key]!==installation[key])throw Error('Recovery installation changed.');
+  const entries=await readdir(control);
+  if(entries.some(n=>/^(?:instance\.json|activation\.json|handoff-pending\.json|installed-update-pending\.json|runtime-switch|switch-journal|repair-interrupted\.json|runtime-activation-interrupted\.json|runtime-migration-interrupted\.json|runtime-active\.json|runtime-previous\.json|runtime-failed-candidate\.json|release-selection\.json|journal-history-|handoff-stage-|handoff-closure)/i.test(n)))throw Error('Unrelated installed lifecycle evidence blocks cloud recovery.');
+  signal.throwIfAborted();
+ };
+ await check();
+ const client=new pg.Client(config.connection);
+ return withMaintenanceSession(client,config.database,session=>withMaintenanceTableFence(client,session,async fence=>{
+  const combined=AbortSignal.any([signal,fence.signal]);
+  const scope=Object.freeze({owner:fence.owner,signal:combined,assertActive:async()=>{combined.throwIfAborted();await fence.assertActive();await check();await fence.assertActive();combined.throwIfAborted();}});
+  await scope.assertActive();
+  const observation=await prepareProtectedCloudRollback(client,scope,{root,backupRoot,destination,stem,id,drillId});
+  await scope.assertActive();
+  return Object.freeze({...observation,maintenanceDigest,configDigest,sharedProtectionScopeObserved:true,operationalRecoveryAuthorized:false,finalRollbackBackupVerified:false,continuousExclusionVerified:false});
+ }));
+}
+async function main(){
+ if(process.argv.length!==8)throw Error('Invalid cloud rollback preparation request.');
+ const [destination,maintenanceDigest,configDigest,stem,id,drillId]=process.argv.slice(2);
+ const root=await realpath(fileURLToPath(new URL('../',import.meta.url)));
+ const controller=new AbortController(),interrupt=()=>controller.abort();
+ process.on('SIGINT',interrupt);process.on('SIGTERM',interrupt);
+ try{
+  const result=await runInstalledCloudRollbackPreparation({root,destination,maintenanceDigest,configDigest,stem,id,drillId,signal:controller.signal});
+  controller.signal.throwIfAborted();
+  console.log('ARS_CLOUD_ROLLBACK='+JSON.stringify(result));
+ }finally{process.off('SIGINT',interrupt);process.off('SIGTERM',interrupt);}
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href)main().catch(()=>{console.error('Protected cloud rollback preparation failed. Maintenance evidence retained; no restoration authorized.');process.exitCode=1;});
