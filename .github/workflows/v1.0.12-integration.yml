@@ -91,7 +91,7 @@ jobs:
           tests/windows-desktop-close-lifecycle.test.mjs
           tests/windows-maintenance-usability.test.mjs
           tests/windows-strict-offline-setup.test.mjs
-      # Verify encrypted recovery envelope, immutable owner scoping and replacement Drive account binding.
+      # Verify protected desktop account credentials, retry and owner binding.
       - name: Real disposable PostgreSQL combined cutover and rollback
         env:
           ARS_CLOUD_CUTOVER_CI: disposable-postgres
@@ -111,6 +111,8 @@ jobs:
         run: npm run lint
       - name: Build application
         run: npm run build
+      - name: Exercise isolated Windows DPAPI credential storage
+        run: node --test tests/windows-account-credential-native.test.mjs
       - name: Parse Windows PowerShell scripts
         shell: powershell
         run: |
