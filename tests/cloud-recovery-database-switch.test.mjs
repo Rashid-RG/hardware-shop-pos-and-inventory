@@ -10,9 +10,9 @@ import {promisify} from 'node:util';
 import {restoredSourceEvidence} from '../scripts/cloud-recovery-source-verification.mjs';
 import {observeRestoredCandidate} from '../scripts/cloud-recovery-restored-candidate.mjs';
 import {switchCloudRecoveryUploads} from '../scripts/cloud-recovery-upload-switch.mjs';
-import {executeCloudCutoverRehearsal} from '../scripts/cloud-recovery-cutover-rehearsal.mjs';
+import {executeCloudCutoverRehearsal,executeInstalledCloudCutover} from '../scripts/cloud-recovery-cutover-rehearsal.mjs';
 import {prepareWindowsCloudRegistrationPair,classifyWindowsCloudRegistration} from '../scripts/windows-cloud-registration-pair.mjs';
-import {switchDisposableWindowsCloudRegistration} from '../scripts/windows-cloud-registration-switch-rehearsal.mjs';
+import {switchDisposableWindowsCloudRegistration,switchInstalledWindowsCloudRegistration} from '../scripts/windows-cloud-registration-switch-rehearsal.mjs';
 import {withDisposableCloudClusterFence,withInstalledCloudClusterFence,assertInstalledCloudClusterScope} from '../scripts/cloud-recovery-cluster-fence.mjs';
 import {withMaintenanceSession} from '../scripts/database-maintenance-session.mjs';
 import {withMaintenanceTableFence} from '../scripts/database-maintenance-table-fence.mjs';
@@ -317,4 +317,10 @@ test('real PostgreSQL cutover retains original records and reverses selection', 
    assert.equal(await oid(names.previous),previousOid);
   }finally{await rm(state,{recursive:true,force:true});}
  }finally{await admin.end();}
+});
+
+test('combined installed cutover and registration replacement cannot execute without trusted installed scope',async()=>{
+ const client={query(){assert.fail('SQL must not execute');}};
+ await assert.rejects(executeInstalledCloudCutover(client),/Protected installed Windows cutover/);
+ await assert.rejects(switchInstalledWindowsCloudRegistration(client),/Protected installed Windows registration switch/);
 });
