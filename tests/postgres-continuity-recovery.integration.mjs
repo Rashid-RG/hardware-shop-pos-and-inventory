@@ -316,6 +316,17 @@ test('real writer termination, surviving guardian and production state reconstru
   }
   // Rehearse a fresh writer and guardian under the same exclusive review.
   // Baseline comes from the disposable fixture, not real production evidence.
+  for(const baseline of [undefined,{...outageBaseline,observationDigest:'0'.repeat(64)},{...outageBaseline,tableEvidence:{...outageBaseline.tableEvidence,digest:'0'.repeat(64)}}]){
+   await assert.rejects(rehearseFullOutageWriterHandover({...outageOptions,client:fresh(),guardian:fresh(),baseline}),/Matching baseline and structural evidence required/);
+   const released=await open();
+   try{for(const id of [HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID])assert.equal(await lock(released,id),true,'Rejected handover must release every lock');}
+   finally{await close(released);}
+  }
+  const competing=await open();
+  try{
+   assert.equal(await lock(competing,WRITER_ID),true);
+   await assert.rejects(rehearseFullOutageWriterHandover({...outageOptions,client:fresh(),guardian:fresh(),baseline:outageBaseline}),/Replacement ownership unavailable/);
+  }finally{await close(competing);}
   const handover=await rehearseFullOutageWriterHandover({...outageOptions,client:fresh(),guardian:fresh(),baseline:outageBaseline});
   assert.equal(handover.newGuardianEstablished,true);
   assert.equal(handover.writerRetained,true);

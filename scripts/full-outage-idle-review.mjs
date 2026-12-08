@@ -150,11 +150,25 @@ export async function rehearseFullOutageWriterHandover({client,guardian,binding,
   local();await assertGateOwner(client,owner,{lockId:WRITER_ID});await assertGateOwner(client,owner,{lockId:TRANSACTION_FENCE_ID});
   guardianStarted=true;
   witness=await establishWriterContinuity({writer:client,guardian,expected:binding.database,assertLocal:async()=>{local();return true;}});
-  await witness.assertContinuous();await assertGateOwner(client,owner,{lockId:WRITER_ID});
+  // The replacement guardian is the only permitted additional session.
+  // Fresh statistics, exact backend identity, and no prepared transactions
+  // are required at every downgrade boundary. No claim of original continuity.
+  const verifyNewOwnership=async(fenced)=>{
+   local();await witness.assertContinuous();await verifyDesktopSessionDatabase(client,binding);
+   await assertGateOwner(client,owner,{lockId:WRITER_ID});
+   if(fenced)await assertGateOwner(client,owner,{lockId:TRANSACTION_FENCE_ID});
+   await client.query('SELECT pg_catalog.pg_stat_clear_snapshot()');
+   const q=await client.query("SELECT (SELECT rolsuper OR pg_has_role(current_user,'pg_read_all_stats','USAGE') FROM pg_roles WHERE rolname=current_user) AS visible, NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND backend_type='client backend' AND pid<>pg_backend_pid() AND NOT (pid=$1::integer AND backend_start=$2::timestamptz AND state='idle')) AND NOT EXISTS (SELECT 1 FROM pg_prepared_xacts WHERE database=current_database()) AS quiet",[witness.owner.pid,witness.owner.started]);
+   if(q.rows?.length!==1||q.rows[0]?.visible!==true||q.rows[0]?.quiet!==true)throw Error('Unexpected database activity during replacement handover.');
+   await witness.assertContinuous();await assertGateOwner(client,owner,{lockId:WRITER_ID});
+   if(fenced)await assertGateOwner(client,owner,{lockId:TRANSACTION_FENCE_ID});
+   local();
+  };
+  await verifyNewOwnership(true);
   await unlock(HANDOFF_ID,true);
-  await witness.assertContinuous();await assertGateOwner(client,owner,{lockId:TRANSACTION_FENCE_ID});
+  await verifyNewOwnership(true);
   await unlock(TRANSACTION_FENCE_ID);
-  await witness.assertContinuous();await assertGateOwner(client,owner,{lockId:WRITER_ID});local();
+  await verifyNewOwnership(false);
   return Object.freeze({kind:'full-outage-new-writer-handover-rehearsed',incidentDigest:evidence.incidentDigest,newGuardianEstablished:true,writerRetained:true,transactionFenceReleased:true,continuousWitnessVerified:false,accountingVerified:false,...blocked});
  }finally{
   controller.abort();
