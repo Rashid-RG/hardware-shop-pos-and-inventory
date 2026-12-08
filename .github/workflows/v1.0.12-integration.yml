@@ -50,6 +50,8 @@ jobs:
           tests/cloud-recovery-rollback-preparation.test.mjs
           tests/cloud-recovery-source-verification.test.mjs
           tests/cloud-recovery-protected-rollback.test.mjs
+          tests/windows-installed-cloud-rollback.test.mjs
+          tests/windows-backup-source-snapshot.test.mjs
           tests/desktop-work-state.test.mjs
           tests/installed-backup-change-tracking.test.mjs
           tests/installed-backup-storage.test.mjs
