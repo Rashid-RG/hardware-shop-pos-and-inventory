@@ -24,18 +24,19 @@ export async function withDisposableCloudClusterFence(client,{recoveryId,previou
   if(actual.pid!==owner.pid||actual.started!==owner.started)throw Error('Cluster fence session changed.');
   combined.throwIfAborted();return true;
  };
- const inventory=async()=>{
+ const inventory=async(allowBetween=false)=>{
   const rows=(await client.query('SELECT datname AS name,oid::text AS oid,datallowconn AS "allowConnections" FROM pg_database WHERE datname=ANY($1::text[]) ORDER BY datname',[all])).rows;
-  const selection=classifyDatabaseCutover(rows,{recoveryId,previousOid,candidateOid});
+  const selection=classifyDatabaseCutover(rows,{recoveryId,previousOid,candidateOid,allowBetween});
   return {rows,selection};
  };
  const noSessions=async()=>{
   const q=await client.query("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=ANY($1::text[])) OR EXISTS(SELECT 1 FROM pg_prepared_xacts WHERE database=ANY($1::text[])) AS busy",[all]);
   if(q.rows?.length!==1||q.rows[0].busy!==false)throw Error('Existing database sessions block cutover; no sessions terminated.');
  };
- const assertFenced=async()=>{
+ const assertFenced=async(allowBetween=false)=>{
   await check();
-  const result=await inventory();
+  const result=await inventory(allowBetween);
+  if(allowBetween===true&&result.selection!=='between')throw Error('Intermediate rename boundary not observed.');
   if(result.rows.some(r=>r.allowConnections!==false))throw Error('Database connection fence not established.');
   await noSessions();await check();return true;
  };
@@ -60,7 +61,7 @@ export async function withDisposableCloudClusterFence(client,{recoveryId,previou
   await assertFenced();
   // A connection that raced the transaction commit causes a blocked state.
   // Leave connections disabled and retain evidence rather than reopen blindly.
-  const result=await work(Object.freeze({signal:combined,assertActive:assertFenced,owner:Object.freeze({...owner})}));
+  const result=await work(Object.freeze({signal:combined,assertActive:()=>assertFenced(),assertRenameBoundary:()=>assertFenced(true),owner:Object.freeze({...owner})}));
   await assertFenced();return result;
  }finally{
   controller.abort();
