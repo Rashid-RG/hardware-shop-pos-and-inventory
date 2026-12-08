@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {createHash} from 'node:crypto';
-import {captureDesktopSessionBinding,checkpointName,createDesktopSessionCheckpoint,inspectDesktopRestartCheckpoint,verifyDesktopSessionDatabase} from '../scripts/windows-desktop-session-checkpoint.mjs';
+import {captureDesktopSessionBinding,checkpointName,createDesktopSessionCheckpoint,inspectDesktopRestartCheckpoint,observeDesktopRestartEvidence,verifyDesktopSessionDatabase} from '../scripts/windows-desktop-session-checkpoint.mjs';
 const digest=raw=>createHash('sha256').update(raw).digest('hex');
 function fixture(t){
  const base=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ars-reboot-')));
@@ -105,4 +105,18 @@ test('an unresolved commit intent independently blocks an otherwise settled chec
  const f=fixture(t),c=f.create();c.startupFinished();
  const p=path.join(f.loc.control,'commit-intent-retained.json');fs.writeFileSync(p,'{}');
  assert.throws(f.inspect,/commit intent/);assert.equal(fs.existsSync(p),true);
+});
+
+test('busy evidence can be observed but never grants startup',t=>{
+ const f=fixture(t),c=f.create();c.startupFinished();c.enter();
+ const before=fs.readFileSync(f.file);
+ const r=observeDesktopRestartEvidence(f.loc,f.project,'1.0.1');
+ assert.equal(r.phase,'busy');assert.equal(r.startupAllowed,false);assert.equal(r.recoveryAllowed,false);
+ assert.throws(f.inspect,{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
+ assert.deepEqual(fs.readFileSync(f.file),before);
+});
+test('observation still refuses a different registered runtime or incident',t=>{
+ const f=fixture(t),c=f.create();c.startupFinished();c.enter();
+ fs.writeFileSync(path.join(f.loc.runtime,'.ars-writer-loss.json'),'{}');
+ assert.throws(()=>observeDesktopRestartEvidence(f.loc,f.project,'1.0.1'));
 });

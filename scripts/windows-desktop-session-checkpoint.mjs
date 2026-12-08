@@ -172,7 +172,7 @@ export function createDisposableIdlePublicationCheckpoint(options){
  assertDisposableCheckpoint(options.file);
  return createCheckpoint(options,true);
 }
-export function inspectDesktopRestartCheckpoint(loc,project,version){
+function readDesktopRestartEvidence(loc,project,version){
  const binding=captureDesktopSessionBinding(loc,project,version);
  const record=readDesktopEvidence(path.join(loc.control,'instance.json'),8192),r=parseDesktopEvidence(record);
  if(r?.schema!==1||!same(r.project,project)||!Number.isSafeInteger(r.pid)||r.pid<1||typeof r.startedUtc!=='string'||!/^[1-9]\d{0,18}$/.test(r.startedUtc)||!pipeOk(r.pipe))throw Error('Invalid previous desktop process identity.');
@@ -180,9 +180,19 @@ export function inspectDesktopRestartCheckpoint(loc,project,version){
  const saved=readDesktopEvidence(path.join(loc.control,name)),p=parseDesktopEvidence(saved);
  const {schema,kind,pid,pipe,sequence,phase,activationAllowed,...actual}=p;
  if(schema!==1||kind!=='windows-desktop-session-checkpoint'||pid!==r.pid||pipe!==r.pipe||!Number.isSafeInteger(sequence)||sequence<2||activationAllowed!==false||!isDeepStrictEqual(actual,binding)||!hex(saved.digest))throw Error('Previous desktop operations are not proven settled.');
- if(!['idle','drained'].includes(phase))throw Object.assign(Error('Previous desktop operations are not proven settled.'),{code:phase==='busy'?'ARS-DESKTOP-CHECKPOINT-BUSY':'ARS-DESKTOP-CHECKPOINT-INVALID'});
+ return Object.freeze({binding,recordDigest:record.digest,checkpointDigest:saved.digest,checkpointName:name,pid:r.pid,startedUtc:r.startedUtc,phase,pipe:r.pipe});
+}
+// Observational entry deliberately does NOT authorize a busy session.
+export function observeDesktopRestartEvidence(loc,project,version){
+ const evidence=readDesktopRestartEvidence(loc,project,version);
+ if(!['idle','drained','busy'].includes(evidence.phase))throw Error('Invalid desktop session phase.');
+ return Object.freeze({...evidence,startupAllowed:false,recoveryAllowed:false});
+}
+export function inspectDesktopRestartCheckpoint(loc,project,version){
+ const {pipe,...evidence}=readDesktopRestartEvidence(loc,project,version);
+ if(!['idle','drained'].includes(evidence.phase))throw Object.assign(Error('Previous desktop operations are not proven settled.'),{code:evidence.phase==='busy'?'ARS-DESKTOP-CHECKPOINT-BUSY':'ARS-DESKTOP-CHECKPOINT-INVALID'});
  // An unresolved COMMIT intent is independent evidence, even when a
  // checkpoint claims idle. Never remove it or infer a transaction outcome.
- if(fs.readdirSync(loc.control).some(n=>/^commit-intent-/i.test(n)))throw Error('Retained database commit intent requires protected review.');
- return Object.freeze({binding,recordDigest:record.digest,checkpointDigest:saved.digest,checkpointName:name,pid:r.pid,startedUtc:r.startedUtc,phase});
+ if(fs.readdirSync(loc.control).some(n=>/^commit-intent-/i.test(n)))throw Object.assign(Error('Retained database commit intent requires protected review.'),{code:'ARS-DESKTOP-COMMIT-INTENT'});
+ return Object.freeze(evidence);
 }

@@ -72,8 +72,13 @@ function Complete-ArsVerifiedDesktopRestart([string]$Project,[string]$State,[str
  if ($exitCode -ne 0 -and $raw.Count -eq 1) {
   $blocked=$null
   try {$blocked=$raw[0]|ConvertFrom-Json -ErrorAction Stop} catch {}
-  if ($blocked.schema -eq 1 -and $blocked.kind -ceq 'windows-desktop-restart-blocked' -and $blocked.code -ceq 'ARS-DESKTOP-CHECKPOINT-BUSY' -and $blocked.startupAllowed -is [bool] -and -not $blocked.startupAllowed) {
-   throw 'ARS could not verify completion of the previous session. Your database and recovery records are retained. Open Maintenance Center for review. Reference: ARS-DESKTOP-CHECKPOINT-BUSY.'
+  if ($blocked.schema -eq 1 -and $blocked.kind -ceq 'windows-desktop-restart-blocked' -and $blocked.code -cin @('ARS-DESKTOP-CHECKPOINT-BUSY','ARS-DESKTOP-COMMIT-INTENT') -and $blocked.startupAllowed -is [bool] -and -not $blocked.startupAllowed) {
+   $message='ARS could not verify completion of the previous session. Your database and recovery records are retained. Open Maintenance Center for review. Reference: '+$blocked.code+'.'
+   $o=$blocked.observation
+   if ($o.schema -eq 1 -and $o.kind -ceq 'windows-desktop-blocked-observation' -and $o.recordDigest -ceq $digest -and $o.checkpointDigest -ceq $checkpointDigest -and $o.databaseVerified -eq $true -and $o.startupAllowed -is [bool] -and -not $o.startupAllowed -and $o.recoveryAllowed -is [bool] -and -not $o.recoveryAllowed -and $o.automaticReplayAllowed -is [bool] -and -not $o.automaticReplayAllowed) {
+    $message+="`r`nDatabase identity and exclusive access verified. Retained commit records: $($o.intentCount). Committed: $($o.counts.committed); rolled back: $($o.counts.aborted); unknown: $($o.counts.unknown); in progress: $($o.counts.inProgress). This does not verify the full previous session."
+   }
+   throw $message
   }
  }
  if ($exitCode -ne 0 -or $raw.Count -ne 1) {throw 'Previous desktop session or registered database could not be verified. Recovery evidence retained.'}

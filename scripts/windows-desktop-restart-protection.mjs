@@ -1,7 +1,10 @@
 import {withMaintenanceSession} from './database-maintenance-session.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
 import {withExclusiveDesktopReview} from './desktop-exclusive-review.mjs';
-import {inspectDesktopRestartCheckpoint,verifyDesktopSessionDatabase} from './windows-desktop-session-checkpoint.mjs';
+import {inspectDesktopRestartCheckpoint,observeDesktopRestartEvidence,readDesktopEvidence,verifyDesktopSessionDatabase} from './windows-desktop-session-checkpoint.mjs';
+import {observeDesktopCommitIntent} from './windows-desktop-commit-evidence.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 export async function reviewDesktopRestartUnderProtection(c,loc,project,version,first=inspectDesktopRestartCheckpoint(loc,project,version)){
  await withMaintenanceSession(c,'hardware_pos_ars',async scope=>{
@@ -14,4 +17,36 @@ export async function reviewDesktopRestartUnderProtection(c,loc,project,version,
  });
  if(!isDeepStrictEqual(inspectDesktopRestartCheckpoint(loc,project,version),first))throw Error('Desktop restart evidence changed.');
  return first;
+}
+
+function snapshotIntents(control){
+ const names=fs.readdirSync(control).filter(n=>/^commit-intent-/i.test(n)).sort();
+ if(names.length>64)throw Error('Commit evidence inventory exceeds review limit.');
+ return names.map(name=>({name,digest:readDesktopEvidence(path.join(control,name),8192).digest}));
+}
+// Read-only evidence collection for the exact stopped session. Uses the
+// same maintenance gate, writer exclusion, table fence and quiet check as
+// ordinary restart. A result cannot authorize replay or ordinary startup.
+export async function observeBlockedDesktopUnderProtection(c,loc,project,version,first=observeDesktopRestartEvidence(loc,project,version)){
+ const inventory=snapshotIntents(loc.control);
+ if(first.phase!=='busy'&&!inventory.length)throw Error('No blocked desktop evidence to observe.');
+ const sameEvidence=()=>{
+  if(!isDeepStrictEqual(observeDesktopRestartEvidence(loc,project,version),first)||!isDeepStrictEqual(snapshotIntents(loc.control),inventory))throw Error('Blocked desktop evidence changed.');
+ };
+ const counts={committed:0,aborted:0,unknown:0,inProgress:0};
+ await withMaintenanceSession(c,'hardware_pos_ars',async scope=>{
+  await verifyDesktopSessionDatabase(c,first.binding);
+  await withMaintenanceTableFence(c,scope,fence=>withExclusiveDesktopReview(c,fence,async strict=>{
+   sameEvidence();
+   for(const entry of inventory){
+    const observed=await observeDesktopCommitIntent({control:loc.control,file:path.join(loc.control,entry.name),identity:{...first.binding,pid:first.pid,pipe:first.pipe},client:c,assertProtected:async()=>{await strict.assertActive();return true;}});
+    if(observed.intentDigest!==entry.digest)throw Error('Commit evidence changed.');
+    const key=observed.status==='in progress'?'inProgress':observed.status;
+    counts[key]++;
+   }
+   await strict.assertActive();sameEvidence();
+  }));
+ });
+ sameEvidence();
+ return Object.freeze({schema:1,kind:'windows-desktop-blocked-observation',recordDigest:first.recordDigest,checkpointDigest:first.checkpointDigest,phase:first.phase,counts:Object.freeze(counts),intentCount:inventory.length,databaseVerified:true,startupAllowed:false,recoveryAllowed:false,automaticReplayAllowed:false});
 }
