@@ -1,0 +1,39 @@
+import {execFile} from 'node:child_process';
+import {join,isAbsolute} from 'node:path';
+import {lstat,realpath} from 'node:fs/promises';
+import {isDeepStrictEqual} from 'node:util';
+import {secretValid} from '../cloud/account-broker/google-identity.mjs';
+export const accountIdValid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
+const nameOk=x=>typeof x==='string'&&/^(pending|device|recovery)-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
+const same=(a,b)=>a.toLowerCase()===b.toLowerCase();
+export function validateAccountCredential(name,r){
+ if(!nameOk(name)||!r||typeof r!=='object'||Array.isArray(r)||r.schema!==1||r.kind!==name.split('-')[0]||r.id!==name.slice(name.indexOf('-')+1))throw Error('Invalid protected account credential.');
+ const base=['schema','kind','id','origin'];
+ const fields=r.kind==='recovery'?[...base,'ownerId','recoveryCode']:[...base,'deviceVerifier','expiresAt',...(r.kind==='device'?['ownerId','email']:[])];
+ let origin;try{origin=new URL(r.origin);}catch{throw Error('Invalid account origin.');}
+ if(origin.protocol!=='https:'||origin.origin!==r.origin||Object.keys(r).length!==fields.length||!fields.every(k=>Object.hasOwn(r,k)))throw Error('Invalid protected account credential.');
+ if(r.kind==='recovery'?(!secretValid(r.recoveryCode)||!ownerOk(r.ownerId)):(!secretValid(r.deviceVerifier)||!Number.isSafeInteger(r.expiresAt)||r.expiresAt<=0||(r.kind==='device'&&(!ownerOk(r.ownerId)||typeof r.email!=='string'||r.email.length>254||!/^[^\s@]+@[^\s@]+$/.test(r.email)))))throw Error('Invalid protected account credential.');
+ return Object.freeze({...r});
+}
+const ownerOk=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
+export function createWindowsAccountCredentialStore(project){
+ if(process.platform!=='win32'||!isAbsolute(project||'')||!isAbsolute(process.env.SystemRoot||''))throw Error('Installed Windows account storage required.');
+ const worker=join(project,'scripts','windows-account-credential.ps1'),exe=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
+ const run=async(mode,name,input)=>{
+  if(!nameOk(name)||!same(await realpath(project),project)||!same(await realpath(worker),worker)||!(await lstat(worker)).isFile()||!same(await realpath(exe),exe)||!(await lstat(exe)).isFile())throw Error('Invalid account credential worker.');
+  return new Promise((resolve,reject)=>{
+   const child=execFile(exe,['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',worker,'-Mode',mode,'-Record',name],{windowsHide:true,timeout:30000,maxBuffer:8192},(error,stdout)=>error?reject(Error('Protected account credential unavailable.')):resolve(stdout));
+   child.stdin.on('error',()=>{});child.stdin.end(input);
+  });
+ };
+ const read=async name=>validateAccountCredential(name,JSON.parse(await run('Read',name)));
+ return Object.freeze({read,async write(name,value){
+  const record=validateAccountCredential(name,value);
+  try{await run('Write',name,JSON.stringify(record));}catch(error){
+   // A response can be lost after the durable write. Only exact replay is safe.
+   if(!isDeepStrictEqual(await read(name).catch(()=>null),record))throw error;
+  }
+  if(!isDeepStrictEqual(await read(name),record))throw Error('Protected credential publication differs.');
+  return true;
+ }});
+}
