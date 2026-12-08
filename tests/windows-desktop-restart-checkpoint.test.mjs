@@ -290,3 +290,22 @@ test('explicit interrupted business review checks nine invariants and saved draf
  await assert.rejects(inspectInterruptedBusinessSummary(malformed,async()=>{}),/Invalid saved draft count/);
  await assert.rejects(inspectInterruptedBusinessSummary(malformed,async()=>{throw Error('fence lost');}),/fence lost/);
 });
+
+test('typed interrupted-session refusal navigates to maintenance without starting a replacement server',()=>{
+ const native=fs.readFileSync(new URL('../scripts/windows-desktop-restart-review.ps1',import.meta.url),'utf8');
+ const launcher=fs.readFileSync(new URL('../scripts/start-local.ps1',import.meta.url),'utf8');
+ const menu=fs.readFileSync(new URL('../scripts/windows-maintenance-center.ps1',import.meta.url),'utf8');
+ assert.match(native,/\$failure\.Data\['ArsDesktopRestartBlockedCode'\]=\$blocked\.code\s+throw \$failure/);
+ const start=launcher.indexOf('Complete-ArsVerifiedDesktopRestart (Get-Location).Path $statePath $version');
+ const end=launcher.indexOf("Publish-ArsStartupStage 'server'",start);
+ assert.ok(start>=0&&end>start);
+ const branch=launcher.slice(start,end);
+ assert.match(branch,/\$_\.Exception\.Data\['ArsDesktopRestartBlockedCode'\]/);
+ assert.match(branch,/\$blockedCode -cnotin @\('ARS-DESKTOP-CHECKPOINT-BUSY','ARS-DESKTOP-COMMIT-INTENT'\)\) \{throw\}/);
+ const unlock=branch.indexOf('$launchMutex.ReleaseMutex()');
+ const open=branch.indexOf("'windows-maintenance-center.ps1'");
+ assert.ok(unlock>=0&&open>unlock);
+ assert.match(branch,/'windows-maintenance-center\.ps1'\)\s+return/);
+ assert.doesNotMatch(branch,/Remove-Item|Move-Item|Start-Process/);
+ assert.match(menu,/\$checkpoint\.phase -ceq 'busy' -or \$retainedCommit/);
+});
