@@ -7,6 +7,8 @@ import {lstat,realpath,open} from 'node:fs/promises';
 import {readBoundFile} from './windows-final-backup-binding.mjs';
 import {windowsCloudCandidateNames} from './windows-cloud-candidate-stage.mjs';
 import {isDeepStrictEqual} from 'node:util';
+import {prepareWindowsCloudRegistrationPair,classifyWindowsCloudRegistration} from './windows-cloud-registration-pair.mjs';
+import {verifyFinalBackupBinding} from './windows-final-backup-binding.mjs';
 const hash=raw=>createHash('sha256').update(raw).digest('hex');
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const oid=x=>typeof x==='string'&&/^[1-9][0-9]{0,9}$/.test(x)&&BigInt(x)<=4294967295n;
@@ -38,4 +40,53 @@ export async function prepareWindowsCloudRecoveryHold({state,recoveryId,signal,a
  const file=await open(join(control,'cloud-recovery-pending.json'),'wx',0o600);
  try{await file.writeFile(JSON.stringify(hold)+'\n');await file.sync();}finally{await file.close();}
  await check();return Object.freeze(hold);
+}
+
+// Reopen the durable handoff after process interruption. Original/candidate
+// bytes, maintenance proof and immutable evidence must still match; a marker
+// alone never authorizes an SQL change. Accept only known registration states.
+export function readWindowsCloudRecoveryEvidence(state,recoveryId){
+ windowsCloudCandidateNames(recoveryId);
+ if(!isAbsolute(state||'')||resolve(state)!==state)throw Error('Managed cloud recovery state required.');
+ const control=join(state,'desktop-control'),folder=join(state,'cloud-recovery-rollback',recoveryId);
+ const holdPath=join(control,'cloud-recovery-pending.json'),handoffPath=join(folder,'cloud-candidate-handoff.json');
+ const holdRaw=readBoundFile(holdPath,65536),handoffRaw=readBoundFile(handoffPath,65536);
+ const parse=b=>JSON.parse(b.toString('utf8').replace(/^\uFEFF/,''));
+ const hold=parse(holdRaw),handoff=parse(handoffRaw);
+ validatePreparedCloudHandoff(handoff,recoveryId);
+ const expected={schema:1,kind:'windows-cloud-recovery-pending',phase:'prepared',recoveryId,handoffDigest:hash(handoffRaw),maintenanceDigest:handoff.maintenanceDigest,configDigest:handoff.configDigest,originalDatabaseOid:handoff.originalDatabaseOid,candidateDatabaseOid:handoff.candidateDatabaseOid,systemIdentifier:handoff.systemIdentifier,operationalRecoveryAuthorized:false,startupAllowed:false};
+ if(!isDeepStrictEqual(hold,expected))throw Error('Durable cloud recovery hold differs from prepared handoff.');
+ const retained=Object.fromEntries(members.map(n=>[n,readBoundFile(join(folder,n),65536)]));
+ for(const n of members)if(hash(retained[n])!==handoff.evidenceDigests[n])throw Error('Retained cloud recovery evidence changed.');
+ const installationRaw=readBoundFile(join(state,'installation-identity.json'),65536);
+ const pair=prepareWindowsCloudRegistrationPair({bindingRaw:retained['cloud-original-database-binding.json'],registrationRaw:retained['cloud-original-runtime-registration.json'],installationRaw,previousOid:handoff.originalDatabaseOid,candidateOid:handoff.candidateDatabaseOid});
+ if(pair.installationDigest!==handoff.installationDigest||!pair.candidate.binding.equals(retained['cloud-candidate-database-binding.json'])||!pair.candidate.registration.equals(retained['cloud-candidate-runtime-registration.json']))throw Error('Retained replacement registration differs.');
+ const registrationSelection=classifyWindowsCloudRegistration({bindingRaw:readBoundFile(join(control,'database-binding.json'),65536),registrationRaw:readBoundFile(join(state,'runtime-registration.json'),65536),installationRaw,pair});
+ const maintenance=readBoundFile(join(control,'maintenance.json'),8192),proof=readBoundFile(join(control,'maintenance-shutdown.json'),8192);
+ verifyFinalBackupBinding(parse(installationRaw).installation,parse(maintenance),parse(proof));
+ const configRaw=readBoundFile(join(state,'runtime','.env.local'),65536);
+ if(hash(maintenance).toUpperCase()+':'+hash(proof).toUpperCase()!==hold.maintenanceDigest||hash(configRaw).toUpperCase()!==hold.configDigest)throw Error('Recovery maintenance or configuration changed.');
+ const rollback=parse(retained['cloud-recovery-maintenance-binding.json']),candidate=parse(retained['cloud-candidate-verified.json']),admission=parse(retained['cloud-recovery-cutover-admission.json']);
+ if(rollback.kind!=='cloud-recovery-protected-rollback-observation'||admission.kind!=='windows-cloud-cutover-admission'||candidate.kind!=='cloud-restored-candidate-observation'||[rollback,candidate,admission].some(x=>x.copyId!==handoff.copyId||x.drillId!==handoff.drillId||x.operationalRecoveryAuthorized!==false)||rollback.stem!==handoff.stem||admission.stem!==handoff.stem||candidate.recoveryId!==recoveryId||!isDeepStrictEqual(candidate.names,handoff.names)||candidate.connectionsDisabled!==true||candidate.startupAllowed!==false||candidate.originalDatabaseOid!==handoff.originalDatabaseOid||candidate.database?.database!==handoff.names.candidate||candidate.database.databaseOid!==handoff.candidateDatabaseOid||candidate.database.systemIdentifier!==handoff.systemIdentifier||admission.database?.database!==handoff.names.active||admission.database.databaseOid!==handoff.originalDatabaseOid||admission.database.systemIdentifier!==handoff.systemIdentifier||!isDeepStrictEqual(admission.sourceEvidence,candidate.sourceEvidence))throw Error('Retained database observations disagree.');
+ if(!readBoundFile(holdPath,65536).equals(holdRaw)||!readBoundFile(handoffPath,65536).equals(handoffRaw))throw Error('Recovery hold changed during observation.');
+ return {hold,handoff,holdDigest:hash(holdRaw),folder,pair,registrationSelection,rollback,candidate,admission};
+}
+export async function captureWindowsCloudRecoveryProtection({state,recoveryId,signal,assertNativeStopped}={}){
+ if(process.platform!=='win32'||!process.env.LOCALAPPDATA||typeof state!=='string'||state.toLowerCase()!==join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor').toLowerCase()||!signal||typeof assertNativeStopped!=='function')throw Error('Native Windows recovery protection required.');
+ const inspect=async()=>{
+  signal.throwIfAborted();
+  if(await assertNativeStopped()!==true)throw Error('Native recovery mutex or shutdown proof lost.');
+  const evidence=readWindowsCloudRecoveryEvidence(state,recoveryId);
+  if(await assertNativeStopped()!==true)throw Error('Native recovery mutex or shutdown proof lost.');
+  signal.throwIfAborted();return evidence;
+ };
+ const initial=await inspect();
+ const assertActive=async()=>{
+  const current=await inspect();
+  if(current.holdDigest!==initial.holdDigest||!isDeepStrictEqual(current.handoff,initial.handoff)||!isDeepStrictEqual(current.pair,initial.pair))throw Error('Recovery protection binding changed.');
+  return true;
+ };
+ // The registration state may change only through the dedicated switch.
+ // No operational startup or mutation authority is returned here.
+ return Object.freeze({signal,holdDigest:initial.holdDigest,assertActive,observe:inspect,operationalRecoveryAuthorized:false,startupAllowed:false});
 }
