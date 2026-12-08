@@ -1,4 +1,5 @@
 name: Windows recovery focused acceptance
+# Exercise real compiled Windows pre-outage baseline and loss of both protection sessions.
 # Verify the corrected session rejection and TCP health-probe isolation.
 # Validate integrated replacement writer, catalog evidence and durable full outage preparation.
 # Verify fresh writer handover, rejection cases and automatic recovery presentation.
