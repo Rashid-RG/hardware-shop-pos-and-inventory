@@ -87,7 +87,7 @@ export async function createInstalledDatabaseHost({loc,native,Client,parseEnv}={
    // Preserve ordinary platform paths, but never inherit Node injection or
    // stale database, recovery or private IPC environment values.
    const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(PATH|SYSTEMROOT|WINDIR|TEMP|TMP|TMPDIR|HOME|USER|LOGNAME|USERPROFILE|LOCALAPPDATA|APPDATA|PROGRAMFILES|PROGRAMFILES\(X86\)|COMSPEC|PATHEXT|LANG|LC_[A-Z_]+)$/i.test(k)));
-   for(const [k,v] of Object.entries(config))if(!/^(NODE_|ARS_INSTALLED_|ARS_CI_|ARS_INCIDENT_|ARS_REPAIR_|ARS_RUNTIME_ROOT$|ARS_DESKTOP_SHUTDOWN_|PORT$|ARS_LISTEN_HOST$|NODE_ENV$|PATH$|DOCKER_)/i.test(k)&&typeof v==='string')env[k]=v;
+   for(const [k,v] of Object.entries(config))if(!/^(NODE_|ARS_INSTALLED_|ARS_CI_|ARS_INCIDENT_|ARS_REPAIR_|ARS_CLOUD_PROTECTED_STARTUP$|ARS_CLOUD_RECOVERY_ID$|ARS_CLOUD_STARTUP_REVISION$|ARS_RUNTIME_ROOT$|ARS_DESKTOP_SHUTDOWN_|PORT$|ARS_LISTEN_HOST$|NODE_ENV$|PATH$|DOCKER_)/i.test(k)&&typeof v==='string')env[k]=v;
    return {...env,DATABASE_URL:config.DATABASE_URL,NODE_ENV:'production',PORT:'3000',ARS_LISTEN_HOST:'127.0.0.1',ARS_RUNTIME_ROOT:loc.runtime};
   }
  });
