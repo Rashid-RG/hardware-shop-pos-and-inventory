@@ -56,24 +56,38 @@ export async function handleRequest(req,env,{fetchToken=fetch,fetchKeys=googlePu
    // replay cannot reuse the same request to create another device grant.
    const r=await one(env,"UPDATE device_signin_requests SET phase='exchanging' WHERE state_hash=? AND browser_hash=? AND phase='browser' AND expires_at>? RETURNING request_id,nonce,pkce_verifier,enrollment_hash",await sha256(state),await sha256(browser),now());
    if(!r)return plain('Sign-in was not completed. Start a new request.',400);
-   let pending=false;
+   let pending=false,diagnostic='TOKEN-EXCHANGE';
    try{
     const response=await fetchToken('https://oauth2.googleapis.com/token',{method:'POST',redirect:'error',headers:{'Content-Type':'application/x-www-form-urlencoded',Accept:'application/json'},body:new URLSearchParams({code,client_id:c.clientId,client_secret:c.secret,redirect_uri:c.redirect,grant_type:'authorization_code',code_verifier:r.pkce_verifier}),signal:AbortSignal.timeout(10000)});
-    if(!response.ok)throw Error('Token exchange failed.');
+    if(!response.ok){
+     // Only fixed provider error categories; never expose provider error descriptions or credentials.
+     const failure=await response.json().catch(()=>null);
+     if(['invalid_client','invalid_grant','unauthorized_client','redirect_uri_mismatch'].includes(failure?.error))diagnostic='TOKEN-'+failure.error.toUpperCase().replace(/_/g,'-');
+     throw Error('Token exchange failed.');
+    }
+    diagnostic='TOKEN-RESPONSE';
     const raw=await response.text();if(raw.length>65536)throw Error('Token response too large.');
-    const identity=await verifyGoogleIdentity(JSON.parse(raw).id_token,{clientId:c.clientId,nonce:r.nonce,fetchKeys});
+    const token=JSON.parse(raw).id_token;
+    diagnostic='IDENTITY-VERIFICATION';
+    const identity=await verifyGoogleIdentity(token,{clientId:c.clientId,nonce:r.nonce,fetchKeys});
     // An invitation is issued out of band by a trusted enrollment authority.
     // The database trigger creates the owner and consumes it atomically.
     if(r.enrollment_hash!==null&&r.enrollment_hash!==undefined){
+     diagnostic='ENROLLMENT-CHECK';
+     const invitation=await one(env,'SELECT email, expires_at, consumed_at FROM owner_enrollment_invites WHERE invite_hash=?',r.enrollment_hash);
+     if(!invitation||invitation.consumed_at!==null||invitation.expires_at<=now()) {diagnostic='ENROLLMENT-UNAVAILABLE';throw Error('Enrollment unavailable.');}
+     if(invitation.email!==identity.email){diagnostic='ENROLLMENT-EMAIL-MISMATCH';throw Error('Enrollment unavailable.');}
+     diagnostic='ENROLLMENT-WRITE';
      const claimed=await one(env,"INSERT INTO owner_enrollment_claims(invite_hash,request_id,google_subject,email,claimed_at) SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM owner_enrollment_invites WHERE invite_hash=? AND consumed_at IS NULL AND expires_at>? AND email=?) RETURNING request_id",r.enrollment_hash,r.request_id,identity.subject,identity.email,now(),r.enrollment_hash,now(),identity.email);
      if(claimed?.request_id!==r.request_id)throw Error('Enrollment unavailable.');
     }
     // A matching email alone cannot enroll or replace the registered owner.
+    diagnostic='OWNER-BINDING';
     const approved=await one(env,"UPDATE device_signin_requests SET phase='pending-approval',owner_id=(SELECT owner_id FROM business_owners WHERE google_subject=? AND email=? AND enabled=1),owner_revision=(SELECT revision FROM business_owners WHERE google_subject=? AND email=? AND enabled=1),nonce='',pkce_verifier='',browser_hash=NULL WHERE request_id=? AND phase='exchanging' AND expires_at>? AND EXISTS(SELECT 1 FROM business_owners WHERE google_subject=? AND email=? AND enabled=1) RETURNING request_id",identity.subject,identity.email,identity.subject,identity.email,r.request_id,now(),identity.subject,identity.email);
     pending=approved?.request_id===r.request_id;
    }catch{/* Never log tokens, OAuth codes, or identity data. */}
    if(!pending)await query(env,"UPDATE device_signin_requests SET phase='denied',nonce='',pkce_verifier='',browser_hash=NULL WHERE request_id=? AND phase='exchanging'",r.request_id).run();
-   return plain(pending?'Google identity verified. Return to ARS Distributors. Device approval is still required.':'Sign-in unavailable. Contact the registered business owner.',pending?200:403);
+   return plain(pending?'Google identity verified. Return to ARS Distributors. Device approval is still required.':'Sign-in unavailable. Contact the registered business owner. Reference: ARS-'+diagnostic+'.',pending?200:403);
   }
   // An existing, non-revoked device can issue an approval code only for
   // a pending Google-verified request belonging to the same owner revision.
