@@ -162,3 +162,15 @@ test('recovery center defaults to guided presentation and exposes only existing 
  assert.match(s,/External evidence and operator approval remain required/);
  assert.match(s,/\$status.SelectionStart=0;\$status.ScrollToCaret\(\)/);
 });
+
+test('guided recovery advances only after existing backup and review receipts validate',()=>{
+ const s=read('scripts/show-windows-recovery-center.ps1');
+ const backup=s.slice(s.indexOf('$freshBackup.Add_Click({'),s.indexOf('$continuationImport=New-Object'));
+ const review=s.slice(s.indexOf('$review.Add_Click({'),s.indexOf('$verifyReview=New-Object'));
+ assert.ok(backup.indexOf("$result.state -cne 'fresh-incident-backup-verified'")<backup.indexOf("Set-ArsRecoveryRecommendation 'review'"));
+ assert.ok(review.indexOf('$result.reviewRecorded -ne $true')<review.indexOf("Set-ArsRecoveryRecommendation 'verifyReview'"));
+ assert.match(review,/Read-ArsIncidentReviewNotes/);
+ assert.match(review,/Retain these actual review findings/);
+ assert.doesNotMatch(backup,/PerformClick/);
+ assert.doesNotMatch(review,/PerformClick/);
+});

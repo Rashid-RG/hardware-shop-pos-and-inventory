@@ -219,7 +219,8 @@ $review.Add_Click({
   if ($LASTEXITCODE -ne 0) {throw 'Review preparation failed.'}
   $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
   if ($result.reviewRecorded -ne $true -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Unexpected review result.'}
-  $status.Text='Incident review evidence retained. Independent review and formal isolated restore receipt remain required. Normal startup is not authorized.'
+  $status.Text='Next: Verify review and backup.'+[Environment]::NewLine+'Incident review evidence retained. Independent review and formal isolated restore receipt remain required. Normal startup is not authorized.'
+  Set-ArsRecoveryRecommendation 'verifyReview'
  } catch {$status.Text='Review preparation blocked or failed. Existing evidence is retained. Contact RS Nextward support.'}
  finally {$review.Enabled=$true;$backupTest.Enabled=$true;$refresh.Enabled=$true;$activation.Enabled=$true}
 })
@@ -242,7 +243,8 @@ $verifyReview.Add_Click({
   $lines=@('Isolated restore receipt verified.','Recovery review request retained.','Reconciliation snapshot retained.','')
   foreach ($key in @('business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory')) {$lines+=($key+': '+$result.sections.$key)}
   $lines+='';$lines+='Independent authorization and safe restart remain required.'
-  $status.Text=$lines -join [Environment]::NewLine
+  $status.Text=(@('Next: Run diagnostics to check whether independent approval is available.','')+@($lines)) -join [Environment]::NewLine
+  Set-ArsRecoveryRecommendation
  } catch {$status.Text='Review verification blocked or failed. Existing evidence is retained. Contact RS Nextward support.'}
  finally {$verifyReview.Enabled=$true;$review.Enabled=$true;$backupTest.Enabled=$true;$refresh.Enabled=$true;$activation.Enabled=$true}
 })
@@ -397,6 +399,7 @@ $drain.Add_Click({
    if ($result.state -cne 'incident-session-drained' -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Session drain unavailable.'}
   }
   Invoke-ArsIdleRecoveryPreparation
+  Set-ArsRecoveryRecommendation
  } catch {$status.Text='Protected recovery preparation could not be verified. Existing evidence retained. Do not force-stop PostgreSQL or restart billing. Run diagnostics or contact support.'}
  finally {$form.Enabled=$true}
 })
@@ -415,7 +418,8 @@ $freshBackup.Add_Click({
   if ($LASTEXITCODE -ne 0) {throw 'Backup preparation failed.'}
   $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
   if ($result.state -cne 'fresh-incident-backup-verified' -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Unexpected backup verification result.'}
-  $status.Text="Fresh backup verified: $($result.archive)"+[Environment]::NewLine+"Public tables matched: $($result.tableCount)"+[Environment]::NewLine+'Choose this backup when preparing the incident review. Normal startup remains blocked.'
+  $status.Text='Next: Prepare incident review.'+[Environment]::NewLine+"Fresh backup verified: $($result.archive)"+[Environment]::NewLine+"Public tables matched: $($result.tableCount)"+[Environment]::NewLine+'Choose this backup when preparing the incident review. Normal startup remains blocked.'
+  Set-ArsRecoveryRecommendation 'review'
  } catch {$status.Text='Fresh backup verification unavailable or failed. Existing backups and incident evidence retained. Contact RS Nextward support.'}
  finally {$form.Enabled=$true}
 })
@@ -497,6 +501,11 @@ function Set-ArsRecoveryRecommendation([string]$Action='') {
  Update-ArsRecoveryPresentation
 }
 $advancedRecovery.Add_CheckedChanged({Update-ArsRecoveryPresentation})
+# Never keep recommending a completed or cancelled action. Each success
+# handler may publish its next verified presentation; diagnostics can be rerun.
+foreach ($button in $recoveryActions.Values) {
+ $button.Add_Click({param($sender,$eventArgs) $status.SelectionStart=0;$status.ScrollToCaret()})
+}
 Set-ArsRecoveryRecommendation
 $refresh.Add_Click({
  Set-ArsRecoveryRecommendation
