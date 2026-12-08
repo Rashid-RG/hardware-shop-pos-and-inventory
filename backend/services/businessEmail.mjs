@@ -46,3 +46,12 @@ export function businessEventEmail(event,shopName='ARS Distributors'){
  }
  return compose({brand:shopName,title:'Invoice cancelled / refunded',subject:'ARS Distributors | Invoice cancellation '+event.reference,intro:'The full invoice cancellation has been recorded. The original invoice value below is not necessarily the amount of cash returned.',rows:[...common,['Original invoice value',amount],['Status','Refunded']],message:'Review the payment and accounting history for actual fund movements.'});
 }
+
+export function dailyBusinessDigestEmail(digest,shopName='ARS Distributors'){
+ const day=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v);
+ if(!digest||!day(digest.salesDay)||!day(digest.observedDay)||!Number.isSafeInteger(digest.invoices)||digest.invoices<0||!Number.isSafeInteger(digest.cancelled)||digest.cancelled<0||digest.cancelled>digest.invoices||!Number.isFinite(digest.grossInvoiceValue)||digest.grossInvoiceValue<0||!Array.isArray(digest.lowStock)||!Array.isArray(digest.cheques))throw Error('Invalid business digest.');
+ const money=n=>'LKR '+Number(n).toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2});
+ const rows=[['Sales date',digest.salesDay],['Invoices issued',digest.invoices],['Gross issued invoice value',money(digest.grossInvoiceValue)],['Of these, currently cancelled',digest.cancelled],['Low-stock products',digest.lowStockCount],['Customer cheques due / overdue',digest.cheques.filter(x=>x.direction==='Incoming').reduce((n,x)=>n+x.count,0)],['Supplier cheques due / overdue',digest.cheques.filter(x=>x.direction==='Outgoing').reduce((n,x)=>n+x.count,0)],['Cloud backup',digest.backupHealth],['Last verified cloud upload',digest.lastVerifiedAt||'Not recorded']];
+ const details=[...digest.lowStock.map(x=>String(x.name)+' ('+String(x.sku)+'): stock '+x.quantity+', reorder at '+x.reorderLevel),...digest.cheques.map(x=>x.direction+' '+x.timing+': '+x.count+' cheque(s), '+money(x.amount))];
+ return compose({brand:shopName,title:'Daily business summary',subject:'ARS Distributors | Daily summary '+digest.salesDay+' | '+shopName,intro:'Your previous-day invoice summary and current business alerts, observed on '+digest.observedDay+'. Gross invoice value is not net revenue, profit or cash received.',rows,message:details.length?details.join('\n'):'No low-stock items or due cheques in this snapshot.',footer:'Stock and cheque information is a point-in-time observation. Check ARS before acting. Cloud backup status is not proof of a completed disaster recovery test.'});
+}

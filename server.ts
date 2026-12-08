@@ -2,6 +2,8 @@ import {initWhatsAppReminders,listReminderQueue,saveReminderConsent,runWhatsAppR
 import {invoiceEmail,passwordRecoveryEmail,validNotificationEmail,ownerVerificationEmail,registrationEmail} from './backend/services/businessEmail.mjs';
 import {initBusinessEmailOutbox,enqueueInvoiceOwnerEmail,enqueueBusinessOwnerEvent} from './backend/services/businessEmailOutbox.mjs';
 import {runInvoiceEmailWorker} from './backend/services/businessEmailWorker.mjs';
+import {queueDailyBusinessDigests} from './backend/services/businessEmailDigest.mjs';
+import {inspectDriveBackupHealth} from './scripts/drive-backup-health.mjs';
 import {initOutstandingReports,outstandingSchedule,setOutstandingSchedule,readOutstandingSnapshot,runOutstandingSchedules} from './backend/outstandingReports';
 import {initCollectionAssignments} from './backend/collectionAssignments';
 import {initFifoCollections} from './backend/fifoCollections';
@@ -9533,6 +9535,14 @@ async function startServer() {
         return buildInvoicePdfBuffer(invoice,shopName,{copyType:'Duplicate Copy',printSequence:1,watermarkText:'DUPLICATE COPY'},shop.logoUrl||db.settings.logoUrl||'',shop.invoiceCompanyMeta,shop);
       }});
   };
+  let lastDigestAttempt=0;
+  const queueOwnerDigest=async()=>{
+    if(!IS_PRODUCTION||listenHost!=='127.0.0.1'||!backgroundAllowed()||recoveryColdStart||Date.now()-lastDigestAttempt<15*60*1000)return;
+    lastDigestAttempt=Date.now();
+    const health=await inspectDriveBackupHealth(backupRoot);
+    if(!backgroundAllowed())return;
+    await queueDailyBusinessDigests(pool,db.settings.shopProfiles||[],health,backgroundAllowed);
+  };
   let reportWork:Promise<void>|null=null;
   const reportTick=()=>{
     if(nativeCoordinator||!recoveryBusinessAllowed()||!backgroundAllowed()||reportWork)return;
@@ -9541,7 +9551,7 @@ async function startServer() {
     try{finish=beginDesktopActivity();}catch{return;}
     let settled=true;
     writerActivityEpoch++;backgroundMutationActive=true;
-    reportWork=runOperationalStages(backgroundAllowed,[()=>runOutstandingSchedules(pool),()=>dailyInstalledLocalBackup(),()=>dailyInstalledCloudBackup(),()=>runWhatsAppReminders(pool,backgroundAllowed),deliverInvoiceEmail]).then(()=>undefined).catch(e=>{settled=false;console.error('Outstanding schedule failed',e);}).finally(()=>{reportWork=null;backgroundMutationActive=false;finish?.(settled);});
+    reportWork=runOperationalStages(backgroundAllowed,[()=>runOutstandingSchedules(pool),()=>dailyInstalledLocalBackup(),()=>dailyInstalledCloudBackup(),()=>runWhatsAppReminders(pool,backgroundAllowed),queueOwnerDigest,deliverInvoiceEmail]).then(()=>undefined).catch(e=>{settled=false;console.error('Outstanding schedule failed',e);}).finally(()=>{reportWork=null;backgroundMutationActive=false;finish?.(settled);});
   };
   const outstandingReportTimer=setInterval(reportTick,60000);
   outstandingReportTimer.unref();

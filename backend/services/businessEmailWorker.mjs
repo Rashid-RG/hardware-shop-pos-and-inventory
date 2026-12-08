@@ -1,7 +1,7 @@
 // One job per tick; no network call in the checkout transaction.
 // Provider acceptance is not proof of inbox delivery.
-import {claimInvoiceEmail,beginInvoiceEmailSend,settleInvoiceEmail,recoverInterruptedEmailJobs} from './businessEmailOutbox.mjs';
-import {validNotificationEmail,invoiceEmail,businessEventEmail} from './businessEmail.mjs';
+import {claimInvoiceEmail,beginInvoiceEmailSend,settleInvoiceEmail,recoverInterruptedEmailJobs,dailyDigestSource} from './businessEmailOutbox.mjs';
+import {validNotificationEmail,invoiceEmail,businessEventEmail,dailyBusinessDigestEmail} from './businessEmail.mjs';
 export async function runInvoiceEmailWorker({db,allowed,transport,from,render}){
  if(!allowed()||!transport)return 'paused';
  try{
@@ -12,15 +12,16 @@ export async function runInvoiceEmailWorker({db,allowed,transport,from,render}){
   const job=await claimInvoiceEmail(db);
   if(!job)return 'idle';
   if(!allowed())return 'paused';
-  const {invoice,shopName,schema,event}=job.snapshot||{};
+  const {invoice,shopName,schema,event,digest}=job.snapshot||{};
   const validInvoice=schema===1&&invoice&&invoice.id===job.invoice_id&&invoice.shopId===job.shop_id;
   const validEvent=schema===2&&event&&['customer-payment','invoice-refund','partial-sales-return'].includes(event.kind)&&event.kind+':'+event.id===job.invoice_id&&event.shopId===job.shop_id;
-  if((!validInvoice&&!validEvent)||!validNotificationEmail(job.recipient)){
+  const validDigest=schema===3&&digest&&typeof digest.salesDay==='string'&&dailyDigestSource(job.shop_id,digest.salesDay)===job.invoice_id;
+  if((!validInvoice&&!validEvent&&!validDigest)||!validNotificationEmail(job.recipient)){
    await settleInvoiceEmail(db,job,'blocked');return 'blocked';
   }
   let message;
   try{
-   if(validEvent){message={from,to:job.recipient,...businessEventEmail(event,shopName)};}else{
+   if(validDigest){message={from,to:job.recipient,...dailyBusinessDigestEmail(digest,shopName)};}else if(validEvent){message={from,to:job.recipient,...businessEventEmail(event,shopName)};}else{
    const pdf=await render(invoice,shopName);
    if(!Buffer.isBuffer(pdf)||!pdf.length||pdf.length>15*1024*1024)throw Error('Invalid PDF attachment.');
    const filename=String(invoice.invoiceNumber).replace(/[^a-zA-Z0-9_-]/g,'_').slice(0,100)+'.pdf';

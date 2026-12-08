@@ -1,7 +1,7 @@
 // Durable owner notifications. No external network operation belongs in checkout.
 // Only an explicitly verified, enabled owner binding can produce a recipient.
 // A restored backup may contain old sending records: never blindly retry them.
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 import {validNotificationEmail} from './businessEmail.mjs';
 
 export async function initBusinessEmailOutbox(db){
@@ -39,6 +39,17 @@ export async function enqueueBusinessOwnerEvent(client,event,shopName){
  await client.query("INSERT INTO ars_business_email_outbox(id,invoice_id,shop_id,owner_revision,recipient,snapshot) VALUES($1,$2,$3,$4,$5,$6::jsonb) ON CONFLICT(invoice_id,owner_revision) DO NOTHING",
  ['event-owner:'+source,source,event.shopId,record.revision,record.email,snapshot]);
  return true;
+}
+export function dailyDigestSource(shopId,day){
+ return 'daily-summary:'+createHash('sha256').update(JSON.stringify([shopId,day])).digest('hex');
+}
+export async function enqueueDailyBusinessDigest(client,shopId,shopName,digest){
+ const source=dailyDigestSource(shopId,digest.salesDay);
+ const owner=await client.query("SELECT o.email,o.revision FROM ars_business_email_owner o JOIN users u ON "+ownerJoin+" FOR SHARE OF o,u");
+ if(!owner.rows.length||!validNotificationEmail(owner.rows[0].email))return false;
+ const record=owner.rows[0];
+ const result=await client.query("INSERT INTO ars_business_email_outbox(id,invoice_id,shop_id,owner_revision,recipient,snapshot) VALUES($1,$2,$3,$4,$5,$6::jsonb) ON CONFLICT(invoice_id,owner_revision) DO NOTHING RETURNING id",['digest-owner:'+source,source,shopId,record.revision,record.email,JSON.stringify({schema:3,shopName,digest})]);
+ return result.rowCount===1;
 }
 // Claim only work whose owner binding remains active. No resend of uncertain
 // provider submissions, including jobs stranded by a crash or backup restore.
