@@ -200,3 +200,25 @@ test('recovery method uses a single named choice while protected authorization r
  assert.equal((approval.match(/Final recovery confirmation/g)||[]).length,2);
  assert.doesNotMatch(approval,/YesNoCancel/);
 });
+
+test('cloud staging follows explicit consent, graceful shutdown and exact request revalidation',()=>{
+ const source=read('scripts/windows-maintenance-center.ps1');
+ const start=source.indexOf("if ($action -ceq 'cloud-request-review')");
+ const end=source.indexOf("if ($action -ceq 'database-recovery')",start);
+ assert.ok(start>=0&&end>start);
+ const branch=source.slice(start,end);
+ const approval=branch.indexOf("Show($question,$title,'YesNo','Question','Button2')");
+ const shutdown=branch.indexOf('Stop-ArsInstalledLifecycle $binding');
+ const proof=branch.indexOf('Assert-ArsPreActivationCancellation $binding',shutdown);
+ const review=branch.indexOf('$again=@(& $node $entry $request.requestId)',proof);
+ const digest=branch.indexOf('$current.requestDigest -cne $request.requestDigest',review);
+ const stage=branch.indexOf("'STAGE VERIFIED CLOUD CANDIDATE'",digest);
+ assert.ok(approval>=0&&shutdown>approval&&proof>shutdown&&review>proof&&digest>review&&stage>digest);
+ assert.match(branch,/-RequestId \$request\.requestId -RequestDigest \$request\.requestDigest/);
+ assert.match(branch,/Unrelated maintenance evidence blocks cloud shutdown/);
+ assert.doesNotMatch(branch,/Stop-Process|Remove-Item|Start-ArsInstalledLifecycle/);
+ const lifecycle=source.slice(source.indexOf('function Get-ArsCloudShutdownBinding'),source.indexOf('# Present managed folders only.'));
+ assert.match(lifecycle,/installed-selected-release\.json/);
+ assert.match(lifecycle,/installed-operational-release\.json/);
+ assert.match(lifecycle,/Get-FileHash -LiteralPath \$server -Algorithm SHA256/);
+});
