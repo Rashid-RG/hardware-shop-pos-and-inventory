@@ -29,14 +29,15 @@ function optionalTexts(v,names,max=200){
 }
 const methods=['Cash','Credit Card','Debit Card','QR Code','Bank Transfer','Mobile Wallet','Credit Account'];
 const shipping=['transportCharges','deliveryCharges','warrantyInformation','dispatchMethod','vehicleNumber','deliveryNoteNumber','batchNumber','supplierReference','deliveryStatus'];
-const lineFields=['productId','sellingUnitId','variantId','quantity','discount','discountAmount','customUnitPrice','priceTier','priceOverrideReason','invoiceDescription'];
+const lineFields=['productId','sellingUnitId','variantId','quantity','discount','discountAmount','customUnitPrice','priceTier','priceOverrideReason','invoiceDescription','catalogUnitPrice','baseUnitsPerSaleUnit'];
 export function parseEditableInvoiceDraft(raw){
  keys(raw,['schema','lines','customerId','salesRepId','customerName','customerPhone','customerAddress','discountMode','discountInput','paymentMethod','invoiceAccountId','creditDueDate','creditEvidence','wholesaleMeta','chequeSelected','chequeRows','multipleChequeAmounts','mixedSelected','mixedCash','mixedBank','mixedCashAccount','mixedBankAccount']);
  if(raw.schema!==1||!Array.isArray(raw.lines)||raw.lines.length>500)throw Error('Unsupported invoice draft schema or line count.');
  const lines=raw.lines.map(line=>{
   keys(line,lineFields);
   const result={productId:text(line.productId,200,true),quantity:number(line.quantity,1,2147483647,true),discount:number(line.discount,0,100),...optionalTexts(line,['sellingUnitId','variantId','priceOverrideReason'],500),...optionalTexts(line,['invoiceDescription'],2000)};
-  for(const k of ['discountAmount','customUnitPrice'])if(line[k]!==undefined)result[k]=number(line[k],0,1e12);
+  for(const k of ['discountAmount','customUnitPrice','catalogUnitPrice'])if(line[k]!==undefined)result[k]=number(line[k],0,1e12);
+  if(line.baseUnitsPerSaleUnit!==undefined)result.baseUnitsPerSaleUnit=number(line.baseUnitsPerSaleUnit,1,2147483647,true);
   if(line.priceTier!==undefined){
    if(!['wholesale','dealer'].includes(line.priceTier))throw Error('Invalid draft price tier.');
    result.priceTier=line.priceTier;

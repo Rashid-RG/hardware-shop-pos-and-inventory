@@ -5436,7 +5436,7 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
   const requestId=req.body.requestId;
   if(requestId!==undefined&&!validChequeRequestId(requestId))return res.status(400).json({error:'Invalid invoice request identifier.'});
   const draftRevision=req.body.draftRevision;
-  if(draftRevision!==undefined&&(!requestId||!validInvoiceDraftRevision(draftRevision)))return res.status(400).json({error:'Saved draft checkout requires its exact revision and invoice request identifier.'});
+  if(draftRevision!==undefined&&(!requestId||(draftRevision!==null&&!validInvoiceDraftRevision(draftRevision))))return res.status(400).json({error:'Saved draft checkout requires its exact revision and invoice request identifier.'});
   const txId = requestId ? `tx-${requestId}` : `tx-${randomUUID()}`;
   let financialPayment:{destinationAccountId:string;recordedBy:string;effectiveDate:string}|undefined;
   if(destinationAccountId!==undefined){
@@ -5754,6 +5754,13 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
     const retireDraft=draftRevision===undefined?undefined:async(client:PoolClient)=>{
       const scope=await invoiceDraftScope(client,req);
       if(!scope||scope.shopId!==activeShopId)throw Error('Saved invoice draft changed or access denied.');
+      // New billing clients explicitly assert either an exact saved revision
+      // or no saved draft. A draft created in another window must not be left
+      // behind as a misleading unpaid copy after an unrelated sale.
+      if(draftRevision===null){
+        if(await readInvoiceDraft(client,scope))throw Error('Saved invoice draft changed or access denied.');
+        return;
+      }
       const retired=await discardInvoiceDraft(client,scope,draftRevision);
       if(retired.state!=='discarded')throw Error('Saved invoice draft changed or access denied.');
     };

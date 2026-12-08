@@ -1,0 +1,60 @@
+import type {CartItem,Product} from '../types';
+import {sellingTierRate} from './unitConversion';
+export type DraftPaymentMethod='Cash'|'Credit Card'|'Debit Card'|'QR Code'|'Bank Transfer'|'Mobile Wallet'|'Credit Account';
+export type EditableDraftLine={productId:string;sellingUnitId?:string;variantId?:string;quantity:number;discount:number;discountAmount?:number;customUnitPrice?:number;priceTier?:'wholesale'|'dealer';priceOverrideReason?:string;invoiceDescription?:string;catalogUnitPrice?:number;baseUnitsPerSaleUnit?:number};
+export type EditableInvoiceDraft={
+ schema:1;lines:EditableDraftLine[];discountMode:'amount'|'percent';discountInput:string;paymentMethod:DraftPaymentMethod;
+ customerId?:string;salesRepId?:string;customerName?:string;customerPhone?:string;customerAddress?:string;invoiceAccountId?:string;creditDueDate?:string;creditEvidence?:string;
+ wholesaleMeta?:Record<string,string>;chequeSelected?:boolean;chequeRows?:Partial<{chequeNumber:string;issuingBank:string;drawerName:string;dueDate:string;note:string;amount:string}>[];
+ multipleChequeAmounts?:boolean;mixedSelected?:boolean;mixedCash?:string;mixedBank?:string;mixedCashAccount?:string;mixedBankAccount?:string;
+};
+export type SavedInvoiceDraft={revision:string;draft:EditableInvoiceDraft;updatedAt:string};
+export function snapshotInvoiceLines(cart:CartItem[]):EditableDraftLine[]{
+ return cart.map(line=>({
+  productId:line.product.id,sellingUnitId:line.sellingUnitId,variantId:line.variantId,
+  quantity:line.quantity,discount:line.discount,discountAmount:line.discountAmount,customUnitPrice:line.customUnitPrice,
+  priceTier:line.priceTier,priceOverrideReason:line.priceOverrideReason,invoiceDescription:line.invoiceDescription,
+  catalogUnitPrice:line.unitPrice??line.product.variants?.find(v=>v.id===line.variantId)?.sellingPrice??line.product.sellingPrice,
+  baseUnitsPerSaleUnit:line.product.sharedStockUnits?.units.find(u=>u.id===line.sellingUnitId)?.baseUnits
+ }));
+}
+// Restore against current scoped catalog only. No stale product/stock snapshots,
+// no automatic selection of another unit, no transaction submission.
+export function restoreInvoiceLines(draft:EditableInvoiceDraft,products:Product[],shopId:string,manager:boolean){
+ const warnings:string[]=[],cart:CartItem[]=[];
+ const keys=new Set<string>();
+ for(const line of draft.lines){
+  const product=products.find(p=>p.id===line.productId&&p.shopId===shopId);
+  if(!product||product.status==='Inactive')throw Error('A saved product is unavailable in this shop. The saved draft has been retained.');
+  const variant=product.variants?.find(v=>v.id===line.variantId);
+  const unit=product.sharedStockUnits?.units.find(u=>u.id===line.sellingUnitId);
+  if(product.sharedStockUnits?(!unit||!!line.variantId||!!product.variants?.length): (!!line.sellingUnitId|| (!!product.variants?.length||!!line.variantId)&&!variant))throw Error(product.name+': saved selling unit is unavailable. The draft has been retained.');
+  const key=JSON.stringify([product.id,line.sellingUnitId||null,line.variantId||null]);
+  if(keys.has(key)||!Number.isSafeInteger(line.quantity)||line.quantity<1)throw Error('Saved invoice contains invalid or duplicate lines.');
+  keys.add(key);
+  if((line.customUnitPrice!==undefined||line.priceTier!==undefined||line.priceOverrideReason!==undefined)&&!manager)throw Error('This draft contains manager-authorized pricing. Ask an authorized manager to resolve the draft without discarding it.');
+  const rate=unit?.sellingPrice??variant?.sellingPrice??product.sellingPrice;
+  if(!Number.isFinite(rate)||rate<0)throw Error(product.name+': current selling price is invalid.');
+  if(line.catalogUnitPrice===undefined||line.catalogUnitPrice!==rate)warnings.push(product.name+': review current catalog price.');
+  if(unit&&line.baseUnitsPerSaleUnit!==unit.baseUnits)warnings.push(product.name+': review current '+unit.label+' unit size.');
+  if(line.priceTier){
+   if(!unit)throw Error(product.name+': saved configured price tier is no longer available.');
+   try{if(sellingTierRate(unit,line.priceTier)!==line.customUnitPrice)warnings.push(product.name+': configured price tier changed; review the line rate.');}
+   catch{warnings.push(product.name+': configured price tier unavailable; review the line rate.');}
+  }
+  cart.push({product,quantity:line.quantity,discount:line.discount,discountAmount:line.discountAmount,
+   sellingUnitId:unit?.id,variantId:variant?.id,variantName:variant?.name,variantUnit:unit?.label??variant?.unit,
+   variantSku:variant?.sku,variantBarcode:variant?.barcode,unitPrice:rate,
+   unitCostPrice:unit?Math.round(product.costPrice*unit.baseUnits*100)/100:variant?.costPrice,
+   customUnitPrice:line.customUnitPrice,priceTier:line.priceTier,priceOverrideReason:line.priceOverrideReason,invoiceDescription:line.invoiceDescription});
+ }
+ return {cart,warnings:[...new Set(warnings)]};
+}
+export function canCheckoutWithSavedDraft(saved:SavedInvoiceDraft|null|undefined,attached:boolean,busy:boolean,error:string){
+ return saved!==undefined&&!busy&&!error&&(saved===null||attached);
+}
+export function validateSavedInvoiceDraft(value:unknown):SavedInvoiceDraft{
+ const v=value as SavedInvoiceDraft;
+ if(!v||typeof v!=='object'||typeof v.revision!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v.revision)||v.draft?.schema!==1||!Array.isArray(v.draft.lines)||typeof v.updatedAt!=='string')throw Error('Invalid saved invoice draft response.');
+ return {revision:v.revision,draft:v.draft,updatedAt:v.updatedAt};
+}
