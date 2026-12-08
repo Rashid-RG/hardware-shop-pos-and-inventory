@@ -19,7 +19,7 @@ import {stageWindowsCloudCandidate,windowsCloudCandidateNames} from './windows-c
 import {prepareWindowsCloudRegistrationPair} from './windows-cloud-registration-pair.mjs';
 import {validateInstalledDatabaseBinding} from './installed-database-host.mjs';
 import {reviewCurrentWindowsMaintenanceInstallation} from './windows-maintenance-current-identity.mjs';
-import {readCloudMaintenanceRequest} from './cloud-recovery-maintenance-request.mjs';
+import {readCloudMaintenanceRequest,claimCloudMaintenanceRequest} from './cloud-recovery-maintenance-request.mjs';
 const same=(a,b)=>a.toLowerCase()===b.toLowerCase();
 const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
 export function assertCloudRollbackLocation(state,destination){
@@ -71,6 +71,7 @@ export async function runInstalledCloudRollbackPreparation({root,destination,mai
   if(request){
    const current=await readCloudMaintenanceRequest(backupRoot,requestId,requestDatabase);
    if(!isDeepStrictEqual(current,request))throw Error('Recovery request changed before protected preparation.');
+   await claimCloudMaintenanceRequest(backupRoot,request,basename(destination),scope.assertActive);
    const retained=await open(join(destination,'cloud-maintenance-request.json'),'wx',0o600);
    try{await retained.writeFile(JSON.stringify(request)+'\n');await retained.sync();}finally{await retained.close();}
   }
