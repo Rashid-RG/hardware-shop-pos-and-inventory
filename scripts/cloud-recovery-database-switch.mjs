@@ -2,6 +2,7 @@
  // Both databases must be disconnected and disabled BEFORE entering this stage.
  // No DROP, session termination, production registration changes or startup.
 import {windowsCloudCandidateNames} from './windows-cloud-candidate-stage.mjs';
+import {assertInstalledCloudClusterScope} from './cloud-recovery-cluster-fence.mjs';
 const oid=x=>typeof x==='string'&&/^[1-9][0-9]{0,9}$/.test(x)&&BigInt(x)<=4294967295n;
 const system=x=>typeof x==='string'&&/^[1-9][0-9]{0,19}$/.test(x)&&BigInt(x)<=18446744073709551615n;
 const id=x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x);
@@ -38,7 +39,7 @@ export async function switchDisposableCloudDatabase(client,{recoveryId,previousO
 // cluster coordinator, not a user-facing command. No reopening is performed.
 export async function switchInstalledCloudDatabase(client,{scope,direction}={}){
  if(process.platform!=='win32'||client?.connectionParameters?.database!=='postgres'||client.connectionParameters.host!=='127.0.0.1'||String(client.connectionParameters.port)!=='5433'||client.connectionParameters.user!=='ars'||scope?.profile!=='installed-windows'||scope.startupAllowed!==false||scope.operationalRecoveryAuthorized!==false||!scope.signal||typeof scope.assertActive!=='function'||typeof scope.assertRenameBoundary!=='function'||!system(scope.systemIdentifier)||!['candidate','previous'].includes(direction))throw Error('Protected installed Windows cluster scope required.');
- if(await scope.assertActive()!==true)throw Error('Installed recovery protection lost.');
+ await assertInstalledCloudClusterScope(client,scope);
  return switchBoundCloudDatabase(client,{recoveryId:scope.recoveryId,previousOid:scope.previousOid,candidateOid:scope.candidateOid,systemIdentifier:scope.systemIdentifier,direction,assertProtected:scope.assertActive,assertRenameBoundary:scope.assertRenameBoundary,signal:scope.signal,profile:'installed-windows'});
 }
 async function switchBoundCloudDatabase(client,{recoveryId,previousOid,candidateOid,systemIdentifier,direction,assertProtected,assertRenameBoundary,signal,profile}){
