@@ -341,6 +341,31 @@ test('real PostgreSQL cutover retains original records and reverses selection', 
    assert.equal(await allowed(names.active),false);assert.equal(await allowed(names.candidate),false);
    assert.equal(await oid(names.active),previousOid);assert.equal(await oid(names.candidate),candidateOid);
    assert.equal(await verifySelection('previous'),true);
+   await withDisposableCloudClusterFence(admin,{...fenceArgs,work:async scope=>{
+    let stopped=true;
+    const verifyStopped=async()=>stopped;
+    await assert.rejects(scope.withReadinessAdmission({direction:'candidate',verifyStopped,work:async()=>assert.fail('Wrong selected database admitted')}),/selected readiness database/i);
+    const result=await scope.withReadinessAdmission({direction:'previous',verifyStopped,work:async admission=>{
+     assert.equal(admission.databaseOid,previousOid);
+     assert.equal(admission.businessTrafficAllowed,false);
+     assert.equal(await admission.assertActive(),true);
+     assert.equal(await allowed(names.active),true);
+     assert.equal(await allowed(names.candidate),false);
+     const contender=new pg.Client({...options,database:names.candidate});
+     try{await assert.rejects(contender.connect(),e=>e.code==='55000');}finally{await contender.end().catch(()=>{});}
+     await assert.rejects(scope.assertActive(),/connection fence/);
+     const reader=new pg.Client({...options,database:names.active});
+     try{await reader.connect();stopped=false;assert.equal((await reader.query('SELECT value FROM recovery_fixture')).rows[0].value,'original');}
+     finally{await reader.end();stopped=true;}
+     await admission.assertActive();return 'verified';
+    }});
+    assert.equal(result.value,'verified');assert.equal(result.connectionsDisabled,true);assert.equal(result.startupAllowed,false);
+    await scope.assertActive();
+    await assert.rejects(scope.withReadinessAdmission({direction:'previous',verifyStopped,work:async admission=>{await admission.assertActive();throw Error('simulated protected readiness failure');}}),/simulated protected readiness failure/);
+    assert.equal(await allowed(names.active),false);assert.equal(await allowed(names.candidate),false);
+    await scope.assertActive();
+   }});
+
    assert.equal(await readFile(join(staged,'item.txt'),'utf8'),'recovered');
    const empty=join(destination,'empty-rollback');await mkdir(empty);
    await assert.rejects(executeCloudCutoverRehearsal({...rollbackArgs,directory:empty}),/No verified candidate/);
