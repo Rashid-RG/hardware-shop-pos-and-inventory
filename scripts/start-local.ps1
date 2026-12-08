@@ -438,6 +438,7 @@ if ($portProcess) {
     }
     $existingDigest=(Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash
     $existing=Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
+    try {
     $owner=Get-Process -Id $portProcess -ErrorAction Stop
     Assert-ArsExistingDesktopIdentity $existing $existingDigest $owner
     # Only a temporary readiness failure is retryable. Never open a
@@ -466,8 +467,16 @@ if ($portProcess) {
       Start-Sleep -Seconds 1
     }
     throw 'ARS POS is already running but is not ready yet. No process was stopped or restarted. Try opening again after it is ready; contact support if this persists.'
+    } catch {
+      # Re-observe the exact retained session. The following ordinary path
+      # still verifies the checkpoint, registration and database exclusion.
+      . (Join-Path $scriptDir 'windows-desktop-restart-review.ps1')
+      if (-not $managedSelection -or -not (Test-ArsVanishedDesktopListener $existing $recordPath $existingDigest (Get-Location).Path $portProcess)) {throw}
+      Write-Host 'Previous POS listener exited. Reviewing retained session before startup.'
+    }
+  } else {
+    throw "Port 3000 is already in use by PID $portProcess. Close the existing process yourself if appropriate; no process was stopped."
   }
-  throw "Port 3000 is already in use by PID $portProcess. Close the existing process yourself if appropriate; no process was stopped."
 }
 
 # A successful Docker startup does not prove credentials match the configured DB.

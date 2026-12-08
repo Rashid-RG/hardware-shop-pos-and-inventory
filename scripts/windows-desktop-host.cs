@@ -102,7 +102,8 @@ internal sealed class ArsWindow : Form {
         if (!popup) {
             WindowState = FormWindowState.Maximized;
             // Track the real process object, not a PID that could be reused.
-            boundServer=Process.GetProcessById(serverPid);
+            try {boundServer=Process.GetProcessById(serverPid);}
+            catch(ArgumentException) {throw new IOException("The previous POS session has ended. Open ARS Distributors again to verify recovery.");}
             try {
                 if(boundServer.Handle==IntPtr.Zero||boundServer.HasExited||
                    boundServer.StartTime.ToUniversalTime().Ticks!=startedTicks||
@@ -247,7 +248,15 @@ internal sealed class ArsWindow : Form {
             }
         } catch (Exception ex) {
             if (IsHandleCreated) ShutdownBlockReasonDestroy(Handle);
-            if (!IsDisposed) MessageBox.Show(this, ex.Message, "ARS Distributors", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            // The retained process handle proves only that the old window
+            // can retire; it grants no authority to clear shutdown evidence.
+            bool exited=false;
+            try {exited=boundServer!=null&&boundServer.HasExited;} catch {}
+            if(exited&&!IsDisposed) {
+                boundServerExited=true;
+                if(serverMonitor!=null)serverMonitor.Stop();
+                Close();
+            } else if (!IsDisposed) MessageBox.Show(this, ex.Message, "ARS Distributors", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         } finally {
             shutdownTask = null;
             closing = false;

@@ -24,3 +24,17 @@ if (-not (Get-NetTCPConnection -State Listen -ErrorAction Stop|Where-Object Loca
  Assert-ArsPreviousDesktopBoot $record $boot
 } else {throw 'Disposable desktop port unexpectedly occupied.'}
 Write-Host 'Native Windows boot boundary checks passed.'
+
+# A vanished listener permits protected re-review only; preserve the record.
+$fixture=Join-Path ([IO.Path]::GetTempPath()) ('ars-vanished-'+[guid]::NewGuid().ToString('N')+'.json')
+try {
+ $absent=2147483647
+ if (Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $absent") {throw 'Fixture PID unexpectedly present.'}
+ $sample=[pscustomobject]@{schema=1;pid=$absent;project=$PSScriptRoot;pipe=('ars-pos-'+'b'*32);startedUtc=([string]$boot)}
+ $sample | ConvertTo-Json | Set-Content -LiteralPath $fixture -Encoding UTF8
+ $hash=(Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash
+ if (-not (Test-ArsVanishedDesktopListener $sample $fixture $hash $PSScriptRoot $absent)) {throw 'Verified absent listener must permit protected re-review.'}
+ if (Test-ArsVanishedDesktopListener $sample $fixture $hash $PSScriptRoot $PID) {throw 'Mismatched or live PID accepted.'}
+ if (Test-ArsVanishedDesktopListener $sample $fixture ('A'*64) $PSScriptRoot $absent) {throw 'Changed digest accepted.'}
+ if (-not (Test-Path -LiteralPath $fixture)) {throw 'Retained record unexpectedly removed.'}
+} finally {Remove-Item -LiteralPath $fixture -ErrorAction SilentlyContinue}
