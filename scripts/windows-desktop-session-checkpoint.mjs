@@ -179,6 +179,7 @@ export function inspectDesktopRestartCheckpoint(loc,project,version){
  const name=checkpointName(r.pipe);
  const saved=readDesktopEvidence(path.join(loc.control,name)),p=parseDesktopEvidence(saved);
  const {schema,kind,pid,pipe,sequence,phase,activationAllowed,...actual}=p;
- if(schema!==1||kind!=='windows-desktop-session-checkpoint'||pid!==r.pid||pipe!==r.pipe||!Number.isSafeInteger(sequence)||sequence<2||!['idle','drained'].includes(phase)||activationAllowed!==false||!isDeepStrictEqual(actual,binding)||!hex(saved.digest))throw Error('Previous desktop operations are not proven settled.');
+ if(schema!==1||kind!=='windows-desktop-session-checkpoint'||pid!==r.pid||pipe!==r.pipe||!Number.isSafeInteger(sequence)||sequence<2||activationAllowed!==false||!isDeepStrictEqual(actual,binding)||!hex(saved.digest))throw Error('Previous desktop operations are not proven settled.');
+ if(!['idle','drained'].includes(phase))throw Object.assign(Error('Previous desktop operations are not proven settled.'),{code:phase==='busy'?'ARS-DESKTOP-CHECKPOINT-BUSY':'ARS-DESKTOP-CHECKPOINT-INVALID'});
  return Object.freeze({binding,recordDigest:record.digest,checkpointDigest:saved.digest,checkpointName:name,pid:r.pid,startedUtc:r.startedUtc,phase});
 }

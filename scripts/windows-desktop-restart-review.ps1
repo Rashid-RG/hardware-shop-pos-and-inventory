@@ -61,6 +61,13 @@ function Test-ArsVanishedDesktopListener($Record,[string]$RecordPath,[string]$Di
   $raw=@(& $reviewNode (Join-Path $PSScriptRoot 'windows-desktop-restart-review.mjs') $Version 2>$null)
   $exitCode=$LASTEXITCODE
  } finally {$ErrorActionPreference=$savedPreference}
+ if ($exitCode -ne 0 -and $raw.Count -eq 1) {
+  $blocked=$null
+  try {$blocked=$raw[0]|ConvertFrom-Json -ErrorAction Stop} catch {}
+  if ($blocked.schema -eq 1 -and $blocked.kind -ceq 'windows-desktop-restart-blocked' -and $blocked.code -ceq 'ARS-DESKTOP-CHECKPOINT-BUSY' -and $blocked.startupAllowed -is [bool] -and -not $blocked.startupAllowed) {
+   throw 'ARS could not verify completion of the previous session. Your database and recovery records are retained. Open Maintenance Center for review. Reference: ARS-DESKTOP-CHECKPOINT-BUSY.'
+  }
+ }
  if ($exitCode -ne 0 -or $raw.Count -ne 1) {throw 'Previous desktop session or registered database could not be verified. Recovery evidence retained.'}
  $review=$raw[0]|ConvertFrom-Json
  if ($review.schema -ne 1 -or $review.kind -cne 'windows-desktop-restart-review' -or $review.recordDigest -cne $digest -or $review.checkpointDigest -cne $checkpointDigest -or $review.checkpointName -cne $name -or $review.pid -ne $record.pid -or $review.startedUtc -cne $record.startedUtc -or $review.phase -cnotin @('idle','drained') -or $review.databaseVerified -ne $true -or $review.activationAllowed -ne $false) {throw 'Previous desktop review binding mismatch.'}

@@ -18,4 +18,8 @@ try{
  const c=new Client(installedDatabaseConnection('win32',dotenv.parse(config.raw)));
  await reviewDesktopRestartUnderProtection(c,loc,project,version,first);
  console.log(JSON.stringify({schema:1,kind:'windows-desktop-restart-review',recordDigest:first.recordDigest,checkpointDigest:first.checkpointDigest,checkpointName:first.checkpointName,pid:first.pid,startedUtc:first.startedUtc,phase:first.phase,databaseVerified:true,activationAllowed:false}));
-}catch{console.error('Previous desktop session could not be verified. Retain all evidence and use recovery review.');process.exitCode=1;}
+}catch(error){
+ // Fixed diagnostic only. No raw exception, credential, or startup authority.
+ if(error?.code==='ARS-DESKTOP-CHECKPOINT-BUSY')console.log(JSON.stringify({schema:1,kind:'windows-desktop-restart-blocked',code:'ARS-DESKTOP-CHECKPOINT-BUSY',startupAllowed:false}));
+ console.error('Previous desktop session could not be verified. Retain all evidence and use recovery review.');process.exitCode=1;
+}

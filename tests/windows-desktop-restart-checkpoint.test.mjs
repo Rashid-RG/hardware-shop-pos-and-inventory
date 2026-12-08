@@ -87,3 +87,16 @@ test('unhealthy drain cannot publish a clean restart checkpoint',t=>{
  const finish=c.enter();f.unhealthy();finish();
  assert.equal(c.finishShutdown(false),false);assert.throws(f.inspect,/not proven settled/);
 });
+
+test('busy session receives a precise diagnostic but cannot authorize startup',t=>{
+ const f=fixture(t),c=f.create();c.startupFinished();
+ const finish=c.enter();
+ assert.throws(f.inspect,{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
+ const before=fs.readFileSync(f.file);
+ assert.throws(f.inspect,{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
+ assert.deepEqual(fs.readFileSync(f.file),before);
+ finish();assert.equal(f.inspect().phase,'idle');
+ c.enter()(false);
+ assert.throws(f.inspect,{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
+ assert.equal(c.finishShutdown(true),false);
+});
