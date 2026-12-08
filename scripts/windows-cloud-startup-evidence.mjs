@@ -22,7 +22,7 @@ function observe(loc,recoveryId,project,closed=false,archived=false){
  const role=e.registrationSelection;
  if(!['candidate','previous'].includes(role))throw Error('Cloud registration selection incomplete.');
  const registered=parse(e.pair[role].registration);
- if(!same(registered.project,project)||!same(registered.runtime,loc.runtime))throw Error('Cloud startup project or runtime differs.');
+ if(!same(e.handoff.release?.project??registered.project,project)||!same(registered.runtime,loc.runtime))throw Error('Cloud startup project or runtime differs.');
  const names=fs.readdirSync(e.folder).filter(n=>/^cloud-cutover-/i.test(n)).sort();
  if(!names.length||names.length>16||names.some((n,i)=>n!=='cloud-cutover-'+String(i+1).padStart(4,'0')+'.json'))throw Error('Cloud startup journal incomplete.');
  const journal=Object.fromEntries(names.map(n=>[n,snapshot(join(e.folder,n)).digest]));
@@ -36,7 +36,7 @@ function observe(loc,recoveryId,project,closed=false,archived=false){
  const closure=closed?snapshot(join(e.folder,'cloud-admission-closed-'+terminal.digest+'.json')):null;
  if(closure&&!isDeepStrictEqual(parse(closure.raw),{...admitted,kind:'windows-cloud-readiness-admission-closed',intentDigest:admission.digest,connectionsDisabled:true,processesExited:true}))throw Error('Closed readiness admission differs.');
  const pkg=snapshot(join(project,'package.json')),version=parse(pkg.raw).version;
- if(typeof version!=='string'||!/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(version))throw Error('Cloud startup release version unavailable.');
+ if(typeof version!=='string'||!/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(version)||(e.handoff.release&&e.handoff.release.version!==version))throw Error('Cloud startup release version unavailable.');
  const binding=parse(e.pair[role].binding),database=Object.fromEntries(dbKeys.map(k=>[k,binding[k]]));
  return {folder:e.folder,role,version,database,closureDigest:closure?.digest??null,holdDigest:e.holdDigest,terminalDigest:terminal.digest,sequence:names.length,evidence:{journal,transfer:transfer.digest,admission:admission.digest,package:pkg.digest,registration:hash(e.pair[role].registration),binding:hash(e.pair[role].binding),installation:e.pair.installationDigest}};
 }
@@ -67,6 +67,8 @@ export async function recordCloudStartupAttempt(loc,{recoveryId,project,releaseD
  const check=async()=>{scope.signal.throwIfAborted();if(await assertNative()!==true||await scope.assertActive()!==true)throw Error('Cloud startup protection unavailable.');scope.signal.throwIfAborted();};
  await check();
  const obs=observe(loc,recoveryId,project);
+ const prepared=readWindowsCloudRecoveryEvidence(loc.state,recoveryId).handoff.release;
+ if(prepared&&prepared.serverDigest!==serverDigest)throw Error('Prepared cloud executable differs.');
  if(scope.owner.database!==obs.database.database||scope.owner.databaseOid!==obs.database.databaseOid||await verifyRelease({project,version:obs.version,digest:releaseDigest,serverDigest})!==true||await buildDigest(join(project,'dist'))!==releaseDigest)throw Error('Cloud startup release or database binding differs.');
  const journal=await inspectCloudCutoverJournal(obs.folder,obs.holdDigest);
  if(journal.previous!==obs.terminalDigest||phases[journal.phase]!==obs.role)throw Error('Cloud startup journal differs.');
