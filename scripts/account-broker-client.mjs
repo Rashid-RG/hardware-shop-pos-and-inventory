@@ -4,7 +4,10 @@ import {validateRecoveryEnvelope,openRecoveryKeys,sealRecoveryKeys} from '../clo
 import {accountIdValid,validateAccountCredential} from './windows-account-credentials.mjs';
 const clock=()=>Math.floor(Date.now()/1000);
 const ownerOk=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
-export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock}={}){
+/**
+ * @param {{origin:string,store:{read:(name:string)=>Promise<any>,write:(name:string,value:any)=>Promise<any>},fetcher?:typeof fetch,now?:()=>number}} options
+ */
+export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock}){
  const base=new URL(origin);
  if(base.origin!==origin||base.protocol!=='https:'||typeof store?.read!=='function'||typeof store?.write!=='function'||typeof fetcher!=='function')throw Error('Bound account broker client required.');
  async function post(route,data){
@@ -34,6 +37,7 @@ export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock}
   return {d,auth,c};
  }
  return Object.freeze({
+  /** @param {{enrollmentCode?:string}} [options] */
   async start({enrollmentCode}={}){
    if(enrollmentCode!==undefined&&!secretValid(enrollmentCode))throw Error('Invalid enrollment code.');
    const deviceVerifier=randomSecret(),r=await post('/v1/device/start',{deviceChallenge:await sha256(deviceVerifier),...(enrollmentCode!==undefined?{enrollmentCode}:{})});
