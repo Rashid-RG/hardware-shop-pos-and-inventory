@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {prepareWindowsCloudRegistrationPair} from '../scripts/windows-cloud-registration-pair.mjs';
-import {validatePreparedCloudHandoff,prepareWindowsCloudRecoveryHold,readWindowsCloudRecoveryEvidence} from '../scripts/windows-cloud-recovery-hold.mjs';
+import {validatePreparedCloudHandoff,prepareWindowsCloudRecoveryHold,readWindowsCloudRecoveryEvidence,readArchivedWindowsCloudRecoveryEvidence} from '../scripts/windows-cloud-recovery-hold.mjs';
 import {windowsCloudCandidateNames} from '../scripts/windows-cloud-candidate-stage.mjs';
 const recoveryId='12345678-1234-4123-8123-123456789abc';
 const names=['cloud-recovery-protected-rollback.json','cloud-recovery-maintenance-binding.json','cloud-recovery-cutover-admission.json','cloud-candidate-intent.json','cloud-candidate-created.json','cloud-candidate-verified.json','cloud-original-database-binding.json','cloud-original-runtime-registration.json','cloud-candidate-database-binding.json','cloud-candidate-runtime-registration.json'];
@@ -49,9 +49,10 @@ test('reopen exact retained activation evidence in original, intermediate and ca
   const configRaw=Buffer.from('DATABASE_URL=fixture\n');
   const copyId='12345678-1234-4123-8123-123456789abd',drillId='12345678-1234-4123-8123-123456789abe',stem='ars-fixture-v2-with-uploads',sourceEvidence={fixture:true},base={copyId,drillId,operationalRecoveryAuthorized:false};
   const db={database:'hardware_pos_ars',databaseOid:'1234',systemIdentifier:'1234567890'};
+  const archiveDigests=Object.fromEntries(['ars-hardware_pos_ars-fixture-with-uploads.dump','ars-hardware_pos_ars-fixture-with-uploads.dump.sha256','ars-hardware_pos_ars-fixture-with-uploads-uploads.zip','ars-hardware_pos_ars-fixture-with-uploads-uploads.zip.sha256'].map((n,i)=>[n,String(i+1).repeat(64)]));
   const retained=Object.fromEntries(names.map(n=>[n,raw({fixture:true})]));
   retained['cloud-recovery-maintenance-binding.json']=raw({...base,kind:'cloud-recovery-protected-rollback-observation',stem});
-  retained['cloud-recovery-cutover-admission.json']=raw({...base,kind:'windows-cloud-cutover-admission',stem,database:db,sourceEvidence});
+  retained['cloud-recovery-cutover-admission.json']=raw({...base,kind:'windows-cloud-cutover-admission',stem,database:db,sourceEvidence,archiveDigests});
   retained['cloud-candidate-verified.json']=raw({...base,kind:'cloud-restored-candidate-observation',recoveryId,names:windowsCloudCandidateNames(recoveryId),originalDatabaseOid:'1234',database:{...db,database:windowsCloudCandidateNames(recoveryId).candidate,databaseOid:'5678'},connectionsDisabled:true,startupAllowed:false,sourceEvidence});
   Object.assign(retained,{'cloud-original-database-binding.json':pair.previous.binding,'cloud-original-runtime-registration.json':pair.previous.registration,'cloud-candidate-database-binding.json':pair.candidate.binding,'cloud-candidate-runtime-registration.json':pair.candidate.registration});
   for(const [n,b] of Object.entries(retained))await writeFile(join(folder,n),b);
@@ -134,6 +135,45 @@ test('reopen exact retained activation evidence in original, intermediate and ca
   await assert.rejects(inspectCompletedCloudReadiness(loc,completedArgs),/stopped evidence differs/);
   await writeFile(stoppedFile,stopped);
   await assert.rejects(inspectCompletedCloudReadiness(loc,{...completedArgs,assertProtected:async()=>false}),/protection lost/);
+  const {inspectCloudOperationalPreparation,retainCloudRestartAuthorization}=await import('../scripts/windows-cloud-restart-preparation.mjs');
+  const {observePriorCloudOperationalRelease}=await import('../scripts/installed-operational-restart.mjs');
+  const markerBytes={'maintenance-shutdown.json':proofRaw,'maintenance.json':maintenanceRaw,'cloud-recovery-pending.json':raw(hold)};
+  for(const [name,bytes] of Object.entries(markerBytes))await writeFile(join(folder,'restart-archived-'+name),bytes);
+  const completionRaw=raw(completed);
+  await writeFile(join(folder,'cloud-completed-readiness-'+terminalDigest+'.json'),completionRaw);
+  const prepared={schema:1,kind:'windows-cloud-restart-preparation',recoveryId,project,runtime,selection:'candidate',database:completed.database,version:completed.version,releaseDigest:completed.releaseDigest,serverDigest:completed.serverDigest,holdDigest,terminalDigest,completionDigest:digest(completionRaw),markers:markerInventory.digests,rollbackArchiveDigests:archiveDigests,maintenanceRetained:true,connectionsDisabled:true,protectedReadinessVerified:true,startupAllowed:false,operationalRecoveryAuthorized:false,operationalReady:false};
+  const preparationFile=join(folder,'cloud-restart-preparation-'+terminalDigest+'.json');
+  await writeFile(preparationFile,raw(prepared));
+  const reviewArgs={project,recoveryId,signal:completedArgs.signal,assertProtected:async()=>true};
+  const verified=await inspectCloudOperationalPreparation(loc,reviewArgs);
+  assert.equal(verified.preparationDigest,digest(raw(prepared)));
+  assert.equal(verified.startupAllowed,false);
+  await assert.rejects(retainCloudRestartAuthorization(null),/Protected cloud restart authorization required/);
+  const priorArgs={database:db,project,version:completed.version,serverDigest:completed.serverDigest,assertProtected:async()=>true};
+  assert.equal((await observePriorCloudOperationalRelease(loc,priorArgs)).mode,'initial-installation');
+  await writeFile(join(control,'installed-selected-release.json'),raw({}));
+  await assert.rejects(observePriorCloudOperationalRelease(loc,priorArgs),/Incomplete previous operational release/);
+  await rm(join(control,'installed-selected-release.json'));
+  await writeFile(preparationFile,raw({...prepared,database:{...completed.database,databaseOid:'9999'}}));
+  await assert.rejects(inspectCloudOperationalPreparation(loc,reviewArgs),/Retained restart preparation differs/);
+  await writeFile(preparationFile,raw(prepared));
+  // Wrong-order removal must fail, even with exact retained bytes.
+  await rm(join(control,'cloud-recovery-pending.json'));
+  assert.throws(()=>readArchivedWindowsCloudRecoveryEvidence(state,recoveryId),/marker removal order differs/);
+  await writeFile(join(control,'cloud-recovery-pending.json'),raw(hold));
+  // Correctly ordered interruption remains independently inspectable but
+  // the private startup path still requires live maintenance evidence.
+  for(const name of Object.keys(markerBytes)){
+   await rm(join(control,name));
+   const observation=await inspectCloudOperationalPreparation(loc,reviewArgs);
+   assert.equal(observation.markerPresence[name],false);
+   assert.equal(observation.startupAllowed,false);
+   assert.throws(()=>readWindowsCloudRecoveryEvidence(state,recoveryId),/ENOENT/);
+  }
+  for(const [name,bytes] of Object.entries(markerBytes))await writeFile(join(control,name),bytes);
+  await writeFile(join(folder,'restart-archived-maintenance.json'),raw({tampered:true}));
+  await assert.rejects(inspectCloudOperationalPreparation(loc,reviewArgs),/marker differs/);
+  await writeFile(join(folder,'restart-archived-maintenance.json'),maintenanceRaw);
   for(const phase of ['rollback-started','rollback-database','rollback-uploads','rollback-binding','previous-verified'])await append(phase);
   await writeFile(join(control,'database-binding.json'),pair.previous.binding);
   await writeFile(join(state,'runtime-registration.json'),pair.previous.registration);
