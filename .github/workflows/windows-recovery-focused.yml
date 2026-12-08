@@ -16,6 +16,7 @@ on:
     branches:
       - codex/windows-v1.0.10-recovery-reliability
       - codex/windows-v1.0.11-reliability
+      - codex/windows-v1.0.12-reliability
     paths:
       - .github/workflows/windows-recovery-focused.yml
 
@@ -69,6 +70,7 @@ jobs:
           tests/desktop-idle-projection-baseline.test.mjs
           tests/writer-loss-notification.test.mjs
           tests/mutation-admission-evidence.test.mjs
+          tests/windows-desktop-restart-checkpoint.test.mjs
           tests/desktop-connection-presentation.test.mjs
           tests/windows-update-feed-provisioning.test.mjs
           tests/windows-update-status-and-menu.test.mjs
