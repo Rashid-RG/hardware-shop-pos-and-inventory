@@ -7,6 +7,8 @@ import {tmpdir} from 'node:os';
 import {fingerprintRecoveryUploads} from '../scripts/uninstall-table-fingerprints.mjs';
 import {switchCloudRecoveryUploads} from '../scripts/cloud-recovery-upload-switch.mjs';
 import {executeCloudCutoverRehearsal} from '../scripts/cloud-recovery-cutover-rehearsal.mjs';
+import {prepareWindowsCloudRegistrationPair,classifyWindowsCloudRegistration} from '../scripts/windows-cloud-registration-pair.mjs';
+import {switchDisposableWindowsCloudRegistration} from '../scripts/windows-cloud-registration-switch-rehearsal.mjs';
 import pg from 'pg';
 import {databaseCutoverNames,classifyDatabaseCutover,switchDisposableCloudDatabase} from '../scripts/cloud-recovery-database-switch.mjs';
 const recoveryId='a'.repeat(32),names=databaseCutoverNames(recoveryId);
@@ -65,8 +67,16 @@ test('real PostgreSQL cutover retains original records and reverses selection', 
    await mkdir(live,{recursive:true});await mkdir(staged,{recursive:true});
    await writeFile(join(live,'item.txt'),'original');await writeFile(join(staged,'item.txt'),'recovered');
    const receipt={kind:'cloud-recovery-protected-rollback-observation',sharedProtectionScopeObserved:true,operationalRecoveryAuthorized:false,finalRollbackBackupVerified:false,continuousExclusionVerified:false,originalUploads:await fingerprintRecoveryUploads(live),stagedUploads:{inventory:await fingerprintRecoveryUploads(staged),stagedFilesMatched:true,operationalUploadsChanged:false}};
-   const binding=join(state,'fixture-binding.json');
-   await writeFile(binding,JSON.stringify({databaseOid:previousOid}));
+   const control=join(state,'desktop-control');await mkdir(control);
+   const binding=join(control,'database-binding.json'),registration=join(state,'runtime-registration.json'),installation=join(state,'installation-identity.json');
+   const raw=x=>Buffer.from(JSON.stringify(x)+'\n'),digest=x=>createHash('sha256').update(x).digest('hex');
+   const project='C:/ARS-Fixture',desktopSid='S-1-5-21-123';
+   const installationRaw=raw({schema:1,kind:'windows-installation-identity-observation',installation:project,desktopSid,runtimeExcluded:true,applicationRemovalAllowed:false,databaseDeletionAllowed:false});
+   const bindingRaw=raw({schema:1,activationAllowed:false,database:'hardware_pos_ars',databaseOid:previousOid,systemIdentifier:cluster,volume:'ars-windows-pilot_pilot_pgdata',port:5433,project:'ars-windows-pilot',context:'desktop-linux',endpoint:'npipe:////./pipe/dockerDesktopLinuxEngine'});
+   const registrationRaw=raw({schema:1,kind:'windows-fresh-runtime-registration',project,runtime,desktopSid,originalConfigurationRetained:true,activationAllowed:false,databaseBindingDigest:digest(bindingRaw),installationIdentityDigest:digest(installationRaw)});
+   const pair=prepareWindowsCloudRegistrationPair({bindingRaw,registrationRaw,installationRaw,previousOid,candidateOid});
+   await writeFile(binding,bindingRaw);await writeFile(registration,registrationRaw);await writeFile(installation,installationRaw);
+   const bindingSelection=async()=>classifyWindowsCloudRegistration({bindingRaw:await readFile(binding),registrationRaw:await readFile(registration),installationRaw:await readFile(installation),pair});
    const bindingDigest=createHash('sha256').update(JSON.stringify({recoveryId,previousOid,candidateOid,receipt})).digest('hex');
    const selected=direction=>direction==='candidate'?candidateOid:previousOid;
    const expected=direction=>direction==='candidate'?'recovered':'original';
@@ -74,19 +84,14 @@ test('real PostgreSQL cutover retains original records and reverses selection', 
    const assertProtected=async()=> (await admin.query("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND pid=pg_backend_pid() AND classid=194972731 AND objid=1 AND objsubid=2 AND granted) AS held")).rows[0].held;
    const signal=new AbortController().signal;
    const verifySelection=async direction=>{
-    if(await oid(names.active)!==selected(direction)||JSON.parse(await readFile(binding,'utf8')).databaseOid!==selected(direction)||await readFile(join(live,'item.txt'),'utf8')!==expected(direction))return false;
+    if(await oid(names.active)!==selected(direction)||await bindingSelection()!==direction||await readFile(join(live,'item.txt'),'utf8')!==expected(direction))return false;
     await allow(names.active,true);
     try{return await get(names.active)===expected(direction);}finally{await allow(names.active,false);}
    };
    const stages={directory:destination,bindingDigest,signal,assertProtected,
     switchDatabase:direction=>switchDisposableCloudDatabase(admin,{...args,direction,signal,assertProtected}),
     switchUploads:direction=>switchCloudRecoveryUploads({state,runtime,destination,receipt,signal,assertProtected,direction}),
-    switchBinding:async direction=>{
-     const tmp=binding+'.pending';
-     await writeFile(tmp,JSON.stringify({databaseOid:selected(direction)}),{flag:'wx'});
-     await rename(tmp,binding);
-     return {selection:direction,startupAllowed:false,operationalRecoveryAuthorized:false};
-    },verifySelection};
+    switchBinding:direction=>switchDisposableWindowsCloudRegistration({directory:state,pair,direction,signal,assertProtected}),verifySelection};
    const outcome=await executeCloudCutoverRehearsal({...stages,verifySelection:async direction=>{
     const verified=await verifySelection(direction);
     return direction==='candidate'?false:verified;
@@ -106,7 +111,7 @@ test('real PostgreSQL cutover retains original records and reverses selection', 
    }),/protection lost/);
    assert.equal(await oid(names.active),candidateOid);
    assert.equal(await readFile(join(live,'item.txt'),'utf8'),'original');
-   assert.equal(JSON.parse(await readFile(binding,'utf8')).databaseOid,previousOid);
+   assert.equal(await bindingSelection(),'previous');
    protectedNow=true;
    assert.equal((await executeCloudCutoverRehearsal({...stages,directory:interrupted})).phase,'previous-verified');
    assert.equal(await verifySelection('previous'),true);
