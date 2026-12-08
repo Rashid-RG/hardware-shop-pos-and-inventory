@@ -518,7 +518,8 @@ $maintenanceStage='checking installation'
      $checkpointFile=Get-Item -LiteralPath $checkpointPath -Force
      if ($checkpointFile.PSIsContainer -or $checkpointFile.Length -lt 1 -or $checkpointFile.Length -gt 65536) {throw 'Invalid checkpoint evidence.'}
      $checkpoint=Get-Content -LiteralPath $checkpointPath -Raw|ConvertFrom-Json
-     $busyStopped=$checkpoint.pid -eq $record.pid -and $checkpoint.pipe -ceq $record.pipe -and $checkpoint.phase -ceq 'busy' -and @(Get-CimInstance -ClassName Win32_Process -Filter ('ProcessId = '+[int]$record.pid) -ErrorAction Stop).Count -eq 0 -and @(Get-NetTCPConnection -State Listen -ErrorAction Stop|Where-Object LocalPort -eq 3000).Count -eq 0
+     $retainedCommit=@(Get-ChildItem -LiteralPath $control -Force -ErrorAction Stop|Where-Object Name -like 'commit-intent-*').Count -gt 0
+     $busyStopped=$checkpoint.pid -eq $record.pid -and $checkpoint.pipe -ceq $record.pipe -and ($checkpoint.phase -ceq 'busy' -or $retainedCommit) -and @(Get-CimInstance -ClassName Win32_Process -Filter ('ProcessId = '+[int]$record.pid) -ErrorAction Stop).Count -eq 0 -and @(Get-NetTCPConnection -State Listen -ErrorAction Stop|Where-Object LocalPort -eq 3000).Count -eq 0
     }
    } catch {}
   }
