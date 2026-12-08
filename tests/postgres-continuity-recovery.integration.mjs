@@ -10,7 +10,7 @@ import {randomUUID} from 'node:crypto';
 import {checkpointName,createDisposableIdlePublicationCheckpoint,readDesktopEvidence,parseDesktopEvidence} from '../scripts/windows-desktop-session-checkpoint.mjs';
 import {retainWriterLossObservation} from '../scripts/writer-loss-activity-observation.mjs';
 import {validateLiveIdleIncident} from '../scripts/live-idle-incident-evidence.mjs';
-import {observeFullOutagePublicationRehearsal,finalizeFullOutagePublicationRehearsal,rehearseFullOutagePublicationPreparation,rehearseIdleOperationalPublication,rehearseIdleOperationalFinalization,observeIdlePublicationProtection,assertNoUnsettledIdlePublication,rehearseIdlePublicationSettlement} from '../scripts/idle-operational-publication.mjs';
+import {retainFullOutageRehearsalSettlement,observeFullOutagePublicationRehearsal,finalizeFullOutagePublicationRehearsal,rehearseFullOutagePublicationPreparation,rehearseIdleOperationalPublication,rehearseIdleOperationalFinalization,observeIdlePublicationProtection,assertNoUnsettledIdlePublication,rehearseIdlePublicationSettlement} from '../scripts/idle-operational-publication.mjs';
 import {setTimeout as sleep} from 'node:timers/promises';
 import pg from 'pg';
 import {establishWriterContinuity} from '../scripts/writer-continuity-guard.mjs';
@@ -407,6 +407,13 @@ test('real writer termination, surviving guardian and production state reconstru
     assert.equal(finalized.businessTrafficAllowed,false);
     assert.equal(fs.existsSync(path.join(root,'.ars-writer-recovery-pending.json')),false);
     assert.equal(parseDesktopEvidence(readDesktopEvidence(outageCheckpointFile)).phase,'busy');
+    assert.throws(()=>assertNoUnsettledIdlePublication(root),/Startup blocked/);
+    await verify();
+    const completion=path.join(root,'idle-publication-'+marker.digest,'publication-completed.json');
+    const owned=()=>!signal.aborted&&readDesktopEvidence(completion).digest===finalized.completionDigest;
+    assert.equal(outageCheckpoint.finishProtectedIdlePublication(rearmed,owned),true);
+    const settledSaved=readDesktopEvidence(outageCheckpointFile),settledRecord=parseDesktopEvidence(settledSaved);
+    assert.equal(retainFullOutageRehearsalSettlement(root,finalized,rearmed,{phase:settledRecord.phase,sequence:settledRecord.sequence,checkpointDigest:settledSaved.digest},()=>owned()&&readDesktopEvidence(outageCheckpointFile).digest===settledSaved.digest),true);
     assert.throws(()=>assertNoUnsettledIdlePublication(root),/Startup blocked/);
     await verify();
    }finally{fs.rmSync(root,{recursive:true,force:true});}

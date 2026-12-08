@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash,randomUUID} from 'node:crypto';
-import {observeFullOutagePublicationRehearsal,finalizeFullOutagePublicationRehearsal,rehearseFullOutagePublicationPreparation,prepareLiveIdleOperationalPublication,rehearseIdleOperationalPublication,observeIdlePublicationProtection,finalizeLiveIdleOperationalPublication,rehearseIdleOperationalFinalization,assertNoUnsettledIdlePublication,rehearseIdlePublicationSettlement,retainLiveIdlePublicationSettlement} from '../scripts/idle-operational-publication.mjs';
+import {retainFullOutageRehearsalSettlement,prepareLiveFullOutagePublication,observeLiveFullOutagePublication,finalizeLiveFullOutagePublication,retainLiveFullOutageSettlement,observeFullOutagePublicationRehearsal,finalizeFullOutagePublicationRehearsal,rehearseFullOutagePublicationPreparation,prepareLiveIdleOperationalPublication,rehearseIdleOperationalPublication,observeIdlePublicationProtection,finalizeLiveIdleOperationalPublication,rehearseIdleOperationalFinalization,assertNoUnsettledIdlePublication,rehearseIdlePublicationSettlement,retainLiveIdlePublicationSettlement} from '../scripts/idle-operational-publication.mjs';
 import {checkpointName,createDesktopSessionCheckpoint,createDisposableIdlePublicationCheckpoint,readDesktopEvidence,parseDesktopEvidence} from '../scripts/windows-desktop-session-checkpoint.mjs';
 import {retainWriterLossObservation} from '../scripts/writer-loss-activity-observation.mjs';
 import {validateLiveIdleIncident} from '../scripts/live-idle-incident-evidence.mjs';
@@ -274,6 +274,31 @@ test('full outage finalization retains distinct evidence and never authorizes or
    }else{
     assert.throws(()=>finalizeFullOutagePublicationRehearsal(f.root,f.binding,rearmed,scope));
     assert.equal(fs.existsSync(f.hold),true);
+   }
+   assert.throws(()=>assertNoUnsettledIdlePublication(f.root),/Startup blocked/);
+  }finally{f.close();}
+ }
+});
+
+test('full outage settlement is distinct, archive-bound and never admits rehearsal startup',async()=>{
+ for(const mode of ['success','changed-archive']){
+  const f=fullOutageFixture();
+  try{
+   await assert.rejects(prepareLiveFullOutagePublication(f.root,f.binding,f.scope),/not authorized/);
+   assert.throws(()=>observeLiveFullOutagePublication(f.root,f.binding),/not authorized/);
+   const p=await rehearseFullOutagePublicationPreparation(f.root,f.binding,f.scope);
+   const rearmed={state:'idle-checkpoint-rearmed-busy',incidentDigest:f.binding.incidentDigest,publicationReceiptDigest:p.receiptDigest,checkpointDigest:'e'.repeat(64),sequence:4,...flags};
+   const scope={signal:new AbortController().signal,assertProtected:()=>true,assertRearmedCheckpoint:()=>true};
+   assert.throws(()=>finalizeLiveFullOutagePublication(f.root,f.binding,rearmed,scope),/not authorized/);
+   const result=finalizeFullOutagePublicationRehearsal(f.root,f.binding,rearmed,scope);
+   const settled={phase:'idle',sequence:5,checkpointDigest:'f'.repeat(64)};
+   assert.throws(()=>retainLiveFullOutageSettlement(f.root,result,rearmed,settled,()=>true),/not authorized/);
+   if(mode==='changed-archive'){
+    fs.appendFileSync(path.join(f.archive,'handoff.json'),' ');
+    assert.throws(()=>retainFullOutageRehearsalSettlement(f.root,result,rearmed,settled,()=>true),/archived evidence changed/);
+   }else{
+    assert.equal(retainFullOutageRehearsalSettlement(f.root,result,rearmed,settled,()=>true),true);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.archive,'publication-settled.json'),'utf8')).kind,'full-outage-rehearsal-settled');
    }
    assert.throws(()=>assertNoUnsettledIdlePublication(f.root),/Startup blocked/);
   }finally{f.close();}

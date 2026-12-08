@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
-import {allowLiveIdleOperationalPublication} from './writer-loss-closure-policy.mjs';
+import {allowLiveIdleOperationalPublication,allowLiveFullOutageWriterTransfer} from './writer-loss-closure-policy.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
@@ -49,7 +49,7 @@ function observePublication(root,binding,fullOutage=false){
  const activity=read(path.join(root,'writer-loss-observation-'+binding.incidentDigest+'.json'));
  const handoff=read(path.join(root,binding.handoffName));
  if(activity.digest!==binding.activityDigest||handoff.digest!==binding.handoffDigest||fullOutage&&!validFullOutagePreparation(handoff.record,binding))throw Error('Publication activity or handoff changed.');
- const holdRaw=json({schema:1,kind:fullOutage?'full-outage-publication-rehearsal-pending':'live-idle-operational-publication-pending',incidentDigest:binding.incidentDigest,activityDigest:binding.activityDigest,handoffDigest:binding.handoffDigest,...flags});
+ const holdRaw=json({schema:1,kind:fullOutage==='live'?'full-outage-publication-pending':fullOutage?'full-outage-publication-rehearsal-pending':'live-idle-operational-publication-pending',incidentDigest:binding.incidentDigest,activityDigest:binding.activityDigest,handoffDigest:binding.handoffDigest,...flags});
  const held=exists(hold);
  if(held&&!read(hold).raw.equals(holdRaw))throw Error('Publication hold changed.');
  if(exists(marker)){
@@ -61,7 +61,7 @@ function observePublication(root,binding,fullOutage=false){
  plain(archive,true);
  const archived={marker:read(path.join(archive,'incident.json'),8192),activity:read(path.join(archive,'activity.json')),handoff:read(path.join(archive,'handoff.json'))};
  if(archived.marker.digest!==binding.incidentDigest||!archived.activity.raw.equals(activity.raw)||!archived.handoff.raw.equals(handoff.raw))throw Error('Publication archive changed.');
- const receiptRaw=json({schema:1,kind:fullOutage?'full-outage-publication-rehearsal-prepared':'idle-operational-publication-prepared',incidentDigest:binding.incidentDigest,holdDigest:hash(holdRaw),files:{marker:binding.incidentDigest,activity:binding.activityDigest,handoff:binding.handoffDigest},...flags});
+ const receiptRaw=json({schema:1,kind:fullOutage==='live'?'full-outage-publication-prepared':fullOutage?'full-outage-publication-rehearsal-prepared':'idle-operational-publication-prepared',incidentDigest:binding.incidentDigest,holdDigest:hash(holdRaw),files:{marker:binding.incidentDigest,activity:binding.activityDigest,handoff:binding.handoffDigest},...flags});
  if(!read(path.join(archive,'publication-prepared.json')).raw.equals(receiptRaw))throw Error('Publication preparation receipt changed.');
  return Object.freeze({state:'publication-hold-retained',incidentDigest:binding.incidentDigest,holdDigest:hash(holdRaw),receiptDigest:hash(receiptRaw),...flags});
 }
@@ -95,7 +95,7 @@ async function prepare(root,binding,scope,fullOutage=false){
  await check('before-hold');verifyOriginal();
  // The original incident is never removed before this independent hold has
  // been flushed and read back. Every later failure retains the hold.
- const holdRaw=json({schema:1,kind:fullOutage?'full-outage-publication-rehearsal-pending':'live-idle-operational-publication-pending',incidentDigest:binding.incidentDigest,activityDigest:binding.activityDigest,handoffDigest:binding.handoffDigest,...flags});
+ const holdRaw=json({schema:1,kind:fullOutage==='live'?'full-outage-publication-pending':fullOutage?'full-outage-publication-rehearsal-pending':'live-idle-operational-publication-pending',incidentDigest:binding.incidentDigest,activityDigest:binding.activityDigest,handoffDigest:binding.handoffDigest,...flags});
  retain(hold,holdRaw);
  const verifyHold=()=>{if(!read(hold).raw.equals(holdRaw))throw Error('Publication hold changed.');};
  const archive=path.join(root,'idle-publication-'+binding.incidentDigest);
@@ -104,7 +104,7 @@ async function prepare(root,binding,scope,fullOutage=false){
  for(const [key,file] of Object.entries(archived)){await check('archive-'+key);verifyHold();verifyOriginal();retain(file,original[key].raw);}
  const verifyArchive=()=>{for(const [key,file] of Object.entries(archived))if(!read(file).raw.equals(original[key].raw))throw Error('Publication archive changed.');};
  const receipt=path.join(archive,'publication-prepared.json');
- const receiptRaw=json({schema:1,kind:fullOutage?'full-outage-publication-rehearsal-prepared':'idle-operational-publication-prepared',incidentDigest:binding.incidentDigest,holdDigest:hash(holdRaw),files:Object.fromEntries(Object.entries(original).map(([k,v])=>[k,v.digest])),...flags});
+ const receiptRaw=json({schema:1,kind:fullOutage==='live'?'full-outage-publication-prepared':fullOutage?'full-outage-publication-rehearsal-prepared':'idle-operational-publication-prepared',incidentDigest:binding.incidentDigest,holdDigest:hash(holdRaw),files:Object.fromEntries(Object.entries(original).map(([k,v])=>[k,v.digest])),...flags});
  retain(receipt,receiptRaw);
  await check('before-marker-removal');verifyHold();verifyOriginal();verifyArchive();
  if(!read(receipt).raw.equals(receiptRaw)||other.some(n=>exists(path.join(root,n))))throw Error('Publication context changed.');
@@ -127,7 +127,7 @@ function finalizePrepared(root,binding,rearmed,scope,fullOutage=false){
  const hold=path.join(root,names.hold),holdRaw=read(hold).raw;
  const archive=path.join(root,'idle-publication-'+binding.incidentDigest);
  const completed=path.join(archive,'publication-completed.json');
- const raw=json({schema:1,kind:fullOutage?'full-outage-rehearsal-completion':'idle-publication-completion',incidentDigest:binding.incidentDigest,receiptDigest:proof.receiptDigest,holdDigest:proof.holdDigest,checkpointDigest:rearmed.checkpointDigest,checkpointSequence:rearmed.sequence,...flags});
+ const raw=json({schema:1,kind:fullOutage==='live'?'full-outage-publication-completion':fullOutage?'full-outage-rehearsal-completion':'idle-publication-completion',incidentDigest:binding.incidentDigest,receiptDigest:proof.receiptDigest,holdDigest:proof.holdDigest,checkpointDigest:rearmed.checkpointDigest,checkpointSequence:rearmed.sequence,...flags});
  retain(completed,raw);
  check();
  const current=observePublication(root,binding,fullOutage);
@@ -138,7 +138,7 @@ function finalizePrepared(root,binding,rearmed,scope,fullOutage=false){
  try{
   fs.unlinkSync(hold);syncDir(root);
   if(exists(hold)||exists(path.join(root,names.marker))||other.some(n=>exists(path.join(root,n)))||!read(completed).raw.equals(raw))throw Error('Final publication context changed.');
-  return Object.freeze({schema:1,state:fullOutage?'full-outage-rehearsal-finalized':'idle-publication-finalized',incidentDigest:binding.incidentDigest,completionDigest:hash(raw),checkpointDigest:rearmed.checkpointDigest,...flags});
+  return Object.freeze({schema:1,state:fullOutage==='live'?'full-outage-publication-finalized':fullOutage?'full-outage-rehearsal-finalized':'idle-publication-finalized',incidentDigest:binding.incidentDigest,completionDigest:hash(raw),checkpointDigest:rearmed.checkpointDigest,...flags});
  }catch(error){
   // An uncertain removal is not permission to operate. Re-establish the
   // identical hold when possible; never overwrite other recovery evidence.
@@ -149,13 +149,22 @@ function finalizePrepared(root,binding,rearmed,scope,fullOutage=false){
 // A completion receipt precedes hold removal. It is NOT proof that the
 // replacement writer was installed and its checkpoint settled. On a later
 // ordinary start, require the separate durable settlement receipt as well.
-function publicationCompletion(root,incidentDigest){
+function publicationCompletion(root,incidentDigest,mode=false){
  if(!hex(incidentDigest))throw Error('Invalid publication identity.');
  const archive=path.join(root,'idle-publication-'+incidentDigest);
  plain(archive,true);
  const completed=read(path.join(archive,'publication-completed.json'));
  const c=completed.record;
- if(c?.schema!==1||c.kind!=='idle-publication-completion'||c.incidentDigest!==incidentDigest||!hex(c.receiptDigest)||!hex(c.holdDigest)||!hex(c.checkpointDigest)||!Number.isSafeInteger(c.checkpointSequence)||c.checkpointSequence<4||Object.keys(flags).some(k=>c[k]!==false))throw Error('Invalid publication completion.');
+ if(c?.schema!==1||c.kind!==(mode==='live'?'full-outage-publication-completion':mode===true?'full-outage-rehearsal-completion':'idle-publication-completion')||c.incidentDigest!==incidentDigest||!hex(c.receiptDigest)||!hex(c.holdDigest)||!hex(c.checkpointDigest)||!Number.isSafeInteger(c.checkpointSequence)||c.checkpointSequence<4||Object.keys(flags).some(k=>c[k]!==false))throw Error('Invalid publication completion.');
+ // For a full outage, bind the entire archived evidence chain again.
+ if(mode){
+  const prepared=read(path.join(archive,'publication-prepared.json')),p=prepared.record;
+  const incident=read(path.join(archive,'incident.json'),8192),activity=read(path.join(archive,'activity.json')),handoff=read(path.join(archive,'handoff.json'));
+  const binding={incidentDigest,activityDigest:activity.digest,handoffDigest:handoff.digest};
+  const expectedHold=json({schema:1,kind:mode==='live'?'full-outage-publication-pending':'full-outage-publication-rehearsal-pending',...binding,...flags});
+  const expectedPrepared=json({schema:1,kind:mode==='live'?'full-outage-publication-prepared':'full-outage-publication-rehearsal-prepared',incidentDigest,holdDigest:hash(expectedHold),files:{marker:incidentDigest,activity:activity.digest,handoff:handoff.digest},...flags});
+  if(incident.digest!==incidentDigest||incident.record.reason!=='writer-lease-lost'||incident.record.reconciliationRequired!==true||activity.record.incidentDigest!==incidentDigest||activity.record.activity!=='idle-observed'||!validFullOutagePreparation(handoff.record,binding)||!prepared.raw.equals(expectedPrepared)||prepared.digest!==c.receiptDigest||p.holdDigest!==c.holdDigest)throw Error('Full outage archived evidence changed.');
+ }
  return {archive,completed,c};
 }
 export function assertNoUnsettledIdlePublication(root){
@@ -166,18 +175,20 @@ export function assertNoUnsettledIdlePublication(root){
   if(!/^idle-publication-[a-f0-9]{64}$/.test(name))throw Error('Unresolved idle publication evidence. Startup blocked.');
   try{
    const incidentDigest=name.slice('idle-publication-'.length);
-   const {archive,completed,c}=publicationCompletion(root,incidentDigest);
+   const kind=read(path.join(root,name,'publication-completed.json')).record.kind;
+   const liveFull=kind==='full-outage-publication-completion';
+   const {archive,completed,c}=publicationCompletion(root,incidentDigest,liveFull?'live':false);
    const settled=read(path.join(archive,'publication-settled.json')).record;
-   if(settled?.schema!==1||settled.kind!=='idle-publication-settled'||settled.incidentDigest!==incidentDigest||settled.completionDigest!==completed.digest||settled.rearmedCheckpointDigest!==c.checkpointDigest||settled.sequence!==c.checkpointSequence+1||!hex(settled.checkpointDigest)||settled.phase!=='idle'||Object.keys(flags).some(k=>settled[k]!==false))throw Error('Publication not settled.');
+   if(settled?.schema!==1||settled.kind!==(liveFull?'full-outage-publication-settled':'idle-publication-settled')||settled.incidentDigest!==incidentDigest||settled.completionDigest!==completed.digest||settled.rearmedCheckpointDigest!==c.checkpointDigest||settled.sequence!==c.checkpointSequence+1||!hex(settled.checkpointDigest)||settled.phase!=='idle'||Object.keys(flags).some(k=>settled[k]!==false))throw Error('Publication not settled.');
   }catch{throw Error('Unresolved idle publication evidence. Startup blocked.');}
  }
  return true;
 }
-function retainSettlement(root,finalized,rearmed,settled,assertSettled){
- if(finalized?.state!=='idle-publication-finalized'||rearmed?.state!=='idle-checkpoint-rearmed-busy'||finalized.incidentDigest!==rearmed.incidentDigest||typeof assertSettled!=='function'||assertSettled()!==true||settled?.phase!=='idle'||settled.sequence!==rearmed.sequence+1||!hex(settled.checkpointDigest)||settled.checkpointDigest===rearmed.checkpointDigest||Object.keys(flags).some(k=>finalized[k]!==false))throw Error('Verified idle settlement required.');
- const {archive,completed,c}=publicationCompletion(root,finalized.incidentDigest);
+function retainSettlement(root,finalized,rearmed,settled,assertSettled,mode=false){
+ if(finalized?.state!==(mode==='live'?'full-outage-publication-finalized':mode===true?'full-outage-rehearsal-finalized':'idle-publication-finalized')||rearmed?.state!=='idle-checkpoint-rearmed-busy'||finalized.incidentDigest!==rearmed.incidentDigest||typeof assertSettled!=='function'||assertSettled()!==true||settled?.phase!=='idle'||settled.sequence!==rearmed.sequence+1||!hex(settled.checkpointDigest)||settled.checkpointDigest===rearmed.checkpointDigest||Object.keys(flags).some(k=>finalized[k]!==false))throw Error('Verified idle settlement required.');
+ const {archive,completed,c}=publicationCompletion(root,finalized.incidentDigest,mode);
  if(completed.digest!==finalized.completionDigest||c.checkpointDigest!==rearmed.checkpointDigest||c.checkpointSequence!==rearmed.sequence||c.receiptDigest!==rearmed.publicationReceiptDigest||exists(path.join(root,names.marker))||exists(path.join(root,names.hold))||other.some(n=>exists(path.join(root,n))))throw Error('Finalized publication context changed.');
- const raw=json({schema:1,kind:'idle-publication-settled',incidentDigest:c.incidentDigest,completionDigest:completed.digest,rearmedCheckpointDigest:c.checkpointDigest,checkpointDigest:settled.checkpointDigest,sequence:settled.sequence,phase:'idle',...flags});
+ const raw=json({schema:1,kind:mode==='live'?'full-outage-publication-settled':mode===true?'full-outage-rehearsal-settled':'idle-publication-settled',incidentDigest:c.incidentDigest,completionDigest:completed.digest,rearmedCheckpointDigest:c.checkpointDigest,checkpointDigest:settled.checkpointDigest,sequence:settled.sequence,phase:'idle',...flags});
  retain(path.join(archive,'publication-settled.json'),raw);
  if(assertSettled()!==true)throw Error('Idle settlement protection lost.');
  return true;
@@ -228,4 +239,26 @@ export function observeFullOutagePublicationRehearsal(root,binding){
 }
 export function finalizeFullOutagePublicationRehearsal(root,binding,rearmed,scope){
  return finalizePrepared(disposableFullOutageRoot(root),binding,rearmed,scope,true);
+}
+
+// These entries are separately policy-locked. A completed rehearsal is never
+// interpreted as a live settlement, including during ordinary startup.
+export function observeLiveFullOutagePublication(root,binding){
+ if(!allowLiveFullOutageWriterTransfer(root))throw Error('Live full outage publication is not authorized for this runtime.');
+ return observePublication(root,binding,'live');
+}
+export async function prepareLiveFullOutagePublication(root,binding,scope){
+ if(!allowLiveFullOutageWriterTransfer(root))throw Error('Live full outage publication is not authorized for this runtime.');
+ return prepare(root,binding,scope,'live');
+}
+export function finalizeLiveFullOutagePublication(root,binding,rearmed,scope){
+ if(!allowLiveFullOutageWriterTransfer(root))throw Error('Live full outage finalization is not authorized for this runtime.');
+ return finalizePrepared(root,binding,rearmed,scope,'live');
+}
+export function retainLiveFullOutageSettlement(root,finalized,rearmed,settled,assertSettled){
+ if(!allowLiveFullOutageWriterTransfer(root))throw Error('Live full outage settlement is not authorized for this runtime.');
+ return retainSettlement(root,finalized,rearmed,settled,assertSettled,'live');
+}
+export function retainFullOutageRehearsalSettlement(root,finalized,rearmed,settled,assertSettled){
+ return retainSettlement(disposableFullOutageRoot(root),finalized,rearmed,settled,assertSettled,true);
 }
