@@ -96,6 +96,20 @@ test('real PostgreSQL cutover retains original records and reverses selection', 
    assert.equal(await oid(names.candidate),candidateOid);
    assert.equal(await readFile(join(staged,'item.txt'),'utf8'),'recovered');
    assert.equal((await executeCloudCutoverRehearsal(stages)).phase,'previous-verified');
+   // Simulate loss of protection after committing the database switch but
+   // before journaling that stage. Resume only under newly verified protection.
+   const interrupted=join(destination,'interrupted-journal');await mkdir(interrupted);
+   let protectedNow=true;
+   await assert.rejects(executeCloudCutoverRehearsal({...stages,directory:interrupted,
+    assertProtected:async()=>protectedNow&&await assertProtected(),
+    switchDatabase:async direction=>{const result=await stages.switchDatabase(direction);protectedNow=false;return result;}
+   }),/protection lost/);
+   assert.equal(await oid(names.active),candidateOid);
+   assert.equal(await readFile(join(live,'item.txt'),'utf8'),'original');
+   assert.equal(JSON.parse(await readFile(binding,'utf8')).databaseOid,previousOid);
+   protectedNow=true;
+   assert.equal((await executeCloudCutoverRehearsal({...stages,directory:interrupted})).phase,'previous-verified');
+   assert.equal(await verifySelection('previous'),true);
    // Separate journal for a successful attempt using the same verified pair.
    const journal=join(destination,'success-journal');await mkdir(journal);
    const success=await executeCloudCutoverRehearsal({...stages,directory:journal});
