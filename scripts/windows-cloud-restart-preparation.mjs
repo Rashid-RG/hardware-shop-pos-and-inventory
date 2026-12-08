@@ -1,0 +1,80 @@
+// Final protected preparation only. Retains exact marker bytes and verifies
+// rollback media before any operational closure may be attempted.
+import {createHash} from 'node:crypto';
+import {join,isAbsolute,resolve} from 'node:path';
+import {open,lstat,realpath} from 'node:fs/promises';
+import {constants} from 'node:fs';
+import {isDeepStrictEqual} from 'node:util';
+import {readBoundFile} from './windows-final-backup-binding.mjs';
+import {readWindowsCloudRecoveryEvidence} from './windows-cloud-recovery-hold.mjs';
+import {inspectCompletedCloudReadiness} from './windows-cloud-startup-evidence.mjs';
+import {assertPriorCloudProcessesExited} from './windows-cloud-process-lifecycle.mjs';
+import {assertInstalledCloudClusterScope} from './cloud-recovery-cluster-fence.mjs';
+import {verifyBackup} from './verify-backup.mjs';
+const hash=b=>createHash('sha256').update(b).digest('hex');
+const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&(process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b);
+const markers=['maintenance-shutdown.json','maintenance.json','cloud-recovery-pending.json'];
+const stable=(a,b)=>['dev','ino','size','mtimeMs','ctimeMs'].every(k=>a[k]===b[k]);
+async function archiveHash(path,signal){
+ const before=await lstat(path);
+ if(!before.isFile()||before.isSymbolicLink()||before.nlink!==1||!same(await realpath(path),path))throw Error('Invalid retained rollback member.');
+ const fd=await open(path,constants.O_RDONLY|(constants.O_NOFOLLOW??0));
+ try{
+  if(!stable(before,await fd.stat()))throw Error('Rollback member replaced.');
+  const h=createHash('sha256');
+  for await(const chunk of fd.createReadStream({autoClose:false})){signal.throwIfAborted();h.update(chunk);}
+  if(!stable(before,await fd.stat())||!stable(before,await lstat(path))||!same(await realpath(path),path))throw Error('Rollback member changed.');
+  return h.digest('hex');
+ }finally{await fd.close();}
+}
+export async function verifyCloudRestartRollback(folder,admission,signal,assertProtected){
+ if(!isAbsolute(folder||'')||!same(resolve(folder),folder)||!same(await realpath(folder),folder)||!signal||typeof assertProtected!=='function')throw Error('Bound rollback archive required.');
+ const check=async()=>{signal.throwIfAborted();if(await assertProtected()!==true)throw Error('Rollback verification protection lost.');};
+ const digests=admission?.archiveDigests;
+ const keys=Object.keys(digests||{}),dump=keys.find(n=>/^ars-hardware_pos_ars-[a-z0-9_-]+-with-uploads\.dump$/.test(n));
+ if(!dump||keys.length!==4||!keys.every(n=>hex(digests[n])))throw Error('Invalid retained rollback inventory.');
+ const zip=dump.slice(0,-5)+'-uploads.zip',names=[dump,dump+'.sha256',zip,zip+'.sha256'];
+ if(!names.every(n=>Object.hasOwn(digests,n)))throw Error('Invalid retained rollback inventory.');
+ await check();await verifyBackup(join(folder,dump),{signal});
+ for(const name of names){await check();if(await archiveHash(join(folder,name),signal)!==digests[name])throw Error('Retained rollback archive differs.');}
+ await check();return true;
+}
+async function retain(path,raw){
+ let fd;
+ try{fd=await open(path,'wx',0o600);}catch(error){if(error.code!=='EEXIST')throw error;}
+ if(fd){try{await fd.writeFile(raw);await fd.sync();}finally{await fd.close();}}
+ if(!readBoundFile(path,65536).equals(raw))throw Error('Retained restart preparation differs.');
+}
+export function collectCloudRestartMarkers(loc,evidence){
+ const raw=Object.fromEntries(markers.map(n=>[n,readBoundFile(join(loc.control,n),n==='cloud-recovery-pending.json'?65536:8192)]));
+ const digests=Object.fromEntries(markers.map(n=>[n,hash(raw[n])]));
+ if(digests['cloud-recovery-pending.json']!==evidence.holdDigest||digests['maintenance.json'].toUpperCase()+':'+digests['maintenance-shutdown.json'].toUpperCase()!==evidence.handoff.maintenanceDigest)throw Error('Restart marker binding differs.');
+ return {raw,digests};
+}
+export async function prepareCloudOperationalRestart(client,{loc,project,recoveryId,scope,completion,assertStopped}={}){
+ if(process.platform!=='win32'||loc?.platform!=='win32'||!process.env.LOCALAPPDATA||!same(loc.state,join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor'))||!same(loc.control,join(loc.state,'desktop-control'))||!same(loc.runtime,join(loc.state,'runtime'))||scope?.recoveryId!==recoveryId||!hex(completion?.completionDigest)||!hex(completion?.revision)||typeof assertStopped!=='function')throw Error('Protected installed cloud restart preparation required.');
+ const check=async()=>{await assertInstalledCloudClusterScope(client,scope);if(await assertStopped()!==true)throw Error('Cloud restart stopped proof unavailable.');return true;};
+ await check();
+ const evidence=readWindowsCloudRecoveryEvidence(loc.state,recoveryId),first=collectCloudRestartMarkers(loc,evidence);
+ const review=async()=>{
+  await check();
+  const current=readWindowsCloudRecoveryEvidence(loc.state,recoveryId);
+  if(current.holdDigest!==scope.holdDigest||!isDeepStrictEqual(current.handoff,evidence.handoff)||!isDeepStrictEqual(collectCloudRestartMarkers(loc,current).digests,first.digests))throw Error('Restart preparation binding changed.');
+  const observation=await inspectCompletedCloudReadiness(loc,{recoveryId,project,revision:completion.revision,signal:scope.signal,assertProtected:check});
+  const raw=readBoundFile(join(current.folder,'cloud-completed-readiness-'+observation.terminalDigest+'.json'),65536);
+  if(!isDeepStrictEqual(JSON.parse(raw.toString('utf8')),observation)||hash(raw)!==completion.completionDigest||!isDeepStrictEqual({...observation,completionDigest:hash(raw)},completion))throw Error('Cloud readiness completion differs.');
+  await assertPriorCloudProcessesExited({folder:current.folder,recoveryId,assertProtected:check});
+  return observation;
+ };
+ const observation=await review();
+ await verifyCloudRestartRollback(evidence.folder,evidence.admission,scope.signal,check);
+ await review();
+ for(const name of markers){await check();await retain(join(evidence.folder,'restart-archived-'+name),first.raw[name]);}
+ const record={schema:1,kind:'windows-cloud-restart-preparation',recoveryId,project,runtime:loc.runtime,selection:observation.selection,database:observation.database,version:observation.version,releaseDigest:observation.releaseDigest,serverDigest:observation.serverDigest,holdDigest:observation.holdDigest,terminalDigest:observation.terminalDigest,completionDigest:completion.completionDigest,markers:first.digests,rollbackArchiveDigests:evidence.admission.archiveDigests,maintenanceRetained:true,connectionsDisabled:true,protectedReadinessVerified:true,startupAllowed:false,operationalRecoveryAuthorized:false,operationalReady:false};
+ const raw=Buffer.from(JSON.stringify(record)+'\n'),path=join(evidence.folder,'cloud-restart-preparation-'+observation.terminalDigest+'.json');
+ await retain(path,raw);await review();
+ for(const name of markers)if(!readBoundFile(join(evidence.folder,'restart-archived-'+name),65536).equals(first.raw[name]))throw Error('Archived restart marker changed.');
+ if(!readBoundFile(path,65536).equals(raw))throw Error('Restart preparation publication unconfirmed.');
+ await check();return Object.freeze({...record,preparationDigest:hash(raw)});
+}
