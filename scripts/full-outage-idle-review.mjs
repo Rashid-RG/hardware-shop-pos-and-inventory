@@ -17,6 +17,7 @@ import {captureIdleTableEvidence,compareIdleTableEvidence,captureIdleCatalogEvid
 import {compareIdleProjection} from './desktop-idle-projection-baseline.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {performance} from 'node:perf_hooks';
+import {allowLiveFullOutageWriterTransfer} from './writer-loss-closure-policy.mjs';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const blocked={startupAllowed:false,recoveryAllowed:false,operationalReady:false,businessTrafficAllowed:false,automaticReplayAllowed:false};
 const validObservation=o=>o?.state==='hydration-state-reconstruction-verified'&&o.queryCount===18&&o.observationVersion===2&&hex(o.observationDigest)&&o.stateReconstructed===true&&o.applicationHydrated===false&&o.startupAllowed===false&&o.recoveryAllowed===false&&o.automaticReplayAllowed===false;
@@ -122,16 +123,29 @@ export async function retryIdleOutageObservationWhileEligible({eligible,observe,
  return null;
 }
 
-// Disposable hosted acceptance only. Rehearse continuous NEW ownership
-// after a full outage, not continuity of the original lost sessions.
-// Never return a live client, remove incident evidence or authorize billing.
-export async function rehearseFullOutageWriterHandover({client,guardian,binding,evidence,assertLocal,reconstruct,baseline,exerciseReplacement}){
+// Keep one exclusive-review and replacement-session implementation. Only
+// the separately authorized live entry may transfer ownership to a caller.
+function assertDisposableOutageClients(client,guardian){
  const disposable=c=>c?.connectionParameters?.database==='hardware_pos_ars'&&c.connectionParameters.host==='127.0.0.1'&&c.connectionParameters.port===55433&&c.connectionParameters.user==='postgres'&&typeof c.release!=='function';
  if(process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||process.platform!=='linux'||process.env.DATABASE_URL!=='postgresql://postgres:ci-continuity-only@127.0.0.1:55433/hardware_pos_ars'||!disposable(client)||!disposable(guardian)||client===guardian)throw Error('Disposable hosted outage handover required.');
+}
+export async function rehearseFullOutageWriterHandover(options){
+ assertDisposableOutageClients(options?.client,options?.guardian);
+ return handoverFullOutageWriter(options);
+}
+// The live entry is disabled in production. It never clears a hold itself.
+// A synchronous accept callback must install ownership or refuse the transfer.
+export async function transferLiveFullOutageWriter(options,accept){
+ if(!allowLiveFullOutageWriterTransfer(options?.binding?.runtime))throw Error('Live full outage writer transfer is not authorized for this runtime.');
+ if(typeof accept!=='function'||typeof options?.exerciseReplacement!=='function')throw Error('Protected replacement adoption required.');
+ return handoverFullOutageWriter(options,accept);
+}
+async function handoverFullOutageWriter({client,guardian,binding,evidence,assertLocal,reconstruct,baseline,exerciseReplacement},accept){
+ if(!client||!guardian||client===guardian||typeof client.release==='function'||typeof guardian.release==='function'||typeof client.connect!=='function'||typeof guardian.connect!=='function')throw Error('Independent dedicated replacement sessions required.');
  if(evidence?.state!=='live-idle-evidence-matched'||!hex(evidence.incidentDigest)||Object.entries(blocked).some(([k,v])=>k!=='automaticReplayAllowed'&&evidence[k]!==v)||binding?.database?.database!=='hardware_pos_ars'||typeof assertLocal!=='function'||typeof reconstruct!=='function')throw Error('Bound outage handover evidence required.');
  if(exerciseReplacement!==undefined&&typeof exerciseReplacement!=='function')throw Error('Invalid disposable replacement exercise.');
  const controller=new AbortController();
- let witness,owner,guardianStarted=false,rebuiltState;
+ let witness,owner,guardianStarted=false,rebuiltState,transferred=false;
  const lose=()=>controller.abort();
  client.on('error',lose);client.on('end',lose);
  const local=()=>{if(controller.signal.aborted||assertLocal()!==true)throw Error('Outage handover protection lost.');};
@@ -180,15 +194,22 @@ export async function rehearseFullOutageWriterHandover({client,guardian,binding,
   await verifyNewOwnership(false);
   // Only a disposable callback may exercise the recovered state and writer.
   // It must complete before cleanup; no live connection is returned.
+  const handoff=Object.freeze({...receipt,kind:'full-outage-writer-handoff-observation',newGuardianEstablished:true,writerRetained:true,transactionFenceReleased:true,backendPid:owner.pid,backendStarted:owner.started,guardianPid:witness.owner.pid,guardianStarted:witness.owner.started});
   if(exerciseReplacement){
-   const handoff=Object.freeze({...receipt,kind:'full-outage-writer-handoff-observation',newGuardianEstablished:true,writerRetained:true,transactionFenceReleased:true,backendPid:owner.pid,backendStarted:owner.started,guardianPid:witness.owner.pid,guardianStarted:witness.owner.started});
    if(await exerciseReplacement(Object.freeze({client,state:rebuiltState,observation:receipt,handoff,signal:controller.signal,verify:()=>verifyNewOwnership(false)}))!==true)throw Error('Disposable replacement exercise not accepted.');
    await verifyNewOwnership(false);
   }
-  return Object.freeze({kind:'full-outage-new-writer-handover-rehearsed',incidentDigest:evidence.incidentDigest,newGuardianEstablished:true,writerRetained:true,transactionFenceReleased:true,replacementExercised:typeof exerciseReplacement==='function',continuousWitnessVerified:false,accountingVerified:false,...blocked});
+  if(accept){
+   await verifyNewOwnership(false);
+   if(accept(Object.freeze({client,witness,state:rebuiltState,handoff,signal:controller.signal}))!==true)throw Error('Replacement ownership adoption refused.');
+   transferred=true;
+  }
+  return Object.freeze({kind:transferred?'full-outage-new-writer-transferred':'full-outage-new-writer-handover-rehearsed',writerOwnershipTransferred:transferred,incidentDigest:evidence.incidentDigest,newGuardianEstablished:true,writerRetained:true,transactionFenceReleased:true,replacementExercised:typeof exerciseReplacement==='function',continuousWitnessVerified:false,accountingVerified:false,...blocked});
  }finally{
-  controller.abort();
-  try{if(witness)await witness.close();else if(!guardianStarted)await guardian.end();}
-  finally{try{await client.end();}finally{client.off('error',lose);client.off('end',lose);}}
+  if(!transferred){
+   controller.abort();
+   try{if(witness)await witness.close();else if(!guardianStarted)await guardian.end();}
+   finally{try{await client.end();}finally{client.off('error',lose);client.off('end',lose);}}
+  }
  }
 }

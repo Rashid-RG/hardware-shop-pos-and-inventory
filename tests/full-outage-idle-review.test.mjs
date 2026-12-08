@@ -93,3 +93,12 @@ test('observation retries report failure without letting diagnostics affect prot
  const result=await retryIdleOutageObservation({eligible:()=>true,observe:async()=>{if(++attempts===1)throw Error('offline');return receipt;},onFailure:error=>{assert.equal(error.message,'offline');reported++;throw Error('diagnostic failure');},intervalMs:1000,windowMs:3000,now:()=>time,wait:async n=>{time+=n;}});
  assert.equal(reported,1);assert.deepEqual(result,receipt);
 });
+
+test('production full outage transfer is separately locked before opening any database session',async()=>{
+ const {transferLiveFullOutageWriter}=await import('../scripts/full-outage-idle-review.mjs');
+ const {liveFullOutageWriterTransferEnabled}=await import('../scripts/writer-loss-closure-policy.mjs');
+ assert.equal(liveFullOutageWriterTransferEnabled,false);
+ let touched=false;
+ await assert.rejects(transferLiveFullOutageWriter({binding:{runtime:'unregistered'},client:{connect(){touched=true;}},exerciseReplacement:async()=>true},()=>{touched=true;return true;}),/not authorized/);
+ assert.equal(touched,false);
+});

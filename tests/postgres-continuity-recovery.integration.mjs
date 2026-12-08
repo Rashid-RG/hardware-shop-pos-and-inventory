@@ -388,6 +388,7 @@ test('real writer termination, surviving guardian and production state reconstru
    return true;
   }});
   assert.equal(handover.replacementExercised,true);
+  assert.equal(handover.writerOwnershipTransferred,false);
   await close(separateHealthProbe);
   await assert.rejects(rehearseFullOutageWriterHandover({...outageOptions,client:fresh(),guardian:fresh(),baseline:outageBaseline,exerciseReplacement:async()=>false}),/Disposable replacement exercise not accepted/);
   assert.equal(handover.newGuardianEstablished,true);

@@ -15,3 +15,10 @@ export const liveIdleOperationalPublicationEnabled=true;
 export function allowLiveIdleOperationalPublication(runtime){
  return liveIdleOperationalPublicationEnabled&&isRegisteredLocalWindowsIdleScope({platform:process.platform,localAppData:process.env.LOCALAPPDATA,runtime,databaseUrl:process.env.DATABASE_URL});
 }
+
+// Full outage loses the original witness. Do not reuse the enabled
+// surviving-guardian policy. Native end-to-end billing acceptance required.
+export const liveFullOutageWriterTransferEnabled=false;
+export function allowLiveFullOutageWriterTransfer(runtime){
+ return liveFullOutageWriterTransferEnabled&&allowLiveIdleOperationalPublication(runtime);
+}
