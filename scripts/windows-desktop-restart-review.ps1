@@ -109,3 +109,65 @@ function Complete-ArsVerifiedDesktopRestart([string]$Project,[string]$State,[str
  [IO.File]::Move($recordPath,$archive)
  Write-Host 'Previous desktop session safely retained. Starting verified ordinary POS.'
 }
+
+# Read-only interrupted-session review for Maintenance Center. Never invoke
+# Complete-ArsVerifiedDesktopRestart here: that function can archive a settled record.
+function Get-ArsInterruptedDesktopObservation([string]$Project,[string]$State) {
+ $ErrorActionPreference='Stop'
+ $mutex=New-Object Threading.Mutex($false,'Local\ARSDistributorPOSLauncher')
+ $owned=$false
+ try {
+  try {$owned=$mutex.WaitOne(0)} catch [Threading.AbandonedMutexException] {$owned=$true;throw 'Abandoned launcher mutex requires review.'}
+  if (-not $owned) {throw 'Another startup or maintenance operation is active.'}
+  . (Join-Path $PSScriptRoot 'windows-fresh-permanent-runtime.ps1')
+  $runtime=Get-ArsRegisteredPermanentRuntime $Project $State
+  $control=Join-Path $State 'desktop-control'
+  $recordPath=Join-Path $control 'instance.json'
+  foreach ($p in @($Project,$State,$control,$recordPath)) {Assert-ArsPlainPath $p}
+  $item=Get-Item -LiteralPath $recordPath -Force
+  if ($item.PSIsContainer -or $item.Length -lt 1 -or $item.Length -gt 8192) {throw 'Invalid retained process record.'}
+  $digest=(Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash.ToLowerInvariant()
+  $record=Get-Content -LiteralPath $recordPath -Raw|ConvertFrom-Json
+  if ($record.project -ine $Project) {throw 'Previous application differs.'}
+  $boot=Get-ArsDesktopBootTicks
+  $started=0L
+  if ($record.startedUtc -isnot [string] -or -not [long]::TryParse($record.startedUtc,[ref]$started)) {throw 'Invalid previous process timestamp.'}
+  if ($started -ge $boot) {Assert-ArsSameBootDrainedProcessAbsent $record $boot}
+  else {Assert-ArsPreviousDesktopBoot $record $boot}
+  $checkpoint=Join-Path $control ('session-checkpoint-'+$record.pipe.Substring(8)+'.json')
+  Assert-ArsPlainPath $checkpoint
+  $checkpointDigest=(Get-FileHash -LiteralPath $checkpoint -Algorithm SHA256).Hash.ToLowerInvariant()
+  $package=Join-Path $Project 'package.json'
+  Assert-ArsPlainPath $package
+  $version=(Get-Content -LiteralPath $package -Raw|ConvertFrom-Json).version
+  if ($version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$') {throw 'Invalid installed release version.'}
+  $entry=Join-Path $Project 'scripts/windows-desktop-restart-review.mjs'
+  Assert-ArsPlainPath $entry
+  $node=Resolve-ArsPlainNodeExecutable
+  $previous=$ErrorActionPreference
+  Push-Location -LiteralPath $Project
+  try {
+   $ErrorActionPreference='Continue'
+   $raw=@(& $node $entry $version 2>$null)
+   $code=$LASTEXITCODE
+  } finally {Pop-Location;$ErrorActionPreference=$previous}
+  if ($code -ne 1 -or $raw.Count -ne 1) {throw 'Interrupted desktop review unavailable.'}
+  $reply=$raw[0]|ConvertFrom-Json
+  $o=$reply.observation
+  if ($reply.schema -ne 1 -or $reply.kind -cne 'windows-desktop-restart-blocked' -or $reply.code -cnotin @('ARS-DESKTOP-CHECKPOINT-BUSY','ARS-DESKTOP-COMMIT-INTENT') -or $reply.startupAllowed -isnot [bool] -or $reply.startupAllowed -or $o.schema -ne 1 -or $o.kind -cne 'windows-desktop-blocked-observation' -or $o.recordDigest -cne $digest -or $o.checkpointDigest -cne $checkpointDigest -or $o.databaseVerified -isnot [bool] -or -not $o.databaseVerified -or $o.startupAllowed -isnot [bool] -or $o.startupAllowed -or $o.recoveryAllowed -isnot [bool] -or $o.recoveryAllowed -or $o.automaticReplayAllowed -isnot [bool] -or $o.automaticReplayAllowed) {throw 'Protected observation not verified.'}
+  $total=0
+  foreach ($name in @('committed','aborted','unknown','inProgress')) {
+   $n=$o.counts.$name
+   if (($n -isnot [int] -and $n -isnot [long]) -or $n -lt 0 -or $n -gt 64) {throw 'Invalid commit observation.'}
+   $total+=$n
+  }
+  if ($total -ne $o.intentCount -or $total -gt 64) {throw 'Commit inventory differs.'}
+  if ((Get-ArsDesktopBootTicks) -ne $boot -or (Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $digest -or (Get-FileHash -LiteralPath $checkpoint -Algorithm SHA256).Hash.ToLowerInvariant() -cne $checkpointDigest -or (Get-ArsRegisteredPermanentRuntime $Project $State) -ine $runtime) {throw 'Interrupted session changed.'}
+  if ($started -ge $boot) {Assert-ArsSameBootDrainedProcessAbsent $record $boot}
+  else {Assert-ArsPreviousDesktopBoot $record $boot}
+  return $o
+ } finally {
+  if ($owned) {$mutex.ReleaseMutex()}
+  $mutex.Dispose()
+ }
+}
