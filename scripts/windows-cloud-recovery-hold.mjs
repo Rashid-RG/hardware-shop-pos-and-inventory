@@ -4,6 +4,7 @@
 import {createHash} from 'node:crypto';
 import {join,resolve,isAbsolute} from 'node:path';
 import {lstat,realpath,open} from 'node:fs/promises';
+import {lstatSync} from 'node:fs';
 import {readBoundFile} from './windows-final-backup-binding.mjs';
 import {windowsCloudCandidateNames} from './windows-cloud-candidate-stage.mjs';
 import {isDeepStrictEqual} from 'node:util';
@@ -46,11 +47,36 @@ export async function prepareWindowsCloudRecoveryHold({state,recoveryId,signal,a
 // bytes, maintenance proof and immutable evidence must still match; a marker
 // alone never authorizes an SQL change. Accept only known registration states.
 export function readWindowsCloudRecoveryEvidence(state,recoveryId){
+ return readRecoveryEvidence(state,recoveryId,false);
+}
+// Only closure inspection can read archived markers. The ordinary hold
+// reader and private startup authorization always require the live markers.
+export function readArchivedWindowsCloudRecoveryEvidence(state,recoveryId){
+ return readRecoveryEvidence(state,recoveryId,true);
+}
+const closureMarkers=['maintenance-shutdown.json','maintenance.json','cloud-recovery-pending.json'];
+function archivedMarkers(control,folder){
+ const live=[],raw={};
+ for(const name of closureMarkers){
+  const limit=name==='cloud-recovery-pending.json'?65536:8192;
+  const saved=readBoundFile(join(folder,'restart-archived-'+name),limit);
+  const file=join(control,name);
+  let present;
+  try{lstatSync(file);present=true;}catch(e){if(e.code!=='ENOENT')throw e;present=false;}
+  if(present&&!readBoundFile(file,limit).equals(saved))throw Error('Live recovery marker differs from archive.');
+  live.push(present);raw[name]=saved;
+ }
+ // Only prefixes of the removal order are legal, global hold last.
+ if(live.some((v,i)=>v&&live.slice(i+1).some(x=>!x)))throw Error('Recovery marker removal order differs.');
+ return {raw,live};
+}
+function readRecoveryEvidence(state,recoveryId,archived){
  windowsCloudCandidateNames(recoveryId);
  if(!isAbsolute(state||'')||resolve(state)!==state)throw Error('Managed cloud recovery state required.');
  const control=join(state,'desktop-control'),folder=join(state,'cloud-recovery-rollback',recoveryId);
  const holdPath=join(control,'cloud-recovery-pending.json'),handoffPath=join(folder,'cloud-candidate-handoff.json');
- const holdRaw=readBoundFile(holdPath,65536),handoffRaw=readBoundFile(handoffPath,65536);
+ const markerState=archived?archivedMarkers(control,folder):null;
+ const holdRaw=archived?markerState.raw['cloud-recovery-pending.json']:readBoundFile(holdPath,65536),handoffRaw=readBoundFile(handoffPath,65536);
  const parse=b=>JSON.parse(b.toString('utf8').replace(/^\uFEFF/,''));
  const hold=parse(holdRaw),handoff=parse(handoffRaw);
  validatePreparedCloudHandoff(handoff,recoveryId);
@@ -62,14 +88,14 @@ export function readWindowsCloudRecoveryEvidence(state,recoveryId){
  const pair=prepareWindowsCloudRegistrationPair({bindingRaw:retained['cloud-original-database-binding.json'],registrationRaw:retained['cloud-original-runtime-registration.json'],installationRaw,previousOid:handoff.originalDatabaseOid,candidateOid:handoff.candidateDatabaseOid});
  if(pair.installationDigest!==handoff.installationDigest||!pair.candidate.binding.equals(retained['cloud-candidate-database-binding.json'])||!pair.candidate.registration.equals(retained['cloud-candidate-runtime-registration.json']))throw Error('Retained replacement registration differs.');
  const registrationSelection=classifyWindowsCloudRegistration({bindingRaw:readBoundFile(join(control,'database-binding.json'),65536),registrationRaw:readBoundFile(join(state,'runtime-registration.json'),65536),installationRaw,pair});
- const maintenance=readBoundFile(join(control,'maintenance.json'),8192),proof=readBoundFile(join(control,'maintenance-shutdown.json'),8192);
+ const maintenance=archived?markerState.raw['maintenance.json']:readBoundFile(join(control,'maintenance.json'),8192),proof=archived?markerState.raw['maintenance-shutdown.json']:readBoundFile(join(control,'maintenance-shutdown.json'),8192);
  verifyFinalBackupBinding(parse(installationRaw).installation,parse(maintenance),parse(proof));
  const configRaw=readBoundFile(join(state,'runtime','.env.local'),65536);
  if(hash(maintenance).toUpperCase()+':'+hash(proof).toUpperCase()!==hold.maintenanceDigest||hash(configRaw).toUpperCase()!==hold.configDigest)throw Error('Recovery maintenance or configuration changed.');
  const rollback=parse(retained['cloud-recovery-maintenance-binding.json']),candidate=parse(retained['cloud-candidate-verified.json']),admission=parse(retained['cloud-recovery-cutover-admission.json']);
  if(rollback.kind!=='cloud-recovery-protected-rollback-observation'||admission.kind!=='windows-cloud-cutover-admission'||candidate.kind!=='cloud-restored-candidate-observation'||[rollback,candidate,admission].some(x=>x.copyId!==handoff.copyId||x.drillId!==handoff.drillId||x.operationalRecoveryAuthorized!==false)||rollback.stem!==handoff.stem||admission.stem!==handoff.stem||candidate.recoveryId!==recoveryId||!isDeepStrictEqual(candidate.names,handoff.names)||candidate.connectionsDisabled!==true||candidate.startupAllowed!==false||candidate.originalDatabaseOid!==handoff.originalDatabaseOid||candidate.database?.database!==handoff.names.candidate||candidate.database.databaseOid!==handoff.candidateDatabaseOid||candidate.database.systemIdentifier!==handoff.systemIdentifier||admission.database?.database!==handoff.names.active||admission.database.databaseOid!==handoff.originalDatabaseOid||admission.database.systemIdentifier!==handoff.systemIdentifier||!isDeepStrictEqual(admission.sourceEvidence,candidate.sourceEvidence))throw Error('Retained database observations disagree.');
- if(!readBoundFile(holdPath,65536).equals(holdRaw)||!readBoundFile(handoffPath,65536).equals(handoffRaw))throw Error('Recovery hold changed during observation.');
- return {hold,handoff,holdDigest:hash(holdRaw),folder,pair,registrationSelection,rollback,candidate,admission};
+ if((archived?!isDeepStrictEqual(archivedMarkers(control,folder),markerState):!readBoundFile(holdPath,65536).equals(holdRaw))||!readBoundFile(handoffPath,65536).equals(handoffRaw))throw Error('Recovery hold changed during observation.');
+ return {hold,handoff,holdDigest:hash(holdRaw),folder,pair,registrationSelection,rollback,candidate,admission,...(archived?{markerPresence:Object.fromEntries(closureMarkers.map((n,i)=>[n,markerState.live[i]]))}:{})};
 }
 export async function captureWindowsCloudRecoveryProtection({state,recoveryId,signal,assertNativeStopped}={}){
  if(process.platform!=='win32'||!process.env.LOCALAPPDATA||typeof state!=='string'||state.toLowerCase()!==join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor').toLowerCase()||!signal||typeof assertNativeStopped!=='function')throw Error('Native Windows recovery protection required.');
