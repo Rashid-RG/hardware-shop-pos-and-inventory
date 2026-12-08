@@ -20,5 +20,40 @@ test('recovery panel does not expose protected secrets or change normal login',a
  assert.match(ui,/autoComplete="current-password"/);
  assert.match(ui,/rel="noopener noreferrer"/);
  assert.match(ui,/setPassword\(''\);setEnrollment\(''\);setApproval\(''\)/);
- assert.doesNotMatch(ui,/deviceVerifier|localStorage|sessionStorage|recoveryCode/);
+ assert.doesNotMatch(ui,/deviceVerifier|localStorage|sessionStorage|driveAccountId|keys\.password|keys\.salt/);
+ assert.match(ui,/setRecoveryCode\(''\)/);
+});
+
+test('account recovery keeps original key material in backend and pins recovered Drive account',async()=>{
+ const server=await read('server.ts'),section=server.slice(server.indexOf('const accountBrokerOrigin='),server.indexOf("app.get('/api/backup/cloud-reconnect'"));
+ const drive=await read('scripts/drive-setup.mjs');
+ assert.match(section,/withVerifiedManagedRecoveryKeys\(/);
+ assert.match(section,/await broker.prepareEnvelope\(/);
+ assert.match(section,/await broker.retryEnvelopePublication\(/);
+ assert.match(section,/const keys=await broker.recoverKeys\(/);
+ assert.match(section,/recoveryOnly:true,expectedOwnerEmail:owner.email/);
+ assert.match(section,/expectedRecoveryAccountId:keys.driveAccountId,verifyRecoveryStillCurrent:checkDevice/);
+ assert.match(section,/operationalRecoveryAuthorized:false/);
+ assert.doesNotMatch(section,/res.json\(keys\)|result=keys/);
+ assert.match(drive,/await firstCloudBackupVerified\(root\)/);
+ assert.match(drive,/await verifyPriorCloudCopy\(ctx.exe,ctx.config,root,stage,ctx.passwordArgs\)/);
+ assert.match(drive,/current.binding.verifiedOwnerEmail!==ctx.binding.verifiedOwnerEmail/);
+ assert.ok(drive.indexOf('await checkRecovery();\n  await link(config,')>=0);
+ const ui=await read('src/components/CloudAccountPanel.tsx');
+ assert.match(ui,/crypto.getRandomValues\(new Uint8Array\(32\)\)/);
+ assert.match(ui,/!saved\|\|recoveryCode.length!==43/);
+ assert.match(ui,/read-only/);
+});
+test('managed obscure decoding accepts only original 32-byte hex key format',async()=>{
+ const {createCipheriv}=await import('node:crypto');
+ const {revealManagedCryptKey}=await import('../scripts/drive-setup.mjs');
+ // Independent fixture using upstream rclone format bytes and an explicit IV.
+ const publicFormatKey=Buffer.from([156,147,91,72,115,10,85,77,107,253,124,99,200,134,169,43,211,144,25,142,184,18,138,251,244,222,22,43,139,149,246,56]);
+ const iv=Buffer.from(Array.from({length:16},(_,i)=>i));
+ const obscure=v=>{const c=createCipheriv('aes-256-ctr',publicFormatKey,iv);return Buffer.concat([iv,c.update(v),c.final()]).toString('base64url');};
+ const original='0123456789abcdef'.repeat(4);
+ assert.equal(revealManagedCryptKey(obscure(original)),original);
+ assert.throws(()=>revealManagedCryptKey(obscure('x'.repeat(64))),/format differs/);
+ assert.throws(()=>revealManagedCryptKey(obscure(original)+'='),/format differs/);
+ assert.throws(()=>revealManagedCryptKey(obscure('short')),/format differs/);
 });
