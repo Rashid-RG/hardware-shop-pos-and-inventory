@@ -141,6 +141,12 @@ test('next update preserves recovered database identity and retires only its exa
 
 test('cloud backup binding distinguishes original registered installation from a verified updated application',async t=>{
  const f=await fixture(t);await f.receipt();await f.finalize();
+ // Use the real control layout for this test; the older restart fixture
+ // intentionally uses a flat control directory.
+ const control=path.join(f.state,'desktop-control');
+ fs.mkdirSync(control);
+ for(const name of ['installed-selected-release.json','installed-operational-release.json','database-binding.json'])fs.renameSync(path.join(f.state,name),path.join(control,name));
+ f.loc.control=control;
  const {readCloudFinalBackupBinding,readRegisteredFinalBackupBinding}=await import('../scripts/windows-final-backup-binding.mjs');
  const original=path.join(f.state,'old'),selected=path.join(f.state,'prepared-releases','2.0.0');
  const hash=b=>createHash('sha256').update(b).digest('hex');
