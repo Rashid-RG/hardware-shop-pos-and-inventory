@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createMutationAdmissionTracker} from '../scripts/mutation-admission-evidence.mjs';
+import {createMutationAdmissionTracker,bindAdmittedDesktopResponse} from '../scripts/mutation-admission-evidence.mjs';
+import {EventEmitter} from 'node:events';
+import {readFileSync} from 'node:fs';
 test('explicit pre-admission refusal does not fault the checkpoint',()=>{
  const t=createMutationAdmissionTracker(),r={statusCode:503};
  t.queued(r);t.refused(r);
@@ -38,4 +40,43 @@ test('ordinary completed operations retain original success criteria',()=>{
  t.queued(r);t.admitted(r);assert.equal(t.responseSettled(r,true),true);
  assert.throws(()=>t.queued(r));
  r.statusCode=500;assert.equal(t.responseSettled(r,true),false);
+});
+
+test('queued or rejected requests do not start durable activity; admitted responses do',()=>{
+ const tracker=createMutationAdmissionTracker();
+ const calls=[];
+ const begin=()=>{calls.push('busy');return ok=>calls.push(ok?'settled':'uncertain');};
+ const abandoned=Object.assign(new EventEmitter(),{destroyed:true,statusCode:200});
+ tracker.queued(abandoned);
+ assert.throws(()=>bindAdmittedDesktopResponse(abandoned,tracker,begin),/unavailable/);
+ assert.deepEqual(calls,[]);
+ const r=Object.assign(new EventEmitter(),{statusCode:200,writableFinished:false});
+ tracker.queued(r);
+ assert.deepEqual(calls,[]);
+ bindAdmittedDesktopResponse(r,tracker,begin);
+ tracker.admitted(r);
+ assert.deepEqual(calls,['busy']);
+ r.emit('close');
+ assert.deepEqual(calls,['busy','uncertain']);
+});
+test('non-queued routes remain conservatively tracked and completed routes settle',()=>{
+ const tracker=createMutationAdmissionTracker(),calls=[];
+ const begin=()=>{calls.push('busy');return ok=>calls.push(ok);};
+ const r=Object.assign(new EventEmitter(),{statusCode:503,writableFinished:true});
+ bindAdmittedDesktopResponse(r,tracker,begin);r.emit('finish');r.emit('close');
+ assert.deepEqual(calls,['busy',false]);
+ const q=Object.assign(new EventEmitter(),{statusCode:200,writableFinished:true});
+ tracker.queued(q);bindAdmittedDesktopResponse(q,tracker,begin);tracker.admitted(q);
+ q.emit('finish');q.emit('close');
+ assert.deepEqual(calls,['busy',false,'busy',true]);
+});
+test('durable request admission occurs after body parsing and the write queue checks',()=>{
+ const s=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const parser=s.indexOf('app.use(express.json(');
+ const queue=s.indexOf('mutationAdmission.queued(res)');
+ const gate=s.indexOf('bindAdmittedDesktopResponse(res,mutationAdmission,beginDesktopActivity)',queue);
+ assert.ok(parser>0&&queue>parser&&gate>queue);
+ assert.ok(s.indexOf('mutationAdmission.admitted(res)',gate)>gate);
+ assert.ok(!s.slice(s.indexOf('const mutationAdmission='),parser).includes('beginDesktopActivity()'));
+ assert.match(s,/installTransactionFence\(pool, assertWriterBeforeCommit, acquireTransactionFence, verifyTransactionFenceOwnership,beginDesktopActivity\)/);
 });

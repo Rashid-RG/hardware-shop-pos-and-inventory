@@ -30,3 +30,15 @@ export function createMutationAdmissionTracker(){
   }
  });
 }
+
+ // Attach only at the last gate before dispatching business handlers. The
+ // callback synchronously persists busy before the route can run. A queued
+ // request, rejected parser input or pre-admission refusal has no activity
+ // to settle. Never use an HTTP status to excuse an abandoned admitted route.
+export function bindAdmittedDesktopResponse(response,tracker,beginActivity){
+ if(response.destroyed||response.writableEnded)throw Error('Response unavailable before business admission.');
+ const finish=beginActivity();
+ if(!finish)return;
+ response.once('finish',()=>finish(tracker.responseSettled(response,true)));
+ response.once('close',()=>{if(!response.writableFinished)finish(tracker.responseSettled(response,false));});
+}

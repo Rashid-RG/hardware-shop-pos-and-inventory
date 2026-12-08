@@ -28,7 +28,7 @@ import {observeIdlePublicationProtection,prepareLiveIdleOperationalPublication,f
 import {liveIdleOperationalPublicationEnabled} from './scripts/writer-loss-closure-policy.mjs';
 import {validateLiveIdleIncident,assertLiveIdleIncidentUnchanged} from './scripts/live-idle-incident-evidence.mjs';
 import {idleWriterLossOrigin,isDuplicateIdleWriterLoss} from './scripts/writer-loss-notification.mjs';
-import {createMutationAdmissionTracker} from './scripts/mutation-admission-evidence.mjs';
+import {createMutationAdmissionTracker, bindAdmittedDesktopResponse} from './scripts/mutation-admission-evidence.mjs';
 import {observeRecoveryWriter} from './scripts/recovery-writer-identity.mjs';
 import { drainIncidentSession, INCIDENT_DRAIN_EXIT } from './scripts/writer-loss-drain.mjs';
 import { inspectIncidentDrainRequest } from './scripts/writer-loss-drain-request.mjs';
@@ -267,8 +267,9 @@ app.use((req,res,next)=>{
   res.setHeader('Cache-Control','no-store');
   return res.status(503).json({ok:false,status:'maintenance',error:'Protected startup verification in progress.'});
 });
-// Cover all admitted API work, including GET endpoints that can update
-// audit or session state. An abandoned response is never marked settled.
+// Early admission checks run before parsing. Durable activity begins only
+// at business-handler admission below, including GETs that may write audit
+// or session state. Parsing and waiting in the write queue cannot mutate it.
 const mutationAdmission=createMutationAdmissionTracker();
 app.use('/api', (req,res,next)=>{
   // These two endpoints are diagnostic reads, never business mutations. A 503
@@ -285,11 +286,6 @@ app.use('/api', (req,res,next)=>{
   // create additional activity or fault a durable checkpoint for a refusal.
   if(interruptedWriteRequiresReview)return res.status(503).json({error:'Database recovery required. Reconcile interrupted operations before restarting.',code:'DATABASE_RECOVERY_REQUIRED'});
   if(shutdownRequested)return res.status(503).json({error:'Application is shutting down. No new operation was accepted.'});
-  if(!desktopCheckpoint)return next();
-  let finish: ((ok?:boolean)=>void)|undefined;
-  try{finish=beginDesktopActivity();}catch{return res.status(503).json({error:'Desktop session protection unavailable.'});}
-  res.once('finish',()=>finish?.(mutationAdmission.responseSettled(res,true)));
-  res.once('close',()=>{if(!res.writableFinished)finish?.(mutationAdmission.responseSettled(res,false));});
   next();
 });
 app.use(express.json({ limit: '2mb' }));
@@ -2792,7 +2788,17 @@ app.use('/api', (req, res, next) => {
   next();
 });
 app.use('/api', (req, res, next) => {
+  // Body parsing may span a suspend/resume interval. Recheck before any
+  // route is admitted, including reads that can persist session/audit state.
+  if (res.destroyed || res.writableEnded) return;
+  if (req.method==='GET' && (req.path==='/health'||req.path==='/ready')) return next();
+  if (shutdownRequested) return res.status(503).json({error:'Application is shutting down. No new operation was accepted.'});
+  if(registeredDesktopNeedsWriterCheck()&&singleWriterLease)void verifyWriterRead(singleWriterLease,true);
+  if (interruptedWriteRequiresReview) return res.status(503).json({error:'Database recovery required. No new operation was accepted.',code:'DATABASE_RECOVERY_REQUIRED'});
+  if (writerHeartbeatRetrying) return res.status(503).set('Retry-After','5').json({error:'Checking database connection. No new operation was accepted.',code:'DATABASE_CONNECTION_CHECKING'});
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+    // Do not classify other methods as read-only: GET handlers may mutate.
+    try {bindAdmittedDesktopResponse(res,mutationAdmission,beginDesktopActivity);} catch {return res.status(503).json({error:'Desktop session protection unavailable.'});}
     return next();
   }
   if (!databaseWriteHealthy) {
@@ -2847,6 +2853,14 @@ app.use('/api', (req, res, next) => {
     if (!databaseWriteHealthy || interruptedWriteRequiresReview) {
       mutationAdmission.refused(res);
       res.status(503).json({ error: 'Database recovery required. Writes are temporarily disabled.' });
+      return;
+    }
+    // No handler ran while this request was parsing or waiting. Only now
+    // persist busy, before calling next(). A dropped admitted response
+    // remains uncertain; the existing transaction fence is independent.
+    try {bindAdmittedDesktopResponse(res,mutationAdmission,beginDesktopActivity);} catch {
+      mutationAdmission.refused(res);
+      res.status(503).json({error:'Desktop session protection unavailable.'});
       return;
     }
     mutationAdmission.admitted(res);
