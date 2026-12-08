@@ -1,6 +1,6 @@
 name: Windows recovery focused acceptance
 # Verify v1.0.10 Windows recovery, signed publishing and fingerprint checks.
-# Exercise real same-process recovery and repeated invoice acceptance without packaging.
+# Verify live recovery crash boundary and accumulated maintenance / update discovery changes without packaging.
 
 on:
   workflow_dispatch:
@@ -59,6 +59,9 @@ jobs:
           tests/writer-loss-notification.test.mjs
           tests/mutation-admission-evidence.test.mjs
           tests/desktop-connection-presentation.test.mjs
+          tests/windows-update-feed-provisioning.test.mjs
+          tests/windows-update-status-and-menu.test.mjs
+          tests/windows-strict-offline-setup.test.mjs
       - name: Real PostgreSQL continuity acceptance
         env:
           DATABASE_URL: postgresql://postgres:ci-continuity-only@127.0.0.1:55433/hardware_pos_ars
@@ -103,6 +106,9 @@ jobs:
           ./scripts/test-windows-desktop-registration.ps1
           ./scripts/test-windows-maintenance-shortcut.ps1
           ./scripts/test-windows-direct-maintenance-shortcut.ps1
+          ./scripts/test-windows-uninstall-preview.ps1
+          node --test tests/windows-update-feed-provisioning.test.mjs tests/windows-update-status-and-menu.test.mjs tests/windows-strict-offline-setup.test.mjs
+          if ($LASTEXITCODE -ne 0) {throw 'Update discovery and repair menu regression failed.'}
           node --test tests/windows-maintenance-launcher-reliability.test.mjs tests/windows-maintenance-bridge.test.mjs tests/windows-maintenance-usability.test.mjs tests/desktop-startup-incident.test.mjs tests/windows-desktop-resume.test.mjs tests/windows-writer-loss-observation.test.mjs tests/desktop-readiness-database.test.mjs tests/windows-idle-incident-review.test.mjs tests/idle-operational-publication.test.mjs
           if ($LASTEXITCODE -ne 0) {throw 'Desktop recovery regression failed.'}
 
