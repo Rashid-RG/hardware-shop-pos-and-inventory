@@ -28,7 +28,7 @@ function fixture(t){
  let healthy=true;
  const create=()=>createDesktopSessionCheckpoint({file,identity:{...binding,pid,pipe},mayIdle:()=>healthy});
  const inspect=()=>inspectDesktopRestartCheckpoint(loc,project,version);
- return {loc,project,recordPath,file,binding,create,inspect,write,unhealthy:()=>{healthy=false;}};
+ return {loc,project,recordPath,file,binding,create,inspect,write,unhealthy:()=>{healthy=false;},healthy:()=>{healthy=true;}};
 }
 test('old untracked sessions and startup-in-progress never authorize automatic restart',t=>{
  const f=fixture(t);
@@ -119,4 +119,31 @@ test('observation still refuses a different registered runtime or incident',t=>{
  const f=fixture(t),c=f.create();c.startupFinished();c.enter();
  fs.writeFileSync(path.join(f.loc.runtime,'.ars-writer-loss.json'),'{}');
  assert.throws(()=>observeDesktopRestartEvidence(f.loc,f.project,'1.0.1'));
+});
+
+test('same live session can settle only after all activity and a transient health pause end',t=>{
+ const f=fixture(t),c=f.create();c.startupFinished();
+ const done=c.enter();f.unhealthy();done();
+ assert.throws(f.inspect,{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
+ assert.equal(c.refreshSettledAfterWriterVerification(),false);
+ f.healthy();assert.equal(c.refreshSettledAfterWriterVerification(),true);
+ assert.equal(f.inspect().phase,'idle');
+ const pending=c.enter();assert.equal(c.refreshSettledAfterWriterVerification(),false);
+ pending(false);assert.equal(c.refreshSettledAfterWriterVerification(),false);
+ assert.throws(f.inspect,{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
+});
+test('unresolved commit prevents idle or drained publication, including after health returns',t=>{
+ const f=fixture(t),c=f.create();c.startupFinished();
+ const done=c.enter();
+ const marker=path.join(f.loc.control,'commit-intent-retained.json');fs.writeFileSync(marker,'{}');
+ done();assert.equal(c.refreshSettledAfterWriterVerification(),false);
+ assert.equal(c.finishShutdown(true),false);
+ assert.throws(f.inspect,{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
+ assert.equal(fs.existsSync(marker),true);
+});
+test('changed durable evidence cannot be silently settled by healthy heartbeat',t=>{
+ const f=fixture(t),c=f.create();c.startupFinished();
+ const done=c.enter();f.unhealthy();done();f.healthy();
+ fs.appendFileSync(f.file,' ');
+ assert.throws(()=>c.refreshSettledAfterWriterVerification(),/changed/);
 });

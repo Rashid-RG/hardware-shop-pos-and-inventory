@@ -56,6 +56,11 @@ function readSessionBinding(loc,project,version,requireOrdinary){
  if(typeof version!=='string'||pkg.version!==version)throw Error('Desktop restart release mismatch.');
  return Object.freeze({project,runtime:loc.runtime,version,serverDigest:server.digest,configurationDigest:config.digest,databaseBindingDigest:binding.digest,registrationDigest:registered.registrationDigest,installationIdentityDigest:registered.installationIdentityDigest,database:{database:db.database,databaseOid:db.databaseOid,systemIdentifier:db.systemIdentifier}});
 }
+// Retained intents are independent of a checkpoint's phase. Unknown or
+// unreadable directory state fails closed, including malformed filenames.
+export function hasRetainedDesktopCommitIntent(control){
+ return fs.readdirSync(control).some(n=>/^commit-intent-/i.test(n));
+}
 export function captureDesktopSessionBinding(loc,project,version){
  return readSessionBinding(loc,project,version,true);
 }
@@ -97,7 +102,7 @@ function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
   if(!ok)fault=true;
   if(active<1){fail();throw Error('Unbalanced desktop activity.');}
   active--;
-  if(active===0&&!fault&&mayIdle()&&phase!=='idle')publish('idle');
+  if(active===0&&!fault&&mayIdle()&&phase!=='idle'&&!hasRetainedDesktopCommitIntent(path.dirname(file)))publish('idle');
  };
  return Object.freeze({
   enter(){
@@ -110,6 +115,12 @@ function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
    return (ok=true)=>{if(done)return;done=true;settle(ok);};
   },
   startupFinished(){settle(true);},
+  // Only this still-running session can settle a transiently unhealthy
+  // checkpoint. No fault is reset and no prior process is reinterpreted.
+  refreshSettledAfterWriterVerification(){
+   if(active!==0||fault||phase!=='busy'||!mayIdle()||hasRetainedDesktopCommitIntent(path.dirname(file)))return false;
+   publish('idle');return true;
+  },
   // Observation only, not permission to recover. Inspect the exact durable
   // checkpoint before the caller invalidates it on writer loss.
   observeBeforeWriterLoss(){
@@ -155,7 +166,7 @@ function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
    return true;
   },
   finishShutdown(verifiedHealthy){
-   if(verifiedHealthy!==true||active!==0||fault)return false;
+   if(verifiedHealthy!==true||active!==0||fault||hasRetainedDesktopCommitIntent(path.dirname(file)))return false;
    publish('drained');return true;
   }
  });
@@ -193,6 +204,6 @@ export function inspectDesktopRestartCheckpoint(loc,project,version){
  if(!['idle','drained'].includes(evidence.phase))throw Object.assign(Error('Previous desktop operations are not proven settled.'),{code:evidence.phase==='busy'?'ARS-DESKTOP-CHECKPOINT-BUSY':'ARS-DESKTOP-CHECKPOINT-INVALID'});
  // An unresolved COMMIT intent is independent evidence, even when a
  // checkpoint claims idle. Never remove it or infer a transaction outcome.
- if(fs.readdirSync(loc.control).some(n=>/^commit-intent-/i.test(n)))throw Object.assign(Error('Retained database commit intent requires protected review.'),{code:'ARS-DESKTOP-COMMIT-INTENT'});
+ if(hasRetainedDesktopCommitIntent(loc.control))throw Object.assign(Error('Retained database commit intent requires protected review.'),{code:'ARS-DESKTOP-COMMIT-INTENT'});
  return Object.freeze(evidence);
 }

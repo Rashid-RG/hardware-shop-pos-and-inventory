@@ -15,7 +15,7 @@ import {freshDriveSetupStatus,configureFreshDrive,managedReconnectStatus,reconne
 import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified,verifiedDownloadedRecovery,listDownloadedRecoveryCopies} from './scripts/cloud-recovery-download.mjs';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
 import {operationalBackgroundAllowed,runOperationalStages} from './scripts/operational-background-guard.mjs';
-import {captureDesktopSessionBinding,observeProtectedDesktopSessionBinding,readDesktopEvidence,parseDesktopEvidence,checkpointName,createDesktopSessionCheckpoint,verifyDesktopSessionDatabase} from './scripts/windows-desktop-session-checkpoint.mjs';
+import {captureDesktopSessionBinding,observeProtectedDesktopSessionBinding,readDesktopEvidence,parseDesktopEvidence,checkpointName,createDesktopSessionCheckpoint,verifyDesktopSessionDatabase,hasRetainedDesktopCommitIntent} from './scripts/windows-desktop-session-checkpoint.mjs';
 import {createDesktopCommitEvidence} from './scripts/windows-desktop-commit-evidence.mjs';
 import { confirmIdleWriterHeartbeat, confirmRegisteredIdleWriterHeartbeat, desktopWriterCheckDue, createWriterReadSingleFlight } from './scripts/writer-heartbeat-recheck.mjs';
 import { inspectWriterLoss } from './scripts/writer-loss-inspection.mjs';
@@ -624,7 +624,11 @@ const startWriterLeaseWatchdog=(client:Client)=>{
   writerLeaseWatchdog=setInterval(()=>{
     if(singleWriterLease!==client||interruptedWriteRequiresReview||shutdownRequested)return;
     void verifyWriterRead(client,registeredDesktopNeedsWriterCheck()).then(owned=>{
-      if(owned&&singleWriterLease===client&&!shutdownRequested&&!interruptedWriteRequiresReview)void continuityStartupRetry?.tick();
+      if(owned&&singleWriterLease===client&&!shutdownRequested&&!interruptedWriteRequiresReview){
+        try{desktopCheckpoint?.refreshSettledAfterWriterVerification();}
+        catch(error){desktopCheckpointFailure(error);return;}
+        void continuityStartupRetry?.tick();
+      }
     });
   },2000);
   writerLeaseWatchdog.unref();
@@ -668,6 +672,10 @@ const acquireSingleWriterLease = async () => {
     }
     // Inspect durable local evidence while holding the startup transition gate.
     if(installedHandoffRequested())assertInstalledStartupStillBound();else assertOrdinaryStartupAllowed();
+    if(process.platform==='win32'&&!nativeHandoffRequested()){
+      const control=installedStartupLocations().control;
+      if(fs.existsSync(control)&&hasRetainedDesktopCommitIntent(control))throw Error('Retained database commit intent requires protected review.');
+    }
     if(!nativeHandoffRequested()&&['win32','linux'].includes(process.platform)){
       recoveryColdStart=captureRecoveryColdStart(installedStartupLocations(),{project:process.cwd(),runtime:runtimePaths.root,version:buildPackage.version,serverPath:process.argv[1],pid:process.pid,restartPreparationDigest:process.env.ARS_INTERRUPTED_READINESS_PREPARATION});
       if(recoveryColdStart&&(!IS_PRODUCTION||process.env.ARS_LISTEN_HOST!=='127.0.0.1'||PORT!==3000))throw Error('Recovery requires the installed local production listener.');
