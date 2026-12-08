@@ -9,6 +9,7 @@ import {captureCloudStartupEvidence,recordCloudStartupAttempt} from './windows-c
 import {launchProtectedProcess,ProtectedChildExitUnconfirmedError} from './installed-protected-process.mjs';
 import {processDefinitelyAbsent} from './installed-process-recovery.mjs';
 import {verifyInstalledRelease} from './verify-installed-release-readiness.mjs';
+import {windowsCloudCandidateNames} from './windows-cloud-candidate-stage.mjs';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const pidOk=x=>Number.isSafeInteger(x)&&x>0&&x<=2147483647;
 const digest=b=>createHash('sha256').update(b).digest('hex');
@@ -29,6 +30,7 @@ export function validateCloudSpawn(attempt,spawn,attemptDigest){
 }
 export async function assertPriorCloudProcessesExited({folder,recoveryId,assertProtected,observeAbsent=processDefinitelyAbsent}={}){
  if(typeof assertProtected!=='function'||typeof observeAbsent!=='function'||await assertProtected()!==true)throw Error('Protected process review required.');
+ windowsCloudCandidateNames(recoveryId);
  const list=async()=>(await readdir(folder)).filter(n=>/^cloud-startup-(attempt|spawn|stopped)-/i.test(n)).sort();
  const names=await list();
  if(names.length>192||names.some(n=>!/^cloud-startup-(attempt|spawn|stopped)-[a-f0-9]{64}\.json$/.test(n)))throw Error('Unknown cloud startup evidence.');
@@ -55,6 +57,7 @@ export async function assertPriorCloudProcessesExited({folder,recoveryId,assertP
 }
 export function createWindowsCloudProcessLifecycle({loc,native,database,recoveryId,release,assertCluster,verifyRelease}={}){
  if(process.platform!=='win32'||loc?.platform!=='win32'||!hex(release?.digest)||!hex(release?.serverDigest)||typeof assertCluster!=='function'||typeof verifyRelease!=='function'||!['assertMutex','assertStopped'].every(k=>typeof native?.[k]==='function')||!['assertConfiguration','environmentForRelease','observeSession'].every(k=>typeof database?.[k]==='function'))throw Error('Bound Windows cloud process lifecycle required.');
+ windowsCloudCandidateNames(recoveryId);
  const folder=join(loc.state,'cloud-recovery-rollback',recoveryId);
  let active=null,attempt=null,spawnDigest=null,attemptDigest=null,uncertainExit=false,readyProof=null,stoppedPid=null;
  const assertNative=async()=>await native.assertMutex()===true&&await assertCluster()===true&&await database.assertConfiguration()===true;
