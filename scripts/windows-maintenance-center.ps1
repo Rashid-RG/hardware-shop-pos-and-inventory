@@ -47,6 +47,35 @@ if ($RegisteredOriginalProject) {
 . (Join-Path $operationScripts 'windows-prepared-fingerprint.ps1')
 . (Join-Path $operationScripts 'windows-installed-lifecycle.ps1')
 
+# Resolve the same selected release used by the protected staging wrapper.
+# Do not select a release from an untrusted running-process record.
+function Get-ArsCloudShutdownBinding([string]$Original,[string]$Control) {
+ $project=$Original
+ $state=Split-Path -Parent $Control
+ $pointer=Join-Path $Control 'installed-selected-release.json'
+ $receipt=Join-Path $Control 'installed-operational-release.json'
+ if ((Test-Path -LiteralPath $pointer) -ne (Test-Path -LiteralPath $receipt)) {throw 'Incomplete selected release authorization.'}
+ if (Test-Path -LiteralPath $pointer) {
+  foreach ($p in @($pointer,$receipt)) {
+   Assert-ArsAdapterPlainPath $p
+   $item=Get-Item -LiteralPath $p -Force
+   if ($item.PSIsContainer -or $item.Length -lt 1 -or $item.Length -gt 65536) {throw 'Invalid selected release evidence.'}
+  }
+  $selected=Get-Content -LiteralPath $pointer -Raw|ConvertFrom-Json
+  $authorized=Get-Content -LiteralPath $receipt -Raw|ConvertFrom-Json
+  if ($selected.kind -cne 'installed-release-pointer' -or $selected.activationAllowed -isnot [bool] -or $selected.activationAllowed -or $authorized.kind -cne 'installed-cold-restart-authorization' -or $authorized.activationAllowed -isnot [bool] -or $authorized.activationAllowed -or $selected.project -ine $authorized.release.project -or $selected.version -cne $authorized.release.version -or $selected.digest -cnotmatch '^[a-f0-9]{64}$' -or $selected.digest -cne $authorized.release.digest -or $selected.serverDigest -cnotmatch '^[a-f0-9]{64}$' -or $selected.serverDigest -cne $authorized.release.serverDigest) {throw 'Selected recovery release differs.'}
+  if ($selected.version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$' -or ($selected.project -ine $Original -and $selected.project -ine (Join-Path (Join-Path $state 'prepared-releases') $selected.version))) {throw 'Invalid selected recovery project.'}
+  $project=$selected.project
+  $server=Join-Path $project 'dist/server.cjs'
+  Assert-ArsAdapterPlainPath $server
+  if ((Get-FileHash -LiteralPath $server -Algorithm SHA256).Hash -ine $selected.serverDigest) {throw 'Selected server changed.'}
+ }
+ $bound=Get-ArsInstalledLifecycleBinding $project $Control
+ Assert-ArsAdapterDefaultControl $bound
+ if ((Test-Path -LiteralPath $pointer) -and $bound.version -cne $selected.version) {throw 'Selected release version changed.'}
+ return $bound
+}
+
 # Present managed folders only. A listed folder is not verified evidence;
 # the existing operation-specific validators still decide whether to proceed.
 function Select-ArsManagedRepairFolder([ValidateSet('review','test','backup','recovery')][string]$Purpose) {
@@ -545,15 +574,22 @@ $maintenanceStage='checking installation'
     } elseif ($reviewed.status -ceq 'multiple') {
      [void][Windows.Forms.MessageBox]::Show('Multiple verified requests exist. No backup was selected automatically. Contact support before proceeding.',$title,'OK','Warning')
     } elseif ($reviewed.status -ceq 'ready' -and $reviewed.request.requestDigest -cmatch '^[a-f0-9]{64}$' -and $reviewed.request.shutdownAuthorized -is [bool] -and -not $reviewed.request.shutdownAuthorized -and $reviewed.request.startupAllowed -is [bool] -and -not $reviewed.request.startupAllowed -and $reviewed.request.operationalRecoveryAuthorized -is [bool] -and -not $reviewed.request.operationalRecoveryAuthorized) {
-     if (-not $ordinary) {
-      [void][Windows.Forms.MessageBox]::Show('Verified recovery request found. A graceful maintenance shutdown is required before protected staging. No changes were made.',$title,'OK','Information')
-      continue
-     }
      $request=$reviewed.request
      $uuid='^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$'
      if ($request.requestId -cnotmatch $uuid -or $request.copyId -cnotmatch $uuid -or $request.drillId -cnotmatch $uuid -or $request.stem -cnotmatch '^ars-[A-Za-z0-9_-]{1,140}-with-uploads$') {throw 'Invalid reviewed recovery identifiers.'}
-     $question='Prepare a verified recovery candidate from '+$request.stem+'? The original database will be preserved. Billing will remain stopped. This does not activate the recovered database.'
+     $question='Prepare a verified recovery candidate from '+$request.stem+'? Finish or save all unsaved work first. ARS will request a graceful shutdown if needed. The original database will be preserved and billing will remain stopped. This does not activate the recovered database.'
      if ([Windows.Forms.MessageBox]::Show($question,$title,'YesNo','Question','Button2') -ne 'Yes') {continue}
+     $binding=Get-ArsCloudShutdownBinding $root $control
+     $entries=@(Get-ChildItem -LiteralPath $control -Force -ErrorAction Stop)
+     if (@($entries|Where-Object {$_.Name -in @('maintenance.json','maintenance-shutdown.json')}).Count -eq 0) {
+      if (@($entries|Where-Object {$_.Name -match '^(activation\.json|handoff-pending\.json|installed-update-pending\.json|cloud-recovery-pending\.json|runtime-switch|switch-journal|repair-interrupted\.json|runtime-activation-interrupted\.json|runtime-migration-interrupted\.json|runtime-active\.json|runtime-previous\.json|runtime-failed-candidate\.json|release-selection\.json|journal-history-|handoff-stage-|handoff-closure)'}).Count) {throw 'Unrelated maintenance evidence blocks cloud shutdown.'}
+      Stop-ArsInstalledLifecycle $binding
+     }
+     $null=Assert-ArsPreActivationCancellation $binding
+     $again=@(& $node $entry $request.requestId)
+     if ($LASTEXITCODE -ne 0 -or $again.Count -ne 1) {throw 'Recovery request changed after shutdown.'}
+     $current=$again[0]|ConvertFrom-Json
+     if ($current.schema -ne 1 -or $current.kind -cne 'windows-cloud-request-review' -or $current.requestId -cne $request.requestId -or $current.requestDigest -cne $request.requestDigest -or $current.copyId -cne $request.copyId -or $current.drillId -cne $request.drillId -or $current.stem -cne $request.stem -or $current.shutdownAuthorized -isnot [bool] -or $current.shutdownAuthorized -or $current.startupAllowed -isnot [bool] -or $current.startupAllowed -or $current.operationalRecoveryAuthorized -isnot [bool] -or $current.operationalRecoveryAuthorized) {throw 'Recovery review changed after shutdown.'}
      $null=Assert-ArsPreActivationCancellation $binding
      $stage=Join-Path $operationScripts 'prepare-windows-cloud-rollback.ps1'
      Assert-ArsAdapterPlainPath $stage
