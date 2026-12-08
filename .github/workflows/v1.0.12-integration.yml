@@ -63,6 +63,7 @@ jobs:
           tests/cloud-recovery-preflight.test.mjs
           tests/cloud-recovery-rollback-preparation.test.mjs
           tests/cloud-recovery-source-verification.test.mjs
+          tests/recovery-catalog-fingerprints.test.mjs
           tests/cloud-recovery-protected-rollback.test.mjs
           tests/cloud-recovery-stage-uploads.test.mjs
           tests/cloud-recovery-upload-switch.test.mjs
@@ -82,7 +83,7 @@ jobs:
           tests/windows-desktop-close-lifecycle.test.mjs
           tests/windows-maintenance-usability.test.mjs
           tests/windows-strict-offline-setup.test.mjs
-      # Diagnose exact synthetic column attribute differences before altering catalog verification.
+      # Verify generated metadata normalization without relaxing real column settings.
       - name: Real disposable PostgreSQL combined cutover and rollback
         env:
           ARS_CLOUD_CUTOVER_CI: disposable-postgres
