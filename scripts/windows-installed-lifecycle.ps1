@@ -22,7 +22,7 @@ function New-ArsInstalledLifecycle([string]$Project,[string]$Control,[string]$Ve
 function Assert-ArsInstalledLifecycleStart($Binding) {
   $null=New-ArsInstalledLifecycle $Binding.project $Binding.control $Binding.version
   $blocked=@(Get-ChildItem -LiteralPath $Binding.control -Force -ErrorAction Stop | Where-Object {
-    $_.Name -in @('maintenance.json','maintenance-shutdown.json','activation.json','handoff-pending.json','installed-update-pending.json','runtime-switch-intent.json','runtime-switch-journal.json','runtime-active.json','runtime-previous.json','runtime-failed-candidate.json','release-selection.json','repair-interrupted.json','runtime-activation-interrupted.json','runtime-migration-interrupted.json','switch-journal.json','instance.json') -or
+    $_.Name -in @('maintenance.json','maintenance-shutdown.json','activation.json','handoff-pending.json','installed-update-pending.json','cloud-recovery-pending.json','runtime-switch-intent.json','runtime-switch-journal.json','runtime-active.json','runtime-previous.json','runtime-failed-candidate.json','release-selection.json','repair-interrupted.json','runtime-activation-interrupted.json','runtime-migration-interrupted.json','switch-journal.json','instance.json') -or
     $_.Name -like 'runtime-switch-pending-*' -or $_.Name -like 'journal-history-*' -or $_.Name -like 'handoff-stage-*' -or $_.Name -like 'handoff-closure*'
   })
   if ($blocked.Count) {throw 'Retained evidence blocks installed startup.'}
@@ -94,7 +94,7 @@ function Assert-ArsPreActivationCancellation($Binding,[string]$ProofPath='') {
   $null=Assert-ArsInstalledLifecycleStopped $Binding $ProofPath
   $entries=@(Get-ChildItem -LiteralPath $Binding.control -Force -ErrorAction Stop)
   $blocked=@($entries | Where-Object {
-    $_.Name -in @('activation.json','handoff-pending.json','installed-update-pending.json','runtime-switch-intent.json','runtime-switch-journal.json','switch-journal.json','runtime-active.json','runtime-previous.json','runtime-failed-candidate.json','release-selection.json','repair-interrupted.json','runtime-activation-interrupted.json','runtime-migration-interrupted.json') -or
+    $_.Name -in @('activation.json','handoff-pending.json','installed-update-pending.json','cloud-recovery-pending.json','runtime-switch-intent.json','runtime-switch-journal.json','switch-journal.json','runtime-active.json','runtime-previous.json','runtime-failed-candidate.json','release-selection.json','repair-interrupted.json','runtime-activation-interrupted.json','runtime-migration-interrupted.json') -or
     $_.Name -like 'runtime-switch-pending-*' -or $_.Name -like 'journal-history-*' -or $_.Name -like 'handoff-stage-*' -or $_.Name -like 'handoff-closure*'
   })
   if ($blocked.Count) {throw 'Activation evidence exists; use dedicated recovery procedure.'}
