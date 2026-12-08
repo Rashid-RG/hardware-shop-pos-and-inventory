@@ -40,15 +40,16 @@ const json=r=>Buffer.from(JSON.stringify(r)+'\n');
 // Verify the transition using the exact evidence retained by prepare().
  // During publication the original incident can coexist with its hold.
  // Once it is absent, the full archive and preparation receipt are mandatory.
-export function observeIdlePublicationProtection(root,binding){
- if(!path.isAbsolute(root)||!hex(binding?.incidentDigest)||!hex(binding?.activityDigest)||!hex(binding?.handoffDigest)||typeof binding.handoffName!=='string'||!new RegExp('^continuity-handoff-'+binding.incidentDigest+'-[a-f0-9-]{36}\\.json$').test(binding.handoffName))throw Error('Bound publication evidence required.');
+function observePublication(root,binding,fullOutage=false){
+ const prefix=fullOutage?'full-outage-handoff-':'continuity-handoff-';
+ if(!path.isAbsolute(root)||!hex(binding?.incidentDigest)||!hex(binding?.activityDigest)||!hex(binding?.handoffDigest)||typeof binding.handoffName!=='string'||!new RegExp('^'+prefix+binding.incidentDigest+'-[a-f0-9-]{36}\\.json$').test(binding.handoffName))throw Error('Bound publication evidence required.');
  plain(root,true);
  if(other.some(n=>exists(path.join(root,n))))throw Error('Other recovery evidence requires review.');
  const marker=path.join(root,names.marker),hold=path.join(root,names.hold);
  const activity=read(path.join(root,'writer-loss-observation-'+binding.incidentDigest+'.json'));
  const handoff=read(path.join(root,binding.handoffName));
- if(activity.digest!==binding.activityDigest||handoff.digest!==binding.handoffDigest)throw Error('Publication activity or handoff changed.');
- const holdRaw=json({schema:1,kind:'live-idle-operational-publication-pending',incidentDigest:binding.incidentDigest,activityDigest:binding.activityDigest,handoffDigest:binding.handoffDigest,...flags});
+ if(activity.digest!==binding.activityDigest||handoff.digest!==binding.handoffDigest||fullOutage&&!validFullOutagePreparation(handoff.record,binding))throw Error('Publication activity or handoff changed.');
+ const holdRaw=json({schema:1,kind:fullOutage?'full-outage-publication-rehearsal-pending':'live-idle-operational-publication-pending',incidentDigest:binding.incidentDigest,activityDigest:binding.activityDigest,handoffDigest:binding.handoffDigest,...flags});
  const held=exists(hold);
  if(held&&!read(hold).raw.equals(holdRaw))throw Error('Publication hold changed.');
  if(exists(marker)){
@@ -60,10 +61,11 @@ export function observeIdlePublicationProtection(root,binding){
  plain(archive,true);
  const archived={marker:read(path.join(archive,'incident.json'),8192),activity:read(path.join(archive,'activity.json')),handoff:read(path.join(archive,'handoff.json'))};
  if(archived.marker.digest!==binding.incidentDigest||!archived.activity.raw.equals(activity.raw)||!archived.handoff.raw.equals(handoff.raw))throw Error('Publication archive changed.');
- const receiptRaw=json({schema:1,kind:'idle-operational-publication-prepared',incidentDigest:binding.incidentDigest,holdDigest:hash(holdRaw),files:{marker:binding.incidentDigest,activity:binding.activityDigest,handoff:binding.handoffDigest},...flags});
+ const receiptRaw=json({schema:1,kind:fullOutage?'full-outage-publication-rehearsal-prepared':'idle-operational-publication-prepared',incidentDigest:binding.incidentDigest,holdDigest:hash(holdRaw),files:{marker:binding.incidentDigest,activity:binding.activityDigest,handoff:binding.handoffDigest},...flags});
  if(!read(path.join(archive,'publication-prepared.json')).raw.equals(receiptRaw))throw Error('Publication preparation receipt changed.');
  return Object.freeze({state:'publication-hold-retained',incidentDigest:binding.incidentDigest,holdDigest:hash(holdRaw),receiptDigest:hash(receiptRaw),...flags});
 }
+export function observeIdlePublicationProtection(root,binding){return observePublication(root,binding);}
 // Full-outage evidence is a different kind of receipt. It cannot be
 // accepted by the production continuity publication entry or its finalizer.
 function validFullOutagePreparation(r,binding){
@@ -102,7 +104,7 @@ async function prepare(root,binding,scope,fullOutage=false){
  for(const [key,file] of Object.entries(archived)){await check('archive-'+key);verifyHold();verifyOriginal();retain(file,original[key].raw);}
  const verifyArchive=()=>{for(const [key,file] of Object.entries(archived))if(!read(file).raw.equals(original[key].raw))throw Error('Publication archive changed.');};
  const receipt=path.join(archive,'publication-prepared.json');
- const receiptRaw=json({schema:1,kind:'idle-operational-publication-prepared',incidentDigest:binding.incidentDigest,holdDigest:hash(holdRaw),files:Object.fromEntries(Object.entries(original).map(([k,v])=>[k,v.digest])),...flags});
+ const receiptRaw=json({schema:1,kind:fullOutage?'full-outage-publication-rehearsal-prepared':'idle-operational-publication-prepared',incidentDigest:binding.incidentDigest,holdDigest:hash(holdRaw),files:Object.fromEntries(Object.entries(original).map(([k,v])=>[k,v.digest])),...flags});
  retain(receipt,receiptRaw);
  await check('before-marker-removal');verifyHold();verifyOriginal();verifyArchive();
  if(!read(receipt).raw.equals(receiptRaw)||other.some(n=>exists(path.join(root,n))))throw Error('Publication context changed.');
@@ -116,19 +118,19 @@ async function prepare(root,binding,scope,fullOutage=false){
 // Last synchronous filesystem boundary. It does not set server readiness or
 // authorize replay. Caller must still own both database sessions, keep all
 // admissions paused, and have flushed the exact rearmed busy checkpoint.
-function finalizePrepared(root,binding,rearmed,scope){
+function finalizePrepared(root,binding,rearmed,scope,fullOutage=false){
  if(typeof scope?.assertProtected!=='function'||typeof scope?.assertRearmedCheckpoint!=='function'||!scope.signal||rearmed?.state!=='idle-checkpoint-rearmed-busy'||rearmed.incidentDigest!==binding?.incidentDigest||!hex(rearmed.checkpointDigest)||!hex(rearmed.publicationReceiptDigest)||!Number.isSafeInteger(rearmed.sequence)||rearmed.sequence<4||rearmed.businessTrafficAllowed!==false||rearmed.operationalReady!==false||rearmed.startupAllowed!==false||rearmed.recoveryAllowed!==false)throw Error('Bound rearmed checkpoint required.');
  const check=()=>{scope.signal.throwIfAborted();if(scope.assertProtected()!==true||scope.assertRearmedCheckpoint(rearmed)!==true)throw Error('Final publication protection unavailable.');scope.signal.throwIfAborted();};
  check();
- const proof=observeIdlePublicationProtection(root,binding);
+ const proof=observePublication(root,binding,fullOutage);
  if(proof.state!=='publication-hold-retained'||proof.receiptDigest!==rearmed.publicationReceiptDigest)throw Error('Prepared publication differs.');
  const hold=path.join(root,names.hold),holdRaw=read(hold).raw;
  const archive=path.join(root,'idle-publication-'+binding.incidentDigest);
  const completed=path.join(archive,'publication-completed.json');
- const raw=json({schema:1,kind:'idle-publication-completion',incidentDigest:binding.incidentDigest,receiptDigest:proof.receiptDigest,holdDigest:proof.holdDigest,checkpointDigest:rearmed.checkpointDigest,checkpointSequence:rearmed.sequence,...flags});
+ const raw=json({schema:1,kind:fullOutage?'full-outage-rehearsal-completion':'idle-publication-completion',incidentDigest:binding.incidentDigest,receiptDigest:proof.receiptDigest,holdDigest:proof.holdDigest,checkpointDigest:rearmed.checkpointDigest,checkpointSequence:rearmed.sequence,...flags});
  retain(completed,raw);
  check();
- const current=observeIdlePublicationProtection(root,binding);
+ const current=observePublication(root,binding,fullOutage);
  if(current.state!==proof.state||current.holdDigest!==proof.holdDigest||current.receiptDigest!==proof.receiptDigest||!read(completed).raw.equals(raw))throw Error('Final publication evidence changed.');
  // No asynchronous boundary between removing the hold and returning to the
  // caller. A process crash still leaves the checkpoint busy and the full
@@ -136,7 +138,7 @@ function finalizePrepared(root,binding,rearmed,scope){
  try{
   fs.unlinkSync(hold);syncDir(root);
   if(exists(hold)||exists(path.join(root,names.marker))||other.some(n=>exists(path.join(root,n)))||!read(completed).raw.equals(raw))throw Error('Final publication context changed.');
-  return Object.freeze({schema:1,state:'idle-publication-finalized',incidentDigest:binding.incidentDigest,completionDigest:hash(raw),checkpointDigest:rearmed.checkpointDigest,...flags});
+  return Object.freeze({schema:1,state:fullOutage?'full-outage-rehearsal-finalized':'idle-publication-finalized',incidentDigest:binding.incidentDigest,completionDigest:hash(raw),checkpointDigest:rearmed.checkpointDigest,...flags});
  }catch(error){
   // An uncertain removal is not permission to operate. Re-establish the
   // identical hold when possible; never overwrite other recovery evidence.
@@ -208,10 +210,22 @@ export async function rehearseIdleOperationalPublication(root,binding,scope){
  return prepare(real,binding,scope);
 }
 
-// A disposable-only preparation exercise. It intentionally has no matching
-// operational finalization entry. The actual startup hold remains retained.
+// Full-outage rehearsal entries remain confined to disposable test roots.
+// Their distinct completion record cannot authorize ordinary startup.
 export async function rehearseFullOutagePublicationPreparation(root,binding,scope){
  const real=fs.realpathSync(root),temp=fs.realpathSync(tmpdir());
  if(!same(real,root)||!same(path.dirname(real),temp)||!/^ars-idle-publication-test-[A-Za-z0-9]+$/.test(path.basename(real)))throw Error('Disposable idle publication fixture required.');
  return prepare(real,binding,scope,true);
+}
+
+function disposableFullOutageRoot(root){
+ const real=fs.realpathSync(root),temp=fs.realpathSync(tmpdir());
+ if(!same(real,root)||!same(path.dirname(real),temp)||!/^ars-idle-publication-test-[A-Za-z0-9]+$/.test(path.basename(real)))throw Error('Disposable idle publication fixture required.');
+ return real;
+}
+export function observeFullOutagePublicationRehearsal(root,binding){
+ return observePublication(disposableFullOutageRoot(root),binding,true);
+}
+export function finalizeFullOutagePublicationRehearsal(root,binding,rearmed,scope){
+ return finalizePrepared(disposableFullOutageRoot(root),binding,rearmed,scope,true);
 }

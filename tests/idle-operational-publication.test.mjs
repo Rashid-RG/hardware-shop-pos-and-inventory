@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash,randomUUID} from 'node:crypto';
-import {rehearseFullOutagePublicationPreparation,prepareLiveIdleOperationalPublication,rehearseIdleOperationalPublication,observeIdlePublicationProtection,finalizeLiveIdleOperationalPublication,rehearseIdleOperationalFinalization,assertNoUnsettledIdlePublication,rehearseIdlePublicationSettlement,retainLiveIdlePublicationSettlement} from '../scripts/idle-operational-publication.mjs';
+import {observeFullOutagePublicationRehearsal,finalizeFullOutagePublicationRehearsal,rehearseFullOutagePublicationPreparation,prepareLiveIdleOperationalPublication,rehearseIdleOperationalPublication,observeIdlePublicationProtection,finalizeLiveIdleOperationalPublication,rehearseIdleOperationalFinalization,assertNoUnsettledIdlePublication,rehearseIdlePublicationSettlement,retainLiveIdlePublicationSettlement} from '../scripts/idle-operational-publication.mjs';
 import {checkpointName,createDesktopSessionCheckpoint,createDisposableIdlePublicationCheckpoint,readDesktopEvidence,parseDesktopEvidence} from '../scripts/windows-desktop-session-checkpoint.mjs';
 import {retainWriterLossObservation} from '../scripts/writer-loss-activity-observation.mjs';
 import {validateLiveIdleIncident} from '../scripts/live-idle-incident-evidence.mjs';
@@ -247,5 +247,35 @@ test('full outage preparation rejects changed evidence and retains a hold across
   const f=fullOutageFixture();
   try{f.scope.assertProtected=async s=>s!==stage;await assert.rejects(rehearseFullOutagePublicationPreparation(f.root,f.binding,f.scope),/protection unavailable/);assert.ok(fs.existsSync(f.marker)||fs.existsSync(f.hold),stage);}
   finally{f.close();}
+ }
+});
+
+test('full outage finalization retains distinct evidence and never authorizes ordinary startup',async()=>{
+ for(const mode of ['success','lost-protection','changed-checkpoint','changed-archive']){
+  const f=fullOutageFixture();
+  try{
+   const p=await rehearseFullOutagePublicationPreparation(f.root,f.binding,f.scope);
+   assert.equal(observeFullOutagePublicationRehearsal(f.root,f.binding).receiptDigest,p.receiptDigest);
+   const rearmed={state:'idle-checkpoint-rearmed-busy',incidentDigest:f.binding.incidentDigest,publicationReceiptDigest:p.receiptDigest,checkpointDigest:'e'.repeat(64),sequence:4,...flags};
+   let count=0;
+   const scope={signal:new AbortController().signal,assertProtected:()=>mode!=='lost-protection'||++count===1,assertRearmedCheckpoint:r=>mode!=='changed-checkpoint'&&r.checkpointDigest===rearmed.checkpointDigest};
+   if(mode==='changed-archive')fs.appendFileSync(path.join(f.archive,'handoff.json'),' ');
+   assert.throws(()=>rehearseIdleOperationalFinalization(f.root,f.binding,rearmed,scope));
+   if(mode==='success'){
+    const r=finalizeFullOutagePublicationRehearsal(f.root,f.binding,rearmed,scope);
+    assert.equal(r.state,'full-outage-rehearsal-finalized');
+    assert.equal(fs.existsSync(f.hold),false);
+    const completion=path.join(f.archive,'publication-completed.json');
+    assert.equal(hash(fs.readFileSync(completion)),r.completionDigest);
+    assert.equal(JSON.parse(fs.readFileSync(completion,'utf8')).kind,'full-outage-rehearsal-completion');
+    for(const k of Object.keys(flags))assert.equal(r[k],false);
+    // Even the completed rehearsal cannot enter the continuity settlement path.
+    assert.throws(()=>rehearseIdlePublicationSettlement(f.root,{...r,state:'idle-publication-finalized'},rearmed,{phase:'idle',sequence:5,checkpointDigest:'f'.repeat(64)},()=>true),/Invalid publication completion/);
+   }else{
+    assert.throws(()=>finalizeFullOutagePublicationRehearsal(f.root,f.binding,rearmed,scope));
+    assert.equal(fs.existsSync(f.hold),true);
+   }
+   assert.throws(()=>assertNoUnsettledIdlePublication(f.root),/Startup blocked/);
+  }finally{f.close();}
  }
 });
