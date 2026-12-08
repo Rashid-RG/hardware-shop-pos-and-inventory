@@ -36,12 +36,15 @@ jobs:
           tests/business-email-digest.test.mjs
           tests/business-email-outbox.test.mjs
           tests/business-email-owner.test.mjs
+          tests/business-email-reactivation.test.mjs
+          tests/business-email-replay-guard.test.mjs
           tests/business-email-worker.test.mjs
           tests/business-email.test.mjs
           tests/business-event-collection-return.test.mjs
           tests/business-event-email.test.mjs
           tests/business-google-owner-binding.test.mjs
           tests/cloud-recovery-isolated-test.test.mjs
+          tests/cloud-recovery-business-integrity.test.mjs
           tests/cloud-recovery-latest-selection.test.mjs
           tests/cloud-recovery-preflight.test.mjs
           tests/cloud-recovery-rollback-preparation.test.mjs
