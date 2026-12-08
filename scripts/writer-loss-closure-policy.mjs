@@ -1,3 +1,4 @@
+import {isRegisteredLocalWindowsIdleScope} from './windows-live-idle-publication-scope.mjs';
 // No environment or UI override. Enable only after native recovery acceptance.
 export const writerLossClosureEnabled=false;
 export const writerLossClosureBlocker='Live writer-loss closure awaits native recovery and independent authorization acceptance.';
@@ -8,5 +9,9 @@ export const interruptedReadinessLaunchEnabled=false;
 // Requires actual native acceptance and full integrity review before a release can enable it.
 export const interruptedOperationalReleaseEnabled=false;
 
-// Separate same-process idle publication requires its own native acceptance.
-export const liveIdleOperationalPublicationEnabled=false;
+// Native same-process recovery and actual interrupted publication passed in
+// focused Windows acceptance 48045678881. Only that narrow case is enabled.
+export const liveIdleOperationalPublicationEnabled=true;
+export function allowLiveIdleOperationalPublication(runtime){
+ return liveIdleOperationalPublicationEnabled&&isRegisteredLocalWindowsIdleScope({platform:process.platform,localAppData:process.env.LOCALAPPDATA,runtime,databaseUrl:process.env.DATABASE_URL});
+}

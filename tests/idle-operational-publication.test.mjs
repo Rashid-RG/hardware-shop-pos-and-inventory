@@ -65,9 +65,9 @@ test('changed original evidence or concurrent recovery marker never clears incid
   }finally{f.close();}
  }
 });
-test('live policy is locked and fixture entry refuses non-fixture path',async()=>{
+test('live policy refuses unregistered fixture path and fixture entry refuses non-fixture path',async()=>{
  const f=fixture();try{
-  await assert.rejects(prepareLiveIdleOperationalPublication(f.root,f.binding,f.scope),/awaits native acceptance/);
+  await assert.rejects(prepareLiveIdleOperationalPublication(f.root,f.binding,f.scope),/not authorized for this runtime/);
   await assert.rejects(rehearseIdleOperationalPublication(fs.realpathSync(tmpdir()),f.binding,f.scope),/Disposable/);
   assert.equal(fs.existsSync(f.marker),true);assert.equal(fs.existsSync(f.hold),false);
  }finally{f.close();}
@@ -119,7 +119,7 @@ test('actual checkpoint publication and rearm keep the durable hold, including o
     assert.equal(result.businessTrafficAllowed,false);
     assert.throws(()=>c.rearmAfterProtectedIdlePublication({evidence,publication,assertProtected}),/cannot be rearmed/);
    }else{
-    assert.throws(()=>c.rearmAfterProtectedIdlePublication({evidence,publication,assertProtected}),mode==='production-locked'?/awaits native acceptance/:/protection lost/);
+    assert.throws(()=>c.rearmAfterProtectedIdlePublication({evidence,publication,assertProtected}),mode==='production-locked'?/not authorized for this runtime/:/protection lost/);
     assert.equal(c.observeBeforeWriterLoss().activity,'unsettled-or-unknown');
    }
    assert.equal(parseDesktopEvidence(readDesktopEvidence(file)).phase,'busy');
@@ -139,7 +139,7 @@ test('actual checkpoint publication and rearm keep the durable hold, including o
     assert.throws(()=>assertNoUnsettledIdlePublication(root),/Startup blocked/);
     const settled={phase:record.phase,sequence:record.sequence,checkpointDigest:saved.digest};
     const verify=()=>readDesktopEvidence(file).digest===saved.digest&&!fs.existsSync(holdFile);
-    assert.throws(()=>retainLiveIdlePublicationSettlement(root,finalized,rearmed,settled,verify),/awaits native acceptance/);
+    assert.throws(()=>retainLiveIdlePublicationSettlement(root,finalized,rearmed,settled,verify),/not authorized for this runtime/);
     assert.throws(()=>rehearseIdlePublicationSettlement(root,finalized,rearmed,{...settled,sequence:record.sequence+1},verify),/Verified idle settlement required/);
     assert.equal(rehearseIdlePublicationSettlement(root,finalized,rearmed,settled,verify),true);
     assert.equal(assertNoUnsettledIdlePublication(root),true);

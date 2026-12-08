@@ -26,7 +26,7 @@ import {createWriterContinuityLifecycle} from './scripts/writer-continuity-lifec
 import {createContinuityStartupRetry} from './scripts/writer-continuity-startup-retry.mjs';
 import {observeContinuityProtectedCandidate,transferLiveContinuityWriter} from './scripts/continuity-protected-candidate.mjs';
 import {observeIdlePublicationProtection,prepareLiveIdleOperationalPublication,finalizeLiveIdleOperationalPublication,retainLiveIdlePublicationSettlement} from './scripts/idle-operational-publication.mjs';
-import {liveIdleOperationalPublicationEnabled} from './scripts/writer-loss-closure-policy.mjs';
+import {allowLiveIdleOperationalPublication} from './scripts/writer-loss-closure-policy.mjs';
 import {validateLiveIdleIncident,assertLiveIdleIncidentUnchanged} from './scripts/live-idle-incident-evidence.mjs';
 import {observeFullOutageIdleDatabase,retryIdleOutageObservation} from './scripts/full-outage-idle-review.mjs';
 import {captureIdleProjection,readIdleProjectionBaseline} from './scripts/desktop-idle-projection-baseline.mjs';
@@ -359,7 +359,7 @@ let writerContinuity=createWriterContinuityLifecycle();
 let continuityStartupRetry:ReturnType<typeof createContinuityStartupRetry>|undefined;
 type IdlePublicationBinding={incidentDigest:string;activityDigest:string;handoffDigest:string;handoffName:string};
 type ContinuityIncident={digest:string;primary:Client;observed:boolean;candidateObserved:boolean;epoch:bigint;publication?:IdlePublicationBinding;outageObserved?:boolean};
-const liveIdleRecoveryEnabled=()=>liveIdleOperationalPublicationEnabled;
+const liveIdleRecoveryEnabled=()=>allowLiveIdleOperationalPublication(runtimePaths.root);
 let continuityIncident: ContinuityIncident|null=null;
 let startupGateHeld = false;
 let writerLeaseWatchdog: ReturnType<typeof setInterval> | null = null;

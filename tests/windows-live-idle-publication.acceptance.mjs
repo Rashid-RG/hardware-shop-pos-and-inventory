@@ -19,7 +19,8 @@ const env=process.env;
 assert.equal(process.platform,'win32');
 assert.equal(env.GITHUB_ACTIONS,'true');assert.equal(env.RUNNER_ENVIRONMENT,'github-hosted');assert.equal(env.RUNNER_OS,'Windows');
 assert.equal(process.argv.length,4);
-for(const flag of ['writerLossClosureEnabled','interruptedReadinessLaunchEnabled','interruptedOperationalReleaseEnabled','liveIdleOperationalPublicationEnabled'])assert.equal(productionPolicy[flag],false);
+for(const flag of ['writerLossClosureEnabled','interruptedReadinessLaunchEnabled','interruptedOperationalReleaseEnabled'])assert.equal(productionPolicy[flag],false);
+assert.equal(productionPolicy.liveIdleOperationalPublicationEnabled,true);
 const root=fs.realpathSync(process.argv[3]),app=fs.realpathSync(process.argv[2]),temp=fs.realpathSync(env.RUNNER_TEMP);
 assert.equal(path.dirname(root).toLowerCase(),temp.toLowerCase());
 assert.match(path.basename(root),/^ars-native-smoke-[a-f0-9]{32}$/);
@@ -124,7 +125,8 @@ try{
     'export const writerLossClosureBlocker="Production closure remains locked";',
     'export const interruptedReadinessLaunchEnabled=false;',
     'export const interruptedOperationalReleaseEnabled=false;',
-    'export const liveIdleOperationalPublicationEnabled=fixture;'
+    'export const liveIdleOperationalPublicationEnabled=fixture;',
+    'export const allowLiveIdleOperationalPublication = root => fixture && root === '+JSON.stringify(runtime)+';'
    ].join('\n')};
   });
  }};

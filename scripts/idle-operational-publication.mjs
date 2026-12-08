@@ -1,10 +1,10 @@
-// Operational publication filesystem primitive. The production entry remains
-// locked until native acceptance; the fixture entry never accepts a live path.
+// Operational publication filesystem primitive. The production entry is
+// limited to the accepted registered local Windows runtime; fixture paths remain separate.
 import fs from 'node:fs';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
-import {liveIdleOperationalPublicationEnabled} from './writer-loss-closure-policy.mjs';
+import {allowLiveIdleOperationalPublication} from './writer-loss-closure-policy.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
@@ -168,7 +168,7 @@ function retainSettlement(root,finalized,rearmed,settled,assertSettled){
  return true;
 }
 export function retainLiveIdlePublicationSettlement(root,finalized,rearmed,settled,assertSettled){
- if(!liveIdleOperationalPublicationEnabled)throw Error('Live idle settlement awaits native acceptance.');
+ if(!allowLiveIdleOperationalPublication(root))throw Error('Live idle settlement is not authorized for this runtime.');
  return retainSettlement(root,finalized,rearmed,settled,assertSettled);
 }
 export function rehearseIdlePublicationSettlement(root,finalized,rearmed,settled,assertSettled){
@@ -177,7 +177,7 @@ export function rehearseIdlePublicationSettlement(root,finalized,rearmed,settled
  return retainSettlement(real,finalized,rearmed,settled,assertSettled);
 }
 export function finalizeLiveIdleOperationalPublication(root,binding,rearmed,scope){
- if(!liveIdleOperationalPublicationEnabled)throw Error('Live idle operational finalization awaits native acceptance.');
+ if(!allowLiveIdleOperationalPublication(root))throw Error('Live idle operational finalization is not authorized for this runtime.');
  return finalizePrepared(root,binding,rearmed,scope);
 }
 export function rehearseIdleOperationalFinalization(root,binding,rearmed,scope){
@@ -186,8 +186,7 @@ export function rehearseIdleOperationalFinalization(root,binding,rearmed,scope){
  return finalizePrepared(root,binding,rearmed,scope);
 }
 export async function prepareLiveIdleOperationalPublication(root,binding,scope){
- if(!liveIdleOperationalPublicationEnabled)throw Error('Live idle operational publication awaits native acceptance.');
- // The policy switches are intentionally not changed by this development.
+ if(!allowLiveIdleOperationalPublication(root))throw Error('Live idle operational publication is not authorized for this runtime.');
  return prepare(root,binding,scope);
 }
 export async function rehearseIdleOperationalPublication(root,binding,scope){
