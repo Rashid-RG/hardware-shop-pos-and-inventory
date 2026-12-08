@@ -1,7 +1,7 @@
 // Durable non-authorizing handoff from the running POS to native maintenance.
 import {createHash,randomUUID} from 'node:crypto';
 import {lstat,realpath,mkdir,open} from 'node:fs/promises';
-import {join,resolve} from 'node:path';
+import {join} from 'node:path';
 import {readCloudDrillReceipt,recoveryHandoffEvidenceBlockers} from './cloud-recovery-preflight.mjs';
 import {readBoundFile} from './windows-final-backup-binding.mjs';
 const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
@@ -50,4 +50,19 @@ export async function readCloudMaintenanceRequest(backupRoot,requestId,expectedD
  const record=validate(JSON.parse(raw.toString('utf8')),requestId,Date.now());
  if(JSON.stringify(record.database)!==JSON.stringify(expectedDatabase)||await evidence(backupRoot,record.stem,record.copyId,record.drillId)!==record.drillDigest||!readBoundFile(path,65536).equals(raw))throw Error('Recovery request or registered target changed.');
  validate(record,requestId,Date.now());return Object.freeze({...record,requestDigest:digest(raw)});
+}
+
+// Claim only after native shutdown and the maintenance fence are verified.
+// A crash retains the claim and evidence; never silently stage a second
+// candidate with the same request.
+export async function claimCloudMaintenanceRequest(backupRoot,request,recoveryId,assertProtected){
+ if(!uuid(recoveryId)||!uuid(request?.requestId)||typeof assertProtected!=='function')throw Error('Protected recovery claim required.');
+ await assertProtected();
+ const current=await readCloudMaintenanceRequest(backupRoot,request.requestId,request.database);
+ if(current.requestDigest!==request.requestDigest)throw Error('Recovery request changed.');
+ const dir=await folder(backupRoot),target=join(dir,request.requestId+'.claimed.json');
+ const file=await open(target,'wx',0o600);
+ try{await file.writeFile(JSON.stringify({schema:1,kind:'windows-cloud-maintenance-claim',requestId:request.requestId,requestDigest:request.requestDigest,recoveryId,operationalRecoveryAuthorized:false})+'\n');await file.sync();}finally{await file.close();}
+ await assertProtected();
+ return true;
 }
