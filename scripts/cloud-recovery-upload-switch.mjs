@@ -7,8 +7,14 @@ import {fingerprintRecoveryUploads,compareRecoveryUploads,validRecoveryUploads} 
 const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
 const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
 const matched=(a,b)=>a!==null&&compareRecoveryUploads(b,a)==='matched';
-export async function switchCloudRecoveryUploads({state,runtime,destination,receipt,signal,assertProtected,direction}={}){
- if(![state,runtime,destination].every(p=>typeof p==='string'&&isAbsolute(p)&&same(resolve(p),p))||!same(runtime,join(state,'runtime'))||!same(dirname(destination),join(state,'cloud-recovery-rollback'))||!uuid(basename(destination))||!signal||typeof assertProtected!=='function'||!['candidate','previous'].includes(direction))throw Error('Bound permanent recovery upload switch required.');
+export async function observeCloudRecoveryUploads(options){
+ return boundCloudRecoveryUploads({...options,observeOnly:true});
+}
+export async function switchCloudRecoveryUploads(options){
+ return boundCloudRecoveryUploads({...options,observeOnly:false});
+}
+async function boundCloudRecoveryUploads({state,runtime,destination,receipt,signal,assertProtected,direction,observeOnly}={}){
+ if(![state,runtime,destination].every(p=>typeof p==='string'&&isAbsolute(p)&&same(resolve(p),p))||!same(runtime,join(state,'runtime'))||!same(dirname(destination),join(state,'cloud-recovery-rollback'))||!uuid(basename(destination))||!signal||typeof assertProtected!=='function'||(!observeOnly&&!['candidate','previous'].includes(direction)))throw Error('Bound permanent recovery upload switch required.');
  const original=receipt?.originalUploads,recovered=receipt?.stagedUploads?.inventory;
  if(receipt?.kind!=='cloud-recovery-protected-rollback-observation'||receipt.sharedProtectionScopeObserved!==true||receipt.operationalRecoveryAuthorized!==false||receipt.finalRollbackBackupVerified!==false||receipt.continuousExclusionVerified!==false||receipt.stagedUploads?.stagedFilesMatched!==true||receipt.stagedUploads.operationalUploadsChanged!==false||!validRecoveryUploads(original)||!validRecoveryUploads(recovered))throw Error('Verified upload pair required.');
  const live=join(runtime,'uploads'),staged=join(destination,'candidate-uploads'),retained=join(destination,'previous-uploads');
@@ -41,6 +47,7 @@ export async function switchCloudRecoveryUploads({state,runtime,destination,rece
  };
  const result=selection=>Object.freeze({selection,originalPreserved:true,operationalRecoveryAuthorized:false,startupAllowed:false});
  let current=await observe();
+ if(observeOnly)return result(current);
  if(current==='unchanged'||current===direction)return result(current);
  // Moves are reversible. On interruption the next protected invocation can
  // identify the exact between-state. Do not guess if any directory differs.
