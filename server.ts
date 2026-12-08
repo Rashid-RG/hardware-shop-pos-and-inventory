@@ -25,10 +25,10 @@ import {establishWriterContinuity} from './scripts/writer-continuity-guard.mjs';
 import {createWriterContinuityLifecycle} from './scripts/writer-continuity-lifecycle.mjs';
 import {createContinuityStartupRetry} from './scripts/writer-continuity-startup-retry.mjs';
 import {observeContinuityProtectedCandidate,transferLiveContinuityWriter} from './scripts/continuity-protected-candidate.mjs';
-import {observeIdlePublicationProtection,prepareLiveIdleOperationalPublication,finalizeLiveIdleOperationalPublication,retainLiveIdlePublicationSettlement} from './scripts/idle-operational-publication.mjs';
-import {allowLiveIdleOperationalPublication} from './scripts/writer-loss-closure-policy.mjs';
+import {observeLiveFullOutagePublication,prepareLiveFullOutagePublication,finalizeLiveFullOutagePublication,retainLiveFullOutageSettlement,observeIdlePublicationProtection,prepareLiveIdleOperationalPublication,finalizeLiveIdleOperationalPublication,retainLiveIdlePublicationSettlement} from './scripts/idle-operational-publication.mjs';
+import {allowLiveIdleOperationalPublication,allowLiveFullOutageWriterTransfer} from './scripts/writer-loss-closure-policy.mjs';
 import {validateLiveIdleIncident,assertLiveIdleIncidentUnchanged} from './scripts/live-idle-incident-evidence.mjs';
-import {observeFullOutageIdleDatabase,retryIdleOutageObservationWhileEligible} from './scripts/full-outage-idle-review.mjs';
+import {transferLiveFullOutageWriter,observeFullOutageIdleDatabase,retryIdleOutageObservationWhileEligible} from './scripts/full-outage-idle-review.mjs';
 import {captureIdleTableEvidence,captureIdleCatalogEvidence} from './scripts/idle-table-content-evidence.mjs';
 import {captureIdleProjection,readIdleProjectionBaseline} from './scripts/desktop-idle-projection-baseline.mjs';
 import {idleWriterLossOrigin,isDuplicateIdleWriterLoss} from './scripts/writer-loss-notification.mjs';
@@ -358,7 +358,7 @@ const DATABASE_TRANSACTION_FENCE_ID = 3;
 let singleWriterLease: Client | null = null;
 let writerContinuity=createWriterContinuityLifecycle();
 let continuityStartupRetry:ReturnType<typeof createContinuityStartupRetry>|undefined;
-type IdlePublicationBinding={incidentDigest:string;activityDigest:string;handoffDigest:string;handoffName:string};
+type IdlePublicationBinding={incidentDigest:string;activityDigest:string;handoffDigest:string;handoffName:string;fullOutage?:boolean};
 type ContinuityIncident={digest:string;primary:Client;observed:boolean;candidateObserved:boolean;epoch:bigint;publication?:IdlePublicationBinding;outageObserved?:boolean;outageReviewRunning?:boolean};
 const liveIdleRecoveryEnabled=()=>allowLiveIdleOperationalPublication(runtimePaths.root);
 let continuityIncident: ContinuityIncident|null=null;
@@ -432,7 +432,7 @@ function assertContinuityIncidentLocal(incident:ContinuityIncident){
   assertOrdinaryStartupAllowed();
   if(incident.publication){
     if(!liveIdleRecoveryEnabled()||incident.publication.incidentDigest!==incident.digest)return false;
-    const proof=observeIdlePublicationProtection(runtimePaths.root,incident.publication);
+    const proof=incident.publication.fullOutage?observeLiveFullOutagePublication(runtimePaths.root,incident.publication):observeIdlePublicationProtection(runtimePaths.root,incident.publication);
     return proof.incidentDigest===incident.digest&&proof.businessTrafficAllowed===false;
   }
   assertNoMaintenanceEvidence(runtimePaths.root,['.ars-writer-drain.json','.ars-writer-drain-request.json','.ars-writer-recovery-pending.json','.ars-writer-restart-pending.json','.ars-support-review.json','.ars-writer-cold-start.json']);
@@ -502,7 +502,79 @@ async function inspectFullOutageIdleCandidate(incident:ContinuityIncident){
     try{fs.writeFileSync(fd,raw);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
     if(!readDesktopEvidence(file).raw.equals(raw)||!eligible())throw Error('Outage observation retention failed.');
     incident.outageObserved=true;
+    if(allowLiveFullOutageWriterTransfer(loc.runtime)&&baseline&&result.preOutageProjectionMatched===true&&result.publicTableBaselineStatus==='matched'&&result.catalogBaselineStatus==='matched'&&result.structuralReview?.state==='structural-checks-matched'){
+      await adoptFullOutageReplacement(incident,loc,binding,evidence,baseline,pipe,eligible);
+    }
   }finally{incident.outageReviewRunning=false;}
+}
+// Full outage is deliberately distinct from a surviving original guardian.
+// Revalidate the baseline under exclusive ownership before any publication.
+async function adoptFullOutageReplacement(incident:ContinuityIncident,loc:ReturnType<typeof installedStartupLocations>,binding:ReturnType<typeof observeProtectedDesktopSessionBinding>,evidence:ReturnType<typeof validateLiveIdleIncident>,baseline:NonNullable<ReturnType<typeof readIdleProjectionBaseline>>,pipe:string,eligible:()=>boolean){
+  if(!allowLiveFullOutageWriterTransfer(loc.runtime)||!desktopCheckpoint||!eligible()||pool.totalCount!==0)return;
+  const checkpoint=desktopCheckpoint,previousLifecycle=writerContinuity,nextLifecycle=createWriterContinuityLifecycle();
+  const replacement=new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true});
+  const guardian=new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true});
+  let failed=false,installed=false,expectedCheckpoint=evidence.checkpointDigest;
+  let rearmed:ReturnType<typeof checkpoint.rearmAfterProtectedIdlePublication>|undefined;
+  const registration=()=>JSON.stringify(observeProtectedDesktopSessionBinding(loc,process.cwd(),buildPackage.version))===JSON.stringify(binding)&&readDesktopEvidence(path.join(loc.control,'instance.json'),8192).digest===evidence.instanceDigest;
+  const local=(checkCheckpoint=true)=>!failed&&desktopCheckpoint===checkpoint&&pool.totalCount===0&&pool.waitingCount===0&&assertContinuityIncidentLocal(incident)&&!hasRetainedDesktopCommitIntent(loc.control)&&(!checkCheckpoint||readDesktopEvidence(path.join(loc.control,checkpointName(pipe))).digest===expectedCheckpoint);
+  const lose=(error:unknown)=>{failed=true;if(singleWriterLease===replacement)flagWriterLeaseLoss(replacement,error,'transport');};
+  replacement.on('error',lose);replacement.on('end',()=>lose(Error('Recovered writer ended.')));
+  try{
+    const outcome=await transferLiveFullOutageWriter({client:replacement,guardian,binding,evidence,baseline,reconstruct:reconstructProtectedState,
+      assertLocal:()=>local()&&(!incident.publication?eligible():true),
+      assertAdopted:()=>{
+        if(singleWriterLease!==replacement||shutdownRequested||startupGateHeld)return false;
+        if(databaseWriteHealthy&&!interruptedWriteRequiresReview)return JSON.stringify(captureDesktopSessionBinding(loc,process.cwd(),buildPackage.version))===JSON.stringify(binding);
+        const later=continuityIncident;
+        return !!later&&later!==incident&&later.primary===replacement&&assertContinuityIncidentLocal(later)&&registration();
+      },
+      exerciseReplacement:async({witness,handoff,signal,verify})=>{
+        await verify();
+        if(!registration()||!eligible())throw Error('Full outage registration changed.');
+        const file=path.join(loc.runtime,'full-outage-handoff-'+incident.digest+'-'+randomUUID()+'.json');
+        const raw=Buffer.from(JSON.stringify({...handoff,liveIdleEvidence:evidence,recordedAt:new Date().toISOString()})+'\n');
+        const fd=fs.openSync(file,'wx',0o600);
+        try{fs.writeFileSync(fd,raw);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+        const retained=readDesktopEvidence(file,98304);
+        if(!retained.raw.equals(raw))throw Error('Full outage handoff not retained.');
+        const publicationBinding:IdlePublicationBinding={incidentDigest:incident.digest,activityDigest:evidence.observationDigest,handoffDigest:retained.digest,handoffName:path.basename(file),fullOutage:true};
+        incident.publication=publicationBinding;
+        const publication=await prepareLiveFullOutagePublication(loc.runtime,publicationBinding,{signal,assertProtected:async()=>{await verify();return local()&&registration();}});
+        await verify();
+        rearmed=checkpoint.rearmAfterProtectedIdlePublication({evidence,publication,assertProtected:()=>local(false)&&registration()&&observeLiveFullOutagePublication(loc.runtime,publicationBinding).state==='publication-hold-retained'});
+        expectedCheckpoint=rearmed.checkpointDigest;
+        if(!await nextLifecycle.start(async()=>witness,()=>local()&&registration()))throw Error('Recovered guardian adoption unavailable.');
+        await verify();return local()&&registration();
+      }
+    },({client,state,signal})=>{
+      if(client!==replacement||!rearmed||!incident.publication||!local()||!registration()||signal.aborted)return false;
+      const finalized=finalizeLiveFullOutagePublication(loc.runtime,incident.publication,rearmed,{signal,assertProtected:()=>local()&&registration(),assertRearmedCheckpoint:record=>{
+        const saved=readDesktopEvidence(path.join(loc.control,checkpointName(pipe))),data=parseDesktopEvidence(saved);
+        return saved.digest===record.checkpointDigest&&data.phase==='busy'&&data.sequence===record.sequence&&data.pid===process.pid&&data.pipe===pipe&&data.activationAllowed===false;
+      }});
+      if(finalized.state!=='full-outage-publication-finalized'||failed||shutdownRequested||continuityIncident!==incident||writerActivityEpoch!==incident.epoch||!registration())throw Error('Full outage finalization changed.');
+      assertOrdinaryStartupAllowed();
+      singleWriterLease=replacement;db=state;databaseWriteHealthy=true;interruptedWriteRequiresReview=false;writerHeartbeatRetrying=false;
+      const assertSettled=()=>singleWriterLease===replacement&&!failed&&!shutdownRequested&&registration();
+      const settledRearm=rearmed;
+      checkpoint.finishProtectedIdlePublication(settledRearm,assertSettled);
+      const saved=readDesktopEvidence(path.join(loc.control,checkpointName(pipe))),record=parseDesktopEvidence(saved);
+      retainLiveFullOutageSettlement(loc.runtime,finalized,settledRearm,{phase:record.phase,sequence:record.sequence,checkpointDigest:saved.digest},()=>assertSettled()&&readDesktopEvidence(path.join(loc.control,checkpointName(pipe))).digest===saved.digest);
+      assertNoWriterLoss(loc.runtime);
+      continuityIncident=null;writerContinuity=nextLifecycle;startWriterLeaseWatchdog(replacement);
+      installed=true;
+      return true;
+    });
+    if(!installed||outcome.writerOwnershipTransferred!==true)throw Error('Full outage writer transfer incomplete.');
+    void previousLifecycle.close().catch(()=>{});
+    console.log('Verified full outage replacement writer and state adopted; no operation replayed.');
+  }catch(error){
+    if(incident.publication||singleWriterLease===replacement)desktopCheckpointFailure(error);
+    throw error;
+  }finally{
+    if(!installed)await nextLifecycle.close().catch(()=>{});
+  }
 }
 async function inspectIdleContinuityCandidate(incident:ContinuityIncident){
   if(!assertContinuityIncidentLocal(incident))return;

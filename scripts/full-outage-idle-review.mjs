@@ -172,7 +172,7 @@ async function handoverFullOutageWriter({client,guardian,binding,evidence,assert
   await releaseHandoffGate(client);
   local();await assertGateOwner(client,owner,{lockId:WRITER_ID});await assertGateOwner(client,owner,{lockId:TRANSACTION_FENCE_ID});
   guardianStarted=true;
-  witness=await establishWriterContinuity({writer:client,guardian,expected:binding.database,assertLocal:async()=>{if(transferred)return !controller.signal.aborted&&await assertAdopted()===true;local();return true;}});
+  witness=await establishWriterContinuity({writer:client,guardian,expected:binding.database,assertLocal:async()=>{if(transferred)return await assertAdopted()===true;local();return true;}});
   // The replacement guardian is the only permitted additional session.
   // Fresh statistics, exact backend identity, and no prepared transactions
   // are required at every downgrade boundary. No claim of original continuity.
@@ -196,13 +196,14 @@ async function handoverFullOutageWriter({client,guardian,binding,evidence,assert
   // It must complete before cleanup; no live connection is returned.
   const handoff=Object.freeze({...receipt,kind:'full-outage-writer-handoff-observation',newGuardianEstablished:true,writerRetained:true,transactionFenceReleased:true,backendPid:owner.pid,backendStarted:owner.started,guardianPid:witness.owner.pid,guardianStarted:witness.owner.started});
   if(exerciseReplacement){
-   if(await exerciseReplacement(Object.freeze({client,state:rebuiltState,observation:receipt,handoff,signal:controller.signal,verify:()=>verifyNewOwnership(false)}))!==true)throw Error('Disposable replacement exercise not accepted.');
+   if(await exerciseReplacement(Object.freeze({client,witness,state:rebuiltState,observation:receipt,handoff,signal:controller.signal,verify:()=>verifyNewOwnership(false)}))!==true)throw Error('Disposable replacement exercise not accepted.');
    await verifyNewOwnership(false);
   }
   if(accept){
    await verifyNewOwnership(false);
    if(accept(Object.freeze({client,witness,state:rebuiltState,handoff,signal:controller.signal}))!==true)throw Error('Replacement ownership adoption refused.');
    transferred=true;
+   client.off('error',lose);client.off('end',lose);
   }
   return Object.freeze({kind:transferred?'full-outage-new-writer-transferred':'full-outage-new-writer-handover-rehearsed',writerOwnershipTransferred:transferred,incidentDigest:evidence.incidentDigest,newGuardianEstablished:true,writerRetained:true,transactionFenceReleased:true,replacementExercised:typeof exerciseReplacement==='function',continuousWitnessVerified:false,accountingVerified:false,...blocked});
  }finally{
