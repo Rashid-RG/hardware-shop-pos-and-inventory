@@ -24,6 +24,11 @@ test('classify only the exact original and candidate OIDs',()=>{
  assert.equal(classifyDatabaseCutover([row(names.active,pair.candidateOid),row(names.previous,pair.previousOid)],pair),'candidate');
  assert.throws(()=>classifyDatabaseCutover([row(names.active,'10003'),row(names.candidate,pair.candidateOid)],pair));
  assert.throws(()=>classifyDatabaseCutover([row(names.active,pair.previousOid),row(names.active,pair.candidateOid)],pair));
+ const between=[row(names.previous,pair.previousOid),row(names.candidate,pair.candidateOid)];
+ assert.throws(()=>classifyDatabaseCutover(between,pair));
+ assert.equal(classifyDatabaseCutover(between,{...pair,allowBetween:true}),'between');
+ assert.throws(()=>classifyDatabaseCutover([row(names.previous,pair.previousOid,true),between[1]],{...pair,allowBetween:true}));
+ assert.throws(()=>classifyDatabaseCutover([row(names.previous,'10003'),between[1]],{...pair,allowBetween:true}));
  assert.throws(()=>databaseCutoverNames('invalid'));
 });
 test('reject non-CI database target before SQL execution',async()=>{
@@ -108,7 +113,7 @@ test('real PostgreSQL cutover retains original records and reverses selection', 
    }finally{await contender.end();}
    const rejected=new pg.Client({...options,database:names.active});
    try{await assert.rejects(rejected.connect(),error=>error.code==='55000');}finally{await rejected.end().catch(()=>{});}
-   const bound={recoveryId,previousOid,candidateOid,systemIdentifier:cluster,signal:scope.signal,assertProtected:scope.assertActive};
+   const bound={recoveryId,previousOid,candidateOid,systemIdentifier:cluster,signal:scope.signal,assertProtected:scope.assertActive,assertRenameBoundary:scope.assertRenameBoundary};
    assert.equal((await switchDisposableCloudDatabase(admin,{...bound,direction:'candidate'})).selection,'candidate');
    assert.equal(await scope.assertActive(),true);
    assert.equal(await oid(names.active),candidateOid);assert.equal(await oid(names.previous),previousOid);
