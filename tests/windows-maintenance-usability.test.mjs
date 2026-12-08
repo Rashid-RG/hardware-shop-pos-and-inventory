@@ -222,3 +222,21 @@ test('cloud staging follows explicit consent, graceful shutdown and exact reques
  assert.match(lifecycle,/installed-operational-release\.json/);
  assert.match(lifecycle,/Get-FileHash -LiteralPath \$server -Algorithm SHA256/);
 });
+
+test('cloud recovery production policy blocks shutdown and activation until enabled',()=>{
+ const source=read('scripts/windows-maintenance-center.ps1');
+ const start=source.indexOf("if ($action -ceq 'cloud-request-review')");
+ const end=source.indexOf("if ($action -ceq 'database-recovery')",start);
+ assert.ok(start>=0&&end>start);
+ const branch=source.slice(start,end);
+ const gate=branch.indexOf('if (-not $policy.enabled)');
+ const confirm=branch.indexOf("Show($question,$title,'YesNo','Question','Button2')");
+ const shutdown=branch.indexOf('Stop-ArsInstalledLifecycle $binding');
+ const staged=branch.indexOf('$handoff.maintenanceRequestDigest -cne $request.requestDigest');
+ const activate=branch.indexOf("'select' 'SELECT VERIFIED CLOUD CANDIDATE'");
+ const ready=branch.indexOf('$final.operationalReady -isnot [bool]');
+ assert.ok(gate>=0&&confirm>gate&&shutdown>confirm&&staged>shutdown&&activate>staged&&ready>activate);
+ assert.match(branch.slice(gate,confirm),/continue/);
+ assert.match(branch,/\$final\.protectedReadinessVerified -isnot \[bool\]/);
+ assert.match(branch,/\$final\.recoveryId -cne \$recoveryId/);
+});
