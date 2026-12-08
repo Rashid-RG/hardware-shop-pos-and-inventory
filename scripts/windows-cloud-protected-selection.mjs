@@ -13,7 +13,7 @@ import {createInstalledDatabaseHost,installedDatabaseConnection,validateInstalle
 import {reviewCurrentWindowsMaintenanceInstallation} from './windows-maintenance-current-identity.mjs';
 import {readBoundFile} from './windows-final-backup-binding.mjs';
 import {windowsCloudCandidateNames,validateWindowsCandidateContainer} from './windows-cloud-candidate-stage.mjs';
-import {prepareWindowsCloudRecoveryHold,readWindowsCloudRecoveryEvidence} from './windows-cloud-recovery-hold.mjs';
+import {prepareWindowsCloudRecoveryHold,readWindowsCloudRecoveryEvidence,readArchivedWindowsCloudRecoveryEvidence} from './windows-cloud-recovery-hold.mjs';
 import {withInstalledCloudClusterFence} from './cloud-recovery-cluster-fence.mjs';
 import {executeInstalledCloudCutover} from './cloud-recovery-cutover-rehearsal.mjs';
 import {withMaintenanceSession} from './database-maintenance-session.mjs';
@@ -23,6 +23,8 @@ import {createWindowsCloudProcessLifecycle} from './windows-cloud-process-lifecy
 import {buildDigest} from './windows-repair-build-switch.mjs';
 import {inspectCompletedCloudReadiness} from './windows-cloud-startup-evidence.mjs';
 import {prepareCloudOperationalRestart,retainCloudRestartAuthorization} from './windows-cloud-restart-preparation.mjs';
+import {finalizeWindowsCloudOperationalRestart} from './windows-cloud-operational-closure.mjs';
+import {inspectOperationalRelease} from './installed-operational-restart.mjs';
 import {inspectCloudCutoverJournal} from './cloud-recovery-cutover-rehearsal.mjs';
 import {assertPriorCloudProcessesExited} from './windows-cloud-process-lifecycle.mjs';
 import {open} from 'node:fs/promises';
@@ -30,8 +32,10 @@ const run=promisify(execFile);
 const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.toLowerCase()===b.toLowerCase();
 const parse=b=>JSON.parse(b.toString('utf8').replace(/^\uFEFF/,''));
 async function exists(p){try{await lstat(p);return true;}catch(e){if(e.code==='ENOENT')return false;throw e;}}
-export async function runWindowsCloudProtectedSelection({root,recoveryId,signal,confirmation,verifyReadiness=false}={}){
+export async function runWindowsCloudProtectedSelection({root,recoveryId,signal,confirmation,verifyReadiness=false,operationalConfirmation,authorizationDigest}={}){
  if(typeof verifyReadiness!=='boolean'||process.platform!=='win32'||!isAbsolute(root||'')||!same(resolve(root),root)||!isAbsolute(process.env.LOCALAPPDATA||'')||!signal||signal.aborted||!['SELECT VERIFIED CLOUD CANDIDATE','ROLL BACK VERIFIED CLOUD CANDIDATE'].includes(confirmation)||['ARS_RUNTIME_ROOT','DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH'].some(k=>process.env[k]!==undefined))throw Error('Explicit native Windows recovery selection required.');
+ const reopen=operationalConfirmation==='REOPEN VERIFIED CLOUD RECOVERY';
+ if((operationalConfirmation!==undefined&&!reopen)||(reopen&&!verifyReadiness)||(authorizationDigest!==undefined&&(!reopen||typeof authorizationDigest!=='string'||!/^[a-f0-9]{64}$/.test(authorizationDigest))))throw Error('Explicit verified cloud operational restart required.');
  const names=windowsCloudCandidateNames(recoveryId),state=join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor'),control=join(state,'desktop-control'),runtime=join(state,'runtime'),folder=join(state,'cloud-recovery-rollback',recoveryId);
  const rollback=confirmation==='ROLL BACK VERIFIED CLOUD CANDIDATE';
  const native=createWindowsNativeHost({loc:{platform:'win32',state,control,runtime},toolProject:root});
@@ -42,11 +46,11 @@ export async function runWindowsCloudProtectedSelection({root,recoveryId,signal,
   const installation=await reviewCurrentWindowsMaintenanceInstallation(root);
   if(!same(installation.installation,root))throw Error('Native recovery installation differs.');
   const holdPath=join(control,'cloud-recovery-pending.json');
-  if(!await exists(holdPath)){
+  if(!await exists(holdPath)&&authorizationDigest===undefined){
    if(rollback)throw Error('No retained recovery hold for rollback.');
    await prepareWindowsCloudRecoveryHold({state,recoveryId,signal,assertProtected:assertNativeStopped,confirmation:'PREPARE VERIFIED CLOUD ACTIVATION HOLD'});
   }
-  const initial=readWindowsCloudRecoveryEvidence(state,recoveryId),h=initial.handoff;
+  const initial=authorizationDigest===undefined?readWindowsCloudRecoveryEvidence(state,recoveryId):readArchivedWindowsCloudRecoveryEvidence(state,recoveryId),h=initial.handoff;
   const binding=validateInstalledDatabaseBinding('win32',parse(initial.pair.previous.binding));
   const connection=installedDatabaseConnection('win32',dotenv.parse(readBoundFile(join(runtime,'.env.local'),65536)));
   if(!same(parse(initial.pair.previous.registration).project,root)||!same(parse(initial.pair.previous.registration).runtime,runtime)||!['npipe:////./pipe/docker_engine','npipe:////./pipe/dockerDesktopLinuxEngine'].includes(binding.endpoint)||binding.systemIdentifier!==h.systemIdentifier)throw Error('Registered native recovery binding differs.');
@@ -85,6 +89,23 @@ export async function runWindowsCloudProtectedSelection({root,recoveryId,signal,
   const admin=new pg.Client({...connection,database:'postgres',query_timeout:15000});
   try{
    await admin.connect();
+   const finish=async approved=>{
+    const loc={platform:'win32',state,control,runtime};
+    if(await exists(holdPath)){
+     await finalizeWindowsCloudOperationalRestart(admin,{loc,project:root,recoveryId,authorizationDigest:approved,confirmation:operationalConfirmation,signal,assertNativeStopped,assertNativeDatabase,verifyRelease});
+    }else{
+     const receipt=parse(readBoundFile(join(control,'cloud-operational-restart.json'),65536));
+     if(receipt.recoveryId!==recoveryId||receipt.authorizationDigest!==approved)throw Error('Completed cloud closure differs.');
+    }
+    const authorized=await inspectOperationalRelease(loc,assertNativeMutex);
+    if(authorized?.cloudRecoveryId!==recoveryId||authorized.release.serverDigest!==release.serverDigest||authorized.release.version!==release.version||!same(authorized.release.project,root))throw Error('Cloud operational release differs.');
+    // The normal launcher independently resolves the authorized release and
+    // verifies actual database identity under its own startup gate.
+    await assertNativeMutex();
+    const ready=await native.restartCloudAndVerify(authorized.release,approved);
+    return Object.freeze({status:'operational',recoveryId,selection:initial.registrationSelection,database:authorized.database,protectedReadinessVerified:true,operationalReady:true,processId:ready.pid});
+   };
+   if(authorizationDigest!==undefined)return finish(authorizationDigest);
    const transferExists=await exists(join(folder,'cloud-cluster-handoff.json'));
    if(rollback&&!transferExists)throw Error('No completed original maintenance transfer for rollback.');
    const handoffOriginal=transferExists?undefined:async disable=>{
@@ -157,6 +178,10 @@ export async function runWindowsCloudProtectedSelection({root,recoveryId,signal,
    }});
    await assertNativeStopped();
    if(result.selectionVerified!==true||result.connectionsDisabled!==true||result.startupAllowed!==false||result.operationalRecoveryAuthorized!==false||result.operationalReady!==false)throw Error('Protected selection result differs.');
+   if(reopen){
+    if(result.protectedReadinessVerified!==true||!result.readiness?.restartAuthorization?.authorizationDigest)throw Error('Cloud restart authorization unavailable.');
+    return finish(result.readiness.restartAuthorization.authorizationDigest);
+   }
    return result;
   }finally{await admin.end().catch(()=>{});}
  });
