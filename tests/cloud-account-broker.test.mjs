@@ -234,3 +234,21 @@ test('Windows credential worker uses CurrentUser DPAPI, fixed record names and p
  assert.match(adapter,/child.stdin.end\(input\)/);
  assert.match(adapter,/'-Record',name\]/);
 });
+
+test('public Worker edge gate refuses unconfigured, throttled and invalid requests before database access',async()=>{
+ const {default:worker}=await import('../cloud/account-broker/worker.mjs');
+ let databaseCalls=0,overallCalls=0,sensitiveCalls=0;
+ const env={PUBLIC_ORIGIN:origin,GOOGLE_CLIENT_ID:clientId,GOOGLE_CLIENT_SECRET:'fixture-only-secret',DB:{prepare(){databaseCalls++;throw Error('Unexpected database access');}},REQUEST_LIMIT:{async limit({key}){overallCalls++;assert.match(key,/^[A-Za-z0-9_-]{43}$/);return {success:true};}},SENSITIVE_LIMIT:{async limit(){sensitiveCalls++;return {success:false};}}};
+ const request=(path,ip='192.0.2.1')=>new Request(origin+path,{method:'POST',headers:{'CF-Connecting-IP':ip,'Content-Type':'application/json'},body:'{}'});
+ assert.equal((await worker.fetch(request('/v1/device/start'),{...env,REQUEST_LIMIT:undefined})).status,503);
+ assert.equal((await worker.fetch(request('/v1/device/start','invalid'),env)).status,503);
+ assert.equal((await worker.fetch(request('/v1/device/start'),env)).status,429);
+ assert.equal(overallCalls,1);assert.equal(sensitiveCalls,1);
+ assert.equal((await worker.fetch(request('/v1/device/status'),{...env,REQUEST_LIMIT:{async limit(){return {success:false};}}})).status,429);
+ assert.equal((await worker.fetch(request('/v1/device/status'),{...env,REQUEST_LIMIT:{async limit(){throw Error('Unavailable');}}})).status,503);
+ assert.equal((await worker.fetch(request('/v1/unknown'),env)).status,404);
+ assert.equal(databaseCalls,0);
+ // A permitted polling request reaches the existing request validation.
+ assert.equal((await worker.fetch(request('/v1/device/status'),env)).status,400);
+ assert.equal(sensitiveCalls,1);assert.equal(databaseCalls,0);
+});
