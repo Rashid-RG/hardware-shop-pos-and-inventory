@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {fingerprintRecoveryUploads} from '../scripts/uninstall-table-fingerprints.mjs';
-import {switchCloudRecoveryUploads} from '../scripts/cloud-recovery-upload-switch.mjs';
+import {switchCloudRecoveryUploads,observeCloudRecoveryUploads} from '../scripts/cloud-recovery-upload-switch.mjs';
 import {verifyRollbackUploadInventory} from '../scripts/cloud-recovery-protected-rollback.mjs';
 async function fixture(t,{identical=false}={}){
  const state=await mkdtemp(join(tmpdir(),'ars-upload-switch-'));
@@ -51,4 +51,18 @@ test('identical uploads are a no-op and rollback inventory requires three equal 
  assert.throws(()=>verifyRollbackUploadInventory(a,{...b,digest:'0'.repeat(64)},a),/differs/);
  assert.equal((await switchCloudRecoveryUploads({...f.args,direction:'candidate'})).selection,'unchanged');
  assert.equal(await readFile(join(f.staged,'product.txt'),'utf8'),'original');
+});
+
+test('read-only upload observation distinguishes every stage without moving files',async t=>{
+ const f=await fixture(t);
+ assert.equal((await observeCloudRecoveryUploads(f.args)).selection,'previous');
+ assert.equal(await readFile(join(f.live,'product.txt'),'utf8'),'original');
+ await rename(f.live,f.retained);
+ assert.equal((await observeCloudRecoveryUploads(f.args)).selection,'between');
+ await assert.rejects(readFile(join(f.live,'product.txt')),e=>e.code==='ENOENT');
+ await rename(f.staged,f.live);
+ assert.equal((await observeCloudRecoveryUploads(f.args)).selection,'candidate');
+ assert.equal(await readFile(join(f.retained,'product.txt'),'utf8'),'original');
+ await writeFile(join(f.live,'product.txt'),'tampered');
+ await assert.rejects(observeCloudRecoveryUploads(f.args),/inventory/);
 });
