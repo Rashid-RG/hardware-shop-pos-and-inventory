@@ -7,6 +7,7 @@ import {verifiedDownloadedRecovery} from './cloud-recovery-download.mjs';
 import {runWindowsIsolatedRestore} from './writer-loss-windows-restore.mjs';
 import {recoveryCopyDigests,retainCloudDrillReceipt} from './cloud-recovery-preflight.mjs';
 import {inspectCloudRecoveryBusinessIntegrity,validRecoveryIntegrity} from './cloud-recovery-business-integrity.mjs';
+import {restoredSourceEvidence,readRecoverySourceManifest} from './cloud-recovery-source-verification.mjs';
 export function cloudRecoveryDrillSummary(result,copy,sha256){
  if(result?.restoreTestPassed!==true||result.liveRestoreApproved!==false||result.isolation!=='separate-postgres-instance'||result.liveVolumeMounted!==false||result.publishedPort!==false||result.sha256!==sha256||result.backup!==basename(copy.archive)||result.uploadArchiveChecked!==copy.includesUploads||!Number.isFinite(Date.parse(result.testedAt)))throw Error('Isolated restore evidence incomplete.');
  const counts={};
@@ -25,11 +26,13 @@ export async function testDownloadedCloudRecovery({backupRoot,stem,id,stillAllow
  const sha256=(await readFile(sidecar,'utf8')).trim().split(/\s+/)[0].toLowerCase();
  if(!/^[a-f0-9]{64}$/.test(sha256)||!stillAllowed())throw Error('Backup protection changed.');
  const digests=await recoveryCopyDigests(copy);
+ const manifest=await readRecoverySourceManifest(copy.archive,digests);
  if(!stillAllowed())throw Error('Host protection changed.');
- const result=await runWindowsIsolatedRestore(backupRoot,{state:'archive-integrity-matched',archive:basename(copy.archive),archiveSha256:sha256,uploadsIncluded:copy.includesUploads},{archiveDirectory:dirname(copy.archive),inspectBusiness:query=>inspectCloudRecoveryBusinessIntegrity(query,validatePackaging)});
+ const result=await runWindowsIsolatedRestore(backupRoot,{state:'archive-integrity-matched',archive:basename(copy.archive),archiveSha256:sha256,uploadsIncluded:copy.includesUploads},{archiveDirectory:dirname(copy.archive),includeFingerprints:true,inspectBusiness:query=>inspectCloudRecoveryBusinessIntegrity(query,validatePackaging)});
  if(!stillAllowed())throw Error('Host protection changed during recovery.');
  if(!validRecoveryIntegrity(result.businessIntegrity))throw Error('Business integrity observations unavailable.');
- const summary=cloudRecoveryDrillSummary(result,copy,sha256);
+ const sourceEvidence=restoredSourceEvidence(result,manifest);
+ const summary={...cloudRecoveryDrillSummary(result,copy,sha256),sourceEvidence};
  const drillId=await retainCloudDrillReceipt(backupRoot,copy,summary,digests,stillAllowed);
  return {...summary,drillId};
 }
