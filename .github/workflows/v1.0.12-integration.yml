@@ -85,13 +85,14 @@ jobs:
           tests/installed-cloud-backup-policy.test.mjs
           tests/cloud-retention-policy.test.mjs
           tests/cloud-account-broker.test.mjs
+          tests/cloud-account-integration.test.mjs
           tests/installed-cloud-quota.test.mjs
           tests/installed-frequent-backup-policy.test.mjs
           tests/invoice-draft-workspace.test.mjs
           tests/windows-desktop-close-lifecycle.test.mjs
           tests/windows-maintenance-usability.test.mjs
           tests/windows-strict-offline-setup.test.mjs
-      # Verify protected desktop account credentials, retry and owner binding.
+      # Verify verified local administrator integration, desktop panel and native credential diagnostics.
       - name: Real disposable PostgreSQL combined cutover and rollback
         env:
           ARS_CLOUD_CUTOVER_CI: disposable-postgres
