@@ -68,6 +68,45 @@ test('reopen exact retained activation evidence in original, intermediate and ca
   assert.equal(readWindowsCloudRecoveryEvidence(state,recoveryId).registrationSelection,'between');
   await writeFile(join(state,'runtime-registration.json'),pair.candidate.registration);
   assert.equal(readWindowsCloudRecoveryEvidence(state,recoveryId).registrationSelection,'candidate');
+  const {captureCloudStartupEvidence,matchesCloudStartupAttempt,recordCloudStartupAttempt}=await import('../scripts/windows-cloud-startup-evidence.mjs');
+  const {buildDigest}=await import('../scripts/windows-repair-build-switch.mjs');
+  const loc={platform:'win32',state,control,runtime};
+  await mkdir(join(project,'dist'),{recursive:true});
+  const server=Buffer.from('fixture server');
+  await writeFile(join(project,'dist','server.cjs'),server);
+  const pkg=raw({version:'1.2.3'});await writeFile(join(project,'package.json'),pkg);
+  const holdDigest=digest(raw(hold));
+  const transfer=raw({schema:1,kind:'windows-cloud-cluster-handoff',recoveryId,holdDigest,originalDatabaseOid:'1234',candidateDatabaseOid:'5678',systemIdentifier:'1234567890',connectionsDisabled:true,originalPreserved:true,operationalRecoveryAuthorized:false,startupAllowed:false});
+  await writeFile(join(folder,'cloud-cluster-handoff.json'),transfer);
+  let terminalDigest=null,sequence=0;
+  const journal={};
+  const append=async phase=>{
+   const name='cloud-cutover-'+String(++sequence).padStart(4,'0')+'.json';
+   const bytes=raw({schema:1,kind:'cloud-cutover-rehearsal',sequence,previousDigest:terminalDigest,bindingDigest:holdDigest,phase,createdAt:'2026-12-09T00:00:00Z',startupAllowed:false,operationalRecoveryAuthorized:false});
+   await writeFile(join(folder,name),bytes);
+   journal[name]=terminalDigest=digest(bytes);
+  };
+  for(const phase of ['prepared','candidate-started','candidate-database','candidate-uploads','candidate-binding','candidate-verified'])await append(phase);
+  const attempt={schema:1,kind:'windows-cloud-protected-startup',recoveryId,revision:'d'.repeat(64),role:'candidate',project,runtime,version:'1.2.3',releaseDigest:await buildDigest(join(project,'dist')),serverDigest:digest(server),owner:{pid:123,started:'parent'},database:{...db,databaseOid:'5678'},holdDigest,terminalDigest,evidence:{journal:{...journal},transfer:digest(transfer),package:digest(pkg),registration:digest(pair.candidate.registration),binding:digest(pair.candidate.binding),installation:digest(installationRaw)},activationAllowed:false,businessTrafficAllowed:false,operationalReady:false};
+  const attemptFile=join(folder,'cloud-startup-attempt-'+attempt.revision+'.json');
+  await writeFile(attemptFile,raw(attempt));
+  const captured=captureCloudStartupEvidence(loc,attempt);
+  assert.equal(captured.assertCurrent(),true);
+  assert.equal(await captured.verifySelectedJournal(async()=>true),true);
+  await assert.rejects(captured.verifySelectedJournal(async()=>false),/gate unavailable/);
+  await writeFile(attemptFile,raw({...attempt,businessTrafficAllowed:true}));
+  assert.throws(()=>captureCloudStartupEvidence(loc,attempt),/authorization changed/);
+  await writeFile(attemptFile,raw(attempt));
+  assert.throws(()=>captureCloudStartupEvidence(loc,{...attempt,serverDigest:'e'.repeat(64)}),/authorization changed/);
+  for(const phase of ['rollback-started','rollback-database','rollback-uploads','rollback-binding','previous-verified'])await append(phase);
+  await writeFile(join(control,'database-binding.json'),pair.previous.binding);
+  await writeFile(join(state,'runtime-registration.json'),pair.previous.registration);
+  assert.throws(()=>captured.assertCurrent(),/authorization changed/);
+  await assert.rejects(recordCloudStartupAttempt(loc,{}),/Protected cloud startup attempt required/);
+  // Restore the candidate registration only to continue the earlier test of
+  // the deliberately impossible replacement order, not to reopen a database.
+  await writeFile(join(control,'database-binding.json'),pair.candidate.binding);
+  await writeFile(join(state,'runtime-registration.json'),pair.candidate.registration);
   await writeFile(join(control,'database-binding.json'),bindingRaw);
   assert.throws(()=>readWindowsCloudRecoveryEvidence(state,recoveryId),/replacement order/);
   await writeFile(join(state,'runtime-registration.json'),registrationRaw);
