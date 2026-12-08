@@ -91,7 +91,7 @@ jobs:
           tests/windows-desktop-close-lifecycle.test.mjs
           tests/windows-maintenance-usability.test.mjs
           tests/windows-strict-offline-setup.test.mjs
-      # Verify Google account broker signature, browser flow and device pending approval.
+      # Verify atomic enrollment and device approval, replay protection and revocation.
       - name: Real disposable PostgreSQL combined cutover and rollback
         env:
           ARS_CLOUD_CUTOVER_CI: disposable-postgres
