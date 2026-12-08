@@ -36,7 +36,18 @@ try {
     $encrypted=[Security.Cryptography.ProtectedData]::Protect($bytes,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
     # No replacement, even after an interrupted write.
     $stage='write-file'
-    $stream=[IO.File]::Open($file,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    # An elevated Windows token can default to Administrators as file
+    # owner even inside a directory owned by the actual user. Set the
+    # owner and restricted access descriptor on the CreateNew operation.
+    $user=[Security.Principal.WindowsIdentity]::GetCurrent().User
+    $system=[Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+    $security=[Security.AccessControl.FileSecurity]::new()
+    $security.SetOwner($user)
+    $security.SetAccessRuleProtection($true,$false)
+    foreach ($sid in @($user,$system)) {
+     $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,[Security.AccessControl.FileSystemRights]::FullControl,[Security.AccessControl.AccessControlType]::Allow))
+    }
+    $stream=[IO.FileStream]::new($file,[IO.FileMode]::CreateNew,[Security.AccessControl.FileSystemRights]::FullControl,[IO.FileShare]::None,4096,[IO.FileOptions]::None,$security)
     try {$stream.Write($encrypted,0,$encrypted.Length);$stream.Flush($true)} finally {$stream.Dispose()}
    } finally {[Array]::Clear($bytes,0,$bytes.Length)}
   } finally {[Array]::Clear($buffer,0,$buffer.Length)}
