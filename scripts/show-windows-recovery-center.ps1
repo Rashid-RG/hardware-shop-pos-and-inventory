@@ -9,7 +9,7 @@ $form=New-Object Windows.Forms.Form
 $form.Text='ARS Distributors | RS Nextward'
 $form.AutoScaleMode='Dpi'
 $form.Font=New-Object Drawing.Font('Segoe UI',10)
-$form.ClientSize=New-Object Drawing.Size(720,625)
+$form.ClientSize=New-Object Drawing.Size(720,690)
 $form.StartPosition='CenterScreen'
 $form.FormBorderStyle='Sizable'
 $form.MaximizeBox=$true
@@ -34,7 +34,7 @@ $status.ScrollBars='Vertical'
 $status.WordWrap=$true
 $status.TabStop=$true
 $status.BackColor=[Drawing.Color]::White
-$status.Text='Start with Run diagnostics. Follow the recommended step shown here. Existing business data and backups are retained.'
+$status.Text='Select Run diagnostics. ARS will check the installation and show the recommended next action. You do not need to choose a backup or enter review findings before diagnosis. Existing business data and backups are retained.'
 $status.SetBounds(26,102,650,300)
 $form.Controls.Add($status)
 $notice=New-Object Windows.Forms.Label
@@ -48,11 +48,11 @@ $refresh.SetBounds(26,450,145,36)
 $form.Controls.Add($refresh)
 $close=New-Object Windows.Forms.Button
 $close.Text='Close'
-$close.SetBounds(554,550,120,36)
+$close.SetBounds(554,450,120,36)
 $form.Controls.Add($close)
 $activation=New-Object Windows.Forms.Button
 $activation.Text='Activation review'
-$activation.SetBounds(179,450,145,36)
+$activation.SetBounds(26,530,205,36)
 $form.Controls.Add($activation)
 $activation.Add_Click({
  try { & (Join-Path $PSScriptRoot 'show-windows-activation-review.ps1') }
@@ -85,7 +85,7 @@ function Get-ArsRecoveryContext {
 }
 $backupTest=New-Object Windows.Forms.Button
 $backupTest.Text='Test backup'
-$backupTest.SetBounds(332,450,145,36)
+$backupTest.SetBounds(244,530,205,36)
 $form.Controls.Add($backupTest)
 $backupTest.Add_Click({
  $backupTest.Enabled=$false;$refresh.Enabled=$false;$activation.Enabled=$false
@@ -188,7 +188,7 @@ function Read-ArsIncidentReviewNotes([Windows.Forms.Form]$Owner,[string]$Archive
 }
 $review=New-Object Windows.Forms.Button
 $review.Text='Prepare incident review'
-$review.SetBounds(26,500,250,36)
+$review.SetBounds(26,578,205,36)
 $form.Controls.Add($review)
 $review.Add_Click({
  $review.Enabled=$false;$backupTest.Enabled=$false;$refresh.Enabled=$false;$activation.Enabled=$false
@@ -225,7 +225,7 @@ $review.Add_Click({
 })
 $verifyReview=New-Object Windows.Forms.Button
 $verifyReview.Text='Verify review and backup'
-$verifyReview.SetBounds(286,500,258,36)
+$verifyReview.SetBounds(244,578,205,36)
 $form.Controls.Add($verifyReview)
 $verifyReview.Add_Click({
  $verifyReview.Enabled=$false;$review.Enabled=$false;$backupTest.Enabled=$false;$refresh.Enabled=$false;$activation.Enabled=$false
@@ -269,7 +269,7 @@ function Read-ArsReviewCredentials([switch]$SupportRequest) {
 }
 $approval=New-Object Windows.Forms.Button
 $approval.Text='Administrator / support review'
-$approval.SetBounds(26,550,310,36)
+$approval.SetBounds(26,626,310,36)
 $form.Controls.Add($approval)
 $approval.Add_Click({
  $approval.Enabled=$false;$verifyReview.Enabled=$false;$review.Enabled=$false;$backupTest.Enabled=$false;$refresh.Enabled=$false;$activation.Enabled=$false
@@ -377,7 +377,7 @@ function Invoke-ArsIdleRecoveryPreparation {
 }
 $drain=New-Object Windows.Forms.Button
 $drain.Text='Stop & check recovery'
-$drain.SetBounds(344,550,200,36)
+$drain.SetBounds(350,626,324,36)
 $form.Controls.Add($drain)
 $drain.Add_Click({
  $form.Enabled=$false
@@ -402,7 +402,7 @@ $drain.Add_Click({
 })
 $freshBackup=New-Object Windows.Forms.Button
 $freshBackup.Text='Create verified backup'
-$freshBackup.SetBounds(485,450,189,36)
+$freshBackup.SetBounds(462,530,212,36)
 $form.Controls.Add($freshBackup)
 $freshBackup.Add_Click({
  $form.Enabled=$false
@@ -421,7 +421,7 @@ $freshBackup.Add_Click({
 })
 $continuationImport=New-Object Windows.Forms.Button
 $continuationImport.Text='Import approval'
-$continuationImport.SetBounds(554,500,120,36)
+$continuationImport.SetBounds(462,578,212,36)
 $form.Controls.Add($continuationImport)
 $continuationImport.Add_Click({
  $form.Enabled=$false
@@ -469,7 +469,37 @@ $continuationImport.Add_Click({
  } catch {$status.Text='Signed review could not be verified or retained. The support signing key may not be provisioned, the review may have expired, or recovery evidence may have changed. Billing remains locked. Contact RS Nextward support.'}
  finally {$form.Enabled=$true}
 })
+# Presentation only: the recommended control is an existing protected
+# action, not a new workflow. Showing or moving it never executes it.
+$advancedRecovery=New-Object Windows.Forms.CheckBox
+$advancedRecovery.Text='Show advanced recovery tools (administrator / support)'
+$advancedRecovery.SetBounds(26,492,648,30)
+$form.Controls.Add($advancedRecovery)
+$recoveryActions=[ordered]@{activation=$activation;backupTest=$backupTest;freshBackup=$freshBackup;review=$review;verifyReview=$verifyReview;continuationImport=$continuationImport;approval=$approval;drain=$drain}
+$recoveryActionBounds=@{}
+foreach ($key in $recoveryActions.Keys) {$recoveryActionBounds[$key]=$recoveryActions[$key].Bounds}
+$script:recommendedRecoveryAction=''
+function Update-ArsRecoveryPresentation {
+ foreach ($key in $recoveryActions.Keys) {
+  $button=$recoveryActions[$key]
+  $button.Bounds=$recoveryActionBounds[$key]
+  $button.Visible=$advancedRecovery.Checked
+ }
+ if (-not $advancedRecovery.Checked -and $script:recommendedRecoveryAction -and $recoveryActions.Contains($script:recommendedRecoveryAction)) {
+  $button=$recoveryActions[$script:recommendedRecoveryAction]
+  $button.SetBounds(179,450,365,36)
+  $button.Visible=$true
+ }
+}
+function Set-ArsRecoveryRecommendation([string]$Action='') {
+ if ($Action -and -not $recoveryActions.Contains($Action)) {throw 'Unknown recovery action.'}
+ $script:recommendedRecoveryAction=$Action
+ Update-ArsRecoveryPresentation
+}
+$advancedRecovery.Add_CheckedChanged({Update-ArsRecoveryPresentation})
+Set-ArsRecoveryRecommendation
 $refresh.Add_Click({
+ Set-ArsRecoveryRecommendation
  $refresh.Enabled=$false
  $diagnosticStage='runtime-or-database-binding'
  $status.Text='Inspecting local database binding and incident evidence...'
@@ -686,24 +716,29 @@ $refresh.Add_Click({
   }
   $lines+=''
   if ($data.checks.databaseIdentityMatched -ne $true) {$lines+='Next: Contact RS Nextward support. Database identity is not verified.'}
-  elseif ($data.checks.noDatabaseActivityObserved -ne $true) {$lines+='Next: Stop & check recovery, then run diagnostics if needed.'}
-  elseif ($data.checks.evidenceIntegrityMatched -ne $true) {$lines+='Next: Create verified backup, then Prepare incident review.'}
+  elseif ($data.checks.noDatabaseActivityObserved -ne $true) {$lines+='Next: Stop & check recovery, then run diagnostics if needed.';Set-ArsRecoveryRecommendation 'drain'}
+  elseif ($data.checks.evidenceIntegrityMatched -ne $true) {$lines+='Next: Create verified backup, then Prepare incident review.';Set-ArsRecoveryRecommendation 'freshBackup'}
   else {
    $diagnosticStage='approval-preflight'
    $diagnosticRaw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'DIAGNOSE REVIEW APPROVAL')
    if ($LASTEXITCODE -ne 0) {throw 'Approval preflight unavailable.'}
    $details=($diagnosticRaw -join [Environment]::NewLine)|ConvertFrom-Json
    if ($details.startupAllowed -ne $false -or $details.recoveryAllowed -ne $false -or $details.state -cnotin @('approval-preflight-blocked','approval-preflight-matched')) {throw 'Unexpected approval diagnostic.'}
-   if ($details.state -ceq 'approval-preflight-matched') {$lines+='Next: Administrator / support review.'}
-   elseif ($details.reasons -ccontains 'retained-evidence-unverified' -or $details.reasons -ccontains 'incident-preflight-unverified') {$lines+='Next: Verify review and backup. Retained evidence must match.'}
+   if ($details.state -ceq 'approval-preflight-matched') {$lines+='Next: Administrator / support review.';Set-ArsRecoveryRecommendation 'approval'}
+   elseif ($details.reasons -ccontains 'retained-evidence-unverified' -or $details.reasons -ccontains 'incident-preflight-unverified') {$lines+='Next: Verify review and backup. Retained evidence must match.';Set-ArsRecoveryRecommendation 'verifyReview'}
    else {
     $lines+='Next: Recovery review is blocked. Repeating backup or shutdown will not supply missing reconciliation coverage. Contact support.'
     $lines+=('Sections requiring review: '+(@($details.sections | Where-Object {$_ -cin @('business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory')}) -join ', '))
    }
   }
   $lines+='External evidence and operator approval remain required.'
-  $status.Text=$lines -join [Environment]::NewLine
+  # The recommendation comes first, not after the technical report.
+  $next=@($lines | Where-Object {$_ -like 'Next:*'})
+  $report=@($lines | Where-Object {$_ -notlike 'Next:*'})
+  $status.Text=(@($next)+@('')+@($report)) -join [Environment]::NewLine
+  $status.SelectionStart=0;$status.ScrollToCaret()
  } catch {
+  Set-ArsRecoveryRecommendation
   $status.Text='Recovery diagnostics unavailable at stage: '+$diagnosticStage+'. Contact RS Nextward support. Existing data and evidence retained; no recovery authorized.'
  } finally { $refresh.Enabled=$true }
 })

@@ -143,3 +143,22 @@ test('installed update recovery combines diagnosis with explicit default-decline
  assert.match(recovery,/--confirmation "RECOVER VERIFIED UPDATE"/);
  assert.match(recovery,/\$final\.operationalReady -eq \$true/);
 });
+
+test('recovery center defaults to guided presentation and exposes only existing recommended actions',()=>{
+ const s=read('scripts/show-windows-recovery-center.ps1');
+ const start=s.indexOf('function Update-ArsRecoveryPresentation');
+ const end=s.indexOf('$refresh.Add_Click({',start);
+ assert.ok(start>0&&end>start);
+ const presentation=s.slice(start,end);
+ assert.match(presentation,/\$button.Visible=\$advancedRecovery.Checked/);
+ assert.match(presentation,/\$recoveryActions.Contains\(\$script:recommendedRecoveryAction\)/);
+ assert.match(presentation,/\$button.Visible=\$true/);
+ assert.doesNotMatch(presentation,/PerformClick|Start-Process|writer-loss-approval-workflow|Read-ArsIncidentReviewNotes/);
+ assert.match(s,/Set-ArsRecoveryRecommendation 'drain'/);
+ assert.match(s,/Set-ArsRecoveryRecommendation 'freshBackup'/);
+ assert.match(s,/Set-ArsRecoveryRecommendation 'approval'/);
+ assert.match(s,/Set-ArsRecoveryRecommendation 'verifyReview'/);
+ assert.match(s,/All five findings are required/);
+ assert.match(s,/External evidence and operator approval remain required/);
+ assert.match(s,/\$status.SelectionStart=0;\$status.ScrollToCaret\(\)/);
+});
