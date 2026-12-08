@@ -1,4 +1,5 @@
 name: v1.0.12 focused integration verification
+# Consolidated verification of native cloud discovery, staging, shutdown and gated activation integration.
 # Run once per explicit verification commit, not on ordinary development.
 # This does not replace or weaken the existing full release CI.
 # Repeat focused verification after fixing the retention fixture's midnight boundary.
