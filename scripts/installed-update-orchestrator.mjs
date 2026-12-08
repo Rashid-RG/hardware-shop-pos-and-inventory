@@ -9,7 +9,7 @@ import {createInstalledFinalBackup} from './installed-final-backup.mjs';
 import {createInstalledReleaseSelection,assertInstalledSelection} from './installed-release-selection.mjs';
 import {createInstalledProcessLifecycle} from './installed-process-lifecycle.mjs';
 import {runProtectedInstalledUpdate} from './installed-update-transaction.mjs';
-import {retainColdRestartAuthorization,finalizeInstalledRestart,inspectOperationalRelease} from './installed-operational-restart.mjs';
+import {retainColdRestartAuthorization,finalizeInstalledRestart,inspectOperationalRelease,retainCloudUpdateContinuity} from './installed-operational-restart.mjs';
 import {openInstalledUpdateJournal} from './installed-update-journal.mjs';
 import {assertPriorProtectedProcessesExited} from './installed-process-recovery.mjs';
 import {inspectEmptyPreparation,retainInterruptedPreparation} from './installed-preparation-recovery.mjs';
@@ -49,6 +49,8 @@ export async function orchestrateInstalledUpdate({loc,host,previous,candidate,ex
    await writeJson(join(archiveRoot,'orchestration.json'),{schema:1,id,previous,candidate,database:expected,activationAllowed:false});
    // Recheck after creating the archive, before publishing the startup hold.
    // Any abandoned empty archive is retained, never overwritten.
+   await mutex();await assertFreshCoordinatorPreflight(loc);
+   await retainCloudUpdateContinuity(loc,{id,previous,candidate,expected,assertProtected:mutex});
    await mutex();await assertFreshCoordinatorPreflight(loc);
    prepareInstalledStartupHold(loc,intent,confirmation);
   }else{
