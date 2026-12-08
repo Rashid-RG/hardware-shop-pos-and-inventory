@@ -19,7 +19,8 @@ permissions:
 
 concurrency:
   group: windows-recovery-focused-${{ github.ref }}
-  cancel-in-progress: true
+  # Let a running Windows acceptance finish before starting the corrected batch.
+  cancel-in-progress: false
 
 jobs:
   recovery-postgres:
@@ -35,7 +36,7 @@ jobs:
         ports:
           - 55433:5432
         options: >-
-          --health-cmd "pg_isready -U postgres -d hardware_pos_ars"
+          --health-cmd "pg_isready -U postgres -d postgres"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 15

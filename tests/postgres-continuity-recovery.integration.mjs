@@ -335,6 +335,12 @@ test('real writer termination, surviving guardian and production state reconstru
    try{for(const id of [HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID])assert.equal(await lock(released,id),true,'Rejected handover must release every lock');}
    finally{await close(released);}
   }
+  // A competing idle client without any writer lock must still prevent
+  // exclusive review. The CI health probe runs against the separate admin DB.
+  const unexpected=await open();
+  try{
+   await assert.rejects(rehearseFullOutageWriterHandover({...outageOptions,client:fresh(),guardian:fresh(),baseline:outageBaseline}),/Database session exclusion not verified/);
+  }finally{await close(unexpected);}
   const competing=await open();
   try{
    assert.equal(await lock(competing,WRITER_ID),true);
