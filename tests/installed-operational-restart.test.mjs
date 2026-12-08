@@ -100,3 +100,37 @@ test('maintenance update status follows the authorized selected version across u
  assert.equal(interrupted.state,'unavailable');assert.equal(interrupted.installationEnabled,false);
  assert.ok(fs.existsSync(pending),'Read-only status must never clear an update hold');
 });
+
+test('next update preserves recovered database identity and retires only its exact prior cloud receipt',async t=>{
+ const f=await fixture(t);await f.receipt();
+ const recoveryId='12345678-1234-4123-8123-123456789abc',folder=path.join(f.state,'cloud-recovery-rollback',recoveryId);
+ fs.mkdirSync(folder,{recursive:true});
+ const previous=JSON.parse(fs.readFileSync(path.join(f.folder,'release-binding.json'),'utf8')).previous;
+ const cloud={schema:1,kind:'windows-cloud-operational-restart',recoveryId,project:previous.project,runtime:f.loc.runtime,version:previous.version,serverDigest:previous.serverDigest,database:expected,operationalReady:false};
+ const raw=Buffer.from(JSON.stringify(cloud)+'\n');
+ const live=path.join(f.state,'cloud-operational-restart.json');
+ fs.writeFileSync(live,raw);
+ fs.writeFileSync(path.join(folder,'cloud-operational-restart.json'),raw);
+ await assert.rejects(f.finalize(),/continuity was not retained/);
+ const {createHash}=await import('node:crypto');
+ const transfer={schema:1,kind:'cloud-update-continuity',id:intent.id,previous:intent.previous,candidate:intent.candidate,recoveryId,database:expected,receiptDigest:createHash('sha256').update(raw).digest('hex'),activationAllowed:false};
+ fs.writeFileSync(path.join(f.folder,'previous-cloud-operational-restart.json'),raw);
+ fs.writeFileSync(path.join(f.folder,'cloud-update-continuity.json'),JSON.stringify({...transfer,database:{...expected,databaseOid:'9999'}}));
+ await assert.rejects(f.finalize(),/continuity differs/);
+ fs.writeFileSync(path.join(f.folder,'cloud-update-continuity.json'),JSON.stringify(transfer));
+ await assert.rejects(f.finalize({verifyBackup:async()=>false}),/backup unavailable/);
+ assert.ok(fs.existsSync(live));
+ fs.appendFileSync(live,'changed');
+ await assert.rejects(f.finalize(),/authorization changed/);
+ fs.writeFileSync(live,raw);
+ const result=await f.finalize();
+ assert.equal(result.status,'restart-authorized');
+ assert.equal(fs.existsSync(live),false);
+ assert.deepEqual(fs.readFileSync(path.join(f.folder,'previous-cloud-operational-restart.json')),raw);
+ const selected=await inspectOperationalRelease(f.loc,async()=>true);
+ assert.deepEqual(selected.database,expected);
+ assert.equal(selected.release.digest,intent.candidate);
+ assert.equal((await f.finalize()).status,'restart-authorized');
+ fs.writeFileSync(live,raw);
+ await assert.rejects(f.finalize(),/Unrecognized interrupted restart closure/);
+});
