@@ -78,3 +78,17 @@ test('reopen exact retained activation evidence in original, intermediate and ca
   assert.throws(()=>readWindowsCloudRecoveryEvidence(state,recoveryId),/maintenance or configuration changed/);
  }finally{await rm(state,{recursive:true,force:true});}
 });
+
+test('native selection is internal, explicit, and retains the launch hold',async()=>{
+ const {runWindowsCloudProtectedSelection}=await import('../scripts/windows-cloud-protected-selection.mjs');
+ await assert.rejects(runWindowsCloudProtectedSelection(),/Explicit native Windows recovery selection required/);
+ const source=await readFile(new URL('../scripts/windows-cloud-protected-selection.mjs',import.meta.url),'utf8');
+ assert.match(source,/return native.withMutex\(async\(\)=>/);
+ assert.match(source,/await native.assertMutex\(\)!==true\|\|await native.assertStopped\(\)!==true/);
+ assert.match(source,/await prepareWindowsCloudRecoveryHold/);
+ assert.match(source,/withMaintenanceSession\(original,names.active,session=>withMaintenanceTableFence/);
+ assert.match(source,/await withInstalledCloudClusterFence\(admin,/);
+ assert.match(source,/executeInstalledCloudCutover\(admin,\{state,scope,rollbackVerifiedCandidate:rollback\}\)/);
+ assert.match(source,/result.operationalReady!==false/);
+ assert.doesNotMatch(source,/process\.argv|unlink\(|restartAndVerify\(|ALLOW_CONNECTIONS true/);
+});
