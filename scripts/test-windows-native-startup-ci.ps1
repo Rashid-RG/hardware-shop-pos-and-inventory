@@ -246,6 +246,8 @@ VALUES('native-history-customer','shop-main','Synthetic historical customer',0,0
  Invoke-NativeChecked $node @((Join-Path $PSScriptRoot 'windows-native-desktop-restart-probe.mjs'),$build,$root)
  # Separate acceptance-only bundle; never change the release build or policy.
  Invoke-NativeChecked $node @((Join-Path $Project 'tests\windows-authorized-cold-start.acceptance.mjs'),$build,$root)
+ # Exercise actual live writer replacement in a separate fixture-only bundle.
+ Invoke-NativeChecked $node @((Join-Path $Project 'tests\windows-live-idle-publication.acceptance.mjs'),$build,$root)
 
 } finally {
  if ($process) {
