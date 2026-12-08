@@ -45,7 +45,7 @@ async function fixture(t){
   const cookie=browser.headers.get('Set-Cookie').split(';')[0],path='/v1/google/callback?state='+google.searchParams.get('state')+'&code=fixture-code';
   return {created,verifier,url,google,cookie,path,status:()=>post('/v1/device/status',{requestId:created.requestId,deviceVerifier:verifier})};
  }
- return {db,send,post,begin};
+ return {db,send,post,begin,env};
 }
 test('browser-bound OAuth code exchange allows only pending approval for a pre-enrolled matching subject',async t=>{
  const f=await fixture(t),a=await f.begin();let exchanges=0;
@@ -297,4 +297,26 @@ test('Google token and signing-key requests support older Workers redirect handl
   };
   await assert.rejects(googlePublicKeys(),/Google signing keys unavailable/);
  }finally{globalThis.fetch=originalFetch;}
+});
+
+test('public Worker permits authorized recovery reads and applies sensitive throttling',async t=>{
+ const f=await fixture(t),a=await f.begin();
+ assert.equal((await googleComplete(f,a)).status,200);
+ const first=await (await redeem(f,a,await bootstrapApproval(f,a))).json();
+ const auth={deviceId:first.deviceId,deviceVerifier:a.verifier};
+ const {default:worker}=await import('../cloud/account-broker/worker.mjs');
+ const {sealRecoveryKeys,generateRecoveryCode}=await import('../cloud/account-broker/recovery-envelope.mjs');
+ let sensitiveCalls=0;
+ const env={...f.env,REQUEST_LIMIT:{async limit(){return {success:true};}},SENSITIVE_LIMIT:{async limit(){sensitiveCalls++;return {success:true};}}};
+ const post=(path,body,bindings=env)=>worker.fetch(new Request(origin+path,{method:'POST',headers:{'CF-Connecting-IP':'192.0.2.1','Content-Type':'application/json'},body:JSON.stringify(body)}),bindings);
+ assert.equal((await post('/v1/recovery/read',auth)).status,403);
+ const envelope=await sealRecoveryKeys({ownerId:'owner-1',recoveryCode:generateRecoveryCode(),password:'a'.repeat(64),salt:'b'.repeat(64),driveAccountId:'fixture-drive'});
+ const stored=await (await post('/v1/recovery/publish',{...auth,envelope})).json();
+ assert.equal(stored.stored,true);
+ const read=await post('/v1/recovery/read',auth);
+ assert.equal(read.status,200);
+ assert.deepEqual(await read.json(),{envelope,envelopeDigest:stored.envelopeDigest,recoveryAuthorized:false});
+ assert.equal((await post('/v1/recovery/read',{...auth,deviceVerifier:randomSecret()})).status,403);
+ assert.equal(sensitiveCalls,4);
+ assert.equal((await post('/v1/recovery/read',auth,{...env,SENSITIVE_LIMIT:{async limit(){return {success:false};}}})).status,429);
 });
