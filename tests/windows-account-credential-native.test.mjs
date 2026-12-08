@@ -5,8 +5,37 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 import {randomSecret} from '../cloud/account-broker/google-identity.mjs';
 import {createWindowsAccountCredentialStore} from '../scripts/windows-account-credentials.mjs';
+// Exercise the ACL helper independently: no real credentials or business data
+// exist in this synthetic directory, so native errors are safe to inspect.
+test('native ACL setup protects both credential stores and refuses an unexpected access rule',{skip:process.platform!=='win32'},async()=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ars-credential-acl-')));
+ const env={...process.env,LOCALAPPDATA:root};
+ const project=await realpath(fileURLToPath(new URL('../',import.meta.url)));
+ const exe=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
+ const worker=join(project,'scripts','windows-cloud-credential-acl.ps1');
+ const run=promisify(execFile),opts={env,windowsHide:true,timeout:30000,maxBuffer:16384};
+ const acl=(mode,store)=>run(exe,['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',worker,'-Mode',mode,'-Store',store],opts);
+ try{
+  const state=join(root,'RS Nextward','ARS Distributor');
+  await mkdir(state,{recursive:true});
+  for(const store of ['Account','Drive']){
+   await acl('Create',store);
+   await acl('Verify',store);
+   await assert.rejects(acl('Create',store),/Credential directory already exists/);
+   await acl('Verify',store);
+  }
+  // Introduce a deliberately forbidden SID on a synthetic directory.
+  // Use the child environment rather than constructing a PowerShell path.
+  const cmd="$p=Join-Path $env:LOCALAPPDATA 'RS Nextward\\ARS Distributor\\account-credentials';$a=Get-Acl -LiteralPath $p;$sid=[Security.Principal.SecurityIdentifier]::new('S-1-1-0');$r=[Security.AccessControl.FileSystemAccessRule]::new($sid,[Security.AccessControl.FileSystemRights]::Read,[Security.AccessControl.AccessControlType]::Allow);$a.AddAccessRule($r);Set-Acl -LiteralPath $p -AclObject $a";
+  await run(exe,['-NoProfile','-NonInteractive','-Command',cmd],opts);
+  await assert.rejects(acl('Verify','Account'),/Unexpected credential access rule/);
+  await acl('Verify','Drive');
+ }finally{await rm(root,{recursive:true,force:true});}
+});
 test('real Windows DPAPI protects account records and rejects copied or replaced credentials',{skip:process.platform!=='win32'},async()=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'ars-account-dpapi-')));
  const old=process.env.LOCALAPPDATA;
