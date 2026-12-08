@@ -1,6 +1,23 @@
 import React,{useEffect,useRef,useState} from 'react';
 type Status={email:string;verified:boolean;enabled:boolean;transportConfigured:boolean;deliveryProtected?:boolean;counts?:Record<string,number>};
-export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConfigureTransport}:{authToken:string;initiallyOpen?:boolean;onConfigureTransport?:()=>void}){
+export type RegistrationVerificationResult={status?:Status;challengeId?:string;message?:string};
+// A single promise is created by the successful first login, not by a React
+// effect. No password is retained in component state or browser storage.
+export async function beginRegistrationEmailVerification(authToken:string,email:string,currentPassword:string):Promise<RegistrationVerificationResult>{
+ let status:Status|undefined;
+ try{
+  const headers={Authorization:'Bearer '+authToken};
+  const response=await fetch('/api/admin/business-email',{headers,cache:'no-store',signal:AbortSignal.timeout(10000)});
+  if(!response.ok)throw Error('Could not check email setup.');
+  status=await response.json() as Status;
+  if(typeof status.email!=='string'||status.email.toLowerCase()!==email.toLowerCase()||status.verified!==false||status.transportConfigured!==true)return {status};
+  const sent=await fetch('/api/admin/business-email/request',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({currentPassword,reactivate:false}),cache:'no-store',signal:AbortSignal.timeout(45000)});
+  const result=await sent.json();
+  if(!sent.ok||typeof result.challengeId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(result.challengeId))throw Error('Automatic verification email could not be confirmed.');
+  return {status,challengeId:result.challengeId,message:'Verification email accepted by the provider. Check your inbox.'};
+ }catch{return {status,message:'Automatic verification could not be confirmed. You can request a code manually when the connection is available.'};}
+}
+export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConfigureTransport,registrationVerification}:{authToken:string;initiallyOpen?:boolean;onConfigureTransport?:()=>void;registrationVerification?:Promise<RegistrationVerificationResult>|null}){
  const [open,setOpen]=useState(initiallyOpen),[status,setStatus]=useState<Status|null>(null),[password,setPassword]=useState(''),[code,setCode]=useState(''),[challenge,setChallenge]=useState(''),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
  const running=useRef(false),active=useRef<AbortController|null>(null);
  useEffect(()=>()=>{active.current?.abort();},[authToken]);
@@ -9,12 +26,13 @@ export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConf
   const controller=new AbortController();
   let cancelled=false;
   setBusy(true);
-  fetch('/api/admin/business-email',{headers:{Authorization:'Bearer '+authToken},cache:'no-store',signal:controller.signal})
-   .then(async response=>{const result=await response.json();if(!response.ok)throw Error(result.error||'Email status unavailable.');if(!cancelled)setStatus(result);})
+  const initial=registrationVerification??fetch('/api/admin/business-email',{headers:{Authorization:'Bearer '+authToken},cache:'no-store',signal:controller.signal})
+   .then(async response=>{const result=await response.json();if(!response.ok)throw Error(result.error||'Email status unavailable.');return {status:result} as RegistrationVerificationResult;});
+  initial.then(result=>{if(!cancelled){if(result.status)setStatus(result.status);if(result.challengeId)setChallenge(result.challengeId);if(result.message)setMessage(result.message);}})
    .catch(error=>{if(!cancelled)setMessage(error instanceof Error?error.message:'Email status unavailable.');})
    .finally(()=>{if(!cancelled)setBusy(false);});
   return ()=>{cancelled=true;controller.abort();};
- },[authToken,initiallyOpen]);
+ },[authToken,initiallyOpen,registrationVerification]);
  async function request(path:string,body?:object){
   const controller=new AbortController();active.current=controller;
   const response=await fetch('/api/admin/business-email'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+authToken,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store',signal:controller.signal});
