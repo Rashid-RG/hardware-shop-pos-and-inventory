@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {createHash,randomUUID} from 'node:crypto';
 import {recoveryMembers,verifiedDownloadedRecovery} from '../scripts/cloud-recovery-download.mjs';
 import {recoveryCopyDigests,retainCloudDrillReceipt} from '../scripts/cloud-recovery-preflight.mjs';
-import {retainCloudMaintenanceRequest,readCloudMaintenanceRequest,claimCloudMaintenanceRequest,recoveryHandoffIdentity} from '../scripts/cloud-recovery-maintenance-request.mjs';
+import {retainCloudMaintenanceRequest,readCloudMaintenanceRequest,claimCloudMaintenanceRequest,recoveryHandoffIdentity,inspectUnclaimedCloudMaintenanceRequest} from '../scripts/cloud-recovery-maintenance-request.mjs';
 const hash=x=>createHash('sha256').update(x).digest('hex');
 const identity={database:'hardware_pos_ars',system_identifier:'1234567890',database_oid:'1234'};
 async function fixture(t){
@@ -67,4 +67,22 @@ test('native request staging and browser handoff do not expose activation',async
  const native=await read('scripts/windows-installed-cloud-rollback.mjs');
  assert.match(native,/claimCloudMaintenanceRequest\(backupRoot,request,basename\(destination\),scope.assertActive\)/);
  assert.ok(native.indexOf('await claimCloudMaintenanceRequest')<native.indexOf('const observation=await prepareProtectedCloudRollback'));
+});
+
+test('native preflight is read-only, rejects a claimed request and never authorizes activation',async t=>{
+ const f=await fixture(t),r=await retainCloudMaintenanceRequest(f.args),db=recoveryHandoffIdentity(identity);
+ const reviewed=await inspectUnclaimedCloudMaintenanceRequest(f.root,r.requestId,db);
+ assert.equal(reviewed.requestId,r.requestId);
+ assert.equal(reviewed.copyId,r.copyId);
+ assert.equal(reviewed.drillId,r.drillId);
+ assert.equal(reviewed.stem,r.stem);
+ assert.equal(reviewed.shutdownAuthorized,false);
+ assert.equal(reviewed.startupAllowed,false);
+ assert.equal(reviewed.operationalRecoveryAuthorized,false);
+ assert.equal(Object.isFrozen(reviewed),true);
+ await assert.rejects(inspectUnclaimedCloudMaintenanceRequest(f.root,r.requestId,{...db,databaseOid:'1235'}),/changed/);
+ const observed=await readCloudMaintenanceRequest(f.root,r.requestId,db);
+ assert.equal(reviewed.requestDigest,observed.requestDigest);
+ await claimCloudMaintenanceRequest(f.root,observed,randomUUID(),async()=>{});
+ await assert.rejects(inspectUnclaimedCloudMaintenanceRequest(f.root,r.requestId,db),/already claimed/);
 });
