@@ -9,6 +9,9 @@ import {readBoundFile} from './windows-final-backup-binding.mjs';
 import {isDeepStrictEqual} from 'node:util';
 import {join} from 'node:path';
 import {open} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {inspectCloudCutoverJournal} from './cloud-recovery-cutover-rehearsal.mjs';
+import {assertPriorCloudProcessesExited} from './windows-cloud-process-lifecycle.mjs';
 const lockClass=194972731,lockId=2;
 const installedScopes=new WeakMap();
 export async function assertInstalledCloudClusterScope(client,scope){
@@ -22,9 +25,11 @@ export async function withDisposableCloudClusterFence(client,{recoveryId,previou
 // Native internal adapter. Never creates the hold or releases the launch block.
 // Fresh transfer requires an existing original maintenance owner; interrupted
 // transfer may resume only if both exact databases already reject connections.
-export async function withInstalledCloudClusterFence(client,{state,recoveryId,signal,assertNativeStopped,assertNativeDatabase,work,handoffOriginal}={}){
+export async function withInstalledCloudClusterFence(client,{state,recoveryId,signal,assertNativeStopped,assertNativeDatabase,work,handoffOriginal,assertNativeMutex}={}){
  if(process.platform!=='win32'||client?.connectionParameters?.database!=='postgres'||client.connectionParameters.host!=='127.0.0.1'||String(client.connectionParameters.port)!=='5433'||client.connectionParameters.user!=='ars'||!signal||typeof assertNativeStopped!=='function'||typeof assertNativeDatabase!=='function'||typeof work!=='function'||handoffOriginal!==undefined&&typeof handoffOriginal!=='function')throw Error('Protected installed Windows cluster coordinator required.');
- const protection=await captureWindowsCloudRecoveryProtection({state,recoveryId,signal,assertNativeStopped});
+ if(assertNativeMutex!==undefined&&typeof assertNativeMutex!=='function')throw Error('Invalid private readiness mutex observer.');
+ let privateReadiness=false;
+ const protection=await captureWindowsCloudRecoveryProtection({state,recoveryId,signal,assertNativeStopped:()=>privateReadiness?assertNativeMutex():assertNativeStopped()});
  const evidence=await protection.observe(),h=evidence.handoff;
  const assertMaintenanceHold=async()=>{
   await protection.assertActive();
@@ -50,9 +55,34 @@ export async function withInstalledCloudClusterFence(client,{state,recoveryId,si
   verifyTransfer();await scope.assertActive();
  }):undefined;
  if(!transfer)verifyTransfer();
- return withBoundCloudClusterFence(client,{recoveryId,previousOid:h.originalDatabaseOid,candidateOid:h.candidateDatabaseOid,systemIdentifier:h.systemIdentifier,assertMaintenanceHold,signal,handoffOriginal:transfer,profile:'installed-windows',holdDigest:protection.holdDigest,work:async scope=>{verifyTransfer();await scope.assertActive();const result=await work(scope);verifyTransfer();return result;}});
+ const readinessHooks=assertNativeMutex?{
+  async before(direction){
+   if(privateReadiness||await assertNativeStopped()!==true||await assertNativeMutex()!==true)throw Error('Protected readiness requires native stopped proof.');
+   const current=await protection.observe(),journal=await inspectCloudCutoverJournal(current.folder,current.holdDigest);
+   if(current.registrationSelection!==direction||journal.phase!==direction+'-verified')throw Error('Readiness selection differs from terminal journal.');
+   await assertPriorCloudProcessesExited({folder:current.folder,recoveryId,assertProtected:assertNativeStopped});
+   const intent={schema:1,kind:'windows-cloud-readiness-admission',recoveryId,direction,holdDigest:current.holdDigest,terminalDigest:journal.previous,databaseOid:direction==='candidate'?h.candidateDatabaseOid:h.originalDatabaseOid,systemIdentifier:h.systemIdentifier,startupAllowed:false,operationalRecoveryAuthorized:false};
+   const raw=Buffer.from(JSON.stringify(intent)+'\n'),filePath=join(current.folder,'cloud-admission-'+journal.previous+'.json');
+   const file=await open(filePath,'wx',0o600);
+   try{await file.writeFile(raw);await file.sync();}finally{await file.close();}
+   if(!readBoundFile(filePath,8192).equals(raw)||await assertNativeStopped()!==true||await assertNativeMutex()!==true)throw Error('Readiness intent publication unconfirmed.');
+   privateReadiness=true;
+   return {intent,raw,filePath,folder:current.folder};
+  },
+  async after(record){
+   if(!privateReadiness||await assertNativeMutex()!==true||await assertNativeStopped()!==true||!readBoundFile(record.filePath,8192).equals(record.raw))throw Error('Readiness admission closure unconfirmed.');
+   await assertPriorCloudProcessesExited({folder:record.folder,recoveryId,assertProtected:assertNativeStopped});
+   const current=await protection.observe(),journal=await inspectCloudCutoverJournal(current.folder,current.holdDigest);
+   if(journal.previous!==record.intent.terminalDigest||current.registrationSelection!==record.intent.direction)throw Error('Readiness journal changed.');
+   const closed={...record.intent,kind:'windows-cloud-readiness-admission-closed',intentDigest:createHash('sha256').update(record.raw).digest('hex'),connectionsDisabled:true,processesExited:true};
+   const file=await open(join(record.folder,'cloud-admission-closed-'+journal.previous+'.json'),'wx',0o600);
+   try{await file.writeFile(JSON.stringify(closed)+'\n');await file.sync();}finally{await file.close();}
+   privateReadiness=false;await protection.assertActive();
+  }
+ }:undefined;
+ return withBoundCloudClusterFence(client,{recoveryId,previousOid:h.originalDatabaseOid,candidateOid:h.candidateDatabaseOid,systemIdentifier:h.systemIdentifier,assertMaintenanceHold,signal,handoffOriginal:transfer,profile:'installed-windows',holdDigest:protection.holdDigest,readinessHooks,work:async scope=>{verifyTransfer();await scope.assertActive();const result=await work(scope);verifyTransfer();return result;}});
 }
-async function withBoundCloudClusterFence(client,{recoveryId,previousOid,candidateOid,systemIdentifier,assertMaintenanceHold,signal,work,handoffOriginal,profile,holdDigest}){
+async function withBoundCloudClusterFence(client,{recoveryId,previousOid,candidateOid,systemIdentifier,assertMaintenanceHold,signal,work,handoffOriginal,profile,holdDigest,readinessHooks}){
  const names=recoveryDatabaseNames(recoveryId,profile),all=Object.values(names);
  const controller=new AbortController(),combined=AbortSignal.any([signal,controller.signal]);
  let held=false,owner;
@@ -139,13 +169,14 @@ async function withBoundCloudClusterFence(client,{recoveryId,previousOid,candida
   // Leave connections disabled and retain evidence rather than reopen blindly.
   // Rehearse a bounded readiness window under the SAME cluster lock.
   // Only the selected business database may admit sessions; the retained
-  // database remains inaccessible. The installed adapter cannot use this
-  // until its independent native child/intent checks are integrated.
+  // database remains inaccessible. Installed admission additionally requires
+  // durable intent, native mutex and independently verified child exit.
   let readinessWindow=false;
   const withReadinessAdmission=async({direction,verifyStopped,work:readiness}={})=>{
-   if(profile!=='disposable'||readinessWindow||!['candidate','previous'].includes(direction)||typeof verifyStopped!=='function'||typeof readiness!=='function')throw Error('Disposable readiness admission required.');
+   if((profile!=='disposable'&&!readinessHooks)||readinessWindow||!['candidate','previous'].includes(direction)||typeof verifyStopped!=='function'||typeof readiness!=='function')throw Error('Disposable readiness admission required.');
    await assertFenced();
    if((await inventory()).selection!==direction||await verifyStopped()!==true)throw Error('Selected readiness database or stopped proof differs.');
+   const retainedAdmission=readinessHooks?await readinessHooks.before(direction):null;
    readinessWindow=true;
    const assertWindow=async()=>{
     await check();
@@ -171,6 +202,7 @@ async function withBoundCloudClusterFence(client,{recoveryId,previousOid,candida
     if(current.rows.find(r=>r.name===names.active)?.allowConnections===true)await client.query('ALTER DATABASE "'+names.active+'" ALLOW_CONNECTIONS false');
     await assertFenced();
     if(await verifyStopped()!==true)throw Error('Readiness child shutdown unconfirmed.');
+    if(readinessHooks)await readinessHooks.after(retainedAdmission);
     readinessWindow=false;
    }
    if(failed)throw failure;
