@@ -5,6 +5,7 @@ export function GoogleDriveSetupWizard({authToken,onClose,onConnected,reconnect=
  const [ready,setReady]=useState<{available:boolean;message:string;verifiedOwnerEmail?:string|null}|null>(null);
  const [keys,setKeys]=useState<{password:string;salt:string}|null>(recover?{password:'',salt:''}:null);
  const [saved,setSaved]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const [kitCopied,setKitCopied]=useState('');
  const locked=useRef(false);
  useEffect(()=>{
   const c=new AbortController();
@@ -34,6 +35,8 @@ export function GoogleDriveSetupWizard({authToken,onClose,onConnected,reconnect=
    {ready?.available&&!reconnect&&!recover&&ready.verifiedOwnerEmail&&<><p className="rounded bg-slate-50 p-3 text-sm break-all">Sign in to Google with your verified business email: <strong>{ready.verifiedOwnerEmail}</strong></p><p className="text-sm">1. Generate and save your recovery keys. Keep both in a password manager or secure offline location. Losing them may make your encrypted backups unrecoverable.</p>
     {!keys?<button type="button" onClick={()=>setKeys({password:generate(),salt:generate()})} className="rounded border px-3 py-2 text-sm font-semibold">Generate recovery keys</button>:<>
      <div className="rounded border p-3 space-y-2 text-sm"><label className="block">Encryption password<input readOnly spellCheck={false} autoComplete="off" className="block w-full rounded border p-2 font-mono text-xs" value={keys.password}/></label><label className="block">Encryption salt<input readOnly spellCheck={false} autoComplete="off" className="block w-full rounded border p-2 font-mono text-xs" value={keys.salt}/></label></div>
+     <button type="button" disabled={busy} onClick={async()=>{try{await navigator.clipboard.writeText('ARS Distributors recovery keys — keep private\nEncryption password: '+keys.password+'\nEncryption salt: '+keys.salt);setKitCopied('Both keys copied. Save in a secure password manager or offline location, then clear the clipboard.');}catch{setKitCopied('Clipboard unavailable. Save both displayed keys manually.');}}} className="rounded border px-3 py-2 text-sm font-semibold">Copy both recovery keys</button>
+     {kitCopied&&<p role="status" className="text-xs">{kitCopied}</p>}
      <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={saved} disabled={busy} onChange={e=>setSaved(e.target.checked)}/><span>I saved both recovery keys securely and understand that they are required for recovery.</span></label>
      <p className="text-sm">2. Continue to Google. Your default browser will ask you to sign in and grant Drive access to rclone. Full Drive access is requested to check for existing backup folders. Google credentials are entered only on Google's own page.</p>
      <button type="button" disabled={!saved||busy} onClick={()=>void connect()} className="rounded bg-slate-900 px-4 py-2 text-sm font-bold text-white disabled:opacity-40">{busy?'Waiting for Google authorization…':'Connect Google account'}</button>

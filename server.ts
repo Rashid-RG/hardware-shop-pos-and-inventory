@@ -4,6 +4,7 @@ import {initBusinessEmailOutbox,enqueueInvoiceOwnerEmail,enqueueBusinessOwnerEve
 import {runInvoiceEmailWorker} from './backend/services/businessEmailWorker.mjs';
 import {queueDailyBusinessDigests} from './backend/services/businessEmailDigest.mjs';
 import {inspectDriveBackupHealth} from './scripts/drive-backup-health.mjs';
+import {installedCloudBackupDecision} from './scripts/installed-cloud-backup-policy.mjs';
 import {initOutstandingReports,outstandingSchedule,setOutstandingSchedule,readOutstandingSnapshot,runOutstandingSchedules} from './backend/outstandingReports';
 import {initCollectionAssignments} from './backend/collectionAssignments';
 import {initFifoCollections} from './backend/fifoCollections';
@@ -4306,13 +4307,15 @@ let lastCloudAttempt=0;
 async function dailyInstalledCloudBackup(){
  if(!installedBackupMode()||manualBackupRunning||shutdownRequested||!databaseWriteHealthy||Date.now()-lastCloudAttempt<20*60*1000)return;
  if(!await readInstalledCloudSchedule())return;
- const now=new Date(),day=reportDay(now);
- const clock=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Colombo',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(now);
  let status:any=null;
- try{status=JSON.parse(await fs.promises.readFile(path.join(backupRoot,'drive-status.json'),'utf8'));}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')return;}
- const pending=status?.phase==='upload-failed'||status?.phase==='local-failed';
- if(!pending&&(clock<'20:00'||(status?.phase==='verified'&&Number.isFinite(Date.parse(status.verifiedAt))&&reportDay(new Date(status.verifiedAt))===day)))return;
- if(status&&!pending&&status.phase!=='verified')return;
+ try{
+  const file=path.join(backupRoot,'drive-status.json');
+  const info=await fs.promises.lstat(file);
+  if(!info.isFile()||info.isSymbolicLink()||info.size>65536)return;
+  status=JSON.parse(await fs.promises.readFile(file,'utf8'));
+  if(status===null)return;
+ }catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')return;}
+ if(!installedCloudBackupDecision(status).run)return;
  // Schedule and status reads above yield to the event loop. Recheck all
  // admission conditions after those reads before starting an actual backup.
  if(manualBackupRunning||interruptedWriteRequiresReview||shutdownRequested||!databaseWriteHealthy||writerHeartbeatRetrying||registeredDesktopNeedsWriterCheck()||!recoveryBusinessAllowed())return;
@@ -4399,7 +4402,7 @@ app.get('/api/backup/cloud-readiness', requireRole(['Super Admin']), async (_req
     const types = await readCloudRemoteTypes();
     const configured = /^ars-drive:\s+drive\s*$/m.test(types) && /^ars-encrypted:\s+crypt\s*$/m.test(types);
     const recoveryOnly=await recoveryOnlyConnection();
-    res.json({ installed: true, configured, ready: configured, recoveryOnly, checked:true, scheduleAvailable:!recoveryOnly&&backupScheduleAvailable(),scheduled:installedBackupMode()?await readInstalledCloudSchedule():null,firstVerified:!recoveryOnly&&configured&&await firstCloudBackupVerified(backupRoot) });
+    res.json({ installed: true, configured, ready: configured, recoveryOnly, checked:true, scheduleAvailable:!recoveryOnly&&backupScheduleAvailable(),schedulePolicy:installedBackupMode()?'rolling-daily':'legacy-fixed',scheduled:installedBackupMode()?await readInstalledCloudSchedule():null,firstVerified:!recoveryOnly&&configured&&await firstCloudBackupVerified(backupRoot) });
   } catch { res.json({ installed: false, configured: false, ready: false, checked:true, scheduleAvailable:backupScheduleAvailable() }); }
 });
 app.post('/api/backup/cloud-run', requireRole(['Super Admin']), async (_req, res) => {
