@@ -38,3 +38,23 @@ try {
  if (Test-ArsVanishedDesktopListener $sample $fixture ('A'*64) $PSScriptRoot $absent) {throw 'Changed digest accepted.'}
  if (-not (Test-Path -LiteralPath $fixture)) {throw 'Retained record unexpectedly removed.'}
 } finally {Remove-Item -LiteralPath $fixture -ErrorAction SilentlyContinue}
+
+# The same boot is not an incident by itself. Require an absent process
+# and a settled, database-verified receipt; busy and forged receipts fail.
+$settled=[pscustomobject]@{schema=1;pid=2147483647;pipe=('ars-pos-'+'c'*32);startedUtc=([string]$boot)}
+$receipt=[pscustomobject]@{phase='idle';databaseVerified=$true;activationAllowed=$false;pid=$settled.pid;startedUtc=$settled.startedUtc}
+Assert-ArsSameBootSettledReview $receipt $settled $boot
+$receipt.phase='drained'
+Assert-ArsSameBootSettledReview $receipt $settled $boot
+foreach ($phase in @('busy','unknown')) {
+ $receipt.phase=$phase;$rejected=$false
+ try {Assert-ArsSameBootSettledReview $receipt $settled $boot} catch {$rejected=$true}
+ if (-not $rejected) {throw 'Unsettled checkpoint accepted.'}
+}
+$receipt.phase='idle';$receipt.databaseVerified=$false;$rejected=$false
+try {Assert-ArsSameBootSettledReview $receipt $settled $boot} catch {$rejected=$true}
+if (-not $rejected) {throw 'Unverified database accepted.'}
+$receipt.databaseVerified=$true;$settled.pid=$PID;$receipt.pid=$PID;$rejected=$false
+try {Assert-ArsSameBootSettledReview $receipt $settled $boot} catch {$rejected=$true}
+if (-not $rejected) {throw 'Live process accepted.'}
+Write-Host 'Native same-boot settled-session policy checks passed.'

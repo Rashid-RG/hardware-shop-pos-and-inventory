@@ -2,16 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 const read=p=>fs.readFileSync(new URL('../'+p,import.meta.url),'utf8');
-test('same-boot restart requires drained receipt and independent database exclusion',()=>{
+test('same-boot restart requires a drained or independently verified idle receipt and database exclusion',()=>{
  const source=read('scripts/windows-desktop-restart-review.ps1');
- assert.match(source,/\$review\.phase -cne 'drained'/);
+ assert.match(source,/\$Review\.phase -cne 'drained'/);
+ assert.match(source,/\$Review\.phase -cne 'idle'/);
+ assert.match(source,/\$Review\.databaseVerified -isnot \[bool\]/);
+ assert.match(source,/Assert-ArsSameBootDrainedProcessAbsent \$Record \$BootTicks/);
+ assert.match(source,/commit-intent-\*/);
  assert.match(source,/Get-CimInstance -ClassName Win32_Process/);
  assert.match(source,/Get-NetTCPConnection -State Listen/);
  assert.match(source,/windows-desktop-restart-review\.mjs/);
  assert.match(source,/\$review\.databaseVerified -ne \$true/);
  assert.match(source,/Assert-ArsPreviousDesktopBoot \$record \$boot/);
  assert.match(source,/Resolve-ArsPlainNodeExecutable/);
- const gate=source.indexOf("$review.phase -cne 'drained'");
+ const gate=source.indexOf('Assert-ArsSameBootSettledReview $review $record $boot');
  assert.ok(gate>=0&&source.indexOf('[IO.File]::Move($recordPath,$archive)')>gate);
 });
 test('incident shutdown still requires receipt before protected recovery diagnostics',()=>{

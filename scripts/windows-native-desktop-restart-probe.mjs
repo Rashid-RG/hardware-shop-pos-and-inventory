@@ -103,18 +103,46 @@ try{
  fs.renameSync(record,path.join(control,'ci-retained-instance.json'));
  const secondFile=await start();
  assert.notEqual(secondFile,firstFile);
- // Keep an admitted API request incomplete, with a partial request body.
- // The production middleware must publish busy before parsing the body.
- pendingRequest=http.request({hostname:'127.0.0.1',port:3000,path:'/api/login',method:'POST',headers:{'Content-Type':'application/json','Content-Length':128}});
+ // A partial JSON body cannot reach a business handler. It must not turn
+ // an otherwise settled desktop into an unresolved mutation.
+ const idleBefore=readDesktopEvidence(secondFile);
+ pendingRequest=http.request({hostname:'127.0.0.1',port:3000,path:'/api/auth/login',method:'POST',headers:{'Content-Type':'application/json','Content-Length':128}});
  pendingRequest.on('error',()=>{});
  pendingRequest.write('{');
- await until(()=>JSON.parse(fs.readFileSync(secondFile,'utf8')).phase==='busy','Admitted API request did not persist busy evidence.');
+ await delay(750);
+ assert.equal(inspect().phase,'idle');
+ pendingRequest.destroy();pendingRequest=null;
+ await delay(250);
+ assert.equal(inspect().phase,'idle');
+ assert.equal(readDesktopEvidence(secondFile).digest,idleBefore.digest);
+ // Preserve the stronger interruption acceptance: hold a real table lock
+ // in this disposable fixture, then stop an admitted database operation.
+ // No application test-only bypass or synthetic checkpoint edits.
+ const locker=createClient();
+ try{
+  await locker.connect();
+  await locker.query('BEGIN');
+  await locker.query('LOCK TABLE public.users IN ACCESS EXCLUSIVE MODE');
+  pendingRequest=http.get({hostname:'127.0.0.1',port:3000,path:'/api/auth/setup-status'});
+  pendingRequest.on('error',()=>{});
+  pendingRequest.on('response',response=>response.resume());
+  await until(async()=>{
+   const busy=JSON.parse(fs.readFileSync(secondFile,'utf8')).phase==='busy';
+   await locker.query('SELECT pg_stat_clear_snapshot()');
+   const activity=await locker.query("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND query LIKE '%SELECT EXISTS(SELECT 1 FROM users)%') AS waiting");
+   return busy&&activity.rows[0]?.waiting===true;
+  },'Admitted database request did not persist busy evidence.');
+  if(child.exitCode===null&&child.signalCode===null)child.kill();
+  await exited;
+ }finally{
+  try{await locker.query('ROLLBACK');}finally{await locker.end();}
+ }
  await stopSynthetic();
  pendingRequest.destroy();pendingRequest=null;
  assert.throws(inspect,/not proven settled/);
  assert.equal(JSON.parse(fs.readFileSync(secondFile,'utf8')).phase,'busy');
  assert.equal(fs.existsSync(record),true);
- console.log('Native compiled Windows desktop: idle process loss verified under actual PostgreSQL exclusion; incomplete API request retained and restart rejected.');
+ console.log('Native compiled Windows desktop: idle process loss verified; incomplete body never admitted; real interrupted database operation retained and restart rejected.');
 
  // A different private installation state preserves all earlier busy evidence.
  // Reuse only the disposable cluster/database, after all old sessions exit.

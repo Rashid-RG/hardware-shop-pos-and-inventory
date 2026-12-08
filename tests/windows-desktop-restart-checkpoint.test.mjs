@@ -147,3 +147,16 @@ test('changed durable evidence cannot be silently settled by healthy heartbeat',
  fs.appendFileSync(f.file,' ');
  assert.throws(()=>c.refreshSettledAfterWriterVerification(),/changed/);
 });
+
+test('idle and drained are eligible only when no retained commit or incident exists',t=>{
+ const f=fixture(t),c=f.create();c.startupFinished();
+ assert.equal(f.inspect().phase,'idle');
+ const marker=path.join(f.loc.control,'Commit-Intent-unknown.json');
+ fs.writeFileSync(marker,'malformed evidence');
+ assert.throws(f.inspect,{code:'ARS-DESKTOP-COMMIT-INTENT'});
+ fs.unlinkSync(marker);
+ assert.equal(c.finishShutdown(true),true);
+ assert.equal(f.inspect().phase,'drained');
+ fs.writeFileSync(path.join(f.loc.runtime,'.ars-writer-loss.json'),'{}');
+ assert.throws(f.inspect,/recovery evidence/);
+});

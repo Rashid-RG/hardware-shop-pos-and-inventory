@@ -1,6 +1,7 @@
 # The ordinary launcher holds its named mutex throughout this review.
-# A proven earlier boot and settled session, or a same-boot drained session
-# whose process is absent, may be reviewed. No incident is cleared.
+# A proven earlier boot and settled session, or a same-boot session whose
+# process is absent and whose checkpoint proves idle/drained, may be reviewed.
+# No incident is cleared. Database exclusion is required in either case.
 function Get-ArsDesktopBootTicks {
  $os=@(Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop)
  if ($os.Count -ne 1 -or $os[0].LastBootUpTime -isnot [DateTime]) {throw 'Windows startup time unavailable.'}
@@ -16,7 +17,7 @@ function Assert-ArsPreviousDesktopBoot($Record,[long]$BootTicks) {
  if ($listeners.Count) {throw 'Another POS listener exists. No desktop recovery was performed.'}
 }
 # A same-boot restart is narrower than reboot recovery. Even a reused PID
-# is refused. The protected database reviewer must separately prove drained.
+# is refused. The protected database reviewer must separately prove settlement.
 function Assert-ArsSameBootDrainedProcessAbsent($Record,[long]$BootTicks) {
  if ($Record.schema -ne 1 -or ($Record.pid -isnot [int] -and $Record.pid -isnot [long]) -or $Record.pid -lt 1 -or $Record.pid -gt [int]::MaxValue -or $Record.startedUtc -isnot [string] -or $Record.startedUtc -cnotmatch '^[1-9][0-9]{0,18}$' -or $Record.pipe -cnotmatch '^ars-pos-[a-f0-9]{32}$') {throw 'Invalid previous desktop control record.'}
  $ticks=0L
@@ -36,6 +37,14 @@ function Test-ArsVanishedDesktopListener($Record,[string]$RecordPath,[string]$Di
   $listeners=@(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object LocalPort -eq 3000)
   return ($old.Count -eq 0 -and $listeners.Count -eq 0 -and (Get-FileHash -LiteralPath $RecordPath -Algorithm SHA256 -ErrorAction Stop).Hash -ceq $Digest)
  } catch {return $false}
+}
+# Accept only the same exact successful protected review envelope. The
+# ordinary idle path is NOT the writer-loss incident closure path.
+function Assert-ArsSameBootSettledReview($Review,$Record,[long]$BootTicks) {
+ if ($Review.phase -cne 'drained') {
+  if ($Review.phase -cne 'idle' -or $Review.databaseVerified -isnot [bool] -or -not $Review.databaseVerified -or $Review.activationAllowed -isnot [bool] -or $Review.activationAllowed -or $Review.pid -ne $Record.pid -or $Review.startedUtc -cne $Record.startedUtc) {throw 'Same-boot session is not proven settled. Incident review remains required.'}
+ }
+ Assert-ArsSameBootDrainedProcessAbsent $Record $BootTicks
 }
 function Complete-ArsVerifiedDesktopRestart([string]$Project,[string]$State,[string]$Version) {
  $ErrorActionPreference='Stop'
@@ -86,15 +95,17 @@ function Complete-ArsVerifiedDesktopRestart([string]$Project,[string]$State,[str
  if ($review.schema -ne 1 -or $review.kind -cne 'windows-desktop-restart-review' -or $review.recordDigest -cne $digest -or $review.checkpointDigest -cne $checkpointDigest -or $review.checkpointName -cne $name -or $review.pid -ne $record.pid -or $review.startedUtc -cne $record.startedUtc -or $review.phase -cnotin @('idle','drained') -or $review.databaseVerified -ne $true -or $review.activationAllowed -ne $false) {throw 'Previous desktop review binding mismatch.'}
  if ((Get-ArsDesktopBootTicks) -ne $boot) {throw 'Windows boot observation changed.'}
  if ($sameBoot) {
-  if ($review.phase -cne 'drained') {throw 'Same-boot restart requires a durable drained checkpoint. Incident review remains required.'}
-  Assert-ArsSameBootDrainedProcessAbsent $record $boot
+  Assert-ArsSameBootSettledReview $review $record $boot
  } else {Assert-ArsPreviousDesktopBoot $record $boot}
  foreach ($p in @($recordPath,$checkpoint)) {Assert-ArsPlainPath $p}
  if ((Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $digest -or (Get-FileHash -LiteralPath $checkpoint -Algorithm SHA256).Hash.ToLowerInvariant() -cne $checkpointDigest -or (Get-ArsRegisteredPermanentRuntime $Project $State) -ine $runtime) {throw 'Previous desktop review evidence changed.'}
  # The review took the actual PostgreSQL gate/writer/fence and observed
  # no other clients. The new server independently reacquires its own
  # locks and rechecks all ordinary startup/incident guards before writes.
- $prefix=if ($sameBoot) {'drained-verified-instance-'} else {'reboot-verified-instance-'}
+ # Commit-intent evidence can never be retired by this path. Check it
+ # again immediately before preserving the previous record.
+ if (@(Get-ChildItem -LiteralPath $control -Force -ErrorAction Stop | Where-Object Name -like 'commit-intent-*').Count -ne 0) {throw 'Retained database commit intent requires protected review.'}
+ $prefix=if ($sameBoot -and $review.phase -ceq 'idle') {'idle-verified-instance-'} elseif ($sameBoot) {'drained-verified-instance-'} else {'reboot-verified-instance-'}
  $archive=Join-Path $control ($prefix+[guid]::NewGuid().ToString('N')+'.json')
  [IO.File]::Move($recordPath,$archive)
  Write-Host 'Previous desktop session safely retained. Starting verified ordinary POS.'
