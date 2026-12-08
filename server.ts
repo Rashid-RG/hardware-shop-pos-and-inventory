@@ -29,6 +29,7 @@ import {createWindowsAccountCredentialStore,accountIdValid} from './scripts/wind
 import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified,listDownloadedRecoveryCopies,describeRecoverySets,inspectEncryptedCloudRetention} from './scripts/cloud-recovery-download.mjs';
 import {testDownloadedCloudRecovery} from './scripts/cloud-recovery-isolated-test.mjs';
 import {prepareGuidedCloudRecovery} from './scripts/cloud-recovery-guided.mjs';
+import {retainCloudMaintenanceRequest} from './scripts/cloud-recovery-maintenance-request.mjs';
 import {readCloudDrillReceipt,observeLocalRecoveryTarget,describeRecoveryPreflight} from './scripts/cloud-recovery-preflight.mjs';
 import {prepareCloudRecoveryRollback} from './scripts/cloud-recovery-rollback-preparation.mjs';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
@@ -4752,6 +4753,22 @@ app.post('/api/backup/cloud-recovery-preflight',requireRole(['Super Admin']),asy
   if(!allowed())throw Error('Recovery context changed.');
   return res.json(describeRecoveryPreflight(receipt,currentCounts));
  }catch{return res.status(409).json({error:'Recovery review unavailable or retained evidence changed. No operational data was modified.'});}
+ finally{manualBackupRunning=false;}
+});
+app.post('/api/backup/cloud-recovery-handoff',requireRole(['Super Admin']),requireBusinessEmailOwner,accountBrokerLimiter,async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ if(!localCloudRecoveryAllowed(req)||manualBackupMode()!=='windows-installed'||!backupChangeObservationAllowed()||manualBackupRunning||recoveryColdStart)return res.status(403).json({error:'Installed owner computer required for recovery handoff.'});
+ const copy=req.body?.downloadedCopy,drillId=req.body?.drillId,password=req.body?.currentPassword;
+ if(req.body?.confirmation!=='REQUEST PROTECTED RECOVERY'||typeof copy?.stem!=='string'||!accountIdValid(copy?.id)||!accountIdValid(drillId)||typeof password!=='string'||!password||password.length>128)return res.status(400).json({error:'Confirm the tested backup and enter the current administrator password.'});
+ writerActivityEpoch++;manualBackupRunning=true;
+ try{
+  const account=ownerEmailAccount(req),owner=await verifiedCloudOwner(req);
+  if(!account||!owner||!await bcrypt.compare(password,account.passwordHash))return res.status(403).json({error:'Verified business owner and current password required.'});
+  const revision=getAuthRevision(account);
+  const assertCurrent=async()=>{const current=await verifiedCloudOwner(req),user=ownerEmailAccount(req);return !!current&&!!user&&current.email===owner.email&&current.revision===owner.revision&&getAuthRevision(user)===revision&&localCloudRecoveryAllowed(req)&&backupChangeObservationAllowed();};
+  const record=await retainCloudMaintenanceRequest({backupRoot,stem:copy.stem,copyId:copy.id,drillId,readIdentity:activeBackupIdentity,assertCurrent});
+  return res.json({requestId:record.requestId,expiresAt:record.expiresAt,shutdownAuthorized:false,operationalRecoveryAuthorized:false});
+ }catch{return res.status(409).json({error:'Protected recovery request could not be confirmed. Complete all recovery checks first. No live data was replaced.'});}
  finally{manualBackupRunning=false;}
 });
 app.post('/api/backup/cloud-recovery-rollback-candidate',requireRole(['Super Admin']),async(req,res)=>{
