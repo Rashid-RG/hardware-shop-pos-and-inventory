@@ -38,6 +38,9 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      - name: Check JavaScript syntax before installing dependencies
+        run: |
+          find scripts tests -type f -name '*.mjs' -print0 | xargs -0 -r -n 1 -P 4 node --check
       - run: npm ci
       - name: Verify accumulated development regressions
         run: >-
