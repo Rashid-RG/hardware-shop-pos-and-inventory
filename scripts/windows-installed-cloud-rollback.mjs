@@ -30,7 +30,7 @@ async function plainDirectory(p){
 }
 export async function runInstalledCloudRollbackPreparation({root,destination,maintenanceDigest,configDigest,stem,id,drillId,signal,stageCandidate=false}={}){
  if(typeof stageCandidate!=='boolean'||process.platform!=='win32'||!signal||signal.aborted||!isAbsolute(process.env.LOCALAPPDATA||'')||['ARS_RUNTIME_ROOT','DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH'].some(k=>process.env[k]!==undefined)||!uuid(id)||!uuid(drillId))throw Error('Unsupported installed cloud recovery request.');
- const state=join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor'),control=join(state,'desktop-control'),loc={platform:'win32',state,control};
+ const state=join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor'),control=join(state,'desktop-control'),loc={platform:'win32',state,control,runtime:join(state,'runtime')};
  assertCloudRollbackLocation(state,destination);
  for(const p of [root,state,control,dirname(destination),destination])await plainDirectory(p);
  if((await readdir(destination)).length)throw Error('Retained recovery evidence must not be overwritten.');
