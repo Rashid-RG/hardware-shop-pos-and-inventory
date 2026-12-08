@@ -6,6 +6,7 @@ import {queueDailyBusinessDigests} from './backend/services/businessEmailDigest.
 import {inspectDriveBackupHealth} from './scripts/drive-backup-health.mjs';
 import {installedCloudBackupDecision} from './scripts/installed-cloud-backup-policy.mjs';
 import {inspectInstalledBackupStorage} from './scripts/installed-backup-storage.mjs';
+import {inspectInstalledCloudQuota,cloudBackupCapacity} from './scripts/installed-cloud-quota.mjs';
 import {initOutstandingReports,outstandingSchedule,setOutstandingSchedule,readOutstandingSnapshot,runOutstandingSchedules} from './backend/outstandingReports';
 import {initCollectionAssignments} from './backend/collectionAssignments';
 import {initFifoCollections} from './backend/fifoCollections';
@@ -4301,6 +4302,12 @@ async function installedCloudRun(){
   archive=previous.archive;await verifyManagedBackup(archive);
  }else{
   if(previous&&!['verified','local-failed'].includes(previous.phase))throw Error('Previous cloud operation requires review.');
+  // Check the account's actual remaining quota before creating a fresh copy.
+  // Failed uploads retain their existing archive and do not create another.
+  const storage=await inspectInstalledBackupStorage(backupRoot);
+  if(!storage.capacity.allowed)throw Error('Insufficient estimated local backup space.');
+  const quota=await inspectInstalledCloudQuota(process.cwd(),backupRoot,()=>databaseWriteHealthy&&!shutdownRequested&&!interruptedWriteRequiresReview&&recoveryBusinessAllowed());
+  if(!cloudBackupCapacity(quota,Math.max(64*1024**2,storage.largestSetBytes)).allowed)throw Error('Insufficient estimated Google Drive capacity.');
   archive=(await createVerifiedLocalBackup()).archive;
  }
  await runBackupTool(process.execPath,[path.resolve('scripts/drive-backup.mjs'),'--upload-existing',archive]);
@@ -4400,6 +4407,19 @@ app.post('/api/backup/cloud-recovery-download',requireRole(['Super Admin']),asyn
  writerActivityEpoch++;manualBackupRunning=true;
  try{return res.json({success:true,...await downloadEncryptedRecoverySet({project:process.cwd(),backupRoot,stem:req.body.stem,stillAllowed:()=>localCloudRecoveryAllowed(req)})});}
  catch{return res.status(409).json({error:'Cloud recovery copy was not confirmed. Check Drive access, available storage and backup integrity. Existing data and backups were not replaced.'});}
+ finally{manualBackupRunning=false;}
+});
+app.get('/api/backup/cloud-quota',requireRole(['Super Admin']),async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ const auth=(req as AppRequest).authUser;
+ if(!auth||auth.scopedShopId||auth.fixedShopId||(auth.allowedShopIds||[]).length||!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')||!installedBackupMode()||!databaseWriteHealthy||shutdownRequested||interruptedWriteRequiresReview||!recoveryBusinessAllowed())return res.status(403).json({error:'Cloud storage check requires the installed owner computer.'});
+ if(manualBackupRunning)return res.status(409).json({error:'Another backup operation is running.'});
+ writerActivityEpoch++;manualBackupRunning=true;
+ try{
+  const quota=await inspectInstalledCloudQuota(process.cwd(),backupRoot,()=>databaseWriteHealthy&&!shutdownRequested&&!interruptedWriteRequiresReview&&recoveryBusinessAllowed());
+  const storage=await inspectInstalledBackupStorage(backupRoot);
+  return res.json({...quota,capacity:cloudBackupCapacity(quota,Math.max(64*1024**2,storage.largestSetBytes))});
+ }catch{return res.status(503).json({error:'Google Drive capacity unavailable. Check the connection and try again.'});}
  finally{manualBackupRunning=false;}
 });
 app.get('/api/backup/cloud-readiness', requireRole(['Super Admin']), async (_req, res) => {
