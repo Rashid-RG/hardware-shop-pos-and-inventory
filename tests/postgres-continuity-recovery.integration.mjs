@@ -10,7 +10,7 @@ import {randomUUID} from 'node:crypto';
 import {checkpointName,createDisposableIdlePublicationCheckpoint,readDesktopEvidence,parseDesktopEvidence} from '../scripts/windows-desktop-session-checkpoint.mjs';
 import {retainWriterLossObservation} from '../scripts/writer-loss-activity-observation.mjs';
 import {validateLiveIdleIncident} from '../scripts/live-idle-incident-evidence.mjs';
-import {rehearseFullOutagePublicationPreparation,rehearseIdleOperationalPublication,rehearseIdleOperationalFinalization,observeIdlePublicationProtection,assertNoUnsettledIdlePublication,rehearseIdlePublicationSettlement} from '../scripts/idle-operational-publication.mjs';
+import {observeFullOutagePublicationRehearsal,finalizeFullOutagePublicationRehearsal,rehearseFullOutagePublicationPreparation,rehearseIdleOperationalPublication,rehearseIdleOperationalFinalization,observeIdlePublicationProtection,assertNoUnsettledIdlePublication,rehearseIdlePublicationSettlement} from '../scripts/idle-operational-publication.mjs';
 import {setTimeout as sleep} from 'node:timers/promises';
 import pg from 'pg';
 import {establishWriterContinuity} from '../scripts/writer-continuity-guard.mjs';
@@ -369,6 +369,17 @@ test('real writer termination, surviving guardian and production state reconstru
    // Replay only the synthetic incident files, never a shop's recovery data.
    const root=fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(),'ars-idle-publication-test-')));
    try{
+    // Reconstruct the exact original checkpoint sequence in a separate
+    // disposable file, then consume its actual rearm tracker.
+    const outageCheckpointFile=path.join(root,checkpointName(pipe));
+    const originalIdle=JSON.parse(Buffer.from(parseDesktopEvidence(activity).checkpointSnapshot,'base64'));
+    const {schema,kind,sequence,phase,activationAllowed,...checkpointIdentity}=originalIdle;
+    const outageCheckpoint=createDisposableIdlePublicationCheckpoint({file:outageCheckpointFile,identity:checkpointIdentity,mayIdle:()=>true});
+    outageCheckpoint.startupFinished();
+    assert.equal(readDesktopEvidence(outageCheckpointFile).digest,evidence.idleCheckpointDigest);
+    assert.equal(outageCheckpoint.observeBeforeWriterLoss().activity,'idle-observed');
+    outageCheckpoint.invalidate();
+    assert.equal(readDesktopEvidence(outageCheckpointFile).digest,evidence.checkpointDigest);
     fs.writeFileSync(path.join(root,'.ars-writer-loss.json'),marker.raw,{flag:'wx'});
     fs.writeFileSync(path.join(root,'writer-loss-observation-'+marker.digest+'.json'),activity.raw,{flag:'wx'});
     const name='full-outage-handoff-'+marker.digest+'-'+randomUUID()+'.json';
@@ -376,13 +387,27 @@ test('real writer termination, surviving guardian and production state reconstru
     const fd=fs.openSync(handoffPath,'wx',0o600);
     try{fs.writeFileSync(fd,JSON.stringify(handoff)+'\n');fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
     const retained=readDesktopEvidence(handoffPath);
-    const prepared=await rehearseFullOutagePublicationPreparation(root,{incidentDigest:marker.digest,activityDigest:activity.digest,handoffName:name,handoffDigest:retained.digest},{signal,assertProtected:async()=>{await verify();return true;}});
+    const publicationBinding={incidentDigest:marker.digest,activityDigest:activity.digest,handoffName:name,handoffDigest:retained.digest};
+    const prepared=await rehearseFullOutagePublicationPreparation(root,publicationBinding,{signal,assertProtected:async()=>{await verify();return true;}});
     assert.equal(prepared.startupHoldRetained,true);
     assert.equal(prepared.businessTrafficAllowed,false);
     assert.equal(fs.existsSync(path.join(root,'.ars-writer-loss.json')),false);
     assert.equal(fs.existsSync(path.join(root,'.ars-writer-recovery-pending.json')),true);
     assert.throws(()=>assertNoUnsettledIdlePublication(root),/Startup blocked/);
     assert.equal(readDesktopEvidence(path.join(root,'idle-publication-'+marker.digest,'handoff.json')).digest,retained.digest);
+    await verify();
+    const held=()=>!signal.aborted&&observeFullOutagePublicationRehearsal(root,publicationBinding).state==='publication-hold-retained';
+    const rearmed=outageCheckpoint.rearmAfterProtectedIdlePublication({evidence,publication:prepared,assertProtected:held});
+    await verify();
+    const finalized=finalizeFullOutagePublicationRehearsal(root,publicationBinding,rearmed,{signal,assertProtected:held,assertRearmedCheckpoint:r=>{
+     const saved=readDesktopEvidence(outageCheckpointFile),record=parseDesktopEvidence(saved);
+     return saved.digest===r.checkpointDigest&&record.phase==='busy'&&record.sequence===r.sequence;
+    }});
+    assert.equal(finalized.state,'full-outage-rehearsal-finalized');
+    assert.equal(finalized.businessTrafficAllowed,false);
+    assert.equal(fs.existsSync(path.join(root,'.ars-writer-recovery-pending.json')),false);
+    assert.equal(parseDesktopEvidence(readDesktopEvidence(outageCheckpointFile)).phase,'busy');
+    assert.throws(()=>assertNoUnsettledIdlePublication(root),/Startup blocked/);
     await verify();
    }finally{fs.rmSync(root,{recursive:true,force:true});}
    return true;

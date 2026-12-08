@@ -94,6 +94,8 @@ try{
     'export const writerLossClosureBlocker = "Disposable recovery test only";',
     'export const interruptedReadinessLaunchEnabled = false;',
     'export const interruptedOperationalReleaseEnabled = false;',
+    'export const liveFullOutageWriterTransferEnabled = false;',
+    'export const allowLiveFullOutageWriterTransfer = () => false;',
     'export const liveIdleOperationalPublicationEnabled = false;',
     'export const allowLiveIdleOperationalPublication = () => false;'
    ].join('\n')};

@@ -137,10 +137,10 @@ export async function rehearseFullOutageWriterHandover(options){
 // A synchronous accept callback must install ownership or refuse the transfer.
 export async function transferLiveFullOutageWriter(options,accept){
  if(!allowLiveFullOutageWriterTransfer(options?.binding?.runtime))throw Error('Live full outage writer transfer is not authorized for this runtime.');
- if(typeof accept!=='function'||typeof options?.exerciseReplacement!=='function')throw Error('Protected replacement adoption required.');
+ if(typeof accept!=='function'||typeof options?.exerciseReplacement!=='function'||typeof options?.assertAdopted!=='function')throw Error('Protected replacement adoption required.');
  return handoverFullOutageWriter(options,accept);
 }
-async function handoverFullOutageWriter({client,guardian,binding,evidence,assertLocal,reconstruct,baseline,exerciseReplacement},accept){
+async function handoverFullOutageWriter({client,guardian,binding,evidence,assertLocal,reconstruct,baseline,exerciseReplacement,assertAdopted},accept){
  if(!client||!guardian||client===guardian||typeof client.release==='function'||typeof guardian.release==='function'||typeof client.connect!=='function'||typeof guardian.connect!=='function')throw Error('Independent dedicated replacement sessions required.');
  if(evidence?.state!=='live-idle-evidence-matched'||!hex(evidence.incidentDigest)||Object.entries(blocked).some(([k,v])=>k!=='automaticReplayAllowed'&&evidence[k]!==v)||binding?.database?.database!=='hardware_pos_ars'||typeof assertLocal!=='function'||typeof reconstruct!=='function')throw Error('Bound outage handover evidence required.');
  if(exerciseReplacement!==undefined&&typeof exerciseReplacement!=='function')throw Error('Invalid disposable replacement exercise.');
@@ -172,7 +172,7 @@ async function handoverFullOutageWriter({client,guardian,binding,evidence,assert
   await releaseHandoffGate(client);
   local();await assertGateOwner(client,owner,{lockId:WRITER_ID});await assertGateOwner(client,owner,{lockId:TRANSACTION_FENCE_ID});
   guardianStarted=true;
-  witness=await establishWriterContinuity({writer:client,guardian,expected:binding.database,assertLocal:async()=>{local();return true;}});
+  witness=await establishWriterContinuity({writer:client,guardian,expected:binding.database,assertLocal:async()=>{if(transferred)return !controller.signal.aborted&&await assertAdopted()===true;local();return true;}});
   // The replacement guardian is the only permitted additional session.
   // Fresh statistics, exact backend identity, and no prepared transactions
   // are required at every downgrade boundary. No claim of original continuity.

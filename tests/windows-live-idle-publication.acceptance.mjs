@@ -126,6 +126,8 @@ try{
     'export const writerLossClosureBlocker="Production closure remains locked";',
     'export const interruptedReadinessLaunchEnabled=false;',
     'export const interruptedOperationalReleaseEnabled=false;',
+    'export const liveFullOutageWriterTransferEnabled=false;',
+    'export const allowLiveFullOutageWriterTransfer=()=>false;',
     'export const liveIdleOperationalPublicationEnabled=fixture;',
     'export const allowLiveIdleOperationalPublication = root => fixture && root === '+JSON.stringify(runtime)+';'
    ].join('\n')};
