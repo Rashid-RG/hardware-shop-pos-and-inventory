@@ -119,6 +119,16 @@ test('reopen exact retained activation evidence in original, intermediate and ca
   const stoppedFile=join(folder,'cloud-startup-stopped-'+attempt.revision+'.json');
   await writeFile(stoppedFile,stopped);
   const completed=await inspectCompletedCloudReadiness(loc,completedArgs);
+  const {collectCloudRestartMarkers}=await import('../scripts/windows-cloud-restart-preparation.mjs');
+  const markerEvidence=readWindowsCloudRecoveryEvidence(state,recoveryId);
+  const markerInventory=collectCloudRestartMarkers(loc,markerEvidence);
+  assert.equal(markerInventory.digests['cloud-recovery-pending.json'],holdDigest);
+  assert.equal(markerInventory.raw['maintenance.json'].equals(maintenanceRaw),true);
+  assert.equal(markerInventory.raw['maintenance-shutdown.json'].equals(proofRaw),true);
+  assert.throws(()=>collectCloudRestartMarkers(loc,{...markerEvidence,holdDigest:'0'.repeat(64)}),/marker binding differs/);
+  await writeFile(join(control,'maintenance-shutdown.json'),raw({...JSON.parse(proofRaw),completedAt:'2026-12-01T00:00:02Z'}));
+  assert.throws(()=>collectCloudRestartMarkers(loc,markerEvidence),/marker binding differs/);
+  await writeFile(join(control,'maintenance-shutdown.json'),proofRaw);
   assert.equal(completed.selection,'candidate');assert.equal(completed.closureDigest,digest(closed));assert.equal(completed.startupAllowed,false);
   await writeFile(stoppedFile,raw({...JSON.parse(stopped),writerReclaimed:false}));
   await assert.rejects(inspectCompletedCloudReadiness(loc,completedArgs),/stopped evidence differs/);
@@ -201,4 +211,29 @@ test('native readiness path retains admission before reopening and rolls back on
  assert.match(coordinator,/await lifecycle.stopAndReclaim\(writer,proof\)/);
  assert.ok(coordinator.indexOf('const tested=await verifySelected(selection.selection)')<coordinator.indexOf('rollbackVerifiedCandidate:true'));
  assert.match(coordinator,/await verifySelected\('previous'\)/);
+});
+
+test('restart preparation checks rollback archive and all four exact retained members',async()=>{
+ const {verifyCloudRestartRollback,prepareCloudOperationalRestart}=await import('../scripts/windows-cloud-restart-preparation.mjs');
+ await assert.rejects(prepareCloudOperationalRestart(null),/Protected installed cloud restart preparation required/);
+ const folder=await mkdtemp(join(tmpdir(),'ars-restart-archive-'));
+ const dump='ars-hardware_pos_ars-fixture-with-uploads.dump',zip=dump.slice(0,-5)+'-uploads.zip';
+ const hash=b=>createHash('sha256').update(b).digest('hex'),files={[dump]:Buffer.from('test archive'),[zip]:Buffer.from('test uploads')};
+ files[dump+'.sha256']=Buffer.from(hash(files[dump])+'  '+dump+'\n');
+ files[zip+'.sha256']=Buffer.from(hash(files[zip])+'  '+zip+'\n');
+ const archiveDigests=Object.fromEntries(Object.entries(files).map(([n,b])=>[n,hash(b)]));
+ const signal=new AbortController().signal,check=async()=>true;
+ try{
+  for(const [name,bytes] of Object.entries(files))await writeFile(join(folder,name),bytes);
+  assert.equal(await verifyCloudRestartRollback(folder,{archiveDigests},signal,check),true);
+  await assert.rejects(verifyCloudRestartRollback(folder,{archiveDigests},signal,async()=>false),/protection lost/);
+  await assert.rejects(verifyCloudRestartRollback(folder,{archiveDigests:{...archiveDigests,'extra':'a'.repeat(64)}},signal,check),/inventory/);
+  // A rewritten checksum may still validate the underlying file, but it
+  // must not match the earlier exact archive member inventory.
+  await writeFile(join(folder,zip+'.sha256'),hash(files[zip])+'\n');
+  await assert.rejects(verifyCloudRestartRollback(folder,{archiveDigests},signal,check),/Retained rollback archive differs/);
+  await writeFile(join(folder,zip+'.sha256'),files[zip+'.sha256']);
+  await writeFile(join(folder,dump),'changed');
+  await assert.rejects(verifyCloudRestartRollback(folder,{archiveDigests},signal,check),/Checksum mismatch/);
+ }finally{await rm(folder,{recursive:true,force:true});}
 });
