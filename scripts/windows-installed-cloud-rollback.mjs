@@ -33,8 +33,9 @@ export async function runInstalledCloudRollbackPreparation({root,destination,mai
  const installation=await reviewCurrentWindowsMaintenanceInstallation(root);
  const config=resolveWindowsMaintenanceDatabase(dotenv.parse(initial.configRaw));
  if(config.database!=='hardware_pos_ars')throw Error('Installed ARS database required.');
- const backupRoot=join(initial.runtimeBinding.runtime,'backups');
+ const backupRoot=join(initial.runtimeBinding.runtime,'backups'),uploadsRoot=join(initial.runtimeBinding.runtime,'uploads');
  await plainDirectory(backupRoot);
+ await plainDirectory(uploadsRoot);
  const check=async()=>{
   signal.throwIfAborted();
   const bound=readRegisteredFinalBackupBinding(root,loc,maintenanceDigest,configDigest);
@@ -51,7 +52,7 @@ export async function runInstalledCloudRollbackPreparation({root,destination,mai
   const combined=AbortSignal.any([signal,fence.signal]);
   const scope=Object.freeze({owner:fence.owner,signal:combined,assertActive:async()=>{combined.throwIfAborted();await fence.assertActive();await check();await fence.assertActive();combined.throwIfAborted();}});
   await scope.assertActive();
-  const observation=await prepareProtectedCloudRollback(client,scope,{root,backupRoot,destination,stem,id,drillId});
+  const observation=await prepareProtectedCloudRollback(client,scope,{root,backupRoot,uploadsRoot,destination,stem,id,drillId});
   await scope.assertActive();
   const stagedUploads=await stageCloudRecoveryUploads(scope,{backupRoot,destination,stem,id,drillId});
   await scope.assertActive();
