@@ -252,3 +252,23 @@ test('public Worker edge gate refuses unconfigured, throttled and invalid reques
  assert.equal((await worker.fetch(request('/v1/device/status'),env)).status,400);
  assert.equal(sensitiveCalls,1);assert.equal(databaseCalls,0);
 });
+
+test('callback gives fixed diagnostic categories without exposing provider response or identity',async t=>{
+ const f=await fixture(t);
+ const a=await f.begin();
+ const bad=await f.send(a.path,{headers:{Cookie:a.cookie}},{fetchToken:async()=>Response.json({error:'invalid_client',error_description:'private-provider-detail'},{status:401})});
+ assert.equal(bad.status,403);
+ const message=await bad.text();
+ assert.match(message,/ARS-TOKEN-INVALID-CLIENT/);
+ assert.doesNotMatch(message,/private-provider-detail|fixture-only-secret/);
+ const code=randomSecret();
+ f.db.prepare('INSERT INTO owner_enrollment_invites(invite_hash,owner_id,email,expires_at) VALUES(?,?,?,?)').run(await sha256(code),'diagnostic-owner','test@example.com',current()+600);
+ const b=await f.begin(code);
+ const mismatch=await googleComplete(f,b,{sub:'another-subject',email:'different@example.com'});
+ assert.equal(mismatch.status,403);
+ const text=await mismatch.text();
+ assert.match(text,/ARS-ENROLLMENT-EMAIL-MISMATCH/);
+ assert.doesNotMatch(text,/different@example.com|test@example.com|another-subject/);
+ assert.equal(f.db.prepare('SELECT consumed_at FROM owner_enrollment_invites').get().consumed_at,null);
+ assert.equal((await (await b.status()).json()).status,'denied');
+});
