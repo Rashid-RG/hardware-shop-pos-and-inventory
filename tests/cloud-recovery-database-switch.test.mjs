@@ -315,6 +315,35 @@ test('real PostgreSQL cutover retains original records and reverses selection', 
    assert.equal(success.startupAllowed,false);
    assert.equal(await verifySelection('candidate'),true);
    assert.equal(await oid(names.previous),previousOid);
+   // A later protected startup failure can still roll back a completed
+   // selection. It must not proceed while a database session survives.
+   const rollbackArgs={...stages,directory:journal,rollbackVerifiedCandidate:true};
+   await assert.rejects(executeCloudCutoverRehearsal({...rollbackArgs,assertProtected:async()=>false}),/protection lost/);
+   assert.equal(await oid(names.active),candidateOid);
+   await allow(names.active,true);
+   const child=new pg.Client({...options,database:names.active});await child.connect();
+   try{
+    await assert.rejects(withDisposableCloudClusterFence(admin,{...fenceArgs,work:async()=>assert.fail('Surviving readiness child blocks rollback')}),/Existing database sessions/);
+   }finally{await child.end();await allow(names.active,false);}
+   // Reacquire the actual cluster fence. Never open database connections
+   // for selection verification inside this protected rollback transaction.
+   await withDisposableCloudClusterFence(admin,{...fenceArgs,work:async scope=>{
+    const protectedStages={...rollbackArgs,signal:scope.signal,assertProtected:scope.assertActive,
+     switchDatabase:direction=>switchDisposableCloudDatabase(admin,{...args,direction,signal:scope.signal,assertProtected:scope.assertActive,assertRenameBoundary:scope.assertRenameBoundary}),
+     switchUploads:direction=>switchCloudRecoveryUploads({state,runtime,destination,receipt,signal:scope.signal,assertProtected:scope.assertActive,direction}),
+     switchBinding:direction=>switchDisposableWindowsCloudRegistration({directory:state,pair,direction,signal:scope.signal,assertProtected:scope.assertActive}),
+     verifySelection:async direction=>await oid(names.active)===selected(direction)&&await bindingSelection()===direction&&await readFile(join(live,'item.txt'),'utf8')===expected(direction)&&await scope.assertActive()};
+    const rolledBack=await executeCloudCutoverRehearsal(protectedStages);
+    assert.equal(rolledBack.phase,'previous-verified');
+    assert.equal(rolledBack.startupAllowed,false);
+    assert.equal((await executeCloudCutoverRehearsal(protectedStages)).phase,'previous-verified');
+   }});
+   assert.equal(await allowed(names.active),false);assert.equal(await allowed(names.candidate),false);
+   assert.equal(await oid(names.active),previousOid);assert.equal(await oid(names.candidate),candidateOid);
+   assert.equal(await verifySelection('previous'),true);
+   assert.equal(await readFile(join(staged,'item.txt'),'utf8'),'recovered');
+   const empty=join(destination,'empty-rollback');await mkdir(empty);
+   await assert.rejects(executeCloudCutoverRehearsal({...rollbackArgs,directory:empty}),/No verified candidate/);
   }finally{await rm(state,{recursive:true,force:true});}
  }finally{await admin.end();}
 });
