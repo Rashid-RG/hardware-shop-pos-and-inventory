@@ -6,10 +6,14 @@ import {fileURLToPath} from 'node:url';
 import {lstat,realpath} from 'node:fs/promises';
 import {fingerprintArchivedUploads} from './uninstall-table-fingerprints.mjs';
 export async function observeWindowsArchivedUploads(root,backup){
- if(process.platform!=='win32'||!isAbsolute(root)||!/^ars-[A-Za-z0-9_-]+-with-uploads\.dump$/.test(backup?.archive??''))throw Error('Bound Windows archive required.');
+ if(!isAbsolute(root))throw Error('Absolute runtime required.');
+ return observeWindowsUploadArchiveDirectory(join(root,'backups'),backup);
+}
+export async function observeWindowsUploadArchiveDirectory(folder,backup){
+ if(process.platform!=='win32'||!isAbsolute(folder)||!/^ars-[A-Za-z0-9_-]+-with-uploads\.dump$/.test(backup?.archive??''))throw Error('Bound Windows archive required.');
  const name=backup.archive.slice(0,-5)+'-uploads.zip',expected=backup.inventory?.[name];
  if(typeof expected!=='string'||! /^[a-f0-9]{64}$/.test(expected))throw Error('Retained upload archive digest required.');
- const archive=join(root,'backups',name),script=fileURLToPath(new URL('./inspect-windows-archive-uploads.ps1',import.meta.url));
+ const archive=join(folder,name),script=fileURLToPath(new URL('./inspect-windows-archive-uploads.ps1',import.meta.url));
  const system=process.env.SystemRoot;
  if(!system||!isAbsolute(system))throw Error('Windows system directory unavailable.');
  const exe=join(system,'System32','WindowsPowerShell','v1.0','powershell.exe');
