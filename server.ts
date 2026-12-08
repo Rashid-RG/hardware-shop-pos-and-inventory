@@ -7,6 +7,7 @@ import {inspectDriveBackupHealth} from './scripts/drive-backup-health.mjs';
 import {installedCloudBackupDecision} from './scripts/installed-cloud-backup-policy.mjs';
 import {inspectInstalledBackupStorage} from './scripts/installed-backup-storage.mjs';
 import {inspectInstalledCloudQuota,cloudBackupCapacity} from './scripts/installed-cloud-quota.mjs';
+import {observeBusinessBackupChanges,retainBusinessBackupBaseline,inspectBusinessBackupChanges} from './scripts/installed-backup-change-tracking.mjs';
 import {initOutstandingReports,outstandingSchedule,setOutstandingSchedule,readOutstandingSnapshot,runOutstandingSchedules} from './backend/outstandingReports';
 import {initCollectionAssignments} from './backend/collectionAssignments';
 import {initFifoCollections} from './backend/fifoCollections';
@@ -4291,6 +4292,7 @@ async function readInstalledCloudSchedule(){
  const row=(await pool.query("SELECT enabled FROM ars_installed_cloud_schedule WHERE id='local'")).rows[0];
  return row?.enabled===true;
 }
+const backupChangeObservationAllowed=()=>databaseWriteHealthy&&!shutdownRequested&&!interruptedWriteRequiresReview&&!writerHeartbeatRetrying&&!!singleWriterLease&&recoveryBusinessAllowed();
 async function installedCloudRun(){
  await assertCloudUploadAllowed();
  // Retry a retained failed upload first. Otherwise create a fresh protected local set.
@@ -4298,6 +4300,7 @@ async function installedCloudRun(){
  try{previous=JSON.parse(await fs.promises.readFile(path.join(backupRoot,'drive-status.json'),'utf8'));}
  catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}
  let archive:string;
+ let observation:Awaited<ReturnType<typeof observeBusinessBackupChanges>>=null;
  if(previous?.phase==='upload-failed'){
   archive=previous.archive;await verifyManagedBackup(archive);
  }else{
@@ -4308,9 +4311,13 @@ async function installedCloudRun(){
   if(!storage.capacity.allowed)throw Error('Insufficient estimated local backup space.');
   const quota=await inspectInstalledCloudQuota(process.cwd(),backupRoot,()=>databaseWriteHealthy&&!shutdownRequested&&!interruptedWriteRequiresReview&&recoveryBusinessAllowed());
   if(!cloudBackupCapacity(quota,Math.max(64*1024**2,storage.largestSetBytes)).allowed)throw Error('Insufficient estimated Google Drive capacity.');
+  // Observation precedes the archive, so writes after it cannot be
+  // incorrectly marked as included. Failure never suppresses daily backup.
+  observation=await observeBusinessBackupChanges(pool,backupChangeObservationAllowed);
   archive=(await createVerifiedLocalBackup()).archive;
  }
  await runBackupTool(process.execPath,[path.resolve('scripts/drive-backup.mjs'),'--upload-existing',archive]);
+ if(observation)try{await retainBusinessBackupBaseline(backupRoot,archive,observation,backupChangeObservationAllowed);}catch{/* optional baseline only */}
 }
 let lastCloudAttempt=0;
 async function dailyInstalledCloudBackup(){
@@ -4408,6 +4415,12 @@ app.post('/api/backup/cloud-recovery-download',requireRole(['Super Admin']),asyn
  try{return res.json({success:true,...await downloadEncryptedRecoverySet({project:process.cwd(),backupRoot,stem:req.body.stem,stillAllowed:()=>localCloudRecoveryAllowed(req)})});}
  catch{return res.status(409).json({error:'Cloud recovery copy was not confirmed. Check Drive access, available storage and backup integrity. Existing data and backups were not replaced.'});}
  finally{manualBackupRunning=false;}
+});
+app.get('/api/backup/business-changes',requireRole(['Super Admin']),async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ const auth=(req as AppRequest).authUser;
+ if(!auth||auth.scopedShopId||auth.fixedShopId||(auth.allowedShopIds||[]).length||!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')||!installedBackupMode()||!backupChangeObservationAllowed()||manualBackupRunning)return res.status(403).json({error:'Business change observation is unavailable.'});
+ return res.json({state:await inspectBusinessBackupChanges(pool,backupRoot,()=>backupChangeObservationAllowed()&&!manualBackupRunning),frequentBackupsEnabled:false});
 });
 app.get('/api/backup/cloud-quota',requireRole(['Super Admin']),async(req,res)=>{
  res.set('Cache-Control','no-store');
