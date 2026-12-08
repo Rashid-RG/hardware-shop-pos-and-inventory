@@ -18,6 +18,32 @@ export function validatePreparedCloudHandoff(record,recoveryId){
  if(record?.schema!==1||record.kind!=='windows-cloud-prepared-candidate'||record.recoveryId!==recoveryId||!isDeepStrictEqual(record.names,windowsCloudCandidateNames(recoveryId))||!oid(record.originalDatabaseOid)||!oid(record.candidateDatabaseOid)||record.originalDatabaseOid===record.candidateDatabaseOid||typeof record.systemIdentifier!=='string'||!/^[1-9][0-9]{0,19}$/.test(record.systemIdentifier)||!hex(record.installationDigest)||! /^[A-F0-9]{64}:[A-F0-9]{64}$/.test(record.maintenanceDigest||'')||! /^[A-F0-9]{64}$/.test(record.configDigest||'')||record.connectionsDisabled!==true||record.originalPreserved!==true||record.operationalRecoveryAuthorized!==false||record.startupAllowed!==false||record.continuousExclusionVerified!==false||Object.keys(record.evidenceDigests||{}).length!==members.length||!members.every(n=>hex(record.evidenceDigests[n])))throw Error('Invalid prepared cloud handoff.');
  return true;
 }
+// Bind the stopped application release to the original installation without
+// allowing a mutable selected pointer to change a prepared recovery target.
+export function resolvePreparedCloudRelease(state,handoff,installationRaw){
+ const control=join(state,'desktop-control'),installation=JSON.parse(installationRaw.toString('utf8').replace(/^\uFEFF/,'')).installation;
+ const pointer=join(control,'installed-selected-release.json'),receipt=join(control,'installed-operational-release.json');
+ const exists=p=>{try{lstatSync(p);return true;}catch(e){if(e.code==='ENOENT')return false;throw e;}};
+ const selected=exists(pointer),authorized=exists(receipt);
+ if(selected!==authorized)throw Error('Cloud recovery selected release is incomplete.');
+ if(handoff.release===undefined){
+  if(selected)throw Error('Managed cloud recovery requires retained release binding.');
+  return installation;
+ }
+ const r=handoff.release,p=r?.prior;
+ const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&(process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b);
+ if(!isAbsolute(r?.project||'')||typeof r.version!=='string'||!/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(r.version)||!hex(r.serverDigest)||p?.activationAllowed!==false)throw Error('Invalid prepared cloud release binding.');
+ if(!selected){
+  if(p.mode!=='initial-installation'||p.receiptDigest!==null||p.pointerDigest!==null||!same(r.project,installation))throw Error('Initial cloud release binding differs.');
+ }else{
+  if(p.mode!=='managed-release'||!hex(p.receiptDigest)||!hex(p.pointerDigest)||!same(r.project,installation)&&!same(r.project,join(state,'prepared-releases',r.version)))throw Error('Managed cloud release binding differs.');
+  const a=readBoundFile(pointer,65536),b=readBoundFile(receipt,65536);
+  if(hash(a)!==p.pointerDigest||hash(b)!==p.receiptDigest)throw Error('Retained cloud release authorization changed.');
+  const x=JSON.parse(a.toString('utf8').replace(/^\uFEFF/,'')),y=JSON.parse(b.toString('utf8').replace(/^\uFEFF/,''));
+  if(x.kind!=='installed-release-pointer'||x.activationAllowed!==false||y.kind!=='installed-cold-restart-authorization'||y.activationAllowed!==false||!same(x.project,r.project)||x.version!==r.version||x.serverDigest!==r.serverDigest||!same(y.release?.project,r.project)||y.release.version!==r.version||y.release.serverDigest!==r.serverDigest||y.release.digest!==x.digest||y.database?.databaseOid!==handoff.originalDatabaseOid||y.database?.systemIdentifier!==handoff.systemIdentifier)throw Error('Prepared selected cloud release differs.');
+ }
+ return r.project;
+}
 export async function prepareWindowsCloudRecoveryHold({state,recoveryId,signal,assertProtected,confirmation}={}){
  if(process.platform!=='win32'||!isAbsolute(state||'')||resolve(state).toLowerCase()!==state.toLowerCase()||!process.env.LOCALAPPDATA||state.toLowerCase()!==join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor').toLowerCase()||!signal||typeof assertProtected!=='function'||confirmation!=='PREPARE VERIFIED CLOUD ACTIVATION HOLD')throw Error('Protected Windows cloud recovery hold required.');
  windowsCloudCandidateNames(recoveryId);
@@ -33,7 +59,10 @@ export async function prepareWindowsCloudRecoveryHold({state,recoveryId,signal,a
  for(const name of members)if(hash(readBoundFile(join(folder,name),65536))!==record.evidenceDigests[name])throw Error('Prepared recovery evidence changed.');
  const originalBinding=readBoundFile(join(control,'database-binding.json'),65536),originalRegistration=readBoundFile(join(state,'runtime-registration.json'),65536);
  if(hash(originalBinding)!==record.evidenceDigests['cloud-original-database-binding.json']||hash(originalRegistration)!==record.evidenceDigests['cloud-original-runtime-registration.json']||hash(readBoundFile(join(state,'installation-identity.json'),65536))!==record.installationDigest)throw Error('Original registration changed.');
- const maintenance=hash(readBoundFile(join(control,'maintenance.json'),8192)).toUpperCase()+':'+hash(readBoundFile(join(control,'maintenance-shutdown.json'),8192)).toUpperCase();
+ const releaseProject=resolvePreparedCloudRelease(state,record,readBoundFile(join(state,'installation-identity.json'),65536));
+ const maintenanceRaw=readBoundFile(join(control,'maintenance.json'),8192),proofRaw=readBoundFile(join(control,'maintenance-shutdown.json'),8192);
+ verifyFinalBackupBinding(releaseProject,JSON.parse(maintenanceRaw.toString('utf8').replace(/^\uFEFF/,'')),JSON.parse(proofRaw.toString('utf8').replace(/^\uFEFF/,'')));
+ const maintenance=hash(maintenanceRaw).toUpperCase()+':'+hash(proofRaw).toUpperCase();
  if(maintenance!==record.maintenanceDigest||hash(readBoundFile(join(state,'runtime','.env.local'),65536)).toUpperCase()!==record.configDigest)throw Error('Recovery maintenance binding changed.');
  await check();
  if(!readBoundFile(path,65536).equals(raw))throw Error('Prepared handoff changed.');
@@ -89,7 +118,8 @@ function readRecoveryEvidence(state,recoveryId,archived){
  if(pair.installationDigest!==handoff.installationDigest||!pair.candidate.binding.equals(retained['cloud-candidate-database-binding.json'])||!pair.candidate.registration.equals(retained['cloud-candidate-runtime-registration.json']))throw Error('Retained replacement registration differs.');
  const registrationSelection=classifyWindowsCloudRegistration({bindingRaw:readBoundFile(join(control,'database-binding.json'),65536),registrationRaw:readBoundFile(join(state,'runtime-registration.json'),65536),installationRaw,pair});
  const maintenance=archived?markerState.raw['maintenance.json']:readBoundFile(join(control,'maintenance.json'),8192),proof=archived?markerState.raw['maintenance-shutdown.json']:readBoundFile(join(control,'maintenance-shutdown.json'),8192);
- verifyFinalBackupBinding(parse(installationRaw).installation,parse(maintenance),parse(proof));
+ const releaseProject=resolvePreparedCloudRelease(state,handoff,installationRaw);
+ verifyFinalBackupBinding(releaseProject,parse(maintenance),parse(proof));
  const configRaw=readBoundFile(join(state,'runtime','.env.local'),65536);
  if(hash(maintenance).toUpperCase()+':'+hash(proof).toUpperCase()!==hold.maintenanceDigest||hash(configRaw).toUpperCase()!==hold.configDigest)throw Error('Recovery maintenance or configuration changed.');
  const rollback=parse(retained['cloud-recovery-maintenance-binding.json']),candidate=parse(retained['cloud-candidate-verified.json']),admission=parse(retained['cloud-recovery-cutover-admission.json']);
