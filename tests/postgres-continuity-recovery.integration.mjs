@@ -1,7 +1,8 @@
 // Disposable hosted CI only. Never point this at an installed shop.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {spawn} from 'node:child_process';
+import {spawn,execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
@@ -15,7 +16,7 @@ import pg from 'pg';
 import {establishWriterContinuity} from '../scripts/writer-continuity-guard.mjs';
 import {observeContinuityProtectedCandidate,rehearseContinuityWriterTransfer,transferLiveContinuityWriter} from '../scripts/continuity-protected-candidate.mjs';
 import {HANDOFF_CLASS,HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID} from '../scripts/database-handoff-gate.mjs';
-import {observeFullOutageIdleDatabase} from '../scripts/full-outage-idle-review.mjs';
+import {observeFullOutageIdleDatabase,retryIdleOutageObservation} from '../scripts/full-outage-idle-review.mjs';
 import {captureIdleTableEvidence,compareIdleTableEvidence} from '../scripts/idle-table-content-evidence.mjs';
 import {reconstructProtectedState} from '../backend/normalizedState.ts';
 const url='postgresql://postgres:ci-continuity-only@127.0.0.1:55433/hardware_pos_ars';
@@ -26,6 +27,18 @@ const fresh=(connectionString=url)=>{
 };
 const lock=async(c,id)=>(await c.query('SELECT pg_try_advisory_lock($1::integer,$2::integer) AS acquired',[HANDOFF_CLASS,id])).rows[0].acquired;
 const product='ci-continuity-fixture';
+const docker=promisify(execFile);
+async function assertDisposableRestartContainer(){
+ const id=process.env.ARS_CI_CONTINUITY_CONTAINER;
+ if(!/^[a-f0-9]{64}$/.test(id??''))throw Error('Exact disposable PostgreSQL service container required.');
+ const {stdout}=await docker('docker',['inspect',id],{timeout:10000});
+ const rows=JSON.parse(stdout),c=rows[0];
+ if(rows.length!==1||c.Id!==id||c.Config.Image!=='postgres:16-alpine'||c.State.Running!==true||
+  !['POSTGRES_DB=hardware_pos_ars','POSTGRES_USER=postgres','POSTGRES_PASSWORD=ci-continuity-only'].every(v=>c.Config.Env.includes(v))||
+  !c.NetworkSettings.Ports?.['5432/tcp']?.some(p=>p.HostPort==='55433'))throw Error('Refusing to restart an unverified database service.');
+ return id;
+}
+
 test('real writer termination, surviving guardian and production state reconstruction', {timeout:180000},async()=>{
  const clients=new Set();
  const open=async(connectionString=url)=>{const c=fresh(connectionString);clients.add(c);await c.connect();return c;};
@@ -262,6 +275,45 @@ test('real writer termination, surviving guardian and production state reconstru
   assert.equal(outage.publicTableBaselineStatus,'matched');
   assert.equal(outage.continuousWitnessVerified,false);
   for(const k of ['startupAllowed','recoveryAllowed','operationalReady','businessTrafficAllowed','automaticReplayAllowed','accountingVerified'])assert.equal(outage[k],false);
+  // Focused recovery CI supplies its exact service ID; ordinary full CI
+  // still exercises all existing continuity assertions without Docker restart.
+  if(process.env.ARS_CI_CONTINUITY_CONTAINER!==undefined){
+   // Real database service outage, not merely termination of a backend.
+   // The exact Actions-owned service ID and its isolated configuration are
+   // verified before any Docker action. Never target an installed database.
+   const service=await assertDisposableRestartContainer();
+   const restartWriter=await open();
+   assert.equal(await lock(restartWriter,WRITER_ID),true);
+   guard=await establishWriterContinuity({writer:restartWriter,guardian:fresh(),expected:identity,assertLocal:async()=>true});
+   const oldStart=(await restartWriter.query('SELECT pg_postmaster_start_time()::text AS started')).rows[0].started;
+   await close(admin);
+   let stopped=false;
+   try{
+    await docker('docker',['stop','--time','10',service],{timeout:25000});
+    stopped=true;
+    const unavailable=fresh();
+    try{await assert.rejects(unavailable.connect());}finally{await unavailable.end().catch(()=>{});}
+    await assert.rejects(guard.assertContinuous());
+   }finally{
+    if(stopped)await docker('docker',['start',service],{timeout:25000});
+   }
+   await guard.close();guard=null;
+   await close(restartWriter);
+   const recovered=await retryIdleOutageObservation({eligible:()=>true,observe:async()=>{
+    const probe=fresh();
+    try{
+     await probe.connect();
+     const now=(await probe.query('SELECT pg_postmaster_start_time()::text AS started')).rows[0].started;
+     assert.notEqual(now,oldStart,'PostgreSQL must have restarted');
+    }finally{await probe.end().catch(()=>{});}
+    return observeFullOutageIdleDatabase({...outageOptions,client:fresh(),baseline:outageBaseline});
+   },intervalMs:1000,windowMs:60000});
+   assert.ok(recovered,'Protected observation must complete after actual restart');
+   assert.equal(recovered.publicTableBaselineStatus,'matched');
+   assert.equal(recovered.preOutageProjectionMatched,true);
+   assert.equal(recovered.continuousWitnessVerified,false);
+   assert.equal(recovered.businessTrafficAllowed,false);
+  }
   const final=await open();
   for(const id of [HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID])assert.equal(await lock(final,id),true,'Diagnostic candidate must release all locks');
   assert.equal((await final.query('SELECT quantity FROM products WHERE id=$1',[product])).rows[0].quantity,7);

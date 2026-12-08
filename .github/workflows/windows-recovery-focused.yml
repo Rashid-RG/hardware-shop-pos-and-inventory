@@ -68,6 +68,7 @@ jobs:
       - name: Real PostgreSQL continuity acceptance
         env:
           DATABASE_URL: postgresql://postgres:ci-continuity-only@127.0.0.1:55433/hardware_pos_ars
+          ARS_CI_CONTINUITY_CONTAINER: ${{ job.services.postgres.id }}
         run: node --import tsx --test tests/postgres-continuity-recovery.integration.mjs
   recovery-windows:
     runs-on: windows-latest
