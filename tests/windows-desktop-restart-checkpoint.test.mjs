@@ -219,3 +219,46 @@ test('interrupted desktop maintenance review never authorizes or performs a rest
  assert.match(branch,/Billing remains stopped pending recovery review/);
  assert.doesNotMatch(branch,/Start-ArsInstalledLifecycle|Remove-Item|start-local\.ps1/);
 });
+
+test('background and billing uncertainty produce separate bounded non-authorizing diagnostics',t=>{
+ const f=fixture(t),c=f.create();c.startupFinished();
+ const finishBackground=c.enter('background'),finishDatabase=c.enter('database'),finishRequest=c.enter('request');
+ c.setBackgroundStage('cloud-backup');
+ assert.equal(c.recordDiagnostic('background-stage-failed'),true);
+ const diagnostic=name=>path.join(f.loc.control,'session-diagnostic-'+'a'.repeat(32)+'-'+name+'.json');
+ const saved=fs.readFileSync(diagnostic('background-stage-failed'));
+ const observed=JSON.parse(saved);
+ assert.equal(observed.backgroundStage,'cloud-backup');
+ assert.deepEqual(observed.activeByCategory,{startup:0,database:1,request:1,background:1,unspecified:0});
+ assert.equal(observed.active,3);
+ assert.equal(observed.startupAllowed,false);
+ assert.equal(observed.recoveryAllowed,false);
+ assert.equal(observed.automaticReplayAllowed,false);
+ c.setBackgroundStage('invoice-email');
+ assert.equal(c.recordDiagnostic('background-stage-failed'),false);
+ assert.deepEqual(fs.readFileSync(diagnostic('background-stage-failed')),saved);
+ assert.equal(c.recordDiagnostic('arbitrary private input'),false);
+ assert.throws(()=>c.setBackgroundStage('arbitrary private input'));
+ assert.throws(()=>c.enter('arbitrary private input'));
+ c.setBackgroundStage(null);
+ finishDatabase();finishRequest(false);finishBackground();
+ const failed=JSON.parse(fs.readFileSync(diagnostic('activity-failed')));
+ assert.equal(failed.category,'request');
+ assert.equal(failed.fault,true);
+ assert.throws(f.inspect,{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
+ assert.equal(c.refreshSettledAfterWriterVerification(),false);
+ assert.equal(c.finishShutdown(true),false);
+});
+test('crash diagnostic alone cannot change the checkpoint or authorize restart',t=>{
+ const f=fixture(t),c=f.create();c.startupFinished();c.enter('database');
+ const before=fs.readFileSync(f.file);
+ assert.equal(c.recordDiagnostic('uncaught-exception'),true);
+ assert.deepEqual(fs.readFileSync(f.file),before);
+ assert.throws(f.inspect,{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
+ const s=fs.readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ for(const [event,reason] of [['uncaughtException','uncaught-exception'],['unhandledRejection','unhandled-rejection']]){
+  const handler=s.slice(s.indexOf("process.on('"+event+"'"),s.indexOf("process.on('"+event+"'")+350);
+  assert.ok(handler.includes("desktopCheckpoint.recordDiagnostic('"+reason+"')"));
+  assert.match(handler,/desktopCheckpointFailure\(error\)/);
+ }
+});
