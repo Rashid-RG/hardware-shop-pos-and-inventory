@@ -1,4 +1,5 @@
 import {randomSecret,secretValid,sha256,verifyGoogleIdentity,googlePublicKeys} from './google-identity.mjs';
+import {validateRecoveryEnvelope} from './recovery-envelope.mjs';
 const headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"};
 const json=(value,status=200)=>Response.json(value,{status,headers});
 const plain=(value,status=200)=>new Response(value,{status,headers:{...headers,'Content-Type':'text/plain; charset=utf-8'}});
@@ -105,6 +106,35 @@ export async function handleRequest(req,env,{fetchToken=fetch,fetchKeys=googlePu
    const at=now();
    const r=await one(env,"UPDATE authorized_devices AS target SET revoked_at=? WHERE target.device_id=? AND target.revoked_at IS NULL AND EXISTS(SELECT 1 FROM authorized_devices d JOIN business_owners o ON o.owner_id=d.owner_id AND o.revision=d.owner_revision WHERE d.device_id=? AND d.credential_hash=? AND d.owner_id=target.owner_id AND d.owner_revision=target.owner_revision AND d.revoked_at IS NULL AND d.expires_at>? AND o.enabled=1) RETURNING device_id",at,b.targetDeviceId,b.deviceId,await sha256(b.deviceVerifier),at);
    return r?json({revoked:true,recoveryAuthorized:false}):json({error:'Revocation unavailable'},403);
+  }
+  // Only a currently authorized device can publish or retrieve the opaque
+  // envelope. All checks and owner scoping are part of the SQL statement.
+  // These endpoints do not grant Google Drive or POS access.
+  if(req.method==='POST'&&['/v1/recovery/context','/v1/recovery/publish','/v1/recovery/read'].includes(url.pathname)){
+   const b=await body(req),publish=url.pathname==='/v1/recovery/publish';
+   if(Object.keys(b).length!==(publish?3:2)||!idOk(b.deviceId)||!secretValid(b.deviceVerifier))return json({error:'Invalid request'},400);
+   const credential=await sha256(b.deviceVerifier);
+   const scoped=" FROM authorized_devices d JOIN business_owners o ON o.owner_id=d.owner_id AND o.revision=d.owner_revision ";
+   const where=" WHERE d.device_id=? AND d.credential_hash=? AND d.revoked_at IS NULL AND d.expires_at>? AND o.enabled=1";
+   if(url.pathname==='/v1/recovery/context'){
+    const row=await one(env,"SELECT d.owner_id,CASE WHEN e.owner_id IS NULL THEN 0 ELSE 1 END AS has_envelope"+scoped+"LEFT JOIN owner_recovery_envelopes e ON e.owner_id=d.owner_id"+where,b.deviceId,credential,now());
+    return row?json({ownerId:row.owner_id,envelopeExists:row.has_envelope===1,recoveryAuthorized:false}):json({error:'Recovery unavailable'},403);
+   }
+   let raw,digest;
+   if(publish){
+    let envelope;try{envelope=validateRecoveryEnvelope(b.envelope);}catch{return json({error:'Invalid encrypted recovery record'},400);}
+    raw=JSON.stringify(envelope);digest=await sha256(raw);
+    const at=now();
+    // An existing envelope can only be retried byte-for-byte; never rotate
+    // or overwrite recovery keys from this route.
+    await query(env,"INSERT INTO owner_recovery_envelopes(owner_id,envelope,envelope_digest,created_at,created_by_device,owner_revision_at_creation) SELECT d.owner_id,?,?,?,d.device_id,d.owner_revision"+scoped+where+" AND d.owner_id=? ON CONFLICT(owner_id) DO NOTHING",raw,digest,at,b.deviceId,credential,at,envelope.ownerId).run();
+   }
+   const row=await one(env,"SELECT d.owner_id,e.envelope,e.envelope_digest"+scoped+"JOIN owner_recovery_envelopes e ON e.owner_id=d.owner_id"+where,b.deviceId,credential,now());
+   if(!row)return json({error:'Recovery unavailable'},403);
+   const envelope=validateRecoveryEnvelope(JSON.parse(row.envelope));
+   if(envelope.ownerId!==row.owner_id||await sha256(row.envelope)!==row.envelope_digest)throw Error('Recovery envelope changed.');
+   if(publish)return row.envelope===raw&&row.envelope_digest===digest?json({stored:true,envelopeDigest:digest,recoveryAuthorized:false}):json({error:'Existing encrypted recovery record was not replaced'},409);
+   return json({envelope,envelopeDigest:row.envelope_digest,recoveryAuthorized:false});
   }
   if(req.method==='POST'&&url.pathname==='/v1/device/status'){
    const b=await body(req);
