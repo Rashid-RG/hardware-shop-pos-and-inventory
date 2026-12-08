@@ -5,6 +5,7 @@ import {runInvoiceEmailWorker} from './backend/services/businessEmailWorker.mjs'
 import {queueDailyBusinessDigests} from './backend/services/businessEmailDigest.mjs';
 import {inspectDriveBackupHealth} from './scripts/drive-backup-health.mjs';
 import {installedCloudBackupDecision} from './scripts/installed-cloud-backup-policy.mjs';
+import {inspectInstalledBackupStorage} from './scripts/installed-backup-storage.mjs';
 import {initOutstandingReports,outstandingSchedule,setOutstandingSchedule,readOutstandingSnapshot,runOutstandingSchedules} from './backend/outstandingReports';
 import {initCollectionAssignments} from './backend/collectionAssignments';
 import {initFifoCollections} from './backend/fifoCollections';
@@ -4273,7 +4274,8 @@ app.get('/api/backup/storage-health',requireRole(['Super Admin']),async(_req,res
   const names=await fs.promises.readdir(backupRoot);let archiveBytes=0,archiveCount=0;
   for(const name of names){if(!managedBackupName.test(name))continue;try{const {info}=await managedBackupFile(name);archiveBytes+=info.size;archiveCount++;}catch{/* incomplete sets are retained */}}
   const warning=available<1024**3||available/total<0.1;
-  return res.json({availableBytes:available,totalBytes:total,databaseArchiveBytes:archiveBytes,archiveCount,warning});
+  const detail=installedBackupMode()?await inspectInstalledBackupStorage(backupRoot):null;
+  return res.json({availableBytes:available,totalBytes:total,databaseArchiveBytes:archiveBytes,archiveCount,warning:warning||detail?.capacity.allowed===false,detail});
  }catch{return res.status(503).json({error:'Storage capacity unavailable.'});}
 });
 // Fixed host commands only; never accept a command, remote name or executable from a request.
@@ -4316,6 +4318,11 @@ async function dailyInstalledCloudBackup(){
   if(status===null)return;
  }catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')return;}
  if(!installedCloudBackupDecision(status).run)return;
+ // Do not create another full archive when the disk cannot safely accommodate
+ // the estimated set. Retrying an existing failed upload needs no new dump.
+ if(status?.phase!=='upload-failed'){
+  try{const storage=await inspectInstalledBackupStorage(backupRoot);if(!storage.capacity.allowed)return;}catch{return;}
+ }
  // Schedule and status reads above yield to the event loop. Recheck all
  // admission conditions after those reads before starting an actual backup.
  if(manualBackupRunning||interruptedWriteRequiresReview||shutdownRequested||!databaseWriteHealthy||writerHeartbeatRetrying||registeredDesktopNeedsWriterCheck()||!recoveryBusinessAllowed())return;
