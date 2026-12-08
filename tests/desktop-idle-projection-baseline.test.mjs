@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {EventEmitter} from 'node:events';
+import {summarizeIdleTableFingerprints,compareIdleTableEvidence,captureIdleTableEvidence} from '../scripts/idle-table-content-evidence.mjs';
 import {captureIdleProjection,readIdleProjectionBaseline,compareIdleProjection} from '../scripts/desktop-idle-projection-baseline.mjs';
 function fixture(t){
  const control=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ars-idle-projection-')));
@@ -40,4 +41,25 @@ test('mismatched database or lost writer does not produce a baseline',async t=>{
  f.options.client.query=async sql=>({rows:[sql.includes(' AS owned')?{owned:false}:{}]});
  await assert.rejects(captureIdleProjection(f.options),/ownership not verified/);
  assert.deepEqual(fs.readdirSync(f.control),[]);
+});
+
+test('public table evidence is deterministic, includes table names and detects a changed row digest',()=>{
+ const a={products:{rows:1,sha256:'a'.repeat(64)},ars_gl_lines:{rows:2,sha256:'b'.repeat(64)}};
+ const b={ars_gl_lines:a.ars_gl_lines,products:a.products};
+ const before=summarizeIdleTableFingerprints(a);
+ assert.equal(compareIdleTableEvidence(before,summarizeIdleTableFingerprints(b)),'matched');
+ assert.equal(compareIdleTableEvidence(before,summarizeIdleTableFingerprints({...a,ars_gl_lines:{rows:2,sha256:'c'.repeat(64)}})),'different');
+ assert.equal(compareIdleTableEvidence(before,undefined),'unavailable');
+ assert.throws(()=>summarizeIdleTableFingerprints({}),/Invalid public table fingerprint/);
+});
+test('same-checkpoint baseline retains public table evidence, but a changed checkpoint invalidates it',async t=>{
+ const f=fixture(t),tableEvidence=summarizeIdleTableFingerprints({products:{rows:1,sha256:'a'.repeat(64)}});
+ const r=await captureIdleProjection({...f.options,captureTables:async(_c,verify)=>{await verify();return tableEvidence;}});
+ assert.deepEqual(r.tableEvidence,tableEvidence);assert.deepEqual(readIdleProjectionBaseline(f.options),r);
+ assert.equal(readIdleProjectionBaseline({...f.options,checkpoint:{...f.checkpoint,sequence:3}}),undefined);
+});
+test('expired evidence budget aborts before further database queries',async()=>{
+ let now=0,calls=0;
+ await assert.rejects(captureIdleTableEvidence({query:async()=>{calls++;now=10;return {rows:[]};}},async()=>{},{budgetMs:10,now:()=>now}),/budget exhausted/);
+ assert.equal(calls,1);
 });

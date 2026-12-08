@@ -7,6 +7,7 @@ import path from 'node:path';
 import {randomBytes} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {readDesktopEvidence,parseDesktopEvidence,verifyDesktopSessionDatabase} from './windows-desktop-session-checkpoint.mjs';
+import {validIdleTableEvidence} from './idle-table-content-evidence.mjs';
 import {assertGateOwner,WRITER_ID} from './database-handoff-gate.mjs';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const pipeOk=x=>typeof x==='string'&&/^ars-pos-[a-f0-9]{32}$/.test(x);
@@ -22,7 +23,8 @@ export function readIdleProjectionBaseline({control,checkpoint,binding}){
  try{
   const saved=readDesktopEvidence(target(control,checkpoint.pipe),8192),r=parseDesktopEvidence(saved);
   if(r.schema!==1||r.kind!=='desktop-idle-projection-baseline'||r.checkpointDigest!==checkpoint.checkpointDigest||r.sequence!==checkpoint.sequence||r.pid!==checkpoint.pid||r.pipe!==checkpoint.pipe||r.databaseBindingDigest!==binding.databaseBindingDigest||!isDeepStrictEqual(r.database,binding.database)||r.observationVersion!==2||r.queryCount!==18||!hex(r.observationDigest)||r.startupAllowed!==false||r.recoveryAllowed!==false||r.accountingVerified!==false)return undefined;
-  return Object.freeze({digest:saved.digest,observationDigest:r.observationDigest});
+  if(r.tableEvidence!==undefined&&!validIdleTableEvidence(r.tableEvidence))return undefined;
+  return Object.freeze({digest:saved.digest,observationDigest:r.observationDigest,...(r.tableEvidence?{tableEvidence:Object.freeze(r.tableEvidence)}:{})});
  }catch{return undefined;}
 }
 export function compareIdleProjection(baseline,observationDigest){
@@ -30,10 +32,10 @@ export function compareIdleProjection(baseline,observationDigest){
  const matched=baseline.observationDigest===observationDigest;
  return Object.freeze({status:matched?'matched':'different',matched,baselineDigest:baseline.digest});
 }
-export async function captureIdleProjection({control,checkpoint,binding,client,writerOwner,assertLocal,reconstruct}){
+export async function captureIdleProjection({control,checkpoint,binding,client,writerOwner,assertLocal,reconstruct,captureTables}){
  if(!settled(checkpoint)||!hex(binding?.databaseBindingDigest)||typeof assertLocal!=='function'||typeof reconstruct!=='function'||typeof client?.connect!=='function'||typeof client?.end!=='function'||typeof client?.release==='function'||!Number.isSafeInteger(writerOwner?.pid)||writerOwner.pid<1||typeof writerOwner.started!=='string')throw Error('Bound idle projection required.');
  const file=target(control,checkpoint.pipe);
- let lost=false,begun=false,observation;
+ let lost=false,begun=false,observation,tableEvidence;
  const lose=()=>{lost=true;};
  const check=()=>{if(lost||assertLocal()!==true)throw Error('Idle projection context changed.');};
  const verify=async()=>{
@@ -52,6 +54,11 @@ export async function captureIdleProjection({control,checkpoint,binding,client,w
   await verify();
   observation=(await reconstruct(client,verify))?.observation;
   if(!proof(observation))throw Error('Normalized projection unavailable.');
+  if(captureTables!==undefined){
+   if(typeof captureTables!=='function')throw Error('Invalid table evidence capture.');
+   tableEvidence=await captureTables(client,verify);
+   if(!validIdleTableEvidence(tableEvidence))throw Error('Invalid table evidence.');
+  }
   await verify();
   await client.query('ROLLBACK');begun=false;
   await verify();
@@ -62,7 +69,7 @@ export async function captureIdleProjection({control,checkpoint,binding,client,w
  // end is expected here; the writer's identity and checkpoint still have
  // to match immediately before publication. No await during local write.
  if(assertLocal()!==true)throw Error('Idle projection context changed before retention.');
- const raw=Buffer.from(JSON.stringify({schema:1,kind:'desktop-idle-projection-baseline',...checkpoint,databaseBindingDigest:binding.databaseBindingDigest,database:binding.database,observationVersion:2,queryCount:18,observationDigest:observation.observationDigest,recordedAt:new Date().toISOString(),startupAllowed:false,recoveryAllowed:false,accountingVerified:false})+'\n');
+ const raw=Buffer.from(JSON.stringify({schema:1,kind:'desktop-idle-projection-baseline',...checkpoint,databaseBindingDigest:binding.databaseBindingDigest,database:binding.database,observationVersion:2,queryCount:18,observationDigest:observation.observationDigest,...(tableEvidence?{tableEvidence}:{}),recordedAt:new Date().toISOString(),startupAllowed:false,recoveryAllowed:false,accountingVerified:false})+'\n');
  const temporary=file+'.'+randomBytes(16).toString('hex')+'.tmp';
  let created=false;
  try{

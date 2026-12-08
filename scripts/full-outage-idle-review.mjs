@@ -11,6 +11,7 @@ import {stockPayablesSql,summarizeStockPayables} from './writer-loss-stock-payab
 import {partnerPayrollSql,summarizePartnerPayroll} from './writer-loss-partner-payroll.mjs';
 import {partnerControlSql,summarizePartnerControls} from './writer-loss-partner-controls.mjs';
 import {importControlSql,summarizeImportControls} from './writer-loss-import-controls.mjs';
+import {captureIdleTableEvidence,compareIdleTableEvidence} from './idle-table-content-evidence.mjs';
 import {compareIdleProjection} from './desktop-idle-projection-baseline.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {performance} from 'node:perf_hooks';
@@ -60,7 +61,10 @@ export async function observeFullOutageIdleDatabase({client,binding,evidence,ass
    const financial=await inspectProtectedOutageFinancialControls(client,verify);
    await verify();
    const projection=compareIdleProjection(baseline,a.observationDigest);
-   return Object.freeze({schema:1,kind:'full-outage-idle-observation',incidentDigest:evidence.incidentDigest,checkpointDigest:evidence.checkpointDigest,observationDigest:a.observationDigest,queryCount:18,databaseIdentityMatched:true,exclusiveReviewCompleted:true,reconstructionMatched:true,continuousWitnessVerified:false,preOutageBaselineMatched:false,preOutageProjectionMatched:projection.matched,projectionBaselineStatus:projection.status,projectionBaselineDigest:projection.baselineDigest,structuralReview:structural,financialReview:financial,accountingVerified:false,...blocked});
+   const returnedTables=baseline?.tableEvidence?await captureIdleTableEvidence(client,verify):undefined;
+   const publicTableBaselineStatus=compareIdleTableEvidence(baseline?.tableEvidence,returnedTables);
+   await verify();
+   return Object.freeze({schema:1,kind:'full-outage-idle-observation',incidentDigest:evidence.incidentDigest,checkpointDigest:evidence.checkpointDigest,observationDigest:a.observationDigest,queryCount:18,databaseIdentityMatched:true,exclusiveReviewCompleted:true,reconstructionMatched:true,continuousWitnessVerified:false,preOutageBaselineMatched:false,preOutageProjectionMatched:projection.matched,projectionBaselineStatus:projection.status,projectionBaselineDigest:projection.baselineDigest,structuralReview:structural,financialReview:financial,publicTableBaselineStatus,publicTableBaselineDigest:baseline?.tableEvidence?.digest??null,returnedTableDigest:returnedTables?.digest??null,accountingVerified:false,...blocked});
   }));
  });
 }

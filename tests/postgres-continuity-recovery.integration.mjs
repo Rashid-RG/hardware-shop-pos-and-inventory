@@ -15,6 +15,7 @@ import pg from 'pg';
 import {establishWriterContinuity} from '../scripts/writer-continuity-guard.mjs';
 import {observeContinuityProtectedCandidate,rehearseContinuityWriterTransfer,transferLiveContinuityWriter} from '../scripts/continuity-protected-candidate.mjs';
 import {HANDOFF_CLASS,HANDOFF_ID,WRITER_ID,TRANSACTION_FENCE_ID} from '../scripts/database-handoff-gate.mjs';
+import {captureIdleTableEvidence,compareIdleTableEvidence} from '../scripts/idle-table-content-evidence.mjs';
 import {reconstructProtectedState} from '../backend/normalizedState.ts';
 const url='postgresql://postgres:ci-continuity-only@127.0.0.1:55433/hardware_pos_ars';
 if(process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||process.env.DATABASE_URL!==url||process.platform!=='linux')throw Error('Disposable hosted continuity CI required.');
@@ -51,6 +52,19 @@ test('real writer termination, surviving guardian and production state reconstru
   assert.equal(child.exitCode,0,'Ordinary shutdown must complete before test setup: '+output.slice(-2000));
   const seed=await open();
   await seed.query("INSERT INTO products(id,shop_id,name,sku,brand,category,cost_price,selling_price,quantity,reorder_level,warranty,description) VALUES($1,'shop-main','CI fixture',$1,'CI','Parts',10,20,8,1,'None','Test only')",[product]);
+  // Read-only fingerprints must detect changes outside the normalized loader.
+  const scan=async()=>{
+   await seed.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+   try{return await captureIdleTableEvidence(seed,async()=>{});}
+   finally{await seed.query('ROLLBACK');}
+  };
+  await seed.query('CREATE TABLE ci_outage_evidence_fixture (id integer PRIMARY KEY, value text)');
+  await seed.query("INSERT INTO ci_outage_evidence_fixture VALUES (1,'before')");
+  const before=await scan();
+  assert.equal(compareIdleTableEvidence(before,await scan()),'matched');
+  await seed.query("UPDATE ci_outage_evidence_fixture SET value='after' WHERE id=1");
+  assert.equal(compareIdleTableEvidence(before,await scan()),'different');
+  await seed.query('DROP TABLE ci_outage_evidence_fixture');
   await close(seed);
   const writer=await open(),guardian=fresh();
   // The continuity guard owns guardian cleanup, including establishment failures.
