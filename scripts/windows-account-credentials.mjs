@@ -1,6 +1,6 @@
 import {execFile} from 'node:child_process';
 import {join,isAbsolute} from 'node:path';
-import {lstat,realpath} from 'node:fs/promises';
+import {lstat,realpath,readdir} from 'node:fs/promises';
 import {isDeepStrictEqual} from 'node:util';
 import {secretValid} from '../cloud/account-broker/google-identity.mjs';
 import {validateRecoveryEnvelope} from '../cloud/account-broker/recovery-envelope.mjs';
@@ -29,7 +29,23 @@ export function createWindowsAccountCredentialStore(project){
   });
  };
  const read=async name=>validateAccountCredential(name,JSON.parse(await run('Read',name)));
- return Object.freeze({read,async write(name,value){
+ return Object.freeze({read,async listDevices(){
+  if(!isAbsolute(process.env.LOCALAPPDATA||''))throw Error('Windows profile unavailable.');
+  const folder=join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor','account-credentials');
+  let stat;
+  try{stat=await lstat(folder);}catch(e){if(e.code==='ENOENT')return [];throw e;}
+  if(!stat.isDirectory()||stat.isSymbolicLink()||!same(await realpath(folder),folder))throw Error('Invalid account credential directory.');
+  const names=await readdir(folder);
+  if(names.length>2000)throw Error('Account credential inventory requires review.');
+  const devices=[];
+  for(const name of names){
+   if(!name.startsWith('device-'))continue;
+   if(!name.endsWith('.dpapi')||!nameOk(name.slice(0,-6)))throw Error('Invalid account credential inventory.');
+   // Read through the native ACL/DPAPI worker, not plaintext filesystem data.
+   devices.push(await read(name.slice(0,-6)));
+  }
+  return devices;
+ },async write(name,value){
   const record=validateAccountCredential(name,value);
   try{await run('Write',name,JSON.stringify(record));}catch(error){
    // A response can be lost after the durable write. Only exact replay is safe.
