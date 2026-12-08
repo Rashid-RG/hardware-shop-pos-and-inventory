@@ -149,7 +149,32 @@ export async function handleRequest(req,env,{fetchToken=fetch,fetchKeys=googlePu
   return json({error:'Unavailable'},404);
  }catch{return json({error:'Account service unavailable'},503);}
 }
-export default {fetch:(req,env)=>handleRequest(req,env),async scheduled(_event,env){
+// Production edge gate: no request reaches D1 or Google when the binding
+// is missing, unavailable, or rejects the request. Limits are per edge location.
+export async function handleEdgeRequest(req,env){
+ try{
+  const c=config(env),url=new URL(req.url);
+  if(url.origin!==c.origin)return json({error:'Unavailable'},404);
+  const routes=new Map([
+   ['POST /v1/device/start','sensitive'],['GET /v1/google/authorize','sensitive'],['GET /v1/google/callback','sensitive'],
+   ['POST /v1/device/issue-approval','sensitive'],['POST /v1/device/approve','sensitive'],['POST /v1/device/revoke','sensitive'],
+   ['POST /v1/recovery/publish','sensitive'],['POST /v1/recovery/context','sensitive'],['POST /v1/device/check','poll'],['POST /v1/device/status','poll']
+  ]);
+  const group=routes.get(req.method+' '+url.pathname);
+  if(!group)return json({error:'Unavailable'},404);
+  const ip=req.headers.get('CF-Connecting-IP');
+  if(!ip||ip.length>64||!/^[0-9a-fA-F:.]+$/.test(ip)||typeof env.REQUEST_LIMIT?.limit!=='function'||typeof env.SENSITIVE_LIMIT?.limit!=='function')return json({error:'Account service unavailable'},503);
+  const key=await sha256('ars-edge-v1:'+ip);
+  const overall=await env.REQUEST_LIMIT.limit({key});
+  if(overall?.success!==true)return overall?.success===false?json({error:'Too many requests'},429):json({error:'Account service unavailable'},503);
+  if(group==='sensitive'){
+   const limited=await env.SENSITIVE_LIMIT.limit({key});
+   if(limited?.success!==true)return limited?.success===false?json({error:'Too many requests'},429):json({error:'Account service unavailable'},503);
+  }
+  return await handleRequest(req,env);
+ }catch{return json({error:'Account service unavailable'},503);}
+}
+export default {fetch:handleEdgeRequest,async scheduled(_event,env){
  // Retain only short-lived sign-in state. Never delete business owner bindings.
  await env.DB.prepare("DELETE FROM device_signin_requests WHERE expires_at<=?").bind(now()-86400).run();
 }};
