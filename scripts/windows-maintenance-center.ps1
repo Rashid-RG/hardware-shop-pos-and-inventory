@@ -545,10 +545,25 @@ $maintenanceStage='checking installation'
     } elseif ($reviewed.status -ceq 'multiple') {
      [void][Windows.Forms.MessageBox]::Show('Multiple verified requests exist. No backup was selected automatically. Contact support before proceeding.',$title,'OK','Warning')
     } elseif ($reviewed.status -ceq 'ready' -and $reviewed.request.requestDigest -cmatch '^[a-f0-9]{64}$' -and $reviewed.request.shutdownAuthorized -is [bool] -and -not $reviewed.request.shutdownAuthorized -and $reviewed.request.startupAllowed -is [bool] -and -not $reviewed.request.startupAllowed -and $reviewed.request.operationalRecoveryAuthorized -is [bool] -and -not $reviewed.request.operationalRecoveryAuthorized) {
-     [void][Windows.Forms.MessageBox]::Show(('Verified recovery request found: '+$reviewed.request.stem+[Environment]::NewLine+'No shutdown, restoration or restart was authorized.'),$title,'OK','Information')
+     if (-not $ordinary) {
+      [void][Windows.Forms.MessageBox]::Show('Verified recovery request found. A graceful maintenance shutdown is required before protected staging. No changes were made.',$title,'OK','Information')
+      continue
+     }
+     $request=$reviewed.request
+     $uuid='^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$'
+     if ($request.requestId -cnotmatch $uuid -or $request.copyId -cnotmatch $uuid -or $request.drillId -cnotmatch $uuid -or $request.stem -cnotmatch '^ars-[A-Za-z0-9_-]{1,140}-with-uploads$') {throw 'Invalid reviewed recovery identifiers.'}
+     $question='Prepare a verified recovery candidate from '+$request.stem+'? The original database will be preserved. Billing will remain stopped. This does not activate the recovered database.'
+     if ([Windows.Forms.MessageBox]::Show($question,$title,'YesNo','Question','Button2') -ne 'Yes') {continue}
+     $null=Assert-ArsPreActivationCancellation $binding
+     $stage=Join-Path $operationScripts 'prepare-windows-cloud-rollback.ps1'
+     Assert-ArsAdapterPlainPath $stage
+     $result=@(& $stage -Stem $request.stem -CopyId $request.copyId -DrillId $request.drillId -Confirmation 'STAGE VERIFIED CLOUD CANDIDATE' -RequestId $request.requestId -RequestDigest $request.requestDigest)
+     if ($result.Count -ne 1 -or $result[0] -cnotmatch '^ARS_CLOUD_ROLLBACK_FOLDER=.+$') {throw 'Recovery preparation result could not be verified.'}
+     [void][Windows.Forms.MessageBox]::Show('Recovery candidate prepared and verified. The original database is preserved. Maintenance remains active; live restoration and restart are not authorized.',$title,'OK','Information')
+     break
     } else {throw 'Invalid recovery discovery status.'}
    } catch {
-    [void][Windows.Forms.MessageBox]::Show('Recovery discovery could not be verified. Existing data and evidence are retained. No restoration was requested.',$title,'OK','Warning')
+    [void][Windows.Forms.MessageBox]::Show('Recovery review or preparation could not be verified. Retain all existing data and evidence. Do not retry a claimed request or restart billing without verification.',$title,'OK','Warning')
    }
    continue
   }
