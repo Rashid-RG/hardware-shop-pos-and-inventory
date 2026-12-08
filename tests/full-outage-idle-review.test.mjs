@@ -87,3 +87,9 @@ test('financial observation stops immediately if the protection changes or a res
  assert.equal(queries,1);
  await assert.rejects(inspectProtectedOutageFinancialControls({query:async()=>({rows:[{status:'unknown'}]})},async()=>{}),/Invalid or oversized control results/);
 });
+
+test('observation retries report failure without letting diagnostics affect protection',async()=>{
+ let time=0,attempts=0,reported=0;
+ const result=await retryIdleOutageObservation({eligible:()=>true,observe:async()=>{if(++attempts===1)throw Error('offline');return receipt;},onFailure:error=>{assert.equal(error.message,'offline');reported++;throw Error('diagnostic failure');},intervalMs:1000,windowMs:3000,now:()=>time,wait:async n=>{time+=n;}});
+ assert.equal(reported,1);assert.deepEqual(result,receipt);
+});

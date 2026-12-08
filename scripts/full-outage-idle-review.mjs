@@ -66,21 +66,26 @@ async function inspectOutageUnderFence({client,binding,evidence,local,reconstruc
  if(onReconstructed){if(!rebuilt?.state)throw Error('Reconstructed application state unavailable.');onReconstructed(rebuilt.state);await verify();}
  return Object.freeze({schema:1,kind:'full-outage-idle-observation',incidentDigest:evidence.incidentDigest,checkpointDigest:evidence.checkpointDigest,observationDigest:a.observationDigest,queryCount:18,databaseIdentityMatched:true,exclusiveReviewCompleted:true,reconstructionMatched:true,continuousWitnessVerified:false,preOutageBaselineMatched:false,preOutageProjectionMatched:projection.matched,projectionBaselineStatus:projection.status,projectionBaselineDigest:projection.baselineDigest,structuralReview:structural,financialReview:financial,publicTableBaselineStatus,publicTableBaselineDigest:baseline?.tableEvidence?.digest??null,returnedTableDigest:returnedTables?.digest??null,catalogBaselineStatus,preOutageCatalog:baseline?.catalogEvidence??null,returnedCatalog:returnedCatalog??null,accountingVerified:false,...blocked});
 }
-export async function observeFullOutageIdleDatabase({client,binding,evidence,assertLocal,reconstruct,baseline=undefined}){
+export async function observeFullOutageIdleDatabase({client,binding,evidence,assertLocal,reconstruct,baseline=undefined,assertRegistration=()=>true}){
  if(evidence?.state!=='live-idle-evidence-matched'||!hex(evidence.incidentDigest)||Object.entries(blocked).some(([k,v])=>k!=='automaticReplayAllowed'&&evidence[k]!==v)||binding?.database?.database!=='hardware_pos_ars'||typeof assertLocal!=='function'||typeof reconstruct!=='function')throw Error('Bound idle outage evidence required.');
  const local=()=>{if(assertLocal()!==true)throw Error('Idle outage context changed.');};
- local();
- return withMaintenanceSession(client,'hardware_pos_ars',async session=>{
+ const registration=()=>{local();if(typeof assertRegistration!=='function'||assertRegistration()!==true)throw Error('Idle outage registration changed.');local();};
+ registration();
+ const result=await withMaintenanceSession(client,'hardware_pos_ars',async session=>{
   local();await verifyDesktopSessionDatabase(client,binding);
   return withMaintenanceTableFence(client,session,fence=>withExclusiveDesktopReview(client,fence,async strict=>{
-   return inspectOutageUnderFence({client,binding,evidence,local,reconstruct,baseline,strict});
+   registration();
+   const observed=await inspectOutageUnderFence({client,binding,evidence,local,reconstruct,baseline,strict});
+   registration();await strict.assertActive();
+   return observed;
   }));
  });
+ registration();return result;
 }
 // Fixed, bounded retry. A new dedicated client is supplied for each attempt.
 // Never retry after local evidence changes; never treat timeout as permission.
-export async function retryIdleOutageObservation({eligible,observe,intervalMs=3000,windowMs=120000,now=()=>performance.now(),wait=delay}){
- if(typeof eligible!=='function'||typeof observe!=='function'||typeof now!=='function'||typeof wait!=='function'||!Number.isSafeInteger(intervalMs)||intervalMs<1000||!Number.isSafeInteger(windowMs)||windowMs<intervalMs||windowMs>120000)throw Error('Invalid outage observation retry.');
+export async function retryIdleOutageObservation({eligible,observe,intervalMs=3000,windowMs=120000,now=()=>performance.now(),wait=delay,onFailure=()=>{}}){
+ if(typeof eligible!=='function'||typeof observe!=='function'||typeof now!=='function'||typeof wait!=='function'||typeof onFailure!=='function'||!Number.isSafeInteger(intervalMs)||intervalMs<1000||!Number.isSafeInteger(windowMs)||windowMs<intervalMs||windowMs>120000)throw Error('Invalid outage observation retry.');
  const start=now(),deadline=start+windowMs;
  if(!Number.isFinite(start)||!Number.isFinite(deadline))return null;
  const inWindow=()=>{const current=now();return Number.isFinite(current)&&current>=start&&current<deadline;};
@@ -90,7 +95,7 @@ export async function retryIdleOutageObservation({eligible,observe,intervalMs=30
    const result=await observe();
    if(!eligible()||!inWindow())return null;
    if(result?.kind==='full-outage-idle-observation'&&Object.entries(blocked).every(([k,v])=>result[k]===v))return result;
-  }catch{/* Existing incident is retained on all failures. */}
+  }catch(error){/* Existing incident is retained on all failures. */try{onFailure(error);}catch{/* Diagnostics never affect protection. */}}
   if(!eligible()||!inWindow())return null;
   await wait(Math.min(intervalMs,Math.max(0,deadline-now())));
  }
@@ -101,12 +106,12 @@ export async function retryIdleOutageObservation({eligible,observe,intervalMs=30
 // incident under review, with a quiet cooldown between windows, until a
 // non-authorizing receipt is obtained or local evidence is no longer eligible.
 // This never releases a writer, clears an incident or enables billing.
-export async function retryIdleOutageObservationWhileEligible({eligible,observe,intervalMs=3000,windowMs=120000,cooldownMs=30000,now=()=>performance.now(),wait=ms=>delay(ms,undefined,{ref:false})}){
+export async function retryIdleOutageObservationWhileEligible({eligible,observe,intervalMs=3000,windowMs=120000,cooldownMs=30000,now=()=>performance.now(),wait=ms=>delay(ms,undefined,{ref:false}),onFailure=()=>{}}){
  if(typeof eligible!=='function'||typeof observe!=='function'||typeof now!=='function'||typeof wait!=='function'||!Number.isSafeInteger(cooldownMs)||cooldownMs<1000||cooldownMs>120000)throw Error('Invalid outage observation cooldown.');
  while(eligible()){
   const start=now();
   if(!Number.isFinite(start))return null;
-  const result=await retryIdleOutageObservation({eligible,observe,intervalMs,windowMs,now,wait});
+  const result=await retryIdleOutageObservation({eligible,observe,intervalMs,windowMs,now,wait,onFailure});
   const ended=now();
   if(!eligible()||!Number.isFinite(ended)||ended<start)return null;
   if(result)return result;

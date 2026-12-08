@@ -480,12 +480,22 @@ async function inspectFullOutageIdleCandidate(incident:ContinuityIncident){
   if(!eligible()||incident.outageReviewRunning)return;
   incident.outageReviewRunning=true;
   try{
-    const result=await retryIdleOutageObservationWhileEligible({eligible,observe:async()=>{
+    let lastFailure='';
+    const result=await retryIdleOutageObservationWhileEligible({eligible,onFailure:error=>{
+      // Only fixed, non-sensitive categories are logged; no SQL, paths or credentials.
+      const message=error instanceof Error?error.message:'';
+      const reason=/budget exhausted/.test(message)?'evidence-budget':/session exclusion|Other database clients/.test(message)?'unexpected-database-session':/registration|context changed/.test(message)?'local-context':/lock|lease|gate|owner/i.test(message)?'ownership':/timeout|connect|terminated/i.test(message)?'connection-or-timeout':'protected-review';
+      if(reason!==lastFailure){lastFailure=reason;console.warn('Protected outage observation retry:',reason);}
+    },observe:async()=>{
       if(!eligible()||pool.totalCount!==0||await writerContinuity.assertContinuous())return null;
-      const assertLocal=()=>eligible()&&pool.totalCount===0&&JSON.stringify(observeProtectedDesktopSessionBinding(loc,process.cwd(),buildPackage.version))===JSON.stringify(binding);
-      return observeFullOutageIdleDatabase({client:new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true}),binding,evidence,assertLocal,reconstruct:reconstructProtectedState,baseline});
+      const assertLocal=()=>eligible()&&pool.totalCount===0;
+      // This path is observation-only. Keep exact checkpoint/incident checks
+      // at every query, and rehash the complete registered release at the
+      // protected review boundaries rather than for every individual query.
+      const assertRegistration=()=>assertLocal()&&JSON.stringify(observeProtectedDesktopSessionBinding(loc,process.cwd(),buildPackage.version))===JSON.stringify(binding);
+      return observeFullOutageIdleDatabase({client:new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true}),binding,evidence,assertLocal,assertRegistration,reconstruct:reconstructProtectedState,baseline});
     }});
-    if(!result||!eligible()||pool.totalCount!==0)return;
+    if(!result||!eligible()||pool.totalCount!==0||JSON.stringify(observeProtectedDesktopSessionBinding(loc,process.cwd(),buildPackage.version))!==JSON.stringify(binding))return;
     const file=path.join(loc.runtime,'full-outage-observation-'+incident.digest+'-'+randomUUID()+'.json');
     const raw=Buffer.from(JSON.stringify({...result,recordedAt:new Date().toISOString()})+'\n');
     const fd=fs.openSync(file,'wx',0o600);

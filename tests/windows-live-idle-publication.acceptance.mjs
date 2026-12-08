@@ -189,11 +189,13 @@ try{
    assert.equal((await observer.query('SELECT pg_terminate_backend($1::integer) AS terminated',[original.guardian.pid])).rows[0].terminated,true);
    assert.equal((await observer.query('SELECT pg_terminate_backend($1::integer) AS terminated',[original.writer.pid])).rows[0].terminated,true);
   }finally{await observer.end();}
-  let observed;
+  let observed,lastReady;
   await until(async()=>{
    try{
     const r=await fetch('http://127.0.0.1:3000/api/ready',{signal:AbortSignal.timeout(5000)});
     const body=await r.json();
+    const next={status:r.status,database:body.database,review:body.automaticOutageReviewInProgress===true,observed:body.returnedDatabaseObservedAfterIdleOutage===true};
+    if(JSON.stringify(next)!==JSON.stringify(lastReady)){lastReady=next;console.log('Full-outage readiness:',JSON.stringify(next));}
     if(r.status!==503||body.database!=='recovery-required'||body.returnedDatabaseObservedAfterIdleOutage!==true)return false;
     const name=fs.readdirSync(runtime).find(n=>/^full-outage-observation-[a-f0-9]{64}-[a-f0-9-]{36}\.json$/.test(n));
     if(!name)return false;
