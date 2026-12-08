@@ -54,7 +54,7 @@ export async function runInstalledCloudRollbackPreparation({root,destination,mai
   const current=await reviewCurrentWindowsMaintenanceInstallation(root);
   for(const key of ['installation','desktopSid','identityDigest','manifestDigest','executable','sha256'])if(current[key]!==installation[key])throw Error('Recovery installation changed.');
   const entries=await readdir(control);
-  if(entries.some(n=>/^(?:instance\.json|activation\.json|handoff-pending\.json|installed-update-pending\.json|runtime-switch|switch-journal|repair-interrupted\.json|runtime-activation-interrupted\.json|runtime-migration-interrupted\.json|runtime-active\.json|runtime-previous\.json|runtime-failed-candidate\.json|release-selection\.json|journal-history-|handoff-stage-|handoff-closure)/i.test(n)))throw Error('Unrelated installed lifecycle evidence blocks cloud recovery.');
+  if(entries.some(n=>/^(?:instance\.json|activation\.json|handoff-pending\.json|cloud-recovery-pending\.json|installed-update-pending\.json|runtime-switch|switch-journal|repair-interrupted\.json|runtime-activation-interrupted\.json|runtime-migration-interrupted\.json|runtime-active\.json|runtime-previous\.json|runtime-failed-candidate\.json|release-selection\.json|journal-history-|handoff-stage-|handoff-closure)/i.test(n)))throw Error('Unrelated installed lifecycle evidence blocks cloud recovery.');
   signal.throwIfAborted();
  };
  await check();
