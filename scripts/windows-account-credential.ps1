@@ -53,4 +53,27 @@ try {
    [Console]::Write([Text.Encoding]::UTF8.GetString($bytes))
   } finally {[Array]::Clear($bytes,0,$bytes.Length)}
  }
-} catch {[Console]::Error.WriteLine('Protected account credential unavailable: '+$stage);exit 1}
+ } catch {
+ # Only predetermined error labels may leave this process. Never print
+ # exception messages, invocation lines, paths, input, or DPAPI output.
+ $reason='other'
+ switch -Exact ($_.Exception.Message) {
+  'Unexpected credential owner.' {$reason='owner'}
+  'Credential directory inheritance must be disabled.' {$reason='inheritance'}
+  'Credential ACL missing.' {$reason='acl-missing'}
+  'Unexpected credential access rule.' {$reason='access-rule'}
+  'Owner credential access missing.' {$reason='owner-access'}
+  'Redirected credential storage rejected.' {$reason='redirected-directory'}
+  'Redirected credential member rejected.' {$reason='redirected-member'}
+  'Invalid credential input.' {$reason='input'}
+  'Invalid protected account record.' {$reason='record'}
+  'Invalid account record.' {$reason='decoded-record'}
+  default {
+   if ($_.Exception -is [System.UnauthorizedAccessException]) {$reason='access-denied'}
+   elseif ($_.Exception -is [System.IO.IOException]) {$reason='io'}
+   elseif ($_.Exception -is [System.Management.Automation.ItemNotFoundException]) {$reason='missing'}
+   elseif ($_.Exception.InnerException -is [System.Security.Cryptography.CryptographicException] -or $_.Exception -is [System.Security.Cryptography.CryptographicException]) {$reason='cryptographic'}
+  }
+ }
+ [Console]::Error.WriteLine('Protected account credential unavailable: '+$stage+' / '+$reason);exit 1
+}
