@@ -78,5 +78,5 @@ test('durable request admission occurs after body parsing and the write queue ch
  assert.ok(parser>0&&queue>parser&&gate>queue);
  assert.ok(s.indexOf('mutationAdmission.admitted(res)',gate)>gate);
  assert.ok(!s.slice(s.indexOf('const mutationAdmission='),parser).includes('beginDesktopActivity()'));
- assert.match(s,/installTransactionFence\(pool, assertWriterBeforeCommit, acquireTransactionFence, verifyTransactionFenceOwnership,beginDesktopActivity\)/);
+ assert.match(s,/installTransactionFence\(pool, assertWriterBeforeCommit, acquireTransactionFence, verifyTransactionFenceOwnership,beginDesktopActivity,\s*async query=>desktopCommitEvidence\?\.prepare\(query\)\)/);
 });
