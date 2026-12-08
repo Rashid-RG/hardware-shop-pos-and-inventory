@@ -1,0 +1,51 @@
+// Durable owner notifications. No external network operation belongs in checkout.
+// Only an explicitly verified, enabled owner binding can produce a recipient.
+// A restored backup may contain old sending records: never blindly retry them.
+import {randomUUID} from 'node:crypto';
+import {validNotificationEmail} from './businessEmail.mjs';
+
+export async function initBusinessEmailOutbox(db){
+ await db.query("CREATE TABLE IF NOT EXISTS ars_business_email_owner (id TEXT PRIMARY KEY CHECK(id='owner'), user_id TEXT NOT NULL, user_created_at TIMESTAMPTZ NOT NULL, email TEXT NOT NULL, verified_at TIMESTAMPTZ NOT NULL, enabled BOOLEAN NOT NULL DEFAULT FALSE, revision UUID NOT NULL)");
+ await db.query("CREATE TABLE IF NOT EXISTS ars_business_email_outbox (id TEXT PRIMARY KEY, invoice_id TEXT NOT NULL, shop_id TEXT NOT NULL, owner_revision UUID NOT NULL, recipient TEXT NOT NULL, snapshot JSONB NOT NULL, state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','preparing','sending','accepted','uncertain','blocked')), attempt_id UUID, attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts>=0), next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), accepted_at TIMESTAMPTZ, UNIQUE(invoice_id,owner_revision))");
+}
+// No foreign keys: legacy normalized state saves can truncate users and sales.
+// Match the live account incarnation and current role before each operation.
+const ownerJoin="o.id='owner' AND o.enabled AND u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin'";
+export async function enqueueInvoiceOwnerEmail(client,invoice,shopName){
+ if(!invoice?.id||!invoice.shopId||!invoice.invoiceNumber)throw Error('Missing committed invoice identity.');
+ const owner=await client.query("SELECT o.email,o.revision FROM ars_business_email_owner o JOIN users u ON "+ownerJoin+" FOR SHARE OF o,u");
+ if(!owner.rows.length)return false;
+ const record=owner.rows[0];
+ if(!validNotificationEmail(record.email))return false;
+ // Snapshot the finalized invoice, not arbitrary client-provided recipients.
+ // Later rendering must use this snapshot, not mutable customer details.
+ const snapshot=JSON.stringify({schema:1,invoice,shopName:String(shopName||'ARS Distributors')});
+ await client.query("INSERT INTO ars_business_email_outbox(id,invoice_id,shop_id,owner_revision,recipient,snapshot) VALUES($1,$2,$3,$4,$5,$6::jsonb) ON CONFLICT(invoice_id,owner_revision) DO NOTHING",
+ ['invoice-owner:'+invoice.id,invoice.id,invoice.shopId,record.revision,record.email,snapshot]);
+ return true;
+}
+// Claim only work whose owner binding remains active. No resend of uncertain
+// provider submissions, including jobs stranded by a crash or backup restore.
+export async function claimInvoiceEmail(db){
+ const attempt=randomUUID();
+ const result=await db.query("WITH candidate AS (SELECT j.id FROM ars_business_email_outbox j JOIN ars_business_email_owner o ON o.revision=j.owner_revision AND o.email=j.recipient JOIN users u ON "+ownerJoin+" WHERE j.state='queued' AND j.next_attempt_at<=NOW() ORDER BY j.created_at,j.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED) UPDATE ars_business_email_outbox j SET state='preparing',attempt_id=$1,attempts=attempts+1,updated_at=NOW() FROM candidate WHERE j.id=candidate.id RETURNING j.id,j.invoice_id,j.shop_id,j.owner_revision,j.recipient,j.snapshot,j.attempt_id,j.attempts",[attempt]);
+ return result.rows[0]||null;
+}
+export async function beginInvoiceEmailSend(db,job){
+ // Commit the send-intent before any network call. Check the owner again.
+ const result=await db.query("UPDATE ars_business_email_outbox j SET state='sending',updated_at=NOW() FROM ars_business_email_owner o,users u WHERE j.id=$1 AND j.attempt_id=$2 AND j.state='preparing' AND o.revision=j.owner_revision AND o.email=j.recipient AND "+ownerJoin+" RETURNING j.id",[job.id,job.attempt_id]);
+ return result.rowCount===1;
+}
+export async function settleInvoiceEmail(db,job,outcome){
+ const transitions={accepted:['sending','accepted'],uncertain:['sending','uncertain'],retry:['preparing','queued'],blocked:['preparing','blocked']};
+ if(!Object.hasOwn(transitions,outcome))throw Error('Invalid mail outcome.');
+ const [before,after]=transitions[outcome];
+ // A retry is allowed only before provider submission, with bounded backoff.
+ const result=await db.query("UPDATE ars_business_email_outbox SET state=$3,updated_at=NOW(),accepted_at=CASE WHEN $3='accepted' THEN NOW() ELSE accepted_at END,next_attempt_at=CASE WHEN $3='queued' THEN NOW()+LEAST(3600,60*power(2,LEAST(attempts,6))) * INTERVAL '1 second' ELSE next_attempt_at END WHERE id=$1 AND attempt_id=$2 AND state=$4 RETURNING id",[job.id,job.attempt_id,after,before]);
+ return result.rowCount===1;
+}
+// Recovery is explicit and only valid when no worker is still active.
+// Preparing means no send intent was committed. Sending means unknowable.
+export async function recoverInterruptedEmailJobs(db){
+ await db.query("UPDATE ars_business_email_outbox SET state=CASE WHEN state='sending' THEN 'uncertain' ELSE 'queued' END,updated_at=NOW(),attempt_id=NULL WHERE state IN ('preparing','sending')");
+}

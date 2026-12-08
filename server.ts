@@ -1,5 +1,6 @@
 import {initWhatsAppReminders,listReminderQueue,saveReminderConsent,runWhatsAppReminders} from './backend/whatsappReminders';
 import {invoiceEmail,passwordRecoveryEmail,validNotificationEmail} from './backend/services/businessEmail.mjs';
+import {initBusinessEmailOutbox,enqueueInvoiceOwnerEmail} from './backend/services/businessEmailOutbox.mjs';
 import {initOutstandingReports,outstandingSchedule,setOutstandingSchedule,readOutstandingSnapshot,runOutstandingSchedules} from './backend/outstandingReports';
 import {initCollectionAssignments} from './backend/collectionAssignments';
 import {initFifoCollections} from './backend/fifoCollections';
@@ -2085,6 +2086,7 @@ const getActiveShopContext = (state: DBState, req?: express.Request) => {
 
 const initPostgres = async (database:Pool|PoolClient=pool) => {
   await initInvoiceDraftStore(database);
+  await initBusinessEmailOutbox(database);
   await database.query(`
     CREATE TABLE IF NOT EXISTS app_state (
       id TEXT PRIMARY KEY,
@@ -5764,7 +5766,7 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
       const retired=await discardInvoiceDraft(client,scope,draftRevision);
       if(retired.state!=='discarded')throw Error('Saved invoice draft changed or access denied.');
     };
-    const result=await checkoutTransaction(tx, (req as AppRequest).authUser?.role || 'Cashier', activeShopName, undefined, financialPayment,request,creditTerms,checkoutCheque,checkoutCheques,immediatePayments,retireDraft);
+    const result=await checkoutTransaction(tx, (req as AppRequest).authUser?.role || 'Cashier', activeShopName, undefined, financialPayment,request,creditTerms,checkoutCheque,checkoutCheques,immediatePayments,retireDraft,(client,invoice)=>enqueueInvoiceOwnerEmail(client,invoice,activeShopName));
     if(result.replayed){
       const saved=await loadStateFromNormalized();
       const existing=saved?.transactions.find(t=>t.id===txId&&t.shopId===activeShopId);
@@ -8317,7 +8319,7 @@ app.post('/api/quotations/:id/convert',requireRole(['Super Admin','Store Manager
     status:'Completed'
   };
   try{
-    await checkoutTransaction(tx,auth.role,activeShopName,q.id,financialPayment,request,creditTerms);
+    await checkoutTransaction(tx,auth.role,activeShopName,q.id,financialPayment,request,creditTerms,undefined,undefined,undefined,undefined,(client,invoice)=>enqueueInvoiceOwnerEmail(client,invoice,activeShopName));
   }catch(error){
     return res.status(409).json({error:(error as Error).message||'Quotation conversion failed.'});
   }

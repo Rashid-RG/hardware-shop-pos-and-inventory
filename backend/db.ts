@@ -1729,7 +1729,7 @@ export const updateStoreSettings = async (s: StoreSettings) => {
  * 5) Update Customer credit/loyalty balances.
  * 6) Write ActivityLogs.
  */
-export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: string, activeShopName: string, quotationId?: string, financialPayment?:{destinationAccountId:string;recordedBy:string;effectiveDate:string}, request?:{fingerprint:string;actor:string}, creditTerms?:{dueDate:string;evidence:string;recordedBy:string}, checkoutCheque?:CheckoutCheque, checkoutCheques?:CheckoutChequeAllocation[], immediatePayments?:ImmediateCheckoutPayment[], retireDraft?:(client:PoolClient)=>Promise<void>) => {
+export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: string, activeShopName: string, quotationId?: string, financialPayment?:{destinationAccountId:string;recordedBy:string;effectiveDate:string}, request?:{fingerprint:string;actor:string}, creditTerms?:{dueDate:string;evidence:string;recordedBy:string}, checkoutCheque?:CheckoutCheque, checkoutCheques?:CheckoutChequeAllocation[], immediatePayments?:ImmediateCheckoutPayment[], retireDraft?:(client:PoolClient)=>Promise<void>,queueOwnerEmail?:(client:PoolClient,invoice:SalesTransaction)=>Promise<unknown>) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -2056,6 +2056,8 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
     // Same transaction as stock, credit, invoice counter and request evidence.
     // Any stale draft revision rolls back the entire sale.
     if(retireDraft)await retireDraft(client);
+    // Queue only the final sale snapshot. Existing request replays return above.
+    if(queueOwnerEmail)await queueOwnerEmail(client,{...tx,wholesaleMeta:savedWholesaleMeta,paymentStatus:mixedPlan?'PARTIALLY PAID':tx.paymentStatus});
     await client.query('COMMIT');
     tx.wholesaleMeta=savedWholesaleMeta;
     if(mixedPlan)tx.paymentStatus='PARTIALLY PAID';
