@@ -6,7 +6,7 @@ import {promisify} from 'node:util';
 const exec=promisify(execFile);
 const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
 const version=v=>typeof v==='string'&&/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/.test(v);
-const blockers=['installed-update-pending.json','maintenance.json','maintenance-shutdown.json','maintenance-hold.json','activation.json','handoff-pending.json','runtime-switch-intent.json','runtime-switch-journal.json','runtime-active.json','release-selection.json','repair-interrupted.json','runtime-activation-interrupted.json','runtime-previous.json','runtime-failed-candidate.json','switch-journal.json','runtime-migration-interrupted.json'];
+const blockers=['cloud-recovery-pending.json','installed-update-pending.json','maintenance.json','maintenance-shutdown.json','maintenance-hold.json','activation.json','handoff-pending.json','runtime-switch-intent.json','runtime-switch-journal.json','runtime-active.json','release-selection.json','repair-interrupted.json','runtime-activation-interrupted.json','runtime-previous.json','runtime-failed-candidate.json','switch-journal.json','runtime-migration-interrupted.json'];
 // Read-only checks are repeated immediately before a fresh hold is published.
 // Do not remove locks: they may be evidence of a live or interrupted backup.
 export async function assertNoPendingBackupOperation(loc){
