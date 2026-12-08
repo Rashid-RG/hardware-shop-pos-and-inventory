@@ -30,6 +30,7 @@ END;
 CREATE TABLE device_approval_codes (
   approval_hash TEXT PRIMARY KEY NOT NULL,
   request_id TEXT NOT NULL UNIQUE,
+  issuer_device_id TEXT,
   owner_id TEXT NOT NULL REFERENCES business_owners(owner_id),
   owner_revision INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
