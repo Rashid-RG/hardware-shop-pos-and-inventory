@@ -15,7 +15,10 @@ export function inspectInvoiceDrafts(storage,owner,shopIds){
    // A pending request is never an ordinary unpaid document, even if the
    // cart is empty or the legacy request body is missing.
    if(value.pending||value.requestBody!==null&&value.requestBody!==undefined){unconfirmed++;continue;}
-   if(value.cart.length)drafts++;
+   // A retained record with no lines is still unfinished work. Future
+   // editor snapshots may contain customer or payment details only. The
+   // inspector must never certify such a record as safe to abandon.
+   drafts++;
   }catch{unavailable=true;}
  }
  return {state:unconfirmed?'unconfirmed':unavailable?'unavailable':drafts?'dirty':'clean',drafts,unconfirmed};

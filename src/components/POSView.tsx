@@ -7,7 +7,7 @@ import { invoiceFooter } from '../utils/invoiceFooter';
 import { notify } from '../utils/notifications';
 import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog';
 import { billingLayoutPreference, billingShortcut } from '../utils/billingWorkspace';
-import { snapshotInvoiceLines,restoreInvoiceLines,canCheckoutWithSavedDraft,validateSavedInvoiceDraft,type SavedInvoiceDraft,type EditableInvoiceDraft } from '../utils/invoiceDraftWorkspace';
+import { snapshotInvoiceLines,restoreInvoiceLines,canCheckoutWithSavedDraft,validateSavedInvoiceDraft,restoreLocalInvoicePayment,type SavedInvoiceDraft,type EditableInvoiceDraft } from '../utils/invoiceDraftWorkspace';
 import { sanitizeImageSrc } from '../utils/sanitizeImageSrc';
 import { invoiceTotals, roundMoney } from '../utils/invoiceTotals';
 import {normalizeImmediateCheckoutPayments,planMixedCheckout,readCheckoutPaymentSummary,type ImmediateCheckoutPayment} from '../utils/mixedCheckout';
@@ -227,8 +227,9 @@ export default function POSView({
   const [descriptionDraft, setDescriptionDraft] = useState('');
   const [discountMode, setDiscountMode] = useState<'amount' | 'percent'>(restoredDraft?.discountMode === 'percent' ? 'percent' : 'amount');
   const [discountInput, setDiscountInput] = useState<string>(restoredDraft?.discountInput || '0');
-  const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'Credit Card' | 'Debit Card' | 'QR Code' | 'Bank Transfer' | 'Mobile Wallet' | 'Credit Account'>('Credit Account');
   const managerFinancialPosting=['Super Admin','Store Manager'].includes(currentRole);
+  const restoredPayment=restoreLocalInvoicePayment(restoredDraft,managerFinancialPosting);
+  const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'Credit Card' | 'Debit Card' | 'QR Code' | 'Bank Transfer' | 'Mobile Wallet' | 'Credit Account'>(restoredPayment.method);
   const [chequeSelected,setChequeSelected]=useState<boolean>(managerFinancialPosting&&restoredDraft?.chequeSelected===true);
   type ChequeDraft={chequeNumber:string;issuingBank:string;drawerName:string;dueDate:string;note:string;amount:string};
   const blankCheque=():ChequeDraft=>({chequeNumber:'',issuingBank:'',drawerName:'',dueDate:'',note:'',amount:''});
@@ -249,8 +250,8 @@ export default function POSView({
 
   const invalidCreditTerms=activeCreditTerms&&Boolean(creditDueDate||creditEvidence.trim())&&(!creditDueDate||creditDueDate<creditToday||!creditEvidence.trim()||creditEvidence.trim().length>500);
   const [invoiceAccounts,setInvoiceAccounts]=useState<{id:string;name:string;kind:string;active:boolean;balance:number}[]>([]);
-  const [invoiceAccountId,setInvoiceAccountId]=useState('');
-  const restoreAccount=React.useRef<{method:string;id:string}|null>(null);
+  const [invoiceAccountId,setInvoiceAccountId]=useState(restoredPayment.accountId);
+  const restoreAccount=React.useRef<{method:string;id:string}|null>(restoredPayment.accountId?{method:restoredPayment.method,id:restoredPayment.accountId}:null);
   const [invoiceAccountsLoading,setInvoiceAccountsLoading]=useState(false);
   const [invoiceAccountsError,setInvoiceAccountsError]=useState('');
   const needsInvoiceAccount=managerFinancialPosting&&['Cash','Bank Transfer'].includes(paymentMethod);
@@ -286,14 +287,14 @@ export default function POSView({
       if (cart.length === 0 && !requestBody) sessionStorage.removeItem(draftKey);
       else sessionStorage.setItem(draftKey, JSON.stringify({
         cart, customer: selectedCustomer, repId: selectedSalesRepId,
-        discountMode, discountInput, creditDueDate, creditEvidence, chequeSelected,chequeRows,multipleChequeAmounts,mixedSelected,mixedCash,mixedBank,mixedCashAccount,mixedBankAccount, wholesaleMeta: wholesaleMetaDraft, pending, requestBody:pending?requestBody:null, printAfterSave,
+        discountMode, discountInput, paymentMethod, invoiceAccountId, creditDueDate, creditEvidence, chequeSelected,chequeRows,multipleChequeAmounts,mixedSelected,mixedCash,mixedBank,mixedCashAccount,mixedBankAccount, wholesaleMeta: wholesaleMetaDraft, pending, requestBody:pending?requestBody:null, printAfterSave,
       }));
       return true;
     } catch { return false; }
   };
   useEffect(() => {
     setDraftSaved(persistDraft());
-  }, [draftKey, cart, selectedCustomer, selectedSalesRepId, discountMode, discountInput, wholesaleMetaDraft, creditDueDate,creditEvidence,chequeSelected,chequeRows,multipleChequeAmounts,mixedSelected,mixedCash,mixedBank,mixedCashAccount,mixedBankAccount,checkoutUncertain,pendingCheckoutBody,pendingPrint]);
+  }, [draftKey, cart, selectedCustomer, selectedSalesRepId, discountMode, discountInput, paymentMethod, invoiceAccountId, wholesaleMetaDraft, creditDueDate,creditEvidence,chequeSelected,chequeRows,multipleChequeAmounts,mixedSelected,mixedCash,mixedBank,mixedCashAccount,mixedBankAccount,checkoutUncertain,pendingCheckoutBody,pendingPrint]);
   const [barcodeBuffer, setBarcodeBuffer] = useState('');
   const [barcodeNotification, setBarcodeNotification] = useState<{ msg: string; type: 'ok' | 'err' } | null>(null);
   const [lastScannedItem, setLastScannedItem] = useState<{ label: string; code: string } | null>(null);

@@ -58,3 +58,14 @@ export function validateSavedInvoiceDraft(value:unknown):SavedInvoiceDraft{
  if(!v||typeof v!=='object'||typeof v.revision!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v.revision)||v.draft?.schema!==1||!Array.isArray(v.draft.lines)||typeof v.updatedAt!=='string')throw Error('Invalid saved invoice draft response.');
  return {revision:v.revision,draft:v.draft,updatedAt:v.updatedAt};
 }
+
+// Tab-local recovery is not permission to post a payment. Restore only a
+// supported method and an eligible receiving-account identifier; the live
+// account query and checkout validation must still approve the selection.
+export function restoreLocalInvoicePayment(value:unknown,manager:boolean):{method:DraftPaymentMethod;accountId:string}{
+ const draft=value&&typeof value==='object'?value as Record<string,unknown>:{};
+ const methods:DraftPaymentMethod[]=manager?['Credit Account','Cash','Bank Transfer']:['Credit Account','Cash','Credit Card','Debit Card','QR Code','Bank Transfer','Mobile Wallet'];
+ const method=methods.includes(draft.paymentMethod as DraftPaymentMethod)?draft.paymentMethod as DraftPaymentMethod:'Credit Account';
+ const accountId=manager&&(method==='Cash'||method==='Bank Transfer')&&typeof draft.invoiceAccountId==='string'&&draft.invoiceAccountId.length<=200?draft.invoiceAccountId:'';
+ return {method,accountId};
+}

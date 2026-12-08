@@ -37,3 +37,9 @@ test('save and discard request verification, not immediate shutdown',()=>{
  assert.equal(decideDesktopClose({state:'saving'},'discard'),'wait');
  assert.equal(decideDesktopClose({state:'unavailable'},'discard'),'keep-open');
 });
+test('a retained empty-cart workspace cannot be mistaken for no unfinished work',()=>{
+ const rows=new Map([[key('u','a'),JSON.stringify({cart:[],pending:false,customer:{id:'customer-1'},repId:'rep-1'})]]);
+ const work=inspectInvoiceDrafts(storage(rows),'u',['a']);
+ assert.deepEqual(work,{state:'dirty',drafts:1,unconfirmed:0});
+ assert.equal(decideDesktopClose(work),'ask');
+});
