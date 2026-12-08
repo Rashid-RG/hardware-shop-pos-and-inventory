@@ -65,6 +65,7 @@ jobs:
           tests/cloud-recovery-latest-selection.test.mjs
           tests/cloud-recovery-preflight.test.mjs
           tests/cloud-recovery-guided.test.mjs
+          tests/cloud-recovery-maintenance-request.test.mjs
           tests/cloud-recovery-rollback-preparation.test.mjs
           tests/cloud-recovery-source-verification.test.mjs
           tests/recovery-catalog-fingerprints.test.mjs
@@ -94,7 +95,7 @@ jobs:
           tests/windows-desktop-close-lifecycle.test.mjs
           tests/windows-maintenance-usability.test.mjs
           tests/windows-strict-offline-setup.test.mjs
-      # Verify guided download, isolated restoration and retained recovery readiness evidence.
+      # Verify authenticated recovery handoff, exact evidence and one-time native staging claim.
       - name: Real disposable PostgreSQL combined cutover and rollback
         env:
           ARS_CLOUD_CUTOVER_CI: disposable-postgres
