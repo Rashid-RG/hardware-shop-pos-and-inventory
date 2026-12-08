@@ -105,6 +105,17 @@ try{
  fs.copyFileSync(path.join(app,'package.json'),path.join(project,'package.json'));
  fs.copyFileSync(path.join(app,'dist','index.html'),path.join(dist,'index.html'));
  const policy={name:'disposable-live-idle-policy',setup(b){
+  // Instrument ONLY the isolated compiled executable. On the third recovery
+  // crash after the actual idle checkpoint is flushed, but before settlement.
+  // The earlier two rounds must exercise the unchanged implementation.
+  b.onLoad({filter:/[/\\]server\.ts$/},args=>{
+   if(path.resolve(args.path).toLowerCase()!==path.join(source,'server.ts').toLowerCase())return;
+   const original=fs.readFileSync(args.path,'utf8');
+   const boundary='    checkpoint.finishProtectedIdlePublication(rearmed,assertSettled);';
+   assert.equal(original.split(boundary).length,2);
+   const injection="    if(fs.readdirSync(runtimePaths.root).filter(n=>/^idle-publication-[a-f0-9]{64}$/.test(n)).length===3)process.exit(91);";
+   return {loader:'ts',resolveDir:source,contents:original.replace(boundary,()=>boundary+'\n'+injection)};
+  });
   b.onLoad({filter:/writer-loss-closure-policy\.mjs$/},args=>{
    if(path.resolve(args.path).toLowerCase()!==policyPath.toLowerCase())throw Error('Unexpected policy module.');
    return {loader:'js',contents:[
@@ -133,9 +144,13 @@ try{
  write(path.join(state,'runtime-registration.json'),{schema:1,kind:'windows-fresh-runtime-registration',project,runtime,desktopSid,originalConfigurationRetained:true,activationAllowed:false,databaseBindingDigest,installationIdentityDigest});
  fs.writeFileSync(path.join(runtime,'.env.local'),'DATABASE_URL='+conn+'\nJWT_SECRET='+jwt+'\n',{flag:'wx'});
  const base=Object.fromEntries(Object.entries(env).filter(([k])=>/^(SYSTEMROOT|WINDIR|SYSTEMDRIVE|PATH|TEMP|TMP|USERPROFILE|HOME|COMSPEC|PATHEXT|PROGRAMFILES|PROGRAMFILES\(X86\)|PROGRAMDATA|GITHUB_ACTIONS|RUNNER_ENVIRONMENT|RUNNER_OS)$/i.test(k)));
- child=spawn(process.execPath,[serverPath],{cwd:project,windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...base,LOCALAPPDATA:local,APPDATA:local,ARS_RUNTIME_ROOT:runtime,NODE_ENV:'production',PORT:'3000',ARS_LISTEN_HOST:'127.0.0.1',DATABASE_URL:conn,JWT_SECRET:jwt,ARS_DESKTOP_SHUTDOWN_PIPE:'\\\\.\\pipe\\'+pipe,ARS_DESKTOP_SHUTDOWN_SECRET:secret}});
- exited=new Promise((resolve,reject)=>{child.once('exit',resolve);child.once('error',reject);});
- for(const stream of [child.stdout,child.stderr])stream.on('data',b=>{logs=(logs+b).slice(-16000);});
+ const launchOptions={cwd:project,windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...base,LOCALAPPDATA:local,APPDATA:local,ARS_RUNTIME_ROOT:runtime,NODE_ENV:'production',PORT:'3000',ARS_LISTEN_HOST:'127.0.0.1',DATABASE_URL:conn,JWT_SECRET:jwt,ARS_DESKTOP_SHUTDOWN_PIPE:'\\\\.\\pipe\\'+pipe,ARS_DESKTOP_SHUTDOWN_SECRET:secret}};
+ const launch=()=>{
+  child=spawn(process.execPath,[serverPath],launchOptions);
+  exited=new Promise((resolve,reject)=>{child.once('exit',resolve);child.once('error',reject);});
+  for(const stream of [child.stdout,child.stderr])stream.on('data',b=>{logs=(logs+b).slice(-16000);});
+ };
+ launch();
  write(record,{schema:1,project,pid:child.pid,pipe,startedUtc:'638000000000000000',protectedSecret:'ci-only'});
  const version=JSON.parse(fs.readFileSync(path.join(project,'package.json'),'utf8')).version;
  await until(async()=>{try{await verifyInstalledRelease(version,child.pid,3000,{businessOnly:true});return true;}catch{return false;}},'Initial fixture readiness unavailable');
@@ -164,6 +179,47 @@ try{
  }finally{await reader.end();}
  await request('/api/auth/logout','POST');token=undefined;
  console.log('Two actual same-process live recovery publications, subsequent billing, duplicate rejection, customer credit and stock preservation passed in disposable build.');
+ // Actual process interruption at the narrowest remaining release boundary.
+ const crashAdmin=createClient(conn.replace('/hardware_pos_ars','/postgres'));
+ try{
+  await crashAdmin.connect();
+  let original;
+  await until(async()=>{
+   try{if(inspectDesktopRestartCheckpoint(loc,project,version).phase!=='idle')return false;}catch{return false;}
+   original=await pair(crashAdmin);return !!original;
+  },'Third settled session unavailable');
+  assert.equal((await crashAdmin.query('SELECT pg_terminate_backend($1::integer) AS terminated',[original.writer.pid])).rows[0].terminated,true);
+ }finally{await crashAdmin.end();}
+ const crashCode=await Promise.race([exited,delay(120000,undefined,{ref:false}).then(()=>{throw Error('Publication interruption did not reach injected boundary: '+logs);})]);
+ assert.equal(crashCode,91,'Unexpected failure before exact publication boundary: '+logs);
+ const interrupted=fs.readdirSync(runtime).filter(n=>/^idle-publication-[a-f0-9]{64}$/.test(n)&&!seen.has(n));
+ assert.equal(interrupted.length,1);
+ const archive=path.join(runtime,interrupted[0]);
+ assert.equal(JSON.parse(fs.readFileSync(checkpoint,'utf8')).phase,'idle');
+ assert.equal(fs.existsSync(marker),false);
+ assert.equal(fs.existsSync(path.join(runtime,'.ars-writer-recovery-pending.json')),false);
+ assert.equal(fs.existsSync(path.join(archive,'publication-completed.json')),true);
+ assert.equal(fs.existsSync(path.join(archive,'publication-settled.json')),false);
+ assert.throws(()=>assertNoUnsettledIdlePublication(runtime),/Startup blocked/);
+ assert.throws(()=>inspectDesktopRestartCheckpoint(loc,project,version),/publication|recovery|incident/i);
+ const retained=[checkpoint,record,...fs.readdirSync(archive).map(n=>path.join(archive,n))];
+ const hashes=retained.map(fileDigest);
+ // Direct executable startup must also fail; the existing desktop record
+ // is retained unchanged, never replaced with the new child PID.
+ logs='';launch();
+ const blocked=await Promise.race([exited,delay(30000,undefined,{ref:false}).then(()=>{throw Error('Interrupted publication did not block restart: '+logs);})]);
+ assert.equal(blocked,1);
+ assert.match(logs,/Unresolved idle publication evidence/);
+ assert.deepEqual(retained.map(fileDigest),hashes);
+ assert.equal(fs.existsSync(path.join(archive,'publication-settled.json')),false);
+ const afterCrash=createClient();
+ try{
+  await afterCrash.connect();
+  assert.equal(Number((await afterCrash.query('SELECT quantity FROM products WHERE id=$1',[product.id])).rows[0].quantity),6);
+  assert.equal(Number((await afterCrash.query('SELECT credit_balance FROM customers WHERE id=$1',[customer.id])).rows[0].credit_balance),Number(prior.total)+Number(next.total));
+  assert.equal(Number((await afterCrash.query('SELECT count(*) FROM sales_transactions WHERE id IN ($1,$2)',[prior.id,next.id])).rows[0].count),2);
+ }finally{await afterCrash.end();}
+ console.log('Actual compiled process interruption after idle checkpoint and before durable settlement: direct restart rejected, original evidence and billing records preserved.');
 }finally{
  if(child){if(child.exitCode===null&&child.signalCode===null)child.kill();await exited;}
  assert.equal(fileDigest(original),originalDigest);
