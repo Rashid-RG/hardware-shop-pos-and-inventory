@@ -198,13 +198,18 @@ function Get-ArsMaintenanceSummary {
   $release=Get-Content -LiteralPath (Join-Path $root 'PILOT-RELEASE.json') -Raw -ErrorAction Stop | ConvertFrom-Json
   if ($release.commit -is [string] -and $release.commit -cmatch '^[0-9a-f]{40}$') {$buildId=$release.commit.Substring(0,12)}
  } catch {}
+ $guidance=if ($held -or $interruption) {'Attention required. Keep the existing database. Open Database recovery or review the interrupted update.'}
+ elseif (-not $build -or -not $config) {'Application files or configuration need review. Contact support; do not reinstall or reset the database.'}
+ elseif ($ready) {'POS is responding and the database reports ready. No repair is recommended by this check.'}
+ else {'POS is not currently confirmed ready. If billing cannot open normally, use Database recovery.'}
  @(
+  $guidance
+  ''
   ('Package build: '+$buildId+'   |   Production files: '+$(if ($build) {'Present'} else {'Review required'}))
   ('Runtime configuration: '+$(if ($config) {'Present (not validated)'} else {'Review required'}))
   ('Maintenance evidence: '+$(if ($incidentState -ceq 'review-required') {'Database recovery required'} elseif ($incidentState -ceq 'unknown') {'Runtime evidence not verified'} elseif ($held -or $interruption) {'Review required'} else {'No listed marker found'}))
   ('Database readiness: '+$(if ($ready) {'Endpoint reports ready'} else {'Not confirmed'}))
-  ''
-  'Diagnostics and isolated repair preparation. Repair activation and uninstall remain locked.'
+  'Status is diagnostic only. Protected operations still require their own checks.'
  ) -join [Environment]::NewLine
 }
 # Use a single explicit action per selection; no cascading confirmation dialogs.
@@ -214,7 +219,7 @@ function Show-ArsMaintenanceMenu([switch]$Stopped) {
   $form.ClientSize=New-Object Drawing.Size(660,700)
    Enable-ArsMaintenanceViewport $form
   $summary=New-Object Windows.Forms.Label
-  $summary.SetBounds(26,130,586,145)
+  $summary.SetBounds(26,130,586,174)
   $summary.BackColor=[Drawing.Color]::FromArgb(242,246,250)
   $summary.ForeColor=[Drawing.Color]::FromArgb(34,51,72)
   $summary.Padding=New-Object Windows.Forms.Padding(12)
@@ -222,17 +227,26 @@ function Show-ArsMaintenanceMenu([switch]$Stopped) {
   $form.Controls.Add($summary)
   # Paint the window before probing the local endpoint. Keep all existing
   # per-action checks and the interrupted-update routing unchanged.
-  $form.Add_Shown({
-   param($sender,$eventArgs)
+  $refreshStatus=New-Object Windows.Forms.Button
+  $refreshStatus.Text='Refresh status'
+  $refreshStatus.SetBounds(480,74,132,38)
+  $refreshStatus.FlatStyle='Flat'
+  $form.Controls.Add($refreshStatus)
+  $updateStatus={
+   $refreshStatus.Enabled=$false
+   $summary.Text='Checking installed application and local database status...'
    $summary.Refresh()
    try {$summary.Text=Get-ArsMaintenanceSummary}
    catch {$summary.Text='Application status could not be verified. Use Software updates or Database Recovery Center for a protected review. No changes were made.'}
-  }.GetNewClosure())
+   finally {$refreshStatus.Enabled=$true}
+  }.GetNewClosure()
+  $form.Add_Shown($updateStatus)
+  $refreshStatus.Add_Click($updateStatus)
   # Normal operators see two everyday actions. Advanced tools remain
   # available, but none is executed merely by revealing the group.
   $items=@(
    @{id='update';label='Software updates';primary=$true},
-   @{id='database-recovery';label='Database recovery';primary=$true},
+   @{id='database-recovery';label='Check / recover database';primary=$true},
    @{id='recovery';label='Review interrupted update';primary=$false},
    @{id='shutdown';label='Prepare maintenance shutdown';primary=$false},
    @{id='uninstall';label='Uninstall (review only)';primary=$false},
@@ -252,7 +266,7 @@ function Show-ArsMaintenanceMenu([switch]$Stopped) {
    )
   }
   $caption=New-Object Windows.Forms.Label
-  $caption.Text='Common actions';$caption.SetBounds(26,291,586,26)
+  $caption.Text='What would you like to do?';$caption.SetBounds(26,308,586,26)
   $caption.Font=New-Object Drawing.Font('Segoe UI',11,[Drawing.FontStyle]::Bold)
   $form.Controls.Add($caption)
   $advancedPanel=New-Object Windows.Forms.Panel
@@ -262,7 +276,7 @@ function Show-ArsMaintenanceMenu([switch]$Stopped) {
   $form.Controls.Add($advancedPanel)
   $advanced=New-Object Windows.Forms.CheckBox
   $advanced.Text='Show advanced tools (administrator / support)'
-  $advanced.SetBounds(26,382,586,30)
+  $advanced.SetBounds(26,395,586,26)
   $form.Controls.Add($advanced)
   $advanced.Add_CheckedChanged({$advancedPanel.Visible=$advanced.Checked}.GetNewClosure())
   $primaryIndex=0;$advancedIndex=0
@@ -273,7 +287,7 @@ function Show-ArsMaintenanceMenu([switch]$Stopped) {
    $button.FlatStyle='Flat'
    $button.FlatAppearance.BorderColor=[Drawing.Color]::FromArgb(190,198,208)
    if ($item.primary) {
-    $button.SetBounds((26+$primaryIndex*298),320,286,50)
+    $button.SetBounds((26+$primaryIndex*298),340,286,50)
     $primaryIndex++
     $button.BackColor=[Drawing.Color]::FromArgb(24,51,79);$button.ForeColor=[Drawing.Color]::White
     $form.Controls.Add($button)

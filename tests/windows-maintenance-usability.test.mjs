@@ -174,3 +174,29 @@ test('guided recovery advances only after existing backup and review receipts va
  assert.doesNotMatch(backup,/PerformClick/);
  assert.doesNotMatch(review,/PerformClick/);
 });
+
+test('maintenance home provides a plain-language status and read-only refresh without automatic repair',()=>{
+ const source=read('scripts/windows-maintenance-center.ps1');
+ const menu=source.slice(source.indexOf('function Show-ArsMaintenanceMenu'),source.indexOf("$maintenanceStage='checking installation'"));
+ assert.match(source,/No repair is recommended by this check/);
+ assert.match(menu,/\$refreshStatus.Add_Click\(\$updateStatus\)/);
+ const refresh=menu.slice(menu.indexOf('$updateStatus={'),menu.indexOf('$form.Add_Shown($updateStatus)'));
+ assert.match(refresh,/Get-ArsMaintenanceSummary/);
+ assert.doesNotMatch(refresh,/Start-Process|Stop-Ars|PerformClick|Remove-Item/);
+});
+test('recovery method uses a single named choice while protected authorization remains explicit',()=>{
+ const s=read('scripts/show-windows-recovery-center.ps1');
+ const chooser=s.slice(s.indexOf('function Select-ArsReviewMethod'),s.indexOf('$approval.Add_Click({'));
+ assert.match(chooser,/id='admin'/);assert.match(chooser,/id='request'/);assert.match(chooser,/id='import'/);
+ assert.match(chooser,/\$dialog.ActiveControl=\$cancel/);
+ assert.doesNotMatch(chooser,/AcceptButton|PerformClick|writer-loss-approval-workflow/);
+ const approval=s.slice(s.indexOf('$approval.Add_Click({'),s.indexOf('function Invoke-ArsIdleRecoveryPreparation'));
+ assert.ok(approval.indexOf('INSPECT REVIEW APPROVAL')<approval.indexOf('Select-ArsReviewMethod $form'));
+ assert.match(approval,/Read-ArsReviewCredentials -SupportRequest/);
+ assert.match(approval,/\$choice -ceq 'import'/);
+ assert.match(approval,/CLOSE SIGNED SUPPORT INCIDENT/);
+ assert.match(approval,/CLOSE VERIFIED WRITER INCIDENT/);
+ assert.match(approval,/Independent incident review','YesNo','Question'/);
+ assert.equal((approval.match(/Final recovery confirmation/g)||[]).length,2);
+ assert.doesNotMatch(approval,/YesNoCancel/);
+});

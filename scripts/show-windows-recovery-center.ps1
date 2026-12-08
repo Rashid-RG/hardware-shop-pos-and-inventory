@@ -273,6 +273,40 @@ $approval=New-Object Windows.Forms.Button
 $approval.Text='Administrator / support review'
 $approval.SetBounds(26,626,310,36)
 $form.Controls.Add($approval)
+# One explicit choice replaces two ambiguous Yes/No dialogs. No choice is
+# preselected, and closing the dialog grants no approval or restart authority.
+function Select-ArsReviewMethod([Windows.Forms.Form]$Owner) {
+ $dialog=New-Object Windows.Forms.Form
+ try {
+  $dialog.Text='Choose recovery review method'
+  $dialog.ClientSize=New-Object Drawing.Size(550,275)
+  $dialog.StartPosition='CenterParent';$dialog.FormBorderStyle='FixedDialog'
+  $dialog.MinimizeBox=$false;$dialog.MaximizeBox=$false;$dialog.ShowInTaskbar=$false
+  $dialog.AutoScaleMode='Dpi';$dialog.Font=New-Object Drawing.Font('Segoe UI',10)
+  $intro=New-Object Windows.Forms.Label
+  $intro.SetBounds(20,15,510,50)
+  $intro.Text='Choose one review method. This does not authorize billing or restart.'
+  $dialog.Controls.Add($intro)
+  $options=@(
+   @{id='admin';label='Review with two independent administrators'},
+   @{id='request';label='Create a request for RS Nextward support'},
+   @{id='import';label='Import an existing signed support approval'}
+  )
+  $y=72
+  foreach ($option in $options) {
+   $button=New-Object Windows.Forms.Button
+   $button.Text=$option.label;$button.Tag=$option.id
+   $button.SetBounds(20,$y,510,40);$y+=46
+   $button.Add_Click({param($sender,$eventArgs) $parent=$sender.FindForm();$parent.Tag=[string]$sender.Tag;$parent.DialogResult=[Windows.Forms.DialogResult]::OK})
+   $dialog.Controls.Add($button)
+  }
+  $cancel=New-Object Windows.Forms.Button
+  $cancel.Text='Cancel';$cancel.DialogResult='Cancel';$cancel.SetBounds(410,225,120,34)
+  $dialog.Controls.Add($cancel);$dialog.CancelButton=$cancel;$dialog.ActiveControl=$cancel
+  if ($dialog.ShowDialog($Owner) -eq 'OK') {return [string]$dialog.Tag}
+  return 'cancel'
+ } finally {$dialog.Dispose()}
+}
 $approval.Add_Click({
  $approval.Enabled=$false;$verifyReview.Enabled=$false;$review.Enabled=$false;$backupTest.Enabled=$false;$refresh.Enabled=$false;$activation.Enabled=$false
  $credentials=$null;$payload=$null
@@ -296,16 +330,14 @@ $approval.Add_Click({
   if ($LASTEXITCODE -ne 0) {throw 'Review unavailable.'}
   $state=($raw -join [Environment]::NewLine)|ConvertFrom-Json
   if ($state.state -cne 'approval-review-ready' -or $state.startupAllowed -ne $false -or $state.recoveryAllowed -ne $false) {throw 'Review not ready.'}
-  $choice=[Windows.Forms.MessageBox]::Show('Do you have two independent administrator accounts? Yes: independent administrator review. No: RS Nextward support. Cancel: return. Review alone does not authorize billing.','Recovery review method','YesNoCancel','Question')
-  if ($choice -eq 'Cancel') {return}
-  if ($choice -eq 'No') {
+  $choice=Select-ArsReviewMethod $form
+  if ($choice -cnotin @('admin','request','import')) {return}
+  if ($choice -cin @('request','import')) {
    $credentials=Read-ArsReviewCredentials -SupportRequest
    if ($null -eq $credentials) {return}
    $credentials.evidenceDigest=$state.evidenceDigest
-   $import=[Windows.Forms.MessageBox]::Show('Do you already have a signed RS Nextward recovery approval file? Choose Yes to import it, No to create a new request, or Cancel.','Support recovery','YesNoCancel','Question')
-   if ($import -eq 'Cancel') {return}
    $action='EXPORT SUPPORT RECOVERY REQUEST'
-   if ($import -eq 'Yes') {
+   if ($choice -ceq 'import') {
     $picker=New-Object Windows.Forms.OpenFileDialog
     try {
      $picker.Title='Select signed recovery approval';$picker.Filter='JSON approval (*.json)|*.json';$picker.CheckFileExists=$true
