@@ -86,7 +86,9 @@ function Complete-ArsVerifiedDesktopRestart([string]$Project,[string]$State,[str
    if ($o.schema -eq 1 -and $o.kind -ceq 'windows-desktop-blocked-observation' -and $o.recordDigest -ceq $digest -and $o.checkpointDigest -ceq $checkpointDigest -and $o.databaseVerified -eq $true -and $o.startupAllowed -is [bool] -and -not $o.startupAllowed -and $o.recoveryAllowed -is [bool] -and -not $o.recoveryAllowed -and $o.automaticReplayAllowed -is [bool] -and -not $o.automaticReplayAllowed) {
     $message+="`r`nDatabase identity and exclusive access verified. Retained commit records: $($o.intentCount). Committed: $($o.counts.committed); rolled back: $($o.counts.aborted); unknown: $($o.counts.unknown); in progress: $($o.counts.inProgress). This does not verify the full previous session."
    }
-   throw $message
+   $failure=New-Object System.InvalidOperationException($message)
+   $failure.Data['ArsDesktopRestartBlockedCode']=$blocked.code
+   throw $failure
   }
  }
  if ($exitCode -ne 0 -or $raw.Count -ne 1) {throw 'Previous desktop session or registered database could not be verified. Recovery evidence retained.'}
