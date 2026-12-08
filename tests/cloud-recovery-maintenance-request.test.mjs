@@ -86,3 +86,44 @@ test('native preflight is read-only, rejects a claimed request and never authori
  await claimCloudMaintenanceRequest(f.root,observed,randomUUID(),async()=>{});
  await assert.rejects(inspectUnclaimedCloudMaintenanceRequest(f.root,r.requestId,db),/already claimed/);
 });
+
+test('native cloud selection entry is disabled and requires explicit mode-bound confirmation',async()=>{
+ const {cloudSelectionEnabled,parseCloudSelectionArguments}=await import('../scripts/windows-cloud-selection-entry.mjs');
+ assert.equal(cloudSelectionEnabled,false);
+ assert.deepEqual(parseCloudSelectionArguments(['--status']),{mode:'status'});
+ const id=randomUUID(),digest='a'.repeat(64);
+ const select=parseCloudSelectionArguments([id,'select','SELECT VERIFIED CLOUD CANDIDATE']);
+ assert.equal(select.verifyReadiness,true);
+ assert.equal(select.operationalConfirmation,'REOPEN VERIFIED CLOUD RECOVERY');
+ assert.equal(parseCloudSelectionArguments([id,'rollback','ROLL BACK VERIFIED CLOUD CANDIDATE']).mode,'rollback');
+ assert.equal(parseCloudSelectionArguments([id,'resume-restart','REOPEN VERIFIED CLOUD RECOVERY',digest]).authorizationDigest,digest);
+ for(const args of [[],['--status','extra'],[id,'select','ROLL BACK VERIFIED CLOUD CANDIDATE'],[id,'rollback','SELECT VERIFIED CLOUD CANDIDATE'],[id,'select','SELECT VERIFIED CLOUD CANDIDATE',digest],[id,'resume-restart','REOPEN VERIFIED CLOUD RECOVERY'],[id,'resume-restart','REOPEN VERIFIED CLOUD RECOVERY','x'],['../escape','select','SELECT VERIFIED CLOUD CANDIDATE']])assert.throws(()=>parseCloudSelectionArguments(args));
+ const {spawnSync}=await import('node:child_process');
+ const {fileURLToPath}=await import('node:url');
+ const entry=fileURLToPath(new URL('../scripts/windows-cloud-selection-entry.mjs',import.meta.url));
+ const status=spawnSync(process.execPath,[entry,'--status'],{encoding:'utf8'});
+ assert.equal(status.status,0);
+ assert.equal(JSON.parse(status.stdout).enabled,false);
+ const blocked=spawnSync(process.execPath,[entry,id,'select','SELECT VERIFIED CLOUD CANDIDATE'],{encoding:'utf8'});
+ assert.equal(blocked.status,1);
+ assert.equal(blocked.stdout,'');
+ assert.match(blocked.stderr,/Cloud recovery blocked/);
+});
+test('native request discovery refuses ambiguous verified requests and excludes claimed ones',async t=>{
+ const {discoverNativeCloudRequests}=await import('../scripts/windows-cloud-request-review.mjs');
+ const f=await fixture(t),db=recoveryHandoffIdentity(identity);
+ assert.equal((await discoverNativeCloudRequests(f.root,db)).status,'none');
+ const a=await retainCloudMaintenanceRequest(f.args);
+ const first=await discoverNativeCloudRequests(f.root,db);
+ assert.equal(first.status,'ready');
+ assert.equal(first.request.requestId,a.requestId);
+ assert.equal(first.operationalRecoveryAuthorized,false);
+ const b=await retainCloudMaintenanceRequest(f.args);
+ assert.equal((await discoverNativeCloudRequests(f.root,db)).status,'multiple');
+ await claimCloudMaintenanceRequest(f.root,await readCloudMaintenanceRequest(f.root,a.requestId,db),randomUUID(),async()=>{});
+ const remaining=await discoverNativeCloudRequests(f.root,db);
+ assert.equal(remaining.status,'ready');
+ assert.equal(remaining.request.requestId,b.requestId);
+ await writeFile(join(f.root,'cloud-recovery-handoffs',b.requestId+'.json'),JSON.stringify({...b,createdAt:0,expiresAt:86400000}));
+ assert.equal((await discoverNativeCloudRequests(f.root,db)).status,'none');
+});
