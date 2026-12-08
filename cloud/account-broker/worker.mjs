@@ -31,9 +31,10 @@ export async function handleRequest(req,env,{fetchToken=fetch,fetchKeys=googlePu
   const c=config(env),url=new URL(req.url);
   if(url.origin!==c.origin)return json({error:'Unavailable'},404);
   if(req.method==='POST'&&url.pathname==='/v1/device/start'){
-   const b=await body(req);if(Object.keys(b).length!==1||!secretValid(b.deviceChallenge))return json({error:'Invalid request'},400);
+   const b=await body(req);if(!Object.keys(b).every(k=>['deviceChallenge','enrollmentCode'].includes(k))||!secretValid(b.deviceChallenge)||(b.enrollmentCode!==undefined&&!secretValid(b.enrollmentCode)))return json({error:'Invalid request'},400);
+   const enrollmentHash=b.enrollmentCode===undefined?null:await sha256(b.enrollmentCode);
    const requestId=crypto.randomUUID(),state=randomSecret(),nonce=randomSecret(),verifier=randomSecret(),created=now();
-   const inserted=await one(env,"INSERT INTO device_signin_requests(request_id,device_challenge,state_hash,nonce,pkce_verifier,phase,created_at,expires_at) VALUES(?,?,?,?,?,'created',?,?) ON CONFLICT(device_challenge) DO NOTHING RETURNING request_id",requestId,b.deviceChallenge,await sha256(state),nonce,verifier,created,created+600);
+   const inserted=await one(env,"INSERT INTO device_signin_requests(request_id,device_challenge,state_hash,nonce,pkce_verifier,phase,created_at,expires_at,enrollment_hash) SELECT ?,?,?,?,?,'created',?,?,? WHERE ? IS NULL OR EXISTS(SELECT 1 FROM owner_enrollment_invites WHERE invite_hash=? AND consumed_at IS NULL AND expires_at>?) ON CONFLICT(device_challenge) DO NOTHING RETURNING request_id",requestId,b.deviceChallenge,await sha256(state),nonce,verifier,created,created+600,enrollmentHash,enrollmentHash,enrollmentHash,created);
    if(inserted?.request_id!==requestId)return json({error:'Request unavailable'},409);
    return json({requestId,authorizationUrl:c.origin+'/v1/google/authorize?state='+state,expiresAt:created+600,recoveryAuthorized:false},201);
   }
@@ -52,7 +53,7 @@ export async function handleRequest(req,env,{fetchToken=fetch,fetchKeys=googlePu
    if(url.searchParams.getAll('state').length!==1||url.searchParams.getAll('code').length!==1||url.searchParams.has('error')||!secretValid(state)||!secretValid(browser)||typeof code!=='string'||code.length<1||code.length>4096)return plain('Sign-in was not completed. Start a new request.',400);
    // Atomic consumption occurs BEFORE exchanging the code. A crash or a
    // replay cannot reuse the same request to create another device grant.
-   const r=await one(env,"UPDATE device_signin_requests SET phase='exchanging' WHERE state_hash=? AND browser_hash=? AND phase='browser' AND expires_at>? RETURNING request_id,nonce,pkce_verifier",await sha256(state),await sha256(browser),now());
+   const r=await one(env,"UPDATE device_signin_requests SET phase='exchanging' WHERE state_hash=? AND browser_hash=? AND phase='browser' AND expires_at>? RETURNING request_id,nonce,pkce_verifier,enrollment_hash",await sha256(state),await sha256(browser),now());
    if(!r)return plain('Sign-in was not completed. Start a new request.',400);
    let pending=false;
    try{
@@ -60,12 +61,50 @@ export async function handleRequest(req,env,{fetchToken=fetch,fetchKeys=googlePu
     if(!response.ok)throw Error('Token exchange failed.');
     const raw=await response.text();if(raw.length>65536)throw Error('Token response too large.');
     const identity=await verifyGoogleIdentity(JSON.parse(raw).id_token,{clientId:c.clientId,nonce:r.nonce,fetchKeys});
+    // An invitation is issued out of band by a trusted enrollment authority.
+    // The database trigger creates the owner and consumes it atomically.
+    if(r.enrollment_hash!==null&&r.enrollment_hash!==undefined){
+     const claimed=await one(env,"INSERT INTO owner_enrollment_claims(invite_hash,request_id,google_subject,email,claimed_at) SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM owner_enrollment_invites WHERE invite_hash=? AND consumed_at IS NULL AND expires_at>? AND email=?) RETURNING request_id",r.enrollment_hash,r.request_id,identity.subject,identity.email,now(),r.enrollment_hash,now(),identity.email);
+     if(claimed?.request_id!==r.request_id)throw Error('Enrollment unavailable.');
+    }
     // A matching email alone cannot enroll or replace the registered owner.
     const approved=await one(env,"UPDATE device_signin_requests SET phase='pending-approval',owner_id=(SELECT owner_id FROM business_owners WHERE google_subject=? AND email=? AND enabled=1),owner_revision=(SELECT revision FROM business_owners WHERE google_subject=? AND email=? AND enabled=1),nonce='',pkce_verifier='',browser_hash=NULL WHERE request_id=? AND phase='exchanging' AND expires_at>? AND EXISTS(SELECT 1 FROM business_owners WHERE google_subject=? AND email=? AND enabled=1) RETURNING request_id",identity.subject,identity.email,identity.subject,identity.email,r.request_id,now(),identity.subject,identity.email);
     pending=approved?.request_id===r.request_id;
    }catch{/* Never log tokens, OAuth codes, or identity data. */}
    if(!pending)await query(env,"UPDATE device_signin_requests SET phase='denied',nonce='',pkce_verifier='',browser_hash=NULL WHERE request_id=? AND phase='exchanging'",r.request_id).run();
    return plain(pending?'Google identity verified. Return to ARS Distributors. Device approval is still required.':'Sign-in unavailable. Contact the registered business owner.',pending?200:403);
+  }
+  // An existing, non-revoked device can issue an approval code only for
+  // a pending Google-verified request belonging to the same owner revision.
+  // Initial device approval must be provisioned out of band.
+  if(req.method==='POST'&&url.pathname==='/v1/device/issue-approval'){
+   const b=await body(req);
+   if(Object.keys(b).length!==3||!idOk(b.deviceId)||!idOk(b.requestId)||!secretValid(b.deviceVerifier))return json({error:'Invalid request'},400);
+   const code=randomSecret(),at=now();
+   const row=await one(env,"INSERT INTO device_approval_codes(approval_hash,request_id,owner_id,owner_revision,expires_at) SELECT ?,r.request_id,r.owner_id,r.owner_revision,MIN(r.expires_at,?) FROM device_signin_requests r JOIN authorized_devices d ON d.owner_id=r.owner_id AND d.owner_revision=r.owner_revision JOIN business_owners o ON o.owner_id=r.owner_id AND o.revision=r.owner_revision WHERE r.request_id=? AND r.phase='pending-approval' AND r.expires_at>? AND d.device_id=? AND d.credential_hash=? AND d.revoked_at IS NULL AND d.expires_at>? AND o.enabled=1 ON CONFLICT(request_id) DO NOTHING RETURNING request_id,expires_at",await sha256(code),at+300,b.requestId,at,b.deviceId,await sha256(b.deviceVerifier),at);
+   if(!row)return json({error:'Approval unavailable'},403);
+   return json({approvalCode:code,requestId:row.request_id,expiresAt:row.expires_at,recoveryAuthorized:false},201);
+  }
+  if(req.method==='POST'&&url.pathname==='/v1/device/approve'){
+   const b=await body(req);
+   if(Object.keys(b).length!==3||!idOk(b.requestId)||!secretValid(b.deviceVerifier)||!secretValid(b.approvalCode))return json({error:'Invalid request'},400);
+   const deviceId=crypto.randomUUID(),at=now();
+   const row=await one(env,"INSERT INTO authorized_devices(device_id,request_id,owner_id,owner_revision,credential_hash,approval_hash,authorized_at,expires_at) SELECT ?,r.request_id,r.owner_id,r.owner_revision,r.device_challenge,a.approval_hash,?,? FROM device_signin_requests r JOIN device_approval_codes a ON a.request_id=r.request_id AND a.owner_id=r.owner_id AND a.owner_revision=r.owner_revision JOIN business_owners o ON o.owner_id=r.owner_id AND o.revision=r.owner_revision WHERE r.request_id=? AND r.device_challenge=? AND r.phase='pending-approval' AND r.expires_at>? AND a.approval_hash=? AND a.consumed_at IS NULL AND a.expires_at>? AND o.enabled=1 ON CONFLICT DO NOTHING RETURNING device_id,expires_at",deviceId,at,at+30*86400,b.requestId,await sha256(b.deviceVerifier),at,await sha256(b.approvalCode),at);
+   if(!row)return json({error:'Approval unavailable'},403);
+   return json({deviceId:row.device_id,expiresAt:row.expires_at,deviceAuthorized:true,recoveryAuthorized:false},201);
+  }
+  if(req.method==='POST'&&url.pathname==='/v1/device/check'){
+   const b=await body(req);
+   if(Object.keys(b).length!==2||!idOk(b.deviceId)||!secretValid(b.deviceVerifier))return json({error:'Invalid request'},400);
+   const r=await one(env,"SELECT d.device_id FROM authorized_devices d JOIN business_owners o ON o.owner_id=d.owner_id AND o.revision=d.owner_revision WHERE d.device_id=? AND d.credential_hash=? AND d.revoked_at IS NULL AND d.expires_at>? AND o.enabled=1",b.deviceId,await sha256(b.deviceVerifier),now());
+   return r?json({deviceAuthorized:true,recoveryAuthorized:false}):json({deviceAuthorized:false,recoveryAuthorized:false},403);
+  }
+  if(req.method==='POST'&&url.pathname==='/v1/device/revoke'){
+   const b=await body(req);
+   if(Object.keys(b).length!==3||!idOk(b.deviceId)||!idOk(b.targetDeviceId)||!secretValid(b.deviceVerifier))return json({error:'Invalid request'},400);
+   const at=now();
+   const r=await one(env,"UPDATE authorized_devices AS target SET revoked_at=? WHERE target.device_id=? AND target.revoked_at IS NULL AND EXISTS(SELECT 1 FROM authorized_devices d JOIN business_owners o ON o.owner_id=d.owner_id AND o.revision=d.owner_revision WHERE d.device_id=? AND d.credential_hash=? AND d.owner_id=target.owner_id AND d.owner_revision=target.owner_revision AND d.revoked_at IS NULL AND d.expires_at>? AND o.enabled=1) RETURNING device_id",at,b.targetDeviceId,b.deviceId,await sha256(b.deviceVerifier),at);
+   return r?json({revoked:true,recoveryAuthorized:false}):json({error:'Revocation unavailable'},403);
   }
   if(req.method==='POST'&&url.pathname==='/v1/device/status'){
    const b=await body(req);
