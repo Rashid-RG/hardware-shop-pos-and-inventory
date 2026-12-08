@@ -146,6 +146,16 @@ test('reopen exact retained activation evidence in original, intermediate and ca
   await writeFile(preparationFile,raw(prepared));
   const reviewArgs={project,recoveryId,signal:completedArgs.signal,assertProtected:async()=>true};
   const verified=await inspectCloudOperationalPreparation(loc,reviewArgs);
+  const {inspectOperationalRelease}=await import('../scripts/installed-operational-restart.mjs');
+  const {inspectCloudOperationalRestart}=await import('../scripts/windows-cloud-operational-closure.mjs');
+  const authorization={schema:1,kind:'windows-cloud-restart-authorization-preparation',recoveryId,project,runtime,version:prepared.version,releaseDigest:prepared.releaseDigest,serverDigest:prepared.serverDigest,originalDatabase:db,database:prepared.database,selection:prepared.selection,holdDigest,terminalDigest,preparationDigest:digest(raw(prepared)),priorOperationalRelease:{mode:'initial-installation',receiptDigest:null,pointerDigest:null,activationAllowed:false},markers:prepared.markers,activationAllowed:false,startupAllowed:false,operationalRecoveryAuthorized:false,operationalReady:false};
+  const authorizationFile=join(folder,'cloud-restart-authorization-'+terminalDigest+'.json');
+  await writeFile(authorizationFile,raw(authorization));
+  const restart={schema:1,kind:'windows-cloud-operational-restart',recoveryId,project,runtime,version:prepared.version,serverDigest:prepared.serverDigest,database:prepared.database,selection:prepared.selection,authorizationDigest:digest(raw(authorization)),terminalDigest,operationalReady:false};
+  const restartFile=join(control,'cloud-operational-restart.json');
+  await writeFile(restartFile,raw(restart));
+  await writeFile(join(folder,'cloud-operational-restart.json'),raw(restart));
+  await assert.rejects(inspectCloudOperationalRestart(loc,{assertProtected:async()=>true}),/closure incomplete/);
   assert.equal(verified.preparationDigest,digest(raw(prepared)));
   assert.equal(verified.startupAllowed,false);
   await assert.rejects(retainCloudRestartAuthorization(null),/Protected cloud restart authorization required/);
@@ -170,6 +180,18 @@ test('reopen exact retained activation evidence in original, intermediate and ca
    assert.equal(observation.startupAllowed,false);
    assert.throws(()=>readWindowsCloudRecoveryEvidence(state,recoveryId),/ENOENT/);
   }
+  const operational=await inspectOperationalRelease(loc,async()=>true);
+  assert.equal(operational.cloudRecoveryId,recoveryId);
+  assert.equal(operational.database.databaseOid,'5678');
+  assert.equal(operational.release.serverDigest,prepared.serverDigest);
+  await assert.rejects(inspectOperationalRelease(loc,async()=>false),/protection lost/);
+  await writeFile(restartFile,raw({...restart,database:db}));
+  await assert.rejects(inspectOperationalRelease(loc,async()=>true),/closure incomplete/);
+  await writeFile(restartFile,raw(restart));
+  await writeFile(authorizationFile,raw({...authorization,operationalRecoveryAuthorized:true}));
+  await assert.rejects(inspectOperationalRelease(loc,async()=>true),/authorization differs/);
+  await writeFile(authorizationFile,raw(authorization));
+  await rm(restartFile);
   for(const [name,bytes] of Object.entries(markerBytes))await writeFile(join(control,name),bytes);
   await writeFile(join(folder,'restart-archived-maintenance.json'),raw({tampered:true}));
   await assert.rejects(inspectCloudOperationalPreparation(loc,reviewArgs),/marker differs/);
@@ -314,4 +336,17 @@ test('operational closure retains receipt, refuses unopened database and resumes
   assert.deepEqual(await readFile(join(folder,'cloud-operational-restart.json')),receipt);
   assert.equal((await closeCloudRestartMarkers(options)).status,'restart-authorized');
  }finally{await rm(state,{recursive:true,force:true});}
+});
+
+test('native recovery invokes normal launcher only after verified closure and checks actual business readiness',async()=>{
+ const source=await readFile(new URL('../scripts/windows-cloud-protected-selection.mjs',import.meta.url),'utf8');
+ const native=await readFile(new URL('../scripts/windows-installed-update-native.ps1',import.meta.url),'utf8');
+ const launcher=await readFile(new URL('../scripts/start-local.ps1',import.meta.url),'utf8');
+ assert.match(source,/operationalConfirmation==='REOPEN VERIFIED CLOUD RECOVERY'/);
+ assert.ok(source.indexOf('await finalizeWindowsCloudOperationalRestart(admin,')<source.indexOf('await native.restartCloudAndVerify('));
+ assert.match(source,/await inspectOperationalRelease\(loc,assertNativeMutex\)/);
+ assert.match(source,/return await finish\(result.readiness.restartAuthorization.authorizationDigest\)/);
+ assert.match(native,/'restart-cloud'/);
+ assert.match(native,/verify-installed-release-readiness.mjs.*--business/);
+ assert.match(launcher,/cloud-operational-restart.json/);
 });
