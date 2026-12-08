@@ -5,10 +5,11 @@ import pg from 'pg';
 import dotenv from 'dotenv';
 import {execFile} from 'node:child_process';
 import {promisify,isDeepStrictEqual} from 'node:util';
+import {createHash} from 'node:crypto';
 import {join,resolve,isAbsolute} from 'node:path';
 import {lstat} from 'node:fs/promises';
 import {createWindowsNativeHost} from './windows-installed-native-host.mjs';
-import {installedDatabaseConnection,validateInstalledDatabaseBinding} from './installed-database-host.mjs';
+import {createInstalledDatabaseHost,installedDatabaseConnection,validateInstalledDatabaseBinding} from './installed-database-host.mjs';
 import {reviewCurrentWindowsMaintenanceInstallation} from './windows-maintenance-current-identity.mjs';
 import {readBoundFile} from './windows-final-backup-binding.mjs';
 import {windowsCloudCandidateNames,validateWindowsCandidateContainer} from './windows-cloud-candidate-stage.mjs';
@@ -17,16 +18,20 @@ import {withInstalledCloudClusterFence} from './cloud-recovery-cluster-fence.mjs
 import {executeInstalledCloudCutover} from './cloud-recovery-cutover-rehearsal.mjs';
 import {withMaintenanceSession} from './database-maintenance-session.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
+import {withInstalledUpdateProtection} from './installed-update-protection.mjs';
+import {createWindowsCloudProcessLifecycle} from './windows-cloud-process-lifecycle.mjs';
+import {buildDigest} from './windows-repair-build-switch.mjs';
 const run=promisify(execFile);
 const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.toLowerCase()===b.toLowerCase();
 const parse=b=>JSON.parse(b.toString('utf8').replace(/^\uFEFF/,''));
 async function exists(p){try{await lstat(p);return true;}catch(e){if(e.code==='ENOENT')return false;throw e;}}
-export async function runWindowsCloudProtectedSelection({root,recoveryId,signal,confirmation}={}){
- if(process.platform!=='win32'||!isAbsolute(root||'')||!same(resolve(root),root)||!isAbsolute(process.env.LOCALAPPDATA||'')||!signal||signal.aborted||!['SELECT VERIFIED CLOUD CANDIDATE','ROLL BACK VERIFIED CLOUD CANDIDATE'].includes(confirmation)||['ARS_RUNTIME_ROOT','DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH'].some(k=>process.env[k]!==undefined))throw Error('Explicit native Windows recovery selection required.');
+export async function runWindowsCloudProtectedSelection({root,recoveryId,signal,confirmation,verifyReadiness=false}={}){
+ if(typeof verifyReadiness!=='boolean'||process.platform!=='win32'||!isAbsolute(root||'')||!same(resolve(root),root)||!isAbsolute(process.env.LOCALAPPDATA||'')||!signal||signal.aborted||!['SELECT VERIFIED CLOUD CANDIDATE','ROLL BACK VERIFIED CLOUD CANDIDATE'].includes(confirmation)||['ARS_RUNTIME_ROOT','DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH'].some(k=>process.env[k]!==undefined))throw Error('Explicit native Windows recovery selection required.');
  const names=windowsCloudCandidateNames(recoveryId),state=join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor'),control=join(state,'desktop-control'),runtime=join(state,'runtime'),folder=join(state,'cloud-recovery-rollback',recoveryId);
  const rollback=confirmation==='ROLL BACK VERIFIED CLOUD CANDIDATE';
  const native=createWindowsNativeHost({loc:{platform:'win32',state,control,runtime},toolProject:root});
  return native.withMutex(async()=>{
+  const assertNativeMutex=async()=>{signal.throwIfAborted();if(await native.assertMutex()!==true)throw Error('Native Windows mutex unavailable.');signal.throwIfAborted();return true;};
   const assertNativeStopped=async()=>{signal.throwIfAborted();if(await native.assertMutex()!==true||await native.assertStopped()!==true||await native.assertMutex()!==true)throw Error('Native Windows shutdown protection unavailable.');signal.throwIfAborted();return true;};
   await assertNativeStopped();
   const installation=await reviewCurrentWindowsMaintenanceInstallation(root);
@@ -47,7 +52,7 @@ export async function runWindowsCloudProtectedSelection({root,recoveryId,signal,
   };
   const docker=args=>invoke(['--host',binding.endpoint,...args]);
   const observeNative=async()=>{
-   await assertNativeStopped();
+   await assertNativeMutex();
    if(await invoke(['context','show'])!==binding.context||await invoke(['context','inspect',binding.context,'--format','{{.Endpoints.docker.Host}}'])!==binding.endpoint)throw Error('Registered Docker context changed.');
    const containers=JSON.parse(await docker(['container','inspect','ars-windows-pilot-postgres']));
    if(!Array.isArray(containers)||containers.length!==1)throw Error('Unique registered Docker container required.');
@@ -56,11 +61,22 @@ export async function runWindowsCloudProtectedSelection({root,recoveryId,signal,
    // database. No connection admission or SQL mutations are performed.
    const sql="SELECT system_identifier::text FROM pg_control_system()";
    if(await docker(['exec',container.containerId,'psql','-XwAt','-U','ars','-d','postgres','-v','ON_ERROR_STOP=1','-c',sql])!==h.systemIdentifier)throw Error('Registered native cluster differs.');
-   await assertNativeStopped();return container;
+   await assertNativeMutex();return container;
   };
   const container=await observeNative();
   if(container.containerId!==initial.candidate.native?.containerId)throw Error('Staged recovery container differs.');
   const assertNativeDatabase=async()=>{if(!isDeepStrictEqual(await observeNative(),container))throw Error('Native cluster restarted during recovery.');return true;};
+  let release,verifyRelease;
+  if(verifyReadiness){
+   const version=parse(readBoundFile(join(root,'package.json'),65536)).version;
+   const reviewed=await native.reviewNativeRelease(root,version,'previous');
+   const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+   const serverDigest=createHash('sha256').update(await (await import('node:fs/promises')).readFile(join(root,'dist','server.cjs'))).digest('hex');
+   const distDigest=await buildDigest(join(root,'dist'));
+   if(reviewed.schema!==1||reviewed.activationAllowed!==false||!same(reviewed.project,root)||reviewed.version!==version||!hex(reviewed.digest)||!hex(distDigest)||reviewed.serverDigest!==serverDigest||!['retained-initial-installation','signed-source-and-local-build'].includes(reviewed.provenance))throw Error('Installed application release review differs.');
+   release=Object.freeze({project:root,version,digest:distDigest,serverDigest});
+   verifyRelease=async supplied=>await assertNativeMutex()===true&&same(supplied.project,root)&&supplied.version===version&&supplied.digest===distDigest&&supplied.serverDigest===serverDigest&&await buildDigest(join(root,'dist'))===distDigest;
+  }
   const admin=new pg.Client({...connection,database:'postgres',query_timeout:15000});
   try{
    await admin.connect();
@@ -73,7 +89,40 @@ export async function runWindowsCloudProtectedSelection({root,recoveryId,signal,
      await disable(original,scope);
     }));
    };
-   const result=await withInstalledCloudClusterFence(admin,{state,recoveryId,signal,assertNativeStopped,assertNativeDatabase,handoffOriginal,work:scope=>executeInstalledCloudCutover(admin,{state,scope,rollbackVerifiedCandidate:rollback})});
+   const result=await withInstalledCloudClusterFence(admin,{state,recoveryId,signal,assertNativeStopped,assertNativeDatabase,handoffOriginal,assertNativeMutex:verifyReadiness?assertNativeMutex:undefined,work:async scope=>{
+    let selection=await executeInstalledCloudCutover(admin,{state,scope,rollbackVerifiedCandidate:rollback});
+    if(!verifyReadiness)return selection;
+    const verifySelected=async direction=>scope.withReadinessAdmission({direction,verifyStopped:assertNativeStopped,work:async admission=>{
+     const loc={platform:'win32',state,control,runtime};
+     const database=await createInstalledDatabaseHost({loc,native,Client:pg.Client,parseEnv:dotenv.parse});
+     if(database.expected.database!==admission.database||database.expected.databaseOid!==admission.databaseOid||database.expected.systemIdentifier!==admission.systemIdentifier)throw Error('Selected readiness database differs.');
+     const assertCluster=async()=>await admission.assertActive()===true&&await assertNativeDatabase()===true;
+     const lifecycle=createWindowsCloudProcessLifecycle({loc,native,database,recoveryId,release,assertCluster,verifyRelease});
+     let proof,readinessFailed=false;
+     await withInstalledUpdateProtection(database.createClient(),database.expected,{
+      assertMaintenanceHold:async()=>await assertCluster()===true&&await database.assertConfiguration()===true,
+      authenticateChild:lifecycle.authenticateChild,verifyChildStopped:lifecycle.verifyChildStopped,
+      work:async writer=>{
+       try{proof=await lifecycle.start(writer);}
+       catch(error){await lifecycle.recoverFailedChild(writer);readinessFailed=true;return;}
+       // A failed completion publication is not a failed readiness attempt.
+       // Retain the hold rather than guess whether readiness completed.
+       proof=await lifecycle.stopAndReclaim(writer,proof);
+      }
+     });
+     if(await lifecycle.noProtectedChild()!==true||await assertNativeStopped()!==true||await assertCluster()!==true)throw Error('Protected application shutdown unconfirmed.');
+     return Object.freeze({readinessFailed,proof});
+    }});
+    const tested=await verifySelected(selection.selection);
+    if(tested.value.readinessFailed){
+     if(selection.selection!=='candidate')throw Error('Original protected readiness failed; retained hold requires review.');
+     selection=await executeInstalledCloudCutover(admin,{state,scope,rollbackVerifiedCandidate:true});
+     const restored=await verifySelected('previous');
+     if(restored.value.readinessFailed)throw Error('Rollback protected readiness failed; retained hold requires review.');
+     return Object.freeze({...selection,protectedReadinessVerified:true,readiness:restored.value.proof,rolledBackAfterReadinessFailure:true});
+    }
+    return Object.freeze({...selection,protectedReadinessVerified:true,readiness:tested.value.proof,rolledBackAfterReadinessFailure:false});
+   }});
    await assertNativeStopped();
    if(result.selectionVerified!==true||result.connectionsDisabled!==true||result.startupAllowed!==false||result.operationalRecoveryAuthorized!==false||result.operationalReady!==false)throw Error('Protected selection result differs.');
    return result;
