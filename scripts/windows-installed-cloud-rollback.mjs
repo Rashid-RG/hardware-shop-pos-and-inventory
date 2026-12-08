@@ -12,6 +12,7 @@ import {resolveWindowsMaintenanceDatabase} from './windows-maintenance-database-
 import {withMaintenanceSession} from './database-maintenance-session.mjs';
 import {withMaintenanceTableFence} from './database-maintenance-table-fence.mjs';
 import {prepareProtectedCloudRollback} from './cloud-recovery-protected-rollback.mjs';
+import {stageCloudRecoveryUploads} from './cloud-recovery-stage-uploads.mjs';
 import {reviewCurrentWindowsMaintenanceInstallation} from './windows-maintenance-current-identity.mjs';
 const same=(a,b)=>a.toLowerCase()===b.toLowerCase();
 const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
@@ -52,7 +53,9 @@ export async function runInstalledCloudRollbackPreparation({root,destination,mai
   await scope.assertActive();
   const observation=await prepareProtectedCloudRollback(client,scope,{root,backupRoot,destination,stem,id,drillId});
   await scope.assertActive();
-  const record={...observation,maintenanceDigest,configDigest,sharedProtectionScopeObserved:true,operationalRecoveryAuthorized:false,finalRollbackBackupVerified:false,continuousExclusionVerified:false};
+  const stagedUploads=await stageCloudRecoveryUploads(scope,{backupRoot,destination,stem,id,drillId});
+  await scope.assertActive();
+  const record={...observation,stagedUploads,maintenanceDigest,configDigest,sharedProtectionScopeObserved:true,operationalRecoveryAuthorized:false,finalRollbackBackupVerified:false,continuousExclusionVerified:false};
   const evidence=await open(join(destination,'cloud-recovery-maintenance-binding.json'),'wx',0o600);
   try{await evidence.writeFile(JSON.stringify(record)+'\n');await evidence.sync();}finally{await evidence.close();}
   await scope.assertActive();
