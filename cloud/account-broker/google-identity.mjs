@@ -35,7 +35,8 @@ export async function verifyGoogleIdentity(token,{clientId,nonce,now=Math.floor(
  return Object.freeze({subject:claims.sub,email:normalizedEmail(claims.email)});
 }
 export async function googlePublicKeys(){
- const r=await fetch('https://www.googleapis.com/oauth2/v3/certs',{redirect:'error',headers:{Accept:'application/json'},signal:AbortSignal.timeout(10000)});
+ // Never follow a redirect from the fixed signing-key endpoint.
+ const r=await globalThis.fetch('https://www.googleapis.com/oauth2/v3/certs',{redirect:'manual',headers:{Accept:'application/json'},signal:AbortSignal.timeout(10000)});
  if(!r.ok)throw Error('Google signing keys unavailable.');
  const raw=await r.text();if(raw.length>65536)throw Error('Google signing keys exceed limit.');return JSON.parse(raw);
 }
