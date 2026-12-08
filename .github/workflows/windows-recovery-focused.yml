@@ -1,6 +1,6 @@
 name: Windows recovery focused acceptance
 # Verify v1.0.10 Windows recovery, signed publishing and fingerprint checks.
-# Verify live recovery crash boundary and accumulated maintenance / update discovery changes without packaging.
+# Revalidate with canonical disposable Windows paths and explicit linked-state rejection.
 
 on:
   workflow_dispatch:

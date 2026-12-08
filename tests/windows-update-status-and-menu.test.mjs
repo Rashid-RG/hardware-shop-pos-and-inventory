@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,writeFile,readFile,rm,readdir} from 'node:fs/promises';
+import {mkdtemp,writeFile,readFile,rm,readdir,realpath} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {readWindowsUpdateStatus} from '../scripts/windows-update-status.mjs';
 test('native status reports unconfigured feed distinctly and does not create configuration or enable activation',async()=>{
- const dir=await mkdtemp(join(tmpdir(),'ars-update-status-'));
+ const dir=await realpath(await mkdtemp(join(tmpdir(),'ars-update-status-')));
  try{
   await writeFile(join(dir,'package.json'),'{"version":"1.0.0"}');
   const check=async(state,project,platform,version)=>{assert.equal(state,dir);assert.equal(project,dir);assert.equal(platform,'windows');assert.equal(version,'1.0.0');return {state:'unconfigured',configurationIssue:'missing-feed',installationEnabled:true};};
