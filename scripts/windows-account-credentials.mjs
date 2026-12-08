@@ -3,16 +3,18 @@ import {join,isAbsolute} from 'node:path';
 import {lstat,realpath} from 'node:fs/promises';
 import {isDeepStrictEqual} from 'node:util';
 import {secretValid} from '../cloud/account-broker/google-identity.mjs';
+import {validateRecoveryEnvelope} from '../cloud/account-broker/recovery-envelope.mjs';
 export const accountIdValid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
 const nameOk=x=>typeof x==='string'&&/^(pending|device|recovery)-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
 const same=(a,b)=>a.toLowerCase()===b.toLowerCase();
 export function validateAccountCredential(name,r){
  if(!nameOk(name)||!r||typeof r!=='object'||Array.isArray(r)||r.schema!==1||r.kind!==name.split('-')[0]||r.id!==name.slice(name.indexOf('-')+1))throw Error('Invalid protected account credential.');
  const base=['schema','kind','id','origin'];
- const fields=r.kind==='recovery'?[...base,'ownerId','recoveryCode']:[...base,'deviceVerifier','expiresAt',...(r.kind==='device'?['ownerId','email']:[])];
+ const fields=r.kind==='recovery'?[...base,'ownerId','recoveryCode','envelope']:[...base,'deviceVerifier','expiresAt',...(r.kind==='device'?['ownerId','email']:[])];
  let origin;try{origin=new URL(r.origin);}catch{throw Error('Invalid account origin.');}
  if(origin.protocol!=='https:'||origin.origin!==r.origin||Object.keys(r).length!==fields.length||!fields.every(k=>Object.hasOwn(r,k)))throw Error('Invalid protected account credential.');
  if(r.kind==='recovery'?(!secretValid(r.recoveryCode)||!ownerOk(r.ownerId)):(!secretValid(r.deviceVerifier)||!Number.isSafeInteger(r.expiresAt)||r.expiresAt<=0||(r.kind==='device'&&(!ownerOk(r.ownerId)||typeof r.email!=='string'||r.email.length>254||!/^[^\s@]+@[^\s@]+$/.test(r.email)))))throw Error('Invalid protected account credential.');
+ if(r.kind==='recovery'&&validateRecoveryEnvelope(r.envelope).ownerId!==r.ownerId)throw Error('Protected recovery envelope owner differs.');
  return Object.freeze({...r});
 }
 const ownerOk=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
