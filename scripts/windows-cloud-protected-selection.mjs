@@ -22,7 +22,7 @@ import {withInstalledUpdateProtection} from './installed-update-protection.mjs';
 import {createWindowsCloudProcessLifecycle} from './windows-cloud-process-lifecycle.mjs';
 import {buildDigest} from './windows-repair-build-switch.mjs';
 import {inspectCompletedCloudReadiness} from './windows-cloud-startup-evidence.mjs';
-import {prepareCloudOperationalRestart} from './windows-cloud-restart-preparation.mjs';
+import {prepareCloudOperationalRestart,retainCloudRestartAuthorization} from './windows-cloud-restart-preparation.mjs';
 import {inspectCloudCutoverJournal} from './cloud-recovery-cutover-rehearsal.mjs';
 import {assertPriorCloudProcessesExited} from './windows-cloud-process-lifecycle.mjs';
 import {open} from 'node:fs/promises';
@@ -133,7 +133,8 @@ export async function runWindowsCloudProtectedSelection({root,recoveryId,signal,
      if(!readBoundFile(receiptPath,65536).equals(receipt)||await assertProtected()!==true||!isDeepStrictEqual(await inspectCompletedCloudReadiness(loc,{recoveryId,project:root,revision:proof.revision,signal:scope.signal,assertProtected}),observation))throw Error('Completed cloud readiness publication unconfirmed.');
      const completion=Object.freeze({...observation,completionDigest:createHash('sha256').update(receipt).digest('hex')});
      const restartPreparation=await prepareCloudOperationalRestart(admin,{loc,project:root,recoveryId,scope,completion,assertStopped:assertNativeStopped});
-     return Object.freeze({...completion,restartPreparation});
+     const restartAuthorization=await retainCloudRestartAuthorization(admin,{loc,project:root,recoveryId,scope,preparation:restartPreparation,assertStopped:assertNativeStopped});
+     return Object.freeze({...completion,restartPreparation,restartAuthorization});
     };
     // A completed receipt is reusable only after full protected reinspection.
     // Never launch a second child for an already verified terminal selection.
