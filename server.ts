@@ -1,6 +1,7 @@
 import {initWhatsAppReminders,listReminderQueue,saveReminderConsent,runWhatsAppReminders} from './backend/whatsappReminders';
 import {invoiceEmail,passwordRecoveryEmail,validNotificationEmail,ownerVerificationEmail,registrationEmail} from './backend/services/businessEmail.mjs';
 import {initBusinessEmailOutbox,enqueueInvoiceOwnerEmail} from './backend/services/businessEmailOutbox.mjs';
+import {runInvoiceEmailWorker} from './backend/services/businessEmailWorker.mjs';
 import {initOutstandingReports,outstandingSchedule,setOutstandingSchedule,readOutstandingSnapshot,runOutstandingSchedules} from './backend/outstandingReports';
 import {initCollectionAssignments} from './backend/collectionAssignments';
 import {initFifoCollections} from './backend/fifoCollections';
@@ -3676,7 +3677,8 @@ app.get('/api/admin/business-email',requireRole(['Super Admin']),requireBusiness
  if(!account)return res.status(403).json({error:'Account unavailable.'});
  try{
   const result=await pool.query("SELECT o.enabled,o.verified_at FROM ars_business_email_owner o JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email WHERE o.id='owner' AND u.id=$1 AND u.email=$2 AND u.role='Super Admin'",[account.id,account.email]);
-  return res.json({email:account.email,verified:result.rowCount===1,enabled:result.rows[0]?.enabled===true,transportConfigured:!!recoveryConfig()});
+  const counts=result.rowCount===1?await pool.query("SELECT j.state,count(*)::integer AS count FROM ars_business_email_outbox j JOIN ars_business_email_owner o ON o.revision=j.owner_revision AND o.email=j.recipient JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin' WHERE o.user_id=$1 AND o.email=$2 GROUP BY j.state",[account.id,account.email]):null;
+  return res.json({email:account.email,verified:result.rowCount===1,enabled:result.rows[0]?.enabled===true,transportConfigured:!!recoveryConfig(),counts:Object.fromEntries((counts?.rows||[]).map(row=>[row.state,row.count]))});
  }catch{return res.status(503).json({error:'Business email status unavailable.'});}
 });
 app.post('/api/admin/business-email/request',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,async(req,res)=>{
@@ -9517,6 +9519,20 @@ async function startServer() {
   };
   startOperationalDesktopServices();
 
+  // Use the existing serialized operational scheduler and writer admission.
+  // A restored database must receive a separate notification replay policy
+  // before automatic recovery activation is implemented.
+  const deliverInvoiceEmail=async()=>{
+    if(!IS_PRODUCTION||listenHost!=='127.0.0.1'||!backgroundAllowed()||recoveryColdStart)return;
+    const config=recoveryConfig();
+    if(!config)return;
+    await runInvoiceEmailWorker({db:pool,allowed:backgroundAllowed,transport:ownerEmailTransport(config),from:config.from,
+      render:async(invoice:SalesTransaction,shopName:string)=>{
+        const shop=(db.settings.shopProfiles||[]).find(item=>item.id===invoice.shopId);
+        if(!shop)throw Error('Invoice branch unavailable.');
+        return buildInvoicePdfBuffer(invoice,shopName,{copyType:'Duplicate Copy',printSequence:1,watermarkText:'DUPLICATE COPY'},shop.logoUrl||db.settings.logoUrl||'',shop.invoiceCompanyMeta,shop);
+      }});
+  };
   let reportWork:Promise<void>|null=null;
   const reportTick=()=>{
     if(nativeCoordinator||!recoveryBusinessAllowed()||!backgroundAllowed()||reportWork)return;
@@ -9525,7 +9541,7 @@ async function startServer() {
     try{finish=beginDesktopActivity();}catch{return;}
     let settled=true;
     writerActivityEpoch++;backgroundMutationActive=true;
-    reportWork=runOperationalStages(backgroundAllowed,[()=>runOutstandingSchedules(pool),()=>dailyInstalledLocalBackup(),()=>dailyInstalledCloudBackup(),()=>runWhatsAppReminders(pool,backgroundAllowed)]).then(()=>undefined).catch(e=>{settled=false;console.error('Outstanding schedule failed',e);}).finally(()=>{reportWork=null;backgroundMutationActive=false;finish?.(settled);});
+    reportWork=runOperationalStages(backgroundAllowed,[()=>runOutstandingSchedules(pool),()=>dailyInstalledLocalBackup(),()=>dailyInstalledCloudBackup(),()=>runWhatsAppReminders(pool,backgroundAllowed),deliverInvoiceEmail]).then(()=>undefined).catch(e=>{settled=false;console.error('Outstanding schedule failed',e);}).finally(()=>{reportWork=null;backgroundMutationActive=false;finish?.(settled);});
   };
   const outstandingReportTimer=setInterval(reportTick,60000);
   outstandingReportTimer.unref();

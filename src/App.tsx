@@ -4,6 +4,7 @@ import {desktopConnectionStatus} from '../scripts/desktop-connection-presentatio
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import Sidebar from './components/Sidebar';
 import NotificationCenter from './components/NotificationCenter';
+import BusinessEmailPanel from './components/BusinessEmailPanel';
 import ARSBrand from './components/ARSBrand';
 import loginBackgroundImage from './assets/login-hardware-bg.svg';
 import { Menu, PanelLeftClose, PanelLeftOpen, ShieldCheck, Store, ArrowUpRight, LockKeyhole, Bolt, Eye, EyeOff } from 'lucide-react';
@@ -1715,6 +1716,7 @@ export default function App() {
                   </div>
               </div>
 
+              {authUser?.role==='Super Admin' && !authUser.scopedShopId && !authUser.fixedShopId && !(authUser.allowedShopIds||[]).length && <BusinessEmailPanel authToken={sessionToken}/>}
               {authUser?.role === 'Super Admin' && !authUser.scopedShopId && !authUser.fixedShopId && !(authUser.allowedShopIds || []).length && <div className="border-t border-slate-700 pt-3">
                 <button type="button" onClick={openRecoveryPanel} className="text-sm font-semibold text-amber-300">Configure email password recovery</button>
                 {recoveryPanel && <div className="mt-2 space-y-2 rounded-xl bg-slate-800 p-3">
