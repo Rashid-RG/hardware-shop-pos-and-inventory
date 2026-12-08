@@ -44,7 +44,7 @@ test('a retained empty-cart workspace cannot be mistaken for no unfinished work'
  assert.equal(decideDesktopClose(work),'ask');
 });
 
-import {createDesktopCloseBridge} from '../src/utils/desktopCloseBridge.mjs';
+import {createDesktopCloseBridge,sameEditableDraft} from '../src/utils/desktopCloseBridge.mjs';
 const indexedStorage=keys=>({length:keys.length,key:i=>keys[i]});
 test('native close bridge refuses offscreen work, unavailable storage and pending checkout',()=>{
  const k=key('u','a');
@@ -67,4 +67,9 @@ test('native close accepts only an explicit successful editor operation for its 
  assert.equal(bridge.poll('a'),'verified');
  bridge.register({key:key('u','a'),inspect:()=> 'dirty',resolve:()=>false});
  assert.equal(bridge.begin('discard','b'),'accepted');await new Promise(r=>setImmediate(r));assert.equal(bridge.poll('b'),'failed');
+});
+
+test('saved workspace equality tolerates JSONB key reordering but not edits',()=>{
+ assert.equal(sameEditableDraft({lines:[{quantity:1,id:'p'}],method:'Cash',optional:undefined},{method:'Cash',lines:[{id:'p',quantity:1}]}),true);
+ assert.equal(sameEditableDraft({lines:[{quantity:2,id:'p'}]},{lines:[{id:'p',quantity:1}]}),false);
 });

@@ -42,3 +42,9 @@ export function installDesktopCloseBridge(target){
  Object.defineProperty(target,'__arsDesktopClose',{value:api,configurable:true});
  return ()=>{if(target.__arsDesktopClose===api)delete target.__arsDesktopClose;};
 }
+
+// PostgreSQL JSONB can reorder keys. Compare JSON content, not insertion order.
+export function sameEditableDraft(a,b){
+ const normalize=value=>JSON.stringify(value,(_key,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
+ try{return !!a&&!!b&&normalize(a)===normalize(b);}catch{return false;}
+}

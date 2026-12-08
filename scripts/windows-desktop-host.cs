@@ -242,12 +242,12 @@ internal sealed class ArsWindow : Form {
         string reply=await request;
         // Accept only the fixed JSON-string vocabulary, not arbitrary page data.
         foreach(string token in new[]{"clean","dirty","busy","unconfirmed","offscreen","unavailable","accepted","rejected","verified","failed"})
-            if(reply=="\\\""+token+"\\\"")return token;
+            if(reply=="\""+token+"\"")return token;
         return "unavailable";
     }
     private string AskCloseChoice() {
         using(var dialog=new Form {Text="ARS Distributors",StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MinimizeBox=false,MaximizeBox=false,ShowInTaskbar=false,AutoScaleMode=AutoScaleMode.Dpi,ClientSize=new Size(470,155)}) {
-            var message=new Label {Text="Save changes to your unfinished invoice?\\n\\nYou can continue a saved draft the next time you open Billing.",AutoSize=false,Location=new Point(16,16),Size=new Size(438,77)};
+            var message=new Label {Text="Save changes to your unfinished invoice?\n\nYou can continue a saved draft the next time you open Billing.",AutoSize=false,Location=new Point(16,16),Size=new Size(438,77)};
             var save=new Button {Text="Save && Exit",DialogResult=DialogResult.Yes,Location=new Point(16,105),Size=new Size(140,32)};
             var discard=new Button {Text="Don't Save",DialogResult=DialogResult.No,Location=new Point(165,105),Size=new Size(140,32)};
             var cancel=new Button {Text="Cancel",DialogResult=DialogResult.Cancel,Location=new Point(314,105),Size=new Size(140,32)};

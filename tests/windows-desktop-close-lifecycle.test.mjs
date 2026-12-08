@@ -88,3 +88,8 @@ test('ordinary desktop close checks billing work before protected shutdown witho
  assert.match(host,/AreHostObjectsAllowed = false/);
  assert.match(host,/IsWebMessageEnabled = false/);
 });
+
+test('native reply matches JSON quoted tokens rather than backslash-prefixed strings',()=>{
+ const host=read('windows-desktop-host.cs');
+ assert.ok(host.includes(String.raw`if(reply=="\""+token+"\"")return token;`));
+});

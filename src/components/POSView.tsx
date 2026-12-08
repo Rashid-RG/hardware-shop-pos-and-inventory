@@ -7,7 +7,7 @@ import { invoiceFooter } from '../utils/invoiceFooter';
 import { notify } from '../utils/notifications';
 import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog';
 import { billingLayoutPreference, billingShortcut } from '../utils/billingWorkspace';
-import {desktopCloseBridge} from '../utils/desktopCloseBridge.mjs';
+import {desktopCloseBridge,sameEditableDraft} from '../utils/desktopCloseBridge.mjs';
 import { snapshotInvoiceLines,restoreInvoiceLines,canCheckoutWithSavedDraft,validateSavedInvoiceDraft,restoreLocalInvoicePayment,type SavedInvoiceDraft,type EditableInvoiceDraft } from '../utils/invoiceDraftWorkspace';
 import { sanitizeImageSrc } from '../utils/sanitizeImageSrc';
 import { invoiceTotals, roundMoney } from '../utils/invoiceTotals';
@@ -360,7 +360,7 @@ export default function POSView({
         if(document.querySelector('[aria-modal="true"],dialog[open]'))return 'busy';
         const hasWork=cart.length>0||!!selectedSalesRepId||(!receiptModel&&!!selectedCustomer.id);
         if(!hasWork)return 'clean';
-        if(savedAttached&&savedInvoice&&JSON.stringify(makeEditableDraft())===JSON.stringify(savedInvoice.draft))return 'clean';
+        if(savedAttached&&savedInvoice&&sameEditableDraft(makeEditableDraft(),savedInvoice.draft))return 'clean';
         return 'dirty';
       },
       resolve:async(choice:string)=>{
