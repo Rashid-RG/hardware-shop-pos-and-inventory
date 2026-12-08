@@ -5,7 +5,7 @@ import {join,isAbsolute} from 'node:path';
 import {createHash,randomBytes} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {readBoundFile} from './windows-final-backup-binding.mjs';
-import {readWindowsCloudRecoveryEvidence} from './windows-cloud-recovery-hold.mjs';
+import {readWindowsCloudRecoveryEvidence,readArchivedWindowsCloudRecoveryEvidence} from './windows-cloud-recovery-hold.mjs';
 import {inspectCloudCutoverJournal} from './cloud-recovery-cutover-rehearsal.mjs';
 import {buildDigest} from './windows-repair-build-switch.mjs';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
@@ -16,9 +16,9 @@ const snapshot=p=>{const raw=readBoundFile(p,65536);return {raw,digest:hash(raw)
 const ownerValid=o=>Number.isSafeInteger(o?.pid)&&o.pid>0&&typeof o.started==='string'&&o.started.length>0&&o.started.length<=128;
 const dbKeys=['database','databaseOid','systemIdentifier'];
 const phases={'candidate-verified':'candidate','previous-verified':'previous'};
-function observe(loc,recoveryId,project,closed=false){
+function observe(loc,recoveryId,project,closed=false,archived=false){
  if(loc?.platform!=='win32'||!isAbsolute(loc.state||'')||!same(loc.control,join(loc.state,'desktop-control'))||!same(loc.runtime,join(loc.state,'runtime'))||!isAbsolute(project||''))throw Error('Managed Windows cloud startup required.');
- const e=readWindowsCloudRecoveryEvidence(loc.state,recoveryId);
+ const e=archived?readArchivedWindowsCloudRecoveryEvidence(loc.state,recoveryId):readWindowsCloudRecoveryEvidence(loc.state,recoveryId);
  const role=e.registrationSelection;
  if(!['candidate','previous'].includes(role))throw Error('Cloud registration selection incomplete.');
  const registered=parse(e.pair[role].registration);
@@ -88,11 +88,17 @@ export async function recordCloudStartupAttempt(loc,{recoveryId,project,releaseD
 
 // Stopped readiness is a distinct observation from private child startup.
 // It cannot be reused as a child authorization, and never removes any hold.
-export async function inspectCompletedCloudReadiness(loc,{recoveryId,project,revision,signal,assertProtected}={}){
+export async function inspectCompletedCloudReadiness(loc,options){
+ return inspectReadiness(loc,options,false);
+}
+export async function inspectArchivedCloudReadiness(loc,options){
+ return inspectReadiness(loc,options,true);
+}
+async function inspectReadiness(loc,{recoveryId,project,revision,signal,assertProtected}={},archived){
  if(!hex(revision)||!signal||typeof assertProtected!=='function')throw Error('Protected completed readiness review required.');
  const check=async()=>{signal.throwIfAborted();if(await assertProtected()!==true)throw Error('Completed readiness protection lost.');signal.throwIfAborted();};
  await check();
- const obs=observe(loc,recoveryId,project,true);
+ const obs=observe(loc,recoveryId,project,true,archived);
  const a=snapshot(attemptPath(obs.folder,revision)),attempt=parse(a.raw);
  const request={recoveryId,project,runtime:loc.runtime,revision,version:obs.version,serverDigest:attempt.serverDigest};
  if(!matchesCloudStartupAttempt(attempt,obs,request))throw Error('Completed cloud startup attempt differs.');
@@ -103,7 +109,7 @@ export async function inspectCompletedCloudReadiness(loc,{recoveryId,project,rev
  const journal=await inspectCloudCutoverJournal(obs.folder,obs.holdDigest);
  if(journal.previous!==obs.terminalDigest||journal.sequence!==obs.sequence||phases[journal.phase]!==obs.role||await buildDigest(join(project,'dist'))!==attempt.releaseDigest||hash(fs.readFileSync(join(project,'dist','server.cjs')))!==attempt.serverDigest)throw Error('Completed cloud release or journal differs.');
  await check();
- if(!isDeepStrictEqual(obs,observe(loc,recoveryId,project,true))||snapshot(attemptPath(obs.folder,revision)).digest!==a.digest||snapshot(spawnPath).digest!==spawn.digest||snapshot(stoppedPath).digest!==stopped.digest)throw Error('Completed cloud readiness changed.');
+ if(!isDeepStrictEqual(obs,observe(loc,recoveryId,project,true,archived))||snapshot(attemptPath(obs.folder,revision)).digest!==a.digest||snapshot(spawnPath).digest!==spawn.digest||snapshot(stoppedPath).digest!==stopped.digest)throw Error('Completed cloud readiness changed.');
  await check();
  return Object.freeze({schema:1,kind:'windows-cloud-completed-readiness-observation',recoveryId,revision,selection:obs.role,project,runtime:loc.runtime,version:obs.version,database:obs.database,releaseDigest:attempt.releaseDigest,serverDigest:attempt.serverDigest,holdDigest:obs.holdDigest,terminalDigest:obs.terminalDigest,admissionDigest:obs.evidence.admission,closureDigest:obs.closureDigest,attemptDigest:a.digest,spawnDigest:spawn.digest,stoppedDigest:stopped.digest,pid:s.pid,protectedReadinessVerified:true,connectionsDisabled:true,processExited:true,writerReclaimed:true,startupAllowed:false,operationalRecoveryAuthorized:false,operationalReady:false});
 }
