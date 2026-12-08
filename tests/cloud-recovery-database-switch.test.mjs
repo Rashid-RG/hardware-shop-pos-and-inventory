@@ -4,7 +4,11 @@ import {randomBytes,randomUUID,createHash} from 'node:crypto';
 import {mkdtemp,mkdir,writeFile,readFile,rename,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {fingerprintRecoveryUploads} from '../scripts/uninstall-table-fingerprints.mjs';
+import {fingerprintRecoveryUploads,fingerprintPublicTables,fingerprintRecoveryCatalog} from '../scripts/uninstall-table-fingerprints.mjs';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {restoredSourceEvidence} from '../scripts/cloud-recovery-source-verification.mjs';
+import {observeRestoredCandidate} from '../scripts/cloud-recovery-restored-candidate.mjs';
 import {switchCloudRecoveryUploads} from '../scripts/cloud-recovery-upload-switch.mjs';
 import {executeCloudCutoverRehearsal} from '../scripts/cloud-recovery-cutover-rehearsal.mjs';
 import {prepareWindowsCloudRegistrationPair,classifyWindowsCloudRegistration} from '../scripts/windows-cloud-registration-pair.mjs';
@@ -42,7 +46,48 @@ test('real PostgreSQL cutover retains original records and reverses selection', 
    const c=new pg.Client({...options,database});await c.connect();
    try{return (await c.query('SELECT value FROM recovery_fixture')).rows[0].value;}finally{await c.end();}
   };
-  await put(names.active,'original');await put(names.candidate,'recovered');
+  await put(names.active,'original');
+  // Restore a genuine custom-format archive rather than manually inserting
+  // the replacement rows into the selected candidate database.
+  const container=process.env.ARS_CLOUD_CUTOVER_CONTAINER;
+  assert.match(container,/^[a-f0-9]{64}$/);
+  const docker=async(...args)=>(await promisify(execFile)('docker',['exec',container,...args],{timeout:120000,encoding:'buffer',maxBuffer:16*1024*1024})).stdout;
+  const source='ars_cloud_ci_source_'+recoveryId;
+  await admin.query('CREATE DATABASE "'+source+'"');
+  await put(source,'recovered');
+  const core=['products','customers','sales_transactions','sales_transaction_items','purchase_orders','purchase_order_items','supplier_payments','customer_credit_payments'];
+  const sourceClient=new pg.Client({...options,database:source});await sourceClient.connect();
+  let sourceTables,sourceCatalog;
+  try{
+   for(const table of core){
+    await sourceClient.query('CREATE TABLE public."'+table+'" (id bigserial PRIMARY KEY, label text NOT NULL)');
+    await sourceClient.query('INSERT INTO public."'+table+'" (label) VALUES ($1)',['recovered '+table]);
+   }
+   await sourceClient.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+   sourceTables=await fingerprintPublicTables(sourceClient);
+   sourceCatalog=await fingerprintRecoveryCatalog(sourceClient,{schema:2,portable:true});
+   await sourceClient.query('ROLLBACK');
+  }finally{await sourceClient.end();}
+  const archivePath='/tmp/ars-cloud-'+recoveryId+'.dump';
+  await docker('pg_dump','-U','postgres','-d',source,'-Fc','-f',archivePath);
+  const archiveDigest=(await docker('sha256sum',archivePath)).toString('utf8').trim().split(/\s+/)[0];
+  const archive='ars-hardware_pos_ars-20261209-120000-000-'+recoveryId+'-v2-with-uploads.dump';
+  const manifest={version:1,archive,dumpSha256:archiveDigest,tables:sourceTables};
+  const sourceEvidence=restoredSourceEvidence({backup:archive,sha256:archiveDigest,tableFingerprints:sourceTables,counts:Object.fromEntries(core.map(k=>[k,sourceTables[k].rows])),portableCatalog:sourceCatalog},manifest);
+  await docker('pg_restore','-U','postgres','-d',names.candidate,'--single-transaction','--exit-on-error','--no-owner','--no-acl',archivePath);
+  const candidate=new pg.Client({...options,database:names.candidate});await candidate.connect();
+  try{
+   const candidateOid=(await admin.query('SELECT oid::text AS oid FROM pg_database WHERE datname=$1',[names.candidate])).rows[0].oid;
+   const evidenceArgs={expectedIdentity:{database:names.candidate,databaseOid:candidateOid,systemIdentifier:cluster},manifest,sourceEvidence,archive,archiveDigest,signal:new AbortController().signal,assertProtected:async()=>true};
+   const verified=await observeRestoredCandidate(candidate,evidenceArgs);
+   assert.equal(verified.operationalRecoveryAuthorized,false);
+   assert.deepEqual(verified.sourceEvidence,sourceEvidence);
+   await candidate.query("UPDATE public.products SET label='changed'");
+   await assert.rejects(observeRestoredCandidate(candidate,evidenceArgs),/fingerprint differs/);
+   await candidate.query("UPDATE public.products SET label='recovered products'");
+   assert.deepEqual((await observeRestoredCandidate(candidate,evidenceArgs)).sourceEvidence,sourceEvidence);
+  }finally{await candidate.end();}
+  assert.equal(await get(names.active),'original');
   const oid=async name=>(await admin.query('SELECT oid::text AS oid FROM pg_database WHERE datname=$1',[name])).rows[0].oid;
   const previousOid=await oid(names.active),candidateOid=await oid(names.candidate);
   const allow=(name,value)=>admin.query('ALTER DATABASE "'+name+'" ALLOW_CONNECTIONS '+(value?'true':'false'));
