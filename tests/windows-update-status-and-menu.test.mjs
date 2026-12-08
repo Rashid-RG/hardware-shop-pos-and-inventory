@@ -159,3 +159,18 @@ test('ordinary setup configures local discovery without archive download or rele
  const server=await readFile(new URL('../server.ts',import.meta.url),'utf8');
  assert.match(server,/connectOfficial:platform==='windows'&&!!desktopCheckpoint/);
 });
+
+test('repair menu lists managed evidence without approving or applying it',async()=>{
+ const menu=await readFile(new URL('../scripts/windows-maintenance-center.ps1',import.meta.url),'utf8');
+ const selection=menu.slice(menu.indexOf('function Select-ArsManagedRepairFolder'),menu.indexOf('function Invoke-ArsProtectedRepairAction'));
+ assert.match(selection,/Get-ChildItem -LiteralPath \$parent -Directory/);
+ assert.match(selection,/ReparsePoint/);
+ assert.match(selection,/Assert-ArsAdapterPlainPath \$selected/);
+ assert.match(selection,/\$choose.Enabled=\$false/);
+ assert.doesNotMatch(selection,/Start-Process|Remove-Item|Invoke-ArsRepairRehearsal|Review-ArsRepairBackup|Stage-ArsRepairBuild/);
+ for(const purpose of ['review','test','backup','recovery'])assert.ok(menu.includes("Select-ArsManagedRepairFolder '"+purpose+"'"));
+ assert.match(menu,/Get-ArsRepairReadiness \$root \$folder/);
+ assert.match(menu,/Invoke-ArsRepairRehearsal \$root \$repairFolder/);
+ assert.match(menu,/Review-ArsRepairBackup \$root \$repairFolder/);
+ assert.match(menu,/if \(-not \$policy.enabled\)/);
+});

@@ -47,6 +47,70 @@ if ($RegisteredOriginalProject) {
 . (Join-Path $operationScripts 'windows-prepared-fingerprint.ps1')
 . (Join-Path $operationScripts 'windows-installed-lifecycle.ps1')
 
+# Present managed folders only. A listed folder is not verified evidence;
+# the existing operation-specific validators still decide whether to proceed.
+function Select-ArsManagedRepairFolder([ValidateSet('review','test','backup','recovery')][string]$Purpose) {
+ $state=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor'
+ $parent=if ($Purpose -ceq 'recovery') {Join-Path $state 'update-recovery'} else {$state}
+ $pattern=if ($Purpose -ceq 'recovery') {'^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-[a-f0-9]{32}$'} else {'^repair-preparation-[a-f0-9]{32}$'}
+ $required=switch ($Purpose) {
+  'review' {@('repair-preparation.json','backup-observation.json','repair-restore-test.json','repair-rehearsal-observation.json')}
+  'test' {@('repair-preparation.json','backup-observation.json')}
+  'backup' {@('repair-preparation.json')}
+  'recovery' {@('recovery.json','rollback-compatibility-rehearsal.json')}
+ }
+ try {
+  Assert-ArsAdapterPlainPath $parent
+  $folders=@(Get-ChildItem -LiteralPath $parent -Directory -Force -ErrorAction Stop | Where-Object {$_.Name -cmatch $pattern -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)} | Sort-Object Name)
+  $eligible=@(foreach ($item in $folders) {
+   $complete=$true
+   foreach ($name in $required) {
+    $member=Join-Path $item.FullName $name
+    if (-not (Test-Path -LiteralPath $member -PathType Leaf)) {$complete=$false;break}
+    Assert-ArsAdapterPlainPath $member
+   }
+   if ($complete) {$item}
+  })
+ } catch {
+  [void][Windows.Forms.MessageBox]::Show('Managed repair folders could not be inspected. Existing files were retained. Contact RS Nextward support.',$title,'OK','Warning')
+  return
+ }
+ if (-not $eligible.Count) {
+  [void][Windows.Forms.MessageBox]::Show('No managed preparation is available for this step. Complete the preceding preparation or backup step first. Nothing has been changed.',$title,'OK','Information')
+  return
+ }
+ $dialog=New-ArsSetupForm 'Select saved repair evidence'
+ try {
+  $dialog.ClientSize=New-Object Drawing.Size(660,490)
+  Enable-ArsMaintenanceViewport $dialog
+  $help=New-Object Windows.Forms.Label
+  $help.SetBounds(26,125,586,58)
+  $help.Text='Choose a saved preparation below. The selected evidence will be checked again before any protected action. No folder has been approved merely by appearing here.'
+  $dialog.Controls.Add($help)
+  $list=New-Object Windows.Forms.ListBox
+  $list.SetBounds(26,190,586,210)
+  $list.HorizontalScrollbar=$true
+  $list.SelectionMode='One'
+  foreach ($item in $eligible) {[void]$list.Items.Add(($item.LastWriteTime.ToString('yyyy-MM-dd HH:mm')+'  |  '+$item.Name))}
+  $dialog.Controls.Add($list)
+  $choose=New-Object Windows.Forms.Button
+  $choose.Text='Continue';$choose.SetBounds(352,420,125,42);$choose.Enabled=$false;$choose.DialogResult='OK'
+  $cancel=New-Object Windows.Forms.Button
+  $cancel.Text='Cancel';$cancel.SetBounds(486,420,125,42);$cancel.DialogResult='Cancel'
+  $dialog.Controls.AddRange(@($choose,$cancel))
+  $dialog.CancelButton=$cancel;$dialog.AcceptButton=$choose
+  $list.Add_SelectedIndexChanged({$choose.Enabled=$list.SelectedIndex -ge 0}.GetNewClosure())
+  if ($dialog.ShowDialog() -ne 'OK' -or $list.SelectedIndex -lt 0) {return}
+  $selected=$eligible[$list.SelectedIndex].FullName
+  if ((Split-Path -Parent $selected) -ine $parent -or (Split-Path -Leaf $selected) -cnotmatch $pattern) {throw 'Managed folder selection changed.'}
+  Assert-ArsAdapterPlainPath $selected
+  foreach ($name in $required) {Assert-ArsAdapterPlainPath (Join-Path $selected $name)}
+  return $selected
+ } catch {
+  [void][Windows.Forms.MessageBox]::Show('The selected folder could not be verified. No repair was applied.',$title,'OK','Warning')
+ } finally {$dialog.Dispose()}
+}
+
 function Invoke-ArsProtectedRepairAction([string]$folder,[string]$mode) {
  if ($mode -cnotin @('execute','recover')) {throw 'Invalid repair action.'}
  $state=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor'
@@ -471,12 +535,8 @@ $maintenanceStage='checking installation'
    continue
   }
   if ($action -ceq 'repair-review') {
-   $picker=New-Object Windows.Forms.FolderBrowserDialog
-   try {
-    $picker.Description='Select completed managed repair preparation'
-    if ($picker.ShowDialog() -ne 'OK') { continue }
-    $folder=$picker.SelectedPath
-   } finally { $picker.Dispose() }
+   $folder=Select-ArsManagedRepairFolder 'review'
+   if (-not $folder) {continue}
    try {
     $planFile=Join-Path $folder 'activation-plan.json'
     if ($ordinary -and (Test-Path -LiteralPath $planFile)) {
@@ -520,12 +580,8 @@ $maintenanceStage='checking installation'
   }
   if ($action -cin @('repair-test','repair-backup')) {
    if ($action -ceq 'repair-test') {
-    $picker=New-Object Windows.Forms.FolderBrowserDialog
-    try {
-     $picker.Description='Select managed repair preparation folder'
-     if ($picker.ShowDialog() -ne 'OK') { continue }
-     $repairFolder=$picker.SelectedPath
-    } finally { $picker.Dispose() }
+    $repairFolder=Select-ArsManagedRepairFolder 'test'
+    if (-not $repairFolder) {continue}
     if (-not (Show-ArsSetupPage 'Isolated repair test' 'Build the exact repair package and restore into a disposable disconnected database? Internet access for dependencies is required. No live repair will be applied.' 'Run test')) { continue }
     try {
      Invoke-ArsRepairRehearsal $root $repairFolder
@@ -535,15 +591,10 @@ $maintenanceStage='checking installation'
     }
     continue
    }
-   $picker=New-Object Windows.Forms.FolderBrowserDialog
-   try {
-    $picker.Description='Select managed repair preparation folder'
-    if ($picker.ShowDialog() -ne 'OK') { continue }
-    $repairFolder=$picker.SelectedPath
-    $picker.Description='Select managed update recovery folder'
-    if ($picker.ShowDialog() -ne 'OK') { continue }
-    $recoveryFolder=$picker.SelectedPath
-   } finally { $picker.Dispose() }
+   $repairFolder=Select-ArsManagedRepairFolder 'backup'
+   if (-not $repairFolder) {continue}
+   $recoveryFolder=Select-ArsManagedRepairFolder 'recovery'
+   if (-not $recoveryFolder) {continue}
    try {
     $expected=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor\update-recovery'
     if ((Split-Path -Parent $recoveryFolder) -ine $expected) { throw 'Managed recovery folder required.' }
