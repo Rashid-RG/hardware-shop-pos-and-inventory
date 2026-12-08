@@ -146,3 +146,5 @@ jobs:
           }
       - name: Exercise isolated Windows DPAPI credential storage
         run: node --test tests/windows-account-credential-native.test.mjs
+      - name: Verify actual Windows native cloud mutex and stopped-process rejection
+        run: node tests/windows-cloud-native-gate.acceptance.mjs
