@@ -114,3 +114,31 @@ export async function finalizeWindowsCloudOperationalRestart(client,{loc,project
   if(locked){const q=await client.query('SELECT pg_advisory_unlock(194972731,2) AS released');if(q.rows?.length!==1||q.rows[0].released!==true)throw Error('Cloud closure lock release unconfirmed.');}
  }
 }
+
+// Ordinary startup must independently validate the new database binding.
+// Neither an archived hold nor an operational receipt alone grants startup.
+// The earlier signed update authorization, when present, remains intact.
+export async function inspectCloudOperationalRestart(loc,{assertProtected,priorRelease=null}={}){
+ if(loc?.platform!=='win32'||!same(loc.control,join(loc.state,'desktop-control'))||!same(loc.runtime,join(loc.state,'runtime'))||typeof assertProtected!=='function')throw Error('Bound cloud operational startup review required.');
+ const published=join(loc.control,'cloud-operational-restart.json');
+ if(!await exists(published))return null;
+ const check=async()=>{if(await assertProtected()!==true)throw Error('Cloud operational startup protection lost.');return true;};
+ await check();
+ const raw=readBoundFile(published,65536),r=parse(raw);
+ if(r?.schema!==1||r.kind!=='windows-cloud-operational-restart'||!hex(r.authorizationDigest)||!hex(r.terminalDigest)||r.operationalReady!==false||!isAbsolute(r.project||'')||!same(r.runtime,loc.runtime))throw Error('Invalid cloud operational restart receipt.');
+ const e=readArchivedWindowsCloudRecoveryEvidence(loc.state,r.recoveryId);
+ if(Object.values(e.markerPresence).some(Boolean)||!readBoundFile(join(e.folder,'cloud-operational-restart.json'),65536).equals(raw))throw Error('Cloud operational closure incomplete.');
+ const signal=new AbortController().signal;
+ const prep=await inspectCloudOperationalPreparation(loc,{project:r.project,recoveryId:r.recoveryId,signal,assertProtected:check});
+ const aRaw=readBoundFile(join(e.folder,'cloud-restart-authorization-'+prep.terminalDigest+'.json'),65536),a=parse(aRaw);
+ const prior=await observePriorCloudOperationalRelease(loc,{database:e.admission.database,project:r.project,version:prep.version,serverDigest:prep.serverDigest,assertProtected:check});
+ const expected={schema:1,kind:'windows-cloud-restart-authorization-preparation',recoveryId:r.recoveryId,project:r.project,runtime:loc.runtime,version:prep.version,releaseDigest:prep.releaseDigest,serverDigest:prep.serverDigest,originalDatabase:e.admission.database,database:prep.database,selection:prep.selection,holdDigest:prep.holdDigest,terminalDigest:prep.terminalDigest,preparationDigest:prep.preparationDigest,priorOperationalRelease:prior,markers:prep.markers,activationAllowed:false,startupAllowed:false,operationalRecoveryAuthorized:false,operationalReady:false};
+ if(hash(aRaw)!==r.authorizationDigest||!isDeepStrictEqual(a,expected)||!isDeepStrictEqual(r,{schema:1,kind:'windows-cloud-operational-restart',recoveryId:r.recoveryId,project:r.project,runtime:loc.runtime,version:prep.version,serverDigest:prep.serverDigest,database:prep.database,selection:prep.selection,authorizationDigest:r.authorizationDigest,terminalDigest:prep.terminalDigest,operationalReady:false}))throw Error('Cloud operational authorization differs.');
+ if(prior.mode==='managed-release'){
+  if(!priorRelease||!isDeepStrictEqual(priorRelease.database,e.admission.database)||!same(priorRelease.release?.project,r.project)||priorRelease.release?.version!==r.version||priorRelease.release?.serverDigest!==r.serverDigest)throw Error('Prior managed release does not match cloud recovery.');
+  for(const [name,digest] of [['installed-operational-release.json',prior.receiptDigest],['installed-selected-release.json',prior.pointerDigest]])if(hash(readBoundFile(join(e.folder,'restart-archived-'+name),65536))!==digest)throw Error('Cloud prior release archive differs.');
+ }else if(priorRelease!==null)throw Error('Unexpected prior managed release.');
+ await check();
+ if(!readBoundFile(published,65536).equals(raw)||!readBoundFile(join(e.folder,'cloud-operational-restart.json'),65536).equals(raw)||!isDeepStrictEqual(await inspectCloudOperationalPreparation(loc,{project:r.project,recoveryId:r.recoveryId,signal,assertProtected:check}),prep))throw Error('Cloud operational restart changed.');
+ return Object.freeze({...priorRelease,release:Object.freeze(priorRelease?{...priorRelease.release}:{project:r.project,version:r.version,digest:prep.releaseDigest,serverDigest:r.serverDigest}),database:Object.freeze({...prep.database}),runtime:loc.runtime,cloudRecoveryId:r.recoveryId});
+}
