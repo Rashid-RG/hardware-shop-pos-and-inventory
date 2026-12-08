@@ -66,3 +66,17 @@ export async function claimCloudMaintenanceRequest(backupRoot,request,recoveryId
  await assertProtected();
  return true;
 }
+
+// Read-only native preflight. A claimed request must be reviewed through
+// interruption recovery, never automatically staged again.
+export async function inspectUnclaimedCloudMaintenanceRequest(backupRoot,requestId,expectedDatabase){
+ const request=await readCloudMaintenanceRequest(backupRoot,requestId,expectedDatabase);
+ const dir=await folder(backupRoot);
+ try{
+  await lstat(join(dir,requestId+'.claimed.json'));
+  throw Error('Recovery request already claimed; review retained evidence.');
+ }catch(error){if(error.code!=='ENOENT')throw error;}
+ const current=await readCloudMaintenanceRequest(backupRoot,requestId,expectedDatabase);
+ if(current.requestDigest!==request.requestDigest)throw Error('Recovery request changed during native review.');
+ return Object.freeze({requestId:current.requestId,stem:current.stem,copyId:current.copyId,drillId:current.drillId,requestDigest:current.requestDigest,expiresAt:current.expiresAt,shutdownAuthorized:false,startupAllowed:false,operationalRecoveryAuthorized:false});
+}
