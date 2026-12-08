@@ -14,7 +14,8 @@ services:
     healthcheck:
       # Probe server availability without creating transient client sessions
       # inside the protected shop database. Identity/readiness checks remain separate.
-      test: ["CMD-SHELL", "pg_isready -U ars -d postgres"]
+      # TCP avoids marking the temporary initialization-only server ready.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ars -d postgres"]
       interval: 5s
       timeout: 5s
       retries: 15

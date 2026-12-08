@@ -66,3 +66,13 @@ test('unverified registration checkpoints route to diagnostics and never permit 
  assert.match(route,/if \(\$registrationRecoveryBlocked\) \{throw 'Unresolved setup checkpoint blocks fresh installation\.'\}\s+Assert-FreshFiles/);
  assert.match(setup,/Recovery requires the same verified installer version/);
 });
+
+test('installed PostgreSQL health probe uses TCP and the separate administrative database',()=>{
+ const compose=read('windows-pilot-compose.yml'),stage=read('windows-setup-stage.ps1');
+ assert.match(compose,/POSTGRES_DB: hardware_pos_ars/);
+ assert.match(compose,/test: \["CMD-SHELL", "pg_isready -h 127\.0\.0\.1 -U ars -d postgres"\]/);
+ assert.doesNotMatch(compose,/pg_isready[^\r\n]*-d hardware_pos_ars/);
+ assert.match(compose,/restart: unless-stopped/);
+ assert.match(compose,/pilot_pgdata:\/var\/lib\/postgresql\/data/);
+ assert.match(stage,/compose -p ars-windows-pilot --env-file \.env\.local -f scripts\/windows-pilot-compose\.yml up -d --wait/);
+});

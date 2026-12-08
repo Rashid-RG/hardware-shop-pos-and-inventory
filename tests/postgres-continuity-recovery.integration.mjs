@@ -346,6 +346,10 @@ test('real writer termination, surviving guardian and production state reconstru
    assert.equal(await lock(competing,WRITER_ID),true);
    await assert.rejects(rehearseFullOutageWriterHandover({...outageOptions,client:fresh(),guardian:fresh(),baseline:outageBaseline}),/Replacement ownership unavailable/);
   }finally{await close(competing);}
+  // A persistent administrative-database probe must not interfere with
+  // exclusive shop review, while the preceding unexpected shop client must.
+  const separateHealthProbe=await open(adminUrl.href);
+  assert.equal((await separateHealthProbe.query('SELECT current_database() AS name')).rows[0].name,'postgres');
   const handover=await rehearseFullOutageWriterHandover({...outageOptions,client:fresh(),guardian:fresh(),baseline:outageBaseline,exerciseReplacement:async({client,state,observation,handoff,signal,verify})=>{
    assert.equal(observation.businessTrafficAllowed,false);
    assert.equal(state.products.find(p=>p.id===product)?.quantity,7);
@@ -384,6 +388,7 @@ test('real writer termination, surviving guardian and production state reconstru
    return true;
   }});
   assert.equal(handover.replacementExercised,true);
+  await close(separateHealthProbe);
   await assert.rejects(rehearseFullOutageWriterHandover({...outageOptions,client:fresh(),guardian:fresh(),baseline:outageBaseline,exerciseReplacement:async()=>false}),/Disposable replacement exercise not accepted/);
   assert.equal(handover.newGuardianEstablished,true);
   assert.equal(handover.writerRetained,true);
