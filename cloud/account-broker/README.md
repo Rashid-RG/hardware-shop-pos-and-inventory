@@ -11,14 +11,15 @@ This separate Cloudflare Worker authenticates Google identities, not POS session
 - D1 atomically consumes the sign-in request and enrollment invitation. Google sign-in only reaches pending device approval.
 - A separate approval code, bound to the request and owner revision, authorizes possession of the original device verifier for 30 days. An existing authorized device can issue a single-use approval code for another verified request belonging to the same owner. Revoking an issuing device invalidates its outstanding codes.
 - First-device approval and enrollment invitations must be provisioned through a trusted administrative channel; no public self-enrollment or bootstrap endpoint exists. The device verifier is a secret, not a hardware attestation. The desktop must protect it before deployment.
-- Encrypted recovery-key transfer, automatic local owner enrollment integration, device credential storage and the native desktop UI remain unimplemented. No recovery or billing grant is issued.
+- The client-side recovery envelope encrypts the two original managed backup keys and the stable Drive permission ID using HKDF-SHA256 and AES-256-GCM, with a separate randomly generated 32-byte recovery code. The broker never receives that code or the plaintext keys. An authorized device can publish the initial immutable envelope and another current device of the same owner can retrieve it. Publication retries must use the exact same envelope. Preserve the original code offline before publishing; losing it and every original key copy makes decryption impossible.
+- Recovery-key rotation, automatic local owner enrollment integration, secure device credential storage and the native desktop UI remain unimplemented. Google sign-in and the envelope alone do not grant recovery or billing access. The original Drive account must separately authorize read-only access and the restored backup must pass the recovery checks.
 
 ## Deployment prerequisites (not provisioned)
 
-1. Create a separate Cloudflare D1 database and apply both migrations in order (`0001_identity.sql`, `0002_device_approval.sql`).
+1. Create a separate Cloudflare D1 database and apply all three migrations in order (`0001_identity.sql`, `0002_device_approval.sql`, `0003_recovery_envelope.sql`).
 2. Create a Google OAuth web application with the exact HTTPS redirect URI `https://YOUR-BROKER-HOST/v1/google/callback` and scopes `openid email`.
 3. Copy `wrangler.example.toml` to a private deployment configuration and replace the placeholders. Bind D1 as `DB`. Set `GOOGLE_CLIENT_SECRET` using the Worker secret store; never embed it in the POS or Git.
-4. Configure abuse limits on the public start, authorize, callback, status, approve, issue-approval, check and revoke routes; test the HTTPS origin and disable sensitive request URL/body logging. Do not deploy publicly until these protections and enrollment are ready.
+4. Configure abuse limits on the public start, authorize, callback, status, approve, issue-approval, check, revoke and recovery envelope routes; test the HTTPS origin and disable sensitive request URL/body logging. Do not deploy publicly until these protections and enrollment are ready.
 5. For isolated staging only, provision a test owner or an enrollment invitation after independently verifying the owner. Generate a random 32-byte base64url code, retain only its SHA-256 base64url hash in D1, and deliver the code through a trusted out-of-band channel. A first-device approval must likewise be provisioned against its exact pending request and owner revision. Never issue invitations or approvals merely because an email or request ID was supplied.
 6. Run the regression suite and actual browser sign-in against a staging account.
 
