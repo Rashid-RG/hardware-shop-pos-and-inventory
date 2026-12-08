@@ -398,9 +398,9 @@ const desktopCheckpointFailure=(error:unknown)=>{
   try{recordWriterLoss(runtimePaths.root,'interrupted-write');}catch{}
   console.error('Desktop session evidence persistence failed.',error);
 };
-const beginDesktopActivity=()=>{
+const beginDesktopActivity=(category:'database'|'request'|'background'='database')=>{
   let finish: ((ok?:boolean)=>void)|undefined;
-  try{finish=desktopCheckpoint?.enter();}catch(error){desktopCheckpointFailure(error);throw error;}
+  try{finish=desktopCheckpoint?.enter(category);}catch(error){desktopCheckpointFailure(error);throw error;}
   if(!finish)return undefined;
   return (ok=true)=>{try{finish!(ok);}catch(error){desktopCheckpointFailure(error);}};
 };
@@ -9871,15 +9871,21 @@ async function startServer() {
     if(!backgroundAllowed())return;
     await queueDailyBusinessDigests(pool,db.settings.shopProfiles||[],health,backgroundAllowed);
   };
+  const observedBackgroundStage=(name:string,work:()=>Promise<unknown>)=>async()=>{
+    desktopCheckpoint?.setBackgroundStage(name);
+    try{return await work();}
+    catch(error){desktopCheckpoint?.recordDiagnostic('background-stage-failed');throw error;}
+    finally{desktopCheckpoint?.setBackgroundStage(null);}
+  };
   let reportWork:Promise<void>|null=null;
   const reportTick=()=>{
     if(nativeCoordinator||!recoveryBusinessAllowed()||!backgroundAllowed()||reportWork)return;
     startOperationalDesktopServices();
     let finish: ((ok?:boolean)=>void)|undefined;
-    try{finish=beginDesktopActivity();}catch{return;}
+    try{finish=beginDesktopActivity('background');}catch{return;}
     let settled=true;
     writerActivityEpoch++;backgroundMutationActive=true;
-    reportWork=runOperationalStages(backgroundAllowed,[()=>runOutstandingSchedules(pool),()=>dailyInstalledLocalBackup(),()=>dailyInstalledCloudBackup(),()=>runWhatsAppReminders(pool,backgroundAllowed),queueOwnerDigest,deliverInvoiceEmail]).then(()=>undefined).catch(e=>{settled=false;console.error('Outstanding schedule failed',e);}).finally(()=>{reportWork=null;backgroundMutationActive=false;finish?.(settled);});
+    reportWork=runOperationalStages(backgroundAllowed,[observedBackgroundStage('outstanding-schedules',()=>runOutstandingSchedules(pool)),observedBackgroundStage('local-backup',()=>dailyInstalledLocalBackup()),observedBackgroundStage('cloud-backup',()=>dailyInstalledCloudBackup()),observedBackgroundStage('whatsapp-reminders',()=>runWhatsAppReminders(pool,backgroundAllowed)),observedBackgroundStage('owner-digest',queueOwnerDigest),observedBackgroundStage('invoice-email',deliverInvoiceEmail)]).then(()=>undefined).catch(e=>{settled=false;console.error('Outstanding schedule failed',e);}).finally(()=>{reportWork=null;backgroundMutationActive=false;finish?.(settled);});
   };
   const outstandingReportTimer=setInterval(reportTick,60000);
   outstandingReportTimer.unref();
@@ -10020,12 +10026,21 @@ async function startServer() {
   process.on('SIGTERM', () => shutdown('SIGTERM'));
 }
 
+// A registered desktop must not keep accepting business writes after an
+// unhandled runtime failure. Record fixed categories, retain the checkpoint
+// and quarantine; never infer that the interrupted work was settled.
 process.on('unhandledRejection', (error) => {
-  console.error('Unhandled promise rejection:', error);
+  if(desktopCheckpoint){
+    desktopCheckpoint.recordDiagnostic('unhandled-rejection');
+    desktopCheckpointFailure(error);
+  }else console.error('Unhandled promise rejection:', error);
 });
 
 process.on('uncaughtException', (error) => {
-  console.error('Uncaught exception:', error);
+  if(desktopCheckpoint){
+    desktopCheckpoint.recordDiagnostic('uncaught-exception');
+    desktopCheckpointFailure(error);
+  }else console.error('Uncaught exception:', error);
 });
 
 startServer().catch(async (error) => {
