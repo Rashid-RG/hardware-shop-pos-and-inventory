@@ -12,6 +12,7 @@ import {assertPriorCloudProcessesExited} from './windows-cloud-process-lifecycle
 import {assertInstalledCloudClusterScope} from './cloud-recovery-cluster-fence.mjs';
 import {verifyBackup} from './verify-backup.mjs';
 import {inspectCloudCutoverJournal} from './cloud-recovery-cutover-rehearsal.mjs';
+import {observePriorCloudOperationalRelease} from './installed-operational-restart.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&(process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b);
@@ -100,4 +101,40 @@ export async function inspectCloudOperationalPreparation(loc,{project,recoveryId
  await check();
  if(!readBoundFile(completionPath,65536).equals(completionRaw)||!readBoundFile(prepPath,65536).equals(prepRaw)||!isDeepStrictEqual(readArchivedWindowsCloudRecoveryEvidence(loc.state,recoveryId),evidence))throw Error('Retained restart preparation changed.');
  return Object.freeze({...expected,preparationDigest:hash(prepRaw),markerPresence:Object.freeze({...evidence.markerPresence})});
+}
+
+// The closure must not reinterpret an old release authorization as applying
+// to the replacement OID. Preserve its exact identity and the old database
+// binding separately. This receipt is NOT yet a normal startup grant.
+export async function retainCloudRestartAuthorization(client,{loc,project,recoveryId,scope,preparation,assertStopped}={}){
+ if(process.platform!=='win32'||scope?.recoveryId!==recoveryId||!hex(preparation?.preparationDigest)||typeof assertStopped!=='function')throw Error('Protected cloud restart authorization required.');
+ const check=async()=>{await assertInstalledCloudClusterScope(client,scope);if(await assertStopped()!==true)throw Error('Cloud restart stopped proof lost.');return true;};
+ await check();
+ const evidence=readWindowsCloudRecoveryEvidence(loc.state,recoveryId);
+ const review=()=>inspectCloudOperationalPreparation(loc,{project,recoveryId,signal:scope.signal,assertProtected:check});
+ const prepared=await review();
+ if(!Object.values(prepared.markerPresence).every(v=>v===true)||prepared.preparationDigest!==preparation.preparationDigest||prepared.holdDigest!==scope.holdDigest)throw Error('Cloud authorization preparation differs.');
+ const {markerPresence,...expected}=prepared;
+ if(!isDeepStrictEqual(expected,preparation))throw Error('Cloud authorization preparation changed.');
+ const previous=JSON.parse(evidence.pair.previous.binding.toString('utf8').replace(/^\uFEFF/,''));
+ const originalDatabase={database:previous.database,databaseOid:previous.databaseOid,systemIdentifier:previous.systemIdentifier};
+ const priorOptions={database:originalDatabase,project,version:prepared.version,serverDigest:prepared.serverDigest,assertProtected:check};
+ const prior=await observePriorCloudOperationalRelease(loc,priorOptions);
+ if(prior.mode==='managed-release'){
+  for(const [name,digest] of [['installed-operational-release.json',prior.receiptDigest],['installed-selected-release.json',prior.pointerDigest]]){
+   const raw=readBoundFile(join(loc.control,name),65536);
+   if(hash(raw)!==digest)throw Error('Prior operational release changed.');
+   await retain(join(evidence.folder,'restart-archived-'+name),raw);
+  }
+ }
+ const record={schema:1,kind:'windows-cloud-restart-authorization-preparation',recoveryId,project,runtime:loc.runtime,version:prepared.version,releaseDigest:prepared.releaseDigest,serverDigest:prepared.serverDigest,originalDatabase,database:prepared.database,selection:prepared.selection,holdDigest:prepared.holdDigest,terminalDigest:prepared.terminalDigest,preparationDigest:prepared.preparationDigest,priorOperationalRelease:prior,markers:prepared.markers,activationAllowed:false,startupAllowed:false,operationalRecoveryAuthorized:false,operationalReady:false};
+ const path=join(evidence.folder,'cloud-restart-authorization-'+record.terminalDigest+'.json'),raw=Buffer.from(JSON.stringify(record)+'\n');
+ const verify=async()=>{
+  await check();
+  if(!isDeepStrictEqual(await review(),prepared)||!isDeepStrictEqual(await observePriorCloudOperationalRelease(loc,priorOptions),prior))throw Error('Cloud restart authorization evidence changed.');
+  if(prior.mode==='managed-release')for(const [name,digest] of [['installed-operational-release.json',prior.receiptDigest],['installed-selected-release.json',prior.pointerDigest]])if(hash(readBoundFile(join(evidence.folder,'restart-archived-'+name),65536))!==digest)throw Error('Prior release archive changed.');
+ };
+ await verify();await retain(path,raw);await verify();
+ if(!readBoundFile(path,65536).equals(raw))throw Error('Cloud restart authorization publication differs.');
+ return Object.freeze({...record,authorizationDigest:hash(raw)});
 }
