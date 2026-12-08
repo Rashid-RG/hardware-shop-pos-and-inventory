@@ -60,6 +60,21 @@ export async function readCloudDrillReceipt(root,stem,id,drillId){
  if(r.drillId!==drillId||!validCloudDrillReceipt(r,copy,await recoveryCopyDigests(copy)))throw Error('Recovery drill evidence changed.');
  return r;
 }
+// Evidence-only admission to a future maintenance handoff. This is not an
+// authorization to drain the application, take over the writer or restore data.
+export function recoveryHandoffEvidenceBlockers(receipt){
+ const blockers=[];
+ if(receipt?.restoreTestPassed!==true||receipt.operationalRecoveryAuthorized!==false||receipt.isolation!=='separate-postgres-instance')
+  blockers.push('A verified isolated recovery drill is required.');
+ if(!validRestoredSourceEvidence(receipt?.sourceEvidence)||receipt.sourceEvidence.sourceComparison!=='all-public-tables-matched')
+  blockers.push('Original source table fingerprints are unavailable or incomplete; independent source comparison is not established.');
+ const integrity=receipt?.businessIntegrity;
+ if(!validRecoveryIntegrity(integrity)||integrity.packaging.status!=='structural-check-passed'||integrity.accounting.status!=='structural-check-passed')
+  blockers.push('Restored accounting and shared-stock structural checks must both pass before maintenance handoff.');
+ if(receipt?.uploadArchiveChecked!==true)
+  blockers.push('Complete uploaded-file archive coverage is required for automatic maintenance handoff.');
+ return blockers;
+}
 // Counts are useful for warning the operator, not for declaring an empty
 // database: other tables, uploaded files and settings may still contain data.
 export function describeRecoveryPreflight(receipt,currentCounts){
@@ -70,7 +85,7 @@ export function describeRecoveryPreflight(receipt,currentCounts){
   counts[k]=v;
  }
  const existingCoreRecords=Object.values(counts).some(v=>BigInt(v)>0n);
- return {state:'preflight-observed',drillId:receipt.drillId,restoredCounts:receipt.counts,currentCounts:counts,existingCoreRecords,archiveIncludesUploads:receipt.uploadArchiveChecked,businessIntegrity:receipt.businessIntegrity||null,sourceEvidence:receipt.sourceEvidence||null,blockers:[...(receipt.sourceEvidence?.sourceComparison!=='all-public-tables-matched'?['Original source table fingerprints are unavailable; independent source comparison is not established.']:[]),...(receipt.businessIntegrity?.packaging?.status==='invalid'||receipt.businessIntegrity?.accounting?.status==='invalid'?['Restored business integrity issues require reconciliation before recovery.']:[]),...(existingCoreRecords?['Existing core business records must be preserved.']:[]),'Exclusive maintenance and final local rollback backup have not been established.','Full restored accounting, shared-stock, uploaded-file and application readiness checks are required.','Operational activation is not enabled.'],operationalRecoveryAuthorized:false};
+ return {state:'preflight-observed',drillId:receipt.drillId,restoredCounts:receipt.counts,currentCounts:counts,existingCoreRecords,archiveIncludesUploads:receipt.uploadArchiveChecked,businessIntegrity:receipt.businessIntegrity||null,sourceEvidence:receipt.sourceEvidence||null,handoffEvidenceReady:recoveryHandoffEvidenceBlockers(receipt).length===0,blockers:[...recoveryHandoffEvidenceBlockers(receipt),...(existingCoreRecords?['Existing core business records must be preserved.']:[]),'Exclusive maintenance and final local rollback backup have not been established.','Full restored accounting, shared-stock, uploaded-file and application readiness checks are required.','Operational activation is not enabled.'],operationalRecoveryAuthorized:false};
 }
 export async function observeLocalRecoveryTarget(pool,allowed){
  if(!allowed())throw Error('Host protection changed.');
