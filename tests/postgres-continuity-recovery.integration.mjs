@@ -340,7 +340,25 @@ test('real writer termination, surviving guardian and production state reconstru
    assert.equal(await lock(competing,WRITER_ID),true);
    await assert.rejects(rehearseFullOutageWriterHandover({...outageOptions,client:fresh(),guardian:fresh(),baseline:outageBaseline}),/Replacement ownership unavailable/);
   }finally{await close(competing);}
-  const handover=await rehearseFullOutageWriterHandover({...outageOptions,client:fresh(),guardian:fresh(),baseline:outageBaseline});
+  const handover=await rehearseFullOutageWriterHandover({...outageOptions,client:fresh(),guardian:fresh(),baseline:outageBaseline,exerciseReplacement:async({client,state,observation,verify})=>{
+   assert.equal(observation.businessTrafficAllowed,false);
+   assert.equal(state.products.find(p=>p.id===product)?.quantity,7);
+   await verify();
+   // Exercise an actual fenced write on the retained replacement session,
+   // rolling back unconditionally. This is not a POS sale or release.
+   await client.query('BEGIN');
+   try{
+    await client.query('SELECT pg_advisory_xact_lock_shared($1::integer,$2::integer)',[HANDOFF_CLASS,TRANSACTION_FENCE_ID]);
+    const updated=await client.query('UPDATE products SET quantity=quantity-1 WHERE id=$1 AND quantity=7 RETURNING quantity',[product]);
+    assert.equal(updated.rowCount,1);assert.equal(updated.rows[0].quantity,6);
+    await verify();
+   }finally{await client.query('ROLLBACK');}
+   assert.equal((await client.query('SELECT quantity FROM products WHERE id=$1',[product])).rows[0].quantity,7);
+   await verify();
+   return true;
+  }});
+  assert.equal(handover.replacementExercised,true);
+  await assert.rejects(rehearseFullOutageWriterHandover({...outageOptions,client:fresh(),guardian:fresh(),baseline:outageBaseline,exerciseReplacement:async()=>false}),/Disposable replacement exercise not accepted/);
   assert.equal(handover.newGuardianEstablished,true);
   assert.equal(handover.writerRetained,true);
   assert.equal(handover.transactionFenceReleased,true);
