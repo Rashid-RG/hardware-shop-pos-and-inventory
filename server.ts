@@ -5435,6 +5435,8 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
   const { destinationAccountId, cartItems, customerId, customerName, customerPhone, customerAddress, cashierName, salesRepId, paymentMethod, paymentStatus, wholesaleMeta, discountAmount, cashReceived } = req.body;
   const requestId=req.body.requestId;
   if(requestId!==undefined&&!validChequeRequestId(requestId))return res.status(400).json({error:'Invalid invoice request identifier.'});
+  const draftRevision=req.body.draftRevision;
+  if(draftRevision!==undefined&&(!requestId||!validInvoiceDraftRevision(draftRevision)))return res.status(400).json({error:'Saved draft checkout requires its exact revision and invoice request identifier.'});
   const txId = requestId ? `tx-${requestId}` : `tx-${randomUUID()}`;
   let financialPayment:{destinationAccountId:string;recordedBy:string;effectiveDate:string}|undefined;
   if(destinationAccountId!==undefined){
@@ -5747,7 +5749,15 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
   // the affected rows and commits everything together, or rolls back all of it.
   // Do not call saveDb() here: it rewrites all normalized tables.
   try {
-    const result=await checkoutTransaction(tx, (req as AppRequest).authUser?.role || 'Cashier', activeShopName, undefined, financialPayment,request,creditTerms,checkoutCheque,checkoutCheques,immediatePayments);
+    // Consume a saved editable draft in the exact same commit as the sale.
+    // Replayed invoice requests never consume a subsequently created draft.
+    const retireDraft=draftRevision===undefined?undefined:async(client:PoolClient)=>{
+      const scope=await invoiceDraftScope(client,req);
+      if(!scope||scope.shopId!==activeShopId)throw Error('Saved invoice draft changed or access denied.');
+      const retired=await discardInvoiceDraft(client,scope,draftRevision);
+      if(retired.state!=='discarded')throw Error('Saved invoice draft changed or access denied.');
+    };
+    const result=await checkoutTransaction(tx, (req as AppRequest).authUser?.role || 'Cashier', activeShopName, undefined, financialPayment,request,creditTerms,checkoutCheque,checkoutCheques,immediatePayments,retireDraft);
     if(result.replayed){
       const saved=await loadStateFromNormalized();
       const existing=saved?.transactions.find(t=>t.id===txId&&t.shopId===activeShopId);
@@ -5758,6 +5768,7 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
     if(error instanceof Error&&['Only fully paid cash or bank invoices can post immediate funds.','Select an active invoice payment account matching the payment method.'].includes(error.message))return res.status(409).json({error:error.message});
     if((checkoutCheque||checkoutCheques)&&error instanceof Error&&['Duplicate cheque in this invoice.','Cheque amounts exceed the invoice total.','Enter positive cheque amounts with at most two decimal places.','Cheque already registered for this customer.','Pending cheques plus this cheque exceed customer outstanding balance.','Pending cheques plus this cheque exceed invoice outstanding balance.','Cheque exceeds invoice outstanding balance.','Cheque exceeds customer outstanding balance or customer is unavailable.','Direct cheque requires a protected manager-authorized credit invoice.','Cheque date must be on or after the receipt date.','Enter valid checkout cheque details.'].includes(error.message))return res.status(409).json({error:error.message});
     if(immediatePayments&&error instanceof Error&&['Protected manager-authorized mixed credit invoice required.','Verified positive credit limit and nonnegative balance required for mixed checkout.','Historical unallocated collections require reconciliation before mixed checkout.','Resolve existing pending cheques before mixed checkout.','Select an active matching mixed payment account.','Mixed payment exceeds permitted debt allocation.','Mixed payment customer balance changed.','Cheque amounts exceed remaining invoice debt.'].includes(error.message))return res.status(409).json({error:error.message});
+    if(error instanceof Error&&error.message==='Saved invoice draft changed or access denied.')return res.status(409).json({error:error.message});
     if(error instanceof Error&&error.message.startsWith('Credit sale blocked:'))return res.status(409).json({error:error.message});
     if(error instanceof Error&&error.message==='Invoice request identifier already used for different details.')return res.status(409).json({error:error.message});
     console.error('Checkout database transaction failed:', error);

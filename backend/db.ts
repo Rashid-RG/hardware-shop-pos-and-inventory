@@ -1729,7 +1729,7 @@ export const updateStoreSettings = async (s: StoreSettings) => {
  * 5) Update Customer credit/loyalty balances.
  * 6) Write ActivityLogs.
  */
-export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: string, activeShopName: string, quotationId?: string, financialPayment?:{destinationAccountId:string;recordedBy:string;effectiveDate:string}, request?:{fingerprint:string;actor:string}, creditTerms?:{dueDate:string;evidence:string;recordedBy:string}, checkoutCheque?:CheckoutCheque, checkoutCheques?:CheckoutChequeAllocation[], immediatePayments?:ImmediateCheckoutPayment[]) => {
+export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: string, activeShopName: string, quotationId?: string, financialPayment?:{destinationAccountId:string;recordedBy:string;effectiveDate:string}, request?:{fingerprint:string;actor:string}, creditTerms?:{dueDate:string;evidence:string;recordedBy:string}, checkoutCheque?:CheckoutCheque, checkoutCheques?:CheckoutChequeAllocation[], immediatePayments?:ImmediateCheckoutPayment[], retireDraft?:(client:PoolClient)=>Promise<void>) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -1742,6 +1742,7 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
         await client.query('COMMIT');return {replayed:true};
       }
     }
+    if(retireDraft&&(!request||quotationId))throw Error('Saved draft checkout requires a protected ordinary invoice request.');
     if(checkoutCheque&&checkoutCheques)throw Error('Choose one checkout cheque format.');
     if((checkoutCheque||checkoutCheques)&&(!request||!['Super Admin','Store Manager'].includes(cashierRole)||financialPayment||quotationId||tx.paymentMethod!=='Credit Account'||tx.paymentStatus!=='CREDIT SALE'||!tx.shopId||!tx.customerId||tx.customerId==='cust-walkin'||!Number.isFinite(tx.total)||tx.total<=0))throw Error('Direct cheque requires a protected manager-authorized credit invoice.');
     let mixedPlan:ReturnType<typeof planMixedCheckout>|undefined;
@@ -2052,6 +2053,9 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
     // Accounting is inactive by default. If a cutover is ever enabled, journal failures roll back the entire invoice.
     if(tx.shopId&&!mixedPlan)await postInvoiceJournal(client,tx.shopId,tx.id,request?.actor||financialPayment?.recordedBy||'');
     if(request)await client.query('INSERT INTO ars_invoice_requests(id,shop_id,actor,fingerprint) VALUES($1,$2,$3,$4)',[tx.id,tx.shopId,request.actor,request.fingerprint]);
+    // Same transaction as stock, credit, invoice counter and request evidence.
+    // Any stale draft revision rolls back the entire sale.
+    if(retireDraft)await retireDraft(client);
     await client.query('COMMIT');
     tx.wholesaleMeta=savedWholesaleMeta;
     if(mixedPlan)tx.paymentStatus='PARTIALLY PAID';
