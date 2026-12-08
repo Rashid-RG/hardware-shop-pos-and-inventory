@@ -13,11 +13,11 @@ import {switchCloudRecoveryUploads} from '../scripts/cloud-recovery-upload-switc
 import {executeCloudCutoverRehearsal} from '../scripts/cloud-recovery-cutover-rehearsal.mjs';
 import {prepareWindowsCloudRegistrationPair,classifyWindowsCloudRegistration} from '../scripts/windows-cloud-registration-pair.mjs';
 import {switchDisposableWindowsCloudRegistration} from '../scripts/windows-cloud-registration-switch-rehearsal.mjs';
-import {withDisposableCloudClusterFence} from '../scripts/cloud-recovery-cluster-fence.mjs';
+import {withDisposableCloudClusterFence,withInstalledCloudClusterFence,assertInstalledCloudClusterScope} from '../scripts/cloud-recovery-cluster-fence.mjs';
 import {withMaintenanceSession} from '../scripts/database-maintenance-session.mjs';
 import {withMaintenanceTableFence} from '../scripts/database-maintenance-table-fence.mjs';
 import pg from 'pg';
-import {databaseCutoverNames,classifyDatabaseCutover,switchDisposableCloudDatabase} from '../scripts/cloud-recovery-database-switch.mjs';
+import {databaseCutoverNames,recoveryDatabaseNames,classifyDatabaseCutover,switchDisposableCloudDatabase,switchInstalledCloudDatabase} from '../scripts/cloud-recovery-database-switch.mjs';
 const recoveryId='a'.repeat(32),names=databaseCutoverNames(recoveryId);
 const pair={recoveryId,previousOid:'10001',candidateOid:'10002'};
 const row=(name,oid,allowConnections=false)=>({name,oid,allowConnections});
@@ -32,6 +32,24 @@ test('classify only the exact original and candidate OIDs',()=>{
  assert.throws(()=>classifyDatabaseCutover([row(names.previous,pair.previousOid,true),between[1]],{...pair,allowBetween:true}));
  assert.throws(()=>classifyDatabaseCutover([row(names.previous,'10003'),between[1]],{...pair,allowBetween:true}));
  assert.throws(()=>databaseCutoverNames('invalid'));
+});
+test('installed database profile accepts only the generated installed pair',()=>{
+ const installed={...pair,recoveryId:'12345678-1234-4123-8123-123456789abc',profile:'installed-windows'};
+ const n=recoveryDatabaseNames(installed.recoveryId,installed.profile);
+ assert.equal(n.active,'hardware_pos_ars');
+ assert.equal(n.candidate,'ars_cloud_candidate_12345678123441238123123456789abc');
+ assert.equal(classifyDatabaseCutover([row(n.active,pair.previousOid),row(n.candidate,pair.candidateOid)],installed),'previous');
+ assert.equal(classifyDatabaseCutover([row(n.active,pair.candidateOid),row(n.previous,pair.previousOid)],installed),'candidate');
+ assert.equal(classifyDatabaseCutover([row(n.previous,pair.previousOid),row(n.candidate,pair.candidateOid)],{...installed,allowBetween:true}),'between');
+ assert.throws(()=>classifyDatabaseCutover([row(names.active,pair.previousOid),row(names.candidate,pair.candidateOid)],installed));
+ assert.throws(()=>recoveryDatabaseNames(installed.recoveryId,'arbitrary'));
+ assert.throws(()=>recoveryDatabaseNames(recoveryId,'installed-windows'));
+});
+test('installed adapters reject missing or forged protection before SQL execution',async()=>{
+ const client={connectionParameters:{database:'postgres',host:'127.0.0.1',port:5433,user:'ars'},query(){assert.fail('SQL must not execute');}};
+ await assert.rejects(withInstalledCloudClusterFence(client),/Protected installed Windows/);
+ await assert.rejects(switchInstalledCloudDatabase(client),/Protected installed Windows/);
+ await assert.rejects(assertInstalledCloudClusterScope(client,{assertActive:async()=>true}),/not owned/);
 });
 test('reject non-CI database target before SQL execution',async()=>{
  await assert.rejects(switchDisposableCloudDatabase({connectionParameters:{database:'hardware_pos_ars'},query(){assert.fail('SQL must not execute');}},{...pair,direction:'candidate'}),/Disposable/);
