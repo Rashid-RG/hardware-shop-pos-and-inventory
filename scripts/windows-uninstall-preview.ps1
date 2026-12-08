@@ -3,6 +3,7 @@
 . (Join-Path $PSScriptRoot 'windows-uninstall-backup-review.ps1')
 . (Join-Path $PSScriptRoot 'windows-installation-identity.ps1')
 . (Join-Path $PSScriptRoot 'windows-desktop-registration.ps1')
+. (Join-Path $PSScriptRoot 'windows-fresh-permanent-runtime.ps1')
 function Get-ArsUninstallPreview([string]$project,[string]$state) {
  foreach ($dir in @($project,$state,(Join-Path $state 'desktop-control'))) {
   Assert-ArsPlainPath $dir
@@ -11,29 +12,43 @@ function Get-ArsUninstallPreview([string]$project,[string]$state) {
  $project=[IO.Path]::GetFullPath($project).TrimEnd('\')
  $state=[IO.Path]::GetFullPath($state).TrimEnd('\')
  if ($project -ieq $state -or $project.StartsWith($state+'\',[StringComparison]::OrdinalIgnoreCase) -or $state.StartsWith($project+'\',[StringComparison]::OrdinalIgnoreCase)) { throw 'Application and permanent state must be independent.' }
- foreach ($name in @('dist/server.cjs','dist/index.html','.env.local')) {
+ $registered=$false
+ $storage=$project
+ if ((Test-Path -LiteralPath (Join-Path $state 'runtime-registration.json')) -or (Test-Path -LiteralPath (Join-Path $state 'runtime'))) {
+  $storage=Get-ArsRegisteredPermanentRuntime $project $state
+  $registered=$true
+ }
+ foreach ($name in @('dist/server.cjs','dist/index.html')) {
   $path=Join-Path $project $name
   Assert-ArsPlainPath $path
   if ((Get-Item -LiteralPath $path -Force).PSIsContainer) { throw 'Invalid installation file.' }
  }
+ $config=Join-Path $storage '.env.local'
+ Assert-ArsPlainPath $config
+ if ((Get-Item -LiteralPath $config -Force).PSIsContainer) {throw 'Invalid runtime configuration.'}
  foreach ($name in @('uploads','backups')) {
-  $path=Join-Path $project $name
+  $path=Join-Path $storage $name
   Assert-ArsPlainPath $path
   if (-not (Get-Item -LiteralPath $path -Force).PSIsContainer) { throw 'Invalid business storage directory.' }
  }
- $markers=@('maintenance.json','maintenance-shutdown.json','activation.json','runtime-active.json','runtime-switch-intent.json','runtime-switch-journal.json','runtime-activation-interrupted.json','runtime-migration-interrupted.json','handoff-pending.json','switch-journal.json','repair-interrupted.json')
+ $markers=@('maintenance.json','maintenance-shutdown.json','activation.json','runtime-active.json','runtime-switch-intent.json','runtime-switch-journal.json','runtime-activation-interrupted.json','runtime-migration-interrupted.json','handoff-pending.json','switch-journal.json','repair-interrupted.json','installed-update-pending.json','runtime-switch-pending.json')
  if (@(Get-ChildItem -LiteralPath (Join-Path $state 'desktop-control') -Force -ErrorAction Stop | Where-Object Name -in $markers).Count) { throw 'Resolve maintenance evidence before removal planning.' }
- # Current Windows builds retain operational files within the application.
- # A prepared copy is not an active permanent storage mapping.
- [ordered]@{schema=1;kind='windows-uninstall-preview';installation=$project;retainedState=$state;businessStorageInsideApplication=$true;permanentStorageSeparationVerified=$false;installationOwnershipCertified=$false;backupVerified=$false;applicationRemovalAllowed=$false;serviceRemovalAllowed=$false;databaseDeletionAllowed=$false;uninstalled=$false}
+ # A verified registered runtime is a storage location observation, not
+ # evidence of exclusive ownership or a completed final uninstall backup.
+ [ordered]@{schema=1;kind='windows-uninstall-preview';installation=$project;retainedState=$state;businessStorage=$storage;registeredRuntimeMatched=$registered;businessStorageInsideApplication=(-not $registered);permanentStorageSeparationVerified=$false;installationOwnershipCertified=$false;backupVerified=$false;applicationRemovalAllowed=$false;serviceRemovalAllowed=$false;databaseDeletionAllowed=$false;uninstalled=$false}
 }
 function Show-ArsUninstallPreview([string]$project) {
- if (-not (Show-ArsSetupPage 'Welcome to the Uninstall Wizard' 'Thank you for choosing RS Nextward. This wizard reviews application removal while preserving your business records. Nothing will be removed during this preview.' 'Review installation')) { return }
+ # Opening a read-only preview requires no confirmation. Any later
+ # shutdown or backup rehearsal retains its own explicit approval.
  try {
   $state=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor'
   $control=Join-Path $state 'desktop-control'
   Assert-ArsPlainPath $control
   if (Test-Path -LiteralPath (Join-Path $control 'maintenance.json')) {
+   if ((Test-Path -LiteralPath (Join-Path $state 'runtime-registration.json')) -or (Test-Path -LiteralPath (Join-Path $state 'runtime'))) {
+    $null=Show-ArsSetupPage 'Maintenance review required' 'A maintenance hold is active. Return to Maintenance Center to review the retained evidence. Application removal remains disabled; no files or database were changed.' 'Close'
+    return
+   }
    if (-not (Show-ArsSetupPage 'Review existing protected backup' 'An existing maintenance hold was detected. Review its protected update recovery evidence. This does not certify a final uninstall backup or permit removal.' 'Select recovery')) { return }
    $picker=New-Object Windows.Forms.FolderBrowserDialog
    try {
@@ -59,8 +74,7 @@ function Show-ArsUninstallPreview([string]$project) {
   $null=Show-ArsSetupPage 'Removal planning blocked' 'Installation or business storage could not be verified. All files remain unchanged. Contact RS Nextward support.' 'Close'
   return
  }
- $message="Application: "+$plan.installation+[Environment]::NewLine+[Environment]::NewLine+"Business configuration, uploads and backups are still inside the installation. These must be preserved, together with the PostgreSQL database, invoices, inventory and accounts. PostgreSQL and shared prerequisites will not be removed."
- if (-not (Show-ArsSetupPage 'Preserve your business' $message 'Review requirements')) { return }
+ $message="Application: "+$plan.installation+[Environment]::NewLine+"Business storage: "+$plan.businessStorage
  try {
   $null=Review-ArsInstallationIdentity $project $state
   $null=Review-ArsDesktopRegistration $project $state ([Environment]::GetFolderPath('DesktopDirectory')) ([Environment]::GetFolderPath('Programs'))
@@ -69,6 +83,12 @@ function Show-ArsUninstallPreview([string]$project) {
  } catch {
   $identity='Fresh-install identity missing or changed. No removal permitted.'
   $verifiedIdentity=$false
+ }
+ # The legacy rehearsal uses project-local uploads and credentials.
+ # Never stop a registered permanent-runtime installation for that path.
+ if ($plan.registeredRuntimeMatched -eq $true) {
+  $null=Show-ArsSetupPage 'Uninstall review' ($message+[Environment]::NewLine+[Environment]::NewLine+'Registered business storage is separate from the application. '+$identity+[Environment]::NewLine+[Environment]::NewLine+'Application removal is not enabled. A final backup and permanent-runtime removal procedure must be verified first. Invoices, database, uploaded files and backups remain unchanged. Billing has not been stopped.' ) 'Close'
+  return
  }
  if ($verifiedIdentity -and (Show-ArsSetupPage 'Protected recovery rehearsal' 'Save open work before continuing. Starting this rehearsal stops the POS, blocks startup, creates a recovery backup, and restores it into a disposable database. The POS stays stopped for maintenance review after the test.' 'Stop POS and run rehearsal')) {
   try {
@@ -81,5 +101,5 @@ function Show-ArsUninstallPreview([string]$project) {
   }
   return
  }
- $null=Show-ArsSetupPage 'Removal is not yet enabled' ($identity+[Environment]::NewLine+[Environment]::NewLine+'Permanent storage separation, verified final backup, installation ownership and service shutdown are required. Permanent business data deletion is disabled. No application, service, file or database was removed.') 'Finish'
+ $null=Show-ArsSetupPage 'Removal is not yet enabled' ($message+[Environment]::NewLine+[Environment]::NewLine+$identity+[Environment]::NewLine+[Environment]::NewLine+'Permanent storage separation, verified final backup, installation ownership and service shutdown are required. Permanent business data deletion is disabled. No application, service, file or database was removed.') 'Finish'
 }

@@ -171,7 +171,7 @@ function Show-ArsMaintenanceMenu([switch]$Stopped) {
    @{id='database-recovery';label='Database recovery';primary=$true},
    @{id='recovery';label='Review interrupted update';primary=$false},
    @{id='shutdown';label='Prepare maintenance shutdown';primary=$false},
-   @{id='uninstall';label='Uninstall preview';primary=$false},
+   @{id='uninstall';label='Uninstall (review only)';primary=$false},
    @{id='repair-review';label='Review repair readiness';primary=$false},
    @{id='repair-new';label='Prepare repair files';primary=$false},
    @{id='repair-test';label='Test isolated repair';primary=$false},
