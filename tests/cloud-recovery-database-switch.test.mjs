@@ -4,7 +4,7 @@ import {randomBytes,randomUUID,createHash} from 'node:crypto';
 import {mkdtemp,mkdir,writeFile,readFile,rename,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {fingerprintRecoveryUploads,fingerprintPublicTables,fingerprintRecoveryCatalog} from '../scripts/uninstall-table-fingerprints.mjs';
+import {fingerprintRecoveryUploads,fingerprintPublicTables,fingerprintRecoveryCatalog,compareRecoveryCatalog} from '../scripts/uninstall-table-fingerprints.mjs';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {restoredSourceEvidence} from '../scripts/cloud-recovery-source-verification.mjs';
@@ -57,12 +57,25 @@ test('real PostgreSQL cutover retains original records and reverses selection', 
   const container=process.env.ARS_CLOUD_CUTOVER_CONTAINER;
   assert.match(container,/^[a-f0-9]{64}$/);
   const docker=async(...args)=>(await promisify(execFile)('docker',['exec',container,...args],{timeout:120000,encoding:'buffer',maxBuffer:16*1024*1024})).stdout;
-  const source='ars_cloud_ci_source_'+recoveryId;
+  const source='ars_cloud_ci_source_'+recoveryId,reference='ars_cloud_ci_reference_'+recoveryId;
   await admin.query('CREATE DATABASE "'+source+'"');
+  await admin.query('CREATE DATABASE "'+reference+'"');
   await put(source,'recovered');
   const core=['products','customers','sales_transactions','sales_transaction_items','purchase_orders','purchase_order_items','supplier_payments','customer_credit_payments'];
   const sourceClient=new pg.Client({...options,database:source});await sourceClient.connect();
   let sourceTables,sourceCatalog;
+  // Diagnose source-to-restore catalog differences without logging records.
+  // The production drill compares two independently restored catalogs.
+  const catalogSections=async(client,sections)=>fingerprintRecoveryCatalog({async query(sql,params){
+   const result=await client.query(sql,params);
+   if(sql.startsWith('SELECT ')&&!sql.includes('current_setting')&&!sql.includes('set_config')){
+    const key=createHash('sha256').update(sql).digest('hex').slice(0,12);
+    const digest=createHash('sha256').update(JSON.stringify(result.rows.map(row=>JSON.stringify(row)).sort())).digest('hex');
+    sections.set(key,{kind:sql.match(/FROM\s+(\w+)/i)?.[1]||'sequence',digest,count:result.rows.length});
+   }
+   return result;
+  }},{schema:2,portable:true});
+  const sourceSections=new Map(),referenceSections=new Map();
   try{
    for(const table of core){
     await sourceClient.query('CREATE TABLE public."'+table+'" (id bigserial PRIMARY KEY, label text NOT NULL)');
@@ -70,7 +83,7 @@ test('real PostgreSQL cutover retains original records and reverses selection', 
    }
    await sourceClient.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
    sourceTables=await fingerprintPublicTables(sourceClient);
-   sourceCatalog=await fingerprintRecoveryCatalog(sourceClient,{schema:2,portable:true});
+   sourceCatalog=await catalogSections(sourceClient,sourceSections);
    await sourceClient.query('ROLLBACK');
   }finally{await sourceClient.end();}
   const archivePath='/tmp/ars-cloud-'+recoveryId+'.dump';
@@ -78,7 +91,22 @@ test('real PostgreSQL cutover retains original records and reverses selection', 
   const archiveDigest=(await docker('sha256sum',archivePath)).toString('utf8').trim().split(/\s+/)[0];
   const archive='ars-hardware_pos_ars-20261209-120000-000-'+recoveryId+'-v2-with-uploads.dump';
   const manifest={version:1,archive,dumpSha256:archiveDigest,tables:sourceTables};
-  const sourceEvidence=restoredSourceEvidence({backup:archive,sha256:archiveDigest,tableFingerprints:sourceTables,counts:Object.fromEntries(core.map(k=>[k,sourceTables[k].rows])),portableCatalog:sourceCatalog},manifest);
+  // The earlier fixture incorrectly used the original database's catalog
+  // as the isolated drill's receipt. Run a separate restore to generate it.
+  await docker('pg_restore','-U','postgres','-d',reference,'--single-transaction','--exit-on-error','--no-owner','--no-acl',archivePath);
+  const referenceClient=new pg.Client({...options,database:reference});await referenceClient.connect();
+  let sourceEvidence;
+  try{
+   await referenceClient.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+   const referenceTables=await fingerprintPublicTables(referenceClient);
+   const referenceCatalog=await catalogSections(referenceClient,referenceSections);
+   sourceEvidence=restoredSourceEvidence({backup:archive,sha256:archiveDigest,tableFingerprints:referenceTables,counts:Object.fromEntries(core.map(k=>[k,referenceTables[k].rows])),portableCatalog:referenceCatalog},manifest);
+   await referenceClient.query('ROLLBACK');
+   if(compareRecoveryCatalog(sourceCatalog,referenceCatalog)!=='matched'){
+    const changed=[...new Set([...sourceSections.keys(),...referenceSections.keys()])].filter(key=>sourceSections.get(key)?.digest!==referenceSections.get(key)?.digest).map(key=>({section:sourceSections.get(key)?.kind||referenceSections.get(key)?.kind,key,sourceCount:sourceSections.get(key)?.count,restoredCount:referenceSections.get(key)?.count}));
+    console.log('Source-to-restore portable catalog diagnostic: '+JSON.stringify({catalogMatched:sourceCatalog.catalogDigest===referenceCatalog.catalogDigest,sequenceMatched:sourceCatalog.sequenceDigest===referenceCatalog.sequenceDigest,changed}));
+   }
+  }finally{await referenceClient.end();}
   await docker('pg_restore','-U','postgres','-d',names.candidate,'--single-transaction','--exit-on-error','--no-owner','--no-acl',archivePath);
   const candidate=new pg.Client({...options,database:names.candidate});await candidate.connect();
   try{
@@ -90,6 +118,13 @@ test('real PostgreSQL cutover retains original records and reverses selection', 
    await candidate.query("UPDATE public.products SET label='changed'");
    await assert.rejects(observeRestoredCandidate(candidate,evidenceArgs),/fingerprint differs/);
    await candidate.query("UPDATE public.products SET label='recovered products'");
+   assert.deepEqual((await observeRestoredCandidate(candidate,evidenceArgs)).sourceEvidence,sourceEvidence);
+   await candidate.query("SELECT setval('public.products_id_seq',2,true)");
+   await assert.rejects(observeRestoredCandidate(candidate,evidenceArgs),/sequence state differs/);
+   await candidate.query("SELECT setval('public.products_id_seq',1,true)");
+   await candidate.query('ALTER TABLE public.products ADD CONSTRAINT recovery_label_nonempty CHECK (length(label)>0)');
+   await assert.rejects(observeRestoredCandidate(candidate,evidenceArgs),/catalog differs/);
+   await candidate.query('ALTER TABLE public.products DROP CONSTRAINT recovery_label_nonempty');
    assert.deepEqual((await observeRestoredCandidate(candidate,evidenceArgs)).sourceEvidence,sourceEvidence);
   }finally{await candidate.end();}
   assert.equal(await get(names.active),'original');
