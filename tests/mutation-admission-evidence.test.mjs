@@ -83,12 +83,12 @@ test('durable request admission occurs after body parsing and the write queue ch
 
 
 test('only exact audited read routes omit HTTP response uncertainty; mutations and unknown GETs stay protected',()=>{
- for(const p of ['/auth/setup-status','/desktop-update/status','/desktop-update/details','/invoice-draft']){
+ for(const p of ['/auth/setup-status','/desktop-update/status','/desktop-update/details','/invoice-draft','/db','/settings','/auth/recovery-status']){
   assert.equal(isAuditedDesktopReadRequest('GET',p),true);
   for(const method of ['POST','PUT','PATCH','DELETE','HEAD','OPTIONS'])assert.equal(isAuditedDesktopReadRequest(method,p),false);
   for(const other of [p+'/',p+'/extra',p.toUpperCase()])assert.equal(isAuditedDesktopReadRequest('GET',other),false);
  }
- for(const p of ['/db','/sales','/auth/login','/desktop-update/check','/desktop-update/download','/desktop-update/prepare','/backup/daily-local-status'])assert.equal(isAuditedDesktopReadRequest('GET',p),false);
+ for(const p of ['/db/reset','/sales','/auth/login','/desktop-update/check','/desktop-update/download','/desktop-update/prepare','/backup/daily-local-status'])assert.equal(isAuditedDesktopReadRequest('GET',p),false);
 });
 test('audited response omission occurs after health admission and does not bypass the database fence',()=>{
  const s=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
@@ -97,4 +97,26 @@ test('audited response omission occurs after health admission and does not bypas
  assert.ok(gate<s.indexOf('bindAdmittedDesktopResponse(res,mutationAdmission,beginDesktopActivity)',gate));
  assert.ok(gate<s.indexOf('mutationAdmission.queued(res)',gate));
  assert.match(s,/installTransactionFence\(pool, assertWriterBeforeCommit, acquireTransactionFence, verifyTransactionFenceOwnership,beginDesktopActivity,\s*async query=>desktopCommitEvidence\?\.prepare\(query\)\)/);
+});
+
+test('audited POS hydration and recovery status are read-only while business mutations remain tracked',()=>{
+ const s=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ for(const route of ['/db','/settings','/auth/recovery-status']){
+  const start=s.indexOf("app.get('/api"+route+"',");
+  const end=s.indexOf('\n});',start);
+  assert.ok(start>0&&end>start);
+  const handler=s.slice(start,end);
+  assert.match(handler,/res\.json\(/);
+  assert.doesNotMatch(handler,/saveDb\(|pool\.query\(|pool\.connect\(|\.push\(|\.splice\(|writeFile|unlink|sendMail|db\s*=/);
+  assert.equal(isAuditedDesktopReadRequest('GET',route),true);
+  assert.equal(isAuditedDesktopReadRequest('PUT',route),false);
+  assert.equal(isAuditedDesktopReadRequest('POST',route),false);
+ }
+ const tracker=createMutationAdmissionTracker(),events=[];
+ for(const route of ['/db','/settings','/auth/recovery-status','/db/reset']){
+  const response=Object.assign(new EventEmitter(),{statusCode:503,writableFinished:false});
+  if(!isAuditedDesktopReadRequest('GET',route))bindAdmittedDesktopResponse(response,tracker,()=>{events.push(route);return ok=>events.push(ok);});
+  response.emit('close');
+ }
+ assert.deepEqual(events,['/db/reset',false]);
 });
