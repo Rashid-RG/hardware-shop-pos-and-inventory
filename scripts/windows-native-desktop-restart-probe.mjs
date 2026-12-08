@@ -334,6 +334,49 @@ try{
  assert.equal(assertRetainedIdleObservation({runtime:newRuntime,incidentDigest:observed.incidentDigest,retainedObservation:result.retainedObservation}),true);
  assert.deepEqual(await readFixture(),seeded);
  console.log('Real Windows writer-session termination: readiness and mutations blocked, authenticated drain completed, protected reconstruction matched, and incident retained. Native installed-host authorization was not exercised.');
+ // Distinct disposable state, same seeded fixture database. Terminate both
+ // owned backend connections, without changing or clearing the earlier incident.
+ const outageLocal=path.join(root,'desktop-full-outage-local');
+ const outageState=path.join(outageLocal,'RS Nextward','ARS Distributor'),outageControl=path.join(outageState,'desktop-control'),outageRuntime=path.join(outageState,'runtime'),outageRecord=path.join(outageControl,'instance.json');
+ const outageLoc={platform:'win32',state:outageState,control:outageControl,runtime:outageRuntime};
+ for(const p of [outageControl,path.join(outageRuntime,'uploads'),path.join(outageRuntime,'backups')])fs.mkdirSync(p,{recursive:true});
+ fs.copyFileSync(path.join(control,'database-binding.json'),path.join(outageControl,'database-binding.json'),fs.constants.COPYFILE_EXCL);
+ fs.copyFileSync(path.join(state,'installation-identity.json'),path.join(outageState,'installation-identity.json'),fs.constants.COPYFILE_EXCL);
+ write(path.join(outageState,'runtime-registration.json'),{schema:1,kind:'windows-fresh-runtime-registration',project,runtime:outageRuntime,desktopSid,originalConfigurationRetained:true,activationAllowed:false,databaseBindingDigest,installationIdentityDigest});
+ fs.copyFileSync(path.join(runtime,'.env.local'),path.join(outageRuntime,'.env.local'),fs.constants.COPYFILE_EXCL);
+ const outageFile=await start({local:outageLocal,runtime:outageRuntime,control:outageControl,loc:outageLoc,record:outageRecord});
+ const outageAdmin=admin();
+ try{
+  await outageAdmin.connect();
+  let pair=[];
+  await until(async()=>{
+   const locks=await outageAdmin.query("SELECT l.pid,l.objid::int AS id,l.mode FROM pg_locks l JOIN pg_database d ON d.oid=l.database WHERE d.datname='hardware_pos_ars' AND l.locktype='advisory' AND l.classid=1642958133::oid AND l.objid IN (1,2) AND l.objsubid=2 AND l.granted");
+   pair=locks.rows;
+   return pair.length===2&&pair.some(r=>r.id===1&&r.mode==='ExclusiveLock')&&pair.some(r=>r.id===2&&r.mode==='ShareLock');
+  },'Outage fixture did not establish both protection sessions.');
+  // Lose the independent witness first, then the writer, in one bounded SQL
+  // call so no new guardian can become established between commands.
+  const guardian=pair.find(r=>r.id===2),writer=pair.find(r=>r.id===1);
+  const terminated=await outageAdmin.query("SELECT pg_terminate_backend($1::integer) AS guardian,pg_terminate_backend($2::integer) AS writer",[guardian.pid,writer.pid]);
+  assert.deepEqual(terminated.rows,[{guardian:true,writer:true}]);
+ }finally{await outageAdmin.end();}
+ await until(async()=>{
+  const r=await fetch('http://127.0.0.1:3000/api/ready',{signal:AbortSignal.timeout(5000)});
+  const body=await r.json();
+  return r.status===503&&body.database==='recovery-required'&&body.returnedDatabaseObservedAfterIdleOutage===true;
+ },'Protected full-outage observation did not complete: '+logs);
+ const outageIncident=await inspectWriterLoss(outageRuntime);
+ assert.equal(outageIncident.state,'reconciliation-required');
+ const evidenceNames=fs.readdirSync(outageRuntime).filter(n=>n.startsWith('full-outage-observation-'+outageIncident.incidentDigest+'-'));
+ assert.equal(evidenceNames.length,1);
+ const outageReceipt=parseDesktopEvidence(readDesktopEvidence(path.join(outageRuntime,evidenceNames[0])));
+ assert.equal(outageReceipt.reconstructionMatched,true);assert.equal(outageReceipt.continuousWitnessVerified,false);assert.equal(outageReceipt.preOutageBaselineMatched,false);
+ for(const flag of ['startupAllowed','recoveryAllowed','operationalReady','businessTrafficAllowed','automaticReplayAllowed'])assert.equal(outageReceipt[flag],false);
+ assert.equal(JSON.parse(fs.readFileSync(outageFile,'utf8')).phase,'busy');
+ assert.deepEqual(await readFixture(),seeded);
+ await stopSynthetic();
+ console.log('Both real PostgreSQL protection sessions lost: returned database reviewed under exclusive locks, no business state published, incident retained.');
+
 }finally{
  pendingRequest?.destroy();
  if(child)await stopSynthetic();

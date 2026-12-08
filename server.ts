@@ -28,6 +28,7 @@ import {observeContinuityProtectedCandidate,transferLiveContinuityWriter} from '
 import {observeIdlePublicationProtection,prepareLiveIdleOperationalPublication,finalizeLiveIdleOperationalPublication,retainLiveIdlePublicationSettlement} from './scripts/idle-operational-publication.mjs';
 import {liveIdleOperationalPublicationEnabled} from './scripts/writer-loss-closure-policy.mjs';
 import {validateLiveIdleIncident,assertLiveIdleIncidentUnchanged} from './scripts/live-idle-incident-evidence.mjs';
+import {observeFullOutageIdleDatabase,retryIdleOutageObservation} from './scripts/full-outage-idle-review.mjs';
 import {idleWriterLossOrigin,isDuplicateIdleWriterLoss} from './scripts/writer-loss-notification.mjs';
 import {createMutationAdmissionTracker, bindAdmittedDesktopResponse} from './scripts/mutation-admission-evidence.mjs';
 import {observeRecoveryWriter} from './scripts/recovery-writer-identity.mjs';
@@ -356,7 +357,7 @@ let singleWriterLease: Client | null = null;
 let writerContinuity=createWriterContinuityLifecycle();
 let continuityStartupRetry:ReturnType<typeof createContinuityStartupRetry>|undefined;
 type IdlePublicationBinding={incidentDigest:string;activityDigest:string;handoffDigest:string;handoffName:string};
-type ContinuityIncident={digest:string;primary:Client;observed:boolean;candidateObserved:boolean;epoch:bigint;publication?:IdlePublicationBinding};
+type ContinuityIncident={digest:string;primary:Client;observed:boolean;candidateObserved:boolean;epoch:bigint;publication?:IdlePublicationBinding;outageObserved?:boolean};
 const liveIdleRecoveryEnabled=()=>liveIdleOperationalPublicationEnabled;
 let continuityIncident: ContinuityIncident|null=null;
 let startupGateHeld = false;
@@ -408,7 +409,12 @@ const flagWriterLeaseLoss = (client:Client, error:unknown, origin:'transport'|'h
           continuityIncident=incident;
           // Automatically prepare a candidate only for this exact idle incident.
           // Observation remains the default; only the separate idle publication policy can permit protected adoption.
-          void inspectIdleContinuityCandidate(incident).catch(error=>console.warn('Protected candidate observation unavailable; recovery hold retained.',error instanceof Error?error.message:'Unknown candidate failure.'));
+          void inspectIdleContinuityCandidate(incident).catch(error=>console.warn('Protected candidate observation unavailable; recovery hold retained.',error instanceof Error?error.message:'Unknown candidate failure.')).then(async()=>{
+            // A full outage loses the independent witness. Its replacement
+            // cannot be called continuous. Use separate non-authorizing
+            // maintenance review, never the live publication path.
+            if(!incident.candidateObserved&&!incident.publication)await inspectFullOutageIdleCandidate(incident);
+          }).catch(()=>console.warn('Protected outage observation unavailable; recovery hold retained.'));
         }
       }
     }
@@ -429,6 +435,36 @@ function assertContinuityIncidentLocal(incident:ContinuityIncident){
   assertNoMaintenanceEvidence(runtimePaths.root,['.ars-writer-drain.json','.ars-writer-drain-request.json','.ars-writer-recovery-pending.json','.ars-writer-restart-pending.json','.ars-support-review.json','.ars-writer-cold-start.json']);
   const saved=readDesktopEvidence(path.join(runtimePaths.root,'.ars-writer-loss.json'),8192);
   return saved.digest===incident.digest;
+}
+async function inspectFullOutageIdleCandidate(incident:ContinuityIncident){
+  if(!assertContinuityIncidentLocal(incident)||await writerContinuity.assertContinuous())return;
+  const loc=installedStartupLocations();
+  const binding=observeProtectedDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
+  const pipe=(process.env.ARS_DESKTOP_SHUTDOWN_PIPE||'').split('\\').pop()||'';
+  const snapshot=()=>{
+    const marker=readDesktopEvidence(path.join(loc.runtime,'.ars-writer-loss.json'),8192);
+    const activity=readDesktopEvidence(path.join(loc.runtime,'writer-loss-observation-'+incident.digest+'.json'),98304);
+    const instance=readDesktopEvidence(path.join(loc.control,'instance.json'),8192);
+    const checkpoint=readDesktopEvidence(path.join(loc.control,checkpointName(pipe)));
+    if(marker.digest!==incident.digest)throw Error('Outage incident changed.');
+    return validateLiveIdleIncident({incident:parseDesktopEvidence(marker),observation:parseDesktopEvidence(activity),instance:parseDesktopEvidence(instance),invalidatedCheckpoint:parseDesktopEvidence(checkpoint),binding,pid:process.pid,pipe,incidentDigest:marker.digest,observationDigest:activity.digest,instanceDigest:instance.digest,checkpointDigest:checkpoint.digest});
+  };
+  const evidence=snapshot();
+  const eligible=()=>{
+    try{return assertContinuityIncidentLocal(incident)&&!incident.publication&&!incident.candidateObserved&&!hasRetainedDesktopCommitIntent(loc.control)&&pool.waitingCount===0&&pool.totalCount===pool.idleCount&&assertLiveIdleIncidentUnchanged(evidence,snapshot());}catch{return false;}
+  };
+  const result=await retryIdleOutageObservation({eligible,observe:async()=>{
+    if(!eligible()||pool.totalCount!==0||await writerContinuity.assertContinuous())return null;
+    const assertLocal=()=>eligible()&&pool.totalCount===0&&JSON.stringify(observeProtectedDesktopSessionBinding(loc,process.cwd(),buildPackage.version))===JSON.stringify(binding);
+    return observeFullOutageIdleDatabase({client:new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,query_timeout:5000,keepAlive:true}),binding,evidence,assertLocal,reconstruct:reconstructProtectedState});
+  }});
+  if(!result||!eligible()||pool.totalCount!==0)return;
+  const file=path.join(loc.runtime,'full-outage-observation-'+incident.digest+'-'+randomUUID()+'.json');
+  const raw=Buffer.from(JSON.stringify({...result,recordedAt:new Date().toISOString()})+'\n');
+  const fd=fs.openSync(file,'wx',0o600);
+  try{fs.writeFileSync(fd,raw);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+  if(!readDesktopEvidence(file).raw.equals(raw)||!eligible())throw Error('Outage observation retention failed.');
+  incident.outageObserved=true;
 }
 async function inspectIdleContinuityCandidate(incident:ContinuityIncident){
   if(!assertContinuityIncidentLocal(incident))return;
@@ -3002,6 +3038,7 @@ app.get('/api/ready', async (req, res) => {
       status: 'degraded',
       database: 'recovery-required',
       ...(['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&continuityIncident?.observed===true?{independentContinuityObservedAtIdleLoss:true,protectedCandidateObservedAtIdleLoss:continuityIncident.candidateObserved}:{}),
+      ...(['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&continuityIncident?.outageObserved===true?{returnedDatabaseObservedAfterIdleOutage:true}:{}),
     });
   }
   if (writerHeartbeatRetrying) return res.status(503).json({ok:false,status:'checking',database:'connection-checking'});
