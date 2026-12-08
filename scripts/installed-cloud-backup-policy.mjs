@@ -3,7 +3,7 @@
 // scheduling hint from a managed archive name, not a restore authorization.
 export function managedArchiveCaptureTime(name){
  if(typeof name!=='string')return null;
- const windows=/^ars-hardware_pos_ars-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(\d{3})-[a-f0-9]{32}-(?:with-uploads|database-only)\.dump$/i.exec(name);
+ const windows=/^ars-hardware_pos_ars-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(\d{3})-[a-f0-9]{32}-(?:v2-)?(?:with-uploads|database-only)\.dump$/i.exec(name);
  const mint=/^ars-mint-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z-[a-f0-9]{32}-v2-(?:with-uploads|database-only)\.dump$/i.exec(name);
  const match=windows||mint;
  if(!match)return null;
