@@ -1,3 +1,4 @@
+import {configureOfficialWindowsDiscovery} from '../scripts/official-windows-update-channel.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,copyFile,writeFile,readFile,rm} from 'node:fs/promises';
@@ -63,5 +64,22 @@ test('connecting to a previously published baseline verifies the exact archive a
   assert.deepEqual(result,{configured:true,version,commit,activationAllowed:false});
   assert.equal(verified,1);
   assert.equal((await readFile(join(state,'release-feed-url.txt'),'utf8')).trim(),'https://ars-distributors-updates.onrender.com/windows/');
+ }finally{await rm(state,{recursive:true,force:true});}
+});
+
+test('official discovery registers offline with only the pinned key and grants no release approval',async()=>{
+ const state=await mkdtemp(join(tmpdir(),'ars-discovery-'));
+ try{
+  await assert.rejects(()=>configureOfficialWindowsDiscovery(state),/ENOENT/);
+  await copyFile(new URL('../release-trust/release-signing-public.pem',import.meta.url),join(state,'release-signing-public.pem'));
+  const result=await configureOfficialWindowsDiscovery(state);
+  assert.deepEqual(result,{configured:true,discoveryOnly:true,publicationVerified:false,archivesVerified:false,activationAllowed:false});
+  assert.equal((await readFile(join(state,'release-feed-url.txt'),'utf8')).trim(),'https://ars-distributors-updates.onrender.com/windows/');
+  assert.deepEqual(await configureOfficialWindowsDiscovery(state),result);
+  await writeFile(join(state,'release-feed-url.txt'),'https://other.invalid/windows/');
+  await assert.rejects(()=>configureOfficialWindowsDiscovery(state),/differs/);
+  assert.equal(await readFile(join(state,'release-feed-url.txt'),'utf8'),'https://other.invalid/windows/');
+  await writeFile(join(state,'release-signing-public.pem'),'invalid');
+  await assert.rejects(()=>configureOfficialWindowsDiscovery(state));
  }finally{await rm(state,{recursive:true,force:true});}
 });

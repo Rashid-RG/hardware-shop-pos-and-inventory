@@ -142,3 +142,20 @@ test('native preparation failure displays an allowlisted support reference witho
  assert.match(cli,/stage:lastStage,code:preparationFailureCode\(error\)/);
  assert.doesNotMatch(cli,/message:error\.message|stack:error\.stack/);
 });
+
+test('ordinary setup configures local discovery without archive download or release approval',async()=>{
+ const setup=await readFile(new URL('../scripts/setup-wizard.ps1',import.meta.url),'utf8');
+ const start=setup.indexOf('if ($implicitFeedIdentity) {');
+ const end=setup.indexOf('# Explicit publication approval still requires',start);
+ assert.ok(start>0&&end>start);
+ const discovery=setup.slice(start,end);
+ assert.match(discovery,/--configure-discovery/);
+ assert.match(discovery,/receipt.publicationVerified -ne \$false/);
+ assert.match(discovery,/receipt.archivesVerified -ne \$false/);
+ assert.match(discovery,/receipt.activationAllowed -ne \$false/);
+ assert.doesNotMatch(discovery,/PROVISION VERIFIED WINDOWS FEED|MessageBox/);
+ const monitor=await readFile(new URL('../scripts/desktop-update-monitor.mjs',import.meta.url),'utf8');
+ assert.match(monitor,/connectOfficial&&platform==='windows'&&inspected.issue==='missing-feed'/);
+ const server=await readFile(new URL('../server.ts',import.meta.url),'utf8');
+ assert.match(server,/connectOfficial:platform==='windows'&&!!desktopCheckpoint/);
+});

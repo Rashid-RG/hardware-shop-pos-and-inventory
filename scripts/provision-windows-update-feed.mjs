@@ -5,6 +5,7 @@ import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {verifyPublishedUpdateFeed} from './verify-published-update-feed.mjs';
 import {fetchUpdateFeedStatus} from './download-signed-update.mjs';
+import {configureOfficialWindowsDiscovery} from './official-windows-update-channel.mjs';
 const base='https://ars-distributors-updates.onrender.com/';
 const fingerprint='5585a52128cf936b283116885a9c6f47555827ea1f092e9e82651ef77a0a9fb6';
 const feed=new URL('windows/',base).href;
@@ -55,7 +56,10 @@ export async function provisionWindowsPublishedBaseline({state,installedVersion,
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  try{
   const args=process.argv.slice(2);
-  if(args[0]==='--connect-existing'){
+  if(args[0]==='--configure-discovery'){
+   if(process.platform!=='win32'||!process.env.LOCALAPPDATA||args.length!==1)throw Error('Run on the registered Windows installation.');
+   console.log(JSON.stringify(await configureOfficialWindowsDiscovery(join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor'))));
+  }else if(args[0]==='--connect-existing'){
    if(process.platform!=='win32'||!process.env.LOCALAPPDATA||args.length!==3)throw Error('Run on the registered Windows installation.');
    const [,installedVersion,confirmation]=args;
    console.log(JSON.stringify(await provisionWindowsPublishedBaseline({state:join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor'),installedVersion,confirmation})));

@@ -419,11 +419,12 @@ try {
  [void](Initialize-ArsFreshPermanentRuntime $root $state $script:setupAttemptId)
  Write-ArsSetupCheckpoint 'registration-ready'
  Write-ArsSetupCheckpoint 'completed'
- # Optional exact owner-approved publication; offline setup remains usable.
+ # Local channel discovery is distinct from exact owner-approved publication.
+ # Normal setup does not download a release or require internet access.
  $implicitFeedIdentity=$false
  $feedSummary='Software updates are not configured by this setup.'
- # Bind the normal setup to its own verified package identity. The matching
- # publisher-signed release must exist before automatic feed provisioning.
+ # Bind normal discovery registration to its own verified package identity.
+ # A matching publication is required only for explicit release approval.
  if (-not ($ApprovedFeedVersion -or $ApprovedFeedCommit -or $ApprovedWindowsOnlyFeed)) {
   try {
    $releasePath=Join-Path $root 'PILOT-RELEASE.json'
@@ -447,32 +448,26 @@ try {
     $node=Resolve-ArsPlainNodeExecutable
     $provision=Join-Path $root 'scripts/provision-windows-update-feed.mjs'
     Assert-ArsPlainPath $provision
-    $arguments=@($provision,$ApprovedFeedVersion,$ApprovedFeedCommit,'PROVISION VERIFIED WINDOWS FEED')
-    if ($ApprovedWindowsOnlyFeed) {$arguments+='--windows-only'}
-    Set-ArsProgress 4 'Verifying approved signed update publication...'
-    $raw=@(& $node @arguments)
-    if ($LASTEXITCODE -ne 0) {throw 'Approved publication could not be verified.'}
-    $receipt=($raw -join [Environment]::NewLine)|ConvertFrom-Json
-    if ($receipt.configured -ne $true -or $receipt.activationAllowed -ne $false -or $receipt.version -cne $ApprovedFeedVersion -or $receipt.commit -cne $ApprovedFeedCommit) {throw 'Invalid provisioning result.'}
-    $feedSummary='Approved signed update feed verified and configured. Live activation remains locked.'
-   } catch {
-    $feedSummary='Software updates could not be configured. Offline billing remains available; contact RS Nextward.'
-    # A fresh acceptance build may legitimately be ahead of the published feed.
-    # Preserve explicit exact-release approval semantics; never silently substitute.
-    if ($implicitFeedIdentity -and -not $offlineEdition) {
-     if ([Windows.Forms.MessageBox]::Show('This installed version could not be matched to an exact signed publication. Connect to the existing verified official update channel instead? This does not install an older version or authorize any update.','Software updates','YesNo','Question') -eq 'Yes') {
-      try {
-       Set-ArsProgress 4 'Verifying the existing official signed update channel...'
-       $raw=@(& $node $provision '--connect-existing' $ApprovedFeedVersion 'CONNECT VERIFIED EXISTING WINDOWS FEED')
-       if ($LASTEXITCODE -ne 0) {throw 'Existing signed publication could not be verified.'}
-       $receipt=($raw -join [Environment]::NewLine)|ConvertFrom-Json
-       if ($receipt.configured -ne $true -or $receipt.activationAllowed -ne $false -or $receipt.commit -cnotmatch '^[a-f0-9]{40}$' -or $receipt.version -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$' -or [version]$receipt.version -gt [version]$ApprovedFeedVersion) {throw 'Invalid existing feed receipt.'}
-       $feedSummary='Official signed update channel configured. No downgrade or update activation was performed.'
-      } catch {
-       $feedSummary='The official update channel could not be verified. Offline billing remains available; contact RS Nextward.'
-      }
-     }
+    if ($implicitFeedIdentity) {
+     Set-ArsProgress 4 'Registering the official signed update channel...'
+     $raw=@(& $node $provision '--configure-discovery')
+     if ($LASTEXITCODE -ne 0) {throw 'Official channel registration unavailable.'}
+     $receipt=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+     if ($receipt.configured -ne $true -or $receipt.discoveryOnly -ne $true -or $receipt.publicationVerified -ne $false -or $receipt.archivesVerified -ne $false -or $receipt.activationAllowed -ne $false) {throw 'Invalid channel registration result.'}
+     $feedSummary='Official update channel registered. Signed update checks can run when internet is available. No update has been installed.'
+    } else {
+     # Explicit publication approval still requires the exact signed archive.
+     $arguments=@($provision,$ApprovedFeedVersion,$ApprovedFeedCommit,'PROVISION VERIFIED WINDOWS FEED')
+     if ($ApprovedWindowsOnlyFeed) {$arguments+='--windows-only'}
+     Set-ArsProgress 4 'Verifying approved signed update publication...'
+     $raw=@(& $node @arguments)
+     if ($LASTEXITCODE -ne 0) {throw 'Approved publication could not be verified.'}
+     $receipt=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+     if ($receipt.configured -ne $true -or $receipt.activationAllowed -ne $false -or $receipt.version -cne $ApprovedFeedVersion -or $receipt.commit -cne $ApprovedFeedCommit) {throw 'Invalid provisioning result.'}
+     $feedSummary='Approved signed update feed verified and configured. Live activation remains locked.'
     }
+   } catch {
+    $feedSummary='Software updates could not be configured. Offline billing remains available; contact RS Nextward if this persists.'
    }
   } else {
    $feedSummary='Software update approval is incomplete. No feed configuration was requested.'

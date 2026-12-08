@@ -9281,7 +9281,7 @@ async function startServer() {
     if (state && path.isAbsolute(state) && ['win32', 'linux'].includes(process.platform)) {
       desktopUpdateDownload=createDesktopDownload({state,project:process.cwd(),platform,currentVersion:buildPackage.version});
       desktopUpdateMonitor = startDesktopUpdateMonitor(signal =>
-        backgroundAllowed()?checkDesktopFeed(state, process.cwd(), platform, buildPackage.version, signal):Promise.resolve({state:'unavailable'}));
+        backgroundAllowed()?checkDesktopFeed(state, process.cwd(), platform, buildPackage.version, signal,{connectOfficial:platform==='windows'&&!!desktopCheckpoint}):Promise.resolve({state:'unavailable'}));
     }
    }
   };

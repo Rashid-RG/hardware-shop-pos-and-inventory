@@ -3,6 +3,7 @@ import {lstat, readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createPublicKey} from 'node:crypto';
 import {promisify} from 'node:util';
+import {configureOfficialWindowsDiscovery} from './official-windows-update-channel.mjs';
 
 const run = promisify(execFile);
 
@@ -28,8 +29,16 @@ export async function readDesktopFeedConfig(state) {
  if(result.issue==='missing-feed'||result.issue==='missing-trust')return null;
  throw Error('Invalid desktop update configuration.');
 }
-export async function checkDesktopFeed(state, project, platform, version, signal) {
- const inspected=await inspectDesktopFeedConfig(state);
+export async function checkDesktopFeed(state, project, platform, version, signal, {connectOfficial=false}={}) {
+ let inspected=await inspectDesktopFeedConfig(state);
+ // Only the registered Windows runtime opts in. No replacement of a
+ // different feed, no trust repair, and no archive or activation authority.
+ if(connectOfficial&&platform==='windows'&&inspected.issue==='missing-feed'){
+  signal?.throwIfAborted();
+  await configureOfficialWindowsDiscovery(state);
+  signal?.throwIfAborted();
+  inspected=await inspectDesktopFeedConfig(state);
+ }
  if(!inspected.config)return {state:'unconfigured',configurationIssue:inspected.issue};
  const {feed,trust}=inspected.config;
  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
