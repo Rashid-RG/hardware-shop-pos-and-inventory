@@ -1,0 +1,59 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {prepareManagedProviderRequest,submitManagedProviderMail} from '../cloud/mail-relay/brevo-provider.mjs';
+
+const common={authorizedRecipient:'owner@example.com',sender:'notifications@example.com',kind:'registration-welcome',rendered:{subject:'Welcome',html:'<p>Welcome</p>',text:'Welcome'}};
+const pdf={name:'10010.pdf',content:Buffer.from('%PDF-1.4\n%%EOF').toString('base64')};
+test('provider payload has exactly one trusted recipient and fixed configured sender',()=>{
+ const result=prepareManagedProviderRequest(common);
+ assert.deepEqual(result.to,[{email:'owner@example.com'}]);
+ assert.deepEqual(result.sender,{email:'notifications@example.com',name:'ARS Distributors'});
+ for(const key of ['to','from','sender','cc','bcc','replyTo','headers','templateId','scheduledAt','messageVersions']){
+  assert.throws(()=>prepareManagedProviderRequest({...common,rendered:{...common.rendered,[key]:'other@example.com'}}),/Unsupported/);
+ }
+ assert.throws(()=>prepareManagedProviderRequest({...common,authorizedRecipient:'owner@example.com,other@example.com'}),/Invalid/);
+ assert.throws(()=>prepareManagedProviderRequest({...common,rendered:{...common.rendered,subject:'hello\r\nBcc: x@example.com'}}),/Invalid/);
+});
+test('only invoice jobs can attach one bounded inline PDF',()=>{
+ assert.deepEqual(prepareManagedProviderRequest({...common,kind:'invoice',rendered:{...common.rendered,attachment:pdf}}).attachment,[pdf]);
+ assert.throws(()=>prepareManagedProviderRequest({...common,rendered:{...common.rendered,attachment:pdf}}));
+ for(const attachment of [undefined,{...pdf,url:'https://example.com/file.pdf'},{...pdf,name:'../invoice.pdf'},{...pdf,content:'bm90IHBkZg=='},{...pdf,content:'JVBERi0x'+'A'.repeat(8*1024*1024)}]){
+  assert.throws(()=>prepareManagedProviderRequest({...common,kind:'invoice',rendered:{...common.rendered,attachment}}));
+ }
+});
+test('no network call before successful mandatory reservation',async()=>{
+ let calls=0;
+ const fetchImpl=async()=>{calls++;throw Error('must not run');};
+ for(const reserve of [undefined,async()=>false,async()=>{throw Error('storage unavailable');}]){
+  const result=await submitManagedProviderMail({...common,apiKey:'test-secret',reserve,fetchImpl});
+  assert.equal(result.state,reserve?'uncertain':'not-submitted');
+ }
+ assert.equal(calls,0);
+ assert.deepEqual(await submitManagedProviderMail({...common,apiKey:'',reserve:async()=>true,fetchImpl}),{state:'not-submitted'});
+ assert.equal(calls,0);
+});
+test('fixed HTTPS provider endpoint and accepted response; repeat reservation cannot send twice',async()=>{
+ const events=[];
+ let reserved=false;
+ const reserve=async()=>{events.push('reserve');if(reserved)return false;reserved=true;return true;};
+ const fetchImpl=async(url,options)=>{
+  events.push('send');
+  assert.equal(url,'https://api.brevo.com/v3/smtp/email');
+  assert.equal(options.redirect,'error');
+  assert.equal(options.headers['api-key'],'test-secret');
+  assert.equal(JSON.parse(options.body).to[0].email,common.authorizedRecipient);
+  return {status:201,json:async()=>({messageId:'provider-id'})};
+ };
+ const args={...common,apiKey:'test-secret',reserve,fetchImpl};
+ assert.deepEqual(await submitManagedProviderMail(args),{state:'accepted'});
+ assert.deepEqual(await submitManagedProviderMail(args),{state:'uncertain'});
+ assert.deepEqual(events,['reserve','send','reserve']);
+});
+test('ambiguous outcomes do not trigger provider retries or return raw errors',async()=>{
+ for(const result of [new Error('sensitive network error'),{status:429},{status:503},{status:201,json:async()=>({})},{status:201,json:async()=>{throw Error('bad response');}}]){
+  let calls=0;
+  const fetchImpl=async()=>{calls++;if(result instanceof Error)throw result;return result;};
+  assert.deepEqual(await submitManagedProviderMail({...common,apiKey:'test-secret',reserve:async()=>true,fetchImpl}),{state:'uncertain'});
+  assert.equal(calls,1);
+ }
+});
