@@ -147,6 +147,16 @@ No Node test suite, installer build, CI run or live financial operation executed
 
 No Node suite, CI run, installer build or operational data mutation in this batch.
 
+### Secure supplier editing checkpoint
+
+- [x] Added manager-only supplier profile PUT route with explicit shop admission, database write-health guard, strict six-field payload, and original contact snapshot. The targeted transaction locks the supplier row in the existing fenced pool, rejects conflicting edits, avoids a second audit for an already matching value, and commits the contact update and activity audit together. No purchase, payment, inventory or financial record updates are performed.
+- [x] Added a dedicated supplier contact editor reachable from the profile for Super Admin and Store Manager. Existing registration permissions remain unchanged. Editor includes native validation, stale-prop detection, save lock, save/discard/keep-editing confirmation and Escape close. The authenticated App handler refreshes the directory after a confirmed save.
+- [x] Five focused Node tests passed using a simulated PostgreSQL client; both tested file blob hashes match the committed files. Seven direct source integration assertions passed. Updated prior read-only profile regression selector to account for separate edit popup.
+- [ ] Actual PostgreSQL integration, route authorization, concurrent changes, audit reporting, TypeScript/build and installed acceptance remain required. Value comparison is not a monotonic revision or durable request-ID ledger; an intervening edit that restores the same old values is not detected. Historical stored snapshots are not rewritten, but individual views that resolve live supplier names may display updated names.
+- [ ] Next: secure staff contact editing. Review existing employee route and payroll/representative links; do not permit role, salary, attendance or login changes through a contact-only edit.
+
+No production record changes, full CI or installer build were performed.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
