@@ -1,0 +1,103 @@
+// Staging-only notification handler. No enrollment or password-reset endpoint.
+// The server derives the recipient, renders approved templates and reserves
+// the event before invoking the provider. Never log request bodies or tokens.
+import {authorizeMailInstallation,reserveMailDelivery,settleMailDelivery} from './delivery-ledger.mjs';
+import {prepareManagedProviderRequest,submitManagedProviderMail} from './brevo-provider.mjs';
+import {invoiceEmail,businessEventEmail,registrationEmail,dailyBusinessDigestEmail} from '../../backend/services/businessEmail.mjs';
+
+const kinds=new Set(['registration-welcome','invoice','customer-payment','invoice-refund','partial-sales-return','daily-summary']);
+const key=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(v);
+const short=(v,n=160)=>typeof v==='string'&&v.trim().length>0&&v.length<=n&&!/[\u0000-\u001f\u007f]/.test(v);
+const money=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1e12;
+const date=v=>typeof v==='string'&&v.length<=35&&/^\d{4}-\d{2}-\d{2}(?:T.*)?$/.test(v)&&Number.isFinite(Date.parse(v));
+const day=v=>date(v)&&v.length===10&&new Date(v).toISOString().slice(0,10)===v;
+const count=v=>Number.isSafeInteger(v)&&v>=0&&v<=1e9;
+const only=(v,fields)=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).every(k=>fields.includes(k));
+const optional=(v,check)=>v===undefined||check(v);
+const invalid=()=>{throw Error('Invalid notification input.');};
+export function renderManagedNotification(kind,input){
+ if(kind==='registration-welcome'){
+  if(!only(input,['name'])||!short(input.name))invalid();
+  return {eventId:'welcome',rendered:registrationEmail({name:input.name,verified:true})};
+ }
+ if(kind==='invoice'){
+  if(!only(input,['invoice','shopName','attachment'])||!short(input.shopName))invalid();
+  const i=input.invoice;
+  if(!only(i,['id','invoiceNumber','customerName','date','paymentMethod','total'])||!key(i.id)||!short(i.invoiceNumber,100)||!short(i.customerName)||!date(i.date)||!short(i.paymentMethod,80)||!money(i.total))invalid();
+  // The local renderer supplies the immutable issued invoice PDF. No URLs,
+  // arbitrary filenames or user-provided email content are accepted.
+  if(!only(input.attachment,['content'])||typeof input.attachment.content!=='string')invalid();
+  const rendered=invoiceEmail({invoice:i,shopName:input.shopName,copyType:'Duplicate Copy'});
+  return {eventId:i.id,rendered:{...rendered,attachment:{name:i.invoiceNumber.replace(/[^A-Za-z0-9_-]/g,'_')+'.pdf',content:input.attachment.content}}};
+ }
+ if(['customer-payment','invoice-refund','partial-sales-return'].includes(kind)){
+  if(!only(input,['shopName','event'])||!short(input.shopName))invalid();
+  const e=input.event;
+  const fields=['id','reference','customerName','date','amount',...(kind==='customer-payment'?['method','invoiceNumber','balanceAfter']:kind==='partial-sales-return'?['invoiceNumber','receivableReduction']:[])];
+  if(!only(e,fields)||!key(e.id)||!short(e.reference)||!short(e.customerName)||!date(e.date)||!money(e.amount)||!optional(e.invoiceNumber,v=>short(v,100)))invalid();
+  if(kind==='customer-payment'&&(!short(e.method,80)||!optional(e.balanceAfter,money)))invalid();
+  if(kind==='partial-sales-return'&&(!money(e.receivableReduction)||e.receivableReduction>e.amount))invalid();
+  return {eventId:e.id,rendered:businessEventEmail({...e,kind},input.shopName)};
+ }
+ if(kind==='daily-summary'){
+  if(!only(input,['shopId','shopName','digest'])||!key(input.shopId)||!short(input.shopName))invalid();
+  const d=input.digest;
+  if(!only(d,['salesDay','observedDay','invoices','cancelled','grossInvoiceValue','lowStockCount','lowStock','cheques','backupHealth','lastVerifiedAt'])||!day(d.salesDay)||!day(d.observedDay)||d.salesDay>=d.observedDay||!count(d.invoices)||!count(d.cancelled)||d.cancelled>d.invoices||!money(d.grossInvoiceValue)||!count(d.lowStockCount)||!Array.isArray(d.lowStock)||d.lowStock.length>100||d.lowStock.length>d.lowStockCount||!Array.isArray(d.cheques)||d.cheques.length>4||!short(d.backupHealth,80)||!(d.lastVerifiedAt===null||optional(d.lastVerifiedAt,date)))invalid();
+  if(d.lowStock.some(x=>!only(x,['name','sku','quantity','reorderLevel'])||!short(x.name)||!short(x.sku,100)||!count(x.quantity)||!count(x.reorderLevel)))invalid();
+  if(d.cheques.some(x=>!only(x,['direction','timing','count','amount'])||!['Incoming','Outgoing'].includes(x.direction)||!short(x.timing,40)||!count(x.count)||!money(x.amount)))invalid();
+  return {eventId:input.shopId+':'+d.salesDay,rendered:dailyBusinessDigestEmail(d,input.shopName)};
+ }
+ invalid();
+}
+
+const response=(status,state)=>new Response(JSON.stringify({state}),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+const maxBody=7*1024*1024;
+async function readBoundedJson(request,limit){
+ if(request.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/json')throw Error('Invalid content type.');
+ const declared=request.headers.get('content-length');
+ if(declared!==null&&(!/^\d+$/.test(declared)||Number(declared)>limit))throw Error('Body too large.');
+ const reader=request.body?.getReader();
+ if(!reader)throw Error('Missing body.');
+ const decoder=new TextDecoder('utf-8',{fatal:true});let size=0,body='';
+ try{
+  while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>limit){await reader.cancel();throw Error('Body too large.');}body+=decoder.decode(value,{stream:true});}
+  return JSON.parse(body+decoder.decode());
+ }finally{reader.releaseLock();}
+}
+
+// Explicit staging opt-in only. The limiter must be a trusted service
+// binding, not a caller-controlled parameter. Provider secrets stay here.
+// Authentication and reservation are local to the relay; no POS DB calls.
+export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}={}){
+ if(env?.MAIL_RELAY_MODE!=='staging'||!env.DB||!env.MAIL_RATE_LIMIT||typeof env.BREVO_API_KEY!=='string'||!env.BREVO_API_KEY.trim()||typeof env.MAIL_SENDER!=='string'||!Number.isSafeInteger(Number(env.MAIL_GLOBAL_DAILY_LIMIT))||Number(env.MAIL_GLOBAL_DAILY_LIMIT)<1||Number(env.MAIL_GLOBAL_DAILY_LIMIT)>100000)return response(503,'unavailable');
+ const url=new URL(request.url);
+ const match=/^\/v1\/notifications\/([a-z-]+)$/.exec(url.pathname);
+ if(url.protocol!=='https:'||url.search||!match||!kinds.has(match[1]))return response(404,'unavailable');
+ if(request.method!=='POST')return response(405,'unavailable');
+ const kind=match[1],token=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.get('authorization')||'')?.[1];
+ if(!token)return response(401,'unauthorized');
+ // First rate limit per network identity, then per authenticated owner.
+ // CF-Connecting-IP must be supplied by the trusted hosting platform.
+ try{
+  const ip=request.headers.get('cf-connecting-ip');
+  if(!ip||ip.length>64||!(await env.MAIL_RATE_LIMIT.limit({key:'ip:'+ip})).success)return response(429,'unavailable');
+ }catch{return response(503,'unavailable');}
+ const authorization=await authorizeMailInstallation(env.DB,token,kind);
+ if(!authorization)return response(401,'unauthorized');
+ try{if(!(await env.MAIL_RATE_LIMIT.limit({key:'owner:'+authorization.ownerId})).success)return response(429,'unavailable');}catch{return response(503,'unavailable');}
+ let message;
+ try{
+  message=renderManagedNotification(kind,await readBoundedJson(request,kind==='invoice'?maxBody:128*1024));
+  prepareManagedProviderRequest({authorizedRecipient:authorization.recipient,sender:env.MAIL_SENDER,kind,rendered:message.rendered});
+ }catch{return response(400,'not-submitted');}
+ let reservation=null;
+ const result=await submitManagedProviderMail({apiKey:env.BREVO_API_KEY,sender:env.MAIL_SENDER,authorizedRecipient:authorization.recipient,kind,rendered:message.rendered,fetchImpl,reserve:async()=>{
+  reservation=await reserveMailDelivery(env.DB,authorization,message.eventId,Number(env.MAIL_GLOBAL_DAILY_LIMIT));
+  return !!reservation;
+ }});
+ if(!reservation)return response(409,'held-for-review');
+ const state=result.state==='accepted'?'accepted':'uncertain';
+ if(!await settleMailDelivery(env.DB,reservation,state))return response(202,'held-for-review');
+ return response(state==='accepted'?200:202,state);
+}
+export default {fetch:handleManagedMail};
