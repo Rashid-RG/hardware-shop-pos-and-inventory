@@ -1,7 +1,7 @@
 // Fresh-install activation only. The caller supplies the trusted live
 // account/database identity, serialized admission and fenced DB publication.
 // File evidence is retained before the owner can produce queued messages.
-import {accountIdValid} from './windows-account-credentials.mjs';
+const accountIdValid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
 import {createEmailDeliveryBinding,openEmailDeliveryGuard} from '../backend/services/businessEmailReplayGuard.mjs';
 export async function activateManagedMail({root,bootstrapId,owner,database,consent,registration,bindingStore,stillCurrent,publishOwner}){
  if(consent!==true||!accountIdValid(bootstrapId)||owner?.role!=='Super Admin'||typeof stillCurrent!=='function'||typeof publishOwner!=='function')throw Error('Explicit protected activation required.');
