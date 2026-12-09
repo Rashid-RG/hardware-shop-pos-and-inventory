@@ -35,8 +35,10 @@ test('import linking and creditor payment use bounded dialogs without replacing 
  assert.match(imports,/Number\(e.amount\)>remaining\(a,kind\)/);
  assert.match(imports,/expectedAmount:Number\(e.amount\)/);
  assert.match(imports,/if\(!canChangeShipment\(\)\)return;setApprovalId/);
- assert.match(imports,/useWorkspaceBlocker\(\(\)=>lock.current\|\|busy\|\|!!payment\|\|\(!pending&&\(obligationDirty\|\|!!review\)\)\)/);
+ assert.match(imports,/useWorkspaceBlocker\(\(\)=>lock.current\|\|busy\|\|!!payment\|\|\(!pending&&\(obligationOpen\|\|obligationDirty\|\|!!review\)\)\)/);
  assert.match(imports,/onClick=\{clearObligation\}/);
+ assert.match(imports,/<AccountingEditorModal title="Register creditor obligation"/);
+ assert.match(imports,/closeLabel="Close obligation review"/);
  assert.match(imports,/if\(!pending&&paymentDirty&&!window.confirm/);
  assert.match(imports,/Retry exact payment/);
  assert.match(imports,/Number\(amount\)>Number\(obligation.outstanding\)/);
