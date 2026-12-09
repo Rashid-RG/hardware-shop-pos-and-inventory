@@ -118,18 +118,22 @@ async function executeBoundCloudCutover({directory,bindingDigest,signal,assertPr
  // than assume the candidate was fully selected or retry forward automatically.
  const fresh=current.phase===null;
  if(fresh){await persist('prepared');await verify('previous');await persist('candidate-started');
-  let candidateVerified=false;
   try{
    await select(switchDatabase,'candidate');await persist('candidate-database');
    await select(switchUploads,'candidate',true);await persist('candidate-uploads');
    await select(switchBinding,'candidate');await persist('candidate-binding');
-   await verify('candidate');candidateVerified=true;
+   await verify('candidate');
+   // Include the terminal journal publication in the failure boundary.
+   // A verified candidate with a lost acknowledgement is not permission
+   // to start it. Roll back only after re-observing a valid durable chain
+   // under the original protection.
+   await persist('candidate-verified');
+   return result();
   }catch{
-   // A failed durable journal write must be inspected, never guessed.
    await check();
    current=await inspect(directory,bindingDigest);
+   if(!['candidate-started','candidate-database','candidate-uploads','candidate-binding','candidate-verified'].includes(current.phase))throw Error('Unexpected candidate interruption journal; retain recovery hold.');
   }
-  if(candidateVerified){await persist('candidate-verified');return result();}
  }
  if(!current.phase.startsWith('rollback-'))await persist('rollback-started');
  if(current.phase==='rollback-started'){await select(switchDatabase,'previous');await persist('rollback-database');}
