@@ -1,4 +1,5 @@
 import {savedSaleUnit} from './reporting.ts';
+import {savedInvoiceLinePricing} from './invoiceTotals.ts';
 import {rsNextwardLogoBuffer,rsNextwardPrintWidth} from './rsNextwardPrintLogo.ts';
 import { arsPrintLogoPath, isArsPrintBrand, arsDisplayName } from './arsPrintLogo.ts';
 import PDFDocument from 'pdfkit';
@@ -185,7 +186,7 @@ export const renderArsInvoicePdf = async (
     const percentAdjusted=gross*(1-Number(item.discount||0)/100);
     const fixed=Math.min(percentAdjusted,Math.max(0,Number(item.discountAmount||0)));
     // Match the checkout calculation and its per-line cent rounding order.
-    const lineAmount=Math.round(Math.max(0,percentAdjusted-fixed)*100)/100;
+    const lineAmount=tx.wholesaleMeta?.lineMathVersion===1?savedInvoiceLinePricing(item,1).lineTotal:Math.round(Math.max(0,percentAdjusted-fixed)*100)/100;
     const discount=Math.round((gross-lineAmount)*100)/100;
     const values=[String(index+1),safe(item.variantSku),safe(item.productName),String(item.invoiceDescription||'').trim(),invoiceUnit(item),String(item.quantity),formatMoney(Number(item.sellingPrice)),...(hasDiscount?[discount?formatMoney(discount):'-']:[]),formatMoney(lineAmount)];
     // Keep code and monetary fields on a single line when possible; long
