@@ -43,18 +43,44 @@ test('individual partner statement is a dedicated paginated workspace',()=>{
 });
 
 
-test('capital posting form is collapsed by default but exact-request recovery is always visible',()=>{
+test('capital posting form is collapsed by default and exact-request recovery is not obstructed',()=>{
  assert.match(ui,/\[capitalFormOpen,setCapitalFormOpen\]=useState\(false\)/);
  assert.match(ui,/aria-expanded=\{capitalFormOpen\}/);
- assert.match(ui,/capitalFormOpen&&<div/);
+ assert.match(ui,/capitalFormOpen&&!pending&&createPortal\(/);
  assert.match(ui,/<EditorDialogFrame compact title="Record partner capital"/);
  assert.match(ui,/<form id="partner-capital-form" onSubmit=\{postCapital\}/);
- assert.match(ui,/busy=\{busy\} onClose=\{\(\)=>setCapitalFormOpen\(false\)\}/);
- assert.match(ui,/disabled=\{busy\|\|!!pending\|\|!storageReady\} onClick=\{\(\)=>setCapitalFormOpen\(true\)\}/);
- assert.match(ui,/Request retained\. Close this editor to check committed status or retry the exact request/);
+ assert.match(ui,/busy=\{busy\} onClose=\{\(\)=>void closeEditor\('capital'\)\}/);
+ assert.match(ui,/disabled=\{busy\|\|!!pending\|\|!storageReady\} onClick=\{openCapitalEditor\}/);
+ assert.match(ui,/Request retained. Check committed status or retry the exact request/);
  const capital=ui.slice(ui.indexOf('aria-label="Record partner capital"'),ui.indexOf('aria-label="Partner capital entries"'));
  assert.ok(capital.indexOf('{pending&&')>=0);
- assert.ok(capital.indexOf('{pending&&')<capital.indexOf('{capitalFormOpen&&'));
+ assert.ok(capital.indexOf('{pending&&')<capital.indexOf('{capitalFormOpen&&!pending&&'));
  assert.match(capital,/disabled=\{busy\|\|!!pending\|\|!storageReady\|\|!!capitalIssue\}/);
  assert.match(capital,/Retry exact request/);
+ assert.match(capital,/void verifyCapital\(pending\)/);
+ const opener=ui.slice(ui.indexOf('const openCapitalEditor='),ui.indexOf('const closeEditor='));
+ assert.match(opener,/if\(busy\|\|capitalLock.current\|\|pending\|\|!storageReady\|\|capitalFormOpen\|\|partnerFormOpen\|\|discard.request\)return/);
+});
+test('registration and capital forms protect drafts without posting during close',()=>{
+ const close=ui.slice(ui.indexOf('const closeEditor='),ui.indexOf('const register=async'));
+ assert.match(close,/if\(busy\|\|capitalLock.current\|\|registrationLock.current\|\|discard.request\|\|\(kind==='capital'&&pending\)\)return/);
+ assert.match(close,/\(kind==='partner'\?partnerDirty:capitalDirty\)&&!await discard.ask/);
+ assert.match(close,/event.preventDefault\(\);void closeEditor/);
+ assert.doesNotMatch(close,/postCapital\(|sendCapital\(|localStorage.removeItem|requestSubmit/);
+ assert.match(ui,/partnerFormOpen&&createPortal/);
+ assert.match(ui,/onSubmit=\{register\}/);
+ assert.match(ui,/registrationLock.current=true/);
+ assert.match(ui,/registrationUnconfirmed\?'Refresh and review':'Cancel'/);
+ assert.match(ui,/Math.round\(\(ownershipTotal\+Number\(ownership\)\)\*100\)>10000/);
+ assert.match(ui,/body:JSON.stringify\(\{name,ownershipPercent:ownership===''[\s\S]*?null:Number\(ownership\)\}\)/);
+});
+test('capital posting preserves explicit confirmation, funds validation and exact request reconciliation',()=>{
+ assert.match(ui,/type==='Drawing'&&\(selectedAccount.balanceAfterChequeCommitments===undefined\|\|Number\(amount\)>selectedAccount.balanceAfterChequeCommitments\)/);
+ assert.match(ui,/window.confirm\('Confirm this actual '/);
+ assert.match(ui,/localStorage.setItem\(storageKey,JSON.stringify\(p\)\)/);
+ assert.match(ui,/setPending\(p\);await sendCapital\(p\)/);
+ assert.match(ui,/result.requestId!==p.requestId/);
+ assert.match(ui,/result.consistent!==true/);
+ assert.match(ui,/result.journalId!=='partner-capital:'\+result.id/);
+ assert.match(ui,/localStorage.getItem\(storageKey\)!==JSON.stringify\(p\)/);
 });
