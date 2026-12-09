@@ -3,7 +3,7 @@ import { arsDisplayName } from '../utils/arsPrintLogo';
 import { reportDay } from '../utils/reporting';
 import { ReportExportMenu } from './ReportExportMenu';
 import type { BusinessReport } from '../utils/businessReport';
-import { invoiceTotals, roundMoney, appliedInvoiceDiscount } from '../utils/invoiceTotals';
+import { invoiceTotals, roundMoney, appliedInvoiceDiscount, invoiceLinePricing, sumMoney } from '../utils/invoiceTotals';
 import { notify } from '../utils/notifications';
 import { sellingTierRate, type SellingPriceTier } from '../utils/unitConversion';
 import {ConfirmationDialog,useConfirmationDialog} from './ConfirmationDialog';
@@ -189,10 +189,7 @@ export default function QuotationView({
   const removeItem = (idx: number) => setQuoteItems((prev) => prev.filter((_, i) => i !== idx));
 
   const { subtotal, tax, total } = useMemo(() => {
-    const sub = quoteItems.reduce((sum, item) => {
-      const line = item.sellingPrice * item.quantity * (1 - item.discount / 100) - (item.discountAmount || 0);
-      return sum + roundMoney(Math.max(0, line));
-    }, 0);
+    const sub = sumMoney(quoteItems.map(item=>invoiceLinePricing(item.sellingPrice,item.quantity,item.discount,item.discountAmount).lineTotal));
     return invoiceTotals(sub, taxRate, quoteDiscount);
   }, [quoteItems, quoteDiscount, taxRate]);
   const effectiveQuoteDiscount=appliedInvoiceDiscount(subtotal,quoteDiscount);
@@ -444,14 +441,14 @@ export default function QuotationView({
                     </thead>
                     <tbody className="divide-y divide-slate-50">
                       {quoteItems.map((item, idx) => {
-                        const lineTotal = item.sellingPrice * item.quantity * (1 - item.discount / 100)-(item.discountAmount||0);
+                        const lineTotal = invoiceLinePricing(item.sellingPrice,item.quantity,item.discount,item.discountAmount).lineTotal;
                         const selectedUnit=products.find(p=>p.id===item.productId)?.sharedStockUnits?.units.find(u=>u.id===item.sellingUnitId);
                         return (
                           <tr key={idx}>
                             <td className="px-3 py-2 font-medium text-slate-800">{item.productName}{products.find(p=>p.id===item.productId)?.sharedStockUnits && <select aria-label="Quotation U/M" value={item.sellingUnitId || ''} onChange={e=>{const unit=products.find(p=>p.id===item.productId)?.sharedStockUnits?.units.find(u=>u.id===e.target.value);if(unit)updateItem(idx,{sellingUnitId:unit.id,sellingUnitLabel:unit.label,baseUnitsPerSaleUnit:unit.baseUnits,sellingPrice:unit.sellingPrice,priceTier:undefined,discount:0,discountAmount:0});}} className="block border rounded p-1 text-xs"><option value="">Select U/M</option>{products.find(p=>p.id===item.productId)?.sharedStockUnits?.units.map(u=><option key={u.id} value={u.id}>{u.label} ({u.baseUnits})</option>)}</select>}</td>
                             <td className="px-3 py-2"><input type="number" min="1" value={item.quantity} onChange={(e) => updateItem(idx, { quantity: Math.max(1, Number(e.target.value)) })} className="w-14 border border-slate-200 rounded px-1 py-0.5 text-center outline-none" /></td>
                             <td className="px-3 py-2 font-mono text-slate-700">Rs.{item.sellingPrice.toFixed(2)}{canSelectPriceTier&&selectedUnit&&(selectedUnit.wholesalePrice!==undefined||selectedUnit.dealerPrice!==undefined)&&<select aria-label="Quotation price tier" value={item.priceTier||'standard'} onChange={e=>{const tier=e.target.value as SellingPriceTier;try{updateItem(idx,{priceTier:tier==='standard'?undefined:tier,sellingPrice:sellingTierRate(selectedUnit,tier),discount:0,discountAmount:0});}catch(error){notify.warning(String(error));}}} className="block rounded border p-1 text-xs"><option value="standard">Standard</option>{selectedUnit.wholesalePrice!==undefined&&<option value="wholesale">Wholesale</option>}{selectedUnit.dealerPrice!==undefined&&<option value="dealer">Dealer</option>}</select>}</td>
-                            <td className="px-3 py-2"><input type="number" min="0" max="100" value={item.discount} onChange={(e) => updateItem(idx, { discount: Math.min(100, Number(e.target.value)) })} className="w-14 border border-slate-200 rounded px-1 py-0.5 text-center outline-none" /></td>
+                            <td className="px-3 py-2"><input type="number" min="0" max="100" value={item.discount} onChange={(e) => updateItem(idx, { discount: roundMoney(Math.min(100, Math.max(0, Number(e.target.value)))) })} className="w-14 border border-slate-200 rounded px-1 py-0.5 text-center outline-none" /></td>
                             <td className="px-3 py-2 text-right font-mono font-bold text-slate-900">Rs.{lineTotal.toFixed(2)}</td>
                             <td className="px-3 py-2"><button onClick={() => removeItem(idx)} className="text-rose-400 hover:text-rose-600"><X className="w-3 h-3" /></button></td>
                           </tr>
