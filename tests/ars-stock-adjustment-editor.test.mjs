@@ -1,0 +1,41 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+const source=read('src/components/InventoryView.tsx');
+const server=read('server.ts');
+test('stock adjustment pins original quantity and blocks changed packaging or stock',()=>{
+ assert.match(source,/setOriginalStock\(p\?\{id:p.id,shopId:taxConfig.activeShopId,quantity:p.quantity,packaging:packagingSignature\(p\)\}:null\)/);
+ assert.match(source,/originalStock.quantity!==adjustmentProduct.quantity/);
+ assert.match(source,/originalStock.packaging!==packagingSignature\(adjustmentProduct\)/);
+ assert.match(source,/originalStock.shopId!==taxConfig.activeShopId/);
+ assert.match(source,/stockChanged \? 'Stock or packaging changed/);
+ assert.match(source,/expectedStockQuantity: originalStock.quantity/);
+ assert.match(server,/updateProductWithAudit\(updated, expectedStockQuantity\?\?current.quantity/);
+ assert.match(source,/const baseDifference = qtyDifference \* \(adjustmentUnit\?\.baseUnits \?\? 1\)/);
+ assert.match(source,/adjustmentProduct.quantity \+ baseDifference < 0/);
+ assert.match(source,/!reason.trim\(\) \? 'Enter an audit reason.'/);
+ assert.match(source,/\(adjustmentProduct.variants\|\|\[\]\).length>0 \? 'Adjust the individual variant quantities/);
+});
+test('discard never submits an adjustment and product changes cannot replace a dirty draft',()=>{
+ const close=source.slice(source.indexOf('const closeAdjustment='),source.indexOf('const handleSubmitAdjustment'));
+ assert.match(source,/const adjustmentDirty=!!\(adjustUnitId\|\|qtyDifference!==0\|\|adjustType!=='Stock Adjust'\|\|reason\)/);
+ assert.match(close,/adjustmentDirty&&!await discard.ask/);
+ assert.match(close,/event.preventDefault\(\);void closeAdjustment\(\)/);
+ assert.doesNotMatch(close,/onEditProduct|requestSubmit|fetch\(/);
+ assert.match(source,/disabled=\{adjustmentDirty\}/);
+ assert.match(source,/onClose=\{\(\)=>void closeAdjustment\(\)\}/);
+ assert.match(source,/onClick=\{\(\)=>void closeAdjustment\(\)\}/);
+ assert.match(source,/<fieldset disabled=\{isSubmitting\|\|reviewRequired\}/);
+});
+test('unconfirmed adjustments cannot be resubmitted within the open editor',()=>{
+ assert.match(source,/if \(isSubmitting\|\|adjustmentLock.current\|\|discard.request\|\|reviewRequired\) return/);
+ assert.match(source,/adjustmentLock.current=true;\s*setIsSubmitting\(true\)/);
+ assert.match(source,/catch \(err\) \{\s*setReviewRequired\(true\)/);
+ assert.match(source,/finally \{\s*adjustmentLock.current=false/);
+ assert.match(source,/reviewRequired \? 'Adjustment outcome unconfirmed/);
+ assert.match(source,/reviewRequired\?'Review stock history':'Cancel'/);
+ assert.match(source,/setLedgerProduct\(selectedProductId\);setSearchTerm\(''\);setLogTypeFilter\('All'\)/);
+ assert.match(source,/disabled=\{isSubmitting \|\| !!adjustmentIssue\}/);
+ assert.match(source,/Stock-only adjustment. Use the sales return workflow/);
+});
