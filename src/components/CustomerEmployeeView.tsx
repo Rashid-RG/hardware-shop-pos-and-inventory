@@ -6,6 +6,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { notify } from '../utils/notifications';
 import { EditorDialogFrame } from './EditorDialogFrame';
+import { UnsavedEditorDialog, type UnsavedEditorDecision } from './UnsavedEditorDialog';
 import {
   Users,
   UserCheck,
@@ -103,6 +104,8 @@ export default function CustomerEmployeeView({
   const [custAddress, setCustAddress] = useState('');
   const [custBalance, setCustBalance] = useState(0);
   const [isCustSubmitting, setIsCustSubmitting] = useState(false);
+  const customerSaveLock=useRef(false);
+  const [customerExit,setCustomerExit]=useState<'add'|'edit'|null>(null);
   const [creditEdit, setCreditEdit] = useState<Record<string, string>>({});
   const [paymentDraft, setPaymentDraft] = useState<Customer | null>(null);
   const [paymentInvoiceId,setPaymentInvoiceId]=useState('');
@@ -158,16 +161,19 @@ export default function CustomerEmployeeView({
   const [isEmpSubmitting, setIsEmpSubmitting] = useState(false);
 
   const beginCustomerEdit = (customer: Customer) => {
+    if(isCustOpen||editingCustomer||customerSaveLock.current||customerExit||!['Super Admin','Store Manager'].includes(currentRole)||customer.id==='cust-walkin')return;
     setEditingCustomer(customer);
     setEditDetails({ name: customer.name, phone: customer.phone, email: customer.email, address: customer.address });
   };
 
   const saveCustomerEdit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!editingCustomer || !editDetails.name.trim()) {
+    if(customerSaveLock.current||isEditingCustomer||customerExit)return;
+    if (!editingCustomer || !editDetails.name.trim() || !['Super Admin','Store Manager'].includes(currentRole) || editingCustomer.id==='cust-walkin') {
       notify.warning('Customer shop name is required.');
       return;
     }
+    customerSaveLock.current=true;
     setIsEditingCustomer(true);
     try {
       await onUpdateCustomer(editingCustomer.id, {
@@ -181,6 +187,7 @@ export default function CustomerEmployeeView({
     } catch (error) {
       notify.error(error instanceof Error ? error.message : 'Could not update customer.');
     } finally {
+      customerSaveLock.current=false;
       setIsEditingCustomer(false);
     }
   };
@@ -191,10 +198,12 @@ export default function CustomerEmployeeView({
 
   const handleSubmitCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
+    if(customerSaveLock.current||isCustSubmitting||customerExit)return;
     if (!custName.trim()) {
       notify.warning('Must designate Customer Name');
       return;
     }
+    customerSaveLock.current=true;
     setIsCustSubmitting(true);
     try {
       await onAddCustomer({
@@ -215,10 +224,47 @@ export default function CustomerEmployeeView({
     } catch (err) {
       notify.error('Failed to register customer: ' + err);
     } finally {
+      customerSaveLock.current=false;
       setIsCustSubmitting(false);
     }
   };
 
+  // Only the contact editor and registration draft are compared here.
+  // Credit changes and collection settlement retain their separate handlers.
+  const addCustomerDirty=!!(custName||custPhone||custEmail||custAddress||custBalance!==0);
+  const editCustomerDirty=!!editingCustomer&&(['name','phone','email','address'] as const).some(key=>editDetails[key]!==editingCustomer[key]);
+  const customerEditorBusy=isCustSubmitting||isEditingCustomer||customerSaveLock.current;
+  const discardCustomerEditor=(kind:'add'|'edit')=>{
+    if(kind==='add'){
+      setIsCustOpen(false);setCustName('');setCustPhone('');setCustEmail('');setCustAddress('');setCustBalance(0);
+    }else setEditingCustomer(null);
+  };
+  const requestCustomerClose=(kind:'add'|'edit')=>{
+    if(customerEditorBusy||customerExit)return;
+    if(kind==='add'?addCustomerDirty:editCustomerDirty){setCustomerExit(kind);return;}
+    discardCustomerEditor(kind);
+  };
+  const settleCustomerExit=(choice:UnsavedEditorDecision)=>{
+    const kind=customerExit;
+    setCustomerExit(null);
+    if(!kind||choice==='stay'||customerEditorBusy)return;
+    if(choice==='discard'){discardCustomerEditor(kind);return;}
+    requestAnimationFrame(()=>{
+      const form=document.getElementById(kind==='add'?'ars-add-customer-editor':'ars-edit-customer-editor');
+      if(form instanceof HTMLFormElement&&!customerSaveLock.current)form.requestSubmit();
+    });
+  };
+  useEffect(()=>{
+    if((!isCustOpen&&!editingCustomer)||customerExit||customerEditorBusy||paymentDraft||pendingCollection||isEmpOpen)return;
+    const keydown=(event:KeyboardEvent)=>{
+      if(event.key!=='Escape'||event.defaultPrevented)return;
+      if(event.target instanceof HTMLElement&&event.target.closest('dialog[open]'))return;
+      event.preventDefault();
+      requestCustomerClose(editingCustomer?'edit':'add');
+    };
+    document.addEventListener('keydown',keydown);
+    return ()=>document.removeEventListener('keydown',keydown);
+  });
   const handleSubmitEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!empName.trim() || !empRole) {
@@ -502,7 +548,7 @@ export default function CustomerEmployeeView({
           {activeTab === 'customers' ? (
             <button
               id="btn-register-customer"
-              onClick={() => setIsCustOpen(true)}
+              onClick={() => {if(!editingCustomer&&!customerSaveLock.current&&!customerExit)setIsCustOpen(true);}}
               className="bg-[#182a45] hover:bg-[#294264] text-white text-xs font-bold px-3 py-2 rounded-lg flex items-center justify-center gap-1.5 transition"
             >
               <Plus className="w-4 h-4" /> Add Customer Shop
@@ -800,18 +846,12 @@ export default function CustomerEmployeeView({
         </SidePanelFrame>, document.body
       )}
 
+      {customerExit&&<UnsavedEditorDialog title="Save customer changes?" onDecision={settleCustomerExit}/>}
       {editingCustomer && createPortal(
-        <div role="dialog" aria-modal="true" aria-label="Edit customer shop details"
-          className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3">
-          <form onSubmit={saveCustomerEdit}
-            className="flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-200 p-4">
-              <div><h2 className="text-lg font-bold">Edit customer shop</h2>
-                <p className="text-xs text-slate-500">Contact details only. Invoice history and balances stay unchanged.</p></div>
-              <button type="button" onClick={() => setEditingCustomer(null)} aria-label="Close customer editor"
-                className="rounded-lg p-2 hover:bg-slate-100"><X className="h-5 w-5" /></button>
-            </div>
-            <div className="grid min-h-0 grid-cols-1 gap-3 overflow-y-auto p-4 sm:grid-cols-2">
+        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3">
+          <EditorDialogFrame compact title="Edit customer shop" subtitle={editingCustomer.name+' · Contact details only. Invoice history and balances stay unchanged.'} section="Customers" closeLabel="Close customer editor" busy={isEditingCustomer} onClose={()=>requestCustomerClose('edit')}>
+          <form id="ars-edit-customer-editor" aria-label="Edit customer shop details" onSubmit={saveCustomerEdit} className="min-h-0 flex flex-1 flex-col text-sm">
+            <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto overscroll-contain p-4 sm:grid-cols-2">
               <div className="sm:col-span-2"><label htmlFor="customer-edit-name" className="mb-1 block text-sm font-semibold">Shop name *</label>
                 <input id="customer-edit-name" required maxLength={160} value={editDetails.name}
                   onChange={(e) => setEditDetails((d) => ({ ...d, name: e.target.value }))}
@@ -829,15 +869,17 @@ export default function CustomerEmployeeView({
                   onChange={(e) => setEditDetails((d) => ({ ...d, address: e.target.value }))}
                   className="w-full rounded-lg border border-slate-300 p-3 text-sm" /></div>
             </div>
-            <div className="flex gap-2 border-t border-slate-200 p-4">
-              <button type="button" onClick={() => setEditingCustomer(null)}
+            <div className="shrink-0 flex flex-wrap items-center gap-2 border-t border-slate-200 p-4">
+              <p role="status" className="w-full text-xs text-slate-600">{editCustomerDirty?'Unsaved changes':'No unsaved changes'}</p>
+              <button type="button" disabled={isEditingCustomer} onClick={()=>requestCustomerClose('edit')}
                 className="flex-1 rounded-lg border border-slate-300 p-3 text-sm font-semibold">Cancel</button>
               <button type="submit" disabled={isEditingCustomer}
-                className="flex-1 rounded-lg bg-indigo-700 p-3 text-sm font-bold text-white disabled:opacity-50">
+                className="flex-1 rounded-lg bg-[#182a45] p-3 text-sm font-bold text-white disabled:opacity-50">
                 {isEditingCustomer ? 'Saving...' : 'Save customer'}
               </button>
             </div>
           </form>
+          </EditorDialogFrame>
         </div>, document.body
       )}
 
@@ -978,11 +1020,11 @@ export default function CustomerEmployeeView({
       {/* DIALOG 1: ADD CUSTOMER MODAL */}
       {isCustOpen && createPortal(
         <div id="customer-modal-backdrop" className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 z-[120]">
-          <EditorDialogFrame compact title="Register wholesale customer shop" subtitle="Add contact information and opening loyalty points. Manage credit after registration." section="Customers" closeLabel="Close customer registration" busy={isCustSubmitting} onClose={()=>setIsCustOpen(false)}>
-            <form onSubmit={handleSubmitCustomer} className="min-h-0 flex flex-1 flex-col text-sm font-sans">
+          <EditorDialogFrame compact title="Register wholesale customer shop" subtitle="Add contact information and opening loyalty points. Manage credit after registration." section="Customers" closeLabel="Close customer registration" busy={isCustSubmitting} onClose={()=>requestCustomerClose('add')}>
+            <form id="ars-add-customer-editor" onSubmit={handleSubmitCustomer} className="min-h-0 flex flex-1 flex-col text-sm font-sans">
               <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-3 p-4">
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Customer Name *</label>
+                <label htmlFor="input-cust-name" className="block text-slate-700 font-semibold mb-1">Customer shop name *</label>
                 <input
                   id="input-cust-name"
                   type="text"
@@ -995,7 +1037,7 @@ export default function CustomerEmployeeView({
               </div>
 
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Contact Number</label>
+                <label htmlFor="input-cust-phone" className="block text-slate-700 font-semibold mb-1">Contact number</label>
                 <input
                   id="input-cust-phone"
                   type="text"
@@ -1007,7 +1049,7 @@ export default function CustomerEmployeeView({
               </div>
 
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Email address</label>
+                <label htmlFor="input-cust-email" className="block text-slate-700 font-semibold mb-1">Email address</label>
                 <input
                   id="input-cust-email"
                   type="email"
@@ -1019,7 +1061,7 @@ export default function CustomerEmployeeView({
               </div>
 
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Billing Location Address</label>
+                <label htmlFor="input-cust-address" className="block text-slate-700 font-semibold mb-1">Billing address</label>
                 <input
                   id="input-cust-address"
                   type="text"
@@ -1031,23 +1073,26 @@ export default function CustomerEmployeeView({
               </div>
 
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Opening loyalty points (optional)</label>
+                <label htmlFor="input-cust-balance" className="block text-slate-700 font-semibold mb-1">Opening loyalty points (optional)</label>
                 <input
                   id="input-cust-balance"
                   type="number"
                   min="0"
                   value={custBalance}
+                  aria-describedby="customer-loyalty-help"
                   onChange={(e) => setCustBalance(Number(e.target.value))}
                   className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500 font-mono"
                 />
+                <p id="customer-loyalty-help" className="mt-1 text-xs text-slate-600">Loyalty points are not a credit limit or an opening amount owed. Manage credit separately after registration.</p>
               </div>
 
               </div>
-              <div className="shrink-0 border-t border-slate-200 bg-white p-4 flex gap-3">
+              <div className="shrink-0 border-t border-slate-200 bg-white p-4 flex flex-wrap items-center gap-3">
+                <p role="status" className="w-full text-xs text-slate-600">{addCustomerDirty?'Unsaved changes':'No unsaved changes'}</p>
                 <button
                   type="button"
                   disabled={isCustSubmitting}
-                  onClick={() => setIsCustOpen(false)}
+                  onClick={()=>requestCustomerClose('add')}
                   className="flex-1 py-2.5 text-sm font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded"
                 >
                   Cancel
@@ -1056,7 +1101,7 @@ export default function CustomerEmployeeView({
                   id="btn-cust-onboard-submit"
                   type="submit"
                   disabled={isCustSubmitting}
-                  className="flex-1 py-2.5 text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded shadow-3xs"
+                  className="flex-1 py-2.5 text-sm font-bold text-white bg-[#182a45] hover:bg-slate-700 rounded-lg shadow-3xs"
                 >
                   {isCustSubmitting ? 'Registering customer...' : 'Register customer'}
                 </button>
