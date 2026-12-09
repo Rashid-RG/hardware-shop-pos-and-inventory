@@ -89,6 +89,18 @@ No test suite or installer build executed. No payment, balance or operational da
 
 No test suite, installer build, production cheque operation or changes to business data in this batch.
 
+### Stock adjustment editor modernization checkpoint
+
+- [x] Existing stock adjustment popup now shows current recorded and proposed base stock, responsive fields, explicit signed unit conversion, audit reason and fixed actions. Return is labeled as stock-only rather than an invoice refund.
+- [x] Close, Cancel and Escape ask before discarding unsubmitted changes. Changing the product cannot silently replace a dirty draft; changing the adjustment type no longer resets the entered quantity. A synchronous save lock prevents repeated submissions during an active save.
+- [x] Pin original product quantity, active shop and observed packaging/variant signature when selecting the product. Block submission if these observed values change, and pass the original stock quantity into the existing server-side audited update's optimistic concurrency check. Variant-managed stock is redirected to the individual variant editor, consistent with the server's existing rejection.
+- [x] An unconfirmed response disables further submission within the current editor and offers a movement-history review action. No automatic retry or adjustment reversal. The existing signed quantity, nonnegative stock, safe-integer and mandatory reason validation remains intact.
+- [ ] Execute three new source tests in `tests/ars-stock-adjustment-editor.test.mjs`, existing inventory and PostgreSQL integration tests, TypeScript/build and actual Windows acceptance. Verify Box/Piece conversions, stale stock, variant rejection, insufficient quantity, role/shop restrictions, duplicate clicks, confirmed audit movement and uncertain response recovery.
+- [ ] A component-local review state is not durable idempotency. The generic product update still lacks an adjustment-specific durable request key; server-side packaging identity checks and cross-session uncertain-outcome handling require separate financial/inventory safety review. The operator must review refreshed stock and history before another adjustment after an unconfirmed response. No claim of exactly-once processing.
+- [ ] Next UI batch: expenses. Preserve financial account selection, explicit posting, durable request identity and reconciliation.
+
+Nine direct source assertions against the committed inventory file passed; this is not execution of the committed Node regression suite. No installer build, full CI, actual stock write or operational data change was performed.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
