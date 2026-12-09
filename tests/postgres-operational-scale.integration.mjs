@@ -8,7 +8,7 @@ import pg from 'pg';
 const url=new URL(process.env.DATABASE_URL||'postgresql://invalid/invalid');
 assert.ok(['127.0.0.1','localhost'].includes(url.hostname));
 assert.equal(url.pathname,'/hardware_pos_ci','Refuse non-CI database');
-assert.ok(!url.searchParams.has('options'),'Do not inherit connection options');
+assert.equal(url.search,'','Do not inherit connection overrides or options');
 const full=process.env.ARS_DB_SCALE==='full';
 const N=full?100000:10000,customers=5000,products=10000,shop='scale-shop';
 const schema='scale_ci_'+randomUUID().replaceAll('-','');
@@ -17,12 +17,12 @@ const original=process.env.DATABASE_URL;
 const admin=new pg.Client({connectionString:url.toString()});
 
 test('operational scale: populated schema, index migration, receivable reconciliation and concurrent SQL guards',{timeout:240000},async()=>{
- let pool;
+ let pool,created=false;
  const metrics={profile:full?'full':'ci',invoices:N,items:N*10,payments:N*5/2,stockLogs:N*10,customers,products};
  const timed=async(name,fn)=>{const start=performance.now();const result=await fn();metrics[name+'Ms']=Math.round((performance.now()-start)*100)/100;return result;};
  await admin.connect();
  try{
-  await admin.query('CREATE SCHEMA '+schema);
+  await admin.query('CREATE SCHEMA '+schema);created=true;
   process.env.DATABASE_URL=scoped.toString();
   const db=await import('../backend/db.ts');pool=db.pool;
   assert.equal((await pool.query('SELECT current_schema() AS name')).rows[0].name,schema);
@@ -107,9 +107,9 @@ test('operational scale: populated schema, index migration, receivable reconcili
   metrics.schemaBytes=Number((await pool.query(`SELECT COALESCE(SUM(pg_total_relation_size(c.oid)),0)::text AS bytes FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relkind='r'`,[schema])).rows[0].bytes);
   console.log('ARS_DB_SCALE_METRICS '+JSON.stringify(metrics));
  }finally{
-  if(pool)await pool.end();
-  process.env.DATABASE_URL=original;
-  await admin.query('DROP SCHEMA IF EXISTS '+schema+' CASCADE');
-  await admin.end();
+  try{if(pool)await pool.end();}finally{
+   process.env.DATABASE_URL=original;
+   try{if(created)await admin.query('DROP SCHEMA '+schema+' CASCADE');}finally{await admin.end();}
+  }
  }
 });
