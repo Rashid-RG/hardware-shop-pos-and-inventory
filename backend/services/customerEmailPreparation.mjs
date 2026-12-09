@@ -1,6 +1,7 @@
 // Held-job message preparation only. No provider calls or queue state changes.
 // The eventual transport must independently authorize the recipient and source again.
 import {validNotificationEmail,invoiceEmail,customerPaymentReceiptEmail,customerRegistrationConfirmationEmail,customerQuotationEmail} from './businessEmail.mjs';
+import {buildCustomerQuotationReport,customerPdfAttachment} from './customerEmailDocuments.mjs';
 const kinds=['invoice','payment-receipt','registration','quotation'];
 const cents=n=>{if(typeof n!=='number'||!Number.isSafeInteger(Math.round(n*100))||n<0||Math.abs(n*100-Math.round(n*100))>0.00001)throw Error('Invalid saved amount.');return Math.round(n*100);};
 const bindingSql="SELECT o.id,o.shop_id,o.customer_id,o.customer_created_at::text AS incarnation,o.preference_revision,o.recipient,o.kind,o.source_id FROM ars_customer_email_outbox o JOIN customers c ON c.shop_id=o.shop_id AND c.id=o.customer_id AND c.created_at=o.customer_created_at AND c.email=o.recipient JOIN ars_customer_email_preferences p ON p.shop_id=o.shop_id AND p.customer_id=o.customer_id AND p.customer_created_at=o.customer_created_at AND p.email=o.recipient AND p.revision=o.preference_revision AND p.enabled JOIN ars_customer_email_verification v ON v.shop_id=o.shop_id AND v.customer_id=o.customer_id AND v.customer_created_at=o.customer_created_at AND v.email=o.recipient AND v.preference_revision=o.preference_revision AND v.verified_at IS NOT NULL WHERE o.id=$1 AND o.shop_id=$2 AND o.state='held' AND o.customer_id<>'cust-walkin' AND o.kind IN ('invoice','payment-receipt','registration','quotation') AND p.kinds ? o.kind";
@@ -47,9 +48,9 @@ async function quotationSource(c,j){
   subtotal+=adjusted-fixed;
  }
  if(subtotal!==BigInt(cents(Number(q.subtotal)))||cents(Number(q.discount_amount))>cents(Number(q.subtotal))||cents(Number(q.subtotal))-cents(Number(q.discount_amount))+cents(Number(q.tax))!==cents(Number(q.total)))throw Error('Quotation totals require reconciliation.');
- return {customerName:q.customer_name,quoteNumber:q.quote_number,day:q.day,validUntil:q.valid_until,total:Number(q.total)};
+ return {customerName:q.customer_name,quoteNumber:q.quote_number,day:q.day,validUntil:q.valid_until,total:Number(q.total),subtotal:Number(q.subtotal),discountAmount:Number(q.discount_amount),tax:Number(q.tax),items:q.items};
 }
-export async function prepareHeldCustomerEmail({db,jobId,shop,renderInvoice}){
+export async function prepareHeldCustomerEmail({db,jobId,shop,renderInvoice,renderQuotation}){
  if(typeof jobId!=='string'||!jobId||typeof shop?.id!=='string'||!shop.id||typeof shop.name!=='string'||!shop.name.trim())throw Error('Trusted shop scope required.');
  const c=await db.connect();let job,source;
  try{
@@ -65,6 +66,10 @@ export async function prepareHeldCustomerEmail({db,jobId,shop,renderInvoice}){
   const pdf=await renderInvoice(source,shop);
   if(!Buffer.isBuffer(pdf)||pdf.length<10||pdf.length>5*1024*1024||pdf.subarray(0,5).toString()!=='%PDF-'||!pdf.subarray(-1024).toString().trimEnd().endsWith('%%EOF'))throw Error('Invalid invoice PDF.');
   message={...invoiceEmail({invoice:source,shopName:shop.name,copyType:'Duplicate Copy'}),attachments:[{filename:'Invoice-'+source.invoiceNumber.replace(/[^a-zA-Z0-9_-]/g,'_').slice(0,100)+'.pdf',contentType:'application/pdf',content:pdf}]};
+ }else if(job.kind==='quotation'&&typeof renderQuotation==='function'){
+  const report=buildCustomerQuotationReport(source);
+  const attachment=customerPdfAttachment(await renderQuotation(report,shop),report.filename);
+  message={...customerQuotationEmail({...source,attached:true},shop.name),attachments:[attachment]};
  }else message=job.kind==='payment-receipt'?customerPaymentReceiptEmail(source,shop.name):job.kind==='registration'?customerRegistrationConfirmationEmail(source,shop.name):customerQuotationEmail(source,shop.name);
  // Recheck the binding after rendering. Preparation is not permission to send.
  if(!same(job,await readBinding(db,jobId,shop.id)))return null;

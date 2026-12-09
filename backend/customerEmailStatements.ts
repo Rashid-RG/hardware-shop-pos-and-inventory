@@ -5,7 +5,9 @@ import {buildCustomerLedger} from '../src/utils/customerLedger';
 import {reportDay} from '../src/utils/reporting';
 import {receivableAging} from './receivableAging';
 import {previousCustomerStatementMonth,reconcileCustomerStatement} from './services/customerEmailStatements.mjs';
-import {validNotificationEmail} from './services/businessEmail.mjs';
+import {validNotificationEmail,customerMonthlyStatementEmail} from './services/businessEmail.mjs';
+import {buildCustomerMonthlyStatementReport,customerPdfAttachment} from './services/customerEmailDocuments.mjs';
+import {renderBusinessReportPdf} from '../src/utils/businessReportPdf';
 
 // Internal held rehearsal. Reuse the existing account ledger, with strict
 // financial evidence and a repeatable-read snapshot. Never send or render here.
@@ -54,4 +56,26 @@ export async function prepareHeldMonthlyCustomerStatement(db:Pool,shopId:string,
  VALUES($1,$2,$3,$4,$5,$6::date) ON CONFLICT DO NOTHING RETURNING month`,[shopId,customerId,p.incarnation,p.revision,p.email,statement.from]);
  await c.query('COMMIT');return result.rowCount===1;
  }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
+}
+
+// Internal held document preparation. Current-month-only reconciliation and
+// fresh consent check after rendering. No delivery or local verification change.
+export async function prepareCustomerMonthlyStatementDocument(db:Pool,shop:{id:string;name:string;address?:string;phone?:string},customerId:string,logo:Buffer|null){
+ if(!shop.id||!customerId||customerId==='cust-walkin')return null;
+ const readBinding=async(c:Pool|PoolClient)=>(await c.query("SELECT o.recipient,o.preference_revision,o.customer_created_at::text AS incarnation,o.month::text AS month,u.name FROM ars_customer_email_statements o JOIN customers u ON u.shop_id=o.shop_id AND u.id=o.customer_id AND u.created_at=o.customer_created_at AND u.email=o.recipient JOIN ars_customer_email_preferences p ON p.shop_id=o.shop_id AND p.customer_id=o.customer_id AND p.customer_created_at=o.customer_created_at AND p.email=o.recipient AND p.revision=o.preference_revision AND p.enabled JOIN ars_customer_email_verification v ON v.shop_id=o.shop_id AND v.customer_id=o.customer_id AND v.customer_created_at=o.customer_created_at AND v.email=o.recipient AND v.preference_revision=o.preference_revision AND v.verified_at IS NOT NULL WHERE o.shop_id=$1 AND o.customer_id=$2 AND o.state='held' AND p.kinds ? 'monthly-statement' AND o.month=(date_trunc('month',NOW() AT TIME ZONE 'Asia/Colombo')-INTERVAL '1 month')::date",[shop.id,customerId])).rows[0];
+ const c=await db.connect();let binding:any,statement:any;
+ try{
+  await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+  binding=await readBinding(c);
+  if(!binding||!validNotificationEmail(binding.recipient)){await c.query('COMMIT');return null;}
+  const day=(await c.query("SELECT (NOW() AT TIME ZONE 'Asia/Colombo')::date::text AS day")).rows[0].day;
+  statement=await readMonthlyCustomerStatement(c,shop.id,customerId,day);
+  if(statement.from!==binding.month||(!statement.entries.length&&!statement.opening&&!statement.closing)){await c.query('COMMIT');return null;}
+  await c.query('COMMIT');
+ }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
+ const report=buildCustomerMonthlyStatementReport(statement,binding.name);
+ const attachment=customerPdfAttachment(await renderBusinessReportPdf(report,{name:shop.name,address:shop.address||'',phone:shop.phone||''},logo),report.filename);
+ const current=await readBinding(db);
+ if(!current||['recipient','preference_revision','incarnation','month','name'].some(k=>current[k]!==binding[k]))return null;
+ return {job:{shopId:shop.id,customerId,kind:'monthly-statement',sourceId:statement.month,preferenceRevision:binding.preference_revision},recipient:binding.recipient,message:{...customerMonthlyStatementEmail({...statement,customerName:binding.name},shop.name),attachments:[attachment]},deliveryAvailable:false};
 }
