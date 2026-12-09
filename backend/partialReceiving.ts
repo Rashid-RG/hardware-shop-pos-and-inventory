@@ -3,12 +3,14 @@ import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { allocateReceiptCost, weightedAverageReceiptCost, MAX_INVENTORY_QUANTITY, localReceiptCost } from './receiptCosting';
 import { initLandedCostTables } from './landedCost';
+import {initImportShipmentTables} from './importShipmentSchema';
 import { purchaseVariant } from './purchaseVariant';
 import { baseQuantity } from '../src/utils/unitConversion';
 import type { ProductVariant } from '../src/types';
 
 // Additive schema; does not rewrite legacy business tables.
 export const initPartialReceivingTables = async (pool: Pool|PoolClient) => {
+  await initImportShipmentTables(pool);
   await initLandedCostTables(pool);
   await pool.query(`
     CREATE TABLE IF NOT EXISTS ars_receipt_batches (
