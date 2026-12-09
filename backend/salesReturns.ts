@@ -5,7 +5,7 @@ import {decimal} from './supplierAdvance';
 import {reconcileReturnReceivable} from './salesReturnReconciliation';
 import {allocateOriginalInvoiceLines} from './salesReturnAllocation';
 import {allocateSalesReturn,buildSalesReturnJournal} from './salesReturnJournal';
-import {restorePartialSaleStock} from './salesReturnStock';
+import {restoreReconciledPartialSaleStock} from './salesReturnStock';
 import {postJournal} from './ledgerPosting';
 import {assertNoPendingCustomerChequesForPartialReturn} from './salesReturnProtection';
 
@@ -50,7 +50,7 @@ export async function recordPartialSalesReturn(db:Pool,i:Input,queueReturnEmail?
  const journal=await postJournal(c,{id:'sales-return:'+i.id,shopId:i.shopId,postingDate:i.date,sourceKind:'SalesReturn',sourceId:i.id,description:'Partial sales return '+i.invoiceId,actor:i.actor,lines});
  await c.query('INSERT INTO ars_gl_sales_returns(shop_id,id,invoice_id,customer_id,return_date,reason,evidence,recorded_by,original_journal_id,journal_id,net_revenue,tax,inventory_cost,receivable_reduction,customer_credit) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)',[i.shopId,i.id,i.invoiceId,original.customerId,i.date,i.reason.trim(),i.evidence.trim(),i.actor,original.journalId,journal.id,decimal(revenue),decimal(tax),decimal(cost),decimal(applied),decimal(credit)]);
  for(const {x,row,factor,a} of prepared){
- await restorePartialSaleStock(c,{shopId:i.shopId,returnId:i.id,invoiceLineIndex:x.lineIndex,productId:row.product_id,variantId:row.variant_id,sellingUnitId:row.selling_unit_id,unitsPerSaleUnit:factor,returnedBaseQuantity:x.baseQuantity,actor:i.actor});
+ await restoreReconciledPartialSaleStock(c,{shopId:i.shopId,returnId:i.id,invoiceLineIndex:x.lineIndex,productId:row.product_id,variantId:row.variant_id,sellingUnitId:row.selling_unit_id,unitsPerSaleUnit:factor,returnedBaseQuantity:x.baseQuantity,actor:i.actor},a.cost);
  await c.query('INSERT INTO ars_gl_sales_return_lines(shop_id,return_id,invoice_line_index,product_id,variant_id,selling_unit_id,selling_unit_label,sold_quantity,units_per_sale_unit,returned_base_quantity,net_revenue,tax,inventory_cost) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)',[i.shopId,i.id,x.lineIndex,row.product_id,row.variant_id,row.selling_unit_id,row.selling_unit_label,row.quantity,factor,x.baseQuantity,decimal(a.revenue),decimal(a.tax),decimal(a.cost)]);
  }
  if(applied>0n){
