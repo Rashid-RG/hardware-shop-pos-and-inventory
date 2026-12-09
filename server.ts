@@ -3425,15 +3425,80 @@ const recoveryConfig = () => {
 };
 const recoveryDigest = (secret: string, id: string, code: string) =>
   createHmac('sha256', secret).update(JSON.stringify([id, code])).digest('hex');
+// Managed recovery is an owner-only staging operation on the original
+// verified installation. A lost/revoked binding is never an SMTP fallback.
+const managedRecoveryAllowed=(req:express.Request)=>managedMailActivationAllowed()&&process.env.ARS_MANAGED_MAIL_STAGING_RECOVERY==='true'&&localRecoverySupported()&&backupChangeObservationAllowed()&&!recoveryColdStart&&['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'');
+async function useManagedRecovery(account:UserAccount,connection:Pool|PoolClient=pool){
+  if(managedMailStagingSelected()&&account.role==='Super Admin')return true;
+  const result=await connection.query("SELECT 1 FROM ars_business_email_owner WHERE id='owner' AND transport='managed' AND (user_id=$1 OR lower(email)=$2)",[account.id,account.email.toLowerCase()]);
+  return !!result.rowCount;
+}
+async function managedRecoveryContext(req:express.Request,account:UserAccount,connection:Pool|PoolClient=pool,lock=false){
+  if(!managedRecoveryAllowed(req)||account.role!=='Super Admin')return null;
+  const access=resolveUserShopAccess(toAuthRecordFromUser(account),'');
+  if('error' in access||access.scopedShopId||access.fixedShopId||(access.allowedShopIds||[]).length)return null;
+  const row=(await connection.query("SELECT o.revision,o.user_id,o.user_created_at,o.email FROM ars_business_email_owner o JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email WHERE o.id='owner' AND o.transport='managed' AND o.enabled AND o.verified_at IS NOT NULL AND u.id=$1 AND u.email=$2 AND u.password_hash=$3 AND u.role='Super Admin'"+(lock?' FOR UPDATE OF u,o':''),[account.id,account.email,account.passwordHash])).rows[0];
+  if(!row||!accountIdValid(String(row.revision)))return null;
+  const database=(await connection.query("SELECT current_database() AS database,system_identifier::text AS system_identifier,(SELECT oid::text FROM pg_catalog.pg_database WHERE datname=current_database()) AS database_oid FROM pg_catalog.pg_control_system()")).rows[0];
+  if(database?.database!=='hardware_pos_ars'||!/^\d+$/.test(database.system_identifier)||!/^\d+$/.test(database.database_oid))return null;
+  const owner={revision:String(row.revision),userId:String(row.user_id),userCreatedAt:new Date(row.user_created_at).toISOString(),email:String(row.email),role:'Super Admin',enabled:true,verified:true};
+  if(!await openEmailDeliveryGuard(runtimePaths.root,owner.revision,database,'managed')||!managedRecoveryAllowed(req))return null;
+  const revision=createHash('sha256').update(JSON.stringify(['ARS managed recovery v1',getAuthRevision(account),owner.revision,owner.userCreatedAt,database.database,database.system_identifier,database.database_oid])).digest('hex');
+  const secret=createHmac('sha256',JWT_SECRET).update(JSON.stringify(['ARS managed recovery secret v1',revision])).digest('hex');
+  return {owner,database,revision,secret};
+}
+async function openManagedRecovery(req:express.Request,account:UserAccount){
+  const context=await managedRecoveryContext(req,account);
+  if(!context)return null;
+  const origin=String(process.env.ARS_MANAGED_MAIL_ORIGIN||'');
+  const store=createWindowsAccountCredentialStore(process.cwd());
+  const client=createManagedMailClient({origin,store,renewalAllowed:()=>managedRecoveryAllowed(req)});
+  const bindingStore=createManagedMailBindingStore({root:runtimePaths.root,origin,store,client});
+  const selected=await bindingStore.open(context);
+  if(!selected||!managedRecoveryAllowed(req))return null;
+  return {context,client,binding:selected.binding};
+}
+let managedRecoveryBusy=false;
+async function requestManagedRecovery(req:express.Request,account:UserAccount){
+  if(managedRecoveryBusy||!managedRecoveryAllowed(req))return;
+  managedRecoveryBusy=true;
+  let c:PoolClient|undefined;
+  try{
+    const opened=await openManagedRecovery(req,account);
+    if(!opened)return;
+    const {context,binding,client}=opened;
+    const code=String(randomInt(0,1000000)).padStart(6,'0'),challengeId=randomUUID();
+    const digest=recoveryDigest(context.secret,account.id,code);
+    c=await pool.connect();await c.query('BEGIN');await acquireTransactionFence(c);
+    await c.query('SELECT pg_advisory_xact_lock($1)',[5412928]);
+    const current=await managedRecoveryContext(req,account,c,true);
+    if(current?.revision!==context.revision){await c.query('ROLLBACK');return;}
+    const result=await c.query("INSERT INTO password_recovery (user_id,digest,auth_revision,expires_at) VALUES ($1,$2,$3,NOW()+INTERVAL '5 minutes') ON CONFLICT (user_id) DO UPDATE SET digest=EXCLUDED.digest,auth_revision=EXCLUDED.auth_revision,expires_at=EXCLUDED.expires_at,attempts=0,requested_at=NOW() WHERE password_recovery.requested_at<NOW()-INTERVAL '5 minutes' RETURNING user_id",[account.id,digest,context.revision]);
+    if(result.rowCount)await c.query("INSERT INTO password_recovery_audit (user_id,event) VALUES ($1,'managed_requested')",[account.id]);
+    await assertWriterBeforeCommit();await c.query('COMMIT');c.release();c=undefined;
+    if(!result.rowCount)return;
+    // No outbound call inside the fenced transaction; recheck the precise
+    // challenge and current owner immediately before the one delivery attempt.
+    const stillCurrent=async()=>{
+      if((await managedRecoveryContext(req,account))?.revision!==context.revision)return false;
+      const row=await pool.query("SELECT 1 FROM password_recovery WHERE user_id=$1 AND digest=$2 AND auth_revision=$3 AND expires_at>NOW() AND attempts<5",[account.id,digest,context.revision]);
+      return row.rowCount===1&&managedRecoveryAllowed(req);
+    };
+    await client.deliverRecovery({credentialId:binding.credentialId,expectedEmail:binding.email,expectedOwnerId:binding.ownerId,expectedInstallationId:binding.installationId,challengeId,code,stillCurrent});
+  }catch{
+    if(c)await c.query('ROLLBACK').catch(()=>{});
+    // No code, secret, address, or provider response in logs.
+  }finally{c?.release();managedRecoveryBusy=false;}
+}
 const recoveryLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 12, standardHeaders: true, legacyHeaders: false });
 app.get('/api/auth/recovery-status', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  res.json({ emailEnabled: !!recoveryConfig(), offlineEnabled: localRecoverySupported() && ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '') });
+  res.json({ emailEnabled: !!recoveryConfig() || managedRecoveryAllowed(req), offlineEnabled: localRecoverySupported() && ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '') });
 });
 app.post('/api/auth/recovery/request', recoveryLimiter, async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const config = recoveryConfig();
-  if (!config) return res.status(503).json({ error: 'Email recovery is unavailable.' });
+  if (!config && !managedRecoveryAllowed(req)) return res.status(503).json({ error: 'Email recovery is unavailable.' });
   const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
   if (!email || email.length > 254) return res.status(400).json({error:'Enter a valid email address.'});
   const message = { message: 'If this account is eligible, a verification code will be sent.' };
@@ -3441,6 +3506,11 @@ app.post('/api/auth/recovery/request', recoveryLimiter, async (req, res) => {
   // Return the same response for missing accounts and cooldowns.
   if (!account) return res.json(message);
   try {
+    if(await useManagedRecovery(account)){
+      void requestManagedRecovery(req,account);
+      return res.json(message);
+    }
+    if(!config)return res.json(message);
     const code = String(randomInt(0, 1000000)).padStart(6, '0');
     const result = await pool.query(`
       INSERT INTO password_recovery (user_id,digest,auth_revision,expires_at)
@@ -3464,7 +3534,7 @@ app.post('/api/auth/recovery/request', recoveryLimiter, async (req, res) => {
 app.post('/api/auth/recovery/complete', recoveryLimiter, async (req,res) => {
   res.setHeader('Cache-Control','no-store');
   const config = recoveryConfig();
-  if (!config) return res.status(503).json({error:'Email recovery is unavailable.'});
+  if (!config && !managedRecoveryAllowed(req)) return res.status(503).json({error:'Email recovery is unavailable.'});
   const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
   const code = typeof req.body?.code === 'string' ? req.body.code : '';
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
@@ -3475,15 +3545,25 @@ app.post('/api/auth/recovery/complete', recoveryLimiter, async (req,res) => {
   if (!account) return res.status(400).json(invalid);
   let client: PoolClient | undefined;
   try {
+    const managed=await useManagedRecovery(account);
+    const opened=managed?await openManagedRecovery(req,account):null;
+    if(managed?!opened:!config)return res.status(400).json(invalid);
+    const revision=opened?.context.revision??getAuthRevision(account);
+    const secret=opened?.context.secret??config?.secret;
+    if(!secret)return res.status(400).json(invalid);
     client = await pool.connect();
     await client.query('BEGIN');
     await acquireTransactionFence(client);
+    await client.query('SELECT pg_advisory_xact_lock($1)',[5412928]);
+    if(await useManagedRecovery(account,client)!==managed||(managed&&(await managedRecoveryContext(req,account,client,true))?.revision!==revision)){
+      await client.query('ROLLBACK');return res.status(400).json(invalid);
+    }
     const result = await client.query("SELECT digest,auth_revision FROM password_recovery WHERE user_id=$1 AND expires_at>NOW() AND attempts<5 FOR UPDATE",[account.id]);
     const row = result.rows[0];
-    if (!row || row.auth_revision!==getAuthRevision(account)) {
+    if (!row || row.auth_revision!==revision) {
       await client.query('ROLLBACK'); return res.status(400).json(invalid);
     }
-    const expected = Buffer.from(row.digest,'hex'), actual = Buffer.from(recoveryDigest(config.secret,account.id,code),'hex');
+    const expected = Buffer.from(row.digest,'hex'), actual = Buffer.from(recoveryDigest(secret,account.id,code),'hex');
     if (expected.length!==actual.length || !timingSafeEqual(expected,actual)) {
       await client.query('UPDATE password_recovery SET attempts=attempts+1 WHERE user_id=$1',[account.id]);
       await client.query("INSERT INTO password_recovery_audit (user_id,event) VALUES ($1,'invalid_code')",[account.id]);
@@ -3491,14 +3571,14 @@ app.post('/api/auth/recovery/complete', recoveryLimiter, async (req,res) => {
       await client.query('COMMIT'); return res.status(400).json(invalid);
     }
     const hash = await bcrypt.hash(password,12);
-    const updated = await client.query('UPDATE users SET password_hash=$1,updated_at=NOW() WHERE id=$2 AND email=$3 AND password_hash=$4 AND role=$5 RETURNING id',[hash,account.id,account.email,account.passwordHash,account.role]);
+    const updated = await client.query('UPDATE users SET password_hash=$1,updated_at=NOW() WHERE id=$2 AND email=$3 AND password_hash=$4 AND role=$5 RETURNING id,updated_at',[hash,account.id,account.email,account.passwordHash,account.role]);
     if (!updated.rowCount) { await client.query('ROLLBACK'); return res.status(400).json(invalid); }
     await client.query('UPDATE auth_sessions SET revoked_at=NOW() WHERE user_id=$1 AND revoked_at IS NULL',[account.id]);
     await client.query('UPDATE password_recovery SET expires_at=NOW(), attempts=5 WHERE user_id=$1',[account.id]);
     await client.query("INSERT INTO password_recovery_audit (user_id,event) VALUES ($1,'completed')",[account.id]);
     await assertWriterBeforeCommit();
     await client.query('COMMIT');
-    db.users = db.users.map(u=>u.id===account.id?{...u,passwordHash:hash,updatedAt:new Date().toISOString()}:u);
+    db.users = db.users.map(u=>u.id===account.id?{...u,passwordHash:hash,updatedAt:new Date(updated.rows[0].updated_at).toISOString()}:u);
     return res.json({message:'Password updated. Sign in with your new password.'});
   } catch {
     if (client) await client.query('ROLLBACK').catch(()=>{});
