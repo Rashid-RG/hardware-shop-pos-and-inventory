@@ -1,0 +1,52 @@
+# ARS Distributors — Windows v1.0.12 master development and acceptance
+Updated 2026-12-09. This is a requirements and evidence register, not release approval. Retain all existing safety suites and module-specific acceptance contracts. Windows first; Linux Mint physical acceptance is separate. Do not repeatedly rebuild installers or rerun full CI for ordinary development. Run focused verification on changed code, then full CI for the final immutable candidate. Never delete existing business data or recovery evidence to make a test pass.
+
+## Current evidence and release blockers
+- [x] Previous signed internal v1.0.12 installer (4d4bc90b) built and installed; initial health/readiness passed. It is not the corrected candidate.
+- [x] Shared Box/Piece product creation worked in the operator's test: 10 boxes × 12 pieces, cost Rs 350/piece, price Rs 500/piece, opening inventory Rs 42,000. Field discoverability remains a UI requirement.
+- [x] Saved editable invoice draft with two lines survived failed shutdown. Database remained healthy; no writer-loss incident. Protected business review reported 9 structural checks passed and no retained commit intents. This does not prove prior request settlement.
+- [x] Database-only safety dump restored in a disposable PostgreSQL container: 116 public tables, identical revision and payload hash for the saved draft. This is not an uploads/cloud restore or proof of accounting reconciliation.
+- [x] Source correction b8c64d90 distinguishes audited read cancellation and captures bounded request diagnostics; 44 focused tests, lint and build passed on operator workstation. Current installed source files differ.
+- [x] Native invoice hydration cancellation test added (400711b9); local syntax check passed.
+- [x] Focused run 48300855921: recovery-postgres and both invoice-draft-postgres jobs passed; Windows failed at obsolete callback assertion before native shutdown test. Correction b7086eaa preserves fail-closed cases and tests diagnostic evidence.
+- [ ] Verify corrected maintenance regression locally and native focused acceptance; test clean and dirty X-close, actual saved draft restore, login, repeated normal reopen, sleep/wake, Windows restart. Never declare actual native acceptance from static checks alone.
+- [ ] Protected recovery of previously interrupted busy sessions: independently verify outcomes, exact bindings, process exclusion, maintenance/transaction locks and complete business reconciliation. The old diagnostic does not identify its HTTP route; zero retained intents alone is insufficient. Keep genuine uncertain operations blocked; no automatic replay, marker deletion or policy bypass. Design and prove an authorized recovery path.
+- [ ] Corrected candidate deployment and native GUI acceptance; preserve the current database and saved work. Existing signed package is immutable; never replace different signed bytes under an already published release identity. Determine final release identity at packaging in accordance with update policy.
+
+## UI/UX — owner requirements and proposed implementation
+The user requested compact popups instead of long forms, modern professional design, no loss of daily-work capability, and better placement/discoverability of product, customer, staff and draft actions. Proposed pattern: short add/edit forms use bounded dialogs, record details use side panels, complex workflows use guided steps, and dense daily workflows retain full workspaces. Do not turn wholesale billing into a cramped modal. These patterns are proposed design, not claims of implementation.
+- [ ] Audit current components and existing dialog primitives; reuse consistent responsive layout, sticky actions, keyboard focus/escape, accessible labels, validation, pending/error feedback, dirty-close protection and duplicate-submit prevention. Test at 1366×768 and common Windows display scaling.
+- [ ] Product dialog: visible SKU/product code (auto-generated option retained), category, barcode, unit selector, pieces per box and conditional Box/Piece price/stock fields; compact optional brand, specs, photo, reorder and variant fields. Keep all permissions, validation, unique codes and shared stock calculations.
+- [ ] Customer dialog and record details: credit limit explanation, clear outstanding/available credit, recent payments and credit actions, visible saved record and search/filter behavior.
+- [ ] Supplier and employee dialogs: preserve existing role and shop scope; customer and staff records stay separate. Confirm Sales Representative terminology and billing eligibility.
+- [ ] Billing workspace: readable product and stock selector, Box/Piece quantities, two-stage review/payment, wholesale credit default, clear save/restore/discard affordances and status. Preserve accounting, checkout idempotency, stock validation and receiving-account authorization.
+- [ ] Invoice details side panel, quotation workspace, payment/cheque/expense/stock adjustment/cash handover/partner capital dialogs, purchasing/import guided flow, accessible report filters and dashboard.
+- [ ] Profile/email verification: compact sections and OTP dialog, no forced cloud enrollment for offline billing, clear progress, resend/expiry, error and verified state.
+- [ ] Maintenance Center: plain-language status, appropriately placed direct entry, one recommended action where safe, technical diagnostics separate. Compact guided changes already exist in source; installed visual acceptance is pending.
+- [ ] Verify all changed forms preserve edit values, scope, cancellation, success visibility and unchanged business API behavior.
+
+## Identity, automatic email and cloud
+Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
+- [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
+- [ ] Invoice PDF emails with professional content; payment/refund notifications and owner business summary; durable outbox, no duplicate emails on retry, safe offline queue and delivery failure visibility.
+- [ ] Automatic local and encrypted cloud backup, Google Drive account binding, frequency and retention, actual restore with uploads, checksum, correct owner and database identity; foreground scheduling defers background tasks (15-second initial delay) without starving backups.
+- [ ] Reinstall/replacement computer: verify owner, discover latest authorized backup, restore into isolated candidate and verify business contents before protected activation; never overwrite a newer local database automatically. Existing production policy gates must remain until supported native acceptance.
+- [ ] Offline billing, network outage/reconnect, backup age and quota behavior, lost device, revoked credentials, wrong owner, tampered archives and interrupted restore.
+
+## Entire business acceptance
+Use synthetic data until production approval. For each feature test create/edit/view/search, permissions, cancellation, validation, persistence after reopen, and resulting ledgers/stock; exercise failures and duplicate submission as appropriate.
+- [ ] Product/barcode/variant/shared Box/Piece stock, receiving/adjustments, low stock and stock valuation.
+- [ ] Customers, sales representatives, credit limits, customer advances, collections and ledger history.
+- [ ] Quotations to invoice, discounts, mixed cash/bank/cheque/credit checkout, unique incrementing invoice numbers and no reuse, sales returns/refunds after subsequent payments and cleared cheque reconciliation.
+- [ ] Suppliers, purchase orders, import shipments, receiving, landed costs, supplier payments and purchase returns.
+- [ ] Cheque lifecycle, cash/bank transfers, representative cash handover, expenses, salaries, partner capital/ownership and profit allocations; verify balanced accounting and refund-aware reports.
+- [ ] Excel/PDF/CSV exports across business modules, invoice PDF and physical black/white continuous-feed 24 × 27 cm print: header/footer, page numbers, signature position, sales rep, no clipping, multi-page item lists.
+- [ ] Role/shop isolation, license expiry behavior, credential/recovery security, audit logs, dependency and security review (including prior dependency and CJS import.meta warnings: investigate impact, do not silently suppress).
+- [ ] Microsoft Word-style close choices for each supported editor, save/discard/cancel and explicit transaction uncertainty. Existing invoice draft coverage does not imply every editor is covered.
+
+## Final release evidence
+- [ ] All release-critical items resolved or explicitly deferred by owner with documented impact; no silent omission.
+- [ ] Focused verification and full existing CI on final commit; record run IDs and failures/fixes, no weakened test suites.
+- [ ] Verified source and native artifacts, offline dependencies, signed internal offline installer, checksum and publisher signature, supported update/rollback and interrupted update recovery.
+- [ ] Actual Windows installed acceptance including fresh install and preserved-data update, offline use, recovery, printed invoices and live email/cloud; document test data and exact build identity.
+- [ ] Obtain explicit release approval before production feed/publication. A healthy database, source build, signed internal installer or passing CI alone is not production approval.
