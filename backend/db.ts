@@ -15,6 +15,7 @@ import {initHistoricalPayables} from './historicalPayables';
 import {initWhatsAppReminders} from './whatsappReminders';
 import {initCustomerEmailPreferences,invalidateChangedCustomerEmail} from './services/customerEmailPreferences.mjs';
 import {initCustomerEmailDelivery,customerEmailHeldStaging,holdCustomerInvoiceEmail,holdCustomerPaymentEmail} from './services/customerEmailDelivery.mjs';
+import {initCustomerEmailReminders} from './services/customerEmailReminders.mjs';
 import {initOutstandingReports} from './outstandingReports';
 import {initFifoCollections} from './fifoCollections';
 import {initCollectionAssignments} from './collectionAssignments';
@@ -511,6 +512,7 @@ export const initDbTables = async () => {
     await initWhatsAppReminders(client);
     await initCustomerEmailPreferences(client);
     await initCustomerEmailDelivery(client);
+    await initCustomerEmailReminders(client);
     await initPositionRegisters(client);
     await initGeneralLedger(client);
     await client.query('COMMIT');

@@ -20,11 +20,11 @@ export async function initCustomerEmailDelivery(db){
  preference_revision UUID NOT NULL,recipient TEXT NOT NULL,kind TEXT NOT NULL CONSTRAINT ars_customer_email_outbox_kind_check CHECK(kind IN ('invoice','payment-receipt','fifo-receipt')),
  source_id TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'held' CHECK(state IN ('held','cancelled')),
  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),UNIQUE(shop_id,kind,source_id));
- DO $ BEGIN
+ DO $ars_customer_mail$ BEGIN
  IF EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='ars_customer_email_outbox'::regclass AND conname='ars_customer_email_outbox_kind_check' AND pg_get_constraintdef(oid) NOT LIKE '%fifo-receipt%') THEN
  ALTER TABLE ars_customer_email_outbox DROP CONSTRAINT ars_customer_email_outbox_kind_check;
  ALTER TABLE ars_customer_email_outbox ADD CONSTRAINT ars_customer_email_outbox_kind_check CHECK(kind IN ('invoice','payment-receipt','fifo-receipt'));
- END IF; END $;
+ END IF; END $ars_customer_mail$;
  CREATE INDEX IF NOT EXISTS ars_customer_email_outbox_scope_idx ON ars_customer_email_outbox(shop_id,customer_id,state);`);
 }
 // Lock order mirrors customer preference updates. Every access matches current identity,
