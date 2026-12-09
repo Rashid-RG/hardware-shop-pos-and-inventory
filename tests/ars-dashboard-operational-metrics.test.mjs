@@ -1,7 +1,8 @@
+import {tsImport} from 'tsx/esm/api';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {dashboardStockMetrics} from '../src/utils/dashboardStock.ts';
+const {dashboardStockMetrics}=await tsImport('../src/utils/dashboardStock.ts',import.meta.url);
 const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 const variant=(quantity,costPrice,sellingPrice)=>({quantity,costPrice,sellingPrice});
 test('independent variant quantities and costs reconcile exactly',()=>{
