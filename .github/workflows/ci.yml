@@ -2,6 +2,7 @@ name: Hardware POS checks
 # Validate version-aligned 1.0.12 candidate; retain all existing checks.
 # Release candidate verification after passing focused Windows and PostgreSQL recovery acceptance.
 # Candidate validation includes interrupted-session navigation, foreground scheduling and cloud account regressions.
+# Revalidate after locally passing registration TypeScript and maintenance callback corrections.
 
 on:
   workflow_dispatch:
