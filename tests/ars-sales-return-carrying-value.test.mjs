@@ -45,7 +45,9 @@ test('variant returns use variant cost rather than parent catalogue cost',async(
 });
 test('partial return posting passes historical allocated cost and retains rollback',()=>{
  const source=readFileSync(new URL('../backend/salesReturns.ts',import.meta.url),'utf8');
- assert.match(source,/await restoreReconciledPartialSaleStock\(c,\{[^\n]+\},a.cost\)/);
+ assert.match(source,/await restoreWeightedPartialSaleStock\(c,\{[^\n]+\},a.cost\)/);
+ assert.match(source,/inventoryRounding:rounding/);
+ assert.match(source,/costing_snapshot/);
  assert.match(source,/ROLLBACK/);
  assert.match(source,/if\(credit>0n\)throw Error/);
 });
