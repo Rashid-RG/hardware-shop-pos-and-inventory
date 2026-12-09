@@ -1,6 +1,12 @@
 import type {PoolClient} from 'pg';
 import {moneyCents} from './generalLedger';
 
+export async function assertUnreversedSaleJournals(c:PoolClient,shopId:string,journalIds:string[]){
+ if(!journalIds.length)return;
+ const reversed=await c.query("SELECT 1 FROM ars_gl_journals WHERE shop_id=$1 AND source_kind='Reversal' AND source_id=ANY($2::text[]) LIMIT 1",[shopId,journalIds]);
+ if(reversed.rowCount)throw Error('Reversed customer journals require reconciliation.');
+}
+
 /** Caller must hold invoice lock for the entire return transaction.
  * This verifies original totals only; invoice-specific receivable allocation
  * and historical discount distribution must be reconciled separately. */
@@ -9,6 +15,8 @@ export async function reconcileOriginalSale(c:PoolClient,shopId:string,invoiceId
  if(!invoice||invoice.status!=='Completed'||invoice.day>date||!invoice.customer_id||invoice.customer_id==='cust-walkin')throw Error('Completed named-customer invoice required.');
  const journal=(await c.query("SELECT id,posting_date::text AS day FROM ars_gl_journals WHERE shop_id=$1 AND source_kind='Sale' AND source_id=$2",[shopId,invoiceId])).rows[0];
  if(!journal||journal.day!==invoice.day)throw Error('Original invoice journal requires reconciliation.');
+ // Reversed source journals no longer substantiate an operational sale.
+ await assertUnreversedSaleJournals(c,shopId,[journal.id]);
  const items=(await c.query('SELECT *,cost_price::text AS cost_text FROM sales_transaction_items WHERE transaction_id=$1 ORDER BY id FOR SHARE',[invoiceId])).rows;
  if(!items.length)throw Error('Original invoice lines required.');
  let cost=0n;
@@ -59,6 +67,7 @@ export async function reconcileReturnReceivable(c:PoolClient,shopId:string,invoi
  if(r.customer_id!==customerId||r.original_journal_id!==original.journalId||!r.journal_id||r.day<original.invoice.day||r.day>date||r.posted_day!==r.day||await net(r.journal_id)!==-reduction)throw Error('Sales return history requires reconciliation.');
  returned+=reduction;
  }
+ await assertUnreversedSaleJournals(c,shopId,[...payments,...returns].map(r=>r.journal_id));
  const outstanding=initial-paid-returned;
  const balance=customer.balance.startsWith('-')?-moneyCents(customer.balance.slice(1)):moneyCents(customer.balance);
  if(outstanding<0n||(outstanding>0n&&outstanding>balance))throw Error('Customer receivable requires reconciliation.');
