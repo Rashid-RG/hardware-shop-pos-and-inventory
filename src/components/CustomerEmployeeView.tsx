@@ -1,5 +1,5 @@
 import { SidePanelFrame } from './SidePanelFrame';
-import { reportDay } from '../utils/reporting';
+import { reportDay, savedSaleUnit } from '../utils/reporting';
 import { ReportExportMenu } from './ReportExportMenu';
 import type { BusinessReport } from '../utils/businessReport';
 import React, { useState, useRef, useEffect } from 'react';
@@ -856,7 +856,7 @@ export default function CustomerEmployeeView({
                     <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
                       <table className="w-full min-w-[600px] text-left text-sm">
                         <thead className="bg-slate-100 text-xs uppercase text-slate-600"><tr>
-                          <th className="p-2">Product</th><th className="p-2">Description</th>
+                          <th className="p-2">Product</th><th className="p-2">Description</th><th className="p-2">U/M</th>
                           <th className="p-2 text-right">Qty</th><th className="p-2 text-right">Price</th>
                           <th className="p-2 text-right">Discount</th>
                         </tr></thead>
@@ -864,6 +864,7 @@ export default function CustomerEmployeeView({
                           <tr key={`${item.productId}-${index}`} className="border-t border-slate-100">
                             <td className="p-2 font-semibold">{item.productName}{item.variantName ? ` · ${item.variantName}` : ''}</td>
                             <td className="p-2 text-slate-600">{item.invoiceDescription || '—'}</td>
+                            <td className="p-2">{savedSaleUnit(item)||'Not recorded'}{item.sellingUnitId&&Number.isSafeInteger(item.baseUnitsPerSaleUnit)&&Number(item.baseUnitsPerSaleUnit)>0&&<p className="text-xs text-slate-500">{item.baseUnitsPerSaleUnit} base units / U/M</p>}</td>
                             <td className="p-2 text-right">{item.quantity}</td>
                             <td className="p-2 text-right">{formatMoney(Number(item.sellingPrice || 0))}</td>
                             <td className="p-2 text-right">{Number(item.discount || 0)}%{Number(item.discountAmount || 0) > 0 ? ` + ${formatMoney(Number(item.discountAmount))}` : ''}</td>
@@ -877,6 +878,8 @@ export default function CustomerEmployeeView({
                       <p>Tax: <strong>{formatMoney(Number(selectedInvoice.tax || 0))}</strong></p>
                       <p>Total: <strong>{formatMoney(Number(selectedInvoice.total || 0))}</strong></p>
                     </div>
+                    <p className="mt-2 text-xs text-slate-600">Saved invoice amounts and selling units reflect the original transaction, not today's product prices or stock configuration.</p>
+                    {selectedInvoice.status==='Refunded'&&<div className="mt-3 rounded-lg border bg-white p-3 text-sm"><strong>Refunded invoice</strong><p className="text-xs text-slate-600">Refund date: {selectedInvoice.refundedAt?reportDay(selectedInvoice.refundedAt):'Not recorded'}</p>{selectedInvoice.refundReason&&<p className="break-words text-xs">Recorded reason: {selectedInvoice.refundReason}</p>}</div>}
                     {selectedCollectionSummary&&<div className="mt-3 rounded-lg border border-slate-200 bg-white p-3">
                       <div className="flex flex-wrap items-center justify-between gap-2"><strong>Payment status: {selectedCollectionSummary.status}</strong>
                       {!selectedCollectionSummary.uncertain&&selectedCollectionSummary.balance>0&&selectedInvoice.paymentMethod==='Credit Account'&&selectedCustomer&&<button type="button" onClick={()=>openCustomerPayment(selectedCustomer,selectedInvoice.id)} className="rounded bg-emerald-700 px-3 py-2 text-xs font-bold text-white">Record payment for this invoice</button>}</div>
