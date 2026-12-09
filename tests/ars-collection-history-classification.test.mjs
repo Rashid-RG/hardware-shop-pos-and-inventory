@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {classifyCollection,summarizeCollections} from '../src/utils/collectionHistory.ts';
+import {tsImport} from 'tsx/esm/api';
+const {classifyCollection,summarizeCollections}=await tsImport('../src/utils/collectionHistory.ts',import.meta.url);
 const payment={id:'p',shopId:'s',customerId:'c',invoiceId:'i',amount:10.25,paymentMethod:'Cash'};
 const invoice={id:'i',shopId:'s',customerId:'c',status:'Completed'};
 const history={shopId:'s',returns:[],refunds:[]};
