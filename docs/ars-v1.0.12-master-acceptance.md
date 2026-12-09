@@ -36,6 +36,17 @@ The existing shared EditorDialogFrame and three product tabs were confirmed in s
 
 No test run or installer build occurred in this batch. Direct GitHub checkout still fails DNS; source commits were confirmed through the connected repository.
 
+### Customer editor modernization checkpoint
+
+Registration already had the shared compact frame; contact editing now also uses it. Both forms retain their existing payloads and server authorization. Added separate dirty-state checks, explicit Save and close / Don't save / Keep editing decisions for X, Cancel and Escape, visible unsaved-state status, a synchronous shared save lock and disabled inputs while saving. Registration uses a compact responsive two-column layout with associated field labels. Opening loyalty points are clearly distinguished from credit limits and debt. The customer file, scoped credit management, payment submission and ledger remain separate and unchanged.
+
+- [x] Customer registration and contact editor source improvements; three source regression tests added in `tests/ars-customer-unsaved-editor.test.mjs`.
+- [ ] Execute focused regression tests and TypeScript/build; installed browser acceptance remains required. Verify untouched and reverted forms close directly, dirty forms offer three choices, discard clears the registration draft, invalid email or required name stays open, save failure retains data, repeated save clicks do not duplicate requests, and manager-only contact edits preserve balances and historical transactions.
+- [ ] Customer payment editor and credit-limit workflow are separate work; this batch did not change financial settlement or implement application-wide navigation/native shutdown protection.
+- [ ] Continue supplier editor review and apply the shared pattern where appropriate.
+
+No tests or installer builds were executed for the customer batch. Source changes were confirmed through the connected repository; full local checkout has been unavailable.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
