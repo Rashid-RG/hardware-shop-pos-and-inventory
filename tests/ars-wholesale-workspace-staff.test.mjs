@@ -45,6 +45,10 @@ test('stock history can open in its own full-height workspace without losing fil
   assert.match(inventory, /setIsLedgerFocused\(true\)/);
   assert.match(inventory, /max-h-\[58dvh\] overflow-auto/);
   assert.match(inventory, /id="ars-stock-ledger-focus-toggle"/);
-  assert.match(inventory, /Open full stock history/);
-  assert.match(inventory, /Back to stock overview/);
+  assert.match(inventory, /aria-pressed=\{isLedgerFocused\} onClick=\{\(\)=>setIsLedgerFocused\(true\)\}/);
+  assert.match(inventory, />Movement history<\/button>/);
+  assert.match(inventory, /isLedgerFocused&&createPortal/);
+  assert.match(inventory, /<SidePanelFrame id="ars-stock-ledger-workspace"/);
+  assert.match(inventory, /id="ars-stock-ledger-focus-toggle" onClick=\{\(\) => setIsLedgerFocused\(false\)\}/);
+  assert.match(inventory, /Close stock history/);
 });
