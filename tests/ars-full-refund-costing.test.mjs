@@ -1,9 +1,10 @@
+import {tsImport} from 'tsx/esm/api';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {weightedSalesReturnCost} from '../backend/salesReturnCosting.ts';
-import {buildFullRefundRoundingLines} from '../backend/purchaseJournal.ts';
-import {moneyCents,validateJournal} from '../backend/generalLedger.ts';
+const {weightedSalesReturnCost}=await tsImport('../backend/salesReturnCosting.ts',import.meta.url);
+const {buildFullRefundRoundingLines}=await tsImport('../backend/purchaseJournal.ts',import.meta.url);
+const {moneyCents,validateJournal}=await tsImport('../backend/generalLedger.ts',import.meta.url);
 
 test('full refund costing uses original selling-unit cost for Box and Piece quantities',()=>{
  const box=weightedSalesReturnCost({existingQuantity:90,existingUnitCost:120,returnedBaseQuantity:10,originalCost:100000n});
