@@ -1,4 +1,4 @@
-import { AccountServiceStatus } from './components/AccountServiceStatus';
+import { AccountServiceStatus, type AccountEmailStatus } from './components/AccountServiceStatus';
 import { arsDisplayName } from './utils/arsPrintLogo';
 import {installDesktopCloseBridge} from './utils/desktopCloseBridge.mjs';
 import {desktopConnectionStatus} from '../scripts/desktop-connection-presentation.mjs';
@@ -197,6 +197,8 @@ export default function App() {
   const [profileSection,setProfileSection]=useState<'profile'|'email'|'notifications'|'recovery'|'cloud'>('profile');
   const [profileDiscardTarget,setProfileDiscardTarget]=useState<'profile'|'email'|'notifications'|'recovery'|'cloud'|'close'|null>(null);
   const [emailPanelRevision,setEmailPanelRevision]=useState(0);
+  const [profileEmailStatus,setProfileEmailStatus]=useState<AccountEmailStatus|null>(null);
+  const [profileEmailBusy,setProfileEmailBusy]=useState(false);
   const [profileName, setProfileName] = useState('');
   const [profileCurrentPassword, setProfileCurrentPassword] = useState('');
   const [profileNewPassword, setProfileNewPassword] = useState('');
@@ -921,7 +923,7 @@ export default function App() {
     setShowProfileConfirmPassword(false);
     setProfileError('');
     setProfileSuccess('');
-    setProfileDiscardTarget(null);
+    setProfileDiscardTarget(null);setProfileEmailStatus(null);setProfileEmailBusy(false);
     setProfileSection(section);
     setIsProfileModalOpen(true);
   };
@@ -931,12 +933,12 @@ export default function App() {
     setShowProfileCurrentPassword(false);setShowProfileNewPassword(false);setShowProfileConfirmPassword(false);
   };
   const navigateProfile=(target:typeof profileSection|'close',discard=false)=>{
-    if(ownerKeyBusy||smtpConfigBusy||isSavingProfile||!!ownerKeyValue)return;
+    if(ownerKeyBusy||smtpConfigBusy||isSavingProfile||profileEmailBusy||!!ownerKeyValue)return;
     const dirty=profileName!==(authUser?.name||'')||!!(profileCurrentPassword||profileNewPassword||profileConfirmPassword)||Object.values(recoveryForm).some(Boolean)||!!ownerKeyPassword;
     if(!discard&&dirty){setProfileDiscardTarget(target);return;}
     clearProfileEdits();clearOwnerKey();setRecoveryPanel(false);setRecoveryRotate(false);setRecoveryForm({username:'',smtpKey:'',sender:'',currentPassword:''});
     setProfileDiscardTarget(null);setProfileError('');setProfileSuccess('');
-    if(target==='close')setIsProfileModalOpen(false);else setProfileSection(target);
+    if(target==='close'){setProfileEmailStatus(null);setIsProfileModalOpen(false);}else setProfileSection(target);
   };
 
   const handleProfileSave = async (event: React.FormEvent) => {
@@ -1698,11 +1700,11 @@ export default function App() {
                 <h3 id="account-settings-title" className="text-lg font-bold">My account</h3>
                 <p className="truncate text-xs text-slate-300">{authUser?.name} · {authUser?.role==='Cashier'?'Sales Representative':authUser?.role}</p>
               </div>
-              <button type="button" disabled={ownerKeyBusy||smtpConfigBusy||isSavingProfile||!!ownerKeyValue} onClick={()=>navigateProfile('close')} className="shrink-0 rounded-lg border border-slate-600 px-3 py-2 text-sm font-semibold hover:bg-slate-700 disabled:opacity-50">Close</button>
+              <button type="button" disabled={ownerKeyBusy||smtpConfigBusy||isSavingProfile||profileEmailBusy||!!ownerKeyValue} onClick={()=>navigateProfile('close')} className="shrink-0 rounded-lg border border-slate-600 px-3 py-2 text-sm font-semibold hover:bg-slate-700 disabled:opacity-50">Close</button>
             </header>
             <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
               <nav aria-label="Account settings sections" className="flex shrink-0 gap-2 overflow-x-auto border-b border-slate-700 bg-slate-950/40 p-3 sm:w-56 sm:flex-col sm:overflow-x-hidden sm:border-b-0 sm:border-r">
-                {([{id:'profile',name:'Personal profile',detail:'Display name and account details'},{id:'email',name:'Business email',detail:'Registered address and verification'},{id:'notifications',name:'Notifications',detail:'Automatic delivery status'},{id:'recovery',name:'Security',detail:'Password and offline recovery key'},{id:'cloud',name:'Cloud backup',detail:'Encrypted backup status'}] as const) .filter(item=>item.id==='profile'||item.id==='recovery'||(authUser?.role==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!(authUser.allowedShopIds||[]).length)).map(item=><button key={item.id} type="button" aria-current={profileSection===item.id?'page':undefined} disabled={ownerKeyBusy||smtpConfigBusy||isSavingProfile||!!ownerKeyValue} onClick={()=>{if(profileSection!==item.id)navigateProfile(item.id);}} className={'min-w-max rounded-xl border px-3 py-3 text-left text-sm font-semibold transition sm:min-w-0 '+(profileSection===item.id?'border-amber-400/50 bg-amber-400/10 text-amber-300':'border-transparent text-slate-200 hover:bg-slate-800')}><span className="block">{item.name}</span><span className="mt-1 hidden text-xs font-normal text-slate-400 sm:block">{item.detail}</span></button>)}
+                {([{id:'profile',name:'Personal profile',detail:'Display name and account details'},{id:'email',name:'Business email',detail:'Registered address and verification'},{id:'notifications',name:'Notifications',detail:'Automatic delivery status'},{id:'recovery',name:'Security',detail:'Password and offline recovery key'},{id:'cloud',name:'Cloud backup',detail:'Encrypted backup status'}] as const) .filter(item=>item.id==='profile'||item.id==='recovery'||(authUser?.role==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!(authUser.allowedShopIds||[]).length)).map(item=><button key={item.id} type="button" aria-current={profileSection===item.id?'page':undefined} disabled={ownerKeyBusy||smtpConfigBusy||isSavingProfile||profileEmailBusy||!!ownerKeyValue} onClick={()=>{if(profileSection!==item.id)navigateProfile(item.id);}} className={'min-w-max rounded-xl border px-3 py-3 text-left text-sm font-semibold transition sm:min-w-0 '+(profileSection===item.id?'border-amber-400/50 bg-amber-400/10 text-amber-300':'border-transparent text-slate-200 hover:bg-slate-800')}><span className="block">{item.name}</span><span className="mt-1 hidden text-xs font-normal text-slate-400 sm:block">{item.detail}</span></button>)}
               </nav>
               <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 sm:px-6">
                 {profileDiscardTarget&&<div role="alert" className="mb-3 rounded-xl border border-amber-500/50 bg-amber-950/40 p-3 text-sm"><p>There are unsaved account changes. Keep editing or discard them before leaving this section.</p><div className="mt-2 flex flex-wrap gap-2"><button type="button" onClick={()=>setProfileDiscardTarget(null)} className="rounded-lg border border-slate-500 px-3 py-2">Keep editing</button><button type="button" onClick={()=>navigateProfile(profileDiscardTarget,true)} className="rounded-lg bg-amber-400 px-3 py-2 font-semibold text-slate-900">Discard changes</button></div></div>}
@@ -1787,7 +1789,7 @@ export default function App() {
                 {authUser?.role==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!(authUser.allowedShopIds||[]).length && profileSection==='email' && <div className="space-y-4">
                   <div><h4 className="text-base font-bold">Business email</h4><p className="mt-1 text-sm text-slate-400">Verify your registered address for business notifications. Secure address changes are not available in this release.</p></div>
               {authUser?.role === 'Super Admin' && !authUser.scopedShopId && !authUser.fixedShopId && !(authUser.allowedShopIds || []).length && <div className="border-t border-slate-700 pt-3">
-                <button type="button" onClick={openRecoveryPanel} className="text-sm font-semibold text-amber-300">Advanced email connection settings</button>
+                <button type="button" disabled={profileEmailBusy||smtpConfigBusy} onClick={openRecoveryPanel} className="text-sm font-semibold text-amber-300">Advanced email connection settings</button>
                 {recoveryPanel && <div className="mt-2 space-y-2 rounded-xl bg-slate-800 p-3">
                   <p className="text-xs text-slate-300">Brevo SMTP · STARTTLS · Port 587</p>
                   {recoveryConfigured && !recoveryRotate ? <div className="space-y-2">
@@ -1804,9 +1806,9 @@ export default function App() {
                 </div>}
               </div>}
 
-                  <div key={emailPanelRevision}><BusinessEmailPanel authToken={sessionToken} initiallyOpen onConfigureTransport={()=>void openRecoveryPanel()}/></div>
+                  <div key={emailPanelRevision}><BusinessEmailPanel authToken={sessionToken} initiallyOpen onStatusChange={setProfileEmailStatus} onBusyChange={setProfileEmailBusy} onConfigureTransport={()=>void openRecoveryPanel()}/></div>
                 </div>}
-                {authUser?.role==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!(authUser.allowedShopIds||[]).length && (profileSection==='notifications'||profileSection==='cloud')&&<div className="space-y-3"><h4 className="text-base font-bold">{profileSection==='notifications'?'Notifications':'Cloud backup'}</h4><AccountServiceStatus key={profileSection} kind={profileSection} authToken={sessionToken}/></div>}
+                {authUser?.role==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!(authUser.allowedShopIds||[]).length && (profileSection==='notifications'||profileSection==='cloud')&&<div className="space-y-3"><h4 className="text-base font-bold">{profileSection==='notifications'?'Notifications':'Cloud backup'}</h4><AccountServiceStatus key={profileSection} kind={profileSection} status={profileEmailStatus} onOpenEmail={()=>navigateProfile('email')}/></div>}
                 {authUser?.role==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!(authUser.allowedShopIds||[]).length && profileSection==='recovery' && <div className="space-y-4">
                   <div><h4 className="text-base font-bold">Account recovery</h4><p className="mt-1 text-sm text-slate-400">Prepare a private offline recovery key. Keep it separate from your computer.</p></div>
               {authUser?.role==='Super Admin' && !authUser.scopedShopId && !authUser.fixedShopId && !(authUser.allowedShopIds||[]).length && <div className="border-t border-slate-700 pt-3">
