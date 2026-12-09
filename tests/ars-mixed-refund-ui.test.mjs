@@ -22,7 +22,9 @@ test('operator must review original accounts and confirm before submitting',()=>
 test('full refund review uses a bounded modal and does not discard confirmed or uncertain work on close',()=>{
  const ui=read('src/components/MixedInvoiceRefundPanel.tsx');
  assert.match(ui,/closeBlocked=busy\|\|\(outcome==='idle'&&confirmed\)/);
- assert.match(ui,/const closeReview=\(\)=>\{if\(lock\.current\|\|closeBlocked\)return;setReviewOpen\(false\);\}/);
+ assert.match(ui,/const closeReview=\(\)=>\{if\(lock\.current\|\|closeBlocked\)return;if\(outcome==='idle'&&reason\.trim\(\)&&!window\.confirm\([^)]*\)\)return;setReviewOpen\(false\);if\(outcome==='idle'\)setReason\(''\);\};/);
+ const close=ui.slice(ui.indexOf('const closeReview='),ui.indexOf('useEffect(()=>{'));
+ assert.doesNotMatch(close,/retireRefundRecovery|localStorage|fetch\(|submit\(/);
  assert.match(ui,/dialog\.showModal\(\)/);
  assert.match(ui,/onCancel=\{event=>\{event\.preventDefault\(\);closeReview\(\);\}\}/);
  assert.match(ui,/previous\?\.isConnected\)previous\.focus\(\)/);
@@ -34,5 +36,5 @@ test('full refund review uses a bounded modal and does not discard confirmed or 
  assert.match(ui,/disabled=\{!confirmed\|\|busy\}/);
  assert.match(ui,/Refund outcome uncertain\. Do not repeat the refund/);
  assert.match(ui,/refundReviewFingerprint:preview\.reviewFingerprint/);
- assert.match(ui,/if\(lock\.current\|\|!preview\|\|!confirmed\|\|outcome!=='idle'\)return/);
+ assert.match(ui,/if\(lock\.current\|\|!preview\|\|!confirmed\|\|outcome!=='idle'\|\|recoveryOnly\)return/);
 });
