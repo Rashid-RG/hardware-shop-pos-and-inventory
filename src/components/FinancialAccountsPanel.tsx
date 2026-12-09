@@ -53,7 +53,7 @@ export default function FinancialAccountsPanel({authToken,shopId,owner}:{authTok
     try{
       const r=await fetch('/api/financial-transfers',{method:'POST',headers,body:JSON.stringify(request)});
       const data=await r.json();
-      if(!r.ok)throw Error(data.error||'Unable to confirm transfer.');
+      if(!r.ok||data?.sourceId!=='transfer-'+shopId+'-'+request.requestId||typeof data.replayed!=='boolean')throw Error(data?.error||'Transfer identity was not confirmed.');
       localStorage.removeItem(transferKey);setPendingTransfer(null);setMode(null);
       setMessage('Transfer confirmed.');setRevision(x=>x+1);
     }catch(e){setError((e instanceof Error?e.message:'Unable to confirm transfer.')+' Review the saved request before retrying.');}
