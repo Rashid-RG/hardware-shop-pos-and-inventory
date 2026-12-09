@@ -25,3 +25,25 @@ test('history and forecast use classified evidence rather than gross recorded pa
  assert.match(s,/Non-cash advance allocations/);
  assert.match(s,/Not net cash flow/);
 });
+
+test('cleared cheque receipts require matching clearance and refund evidence',()=>{
+ const p={...payment,paymentMethod:'Cheque'};
+ const q={shopId:'s',paymentId:'p',customerId:'c',invoiceId:'i',status:'Cleared',amount:10.25,clearanceReviewRequired:false,refundReviewRequired:false,refundedAmount:0};
+ assert.equal(classifyCollection(p,[invoice],history,[q]),'Received');
+ for(const bad of [undefined,[],[{...q,amount:10.24}],[{...q,clearanceReviewRequired:true}],[{...q,shopId:'other'}],[{...q,status:'Deposited'}],[q,q]])assert.equal(classifyCollection(p,[invoice],history,bad),'Review');
+ const refundedInvoice={...invoice,status:'Refunded'},refundedHistory={...history,refunds:[refund]};
+ assert.equal(classifyCollection(p,[refundedInvoice],refundedHistory,[{...q,refundedAmount:10.25}]),'Refunded');
+ assert.equal(classifyCollection(p,[refundedInvoice],refundedHistory,[q]),'Review');
+});
+test('clearance evidence guards replay, account identity and the event chronology',()=>{
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const db=read('backend/db.ts'),sql=read('backend/customerChequeEvidence.ts'),ui=read('src/components/ChequeManagementPanel.tsx');
+ assert.match(db,/await assertClearedCustomerChequeEvidence\(client,p.shopId,chequeClearance.chequeId\)/);
+ assert.match(db,/chequeClearance&&!alreadyCleared/);
+ assert.match(db,/if\(usedAdvance.rowCount\)throw Error\('Advance-funded invoice refund requires allocation reconciliation.'\)/);
+ assert.match(sql,/m.amount=p.amount AND m.effective_date=p.date/);
+ assert.match(sql,/e.previous_status='Received' AND e.next_status='Deposited'/);
+ assert.match(sql,/m.mapping_kind='receivables' AND m.source_id='control'/);
+ assert.match(sql,/v.id='refund-collection:'\|\|p.id/);
+ assert.match(ui,/Clearance evidence requires reconciliation/);
+});
