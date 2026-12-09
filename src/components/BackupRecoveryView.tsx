@@ -1,3 +1,4 @@
+import { reportDay } from '../utils/reporting';
 import React, { useState } from 'react';
 import { ConfirmationDialog,useConfirmationDialog } from './ConfirmationDialog';
 import {GoogleDriveSetupWizard} from './GoogleDriveSetupWizard';
@@ -31,7 +32,23 @@ function Command({ command }: { command: string }) {
 export default function BackupRecoveryView({ authToken }: { authToken: string }) {
   const confirmation=useConfirmationDialog();
   const [dailyLocal,setDailyLocal]=useState<{enabled:boolean;phase:string;day:string;verifiedAt?:string;archive?:string;includesUploads?:boolean}|null>(null);
-  React.useEffect(()=>{const controller=new AbortController();const load=()=>fetch('/api/backup/daily-local-status',{headers:{Authorization:'Bearer '+authToken},cache:'no-store',signal:controller.signal}).then(async r=>{if(r.ok&&!controller.signal.aborted)setDailyLocal(await r.json());}).catch(()=>{});void load();const timer=window.setInterval(load,15000);return()=>{controller.abort();window.clearInterval(timer);};},[authToken]);
+  React.useEffect(()=>{
+    const controller=new AbortController();let loading=false;setDailyLocal(null);
+    const load=async()=>{
+      if(loading||controller.signal.aborted)return;
+      loading=true;
+      try{
+        const r=await fetch('/api/backup/daily-local-status',{headers:{Authorization:'Bearer '+authToken},cache:'no-store',signal:controller.signal});
+        if(!r.ok)throw Error('Daily backup status unavailable.');
+        const data=await r.json();
+        if(typeof data?.enabled!=='boolean'||typeof data.phase!=='string'||typeof data.day!=='string')throw Error('Invalid backup status.');
+        if(!controller.signal.aborted)setDailyLocal(data);
+      }catch{if(!controller.signal.aborted)setDailyLocal(null);}
+      finally{loading=false;}
+    };
+    void load();const timer=window.setInterval(load,15000);
+    return()=>{controller.abort();window.clearInterval(timer);};
+  },[authToken]);
   const [local, setLocal] = useState<{enabled: boolean; running: boolean; platform: string; mode?:string|null; scheduleAvailable?:boolean} | null>(null);
   const [storage,setStorage]=useState<{availableBytes:number;totalBytes:number;databaseArchiveBytes:number;archiveCount:number;warning:boolean;detail?:{totalSetBytes:number;incompleteCount:number;capacity:{allowed:boolean;requiredBytes:number|null};retention:{reviewCount:number;reviewBytes:number;protectedCount:number;held:boolean}}|null}|null>(null);
   React.useEffect(()=>{if(!local?.enabled)return;const c=new AbortController();const load=()=>fetch('/api/backup/storage-health',{headers:{Authorization:'Bearer '+authToken},signal:c.signal,cache:'no-store'}).then(async r=>{if(!r.ok)throw Error('Unavailable');const d=await r.json();if(!c.signal.aborted)setStorage(d);}).catch(()=>{if(!c.signal.aborted)setStorage(null);});void load();const timer=window.setInterval(load,60000);return()=>{c.abort();window.clearInterval(timer);};},[authToken,local?.enabled]);
@@ -331,7 +348,17 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
   const valid = /^[a-z0-9_-][a-z0-9_. -]*\.dump$/i.test(archive);
   const path = '"backups/' + archive + '"';
   const card = 'min-w-0 space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm';
+  const dailyCurrent=!!dailyLocal&&dailyLocal.day===reportDay(new Date());
+  const dailyVerified=!!dailyLocal?.enabled&&dailyCurrent&&dailyLocal.phase==='verified'&&!!dailyLocal.verifiedAt&&Number.isFinite(Date.parse(dailyLocal.verifiedAt))&&reportDay(dailyLocal.verifiedAt)===dailyLocal.day;
+  const dailyLabel=!dailyLocal?'Status unavailable':!dailyLocal.enabled?'Automatic local backup unavailable':dailyVerified?(dailyLocal.includesUploads?'Database and uploads verified today':'Database verified today — uploads not included'):dailyLocal.phase==='verified'?'Today’s backup not confirmed':dailyLocal.phase==='running'?'Backup in progress':dailyCurrent&&dailyLocal.phase==='failed'?'Failed — check database and disk space; retry scheduled':'Awaiting today’s backup check';
+  const cloudVerified=health?.health==='verified'&&!health.lockPresent&&!health.verificationOverdue&&!!health.lastVerifiedAt;
+  const cloudLabel=cloudVerified?'Cloud backup verified':health?healthLabels[health.health]||'Unknown backup health':'Cloud verification not confirmed';
   return <div className="space-y-3 text-sm text-slate-700">
+    <header className="rounded-xl bg-[#182a45] px-4 py-3 text-white"><p className="text-xs font-semibold uppercase tracking-wide text-amber-300">ARS Distributors · Data protection</p><h2 className="mt-1 text-lg font-bold">Backup &amp; recovery</h2><p className="mt-1 text-xs text-slate-200">Check your local and encrypted cloud copies. A verified backup is not permission to replace live data.</p></header>
+    <section aria-label="Backup protection overview" className="grid gap-2 sm:grid-cols-2">
+      <div className="rounded-xl border border-slate-200 bg-white p-3"><p className="text-xs font-semibold text-slate-500">Automatic local backup</p><p role="status" className={dailyVerified?"mt-1 font-bold text-emerald-800":"mt-1 font-bold text-slate-800"}>{dailyLabel}</p><p className="mt-1 text-xs text-slate-600">{dailyLocal?.verifiedAt?"Last recorded verification: "+new Date(dailyLocal.verifiedAt).toLocaleString():"No current verification time confirmed."}</p></div>
+      <div className="rounded-xl border border-slate-200 bg-white p-3"><p className="text-xs font-semibold text-slate-500">Encrypted cloud backup</p><p role="status" className={cloudVerified?"mt-1 font-bold text-emerald-800":"mt-1 font-bold text-slate-800"}>{health?.lockPresent?"Backup running or interrupted":health?.verificationOverdue?"Cloud verification overdue":cloudLabel}</p><p className="mt-1 text-xs text-slate-600">{cloudReady?.scheduled?"Daily schedule enabled":"Daily schedule not confirmed"} · {health?.lastVerifiedAt?"Last verified: "+new Date(health.lastVerifiedAt).toLocaleString():"No verified cloud copy recorded."}</p></div>
+    </section>
     <CloudAccountPanel authToken={authToken} onRecoveryConnected={()=>void checkCloud()}/>
     {confirmation.request&&<ConfirmationDialog request={confirmation.request} onDecision={confirmation.settle}/>}
     {workspace!=='backup'&&workspace!=='advanced'&&!local?.enabled&&<p className="rounded border bg-white p-3 text-xs">Managed local backup is not available. Check the backup setup before using history or recovery.</p>}
@@ -367,7 +394,7 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
         <div className="flex items-start gap-3"><HardDrive className="h-6 w-6 text-amber-700"/><div className="flex-1"><h3 className="font-bold text-slate-900">Local database backup</h3><p className="mt-1 text-xs text-slate-600">Creates the database archive and available uploads, then verifies their checksums.</p></div></div>
         <button type="button" disabled={busy || cloudBusy || inspectionBusy || !!action || !local?.enabled || local.running} onClick={runBackup} className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg bg-amber-400 px-4 py-3 font-bold text-slate-900 disabled:cursor-not-allowed disabled:opacity-50"><DatabaseBackup size={18}/>{busy || local?.running ? 'Backup in progress…' : 'Back up now'}</button>
         {storage&&<div className={'mt-3 rounded-lg p-3 text-xs '+(storage.warning?'bg-amber-50 text-amber-900':'bg-slate-50 text-slate-700')}><strong>Backup storage</strong><p>{(storage.availableBytes/1073741824).toFixed(1)} GB free · {storage.archiveCount} database archives · {(storage.databaseArchiveBytes/1073741824).toFixed(2)} GB database dumps (uploads additional)</p>{storage.detail&&<div className="mt-2 space-y-1"><p>Managed backup members: {(storage.detail.totalSetBytes/1073741824).toFixed(2)} GB · incomplete sets: {storage.detail.incompleteCount}</p><p>{storage.detail.capacity.allowed?'Estimated space for another automatic cloud backup is available.':'New automatic cloud archive creation is paused by the storage safety check.'}</p>{storage.detail.retention.held?<p>Retention preview paused while a backup or recovery lock exists.</p>:<p>Retention preview: {storage.detail.retention.protectedCount} protected sets · {storage.detail.retention.reviewCount} older sets for review ({(storage.detail.retention.reviewBytes/1073741824).toFixed(2)} GB). Historical upload evidence is not a fresh cloud verification. No files are deleted.</p>}</div>}{storage.warning&&<p role="alert">Low disk space or insufficient estimated backup capacity. Secure external backup storage or administrator review is recommended. No archive is automatically deleted.</p>}</div>}
-        {dailyLocal?.enabled&&<p className="mt-2 text-xs text-slate-600">Daily local backup: {dailyLocal.phase==='verified'?(dailyLocal.includesUploads?'Database and uploads verified today':'Database verified today — uploads not included'):dailyLocal.phase==='failed'?'Failed — check database and disk space; retry scheduled':dailyLocal.phase==='running'?'Running':'Awaiting first daily check'}. Runs while the application server is available. {dailyLocal.verifiedAt?'Last checked '+new Date(dailyLocal.verifiedAt).toLocaleString():''}</p>}
+        {dailyLocal?.enabled&&<p className="mt-2 text-xs text-slate-600">Daily local backup: {dailyLabel}. Runs while the application server is available.</p>}
         {!local?.enabled && <p className="mt-2 text-xs text-slate-600">{local ? 'The installed database binding could not be verified, or backups are explicitly disabled. Review installation configuration; do not bypass the safety check.' : 'Checking backup service availability…'}</p>}
         {busy && <p role="status" className="mt-2 flex items-center gap-2 text-xs"><RefreshCw className="h-4 w-4 animate-spin"/> Creating and verifying the backup. Keep this page open.</p>}
         {error && <p role="alert" className="mt-2 text-sm text-rose-700">{error}</p>}
