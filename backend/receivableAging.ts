@@ -19,11 +19,17 @@ export async function receivableAging(db:Pool|PoolClient,shopId:string){
  FROM customer_credit_payments p WHERE p.shop_id=$1 AND NOT EXISTS(SELECT 1 FROM ars_historical_receivable_payments h WHERE h.shop_id=p.shop_id AND h.payment_id=p.id) GROUP BY p.customer_id,p.invoice_id
  ), returns AS (
  SELECT customer_id,invoice_id,SUM(receivable_reduction) AS reduction FROM ars_gl_sales_returns WHERE shop_id=$1 GROUP BY customer_id,invoice_id
+ ), return_review AS (
+ SELECT DISTINCT r.invoice_id FROM ars_gl_sales_returns r
+ LEFT JOIN sales_transactions t ON t.shop_id=r.shop_id AND t.id=r.invoice_id
+ WHERE r.shop_id=$1 AND (t.customer_id IS DISTINCT FROM r.customer_id OR NOT EXISTS(
+ SELECT 1 FROM ars_gl_journals j WHERE j.shop_id=r.shop_id AND j.id=r.journal_id AND j.source_kind='SalesReturn' AND j.source_id=r.id AND j.posting_date=r.return_date
+ AND NOT EXISTS(SELECT 1 FROM ars_gl_journals v WHERE v.shop_id=j.shop_id AND v.source_kind='Reversal' AND v.source_id=j.id)))
  ), invoices AS (
  SELECT 'Sale'::text AS source,t.id,t.invoice_number,t.customer_id,t.customer_name,t.cashier_name AS recorded_sales_by,p.last_payment_date,
  (t.date AT TIME ZONE 'Asia/Colombo')::date AS invoice_day,
  d.due_date,d.evidence AS due_date_evidence,d.recorded_by AS due_date_recorded_by,t.total,COALESCE(p.paid,0) AS paid,
- COALESCE(r.reduction,0) AS return_reduction,t.total-COALESCE(p.paid,0)-COALESCE(r.reduction,0) AS outstanding
+ COALESCE(r.reduction,0) AS return_reduction,EXISTS(SELECT 1 FROM return_review rr WHERE rr.invoice_id=t.id) AS return_requires_review,t.total-COALESCE(p.paid,0)-COALESCE(r.reduction,0) AS outstanding
  FROM sales_transactions t
  LEFT JOIN payments p ON p.invoice_id=t.id AND p.customer_id=t.customer_id
  LEFT JOIN returns r ON r.invoice_id=t.id AND r.customer_id=t.customer_id
@@ -31,7 +37,7 @@ export async function receivableAging(db:Pool|PoolClient,shopId:string){
  WHERE t.shop_id=$1 AND t.payment_method='Credit Account' AND t.status='Completed'
  ), historical AS (
  SELECT 'Historical'::text AS source,a.id,d.bill_number AS invoice_number,a.customer_id,c.name AS customer_name,a.activated_by AS recorded_sales_by,p.last_payment_date,
- d.bill_date AS invoice_day,d.due_date,d.evidence AS due_date_evidence,a.activated_by AS due_date_recorded_by,a.opening_amount AS total,COALESCE(p.paid,0) AS paid,0 AS return_reduction,a.opening_amount-COALESCE(p.paid,0) AS outstanding
+ d.bill_date AS invoice_day,d.due_date,d.evidence AS due_date_evidence,a.activated_by AS due_date_recorded_by,a.opening_amount AS total,COALESCE(p.paid,0) AS paid,0 AS return_reduction,FALSE AS return_requires_review,a.opening_amount-COALESCE(p.paid,0) AS outstanding
  FROM ars_historical_receivable_activations a JOIN ars_historical_receivable_drafts d ON d.shop_id=a.shop_id AND d.id=a.id
  LEFT JOIN customers c ON c.shop_id=a.shop_id AND c.id=a.customer_id
  LEFT JOIN LATERAL (SELECT SUM(cp.amount) AS paid,MAX(cp.date)::text AS last_payment_date FROM ars_historical_receivable_payments h JOIN customer_credit_payments cp ON cp.shop_id=h.shop_id AND cp.id=h.payment_id WHERE h.shop_id=a.shop_id AND h.bill_id=a.id) p ON TRUE
@@ -45,14 +51,14 @@ export async function receivableAging(db:Pool|PoolClient,shopId:string){
  ), lines AS (
  SELECT i.*,today.day-i.invoice_day AS invoice_age,
  CASE WHEN i.due_date IS NULL THEN NULL ELSE GREATEST(today.day-i.due_date,0) END AS overdue_days,
- CASE WHEN i.outstanding<0 OR i.total<=0 OR i.paid<0 OR i.customer_id IS NULL OR NOT EXISTS(SELECT 1 FROM accounts a WHERE a.id=i.customer_id) THEN 'Review'
+ CASE WHEN i.return_requires_review OR i.outstanding<0 OR i.total<=0 OR i.paid<0 OR i.customer_id IS NULL OR NOT EXISTS(SELECT 1 FROM accounts a WHERE a.id=i.customer_id) THEN 'Review'
  WHEN i.due_date IS NULL THEN 'No due date'
  WHEN i.due_date>=today.day THEN 'Not overdue'
  WHEN today.day-i.due_date<=30 THEN '1–30'
  WHEN today.day-i.due_date<=60 THEN '31–60'
  WHEN today.day-i.due_date<=90 THEN '61–90'
  ELSE '90+' END AS bucket FROM debts i CROSS JOIN today
- WHERE i.outstanding<>0 OR i.total<=0 OR i.paid<0
+ WHERE i.outstanding<>0 OR i.total<=0 OR i.paid<0 OR i.return_requires_review
  )
  SELECT (SELECT day::text FROM today) AS as_of,
  COALESCE((SELECT jsonb_agg(lines ORDER BY invoice_day,id) FROM lines),'[]'::jsonb) AS invoices,
