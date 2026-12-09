@@ -1,7 +1,7 @@
 name: Hardware POS checks
-# Build and verify the version-aligned 1.0.11 release candidate; no safety checks removed.
+# Validate version-aligned 1.0.12 candidate; retain all existing checks.
 # Release candidate verification after passing focused Windows and PostgreSQL recovery acceptance.
-# Revalidate the corrected admission regression and guided recovery interface; all existing checks remain enabled.
+# Candidate validation includes interrupted-session navigation, foreground scheduling and cloud account regressions.
 
 on:
   workflow_dispatch:
@@ -10,6 +10,7 @@ on:
     branches:
       - codex/windows-v1.0.10-recovery-reliability
       - codex/windows-v1.0.11-reliability
+      - codex/windows-v1.0.12-reliability
     paths:
       - .github/workflows/ci.yml
   # Pull requests validate the proposed merge; use workflow_dispatch for branches without a PR.
