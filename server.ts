@@ -125,6 +125,7 @@ import { initFinancialAccounts, listFinancialAccounts, createFinancialAccount, r
 import { initArsProfitLedger, recordArsProfitAllocation, recordArsOwnershipAgreement } from './backend/partnerProfit';
 import { checkoutTransaction, refundTransaction, previewMixedInvoiceRefund, createPurchaseOrder, allocateTradeDocumentNumber, receivePurchaseOrder, updatePurchaseOrderStatus, updateCustomerCreditLimit, updateCustomerContact, addCustomerCreditPayment, insertSupplierPayment, insertSupplier, insertCustomer, createProductWithIntake, updateProductWithAudit, archiveProduct } from './backend/db';
 import { invoiceTotals, roundMoney } from './src/utils/invoiceTotals';
+import {parseSupplierContact,updateSupplierContact} from './backend/supplierContact.mjs';
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
@@ -7015,6 +7016,36 @@ app.post('/api/suppliers', requireRole(['Super Admin', 'Store Manager', 'Invento
     console.error('Supplier saved but cache refresh failed; writes disabled', error);
   }
   res.json(supplier);
+});
+
+// Supplier profile updates are manager-only and cannot write financial records.
+app.put('/api/suppliers/:id/profile', requireRole(['Super Admin', 'Store Manager']), async (req,res)=>{
+  if(!databaseWriteHealthy||interruptedWriteRequiresReview)return res.status(503).json({error:'Database recovery is required.'});
+  const scope=chequeShopAccess(req),auth=(req as AppRequest).authUser;
+  if(!scope||!auth||req.body?.shopId!==scope.shopId)return res.status(403).json({error:'Supplier shop access denied.'});
+  if(!req.body||Object.keys(req.body).some(k=>!['shopId','expected','details'].includes(k)))return res.status(400).json({error:'Invalid supplier profile request.'});
+  let expected,details;
+  try{expected=parseSupplierContact(req.body.expected,true);details=parseSupplierContact(req.body.details);}
+  catch(error){return res.status(400).json({error:(error as Error).message});}
+  try{
+    await updateSupplierContact(pool,{id:req.params.id,shopId:scope.shopId,expected,details,actor:auth.email,role:auth.role});
+  }catch(error){
+    const message=(error as Error).message;
+    if(message==='Supplier not found in this shop.')return res.status(404).json({error:message});
+    if(message==='Supplier details changed. Reload the supplier before editing again.')return res.status(409).json({error:message});
+    console.error('Supplier contact edit could not be confirmed',error);
+    return res.status(500).json({error:'Supplier edit not confirmed. Reload the supplier before editing again.'});
+  }
+  try{
+    const refreshed=await loadStateFromNormalized();
+    if(!refreshed)throw Error('Cannot reload updated supplier');
+    db=refreshed;
+  }catch(error){
+    databaseWriteHealthy=false;
+    console.error('Supplier edit committed but refresh failed; writes disabled',error);
+    return res.status(503).json({error:'Supplier saved, but refresh failed. Reload before editing again.'});
+  }
+  return res.json({supplier:db.suppliers.find(s=>s.id===req.params.id&&s.shopId===scope.shopId)});
 });
 
 // Customers Routes
