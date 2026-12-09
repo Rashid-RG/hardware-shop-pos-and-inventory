@@ -1,6 +1,6 @@
 import {supplierReceiptCredits} from './supplierAdvance';
 import type {PoolClient} from 'pg';
-import {moneyCents} from './generalLedger';
+import {moneyCents,validateJournal,type JournalLine} from './generalLedger';
 import {postJournal,reverseJournal} from './ledgerPosting';
 
 async function config(client:PoolClient,shopId:string){
@@ -37,8 +37,17 @@ export async function postPurchaseReceipt(client:PoolClient,shopId:string,poId:s
  return {posted:true,...result};
 }
 
+/** Separate adjustment preserves the exact original journal reversal. */
+export function buildFullRefundRoundingLines(rounding:bigint,inventoryAccount:string,roundingAccount:string):JournalLine[]{
+ if(rounding===0n)return [];
+ if(inventoryAccount===roundingAccount)throw Error('Distinct refund rounding accounts required.');
+ const amount=decimal(rounding>0n?rounding:-rounding);
+ const lines=[{accountCode:inventoryAccount,debit:rounding>0n?amount:'0.00',credit:rounding<0n?amount:'0.00'},{accountCode:roundingAccount,debit:rounding<0n?amount:'0.00',credit:rounding>0n?amount:'0.00'}];
+ validateJournal(lines);return lines;
+}
+
 /** Only full refunds of originally posted sales; no historical journal fabrication. */
-export async function postSaleRefund(client:PoolClient,shopId:string,invoiceId:string,actor:string,reason:string){
+export async function postSaleRefund(client:PoolClient,shopId:string,invoiceId:string,actor:string,reason:string,costing?:{originalCost:bigint;rounding:bigint}){
  const c=await config(client,shopId);if(!c?.posting_enabled)return {posted:false};
  const original=(await client.query("SELECT id FROM ars_gl_journals WHERE shop_id=$1 AND source_kind='Sale' AND source_id=$2",[shopId,invoiceId])).rows[0];
  if(!original)throw Error('Original invoice journal missing; historical refund requires reconciliation.');
@@ -48,5 +57,20 @@ export async function postSaleRefund(client:PoolClient,shopId:string,invoiceId:s
   const movements=(await client.query("SELECT amount::text FROM ars_financial_movements WHERE shop_id=$1 AND source_id=$2 AND movement_kind='Invoice Refund'",[shopId,invoiceId])).rows;
   if(movements.length!==1||movements[0].amount!=='-'+sale.total)throw Error('Verified financial refund required.');
  }
- return {posted:true,...await reverseJournal(client,{shopId,id:'refund:'+invoiceId,originalId:original.id,postingDate:sale.day,actor,reason:reason?.trim()||'Full invoice refund'})};
+ let adjustment:JournalLine[]=[];
+ if(costing){
+  if(costing.originalCost<=0n||costing.originalCost+costing.rounding<=0n)throw Error('Verified full refund inventory cost required.');
+  const inventory=await mapping(client,shopId,'inventory','Asset'),cogs=await mapping(client,shopId,'costOfGoods','Expense');
+  const lines=(await client.query('SELECT account_code,debit::text,credit::text FROM ars_gl_lines WHERE shop_id=$1 AND journal_id=$2',[shopId,original.id])).rows;
+  const net=(account:string)=>lines.filter(l=>l.account_code===account).reduce((n,l)=>n+moneyCents(l.debit)-moneyCents(l.credit),0n);
+  if(inventory===cogs||net(inventory)!==-costing.originalCost||net(cogs)!==costing.originalCost)throw Error('Original refund inventory journal requires reconciliation.');
+  if(costing.rounding!==0n){
+   const roundingAccount=await mapping(client,shopId,'inventoryRounding','Expense');
+   if(roundingAccount===cogs)throw Error('Distinct refund rounding accounts required.');
+   adjustment=buildFullRefundRoundingLines(costing.rounding,inventory,roundingAccount);
+  }
+ }
+ const reversal=await reverseJournal(client,{shopId,id:'refund:'+invoiceId,originalId:original.id,postingDate:sale.day,actor,reason:reason?.trim()||'Full invoice refund'});
+ if(adjustment.length)await postJournal(client,{id:'refund-rounding:'+invoiceId,shopId,postingDate:sale.day,sourceKind:'SaleRefundInventoryRounding',sourceId:invoiceId,description:'Full invoice refund inventory rounding '+invoiceId,actor,lines:adjustment});
+ return {posted:true,...reversal};
 }
