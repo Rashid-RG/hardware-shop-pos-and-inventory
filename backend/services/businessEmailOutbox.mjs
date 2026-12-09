@@ -52,6 +52,16 @@ export async function enqueueDailyBusinessDigest(client,shopId,shopName,digest){
  const result=await client.query("INSERT INTO ars_business_email_outbox(id,invoice_id,shop_id,owner_revision,recipient,snapshot) VALUES($1,$2,$3,$4,$5,$6::jsonb) ON CONFLICT DO NOTHING RETURNING id",['digest-owner:'+source,source,shopId,record.revision,record.email,JSON.stringify({schema:3,shopName,digest})]);
  return result.rowCount===1;
 }
+// Owner-scoped (not branch-scoped) welcome event. Called only in the
+// fresh managed owner publication transaction. Never backfill on restart.
+export const managedWelcomeSource='registration-welcome';
+export const managedWelcomeScope='owner-account';
+export async function enqueueManagedWelcome(client,owner,name){
+ if(!owner?.revision||!validNotificationEmail(owner.email))throw Error('Managed welcome owner required.');
+ const safeName=String(name||'').replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,160)||'Business Owner';
+ const result=await client.query("INSERT INTO ars_business_email_outbox(id,invoice_id,shop_id,owner_revision,recipient,snapshot) SELECT $1,$2,$3,o.revision,o.email,$4::jsonb FROM ars_business_email_owner o JOIN users u ON "+ownerJoin+" WHERE o.transport='managed' AND o.revision=$5 AND o.email=$6 ON CONFLICT DO NOTHING RETURNING id",['welcome-owner:'+owner.revision,managedWelcomeSource,managedWelcomeScope,JSON.stringify({schema:4,name:safeName}),owner.revision,owner.email]);
+ return result.rowCount===1;
+}
 // Claim only work whose owner binding remains active. No resend of uncertain
 // provider submissions, including jobs stranded by a crash or backup restore.
 export async function claimInvoiceEmail(db){
