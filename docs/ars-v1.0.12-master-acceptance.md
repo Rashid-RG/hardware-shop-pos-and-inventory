@@ -157,6 +157,16 @@ No Node suite, CI run, installer build or operational data mutation in this batc
 
 No production record changes, full CI or installer build were performed.
 
+### Secure staff contact editing checkpoint
+
+- [x] Added manager-only staff profile PUT route with explicit shop admission, writer health protection, strict name/phone/email payload and original contact snapshot. The fenced transaction locks the scoped employee row, rejects stale contact edits, avoids duplicate audit entries when the desired values already match, and atomically records the contact change and audit.
+- [x] Staff profile now offers a separate contact-only editor for Super Admin and Store Manager, with native validation, unsaved-work decisions, Escape close, stale-prop detection and synchronous save lock. The authenticated App handler refreshes staff records after success. No payroll, role, attendance, performance, login, or representative-account columns are written by this route.
+- [x] Five focused Node tests passed on Node 22.16.0 using a simulated PostgreSQL client. Both local file Git blob hashes match the committed files (`90e55b33bfc700008d269d4eb7306c165a88d95b`, `a74611c3fc12fa91c1ff35aaec9980637946943d`). Seven source integration checks also passed.
+- [ ] Real PostgreSQL/HTTP authorization and concurrent-update integration, TypeScript/build and installed UI acceptance remain pending. The older general employee PUT route still permits operational field changes and was not changed; audit its callers and concurrency/authorization before exposing a general editor. Staff name changes may appear in reports that resolve current names rather than stored snapshots. Value comparison is not a durable revision/request ledger.
+- [ ] Next: consolidate UI regression verification and fix incompatible assertions or compile errors discovered, then address application-wide navigation and native close acceptance. Do not release solely on source checks.
+
+No full CI, installer build or operational record changes in this batch.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
