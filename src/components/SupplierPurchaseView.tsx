@@ -49,6 +49,7 @@ interface SupplierPurchaseViewProps {
   onCreatePO: (poData: { supplierId: string; supplierName: string; items: any[]; orderUser: string }) => Promise<void>;
   onReceivePO: (poId: string, receiveUser: string) => Promise<void>;
   onAddSupplierPayment: (payload: SupplierPaymentRequest) => Promise<void>;
+  onRefreshDb: () => Promise<void>;
 }
 
 export default function SupplierPurchaseView({
@@ -64,6 +65,7 @@ export default function SupplierPurchaseView({
   onCreatePO,
   onReceivePO,
   onAddSupplierPayment,
+  onRefreshDb,
   financialAuthToken,financialShopId,financialOwner,
 }: SupplierPurchaseViewProps) {
   const [recoveryReturnId,setRecoveryReturnId]=useState('');
@@ -142,8 +144,9 @@ export default function SupplierPurchaseView({
       const response=await fetch('/api/ledger/purchase-returns',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+financialAuthToken,'X-Shop-Id':financialShopId||''},body:JSON.stringify(request)});
       const result=await response.json();if(!response.ok||result.id!==request.requestId)throw Error(result.error||'Return not confirmed.');
       localStorage.removeItem(returnKey);setReturnSaved(null);setReturnOrder(null);setReturnDraft({});
-      notify.success('Purchase return recorded. Reloading stock and supplier records.');
-      window.location.reload();
+      notify.success('Purchase return recorded.');
+      // A confirmed return must not be submitted again because refresh fails.
+      try{await onRefreshDb();}catch{notify.warning('Return recorded. Refresh stock and supplier records before further work.');}
     }catch(error){setReturnError((error instanceof Error?error.message:'Return not confirmed.')+' Saved request retained; retry the same request or ask an administrator to reconcile it.');}
     finally{returnLock.current=false;setReturnBusy(false);}
   }
@@ -196,7 +199,7 @@ export default function SupplierPurchaseView({
     }).finally(()=>{if(!controller.signal.aborted)setRefundLoading(false);});
     return ()=>controller.abort();
   },[refundReturnId,canViewReturns,financialAuthToken,financialShopId,refundVersion]);
-  const openRefund=(id:string)=>{setRefundReturnId(id);setRefundAvailability(null);setRefundLoading(true);setRefundError('');setRefundAmount('');setRefundAccount('');setRefundEvidence('');setRefundDate(reportDay(new Date()));setRefundVersion(v=>v+1);};
+  const openRefund=(id:string)=>{if(refundReturnId||refundSaved||refundLock.current||returnOrder||returnLock.current||paymentLock.current){notify.warning('Finish or close the existing procurement operation first.');return;}setRefundReturnId(id);setRefundAvailability(null);setRefundLoading(true);setRefundError('');setRefundAmount('');setRefundAccount('');setRefundEvidence('');setRefundDate(reportDay(new Date()));setRefundVersion(v=>v+1);};
   async function postSavedRefund(request:RefundRequest){
     if(refundLock.current||!canPostReturn||!refundStorageReady)return;
     refundLock.current=true;setRefundBusy(true);setRefundError('');
@@ -287,6 +290,8 @@ export default function SupplierPurchaseView({
   const [pendingPayment,setPendingPayment]=useState<SupplierPaymentRequest|null>(null);
   const [storageReady,setStorageReady]=useState(false);
   const paymentLock=useRef(false);
+  const procurementOperationBlocked=()=>returnLock.current||refundLock.current||paymentLock.current||returnBusy||refundBusy||isPaymentSubmitting||!!returnOrder||!!(refundReturnId&&canPostReturn&&!refundSaved&&(refundAmount||refundAccount||refundEvidence||refundDate!==reportDay(new Date())));
+  useWorkspaceBlocker(procurementOperationBlocked);
   const financialEnabled=!!financialAuthToken&&!!financialShopId&&!!financialOwner&&['Super Admin','Store Manager'].includes(currentRole);
   const paymentStorageKey='ars:pending-supplier-payment:'+JSON.stringify([financialOwner||'',financialShopId||'']);
   const compatibleSources=sources.filter(a=>a.active&&(paymentMethod==='Cash'?a.kind==='Office Cash':paymentMethod==='Bank Transfer'?a.kind==='Bank':false));
@@ -498,6 +503,7 @@ export default function SupplierPurchaseView({
   const detailOrdered=detailOrders.filter(p=>p.status!=='Cancelled').reduce((sum,p)=>sum+p.total,0);
   const detailPaid=detailPayments.reduce((sum,p)=>sum+p.amount,0);
   const openPaymentModal = (supplierId: string, supplierName: string, purchaseOrderId?: string) => {
+    if(paymentDraft||pendingPayment||paymentLock.current||procurementOperationBlocked()){notify.warning('Finish or review the existing procurement operation first.');return;}
     setPaymentDraft({ supplierId, supplierName, purchaseOrderId });
     setPaymentAmount('');
     setPaymentMethod('Bank Transfer');
@@ -565,6 +571,7 @@ export default function SupplierPurchaseView({
         <div className="flex bg-slate-100 p-1.5 rounded-lg border border-slate-200">
           <button
             onClick={() => {
+              if(procurementOperationBlocked()||isPOOpen||isSupOpen||paymentDraft||supplierContactId){notify.warning('Finish or close the current procurement editor before switching.');return;}
               setActiveTab('purchases');
               setSearchTerm('');
             }}
@@ -576,6 +583,7 @@ export default function SupplierPurchaseView({
           </button>
           <button
             onClick={() => {
+              if(procurementOperationBlocked()||isPOOpen||isSupOpen||paymentDraft||supplierContactId){notify.warning('Finish or close the current procurement editor before switching.');return;}
               setActiveTab('suppliers');
               setSearchTerm('');
             }}
@@ -589,10 +597,10 @@ export default function SupplierPurchaseView({
       </div>
 
       {canPostReturn&&(returnOrder||returnSaved||returnError)&&<section className="rounded-xl border border-slate-200 bg-white p-4 space-y-3" aria-label="Purchase return">
-        <div className="flex justify-between"><div><h3 className="font-semibold">Record purchase return</h3><p className="text-xs text-slate-600">{returnOrder?.poNumber||returnSaved?.poId} · {returnOrder?.supplierName}</p></div>{!returnSaved&&<button type="button" onClick={()=>{setReturnOrder(null);setReturnError('');}} className="text-sm underline">Close</button>}</div>
+        <div className="flex justify-between"><div><h3 className="font-semibold">Record purchase return</h3><p className="text-xs text-slate-600">{returnOrder?.poNumber||returnSaved?.poId} · {returnOrder?.supplierName}</p></div>{!returnSaved&&<button type="button" onClick={()=>{if(returnLock.current||returnBusy)return;if((returnReason||returnEvidence||Object.keys(returnDraft).length)&&!window.confirm('Discard these unrecorded purchase return details?'))return;setReturnOrder(null);setReturnError('');}} className="text-sm underline">Close</button>}</div>
         {returnError&&<p role="alert" className="text-sm text-red-700">{returnError}</p>}
         {returnSaved?<div className="space-y-2"><p className="text-sm">Saved request: {returnSaved.requestId}. {returnSaved.items.length} lines. Retry only this request to avoid duplicate stock deductions.</p><button type="button" disabled={returnBusy||!returnStorageReady} onClick={()=>void postSavedReturn(returnSaved)} className="rounded bg-slate-900 text-white px-3 py-2 disabled:opacity-50">{returnBusy?'Submitting…':'Retry saved return'}</button></div>:returnOrder&&<form onSubmit={submitReturn} className="space-y-3">
-          <label className="block text-sm">Return date<input type="date" required max={reportDay(new Date())} value={returnDate} onChange={e=>setReturnDate(e.target.value)} className="block rounded border p-2"/></label>
+          <label className="block text-sm">Return date<input type="date" required max={reportDay(new Date())} value={returnDate} onChange={e=>{if(Object.keys(returnDraft).length&&!window.confirm('Changing the return date reloads eligible quantities and clears the entered return lines. Continue?'))return;setReturnDate(e.target.value);}} className="block rounded border p-2"/></label>
           {returnLoading?<p role="status">Loading eligible products…</p>:returnCandidates.map(line=>{const d=draftFor(line);return <fieldset key={line.itemId} disabled={line.availableBaseQuantity<=0||!line.units.length} className="rounded-lg border p-3 disabled:opacity-50">
             <legend className="font-semibold text-sm">{line.productName} · line {line.itemId}</legend><p className="text-xs text-slate-600">Received: {line.receivedBaseQuantity} · Returned: {line.returnedBaseQuantity} · Available: {line.availableBaseQuantity} base units. Original purchase cost: Rs. {line.purchaseCost} per {line.purchaseUnit||'unit'}.</p>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-2">
@@ -608,7 +616,7 @@ export default function SupplierPurchaseView({
         </form>}
       </section>}
       {canViewReturns&&(refundReturnId||refundSaved||refundError)&&<section className="rounded-xl border border-slate-200 bg-white p-4 space-y-3" aria-label="Supplier refund">
-        <div className="flex justify-between gap-2"><div><h3 className="font-semibold">Supplier refunds</h3><p className="text-xs text-slate-600">Purchase return {refundReturnId||refundSaved?.returnId}</p></div>{!refundSaved&&<button type="button" onClick={()=>{setRefundReturnId('');setRefundError('');}} className="text-sm underline">Close</button>}</div>
+        <div className="flex justify-between gap-2"><div><h3 className="font-semibold">Supplier refunds</h3><p className="text-xs text-slate-600">Purchase return {refundReturnId||refundSaved?.returnId}</p></div>{!refundSaved&&<button type="button" onClick={()=>{if(refundLock.current||refundBusy)return;if((refundAmount||refundAccount||refundEvidence||refundDate!==reportDay(new Date()))&&!window.confirm('Discard these unrecorded supplier refund details?'))return;setRefundReturnId('');setRefundError('');}} className="text-sm underline">Close</button>}</div>
         {refundError&&<p role="alert" className="text-sm text-red-700">{refundError}</p>}
         {refundSaved&&canPostReturn?<div className="space-y-2"><p className="text-sm">Unconfirmed saved refund {refundSaved.requestId} · Rs. {refundSaved.amount}. Retry the same request only.</p><button type="button" disabled={refundBusy||!refundStorageReady} onClick={()=>void postSavedRefund(refundSaved)} className="rounded bg-slate-900 text-white px-3 py-2 disabled:opacity-50">{refundBusy?'Submitting…':'Retry saved refund'}</button></div>:null}
         {refundLoading?<p role="status">Loading supplier refund information…</p>:<>
@@ -716,7 +724,7 @@ export default function SupplierPurchaseView({
                   {canViewReturns&&po.shopId===financialShopId&&<button type="button" className="self-start rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700" onClick={()=>{setReconciliation(null);setReconciliationError('');setReconciliationLoading(true);setReconciliationOrder(po);}}>Ledger reconciliation</button>}
                   {canViewReturns&&['Received','Partially Received'].includes(po.status)&&<button type="button" className="self-start rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700" onClick={()=>{setReturnHistory([]);setReturnHistoryError('');setReturnHistoryLoading(true);setReturnHistoryOrder(po);}}>Purchase return history</button>}
 
-                  {canPostReturn&&['Received','Partially Received'].includes(po.status)&&<button type="button" disabled={!!returnSaved||!returnStorageReady||returnBusy} className="self-start rounded-lg bg-slate-900 text-white px-3 py-2 text-xs disabled:opacity-50" onClick={()=>{setReturnOrder(po);setReturnDate(reportDay(new Date()));setReturnReason('');setReturnEvidence('');setReturnDraft({});}}>Record purchase return</button>}
+                  {canPostReturn&&['Received','Partially Received'].includes(po.status)&&<button type="button" disabled={!!returnSaved||!returnStorageReady||returnBusy} className="self-start rounded-lg bg-slate-900 text-white px-3 py-2 text-xs disabled:opacity-50" onClick={()=>{if(procurementOperationBlocked()||returnSaved||refundSaved||paymentDraft||pendingPayment){notify.warning('Finish or review the existing procurement operation first.');return;}setReturnOrder(po);setReturnDate(reportDay(new Date()));setReturnReason('');setReturnEvidence('');setReturnDraft({});}}>Record purchase return</button>}
                   </div></details>}
                   {/* receipt trigger */}
                   <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
