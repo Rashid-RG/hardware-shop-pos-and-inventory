@@ -237,6 +237,19 @@ No full CI, installer build, production deployment or business data mutation per
 
 No full CI, installer rebuild, deployment or business-data mutation.
 
+
+### Warehouse, handover, refund and partner draft checkpoint
+
+- [x] Cash handover request and decision, mixed invoice refund review, landed-cost approval, receiving and shipment registration register live operation/editor blockers with the existing shared navigation/native-close bridge. Closing edited refund reasons, shipment registration, receiving quantities/notes, or landed-cost evidence requires explicit discard where applicable. No close action posts stock or money.
+- [x] Receipt balance refresh retains quantities and rejects older replies. New receipt admission requires a successfully loaded balance snapshot, all entered lines still present, and unchanged existing whole-number/remaining quantity validation. Entered quantities clear only after a confirmed receipt, or explicit user clear/discard. Existing preserved exact-request retry and request key remain intact.
+- [x] Partner agreements and profit allocation track edited input, offer explicit discard and block internal/external navigation while dirty; synchronous lock guards the two approval submission handlers. Capital and documentary review locks register in the shared bridge; closing edited review evidence confirms discard. No changes to permanent posting endpoint payloads, permissions or allocation math.
+- [x] Six cases in `tests/ars-warehouse-partner-workspace-guards.test.mjs` passed via JavaScript assertion adapter against committed source, including simulated delayed receipt response and balance verification. Commit 7a2b5476. These are not native Node, React or installed Windows tests.
+- [ ] Run new native focused tests, all prior focused regressions, lint/build, browser and actual Windows tests. Verify pending requests remain recoverable, data scope changes, receiving quantities and current stock, no duplicates, close/discard/reopen, and original accounting results.
+- [ ] Remaining risks: mixed refund uncertain outcome is still component-local and can be lost if eligibility changes/unmounts; durable reconciliation is separate. Receipt pending storage is shop/order scoped, not owner-bound; server authorization remains required. Per-partner inline ownership input, agreement source-change conflict/revalidation, cash shift drafts and invoice metadata-only draft persistence are not fully protected by this batch. Shipments and permanent agreement/profit requests do not gain new durable idempotency from a UI lock. Review these before production acceptance.
+- [ ] Next: POS metadata-only draft detection and persistence, then consolidated native verification and unresolved financial reconciliation risks.
+
+No full CI, installer rebuild, operational data changes or release approval.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
