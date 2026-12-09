@@ -57,6 +57,17 @@ No tests or installer builds were executed for the customer batch. Source change
 
 No tests or installer builds were executed in this batch. Supplier registration payload and financial handlers were preserved. No live records were changed.
 
+### Staff and Sales Representative modernization checkpoint
+
+- [x] Existing staff registration popup now uses shared unsaved-work decisions for X, Cancel and Escape, native validation, a synchronous in-flight save lock, disabled inputs during saves, associated labels and responsive layout.
+- [x] Staff profile now uses the shared frame. Directory, profile, role search and export present the internal Cashier role as Sales Representative. Internal role identifiers, staff registration payload, permissions, salary default of Rs. 3,000 and initial attendance default remain unchanged. New registration sessions reset the role to Sales Representative. Staff records do not themselves provision login access.
+- [x] Existing manager-only registration and salary display restrictions retained; hidden salary is not rendered in the profile. This is presentation protection, not proof that all server responses redact salary.
+- [ ] Execute three new source regression tests in `tests/ars-staff-unsaved-editor.test.mjs`, previous workspace tests, TypeScript/build and installed visual acceptance. Check all roles, salary visibility, role search, save failure, dirty close, discard and duplicate clicks.
+- [ ] Existing staff update route is present, but no staff edit control is connected to this directory. Before enabling edits, review targeted field updates, concurrent payroll/representative assignment changes and scope. Salary defaults and statutory compliance have not been reviewed in this UI batch.
+- [ ] Next UI batch: customer payment editor. Preserve pending collection request identity, destination accounts, receipt choices and reconciliation. Financial actions must not acquire automatic discard/retry behavior.
+
+No test execution, deployment, installer build or changes to operational data in this batch.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
