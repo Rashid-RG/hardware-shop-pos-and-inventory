@@ -48,7 +48,8 @@ test('new invoice action is visible and uses the same guarded draft reset as the
  const end=pos.indexOf("window.addEventListener('ars:new-invoice'",start);
  const reset=pos.slice(start,end);
  assert.match(reset,/isSubmitting \|\| checkoutUncertain \|\| checkoutLock.current \|\| savedBusy \|\| savedAction.current/);
- assert.match(reset,/cart.length\|\|selectedSalesRepId\|\|\(!receiptModel&&selectedCustomer.id\)/);
+ assert.match(pos,/const draftHasWork=invoiceDraftHasWork\(makeEditableDraft\(\)\)/);
+ assert.match(reset,/if\(draftHasWork && !await confirmation\.ask/);
  assert.match(reset,/confirmation\.ask/);
  assert.match(reset,/Any saved database copy is retained/);
  assert.doesNotMatch(reset,/deleteEditableDraft\(|handleCheckout\(|submitCheckout\(/);
@@ -58,7 +59,7 @@ test('draft status distinguishes temporary session copies from matching database
  assert.match(pos,/durableDraftMatches=!!savedAttached&&!!savedInvoice&&sameEditableDraft\(makeEditableDraft\(\),savedInvoice.draft\)/);
  assert.match(pos,/checkoutUncertain\?'Checkout needs review':savedBusy\?'Checking draft…':savedError\?'Save status needs review'/);
  assert.match(pos,/durableDraftMatches\?'Saved to database'/);
- assert.match(pos,/draftSaved&&cart.length>0\?'Session copy only · Save draft'/);
+ assert.match(pos,/!draftHasWork\?'No draft yet':draftSaved\?'Session copy only · Save draft':'Unsaved changes'/);
  assert.match(pos,/Save draft stores the current invoice in the database without posting a sale or changing stock/);
  assert.doesNotMatch(pos,/'Draft saved locally'/);
  assert.match(pos,/expectedRevision:savedInvoice\?\.revision\?\?null/);
