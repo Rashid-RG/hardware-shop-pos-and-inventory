@@ -1,8 +1,9 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { notify } from '../utils/notifications';
 import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog';
 import { EditorDialogFrame } from './EditorDialogFrame';
+import { UnsavedEditorDialog, type UnsavedEditorDecision } from './UnsavedEditorDialog';
 import {
   Plus,
   Edit2,
@@ -252,6 +253,10 @@ export default function ProductManagementView({
   const [isCategorySubmitting, setIsCategorySubmitting] = useState(false);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submitInFlight=React.useRef(false);
+  const [editorSession,setEditorSession]=useState(0);
+  const [draftBaseline,setDraftBaseline]=useState<string|null>(null);
+  const [unsavedAction,setUnsavedAction]=useState<{discard:()=>void}|null>(null);
   // Show a clear warning before staff accidentally register the same item
   // under another automatically generated product code.
   const matchingProducts = name.trim().length >= 3
@@ -533,8 +538,49 @@ export default function ProductManagementView({
     }));
   };
 
+  // Capture initialized form values, including generated codes and hidden
+  // sections, after React commits a new editor session. Tab navigation alone
+  // is not a change; removing variants or photos is.
+  const editorSnapshot=JSON.stringify({name,sku,barcode,internalCode,brand,category,costPrice,sellingPrice,quantity,reorderLevel,warranty,description,longDescription,status,location,imageUrl,variants,simpleProductAttributes,newProductMultipleUnits,newBoxFactor,newBoxPrice,newTierPrices,newBoxCount});
+  useLayoutEffect(()=>{
+    if(isFormOpen)setDraftBaseline(editorSnapshot);
+  },[editorSession,isFormOpen]);
+  const editorDirty=isFormOpen&&draftBaseline!==null&&draftBaseline!==editorSnapshot;
+  const editorBlocked=isSubmitting||submitInFlight.current||isUploadingImage||isCategoryModalOpen||!!packagingProduct||packagingBusy||!!confirmation.request;
+  const requestEditorExit=(discard:()=>void)=>{
+    if(editorBlocked||unsavedAction)return;
+    if(editorDirty){setUnsavedAction({discard});return;}
+    discard();
+  };
+  const requestCloseEditor=()=>requestEditorExit(()=>setIsFormOpen(false));
+  const settleUnsavedEditor=(choice:UnsavedEditorDecision)=>{
+    if(!unsavedAction)return;
+    const action=unsavedAction;
+    setUnsavedAction(null);
+    if(choice==='stay'||editorBlocked)return;
+    if(choice==='discard'){action.discard();return;}
+    // Run the existing form's native constraints and existing submit handler.
+    // A failed validation or save leaves the editor and draft intact.
+    requestAnimationFrame(()=>{
+      const form=document.getElementById('ars-product-editor');
+      if(form instanceof HTMLFormElement&&!submitInFlight.current)form.requestSubmit();
+    });
+  };
+  useEffect(()=>{
+    if(!isFormOpen||unsavedAction||editorBlocked)return;
+    const keydown=(event:KeyboardEvent)=>{
+      if(event.key==='Escape'&&!event.defaultPrevented){
+        const target=event.target;
+        if(target instanceof HTMLElement&&target.closest('dialog[open]'))return;
+        event.preventDefault();requestCloseEditor();
+      }
+    };
+    document.addEventListener('keydown',keydown);
+    return ()=>document.removeEventListener('keydown',keydown);
+  });
   // Open form for adding
   const handleOpenAdd = () => {
+    setEditorSession(old=>old+1);setDraftBaseline(null);
     setEditingProduct(null);
     setNewProductMultipleUnits(false);setNewBoxFactor('');setNewBoxPrice('');setNewBoxCount(0);setNewTierPrices({pieceWholesale:'',pieceDealer:'',boxWholesale:'',boxDealer:''});
     setProductTab('quick');setProductValidation('');
@@ -565,6 +611,7 @@ export default function ProductManagementView({
 
   // Open form for editing
   const handleOpenEdit = (p: Product) => {
+    setEditorSession(old=>old+1);setDraftBaseline(null);
     setEditingProduct(p);
     setNewProductMultipleUnits(false);setNewBoxFactor('');setNewBoxPrice('');setNewBoxCount(0);setNewTierPrices({pieceWholesale:'',pieceDealer:'',boxWholesale:'',boxDealer:''});
     setProductTab('quick');setProductValidation('');
@@ -626,7 +673,7 @@ export default function ProductManagementView({
   // Submit product Form
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if(isSubmitting||isUploadingImage)return;
+    if(isSubmitting||submitInFlight.current||isUploadingImage||unsavedAction)return;
     const finalCategory = category.trim();
     if (!name.trim() || !sku.trim() || !barcode.trim()) {
       notify.warning('Enter a product name, product code and barcode. New product codes are filled in automatically.');
@@ -676,6 +723,7 @@ export default function ProductManagementView({
       ]};
       try{validateSharedStock(newSharedStock);}catch(error){notify.warning(String(error));return;}
     }
+    submitInFlight.current=true;
     setIsSubmitting(true);
 
     const finalVariants = hasVariants 
@@ -734,6 +782,7 @@ export default function ProductManagementView({
       const message = err instanceof Error ? err.message : String(err);
       notify.error(message.includes('already used') ? message : 'Could not save product. ' + message);
     } finally {
+      submitInFlight.current=false;
       setIsSubmitting(false);
     }
   };
@@ -1020,13 +1069,14 @@ export default function ProductManagementView({
       </div>
 
       {confirmation.request&&<ConfirmationDialog request={confirmation.request} onDecision={confirmation.settle}/>}
+      {unsavedAction&&<UnsavedEditorDialog title="Save product changes?" onDecision={settleUnsavedEditor}/>}
       {/* FORM MODAL PANEL (DRAWER overlay style) */}
       {isFormOpen && createPortal(
         <div id="product-modal-root" className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 z-[100]">
           <EditorDialogFrame title={editingProduct ? 'Edit product' : 'Add product'}
             subtitle={editingProduct ? editingProduct.name+' · '+editingProduct.sku : 'Register a wholesale product and its selling units.'}
             section="Product catalog" closeLabel="Close product editor"
-            busy={isSubmitting||isUploadingImage} onClose={()=>setIsFormOpen(false)}>
+            busy={isSubmitting||isUploadingImage} onClose={requestCloseEditor}>
             <form id="ars-product-editor" onSubmit={handleSubmit} onInvalidCapture={revealInvalidProductField} onChange={()=>setProductValidation('')} className="min-h-0 flex flex-1 flex-col text-xs font-sans">
               <nav aria-label="Product editor sections" className="shrink-0 flex gap-1 overflow-x-auto border-b border-slate-200 bg-white px-3 py-2">{productTabs.map(([id,label])=><button key={id} type="button" aria-pressed={productTab===id} aria-controls={`ars-product-tab-${id}`} disabled={isSubmitting||isUploadingImage} onClick={()=>setProductTab(id)} className={"shrink-0 rounded-lg px-3 py-2 text-xs font-semibold "+(productTab===id?"bg-[#182a45] text-white":"text-slate-600 hover:bg-slate-100")}>{label}</button>)}</nav>
               {productValidation&&<p role="alert" className="shrink-0 border-b border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-800">{productValidation}</p>}
@@ -1071,7 +1121,7 @@ export default function ProductManagementView({
                         <div className="font-bold">This product name is already in your catalog.</div>
                         <p className="mt-1 text-xs">Check the existing product before adding another one.</p>
                         {matchingProducts.map((match) => (
-                          <button key={match.id} type="button" onClick={() => handleOpenEdit(match)}
+                          <button key={match.id} type="button" onClick={() => requestEditorExit(()=>handleOpenEdit(match))}
                             className="mt-2 block w-full rounded-lg border border-amber-200 bg-white px-3 py-2 text-left text-xs font-semibold text-amber-900 hover:bg-amber-100">
                             Edit existing: {match.name} · {match.sku}
                           </button>
@@ -1505,14 +1555,15 @@ export default function ProductManagementView({
                 </div>
               )}
 
-              {editingProduct && <div className="px-4 py-2"><button type="button" disabled={packagingBusy || isSubmitting} onClick={()=>openPackaging(editingProduct)} className="rounded border border-indigo-200 px-3 py-2 text-xs font-semibold text-indigo-700" >{editingProduct.sharedStockUnits?'Edit selling unit prices':'Configure selling units'}</button></div>}
+              {editingProduct && <div className="px-4 py-2"><button type="button" disabled={packagingBusy || isSubmitting || isUploadingImage || editorDirty} title={editorDirty?'Save or discard product edits before configuring selling units.':undefined} onClick={()=>openPackaging(editingProduct)} className="rounded border border-indigo-200 px-3 py-2 text-xs font-semibold text-indigo-700" >{editingProduct.sharedStockUnits?'Edit selling unit prices':'Configure selling units'}</button></div>}
               {/* Submitting buttons */}
-              <div className="shrink-0 border-t border-slate-200 bg-white px-4 py-3 sm:px-5 flex gap-3">
+              <div className="shrink-0 border-t border-slate-200 bg-white px-4 py-3 sm:px-5 flex flex-wrap items-center gap-3">
+                <p role="status" className="w-full sm:w-auto sm:flex-1 text-xs text-slate-600">{editorDirty?'Unsaved changes':'No unsaved changes'}</p>
                 <button
                   type="button"
                   disabled={isSubmitting||isUploadingImage}
-                  onClick={() => setIsFormOpen(false)}
-                  className="flex-1 py-2.5 text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg "
+                  onClick={requestCloseEditor}
+                  className="flex-1 sm:flex-none px-5 py-2.5 text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
                 >
                   Cancel
                 </button>
@@ -1520,7 +1571,7 @@ export default function ProductManagementView({
                   id="btn-submit-prod"
                   type="submit"
                   disabled={isSubmitting || isUploadingImage}
-                  className="flex-1 py-2.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-xs transition"
+                  className="flex-1 sm:flex-none px-5 py-2.5 text-sm font-bold text-white bg-[#182a45] hover:bg-slate-700 rounded-lg shadow-xs transition"
                 >
                   {isSubmitting ? 'Saving product...' : editingProduct ? 'Save Changes' : 'Save Product & Finish'}
                 </button>
