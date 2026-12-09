@@ -851,7 +851,7 @@ export default function CustomerEmployeeView({
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3">
           <EditorDialogFrame compact title="Edit customer shop" subtitle={editingCustomer.name+' · Contact details only. Invoice history and balances stay unchanged.'} section="Customers" closeLabel="Close customer editor" busy={isEditingCustomer} onClose={()=>requestCustomerClose('edit')}>
           <form id="ars-edit-customer-editor" aria-label="Edit customer shop details" onSubmit={saveCustomerEdit} className="min-h-0 flex flex-1 flex-col text-sm">
-            <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto overscroll-contain p-4 sm:grid-cols-2">
+            <fieldset disabled={customerEditorBusy} className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto overscroll-contain p-4 sm:grid-cols-2">
               <div className="sm:col-span-2"><label htmlFor="customer-edit-name" className="mb-1 block text-sm font-semibold">Shop name *</label>
                 <input id="customer-edit-name" required maxLength={160} value={editDetails.name}
                   onChange={(e) => setEditDetails((d) => ({ ...d, name: e.target.value }))}
@@ -868,7 +868,7 @@ export default function CustomerEmployeeView({
                 <textarea id="customer-edit-address" maxLength={1000} rows={3} value={editDetails.address}
                   onChange={(e) => setEditDetails((d) => ({ ...d, address: e.target.value }))}
                   className="w-full rounded-lg border border-slate-300 p-3 text-sm" /></div>
-            </div>
+            </fieldset>
             <div className="shrink-0 flex flex-wrap items-center gap-2 border-t border-slate-200 p-4">
               <p role="status" className="w-full text-xs text-slate-600">{editCustomerDirty?'Unsaved changes':'No unsaved changes'}</p>
               <button type="button" disabled={isEditingCustomer} onClick={()=>requestCustomerClose('edit')}
@@ -1022,8 +1022,8 @@ export default function CustomerEmployeeView({
         <div id="customer-modal-backdrop" className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 z-[120]">
           <EditorDialogFrame compact title="Register wholesale customer shop" subtitle="Add contact information and opening loyalty points. Manage credit after registration." section="Customers" closeLabel="Close customer registration" busy={isCustSubmitting} onClose={()=>requestCustomerClose('add')}>
             <form id="ars-add-customer-editor" onSubmit={handleSubmitCustomer} className="min-h-0 flex flex-1 flex-col text-sm font-sans">
-              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-3 p-4">
-              <div>
+              <fieldset disabled={customerEditorBusy} className="min-h-0 flex-1 overflow-y-auto overscroll-contain grid grid-cols-1 gap-3 p-4 sm:grid-cols-2">
+              <div className="sm:col-span-2">
                 <label htmlFor="input-cust-name" className="block text-slate-700 font-semibold mb-1">Customer shop name *</label>
                 <input
                   id="input-cust-name"
@@ -1060,7 +1060,7 @@ export default function CustomerEmployeeView({
                 />
               </div>
 
-              <div>
+              <div className="sm:col-span-2">
                 <label htmlFor="input-cust-address" className="block text-slate-700 font-semibold mb-1">Billing address</label>
                 <input
                   id="input-cust-address"
@@ -1072,7 +1072,7 @@ export default function CustomerEmployeeView({
                 />
               </div>
 
-              <div>
+              <div className="sm:col-span-2">
                 <label htmlFor="input-cust-balance" className="block text-slate-700 font-semibold mb-1">Opening loyalty points (optional)</label>
                 <input
                   id="input-cust-balance"
@@ -1086,7 +1086,7 @@ export default function CustomerEmployeeView({
                 <p id="customer-loyalty-help" className="mt-1 text-xs text-slate-600">Loyalty points are not a credit limit or an opening amount owed. Manage credit separately after registration.</p>
               </div>
 
-              </div>
+              </fieldset>
               <div className="shrink-0 border-t border-slate-200 bg-white p-4 flex flex-wrap items-center gap-3">
                 <p role="status" className="w-full text-xs text-slate-600">{addCustomerDirty?'Unsaved changes':'No unsaved changes'}</p>
                 <button
