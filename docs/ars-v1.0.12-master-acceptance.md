@@ -297,6 +297,14 @@ No CI run, installer rebuild, deployment or business-data mutation. Next: partne
 - Three pre-existing CJS empty-import-meta warnings remain in verify-backup.mjs, download-signed-update.mjs and verify-installed-release-readiness.mjs. Build success does not establish installed runtime or standalone maintenance acceptance.
 - Focused Windows gate passed. Proceed with one full CI on unchanged application source. Still pending: full CI results, live isolated PostgreSQL and installed Windows acceptance, signed installer and release approval. No production data mutation.
 
+
+### Full CI first attempt and regression assertion alignment
+
+- Run 48387883610 at dba66e4d: Windows Node 22 and 24, database, maintenance, Mint script and hosted validation all passed. Application regression suite reported 1661 passed, 6 failed, 9 skipped of 1676. Aggregate validation failed; packaging jobs were skipped.
+- Inspected each failure against current source. Four older test files expected exact superseded expressions. Retained the original safety requirements and updated assertions to require the shared full invoice draft predicate, database-versus-session distinction, refund discard confirmation and recovery-only submission block, email-busy profile navigation and explicit discard, and PO close lock/authorization/review guards. Other assertions remain unchanged. No application or workflow gate changes. Test-only commits 434940bc, 3e4f7a0c, f868bd75, e2fde474.
+- All 20 cases in the four affected suites passed in the JavaScript assertion adapter against the current committed source (not native Node/CI execution). Full new CI required to establish actual pass. Previous successful validation jobs cannot certify a different commit automatically.
+- No test removal, skip, business-data change or package approval. Trigger one new full CI for the corrected commit; do not rerun the old SHA.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
