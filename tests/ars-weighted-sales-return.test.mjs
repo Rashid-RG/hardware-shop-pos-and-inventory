@@ -1,9 +1,10 @@
+import {tsImport} from 'tsx/esm/api';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {weightedSalesReturnCost} from '../backend/salesReturnCosting.ts';
-import {buildSalesReturnJournal} from '../backend/salesReturnJournal.ts';
-import {moneyCents,validateJournal} from '../backend/generalLedger.ts';
+const {weightedSalesReturnCost}=await tsImport('../backend/salesReturnCosting.ts',import.meta.url);
+const {buildSalesReturnJournal}=await tsImport('../backend/salesReturnJournal.ts',import.meta.url);
+const {moneyCents,validateJournal}=await tsImport('../backend/generalLedger.ts',import.meta.url);
 
 test('weighted return costs match independent rational reference and conserve cents',()=>{
  let checked=0,rejected=0;
