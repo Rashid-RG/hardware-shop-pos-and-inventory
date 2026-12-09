@@ -1,11 +1,12 @@
 import type {Pool,PoolClient} from 'pg';
 import {postFinancialJournal} from './financialJournalPosting';
 import {createHash} from 'node:crypto';
-import {invoiceReceivableCents} from './returnAwareReceivables';
+import {invoiceReceivableCents,readInvoiceReturnReduction} from './returnAwareReceivables';
 export async function initFifoCollections(db:Pool|PoolClient){
  await db.query(`CREATE TABLE IF NOT EXISTS ars_fifo_collections(shop_id TEXT NOT NULL,request_id TEXT NOT NULL,actor TEXT NOT NULL,input JSONB NOT NULL,result JSONB NOT NULL,recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),PRIMARY KEY(shop_id,request_id))`);
 }
 const cents=(n:unknown)=>Math.round(Number(n)*100);
+function storedCents(n:unknown){const v=Number(n),c=cents(n);if(n==null||!Number.isSafeInteger(c)||Math.abs(v*100-c)>0.00001||v<0)throw Error('Reconcile customer account before FIFO allocation.');return c;}
 const validId=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=200;
 export async function postFifoCollection(db:Pool,shopId:string,actor:string,input:any,queuePaymentEmail?:(client:PoolClient,event:{kind:string;id:string;shopId:string;reference:string;customerName:string;date:string;amount:number;method:string;balanceAfter:number})=>Promise<unknown>){
  const {requestId,customerId,accountId,method,amount,expected}=input||{};
@@ -31,14 +32,20 @@ export async function postFifoCollection(db:Pool,shopId:string,actor:string,inpu
  SELECT 'Historical',a.id,d.bill_number,d.bill_date::text,d.original_amount,COALESCE(p.paid,0),d.previously_paid,0,NULL::text
  FROM ars_historical_receivable_activations a JOIN ars_historical_receivable_drafts d ON d.shop_id=a.shop_id AND d.id=a.id
  LEFT JOIN LATERAL(SELECT SUM(cp.amount) AS paid FROM ars_historical_receivable_payments h JOIN customer_credit_payments cp ON cp.shop_id=h.shop_id AND cp.id=h.payment_id WHERE h.shop_id=a.shop_id AND h.bill_id=a.id)p ON TRUE
- WHERE a.shop_id=$1 AND a.customer_id=$2`,[shopId,customerId])).rows.map(x=>({...x,remaining:invoiceReceivableCents(cents(x.total),cents(x.paid)+cents(x.previously_paid),cents(x.return_reduction))}));
- if(rows.some(x=>x.remaining<0)||rows.reduce((n,x)=>n+x.remaining,0)!==cents(customer.credit_balance))throw Error('Reconcile customer account before FIFO allocation.');
+ WHERE a.shop_id=$1 AND a.customer_id=$2`,[shopId,customerId])).rows.map(x=>({...x,remaining:invoiceReceivableCents(storedCents(x.total),storedCents(x.paid)+storedCents(x.previously_paid),storedCents(x.return_reduction))}));
+ const day=(await c.query("SELECT (NOW() AT TIME ZONE 'Asia/Colombo')::date::text AS day")).rows[0].day;
+ // Check all completed bills, including zero balances, before trusting the account total.
+ for(const row of rows){
+  if(row.day>day)throw Error('Collection date precedes a recorded bill.');
+  if(row.source==='Sale'&&await readInvoiceReturnReduction(c,shopId,customerId,row.id,day)!==storedCents(row.return_reduction))throw Error('Sales return history requires reconciliation before FIFO allocation.');
+ }
+ const aggregate=rows.reduce((n,x)=>n+BigInt(x.remaining),0n);
+ if(rows.some(x=>x.remaining<0)||aggregate!==BigInt(storedCents(customer.credit_balance)))throw Error('Reconcile customer account before FIFO allocation.');
  let remaining=cents(amount);if(remaining>cents(customer.credit_balance))throw Error('FIFO amount exceeds outstanding.');
  const plan=[];for(const row of rows.filter(x=>x.remaining>0).sort((a,b)=>a.day.localeCompare(b.day)||a.id.localeCompare(b.id))){if(!remaining)break;const paid=Math.min(remaining,row.remaining);plan.push({row,paid});remaining-=paid;}
  if(remaining||plan.length!==canonical.expected.length||plan.some((x,i)=>x.row.id!==canonical.expected[i].id||x.row.source!==canonical.expected[i].source||x.paid!==cents(canonical.expected[i].amount)))throw Error('FIFO allocation changed. Refresh balances and review again.');
  const account=(await c.query('SELECT kind FROM ars_financial_accounts WHERE shop_id=$1 AND id=$2 AND active FOR UPDATE',[shopId,accountId])).rows[0];
  if(!account||account.kind!==(method==='Cash'?'Office Cash':'Bank'))throw Error('Select an active matching receiving account.');
- const day=(await c.query("SELECT (NOW() AT TIME ZONE 'Asia/Colombo')::date::text AS day")).rows[0].day;
  if(plan.some(({row})=>row.last_return_day&&row.last_return_day>day))throw Error('Collection date precedes a posted sales return.');
  const receipts=[];
  for(const [i,{row,paid}] of plan.entries()){
