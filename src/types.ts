@@ -10,6 +10,8 @@ export type InvoiceCopyType =
   | 'Reprinted Invoice';
 
 export interface WholesaleInvoiceMeta {
+  /** Server-assigned arithmetic version; absent on legacy documents. */
+  lineMathVersion?: 1;
   /** Server-generated immutable amounts at issue, not current collection balances. */
   checkoutPaymentSummary?: import('./utils/mixedCheckout').CheckoutPaymentSummary;
   /** Original whole-invoice discount entry, retained for audited reprints. */
@@ -298,6 +300,8 @@ export interface SupplierPayment {
 }
 
 export interface QuotationItem {
+  /** Set by quotation creation, never supplied by the client as authority. */
+  lineMathVersion?: 1;
   priceTier?: 'wholesale'|'dealer';
   sellingUnitId?: string;
   sellingUnitLabel?: string;
