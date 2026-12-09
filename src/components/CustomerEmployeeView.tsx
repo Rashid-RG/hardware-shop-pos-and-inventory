@@ -30,6 +30,7 @@ import { Customer, Employee, Role, CustomerCreditPayment, SalesTransaction, Stor
 import { CustomerLedgerPanel } from './CustomerLedgerPanel';
 import {useCustomerReturnHistory,invoiceReturnReduction} from '../utils/customerReturnHistory';
 import { MixedInvoiceRefundPanel } from './MixedInvoiceRefundPanel';
+import {refundRecoveryState} from '../utils/refundRecovery';
 import {readCheckoutPaymentSummary} from '../utils/mixedCheckout';
 import { CustomerReportsView } from './CustomerReportsView';
 
@@ -365,6 +366,7 @@ export default function CustomerEmployeeView({
     : [];
 
   const selectedInvoice = selectedInvoices.find((invoice) => invoice.id === selectedInvoiceId);
+  const selectedRefundRecovery=selectedInvoice&&collectionShopId&&selectedInvoice.shopId===collectionShopId?refundRecoveryState(collectionShopId,selectedInvoice.id).state:'clear';
   const invoiceCollectionSummary=(tx:SalesTransaction)=>{
     const total=Number(tx.total||0);
     if(tx.status==='Refunded')return {status:'Refunded',paid:0,balance:0,uncertain:false};
@@ -894,7 +896,7 @@ export default function CustomerEmployeeView({
                       {!selectedCollectionSummary.uncertain&&selectedCollectionSummary.balance>0&&selectedInvoice.paymentMethod==='Credit Account'&&selectedCustomer&&<button type="button" onClick={()=>openCustomerPayment(selectedCustomer,selectedInvoice.id)} className="rounded bg-emerald-700 px-3 py-2 text-xs font-bold text-white">Record payment for this invoice</button>}</div>
                       {selectedCollectionSummary.uncertain?<p className="mt-2 text-xs text-amber-800">Exact invoice balance requires reconciliation or verified return history. Refresh customer records.</p>:selectedInvoice.status!=='Refunded'&&<div className="mt-2 grid grid-cols-2 gap-2 text-sm"><p>Collected: <strong>{formatMoney(selectedCollectionSummary.paid)}</strong></p><p>Outstanding: <strong>{formatMoney(selectedCollectionSummary.balance)}</strong></p></div>}
                     </div>}
-                    {selectedInvoice.status==='Completed'&&selectedInvoice.paymentMethod==='Credit Account'&&((selectedMixedSummary&&(selectedMixedSummary.cash>0||selectedMixedSummary.bankTransfer>0))||selectedPayments.some(p=>p.invoiceId===selectedInvoice.id))&&destinationEnabled&&collectionAuthToken&&collectionShopId&&selectedInvoice.shopId===collectionShopId&&onRefreshAfterRefund&&<MixedInvoiceRefundPanel key={JSON.stringify([paymentDraftOwner,collectionShopId,selectedInvoice.id])} invoice={selectedInvoice} token={collectionAuthToken} shopId={collectionShopId} onRefresh={onRefreshAfterRefund}/>}
+                    {destinationEnabled&&collectionAuthToken&&collectionShopId&&selectedInvoice.shopId===collectionShopId&&onRefreshAfterRefund&&(selectedRefundRecovery==='pending'||(selectedInvoice.status==='Completed'&&selectedInvoice.paymentMethod==='Credit Account'&&((selectedMixedSummary&&(selectedMixedSummary.cash>0||selectedMixedSummary.bankTransfer>0))||selectedPayments.some(p=>p.invoiceId===selectedInvoice.id))))&&<MixedInvoiceRefundPanel key={JSON.stringify([paymentDraftOwner,collectionShopId,selectedInvoice.id])} invoice={selectedInvoice} token={collectionAuthToken} shopId={collectionShopId} onRefresh={onRefreshAfterRefund} recoveryOnly={selectedInvoice.status!=='Completed'||selectedInvoice.paymentMethod!=='Credit Account'||!((selectedMixedSummary&&(selectedMixedSummary.cash>0||selectedMixedSummary.bankTransfer>0))||selectedPayments.some(p=>p.invoiceId===selectedInvoice.id))}/>}
                   </section>
                 )}
                 <div className="mt-3 flex flex-wrap gap-2">
