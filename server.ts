@@ -4661,6 +4661,9 @@ const accountBrokerEnabled=()=>process.env.ARS_ACCOUNT_BROKER_ENABLED==='true'&&
 const accountBrokerLimiter=rateLimit({windowMs:15*60*1000,max:60,standardHeaders:true,legacyHeaders:false});
 let accountOperation=false;
 const accountPending=new Map<string,{email:string;revision:string;authRevision:string;expiresAt:number}>();
+// Short-lived, process-local advisory selection. Restart requires the manual
+// recovery list; no durable restore authority or bearer secret is created.
+let accountRecoveryCandidate:{stem:string;deviceId:string;email:string;ownerRevision:string;authRevision:string;database:string;expiresAt:number}|null=null;
 app.get('/api/admin/cloud-account',requireRole(['Super Admin']),requireBusinessEmailOwner,async(req,res)=>{
  if(!accountBrokerEnabled())return res.json({available:false,reason:'not-configured'});
  try{
@@ -4674,7 +4677,7 @@ app.get('/api/admin/cloud-account',requireRole(['Super Admin']),requireBusinessE
 app.post('/api/admin/cloud-account/:action',requireRole(['Super Admin']),requireBusinessEmailOwner,accountBrokerLimiter,async(req,res)=>{
  if(!accountBrokerEnabled()||!backupChangeObservationAllowed()||!cloudWizardAvailable(req))return res.status(403).json({error:'Account connection is unavailable on this computer.'});
  const action=req.params.action;
- if(!['start','status','approve','inspect','issue','publish-recovery','retry-recovery','connect-recovery'].includes(action))return res.status(404).json({error:'Unsupported account action.'});
+ if(!['start','status','approve','inspect','issue','publish-recovery','retry-recovery','connect-recovery','prepare-discovered-recovery'].includes(action))return res.status(404).json({error:'Unsupported account action.'});
  if(accountOperation)return res.status(409).json({error:'Another account operation is running.'});
  accountOperation=true;
  let ownsBackupOperation=false;
@@ -4719,8 +4722,8 @@ app.post('/api/admin/cloud-account/:action',requireRole(['Super Admin']),require
    else if(action==='issue')result=await broker.issueApproval({deviceId:id,expectedEmail:owner.email,requestId:req.body?.requestId});
    else{
     const args={deviceId:id,expectedEmail:owner.email},code=req.body?.recoveryCode;
-    if(action!=='retry-recovery'&&(typeof code!=='string'||! /^[A-Za-z0-9_-]{43}$/.test(code)))return res.status(400).json({error:'Enter a valid saved recovery code.'});
-    if(req.body?.confirmation!==(action==='connect-recovery'?'CONNECT ORIGINAL READ ONLY':'SAVED OFFLINE RECOVERY CODE'))return res.status(400).json({error:'Confirm the protected recovery action.'});
+    if(action!=='retry-recovery'&&action!=='prepare-discovered-recovery'&&(typeof code!=='string'||! /^[A-Za-z0-9_-]{43}$/.test(code)))return res.status(400).json({error:'Enter a valid saved recovery code.'});
+    if(req.body?.confirmation!==(action==='prepare-discovered-recovery'?'PREPARE TRUSTED RECOVERY COPY':action==='connect-recovery'?'CONNECT ORIGINAL READ ONLY':'SAVED OFFLINE RECOVERY CODE'))return res.status(400).json({error:'Confirm the protected recovery action.'});
     if(manualBackupRunning)return res.status(409).json({error:'Another backup operation is running.'});
     writerActivityEpoch++;manualBackupRunning=true;ownsBackupOperation=true;
     const checkDevice=async()=>{
@@ -4728,7 +4731,22 @@ app.post('/api/admin/cloud-account/:action',requireRole(['Super Admin']),require
      try{await broker.inspectDevice(args);return await stillCurrent();}catch{return false;}
     };
     if(!await checkDevice())throw Error('Device authorization changed.');
-    if(action==='retry-recovery'){
+    if(action==='prepare-discovered-recovery'){
+     const candidate=accountRecoveryCandidate;
+     if(!candidate||candidate.stem!==req.body?.stem||candidate.deviceId!==id||candidate.email!==owner.email||candidate.ownerRevision!==owner.revision||candidate.authRevision!==authRevision||candidate.expiresAt<=Date.now()||req.body?.trustedBackupConfirmed!==true||manualBackupMode()!=='windows-installed'||recoveryColdStart||!await recoveryOnlyConnection()||JSON.stringify(await activeBackupIdentity())!==candidate.database)return res.status(409).json({error:'The discovered backup selection expired or changed. Review encrypted backups below.'});
+     // Consume only this exact selection before work. Interrupted operations
+     // retain existing downloaded copies and receipts for the manual workflow.
+     accountRecoveryCandidate=null;
+     const allowed=()=>localCloudRecoveryAllowed(req)&&backupChangeObservationAllowed()&&!recoveryColdStart;
+     const assertCurrent=async()=>allowed()&&await checkDevice()&&await recoveryOnlyConnection()&&JSON.stringify(await activeBackupIdentity())===candidate.database&&allowed();
+     const discovery=await discoverAccountRecoveryBackups({listSets:()=>listEncryptedRecoverySets(process.cwd(),backupRoot),assertCurrent});
+     if(discovery.state!=='candidate-found'||discovery.candidate?.stem!==candidate.stem)return res.status(409).json({error:'The newest backup selection changed or is unavailable. Review encrypted backups below; no replacement was made.'});
+     result=await prepareGuidedCloudRecovery({stem:candidate.stem,stillAllowed:allowed,assertCurrent,
+      download:(selected:string)=>downloadEncryptedRecoverySet({project:process.cwd(),backupRoot,stem:selected,stillAllowed:allowed}),
+      testCopy:(copy:{stem:string;id:string})=>testDownloadedCloudRecovery({backupRoot,stem:copy.stem,id:copy.id,stillAllowed:allowed,validatePackaging:parsePackagingDraft}),
+      readReceipt:(copy:{stem:string;id:string},drillId:string)=>readCloudDrillReceipt(backupRoot,copy.stem,copy.id,drillId),
+      observeTarget:()=>observeLocalRecoveryTarget(pool,allowed),describeReview:describeRecoveryPreflight});
+    }else if(action==='retry-recovery'){
      // The saved envelope is immutable. A lost publication response can
      // be retried, but no new keys are derived or overwritten.
      result=await broker.retryEnvelopePublication(args);
@@ -4740,6 +4758,7 @@ app.post('/api/admin/cloud-account/:action',requireRole(['Super Admin']),require
       return broker.publishEnvelope({...args,envelope,recoveryCode:code});
      }});
     }else{
+     accountRecoveryCandidate=null;
      if(await readInstalledCloudSchedule())throw Error('Existing schedule requires review.');
      const fresh=await freshDriveSetupStatus(process.cwd(),backupRoot);
      if(!fresh.available)throw Error('Existing Drive configuration requires review.');
@@ -4753,6 +4772,11 @@ app.post('/api/admin/cloud-account/:action',requireRole(['Super Admin']),require
       assertCurrent:async()=>await checkDevice()&&await recoveryOnlyConnection()
      });
      if(discovery.state==='authorization-changed')throw Error('Recovery authorization changed.');
+     if(discovery.state==='candidate-found'&&discovery.candidate){
+      const database=JSON.stringify(await activeBackupIdentity());
+      if(!await checkDevice()||!await recoveryOnlyConnection())throw Error('Recovery authorization changed.');
+      accountRecoveryCandidate={stem:discovery.candidate.stem,deviceId:id,email:owner.email,ownerRevision:owner.revision,authRevision,database,expiresAt:Date.now()+5*60*1000};
+     }
      result={connected:true,recoveryOnly:true,operationalRecoveryAuthorized:false,discovery};
     }
    }
