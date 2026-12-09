@@ -17,6 +17,7 @@ export default function PartialReceiptPanel({ poId, poNumber, authToken, shopId,
   const [requestKey, setRequestKey] = useState(() => crypto.randomUUID());
   const [pendingReceipt, setPendingReceipt] = useState<{requestKey:string;note:string;items:{purchaseOrderItemId:number;quantity:number}[]}|null>(null);
   const posting = useRef(false);
+  const refreshGeneration=useRef(0);
   const storageKey = 'ars:pending-receipt:'+JSON.stringify([shopId,poId]);
   const [storageReady,setStorageReady]=useState(false);
   const [storageError,setStorageError]=useState('');
@@ -62,19 +63,21 @@ export default function PartialReceiptPanel({ poId, poNumber, authToken, shopId,
     }catch(e){popup.close();setError(e instanceof Error?e.message:'Unable to open receiving document.');}
   };
   const refresh = async () => {
+    const generation=++refreshGeneration.current;
     setLoading(true);setBalancesVerified(false);
     try {
       const response = await fetch(`/api/ars/purchases/${encodeURIComponent(poId)}/receipts`, { headers });
       const data = await response.json();
+      if(generation!==refreshGeneration.current)return;
       if (!response.ok) throw Error(data.error || 'Cannot load receiving history');
       if(!Array.isArray(data.items)||!Array.isArray(data.batches))throw Error('Invalid receiving balances');
       setOverview(data);
       setBalancesVerified(true);
       setError('');
-    } catch (e) { setError(e instanceof Error ? e.message : 'Unable to load receipts'); }
-    finally { setLoading(false); }
+    } catch (e) { if(generation===refreshGeneration.current)setError(e instanceof Error ? e.message : 'Unable to load receipts'); }
+    finally { if(generation===refreshGeneration.current)setLoading(false); }
   };
-  useEffect(() => { void refresh(); }, [poId, authToken, shopId]);
+  useEffect(() => { void refresh();return()=>{refreshGeneration.current++;}; }, [poId, authToken, shopId]);
   const visibleLines = (overview?.items || []).filter(line =>
     (!showOnlyOutstanding || line.remaining > 0)
     && [line.productName, line.productId, String(line.purchaseOrderItemId)]
