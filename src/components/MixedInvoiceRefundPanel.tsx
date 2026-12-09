@@ -1,3 +1,4 @@
+import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import React,{useEffect,useId,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {EditorDialogFrame} from './EditorDialogFrame';
@@ -9,10 +10,11 @@ export function MixedInvoiceRefundPanel({invoice,token,shopId,onRefresh}:{key?:s
  const [preview,setPreview]=useState<Preview|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[confirmed,setConfirmed]=useState(false),[reason,setReason]=useState(''),[outcome,setOutcome]=useState<'idle'|'recorded'|'uncertain'>('idle');
  const lock=useRef(false);
  const [reviewOpen,setReviewOpen]=useState(false);
+ useWorkspaceBlocker(()=>lock.current||busy||reviewOpen);
  const dialogRef=useRef<HTMLDialogElement>(null);
  const dialogLabel=useId();
  const closeBlocked=busy||(outcome==='idle'&&confirmed);
- const closeReview=()=>{if(lock.current||closeBlocked)return;setReviewOpen(false);};
+ const closeReview=()=>{if(lock.current||closeBlocked)return;if(outcome==='idle'&&reason.trim()&&!window.confirm('Discard the unrecorded refund reason? No refund will be submitted.'))return;setReviewOpen(false);if(outcome==='idle')setReason('');};
  useEffect(()=>{
   if(!reviewOpen)return;
   const dialog=dialogRef.current;
