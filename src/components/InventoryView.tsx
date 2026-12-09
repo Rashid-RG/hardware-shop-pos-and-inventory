@@ -1,3 +1,4 @@
+import { EditorDialogFrame } from './EditorDialogFrame';
 import { reportDay, reportTime, inReportPeriod } from '../utils/reporting';
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
@@ -379,19 +380,9 @@ export default function InventoryView({
       {/* ADJUST QUANTITY OVERLAY MODAL */}
       {isAdjustOpen && createPortal(
         <div id="adjust-dialog-backdrop" className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 z-[120]">
-          <div role="dialog" aria-modal="true" aria-label="Stock adjustment" className="bg-white rounded-xl shadow-2xl p-4 w-full max-w-lg border border-slate-200 font-sans relative max-h-[90dvh] overflow-y-auto">
-            <button
-              onClick={() => setIsAdjustOpen(false)}
-              className="absolute top-4 right-4 text-slate-400 hover:text-slate-600"
-            >
-              <X className="w-5 h-5" />
-            </button>
-
-            <h3 className="font-heading font-semibold text-slate-900 text-sm mb-4 flex items-center gap-2">
-              <Sliders className="w-4 h-4 text-amber-500" /> Stock adjustment
-            </h3>
-
-            <form onSubmit={handleSubmitAdjustment} className="space-y-4 text-xs font-sans">
+          <EditorDialogFrame compact title="Stock adjustment" subtitle="Review the stock change and record the audit reason." section="Inventory" closeLabel="Close stock adjustment" busy={isSubmitting} onClose={()=>setIsAdjustOpen(false)}>
+            <form onSubmit={handleSubmitAdjustment} className="min-h-0 flex flex-1 flex-col text-sm font-sans">
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 space-y-3">
               <div>
                 <label className="block text-slate-500 font-semibold mb-1">Select Product *</label>
                 <select
@@ -461,7 +452,7 @@ export default function InventoryView({
               {adjustmentIssue && <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">{adjustmentIssue}</p>}
               {adjustmentProduct && !adjustmentIssue && (
                 <div className="bg-amber-50/50 border border-amber-200 p-2.5 rounded text-[10px] text-slate-600 font-sans leading-relaxed">
-                  <strong>Outcome Forecast:</strong> <br />
+                  <strong>Stock after adjustment:</strong> <br />
                   Product original base stock will transition from{' '}
                   <strong className="font-mono">
                     {products.find((p) => p.id === selectedProductId)?.quantity || 0}
@@ -474,9 +465,11 @@ export default function InventoryView({
                 </div>
               )}
 
-              <div className="pt-4 border-t border-slate-100 flex gap-3">
+              </div>
+              <div className="shrink-0 border-t border-slate-200 bg-white p-4 flex gap-3">
                 <button
                   type="button"
+                  disabled={isSubmitting}
                   onClick={() => setIsAdjustOpen(false)}
                   className="flex-1 py-2 text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded"
                 >
@@ -488,11 +481,11 @@ export default function InventoryView({
                   disabled={isSubmitting || !!adjustmentIssue}
                   className="flex-1 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded shadow-sm hover:shadow-md transition disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  {isSubmitting ? 'Adjusting Ledger...' : 'Apply Adjustments'}
+                  {isSubmitting ? 'Adjusting Ledger...' : 'Apply adjustment'}
                 </button>
               </div>
             </form>
-          </div>
+          </EditorDialogFrame>
         </div>, document.body
       )}
     </div>
