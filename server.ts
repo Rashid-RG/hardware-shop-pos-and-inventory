@@ -125,6 +125,7 @@ import { resolveRuntimePaths, assertExternalRuntimeConfiguration } from './backe
 import { assertOrdinaryStartupAllowed, assertNoWriterLoss, assertNoMaintenanceEvidence, recordWriterLoss } from './backend/maintenanceStartupGuard';
 import {assertOperationalStartup} from './scripts/installed-operational-restart.mjs';
 import {installedStartupLocations} from './scripts/installed-startup-evidence.mjs';
+import {localRecoveryRuntimeAllowed} from './scripts/local-recovery-runtime-policy.mjs';
 import {captureRecoveryColdStart,verifyRecoveryColdStartDatabase} from './scripts/writer-loss-cold-start.mjs';
 import { nativeHandoffRequested, receiveNativeStartupHandoff, assertNativeCoordinatorGate, assertNativeChildWriter, confirmNativeWriterTransfer, installedHandoffRequested, assertInstalledStartupStillBound, incidentHandoffRequested, assertIncidentStartupStillBound } from './backend/nativeStartupHandoff';
 import { execFile } from 'node:child_process';
@@ -185,6 +186,7 @@ const PORT = Number(process.env.PORT || 3000);
 const SHUTDOWN_WARNING_MS = 10_000;
 let shutdownRequested = false;
 let desktopCheckpoint: ReturnType<typeof createDesktopSessionCheckpoint>|undefined;
+let verifiedOperationalRelease=false;
 let desktopCommitEvidence: ReturnType<typeof createDesktopCommitEvidence>|undefined;
 let desktopUpdateMonitor: ReturnType<typeof startDesktopUpdateMonitor> | undefined;
 let desktopUpdateDownload:ReturnType<typeof createDesktopDownload>|undefined;
@@ -905,11 +907,12 @@ const finishStartupTransition = async () => {
   if(ownership.rows[0]?.owned!==true||singleWriterLease!==client||!databaseWriteHealthy||interruptedWriteRequiresReview)throw Error('Startup transition ownership not verified.');
   if(installedHandoffRequested())assertInstalledStartupStillBound();else assertOrdinaryStartupAllowed();
   if(incidentHandoffRequested())assertIncidentStartupStillBound();else if(recoveryColdStart)recoveryColdStart.assertCurrent();else assertNoWriterLoss(runtimePaths.root);
-  await assertOperationalStartup(client,{project:process.cwd(),runtime:runtimePaths.root,version:buildPackage.version,serverPath:process.argv[1],coldAuthorizationDigest:recoveryColdStart?.record.authorizationDigest});
+  const selectedReleaseVerified=await assertOperationalStartup(client,{project:process.cwd(),runtime:runtimePaths.root,version:buildPackage.version,serverPath:process.argv[1],coldAuthorizationDigest:recoveryColdStart?.record.authorizationDigest});
   if(recoveryColdStart)recoveryColdStart.recordInitialized(process.pid);
   const released=await client.query<{released:boolean}>('SELECT pg_advisory_unlock($1::integer,$2::integer) AS released',[SINGLE_WRITER_LOCK_CLASS,DATABASE_HANDOFF_GATE_ID]);
   if(released.rows[0]?.released!==true||singleWriterLease!==client||!databaseWriteHealthy||interruptedWriteRequiresReview)throw Error('Startup transition release not verified.');
   startupGateHeld=false;
+  verifiedOperationalRelease=selectedReleaseVerified===true;
 };
 
 const releaseSingleWriterLease = async () => {
@@ -3375,7 +3378,19 @@ app.get('/api/public/shops', (_req, res) => {
 // Local desktop recovery settings are encrypted with a key derived from the
 // existing protected runtime secret. Never return SMTP credentials over HTTP.
 const localRecoveryFile = path.join(path.dirname(runtimePaths.config), 'ars-email-recovery.enc');
-const localRecoverySupported = () => process.platform === 'win32' && process.env.ARS_WINDOWS_PILOT === '1' && !runtimePaths.external && process.env.ARS_DISABLE_HTTP_FIRST_ADMIN_SETUP !== 'true';
+const localRecoverySupported = () => {
+  let managedRuntime=false;
+  if(runtimePaths.external&&process.platform==='win32'){
+    try{managedRuntime=runtimePaths.root.toLowerCase()===installedStartupLocations().runtime.toLowerCase()&&manualBackupMode()==='windows-installed';}catch{return false;}
+  }
+  return localRecoveryRuntimeAllowed({
+    platform:process.platform,windowsPilot:process.env.ARS_WINDOWS_PILOT==='1',
+    bootstrapDisabled:process.env.ARS_DISABLE_HTTP_FIRST_ADMIN_SETUP==='true',external:runtimePaths.external,
+    production:IS_PRODUCTION,loopback:PORT===3000&&process.env.ARS_LISTEN_HOST==='127.0.0.1',
+    managedRuntime,verifiedDesktop:!!desktopCheckpoint||verifiedOperationalRelease,
+    operational:!nativeCoordinator&&!recoveryColdStart&&!startupGateHeld&&!shutdownRequested&&databaseWriteHealthy&&!interruptedWriteRequiresReview&&!writerHeartbeatRetrying&&!!singleWriterLease
+  });
+};
 const localRecoveryKey = () => createHmac('sha256', JWT_SECRET).update('ARS local email recovery v1').digest();
 type LocalRecoveryConfig = {host:string; user:string; pass:string; from:string; secret:string; port:number; secure:boolean};
 function readLocalRecovery(): LocalRecoveryConfig | null {
@@ -3593,9 +3608,10 @@ app.delete('/api/invoice-draft',requireRole(['Super Admin','Store Manager','Cash
 
 const requireLocalRecoveryOwner: express.RequestHandler = (req,res,next) => {
   const auth=(req as AppRequest).authUser;
-  if (!localRecoverySupported() || !['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '') ||
+  if (!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '') ||
       !auth || auth.role!=='Super Admin' || auth.scopedShopId || auth.fixedShopId || (auth.allowedShopIds||[]).length)
     return res.status(403).json({error:'Recovery configuration requires a local unrestricted administrator.'});
+  if(!localRecoverySupported())return res.status(403).json({error:'Recovery settings require a verified, operational Windows installation. Check system readiness and try again.'});
   res.setHeader('Cache-Control','no-store');
   next();
 };
@@ -3655,6 +3671,7 @@ app.post('/api/admin/email-recovery', requireLocalRecoveryOwner, recoveryLimiter
   } catch { return res.status(502).json({error:'Brevo connection or test delivery failed. Check your SMTP key and verified sender.'}); }
   finally { transport.close(); }
   if (req.aborted || res.destroyed) return;
+  if(!localRecoverySupported())return res.status(503).json({error:'Installed recovery protection changed during the connection test. No settings saved.'});
   try {
     const iv=randomBytes(12);
     const cipher=createCipheriv('aes-256-gcm',localRecoveryKey(),iv);
