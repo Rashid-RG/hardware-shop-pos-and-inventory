@@ -1644,6 +1644,7 @@ export default function App() {
                   onCreatePO={handleCreatePO}
                   onReceivePO={handleReceivePO}
                   onAddSupplierPayment={handleAddSupplierPayment}
+                  onRefreshDb={handleRefreshDb}
                 />
               )}
 
