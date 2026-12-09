@@ -7,6 +7,7 @@ import { invoiceTotals, roundMoney } from '../utils/invoiceTotals';
 import { notify } from '../utils/notifications';
 import { sellingTierRate, type SellingPriceTier } from '../utils/unitConversion';
 import {ConfirmationDialog,useConfirmationDialog} from './ConfirmationDialog';
+import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import React, { useState, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -97,6 +98,9 @@ export default function QuotationView({
   const [unitProduct,setUnitProduct]=useState<Product|null>(null);
   const [unitQuantities,setUnitQuantities]=useState<Record<string,string>>({});
   const [isSaving, setIsSaving] = useState(false);
+  const quotationSaveLock=React.useRef(false);
+  const quotationCloseLock=React.useRef(false);
+  const [quoteCloseBusy,setQuoteCloseBusy]=useState(false);
   const [convertingId, setConvertingId] = useState<string | null>(null);
   const [selectedSalesRepId, setSelectedSalesRepId] = useState('');
   const [paymentMethod,setPaymentMethod]=useState<'Cash'|'Bank Transfer'|'Credit Account'>('Cash');
@@ -114,6 +118,30 @@ export default function QuotationView({
     authFetch('/api/financial-accounts',{signal:controller.signal,cache:'no-store'}).then(r=>r.json()).then(rows=>{if(!Array.isArray(rows))throw Error('Invalid account list.');if(!controller.signal.aborted)setAccounts(rows);}).catch(error=>{if(!controller.signal.aborted)setAccountError(error.message);}).finally(()=>{if(!controller.signal.aborted)setAccountsLoading(false);});
     return()=>controller.abort();
   },[authToken,taxConfig.activeShopId,canSelectPriceTier]);
+  const quotationDirty=!!selectedCustomer||quoteItems.length>0||quoteDiscount!==0||!!quoteNotes||!!validUntil||!!unitProduct||Object.values(unitQuantities).some(Boolean);
+  const resetQuotationComposer=()=>{
+    setIsComposing(false);setQuoteItems([]);setUnitProduct(null);setUnitQuantities({});setSelectedCustomer(null);
+    setQuoteNotes('');setQuoteDiscount(0);setValidUntil('');setProdSearch('');
+  };
+  const requestQuotationClose=async()=>{
+    if(quotationSaveLock.current||isSaving||quotationCloseLock.current)return;
+    quotationCloseLock.current=true;setQuoteCloseBusy(true);
+    try{
+      if(quotationDirty&&!await confirmation.ask({title:'Discard unrecorded quotation?',message:'This quotation has not been saved. Keep editing to save it explicitly, or discard these unrecorded details.',confirmLabel:'Discard draft',destructive:true}))return;
+      if(!quotationSaveLock.current)resetQuotationComposer();
+    }finally{quotationCloseLock.current=false;setQuoteCloseBusy(false);}
+  };
+  // A conversion may post an invoice. Never treat it as an editable draft.
+  useWorkspaceBlocker(()=>isComposing||quotationSaveLock.current||quotationCloseLock.current||isSaving||!!convertingId);
+  React.useEffect(()=>{
+    if(!isComposing||isSaving||quoteCloseBusy||confirmation.request)return;
+    const handler=(event:KeyboardEvent)=>{
+      if(event.key!=='Escape'||event.defaultPrevented)return;
+      if(event.target instanceof HTMLElement&&event.target.closest('dialog[open]'))return;
+      event.preventDefault();void requestQuotationClose();
+    };
+    document.addEventListener('keydown',handler);return ()=>document.removeEventListener('keydown',handler);
+  });
   const receivingAccounts=accounts.filter(a=>a.active&&a.kind===(paymentMethod==='Cash'?'Office Cash':'Bank'));
   const selectedAccount=receivingAccounts.find(a=>a.id===accountId);
   const activeSalesReps=employees.filter(rep=>rep.shopId===taxConfig.activeShopId && rep.name.trim());
@@ -169,10 +197,11 @@ export default function QuotationView({
   }, [quoteItems, quoteDiscount, taxRate]);
 
   const handleSave = async () => {
+    if(!isComposing||quotationSaveLock.current||quotationCloseLock.current||isSaving)return;
     if (!selectedCustomer?.id) return notify.warning('Select a registered wholesale customer shop first.');
     if (unitProduct) return notify.warning('Add or cancel the pending selling-unit selection before saving.');
     if (quoteItems.length === 0) return notify.warning('Add at least one product to the quote.');
-    setIsSaving(true);
+    quotationSaveLock.current=true;setIsSaving(true);
     try {
       await authFetch('/api/quotations', {
         method: 'POST',
@@ -187,18 +216,12 @@ export default function QuotationView({
           notes: quoteNotes,
         }),
       });
-      setIsComposing(false);
-      setQuoteItems([]);
-      setUnitProduct(null);setUnitQuantities({});
-      setSelectedCustomer(null);
-      setQuoteNotes('');
-      setQuoteDiscount(0);
-      setValidUntil('');
+      resetQuotationComposer();
       onRefreshDb();
     } catch (error) {
       notify.warning(error instanceof Error ? error.message : 'Quotation was not saved.');
     } finally {
-      setIsSaving(false);
+      quotationSaveLock.current=false;setIsSaving(false);
     }
   };
 
@@ -361,12 +384,12 @@ export default function QuotationView({
       {/* Compose Modal */}
       {isComposing && createPortal(
         <div className="fixed inset-0 bg-black/40 z-[120] flex items-center justify-center p-3 sm:p-5">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl flex max-h-[min(92dvh,900px)] flex-col overflow-hidden">
+          <div role="dialog" aria-modal="true" aria-label="New quotation" className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl flex max-h-[min(92dvh,900px)] flex-col overflow-hidden">
             <div className="flex shrink-0 items-center justify-between px-3 py-2 sm:px-5 border-b border-slate-100">
               <h3 className="font-semibold text-slate-900">New Quotation</h3>
-              <button onClick={() => setIsComposing(false)} className="p-1 rounded hover:bg-slate-100"><X className="w-4 h-4" /></button>
+              <button type="button" aria-label="Close quotation" disabled={isSaving||quoteCloseBusy} onClick={()=>void requestQuotationClose()} className="p-1 rounded hover:bg-slate-100 disabled:opacity-50"><X className="w-4 h-4" /></button>
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-5 space-y-3">
+            <fieldset disabled={isSaving||quoteCloseBusy} className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-5 space-y-3">
               {/* Customer picker */}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Customer</label>
@@ -449,11 +472,11 @@ export default function QuotationView({
                 <label className="mt-2 block text-xs font-semibold text-slate-700 mb-1">Notes (optional)</label>
                 <textarea rows={2} value={quoteNotes} onChange={(e) => setQuoteNotes(e.target.value)} placeholder="Terms, conditions, delivery notes..." className="mt-1 w-full border border-slate-200 rounded-lg px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-indigo-200 resize-none" />
               </details>
-            </div>
+            </fieldset>
             <div className="flex shrink-0 items-center justify-between gap-3 px-3 py-2 sm:px-5 border-t border-slate-100 bg-white">
               <span className="text-xs font-semibold text-slate-600">{quoteItems.length} product(s) · Rs.{total.toFixed(2)}</span>
-              <div className="flex items-center gap-2"><button onClick={() => setIsComposing(false)} className="px-4 py-2 text-xs text-slate-600 hover:bg-slate-100 rounded-lg transition">Cancel</button>
-              <button onClick={handleSave} disabled={isSaving || quoteItems.length === 0} className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg transition disabled:opacity-50">
+              <div className="flex items-center gap-2"><button type="button" disabled={isSaving||quoteCloseBusy} onClick={()=>void requestQuotationClose()} className="px-4 py-2 text-xs text-slate-600 hover:bg-slate-100 rounded-lg transition disabled:opacity-50">Cancel</button>
+              <button onClick={handleSave} disabled={isSaving || quoteCloseBusy || quoteItems.length === 0} className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg transition disabled:opacity-50">
                 <Check className="w-3.5 h-3.5" /> {isSaving ? 'Saving...' : 'Save Quotation'}
               </button></div>
             </div>
