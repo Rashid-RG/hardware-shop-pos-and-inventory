@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+const frame=readFileSync(new URL('../src/components/EditorDialogFrame.tsx',import.meta.url),'utf8');
 const purchases=readFileSync(new URL('../src/components/SupplierPurchaseView.tsx',import.meta.url),'utf8');
 const inventory=readFileSync(new URL('../src/components/InventoryView.tsx',import.meta.url),'utf8');
 const reports=readFileSync(new URL('../src/components/ReportsView.tsx',import.meta.url),'utf8');
@@ -19,7 +20,9 @@ test('supplier directory is compact with payments accessible and persistent',()=
   assert.match(purchases,/Record Payment/);
 });
 test('PO composer keeps total and save controls in a bounded dialog',()=>{
-  assert.match(purchases,/max-h-\[90dvh\] flex flex-col/);
+  assert.match(frame,/max-h-\[92dvh\] flex flex-col overflow-hidden/);
+  assert.match(purchases,/<EditorDialogFrame title="Create purchase order"/);
+  assert.match(purchases,/shrink-0 bg-white p-4 border-t/);
   assert.match(purchases,/min-h-0 flex-1 overflow-y-auto/);
   assert.match(purchases,/Estimated Order Cost/);
   assert.match(purchases,/id="btn-po-create-submit"/);
@@ -97,4 +100,18 @@ test('product catalogue retains permission guards and resets paging for new filt
   assert.match(catalogue,/\[searchTerm, categoryFilter, stockFilter, pageSize, locationFilter, statusFilter\]/);
   assert.match(catalogue,/canModify && <button id="btn-add-product"/);
   assert.match(catalogue,/canModify && canManageCategories/);
+});
+
+test('stock adjustment popup protects active submission and retains stock validation',()=>{
+  const start=inventory.indexOf('<EditorDialogFrame compact title="Stock adjustment"');
+  const end=inventory.indexOf('</EditorDialogFrame>',start);
+  assert.ok(start>=0&&end>start);
+  const form=inventory.slice(start,end);
+  assert.match(form,/busy=\{isSubmitting\}/);
+  assert.match(form,/min-h-0 flex-1 overflow-y-auto/);
+  assert.match(form,/shrink-0 border-t/);
+  assert.match(form,/disabled=\{isSubmitting\}/);
+  assert.match(form,/disabled=\{isSubmitting \|\| !!adjustmentIssue\}/);
+  assert.match(inventory,/adjustmentProduct.quantity \+ baseDifference < 0/);
+  assert.match(inventory,/!reason.trim\(\) \? 'Enter an audit reason.'/);
 });
