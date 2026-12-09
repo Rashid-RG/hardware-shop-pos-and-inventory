@@ -27,6 +27,6 @@ export function retireRefundRecovery(storage:Storage,marker:RefundRecoveryMarker
   storage.removeItem(key);return storage.getItem(key)===null;
  }catch{return false;}
 }
-export function refundRecoveryState(shopId:string,invoiceId:string){
+export function refundRecoveryState(shopId:string,invoiceId:string):ReturnType<typeof readRefundRecovery>{
  try{return readRefundRecovery(window.localStorage,shopId,invoiceId);}catch{return {state:'unavailable' as const};}
 }
