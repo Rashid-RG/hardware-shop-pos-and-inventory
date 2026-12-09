@@ -1,3 +1,4 @@
+import {sumMoney} from '../utils/invoiceTotals';
 import { SidePanelFrame } from './SidePanelFrame';
 import { createPortal } from 'react-dom';
 import { inReportPeriod, lineProfit, lineRevenue, reportDay, saleProfit, savedSaleUnit } from '../utils/reporting';
@@ -81,10 +82,10 @@ export default function ReportsView({ customerCreditPayments, transactions, prod
   const collectionMethods=Array.from(collections.reduce((map,p)=>map.set(p.paymentMethod,(map.get(p.paymentMethod)||0)+Number(p.amount)),new Map<string,number>()).entries());
   const calcProfit = (tx: SalesTransaction) => saleProfit(tx, productCostMap);
 
-  const totalRevenue = filteredTx.filter((t) => t.status !== 'Refunded').reduce((s, t) => s + t.total, 0);
-  const totalProfit = filteredTx.reduce((s, t) => s + calcProfit(t), 0);
-  const totalExpenses = filteredExpenses.reduce((s, e) => s + e.amount, 0);
-  const netProfit = totalProfit - totalExpenses;
+  const totalRevenue = sumMoney(filteredTx.filter(t=>t.status!=='Refunded').map(t=>t.total));
+  const totalProfit = sumMoney(filteredTx.map(calcProfit));
+  const totalExpenses = sumMoney(filteredExpenses.map(e=>e.amount));
+  const netProfit = sumMoney([totalProfit,-totalExpenses]);
   const refundCount = filteredTx.filter((t) => t.status === 'Refunded').length;
 
   // Product performance
@@ -100,8 +101,8 @@ export default function ReportsView({ customerCreditPayments, transactions, prod
         map.set(key, {
           name: item.productName, unit, factor,
           qty: existing.qty + item.quantity,
-          revenue: existing.revenue + rev,
-          profit: existing.profit + lineProfit(item, productCostMap,t.wholesaleMeta?.lineMathVersion),
+          revenue: sumMoney([existing.revenue,rev]),
+          profit: sumMoney([existing.profit,lineProfit(item, productCostMap,t.wholesaleMeta?.lineMathVersion)]),
         });
       });
     });
@@ -119,8 +120,9 @@ export default function ReportsView({ customerCreditPayments, transactions, prod
   const buildReport = (): BusinessReport => {
     const base = {filename:'ars-'+activeTab+'-'+fromDate+'-to-'+toDate,period:fromDate+' to '+toDate+(selectedCustomer?' | Customer: '+(customerName||selectedCustomer):' | All customers')};
     if(activeTab==='collections')return {...base,title:'Customer payment collections',headers:['Date','Receipt reference','Customer','Invoice','Method','Recorded by','Amount (LKR)'],rows:collections.map(p=>[reportDay(p.date),p.id,p.customerName,p.receiptSnapshot?.invoiceNumber||p.invoiceId||'Account payment',p.paymentMethod,p.createdBy||'Not recorded',p.amount]),moneyColumns:[6],summary:[{label:'Credit collections (LKR)',value:collectionTotal},{label:'Payment records',value:collections.length}]};
-    if(activeTab==='sales') return {...base,title:'Sales performance report',headers:['Invoice','Date','Customer','Sales Representative','Items','Subtotal (LKR)','Tax (LKR)','Discount (LKR)','Total (LKR)','Profit (LKR)','Payment','Status'],rows:filteredTx.map(t=>[t.invoiceNumber,reportDay(t.date),t.customerName,t.salesRepName||'Not recorded',t.items.length,t.subtotal,t.tax,t.discountAmount,t.total,calcProfit(t),t.paymentMethod,t.status||'Completed']),moneyColumns:[5,6,7,8,9],summary:[{label:'Revenue (LKR, excluding refunds)',value:totalRevenue},{label:'Gross profit (LKR)',value:totalProfit},{label:'Refunded invoices',value:refundCount},{label:'Invoices in report',value:filteredTx.length}]};
-    if(activeTab==='products')return {...base,title:'Product performance report',headers:['Product','U/M','Qty Sold','Base Qty','Revenue (LKR)','Profit (LKR)'],rows:productSales.map(p=>[p.name,p.unit,p.qty,p.factor===null?'Unverified':p.qty*p.factor,p.revenue,p.profit]),moneyColumns:[4,5],summary:[{label:'Product / unit groups',value:productSales.length},{label:'Product revenue before invoice discounts (LKR)',value:productSales.reduce((s,p)=>s+p.revenue,0)}]};
+    const operationalNote='Operational estimate: excludes fully refunded invoices from totals; partial returns not deducted; missing historical costs may use catalogue estimates. Not reconciled accounting profit.';
+    if(activeTab==='sales') return {...base,title:'Sales performance report',period:base.period+' | '+operationalNote,csvPreamble:[['Scope',operationalNote]],headers:['Invoice','Date','Customer','Sales Representative','Items','Subtotal (LKR)','Tax (LKR)','Discount (LKR)','Invoice total incl. tax (LKR)','Estimated profit (LKR)','Payment','Status'],rows:filteredTx.map(t=>[t.invoiceNumber,reportDay(t.date),t.customerName,t.salesRepName||'Not recorded',t.items.length,t.subtotal,t.tax,t.discountAmount,t.total,calcProfit(t),t.paymentMethod,t.status||'Completed']),moneyColumns:[5,6,7,8,9],summary:[{label:'Invoice value incl. tax (LKR, excluding full refunds)',value:totalRevenue},{label:'Estimated gross profit (LKR)',value:totalProfit},{label:'Refunded invoices',value:refundCount},{label:'Invoices in report',value:filteredTx.length}]};
+    if(activeTab==='products')return {...base,title:'Product performance report',period:base.period+' | '+operationalNote+' Before invoice-wide discounts.',csvPreamble:[['Scope',operationalNote+' Before invoice-wide discounts.']],headers:['Product','U/M','Qty Sold','Base Qty','Line sales (LKR)','Estimated profit (LKR)'],rows:productSales.map(p=>[p.name,p.unit,p.qty,p.factor===null?'Unverified':p.qty*p.factor,p.revenue,p.profit]),moneyColumns:[4,5],summary:[{label:'Product / unit groups',value:productSales.length},{label:'Product revenue before invoice discounts (LKR)',value:productSales.reduce((s,p)=>s+p.revenue,0)}]};
     return {...base,title:'Expense report',headers:['Date','Description','Category','Amount (LKR)'],rows:filteredExpenses.map(e=>[reportDay(e.date),e.desc,e.category,e.amount]),moneyColumns:[3],summary:[{label:'Total expenses (LKR)',value:totalExpenses},{label:'Expense records',value:filteredExpenses.length}]};
   };
 
@@ -153,16 +155,17 @@ export default function ReportsView({ customerCreditPayments, transactions, prod
       </div>
 
       {selectedCustomer&&<p className="text-xs text-slate-600">Customer-filtered sales and collections. Branch-wide expenses and net profit are excluded because they are not allocated to individual customers.</p>}
+      <p role="note" className="text-xs text-slate-600">Recorded billing includes tax. Profit indicators exclude fully refunded invoices, do not deduct partial returns and may use catalogue estimates for missing historical costs. The operating estimate subtracts recorded manual expenses only; use Accounting reports for reconciled figures.</p>
       {/* KPI summary row */}
       <button type="button" aria-expanded={summaryOpen} onClick={()=>setSummaryOpen(v=>!v)} className="text-xs font-semibold text-indigo-700">{summaryOpen?"Hide financial summary":"Show financial summary"}</button>
       <div className={summaryOpen?(selectedCustomer?"grid grid-cols-1 sm:grid-cols-3 gap-3":"grid grid-cols-2 md:grid-cols-5 gap-3"):"hidden"}>
         {[
-          { label: 'Total Revenue', value: `${currencySymbol}${totalRevenue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, color: 'text-indigo-600', bg: 'bg-indigo-50' },
-          { label: 'Gross Profit', value: `${totalProfit >= 0 ? '+' : ''}${currencySymbol}${totalProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, color: totalProfit >= 0 ? 'text-emerald-600' : 'text-rose-600', bg: 'bg-emerald-50' },
+          { label: 'Recorded billing', value: `${currencySymbol}${totalRevenue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, color: 'text-indigo-600', bg: 'bg-indigo-50' },
+          { label: 'Estimated gross profit', value: `${totalProfit >= 0 ? '+' : ''}${currencySymbol}${totalProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, color: totalProfit >= 0 ? 'text-emerald-600' : 'text-rose-600', bg: 'bg-emerald-50' },
           { label: 'Total Expenses', value: `${currencySymbol}${totalExpenses.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, color: 'text-amber-600', bg: 'bg-amber-50' },
-          { label: 'Net Profit', value: `${netProfit >= 0 ? '+' : ''}${currencySymbol}${netProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, color: netProfit >= 0 ? 'text-emerald-700' : 'text-rose-600', bg: netProfit >= 0 ? 'bg-emerald-50' : 'bg-rose-50' },
+          { label: 'Operating estimate', value: `${netProfit >= 0 ? '+' : ''}${currencySymbol}${netProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, color: netProfit >= 0 ? 'text-emerald-700' : 'text-rose-600', bg: netProfit >= 0 ? 'bg-emerald-50' : 'bg-rose-50' },
           { label: 'Transactions', value: `${filteredTx.length} (${refundCount} refunded)`, color: 'text-slate-700', bg: 'bg-slate-50' },
-        ].filter(kpi=>!selectedCustomer||!['Total Expenses','Net Profit'].includes(kpi.label)).map((kpi) => (
+        ].filter(kpi=>!selectedCustomer||!['Total Expenses','Operating estimate'].includes(kpi.label)).map((kpi) => (
           <div key={kpi.label} className={`${kpi.bg} border border-slate-100 rounded-xl p-3`}>
             <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">{kpi.label}</p>
             <p className={`text-base font-bold ${kpi.color} mt-1 leading-tight`}>{kpi.value}</p>
@@ -198,8 +201,8 @@ export default function ReportsView({ customerCreditPayments, transactions, prod
                   <th className="px-3 py-2">Date</th>
                   <th className="px-3 py-2">Customer</th>
                   <th className="px-3 py-2">Sales Representative</th>
-                  <th className="px-3 py-2 text-right">Revenue</th>
-                  <th className="px-3 py-2 text-right">Profit</th>
+                  <th className="px-3 py-2 text-right">Invoice total</th>
+                  <th className="px-3 py-2 text-right">Estimated profit</th>
                   <th className="px-3 py-2">Payment</th>
                   <th className="px-3 py-2">Status</th>
                 </tr>
@@ -236,7 +239,7 @@ export default function ReportsView({ customerCreditPayments, transactions, prod
           )}
 
           {activeTab === 'products' && (
-            <section><p className="px-4 py-3 text-xs text-slate-600 bg-white border-b border-slate-100">Units come from saved invoices. Base quantities appear only when the original sale has a verified conversion.</p><table className="w-full min-w-[780px] text-sm text-left">
+            <section><p className="px-4 py-3 text-xs text-slate-600 bg-white border-b border-slate-100">Units come from saved invoices. Base quantities appear only when the original sale has a verified conversion. Line amounts and margins are before invoice-wide discounts and partial returns.</p><table className="w-full min-w-[780px] text-sm text-left">
               <thead className="sticky top-0 z-10 bg-slate-100 text-slate-600 uppercase tracking-wide text-xs">
                 <tr>
                   <th className="px-3 py-2">Product</th>
