@@ -1,4 +1,5 @@
 import {readInvoiceReturnReduction,invoiceReceivableCents} from './returnAwareReceivables';
+import {assertSupplierOrderCommitment} from './supplierAdvance';
 import { postFinancialJournal } from './financialJournalPosting';
 import { initLandedCostTables } from './landedCost';
 import { initImportExpenseReconciliation } from './importExpenseReconciliation';
@@ -319,12 +320,14 @@ export async function registerSupplierCheque(db:Pool,input:SupplierChequeRegistr
       const v=(await client.query(`SELECT $3::numeric-COALESCE((SELECT SUM(p.amount) FROM ars_historical_payable_payments h JOIN supplier_payments p ON p.shop_id=h.shop_id AND p.id=h.payment_id WHERE h.shop_id=$1 AND h.bill_id=$2),0)-COALESCE((SELECT SUM(amount) FROM ars_supplier_cheques WHERE shop_id=$1 AND historical_bill_id=$2 AND status='Issued'),0) AS available`,[shopId,historicalBillId,a.opening_amount])).rows[0];
       if(Math.round(amount*100)>Math.round(Number(v.available)*100))throw Error('Cheque exceeds available historical supplier balance.');
     }
+    // Match supplier payment lock ordering: supplier first, then order.
+    const supplier=await client.query('SELECT id FROM suppliers WHERE shop_id=$1 AND id=$2 FOR UPDATE',[shopId,supplierId]);
+    if(!supplier.rowCount)throw Error('Supplier not found in this shop.');
     if(purchaseOrderId){
       const po=await client.query("SELECT id FROM purchase_orders WHERE shop_id=$1 AND id=$2 AND supplier_id=$3 AND status<>'Cancelled' FOR UPDATE",[shopId,purchaseOrderId,supplierId]);
       if(!po.rowCount)throw Error('Select a non-cancelled purchase order belonging to this supplier.');
+      await assertSupplierOrderCommitment(client,shopId,purchaseOrderId,supplierId,amount);
     }
-    const supplier=await client.query('SELECT id FROM suppliers WHERE shop_id=$1 AND id=$2 FOR SHARE',[shopId,supplierId]);
-    if(!supplier.rowCount)throw Error('Supplier not found in this shop.');
     const bank=await client.query("SELECT id FROM ars_financial_accounts WHERE shop_id=$1 AND id=$2 AND kind='Bank' AND active FOR UPDATE",[shopId,bankAccountId]);
     if(!bank.rowCount)throw Error('Select an active bank account in this shop.');
     const duplicate=await client.query('SELECT 1 FROM ars_supplier_cheques WHERE shop_id=$1 AND bank_account_id=$2 AND lower(trim(cheque_number))=lower($3)',[shopId,bankAccountId,chequeNumber]);
