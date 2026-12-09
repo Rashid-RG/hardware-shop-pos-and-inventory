@@ -47,6 +47,22 @@ This client is not called by the installed POS, registration flow or invoice wor
 
 New tests: `tests/managed-mail-client.test.mjs` (mocked transport and storage), extended status-route coverage in `tests/managed-email-verification.test.mjs`, and extended actual Windows DPAPI checks in `tests/windows-account-credential-native.test.mjs`. These changes have not yet been executed.
 
+## Managed local outbox adapter
+
+The existing `backend/services/businessEmailWorker.mjs` now accepts an optional managed transport adapter, constructed by `backend/services/managedOutboxAdapter.mjs`. This is a worker-level integration, not a production activation. The application scheduler still selects the original SMTP path.
+
+The adapter accepts a protected binding of local owner revision, exact recipient, central owner/installation identifiers and retained credential ID. It maps the already committed invoice, payment, full-refund, partial-return and daily-summary snapshots into the relay's approved template contract, whitelists body fields, and derives stable event identities from the saved records. Invoice PDFs are rendered using the existing callback and must fit the initial 5 MiB cap. Rendering/validation or authorization failure before the send intent leaves the job eligible for existing bounded-backoff retry. Persistent invalid records or oversized PDFs need visible review handling before production rollout.
+
+The worker rejects simultaneous SMTP/managed selection and refuses managed delivery without the existing local replay guard. It checks the live owner before posting the send intent, reserves durable local evidence, then submits through the desktop client, which rechecks the expected owner and installation. An ambiguous response after intent is held, never automatically retried or sent through SMTP. Nothing is added to checkout's network path.
+
+Activation remains blocked on trusted enrollment, a durable local/remote owner binding, secure persistent selection of the active transport/credential outside restorable data, consent, cutover and replay reconciliation (including previously sent SMTP messages), renewal and hosted/native acceptance. Do not enable the managed path merely by matching email addresses or using an environment variable. Local registration verification and welcome-email dispatch still use the existing SMTP flow; they have not yet been integrated with central verification.
+
+Focused execution: Node 22.16.0, 11 passed, 0 failed, using the existing mocked POS database/transport and six new managed adapter cases. Exact matching Git blob hashes were verified for the existing outbox (18d092fee441f54998579f28c18ae06eac975d95), updated worker (ec414d04601c79548c556bd2b84b00c365b71af2), adapter (5b7817da9929635502323fa26c75b6fef22f2715), relay (1510a82fa42960f417bc89ac91e9f2021d1dd677), template (2b35b64fb7dfe392385404ed6fec82de78a0e33f), existing worker tests (9e24aedce5003576880e9736066c402e658ac230), new adapter tests (3b6dd053a08fc35d77a9c991df829400717030c2). This run does not exercise live PostgreSQL, Windows DPAPI, the updated desktop client, or live email.
+
+```sh
+node --test tests/business-email-worker.test.mjs tests/managed-outbox-adapter.test.mjs
+```
+
 ## Focused tests
 
 ```sh
