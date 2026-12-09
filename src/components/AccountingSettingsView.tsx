@@ -1,4 +1,5 @@
 import { EditorDialogFrame } from './EditorDialogFrame';
+import {AccountingReportHeader} from './AccountingReportLayout';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import {desktopCloseBridge,sameEditableDraft} from '../utils/desktopCloseBridge.mjs';
 import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog';
@@ -536,9 +537,10 @@ export default function AccountingSettingsView({
           {financeWorkspace==='cashflow' && isManager && <FinancialCashFlowPanel authToken={authToken} shopId={financialShopId || taxConfig.activeShopId || toDefaultShopProfiles(taxConfig)[0].id} settings={taxConfig} />}
           {financeWorkspace==='statements' && isManager && <FinancialStatementPanel authToken={authToken} shopId={financialShopId || taxConfig.activeShopId || toDefaultShopProfiles(taxConfig)[0].id} settings={taxConfig} />}
           {financeWorkspace==='overview' && <div className="space-y-3">
+          <div className="rounded-xl border border-slate-200 bg-white p-4"><AccountingReportHeader title="Financial overview" description="Operational invoice, procurement and expense records. These figures are not audited accounts or a cash-flow statement."/></div>
           {isManager&&<ReportExportMenu settings={taxConfig} report={()=>({title:'Financial ledger overview',filename:'ars-financial-ledger',period:'All available records | operational figures, not audited accounts',headers:['Type','Date','Reference / description','Status','Amount (LKR)'],moneyColumns:[4],rows:[...transactions.map(t=>['Sale',reportDay(t.date),t.invoiceNumber,t.status||'Completed',t.total]),...purchaseOrders.map(p=>['Purchase order',reportDay(p.date),p.poNumber,p.status,p.total]),...manualExpenses.map(e=>['Manual expense',reportDay(e.date),e.desc,e.category,e.amount])],summary:[{label:'Non-refunded invoice totals (LKR)',value:transactions.filter(t=>t.status!=='Refunded').reduce((a,t)=>a+t.total,0)},{label:'Received purchase orders (LKR)',value:purchaseOrders.filter(p=>p.status==='Received').reduce((a,p)=>a+p.total,0)},{label:'Manual expenses (LKR)',value:manualExpenses.reduce((a,e)=>a+e.amount,0)}]})}/>}
           {/* KPI Analytics Block */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div className="bg-white p-3 rounded-xl border border-slate-100 shadow-2xs flex items-center justify-between">
               <div>
                 <span className="text-xs uppercase tabular-nums font-bold text-slate-500 block tracking-wider">Completed invoice value (incl. tax)</span>
@@ -582,7 +584,7 @@ export default function AccountingSettingsView({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
             {/* Cash Flow Timeline logs (8 cols) */}
             <div className="lg:col-span-8 bg-white rounded-xl border border-slate-100 shadow-sm overflow-hidden">
-              <div className="p-5 border-b border-slate-100 flex items-center justify-between">
+              <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h4 className="font-heading font-medium text-slate-900 text-sm">Procurement and expense records</h4>
                   <p className="text-xs text-slate-500">Received purchase orders are inventory records, not evidence of payment.</p>
