@@ -26,5 +26,5 @@ test('customer report filter is branch-scoped and applies to both displayed reco
  assert.match(s,/p.shopId===taxConfig.activeShopId/);
  assert.match(s,/rows:collections.map/);
  assert.match(s,/rows:filteredTx.map/);
- assert.match(s,/!selectedCustomer\|\|!\['Total Expenses','Net Profit'\]/);
+ assert.match(s,/!selectedCustomer\|\|!\['Total Expenses','Operating estimate'\]/);
 });
