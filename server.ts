@@ -3567,7 +3567,7 @@ const runInvoiceDraftOperation=async(req:express.Request,res:express.Response,op
   const scope=await invoiceDraftScope(client,req);
   if(!scope){await client.query('ROLLBACK');return res.status(403).json({error:'Invoice draft account or shop access changed.'});}
   const result=await operation(client,scope);
-  await client.query('COMMIT');
+  await assertWriterBeforeCommit(); await client.query('COMMIT');
   if((result as {state?:string}|null)?.state==='conflict')return res.status(409).json({error:'Invoice draft changed. Reload the latest revision before saving or discarding.'});
   return res.json(result);
  }catch{
@@ -3737,7 +3737,7 @@ app.post('/api/admin/business-email/request',requireRole(['Super Admin']),requir
    if(owner.rowCount){await client.query('ROLLBACK');return res.status(409).json({error:'An owner email is already registered. Owner transfer requires a separate protected process.'});}
   }
   const result=await client.query("INSERT INTO ars_business_email_verification(id,user_id,user_created_at,email,auth_revision,challenge_id,digest,expires_at) VALUES('owner',$1,$2,$3,$4,$5,$6,NOW()+INTERVAL '10 minutes') ON CONFLICT(id) DO UPDATE SET user_id=EXCLUDED.user_id,user_created_at=EXCLUDED.user_created_at,email=EXCLUDED.email,auth_revision=EXCLUDED.auth_revision,challenge_id=EXCLUDED.challenge_id,digest=EXCLUDED.digest,requested_at=NOW(),expires_at=EXCLUDED.expires_at,attempts=0 WHERE ars_business_email_verification.requested_at<NOW()-INTERVAL '2 minutes' RETURNING id",[account.id,current.rows[0].created_at,account.email,revision,challenge,ownerEmailDigest(challenge,revision,code)]);
-  await client.query('COMMIT');
+  await assertWriterBeforeCommit(); await client.query('COMMIT');
   if(!result.rowCount)return res.status(429).json({error:'Wait two minutes before requesting another code.'});
  }catch{if(client)await client.query('ROLLBACK').catch(()=>{});return res.status(503).json({error:'Verification could not be prepared.'});}
  finally{client?.release();}
@@ -3766,7 +3766,7 @@ app.post('/api/admin/business-email/verify',requireRole(['Super Admin']),require
   const expected=ownerEmailDigest(challenge,revision,code);
   const observed=String(record.rows[0].digest);
   if(!/^[0-9a-f]{64}$/.test(observed)||!timingSafeEqual(Buffer.from(expected,'hex'),Buffer.from(observed,'hex'))){
-   await client.query("UPDATE ars_business_email_verification SET attempts=attempts+1 WHERE id='owner' AND challenge_id=$1",[challenge]);await client.query('COMMIT');return res.status(400).json({error:'Incorrect verification code.'});
+   await client.query("UPDATE ars_business_email_verification SET attempts=attempts+1 WHERE id='owner' AND challenge_id=$1",[challenge]);await assertWriterBeforeCommit(); await client.query('COMMIT');return res.status(400).json({error:'Incorrect verification code.'});
   }
   if(context){
    if(req.body?.confirmation!=='RESUME NEW NOTIFICATIONS ONLY'){await client.query('ROLLBACK');return res.status(400).json({error:'Confirm that older notifications will be held for review.'});}
@@ -3781,7 +3781,7 @@ app.post('/api/admin/business-email/verify',requireRole(['Super Admin']),require
    if(!inserted.rowCount){await client.query('ROLLBACK');return res.status(409).json({error:'An owner email is already registered.'});}
   }
   await client.query("DELETE FROM ars_business_email_verification WHERE id='owner' AND challenge_id=$1",[challenge]);
-  await client.query('COMMIT');
+  await assertWriterBeforeCommit(); await client.query('COMMIT');
  }catch{if(client)await client.query('ROLLBACK').catch(()=>{});return res.status(503).json({error:'Verification could not be completed.'});}
  finally{client?.release();}
  if(reactivate)return res.json({verified:true,enabled:true,reactivated:true,deliveryProtected:!!await currentEmailDeliveryGuard(ownerRevision)});
