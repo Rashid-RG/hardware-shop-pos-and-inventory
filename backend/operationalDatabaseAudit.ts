@@ -39,3 +39,32 @@ export async function auditOperationalRelationships(db:Pool|PoolClient,shopId:st
  `,[shopId]);
  return {shopId,checks:result.rows.map(r=>({check:r.check_name,count:String(r.count)})),requiresReview:result.rows.some(r=>r.count!=='0'),complete:false};
 }
+
+
+/** Catalog inventory for the active schema only. No DDL or row contents.
+ * Legacy nullable scope and unvalidated constraints are findings, not repairs. */
+export async function auditOperationalSchema(db:Pool|PoolClient){
+ const tables=['products','customers','suppliers','sales_transactions','sales_transaction_items','purchase_orders','purchase_order_items','customer_credit_payments','supplier_payments','stock_logs','invoice_print_logs'];
+ const columns=(await db.query(`
+ SELECT c.table_name AS "table",c.column_name AS "column",c.data_type AS "type",
+ c.is_nullable='YES' AS nullable FROM information_schema.columns c
+ WHERE c.table_schema=current_schema() AND c.table_name=ANY($1::text[])
+ ORDER BY c.table_name,c.ordinal_position`,[tables])).rows;
+ const constraints=(await db.query(`
+ SELECT r.relname AS "table",c.conname AS name,c.contype AS kind,c.convalidated AS validated,
+ pg_get_constraintdef(c.oid) AS definition FROM pg_constraint c JOIN pg_class r ON r.oid=c.conrelid
+ JOIN pg_namespace n ON n.oid=r.relnamespace
+ WHERE n.nspname=current_schema() AND r.relname=ANY($1::text[])
+ ORDER BY r.relname,c.conname`,[tables])).rows;
+ const indexes=(await db.query(`
+ SELECT r.relname AS "table",i.relname AS name,x.indisvalid AS valid,x.indisready AS ready,
+ pg_get_indexdef(i.oid) AS definition FROM pg_index x JOIN pg_class r ON r.oid=x.indrelid
+ JOIN pg_class i ON i.oid=x.indexrelid JOIN pg_namespace n ON n.oid=r.relnamespace
+ WHERE n.nspname=current_schema() AND r.relname=ANY($1::text[]) ORDER BY r.relname,i.relname`,[tables])).rows;
+ const missingTables=tables.filter(t=>!columns.some(c=>c.table===t));
+ const missingPrimaryKeys=tables.filter(t=>!constraints.some(c=>c.table===t&&c.kind==='p'));
+ const nullableShopColumns=columns.filter(c=>c.column==='shop_id'&&c.nullable).map(c=>c.table);
+ return {tables,columns,constraints,indexes,missingTables,missingPrimaryKeys,nullableShopColumns,
+ unvalidatedConstraints:constraints.filter(c=>!c.validated).map(c=>({table:c.table,name:c.name})),
+ invalidIndexes:indexes.filter(i=>!i.valid||!i.ready).map(i=>({table:i.table,name:i.name})),complete:false};
+}
