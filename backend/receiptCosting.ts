@@ -27,3 +27,15 @@ export function weightedAverageReceiptCost(input:{existingQuantity:number;existi
  cents(cost);
  return {quantity:Number(quantity),unitCost:cost,receivedTotalCost:input.receivedTotalCost,roundingDifference:Number(quantity*rounded-total)/100};
 }
+
+// Below 10^15 cents, the number-valued report interface preserves cent round trips.
+export const MAX_REPORT_CENTS=999999999999999n;
+export function inventoryLineValue(quantity:number,cost:number|null){
+ if(!Number.isSafeInteger(quantity)||quantity<0||quantity>MAX_INVENTORY_QUANTITY)return {issue:'Invalid quantity',value:null,cents:0n};
+ if(quantity===0)return {issue:'',value:0,cents:0n};
+ if(cost===null||cost===0)return {issue:'Missing or zero cost',value:null,cents:0n};
+ if(!Number.isFinite(cost)||cost<0||cost>9999999999.99||Math.round(cost*100)/100!==cost)return {issue:'Invalid cost precision or range',value:null,cents:0n};
+ const cents=BigInt(quantity)*BigInt(Math.round(cost*100));
+ if(cents>MAX_REPORT_CENTS)return {issue:'Value exceeds report precision range',value:null,cents:0n};
+ return {issue:'',value:Number(cents)/100,cents};
+}
