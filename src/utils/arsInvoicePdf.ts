@@ -96,7 +96,7 @@ export const renderArsInvoicePdf = async (
     }
     doc.restore();
   };
-  const taxRate = Number(contact?.taxRate || 0);
+  // Saved tax amount is authoritative. The current shop rate is not historical evidence.
   // Physical sample (2026-12-03): the header and final signature/footer
   // should sit nearer the paper edges at 100% scale. Keep a fixed bottom
   // zone and at least 5 mm nominal clearance for its lowest rule and page
@@ -113,7 +113,7 @@ export const renderArsInvoicePdf = async (
   const signatureY = footerY - 44;
   const summaryHeight = 9 + summaryBoxHeight + 72;
   const issued = new Date(tx.date).toLocaleString('en-GB', {timeZone:'Asia/Colombo',day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',hour12:true});
-  const title = taxRate > 0 && company?.vatRegistrationNo ? 'TAX INVOICE' : 'CUSTOMER INVOICE';
+  const title = Number(tx.tax || 0) > 0 && company?.vatRegistrationNo ? 'TAX INVOICE' : 'CUSTOMER INVOICE';
   const wrap = (value:string,x:number,y:number,w:number,size=9,bold=false) => {
     doc.font(bold?'Helvetica-Bold':'Helvetica').fontSize(size).fillColor(ink);
     const h=doc.heightOfString(value,{width:pw(w)});
@@ -163,7 +163,7 @@ export const renderArsInvoicePdf = async (
     cy=wrap('Address: '+safe(tx.customerAddress),left,cy,270,9)+2;
     cy=wrap('Phone: '+safe(tx.customerPhone),left,cy,270,9);
     let ry=wrap('Sales Rep.: '+safe(tx.salesRepName,'Not recorded'),310,boundary+7,259,9)+2;
-    ry=wrap('Line items: '+tx.items.length+'   |   Tax: '+taxRate.toFixed(1)+'%',310,ry,259,9)+2;
+    ry=wrap('Line items: '+tx.items.length,310,ry,259,9)+2;
     if(tx.paymentMethod==='Credit Account'&&tx.creditDueDate&&/^\d{4}-\d{2}-\d{2}$/.test(tx.creditDueDate))ry=wrap('Due Date: '+tx.creditDueDate.split('-').reverse().join('/'),310,ry,259,9);
     return Math.max(cy,ry)+9;
   };
@@ -233,7 +233,7 @@ export const renderArsInvoicePdf = async (
   const summary = [
     ['Subtotal', formatMoney(tx.subtotal)],
     ...(showDiscount ? [[discountLabel, formatMoney(tx.discountAmount || 0)]] : []),
-    ...(showTax ? [['Tax (' + taxRate.toLocaleString('en-US', {minimumFractionDigits:1}) + '%)', formatMoney(tx.tax || 0)]] : []),
+    ...(showTax ? [['Tax (saved amount)', formatMoney(tx.tax || 0)]] : []),
     ['Total', formatMoney(tx.total)],
     ...(paymentArrangement?[
       ['Cash at Issue',formatMoney(paymentArrangement.cash)],['Bank at Issue',formatMoney(paymentArrangement.bankTransfer)],['Pending Cheques',formatMoney(paymentArrangement.pendingCheques)],['Other Credit',formatMoney(paymentArrangement.otherCredit)],['Due at Issue',formatMoney(paymentArrangement.outstandingAtIssue)]
