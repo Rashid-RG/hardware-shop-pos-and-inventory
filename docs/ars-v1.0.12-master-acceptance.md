@@ -282,6 +282,13 @@ No CI run, installer rebuild, deployment or business-data mutation. Next: partne
 - [ ] Native verification blocker: this environment cannot resolve github.com for a direct git clone, so the complete repository/dependency tree could not be materialized for a native local build. Connected GitHub file access works. No native compilation or build result is claimed.
 - [ ] Run full CI only after focused verification succeeds, then installed Windows acceptance and signed packaging under the existing release gates. No CI trigger, production data mutation or installer build in this checkpoint.
 
+
+### Windows focused verification and line-ending correction
+
+- User-supplied Windows Node v24.19.0 log at f6b2eb78: npm ci installed 367 packages, audit reported zero vulnerabilities, interface suite 139/140 passed. Single failure was the exact LF-only shop-switch source assertion in ars-scoped-refresh.test.mjs. Lint and build were not reached.
+- Inspected committed App.tsx: the shop switch invalidates live hydration scope and sequence, clears hydratedScope, then selects the new shop inside guarded navigation. Corrected test input line-ending normalization without removing any assertion; added executed shop-switch regression checking invalidation order, denied navigation, unchanged shop, scoped account and unauthorized shop. All nine scoped refresh cases pass in the JavaScript adapter against both LF and simulated CRLF source (commit 31dc4992). No application code, permissions, or other tests changed. Actual Windows checkout line endings not independently inspected.
+- Pending: rerun all interface tests (now expected 141), lint and production build on Windows. Full CI and installer remain deferred; no production data changes.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
