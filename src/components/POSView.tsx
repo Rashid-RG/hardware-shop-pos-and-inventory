@@ -367,6 +367,15 @@ export default function POSView({
         if(savedAttached&&savedInvoice&&sameEditableDraft(makeEditableDraft(),savedInvoice.draft))return 'clean';
         return 'dirty';
       },
+      leave:()=>{
+        // Only retire this editor's temporary copy once the current draft is
+        // confirmed in the database. Never remove another scope or pending sale.
+        if(checkoutUncertain||pendingCheckoutBody||checkoutLock.current||isSubmitting||savedAction.current)return false;
+        if(savedAttached&&savedInvoice&&sameEditableDraft(makeEditableDraft(),savedInvoice.draft)){
+          try{sessionStorage.removeItem(draftKey);return sessionStorage.getItem(draftKey)===null;}catch{return false;}
+        }
+        return !cart.length&&!selectedSalesRepId&&(!!receiptModel||!selectedCustomer.id);
+      },
       resolve:async(choice:string)=>{
         if(checkoutUncertain||pendingCheckoutBody||checkoutLock.current||isSubmitting||savedAction.current)return false;
         if(choice==='save')return await saveEditableDraft();
