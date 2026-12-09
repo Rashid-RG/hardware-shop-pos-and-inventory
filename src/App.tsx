@@ -1,3 +1,4 @@
+import { AccountServiceStatus } from './components/AccountServiceStatus';
 import { arsDisplayName } from './utils/arsPrintLogo';
 import {installDesktopCloseBridge} from './utils/desktopCloseBridge.mjs';
 import {desktopConnectionStatus} from '../scripts/desktop-connection-presentation.mjs';
@@ -193,7 +194,8 @@ export default function App() {
   const [resetSuccess, setResetSuccess] = useState('');
   const [isResetSubmitting, setIsResetSubmitting] = useState(false);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
-  const [profileSection,setProfileSection]=useState<'profile'|'email'|'recovery'>('profile');
+  const [profileSection,setProfileSection]=useState<'profile'|'email'|'notifications'|'recovery'|'cloud'>('profile');
+  const [profileDiscardTarget,setProfileDiscardTarget]=useState<'profile'|'email'|'notifications'|'recovery'|'cloud'|'close'|null>(null);
   const [emailPanelRevision,setEmailPanelRevision]=useState(0);
   const [profileName, setProfileName] = useState('');
   const [profileCurrentPassword, setProfileCurrentPassword] = useState('');
@@ -919,8 +921,22 @@ export default function App() {
     setShowProfileConfirmPassword(false);
     setProfileError('');
     setProfileSuccess('');
+    setProfileDiscardTarget(null);
     setProfileSection(section);
     setIsProfileModalOpen(true);
+  };
+
+  const clearProfileEdits=()=>{
+    setProfileName(authUser?.name||'');setProfileCurrentPassword('');setProfileNewPassword('');setProfileConfirmPassword('');
+    setShowProfileCurrentPassword(false);setShowProfileNewPassword(false);setShowProfileConfirmPassword(false);
+  };
+  const navigateProfile=(target:typeof profileSection|'close',discard=false)=>{
+    if(ownerKeyBusy||smtpConfigBusy||isSavingProfile||!!ownerKeyValue)return;
+    const dirty=profileName!==(authUser?.name||'')||!!(profileCurrentPassword||profileNewPassword||profileConfirmPassword)||Object.values(recoveryForm).some(Boolean)||!!ownerKeyPassword;
+    if(!discard&&dirty){setProfileDiscardTarget(target);return;}
+    clearProfileEdits();clearOwnerKey();setRecoveryPanel(false);setRecoveryRotate(false);setRecoveryForm({username:'',smtpKey:'',sender:'',currentPassword:''});
+    setProfileDiscardTarget(null);setProfileError('');setProfileSuccess('');
+    if(target==='close')setIsProfileModalOpen(false);else setProfileSection(target);
   };
 
   const handleProfileSave = async (event: React.FormEvent) => {
@@ -932,7 +948,9 @@ export default function App() {
     setProfileError('');
     setProfileSuccess('');
 
-    const wantsPasswordChange = profileCurrentPassword.length > 0 || profileNewPassword.length > 0 || profileConfirmPassword.length > 0;
+    const wantsPasswordChange = profileSection==='recovery';
+    if(isSavingProfile||smtpConfigBusy||ownerKeyBusy||ownerKeyPanel||!['profile','recovery'].includes(profileSection))return;
+    if(wantsPasswordChange&&(!profileCurrentPassword||!profileNewPassword)){setProfileError('Enter your current and new password.');return;}
     if (wantsPasswordChange && profileNewPassword !== profileConfirmPassword) {
       setProfileError('New password and confirm password do not match');
       return;
@@ -943,9 +961,9 @@ export default function App() {
       const response = await apiRequest('/api/profile', {
         method: 'PUT',
         body: JSON.stringify({
-          name: profileName,
-          currentPassword: profileCurrentPassword,
-          newPassword: profileNewPassword,
+          name: wantsPasswordChange?authUser.name:profileName,
+          currentPassword: wantsPasswordChange?profileCurrentPassword:'',
+          newPassword: wantsPasswordChange?profileNewPassword:'',
         }),
       });
 
@@ -962,7 +980,8 @@ export default function App() {
       setProfileCurrentPassword('');
       setProfileNewPassword('');
       setProfileConfirmPassword('');
-      setProfileSuccess('Profile updated successfully');
+      setProfileName(updatedUser.name||'');
+      setProfileSuccess(wantsPasswordChange?'Password updated successfully':'Profile updated successfully');
     } catch (error: any) {
       setProfileError(error.message || 'Failed to update profile');
     } finally {
@@ -1676,18 +1695,20 @@ export default function App() {
             <header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-700 bg-slate-800/70 px-4 py-4 sm:px-6">
               <div className="min-w-0">
                 <p className="text-[10px] font-bold uppercase tracking-widest text-amber-300">ARS Distributors · Account</p>
-                <h3 id="account-settings-title" className="text-lg font-bold">Account &amp; settings</h3>
-                <p className="truncate text-xs text-slate-300">{authUser?.name} · {authUser?.role}</p>
+                <h3 id="account-settings-title" className="text-lg font-bold">My account</h3>
+                <p className="truncate text-xs text-slate-300">{authUser?.name} · {authUser?.role==='Cashier'?'Sales Representative':authUser?.role}</p>
               </div>
-              <button type="button" disabled={ownerKeyBusy||smtpConfigBusy||isSavingProfile||!!ownerKeyValue} onClick={()=>{clearOwnerKey();setIsProfileModalOpen(false);setRecoveryPanel(false);setRecoveryForm({username:'',smtpKey:'',sender:'',currentPassword:''});setProfileCurrentPassword('');setProfileNewPassword('');setProfileConfirmPassword('');}} className="shrink-0 rounded-lg border border-slate-600 px-3 py-2 text-sm font-semibold hover:bg-slate-700 disabled:opacity-50">Close</button>
+              <button type="button" disabled={ownerKeyBusy||smtpConfigBusy||isSavingProfile||!!ownerKeyValue} onClick={()=>navigateProfile('close')} className="shrink-0 rounded-lg border border-slate-600 px-3 py-2 text-sm font-semibold hover:bg-slate-700 disabled:opacity-50">Close</button>
             </header>
             <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
               <nav aria-label="Account settings sections" className="flex shrink-0 gap-2 overflow-x-auto border-b border-slate-700 bg-slate-950/40 p-3 sm:w-56 sm:flex-col sm:overflow-x-hidden sm:border-b-0 sm:border-r">
-                {([{id:'profile',name:'Profile & password',detail:'Personal details and sign-in'},{id:'email',name:'Business email',detail:'Verification and notifications'},{id:'recovery',name:'Account recovery',detail:'Offline recovery key'}] as const).filter(item=>item.id==='profile'||(authUser?.role==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!(authUser.allowedShopIds||[]).length)).map(item=><button key={item.id} type="button" aria-current={profileSection===item.id?'page':undefined} disabled={ownerKeyBusy||smtpConfigBusy||isSavingProfile||!!ownerKeyValue} onClick={()=>{setProfileSection(item.id);setProfileError('');setProfileSuccess('');}} className={'min-w-max rounded-xl border px-3 py-3 text-left text-sm font-semibold transition sm:min-w-0 '+(profileSection===item.id?'border-amber-400/50 bg-amber-400/10 text-amber-300':'border-transparent text-slate-200 hover:bg-slate-800')}><span className="block">{item.name}</span><span className="mt-1 hidden text-xs font-normal text-slate-400 sm:block">{item.detail}</span></button>)}
+                {([{id:'profile',name:'Personal profile',detail:'Display name and account details'},{id:'email',name:'Business email',detail:'Registered address and verification'},{id:'notifications',name:'Notifications',detail:'Automatic delivery status'},{id:'recovery',name:'Security',detail:'Password and offline recovery key'},{id:'cloud',name:'Cloud backup',detail:'Encrypted backup status'}] as const) .filter(item=>item.id==='profile'||item.id==='recovery'||(authUser?.role==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!(authUser.allowedShopIds||[]).length)).map(item=><button key={item.id} type="button" aria-current={profileSection===item.id?'page':undefined} disabled={ownerKeyBusy||smtpConfigBusy||isSavingProfile||!!ownerKeyValue} onClick={()=>{if(profileSection!==item.id)navigateProfile(item.id);}} className={'min-w-max rounded-xl border px-3 py-3 text-left text-sm font-semibold transition sm:min-w-0 '+(profileSection===item.id?'border-amber-400/50 bg-amber-400/10 text-amber-300':'border-transparent text-slate-200 hover:bg-slate-800')}><span className="block">{item.name}</span><span className="mt-1 hidden text-xs font-normal text-slate-400 sm:block">{item.detail}</span></button>)}
               </nav>
               <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 sm:px-6">
-                {profileSection==='profile' && <form className="space-y-4" onSubmit={handleProfileSave}>
-                  <div><h4 className="text-base font-bold">Personal profile</h4><p className="mt-1 text-sm text-slate-400">Update your display name. Leave the password fields blank unless you want to change your password.</p><p className="mt-3 break-all text-sm text-slate-300">{authUser?.email}</p></div>
+                {profileDiscardTarget&&<div role="alert" className="mb-3 rounded-xl border border-amber-500/50 bg-amber-950/40 p-3 text-sm"><p>There are unsaved account changes. Keep editing or discard them before leaving this section.</p><div className="mt-2 flex flex-wrap gap-2"><button type="button" onClick={()=>setProfileDiscardTarget(null)} className="rounded-lg border border-slate-500 px-3 py-2">Keep editing</button><button type="button" onClick={()=>navigateProfile(profileDiscardTarget,true)} className="rounded-lg bg-amber-400 px-3 py-2 font-semibold text-slate-900">Discard changes</button></div></div>}
+                {(profileSection==='profile'||profileSection==='recovery') && <form className="space-y-4" onSubmit={handleProfileSave}>
+                  {profileSection==='profile'?<>
+                  <div><h4 className="text-base font-bold">Personal profile</h4><p className="mt-1 text-sm text-slate-400">Update your display name. Use Security to change your password.</p><p className="mt-3 break-all text-sm text-slate-300">{authUser?.email}</p></div>
               <div className="space-y-1">
                 <label className="text-xs text-slate-300">Display Name</label>
                 <input
@@ -1698,6 +1719,8 @@ export default function App() {
                 />
               </div>
 
+                  </>:<>
+              <div><h4 className="text-base font-bold">Change password</h4><p className="mt-1 text-sm text-slate-400">Confirm your current password before choosing a new one.</p></div>
               <div className="space-y-1">
                 <label className="text-xs text-slate-300">Current Password</label>
                   <div className="relative">
@@ -1706,7 +1729,7 @@ export default function App() {
                       value={profileCurrentPassword}
                       onChange={(event) => setProfileCurrentPassword(event.target.value)}
                       className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-100 focus:border-amber-500 focus:outline-none pr-20"
-                      placeholder="Required only for password change"
+                      placeholder="Enter current password" autoComplete="current-password" required
                     />
                     <button
                       type="button"
@@ -1726,7 +1749,7 @@ export default function App() {
                       value={profileNewPassword}
                       onChange={(event) => setProfileNewPassword(event.target.value)}
                       className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-100 focus:border-amber-500 focus:outline-none pr-20"
-                      placeholder="Minimum 12 characters"
+                      placeholder="Minimum 12 characters" autoComplete="new-password" minLength={12} required
                     />
                     <button
                       type="button"
@@ -1743,7 +1766,7 @@ export default function App() {
                   <div className="relative">
                     <input
                       type={showProfileConfirmPassword ? 'text' : 'password'}
-                      value={profileConfirmPassword}
+                      value={profileConfirmPassword} autoComplete="new-password" required
                       onChange={(event) => setProfileConfirmPassword(event.target.value)}
                       className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-100 focus:border-amber-500 focus:outline-none pr-20"
                     />
@@ -1758,12 +1781,13 @@ export default function App() {
               </div>
 
 
-                  <button type="submit" disabled={isSavingProfile||smtpConfigBusy||ownerKeyBusy||ownerKeyPanel} className="rounded-xl bg-amber-400 px-4 py-2.5 text-sm font-bold text-slate-900 hover:bg-amber-300 disabled:opacity-50">{isSavingProfile?'Saving…':'Save profile'}</button>
+                  </>}
+                  <button type="submit" disabled={isSavingProfile||smtpConfigBusy||ownerKeyBusy||ownerKeyPanel} className="rounded-xl bg-amber-400 px-4 py-2.5 text-sm font-bold text-slate-900 hover:bg-amber-300 disabled:opacity-50">{isSavingProfile?'Saving…':profileSection==='recovery'?'Change password':'Save profile'}</button>
                 </form>}
                 {authUser?.role==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!(authUser.allowedShopIds||[]).length && profileSection==='email' && <div className="space-y-4">
-                  <div><h4 className="text-base font-bold">Business email &amp; notifications</h4><p className="mt-1 text-sm text-slate-400">Connect the protected mail service, verify your registered email, and receive invoices and daily summaries.</p></div>
+                  <div><h4 className="text-base font-bold">Business email</h4><p className="mt-1 text-sm text-slate-400">Verify your registered address for business notifications. Secure address changes are not available in this release.</p></div>
               {authUser?.role === 'Super Admin' && !authUser.scopedShopId && !authUser.fixedShopId && !(authUser.allowedShopIds || []).length && <div className="border-t border-slate-700 pt-3">
-                <button type="button" onClick={openRecoveryPanel} className="text-sm font-semibold text-amber-300">Configure email connection</button>
+                <button type="button" onClick={openRecoveryPanel} className="text-sm font-semibold text-amber-300">Advanced email connection settings</button>
                 {recoveryPanel && <div className="mt-2 space-y-2 rounded-xl bg-slate-800 p-3">
                   <p className="text-xs text-slate-300">Brevo SMTP · STARTTLS · Port 587</p>
                   {recoveryConfigured && !recoveryRotate ? <div className="space-y-2">
@@ -1782,6 +1806,7 @@ export default function App() {
 
                   <div key={emailPanelRevision}><BusinessEmailPanel authToken={sessionToken} initiallyOpen onConfigureTransport={()=>void openRecoveryPanel()}/></div>
                 </div>}
+                {authUser?.role==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!(authUser.allowedShopIds||[]).length && (profileSection==='notifications'||profileSection==='cloud')&&<div className="space-y-3"><h4 className="text-base font-bold">{profileSection==='notifications'?'Notifications':'Cloud backup'}</h4><AccountServiceStatus key={profileSection} kind={profileSection} authToken={sessionToken}/></div>}
                 {authUser?.role==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!(authUser.allowedShopIds||[]).length && profileSection==='recovery' && <div className="space-y-4">
                   <div><h4 className="text-base font-bold">Account recovery</h4><p className="mt-1 text-sm text-slate-400">Prepare a private offline recovery key. Keep it separate from your computer.</p></div>
               {authUser?.role==='Super Admin' && !authUser.scopedShopId && !authUser.fixedShopId && !(authUser.allowedShopIds||[]).length && <div className="border-t border-slate-700 pt-3">
