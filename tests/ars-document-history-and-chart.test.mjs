@@ -1,7 +1,8 @@
+import {tsImport} from 'tsx/esm/api';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {buildReportChart} from '../src/utils/reportChart.ts';
+const {buildReportChart}=await tsImport('../src/utils/reportChart.ts',import.meta.url);
 const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 test('product report charts retain exact cents and support the new line sales header',()=>{
  for(const header of ['Revenue (LKR)','Line sales (LKR)']){
