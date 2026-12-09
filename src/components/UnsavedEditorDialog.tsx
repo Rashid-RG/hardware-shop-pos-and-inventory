@@ -6,7 +6,7 @@ export type UnsavedEditorDecision='save'|'discard'|'stay';
 
 /** A reusable decision dialog. The editor owns validation, persistence and
  * navigation; closing or pressing Escape never saves or discards changes. */
-export function UnsavedEditorDialog({title,onDecision}:{title:string;onDecision:(choice:UnsavedEditorDecision)=>void}){
+export function UnsavedEditorDialog({title,onDecision,description='You have unsaved changes. Save and close this editor, discard the changes to continue, or keep editing.',saveLabel='Save and close'}:{title:string;onDecision:(choice:UnsavedEditorDecision)=>void;description?:string;saveLabel?:string}){
  const ref=useRef<HTMLDialogElement>(null),titleId=useId(),descriptionId=useId();
  useEffect(()=>{
   const dialog=ref.current;
@@ -22,11 +22,11 @@ export function UnsavedEditorDialog({title,onDecision}:{title:string;onDecision:
    <AlertTriangle aria-hidden="true" className="h-6 w-6 shrink-0 text-amber-300"/>
    <h2 id={titleId} className="text-lg font-bold">{title}</h2>
   </header>
-  <p id={descriptionId} className="px-5 py-4 text-sm text-slate-700">You have unsaved changes. Save and close this editor, discard the changes to continue, or keep editing.</p>
+  <p id={descriptionId} className="px-5 py-4 text-sm text-slate-700">{description}</p>
   <footer className="flex flex-wrap justify-end gap-2 border-t border-slate-200 p-4">
    <button autoFocus type="button" className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold" onClick={()=>onDecision('stay')}>Keep editing</button>
    <button type="button" className="rounded-lg border border-rose-200 px-3 py-2 text-sm font-semibold text-rose-700" onClick={()=>onDecision('discard')}>Don't save</button>
-   <button type="button" className="rounded-lg bg-[#182a45] px-4 py-2 text-sm font-bold text-white" onClick={()=>onDecision('save')}>Save and close</button>
+   <button type="button" className="rounded-lg bg-[#182a45] px-4 py-2 text-sm font-bold text-white" onClick={()=>onDecision('save')}>{saveLabel}</button>
   </footer>
  </dialog>,document.body);
 }
