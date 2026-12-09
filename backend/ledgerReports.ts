@@ -2,6 +2,11 @@ import type {Pool} from 'pg';
 const day=(s:string)=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s;
 function decimal(n:bigint){const sign=n<0n?'-':'';const a=n<0n?-n:n;return sign+(a/100n).toString()+'.'+(a%100n).toString().padStart(2,'0');}
 const cents=(s:string)=>BigInt(s.replace('.',''));
+/** Balanced movements alone are not proof of operational completeness. */
+export function ledgerStatementIntegrity(input:{debit:bigint;credit:bigint;trialDebit:bigint;trialCredit:bigint;assets:bigint;liabilities:bigint;equity:bigint;profit:bigint}){
+ const movementDifference=input.debit-input.credit,trialDifference=input.trialDebit-input.trialCredit,balanceSheetDifference=input.assets-input.liabilities-input.equity-input.profit;
+ return {balanced:movementDifference===0n&&trialDifference===0n&&balanceSheetDifference===0n,movementDifference,trialDifference,balanceSheetDifference};
+}
 /** Cumulative statements from cutover, not certified operational reconciliation. */
 export async function ledgerStatements(db:Pool,shopId:string,asOf:string){
  if(!shopId?.trim()||!day(asOf))throw Error('Valid shop and reporting date required.');
@@ -24,13 +29,15 @@ export async function ledgerStatements(db:Pool,shopId:string,asOf:string){
    return {...r,balance:decimal(net),trialDebit:decimal(net>0n?net:0n),trialCredit:decimal(net<0n?-net:0n)};
   });
   const profit=revenue-expenses;
-  const available=!!config?.posting_enabled&&asOf>=config.day&&counts.openings==='1';
+  const integrity=ledgerStatementIntegrity({debit,credit,trialDebit,trialCredit,assets,liabilities,equity,profit});
+  const available=!!config?.posting_enabled&&asOf>=config.day&&counts.openings==='1'&&integrity.balanced;
   await client.query('COMMIT');
   return {asOf,cutoverDate:config?.day??null,postingEnabled:!!config?.posting_enabled,journalCount:counts.count,openingCount:counts.openings,accounts,
-   trialBalance:{movementDebit:decimal(debit),movementCredit:decimal(credit),debit:decimal(trialDebit),credit:decimal(trialCredit),difference:decimal(debit-credit)},
+   trialBalance:{movementDebit:decimal(debit),movementCredit:decimal(credit),debit:decimal(trialDebit),credit:decimal(trialCredit),difference:decimal(integrity.movementDifference)},
+   integrity:{balanced:integrity.balanced,trialDifference:decimal(integrity.trialDifference),balanceSheetDifference:decimal(integrity.balanceSheetDifference)},
    profitAndLoss:available?{revenue:decimal(revenue),expenses:decimal(expenses),netProfit:decimal(profit)}:null,
    balanceSheet:available?{assets:decimal(assets),liabilities:decimal(liabilities),recordedEquity:decimal(equity),cumulativeProfit:decimal(profit),totalEquity:decimal(equity+profit),difference:decimal(assets-liabilities-equity-profit)}:null,
-   operationallyReconciled:false,complete:false,note:'Ledger-only cumulative balances. Not a certified balance sheet; operational completeness, mapping and cutover reconciliation are unverified.'};
+   operationallyReconciled:false,complete:false,note:integrity.balanced?'Ledger-only cumulative balances. Not a certified balance sheet; operational completeness, mapping and cutover reconciliation are unverified.':'Ledger integrity check failed. Profit and loss and balance sheet withheld pending reconciliation.'};
  }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 }
 export async function ledgerActivity(db:Pool,shopId:string,from:string,to:string,offset:number){
