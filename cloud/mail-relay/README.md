@@ -137,6 +137,14 @@ Five focused tests passed on Node 22.16.0 with actual SQLite migrations, actual 
 node --test tests/managed-email-recovery-delivery.test.mjs
 ```
 
+## Staging recovery transport integration
+
+The relay now recognizes HTTPS POST `/v1/recovery/deliver` only in staging and only with the independent `MAIL_RECOVERY_DELIVERY_ENABLED=true` switch. Apply migration 0004 before enabling it. Existing IP and authenticated owner rate limits apply; only verified, enabled, unexpired notification credentials can submit a bounded JSON body containing exactly a UUID challenge ID and six-digit locally generated code. The ordinary notification endpoint still excludes password recovery. The response never includes credentials or the code.
+
+The protected desktop client exposes an internal `deliverRecovery` operation. It requires matching email, remote owner ID, installation ID, a retained notification credential and a caller-supplied current local authorization check. It rechecks admission before sending, uses existing successor credential selection without renewal, never writes credentials, never automatically retries an ambiguous result, and does not fall back to SMTP. This is not yet connected to the unauthenticated local Forgot Password routes. The existing PostgreSQL reset transaction and offline recovery remain unchanged.
+
+Two additional integration tests cover the relay gate and protected client, including a lost response after provider submission. These are committed but have not been executed: this environment could not resolve github.com for a complete checkout. Earlier recorded test results were not independently reproduced in this batch. No migration was applied to a hosted database, no live email was sent, and no installer or full CI was triggered. Complete local recovery-route integration and test it with isolated PostgreSQL and Windows before any activation.
+
 ## Focused tests
 
 ```sh
