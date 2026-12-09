@@ -10005,7 +10005,7 @@ async function startServer() {
       if(!managedMailDeliveryAllowed()||process.platform!=='win32'||!installedBackupMode())return;
       const origin=String(process.env.ARS_MANAGED_MAIL_ORIGIN||'');
       try{
-        const store=createWindowsAccountCredentialStore(process.cwd()),client=createManagedMailClient({origin,store});
+        const store=createWindowsAccountCredentialStore(process.cwd()),client=createManagedMailClient({origin,store,renewalEnabled:process.env.ARS_MANAGED_MAIL_STAGING_RENEWAL==='true',renewalAllowed:()=>backgroundAllowed()&&managedMailDeliveryAllowed()});
         const bindingStore=createManagedMailBindingStore({root:runtimePaths.root,origin,store,client});
         const selected=await bindingStore.open({owner:{revision:String(row.revision),userId:String(row.user_id),userCreatedAt:new Date(row.user_created_at).toISOString(),email:String(row.email),role:'Super Admin',enabled:true,verified:true},database:await activeBackupIdentity()});
         if(!selected||!backgroundAllowed()||!managedMailDeliveryAllowed())return;
