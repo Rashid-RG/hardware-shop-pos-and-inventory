@@ -9,6 +9,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { notify } from '../utils/notifications';
 import { EditorDialogFrame } from './EditorDialogFrame';
+import { UnsavedEditorDialog, type UnsavedEditorDecision } from './UnsavedEditorDialog';
 import {
   Truck,
   Plus,
@@ -224,6 +225,10 @@ export default function SupplierPurchaseView({
   const [supAddress, setSupAddress] = useState('');
   const [supTax, setSupTax] = useState('');
   const [isSupSubmitting, setIsSupSubmitting] = useState(false);
+  const supplierSaveLock=useRef(false);
+  const [supplierExit,setSupplierExit]=useState(false);
+  const [supplierDetailId,setSupplierDetailId]=useState<string|null>(null);
+  useEffect(()=>setSupplierDetailId(null),[financialAuthToken,financialShopId,financialOwner,currentRole]);
 
   // New PO Composer details
   const [isPOOpen, setIsPOOpen] = useState(false);
@@ -291,13 +296,43 @@ export default function SupplierPurchaseView({
   // Suppliers validation
   const canModify = ['Super Admin', 'Store Manager', 'Inventory Staff'].includes(currentRole);
 
+  const supplierDirty=!!(supName||supCompany||supPhone||supEmail||supAddress||supTax);
+  const discardSupplierEditor=()=>{
+    setIsSupOpen(false);setSupName('');setSupCompany('');setSupPhone('');setSupEmail('');setSupAddress('');setSupTax('');
+  };
+  const requestSupplierClose=()=>{
+    if(isSupSubmitting||supplierSaveLock.current||supplierExit)return;
+    if(supplierDirty){setSupplierExit(true);return;}
+    discardSupplierEditor();
+  };
+  const settleSupplierExit=(choice:UnsavedEditorDecision)=>{
+    if(!supplierExit)return;
+    setSupplierExit(false);
+    if(choice==='stay'||supplierSaveLock.current||isSupSubmitting)return;
+    if(choice==='discard'){discardSupplierEditor();return;}
+    requestAnimationFrame(()=>{
+      const form=document.getElementById('ars-supplier-editor');
+      if(form instanceof HTMLFormElement&&!supplierSaveLock.current)form.requestSubmit();
+    });
+  };
+  useEffect(()=>{
+    if(!isSupOpen||isSupSubmitting||supplierExit||isPOOpen||paymentDraft||returnOrder||reconciliationOrder||returnHistoryOrder)return;
+    const keydown=(event:KeyboardEvent)=>{
+      if(event.key!=='Escape'||event.defaultPrevented)return;
+      if(event.target instanceof HTMLElement&&event.target.closest('dialog[open]'))return;
+      event.preventDefault();requestSupplierClose();
+    };
+    document.addEventListener('keydown',keydown);
+    return ()=>document.removeEventListener('keydown',keydown);
+  });
   const handleSubmitSupplier = async (e: React.FormEvent) => {
     e.preventDefault();
-    if(isSupSubmitting)return;
+    if(isSupSubmitting||supplierSaveLock.current||supplierExit||!canModify)return;
     if (!supName.trim() || !supCompany.trim()) {
       notify.warning('Please fill out Name and Company fields');
       return;
     }
+    supplierSaveLock.current=true;
     setIsSupSubmitting(true);
     try {
       await onAddSupplier({
@@ -320,6 +355,7 @@ export default function SupplierPurchaseView({
     } catch (err) {
       notify.error('Failed to register supplier: ' + err);
     } finally {
+      supplierSaveLock.current=false;
       setIsSupSubmitting(false);
     }
   };
@@ -423,6 +459,13 @@ export default function SupplierPurchaseView({
     };
   };
 
+  // Read-only profile uses only records already supplied to this workspace,
+  // with an additional exact supplier/shop match for financial summaries.
+  const supplierDetail=suppliers.find(s=>s.id===supplierDetailId&&(!financialShopId||s.shopId===financialShopId));
+  const detailOrders=supplierDetail?purchaseOrders.filter(p=>p.supplierId===supplierDetail.id&&p.shopId===supplierDetail.shopId).sort((a,b)=>b.date.localeCompare(a.date)):[];
+  const detailPayments=supplierDetail?supplierPayments.filter(p=>p.supplierId===supplierDetail.id&&p.shopId===supplierDetail.shopId).sort((a,b)=>b.date.localeCompare(a.date)):[];
+  const detailOrdered=detailOrders.filter(p=>p.status!=='Cancelled').reduce((sum,p)=>sum+p.total,0);
+  const detailPaid=detailPayments.reduce((sum,p)=>sum+p.amount,0);
   const openPaymentModal = (supplierId: string, supplierName: string, purchaseOrderId?: string) => {
     setPaymentDraft({ supplierId, supplierName, purchaseOrderId });
     setPaymentAmount('');
@@ -787,6 +830,7 @@ export default function SupplierPurchaseView({
 
                 <div className="mt-2 pt-2 border-t border-slate-100/60 flex items-center justify-between text-[10px] font-mono text-slate-400">
                   <span>TAX REG ID: <strong className="text-slate-850 font-bold">{sup.taxNumber || 'N/A'}</strong></span>
+                  <button type="button" onClick={()=>setSupplierDetailId(sup.id)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">View supplier</button>
                   <button
                     onClick={() => openPaymentModal(sup.id, sup.name)}
                     className="text-indigo-600 hover:text-indigo-700 font-semibold flex items-center gap-1"
@@ -862,14 +906,36 @@ export default function SupplierPurchaseView({
         </div>
       )}
 
+      {supplierDetail&&createPortal(
+        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3">
+          <EditorDialogFrame title={supplierDetail.companyName||supplierDetail.name} subtitle="Supplier profile · Read-only overview" section="Supplier directory" closeLabel="Close supplier profile" onClose={()=>setSupplierDetailId(null)}>
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-4 p-4 sm:p-5">
+              <dl className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 sm:grid-cols-2">
+                {([['Contact person',supplierDetail.name],['Phone',supplierDetail.phone],['Email',supplierDetail.email],['Tax registration',supplierDetail.taxNumber],['Business address',supplierDetail.address]] as const).map(([label,value])=><div key={label}><dt className="text-xs font-semibold text-slate-500">{label}</dt><dd className="mt-1 break-words text-sm text-slate-900">{value||'Not provided'}</dd></div>)}
+              </dl>
+              <section aria-label="Supplier financial overview" className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                {([['Non-cancelled orders',detailOrdered],['Recorded payments',detailPaid],['Order gap (estimate)',Math.max(0,detailOrdered-detailPaid)]] as const).map(([label,value])=><div key={label} className="rounded-xl border border-slate-200 p-3"><p className="text-xs text-slate-500">{label}</p><strong className="mt-1 block break-words text-lg tabular-nums">{currencySymbol}{moneyValue(value)}</strong></div>)}
+              </section>
+              <p className="text-xs text-slate-600">Order gap is an estimate from the displayed shop records, not a reconciled payable balance. Use supplier order ledger reconciliation for posted amounts.</p>
+              <section><h3 className="mb-2 text-sm font-bold">Recent purchase orders ({Math.min(5,detailOrders.length)} of {detailOrders.length})</h3>
+                {detailOrders.length?detailOrders.slice(0,5).map(p=><div key={p.id} className="flex flex-wrap justify-between gap-2 border-t border-slate-100 py-2 text-sm"><span>{p.poNumber} · {reportDay(p.date)} · {p.status}</span><strong>{currencySymbol}{moneyValue(p.total)}</strong></div>):<p className="text-sm text-slate-500">No purchase orders in the available records.</p>}
+              </section>
+              <section><h3 className="mb-2 text-sm font-bold">Recent recorded payments ({Math.min(5,detailPayments.length)} of {detailPayments.length})</h3>
+                {detailPayments.length?detailPayments.slice(0,5).map(p=><div key={p.id} className="flex flex-wrap justify-between gap-2 border-t border-slate-100 py-2 text-sm"><span>{reportDay(p.date)} · {p.paymentMethod}</span><strong>{currencySymbol}{moneyValue(p.amount)}</strong></div>):<p className="text-sm text-slate-500">No recorded payments in the available records.</p>}
+              </section>
+            </div>
+            <footer className="shrink-0 flex justify-end border-t border-slate-200 p-4"><button type="button" onClick={()=>setSupplierDetailId(null)} className="rounded-lg bg-[#182a45] px-5 py-2.5 text-sm font-semibold text-white">Close profile</button></footer>
+          </EditorDialogFrame>
+        </div>,document.body)}
+      {supplierExit&&<UnsavedEditorDialog title="Save supplier changes?" onDecision={settleSupplierExit}/>}
       {/* DIALOG 1: ADD SUPPLIER MODAL */}
       {isSupOpen && createPortal(
         <div id="supplier-modal-backdrop" className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 z-[120]">
-          <EditorDialogFrame compact title="Register supplier" subtitle="Add a supplier contact and business details." section="Supplier directory" closeLabel="Close supplier registration" busy={isSupSubmitting} onClose={()=>setIsSupOpen(false)}>
-            <form onSubmit={handleSubmitSupplier} className="min-h-0 flex flex-1 flex-col text-sm font-sans">
-              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-3 p-4">
+          <EditorDialogFrame compact title="Register supplier" subtitle="Add a supplier contact and business details." section="Supplier directory" closeLabel="Close supplier registration" busy={isSupSubmitting} onClose={requestSupplierClose}>
+            <form id="ars-supplier-editor" onSubmit={handleSubmitSupplier} className="min-h-0 flex flex-1 flex-col text-sm font-sans">
+              <fieldset disabled={isSupSubmitting} className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-3 p-4">
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Contact person / representative *</label>
+                <label htmlFor="input-sup-name" className="block text-slate-700 font-semibold mb-1">Contact person / representative *</label>
                 <input
                   id="input-sup-name"
                   type="text"
@@ -882,7 +948,7 @@ export default function SupplierPurchaseView({
               </div>
 
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Company name *</label>
+                <label htmlFor="input-sup-company" className="block text-slate-700 font-semibold mb-1">Company name *</label>
                 <input
                   id="input-sup-company"
                   type="text"
@@ -894,9 +960,9 @@ export default function SupplierPurchaseView({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="block text-slate-500 font-semibold mb-1">Phone number</label>
+                  <label htmlFor="input-sup-phone" className="block text-slate-700 font-semibold mb-1">Phone number</label>
                   <input
                     id="input-sup-phone"
                     type="text"
@@ -908,7 +974,7 @@ export default function SupplierPurchaseView({
                 </div>
 
                 <div>
-                  <label className="block text-slate-500 font-semibold mb-1">Email address</label>
+                  <label htmlFor="input-sup-email" className="block text-slate-700 font-semibold mb-1">Email address</label>
                   <input
                     id="input-sup-email"
                     type="email"
@@ -921,7 +987,7 @@ export default function SupplierPurchaseView({
               </div>
 
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Tax registration number (optional)</label>
+                <label htmlFor="input-sup-tax" className="block text-slate-700 font-semibold mb-1">Tax registration number (optional)</label>
                 <input
                   id="input-sup-tax"
                   type="text"
@@ -933,7 +999,7 @@ export default function SupplierPurchaseView({
               </div>
 
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Business address</label>
+                <label htmlFor="input-sup-address" className="block text-slate-700 font-semibold mb-1">Business address</label>
                 <input
                   id="input-sup-address"
                   type="text"
@@ -944,13 +1010,14 @@ export default function SupplierPurchaseView({
                 />
               </div>
 
-              </div>
-              <div className="shrink-0 border-t border-slate-200 bg-white p-4 flex gap-3">
+              </fieldset>
+              <div className="shrink-0 border-t border-slate-200 bg-white p-4 flex flex-wrap gap-3">
+                <p role="status" className="w-full text-xs text-slate-600">{supplierDirty?'Unsaved changes':'No unsaved changes'}</p>
                 <button
                   type="button"
                   disabled={isSupSubmitting}
-                  onClick={() => setIsSupOpen(false)}
-                  className="flex-1 py-2 text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded"
+                  onClick={requestSupplierClose}
+                  className="flex-1 py-2.5 text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
                 >
                   Cancel
                 </button>
@@ -958,9 +1025,9 @@ export default function SupplierPurchaseView({
                   id="btn-submit-supplier"
                   type="submit"
                   disabled={isSupSubmitting}
-                  className="flex-1 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded shadow-3xs transition"
+                  className="flex-1 py-2.5 text-sm font-bold text-white bg-[#182a45] hover:bg-slate-700 rounded-lg shadow-3xs transition"
                 >
-                  {isSupSubmitting ? 'Registering vendor...' : 'Register Supplier'}
+                  {isSupSubmitting ? 'Registering supplier...' : 'Register Supplier'}
                 </button>
               </div>
             </form>
