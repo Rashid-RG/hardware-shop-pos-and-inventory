@@ -206,6 +206,11 @@ export async function initFinancialAccounts(db:Pool|PoolClient){
     CREATE INDEX IF NOT EXISTS ars_financial_reconciliation_history ON ars_financial_reconciliations(shop_id,account_id,effective_date);
     CREATE INDEX IF NOT EXISTS ars_financial_movement_account ON ars_financial_movements(shop_id,account_id,effective_date);
     CREATE UNIQUE INDEX IF NOT EXISTS ars_financial_collection_once ON ars_financial_movements(shop_id,source_id) WHERE movement_kind='Customer Collection';
+    CREATE INDEX IF NOT EXISTS ars_financial_movement_source ON ars_financial_movements(shop_id,source_id,movement_kind);
+    CREATE INDEX IF NOT EXISTS ars_customer_pending_bill ON ars_customer_cheques(shop_id,customer_id,invoice_id,historical_bill_id) WHERE status IN ('Received','Deposited');
+    CREATE INDEX IF NOT EXISTS ars_supplier_issued_order ON ars_supplier_cheques(shop_id,purchase_order_id) WHERE status='Issued';
+    CREATE INDEX IF NOT EXISTS ars_supplier_issued_bank ON ars_supplier_cheques(shop_id,bank_account_id) WHERE status='Issued';
+    CREATE INDEX IF NOT EXISTS ars_cash_handover_pending_source ON ars_cash_handovers(shop_id,from_account_id) WHERE status='Pending';
   `);
 }
 export async function listFinancialAccounts(db:Pool|PoolClient,shopId:string){
