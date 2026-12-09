@@ -1,3 +1,4 @@
+import {initOperationalDatabaseIndexes} from './operationalDatabaseAudit';
 import {assertClearedCustomerChequeEvidence} from './customerChequeEvidence';
 import {postPurchaseReceipt,postSaleRefund} from './purchaseJournal';
 import {weightedSalesReturnCost} from './salesReturnCosting';
@@ -497,6 +498,7 @@ export const initDbTables = async () => {
       id TEXT PRIMARY KEY,
       last_number BIGINT NOT NULL CHECK (last_number >= 10009)
     )`);
+    await initOperationalDatabaseIndexes(client);
     await initReceivableAging(client);
     await initHistoricalReceivables(client);
     await initHistoricalPayables(client);
