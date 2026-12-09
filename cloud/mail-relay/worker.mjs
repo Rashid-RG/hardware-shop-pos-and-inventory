@@ -1,7 +1,8 @@
-// Staging-only notification handler. No enrollment or password-reset endpoint.
+// Staging-only notification and pre-provisioned verification handler. No public self-enrollment or password-reset endpoint.
 // The server derives the recipient, renders approved templates and reserves
 // the event before invoking the provider. Never log request bodies or tokens.
 import {authorizeMailInstallation,reserveMailDelivery,settleMailDelivery} from './delivery-ledger.mjs';
+import {requestMailVerification,confirmMailVerification} from './verification.mjs';
 import {prepareManagedProviderRequest,submitManagedProviderMail} from './brevo-provider.mjs';
 import {invoiceEmail,businessEventEmail,registrationEmail,dailyBusinessDigestEmail} from '../../backend/services/businessEmail.mjs';
 
@@ -72,9 +73,10 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
  if(env?.MAIL_RELAY_MODE!=='staging'||!env.DB||!env.MAIL_RATE_LIMIT||typeof env.BREVO_API_KEY!=='string'||!env.BREVO_API_KEY.trim()||typeof env.MAIL_SENDER!=='string'||!Number.isSafeInteger(Number(env.MAIL_GLOBAL_DAILY_LIMIT))||Number(env.MAIL_GLOBAL_DAILY_LIMIT)<1||Number(env.MAIL_GLOBAL_DAILY_LIMIT)>100000)return response(503,'unavailable');
  const url=new URL(request.url);
  const match=/^\/v1\/notifications\/([a-z-]+)$/.exec(url.pathname);
- if(url.protocol!=='https:'||url.search||!match||!kinds.has(match[1]))return response(404,'unavailable');
+ const verification=url.pathname==='/v1/verification/request'?'request':url.pathname==='/v1/verification/confirm'?'confirm':null;
+ if(url.protocol!=='https:'||url.search||(!verification&&(!match||!kinds.has(match[1]))))return response(404,'unavailable');
  if(request.method!=='POST')return response(405,'unavailable');
- const kind=match[1],token=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.get('authorization')||'')?.[1];
+ const kind=verification?'owner-verification':match[1],token=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.get('authorization')||'')?.[1];
  if(!token)return response(401,'unauthorized');
  // First rate limit per network identity, then per authenticated owner.
  // CF-Connecting-IP must be supplied by the trusted hosting platform.
@@ -85,6 +87,20 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
  const authorization=await authorizeMailInstallation(env.DB,token,kind);
  if(!authorization)return response(401,'unauthorized');
  try{if(!(await env.MAIL_RATE_LIMIT.limit({key:'owner:'+authorization.ownerId})).success)return response(429,'unavailable');}catch{return response(503,'unavailable');}
+ if(verification){
+  if(typeof env.MAIL_VERIFICATION_SECRET!=='string'||! /^[A-Za-z0-9_-]{43}$/.test(env.MAIL_VERIFICATION_SECRET))return response(503,'unavailable');
+  let body;
+  try{body=await readBoundedJson(request,4096);}catch{return response(400,'not-submitted');}
+  if(verification==='request'){
+   if(!only(body,[])||Object.keys(body).length)return response(400,'not-submitted');
+   const result=await requestMailVerification({db:env.DB,token,secret:env.MAIL_VERIFICATION_SECRET,apiKey:env.BREVO_API_KEY,sender:env.MAIL_SENDER,globalDailyLimit:Number(env.MAIL_GLOBAL_DAILY_LIMIT),fetchImpl});
+   if(!result.challengeId)return response(result.state==='unauthorized'?401:409,result.state);
+   return new Response(JSON.stringify(result),{status:result.state==='accepted'?200:202,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+  }
+  if(!only(body,['challengeId','code','nextToken']))return response(400,'not-confirmed');
+  const result=await confirmMailVerification({db:env.DB,token,secret:env.MAIL_VERIFICATION_SECRET,challengeId:body.challengeId,code:body.code,nextToken:body.nextToken});
+  return response(result.state==='verified'?200:409,result.state);
+ }
  let message;
  try{
   message=renderManagedNotification(kind,await readBoundedJson(request,kind==='invoice'?maxBody:128*1024));
