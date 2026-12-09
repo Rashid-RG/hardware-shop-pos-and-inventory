@@ -106,3 +106,27 @@ test('credit controls match existing role restrictions and never replace an unto
   assert.match(card,/No recorded credit payments/);
   assert.match(customer,/payment\.customerId === customerId && payment\.shopId === customers\.find/);
 });
+
+
+test('customer details use the reusable responsive side panel without changing record access or closing on backdrop clicks',()=>{
+  const frame=readFileSync(new URL('../src/components/SidePanelFrame.tsx',import.meta.url),'utf8');
+  assert.match(frame,/fixed inset-0 z-\[100\] flex justify-end/);
+  assert.match(frame,/role="dialog" aria-modal="true" aria-label=\{label\}/);
+  assert.match(frame,/md:w-\[min\(88vw,72rem\)\]/);
+  assert.match(frame,/aria-pressed=\{expanded\}/);
+  assert.match(frame,/onClick=\{\(\)=>setExpanded\(v=>!v\)\}/);
+  assert.doesNotMatch(frame,/onClose|onClick=\{.*(?:discard|delete|save)/);
+  const start=customer.indexOf('<SidePanelFrame id="ars-customer-workspace"');
+  const end=customer.indexOf('</SidePanelFrame>',start);
+  assert.ok(start>=0&&end>start);
+  const panel=customer.slice(start,end);
+  assert.match(panel,/aria-label="Customer details and full history"/);
+  assert.match(panel,/setSelectedCustomerId\(null\)/);
+  assert.match(panel,/min-h-0 flex-1 overflow-y-auto/);
+  assert.match(panel,/CustomerLedgerPanel customer=\{selectedCustomer\}/);
+  assert.match(panel,/historyRows\.map/);
+  assert.match(panel,/selectedInvoice\.items\.map/);
+  assert.match(panel,/MixedInvoiceRefundPanel/);
+  assert.match(panel,/report=\{customerStatementReport\}/);
+  assert.match(panel,/canOnboard && selectedCustomer\.id !== 'cust-walkin'/);
+});
