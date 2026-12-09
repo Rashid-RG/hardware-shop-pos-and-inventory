@@ -3891,6 +3891,10 @@ app.put('/api/profile', async (req, res) => {
     return res.status(404).json({ error: 'User profile not found' });
   }
 
+  if (Object.prototype.hasOwnProperty.call(req.body || {}, 'email')) {
+    return res.status(400).json({ error: 'Email is not editable through profile settings. Use a protected account migration when available.' });
+  }
+
   const requestedName = String(req.body?.name || '').trim();
   const currentPassword = String(req.body?.currentPassword || '');
   const newPassword = String(req.body?.newPassword || '');
@@ -3937,7 +3941,7 @@ app.put('/api/profile', async (req, res) => {
 
   const token = await createAuthToken({
     email: user.email,
-    name: user.name,
+    name: nextUser.name,
     role: user.role,
     scopedShopId: access.scopedShopId,
     allowedShopIds: access.allowedShopIds,
@@ -3948,7 +3952,7 @@ app.put('/api/profile', async (req, res) => {
     token,
     user: {
       email: user.email,
-      name: user.name,
+      name: nextUser.name,
       role: user.role,
       scopedShopId: access.scopedShopId,
       allowedShopIds: access.allowedShopIds,
@@ -4054,6 +4058,13 @@ app.put('/api/users/:id', requireRole(['Super Admin']), async (req, res) => {
   }
   if (db.users.some((user) => user.email.toLowerCase() === nextEmail && user.id !== id)) {
     return res.status(409).json({ error: 'A user with this email already exists' });
+  }
+
+  // Administrator email is a login and cloud recovery identity, not a
+  // freely editable contact field. A verified migration must coordinate
+  // local credentials, notification ownership and the remote owner binding.
+  if (existing.role === 'Super Admin' && nextEmail !== existing.email.toLowerCase()) {
+    return res.status(409).json({ error: 'Administrator email changes require protected account migration. The original login and recovery identity are unchanged.' });
   }
 
   const updatedUser: UserAccount = {
