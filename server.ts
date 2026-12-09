@@ -124,7 +124,7 @@ import { listImportExpenseReview, linkImportExpense } from './backend/importExpe
 import { initFinancialAccounts, listFinancialAccounts, createFinancialAccount, registerFinancialOpeningBalance, recordFinancialTransfer, registerCustomerCheque, listCustomerCheques, transitionCustomerCheque, registerSupplierCheque, listSupplierCheques, transitionSupplierCheque, recordFinancialReconciliation, listFinancialReconciliations, listFinancialMovements, recordPaidExpense, assignRepresentativeAccount, listRepresentativeAccounts, linkRepresentativeLogin, resolveRepresentativeFinancialIdentity, requestCashHandover, decideCashHandover, financialCashFlow, financialProfitReport, correctHistoricalInvoiceCost, type FinancialAccountKind } from './backend/financialAccounts';
 import { initArsProfitLedger, recordArsProfitAllocation, recordArsOwnershipAgreement } from './backend/partnerProfit';
 import { checkoutTransaction, refundTransaction, previewMixedInvoiceRefund, createPurchaseOrder, allocateTradeDocumentNumber, receivePurchaseOrder, updatePurchaseOrderStatus, updateCustomerCreditLimit, updateCustomerContact, addCustomerCreditPayment, insertSupplierPayment, insertSupplier, insertCustomer, createProductWithIntake, updateProductWithAudit, archiveProduct } from './backend/db';
-import { invoiceTotals, roundMoney } from './src/utils/invoiceTotals';
+import { invoiceTotals, roundMoney, moneyPercent, appliedInvoiceDiscount } from './src/utils/invoiceTotals';
 import {parseSupplierContact,updateSupplierContact} from './backend/supplierContact.mjs';
 import {parseStaffContact,updateStaffContact} from './backend/staffContact.mjs';
 import express from 'express';
@@ -6337,8 +6337,8 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
       if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
         return res.status(400).json({ error: 'Invoice discount percentage must be between 0 and 100' });
       }
-      const expectedAmount = Math.round((subtotal * percent / 100) * 100) / 100;
-      if (Math.abs(expectedAmount - Number(discountAmount || 0)) > 0.011) {
+      const expectedAmount = moneyPercent(subtotal, percent);
+      if (roundMoney(Number(discountAmount ?? 0)) !== expectedAmount) {
         return res.status(400).json({ error: 'Invoice percentage discount does not match the discounted amount' });
       }
     }
@@ -6346,7 +6346,10 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
 
   // Calculate taxes and totals
   const shopProfile = db.settings.shopProfiles?.find(shop => shop.id === activeShopId);
-  const { tax, total } = invoiceTotals(subtotal, shopProfile?.taxRate ?? db.settings.taxRate, discountAmount);
+  const requestedInvoiceDiscount=Number(discountAmount ?? 0);
+  if(!Number.isFinite(requestedInvoiceDiscount)||requestedInvoiceDiscount<0||requestedInvoiceDiscount>1_000_000_000||roundMoney(requestedInvoiceDiscount)!==requestedInvoiceDiscount)return res.status(400).json({error:'Enter a valid invoice discount with at most two decimal places.'});
+  const appliedDiscount=appliedInvoiceDiscount(subtotal,requestedInvoiceDiscount);
+  const { tax, total } = invoiceTotals(subtotal, shopProfile?.taxRate ?? db.settings.taxRate, appliedDiscount);
   const cashPaid = paymentMethod === 'Cash' ? Math.round(Number(cashReceived ?? total) * 100) / 100 : undefined;
   const cashChange = paymentMethod === 'Cash' ? Math.round(Math.max(0, (cashPaid ?? 0) - total) * 100) / 100 : undefined;
   const normalizedPaymentStatus = (paymentMethod === 'Credit Account' ? 'CREDIT SALE' : normalizePaymentStatus(paymentStatus))
@@ -6401,7 +6404,7 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
     items: completedItems,
     subtotal: Math.round(subtotal * 100) / 100,
     tax: tax,
-    discountAmount: Number(discountAmount) || 0,
+    discountAmount: appliedDiscount,
     total: total,
     cashReceived: cashPaid,
     changeDue: cashChange,
@@ -8926,13 +8929,14 @@ app.post('/api/quotations',requireRole(['Super Admin','Store Manager','Cashier']
   if(!Number.isFinite(lineSubtotal)||lineSubtotal>9_000_000_000)
     return res.status(400).json({error:'Quotation total exceeds allowed range.'});
   const profile=db.settings.shopProfiles?.find(shop=>shop.id===activeShopId);
-  const {subtotal,tax,total}=invoiceTotals(lineSubtotal,profile?.taxRate??db.settings.taxRate,discountAmount);
+  const appliedDiscount=appliedInvoiceDiscount(lineSubtotal,discountAmount);
+  const {subtotal,tax,total}=invoiceTotals(lineSubtotal,profile?.taxRate??db.settings.taxRate,appliedDiscount);
   if(!Number.isFinite(total)||total<0)return res.status(400).json({error:'Invalid quotation totals.'});
   const quotation:Quotation={
     id:'quo-'+randomUUID(),shopId:activeShopId,quoteNumber:'',
     date:new Date().toISOString(),validUntil:dateRaw||undefined,
     customerId:customer.id,customerName:customer.name,customerPhone:customer.phone||undefined,
-    items:normalizedItems,subtotal,tax,discountAmount,total,status:'Draft',
+    items:normalizedItems,subtotal,tax,discountAmount:appliedDiscount,total,status:'Draft',
     notes:notes||undefined,createdBy:auth?.name||'System'
   };
   const client=await pool.connect();
