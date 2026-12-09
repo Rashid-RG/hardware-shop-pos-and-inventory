@@ -15,13 +15,17 @@ export function allocateSalesReturn(input:{soldQuantity:number;unitsPerSaleUnit:
 
 /** Credit outstanding receivables first. Excess becomes a customer liability,
  * never an assumed cash refund. Only sellable returned stock is restored here. */
-export function buildSalesReturnJournal(input:{netRevenue:string;tax:string;inventoryCost:string;outstandingReceivable:string;salesAccount:string;taxAccount:string;inventoryAccount:string;costOfGoodsAccount:string;receivablesAccount:string;customerCreditsAccount:string}):JournalLine[]{
+export function buildSalesReturnJournal(input:{netRevenue:string;tax:string;inventoryCost:string;outstandingReceivable:string;salesAccount:string;taxAccount:string;inventoryAccount:string;costOfGoodsAccount:string;receivablesAccount:string;customerCreditsAccount:string;inventoryRounding?:bigint;roundingAccount?:string}):JournalLine[]{
  const revenue=moneyCents(input.netRevenue),tax=moneyCents(input.tax),cost=moneyCents(input.inventoryCost),outstanding=moneyCents(input.outstandingReceivable);
  const total=revenue+tax,applied=total<outstanding?total:outstanding,credit=total-applied;
  const lines:JournalLine[]=[];
  const add=(accountCode:string,debit:bigint,cr:bigint)=>{if(debit||cr)lines.push({accountCode,debit:decimal(debit),credit:decimal(cr)});};
  add(input.salesAccount,revenue,0n);add(input.taxAccount,tax,0n);add(input.receivablesAccount,0n,applied);add(input.customerCreditsAccount,0n,credit);
- add(input.inventoryAccount,cost,0n);add(input.costOfGoodsAccount,0n,cost);
+ const rounding=input.inventoryRounding??0n,carrying=cost+rounding;
+ if(carrying<0n||(cost>0n&&carrying===0n)||(cost===0n&&rounding!==0n))throw Error('Verified return carrying value required.');
+ if(rounding!==0n&&!input.roundingAccount)throw Error('Missing inventory rounding account.');
+ add(input.inventoryAccount,carrying,0n);add(input.costOfGoodsAccount,0n,cost);
+ if(rounding!==0n)add(input.roundingAccount!,rounding<0n?-rounding:0n,rounding>0n?rounding:0n);
  if(new Set(lines.map(l=>l.accountCode)).size!==lines.length)throw Error('Distinct sales return accounts required.');
  validateJournal(lines);return lines;
 }
