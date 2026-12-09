@@ -1,0 +1,17 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+test('customer email editor uses scoped API, role limits, consent and explicit unavailable delivery state',()=>{
+ const ui=read('src/components/CustomerEmailPreferencesEditor.tsx'),view=read('src/components/CustomerEmployeeView.tsx'),server=read('server.ts');
+ for(const kind of ['registration','invoice','quotation','payment-receipt','cheque-status','upcoming-reminder','due-reminder','overdue-reminder','settled-account','monthly-statement','sales-return'])assert.ok(ui.includes("['"+kind+"'"));
+ assert.ok(ui.includes("'X-Shop-Id':shopId"));
+ assert.ok(ui.includes('expectedRevision:status.revision'));
+ assert.ok(ui.includes('Automatic delivery unavailable'));
+ assert.ok(ui.includes('Mailbox ownership not independently verified'));
+ assert.ok(ui.includes('useWorkspaceBlocker(()=>dirty||lock.current||busy)'));
+ assert.ok(ui.includes('UnsavedEditorDialog'));
+ assert.ok(view.includes("canEdit={currentRole==='Super Admin'}"));
+ assert.ok(view.includes("selectedCustomer.id!=='cust-walkin'"));
+ assert.ok(server.includes("app.put('/api/customers/:id/email-preferences',requireRole(['Super Admin'])"));
+});

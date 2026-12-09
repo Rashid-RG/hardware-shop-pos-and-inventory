@@ -7718,8 +7718,9 @@ app.get('/api/customers/:id/email-preferences',requireRole(['Super Admin','Store
 app.put('/api/customers/:id/email-preferences',requireRole(['Super Admin']),async(req,res)=>{
  const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'Customer email review access denied.'});
  if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
+ if(!req.body||!Object.hasOwn(req.body,'expectedRevision')||!(req.body.expectedRevision===null||typeof req.body.expectedRevision==='string'&&/^[a-f0-9-]{36}$/.test(req.body.expectedRevision)))return res.status(400).json({error:'Reload customer email preferences before saving.'});
  try{return res.json(await saveCustomerEmailPreferences(pool,scope.shopId,req.params.id,scope.recordedBy,req.body));}
- catch(e){const message=e instanceof Error?e.message:'';if(['Select a named customer.','Customer not found.','Invalid customer email preferences.','Review the customer email address and permission before enabling.','Customer email changed. Review the current address.'].includes(message))return res.status(409).json({error:message});return res.status(503).json({error:'Customer email review not confirmed.'});}
+ catch(e){const message=e instanceof Error?e.message:'';if(['Select a named customer.','Customer not found.','Invalid customer email preferences.','Review the customer email address and permission before enabling.','Customer email changed. Review the current address.','Customer email preferences changed. Reload and review again.'].includes(message))return res.status(409).json({error:message});return res.status(503).json({error:'Customer email review not confirmed.'});}
 });
 app.get('/api/whatsapp-reminders',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
  const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'Reminder access denied.'});

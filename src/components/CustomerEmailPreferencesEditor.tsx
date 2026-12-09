@@ -1,0 +1,91 @@
+import React,{useEffect,useRef,useState} from 'react';
+import {createPortal} from 'react-dom';
+import {EditorDialogFrame} from './EditorDialogFrame';
+import {UnsavedEditorDialog,type UnsavedEditorDecision} from './UnsavedEditorDialog';
+import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
+const options=[['registration','Registration confirmation'],['invoice','Invoice PDF'],['quotation','Quotation PDF'],['payment-receipt','Payment receipts'],['cheque-status','Cheque status'],['upcoming-reminder','Upcoming payment reminders'],['due-reminder','Payment due reminders'],['overdue-reminder','Overdue payment reminders'],['settled-account','Fully settled account'],['monthly-statement','Monthly account statement'],['sales-return','Sales return notifications']] as const;
+type Status={email:string;enabled:boolean;kinds:string[];overdueDays:number;reviewStatus:string;deliveryAvailable:boolean;revision:string|null};
+type Draft={enabled:boolean;kinds:string[];overdueDays:number;reviewed:boolean;evidence:string};
+const draftFrom=(s:Status):Draft=>({enabled:s.enabled,kinds:s.kinds,overdueDays:s.overdueDays,reviewed:false,evidence:''});
+const valid=(s:unknown):s is Status=>{
+ if(!s||typeof s!=='object')return false;
+ const x=s as Status;
+ return typeof x.email==='string'&&typeof x.enabled==='boolean'&&Array.isArray(x.kinds)&&x.kinds.every(k=>options.some(([id])=>id===k))&&[3,7,14,30].includes(x.overdueDays)&&typeof x.reviewStatus==='string'&&typeof x.deliveryAvailable==='boolean'&&(x.revision===null||typeof x.revision==='string');
+};
+export function CustomerEmailPreferencesEditor({customerId,customerName,customerEmail,shopId,authToken,canEdit,onClose}:{customerId:string;customerName:string;customerEmail:string;shopId:string;authToken:string;canEdit:boolean;onClose:()=>void}){
+ const [status,setStatus]=useState<Status|null>(null),[draft,setDraft]=useState<Draft|null>(null),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[confirm,setConfirm]=useState(false),[error,setError]=useState(''),[saved,setSaved]=useState(false),[reload,setReload]=useState(0);
+ const lock=useRef(false),active=useRef<AbortController|null>(null);
+ const endpoint='/api/customers/'+encodeURIComponent(customerId)+'/email-preferences';
+ const headers={Authorization:'Bearer '+authToken,'X-Shop-Id':shopId};
+ const dirty=!!status&&!!draft&&JSON.stringify(draft)!==JSON.stringify(draftFrom(status));
+ const stale=!!status&&status.email!==customerEmail;
+ useWorkspaceBlocker(()=>dirty||lock.current||busy);
+ useEffect(()=>{
+  const controller=new AbortController();active.current=controller;
+  setLoading(true);setStatus(null);setDraft(null);setError('');setSaved(false);
+  fetch(endpoint,{headers,cache:'no-store',signal:controller.signal}).then(async r=>{const data=await r.json();if(!r.ok||!valid(data))throw Error('Customer email settings unavailable.');if(!controller.signal.aborted){setStatus(data);setDraft(draftFrom(data));}})
+   .catch(()=>{if(!controller.signal.aborted)setError('Could not load customer email preferences. Retry before editing.');})
+   .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
+  return ()=>{controller.abort();active.current?.abort();};
+ },[endpoint,authToken,shopId,reload]);
+ const ready=canEdit&&!!status&&!!draft&&!stale&&!loading&&!busy&&!confirm&&dirty&&!!draft.evidence.trim()&&(!draft.enabled||(!!status.email&&draft.reviewed&&draft.kinds.length>0));
+ const requestClose=()=>{if(lock.current||busy||confirm)return;if(dirty)setConfirm(true);else onClose();};
+ const settle=(choice:UnsavedEditorDecision)=>{
+  setConfirm(false);
+  if(choice==='discard'){onClose();return;}
+  if(choice==='save')requestAnimationFrame(()=>{const form=document.getElementById('ars-customer-email-form');if(form instanceof HTMLFormElement)form.requestSubmit();});
+ };
+ useEffect(()=>{
+  if(busy||confirm)return;
+  const handler=(event:KeyboardEvent)=>{if(event.key==='Escape'&&!event.defaultPrevented){event.preventDefault();requestClose();}};
+  document.addEventListener('keydown',handler);return()=>document.removeEventListener('keydown',handler);
+ });
+ async function save(e:React.FormEvent){
+  e.preventDefault();if(!ready||lock.current||!status||!draft)return;
+  lock.current=true;setBusy(true);setError('');setSaved(false);
+  const controller=new AbortController();active.current=controller;
+  try{
+   const response=await fetch(endpoint,{method:'PUT',headers:{...headers,'Content-Type':'application/json'},cache:'no-store',signal:controller.signal,body:JSON.stringify({...draft,reviewedEmail:status.email,expectedRevision:status.revision})});
+   const data=await response.json();
+   if(!response.ok||!valid(data))throw Error(typeof data?.error==='string'?data.error:'Save not confirmed. Reload to review saved preferences.');
+   if(!controller.signal.aborted){setStatus(data);setDraft(draftFrom(data));setSaved(true);}
+  }catch(e){if(!controller.signal.aborted)setError(e instanceof Error?e.message:'Save not confirmed. Reload before retrying.');}
+  finally{lock.current=false;if(!controller.signal.aborted)setBusy(false);}
+ }
+ return <>{createPortal(<div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3">
+  <EditorDialogFrame title="Customer email preferences" subtitle={customerName+' · Review permission and choose notifications'} section="Customer communications" closeLabel="Close email preferences" busy={busy} onClose={requestClose}>
+   <form id="ars-customer-email-form" onSubmit={save} className="min-h-0 flex flex-1 flex-col text-sm">
+    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 space-y-4">
+     {loading&&<p role="status">Loading current preferences…</p>}
+     {error&&<p role="alert" className="rounded-lg bg-rose-50 p-3 text-rose-800">{error}</p>}
+     {saved&&<p role="status" className="rounded-lg bg-emerald-50 p-3 text-emerald-800">Preferences saved. Delivery remains unavailable until independently authorized.</p>}
+     {status&&draft&&<><section className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+      <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Saved customer address</p>
+      <p className="mt-1 break-all text-base font-bold">{status.email||'No email address saved'}</p>
+      <p className="mt-2 text-xs text-slate-600">{status.reviewStatus==='administrator-reviewed'?'Administrator-reviewed consent recorded':'Customer consent review required'} · Mailbox ownership not independently verified.</p>
+      <p role="status" className="mt-2 font-semibold text-amber-800">Automatic delivery unavailable — settings only.</p>
+      {stale&&<p role="alert" className="mt-2 text-rose-800">Customer address changed. Close and reopen the customer file before saving.</p>}
+     </section>
+     <fieldset disabled={!canEdit||busy||stale} className="space-y-4">
+      {!canEdit&&<p className="text-slate-600">Read only. A Super Admin must review and save consent.</p>}
+      <label className="flex items-center gap-3 rounded-xl border p-3 font-bold"><input type="checkbox" checked={draft.enabled} onChange={e=>setDraft({...draft,enabled:e.target.checked,reviewed:false})}/>Record permission for automatic customer emails</label>
+      <fieldset disabled={!draft.enabled} className="grid gap-2 sm:grid-cols-2">
+       <legend className="mb-2 font-semibold">Notification preferences</legend>
+       {options.map(([id,label])=><label key={id} className="flex items-center gap-2 rounded-lg border p-3"><input type="checkbox" checked={draft.kinds.includes(id)} onChange={e=>setDraft({...draft,kinds:e.target.checked?[...draft.kinds,id]:draft.kinds.filter(k=>k!==id),reviewed:false})}/>{label}</label>)}
+      </fieldset>
+      <label className="block font-semibold">Overdue reminder frequency<select disabled={!draft.enabled} value={draft.overdueDays} onChange={e=>setDraft({...draft,overdueDays:Number(e.target.value),reviewed:false})} className="mt-1 block w-full rounded-lg border p-2">{[3,7,14,30].map(d=><option key={d} value={d}>Every {d} days</option>)}</select></label>
+      {draft.enabled&&<label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3"><input type="checkbox" checked={draft.reviewed} onChange={e=>setDraft({...draft,reviewed:e.target.checked})}/><span>I reviewed this exact address and confirmed the customer's permission for the selected communications. This does not verify mailbox ownership.</span></label>}
+      <label className="block font-semibold">Consent or withdrawal evidence<textarea maxLength={500} rows={3} value={draft.evidence} onChange={e=>setDraft({...draft,evidence:e.target.value})} placeholder="Record how and when the customer confirmed or withdrew permission. Do not enter passwords or codes." className="mt-1 block w-full rounded-lg border p-3 font-normal"/><span className="text-xs font-normal text-slate-500">{draft.evidence.length}/500</span></label>
+     </fieldset></>}
+     {!loading&&!status&&<button type="button" onClick={()=>setReload(x=>x+1)} className="rounded-lg border px-4 py-2">Retry loading</button>}
+    </div>
+    <footer className="shrink-0 border-t bg-white p-4 flex flex-wrap items-center justify-end gap-2">
+     <p role="status" className="mr-auto text-xs text-slate-600">{dirty?'Unsaved changes':'No unsaved changes'}</p>
+     <button type="button" disabled={busy} onClick={requestClose} className="rounded-lg border px-4 py-2">Close</button>
+     {canEdit&&<button type="submit" disabled={!ready} className="rounded-lg bg-[#182a45] px-4 py-2 font-semibold text-white disabled:opacity-40">{busy?'Saving…':'Save preferences'}</button>}
+    </footer>
+   </form>
+  </EditorDialogFrame></div>,document.body)}
+  {confirm&&<UnsavedEditorDialog title="Save customer email preferences?" onDecision={settle}/>}
+ </>;
+}

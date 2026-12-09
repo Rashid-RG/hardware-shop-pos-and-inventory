@@ -43,6 +43,10 @@ export async function saveCustomerEmailPreferences(db,shopId,customerId,actor,in
   const customer=(await c.query('SELECT email,created_at::text AS incarnation FROM customers WHERE shop_id=$1 AND id=$2 FOR UPDATE',[shopId,customerId])).rows[0];
   if(!customer)throw Error('Customer not found.');
   if(p.enabled&&(!validNotificationEmail(customer.email)||customer.email!==p.reviewedEmail))throw Error('Customer email changed. Review the current address.');
+  if(Object.hasOwn(input,'expectedRevision')){
+   const previous=(await c.query('SELECT revision FROM ars_customer_email_preferences WHERE shop_id=$1 AND customer_id=$2 FOR UPDATE',[shopId,customerId])).rows[0];
+   if((previous?.revision||null)!==input.expectedRevision)throw Error('Customer email preferences changed. Reload and review again.');
+  }
   const revision=randomUUID(),args=[shopId,customerId,customer.incarnation,customer.email||'',p.enabled,JSON.stringify(p.kinds),p.overdueDays,revision,p.evidence,actor];
   await c.query(`INSERT INTO ars_customer_email_preferences(shop_id,customer_id,customer_created_at,email,enabled,kinds,overdue_days,revision,evidence,actor)
   VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10) ON CONFLICT(shop_id,customer_id) DO UPDATE SET

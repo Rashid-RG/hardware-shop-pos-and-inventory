@@ -34,3 +34,9 @@ test('address changes revoke permission and retain an audit event atomically',as
  assert.match(calls[0].sql,/email IS DISTINCT FROM/);assert.match(calls[0].sql,/INSERT INTO ars_customer_email_preference_events/);
  assert.deepEqual(calls[0].args.slice(0,3),['s','c','new@example.com']);
 });
+
+test('stale preferences revision cannot overwrite a later review or withdrawal',async()=>{
+ const calls=[];const client={async query(sql,args){calls.push(sql);return {rows:sql.startsWith('SELECT email')?[{email:consent.reviewedEmail,incarnation:'2026-12-10 00:00:00+00'}]:sql.startsWith('SELECT revision')?[{revision:'new-review'}]:[]};},release(){}};
+ await assert.rejects(()=>saveCustomerEmailPreferences({connect:async()=>client},'s','c','admin',{...consent,expectedRevision:null}),/preferences changed/);
+ assert.equal(calls.at(-1),'ROLLBACK');assert.equal(calls.some(s=>s.startsWith('INSERT')),false);
+});

@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { Customer, Employee, Role, CustomerCreditPayment, SalesTransaction, StoreSettings } from '../types';
 import { CustomerLedgerPanel } from './CustomerLedgerPanel';
+import {CustomerEmailPreferencesEditor} from './CustomerEmailPreferencesEditor';
 import {useCustomerReturnHistory,invoiceReturnReduction} from '../utils/customerReturnHistory';
 import { MixedInvoiceRefundPanel } from './MixedInvoiceRefundPanel';
 import {refundRecoveryState} from '../utils/refundRecovery';
@@ -91,6 +92,8 @@ export default function CustomerEmployeeView({
   const staffContact=canEditStaff?employees.find(emp=>emp.id===staffContactId&&emp.shopId===collectionShopId):undefined;
   useEffect(()=>{setStaffFileId(null);setStaffContactId(null);},[collectionAuthToken,collectionShopId,paymentDraftOwner,currentRole,viewMode]);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
+  const [emailPreferencesId,setEmailPreferencesId]=useState<string|null>(null);
+  useEffect(()=>setEmailPreferencesId(null),[collectionAuthToken,collectionShopId,currentRole,viewMode,selectedCustomerId]);
   const [customerFileTab, setCustomerFileTab] = useState<'overview'|'ledger'|'activity'>('overview');
   useEffect(()=>setCustomerFileTab('overview'),[selectedCustomerId]);
   const [isReportsOpen, setIsReportsOpen] = useState(false);
@@ -788,7 +791,7 @@ export default function CustomerEmployeeView({
             <div className="mx-auto max-w-7xl space-y-3">
               <div hidden={customerFileTab!=="overview"} className="space-y-3"><section className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-2 lg:grid-cols-4">
                 <div><p className="text-xs text-slate-500">Phone</p><p className="break-words font-semibold">{selectedCustomer.phone || 'Not provided'}</p></div>
-                <div><p className="text-xs text-slate-500">Email</p><p className="break-words font-semibold">{selectedCustomer.email || 'Not provided'}</p></div>
+                <div><p className="text-xs text-slate-500">Email</p><p className="break-words font-semibold">{selectedCustomer.email || 'Not provided'}</p>{canOnboard&&collectionAuthToken&&collectionShopId&&selectedCustomer.shopId===collectionShopId&&selectedCustomer.id!=='cust-walkin'&&<button type="button" onClick={()=>setEmailPreferencesId(selectedCustomer.id)} className="mt-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-800">Email preferences</button>}</div>
                 <div><p className="text-xs text-slate-500">Address</p><p className="break-words font-semibold">{selectedCustomer.address || 'Not provided'}</p></div>
                 <div><p className="text-xs text-slate-500">Recorded purchases</p><p className="font-semibold">{selectedInvoices.length} invoices</p></div>
               </section>
@@ -914,6 +917,7 @@ export default function CustomerEmployeeView({
         </SidePanelFrame>, document.body
       )}
 
+      {activeTab==='customers'&&canOnboard&&collectionAuthToken&&collectionShopId&&selectedCustomer&&selectedCustomer.id===emailPreferencesId&&selectedCustomer.shopId===collectionShopId&&<CustomerEmailPreferencesEditor key={JSON.stringify([collectionAuthToken,collectionShopId,selectedCustomer.id,currentRole])} customerId={selectedCustomer.id} customerName={selectedCustomer.name} customerEmail={selectedCustomer.email||''} shopId={collectionShopId} authToken={collectionAuthToken} canEdit={currentRole==='Super Admin'} onClose={()=>setEmailPreferencesId(null)}/>}
       {customerExit&&<UnsavedEditorDialog title="Save customer changes?" onDecision={settleCustomerExit}/>}
       {editingCustomer && createPortal(
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3">
