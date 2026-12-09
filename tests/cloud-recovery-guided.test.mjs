@@ -49,3 +49,39 @@ test('guided route preserves trust confirmation and local administrator guard, a
  assert.match(ui,/onGuidedPrepare\(latest.stem\)/);
  assert.match(ui,/onGuidedPrepare\(selected\)/);
 });
+
+test('account authority must remain current across every asynchronous preparation boundary',async()=>{
+ const expected=[[],['download'],['download','test'],['download','test','receipt'],['download','test','receipt','observe'],['download','test','receipt','observe','review']];
+ for(let stop=1;stop<=6;stop++){
+  const f=fixture();let checks=0;
+  const r=await prepareGuidedCloudRecovery({...f.args,assertCurrent:async()=>++checks!==stop});
+  assert.equal(r.state,'incomplete');assert.equal(r.operationalRecoveryAuthorized,false);
+  assert.deepEqual(f.events,expected[stop-1]);
+ }
+});
+test('local protection is rechecked after asynchronous remote verification',async()=>{
+ const f=fixture();
+ const r=await prepareGuidedCloudRecovery({...f.args,assertCurrent:async()=>{f.stop();return true;}});
+ assert.equal(r.state,'incomplete');assert.deepEqual(f.events,[]);assert.equal(r.operationalRecoveryAuthorized,false);
+});
+test('account discovery preparation consumes exact current candidate and does not activate live data',async()=>{
+ const read=p=>readFile(new URL('../'+p,import.meta.url),'utf8');
+ const server=await read('server.ts'),route=server.split("if(action==='prepare-discovered-recovery'){")[1].split("}else if(action==='retry-recovery'){")[0];
+ assert.match(route,/candidate.stem!==req.body\?\.stem/);
+ assert.match(route,/candidate.deviceId!==id/);
+ assert.match(route,/candidate.ownerRevision!==owner.revision/);
+ assert.match(route,/candidate.authRevision!==authRevision/);
+ assert.match(route,/candidate.expiresAt<=Date.now\(\)/);
+ assert.match(route,/trustedBackupConfirmed!==true/);
+ assert.match(route,/activeBackupIdentity/);
+ assert.match(route,/recoveryOnlyConnection/);
+ assert.ok(route.indexOf('accountRecoveryCandidate=null')<route.indexOf('prepareGuidedCloudRecovery'));
+ assert.match(route,/discovery.candidate\?\.stem!==candidate.stem/);
+ assert.match(route,/prepareGuidedCloudRecovery\(\{stem:candidate.stem,stillAllowed:allowed,assertCurrent/);
+ assert.match(route,/readCloudDrillReceipt/);
+ assert.doesNotMatch(route,/retainCloudMaintenanceRequest|claimCloudMaintenanceRequest|prepareCloudRecoveryRollback/);
+ const ui=await read('src/components/CloudAccountPanel.tsx');
+ assert.match(ui,/stem:selected.stem,trustedBackupConfirmed:true/);
+ assert.match(ui,/data.operationalRecoveryAuthorized!==false/);
+ assert.match(ui,/disabled=\{busy\|\|!password\|\|!trusted\}/);
+});
