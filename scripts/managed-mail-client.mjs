@@ -37,6 +37,28 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch})
   locks.add(id);try{return await operation();}finally{locks.delete(id);}
  }
  return Object.freeze({
+  // The invitation package comes from trusted administration, not a
+  // renderer or a self-issued registration form. Persist the client-generated
+  // token before redemption so loss of the response cannot lose the device.
+  async redeemInvitation({invite,ownerId,installationId,email,expectedEmail}){
+   if(typeof invite!=='string'||!/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(invite)||!accountIdValid(installationId)||email!==expectedEmail)throw Error('Invalid trusted invitation.');
+   return exclusively(installationId,async()=>{
+    const id=installationId,name='mailbootstrap-'+id;
+    const expected={schema:1,kind:'mailbootstrap',id,origin,ownerId,installationId,email};
+    let record;
+    try{record=await read('mailbootstrap',id);}catch{
+     await store.write(name,validateAccountCredential(name,{...expected,token:randomBytes(32).toString('base64url')}));
+     record=await read('mailbootstrap',id);
+    }
+    if(Object.keys(expected).some(k=>record[k]!==expected[k])||record.token===invite)throw Error('Protected invitation identity differs.');
+    if(await status(record,'verification'))return {state:'retained',recordId:id};
+    await post('/v1/enrollment/redeem',{token:invite},{bootstrapToken:record.token});
+    // The receipt is not proof. Only the authoritative, exact retained
+    // credential status establishes enrollment, including lost responses.
+    if(await status(record,'verification'))return {state:'retained',recordId:id};
+    return {state:'held-for-review'};
+   });
+  },
   // The provisioning authority, not the registration form, supplies identity.
   async retainBootstrap(record){
    const r=validateAccountCredential('mailbootstrap-'+record.id,record);
