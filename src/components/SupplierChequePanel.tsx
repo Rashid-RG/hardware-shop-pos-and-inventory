@@ -1,3 +1,4 @@
+import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import { EditorDialogFrame } from './EditorDialogFrame';
 import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog';
 import { createPortal } from 'react-dom';
@@ -21,7 +22,8 @@ export default function SupplierChequePanel({authToken,shopId,owner,purchaseOrde
  useEffect(()=>{setHistoryId('');setHistory(null);setHistoryError('');},[shopId,authToken]);
  useEffect(()=>{if(!historyId)return;const c=new AbortController();setHistory(null);setHistoryError('');fetch('/api/supplier-cheques/'+encodeURIComponent(historyId)+'/history',{headers:{Authorization:'Bearer '+authToken,'X-Shop-Id':shopId},cache:'no-store',signal:c.signal}).then(async r=>{const d=await r.json();if(!r.ok||!Array.isArray(d.events))throw Error(d.error||'Unable to load history.');if(!c.signal.aborted)setHistory(d);}).catch(e=>{if(!c.signal.aborted)setHistoryError(e.message);});return()=>c.abort();},[historyId,shopId,authToken]);
  const lock=useRef(false),today=reportDay(new Date()),storageKey='ars:pending-supplier-cheque:'+JSON.stringify([owner||'',shopId]);
- const discard=useConfirmationDialog();
+ useWorkspaceBlocker(()=>lock.current||busy);
+  const discard=useConfirmationDialog();
  const initialDate=useRef('');
  const draftDirty=!!mode&&(mode==='Register'?!!(poId||bankId||number||amount||issued!==initialDate.current||due!==initialDate.current||note):!!(date!==initialDate.current||note));
  async function closeEditor(){
