@@ -21,9 +21,9 @@ const scopeAllows=(scope,verified,kind)=>(scope==='verification'&&verified===0&&
 export async function authorizeMailInstallation(db,token,kind){
  try{
   const hash=await hashInstallationCredential(token);
-  const row=await db.prepare("SELECT i.installation_id,i.owner_id,i.owner_revision,i.scope,o.email,o.verified FROM mail_installations i JOIN mail_owners o ON o.owner_id=i.owner_id AND o.revision=i.owner_revision WHERE i.credential_hash=? AND i.revoked=0 AND i.expires_at>? AND o.enabled=1").bind(hash,seconds()).first();
+  const row=await db.prepare("SELECT i.installation_id,i.owner_id,i.owner_revision,i.scope,i.expires_at,o.email,o.verified FROM mail_installations i JOIN mail_owners o ON o.owner_id=i.owner_id AND o.revision=i.owner_revision WHERE i.credential_hash=? AND i.revoked=0 AND i.expires_at>? AND o.enabled=1").bind(hash,seconds()).first();
   if(!row||!validEmail(row.email)||!scopeAllows(row.scope,row.verified,kind))return null;
-  return Object.freeze({installationId:row.installation_id,ownerId:row.owner_id,revision:row.owner_revision,credentialHash:hash,recipient:row.email,kind});
+  return Object.freeze({installationId:row.installation_id,ownerId:row.owner_id,revision:row.owner_revision,credentialHash:hash,recipient:row.email,expiresAt:row.expires_at,kind});
  }catch{return null;}
 }
 
