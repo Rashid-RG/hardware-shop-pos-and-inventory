@@ -1,3 +1,4 @@
+import { EditorDialogFrame } from './EditorDialogFrame';
 import LandedCostApprovalPanel from './LandedCostApprovalPanel';
 import { reportDay } from '../utils/reporting';
 import { ReportExportMenu } from './ReportExportMenu';
@@ -91,30 +92,32 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
    {notice&&<p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">{notice}</p>}
    {mode==='shipments'&&registerOpen&&['Super Admin','Store Manager'].includes(currentRole)&&createPortal(
     <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3">
-      <section role="dialog" aria-modal="true" aria-label="Register incoming shipment" className="flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl">
-      <header className="flex items-center justify-between bg-[#182a45] px-4 py-3 text-white"><strong>Register incoming shipment</strong><button type="button" disabled={saving} onClick={()=>setRegisterOpen(false)} aria-label="Close shipment registration" className="px-2 text-xl">×</button></header>
+      <EditorDialogFrame title="Register incoming shipment" subtitle="Link the purchase order, record shipping costs and review before saving." section="Import shipments" closeLabel="Close shipment registration" busy={saving} onClose={()=>setRegisterOpen(false)}>
       <form id="shipment-register-form" onSubmit={add} className="min-h-0 flex-1 overflow-y-auto p-4">
       {error&&<p role="alert" className="mb-2 rounded bg-rose-50 p-2 text-sm text-rose-700">{error}</p>}
-      <h3 className="mb-2 text-xs font-semibold text-slate-600">Link an existing purchase order and enter shipment details</h3>
+      <h3 className="mb-2 text-sm font-semibold text-slate-900">1. Purchase order and shipment details</h3>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <label className="text-xs font-semibold">Purchase order *
           <select required value={form.purchaseOrderId} onChange={e=>setForm(v=>({...v,purchaseOrderId:e.target.value}))}
             className="mt-1 block w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm"><option value="">Select open purchase order</option>
             {openOrders.map(po=><option key={po.id} value={po.id}>{po.poNumber} · {po.supplierName}</option>)}</select>
         </label>
-        {([['shipmentReference','Shipment reference *'],['containerNumber','Container / BL reference'],['etaDate','Expected arrival date'],['exchangeRateLkr','LKR per foreign unit *'],['freightLkr','Freight LKR'],['customsLkr','Customs / duty LKR'],['clearanceLkr','Clearance LKR']] as const).map(([field,label])=>
+        {([['shipmentReference','Shipment reference *'],['containerNumber','Container / BL reference'],['etaDate','Expected arrival date']] as const).map(([field,label])=>
           <label key={field} className="text-xs font-semibold">{label}
-            <input required={field==='shipmentReference'||field==='exchangeRateLkr'} type={field==='etaDate'?'date':field==='exchangeRateLkr'||field.endsWith('Lkr')?'number':'text'}
-              min={field==='exchangeRateLkr'?'0.000001':field.endsWith('Lkr')?'0':undefined}
-              step={field==='exchangeRateLkr'?'any':field.endsWith('Lkr')?'0.01':undefined}
+            <input required={field==='shipmentReference'} type={field==='etaDate'?'date':'text'}
               value={form[field]} onChange={e=>setForm(v=>({...v,[field]:e.target.value}))}
               className="mt-1 block w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm" />
           </label>)}
+      </div>
+      <h3 className="mb-2 mt-4 border-t pt-3 text-sm font-semibold text-slate-900">2. Currency and import charges</h3>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <label className="text-xs font-semibold">Invoice currency<select value={form.currency} onChange={e=>setForm(v=>({...v,currency:e.target.value,exchangeRateLkr:e.target.value==='LKR'?'1':''}))}
           className="mt-1 block w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm">
           <option value="CNY">CNY</option><option value="USD">USD</option><option value="LKR">LKR</option></select></label>
+        {([['exchangeRateLkr','LKR per foreign unit *'],['freightLkr','Freight LKR'],['customsLkr','Customs / duty LKR'],['clearanceLkr','Clearance LKR']] as const).map(([field,label])=><label key={field} className="text-xs font-semibold">{label}<input required={field==='exchangeRateLkr'} type="number" min={field==='exchangeRateLkr'?'0.000001':'0'} step={field==='exchangeRateLkr'?'any':'0.01'} value={form[field]} onChange={e=>setForm(v=>({...v,[field]:e.target.value}))} className="mt-1 block w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm"/></label>)}
       </div>
       <p className="mt-2 text-xs text-slate-600">Exchange rate is the documented LKR rate per foreign currency unit. Purchase order values are already in LKR; do not convert them again.</p>
+      <h3 className="mb-2 mt-4 border-t pt-3 text-sm font-semibold text-slate-900">3. Review shipment and estimated landed cost</h3>
       {validCharges&&selectedOrder&&<div className="mt-3 grid grid-cols-1 gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:grid-cols-3"><div><p className="text-xs text-slate-500">Purchase order value (LKR)</p><strong>Rs. {format(selectedOrder.total)}</strong></div><div><p className="text-xs text-slate-500">Import charges (LKR)</p><strong>Rs. {format(totalCharges)}</strong></div><div><p className="text-xs text-slate-500">Estimated landed total (LKR)</p><strong>Rs. {format(Number(selectedOrder.total)+totalCharges)}</strong></div></div>}
       {registrationIssue&&<p role="status" className="mt-2 text-xs text-amber-800">{registrationIssue}</p>}
       {form.purchaseOrderId && <div className="mt-3 rounded-xl border border-slate-200 p-3">
@@ -130,8 +133,8 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
       </label>
       <p className="mt-3 flex items-center gap-2 text-xs text-slate-500"><ShieldCheck className="h-4 w-4 text-emerald-600"/>Registering a shipment does not add stock or pay suppliers.</p>
       </form>
-      <footer className="flex justify-end gap-2 border-t p-3"><button type="button" disabled={saving} onClick={()=>setRegisterOpen(false)} className="rounded-lg border px-4 py-2 text-xs font-semibold">Cancel</button><button type="submit" form="shipment-register-form" disabled={saving||loading||!!registrationIssue} className="rounded-lg bg-amber-400 px-4 py-2 text-xs font-bold disabled:opacity-50">{saving?'Saving…':'Register shipment'}</button></footer>
-      </section>
+      <footer className="shrink-0 flex justify-end gap-2 border-t p-3"><button type="button" disabled={saving} onClick={()=>setRegisterOpen(false)} className="rounded-lg border px-4 py-2 text-xs font-semibold">Cancel</button><button type="submit" form="shipment-register-form" disabled={saving||loading||!!registrationIssue} className="rounded-lg bg-amber-400 px-4 py-2 text-xs font-bold disabled:opacity-50">{saving?'Saving…':'Register shipment'}</button></footer>
+      </EditorDialogFrame>
     </div>,document.body)}
    <section className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
      <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold">{mode==='shipments'?'Shipment history':'Shipments awaiting warehouse receipt'}</h3>
