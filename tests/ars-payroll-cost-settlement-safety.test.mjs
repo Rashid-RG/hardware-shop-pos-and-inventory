@@ -1,9 +1,10 @@
+import {tsImport} from 'tsx/esm/api';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {calculatePayroll,earnedPayrollCost} from '../backend/payrollCalculation.ts';
-import {planDetailedPayrollJournal} from '../backend/payrollJournalPlan.ts';
-import {assertSalaryPaymentHistory} from '../backend/salaryPayments.ts';
+const {calculatePayroll,earnedPayrollCost}=await tsImport('../backend/payrollCalculation.ts',import.meta.url);
+const {planDetailedPayrollJournal}=await tsImport('../backend/payrollJournalPlan.ts',import.meta.url);
+const {assertSalaryPaymentHistory}=await tsImport('../backend/salaryPayments.ts',import.meta.url);
 const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 const decimal=n=>(n/100).toFixed(2);
 const input=(base,extra,leave,advance)=>{
