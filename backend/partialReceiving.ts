@@ -1,7 +1,7 @@
 import { postReceiptBatch } from './receiptJournal';
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { allocateReceiptCost, weightedAverageReceiptCost } from './receiptCosting';
+import { allocateReceiptCost, weightedAverageReceiptCost, MAX_INVENTORY_QUANTITY } from './receiptCosting';
 import { initLandedCostTables } from './landedCost';
 import { purchaseVariant } from './purchaseVariant';
 import { baseQuantity } from '../src/utils/unitConversion';
@@ -123,6 +123,7 @@ export const receivePartialOrder = async (
       let costing:ReturnType<typeof weightedAverageReceiptCost>|undefined;
       const previousQuantity=Number(variant?variant.quantity:product.quantity);
       const previousCost=Number(variant?variant.costPrice:product.cost_price);
+      if(!Number.isSafeInteger(previousQuantity)||previousQuantity<0||!Number.isSafeInteger(stockIn)||stockIn<1||previousQuantity+stockIn>MAX_INVENTORY_QUANTITY)throw Error('Inventory quantity exceeds the supported storage range.');
       if(approval){
         const approved=approval.snapshot.items.find((i:any)=>i.itemId===String(row.id));
         const factor=row.selling_unit_id?Number(row.base_units_per_purchase_unit):1;
@@ -134,6 +135,7 @@ export const receivePartialOrder = async (
         if(costing)variant.costPrice=costing.unitCost;
         variant.quantity = Number(variant.quantity || 0) + line.quantity;
         const total = variants.reduce((sum,v) => sum + Number(v.quantity || 0),0);
+        if(!variants.every(v=>Number.isSafeInteger(Number(v.quantity))&&Number(v.quantity)>=0)||!Number.isSafeInteger(total)||total>MAX_INVENTORY_QUANTITY)throw Error('Variant stock total exceeds the supported storage range.');
         await client.query(
           'UPDATE products SET quantity=$1,variants_json=$2::jsonb,updated_at=NOW(),cost_price=CASE WHEN $5::boolean THEN $6::numeric ELSE cost_price END WHERE id=$3 AND shop_id=$4',
           [total,JSON.stringify(variants),product.id,shopId,!!costing,variants[0]?.costPrice??product.cost_price]);
