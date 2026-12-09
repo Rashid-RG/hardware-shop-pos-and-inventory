@@ -38,7 +38,16 @@ test('backup recovery and company profile are separate restricted business works
   assert.match(app,/<ImportShipmentView/);
 });
 test('partner and import modules use isolated PostgreSQL tables, not whole-db overwrite',()=>{
-  assert.match(server,/CREATE TABLE IF NOT EXISTS ars_import_shipments/);
+  const shipmentSchema=readFileSync(new URL('../backend/importShipmentSchema.ts',import.meta.url),'utf8');
+  const receiving=readFileSync(new URL('../backend/partialReceiving.ts',import.meta.url),'utf8');
+  assert.match(shipmentSchema,/CREATE TABLE IF NOT EXISTS ars_import_shipments/);
+  assert.match(shipmentSchema,/UNIQUE\(shop_id, purchase_order_id\)/);
+  assert.match(shipmentSchema,/UNIQUE\(shop_id, shipment_reference\)/);
+  assert.match(server,/import \{initImportShipmentTables\} from '\.\/backend\/importShipmentSchema'/);
+  assert.match(server,/await initImportShipmentTables\(database\)/);
+  assert.match(receiving,/import \{initImportShipmentTables\} from '\.\/importShipmentSchema'/);
+  assert.match(receiving,/await initImportShipmentTables\(pool\)/);
+  assert.ok(receiving.indexOf('await initImportShipmentTables(pool)')<receiving.indexOf('await initLandedCostTables(pool)'));
   assert.match(server,/CREATE TABLE IF NOT EXISTS ars_business_partners/);
   assert.match(server,/CREATE TABLE IF NOT EXISTS ars_partner_capital_entries/);
   assert.match(server,/api\/ars\/import-shipments\/\:id\/receive/);
