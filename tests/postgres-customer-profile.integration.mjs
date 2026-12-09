@@ -46,6 +46,39 @@ test('customer contact edits are shop-scoped and preserve financial balances and
       [shopId]
     );
     assert.equal(audit.rowCount, 1);
+
+    // Validate the additive indexes and legacy link audit on the actual schema.
+    const {initOperationalDatabaseIndexes,auditOperationalRelationships}=await import('../backend/operationalDatabaseAudit.ts');
+    const client=await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await initOperationalDatabaseIndexes(client); // repeated initialization is safe
+      const expected=['ars_sales_shop_date','ars_sales_credit_customer','ars_sales_items_transaction','ars_purchase_shop_supplier','ars_purchase_items_order','ars_customer_payment_bill','ars_customer_payment_invoice','ars_supplier_payment_order','ars_stock_history_product','ars_invoice_print_transaction'];
+      const indexes=(await client.query(`SELECT c.relname AS name,i.indisvalid AS valid FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relname=ANY($1::text[])`,[expected])).rows;
+      assert.deepEqual(indexes.map(x=>x.name).sort(),expected.slice().sort());
+      assert.ok(indexes.every(x=>x.valid));
+      const clean=await auditOperationalRelationships(client,shopId);
+      assert.equal(clean.requiresReview,false);
+      assert.equal(clean.checks.length,10);
+      assert.equal(clean.complete,false);
+      const otherShop=shopId+'-foreign';
+      // A cross-shop legacy link and an orphan invoice reference must both be
+      // visible without changing the real customer's shop or balance.
+      await client.query("INSERT INTO customer_credit_payments(id,shop_id,customer_id,customer_name,amount,date,payment_method,invoice_id) VALUES($1,$2,$3,'CI fixture',0.01,CURRENT_DATE,'Cash',$4)",['ci-audit-'+key,otherShop,customerId,'missing-invoice-'+key]);
+      const disputed=await auditOperationalRelationships(client,otherShop);
+      assert.equal(disputed.requiresReview,true);
+      assert.equal(disputed.checks.find(x=>x.check==='customer_payment_customer').count,'1');
+      assert.equal(disputed.checks.find(x=>x.check==='customer_payment_invoice').count,'1');
+      assert.equal((await auditOperationalRelationships(client,shopId)).requiresReview,false);
+      await client.query('ROLLBACK');
+      assert.equal((await auditOperationalRelationships(client,otherShop)).requiresReview,false);
+      await client.query('BEGIN READ ONLY');
+      assert.equal((await auditOperationalRelationships(client,shopId)).requiresReview,false);
+      await client.query('ROLLBACK');
+    } finally {
+      await client.query('ROLLBACK').catch(()=>{});
+      client.release();
+    }
   } finally {
     await pool.end();
   }
