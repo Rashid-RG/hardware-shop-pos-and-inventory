@@ -1,16 +1,5 @@
 import type {Pool,PoolClient} from 'pg';
-import {validStoredMoney} from '../src/utils/invoiceTotals';
-import {MAX_INVENTORY_QUANTITY} from './receiptCosting';
-// Below 10^15 cents, the number-valued report interface preserves cent round trips.
-const MAX_REPORT_CENTS=999999999999999n;
-export function inventoryLineValue(quantity:number,cost:number|null){
- if(!Number.isSafeInteger(quantity)||quantity<0||quantity>MAX_INVENTORY_QUANTITY)return {issue:'Invalid quantity',value:null,cents:0n};
- if(quantity===0)return {issue:'',value:0,cents:0n};
- if(cost===null||!validStoredMoney(cost)||cost<=0)return {issue:'Missing, zero or invalid cost',value:null,cents:0n};
- const cents=BigInt(quantity)*BigInt(Math.round(cost*100));
- if(cents>MAX_REPORT_CENTS)return {issue:'Value exceeds report precision range',value:null,cents:0n};
- return {issue:'',value:Number(cents)/100,cents};
-}
+import {inventoryLineValue,MAX_REPORT_CENTS} from './receiptCosting';
 export async function inventoryValuation(db:Pool|PoolClient,shopId:string){
  const result=await db.query(`SELECT id,name,sku,category,status,quantity,cost_price,variants_json,shared_stock_units FROM products WHERE shop_id=$1 ORDER BY name,id`,[shopId]);
  let knownCents=0n;
