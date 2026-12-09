@@ -112,6 +112,18 @@ Nine direct source assertions against the committed inventory file passed; this 
 
 No Node test suite, installer build, CI run or actual financial transaction executed in this batch.
 
+### Cash handover editor modernization checkpoint
+
+- [x] Representative request and manager decision editors use the shared compact popup with viewport portals, fixed actions, draft discard confirmation on close/Cancel/Escape and separate recorded cash, pending reservations and available cash summaries.
+- [x] Representative request requires readable saved-request storage, an active listed office account, positive two-decimal amount within available cash and no existing pending request. A storage-read error is shown separately from data loading errors. Exact saved request ID and body remain preserved; no automatic financial submission from a close prompt.
+- [x] Manager decision review shows source, receiving account, amount, request note and status. Rejection requires a reason. An uncertain decision disables editing and submission in that popup and directs the operator to refresh the register before another decision. No automatic opposite decision, replacement request or retry.
+- [x] Eight direct source checks passed, including exact representative request transport/payload and voucher retrieval preservation, unchanged manager decision payload and retained amount/account guards. Three source tests added in `tests/ars-cash-handover-editor.test.mjs`.
+- [ ] Execute regression tests, TypeScript/build, actual installed representative and manager acceptance: request, insufficient cash, storage failure, exact retry, physical receipt, rejection, concurrent decisions, ambiguous response, refreshed status and confirmed voucher print/download.
+- [ ] The existing server remains authoritative for transfers and scope. Manager decision review state is component-local; durable uncertain-decision recovery and same-owner session transition safety are not independently verified. No claim that every financial edge case is resolved.
+- [ ] Next UI batch: partner capital. Preserve owner authorization, ownership shares, account postings, approval and financial history.
+
+No Node test suite, CI run, installer build or real handover transaction executed in this batch.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
