@@ -214,7 +214,7 @@ export default function ProductManagementView({
   const [productValidation,setProductValidation]=useState('');
   const invalidProductField=React.useRef<HTMLElement|null>(null);
   const productTabs=[['quick','Quick entry'],['details','Details & specifications'],['variants','Variants']] as const;
-  const revealInvalidProductField=(event:React.InvalidEvent<HTMLFormElement>)=>{
+  const revealInvalidProductField=(event:React.FormEvent<HTMLFormElement>)=>{
     event.preventDefault();
     if(invalidProductField.current)return;
     const field=event.target;
