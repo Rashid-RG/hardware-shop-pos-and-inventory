@@ -1,4 +1,5 @@
 name: Hardware POS checks
+# Native acceptance retry after completed run 48416133220; batches 18–20 and confirmed CI fixes.
 # Native acceptance candidate after business logic and UI batches 1–17; retain every existing gate.
 # Final accounting candidate: Windows native 166/166, TypeScript and production build passed at c518a311.
 # Revalidate corrected legacy assertions; all application code and safety gates retained.
