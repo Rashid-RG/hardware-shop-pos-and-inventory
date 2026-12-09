@@ -24,7 +24,7 @@ export async function inventoryValuation(db:Pool|PoolClient,shopId:string){
 export async function inventoryCostHistory(db:Pool,shopId:string,productId:string,offset:number){
  const result=await db.query(`SELECT c.*,b.purchase_order_id,b.received_by,a.shipment_id FROM ars_receipt_cost_entries c
  JOIN ars_receipt_batches b ON b.id=c.batch_id AND b.shop_id=c.shop_id
- JOIN ars_landed_cost_approvals a ON a.id=c.approval_id AND a.shop_id=c.shop_id
+ LEFT JOIN ars_landed_cost_approvals a ON a.id=c.approval_id AND a.shop_id=c.shop_id
  WHERE c.shop_id=$1 AND c.product_id=$2 ORDER BY c.recorded_at DESC,c.batch_id,c.purchase_order_item_id LIMIT 101 OFFSET $3`,[shopId,productId,offset]);
  return {rows:result.rows.slice(0,100),offset,hasMore:result.rows.length>100};
 }
