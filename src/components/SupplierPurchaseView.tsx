@@ -9,6 +9,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { notify } from '../utils/notifications';
 import { EditorDialogFrame } from './EditorDialogFrame';
+import { SupplierContactEditor, type SupplierContactUpdate } from './SupplierContactEditor';
 import { UnsavedEditorDialog, type UnsavedEditorDecision } from './UnsavedEditorDialog';
 import {
   Truck,
@@ -42,6 +43,7 @@ interface SupplierPurchaseViewProps {
   currentUser: string;
   taxConfig?: { taxRate: number; storeName: string; currency: string; invoicePrefix: string };
   onAddSupplier: (supData: Omit<Supplier, 'id'>) => Promise<void>;
+  onUpdateSupplier?: (id:string,update:SupplierContactUpdate)=>Promise<void>;
   onCreatePO: (poData: { supplierId: string; supplierName: string; items: any[]; orderUser: string }) => Promise<void>;
   onReceivePO: (poId: string, receiveUser: string) => Promise<void>;
   onAddSupplierPayment: (payload: SupplierPaymentRequest) => Promise<void>;
@@ -56,6 +58,7 @@ export default function SupplierPurchaseView({
   currentUser,
   taxConfig,
   onAddSupplier,
+  onUpdateSupplier,
   onCreatePO,
   onReceivePO,
   onAddSupplierPayment,
@@ -228,7 +231,8 @@ export default function SupplierPurchaseView({
   const supplierSaveLock=useRef(false);
   const [supplierExit,setSupplierExit]=useState(false);
   const [supplierDetailId,setSupplierDetailId]=useState<string|null>(null);
-  useEffect(()=>setSupplierDetailId(null),[financialAuthToken,financialShopId,financialOwner,currentRole]);
+  const [supplierContactId,setSupplierContactId]=useState<string|null>(null);
+  useEffect(()=>{setSupplierDetailId(null);setSupplierContactId(null);},[financialAuthToken,financialShopId,financialOwner,currentRole]);
 
   // New PO Composer details
   const [isPOOpen, setIsPOOpen] = useState(false);
@@ -462,6 +466,8 @@ export default function SupplierPurchaseView({
   // Read-only profile uses only records already supplied to this workspace,
   // with an additional exact supplier/shop match for financial summaries.
   const supplierDetail=suppliers.find(s=>s.id===supplierDetailId&&(!financialShopId||s.shopId===financialShopId));
+  const canEditSupplier=!!onUpdateSupplier&&!!financialShopId&&['Super Admin','Store Manager'].includes(currentRole);
+  const supplierContact=canEditSupplier?suppliers.find(s=>s.id===supplierContactId&&s.shopId===financialShopId):undefined;
   const detailOrders=supplierDetail?purchaseOrders.filter(p=>p.supplierId===supplierDetail.id&&p.shopId===supplierDetail.shopId).sort((a,b)=>b.date.localeCompare(a.date)):[];
   const detailPayments=supplierDetail?supplierPayments.filter(p=>p.supplierId===supplierDetail.id&&p.shopId===supplierDetail.shopId).sort((a,b)=>b.date.localeCompare(a.date)):[];
   const detailOrdered=detailOrders.filter(p=>p.status!=='Cancelled').reduce((sum,p)=>sum+p.total,0);
@@ -906,7 +912,8 @@ export default function SupplierPurchaseView({
         </div>
       )}
 
-      {supplierDetail&&createPortal(
+      {supplierContact&&financialShopId&&onUpdateSupplier&&<SupplierContactEditor key={JSON.stringify([financialAuthToken,financialShopId,financialOwner,supplierContact.id])} supplier={supplierContact} shopId={financialShopId} onSave={onUpdateSupplier} onClose={()=>setSupplierContactId(null)}/>}
+      {supplierDetail&&!supplierContact&&createPortal(
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3">
           <EditorDialogFrame title={supplierDetail.companyName||supplierDetail.name} subtitle="Supplier profile · Read-only overview" section="Supplier directory" closeLabel="Close supplier profile" onClose={()=>setSupplierDetailId(null)}>
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-4 p-4 sm:p-5">
@@ -924,7 +931,7 @@ export default function SupplierPurchaseView({
                 {detailPayments.length?detailPayments.slice(0,5).map(p=><div key={p.id} className="flex flex-wrap justify-between gap-2 border-t border-slate-100 py-2 text-sm"><span>{reportDay(p.date)} · {p.paymentMethod}</span><strong>{currencySymbol}{moneyValue(p.amount)}</strong></div>):<p className="text-sm text-slate-500">No recorded payments in the available records.</p>}
               </section>
             </div>
-            <footer className="shrink-0 flex justify-end border-t border-slate-200 p-4"><button type="button" onClick={()=>setSupplierDetailId(null)} className="rounded-lg bg-[#182a45] px-5 py-2.5 text-sm font-semibold text-white">Close profile</button></footer>
+            <footer className="shrink-0 flex flex-wrap justify-end gap-2 border-t border-slate-200 p-4">{canEditSupplier&&supplierDetail.shopId===financialShopId&&<button type="button" onClick={()=>setSupplierContactId(supplierDetail.id)} className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold">Edit contact details</button>}<button type="button" onClick={()=>setSupplierDetailId(null)} className="rounded-lg bg-[#182a45] px-5 py-2.5 text-sm font-semibold text-white">Close profile</button></footer>
           </EditorDialogFrame>
         </div>,document.body)}
       {supplierExit&&<UnsavedEditorDialog title="Save supplier changes?" onDecision={settleSupplierExit}/>}
