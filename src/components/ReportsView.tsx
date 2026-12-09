@@ -1,3 +1,5 @@
+import { SidePanelFrame } from './SidePanelFrame';
+import { createPortal } from 'react-dom';
 import { inReportPeriod, lineProfit, lineRevenue, reportDay, saleProfit, savedSaleUnit } from '../utils/reporting';
 import React, { useState, useMemo } from 'react';
 import {
@@ -34,6 +36,8 @@ export default function ReportsView({ customerCreditPayments, transactions, prod
   const [summaryOpen,setSummaryOpen]=useState(true);
   const [visibleRows, setVisibleRows] = useState(20);
   const [customerId,setCustomerId]=useState('');
+  const [invoiceSelection,setInvoiceSelection]=useState<{id:string;shopId:string}|null>(null);
+  React.useEffect(()=>setInvoiceSelection(null),[taxConfig.activeShopId]);
   const customerOptions=useMemo(()=>{
     const options=new Map<string,string>();
     for(const record of [...transactions,...customerCreditPayments]){
@@ -50,6 +54,8 @@ export default function ReportsView({ customerCreditPayments, transactions, prod
   const filteredTx = useMemo(() => {
     return transactions.filter(t => inReportPeriod(t.date, fromDate, toDate)&&(!selectedCustomer||t.customerId===selectedCustomer)&&t.shopId===taxConfig.activeShopId);
   }, [transactions, fromDate, toDate,selectedCustomer,taxConfig.activeShopId]);
+
+  const selectedInvoice=activeTab==='sales'&&invoiceSelection?.shopId===taxConfig.activeShopId?filteredTx.find(t=>t.id===invoiceSelection?.id):undefined;
 
   const filteredExpenses = useMemo(() => {
     return manualExpenses.filter((e) => inReportPeriod(e.date, fromDate, toDate));
@@ -191,7 +197,7 @@ export default function ReportsView({ customerCreditPayments, transactions, prod
                   const p = calcProfit(t);
                   return (
                     <tr key={t.id} className="hover:bg-slate-50/50">
-                      <td className="px-4 py-2.5 font-mono text-indigo-600 font-semibold">{t.invoiceNumber}</td>
+                      <td className="px-4 py-2.5 font-mono text-indigo-600 font-semibold"><button type="button" aria-label={`View invoice ${t.invoiceNumber}`} onClick={()=>{if(taxConfig.activeShopId&&t.shopId===taxConfig.activeShopId)setInvoiceSelection({id:t.id,shopId:taxConfig.activeShopId});}} className="rounded text-left underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-indigo-500">{t.invoiceNumber}</button></td>
                       <td className="px-4 py-2.5 text-slate-500">{reportDay(t.date)}</td>
                       <td className="px-4 py-2.5 font-medium text-slate-800">{t.customerName}</td>
                       <td className="px-4 py-2.5 text-slate-500">{t.salesRepName || 'Not recorded'}</td>
@@ -319,6 +325,25 @@ export default function ReportsView({ customerCreditPayments, transactions, prod
           </div>
         )}
       </div>
+      {selectedInvoice&&createPortal(
+        <SidePanelFrame aria-label="Saved sales invoice details">
+          <header className="shrink-0 flex flex-wrap items-start justify-between gap-2 border-b border-slate-200 bg-white p-4">
+            <div><p className="text-xs font-bold uppercase tracking-wide text-indigo-700">Recorded invoice · Read only</p><h2 className="mt-1 text-xl font-bold text-slate-900">{selectedInvoice.invoiceNumber}</h2><p className="text-sm text-slate-600">{reportDay(selectedInvoice.date)} · {selectedInvoice.status||'Completed'}</p></div>
+            <button type="button" onClick={()=>setInvoiceSelection(null)} className="rounded-lg border px-3 py-2 text-sm font-semibold">Close invoice details</button>
+          </header>
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 space-y-3">
+            <dl className="grid gap-3 rounded-xl border bg-white p-4 sm:grid-cols-2">
+              <div><dt className="text-xs text-slate-500">Customer</dt><dd className="font-semibold break-words">{selectedInvoice.customerName}</dd></div>
+              <div><dt className="text-xs text-slate-500">Sales Representative</dt><dd className="font-semibold">{selectedInvoice.salesRepName||'Not recorded'}</dd></div>
+              <div><dt className="text-xs text-slate-500">Original payment arrangement</dt><dd className="font-semibold">{selectedInvoice.paymentMethod}</dd></div>
+              <div><dt className="text-xs text-slate-500">Recorded invoice total</dt><dd className="font-bold">Rs. {amount(selectedInvoice.total)}</dd></div>
+            </dl>
+            <section className="rounded-xl border bg-white p-3"><h3 className="mb-2 text-sm font-bold">Saved invoice items</h3><div className="overflow-x-auto"><table className="w-full min-w-[580px] text-left text-sm"><thead className="bg-slate-100 text-xs text-slate-600"><tr><th className="p-2">Product / description</th><th className="p-2">U/M</th><th className="p-2 text-right">Qty</th><th className="p-2 text-right">Rate (LKR)</th><th className="p-2 text-right">Discount</th></tr></thead><tbody>{selectedInvoice.items.map((item,index)=><tr key={index} className="border-t"><td className="p-2"><strong>{item.productName}{item.variantName?' · '+item.variantName:''}</strong>{item.invoiceDescription&&<p className="text-xs text-slate-600">{item.invoiceDescription}</p>}</td><td className="p-2">{savedSaleUnit(item)||'Not recorded'}</td><td className="p-2 text-right">{item.quantity}</td><td className="p-2 text-right">{amount(item.sellingPrice)}</td><td className="p-2 text-right">{Number(item.discount||0)}%{Number(item.discountAmount||0)>0?' + Rs. '+amount(Number(item.discountAmount)):''}</td></tr>)}</tbody></table></div></section>
+            <dl className="space-y-2 rounded-xl border bg-white p-4 text-sm"><div className="flex justify-between"><dt>Saved subtotal</dt><dd>Rs. {amount(selectedInvoice.subtotal)}</dd></div><div className="flex justify-between"><dt>Saved invoice discount</dt><dd>Rs. {amount(selectedInvoice.discountAmount)}</dd></div><div className="flex justify-between"><dt>Saved tax</dt><dd>Rs. {amount(selectedInvoice.tax)}</dd></div><div className="flex justify-between border-t pt-2 font-bold"><dt>Recorded total</dt><dd>Rs. {amount(selectedInvoice.total)}</dd></div></dl>
+            <p className="text-xs text-slate-600">These are the original recorded invoice values, not the current receivable balance. Use the customer account for subsequent collections and returns. This view does not issue, edit, refund or reprint an invoice.</p>
+          </div>
+        </SidePanelFrame>,document.body)}
+
     </div>
   );
 }
