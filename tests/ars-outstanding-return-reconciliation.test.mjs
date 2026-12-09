@@ -1,7 +1,8 @@
+import {tsImport} from 'tsx/esm/api';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {invoiceReceivableCents,readInvoiceReturnReduction} from '../backend/returnAwareReceivables.ts';
+const {invoiceReceivableCents,readInvoiceReturnReduction}=await tsImport('../backend/returnAwareReceivables.ts',import.meta.url);
 const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 test('invoice collections and return credits conserve the outstanding balance',()=>{
  let cases=0;
