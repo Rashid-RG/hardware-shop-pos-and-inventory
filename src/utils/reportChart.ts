@@ -1,4 +1,5 @@
 import type { BusinessReport } from './businessReport';
+import {sumMoney} from './invoiceTotals';
 export type ReportChart={title:string;label:string;points:{name:string;value:number}[]};
 export function buildReportChart(report:BusinessReport):ReportChart|null{
  const h=report.headers;
@@ -13,12 +14,12 @@ export function buildReportChart(report:BusinessReport):ReportChart|null{
   return points.length?{title:'Records by '+h[group],label:'Record count',points}:null;
  }
  const product=h.findIndex(v=>v==='Product');
- const revenue=h.findIndex(v=>/^Revenue \(LKR\)$/.test(v));
+ const revenue=h.findIndex(v=>/^(Revenue|Line sales) \(LKR\)$/.test(v));
  if(product>=0&&revenue>=0){
   const totals=new Map<string,number>();
-  for(const row of report.rows){const value=row[revenue];if(typeof value!=='number'||!Number.isFinite(value))continue;const key=String(row[product]??'');totals.set(key,(totals.get(key)||0)+value);}
+  for(const row of report.rows){const value=row[revenue];if(typeof value!=='number'||!Number.isFinite(value))continue;const key=String(row[product]??'');totals.set(key,sumMoney([totals.get(key)||0,value]));}
   const points=[...totals].sort((a,b)=>b[1]-a[1]).slice(0,10).map(([name,value])=>({name,value}));
-  return points.length?{title:'Top products by revenue',label:'Revenue (LKR)',points}:null;
+  return points.length?{title:h[revenue]==='Line sales (LKR)'?'Top products by line sales (before invoice discounts)':'Top products by revenue',label:h[revenue],points}:null;
  }
  const name=h.findIndex(v=>v==='Shop name');
  const outstanding=h.findIndex(v=>v==='Outstanding (LKR)');
