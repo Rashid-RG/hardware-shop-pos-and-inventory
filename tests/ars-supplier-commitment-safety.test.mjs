@@ -1,8 +1,9 @@
+import {tsImport} from 'tsx/esm/api';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {remainingSupplierReturnCredit} from '../backend/supplierRefunds.ts';
-import {assertSupplierOrderCommitment} from '../backend/supplierAdvance.ts';
+const {remainingSupplierReturnCredit}=await tsImport('../backend/supplierRefunds.ts',import.meta.url);
+const {assertSupplierOrderCommitment}=await tsImport('../backend/supplierAdvance.ts',import.meta.url);
 const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 
 test('consumed supplier return credits never become refundable because of new advances',()=>{
