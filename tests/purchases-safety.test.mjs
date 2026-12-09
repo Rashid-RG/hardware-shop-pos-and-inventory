@@ -7,7 +7,10 @@ const db = readFileSync(new URL('../backend/db.ts', import.meta.url), 'utf8');
 const routes = server.split("app.post('/api/purchases'")[1]?.split('// Suppliers Routes')[0] || '';
 
 test('purchase routes use row-level database transactions and never rewrite all tables', () => {
-  assert.match(routes, /await createPurchaseOrder\(po\)/);
+  assert.match(routes, /await createPurchaseOrder\(po,\(client,event\)=>enqueueBusinessOwnerEvent\(client,event,getActiveShopContext\(db,req\)\.activeShopName\)\)/);
+  const create = db.split('export const createPurchaseOrder = ')[1]?.split('export const receivePurchaseOrder')[0] || '';
+  assert.match(create, /if\(queuePurchaseEmail&&po\.shopId\)[^\n]+\s+await client\.query\('COMMIT'\)/);
+  assert.match(create, /await client\.query\('ROLLBACK'\)/);
   assert.match(routes, /Direct full-order stock posting is disabled/);
   assert.doesNotMatch(routes, /await receivePurchaseOrder\(po\.id, activeShopId/);
   assert.match(routes, /await updatePurchaseOrderStatus\(po\.id, activeShopId/);

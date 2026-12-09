@@ -1,5 +1,6 @@
 import {initOperationalDatabaseIndexes} from './backend/operationalDatabaseAudit';
 import {initWhatsAppReminders,listReminderQueue,saveReminderConsent,runWhatsAppReminders} from './backend/whatsappReminders';
+import {readCustomerEmailPreferences,saveCustomerEmailPreferences} from './backend/services/customerEmailPreferences.mjs';
 import {invoiceEmail,passwordRecoveryEmail,validNotificationEmail,ownerVerificationEmail,registrationEmail,recoveryConnectionTestEmail} from './backend/services/businessEmail.mjs';
 import {initBusinessEmailOutbox,enqueueInvoiceOwnerEmail,enqueueBusinessOwnerEvent,quarantinePreviousOwnerJobs,enqueueManagedWelcome} from './backend/services/businessEmailOutbox.mjs';
 import {runInvoiceEmailWorker} from './backend/services/businessEmailWorker.mjs';
@@ -7708,6 +7709,17 @@ app.get('/api/representative/me',requireRole(['Cashier']),async(req,res)=>{
     if(!account)return res.status(404).json({error:'Assigned cash account unavailable.'});
     res.setHeader('Cache-Control','no-store');return res.json({...identity,balance:account.balance});
   }catch(error){console.error('Representative identity read failed',error);return res.status(500).json({error:'Unable to load your cash account.'});}
+});
+app.get('/api/customers/:id/email-preferences',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
+ const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'Customer email preferences access denied.'});
+ try{res.setHeader('Cache-Control','no-store');return res.json(await readCustomerEmailPreferences(pool,scope.shopId,req.params.id));}
+ catch(e){const message=e instanceof Error?e.message:'';if(['Select a named customer.','Customer not found.'].includes(message))return res.status(404).json({error:message});return res.status(503).json({error:'Customer email preferences unavailable.'});}
+});
+app.put('/api/customers/:id/email-preferences',requireRole(['Super Admin']),async(req,res)=>{
+ const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'Customer email review access denied.'});
+ if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
+ try{return res.json(await saveCustomerEmailPreferences(pool,scope.shopId,req.params.id,scope.recordedBy,req.body));}
+ catch(e){const message=e instanceof Error?e.message:'';if(['Select a named customer.','Customer not found.','Invalid customer email preferences.','Review the customer email address and permission before enabling.','Customer email changed. Review the current address.'].includes(message))return res.status(409).json({error:message});return res.status(503).json({error:'Customer email review not confirmed.'});}
 });
 app.get('/api/whatsapp-reminders',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
  const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'Reminder access denied.'});

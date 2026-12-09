@@ -13,6 +13,7 @@ import { initReceivableAging, enforceOverdueCreditPolicy } from './receivableAgi
 import {initHistoricalReceivables} from './historicalReceivables';
 import {initHistoricalPayables} from './historicalPayables';
 import {initWhatsAppReminders} from './whatsappReminders';
+import {initCustomerEmailPreferences,invalidateChangedCustomerEmail} from './services/customerEmailPreferences.mjs';
 import {initOutstandingReports} from './outstandingReports';
 import {initFifoCollections} from './fifoCollections';
 import {initCollectionAssignments} from './collectionAssignments';
@@ -507,6 +508,7 @@ export const initDbTables = async () => {
     await initFifoCollections(client);
     await initOutstandingReports(client);
     await initWhatsAppReminders(client);
+    await initCustomerEmailPreferences(client);
     await initPositionRegisters(client);
     await initGeneralLedger(client);
     await client.query('COMMIT');
@@ -1338,6 +1340,7 @@ export const updateCustomerContact = async (
       [details.name, details.phone, details.email, details.address, customerId, shopId]
     );
     if (!updated.rowCount) throw new Error('Customer not found in this shop.');
+    await invalidateChangedCustomerEmail(client,shopId,customerId,details.email,actor);
     await client.query(
       `INSERT INTO activity_logs (id, shop_id, date, user_name, role, action, details)
        VALUES ($1,$2,NOW(),$3,$4,'Updated Customer',$5)`,
