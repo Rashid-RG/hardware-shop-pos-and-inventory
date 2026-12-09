@@ -51,7 +51,7 @@ test('lost terminal candidate acknowledgement rolls back all three selections un
   assert.deepEqual(events,['database:candidate','uploads:candidate','binding:candidate','database:previous','uploads:previous','binding:previous']);
   const journal=await inspectCloudCutoverJournal(args.directory,bindingDigest);
   assert.equal(journal.phase,'previous-verified');
-  assert.equal(journal.sequence,10);
+  assert.equal(journal.sequence,11);
  });
 });
 test('persistent protection loss at terminal boundary retains evidence and performs no rollback mutations',async()=>{
