@@ -125,6 +125,18 @@ Operator-side owner approval, invitation issuance/delivery and host configuratio
 
 The relay renewal endpoint now requires `MAIL_RENEWAL_ENABLED=true` in staging, and desktop background renewal requires `ARS_MANAGED_MAIL_STAGING_RENEWAL=true` in addition to the existing activation and delivery settings. The original local binding remains the anchor for immutable successor generations. Do not activate these switches on operational installations until native storage and hosted acceptance have passed.
 
+## Password recovery delivery foundation
+
+The existing local PostgreSQL password recovery remains authoritative. A separate internal staging transport, `recovery-delivery.mjs`, accepts only a local UUID challenge identifier and six-digit OTP from an already verified notification installation. The recipient is derived from the existing owner binding. The cloud cannot set a local password, choose a recipient or restore a database. The OTP is processed by the email provider, not retained in the relay delivery ledger or returned in the response.
+
+Migration `0004_password_recovery_delivery.sql` extends the delivery ledger kind constraint while copying all rows and recreating indexes. Apply only within the hosting migration transaction on an isolated staging database. Reservations share existing owner and global quotas, enforce an owner-wide five-minute cooldown, and retain duplicate protection even after cooldown or uncertain delivery. Never retry an ambiguous delivery with a replacement challenge.
+
+Five focused tests passed on Node 22.16.0 with actual SQLite migrations, actual recovery and provider code, and simulated provider responses. All eight input/source/test Git blob hashes matched GitHub (including the test blob bc3baee64cc17ced10231fc3931c567209fea7b1). No hosted migration, HTTP endpoint, local login integration or real email delivery was enabled. The combined suite, full application build and Windows acceptance remain pending. This is an internal delivery foundation only, not a completed password-reset workflow.
+
+```sh
+node --test tests/managed-email-recovery-delivery.test.mjs
+```
+
 ## Focused tests
 
 ```sh
