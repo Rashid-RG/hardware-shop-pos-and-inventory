@@ -64,6 +64,16 @@ test('real Windows DPAPI protects account records and rejects copied or replaced
   const deviceId=randomUUID(),device={schema:1,kind:'device',id:deviceId,origin:record.origin,deviceVerifier:record.deviceVerifier,expiresAt:record.expiresAt,ownerId:'fixture-owner',email:'owner@example.com'};
   assert.equal(await store.write('device-'+deviceId,device),true);
   assert.deepEqual(await store.listDevices(),[device]);
+  const mailId=randomUUID(),challengeId=randomUUID(),mail={schema:1,kind:'mailbootstrap',id:mailId,origin:'https://mail.example.com',ownerId:'fixture-owner',installationId:'fixture-installation',email:'owner@example.com',token:randomSecret()};
+  const next={...mail,kind:'mailnext',id:challengeId,challengeId,token:randomSecret()};
+  for(const r of [mail,next]){
+   const name=r.kind+'-'+r.id;
+   assert.equal(await store.write(name,r),true);
+   assert.deepEqual(await store.read(name),r);
+   assert.equal((await readFile(join(folder,name+'.dpapi'))).includes(Buffer.from(r.token)),false);
+   await assert.rejects(store.write(name,{...r,token:randomSecret()}),/unavailable/);
+  }
+  assert.deepEqual(await store.listDevices(),[device]);
  }finally{
   if(old===undefined)delete process.env.LOCALAPPDATA;else process.env.LOCALAPPDATA=old;
   await rm(root,{recursive:true,force:true});
