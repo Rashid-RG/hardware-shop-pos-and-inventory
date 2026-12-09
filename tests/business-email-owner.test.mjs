@@ -36,3 +36,26 @@ test('registration OTP starts only from matching successful unrestricted adminis
  assert.match(panel,/const initial=registrationVerification\?\?/);
  assert.match(app,/Finish later/);
 });
+
+
+test('email verification provides explicit keyboard-friendly steps without changing protected requests',()=>{
+ const panel=readFileSync(new URL('../src/components/BusinessEmailPanel.tsx',import.meta.url),'utf8');
+ const app=readFileSync(new URL('../src/App.tsx',import.meta.url),'utf8');
+ assert.match(panel,/Step 1 of 2 · Confirm identity/);
+ assert.match(panel,/Step 2 of 2 · Email code/);
+ assert.match(panel,/autoComplete="one-time-code" inputMode="numeric" pattern="\[0-9\]\{6\}"/);
+ assert.match(panel,/codeInput\.current\?\.focus\(\)/);
+ assert.match(panel,/if\(!busy&&code\.length===6\)void operate\('verify'\)/);
+ assert.match(panel,/if\(!busy&&password\)void operate\('request'\)/);
+ assert.match(panel,/if\(running\.current\|\|busy\)return/);
+ assert.match(panel,/currentPassword:password,reactivate:status\?\.verified===true&&!status\.deliveryProtected/);
+ assert.match(panel,/challengeId:challenge,code,reactivate:status\?\.verified===true&&!status\.deliveryProtected,confirmation:'RESUME NEW NOTIFICATIONS ONLY'/);
+ assert.match(panel,/finally\{setPassword\(''\);setBusy\(false\)/);
+ assert.match(panel,/Provider acceptance is not confirmation of inbox delivery/);
+ const start=app.indexOf('{registrationGuide && authUser?.role');
+ const guide=app.slice(start,app.indexOf('{isProfileModalOpen &&',start));
+ assert.match(guide,/min-h-0 flex-1 overflow-y-auto/);
+ assert.match(guide,/shrink-0 flex flex-wrap justify-end/);
+ assert.match(guide,/Finish later/);
+ assert.match(guide,/Open backup setup/);
+});
