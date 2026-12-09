@@ -15,7 +15,7 @@ function code6(){
 async function digest(secret,authorization,challengeId,code){
  if(!tokenValid(secret))throw Error('Verification secret unavailable.');
  const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
- const bytes=await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(JSON.stringify(['ARS mail verification v1',authorization.ownerId,authorization.installationId,authorization.revision,challengeId,code])));
+ const bytes=await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(JSON.stringify(['ARS mail verification v1',authorization.ownerId,authorization.installationId,authorization.revision,authorization.recipient,challengeId,code])));
  return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
 }
 export async function requestMailVerification({db,token,secret,apiKey,sender,globalDailyLimit,fetchImpl=globalThis.fetch}){
