@@ -210,7 +210,22 @@ export default function ProductManagementView({
 
   // Form Modal States
   const [isFormOpen, setIsFormOpen] = useState(false);
-  const [showAdvancedProduct, setShowAdvancedProduct] = useState(false);
+  const [productTab,setProductTab]=useState<'quick'|'details'|'variants'>('quick');
+  const [productValidation,setProductValidation]=useState('');
+  const invalidProductField=React.useRef<HTMLElement|null>(null);
+  const productTabs=[['quick','Quick entry'],['details','Details & specifications'],['variants','Variants']] as const;
+  const revealInvalidProductField=(event:React.InvalidEvent<HTMLFormElement>)=>{
+    event.preventDefault();
+    if(invalidProductField.current)return;
+    const field=event.target;
+    if(!(field instanceof HTMLInputElement||field instanceof HTMLSelectElement||field instanceof HTMLTextAreaElement))return;
+    invalidProductField.current=field;
+    const tab=field.closest('[data-product-tab]')?.getAttribute('data-product-tab');
+    if(tab==='quick'||tab==='details'||tab==='variants')setProductTab(tab);
+    const label=field.labels?.[0]?.textContent?.trim()||field.getAttribute('placeholder')||field.getAttribute('aria-label')||'Product field';
+    setProductValidation(label+': '+field.validationMessage);
+    requestAnimationFrame(()=>{invalidProductField.current=null;if(field.isConnected)field.focus();});
+  };
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
 
@@ -522,7 +537,7 @@ export default function ProductManagementView({
   const handleOpenAdd = () => {
     setEditingProduct(null);
     setNewProductMultipleUnits(false);setNewBoxFactor('');setNewBoxPrice('');setNewBoxCount(0);setNewTierPrices({pieceWholesale:'',pieceDealer:'',boxWholesale:'',boxDealer:''});
-    setShowAdvancedProduct(false);
+    setProductTab('quick');setProductValidation('');
     const generatedCode = 'ARS-' + crypto.randomUUID().slice(0, 12).toUpperCase();
     setName('');
     setSku(generatedCode);
@@ -552,7 +567,7 @@ export default function ProductManagementView({
   const handleOpenEdit = (p: Product) => {
     setEditingProduct(p);
     setNewProductMultipleUnits(false);setNewBoxFactor('');setNewBoxPrice('');setNewBoxCount(0);setNewTierPrices({pieceWholesale:'',pieceDealer:'',boxWholesale:'',boxDealer:''});
-    setShowAdvancedProduct(false); // Advanced fields remain accessible without overwhelming staff.
+    setProductTab('quick');setProductValidation('');
     setName(p.name);
     setSku(p.sku);
     setBarcode(p.barcode);
@@ -1012,12 +1027,14 @@ export default function ProductManagementView({
             subtitle={editingProduct ? editingProduct.name+' · '+editingProduct.sku : 'Register a wholesale product and its selling units.'}
             section="Product catalog" closeLabel="Close product editor"
             busy={isSubmitting||isUploadingImage} onClose={()=>setIsFormOpen(false)}>
-            <form id="ars-product-editor" onSubmit={handleSubmit} className="min-h-0 flex flex-1 flex-col text-xs font-sans">
+            <form id="ars-product-editor" onSubmit={handleSubmit} onInvalidCapture={revealInvalidProductField} onChange={()=>setProductValidation('')} className="min-h-0 flex flex-1 flex-col text-xs font-sans">
+              <nav aria-label="Product editor sections" className="shrink-0 flex gap-1 overflow-x-auto border-b border-slate-200 bg-white px-3 py-2">{productTabs.map(([id,label])=><button key={id} type="button" aria-pressed={productTab===id} aria-controls={`ars-product-tab-${id}`} disabled={isSubmitting||isUploadingImage} onClick={()=>setProductTab(id)} className={"shrink-0 rounded-lg px-3 py-2 text-xs font-semibold "+(productTab===id?"bg-[#182a45] text-white":"text-slate-600 hover:bg-slate-100")}>{label}</button>)}</nav>
+              {productValidation&&<p role="alert" className="shrink-0 border-b border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-800">{productValidation}</p>}
               <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-slate-50/70 px-4 py-4 sm:px-6">
-              <div className="grid grid-cols-2 gap-3">
+              <section id="ars-product-tab-quick" data-product-tab="quick" hidden={productTab!=='quick'}><div className="grid grid-cols-2 gap-3">
                 {/* Store Department Category at the very top (full width) */}
                 <div className="col-span-2 bg-indigo-50/40 p-2.5 rounded-xl border border-indigo-150 shadow-2xs">
-                  <label className="block text-indigo-950 font-bold mb-1.5 text-sm">Category *</label>
+                  <label className="block text-indigo-950 font-bold mb-1.5 text-sm" htmlFor="input-prod-category">Category *</label>
                   <input
                     id="input-prod-category"
                     type="text"
@@ -1038,7 +1055,7 @@ export default function ProductManagementView({
                 {/* Core fields are always visible: staff can complete them in any order. */}
                   <>
                     <div className="col-span-2">
-                      <label className="block text-slate-500 font-semibold mb-1">Product name *</label>
+                      <label className="block text-slate-500 font-semibold mb-1" htmlFor="input-prod-name">Product name *</label>
                       <input
                         id="input-prod-name"
                         type="text"
@@ -1098,7 +1115,7 @@ export default function ProductManagementView({
 
                     {!editingProduct&&canActivatePackaging&&<div className="col-span-2 rounded-lg border border-slate-200 p-3"><label className="block font-semibold mb-1">Selling units<select className="mt-1 w-full rounded border p-2" value={newProductMultipleUnits?'multiple':'single'} onChange={e=>{if(e.target.value==='single'&&newBoxCount>0){notify.warning('Clear opening boxes before switching to a single unit.');return;}setNewProductMultipleUnits(e.target.value==='multiple');}}><option value="single">Single unit</option><option value="multiple">Box &amp; Piece — shared inventory</option></select></label>{newProductMultipleUnits&&<p className="text-xs text-slate-600">Enter per-piece prices and opening boxes or loose pieces. No separate activation is needed for a new product.</p>}</div>}
                     <div>
-                      <label className="block text-slate-500 font-semibold mb-1">Buying cost{!editingProduct&&newProductMultipleUnits?' per piece':''} ({currencySymbol})</label>
+                      <label className="block text-slate-500 font-semibold mb-1" htmlFor="input-prod-cost">Buying cost{!editingProduct&&newProductMultipleUnits?' per piece':''} ({currencySymbol})</label>
                       <input
                         id="input-prod-cost"
                         type="number"
@@ -1111,7 +1128,7 @@ export default function ProductManagementView({
                     </div>
 
                     <div>
-                      <label className="block text-slate-500 font-semibold mb-1">Selling price{!editingProduct&&newProductMultipleUnits?' per piece':editingProduct?.sharedStockUnits?' per '+editingProduct.sharedStockUnits.baseUnit.toLowerCase():''} ({currencySymbol})</label>
+                      <label className="block text-slate-500 font-semibold mb-1" htmlFor="input-prod-sell">Selling price{!editingProduct&&newProductMultipleUnits?' per piece':editingProduct?.sharedStockUnits?' per '+editingProduct.sharedStockUnits.baseUnit.toLowerCase():''} ({currencySymbol})</label>
                       <input
                         id="input-prod-sell"
                         readOnly={!!editingProduct?.sharedStockUnits}
@@ -1125,7 +1142,7 @@ export default function ProductManagementView({
                     </div>
 
                     <div>
-                      <label className="block text-slate-500 font-semibold mb-1">{editingProduct ? `Current stock quantity${editingProduct.sharedStockUnits?" ("+editingProduct.sharedStockUnits.baseUnit+")":""}` : newProductMultipleUnits ? "Opening loose pieces" : "Opening stock quantity"}</label>
+                      <label className="block text-slate-500 font-semibold mb-1" htmlFor="input-prod-qty">{editingProduct ? `Current stock quantity${editingProduct.sharedStockUnits?" ("+editingProduct.sharedStockUnits.baseUnit+")":""}` : newProductMultipleUnits ? "Opening loose pieces" : "Opening stock quantity"}</label>
                       <input
                         id="input-prod-qty"
                         type="number"
@@ -1151,15 +1168,9 @@ export default function ProductManagementView({
                   {sanitizeImageSrc(imageUrl) ? <img src={sanitizeImageSrc(imageUrl) || undefined} alt="Product photo preview" className="h-20 w-20 rounded-lg border border-slate-200 object-contain" /> : <div className="flex h-20 w-20 items-center justify-center rounded-lg border border-dashed border-slate-300 bg-slate-50"><Package className="h-7 w-7 text-slate-400" /></div>}
                   <div className="min-w-0 flex-1"><label htmlFor="input-prod-image" className="block font-semibold text-slate-800">{imageUrl ? 'Replace product photo' : 'Add product photo'}</label><input id="input-prod-image" type="file" accept="image/png,image/jpeg,image/webp,image/gif" disabled={isUploadingImage || isSubmitting} onChange={e=>{const file=e.target.files?.[0];if(file)handleImageUpload(file);e.target.value='';}} className="mt-2 block w-full text-xs file:mr-2 file:rounded-lg file:border-0 file:bg-indigo-50 file:px-3 file:py-2 file:font-semibold file:text-indigo-700" /><p className="mt-1 text-xs text-slate-500">PNG, JPG, WEBP or GIF · up to 5 MB</p>{isUploadingImage && <p role="status" className="mt-1 text-indigo-700">Uploading image…</p>}{imageUrl && !isUploadingImage && <button type="button" onClick={()=>setImageUrl('')} className="mt-1 font-semibold text-rose-700">Remove photo</button>}</div>
                 </div>
-                <div className="col-span-2">
-                  <button type="button" onClick={() => setShowAdvancedProduct(value => !value)}
-                    aria-expanded={showAdvancedProduct}
-                    className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-left text-xs font-semibold text-slate-800 hover:bg-slate-100">
-                    <span>More product options (optional)</span>
-                    <span aria-hidden="true">{showAdvancedProduct ? '−' : '+'}</span>
-                  </button>
-                </div>
-                {showAdvancedProduct && <div className="col-span-2 grid grid-cols-2 gap-3">
+                <div className="col-span-2"><button type="button" onClick={()=>setProductTab('details')} className="rounded-lg border px-3 py-2 text-xs font-semibold text-indigo-700">More product options (optional)</button></div>
+                </div></section>
+                <section id="ars-product-tab-details" data-product-tab="details" hidden={productTab!=='details'}><div className="grid grid-cols-2 gap-3">
                   <p className="col-span-2 text-[11px] font-semibold uppercase tracking-wide text-slate-600">Optional product details</p>
                     <div>
                       <label className="block text-slate-500 font-semibold mb-1">Manufacturer Brand</label>
@@ -1192,11 +1203,11 @@ export default function ProductManagementView({
                     </div>
 
                     <div>
-                      <label className="block text-slate-500 font-semibold mb-1">Warning Reorder Level</label>
+                      <label className="block text-slate-500 font-semibold mb-1" htmlFor="input-prod-reorder">Warning Reorder Level</label>
                       <input
                         id="input-prod-reorder"
                         type="number"
-                        min="1"
+                        min="0"
                         value={reorderLevel}
                         onChange={(e) => setReorderLevel(Number(e.target.value))}
                         className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500 font-mono"
@@ -1292,6 +1303,8 @@ export default function ProductManagementView({
                   );
                 })()}
 
+                </div></section>
+                <section id="ars-product-tab-variants" data-product-tab="variants" hidden={productTab!=='variants'}><div className="grid grid-cols-2 gap-3">
                 <div className="col-span-2 rounded-lg border border-slate-200 bg-slate-50/60 p-3 space-y-3">
                   <div className="flex items-center justify-between">
                     <h4 className="text-slate-700 font-semibold flex items-center gap-1.5">
@@ -1479,8 +1492,7 @@ export default function ProductManagementView({
                   </p>
                 </div>
 
-                </div>}
-              </div>
+                </div></section>
               </div>
 
               {/* Status Warning if quantity is lower than reorder level */}
