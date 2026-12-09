@@ -250,6 +250,18 @@ No full CI, installer rebuild, deployment or business-data mutation.
 
 No full CI, installer rebuild, operational data changes or release approval.
 
+
+### Invoice metadata and cash shift protection checkpoint
+
+- [x] Shared `invoiceDraftHasWork` detects customer/representative selection, discounts, payment mode and account, credit terms, cheque/mixed-payment fields and shipping metadata even with zero product lines. POS local session persistence, draft save admission, status, native close and new-invoice confirmation now use this same predicate. Existing durable draft schema already permits zero lines; checkout still requires actual items.
+- [x] Confirmed sale clears active invoice customer, representative, billing, payment and shipping fields before asynchronous QR/receipt work. Receipt uses the committed transaction; a completed invoice should not become a phantom metadata draft. This deliberately requires fresh customer selection for a new invoice, in addition to existing representative selection.
+- [x] Cash shifts register shared guard for draft fields and in-flight actions; explicit discard never submits. Synchronous lock blocks duplicate clicks, shop header scopes API requests, closing cash count is bound to the selected shift ID. Network/5xx uncertain results block further shift mutations until explicit independent review; read-only shift history remains accessible. No automatic retry or new server posting semantics.
+- [x] Six focused cases in `tests/ars-invoice-metadata-cash-shift-guards.test.mjs` passed via JavaScript assertion adapter against exact committed source and extracted predicate. Test commit 91a72d9a. Not full native Node runner, TypeScript, browser or installed Windows acceptance.
+- [ ] Verify all metadata-only draft save/restore paths, including zero lines, different payment modes, customer snapshots and close/new invoice, normal sale and receipt reprint, exact checkout retry. Test shifts with shop switching, stale shift replacement, failed responses, and counted cash fields. Verify previous safety regressions unchanged.
+- [ ] Cash shift uncertain status and unsubmitted fields are component-local, not durable across forced sign-out, crash or device failure; acknowledgement is manual, not server-proven reconciliation. Individual partner inline ownership, durable refund uncertainty, and agreement source conflicts remain unfinished. Existing incomplete metadata (e.g. invalid customer or account) may require correction before durable save; no claim of complete protection.
+
+No CI run, installer rebuild, deployment or business-data mutation. Next: partner inline ownership and durable refund reconciliation, then consolidated native tests.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
