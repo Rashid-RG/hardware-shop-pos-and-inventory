@@ -1,3 +1,4 @@
+import { EditorDialogFrame } from './EditorDialogFrame';
 import {activeFinanceNavigation} from '../utils/financeNavigation';
 import LedgerReportsPanel from './LedgerReportsPanel';
 import ReceivableAgingPanel from './ReceivableAgingPanel';
@@ -910,20 +911,9 @@ export default function AccountingSettingsView({
       {/* FIXED LOG OVERHEAD EXPENSE DRAWER MODAL */}
       {isExpOpen && (
         <div id="expense-modal-backdrop" className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 z-40 animate-fade-in">
-          <div className="bg-white rounded-xl shadow-2xl p-6 w-full max-w-md max-h-[90dvh] overflow-y-auto border border-slate-250 font-sans relative">
-            <button
-              disabled={expenseBusy}
-              onClick={() => setIsExpOpen(false)}
-              className="absolute top-4 right-4 text-slate-400 hover:text-slate-600"
-            >
-              <X className="w-5 h-5" />
-            </button>
-
-            <h3 className="font-heading font-semibold text-slate-900 text-sm mb-4">
-              Record Business Expense
-            </h3>
-
-            <form onSubmit={handleLogManualExpense} className="space-y-4 text-xs font-sans">
+          <EditorDialogFrame compact title="Record business expense" subtitle="Enter an actual payment and select the financial account it was paid from." section="Accounting" closeLabel="Close expense editor" busy={expenseBusy} onClose={()=>setIsExpOpen(false)}>
+            <form onSubmit={handleLogManualExpense} className="min-h-0 flex flex-1 flex-col text-sm font-sans">
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 space-y-3">
               <div>
                 <label className="block text-slate-500 font-semibold mb-1">Expense Description *</label>
                 <input
@@ -975,7 +965,8 @@ export default function AccountingSettingsView({
               {chosenExpenseAccount&&<p className="rounded bg-slate-50 p-2">Estimated remaining balance: Rs. {(chosenExpenseAccount.balance-expAmt).toFixed(2)}</p>}
               <p className="text-slate-500">Record only actual payments. Do not duplicate supplier payments or inventory costs as overhead expenses.</p>
               {expenseError&&<p role="alert" className="text-red-700">{expenseError}</p>}
-              <div className="pt-4 border-t border-slate-100 flex gap-3">
+              </div>
+              <div className="shrink-0 border-t border-slate-200 bg-white p-4 flex gap-3">
                 <button
                   type="button"
                   disabled={expenseBusy}
@@ -994,7 +985,7 @@ export default function AccountingSettingsView({
                 </button>
               </div>
             </form>
-          </div>
+          </EditorDialogFrame>
         </div>
       )}
     </div>
