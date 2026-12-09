@@ -444,6 +444,37 @@ try{
  }
  const poll=await fetch('http://127.0.0.1:3000/api/desktop-update/details',{headers:auth,signal:AbortSignal.timeout(10000)});
  assert.equal(poll.status,200);assert.equal((await poll.json()).installedVersion,version);
+ // Exercise the actual fenced invoice-draft hydration route as well as the
+ // setup/update polling routes. A lost read response is not a lost sale.
+ const draftHeaders={...auth,'X-Shop-Id':'shop-main'};
+ const draftUrl='http://127.0.0.1:3000/api/invoice-draft';
+ const beforeDraft=await fetch(draftUrl,{headers:draftHeaders,signal:AbortSignal.timeout(10000)});
+ assert.equal(beforeDraft.status,200);
+ const draftBaseline=await beforeDraft.json();
+ const draftLocker=createClient();
+ try{
+  await draftLocker.connect();
+  await draftLocker.query('BEGIN');
+  await draftLocker.query('LOCK TABLE public.ars_editable_invoice_drafts IN ACCESS EXCLUSIVE MODE');
+  pendingRequest=http.get(draftUrl,{headers:draftHeaders});
+  pendingRequest.on('error',()=>{});
+  pendingRequest.on('response',response=>response.resume());
+  await until(async()=>{
+   await draftLocker.query('SELECT pg_stat_clear_snapshot()');
+   const q=await draftLocker.query("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND query LIKE '%SELECT revision,payload,updated_at FROM ars_editable_invoice_drafts WHERE%') AS waiting");
+   return q.rows[0]?.waiting===true;
+  },'Invoice draft cancellation never reached the fenced database read.');
+  assert.equal(parseDesktopEvidence(readDesktopEvidence(cancelFile)).phase,'busy','Draft hydration must retain busy evidence during its database transaction.');
+  const closed=new Promise(resolve=>pendingRequest.once('close',resolve));
+  pendingRequest.destroy();await closed;pendingRequest=null;
+  await delay(750);
+ }finally{
+  try{await draftLocker.query('ROLLBACK');}finally{await draftLocker.end();}
+ }
+ const afterDraft=await fetch(draftUrl,{headers:draftHeaders,signal:AbortSignal.timeout(10000)});
+ assert.equal(afterDraft.status,200);
+ assert.deepEqual(await afterDraft.json(),draftBaseline,'Abandoned draft hydration must not change the saved draft.');
+ console.log('Fenced invoice draft read cancellation exercised; draft response unchanged.');
  assert.deepEqual(await readFixture(),seeded);
  const normalReply=await new Promise((resolve,reject)=>{
   const socket=net.createConnection('\\\\.\\pipe\\'+activePipe);
