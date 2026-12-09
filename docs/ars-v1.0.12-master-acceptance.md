@@ -25,6 +25,17 @@ The user requested compact popups instead of long forms, modern professional des
 - [ ] Maintenance Center: plain-language status, appropriately placed direct entry, one recommended action where safe, technical diagnostics separate. Compact guided changes already exist in source; installed visual acceptance is pending.
 - [ ] Verify all changed forms preserve edit values, scope, cancellation, success visibility and unchanged business API behavior.
 
+### Product editor modernization checkpoint
+
+The existing shared EditorDialogFrame and three product tabs were confirmed in source; they have not been rebuilt. Added a reusable three-choice unsaved editor dialog and product draft comparison covering all entered fields, photo, variants, shared-stock configuration and generated initial codes. Cancel, X, Escape and duplicate-product navigation now use the close decision. Save and close uses the original validated form submission; Don't save follows the requested exit, and Keep editing retains the draft. The save decision closes on success rather than automatically opening the duplicate product. Added a synchronous in-flight save guard, visible unsaved state, prominent Save/Cancel actions and a block on selling-unit configuration while unsaved edits exist. Existing product data and API payload construction remain unchanged.
+
+- [x] Product editor close protection implemented in source; three source regression tests added.
+- [ ] Run source regressions, TypeScript/build and actual browser/Windows acceptance. Verify untouched add/edit closes directly; dirty close offers three choices; failed validation/save preserves every tab; duplicate switch retains or discards explicitly; repeated clicks do not submit twice; photo and variant changes count as dirty; Box/Piece cost, opening quantities and tier prices remain unchanged.
+- [ ] Product editor focus order, native window close, global navigation, unsaved work across all modules and full accessibility remain separate requirements. The new local dialog is not an application-wide close/restore coordinator.
+- [ ] Continue customer and supplier editors after checking current components rather than duplicating existing dialog work.
+
+No test run or installer build occurred in this batch. Direct GitHub checkout still fails DNS; source commits were confirmed through the connected repository.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
