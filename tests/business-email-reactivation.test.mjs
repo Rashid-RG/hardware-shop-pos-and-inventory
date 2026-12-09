@@ -27,7 +27,7 @@ test('quarantine never deletes records or changes accepted history',async()=>{
 });
 test('reactivation requires original owner, explicit confirmation and fresh OTP context',()=>{
  const s=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
- assert.match(s,/user_id=\$1 AND email=\$2 AND user_created_at=\$3 AND enabled FOR UPDATE/);
+ assert.match(s,/user_id=\$1 AND email=\$2 AND user_created_at=\$3 AND enabled AND transport='smtp' FOR UPDATE/);
  assert.match(s,/emailReactivationRevision\(getAuthRevision\(account\),context\)/);
  assert.match(s,/confirmation!=='RESUME NEW NOTIFICATIONS ONLY'/);
  const route=s.split("app.post('/api/admin/business-email/verify'")[1].split('// Safe, read-only support snapshot.')[0];
