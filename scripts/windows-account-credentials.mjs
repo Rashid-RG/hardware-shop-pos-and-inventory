@@ -53,8 +53,9 @@ export function createWindowsAccountCredentialStore(project){
   const names=await readdir(folder);
   if(names.length>2000)throw Error('Account credential inventory requires review.');
   const records=[];
-  for(const name of names){
-   if(!name.startsWith('mailnext-'))continue;
+  const candidates=names.filter(name=>name.startsWith('mailnext-'));
+  if(candidates.length>16)throw Error('Mail credential inventory requires review.');
+  for(const name of candidates){
    if(!name.endsWith('.dpapi')||!nameOk(name.slice(0,-6)))throw Error('Invalid mail credential inventory.');
    records.push(await read(name.slice(0,-6)));
   }
