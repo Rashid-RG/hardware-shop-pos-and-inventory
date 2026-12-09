@@ -1,3 +1,4 @@
+import {assertClearedCustomerChequeEvidence} from './customerChequeEvidence';
 import {postPurchaseReceipt,postSaleRefund} from './purchaseJournal';
 import {weightedSalesReturnCost} from './salesReturnCosting';
 import {moneyCents} from './generalLedger';
@@ -1381,12 +1382,15 @@ export const addCustomerCreditPayment = async (p: CustomerCreditPayment, replayS
       if(identity.rows[0]?.account_id!==destinationAccountId)throw Error('Representative cash account authorization changed.');
     }
     let historicalBillId:string|undefined;
+    let alreadyCleared=false;
     if(chequeClearance){
       const chequeResult=await client.query("SELECT *,received_date::text AS received_day,due_date::text AS due_day FROM ars_customer_cheques WHERE shop_id=$1 AND id=$2 FOR UPDATE",[p.shopId,chequeClearance.chequeId]);
       const cheque=chequeResult.rows[0];
       if(!cheque||cheque.customer_id!==p.customerId||(cheque.invoice_id||null)!==(p.invoiceId||null)||Number(cheque.amount)!==p.amount||cheque.deposit_account_id!==destinationAccountId||!destinationAccountId||p.paymentMethod!=='Cheque'||p.id!=='cpay-cheque-'+chequeClearance.chequeId)throw Error('Cheque clearance details do not match the registered cheque.');
       historicalBillId=cheque.historical_bill_id||undefined;
       if(cheque.status==='Cleared'){
+        alreadyCleared=true;
+        await assertClearedCustomerChequeEvidence(client,p.shopId,chequeClearance.chequeId);
         const event=await client.query("SELECT id,effective_date::text AS day,recorded_by FROM ars_customer_cheque_events WHERE shop_id=$1 AND cheque_id=$2 AND next_status='Cleared'",[p.shopId,chequeClearance.chequeId]);
         if(cheque.payment_id!==p.id||event.rowCount!==1||event.rows[0].id!==chequeClearance.eventId||event.rows[0].day!==p.date||event.rows[0].recorded_by!==chequeClearance.recordedBy)throw Error('Cheque already cleared. Review the original payment.');
       }else{
@@ -1401,6 +1405,7 @@ export const addCustomerCreditPayment = async (p: CustomerCreditPayment, replayS
       const existing=await client.query('SELECT shop_id,customer_id,invoice_id,amount,date::text AS payment_date,payment_method,note,created_by,receipt_snapshot FROM customer_credit_payments WHERE id=$1',[p.id]);
       const row=existing.rows[0];
       if(row){
+        if(chequeClearance&&!alreadyCleared)throw Error('Cheque payment exists without a completed clearance. Reconciliation required.');
         if(row.shop_id!==p.shopId||row.customer_id!==p.customerId||(row.invoice_id||null)!==(p.invoiceId||null)||Number(row.amount)!==p.amount||row.payment_date!==p.date||row.payment_method!==p.paymentMethod||(row.note||null)!==(p.note||null)||(row.created_by||null)!==(p.createdBy||null)||!row.receipt_snapshot)throw Error('Payment request ID already used for different details.');
         if(destinationAccountId){
           const movement=await client.query("SELECT account_id FROM ars_financial_movements WHERE shop_id=$1 AND movement_kind='Customer Collection' AND source_id=$2",[p.shopId,p.id]);
@@ -1410,6 +1415,7 @@ export const addCustomerCreditPayment = async (p: CustomerCreditPayment, replayS
         return row.receipt_snapshot as NonNullable<CustomerCreditPayment['receiptSnapshot']>;
       }
     }
+    if(alreadyCleared)throw Error('Cleared cheque payment evidence requires reconciliation.');
     const historical=historicalBillId?(await client.query(`SELECT a.opening_amount,d.bill_number,d.original_amount,d.previously_paid FROM ars_historical_receivable_activations a JOIN ars_historical_receivable_drafts d ON d.shop_id=a.shop_id AND d.id=a.id WHERE a.shop_id=$1 AND a.id=$2 AND a.customer_id=$3 FOR UPDATE OF a`,[p.shopId,historicalBillId,p.customerId])).rows[0]:null;
     if(historicalBillId&&!historical)throw Error('Historical customer bill is not active.');
     // Match refund lock ordering: invoice first, then customer.
