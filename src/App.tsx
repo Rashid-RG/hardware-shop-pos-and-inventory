@@ -578,6 +578,17 @@ export default function App() {
     await handleRefreshDb();
   };
 
+  const handleUpdateSupplier = async (id:string,update:import('./components/SupplierContactEditor').SupplierContactUpdate) => {
+    const res=await apiRequest('/api/suppliers/'+encodeURIComponent(id)+'/profile',{
+      method:'PUT',headers:{'X-Shop-Id':update.shopId},body:JSON.stringify(update)
+    });
+    if(!res.ok){
+      const error=await res.json().catch(()=>({}));
+      throw Error(error.error||'Supplier edit not confirmed. Reload before editing again.');
+    }
+    await handleRefreshDb();
+  };
+
   // Purchase REST Integration
   const handleCreatePO = async (payload: { supplierId: string; supplierName: string; items: any[]; orderUser: string }) => {
     const res = await apiRequest('/api/purchases', {
@@ -1535,6 +1546,7 @@ export default function App() {
                   currentUser={currentUser}
                   taxConfig={taxConfig}
                   onAddSupplier={handleAddSupplier}
+                  onUpdateSupplier={handleUpdateSupplier}
                   onCreatePO={handleCreatePO}
                   onReceivePO={handleReceivePO}
                   onAddSupplierPayment={handleAddSupplierPayment}
