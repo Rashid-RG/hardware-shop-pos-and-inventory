@@ -1069,7 +1069,7 @@ export default function CustomerEmployeeView({
         </div>
       )}
 
-      {activeTab==='employees'&&staffContact&&collectionShopId&&onUpdateStaffContact&&<StaffContactEditor key={JSON.stringify([collectionAuthToken,collectionShopId,paymentDraftOwner,staffContact.id])} employee={staffContact} shopId={collectionShopId} onSave={onUpdateStaffContact} onClose={()=>setStaffContactId(null)}/>}
+      {activeTab==='employees'&&staffContact&&collectionShopId&&onUpdateStaffContact&&<React.Fragment key={JSON.stringify([collectionAuthToken,collectionShopId,paymentDraftOwner,staffContact.id])}><StaffContactEditor employee={staffContact} shopId={collectionShopId} onSave={onUpdateStaffContact} onClose={()=>setStaffContactId(null)}/></React.Fragment>}
       {activeTab==='employees'&&staffFile&&!staffContact&&createPortal(
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3">
           <EditorDialogFrame compact title={staffFile.name} subtitle={staffRoleLabel(staffFile.role)+' · Staff record'} section="Staff directory" closeLabel="Close representative profile" onClose={()=>setStaffFileId(null)}>
