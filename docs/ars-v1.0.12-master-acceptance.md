@@ -136,6 +136,17 @@ No Node test suite, CI run, installer build or real handover transaction execute
 
 No Node test suite, installer build, CI run or live financial operation executed in this batch.
 
+### Invoice detail modernization checkpoint
+
+- [x] Existing report invoice side panel retains original saved item prices, discounts, invoice totals and shop scope. Added verified historical unit conversion details, refunded invoice context, gross invoice-linked collection history across all loaded dates, fixed footer and Escape close.
+- [x] Customer invoice detail now shows saved U/M and recorded conversion factors, original-value explanation and refund date/reason. Existing customer collection balance, uncertain-balance warning and refund workflow remain unchanged.
+- [x] Seven direct source comparisons passed; three regression tests added in `tests/ars-invoice-details-history.test.mjs`. Gross collections are explicitly not a current receivable or refund-adjusted net amount; unallocated payments are excluded.
+- [ ] Execute source regression tests, TypeScript/build and installed acceptance. Verify historical Box/Piece snapshots after catalogue changes, missing historical unit, cross-shop isolation, later linked collections outside report dates, partial and full returns, original total preservation and panel navigation.
+- [ ] Reports remain read-only. The existing audited POS reprint/PDF workflow was not modified; actual reprint, PDF layout and physical paper acceptance remain outstanding. No direct invoice PDF action added to the reports side panel.
+- [ ] Next: consolidate interface verification and remaining supplier/staff edit requirements before further financial changes. Avoid presenting source-only changes as completed installed acceptance.
+
+No Node suite, CI run, installer build or operational data mutation in this batch.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
