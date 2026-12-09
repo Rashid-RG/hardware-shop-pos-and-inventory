@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
-type Status={email:string;verified:boolean;enabled:boolean;transportConfigured:boolean;deliveryProtected?:boolean;counts?:Record<string,number>};
+type Status={email:string;verified:boolean;enabled:boolean;transportConfigured:boolean;deliveryProtected?:boolean;managedStaging?:boolean;counts?:Record<string,number>};
 export type RegistrationVerificationResult={status?:Status;challengeId?:string;message?:string};
 // A single promise is created by the successful first login, not by a React
 // effect. No password is retained in component state or browser storage.
@@ -10,6 +10,7 @@ export async function beginRegistrationEmailVerification(authToken:string,email:
   const response=await fetch('/api/admin/business-email',{headers,cache:'no-store',signal:AbortSignal.timeout(10000)});
   if(!response.ok)throw Error('Could not check email setup.');
   status=await response.json() as Status;
+  if(status.managedStaging)return {status,message:'Managed verification requires your consent before requesting a code.'};
   if(typeof status.email!=='string'||status.email.toLowerCase()!==email.toLowerCase()||status.verified!==false||status.transportConfigured!==true)return {status};
   const sent=await fetch('/api/admin/business-email/request',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({currentPassword,reactivate:false}),cache:'no-store',signal:AbortSignal.timeout(45000)});
   const result=await sent.json();
@@ -19,6 +20,7 @@ export async function beginRegistrationEmailVerification(authToken:string,email:
 }
 export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConfigureTransport,registrationVerification,onStatusChange,onBusyChange}:{authToken:string;initiallyOpen?:boolean;onConfigureTransport?:()=>void;registrationVerification?:Promise<RegistrationVerificationResult>|null;onStatusChange?:(status:Status|null)=>void;onBusyChange?:(busy:boolean)=>void}){
  const [open,setOpen]=useState(initiallyOpen),[status,setStatus]=useState<Status|null>(null),[password,setPassword]=useState(''),[code,setCode]=useState(''),[challenge,setChallenge]=useState(''),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const [consent,setConsent]=useState(false),[staged,setStaged]=useState(false);
  const running=useRef(false),active=useRef<AbortController|null>(null);
  const codeInput=useRef<HTMLInputElement>(null);
  useEffect(()=>{onStatusChange?.(status);},[status,onStatusChange]);
@@ -37,18 +39,25 @@ export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConf
    .finally(()=>{if(!cancelled)setBusy(false);});
   return ()=>{cancelled=true;controller.abort();};
  },[authToken,initiallyOpen,registrationVerification]);
- async function request(path:string,body?:object){
+ async function request(path:string,body?:object,managed=false){
   const controller=new AbortController();active.current=controller;
-  const response=await fetch('/api/admin/business-email'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+authToken,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store',signal:controller.signal});
+  const response=await fetch((managed?'/api/admin/managed-mail-staging':'/api/admin/business-email')+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+authToken,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store',signal:controller.signal});
   const result=await response.json();
   if(!response.ok)throw Error(typeof result.error==='string'?result.error:'Email operation failed.');
   return result;
  }
- async function operate(action:'status'|'request'|'verify'){
+ async function operate(action:'status'|'request'|'verify'|'inspect'){
   if(running.current||busy)return;
   running.current=true;setBusy(true);setMessage('');
   try{
    if(action==='status')setStatus(await request(''));
+   if(status?.managedStaging&&action!=='status'){
+    const result=await request(action==='request'?'/request':action==='verify'?'/confirm':'/inspect',{currentPassword:password,...(action==='request'?{consent}:action==='verify'?{challengeId:challenge,code}:{})},true);
+    if(result.state==='verified-staging'){setStaged(true);setChallenge('');setCode('');setMessage('Managed email verified in staging. Automatic delivery is not activated.');}
+    else if(['accepted','uncertain'].includes(result.state)&&typeof result.challengeId==='string'){setChallenge(result.challengeId);setCode('');setMessage(result.state==='accepted'?'Verification email accepted by provider. Check your inbox.':'Delivery could not be confirmed. Check your inbox before requesting another code.');}
+    else setMessage(result.state==='not-confirmed'?'Verification not confirmed. Check your code or request another after the cooldown.':'Enrollment requires review. Do not repeat a send automatically.');
+    return;
+   }
    if(action==='request'){
     const result=await request('/request',{currentPassword:password,reactivate:status?.verified===true&&!status.deliveryProtected});
     setChallenge(result.challengeId);setCode('');setMessage('Verification code requested. Check your inbox.');
@@ -63,10 +72,21 @@ export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConf
   finally{setPassword('');setBusy(false);running.current=false;active.current=null;}
  }
  return <section className="border-t border-slate-700 pt-3 text-xs text-slate-200">
-  <button type="button" className="text-sm font-semibold text-amber-300" disabled={busy} onClick={()=>{if(open){setOpen(false);setPassword('');setCode('');setChallenge('');setStatus(null);setMessage('');}else{setOpen(true);void operate('status');}}}>{open?'Close business email':'Business email & notifications'}</button>
+  <button type="button" className="text-sm font-semibold text-amber-300" disabled={busy} onClick={()=>{if(open){setOpen(false);setPassword('');setCode('');setChallenge('');setStatus(null);setConsent(false);setStaged(false);setMessage('');}else{setOpen(true);void operate('status');}}}>{open?'Close business email':'Business email & notifications'}</button>
   {open&&<div className="mt-2 space-y-3 rounded-xl bg-slate-800 p-3">
-   {status?<><p className="break-all">Registered email: <strong>{status.email}</strong></p>{status.verified&&!status.deliveryProtected&&<p role="status" className="text-amber-300">Automatic delivery is paused. Confirm your password and email code to resume new notifications only. Older pending notifications will be held for review, not resent.</p>}
-   {status.verified&&status.deliveryProtected?<><p className="text-emerald-300">Email verified {status.enabled?'· automatic invoice queue enabled':''}</p>
+   {status?<><p className="break-all">Registered email: <strong>{status.email}</strong></p>{!status.managedStaging&&status.verified&&!status.deliveryProtected&&<p role="status" className="text-amber-300">Automatic delivery is paused. Confirm your password and email code to resume new notifications only. Older pending notifications will be held for review, not resent.</p>}
+   {status.managedStaging?<form onSubmit={event=>{event.preventDefault();if(!busy&&password&&!staged&&(challenge?code.length===6:consent))void operate(challenge?'verify':'request');}} className="space-y-3 rounded-xl border border-slate-600 bg-slate-900/60 p-4">
+    <p className="font-bold text-amber-300">Managed email · Staging verification</p>
+    <p>Only a pre-authorized installation can verify. This test does not activate billing notifications or backup recovery.</p>
+    {staged?<p role="status" className="text-emerald-300">Email verified in staging. Automatic delivery remains disabled.</p>:<>
+     {!challenge&&<label className="flex items-start gap-2"><input type="checkbox" checked={consent} disabled={busy} onChange={e=>setConsent(e.target.checked)}/>I agree to the managed service and its email provider processing this verification email. Invoice delivery requires separate activation.</label>}
+     {challenge&&<label className="block">Verification code<input ref={codeInput} type="text" inputMode="numeric" autoComplete="one-time-code" required maxLength={6} value={code} disabled={busy} onChange={e=>setCode(e.target.value.replace(/\D/g,''))} className="mt-2 block w-full rounded-lg border border-slate-500 bg-slate-950 p-3 text-center tracking-widest"/></label>}
+     <label className="block">Current administrator password<input type="password" required autoComplete="current-password" value={password} disabled={busy} onChange={e=>setPassword(e.target.value)} className="mt-2 block w-full rounded-lg border border-slate-500 bg-slate-950 p-3"/></label>
+     <button type="submit" disabled={busy||!password||(challenge?code.length!==6:!consent)} className="w-full rounded-lg bg-amber-400 p-3 font-bold text-slate-900 disabled:opacity-50">{busy?'Checking…':challenge?'Verify email':'Request verification code'}</button>
+     {challenge&&<button type="button" disabled={busy} onClick={()=>{setChallenge('');setCode('');setMessage('Request a new code only after the cooldown.');}} className="underline">Request another code</button>}
+     <button type="button" disabled={busy||!password} onClick={()=>void operate('inspect')} className="block underline disabled:opacity-50">Check previously completed verification</button>
+    </>}
+   </form>:status.verified&&status.deliveryProtected?<><p className="text-emerald-300">Email verified {status.enabled?'· automatic invoice queue enabled':''}</p>
     <div className="grid grid-cols-2 gap-2">{[['queued','Pending'],['accepted','Accepted by provider'],['uncertain','Needs review'],['blocked','Blocked']].map(([key,label])=><div key={key} className="rounded bg-slate-900 p-2">{label}<strong className="block text-lg">{status.counts?.[key]||0}</strong></div>)}</div><p>Provider acceptance is not confirmation of inbox delivery.</p></>:!status.transportConfigured?<div className="space-y-2"><p className="text-amber-300">Configure the protected email connection before sending a verification code. Offline billing remains available.</p>{onConfigureTransport?<button type="button" onClick={onConfigureTransport} className="rounded border border-slate-500 px-3 py-2 font-semibold">Configure email connection</button>:<p>Configure email password recovery below, then refresh this panel.</p>}</div>:challenge?<form onSubmit={event=>{event.preventDefault();if(!busy&&code.length===6)void operate('verify');}} className="space-y-3 rounded-xl border border-slate-600 bg-slate-900/60 p-4">
     <div><p className="text-[10px] font-bold uppercase tracking-wide text-amber-300">Step 2 of 2 · Email code</p><h4 className="mt-1 text-base font-bold text-white">{status.verified?'Confirm notification delivery':'Verify your business email'}</h4><p className="mt-1 text-xs text-slate-300">Enter the six-digit code from your registered inbox. Check spam if you cannot find it.</p></div>
     <label className="block text-sm font-semibold">Verification code<input ref={codeInput} type="text" autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}" required maxLength={6} value={code} onChange={e=>setCode(e.target.value.replace(/\D/g,''))} disabled={busy} placeholder="000000" className="mt-2 block w-full rounded-xl border border-slate-500 bg-slate-950 px-3 py-3 text-center font-mono text-2xl tracking-[0.35em] text-white focus:border-amber-400 focus:outline-none"/></label>
