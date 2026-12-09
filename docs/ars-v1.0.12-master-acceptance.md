@@ -78,6 +78,17 @@ No test execution, deployment, installer build or changes to operational data in
 
 No test suite or installer build executed. No payment, balance or operational data was changed.
 
+### Customer and supplier cheque editor modernization checkpoint
+
+- [x] Both existing cheque editor frames now use viewport portals, responsive field groups, explicit cheque-date labels, visible unrecorded-draft state and fixed actions. Registration/issuance is distinguished from confirmed clearance.
+- [x] Close, X and Escape request discard confirmation for changed unrecorded details. Closing cannot submit a financial event or delete a preserved request. An open or pending editor cannot be replaced by another cheque action.
+- [x] Pending request controls are no longer covered by the editor. The customer error remains visible while a request is pending. Existing supplier committed-event reconciliation and exact-request retry are preserved. Customer handling of definitive HTTP rejection remains unchanged; this batch does not establish that every rejection proves non-commit.
+- [x] Source comparison against 83d3af9e confirmed both validation blocks, network transport and supplier reconciliation, and submission blocks unchanged except the added discard-confirmation guard. Five source regression tests added in `tests/ars-cheque-unsaved-editor.test.mjs`.
+- [ ] Execute focused tests, TypeScript/build and installed browser acceptance. Verify received/issued and cheque dates, future maturity, active bank selection, historical invoices/bills, clearance, rejection, bounced/dishonoured/returned/cancelled actions, failed response with retained request, retry/reconciliation, and scope transitions. Review customer pending-request storage/rejection semantics separately during financial safety review.
+- [ ] Next UI batch: stock adjustment. Preserve signed quantity/unit conversion, reason, permissions, request identity and stock audit trail.
+
+No test suite, installer build, production cheque operation or changes to business data in this batch.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
