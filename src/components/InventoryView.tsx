@@ -1,3 +1,4 @@
+import { SidePanelFrame } from './SidePanelFrame';
 import { EditorDialogFrame } from './EditorDialogFrame';
 import { reportDay, reportTime, inReportPeriod } from '../utils/reporting';
 import React, { useState, useEffect } from 'react';
@@ -153,7 +154,7 @@ export default function InventoryView({
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-2"><button type="button" aria-pressed={!isLedgerFocused} onClick={()=>setIsLedgerFocused(false)} className={!isLedgerFocused?"rounded-lg bg-[#182a45] px-4 py-2 text-xs font-bold text-white":"rounded-lg px-4 py-2 text-xs font-semibold text-slate-600"}>Stock overview</button><button type="button" aria-pressed={isLedgerFocused} onClick={()=>setIsLedgerFocused(true)} className={isLedgerFocused?"rounded-lg bg-[#182a45] px-4 py-2 text-xs font-bold text-white":"rounded-lg px-4 py-2 text-xs font-semibold text-slate-600"}>Movement history</button><span className="ml-auto px-2 text-xs text-slate-500">{products.length} products · {products.filter(p=>p.quantity<=p.reorderLevel).length} low or out of stock</span></div>
       {/* LEFT: Products Quick Stock overview inline adjustments (5 cols) */}
-      <div className={isLedgerFocused ? "hidden" : "space-y-2"}>
+      <div className="space-y-2">
         <div className="bg-white p-3 rounded-xl border border-slate-100 shadow-xs">
           <h3 className="font-heading font-medium text-slate-900 text-sm mb-1">
             Stock overview
@@ -205,6 +206,7 @@ export default function InventoryView({
                       {p.sharedStockUnits?.units.filter(u=>Number.isSafeInteger(u.baseUnits)&&u.baseUnits>1).map(u=><span key={u.id} className="block text-[10px] font-normal">{Math.floor(p.quantity/u.baseUnits)} {u.label} equivalents + {p.quantity%u.baseUnits} {p.sharedStockUnits?.baseUnit}</span>)}
                     </span>
 
+                    <button type="button" aria-label={`View stock history for ${p.name}`} onClick={()=>{setLedgerProduct(p.id);setSearchTerm('');setLogTypeFilter('All');setLogDateFrom('');setLogDateTo('');setLogLimit(25);setIsLedgerFocused(true);}} className="rounded border border-slate-200 bg-white px-2 py-1 text-xs font-semibold hover:bg-slate-100">History</button>
                     {canAdjust && (
                       <button
                         id={`btn-adjust-qty-${p.id}`}
@@ -229,10 +231,9 @@ export default function InventoryView({
       </div>
 
       {/* RIGHT: Detailed Logs Ledger Chronology (7 cols) */}
-      <div id="ars-stock-ledger-workspace" aria-label="Full stock movement history"
-        className={isLedgerFocused
-          ? 'flex min-h-0 flex-col gap-2'
-          : 'hidden'}>
+      {isLedgerFocused&&createPortal(
+        <SidePanelFrame id="ars-stock-ledger-workspace" aria-label="Full stock movement history">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-2 p-3">
         {/* Logs Timeline Search Controls */}
         <div className="bg-white p-3 rounded-xl border border-slate-100 shadow-xs space-y-2">
           <div>
@@ -240,9 +241,9 @@ export default function InventoryView({
               <h2 className="text-base font-heading font-medium tracking-tight text-slate-900">
                 Stock Ledger & Movement History
               </h2>
-              <button type="button" id="ars-stock-ledger-focus-toggle" onClick={() => setIsLedgerFocused(value => !value)}
+              <button type="button" id="ars-stock-ledger-focus-toggle" onClick={() => setIsLedgerFocused(false)}
                 className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-800 hover:bg-indigo-100">
-                {isLedgerFocused ? 'Back to stock overview' : 'Open full stock history'}
+                Close stock history
               </button>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -375,7 +376,9 @@ export default function InventoryView({
             </button>
           </div>}
         </div>
-      </div>
+        </div>
+        </SidePanelFrame>,document.body
+      )}
 
       {/* ADJUST QUANTITY OVERLAY MODAL */}
       {isAdjustOpen && createPortal(
