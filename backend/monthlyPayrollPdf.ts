@@ -6,7 +6,7 @@ import {finishArsDocumentPages} from '../src/utils/arsDocumentPageFooter.ts';
 type Report=Awaited<ReturnType<typeof monthlyPayrollReport>>;
 type Company={name:string;address:string;phone:string};
 type Metric=keyof Report['verifiedTotals'];
-const fields:[Metric,string][]=[['baseSalary','Basic salary'],['overtime','Overtime'],['bonus','Bonus'],['allowances','Allowances'],['grossSalary','Gross salary'],['advanceRecovery','Advance recovery'],['otherDeductions','Other deductions (incl. unpaid leave)'],['employeeEpf','Employee EPF'],['employerEpf','Employer EPF'],['employerEtf','Employer ETF'],['totalDeductions','Total deductions'],['netSalary','Net salary'],['employerCost','Employer cost'],['paid','Recorded payments'],['outstanding','Outstanding salary']];
+const fields:[Metric,string][]=[['baseSalary','Basic salary'],['overtime','Overtime'],['bonus','Bonus'],['allowances','Allowances'],['grossSalary','Gross salary'],['advanceRecovery','Advance recovery'],['otherDeductions','Other deductions (incl. unpaid leave)'],['employeeEpf','Employee EPF'],['employerEpf','Employer EPF'],['employerEtf','Employer ETF'],['totalDeductions','Total deductions'],['netSalary','Net salary'],['employerCost','Earned employer cost'],['paid','Recorded payments'],['outstanding','Outstanding salary']];
 const money=(s:string)=>{const [w,f='']=s.split('.');return w.replace(/\B(?=(\d{3})+(?!\d))/g,',')+'.'+f.padEnd(2,'0');};
 export function renderMonthlyPayrollPdf(r:Report,company:Company):Promise<Buffer>{
  return new Promise((resolve,reject)=>{
