@@ -74,9 +74,10 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
  const url=new URL(request.url);
  const match=/^\/v1\/notifications\/([a-z-]+)$/.exec(url.pathname);
  const verification=url.pathname==='/v1/verification/request'?'request':url.pathname==='/v1/verification/confirm'?'confirm':null;
- if(url.protocol!=='https:'||url.search||(!verification&&(!match||!kinds.has(match[1]))))return response(404,'unavailable');
+ const statusOnly=url.pathname==='/v1/installation/status';
+ if(url.protocol!=='https:'||url.search||(!statusOnly&&!verification&&(!match||!kinds.has(match[1]))))return response(404,'unavailable');
  if(request.method!=='POST')return response(405,'unavailable');
- const kind=verification?'owner-verification':match[1],token=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.get('authorization')||'')?.[1];
+ const kind=verification?'owner-verification':statusOnly?'invoice':match[1],token=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.get('authorization')||'')?.[1];
  if(!token)return response(401,'unauthorized');
  // First rate limit per network identity, then per authenticated owner.
  // CF-Connecting-IP must be supplied by the trusted hosting platform.
@@ -84,9 +85,14 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
   const ip=request.headers.get('cf-connecting-ip');
   if(!ip||ip.length>64||!(await env.MAIL_RATE_LIMIT.limit({key:'ip:'+ip})).success)return response(429,'unavailable');
  }catch{return response(503,'unavailable');}
- const authorization=await authorizeMailInstallation(env.DB,token,kind);
+ const authorization=await authorizeMailInstallation(env.DB,token,kind)||(statusOnly?await authorizeMailInstallation(env.DB,token,'owner-verification'):null);
  if(!authorization)return response(401,'unauthorized');
  try{if(!(await env.MAIL_RATE_LIMIT.limit({key:'owner:'+authorization.ownerId})).success)return response(429,'unavailable');}catch{return response(503,'unavailable');}
+ if(statusOnly){
+  let body;try{body=await readBoundedJson(request,4096);}catch{return response(400,'not-submitted');}
+  if(!only(body,[])||Object.keys(body).length)return response(400,'not-submitted');
+  return new Response(JSON.stringify({state:'authorized',ownerId:authorization.ownerId,installationId:authorization.installationId,email:authorization.recipient,revision:authorization.revision,scope:authorization.kind==='owner-verification'?'verification':'notifications'}),{status:200,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+ }
  if(verification){
   if(typeof env.MAIL_VERIFICATION_SECRET!=='string'||! /^[A-Za-z0-9_-]{43}$/.test(env.MAIL_VERIFICATION_SECRET))return response(503,'unavailable');
   let body;
