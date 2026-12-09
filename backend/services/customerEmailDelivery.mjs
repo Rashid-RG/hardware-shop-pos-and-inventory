@@ -30,6 +30,15 @@ export async function initCustomerEmailDelivery(db){
  collection_id TEXT NOT NULL,previous_balance NUMERIC(12,2) NOT NULL CHECK(previous_balance>0),
  collected_amount NUMERIC(12,2) NOT NULL CHECK(collected_amount=previous_balance),
  settled_day DATE NOT NULL,PRIMARY KEY(shop_id,source_id),UNIQUE(shop_id,source_kind,collection_id));
+ CREATE TABLE IF NOT EXISTS ars_customer_email_attempts(
+ job_id TEXT PRIMARY KEY,shop_id TEXT NOT NULL,attempt_id UUID NOT NULL UNIQUE,
+ state TEXT NOT NULL CHECK(state IN ('submitting','accepted','uncertain')),
+ started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),finished_at TIMESTAMPTZ,
+ CHECK((state='submitting' AND finished_at IS NULL) OR (state<>'submitting' AND finished_at IS NOT NULL)));
+ CREATE TABLE IF NOT EXISTS ars_customer_email_preflight(
+ job_id TEXT PRIMARY KEY,shop_id TEXT NOT NULL,failures INTEGER NOT NULL CHECK(failures BETWEEN 1 AND 10),
+ next_attempt_at TIMESTAMPTZ NOT NULL);
+ CREATE INDEX IF NOT EXISTS ars_customer_email_attempt_scope_idx ON ars_customer_email_attempts(shop_id,state);
  CREATE INDEX IF NOT EXISTS ars_customer_email_outbox_scope_idx ON ars_customer_email_outbox(shop_id,customer_id,state);`);
 }
 // Lock order mirrors customer preference updates. Every access matches current identity,

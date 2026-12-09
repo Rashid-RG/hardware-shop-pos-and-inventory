@@ -139,6 +139,25 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
     }catch{return {state:'held-for-review'};}
    });
   },
+  // Internal customer financial transport, no SMTP fallback or automatic renewal.
+  async customerFinancial({credentialId,expectedEmail,expectedOwnerId,expectedInstallationId,customerEmail,kind,body,operation,stillCurrent}){
+   if(!['customer-invoice','customer-payment-receipt'].includes(kind)||!['inspect','submit'].includes(operation)||typeof customerEmail!=='string'||!customerEmail||typeof stillCurrent!=='function'||!body?.binding)return {state:'held-for-review'};
+   return exclusively(credentialId,async()=>{
+    try{
+     const record=await read('mailnext',credentialId);
+     if(record.email!==expectedEmail||record.ownerId!==expectedOwnerId||record.installationId!==expectedInstallationId||!await stillCurrent())return {state:'held-for-review'};
+     const active=await resolve(record,false);
+     if(!active||!renewalAllowed()||!await stillCurrent())return {state:'held-for-review'};
+     const binding={...body.binding,addressProof:createHash('sha256').update(JSON.stringify(['ARS customer address v1',customerEmail])).digest('hex')};
+     const path='/v1/customer-notifications/'+kind;
+     const pre=await post(path+'/status',active,binding);
+     if(pre.status!==200||pre.data?.state!=='authorized'||!await stillCurrent()||!renewalAllowed())return {state:'held-for-review'};
+     if(operation==='inspect')return {state:'authorized'};
+     const result=await post(path,active,{...body,binding});
+     return {state:result.status===200&&result.data?.state==='accepted'?'accepted':'uncertain'};
+    }catch{return {state:'held-for-review'};}
+   });
+  },
   // Internal server-only recovery delivery. Never renew, enroll, or fall back
   // to another transport while handling an unauthenticated recovery request.
   async deliverRecovery({credentialId,expectedEmail,expectedOwnerId,expectedInstallationId,challengeId,code,stillCurrent}){

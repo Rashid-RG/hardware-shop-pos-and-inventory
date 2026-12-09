@@ -60,18 +60,20 @@ export async function prepareHeldCustomerEmail({db,jobId,shop,renderInvoice,rend
   source=job.kind==='invoice'?await invoiceSource(c,job):job.kind==='payment-receipt'?await receiptSource(c,job):job.kind==='registration'?await registrationSource(c,job):await quotationSource(c,job);
   await c.query('COMMIT');
  }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
- let message;
+ let message,transportSnapshot;
  if(job.kind==='invoice'){
   if(typeof renderInvoice!=='function')throw Error('Approved invoice renderer required.');
   const pdf=await renderInvoice(source,shop);
   if(!Buffer.isBuffer(pdf)||pdf.length<10||pdf.length>5*1024*1024||pdf.subarray(0,5).toString()!=='%PDF-'||!pdf.subarray(-1024).toString().trimEnd().endsWith('%%EOF'))throw Error('Invalid invoice PDF.');
+  transportSnapshot={invoice:Object.fromEntries(['id','invoiceNumber','customerName','date','paymentMethod','total'].map(k=>[k,source[k]])),attachment:{content:pdf.toString('base64')}};
   message={...invoiceEmail({invoice:source,shopName:shop.name,copyType:'Duplicate Copy'}),attachments:[{filename:'Invoice-'+source.invoiceNumber.replace(/[^a-zA-Z0-9_-]/g,'_').slice(0,100)+'.pdf',contentType:'application/pdf',content:pdf}]};
  }else if(job.kind==='quotation'&&typeof renderQuotation==='function'){
   const report=buildCustomerQuotationReport(source);
   const attachment=customerPdfAttachment(await renderQuotation(report,shop),report.filename);
   message={...customerQuotationEmail({...source,attached:true},shop.name),attachments:[attachment]};
  }else message=job.kind==='payment-receipt'?customerPaymentReceiptEmail(source,shop.name):job.kind==='registration'?customerRegistrationConfirmationEmail(source,shop.name):customerQuotationEmail(source,shop.name);
+ if(job.kind==='payment-receipt')transportSnapshot=Object.fromEntries(Object.entries(source).filter(([,v])=>v!==undefined));
  // Recheck the binding after rendering. Preparation is not permission to send.
  if(!same(job,await readBinding(db,jobId,shop.id)))return null;
- return {job:{id:job.id,shopId:job.shop_id,customerId:job.customer_id,kind:job.kind,sourceId:job.source_id,preferenceRevision:job.preference_revision},recipient:job.recipient,message,deliveryAvailable:false};
+ return {job:{id:job.id,shopId:job.shop_id,customerId:job.customer_id,kind:job.kind,sourceId:job.source_id,preferenceRevision:job.preference_revision},recipient:job.recipient,message,transportSnapshot,deliveryAvailable:false};
 }

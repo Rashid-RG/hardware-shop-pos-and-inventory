@@ -38,6 +38,12 @@ async function reserve(db,auth,b,kind,source,recipient,globalLimit){
  const row=await db.prepare("INSERT INTO mail_delivery_ledger(owner_id,event_key,installation_id,owner_revision,kind,attempt_id,quota_day,reserved_at,state) SELECT o.owner_id,?,i.installation_id,o.revision,?,?,?,?,'reserved' FROM mail_installations i JOIN mail_owners o ON o.owner_id=i.owner_id AND o.revision=i.owner_revision JOIN mail_customer_approvals a ON a.owner_id=o.owner_id AND a.owner_revision=o.revision JOIN mail_customer_financial_grants g ON g.owner_id=a.owner_id AND g.shop_id=a.shop_id AND g.customer_id=a.customer_id AND g.owner_revision=a.owner_revision AND g.preference_revision=a.preference_revision WHERE i.installation_id=? AND i.owner_id=? AND i.owner_revision=? AND i.credential_hash=? AND i.revoked=0 AND i.expires_at>? AND i.scope='notifications' AND o.enabled=1 AND o.verified=1 AND a.shop_id=? AND a.customer_id=? AND a.preference_revision=? AND a.email=? AND a.enabled=1 AND a.verified_at IS NOT NULL AND a.challenge_installation_id=i.installation_id AND g.kind=? AND g.enabled=1 AND (SELECT count(*) FROM mail_delivery_ledger WHERE owner_id=o.owner_id AND quota_day=?)<o.daily_limit AND (SELECT count(*) FROM mail_delivery_ledger WHERE quota_day=?)<? ON CONFLICT(owner_id,event_key) DO NOTHING RETURNING attempt_id").bind(eventKey,kind,attemptId,day,now,auth.installationId,auth.ownerId,auth.revision,auth.credentialHash,now,b.shopId,b.customerId,b.preferenceRevision,recipient,kind,day,day,globalLimit).first();
  return row?.attempt_id===attemptId?{ownerId:auth.ownerId,eventKey,attemptId}:null;
 }
+export async function inspectCustomerFinancialGrant({db,token,kind,binding}){
+ if(!kinds.has(kind)||!validCustomerVerificationInput(binding)||typeof binding.addressProof!=='string')return {state:'held-for-review'};
+ const auth=await authorizeMailInstallation(db,token,'invoice');
+ if(!auth)return {state:'unauthorized'};
+ try{return {state:await lookup(db,auth,binding,kind)?'authorized':'held-for-review'};}catch{return {state:'held-for-review'};}
+}
 export async function submitCustomerFinancialNotification({db,token,kind,body,apiKey,sender,globalDailyLimit,fetchImpl}){
  let rendered;
  try{rendered=renderCustomerFinancialNotification(kind,body);}catch{return {state:'not-submitted'};}
