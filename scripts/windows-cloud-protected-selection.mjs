@@ -7,7 +7,7 @@ import {execFile} from 'node:child_process';
 import {promisify,isDeepStrictEqual} from 'node:util';
 import {createHash} from 'node:crypto';
 import {join,resolve,isAbsolute} from 'node:path';
-import {lstat} from 'node:fs/promises';
+import {lstat,readdir} from 'node:fs/promises';
 import {createWindowsNativeHost} from './windows-installed-native-host.mjs';
 import {createInstalledDatabaseHost,installedDatabaseConnection,validateInstalledDatabaseBinding} from './installed-database-host.mjs';
 import {reviewCurrentWindowsMaintenanceInstallation} from './windows-maintenance-current-identity.mjs';
@@ -26,6 +26,7 @@ import {prepareCloudOperationalRestart,retainCloudRestartAuthorization} from './
 import {finalizeWindowsCloudOperationalRestart} from './windows-cloud-operational-closure.mjs';
 import {inspectOperationalRelease} from './installed-operational-restart.mjs';
 import {inspectCloudCutoverJournal} from './cloud-recovery-cutover-rehearsal.mjs';
+import {selectRetainedCloudReadinessAttempt} from './cloud-recovery-readiness-resume.mjs';
 import {assertPriorCloudProcessesExited} from './windows-cloud-process-lifecycle.mjs';
 import {open} from 'node:fs/promises';
 const run=promisify(execFile);
@@ -168,6 +169,23 @@ export async function runWindowsCloudProtectedSelection({root,recoveryId,signal,
     if(await exists(completedPath)){
      const saved=parse(readBoundFile(completedPath,65536));
      const readiness=await complete({revision:saved.revision});
+     return Object.freeze({...selection,protectedReadinessVerified:true,readiness,completionReverified:true});
+    }
+    // A crash may leave a fully stopped readiness attempt and closed
+    // admission without the derived completion receipt. Reverify that
+    // original evidence under the same fence, never open another admission.
+    const assertResumeProtected=async()=>await scope.assertActive()===true&&await assertNativeStopped()===true;
+    if(!await assertResumeProtected())throw Error('Readiness resume protection lost.');
+    const attemptNames=async()=>(await readdir(folder)).filter(n=>/^cloud-startup-attempt-/i.test(n)).sort();
+    const retainedNames=await attemptNames();
+    if(retainedNames.length>64)throw Error('Readiness inventory requires review.');
+    const retained=retainedNames.map(name=>({name,raw:readBoundFile(join(folder,name),65536)}));
+    const revision=selectRetainedCloudReadinessAttempt(retained.map(({name,raw})=>({name,record:parse(raw)})),{recoveryId,terminalDigest:terminal.previous});
+    if(!await assertResumeProtected()||!isDeepStrictEqual(await attemptNames(),retainedNames)||retained.some(({name,raw})=>!readBoundFile(join(folder,name),65536).equals(raw))||!isDeepStrictEqual(await inspectCloudCutoverJournal(folder,scope.holdDigest),terminal))throw Error('Readiness resume evidence changed.');
+    if(revision){
+     // Missing or mismatched stop/closure evidence is a blocked incident,
+     // not permission to retry a protected child or guess at rollback.
+     const readiness=await complete({revision});
      return Object.freeze({...selection,protectedReadinessVerified:true,readiness,completionReverified:true});
     }
     const tested=await verifySelected(selection.selection);
