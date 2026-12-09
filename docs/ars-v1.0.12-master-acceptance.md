@@ -188,6 +188,19 @@ No full CI, installer build, operational data writes or production deployment pe
 
 No new installer, CI run or production changes.
 
+### Application-wide navigation protection — first implementation
+
+- [x] Windows workstation verified commit 2c0795cb: lint passed, interface tests 99/99, account-recovery discovery tests 4/4, production build passed with three existing CommonJS warnings.
+- [x] Shared desktop close bridge now inspects open modal editors outside Billing and provides a separate active-workspace navigation inspection, resolution and verified-clean admission. The existing native API remains inspect/begin/poll. Existing offscreen draft detection remains authoritative for ordinary native close; navigation does not inspect or remove offscreen work.
+- [x] Intentional module changes, sidebar logout and shop switching use guarded navigation. A dirty active invoice prompts Save draft and continue / Don't save / Keep editing. Saving uses the existing editable invoice draft API, never checkout. Pending checkout, busy operations and open dialogs prevent navigation; users resolve other editors through their own actions. Session-expiry and permission-enforcement paths remain separate and unblocked for security.
+- [x] Shared operation lock prevents concurrent native/navigation resolution. Navigation rechecks session/shop/module identity and current clean state after asynchronous completion. Retires only the active invoice's temporary session copy when the current draft exactly matches a confirmed database copy; original saved database draft remains intact. No clearing other shops/users or pending requests.
+- [x] Four exact committed file blob hashes verified; 14/14 Node tests passed (six new navigation bridge tests and eight existing desktop work-state tests). Ten direct source integration checks passed. Dashboard navigation regression updated to require guarded role-permitted navigation.
+- [ ] Full TypeScript/build and browser/installed Windows acceptance remain required for this new batch. Run `node --test tests/ars-navigation-draft-bridge.test.mjs tests/desktop-work-state.test.mjs tests/windows-desktop-close-lifecycle.test.mjs tests/ars-dashboard-navigation-ui.test.mjs` in the consolidated verification pass.
+- [ ] This is not complete system-wide draft protection. Nonmodal editors and internal workspace navigation still require explicit dirty-state registration; other modals are blocked rather than automatically saved. Existing forced sign-out, browser reload, operating-system shutdown/power loss and metadata-only billing drafts require separate review. Pending financial request recovery outside Billing remains governed by existing module-specific storage and controls. Native window close was not executed in this batch.
+- [ ] Next: register actual non-invoice dirty and busy editors with a shared guard, review internal navigation and native close acceptance, and preserve existing financial request semantics. No automatic posting or universal discard action.
+
+No full CI, installer build or operational data mutation in this batch.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
