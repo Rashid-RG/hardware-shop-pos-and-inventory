@@ -69,3 +69,13 @@ export function restoreLocalInvoicePayment(value:unknown,manager:boolean):{metho
  const accountId=manager&&(method==='Cash'||method==='Bank Transfer')&&typeof draft.invoiceAccountId==='string'&&draft.invoiceAccountId.length<=200?draft.invoiceAccountId:'';
  return {method,accountId};
 }
+
+// A draft is editable work, not necessarily a sale with stock lines.
+// Ignore only the fresh editor defaults; preserve even incomplete metadata.
+export function invoiceDraftHasWork(draft:EditableInvoiceDraft):boolean{
+ return draft.lines.length>0||!!(draft.customerId||draft.salesRepId||draft.customerName||draft.customerPhone||draft.customerAddress||
+  draft.discountMode!=='amount'||draft.discountInput!=='0'||draft.paymentMethod!=='Credit Account'||draft.invoiceAccountId||
+  draft.creditDueDate||draft.creditEvidence||draft.chequeSelected||draft.multipleChequeAmounts||draft.mixedSelected||
+  draft.mixedCash||draft.mixedBank||draft.mixedCashAccount||draft.mixedBankAccount)||
+  Object.values(draft.wholesaleMeta||{}).some(Boolean)||(draft.chequeRows||[]).some(row=>Object.values(row).some(Boolean));
+}
