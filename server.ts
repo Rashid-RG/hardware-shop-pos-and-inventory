@@ -1,3 +1,4 @@
+import {initOperationalDatabaseIndexes} from './backend/operationalDatabaseAudit';
 import {initWhatsAppReminders,listReminderQueue,saveReminderConsent,runWhatsAppReminders} from './backend/whatsappReminders';
 import {invoiceEmail,passwordRecoveryEmail,validNotificationEmail,ownerVerificationEmail,registrationEmail} from './backend/services/businessEmail.mjs';
 import {initBusinessEmailOutbox,enqueueInvoiceOwnerEmail,enqueueBusinessOwnerEvent,quarantinePreviousOwnerJobs,enqueueManagedWelcome} from './backend/services/businessEmailOutbox.mjs';
@@ -2517,6 +2518,7 @@ const initPostgres = async (database:Pool|PoolClient=pool) => {
     DROP INDEX IF EXISTS products_sku_key;
     CREATE UNIQUE INDEX IF NOT EXISTS products_shop_id_sku_key ON products (shop_id, sku);
   `);
+  await initOperationalDatabaseIndexes(database);
 };
 
 const saveAppStateMirror = async (client: PoolClient, state: DBState) => {
