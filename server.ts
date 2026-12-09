@@ -9989,6 +9989,9 @@ async function startServer() {
   // before automatic recovery activation is implemented.
   const deliverInvoiceEmail=async()=>{
     if(!IS_PRODUCTION||listenHost!=='127.0.0.1'||!backgroundAllowed()||recoveryColdStart)return;
+    if(managedMailStagingSelected()&&!managedMailDeliveryAllowed())return;
+    const config=recoveryConfig();
+    if(!managedMailDeliveryAllowed()&&!config)return;
     const render=async(invoice:SalesTransaction,shopName:string)=>{
       const shop=(db.settings.shopProfiles||[]).find(item=>item.id===invoice.shopId);
       if(!shop)throw Error('Invoice branch unavailable.');
@@ -10010,7 +10013,6 @@ async function startServer() {
       return;
     }
     if(row.transport!=='smtp'||managedMailStagingSelected())return;
-    const config=recoveryConfig();
     if(!config)return;
     const guard=await currentEmailDeliveryGuard(row.revision);
     if(!guard||!backgroundAllowed())return;
