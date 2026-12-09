@@ -368,6 +368,13 @@ No CI run, installer rebuild, deployment or business-data mutation. Next: partne
 - [x] Re-ran 11 existing cases from financial editor UI, cheque unsaved editor and workspace editor protection suites against current GitHub source in adapter. All passed without changing their assertions. This is not a native full test run.
 - [ ] Direct repository checkout from assistant environment failed DNS; native Windows verification not yet received. No new CI started and no changes to installed application. Proceed with previously supplied isolated PowerShell gate on latest accounting UI branch head, then full CI only after successful focused verification.
 
+
+### Native Windows accounting UI focused gate passed
+
+- User-supplied PowerShell log from isolated ARS-Verification-20261210-005424 worktree confirms c518a3112b9779fef8e52606248249a03f9ed725, TypeScript no-emit success, 166/166 native interface tests passed (0 failed, skipped or cancelled), Vite production build (2346 modules, 2.59s), server.cjs and recovery-advanced-controls.mjs successfully generated. Existing three empty-import-meta CJS warnings remain in verify-backup, download-signed-update and verify-installed-release-readiness; not new failures.
+- Branch comparison against prior fully verified b62987a9 candidate: accounting branch ahead 44 commits, behind 0 at c518a311. No server/backend or dependency lockfile changes. Preserve older candidate unchanged; run final full CI directly on accounting branch by explicitly adding it to the existing workflow's restricted push branch list. No jobs or assertions weakened.
+- Native automated focused gate passed; real installed Windows visual/focus/close behavior, physical invoice printing, report output, email/backup/restoration and signed offline package acceptance remain pending. No production approval or activation.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
