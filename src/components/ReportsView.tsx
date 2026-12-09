@@ -57,6 +57,21 @@ export default function ReportsView({ customerCreditPayments, transactions, prod
 
   const selectedInvoice=activeTab==='sales'&&invoiceSelection?.shopId===taxConfig.activeShopId?filteredTx.find(t=>t.id===invoiceSelection?.id):undefined;
 
+  // Use all loaded payments, not just the report's date range. An invoice
+  // payment may have been made months after issue. Never infer a receivable
+  // from gross collections without complete return/refund reconciliation.
+  const invoicePayments=selectedInvoice&&selectedInvoice.customerId?customerCreditPayments.filter(p=>p.shopId===selectedInvoice.shopId&&p.customerId===selectedInvoice.customerId&&p.invoiceId===selectedInvoice.id).sort((a,b)=>reportDay(b.date).localeCompare(reportDay(a.date))):[];
+  const invoicePaymentTotal=invoicePayments.reduce((sum,p)=>sum+Number(p.amount),0);
+  React.useEffect(()=>{
+    if(!selectedInvoice)return;
+    const onKey=(event:KeyboardEvent)=>{
+      if(event.key!=='Escape'||event.defaultPrevented)return;
+      if(event.target instanceof HTMLElement&&event.target.closest('dialog[open]'))return;
+      event.preventDefault();setInvoiceSelection(null);
+    };
+    document.addEventListener('keydown',onKey);return ()=>document.removeEventListener('keydown',onKey);
+  },[selectedInvoice?.id]);
+
   const filteredExpenses = useMemo(() => {
     return manualExpenses.filter((e) => inReportPeriod(e.date, fromDate, toDate));
   }, [manualExpenses, fromDate, toDate]);
@@ -338,10 +353,17 @@ export default function ReportsView({ customerCreditPayments, transactions, prod
               <div><dt className="text-xs text-slate-500">Original payment arrangement</dt><dd className="font-semibold">{selectedInvoice.paymentMethod}</dd></div>
               <div><dt className="text-xs text-slate-500">Recorded invoice total</dt><dd className="font-bold">Rs. {amount(selectedInvoice.total)}</dd></div>
             </dl>
-            <section className="rounded-xl border bg-white p-3"><h3 className="mb-2 text-sm font-bold">Saved invoice items</h3><div className="overflow-x-auto"><table className="w-full min-w-[580px] text-left text-sm"><thead className="bg-slate-100 text-xs text-slate-600"><tr><th className="p-2">Product / description</th><th className="p-2">U/M</th><th className="p-2 text-right">Qty</th><th className="p-2 text-right">Rate (LKR)</th><th className="p-2 text-right">Discount</th></tr></thead><tbody>{selectedInvoice.items.map((item,index)=><tr key={index} className="border-t"><td className="p-2"><strong>{item.productName}{item.variantName?' · '+item.variantName:''}</strong>{item.invoiceDescription&&<p className="text-xs text-slate-600">{item.invoiceDescription}</p>}</td><td className="p-2">{savedSaleUnit(item)||'Not recorded'}</td><td className="p-2 text-right">{item.quantity}</td><td className="p-2 text-right">{amount(item.sellingPrice)}</td><td className="p-2 text-right">{Number(item.discount||0)}%{Number(item.discountAmount||0)>0?' + Rs. '+amount(Number(item.discountAmount)):''}</td></tr>)}</tbody></table></div></section>
+            <section className="rounded-xl border bg-white p-3"><h3 className="mb-2 text-sm font-bold">Saved invoice items ({selectedInvoice.items.length} lines)</h3><div className="overflow-x-auto"><table className="w-full min-w-[580px] text-left text-sm"><thead className="bg-slate-100 text-xs text-slate-600"><tr><th className="p-2">Product / description</th><th className="p-2">U/M</th><th className="p-2 text-right">Qty</th><th className="p-2 text-right">Rate (LKR)</th><th className="p-2 text-right">Discount</th></tr></thead><tbody>{selectedInvoice.items.map((item,index)=><tr key={index} className="border-t"><td className="p-2"><strong>{item.productName}{item.variantName?' · '+item.variantName:''}</strong>{item.invoiceDescription&&<p className="text-xs text-slate-600">{item.invoiceDescription}</p>}</td><td className="p-2">{savedSaleUnit(item)||'Not recorded'}{item.sellingUnitId&&Number.isSafeInteger(item.baseUnitsPerSaleUnit)&&Number(item.baseUnitsPerSaleUnit)>0&&<p className="text-xs text-slate-500">{item.baseUnitsPerSaleUnit} base units / U/M</p>}</td><td className="p-2 text-right">{item.quantity}</td><td className="p-2 text-right">{amount(item.sellingPrice)}</td><td className="p-2 text-right">{Number(item.discount||0)}%{Number(item.discountAmount||0)>0?' + Rs. '+amount(Number(item.discountAmount)):''}</td></tr>)}</tbody></table></div></section>
             <dl className="space-y-2 rounded-xl border bg-white p-4 text-sm"><div className="flex justify-between"><dt>Saved subtotal</dt><dd>Rs. {amount(selectedInvoice.subtotal)}</dd></div><div className="flex justify-between"><dt>Saved invoice discount</dt><dd>Rs. {amount(selectedInvoice.discountAmount)}</dd></div><div className="flex justify-between"><dt>Saved tax</dt><dd>Rs. {amount(selectedInvoice.tax)}</dd></div><div className="flex justify-between border-t pt-2 font-bold"><dt>Recorded total</dt><dd>Rs. {amount(selectedInvoice.total)}</dd></div></dl>
-            <p className="text-xs text-slate-600">These are the original recorded invoice values, not the current receivable balance. Use the customer account for subsequent collections and returns. This view does not issue, edit, refund or reprint an invoice.</p>
+            {selectedInvoice.status==='Refunded'&&<section aria-label="Recorded invoice refund" className="rounded-xl border border-slate-200 bg-white p-4 text-sm"><h3 className="font-bold">Refunded invoice</h3><p className="mt-1 text-xs text-slate-600">The original invoice is retained. Refund date: {selectedInvoice.refundedAt?reportDay(selectedInvoice.refundedAt):'Not recorded'}</p>{selectedInvoice.refundReason&&<p className="mt-1 break-words">Recorded reason: {selectedInvoice.refundReason}</p>}</section>}
+            <section aria-label="Invoice-linked recorded collections" className="rounded-xl border border-slate-200 bg-white p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-bold">Invoice-linked recorded collections ({invoicePayments.length})</h3><strong className="text-sm tabular-nums">Rs. {amount(invoicePaymentTotal)}</strong></div>
+              <p className="mt-1 text-xs text-slate-600">Gross linked collections in loaded records across all dates. Excludes unallocated account payments; refunds and returns may require separate reconciliation. Not a net amount received or current receivable balance.</p>
+              {invoicePayments.length?<div className="mt-3 max-h-[35dvh] overflow-auto"><table className="w-full min-w-[480px] text-left text-sm"><thead className="sticky top-0 bg-slate-100 text-xs text-slate-600"><tr><th className="p-2">Date</th><th className="p-2">Receipt reference</th><th className="p-2">Method</th><th className="p-2 text-right">Amount (LKR)</th></tr></thead><tbody>{invoicePayments.map(p=><tr key={p.id} className="border-t"><td className="p-2 whitespace-nowrap">{reportDay(p.date)}</td><td className="p-2 break-all text-xs">{p.id}</td><td className="p-2">{p.paymentMethod}</td><td className="p-2 text-right tabular-nums">{amount(p.amount)}</td></tr>)}</tbody></table></div>:<p className="mt-3 text-xs text-slate-500">No linked collection records available in this view.</p>}
+            </section>
+            <p className="text-xs text-slate-600">These are the original recorded invoice values, not the current receivable balance. Use the customer account for subsequent collections and returns. This view does not issue, edit, refund or reprint an invoice. Use the POS saved-invoice workflow for audited invoice copies and PDFs.</p>
           </div>
+          <footer className="shrink-0 flex flex-wrap justify-between items-center gap-2 border-t border-slate-200 bg-white p-3"><span className="text-xs text-slate-600">Original invoice total · <strong>Rs. {amount(selectedInvoice.total)}</strong></span><button type="button" onClick={()=>setInvoiceSelection(null)} className="rounded-lg bg-[#182a45] px-4 py-2 text-sm font-semibold text-white">Done</button></footer>
         </SidePanelFrame>,document.body)}
 
     </div>
