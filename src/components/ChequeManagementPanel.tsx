@@ -1,3 +1,4 @@
+import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import { EditorDialogFrame } from './EditorDialogFrame';
 import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog';
 import { createPortal } from 'react-dom';
@@ -18,6 +19,7 @@ export default function ChequeManagementPanel({authToken,shopId,owner,customers,
   const [loading,setLoading]=useState(true);
   const [busy,setBusy]=useState(false);
   const lock=useRef(false);
+   useWorkspaceBlocker(()=>lock.current||busy);
   const [error,setError]=useState('');
   const [message,setMessage]=useState('');
   const [version,setVersion]=useState(0);
