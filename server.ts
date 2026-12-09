@@ -1,6 +1,6 @@
 import {initWhatsAppReminders,listReminderQueue,saveReminderConsent,runWhatsAppReminders} from './backend/whatsappReminders';
 import {invoiceEmail,passwordRecoveryEmail,validNotificationEmail,ownerVerificationEmail,registrationEmail} from './backend/services/businessEmail.mjs';
-import {initBusinessEmailOutbox,enqueueInvoiceOwnerEmail,enqueueBusinessOwnerEvent,quarantinePreviousOwnerJobs} from './backend/services/businessEmailOutbox.mjs';
+import {initBusinessEmailOutbox,enqueueInvoiceOwnerEmail,enqueueBusinessOwnerEvent,quarantinePreviousOwnerJobs,enqueueManagedWelcome} from './backend/services/businessEmailOutbox.mjs';
 import {runInvoiceEmailWorker} from './backend/services/businessEmailWorker.mjs';
 import {createEmailDeliveryBinding,openEmailDeliveryGuard,replaceEmailDeliveryBinding} from './backend/services/businessEmailReplayGuard.mjs';
 import {queueDailyBusinessDigests} from './backend/services/businessEmailDigest.mjs';
@@ -3875,6 +3875,7 @@ app.post('/api/admin/managed-mail-staging/activate',requireRole(['Super Admin'])
       if(history?.present!==false)throw Error('Previous notification history requires review.');
       const created=await c.query("INSERT INTO ars_business_email_owner(id,user_id,user_created_at,email,verified_at,enabled,revision,transport) VALUES('owner',$1,$2,$3,NOW(),TRUE,$4,'managed') ON CONFLICT(id) DO NOTHING RETURNING id",[account.id,user.created_at,account.email,bootstrapId]);
       if(created.rowCount!==1)throw Error('Owner publication conflicted.');
+      if(!await enqueueManagedWelcome(c,selected,account.name))throw Error('Welcome notification publication conflicted.');
      }
      if(!managedMailActivationAllowed()||!backupChangeObservationAllowed()||recoveryColdStart)throw Error('Activation admission changed.');
      await assertWriterBeforeCommit();await c.query('COMMIT');return true;
