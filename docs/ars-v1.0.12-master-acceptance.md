@@ -272,6 +272,16 @@ No CI run, installer rebuild, deployment or business-data mutation. Next: partne
 - [ ] Refund marker is device/browser-profile local, not server durable, not a cross-device or cross-tab atomic lock. It is written before the POST, not before physical money changes hands. Recorded invoice status does not prove the exact refund fingerprint or actual cash movement. Unresolved Completed or corrupt marker requires administrator reconciliation; no automatic retry or unsafe reset. Other refund entry points, forced security scope changes, backup/device loss and universal recovery remain separate coverage. Ownership stale check is opt-in for older callers and does not establish full revision-based concurrency protection.
 - [ ] Proceed to consolidated TypeScript/build and native focused regression verification; fix observed failures before final full CI, package or release. No production data mutation, CI, installer rebuild or release approval in this batch.
 
+
+### Consolidated verification entry point
+
+- [x] Verified branch checkpoint 29973ab0; no version change.
+- [x] Re-executed 23 existing regression cases from five committed test files against the current connected source using a JavaScript assertion adapter: workspace editor protection (3), navigation draft bridge (6), compact billing (3), directory/warehouse UI (5), dedicated partner workspaces (6). All 23 passed. This is additional to the 32 focused checks previously reported, not native Node/React/Windows acceptance.
+- [x] Expanded `npm run test:interface` from 21 to 28 test files, preserving all original entries. Added `npm run test:workspace-guards` for the seven added protection suites (package commit db93af7c). The existing `npm test` and full CI workflow remain unchanged.
+- [ ] Run `npm ci`, `npm run test:interface`, `npm run lint` and `npm run build` on an isolated checkout of this exact branch. Stop at first failure and retain the original diagnostic. No live database or installed runtime changes are required for these commands.
+- [ ] Native verification blocker: this environment cannot resolve github.com for a direct git clone, so the complete repository/dependency tree could not be materialized for a native local build. Connected GitHub file access works. No native compilation or build result is claimed.
+- [ ] Run full CI only after focused verification succeeds, then installed Windows acceptance and signed packaging under the existing release gates. No CI trigger, production data mutation or installer build in this checkpoint.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
