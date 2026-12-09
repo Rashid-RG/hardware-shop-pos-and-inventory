@@ -363,6 +363,12 @@ jobs:
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci
           JWT_SECRET: ci-secret-not-for-production-long-random-placeholder
         run: node --import tsx --test --test-concurrency=1 tests/postgres-ars-financial.integration.mjs tests/postgres-historical-cheques.integration.mjs
+      - name: Operational database scale, catalog and populated archive rehearsal (isolated PostgreSQL)
+        env:
+          DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci
+          JWT_SECRET: ci-secret-not-for-production-long-random-placeholder
+          ARS_DB_SCALE_BACKUP: '1'
+        run: node --import tsx --test tests/postgres-operational-scale.integration.mjs
       - name: Restore isolated PostgreSQL backup and verify accounting records
         env:
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci
