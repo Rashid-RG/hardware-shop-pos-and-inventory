@@ -142,3 +142,14 @@ test('managed activation and scheduling require separate staging switches and ne
  assert.match(panel,/confirmation:'ACTIVATE NEW MANAGED NOTIFICATIONS'/);
  assert.match(panel,/Staging delivery selected; current service authorization and actual delivery are not confirmed/);
 });
+
+
+test('fresh managed activation queues the welcome event inside the same fenced owner transaction',()=>{
+ const route=server.slice(server.indexOf("app.post('/api/admin/managed-mail-staging/activate'"),server.indexOf('// Staging-only registration.'));
+ const created=route.indexOf('if(created.rowCount!==1)');
+ const welcome=route.indexOf('await enqueueManagedWelcome(c,selected,account.name)',created);
+ const commit=route.indexOf("await c.query('COMMIT')",welcome);
+ assert.ok(created>=0&&welcome>created&&commit>welcome);
+ assert.match(route,/if\(!await enqueueManagedWelcome\(c,selected,account\.name\)\)throw Error/);
+ assert.doesNotMatch(route,/sendMail\(/);
+});
