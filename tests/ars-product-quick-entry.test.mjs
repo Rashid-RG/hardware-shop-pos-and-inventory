@@ -13,13 +13,17 @@ test('ARS product quick entry includes the essential staff fields', () => {
   assert.match(editor, /Save Product & Finish/);
 });
 
-test('technical codes are auto-generated and retained in optional product settings', () => {
+test('technical codes are auto-generated and visible before optional product settings', () => {
   assert.match(editor, /crypto\.randomUUID\(\)/);
   assert.match(editor, /setSku\(generatedCode\)/);
   assert.match(editor, /setBarcode\(generatedCode\)/);
-  const technicalSection = editor.split('showAdvancedProduct && <div')[1] || '';
+  const technicalSection = editor.split('showAdvancedProduct && <div')[0] || '';
   assert.match(technicalSection, /id="input-prod-sku"/);
   assert.match(technicalSection, /id="input-prod-barcode"/);
+  assert.ok(editor.indexOf('id="input-prod-sku"') < editor.indexOf('showAdvancedProduct && <div'));
+  assert.ok(editor.indexOf('id="input-prod-barcode"') < editor.indexOf('showAdvancedProduct && <div'));
+  assert.match(technicalSection, /Product code \(SKU\)/);
+  assert.match(technicalSection, /Number of loose pieces in one box/);
   assert.match(editor, /setShowAdvancedProduct\(false\)/);
 });
 
