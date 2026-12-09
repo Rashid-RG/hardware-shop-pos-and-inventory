@@ -59,3 +59,37 @@ test('email verification provides explicit keyboard-friendly steps without chang
  assert.match(guide,/Finish later/);
  assert.match(guide,/Open backup setup/);
 });
+
+
+test('My account separates five sections while keeping owner-only service access and existing password authorization',()=>{
+ const app=readFileSync(new URL('../src/App.tsx',import.meta.url),'utf8');
+ const view=app.slice(app.indexOf('{isProfileModalOpen &&'));
+ for(const name of ['Personal profile','Business email','Notifications','Security','Cloud backup'])assert.ok(view.includes("name:'"+name+"'"),name);
+ assert.match(view,/item\.id==='profile'\|\|item\.id==='recovery'\|\|\(authUser\?\.role==='Super Admin'&&!authUser\.scopedShopId&&!authUser\.fixedShopId&&!\(authUser\.allowedShopIds\|\|\[\]\)\.length\)/);
+ assert.match(view,/profileSection==='notifications'\|\|profileSection==='cloud'/);
+ assert.match(view,/onStatusChange=\{setProfileEmailStatus\} onBusyChange=\{setProfileEmailBusy\}/);
+ assert.match(view,/disabled=\{ownerKeyBusy\|\|smtpConfigBusy\|\|isSavingProfile\|\|profileEmailBusy\|\|!!ownerKeyValue\}/);
+ assert.match(view,/Keep editing/);
+ assert.match(view,/navigateProfile\(profileDiscardTarget,true\)/);
+ assert.match(view,/Secure address changes are not available in this release/);
+ const save=app.slice(app.indexOf('const handleProfileSave = async'),app.indexOf('if (!authUser && setupRequired)'));
+ assert.match(save,/profileSaveLock\.current\|\|isSavingProfile/);
+ assert.match(save,/wantsPasswordChange=|const wantsPasswordChange = profileSection==='recovery'/);
+ assert.match(save,/name: wantsPasswordChange\?authUser\.name:profileName/);
+ assert.match(save,/currentPassword: wantsPasswordChange\?profileCurrentPassword:''/);
+ assert.match(save,/newPassword: wantsPasswordChange\?profileNewPassword:''/);
+ assert.match(save,/apiRequest\('\/api\/profile',\s*\{\s*method: 'PUT'/);
+ assert.match(save,/profileSaveLock\.current=false;setIsSavingProfile\(false\)/);
+ assert.match(app,/if\(!discard&&dirty\)\{setProfileDiscardTarget\(target\);return;\}/);
+});
+test('notification summary uses an existing status snapshot and cloud section cannot initiate recovery',()=>{
+ const panel=readFileSync(new URL('../src/components/AccountServiceStatus.tsx',import.meta.url),'utf8');
+ const email=readFileSync(new URL('../src/components/BusinessEmailPanel.tsx',import.meta.url),'utf8');
+ assert.match(email,/onStatusChange\?\.\(status\)/);
+ assert.match(email,/onBusyChange\?\.\(busy\)/);
+ assert.match(panel,/Last status loaded in Business email during this account session/);
+ assert.match(panel,/Email status has not been confirmed/);
+ assert.match(panel,/Provider acceptance is not confirmation of inbox delivery/);
+ assert.match(panel,/Backup verification is not performed in My account/);
+ assert.doesNotMatch(panel,/\bfetch\(|localStorage|sessionStorage|setActiveTab|method:/);
+});
