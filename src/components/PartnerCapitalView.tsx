@@ -1,3 +1,4 @@
+import { EditorDialogFrame } from './EditorDialogFrame';
 import PartnerStatementPanel from './PartnerStatementPanel';
 import { reportDay, reportTime } from '../utils/reporting';
 import { ReportExportMenu } from './ReportExportMenu';
@@ -169,7 +170,7 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
    if(capitalLock.current||!owner||!storageReady)return;capitalLock.current=true;setBusy(true);setError('');setNotice('');
    try{const result=await call('/api/ars/partner-capital/post',{method:'POST',body:JSON.stringify(p)});
      if(result.id!=='capital-'+p.requestId||typeof result.replayed!=='boolean')throw Error('Capital transaction not confirmed.');
-     localStorage.removeItem(storageKey);setPending(null);setAmount('');setReference('');setNote('');setNotice('Capital transaction and financial journal confirmed.');await refresh();
+     localStorage.removeItem(storageKey);setPending(null);setAmount('');setReference('');setNote('');setCapitalFormOpen(false);setNotice('Capital transaction and financial journal confirmed.');await refresh();
    }catch(e:any){setError(e.message+' Original request retained for safe retry.');}finally{capitalLock.current=false;setBusy(false);}
  };
  const verifyCapital=async(p:CapitalRequest)=>{
@@ -311,11 +312,11 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
     </div>
   </section>}
   {workspace==='capital'&&<section aria-label="Record partner capital" className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
-      <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold">Record partner contribution or drawing</h3><button type="button" aria-expanded={capitalFormOpen} aria-controls="partner-capital-form" onClick={()=>setCapitalFormOpen(v=>!v)} className="flex items-center gap-2 rounded-lg bg-[#172a47] px-3 py-2 text-xs font-semibold text-white">{capitalFormOpen?'Hide entry form':<><Plus className="h-4 w-4"/>New capital entry</>}</button></div>
+      <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold">Record partner contribution or drawing</h3><button type="button" aria-expanded={capitalFormOpen} aria-controls="partner-capital-form" disabled={busy||!!pending||!storageReady} onClick={()=>setCapitalFormOpen(true)} className="flex items-center gap-2 rounded-lg bg-[#172a47] px-3 py-2 text-xs font-semibold text-white"><><Plus className="h-4 w-4"/>New capital entry</></button></div>
       <p className="mt-1 text-xs text-slate-500">Records are immutable. Verify payment evidence and reference before saving.</p>
       {pending&&<div role="status" className="mt-2 rounded border border-amber-300 bg-amber-50 p-3 text-sm">Unconfirmed capital request. <p className="my-1 text-xs">{pending.entryType} · Rs. {n(pending.amountLkr)} · {pending.entryDate} · {pending.reference}</p><button type="button" disabled={busy} className="mr-2 rounded border px-2 py-1" onClick={()=>void verifyCapital(pending)}>Check committed status</button><button type="button" disabled={busy} className="rounded border px-2 py-1" onClick={()=>void sendCapital(pending)}>Retry exact request</button></div>}
       {capitalIssue&&<p className="text-xs text-amber-800">{capitalIssue}</p>}
-      {capitalFormOpen&&<form id="partner-capital-form" onSubmit={postCapital} className="mt-4 grid gap-3 sm:grid-cols-2">
+      {capitalFormOpen&&<div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3"><EditorDialogFrame compact title="Record partner capital" subtitle="Confirm the actual contribution or drawing and financial account." section="Partner capital" closeLabel="Close capital editor" busy={busy} onClose={()=>setCapitalFormOpen(false)}><form id="partner-capital-form" onSubmit={postCapital} className="min-h-0 flex flex-1 flex-col text-sm"><div className="min-h-0 flex-1 overflow-y-auto p-4 grid gap-3 sm:grid-cols-2">
         <label className="text-xs font-semibold">Partner
           <select required value={partnerId} onChange={e=>setPartnerId(e.target.value)} className={formField}><option value="">Select partner</option>{partners.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
         <label className="text-xs font-semibold">Transaction type
@@ -326,8 +327,8 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
         <label className="text-xs font-semibold">Effective date<input required type="date" value={date} onChange={e=>setDate(e.target.value)} className={formField}/></label>
         <label className="text-xs font-semibold sm:col-span-2">Bank transfer / voucher reference<input required maxLength={120} value={reference} onChange={e=>setReference(e.target.value)} className={formField}/></label>
         <label className="text-xs font-semibold sm:col-span-2">Notes<textarea maxLength={1000} rows={2} value={note} onChange={e=>setNote(e.target.value)} className={formField}/></label>
-        <button type="submit" disabled={busy||!!pending||!storageReady||!!capitalIssue} className="rounded-xl bg-[#172a47] px-4 py-3 text-xs font-bold text-white disabled:opacity-50 sm:col-span-2">Post capital and accounting journal</button>
-      </form>}
+        {capitalIssue&&<p role="status" className="sm:col-span-2 text-xs text-amber-800">{capitalIssue}</p>}{error&&<p role="alert" className="sm:col-span-2 text-xs text-rose-700">{error}</p>}{pending&&<p role="status" className="sm:col-span-2 text-xs text-amber-800">Request retained. Close this editor to check committed status or retry the exact request.</p>}</div><footer className="shrink-0 border-t border-slate-200 p-4 flex flex-wrap justify-end gap-2"><button type="button" disabled={busy} onClick={()=>setCapitalFormOpen(false)} className="rounded-lg border px-3 py-2 text-sm">Close</button><button type="submit" disabled={busy||!!pending||!storageReady||!!capitalIssue} className="rounded-xl bg-[#172a47] px-4 py-3 text-xs font-bold text-white disabled:opacity-50">{busy?'Saving…':'Post capital and accounting journal'}</button></footer>
+      </form></EditorDialogFrame></div>}
     </section>}
   {workspace==='capital'&&<section aria-label="Partner capital entries" className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
     <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold">Partner capital activity</h3><span className="text-xs text-slate-500">{capitalFiltered.length} of {entries.length} loaded records · latest 500 maximum</span></div>
