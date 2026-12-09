@@ -1,3 +1,4 @@
+import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import { EditorDialogFrame } from './EditorDialogFrame';
 import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog';
 import { createPortal } from 'react-dom';
@@ -36,7 +37,7 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
  const registrationLock=useRef(false);
  const discard=useConfirmationDialog();
  const group=partnerGroups.find(g=>g.sections.some(item=>item.id===workspace))||partnerGroups[0];
- const navigate=(id:PartnerWorkspace)=>{if(capitalFormOpen||partnerFormOpen||busy||discard.request)return;setWorkspace(id);setError('');setNotice('');};
+ const navigate=(id:PartnerWorkspace)=>{if(id===workspace)return;if(partnerOperationBlocked()){setError('Finish the active partner editor or discard the unrecorded form before switching.');return;}setWorkspace(id);setError('');setNotice('');};
 
  const [entries,setEntries]=useState<Capital[]>([]);
  const [capitalSearch,setCapitalSearch]=useState(''),[capitalStatus,setCapitalStatus]=useState('all'),[capitalPartner,setCapitalPartner]=useState('all'),[capitalDetail,setCapitalDetail]=useState<Capital|null>(null);
@@ -68,6 +69,12 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
  const [error,setError]=useState('');
  const [notice,setNotice]=useState('');
  const [busy,setBusy]=useState(false);
+ const permanentLock=useRef(false);
+ const [agreementEdited,setAgreementEdited]=useState(false),[profitEdited,setProfitEdited]=useState(false);
+ const partnerOperationBlocked=()=>busy||permanentLock.current||registrationLock.current||capitalLock.current||reviewLock.current||reviewBusy||partnerFormOpen||(capitalFormOpen&&!pending)||!!capitalDetail||!!discard.request||agreementEdited||profitEdited;
+ useWorkspaceBlocker(partnerOperationBlocked);
+ const discardAgreement=()=>{if(busy||permanentLock.current||!window.confirm('Discard unrecorded ownership agreement details? No ownership will change.'))return;setAgreementMonth(new Date().toISOString().slice(0,7));setAgreementReference('');setAgreementShares(Object.fromEntries(partners.filter(p=>p.is_active).map(p=>[p.id,String(p.ownership_percent??'')])));setAgreementEdited(false);};
+ const discardProfit=()=>{if(busy||permanentLock.current||!window.confirm('Discard unrecorded profit allocation details? No allocation will be created.'))return;setProfitPeriod(new Date().toISOString().slice(0,7));setApprovedProfit('');setProfitApproval('');setProfitNote('');setProfitEdited(false);};
  const call=async(url:string,options:RequestInit={})=>{
    const response=await fetch(url,{...options,headers:{Authorization:`Bearer ${authToken}`,'X-Shop-Id':shopId,'Content-Type':'application/json',...options.headers}});
    const data=await response.json();
@@ -106,37 +113,37 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
    });
  }catch(e:any){setError(e.message)}};
  const approveAgreement=async(e:React.FormEvent)=>{
-   e.preventDefault();
+   e.preventDefault();if(busy||permanentLock.current)return;
    const shares=partners.filter(p=>p.is_active).map(p=>({partnerId:p.id,ownershipPercent:Number(agreementShares[p.id])}));
    if(shares.some(share=>!Number.isFinite(share.ownershipPercent))||
       shares.some(share=>(agreementShares[share.partnerId]??'').trim()==='')){
      setError('Enter each active partner ownership percentage.');return;
    }
    if(!window.confirm(`Approve ownership agreement effective ${agreementMonth}? The agreement is permanent and future profit allocations will use these shares until a newer agreement begins.`))return;
-   setBusy(true);setError('');setNotice('');
+   permanentLock.current=true;setBusy(true);setError('');setNotice('');
    try{
      await call('/api/ars/ownership-agreements',{method:'POST',body:JSON.stringify({
        effectivePeriod:agreementMonth,approvalReference:agreementReference.trim(),shares
      })});
      setNotice('Effective-dated ownership agreement approved. Historical allocations remain unchanged.');
-     setAgreementReference('');await refresh();
-   }catch(e:any){setError(e.message)}finally{setBusy(false);}
+     setAgreementReference('');setAgreementEdited(false);await refresh();
+   }catch(e:any){setError(e.message)}finally{permanentLock.current=false;setBusy(false);}
  };
  const recordProfit=async(e:React.FormEvent)=>{
-   e.preventDefault();
+   e.preventDefault();if(busy||permanentLock.current)return;
    const profit=Number(approvedProfit);
    if(!Number.isFinite(profit)||profit<=0||!profitApproval.trim())return;
    if(!window.confirm(`Record approved profit of Rs.${profit.toFixed(2)} for ${profitPeriod}? This creates permanent allocations but DOES NOT transfer money. Confirm the approved accounting statement and ownership percentages.`))return;
-   setBusy(true);setError('');setNotice('');
+   permanentLock.current=true;setBusy(true);setError('');setNotice('');
    try{
      await call('/api/ars/partner-profits',{method:'POST',body:JSON.stringify({
        periodKey:profitPeriod,approvedProfitLkr:profit,
        approvalReference:profitApproval,note:profitNote
      })});
-     setApprovedProfit('');setProfitApproval('');setProfitNote('');
+     setApprovedProfit('');setProfitApproval('');setProfitNote('');setProfitEdited(false);
      setNotice('Profit allocation recorded. Payout transfers must be reconciled separately.');
      await refresh();
-   }catch(e:any){setError(e.message)}finally{setBusy(false);}
+   }catch(e:any){setError(e.message)}finally{permanentLock.current=false;setBusy(false);}
  };
  useEffect(()=>{setAccounts([]);setAccountId('');setPending(null);setStorageReady(false);try{if(!owner||localStorage.getItem(legacyStorageKey)!==null)throw Error('Unscoped saved request requires administrator review');const raw=localStorage.getItem(storageKey);if(raw){const p=JSON.parse(raw);if(!p||typeof p.requestId!=='string'||typeof p.accountId!=='string'||typeof p.amountLkr!=='string')throw Error('Invalid saved capital request');setPending(p);}setStorageReady(true);}catch{setError('Saved capital request cannot be read. Administrator review required.');}void refresh()},[authToken,shopId,owner]);
  const capitalInitialDate=useRef('');
@@ -275,7 +282,7 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
           ['capital','Record contributions or drawings'],
           ['profits','Review and approve profit allocation'],
           ['history','Review permanent audit and activity history'],
-        ] as const).map(([id,label])=><button key={id} type="button" onClick={()=>setWorkspace(id)}
+        ] as const).map(([id,label])=><button key={id} type="button" onClick={()=>navigate(id)}
           className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 px-3 py-3 text-left text-xs font-semibold text-slate-700 hover:bg-amber-50">
           {label}<ArrowRight className="h-4 w-4 shrink-0"/>
         </button>)}
@@ -318,10 +325,10 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
       <p className="mt-1 text-xs text-slate-600">One complete agreement per effective accounting month. Previous distributions never change. You cannot backdate an agreement to an already-approved allocation month.</p>
       <form onSubmit={approveAgreement} className="mt-4 grid gap-3 sm:grid-cols-2">
         <label className="text-xs font-semibold text-slate-700">Effective accounting month
-          <input type="month" required value={agreementMonth} onChange={e=>setAgreementMonth(e.target.value)} className={formField}/>
+          <input type="month" required value={agreementMonth} disabled={busy} onChange={e=>{setAgreementEdited(true);setAgreementMonth(e.target.value);}} className={formField}/>
         </label>
         <label className="text-xs font-semibold text-slate-700">Signed agreement / approval reference
-          <input required minLength={3} maxLength={160} value={agreementReference} onChange={e=>setAgreementReference(e.target.value)} className={formField} placeholder="Agreement or board resolution number"/>
+          <input required minLength={3} maxLength={160} value={agreementReference} disabled={busy} onChange={e=>{setAgreementEdited(true);setAgreementReference(e.target.value);}} className={formField} placeholder="Agreement or board resolution number"/>
         </label>
         <div className="sm:col-span-2 space-y-2">
           <h4 className="text-xs font-bold text-slate-700">Shares of every active partner</h4>
@@ -329,11 +336,12 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
             <span className="font-semibold text-slate-700">{p.name}</span>
             <span className="flex items-center gap-1"><input aria-label={`Agreement ownership for ${p.name}`} type="number"
               min="0" max="100" step="0.01" required value={agreementShares[p.id]??''}
-              onChange={e=>setAgreementShares(previous=>({...previous,[p.id]:e.target.value}))}
+              disabled={busy} onChange={e=>{setAgreementEdited(true);setAgreementShares(previous=>({...previous,[p.id]:e.target.value}));}}
               className="w-28 rounded-lg border border-slate-300 px-2 py-2 text-right text-sm"/>%</span>
           </label>)}
           <p className="text-xs font-semibold text-slate-600">Proposed total: {activePartners.reduce((sum,p)=>sum+(Number(agreementShares[p.id])||0),0).toFixed(2)}% / 100.00%</p>
         </div>
+        {agreementEdited&&<button type="button" disabled={busy} onClick={discardAgreement} className="rounded-lg border px-3 py-2 text-xs font-semibold sm:col-span-2">Discard unrecorded agreement</button>}
         <button type="submit" disabled={busy||!activePartners.length||Math.round(activePartners.reduce((sum,p)=>sum+(Number(agreementShares[p.id])||0),0)*100)!==10000}
           className="rounded-xl bg-[#172a47] px-4 py-3 text-xs font-bold text-white disabled:opacity-50 sm:col-span-2">
           Approve permanent ownership agreement
@@ -384,7 +392,7 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
       <thead className="sticky top-0 bg-slate-50 text-slate-600"><tr>{['Date','Partner','Type','Amount · LKR','Status','Financial account','Reference','Details'].map(h=><th className="p-2" key={h}>{h}</th>)}</tr></thead>
       <tbody>{capitalFiltered.map(e=><tr key={e.id} className="border-b border-slate-100"><td className="p-2 whitespace-nowrap">{reportDay(e.entry_date)}</td><td>{partnerName(e)}</td><td>{e.entry_type}</td><td className="font-semibold whitespace-nowrap">{e.entry_type==='Drawing'?'-':'+'}{n(e.amount_lkr)}</td><td><span className={statusOf(e)==='Posted'?'text-emerald-700':statusOf(e)==='Historical'?'text-amber-800':'text-rose-700'}>{statusOf(e)}</span></td><td>{e.financial_account_name||'—'}</td><td>{e.reference}</td><td><button type="button" className="rounded border px-2 py-1" onClick={()=>setCapitalDetail(e)}>View</button></td></tr>)}</tbody>
     </table>{!capitalFiltered.length&&<p className="py-6 text-center text-xs text-slate-500">No matching capital records.</p>}</div>
-    {capitalDetail&&<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3"><section role="dialog" aria-modal="true" aria-label="Capital transaction details" className="w-full max-w-lg max-h-[85vh] overflow-auto rounded-xl bg-white p-4"><div className="flex items-center justify-between"><h3 className="font-bold">Capital transaction details</h3><button type="button" className="rounded border px-3 py-1" disabled={reviewBusy} onClick={()=>setCapitalDetail(null)}>Close</button></div><dl className="mt-3 grid gap-2 text-sm">{[
+    {capitalDetail&&<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3"><section role="dialog" aria-modal="true" aria-label="Capital transaction details" className="w-full max-w-lg max-h-[85vh] overflow-auto rounded-xl bg-white p-4"><div className="flex items-center justify-between"><h3 className="font-bold">Capital transaction details</h3><button type="button" className="rounded border px-3 py-1" disabled={reviewBusy} onClick={()=>{if(reviewLock.current||reviewBusy)return;if(!reviewPending&&(reviewEvidence||openingJournal||reviewDecision!=='Discrepancy identified')&&!window.confirm('Discard unrecorded documentary review details?'))return;setCapitalDetail(null);}}>Close</button></div><dl className="mt-3 grid gap-2 text-sm">{[
     ['Partner',partnerName(capitalDetail)],['Status',statusOf(capitalDetail)],['Type',capitalDetail.entry_type],['Amount','Rs. '+n(capitalDetail.amount_lkr)],['Date',reportDay(capitalDetail.entry_date)],['Financial account',capitalDetail.financial_account_name||'—'],['Movement reference',capitalDetail.movement_id||'—'],['Journal reference',capitalDetail.journal_id||'—'],['Reference',capitalDetail.reference],['Note',capitalDetail.note||'—'],['Recorded by',capitalDetail.created_by]
     ].map(([label,value])=><div key={label} className="border-b pb-2 break-all"><dt className="text-xs text-slate-500">{label}</dt><dd>{value}</dd></div>)}</dl>
     <div className="mt-4 border-t pt-3 space-y-2"><h4 className="font-bold text-sm">Documentary reconciliation history</h4>
@@ -416,10 +424,11 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
     <h3 className="font-bold">Approved partner profit allocation ({profits.length} periods)</h3>
     <p className="mt-1 text-xs text-slate-600">Enter a profit amount approved from reconciled accounts. This is an allocation ledger only, not a cash payment, and cannot calculate business profit automatically.</p>
     <form onSubmit={recordProfit} className="mt-4 grid gap-3 sm:grid-cols-2">
-      <label className="text-xs font-semibold">Accounting month<input type="month" required value={profitPeriod} onChange={e=>setProfitPeriod(e.target.value)} className={formField} /></label>
-      <label className="text-xs font-semibold">Approved distributable profit (LKR)<input type="number" min="0.01" step="0.01" required value={approvedProfit} onChange={e=>setApprovedProfit(e.target.value)} className={formField}/></label>
-      <label className="text-xs font-semibold sm:col-span-2">Approved financial statement / board reference<input required maxLength={160} value={profitApproval} onChange={e=>setProfitApproval(e.target.value)} className={formField} /></label>
-      <label className="text-xs font-semibold sm:col-span-2">Allocation note<textarea value={profitNote} onChange={e=>setProfitNote(e.target.value)} maxLength={1000} rows={2} className={formField}/></label>
+      <label className="text-xs font-semibold">Accounting month<input type="month" required value={profitPeriod} disabled={busy} onChange={e=>{setProfitEdited(true);setProfitPeriod(e.target.value);}} className={formField} /></label>
+      <label className="text-xs font-semibold">Approved distributable profit (LKR)<input type="number" min="0.01" step="0.01" required value={approvedProfit} disabled={busy} onChange={e=>{setProfitEdited(true);setApprovedProfit(e.target.value);}} className={formField}/></label>
+      <label className="text-xs font-semibold sm:col-span-2">Approved financial statement / board reference<input required maxLength={160} value={profitApproval} disabled={busy} onChange={e=>{setProfitEdited(true);setProfitApproval(e.target.value);}} className={formField} /></label>
+      <label className="text-xs font-semibold sm:col-span-2">Allocation note<textarea value={profitNote} disabled={busy} onChange={e=>{setProfitEdited(true);setProfitNote(e.target.value);}} maxLength={1000} rows={2} className={formField}/></label>
+      {profitEdited&&<button type="button" disabled={busy} onClick={discardProfit} className="rounded-lg border px-3 py-2 text-xs font-semibold sm:col-span-2">Discard unrecorded allocation</button>}
       <button type="submit" disabled={busy||!allocationReady}
         className="rounded-xl bg-[#172a47] px-4 py-3 text-xs font-bold text-white disabled:opacity-50 sm:col-span-2">
         Record approved allocation (no money transfer)
