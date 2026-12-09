@@ -81,9 +81,15 @@ test('relay disallows arbitrary recipient and unauthenticated verification',asyn
   assert.equal((await call('request',{email:'other@example.com'})).status,400);
   assert.equal((await call('request',{},nextToken)).status,401);
   assert.equal(f.sends.length,0);
+  const status=credential=>handleManagedMail(new Request('https://mail.example.com/v1/installation/status',{method:'POST',headers:{Authorization:'Bearer '+credential,'Content-Type':'application/json','CF-Connecting-IP':'192.0.2.1'},body:'{}'}),env,{fetchImpl:f.args.fetchImpl});
+  const before=await status(token);assert.equal(before.status,200);
+  assert.deepEqual(await before.json(),{state:'authorized',ownerId:'owner-1',installationId:'device-1',email:'owner@example.com',revision:1,scope:'verification'});
   const result=await call('request',{});assert.equal(result.status,200);
   const {challengeId}=await result.json();
   assert.equal((await call('confirm',{challengeId,code:f.code(),nextToken})).status,200);
+  assert.equal((await status(token)).status,401);
+  const after=await status(nextToken);assert.equal(after.status,200);
+  assert.equal((await after.json()).scope,'notifications');
   assert.equal(f.sends.length,1);
  }finally{f.sql.close();}
 });
