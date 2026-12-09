@@ -987,12 +987,12 @@ export default function POSView({
   const receiptCreditLimit = Number(receiptCustomerRecord?.creditLimit || 0);
   const receiptAvailableCredit = Math.max(0, receiptCreditLimit - receiptOutstandingBalance);
   const receiptPaymentArrangement=receiptModel?readCheckoutPaymentSummary(receiptModel.wholesaleMeta?.checkoutPaymentSummary,receiptModel.total):undefined;
-  const receiptCurrentPayment = receiptModel
-    ? (receiptPaymentArrangement?receiptPaymentArrangement.cash+receiptPaymentArrangement.bankTransfer:receiptModel.paymentMethod === 'Credit Account' ? 0 : Number(receiptModel.cashReceived ?? receiptModel.total))
-    : 0;
-  const receiptRemainingBalance = receiptModel
-    ? (receiptPaymentArrangement?receiptPaymentArrangement.outstandingAtIssue:Math.max(0, receiptOutstandingBalance + Number(receiptModel.total || 0) - receiptCurrentPayment))
-    : 0;
+  // A live customer balance already includes recorded activity. Do not add
+  // this invoice again, or infer historical payments from the current balance.
+  const receiptCurrentPayment = receiptPaymentArrangement
+    ? sumMoney([receiptPaymentArrangement.cash,receiptPaymentArrangement.bankTransfer])
+    : null;
+  const receiptRemainingBalance = receiptPaymentArrangement?.outstandingAtIssue??null;
   const receiptPaymentStatus = receiptModel ? resolvePaymentStatus(receiptModel) : 'PAID';
   const receiptPaymentStatusClass = receiptPaymentStatus === 'PAID'
     ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
@@ -2633,13 +2633,13 @@ export default function POSView({
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 py-3 border-b border-dashed border-slate-200">
                         <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-[11px]">
                           <p className="font-semibold uppercase tracking-wide text-amber-700 mb-1">Customer Credit Information</p>
-                          <p className="flex justify-between"><span>Outstanding Balance</span><strong>{formatMoney(receiptOutstandingBalance)}</strong></p>
+                          <p className="flex justify-between"><span>Current customer balance</span><strong>{receiptCustomerRecord?formatMoney(receiptOutstandingBalance):'Not available'}</strong></p>
                           <p className="flex justify-between"><span>Current Invoice Amount</span><strong>{formatMoney(receiptModel.total)}</strong></p>
-                          <p className="flex justify-between"><span>Available Credit Limit</span><strong>{formatMoney(receiptAvailableCredit)}</strong></p>
-                          <p className="flex justify-between"><span>Credit Limit</span><strong>{formatMoney(receiptCreditLimit)}</strong></p>
-                          <p className="flex justify-between"><span>{receiptPaymentArrangement?'Received at issue':'Current Payment'}</span><strong>{formatMoney(receiptCurrentPayment)}</strong></p>
+                          <p className="flex justify-between"><span>Current available credit</span><strong>{receiptCustomerRecord?formatMoney(receiptAvailableCredit):'Not available'}</strong></p>
+                          <p className="flex justify-between"><span>Current credit limit</span><strong>{receiptCustomerRecord?formatMoney(receiptCreditLimit):'Not available'}</strong></p>
+                          <p className="flex justify-between"><span>Received at issue</span><strong>{receiptCurrentPayment===null?'Not recorded':formatMoney(receiptCurrentPayment)}</strong></p>
                           {receiptPaymentArrangement&&<><p className="flex justify-between"><span>Cash at issue</span><strong>{formatMoney(receiptPaymentArrangement.cash)}</strong></p><p className="flex justify-between"><span>Bank at issue</span><strong>{formatMoney(receiptPaymentArrangement.bankTransfer)}</strong></p><p className="flex justify-between"><span>Pending cheques at issue</span><strong>{formatMoney(receiptPaymentArrangement.pendingCheques)}</strong></p><p className="flex justify-between"><span>Other credit at issue</span><strong>{formatMoney(receiptPaymentArrangement.otherCredit)}</strong></p></>}
-                          <p className="flex justify-between"><span>{receiptPaymentArrangement?'Invoice balance at issue':'Remaining Balance'}</span><strong>{formatMoney(receiptRemainingBalance)}</strong></p>
+                          <p className="flex justify-between"><span>Invoice balance at issue</span><strong>{receiptRemainingBalance===null?'Not recorded':formatMoney(receiptRemainingBalance)}</strong></p>
                         </div>
                         <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-[11px]">
                           <p className="font-semibold uppercase tracking-wide text-slate-700 mb-1">Business Information</p>
@@ -2736,7 +2736,7 @@ export default function POSView({
                   )}
 
                   <div className="flex justify-between text-[11px] text-slate-500">
-                    <span>Tax ({taxConfig.taxRate.toFixed(1)}% Sales)</span>
+                    <span>Tax (saved amount)</span>
                     <span className="font-mono">{currencySymbol}{receiptModel.tax.toFixed(2)}</span>
                   </div>
 
