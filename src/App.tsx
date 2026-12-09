@@ -1371,7 +1371,7 @@ export default function App() {
           activeShopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || ''}
           shopProfiles={visibleShopProfiles}
           isShopLocked={Boolean(authUser.scopedShopId)}
-          onOpenProfile={openProfileModal}
+          onOpenProfile={()=>openProfileModal()}
           onSwitchShop={handleShopSwitch}
           onLogout={handleLogout}
           onClose={() => setIsSidebarOpen(false)}
@@ -1757,7 +1757,7 @@ export default function App() {
 
                   <button type="submit" disabled={isSavingProfile||smtpConfigBusy||ownerKeyBusy||ownerKeyPanel} className="rounded-xl bg-amber-400 px-4 py-2.5 text-sm font-bold text-slate-900 hover:bg-amber-300 disabled:opacity-50">{isSavingProfile?'Saving…':'Save profile'}</button>
                 </form>}
-                {profileSection==='email' && <div className="space-y-4">
+                {authUser?.role==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!(authUser.allowedShopIds||[]).length && profileSection==='email' && <div className="space-y-4">
                   <div><h4 className="text-base font-bold">Business email &amp; notifications</h4><p className="mt-1 text-sm text-slate-400">Connect the protected mail service, verify your registered email, and receive invoices and daily summaries.</p></div>
               {authUser?.role === 'Super Admin' && !authUser.scopedShopId && !authUser.fixedShopId && !(authUser.allowedShopIds || []).length && <div className="border-t border-slate-700 pt-3">
                 <button type="button" onClick={openRecoveryPanel} className="text-sm font-semibold text-amber-300">Configure email connection</button>
@@ -1779,7 +1779,7 @@ export default function App() {
 
                   <div key={emailPanelRevision}><BusinessEmailPanel authToken={sessionToken} initiallyOpen onConfigureTransport={()=>void openRecoveryPanel()}/></div>
                 </div>}
-                {profileSection==='recovery' && <div className="space-y-4">
+                {authUser?.role==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!(authUser.allowedShopIds||[]).length && profileSection==='recovery' && <div className="space-y-4">
                   <div><h4 className="text-base font-bold">Account recovery</h4><p className="mt-1 text-sm text-slate-400">Prepare a private offline recovery key. Keep it separate from your computer.</p></div>
               {authUser?.role==='Super Admin' && !authUser.scopedShopId && !authUser.fixedShopId && !(authUser.allowedShopIds||[]).length && <div className="border-t border-slate-700 pt-3">
                 <button type="button" disabled={ownerKeyBusy} onClick={openOwnerKeyPanel} className="text-sm font-semibold text-amber-300">Offline owner recovery key</button>
