@@ -44,31 +44,37 @@ export async function receivableAging(db:Pool|PoolClient,shopId:string){
  WHERE a.shop_id=$1
  ), debts AS (SELECT * FROM invoices UNION ALL SELECT * FROM historical), accounts AS (
  SELECT c.id,c.name,c.credit_balance AS recorded_balance,
+ COALESCE((SELECT SUM(q.amount) FROM ars_customer_cheques q WHERE q.shop_id=c.shop_id AND q.customer_id=c.id AND q.status IN ('Received','Deposited')),0) AS pending_cheques,
  COALESCE((SELECT SUM(i.outstanding) FROM invoices i WHERE i.customer_id=c.id),0) AS invoice_balance,
  COALESCE((SELECT SUM(h.outstanding) FROM historical h WHERE h.customer_id=c.id),0) AS historical_balance,
  COALESCE((SELECT p.paid FROM payments p WHERE p.customer_id=c.id AND p.invoice_id IS NULL),0) AS unallocated_payments
  FROM customers c WHERE c.shop_id=$1
  ), lines AS (
- SELECT i.*,today.day-i.invoice_day AS invoice_age,
+ SELECT i.*,q.pending_cheques,today.day-i.invoice_day AS invoice_age,
  CASE WHEN i.due_date IS NULL THEN NULL ELSE GREATEST(today.day-i.due_date,0) END AS overdue_days,
- CASE WHEN i.return_requires_review OR i.outstanding<0 OR i.total<=0 OR i.paid<0 OR i.customer_id IS NULL OR NOT EXISTS(SELECT 1 FROM accounts a WHERE a.id=i.customer_id) THEN 'Review'
+ CASE WHEN i.return_requires_review OR i.outstanding<0 OR i.total<=0 OR i.paid<0 OR q.pending_cheques<0 OR q.pending_cheques>i.outstanding OR i.customer_id IS NULL OR NOT EXISTS(SELECT 1 FROM accounts a WHERE a.id=i.customer_id) THEN 'Review'
  WHEN i.due_date IS NULL THEN 'No due date'
  WHEN i.due_date>=today.day THEN 'Not overdue'
  WHEN today.day-i.due_date<=30 THEN '1–30'
  WHEN today.day-i.due_date<=60 THEN '31–60'
  WHEN today.day-i.due_date<=90 THEN '61–90'
  ELSE '90+' END AS bucket FROM debts i CROSS JOIN today
- WHERE i.outstanding<>0 OR i.total<=0 OR i.paid<0 OR i.return_requires_review
+ LEFT JOIN LATERAL (SELECT COALESCE(SUM(ch.amount),0) AS pending_cheques FROM ars_customer_cheques ch WHERE ch.shop_id=$1 AND ch.customer_id=i.customer_id AND ch.status IN ('Received','Deposited') AND ((i.source='Sale' AND ch.invoice_id=i.id) OR (i.source='Historical' AND ch.historical_bill_id=i.id))) q ON TRUE
+ WHERE i.outstanding<>0 OR i.total<=0 OR i.paid<0 OR i.return_requires_review OR q.pending_cheques<>0
  )
  SELECT (SELECT day::text FROM today) AS as_of,
  COALESCE((SELECT jsonb_agg(lines ORDER BY invoice_day,id) FROM lines),'[]'::jsonb) AS invoices,
- COALESCE((SELECT jsonb_agg(a ORDER BY name,id) FROM (SELECT *,recorded_balance-invoice_balance-historical_balance AS difference FROM accounts WHERE recorded_balance<>0 OR invoice_balance<>0 OR historical_balance<>0 OR unallocated_payments<>0) a),'[]'::jsonb) AS customers`,[shopId]);
+ COALESCE((SELECT jsonb_agg(a ORDER BY name,id) FROM (SELECT *,recorded_balance-invoice_balance-historical_balance AS difference FROM accounts WHERE recorded_balance<>0 OR invoice_balance<>0 OR historical_balance<>0 OR unallocated_payments<>0 OR pending_cheques<>0 OR EXISTS(SELECT 1 FROM lines l WHERE l.customer_id=accounts.id AND l.bucket='Review')) a),'[]'::jsonb) AS customers`,[shopId]);
  const r=result.rows[0];
- const invoices=r.invoices.map((i:any)=>({...i,total:Number(i.total),paid:Number(i.paid),return_reduction:Number(i.return_reduction),outstanding:Number(i.outstanding)}));
- const customers=r.customers.map((c:any)=>({...c,recorded_balance:Number(c.recorded_balance),invoice_balance:Number(c.invoice_balance),historical_balance:Number(c.historical_balance),unallocated_payments:Number(c.unallocated_payments),difference:Number(c.difference)}));
+ const invoices=r.invoices.map((i:any)=>({...i,total:Number(i.total),paid:Number(i.paid),return_reduction:Number(i.return_reduction),pending_cheques:Number(i.pending_cheques),outstanding:Number(i.outstanding)}));
+ const customers=r.customers.map((c:any)=>({...c,recorded_balance:Number(c.recorded_balance),invoice_balance:Number(c.invoice_balance),historical_balance:Number(c.historical_balance),unallocated_payments:Number(c.unallocated_payments),difference:Number(c.difference),pending_cheques:Number(c.pending_cheques),requires_review:false}));
+ const reviewIds=new Set(invoices.filter((i:any)=>i.bucket==='Review').map((i:any)=>i.customer_id));
+ for(const c of customers)c.requires_review=c.difference!==0||c.unallocated_payments!==0||c.pending_cheques<0||c.pending_cheques>c.recorded_balance||reviewIds.has(c.id);
+ const disputed=new Set(customers.filter((c:any)=>c.requires_review).map((c:any)=>c.id));
+ for(const i of invoices){if(disputed.has(i.customer_id))i.bucket='Review';}
  const buckets=['Not overdue','1–30','31–60','61–90','90+','No due date','Review'].map(bucket=>({bucket,amount:Math.round(invoices.filter((i:any)=>i.bucket===bucket).reduce((n:number,i:any)=>n+i.outstanding,0)*100)/100}));
  const sum=(rows:any[],field:string)=>Math.round(rows.reduce((n,r)=>n+r[field],0)*100)/100;
- return {asOf:r.as_of,invoices,customers,buckets,recordedReceivable:sum(customers,'recorded_balance'),invoiceOutstanding:sum(customers,'invoice_balance'),historicalOutstanding:sum(customers,'historical_balance'),unallocatedPayments:sum(customers,'unallocated_payments'),needsReview:customers.filter((c:any)=>c.difference!==0||c.unallocated_payments!==0).length,invoicesRequiringReview:invoices.filter((i:any)=>i.bucket==='Review').length};
+ return {asOf:r.as_of,invoices,customers,buckets,recordedReceivable:sum(customers,'recorded_balance'),invoiceOutstanding:sum(customers,'invoice_balance'),historicalOutstanding:sum(customers,'historical_balance'),unallocatedPayments:sum(customers,'unallocated_payments'),pendingCheques:sum(customers,'pending_cheques'),needsReview:customers.filter((c:any)=>c.requires_review).length,invoicesRequiringReview:invoices.filter((i:any)=>i.bucket==='Review').length};
 }
 
 /** Register the first verified due date only; changing agreed terms needs an audited amendment. */
