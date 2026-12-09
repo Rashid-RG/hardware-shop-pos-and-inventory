@@ -13,12 +13,12 @@ const encode=v=>new TextEncoder().encode(JSON.stringify(v));
 const sha=async v=>hex(await crypto.subtle.digest('SHA-256',encode(v)));
 const code6=()=>{const n=new Uint32Array(1);do{crypto.getRandomValues(n);}while(n[0]>=4294000000);return String(n[0]%1000000).padStart(6,'0');};
 export function validCustomerVerificationInput(body,confirm=false){
- const keys=['shopId','customerId','preferenceRevision',...(confirm?['challengeId','code']:[])];
- return !!body&&typeof body==='object'&&!Array.isArray(body)&&Object.keys(body).length===keys.length&&Object.keys(body).every(k=>keys.includes(k))&&id(body.shopId)&&id(body.customerId)&&body.customerId!=='cust-walkin'&&uuid(body.preferenceRevision)&&(!confirm||(uuid(body.challengeId)&&typeof body.code==='string'&&/^\d{6}$/.test(body.code)));
+ const keys=['shopId','customerId','preferenceRevision',...(Object.hasOwn(body||{},'addressProof')?['addressProof']:[]),...(confirm?['challengeId','code']:[])];
+ return !!body&&typeof body==='object'&&!Array.isArray(body)&&Object.keys(body).length===keys.length&&Object.keys(body).every(k=>keys.includes(k))&&id(body.shopId)&&id(body.customerId)&&body.customerId!=='cust-walkin'&&uuid(body.preferenceRevision)&&(!Object.hasOwn(body,'addressProof')||typeof body.addressProof==='string'&&/^[a-f0-9]{64}$/.test(body.addressProof))&&(!confirm||(uuid(body.challengeId)&&typeof body.code==='string'&&/^\d{6}$/.test(body.code)));
 }
 async function approval(db,auth,b){
- const row=await db.prepare("SELECT email FROM mail_customer_approvals WHERE owner_id=? AND owner_revision=? AND shop_id=? AND customer_id=? AND preference_revision=? AND enabled=1").bind(auth.ownerId,auth.revision,b.shopId,b.customerId,b.preferenceRevision).first();
- return row&&email(row.email)?row:null;
+ const row=await db.prepare("SELECT email,challenge_id,challenge_installation_id,verified_at FROM mail_customer_approvals WHERE owner_id=? AND owner_revision=? AND shop_id=? AND customer_id=? AND preference_revision=? AND enabled=1").bind(auth.ownerId,auth.revision,b.shopId,b.customerId,b.preferenceRevision).first();
+ return row&&email(row.email)&&(!b.addressProof||b.addressProof===await sha(['ARS customer address v1',row.email]))?row:null;
 }
 async function proof(secret,auth,b,recipient,challenge,code){
  const k=await crypto.subtle.importKey('raw',new TextEncoder().encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
@@ -63,4 +63,15 @@ export async function confirmCustomerVerification({db,token,body,secret}){
   const row=await db.prepare("UPDATE mail_customer_approvals SET attempts=attempts+1,verified_at=CASE WHEN digest=? THEN ? ELSE NULL END,digest=CASE WHEN digest=? THEN NULL ELSE digest END WHERE owner_id=? AND owner_revision=? AND shop_id=? AND customer_id=? AND preference_revision=? AND email=? AND enabled=1 AND verified_at IS NULL AND challenge_id=? AND challenge_installation_id=? AND expires_at>? AND attempts<5 AND "+live+" RETURNING verified_at").bind(digest,now,digest,auth.ownerId,auth.revision,body.shopId,body.customerId,body.preferenceRevision,a.email,body.challengeId,auth.installationId,now,auth.installationId,auth.credentialHash,now).first();
   return {state:row?.verified_at===now?'verified':'not-confirmed'};
  }catch{return {state:'not-confirmed'};}
+}
+
+export async function inspectCustomerVerification({db,token,body}){
+ if(!validCustomerVerificationInput(body)||typeof body.addressProof!=='string')return {state:'held-for-review'};
+ const auth=await authorizeMailInstallation(db,token,'invoice');
+ if(!auth)return {state:'held-for-review'};
+ try{
+  const a=await approval(db,auth,body);
+  if(!a)return {state:'held-for-review'};
+  return {state:'authorized',shopId:body.shopId,customerId:body.customerId,preferenceRevision:body.preferenceRevision,addressProof:body.addressProof,verified:a.verified_at!==null&&a.verified_at!==undefined,challengeId:a.challenge_installation_id===auth.installationId?a.challenge_id:null};
+ }catch{return {state:'held-for-review'};}
 }

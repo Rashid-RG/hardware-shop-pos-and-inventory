@@ -4,7 +4,7 @@ import {EditorDialogFrame} from './EditorDialogFrame';
 import {UnsavedEditorDialog,type UnsavedEditorDecision} from './UnsavedEditorDialog';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 const options=[['registration','Registration confirmation'],['invoice','Invoice PDF'],['quotation','Quotation PDF'],['payment-receipt','Payment receipts'],['cheque-status','Cheque status'],['upcoming-reminder','Upcoming payment reminders'],['due-reminder','Payment due reminders'],['overdue-reminder','Overdue payment reminders'],['settled-account','Fully settled account'],['monthly-statement','Monthly account statement'],['sales-return','Sales return notifications']] as const;
-type Status={email:string;enabled:boolean;kinds:string[];overdueDays:number;reviewStatus:string;deliveryAvailable:boolean;revision:string|null};
+type Status={email:string;enabled:boolean;kinds:string[];overdueDays:number;reviewStatus:string;deliveryAvailable:boolean;revision:string|null;verificationAvailable?:boolean};
 type Draft={enabled:boolean;kinds:string[];overdueDays:number;reviewed:boolean;evidence:string};
 const draftFrom=(s:Status):Draft=>({enabled:s.enabled,kinds:s.kinds,overdueDays:s.overdueDays,reviewed:false,evidence:''});
 const valid=(s:unknown):s is Status=>{
@@ -14,6 +14,7 @@ const valid=(s:unknown):s is Status=>{
 };
 export function CustomerEmailPreferencesEditor({customerId,customerName,customerEmail,shopId,authToken,canEdit,onClose}:{customerId:string;customerName:string;customerEmail:string;shopId:string;authToken:string;canEdit:boolean;onClose:()=>void}){
  const [status,setStatus]=useState<Status|null>(null),[draft,setDraft]=useState<Draft|null>(null),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[confirm,setConfirm]=useState(false),[error,setError]=useState(''),[saved,setSaved]=useState(false),[reload,setReload]=useState(0);
+ const [challenge,setChallenge]=useState(''),[code,setCode]=useState(''),[verificationMessage,setVerificationMessage]=useState('');
  const lock=useRef(false),active=useRef<AbortController|null>(null);
  const endpoint='/api/customers/'+encodeURIComponent(customerId)+'/email-preferences';
  const headers={Authorization:'Bearer '+authToken,'X-Shop-Id':shopId};
@@ -22,7 +23,7 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
  useWorkspaceBlocker(()=>dirty||lock.current||busy);
  useEffect(()=>{
   const controller=new AbortController();active.current=controller;
-  setLoading(true);setStatus(null);setDraft(null);setError('');setSaved(false);
+  setLoading(true);setStatus(null);setDraft(null);setError('');setSaved(false);setChallenge('');setCode('');setVerificationMessage('');
   fetch(endpoint,{headers,cache:'no-store',signal:controller.signal}).then(async r=>{const data=await r.json();if(!r.ok||!valid(data))throw Error('Customer email settings unavailable.');if(!controller.signal.aborted){setStatus(data);setDraft(draftFrom(data));}})
    .catch(()=>{if(!controller.signal.aborted)setError('Could not load customer email preferences. Retry before editing.');})
    .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
@@ -48,9 +49,23 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
    const response=await fetch(endpoint,{method:'PUT',headers:{...headers,'Content-Type':'application/json'},cache:'no-store',signal:controller.signal,body:JSON.stringify({...draft,reviewedEmail:status.email,expectedRevision:status.revision})});
    const data=await response.json();
    if(!response.ok||!valid(data))throw Error(typeof data?.error==='string'?data.error:'Save not confirmed. Reload to review saved preferences.');
-   if(!controller.signal.aborted){setStatus(data);setDraft(draftFrom(data));setSaved(true);}
+   if(!controller.signal.aborted){setStatus({...data,verificationAvailable:status.verificationAvailable});setDraft(draftFrom(data));setSaved(true);setChallenge('');setCode('');setVerificationMessage('');}
   }catch(e){if(!controller.signal.aborted)setError(e instanceof Error?e.message:'Save not confirmed. Reload before retrying.');}
   finally{lock.current=false;if(!controller.signal.aborted)setBusy(false);}
+ }
+ async function verifyMailbox(operation:'request'|'confirm'){
+  if(!canEdit||!status?.enabled||!status.verificationAvailable||!status.revision||dirty||stale||lock.current||busy||(operation==='confirm'&&(!challenge||!/^\d{6}$/.test(code))))return;
+  lock.current=true;setBusy(true);setVerificationMessage('');
+  const controller=new AbortController();active.current=controller;
+  try{
+   const response=await fetch('/api/customers/'+encodeURIComponent(customerId)+'/email-verification/'+operation,{method:'POST',headers:{...headers,'Content-Type':'application/json'},cache:'no-store',signal:controller.signal,body:JSON.stringify({revision:status.revision,...(operation==='confirm'?{challengeId:challenge,code}:{})})});
+   const data=await response.json();
+   if(controller.signal.aborted)return;
+   if(operation==='request'&&(data.state==='accepted'||data.state==='uncertain')&&typeof data.challengeId==='string'){setChallenge(data.challengeId);setCode('');setVerificationMessage(data.state==='accepted'?'Code accepted by mail provider. Ask the customer to check their inbox.':'Delivery uncertain. If the customer receives a code, it can still be confirmed.');}
+   else if(operation==='confirm'&&response.ok&&data.state==='verified'){setChallenge('');setCode('');setVerificationMessage('Mailbox verified at the managed relay. Financial email delivery is still disabled.');}
+   else setVerificationMessage(data.state==='not-confirmed'?'Code not confirmed. Check the code and expiration.':'Verification unavailable or awaiting reviewed recipient approval. Do not repeatedly request codes.');
+  }catch{if(!controller.signal.aborted)setVerificationMessage('Verification result unavailable. Do not assume the code was sent.');}
+  finally{setCode('');lock.current=false;if(!controller.signal.aborted)setBusy(false);}
  }
  return <>{createPortal(<div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3">
   <EditorDialogFrame title="Customer email preferences" subtitle={customerName+' · Review permission and choose notifications'} section="Customer communications" closeLabel="Close email preferences" busy={busy} onClose={requestClose}>
@@ -65,6 +80,13 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
       <p className="mt-2 text-xs text-slate-600">{status.reviewStatus==='administrator-reviewed'?'Administrator-reviewed consent recorded':'Customer consent review required'} · Mailbox ownership not independently verified.</p>
       <p role="status" className="mt-2 font-semibold text-amber-800">Automatic delivery unavailable — settings only.</p>
       {stale&&<p role="alert" className="mt-2 text-rose-800">Customer address changed. Close and reopen the customer file before saving.</p>}
+      {canEdit&&status.enabled&&status.verificationAvailable&&<div className="mt-3 space-y-2 border-t pt-3">
+       <p className="font-semibold">Managed mailbox verification (staging)</p>
+       <p className="text-xs text-slate-600">Save permission first. A reviewed hosted recipient approval is required.</p>
+       <button type="button" disabled={busy||dirty||stale} onClick={()=>void verifyMailbox('request')} className="rounded-lg border px-3 py-2 disabled:opacity-40">Send verification code</button>
+       {challenge&&<div className="flex flex-wrap gap-2"><input aria-label="Customer verification code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} disabled={busy||dirty||stale} onChange={e=>setCode(e.target.value.replace(/[^0-9]/g,''))} className="rounded-lg border p-2" placeholder="6-digit code"/><button type="button" disabled={busy||dirty||stale||code.length!==6} onClick={()=>void verifyMailbox('confirm')} className="rounded-lg border px-3 py-2 disabled:opacity-40">Confirm code</button></div>}
+       {verificationMessage&&<p role="status" className="text-xs text-slate-700">{verificationMessage}</p>}
+      </div>}
      </section>
      <fieldset disabled={!canEdit||busy||stale} className="space-y-4">
       {!canEdit&&<p className="text-slate-600">Read only. A Super Admin must review and save consent.</p>}

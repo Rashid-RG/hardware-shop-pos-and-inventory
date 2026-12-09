@@ -1,6 +1,6 @@
 // Server-side Windows client foundation. No browser or renderer access to
 // credentials. No production activation or outbox scheduling in this module.
-import {randomBytes} from 'node:crypto';
+import {randomBytes,createHash} from 'node:crypto';
 import {accountIdValid,validateAccountCredential} from './windows-account-credentials.mjs';
 import {resolveManagedCredential} from './managed-mail-renewal-client.mjs';
 
@@ -107,6 +107,37 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
    const record=await read('mailnext',credentialId);
    if(record.email!==expectedEmail||!await resolve(record,renewalEnabled))return {state:'unavailable'};
    return {state:'authorized',ownerId:record.ownerId,installationId:record.installationId};
+  },
+  // Customer OTP is managed independently by the relay. An address digest is
+  // an equality assertion, never a destination override.
+  async customerVerification({credentialId,expectedEmail,expectedOwnerId,expectedInstallationId,shopId,customerId,preferenceRevision,customerEmail,operation,challengeId,code,stillCurrent}){
+   if(!['request','confirm'].includes(operation)||!accountIdValid(preferenceRevision)||!['shopId','customerId'].every(k=>typeof ({shopId,customerId})[k]==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(({shopId,customerId})[k]))||customerId==='cust-walkin'||typeof customerEmail!=='string'||!customerEmail||typeof stillCurrent!=='function'||(operation==='confirm'&&(!accountIdValid(challengeId)||typeof code!=='string'||!/^[0-9]{6}$/.test(code))))return {state:'held-for-review'};
+   return exclusively(credentialId,async()=>{
+    try{
+     const record=await read('mailnext',credentialId);
+     if(record.email!==expectedEmail||record.ownerId!==expectedOwnerId||record.installationId!==expectedInstallationId||!await stillCurrent())return {state:'held-for-review'};
+     const active=await resolve(record,false);
+     if(!active||!renewalAllowed()||!await stillCurrent())return {state:'held-for-review'};
+     const body={shopId,customerId,preferenceRevision,addressProof:createHash('sha256').update(JSON.stringify(['ARS customer address v1',customerEmail])).digest('hex')};
+     const inspect=async()=>{
+      const r=await post('/v1/customer-verification/status',active,body),d=r.data;
+      return r.status===200&&d?.state==='authorized'&&Object.keys(body).every(k=>d[k]===body[k])&&typeof d.verified==='boolean'?d:null;
+     };
+     const prior=await inspect();
+     if(!prior||!await stillCurrent()||!renewalAllowed())return {state:'held-for-review'};
+     if(operation==='confirm'&&prior.verified&&prior.challengeId===challengeId)return {state:'verified',challengeId};
+     if(prior.verified)return {state:'held-for-review'};
+     if(operation==='confirm'&&prior.challengeId!==challengeId)return {state:'held-for-review'};
+     const response=await post('/v1/customer-verification/'+operation,active,operation==='confirm'?{...body,challengeId,code}:body);
+     if(!await stillCurrent()||!renewalAllowed())return {state:'held-for-review'};
+     if(operation==='request'){
+      if((response.status===200&&response.data?.state==='accepted'||response.status===202&&response.data?.state==='uncertain')&&accountIdValid(response.data.challengeId))return {state:response.data.state,challengeId:response.data.challengeId};
+      return {state:'held-for-review'};
+     }
+     const confirmed=await inspect();
+     return confirmed?.verified&&confirmed.challengeId===challengeId&&await stillCurrent()?{state:'verified',challengeId}:response.status===409&&response.data?.state==='not-confirmed'?{state:'not-confirmed'}:{state:'held-for-review'};
+    }catch{return {state:'held-for-review'};}
+   });
   },
   // Internal server-only recovery delivery. Never renew, enroll, or fall back
   // to another transport while handling an unauthenticated recovery request.

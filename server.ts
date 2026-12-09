@@ -1,6 +1,7 @@
 import {initOperationalDatabaseIndexes} from './backend/operationalDatabaseAudit';
 import {initWhatsAppReminders,listReminderQueue,saveReminderConsent,runWhatsAppReminders} from './backend/whatsappReminders';
 import {readCustomerEmailPreferences,saveCustomerEmailPreferences} from './backend/services/customerEmailPreferences.mjs';
+import {runManagedCustomerVerification} from './backend/services/managedCustomerVerification.mjs';
 import {invoiceEmail,passwordRecoveryEmail,validNotificationEmail,ownerVerificationEmail,registrationEmail,recoveryConnectionTestEmail} from './backend/services/businessEmail.mjs';
 import {initBusinessEmailOutbox,enqueueInvoiceOwnerEmail,enqueueBusinessOwnerEvent,quarantinePreviousOwnerJobs,enqueueManagedWelcome} from './backend/services/businessEmailOutbox.mjs';
 import {runInvoiceEmailWorker} from './backend/services/businessEmailWorker.mjs';
@@ -7710,9 +7711,28 @@ app.get('/api/representative/me',requireRole(['Cashier']),async(req,res)=>{
     res.setHeader('Cache-Control','no-store');return res.json({...identity,balance:account.balance});
   }catch(error){console.error('Representative identity read failed',error);return res.status(500).json({error:'Unable to load your cash account.'});}
 });
+const customerVerificationAvailable=(req:express.Request)=>managedMailActivationAllowed()&&process.env.ARS_MANAGED_MAIL_STAGING_CUSTOMER_VERIFICATION==='true'&&cloudWizardAvailable(req)&&backupChangeObservationAllowed()&&!recoveryColdStart;
+app.post('/api/customers/:id/email-verification/:operation',requireRole(['Super Admin']),requireBusinessEmailOwner,async(req,res)=>{
+ const scope=chequeShopAccess(req),operation=String(req.params.operation),customerId=String(req.params.id);
+ if(!scope||!customerVerificationAvailable(req))return res.status(403).json({state:'unavailable'});
+ const body=req.body||{},keys=operation==='confirm'?['revision','challengeId','code']:['revision'];
+ const uuid=(v:unknown)=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(v);
+ if(!['request','confirm'].includes(operation)||Object.keys(body).length!==keys.length||Object.keys(body).some(k=>!keys.includes(k))||!uuid(body.revision)||(operation==='confirm'&&(!uuid(body.challengeId)||typeof body.code!=='string'||!/^[0-9]{6}$/.test(body.code)))||customerId==='cust-walkin')return res.status(400).json({state:'not-confirmed'});
+ try{
+  const account=ownerEmailAccount(req);if(!account)return res.status(403).json({state:'unavailable'});
+  const row=(await pool.query("SELECT o.revision,o.user_id,o.user_created_at,o.email FROM ars_business_email_owner o JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin' WHERE o.id='owner' AND o.enabled AND o.transport='managed' AND u.id=$1 AND u.email=$2",[account.id,account.email])).rows[0];
+  if(!row)return res.status(403).json({state:'unavailable'});
+  const allowed=()=>customerVerificationAvailable(req);
+  const origin=String(process.env.ARS_MANAGED_MAIL_ORIGIN||''),store=createWindowsAccountCredentialStore(process.cwd()),client=createManagedMailClient({origin,store,renewalAllowed:allowed});
+  const selected=await createManagedMailBindingStore({root:runtimePaths.root,origin,store,client}).open({owner:{revision:String(row.revision),userId:String(row.user_id),userCreatedAt:new Date(row.user_created_at).toISOString(),email:String(row.email),role:'Super Admin',enabled:true,verified:true},database:await activeBackupIdentity()});
+  if(!selected||!allowed())return res.status(403).json({state:'unavailable'});
+  const result=await runManagedCustomerVerification({db:pool,shopId:scope.shopId,customerId,revision:body.revision,operation,challengeId:body.challengeId,code:body.code,client,binding:selected.binding,allowed});
+  return res.status(['accepted','verified'].includes(result.state)?200:result.state==='uncertain'?202:409).json(result);
+ }catch{return res.status(503).json({state:'held-for-review'});}
+});
 app.get('/api/customers/:id/email-preferences',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
  const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'Customer email preferences access denied.'});
- try{res.setHeader('Cache-Control','no-store');return res.json(await readCustomerEmailPreferences(pool,scope.shopId,req.params.id));}
+ try{res.setHeader('Cache-Control','no-store');return res.json({...await readCustomerEmailPreferences(pool,scope.shopId,req.params.id),verificationAvailable:customerVerificationAvailable(req)});}
  catch(e){const message=e instanceof Error?e.message:'';if(['Select a named customer.','Customer not found.'].includes(message))return res.status(404).json({error:message});return res.status(503).json({error:'Customer email preferences unavailable.'});}
 });
 app.put('/api/customers/:id/email-preferences',requireRole(['Super Admin']),async(req,res)=>{

@@ -3,7 +3,7 @@
 // the event before invoking the provider. Never log request bodies or tokens.
 import {authorizeMailInstallation,reserveMailDelivery,settleMailDelivery} from './delivery-ledger.mjs';
 import {requestMailVerification,confirmMailVerification} from './verification.mjs';
-import {requestCustomerVerification,confirmCustomerVerification,validCustomerVerificationInput} from './customer-verification.mjs';
+import {requestCustomerVerification,confirmCustomerVerification,validCustomerVerificationInput,inspectCustomerVerification} from './customer-verification.mjs';
 import {redeemMailEnrollmentInvite} from './enrollment.mjs';
 import {rotateMailCredential} from './renewal.mjs';
 import {deliverRecoveryCode,validRecoveryDelivery} from './recovery-delivery.mjs';
@@ -80,7 +80,7 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
  const url=new URL(request.url);
  const match=/^\/v1\/notifications\/([a-z-]+)$/.exec(url.pathname);
  const verification=url.pathname==='/v1/verification/request'?'request':url.pathname==='/v1/verification/confirm'?'confirm':null;
- const customerVerification=url.pathname==='/v1/customer-verification/request'?'request':url.pathname==='/v1/customer-verification/confirm'?'confirm':null;
+ const customerVerification=url.pathname==='/v1/customer-verification/request'?'request':url.pathname==='/v1/customer-verification/confirm'?'confirm':url.pathname==='/v1/customer-verification/status'?'status':null;
  const statusOnly=url.pathname==='/v1/installation/status';
  const enrollment=url.pathname==='/v1/enrollment/redeem';
  const renewal=url.pathname==='/v1/installation/renew';
@@ -109,10 +109,10 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
  if(customerVerification){
   if(env.MAIL_CUSTOMER_VERIFICATION_ENABLED!=='true')return response(503,'unavailable');
   let body;try{body=await readBoundedJson(request,4096);}catch{return response(400,'not-submitted');}
-  if(!validCustomerVerificationInput(body,customerVerification==='confirm'))return response(400,'not-submitted');
+  if(!validCustomerVerificationInput(body,customerVerification==='confirm')||typeof body.addressProof!=='string')return response(400,'not-submitted');
   const args={db:env.DB,token,body,secret:env.MAIL_CUSTOMER_VERIFICATION_SECRET,apiKey:env.BREVO_API_KEY,sender:env.MAIL_SENDER,globalDailyLimit:Number(env.MAIL_GLOBAL_DAILY_LIMIT),fetchImpl};
-  const result=customerVerification==='request'?await requestCustomerVerification(args):await confirmCustomerVerification(args);
-  return new Response(JSON.stringify(result),{status:['accepted','verified'].includes(result.state)?200:result.state==='uncertain'?202:409,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+  const result=customerVerification==='status'?await inspectCustomerVerification(args):customerVerification==='request'?await requestCustomerVerification(args):await confirmCustomerVerification(args);
+  return new Response(JSON.stringify(result),{status:['accepted','verified','authorized'].includes(result.state)?200:result.state==='uncertain'?202:409,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
  }
  if(recoveryDelivery){
   if(env.MAIL_RECOVERY_DELIVERY_ENABLED!=='true')return response(503,'unavailable');
