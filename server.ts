@@ -35,6 +35,7 @@ import {createManagedOutboxAdapter} from './backend/services/managedOutboxAdapte
 import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified,listDownloadedRecoveryCopies,describeRecoverySets,inspectEncryptedCloudRetention} from './scripts/cloud-recovery-download.mjs';
 import {testDownloadedCloudRecovery} from './scripts/cloud-recovery-isolated-test.mjs';
 import {prepareGuidedCloudRecovery} from './scripts/cloud-recovery-guided.mjs';
+import {discoverAccountRecoveryBackups} from './scripts/account-recovery-discovery.mjs';
 import {retainCloudMaintenanceRequest} from './scripts/cloud-recovery-maintenance-request.mjs';
 import {readCloudDrillReceipt,observeLocalRecoveryTarget,describeRecoveryPreflight} from './scripts/cloud-recovery-preflight.mjs';
 import {prepareCloudRecoveryRollback} from './scripts/cloud-recovery-rollback-preparation.mjs';
@@ -4745,7 +4746,14 @@ app.post('/api/admin/cloud-account/:action',requireRole(['Super Admin']),require
      const keys=await broker.recoverKeys({...args,recoveryCode:code});
      if(!await checkDevice())throw Error('Device authorization changed.');
      await configureFreshDrive({project:process.cwd(),backupRoot,password:keys.password,salt:keys.salt,recoveryOnly:true,expectedOwnerEmail:owner.email,verifyOwnerStillCurrent:stillCurrent,stillAllowed:()=>cloudWizardAvailable(req)&&backupChangeObservationAllowed(),expectedRecoveryAccountId:keys.driveAccountId,verifyRecoveryStillCurrent:checkDevice});
-     result={connected:true,recoveryOnly:true,operationalRecoveryAuthorized:false};
+     // Discovery is advisory and read-only. A listing failure does not undo
+     // the established connection or justify reconfiguring the original keys.
+     const discovery=await discoverAccountRecoveryBackups({
+      listSets:()=>listEncryptedRecoverySets(process.cwd(),backupRoot),
+      assertCurrent:async()=>await checkDevice()&&await recoveryOnlyConnection()
+     });
+     if(discovery.state==='authorization-changed')throw Error('Recovery authorization changed.');
+     result={connected:true,recoveryOnly:true,operationalRecoveryAuthorized:false,discovery};
     }
    }
   }
