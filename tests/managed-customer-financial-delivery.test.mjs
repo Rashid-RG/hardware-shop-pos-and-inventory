@@ -1,0 +1,76 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {hashInstallationCredential} from '../cloud/mail-relay/delivery-ledger.mjs';
+import {renderCustomerFinancialNotification,submitCustomerFinancialNotification} from '../cloud/mail-relay/customer-financial-delivery.mjs';
+import {handleManagedMail} from '../cloud/mail-relay/worker.mjs';
+const token='A'.repeat(43),revision='12345678-1234-4123-8123-123456789abc';
+const proof=email=>createHash('sha256').update(JSON.stringify(['ARS customer address v1',email])).digest('hex');
+const body={binding:{shopId:'shop-1',customerId:'customer-1',preferenceRevision:revision,addressProof:proof('customer@example.com')},sourceId:'invoice-1',shopName:'ARS Distributors',snapshot:{invoice:{id:'invoice-1',invoiceNumber:'10010',customerName:'A & B',date:'2026-12-10T00:00:00Z',paymentMethod:'Credit Account',total:100},attachment:{content:Buffer.from('%PDF-1.4\n%%EOF\n').toString('base64')}}};
+const receipt={...body,sourceId:'pay-1',snapshot:{reference:'pay-1',customerName:'A & B',date:'2026-12-10',amount:40,method:'Cash',balanceAfter:60,balanceScope:'invoice',invoiceNumber:'10010'}};
+async function fixture(limit=10){
+ const sql=new DatabaseSync(':memory:');
+ for(const name of ['0001_delivery.sql','0004_password_recovery_delivery.sql','0006_supplier_notifications.sql','0007_customer_verification.sql','0008_customer_financial_delivery.sql'])sql.exec(readFileSync(new URL('../cloud/mail-relay/migrations/'+name,import.meta.url),'utf8'));
+ const now=Math.floor(Date.now()/1000);
+ sql.prepare('INSERT INTO mail_owners VALUES (?,?,?,?,?,?)').run('owner-1','owner@example.com',1,1,1,limit);
+ sql.prepare('INSERT INTO mail_installations VALUES (?,?,?,?,?,?,?)').run('device-1','owner-1',1,await hashInstallationCredential(token),'notifications',now+3600,0);
+ sql.prepare('INSERT INTO mail_customer_approvals(owner_id,owner_revision,shop_id,customer_id,preference_revision,email,enabled,challenge_installation_id,verified_at) VALUES(?,?,?,?,?,?,1,?,?)').run('owner-1',1,'shop-1','customer-1',revision,'customer@example.com','device-1',now);
+ sql.prepare('INSERT INTO mail_customer_financial_grants VALUES(?,?,?,?,?,?,1)').run('owner-1','shop-1','customer-1',1,revision,'customer-invoice');
+ const db={prepare(q){return {bind(...args){return {async first(){return sql.prepare(q).get(...args);}};}};}};
+ const sends=[];const fetchImpl=async(url,options)=>{sends.push(JSON.parse(options.body));return {status:201,json:async()=>({messageId:'fixture-id'})};};
+ return {sql,db,sends,args:{db,token,kind:'customer-invoice',body,apiKey:'test',sender:'sender@example.com',globalDailyLimit:20,fetchImpl}};
+}
+test('verified customer invoice goes only to hosted recipient; replay and owner copy stay separate',async()=>{
+ const f=await fixture();try{
+  assert.equal((await submitCustomerFinancialNotification(f.args)).state,'accepted');
+  assert.deepEqual(f.sends[0].to,[{email:'customer@example.com'}]);
+  assert.equal(f.sends[0].attachment[0].name,'Invoice-10010.pdf');
+  assert.equal((await submitCustomerFinancialNotification(f.args)).state,'held-for-review');
+  assert.equal(f.sends.length,1);
+  assert.equal(f.sql.prepare('SELECT kind FROM mail_delivery_ledger').get().kind,'customer-invoice');
+ }finally{f.sql.close();}
+});
+test('wrong address, unverified approval, revoked permission, or missing kind grant blocks submission',async()=>{
+ for(const change of ['address','unverified','withdrawn','grant','installation']){
+  const f=await fixture();try{
+   if(change==='address')f.args.body={...body,binding:{...body.binding,addressProof:proof('other@example.com')}};
+   if(change==='unverified')f.sql.exec('UPDATE mail_customer_approvals SET verified_at=NULL');
+   if(change==='withdrawn')f.sql.exec('UPDATE mail_customer_approvals SET enabled=0');
+   if(change==='grant')f.sql.exec('UPDATE mail_customer_financial_grants SET enabled=0');
+   if(change==='installation')f.sql.exec('UPDATE mail_installations SET revoked=1');
+   assert.notEqual((await submitCustomerFinancialNotification(f.args)).state,'accepted');assert.equal(f.sends.length,0);
+  }finally{f.sql.close();}
+ }
+});
+test('payment permission independent of invoice permission and shared quotas include both',async()=>{
+ const f=await fixture(1);try{
+  assert.equal((await submitCustomerFinancialNotification({...f.args,kind:'customer-payment-receipt',body:receipt})).state,'held-for-review');
+  f.sql.prepare('INSERT INTO mail_customer_financial_grants VALUES(?,?,?,?,?,?,1)').run('owner-1','shop-1','customer-1',1,revision,'customer-payment-receipt');
+  assert.equal((await submitCustomerFinancialNotification({...f.args,kind:'customer-payment-receipt',body:receipt})).state,'accepted');
+  assert.match(f.sends[0].textContent,/Remaining invoice balance at payment: LKR 60.00/);
+  assert.equal(f.sends[0].attachment,undefined);
+  assert.equal((await submitCustomerFinancialNotification(f.args)).state,'held-for-review');
+ }finally{f.sql.close();}
+});
+test('ambiguous provider submission cannot be replayed',async()=>{
+ const f=await fixture();try{
+  let attempts=0;
+  assert.equal((await submitCustomerFinancialNotification({...f.args,fetchImpl:async()=>{attempts++;throw Error('lost');}})).state,'uncertain');
+  assert.equal((await submitCustomerFinancialNotification(f.args)).state,'held-for-review');
+  assert.equal(attempts,1);assert.equal(f.sends.length,0);
+ }finally{f.sql.close();}
+});
+test('only approved input fields and fixed templates, staging route disabled by default',async()=>{
+ assert.throws(()=>renderCustomerFinancialNotification('customer-invoice',{...body,to:'other@example.com'}));
+ assert.throws(()=>renderCustomerFinancialNotification('customer-invoice',{...body,snapshot:{...body.snapshot,html:'arbitrary'}}));
+ assert.throws(()=>renderCustomerFinancialNotification('customer-payment-receipt',{...receipt,snapshot:{...receipt.snapshot,amount:0}}));
+ const f=await fixture();try{
+  const req=()=>new Request('https://relay.example.com/v1/customer-notifications/customer-invoice',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json','cf-connecting-ip':'192.0.2.1'},body:JSON.stringify(body)});
+  const env={MAIL_RELAY_MODE:'staging',DB:f.db,MAIL_RATE_LIMIT:{limit:async()=>({success:true})},BREVO_API_KEY:'test',MAIL_SENDER:'sender@example.com',MAIL_GLOBAL_DAILY_LIMIT:20};
+  assert.equal((await handleManagedMail(req(),env,{fetchImpl:f.args.fetchImpl})).status,503);
+  assert.equal((await handleManagedMail(req(),{...env,MAIL_CUSTOMER_FINANCIAL_ENABLED:'true'},{fetchImpl:f.args.fetchImpl})).status,200);
+  assert.equal(f.sends.length,1);
+ }finally{f.sql.close();}
+});

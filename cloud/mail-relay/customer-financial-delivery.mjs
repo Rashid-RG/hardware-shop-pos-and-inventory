@@ -1,0 +1,59 @@
+// Customer financial delivery, separate from the owner notification API.
+// Only a verified installation and exact hosted recipient grant may submit.
+// The trusted POS is responsible for source reconciliation and document provenance.
+import {authorizeMailInstallation,settleMailDelivery} from './delivery-ledger.mjs';
+import {prepareManagedProviderRequest,submitManagedProviderMail} from './brevo-provider.mjs';
+import {invoiceEmail,customerPaymentReceiptEmail,validNotificationEmail} from '../../backend/services/businessEmail.mjs';
+import {validCustomerVerificationInput} from './customer-verification.mjs';
+const kinds=new Set(['customer-invoice','customer-payment-receipt']);
+const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
+const short=(v,n=160)=>typeof v==='string'&&v.trim().length>0&&v.length<=n&&!/[\u0000-\u001f\u007f]/.test(v);
+const day=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
+const money=v=>typeof v==='number'&&Number.isSafeInteger(Math.round(v*100))&&Math.abs(v*100-Math.round(v*100))<0.00001&&v>=0&&v<=9999999999.99;
+const only=(v,keys,required=keys)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).every(k=>keys.includes(k))&&required.every(k=>Object.hasOwn(v,k));
+const sha=async v=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(v)))),b=>b.toString(16).padStart(2,'0')).join('');
+const nowSeconds=()=>Math.floor(Date.now()/1000);
+const invalid=()=>{throw Error('Invalid customer notification.');};
+export function renderCustomerFinancialNotification(kind,body){
+ if(!kinds.has(kind)||!only(body,['binding','sourceId','shopName','snapshot'])||!id(body.sourceId)||!short(body.shopName)||!validCustomerVerificationInput(body.binding)||typeof body.binding.addressProof!=='string')invalid();
+ const s=body.snapshot;
+ if(kind==='customer-invoice'){
+  if(!only(s,['invoice','attachment'])||!only(s.invoice,['id','invoiceNumber','customerName','date','paymentMethod','total'])||s.invoice.id!==body.sourceId||!short(s.invoice.invoiceNumber,90)||!short(s.invoice.customerName)||!short(s.invoice.date,35)||!/^\d{4}-\d{2}-\d{2}(?:T.*)?$/.test(s.invoice.date)||!Number.isFinite(Date.parse(s.invoice.date))||!['Cash','Credit Account','Bank Transfer','Credit Card','Debit Card','QR Code','Mobile Wallet'].includes(s.invoice.paymentMethod)||!money(s.invoice.total)||!only(s.attachment,['content'])||typeof s.attachment.content!=='string')invalid();
+  const rendered=invoiceEmail({invoice:s.invoice,shopName:body.shopName,copyType:'Duplicate Copy'});
+  return {...rendered,attachment:{name:'Invoice-'+s.invoice.invoiceNumber.replace(/[^A-Za-z0-9_-]/g,'_')+'.pdf',content:s.attachment.content}};
+ }
+ const fields=['reference','customerName','date','amount','method','balanceAfter','balanceScope','invoiceNumber'];
+ if(!only(s,fields,fields.slice(0,-1))||s.reference!==body.sourceId||!short(s.customerName)||!day(s.date)||!money(s.amount)||s.amount<=0||!money(s.balanceAfter)||!['Cash','Bank Transfer','Cheque'].includes(s.method)||!['invoice','account'].includes(s.balanceScope)||(s.balanceScope==='invoice'?!short(s.invoiceNumber,100):Object.hasOwn(s,'invoiceNumber')))invalid();
+ return customerPaymentReceiptEmail(s,body.shopName);
+}
+async function lookup(db,auth,b,kind){
+ const a=await db.prepare("SELECT a.email FROM mail_customer_approvals a JOIN mail_customer_financial_grants g ON g.owner_id=a.owner_id AND g.shop_id=a.shop_id AND g.customer_id=a.customer_id AND g.owner_revision=a.owner_revision AND g.preference_revision=a.preference_revision WHERE a.owner_id=? AND a.owner_revision=? AND a.shop_id=? AND a.customer_id=? AND a.preference_revision=? AND a.enabled=1 AND a.verified_at IS NOT NULL AND a.challenge_installation_id=? AND g.kind=? AND g.enabled=1").bind(auth.ownerId,auth.revision,b.shopId,b.customerId,b.preferenceRevision,auth.installationId,kind).first();
+ return a&&validNotificationEmail(a.email)&&await sha(['ARS customer address v1',a.email])===b.addressProof?a.email:null;
+}
+async function reserve(db,auth,b,kind,source,recipient,globalLimit){
+ if(!Number.isSafeInteger(globalLimit)||globalLimit<1||globalLimit>100000)return null;
+ const now=nowSeconds(),day=Math.floor(now/86400),attemptId=crypto.randomUUID();
+ // Do not include mutable customer/address/revision in invoice/payment identity.
+ const eventKey=await sha(['ARS customer financial event v1',auth.ownerId,b.shopId,kind,source]);
+ const row=await db.prepare("INSERT INTO mail_delivery_ledger(owner_id,event_key,installation_id,owner_revision,kind,attempt_id,quota_day,reserved_at,state) SELECT o.owner_id,?,i.installation_id,o.revision,?,?,?,?,'reserved' FROM mail_installations i JOIN mail_owners o ON o.owner_id=i.owner_id AND o.revision=i.owner_revision JOIN mail_customer_approvals a ON a.owner_id=o.owner_id AND a.owner_revision=o.revision JOIN mail_customer_financial_grants g ON g.owner_id=a.owner_id AND g.shop_id=a.shop_id AND g.customer_id=a.customer_id AND g.owner_revision=a.owner_revision AND g.preference_revision=a.preference_revision WHERE i.installation_id=? AND i.owner_id=? AND i.owner_revision=? AND i.credential_hash=? AND i.revoked=0 AND i.expires_at>? AND i.scope='notifications' AND o.enabled=1 AND o.verified=1 AND a.shop_id=? AND a.customer_id=? AND a.preference_revision=? AND a.email=? AND a.enabled=1 AND a.verified_at IS NOT NULL AND a.challenge_installation_id=i.installation_id AND g.kind=? AND g.enabled=1 AND (SELECT count(*) FROM mail_delivery_ledger WHERE owner_id=o.owner_id AND quota_day=?)<o.daily_limit AND (SELECT count(*) FROM mail_delivery_ledger WHERE quota_day=?)<? ON CONFLICT(owner_id,event_key) DO NOTHING RETURNING attempt_id").bind(eventKey,kind,attemptId,day,now,auth.installationId,auth.ownerId,auth.revision,auth.credentialHash,now,b.shopId,b.customerId,b.preferenceRevision,recipient,kind,day,day,globalLimit).first();
+ return row?.attempt_id===attemptId?{ownerId:auth.ownerId,eventKey,attemptId}:null;
+}
+export async function submitCustomerFinancialNotification({db,token,kind,body,apiKey,sender,globalDailyLimit,fetchImpl}){
+ let rendered;
+ try{rendered=renderCustomerFinancialNotification(kind,body);}catch{return {state:'not-submitted'};}
+ const auth=await authorizeMailInstallation(db,token,'invoice');
+ if(!auth)return {state:'unauthorized'};
+ try{
+  const recipient=await lookup(db,auth,body.binding,kind);
+  if(!recipient)return {state:'held-for-review'};
+  try{prepareManagedProviderRequest({authorizedRecipient:recipient,sender,kind,rendered});}catch{return {state:'not-submitted'};}
+  let reservation=null;
+  const result=await submitManagedProviderMail({apiKey,sender,authorizedRecipient:recipient,kind,rendered,fetchImpl,reserve:async()=>{
+   reservation=await reserve(db,auth,body.binding,kind,body.sourceId,recipient,globalDailyLimit);return !!reservation;
+  }});
+  if(!reservation)return {state:'held-for-review'};
+  const accepted=result.state==='accepted';
+  const settled=await settleMailDelivery(db,reservation,accepted?'accepted':'uncertain');
+  return {state:accepted&&settled?'accepted':'uncertain'};
+ }catch{return {state:'held-for-review'};}
+}

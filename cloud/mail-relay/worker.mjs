@@ -4,6 +4,7 @@
 import {authorizeMailInstallation,reserveMailDelivery,settleMailDelivery} from './delivery-ledger.mjs';
 import {requestMailVerification,confirmMailVerification} from './verification.mjs';
 import {requestCustomerVerification,confirmCustomerVerification,validCustomerVerificationInput,inspectCustomerVerification} from './customer-verification.mjs';
+import {submitCustomerFinancialNotification} from './customer-financial-delivery.mjs';
 import {redeemMailEnrollmentInvite} from './enrollment.mjs';
 import {rotateMailCredential} from './renewal.mjs';
 import {deliverRecoveryCode,validRecoveryDelivery} from './recovery-delivery.mjs';
@@ -81,13 +82,14 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
  const match=/^\/v1\/notifications\/([a-z-]+)$/.exec(url.pathname);
  const verification=url.pathname==='/v1/verification/request'?'request':url.pathname==='/v1/verification/confirm'?'confirm':null;
  const customerVerification=url.pathname==='/v1/customer-verification/request'?'request':url.pathname==='/v1/customer-verification/confirm'?'confirm':url.pathname==='/v1/customer-verification/status'?'status':null;
+ const customerFinancial=/^\/v1\/customer-notifications\/(customer-invoice|customer-payment-receipt)$/.exec(url.pathname);
  const statusOnly=url.pathname==='/v1/installation/status';
  const enrollment=url.pathname==='/v1/enrollment/redeem';
  const renewal=url.pathname==='/v1/installation/renew';
  const recoveryDelivery=url.pathname==='/v1/recovery/deliver';
- if(url.protocol!=='https:'||url.search||(!customerVerification&&!recoveryDelivery&&!renewal&&!enrollment&&!statusOnly&&!verification&&(!match||!kinds.has(match[1]))))return response(404,'unavailable');
+ if(url.protocol!=='https:'||url.search||(!customerFinancial&&!customerVerification&&!recoveryDelivery&&!renewal&&!enrollment&&!statusOnly&&!verification&&(!match||!kinds.has(match[1]))))return response(404,'unavailable');
  if(request.method!=='POST')return response(405,'unavailable');
- const kind=enrollment?'enrollment':verification?'owner-verification':(customerVerification||statusOnly||renewal||recoveryDelivery)?'invoice':match[1],token=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.get('authorization')||'')?.[1];
+ const kind=enrollment?'enrollment':verification?'owner-verification':(customerFinancial||customerVerification||statusOnly||renewal||recoveryDelivery)?'invoice':match[1],token=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.get('authorization')||'')?.[1];
  if(!token)return response(401,'unauthorized');
  // First rate limit per network identity, then per authenticated owner.
  // CF-Connecting-IP must be supplied by the trusted hosting platform.
@@ -106,6 +108,12 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
  const authorization=await authorizeMailInstallation(env.DB,token,kind)||(statusOnly?await authorizeMailInstallation(env.DB,token,'owner-verification'):null);
  if(!authorization)return response(401,'unauthorized');
  try{if(!(await env.MAIL_RATE_LIMIT.limit({key:'owner:'+authorization.ownerId})).success)return response(429,'unavailable');}catch{return response(503,'unavailable');}
+ if(customerFinancial){
+  if(env.MAIL_CUSTOMER_FINANCIAL_ENABLED!=='true')return response(503,'unavailable');
+  let body;try{body=await readBoundedJson(request,customerFinancial[1]==='customer-invoice'?maxBody:128*1024);}catch{return response(400,'not-submitted');}
+  const result=await submitCustomerFinancialNotification({db:env.DB,token,kind:customerFinancial[1],body,apiKey:env.BREVO_API_KEY,sender:env.MAIL_SENDER,globalDailyLimit:Number(env.MAIL_GLOBAL_DAILY_LIMIT),fetchImpl});
+  return response(result.state==='accepted'?200:result.state==='uncertain'?202:result.state==='not-submitted'?400:result.state==='unauthorized'?401:409,result.state);
+ }
  if(customerVerification){
   if(env.MAIL_CUSTOMER_VERIFICATION_ENABLED!=='true')return response(503,'unavailable');
   let body;try{body=await readBoundedJson(request,4096);}catch{return response(400,'not-submitted');}
