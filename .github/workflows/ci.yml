@@ -1,4 +1,5 @@
 name: Hardware POS checks
+# Final candidate gate: Windows focused 141/141, TypeScript and production build passed at 36ff3c7c.
 # Validate version-aligned 1.0.12 candidate; retain all existing checks.
 # Release candidate verification after passing focused Windows and PostgreSQL recovery acceptance.
 # Candidate validation includes interrupted-session navigation, foreground scheduling and cloud account regressions.
