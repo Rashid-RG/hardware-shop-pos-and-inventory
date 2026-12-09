@@ -93,10 +93,22 @@ The existing application staging registration screen still expects a pre-retaine
 
 Focused local regression execution: Node 22.16.0, **51 passed, 0 failed**. The initial SQLite migration test exposed a column/table constraint ordering error, corrected before the passing run. All five changed source/test blobs were verified against GitHub. The test fixtures use actual SQLite and simulated Windows protected storage and network delivery.
 
+## Managed owner activation and staging scheduler
+
+Fresh-install activation is now implemented in source. The separate staging activation endpoint requires the existing unrestricted local administrator, fresh password, explicit consent to processing new business notifications and PDF attachments, normal installed writer admission, an exact retained registration proof, and `ARS_MANAGED_MAIL_STAGING_ACTIVATION=true` in addition to staging mode. Prior SMTP enrollment or historical notification rows cannot be converted by this endpoint.
+
+The local owner schema now includes a transport designation, defaulting existing owners to SMTP. The activation coordinator writes managed-only non-archive replay evidence and retains the verified credential binding before the fenced PostgreSQL transaction publishes the managed owner. The bootstrap installation UUID is used as the stable local enrollment revision. Exact same-installation retry is possible after a lost commit response; unrelated evidence is not replaced. SMTP reactivation cannot replace managed evidence.
+
+The scheduler reads the persisted owner transport. Managed sends require an additional `ARS_MANAGED_MAIL_STAGING_DELIVERY=true`, the retained credential selection and local replay guard, and the existing operational admission. Missing or unavailable managed service pauses that path; SMTP is not selected as fallback. These flags are for an isolated staging installation only. The relay remains staging-only. No ordinary installation, live owner, or hosted deployment has been activated.
+
+Welcome notifications and renewal, operator-facing trusted invitation import, password recovery, transport migration for existing SMTP owners, and recovery/activation on a replacement PC remain outstanding. No automatic replay of historical invoices is introduced. The updated UI reports staging selection rather than promising delivery.
+
+Five new activation tests passed on Node 22.16.0 with actual temporary filesystem evidence and simulated remote proof, binding store and database publication. Matching Git blob hashes: activation coordinator 156bb19d8a7ce78db38c6d1b09853149c8b5b3ba; replay guard 092b72d5d0fd055fb061cd562a589cf7aa307204; tests 299f06a88fd269932203e7d3d17408ff09fc63b2. The prior 51-test result is historical, not a fresh combined result for this revision. New server/UI source assertions, full build, PostgreSQL schema migration and transaction acceptance, native Windows credential handling, hosted execution, and actual email receipt are still unverified. No real email or operational records were modified.
+
 ## Focused tests
 
 ```sh
-node --test tests/managed-email-provider.test.mjs tests/managed-email-ledger.test.mjs tests/managed-email-relay.test.mjs tests/managed-email-verification.test.mjs tests/managed-mail-client.test.mjs tests/managed-mail-binding.test.mjs tests/business-email-worker.test.mjs tests/managed-outbox-adapter.test.mjs tests/managed-registration.test.mjs tests/managed-email-enrollment.test.mjs tests/windows-account-credential-native.test.mjs
+node --test tests/managed-email-provider.test.mjs tests/managed-email-ledger.test.mjs tests/managed-email-relay.test.mjs tests/managed-email-verification.test.mjs tests/managed-mail-client.test.mjs tests/managed-mail-binding.test.mjs tests/business-email-worker.test.mjs tests/managed-outbox-adapter.test.mjs tests/managed-registration.test.mjs tests/managed-email-enrollment.test.mjs tests/managed-mail-activation.test.mjs tests/windows-account-credential-native.test.mjs
 ```
 
 The test injects mock fetch and reservation functions, uses no credentials or network, and does not establish live provider delivery, durable reservation persistence, authorization, or deployment readiness.
