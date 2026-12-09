@@ -2,9 +2,11 @@
 const prefix='ars:invoice-draft:v1:';
 export function createDesktopCloseBridge(storage,hasOpenEditor=()=>false){
  let editor=null, operation=null;
+ const blockers=new Set();
  function inspectNavigation(){
   try{
    if(operation?.pending||hasOpenEditor())return 'busy';
+   for(const blocker of blockers)if(blocker()!==false)return 'busy';
    const active=editor?editor.inspect():'clean';
    return ['clean','dirty','busy','unconfirmed','unavailable'].includes(active)?active:'unavailable';
   }catch{return 'unavailable';}
@@ -24,6 +26,10 @@ export function createDesktopCloseBridge(storage,hasOpenEditor=()=>false){
  }
  return {
   register(value){editor=value;return ()=>{if(editor===value)editor=null;};},
+  registerBlocker(inspectBlocked){
+   if(typeof inspectBlocked!=='function')throw Error('Workspace guard requires an inspector.');
+   blockers.add(inspectBlocked);return ()=>{blockers.delete(inspectBlocked);};
+  },
   inspect,
   inspectNavigation,
   prepareNavigation(){
