@@ -1652,10 +1652,10 @@ export default function App() {
 
       {registrationGuide && authUser?.role==='Super Admin' && !authUser.scopedShopId && !authUser.fixedShopId && !(authUser.allowedShopIds||[]).length && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4">
-          <section role="dialog" aria-modal="true" aria-label="Complete business account setup" className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 p-5 shadow-2xl">
+          <section key={sessionToken} role="dialog" aria-modal="true" aria-label="Complete business account setup" className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 p-5 shadow-2xl">
             <h3 className="text-lg font-semibold text-slate-100">Complete your business account</h3>
             <p className="mt-2 text-sm text-slate-300">Verify the registered email to receive business notifications and invoice emails. Then connect Google Drive for encrypted backups. You can finish later without interrupting offline billing.</p>
-            <BusinessEmailPanel key={sessionToken} authToken={sessionToken} initiallyOpen registrationVerification={registrationVerification} onConfigureTransport={()=>{setRegistrationGuide(false);setRegistrationVerification(null);openProfileModal();}}/>
+            <BusinessEmailPanel authToken={sessionToken} initiallyOpen registrationVerification={registrationVerification} onConfigureTransport={()=>{setRegistrationGuide(false);setRegistrationVerification(null);openProfileModal();}}/>
             <div className="mt-4 flex flex-wrap justify-end gap-2">
               <button type="button" className="rounded border border-slate-500 px-3 py-2 text-sm text-slate-200" onClick={()=>{setRegistrationGuide(false);setRegistrationVerification(null);}}>Finish later</button>
               <button type="button" className="rounded bg-amber-400 px-3 py-2 text-sm font-semibold text-slate-900" onClick={()=>{setRegistrationGuide(false);setRegistrationVerification(null);setActiveTab('backup-recovery');}}>Open backup setup</button>
