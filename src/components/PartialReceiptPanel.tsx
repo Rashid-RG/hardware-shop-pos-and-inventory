@@ -38,7 +38,7 @@ export default function PartialReceiptPanel({ poId, poNumber, authToken, shopId,
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [balancesVerified,setBalancesVerified]=useState(false);
-  const draftDirty=!!note||Object.values(quantities).some(value=>value.trim()!==''&&value!=='0');
+  const draftDirty=!!note||Object.values(quantities).some(value=>typeof value!=='string'||(value.trim()!==''&&value!=='0'));
   useWorkspaceBlocker(()=>posting.current||saving||(!pendingReceipt&&draftDirty));
   const closeReceiving=()=>{
     if(posting.current||saving||pendingReceipt)return;
@@ -90,11 +90,11 @@ export default function PartialReceiptPanel({ poId, poNumber, authToken, shopId,
   };
   const selected = useMemo(() => (overview?.items || []).flatMap(line => {
     const raw = quantities[line.purchaseOrderItemId] || '';
-    if (!raw.trim() || raw === '0') return [];
+    if (typeof raw !== 'string' || !raw.trim() || raw === '0') return [];
     const quantity = Number(raw);
     return [{ purchaseOrderItemId: line.purchaseOrderItemId, quantity }];
   }), [overview, quantities]);
-  const enteredLineCount=Object.values(quantities).filter(value=>value.trim()!==''&&value!=='0').length;
+  const enteredLineCount=Object.values(quantities).filter(value=>typeof value!=='string'||(value.trim()!==''&&value!=='0')).length;
   const valid = balancesVerified && selected.length > 0 && selected.length===enteredLineCount && selected.every(line => {
     const info = overview?.items.find(item => item.purchaseOrderItemId === line.purchaseOrderItemId);
     return info && Number.isSafeInteger(line.quantity) && line.quantity > 0 && line.quantity <= info.remaining;
