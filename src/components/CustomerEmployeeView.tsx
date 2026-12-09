@@ -4,6 +4,7 @@ import type { BusinessReport } from '../utils/businessReport';
 import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { notify } from '../utils/notifications';
+import { EditorDialogFrame } from './EditorDialogFrame';
 import {
   Users,
   UserCheck,
@@ -202,7 +203,8 @@ export default function CustomerEmployeeView({
         address: custAddress,
         loyaltyBalance: custBalance,
       });
-      notify.success('Customer shop registered successfully.');
+      notify.success('Customer shop registered successfully. Showing matching records in the customer directory.');
+      setSearchTerm(custName.trim());setBalanceFilter('all');setVisibleCount(12);
       setIsCustOpen(false);
       setCustName('');
       setCustPhone('');
@@ -232,7 +234,8 @@ export default function CustomerEmployeeView({
         salary: empSalary,
         attendanceStatus: empAttendance,
       });
-      notify.success('Sales Representative registered successfully.');
+      notify.success('Staff member registered successfully. Showing matching records in the staff directory.');
+      setSearchTerm(empName.trim());setVisibleCount(12);
       setIsEmpOpen(false);
       setEmpName('');
       setEmpPhone('');
@@ -345,14 +348,18 @@ export default function CustomerEmployeeView({
   const formatMoney = (amount: number) => `Rs.${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
   const recentPaymentsForCustomer = (customerId: string) =>
-    customerCreditPayments.filter((payment) => payment.customerId === customerId).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 3);
+    customerCreditPayments.filter((payment) => payment.customerId === customerId && payment.shopId === customers.find(c=>c.id===customerId)?.shopId).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 3);
 
   const handleSaveCreditLimit = async (customerId: string) => {
-    const value = Number(creditEdit[customerId] ?? 0);
-    if (Number.isNaN(value) || value < 0) {
+    const customer=customers.find(c=>c.id===customerId);
+    if(!canOnboard||!customer||customer.id==='cust-walkin')return;
+    const raw=creditEdit[customerId] ?? String(Number(customer.creditLimit || 0));
+    const value = Number(raw);
+    if (!raw.trim() || !Number.isFinite(value) || value < 0 || Math.abs(value*100-Math.round(value*100))>0.00001) {
       notify.warning('Enter a valid credit limit amount.');
       return;
     }
+    if(value===Number(customer.creditLimit||0))return;
     try {
       await onSetCreditLimit(customerId, value);
       notify.success('Customer credit limit updated.');
@@ -557,30 +564,31 @@ export default function CustomerEmployeeView({
                     <p className="font-mono font-bold text-slate-900 mt-1">{formatMoney(Number(c.creditLimit || 0))}</p>
                   </div>
                   <div className={`rounded-lg border p-2 ${Number(c.creditBalance || 0) > 0 ? 'border-rose-100 bg-rose-50' : 'border-emerald-100 bg-emerald-50'}`}>
-                    <p className={`uppercase font-semibold ${Number(c.creditBalance || 0) > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>Credit Balance</p>
+                    <p className={`uppercase font-semibold ${Number(c.creditBalance || 0) > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>Outstanding balance</p>
                     <p className={`font-mono font-bold mt-1 ${Number(c.creditBalance || 0) > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>{formatMoney(Number(c.creditBalance || 0))}</p>
                   </div>
                 </div>
 
                 {c.id !== 'cust-walkin' && (
                   <details className="mt-2 rounded-lg border border-slate-100 bg-slate-50/80 p-2 space-y-2">
-                    <summary className="cursor-pointer py-1 text-xs font-semibold text-slate-700">Credit actions & recent payments</summary>
+                    <summary className="cursor-pointer rounded-lg px-2 py-2 text-sm font-semibold text-indigo-800 hover:bg-indigo-50 focus-visible:outline-2">Credit actions &amp; recent payments</summary>
                     <div className="mt-2 space-y-2">
-                    <div className="flex items-center gap-2">
+                    <p className="text-xs text-slate-600">Credit limit is the approved borrowing limit for this shop. Outstanding balance is the amount currently owed.</p>
+                    {canOnboard&&<div className="flex items-center gap-2">
                       <input
                         type="number"
                         min="0"
                         value={creditEdit[c.id] ?? String(Number(c.creditLimit || 0))}
                         onChange={(e) => setCreditEdit((prev) => ({ ...prev, [c.id]: e.target.value }))}
                         className="flex-1 bg-white border border-slate-200 p-2 rounded text-xs font-mono focus:outline-none focus:border-amber-500"
-                        placeholder="Set credit limit"
+                        aria-label={`Credit limit for ${c.name}`} step="0.01" placeholder="Set credit limit"
                       />
                       <button onClick={() => handleSaveCreditLimit(c.id)} className="px-3 py-2 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold">
                         Save Limit
                       </button>
-                    </div>
+                    </div>}
 
-                    <div className="flex items-center justify-between gap-2">
+                    {(canOnboard||representativeCollection)&&<div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] text-slate-500">Record repayment against outstanding balance.</span>
                       <button
                         onClick={() => {
@@ -594,8 +602,10 @@ export default function CustomerEmployeeView({
                       >
                         <Wallet className="w-3.5 h-3.5" /> Record Payment
                       </button>
-                    </div>
+                    </div>}
 
+                    <h5 className="text-xs font-semibold text-slate-700">Recent payments</h5>
+                    {recentPaymentsForCustomer(c.id).length === 0 && <p className="text-xs text-slate-500">No recorded credit payments.</p>}
                     {recentPaymentsForCustomer(c.id).length > 0 && (
                       <div className="border-t border-slate-100 pt-2 space-y-1 text-[10px] font-mono text-slate-600">
                         {recentPaymentsForCustomer(c.id).map((payment) => (
@@ -968,19 +978,9 @@ export default function CustomerEmployeeView({
       {/* DIALOG 1: ADD CUSTOMER MODAL */}
       {isCustOpen && createPortal(
         <div id="customer-modal-backdrop" className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 z-[120]">
-          <div className="bg-white rounded-xl shadow-2xl p-4 w-full max-w-lg max-h-[90dvh] overflow-y-auto border border-slate-250 font-sans relative">
-            <button
-              onClick={() => setIsCustOpen(false)}
-              className="absolute top-4 right-4 text-slate-400 hover:text-slate-600"
-            >
-              <X className="w-5 h-5" />
-            </button>
-
-            <h3 className="font-heading font-semibold text-slate-900 text-sm mb-4">
-              Register Wholesale Customer Shop
-            </h3>
-
-            <form onSubmit={handleSubmitCustomer} className="space-y-4 text-xs font-sans">
+          <EditorDialogFrame compact title="Register wholesale customer shop" subtitle="Add contact information and opening loyalty points. Manage credit after registration." section="Customers" closeLabel="Close customer registration" busy={isCustSubmitting} onClose={()=>setIsCustOpen(false)}>
+            <form onSubmit={handleSubmitCustomer} className="min-h-0 flex flex-1 flex-col text-sm font-sans">
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-3 p-4">
               <div>
                 <label className="block text-slate-500 font-semibold mb-1">Customer Name *</label>
                 <input
@@ -1007,7 +1007,7 @@ export default function CustomerEmployeeView({
               </div>
 
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Email Coordinates</label>
+                <label className="block text-slate-500 font-semibold mb-1">Email address</label>
                 <input
                   id="input-cust-email"
                   type="email"
@@ -1031,7 +1031,7 @@ export default function CustomerEmployeeView({
               </div>
 
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Starting Franchise Loyalty Points (PTS)</label>
+                <label className="block text-slate-500 font-semibold mb-1">Opening loyalty points (optional)</label>
                 <input
                   id="input-cust-balance"
                   type="number"
@@ -1042,11 +1042,13 @@ export default function CustomerEmployeeView({
                 />
               </div>
 
-              <div className="pt-4 border-t border-slate-100 flex gap-3">
+              </div>
+              <div className="shrink-0 border-t border-slate-200 bg-white p-4 flex gap-3">
                 <button
                   type="button"
+                  disabled={isCustSubmitting}
                   onClick={() => setIsCustOpen(false)}
-                  className="flex-1 py-1.5 text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded"
+                  className="flex-1 py-2.5 text-sm font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded"
                 >
                   Cancel
                 </button>
@@ -1054,32 +1056,22 @@ export default function CustomerEmployeeView({
                   id="btn-cust-onboard-submit"
                   type="submit"
                   disabled={isCustSubmitting}
-                  className="flex-1 py-1.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded shadow-3xs"
+                  className="flex-1 py-2.5 text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded shadow-3xs"
                 >
                   {isCustSubmitting ? 'Registering customer...' : 'Register customer'}
                 </button>
               </div>
             </form>
-          </div>
+          </EditorDialogFrame>
         </div>, document.body
       )}
 
       {/* DIALOG 2: ONBOARD STAFF MODAL */}
       {isEmpOpen && createPortal(
         <div id="employee-modal-backdrop" className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 z-[120]">
-          <div className="bg-white rounded-xl shadow-2xl p-6 w-full max-w-sm border border-slate-250 font-sans relative">
-            <button
-              onClick={() => setIsEmpOpen(false)}
-              className="absolute top-4 right-4 text-slate-400 hover:text-slate-600"
-            >
-              <X className="w-5 h-5" />
-            </button>
-
-            <h3 className="font-heading font-semibold text-slate-900 text-sm mb-4">
-              Register Sales Representative
-            </h3>
-
-            <form onSubmit={handleSubmitEmployee} className="space-y-4 text-xs font-sans">
+          <EditorDialogFrame compact title="Register staff member" subtitle="Add a staff record and assign its existing operational role." section="Staff" closeLabel="Close staff registration" busy={isEmpSubmitting} onClose={()=>setIsEmpOpen(false)}>
+            <form onSubmit={handleSubmitEmployee} className="min-h-0 flex flex-1 flex-col text-sm font-sans">
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-3 p-4">
               <div>
                 <label className="block text-slate-500 font-semibold mb-1">Staff Member Name *</label>
                 <input
@@ -1094,7 +1086,7 @@ export default function CustomerEmployeeView({
               </div>
 
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Designated Store Operations Role</label>
+                <label className="block text-slate-500 font-semibold mb-1">Operational role</label>
                 <select
                   id="input-emp-role"
                   value={empRole}
@@ -1103,7 +1095,7 @@ export default function CustomerEmployeeView({
                 >
                   <option value="Super Admin">Super Admin</option>
                   <option value="Store Manager">Store Manager</option>
-                  <option value="Cashier">Cashier</option>
+                  <option value="Cashier">Sales Representative</option>
                   <option value="Inventory Staff">Inventory Staff</option>
                 </select>
               </div>
@@ -1122,7 +1114,7 @@ export default function CustomerEmployeeView({
                 </div>
 
                 <div>
-                  <label className="block text-slate-500 font-semibold mb-1">Email coordinates</label>
+                  <label className="block text-slate-500 font-semibold mb-1">Email address</label>
                   <input
                     id="input-emp-email"
                     type="email"
@@ -1160,11 +1152,13 @@ export default function CustomerEmployeeView({
                 </select>
               </div>
 
-              <div className="pt-4 border-t border-slate-100 flex gap-3">
+              </div>
+              <div className="shrink-0 border-t border-slate-200 bg-white p-4 flex gap-3">
                 <button
                   type="button"
+                  disabled={isEmpSubmitting}
                   onClick={() => setIsEmpOpen(false)}
-                  className="flex-1 py-1.5 text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded"
+                  className="flex-1 py-2.5 text-sm font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded"
                 >
                   Cancel
                 </button>
@@ -1172,13 +1166,13 @@ export default function CustomerEmployeeView({
                   id="btn-emp-onboard-submit"
                   type="submit"
                   disabled={isEmpSubmitting}
-                  className="flex-1 py-1.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded shadow-3xs"
+                  className="flex-1 py-2.5 text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded shadow-3xs"
                 >
-                  {isEmpSubmitting ? 'Onboarding staff...' : 'Onboard Employee'}
+                  {isEmpSubmitting ? 'Onboarding staff...' : 'Register staff member'}
                 </button>
               </div>
             </form>
-          </div>
+          </EditorDialogFrame>
         </div>, document.body
       )}
     </div>
