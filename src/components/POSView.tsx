@@ -332,6 +332,10 @@ export default function POSView({
     discountMode,discountInput,paymentMethod,invoiceAccountId,creditDueDate,creditEvidence,wholesaleMeta:wholesaleMetaDraft,
     chequeSelected,chequeRows,multipleChequeAmounts,mixedSelected,mixedCash,mixedBank,mixedCashAccount,mixedBankAccount
   });
+  // Session storage is a temporary editing aid, not a confirmed database save.
+  const durableDraftMatches=!!savedAttached&&!!savedInvoice&&sameEditableDraft(makeEditableDraft(),savedInvoice.draft);
+  const draftHasWork=cart.length>0||!!selectedSalesRepId||!!selectedCustomer.id;
+  const draftStatusText=checkoutUncertain?'Checkout needs review':savedBusy?'Checking draft…':savedError?'Save status needs review':savedInvoice&&!savedAttached?'Saved draft to restore':durableDraftMatches?'Saved to database':!draftHasWork?'No draft yet':draftSaved&&cart.length>0?'Session copy only · Save draft':'Unsaved changes';
   const saveEditableDraft=async()=>{
     if(!draftCanCheckout||checkoutUncertain||checkoutLock.current||isSubmitting||savedAction.current||(!cart.length&&!selectedCustomer.id&&!selectedSalesRepId))return false;
     savedAction.current=true;setSavedBusy(true);
@@ -465,7 +469,7 @@ export default function POSView({
     const startNewInvoice=async()=>{
       if(isSubmitting || checkoutUncertain || checkoutLock.current || savedBusy || savedAction.current){notify.warning('Resolve the current checkout or draft operation before starting a new invoice.');return;}
       if(document.querySelector('[aria-modal="true"],dialog[open]'))return;
-      if(cart.length && !await confirmation.ask({title:'Start a new invoice',message:savedInvoice?'Clear the current editing workspace? Any saved database copy is retained. No sale will be posted.':'Discard the current unpaid invoice draft? No sale will be posted.',confirmLabel:'Discard draft',destructive:true,facts:[{label:'Draft lines',value:String(cart.length)}]}))return;
+      if((cart.length||selectedSalesRepId||(!receiptModel&&selectedCustomer.id)) && !await confirmation.ask({title:'Start a new invoice',message:savedInvoice?'Clear the current editing workspace? Any saved database copy is retained. No sale will be posted.':'Discard the current unpaid invoice draft? No sale will be posted.',confirmLabel:'Discard draft',destructive:true,facts:[{label:'Draft lines',value:String(cart.length)}]}))return;
       try{if(draftKey)sessionStorage.removeItem(draftKey);}catch{notify.error('Unable to clear the saved draft.');return;}
       setSavedAttached(false);setCart([]);setSelectedCustomer({id:'',name:'',phone:'',email:'',address:'',loyaltyBalance:0,purchaseCount:0});
       setSelectedSalesRepId('');setBillingCustomerName('');setBillingCustomerPhone('');setBillingCustomerAddress('');
@@ -477,7 +481,7 @@ export default function POSView({
     };
     window.addEventListener('ars:new-invoice',startNewInvoice);
     return ()=>window.removeEventListener('ars:new-invoice',startNewInvoice);
-  },[isSubmitting,checkoutUncertain,cart.length,draftKey,savedBusy,savedInvoice]);
+  },[isSubmitting,checkoutUncertain,cart.length,draftKey,savedBusy,savedInvoice,selectedSalesRepId,selectedCustomer.id,receiptModel]);
   const [selectedCopyType, setSelectedCopyType] = useState<InvoiceCopyType>('Duplicate Copy');
   const [isLoggingPrint, setIsLoggingPrint] = useState(false);
   const [invoicePrintHistory, setInvoicePrintHistory] = useState<Array<{ copyType: InvoiceCopyType; printSequence: number; printedBy: string; printedAt: string }>>([]);
@@ -1883,12 +1887,15 @@ export default function POSView({
           {/* Active Operator Banner */}
           <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 mb-2 text-xs font-sans">
             <div>
-              <p className="text-xs font-bold text-slate-900">Current invoice</p>
+              <p className="text-sm font-bold text-slate-900">Current invoice</p>
               <p className="font-medium text-slate-800">Operator: <span className="text-indigo-600 font-semibold">{cashierName}</span></p>
             </div>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button type="button" id="pos-new-invoice" disabled={isSubmitting||checkoutUncertain||savedBusy} onClick={()=>window.dispatchEvent(new Event('ars:new-invoice'))} className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-50 disabled:opacity-40"><Plus className="h-4 w-4" aria-hidden="true"/>New invoice</button>
             <div className="p-1 px-2.5 bg-slate-50 rounded-md border border-slate-150 text-slate-600 text-[11px] font-mono">
               <div role="group" aria-label="Billing layout" className="hidden lg:flex gap-1">{(['wholesale','grid','quick'] as const).map(mode=><button key={mode} type="button" aria-pressed={billingLayout===mode} onClick={()=>{setBillingLayout(mode);setActiveMobileView('cart');setShowInvoiceProducts(false);}} className={'rounded px-2 py-1 font-semibold '+(billingLayout===mode?'bg-[#182a45] text-white':'text-slate-600 hover:bg-slate-200')}>{({wholesale:'Wholesale',grid:'Product grid',quick:'Quick billing'})[mode]}</button>)}</div>
               <span className="lg:hidden">Invoice</span>
+            </div>
             </div>
           </div>
 
@@ -1955,7 +1962,7 @@ export default function POSView({
           </div>}
           <div className="shrink-0 mb-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-semibold">{savedBusy?'Checking saved invoice…':savedError?'Saved draft needs attention':savedInvoice?(savedAttached?'Saved copy available · current edits may differ':'Unfinished saved invoice found'):'No saved invoice copy'}</span>
+              <span className="font-semibold">{savedBusy?'Checking saved invoice…':savedError?'Saved draft needs attention':savedInvoice?(savedAttached?(durableDraftMatches?'Database copy up to date':'Saved copy exists · current changes not saved'):'Unfinished saved invoice found'):'No saved invoice copy'}</span>
               <div className="flex flex-wrap gap-2">
                 {savedError?<button type="button" className="underline font-semibold" disabled={savedBusy||isSubmitting||checkoutUncertain} onClick={()=>void refreshSavedInvoice()}>Reload saved drafts</button>:<>
                   {savedInvoice&&!savedAttached&&<button type="button" className="rounded border px-2 py-1 font-semibold" disabled={savedBusy||isSubmitting||checkoutUncertain} onClick={()=>void restoreEditableDraft()}>Continue saved draft</button>}
@@ -1966,6 +1973,7 @@ export default function POSView({
             </div>
             {savedError&&<p role="alert" className="mt-1 text-amber-800">{savedError}</p>}
             {savedInvoice&&!savedAttached&&!savedError&&<p className="mt-1 text-slate-600">Recover or explicitly delete the saved copy before posting another invoice.</p>}
+            {!savedBusy&&!savedError&&draftHasWork&&!durableDraftMatches&&(!savedInvoice||savedAttached)&&<p className="mt-1 text-slate-600">Save draft stores the current invoice in the database without posting a sale or changing stock.</p>}
           </div>
           {/* Cart Header */}
           <div className={`shrink-0 grid gap-2 text-xs font-semibold text-slate-600 border-b border-slate-200 pb-2 mb-2 ${wideInvoice ? (wholesaleLayout ? "2xl:grid-cols-[minmax(0,1fr)_75px_80px_75px_55px_65px_95px]" : "lg:grid-cols-[minmax(0,1fr)_110px_105px_100px_75px_90px_115px]") : "grid-cols-1"}`}>
@@ -2079,7 +2087,7 @@ export default function POSView({
             {cart.length === 0 && (
               <div className="py-8 text-center text-slate-400 flex flex-col items-center justify-center border border-dashed border-slate-100 rounded-xl">
                 <ShoppingCart className="w-8 h-8 text-slate-200" />
-                <p className="text-xs font-semibold mt-1">Cash Register is Empty</p>
+                <p className="text-xs font-semibold mt-1">No invoice items yet</p>
                 <p className="text-[10px] text-slate-500 mt-1">Search or browse products to add invoice lines</p>
               </div>
             )}
@@ -2090,7 +2098,7 @@ export default function POSView({
           <div className="flex flex-1 items-center justify-between gap-3 pb-2 lg:pb-0">
             <div><p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Draft invoice · {cart.length} {cart.length === 1 ? "line" : "lines"}</p>
               <strong id="pos-total-price" className="text-xl font-bold text-slate-900">{formatMoney(total)}</strong></div>
-            <span className="rounded-full bg-indigo-50 px-3 py-1.5 text-[11px] font-semibold text-indigo-700">{draftSaved && cart.length > 0 ? 'Draft saved locally' : 'Not saved'}</span>
+            <span role="status" className={'rounded-lg px-3 py-1.5 text-[11px] font-semibold '+(durableDraftMatches&&!checkoutUncertain&&!savedBusy&&!savedError?'bg-emerald-50 text-emerald-800':'bg-slate-100 text-slate-700')}>{draftStatusText}</span>
           </div>
           <button type="button" id="pos-review-trigger" disabled={cart.length === 0 || isSubmitting || checkoutUncertain || !!currentStockIssue || !draftCanCheckout}
             onClick={() => {
@@ -2555,7 +2563,7 @@ export default function POSView({
             {isSubmitting ? (
               <>
                 <div className="h-4 w-4 border-2 border-slate-400 border-t-white rounded-full animate-spin"></div>
-                Recording Receipt...
+                Issuing invoice…
               </>
             ) : (
               <>
