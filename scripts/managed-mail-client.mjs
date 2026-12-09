@@ -1,0 +1,95 @@
+// Server-side Windows client foundation. No browser or renderer access to
+// credentials. No production activation or outbox scheduling in this module.
+import {randomBytes} from 'node:crypto';
+import {accountIdValid,validateAccountCredential} from './windows-account-credentials.mjs';
+
+const kinds=new Set(['registration-welcome','invoice','customer-payment','invoice-refund','partial-sales-return','daily-summary']);
+const bound=(a,b)=>a.origin===b.origin&&a.ownerId===b.ownerId&&a.installationId===b.installationId&&a.email===b.email;
+export function createManagedMailClient({origin,store,fetcher=globalThis.fetch}){
+ const url=new URL(origin);
+ if(url.protocol!=='https:'||url.origin!==origin||typeof store?.read!=='function'||typeof store?.write!=='function'||typeof fetcher!=='function')throw Error('Bound managed email client required.');
+ async function read(kind,id){
+  if(!accountIdValid(id))throw Error('Invalid protected mail record identifier.');
+  const name=kind+'-'+id,record=validateAccountCredential(name,await store.read(name));
+  if(record.origin!==origin)throw Error('Mail service origin changed.');
+  return record;
+ }
+ async function post(route,record,body){
+  try{
+   const response=await fetcher(origin+route,{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+record.token,'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(30000)});
+   const reader=response.body?.getReader();
+   if(!reader)throw Error('Response unavailable.');
+   let total=0,text='';const decoder=new TextDecoder('utf-8',{fatal:true});
+   try{while(true){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>8192){await reader.cancel();throw Error('Response too large.');}text+=decoder.decode(value,{stream:true});}}finally{reader.releaseLock();}
+   const data=JSON.parse(text+decoder.decode());
+   if(!data||typeof data!=='object'||Array.isArray(data))throw Error('Invalid response.');
+   return {status:response.status,data};
+  }catch{return {status:0,data:null};}
+ }
+ async function status(record,scope){
+  const r=await post('/v1/installation/status',record,{});
+  const d=r.data;
+  return r.status===200&&d?.state==='authorized'&&d.scope===scope&&d.ownerId===record.ownerId&&d.installationId===record.installationId&&d.email===record.email&&Number.isSafeInteger(d.revision)&&d.revision>0;
+ }
+ const locks=new Set();
+ async function exclusively(id,operation){
+  if(locks.has(id))return {state:'busy'};
+  locks.add(id);try{return await operation();}finally{locks.delete(id);}
+ }
+ return Object.freeze({
+  // The provisioning authority, not the registration form, supplies identity.
+  async retainBootstrap(record){
+   const r=validateAccountCredential('mailbootstrap-'+record.id,record);
+   if(r.kind!=='mailbootstrap'||r.origin!==origin||!await status(r,'verification'))throw Error('Bootstrap identity unavailable.');
+   await store.write('mailbootstrap-'+r.id,r);
+   return {state:'retained',recordId:r.id};
+  },
+  async requestVerification(recordId){
+   return exclusively(recordId,async()=>{
+    const record=await read('mailbootstrap',recordId);
+    if(!await status(record,'verification'))return {state:'unavailable'};
+    const r=await post('/v1/verification/request',record,{});
+    if((r.status===200&&r.data?.state==='accepted'||r.status===202&&r.data?.state==='uncertain')&&accountIdValid(r.data.challengeId))return {state:r.data.state,challengeId:r.data.challengeId};
+    return {state:'held-for-review'};
+   });
+  },
+  async confirmVerification({recordId,challengeId,code}){
+   if(!accountIdValid(challengeId)||typeof code!=='string'||!/^\d{6}$/.test(code))throw Error('Invalid verification input.');
+   return exclusively(recordId,async()=>{
+    const bootstrap=await read('mailbootstrap',recordId),name='mailnext-'+challengeId;
+    let next;
+    try{next=await read('mailnext',challengeId);}catch{
+     // CreateNew storage refuses replacement or damaged existing records.
+     // A response must never be sent before the new token is durably retained.
+     next={schema:1,kind:'mailnext',id:challengeId,origin,ownerId:bootstrap.ownerId,email:bootstrap.email,installationId:bootstrap.installationId,token:randomBytes(32).toString('base64url'),challengeId};
+     await store.write(name,next);
+     next=await read('mailnext',challengeId);
+    }
+    if(!bound(bootstrap,next)||next.challengeId!==challengeId||next.token===bootstrap.token)throw Error('Protected mail identity differs.');
+    if(await status(next,'notifications'))return {state:'verified',credentialId:challengeId};
+    if(!await status(bootstrap,'verification'))return {state:'held-for-review'};
+    const r=await post('/v1/verification/confirm',bootstrap,{challengeId,code,nextToken:next.token});
+    // Never trust a confirmation response alone. Reconcile using the
+    // replacement credential, even if the response was lost.
+    if(await status(next,'notifications'))return {state:'verified',credentialId:challengeId};
+    return {state:r.status===409&&r.data?.state==='not-confirmed'?'not-confirmed':'held-for-review'};
+   });
+  },
+  async inspectCredential(credentialId,expectedEmail){
+   const record=await read('mailnext',credentialId);
+   if(record.email!==expectedEmail||!await status(record,'notifications'))return {state:'unavailable'};
+   return {state:'authorized',ownerId:record.ownerId,installationId:record.installationId};
+  },
+  // Intended for a future immutable outbox adapter only. No retry or SMTP
+  // fallback after a submission. Caller must retain its existing local intent.
+  async submitNotification({credentialId,expectedEmail,kind,snapshot}){
+   if(!kinds.has(kind))throw Error('Unsupported managed notification.');
+   return exclusively(credentialId,async()=>{
+    const record=await read('mailnext',credentialId);
+    if(record.email!==expectedEmail||!await status(record,'notifications'))return {state:'not-submitted'};
+    const r=await post('/v1/notifications/'+kind,record,snapshot);
+    return {state:r.status===200&&r.data?.state==='accepted'?'accepted':'held-for-review'};
+   });
+  }
+ });
+}
