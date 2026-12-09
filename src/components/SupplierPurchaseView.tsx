@@ -912,7 +912,7 @@ export default function SupplierPurchaseView({
         </div>
       )}
 
-      {supplierContact&&financialShopId&&onUpdateSupplier&&<SupplierContactEditor key={JSON.stringify([financialAuthToken,financialShopId,financialOwner,supplierContact.id])} supplier={supplierContact} shopId={financialShopId} onSave={onUpdateSupplier} onClose={()=>setSupplierContactId(null)}/>}
+      {supplierContact&&financialShopId&&onUpdateSupplier&&<React.Fragment key={JSON.stringify([financialAuthToken,financialShopId,financialOwner,supplierContact.id])}><SupplierContactEditor supplier={supplierContact} shopId={financialShopId} onSave={onUpdateSupplier} onClose={()=>setSupplierContactId(null)}/></React.Fragment>}
       {supplierDetail&&!supplierContact&&createPortal(
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3">
           <EditorDialogFrame title={supplierDetail.companyName||supplierDetail.name} subtitle="Supplier profile · Read-only overview" section="Supplier directory" closeLabel="Close supplier profile" onClose={()=>setSupplierDetailId(null)}>
