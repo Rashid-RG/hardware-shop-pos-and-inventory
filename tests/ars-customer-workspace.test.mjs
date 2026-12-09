@@ -71,3 +71,38 @@ test('customer directory and customer file export complete filtered results', ()
   assert.ok(engine.includes('[=+@-]'));
   assert.ok(engine.includes('.replace(/"/g,\'""\')'));
 });
+
+
+test('customer and staff registration use the shared compact editor with visible actions and pending close protection',()=>{
+  for(const [kind,handler] of [['Cust','Customer'],['Emp','Employee']]){
+    const start=customer.indexOf('<EditorDialogFrame compact title=',customer.indexOf(kind==='Cust'?'id="customer-modal-backdrop"':'id="employee-modal-backdrop"'));
+    const end=customer.indexOf('</EditorDialogFrame>',start);
+    assert.ok(start>0&&end>start);
+    const form=customer.slice(start,end);
+    assert.ok(form.includes('busy={is'+kind+'Submitting}'));
+    assert.ok(form.includes('onSubmit={handleSubmit'+handler+'}'));
+    assert.match(form,/min-h-0 flex-1 overflow-y-auto/);
+    assert.match(form,/shrink-0 border-t/);
+    assert.equal(form.split('disabled={is'+kind+'Submitting}').length-1,2);
+  }
+  assert.match(customer,/<option value="Cashier">Sales Representative<\/option>/);
+});
+
+test('successful registration reveals matching records without changing the save payload',()=>{
+  assert.match(customer,/await onAddCustomer\(\{[\s\S]*?loyaltyBalance: custBalance,[\s\S]*?\}\);[\s\S]*?setSearchTerm\(custName\.trim\(\)\);setBalanceFilter\('all'\);setVisibleCount\(12\);/);
+  assert.match(customer,/await onAddEmployee\(\{[\s\S]*?role: empRole,[\s\S]*?\}\);[\s\S]*?setSearchTerm\(empName\.trim\(\)\);setVisibleCount\(12\);/);
+});
+
+test('credit controls match existing role restrictions and never replace an untouched limit with zero',()=>{
+  const save=customer.slice(customer.indexOf('const handleSaveCreditLimit'),customer.indexOf('const collectionPayments='));
+  assert.match(save,/if\(!canOnboard\|\|!customer\|\|customer\.id==='cust-walkin'\)return/);
+  assert.match(save,/creditEdit\[customerId\] \?\? String\(Number\(customer\.creditLimit \|\| 0\)\)/);
+  assert.match(save,/!raw\.trim\(\) \|\| !Number\.isFinite\(value\)/);
+  assert.match(save,/if\(value===Number\(customer\.creditLimit\|\|0\)\)return/);
+  assert.match(save,/await onSetCreditLimit\(customerId, value\)/);
+  const card=customer.slice(customer.indexOf('Credit actions &amp; recent payments'),customer.indexOf('Open customer file'));
+  assert.match(card,/\{canOnboard&&<div/);
+  assert.match(card,/\{\(canOnboard\|\|representativeCollection\)&&<div/);
+  assert.match(card,/No recorded credit payments/);
+  assert.match(customer,/payment\.customerId === customerId && payment\.shopId === customers\.find/);
+});
