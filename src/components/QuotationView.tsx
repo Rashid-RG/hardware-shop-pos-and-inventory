@@ -3,7 +3,7 @@ import { arsDisplayName } from '../utils/arsPrintLogo';
 import { reportDay } from '../utils/reporting';
 import { ReportExportMenu } from './ReportExportMenu';
 import type { BusinessReport } from '../utils/businessReport';
-import { invoiceTotals, roundMoney } from '../utils/invoiceTotals';
+import { invoiceTotals, roundMoney, appliedInvoiceDiscount } from '../utils/invoiceTotals';
 import { notify } from '../utils/notifications';
 import { sellingTierRate, type SellingPriceTier } from '../utils/unitConversion';
 import {ConfirmationDialog,useConfirmationDialog} from './ConfirmationDialog';
@@ -195,6 +195,7 @@ export default function QuotationView({
     }, 0);
     return invoiceTotals(sub, taxRate, quoteDiscount);
   }, [quoteItems, quoteDiscount, taxRate]);
+  const effectiveQuoteDiscount=appliedInvoiceDiscount(subtotal,quoteDiscount);
 
   const handleSave = async () => {
     if(!isComposing||quotationSaveLock.current||quotationCloseLock.current||isSaving)return;
@@ -211,7 +212,7 @@ export default function QuotationView({
           customerPhone: selectedCustomer?.phone,
           items: quoteItems,
           subtotal, tax,
-          discountAmount: quoteDiscount,
+          discountAmount: effectiveQuoteDiscount,
           total, validUntil: validUntil || undefined,
           notes: quoteNotes,
         }),
@@ -460,7 +461,7 @@ export default function QuotationView({
                   </table>
                   <div className="text-right px-3 py-3 bg-slate-50/50 space-y-1 text-xs">
                     <div className="text-slate-600">Subtotal: Rs.{subtotal.toFixed(2)}</div>
-                    {quoteDiscount > 0 && <div className="text-slate-500">Discount: -Rs.{quoteDiscount.toFixed(2)}</div>}
+                    {effectiveQuoteDiscount > 0 && <div className="text-slate-500">Discount: -Rs.{effectiveQuoteDiscount.toFixed(2)}</div>}
                     <div className="text-slate-600">Tax ({activeShopProfile?.taxRate ?? taxConfig.taxRate}%): Rs.{tax.toFixed(2)}</div>
                     <div className="font-bold text-slate-900 text-sm">Total: Rs.{total.toFixed(2)}</div>
                   </div>
