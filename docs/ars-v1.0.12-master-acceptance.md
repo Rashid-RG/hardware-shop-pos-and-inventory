@@ -124,6 +124,18 @@ No Node test suite, installer build, CI run or actual financial transaction exec
 
 No Node test suite, CI run, installer build or real handover transaction executed in this batch.
 
+### Partner registration and capital editor modernization checkpoint
+
+- [x] Partner registration is now a separate compact popup with optional agreed ownership, assigned/unassigned and proposed ownership totals, native constraints, explicit discard confirmation and synchronous registration lock. Unconfirmed registration disables repeated submission within the current popup and offers a directory refresh/review. Registration remains separate from capital posting and login access.
+- [x] Existing capital posting popup now uses a viewport portal, active partner selection, clear contribution/drawing explanation, recorded balance, funds after cheque commitments, estimated balance after posting and fixed actions. X, Close and Escape confirm discard of unrecorded changes. Posting still requires the existing explicit confirmation and durable request identity.
+- [x] Pending capital requests no longer sit behind the modal; existing committed-status verification and exact retry remain available. Successful submission or verification resets the capital draft. Existing ownership agreement, allocation, journal and movement logic retained.
+- [x] Eight direct source comparisons/checks passed against the previous commit. Updated the existing dedicated partner workspace popup regression to check the new guarded open/close and unobstructed retry behavior, retaining the disabled-state and exact-request checks; added two further draft and posting safety tests.
+- [ ] Execute partner workspace/dynamic partner and financial integration regressions, TypeScript/build and installed acceptance. Verify optional ownership, 100% aggregate cap, contribution/drawing, uncommitted funds, failed responses, same-request verification/retry, immutable journal history and permission scope.
+- [ ] Registration uncertainty is component-local, not durable registration idempotency. Directory review is required before retrying; a refresh is not proof of non-commit. Existing ownership-change and status-change native prompts, agreement/allocation form navigation, and documentary review editor remain separate work. No change to server authorization, partner statement calculations or ownership history.
+- [ ] Next UI batch: invoice detail side panel review. Check already implemented side panels and saved historical values, then address remaining presentation or navigation gaps without changing saved invoices, totals or print behavior.
+
+No Node test suite, installer build, CI run or live financial operation executed in this batch.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
