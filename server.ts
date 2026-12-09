@@ -9454,6 +9454,9 @@ app.put('/api/ars/partners/:id/ownership',requireRole(['Super Admin']),async(req
   const reference=String(req.body?.reference||'').trim();
   if(reference.length<3||reference.length>160)
     return res.status(400).json({error:'Ownership changes require an approval or reason reference (3–160 characters).'});
+  const hasExpected=Object.prototype.hasOwnProperty.call(req.body||{},'expectedOwnershipPercent');
+  const expected=req.body?.expectedOwnershipPercent;
+  if(hasExpected&&expected!==null&&(typeof expected!=='number'||!Number.isFinite(expected)||expected<0||expected>100||Math.abs(expected*100-Math.round(expected*100))>0.00001))return res.status(400).json({error:'Invalid original ownership percentage.'});
   const pctRaw=req.body?.ownershipPercent;
   const pct=pctRaw===null||pctRaw===''?null:Number(pctRaw);
   if(pct!==null && (!Number.isFinite(pct)||pct<0||pct>100||Math.abs(pct*100-Math.round(pct*100))>0.00001)) {
@@ -9467,6 +9470,7 @@ app.put('/api/ars/partners/:id/ownership',requireRole(['Super Admin']),async(req
     const partners=await client.query('SELECT id,ownership_percent,is_active FROM ars_business_partners WHERE shop_id=$1 FOR UPDATE',[activeShopId]);
     const existing=partners.rows.find(p=>p.id===req.params.id);
     if(!existing){await client.query('ROLLBACK');return res.status(404).json({error:'Partner not found.'});}
+    if(hasExpected&&(existing.ownership_percent===null?null:Number(existing.ownership_percent))!==expected){await client.query('ROLLBACK');return res.status(409).json({error:'Recorded ownership changed. Refresh and review before updating.'});}
     if(!existing.is_active){await client.query('ROLLBACK');return res.status(409).json({error:'Reactivate this partner before changing ownership.'});}
     const others=partners.rows.filter(p=>p.id!==req.params.id && p.is_active).reduce((sum,p)=>sum+Number(p.ownership_percent||0),0);
     if(pct!==null && others+pct>100.000001){await client.query('ROLLBACK');return res.status(409).json({error:'Total partner ownership cannot exceed 100%.'});}
