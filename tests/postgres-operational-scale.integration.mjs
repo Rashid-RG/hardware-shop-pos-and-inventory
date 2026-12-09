@@ -28,7 +28,7 @@ test('operational scale: populated schema, index migration, receivable reconcili
   assert.equal((await pool.query('SELECT current_schema() AS name')).rows[0].name,schema);
   await db.initDbTables();
   const {initFinancialAccounts}=await import('../backend/financialAccounts.ts');
-  const {initOperationalDatabaseIndexes,auditOperationalRelationships}=await import('../backend/operationalDatabaseAudit.ts');
+  const {initOperationalDatabaseIndexes,auditOperationalRelationships,auditOperationalSchema}=await import('../backend/operationalDatabaseAudit.ts');
   const {receivableAging}=await import('../backend/receivableAging.ts');
   await initFinancialAccounts(pool);
   await timed('seed',async()=>{
@@ -68,6 +68,15 @@ test('operational scale: populated schema, index migration, receivable reconcili
   assert.equal(report.customers.length,customers);assert.equal(report.pendingCheques,0);
   const audit=await timed('relationshipAudit',()=>auditOperationalRelationships(pool,shop));
   assert.equal(audit.requiresReview,false);
+  const catalog=await auditOperationalSchema(pool);
+  assert.deepEqual(catalog.missingTables,[]);
+  assert.deepEqual(catalog.missingPrimaryKeys,[]);
+  assert.deepEqual(catalog.invalidIndexes,[]);
+  assert.deepEqual(catalog.unvalidatedConstraints,[]);
+  assert.ok(catalog.constraints.some(c=>c.table==='sales_transaction_items'&&c.kind==='f'&&c.definition.includes('sales_transactions')));
+  assert.ok(catalog.indexes.some(i=>i.name==='ars_customer_payment_bill'&&i.valid&&i.ready));
+  metrics.schema={tables:catalog.tables.length,columns:catalog.columns.length,constraints:catalog.constraints.length,indexes:catalog.indexes.length,nullableShopColumns:catalog.nullableShopColumns};
+
   // Observe planner selection and execution, without forcing an index or
   // treating variable CI runner timing as an SLA.
   const queries=[
