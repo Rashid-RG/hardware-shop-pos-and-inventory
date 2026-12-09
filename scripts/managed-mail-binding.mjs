@@ -19,7 +19,7 @@ export function createManagedMailBindingStore({root,origin,store,client}){
  const url=new URL(origin);
  if(url.protocol!=='https:'||url.origin!==origin||typeof root!=='string'||!root||typeof store?.read!=='function'||typeof store?.write!=='function'||typeof client?.inspectCredential!=='function')throw Error('Protected managed mail binding store required.');
  async function guarded(local,database){
-  const guard=await openEmailDeliveryGuard(root,local.id,database);
+  const guard=await openEmailDeliveryGuard(root,local.id,database,'managed');
   if(!guard)throw Error('Existing local email delivery evidence is unavailable.');
   return guard;
  }
