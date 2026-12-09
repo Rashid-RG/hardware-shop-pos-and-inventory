@@ -27,3 +27,47 @@ test('receiving uses PostgreSQL row locking and prevents duplicate stock receipt
   assert.match(receive, /Cannot receive an empty purchase order/);
   assert.match(receive, /await client\.query\('ROLLBACK'\)/);
 });
+
+
+const procurement = readFileSync(new URL('../src/components/SupplierPurchaseView.tsx', import.meta.url), 'utf8');
+
+test('supplier registration, purchase composer and payment use bounded editor popups',()=>{
+  for(const [title,busy] of [['Register supplier','isSupSubmitting'],['Create purchase order','isPOSubmitting'],['Record supplier payment','isPaymentSubmitting']]){
+    const start=procurement.indexOf('title="'+title+'"');
+    const end=procurement.indexOf('</EditorDialogFrame>',start);
+    assert.ok(start>0&&end>start,title);
+    const editor=procurement.slice(start,end);
+    assert.ok(editor.includes('busy={'+busy+'}'),title);
+    assert.match(editor,/min-h-0 flex-1 overflow-y-auto/);
+    assert.match(editor,/shrink-0 [^"]*border-t/);
+    assert.ok(editor.includes('disabled={'+busy+'}'),title);
+  }
+});
+
+test('supplier registration reveals the saved company and purchase submission validates supplier before entering busy state',()=>{
+  assert.match(procurement,/await onAddSupplier\(\{[\s\S]*?\}\);[\s\S]*?setSearchTerm\(supCompany\.trim\(\)\);setVisibleSupplierCount\(12\);/);
+  const start=procurement.indexOf('const handleCreatePurchaseRequest = async');
+  const end=procurement.indexOf('// Filter supplier listings',start);
+  const submit=procurement.slice(start,end);
+  assert.match(submit,/if\(isPOSubmitting\)return;/);
+  const selected=submit.indexOf('const matchSup = suppliers.find');
+  const invalid=submit.indexOf('if (!matchSup)');
+  const busy=submit.indexOf('setIsPOSubmitting(true)');
+  const post=submit.indexOf('await onCreatePO');
+  assert.ok(selected>=0&&invalid>selected&&busy>invalid&&post>busy);
+  assert.match(submit,/finally \{\s*setIsPOSubmitting\(false\)/);
+  assert.match(procurement,/disabled=\{isPOSubmitting \|\| !suppliers\.some\(s=>s\.id===poSupplierId\) \|\| poItems\.length === 0\}/);
+});
+
+test('payment popup retains exact request retry and financial account safeguards',()=>{
+  const start=procurement.indexOf('async function submitSavedSupplierPayment');
+  const end=procurement.indexOf('const orderSupplierOptions',start);
+  const submit=procurement.slice(start,end);
+  assert.match(submit,/if\(paymentLock\.current\)return;/);
+  assert.match(submit,/!paymentDraft \|\| paymentLock\.current \|\| pendingPayment/);
+  assert.match(submit,/compatibleSources\.some\(a=>a\.id===sourceId&&a\.balance>=amount\)/);
+  assert.match(submit,/localStorage\.setItem\(paymentStorageKey,JSON\.stringify\(request\)\)/);
+  assert.match(submit,/await submitSavedSupplierPayment\(request\)/);
+  assert.match(procurement,/submitSavedSupplierPayment\(pendingPayment\)/);
+  assert.match(procurement,/disabled=\{isPaymentSubmitting\|\|!!pendingPayment\|\|!supplierPaymentReady\}/);
+});
