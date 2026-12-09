@@ -1,7 +1,7 @@
 // Managed mail adapter for the existing committed POS outbox. Binding must
 // originate from a protected enrollment transaction, not a browser request.
 // No scheduler, environment activation, credential provisioning or SMTP fallback.
-import {dailyDigestSource} from './businessEmailOutbox.mjs';
+import {dailyDigestSource,managedWelcomeSource,managedWelcomeScope} from './businessEmailOutbox.mjs';
 import {validNotificationEmail} from './businessEmail.mjs';
 import {renderManagedNotification} from '../../cloud/mail-relay/worker.mjs';
 const uuid=v=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(v);
@@ -18,9 +18,11 @@ export function createManagedOutboxAdapter({client,binding}){
  return Object.freeze({
   async prepare(job,render){
    check(job);
-   const {schema,invoice,shopName,event,digest}=job.snapshot||{};
+   const {schema,invoice,shopName,event,digest,name}=job.snapshot||{};
    let kind,snapshot;
-   if(schema===1&&invoice?.id===job.invoice_id&&invoice.shopId===job.shop_id){
+   if(schema===4&&job.invoice_id===managedWelcomeSource&&job.shop_id===managedWelcomeScope&&job.id==='welcome-owner:'+b.ownerRevision){
+    kind='registration-welcome';snapshot={name};
+   }else if(schema===1&&invoice?.id===job.invoice_id&&invoice.shopId===job.shop_id){
     kind='invoice';
     const pdf=await render(invoice,shopName);
     if(!Buffer.isBuffer(pdf)||pdf.length>5*1024*1024||pdf.subarray(0,5).toString()!=='%PDF-')throw Error('Managed invoice PDF unavailable.');
