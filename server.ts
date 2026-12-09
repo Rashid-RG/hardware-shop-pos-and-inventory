@@ -93,6 +93,7 @@ import { parsePackagingDraft, initPackagingDrafts, activatePackaging, checkPacka
 import { initSharedStockSchema } from './backend/sharedStock';
 import { baseQuantity, sellingTierRate } from './src/utils/unitConversion';
 import { initPartialReceivingTables, receivePartialOrder } from './backend/partialReceiving';
+import {initImportShipmentTables} from './backend/importShipmentSchema';
 import { initLandedCostTables, previewLandedCost, approveLandedCost } from './backend/landedCost';
 import { inventoryValuation, inventoryCostHistory } from './backend/inventoryValuation';
 import { initReceivableAging, receivableAging, registerInvoiceDueDate } from './backend/receivableAging';
@@ -2468,28 +2469,10 @@ const initPostgres = async (database:Pool|PoolClient=pool) => {
     );
   `);
 
+  await initImportShipmentTables(database);
   // New independent ARS wholesale tables. Never truncate, rewrite, or cascade
   // existing POS business data when creating import or partner records.
   await database.query(`
-    CREATE TABLE IF NOT EXISTS ars_import_shipments (
-      id TEXT PRIMARY KEY,
-      shop_id TEXT NOT NULL,
-      purchase_order_id TEXT NOT NULL,
-      shipment_reference TEXT NOT NULL,
-      origin_country TEXT NOT NULL DEFAULT 'China',
-      container_number TEXT NOT NULL DEFAULT '',
-      eta_date DATE,
-      invoice_currency TEXT NOT NULL DEFAULT 'CNY',
-      exchange_rate_lkr NUMERIC(16,6),
-      freight_lkr NUMERIC(16,2) NOT NULL DEFAULT 0,
-      customs_lkr NUMERIC(16,2) NOT NULL DEFAULT 0,
-      clearance_lkr NUMERIC(16,2) NOT NULL DEFAULT 0,
-      notes TEXT NOT NULL DEFAULT '',
-      created_by TEXT NOT NULL,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      UNIQUE(shop_id, purchase_order_id),
-      UNIQUE(shop_id, shipment_reference)
-    );
     CREATE TABLE IF NOT EXISTS ars_business_partners (
       id TEXT PRIMARY KEY,
       shop_id TEXT NOT NULL,
