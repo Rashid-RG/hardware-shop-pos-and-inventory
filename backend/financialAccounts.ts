@@ -1,3 +1,4 @@
+import {clearedCustomerChequeEvidence} from './customerChequeEvidence';
 import {readInvoiceReturnReduction,invoiceReceivableCents} from './returnAwareReceivables';
 import {assertSupplierOrderCommitment} from './supplierAdvance';
 import { postFinancialJournal } from './financialJournalPosting';
@@ -427,7 +428,7 @@ export async function registerCustomerChequeInTransaction(client:PoolClient,inpu
     return {id,replayed:false};
 }
 export async function listCustomerCheques(db:Pool|PoolClient,shopId:string){
-  const result=await db.query(`SELECT c.id,c.customer_id AS "customerId",u.name AS "customerName",c.invoice_id AS "invoiceId",c.historical_bill_id AS "historicalBillId",d.bill_number AS "historicalBillNumber",c.cheque_number AS "chequeNumber",c.issuing_bank AS "issuingBank",c.drawer_name AS "drawerName",c.amount,c.received_date::text AS "receivedDate",c.due_date::text AS "dueDate",c.status,c.deposit_account_id AS "depositAccountId",c.note,
+  const result=await db.query(`SELECT c.id,c.payment_id AS "paymentId",CASE WHEN c.status='Cleared' THEN NOT COALESCE((${clearedCustomerChequeEvidence.replace(/\bq\./g,'c.')}),false) ELSE false END AS "clearanceReviewRequired",c.customer_id AS "customerId",u.name AS "customerName",c.invoice_id AS "invoiceId",c.historical_bill_id AS "historicalBillId",d.bill_number AS "historicalBillNumber",c.cheque_number AS "chequeNumber",c.issuing_bank AS "issuingBank",c.drawer_name AS "drawerName",c.amount,c.received_date::text AS "receivedDate",c.due_date::text AS "dueDate",c.status,c.deposit_account_id AS "depositAccountId",c.note,
     CASE WHEN f.n=0 THEN 0 WHEN c.status='Cleared' AND f.n=1 AND f.amount=c.amount AND f.account_matches AND p.id IS NOT NULL AND p.payment_method='Cheque' AND p.amount=c.amount AND p.customer_id=c.customer_id AND p.invoice_id IS NOT DISTINCT FROM c.invoice_id AND s.status='Refunded' THEN f.amount ELSE NULL END AS "refundedAmount",
     CASE WHEN f.n=1 THEN f.day ELSE NULL END AS "refundDate",
     CASE WHEN f.n>0 AND NOT COALESCE(c.status='Cleared' AND f.n=1 AND f.amount=c.amount AND f.account_matches AND p.id IS NOT NULL AND p.payment_method='Cheque' AND p.amount=c.amount AND p.customer_id=c.customer_id AND p.invoice_id IS NOT DISTINCT FROM c.invoice_id AND s.status='Refunded',false) THEN true WHEN c.status='Cleared' AND s.status='Refunded' AND f.n=0 THEN true ELSE false END AS "refundReviewRequired"
