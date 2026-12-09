@@ -224,6 +224,19 @@ Run `node --test tests/ars-workspace-blockers.test.mjs tests/ars-workspace-edito
 
 No full CI, installer build, production deployment or business data mutation performed.
 
+
+### Financial workspace navigation and procurement recovery checkpoint
+
+- [x] Audited refresh-dependent effects in quotation, purchasing, product, customer, inventory, POS and company settings. Company settings already preserve dirty values on same-scope source changes. This review is not a complete verification of every nested editor.
+- [x] Customer collection, customer/supplier cheque and expense in-flight locks now register with the shared workspace guard. Internal accounting tabs and finance sub-workspaces consult the same guard before leaving. Procurement guard covers in-flight return/refund/payment, open unsubmitted return and edited unsubmitted refund; internal procurement tabs respect the guard. It is deliberately not a permanent lock on already preserved request records after their submission has settled unsuccessfully.
+- [x] Confirmed purchase return no longer forces a full browser reload; uses App's scoped refresh after the existing exact response-ID check and preserved request cleanup. A refresh failure does not trigger an automatic repost. App's existing refresh error banner is the primary failure signal.
+- [x] Supplier payment close/Cancel/Escape confirm unrecorded draft discard, preserve existing payload and original request retry. Unconfirmed payment controls are visible rather than obscured by the editor. Prevent replacing an active procurement draft; confirm before discarding return/refund fields or clearing entered return lines when changing the return date. Existing financial validation, APIs, storage keys, request IDs and posting rules unchanged.
+- [x] Six focused regression cases in `tests/ars-financial-workspace-guards.test.mjs` passed using the JavaScript assertion adapter against committed source and the actual shared bridge implementation (source checks and mocked behavior, not native React/Windows or live database tests). Test commit feceaf9f.
+- [ ] Run the new native focused test, earlier interface/close/financial regressions, lint and build. Verify live browser/nav/close behavior during a slow financial request, network failure and exact-request retry. Verify purchase return record refresh and supplier refund/return discard and date change. Verify previously confirmed records remain intact and no posting occurs from close or navigation.
+- [ ] Idle preserved requests can be revisited in their original workspace; this batch does not introduce a global durable financial-request recovery registry or certify cross-session idempotency. Other financial submodules (cash handover, partner capital, refunds, receiving and reconciliation) and POS metadata-only draft protection remain separate audits. Forced security scope changes can still unmount the workspace. No production approval.
+
+No full CI, installer rebuild, deployment or business-data mutation.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
