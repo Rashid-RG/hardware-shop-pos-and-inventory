@@ -45,7 +45,7 @@ test('one verified owner-bound submission, without persisting or returning the c
   const rows=f.sql.prepare('SELECT * FROM mail_delivery_ledger').all();
   assert.equal(rows.length,1);assert.equal(rows[0].kind,'password-recovery');
   assert.equal(rows[0].state,'accepted');
-  assert.doesNotMatch(JSON.stringify(rows),/123456/);
+  assert.deepEqual(Object.keys(rows[0]).sort(),['attempt_id','event_key','installation_id','kind','owner_id','owner_revision','quota_day','reserved_at','settled_at','state'].sort());
   assert.equal(await authorizeMailInstallation(f.db,f.token,'password-recovery'),null);
  }finally{f.sql.close();}
 });
@@ -64,13 +64,17 @@ test('wrong scope, revoked and expired credentials, arbitrary fields and malform
 test('concurrent challenges, durable cooldown, and lost provider response do not resend',async()=>{
  const f=await fixture();try{
   const failure=async()=>{f.calls.push('lost');throw Error('lost response');};
-  const results=await Promise.all([f.send({fetchImpl:failure}),f.send({body:{...f.body,challengeId:randomUUID()},fetchImpl:failure})]);
+  const secondBody={...f.body,challengeId:randomUUID()};
+  const results=await Promise.all([f.send({fetchImpl:failure}),f.send({body:secondBody,fetchImpl:failure})]);
+  const winner=results[0].state==='uncertain'?f.body:secondBody;
   assert.deepEqual(results.map(x=>x.state).sort(),['held-for-review','uncertain']);
   assert.equal(f.calls.length,1);
   assert.equal((await f.send()).state,'held-for-review');
   f.sql.prepare('UPDATE mail_delivery_ledger SET reserved_at=reserved_at-301').run();
   const rows=f.sql.prepare('SELECT event_key FROM mail_delivery_ledger').all();
   assert.equal(rows.length,1);
+  assert.equal((await f.send({body:winner})).state,'held-for-review');
+  assert.equal(f.calls.length,1);
   // A different challenge is permitted only after the cooldown.
   assert.equal((await f.send({body:{...f.body,challengeId:randomUUID()}})).state,'accepted');
   assert.equal(f.calls.length,2);
