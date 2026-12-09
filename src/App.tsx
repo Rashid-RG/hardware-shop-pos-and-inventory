@@ -1,6 +1,8 @@
 import { AccountServiceStatus, type AccountEmailStatus } from './components/AccountServiceStatus';
 import { arsDisplayName } from './utils/arsPrintLogo';
-import {installDesktopCloseBridge} from './utils/desktopCloseBridge.mjs';
+import {installDesktopCloseBridge,desktopCloseBridge} from './utils/desktopCloseBridge.mjs';
+import {UnsavedEditorDialog,type UnsavedEditorDecision} from './components/UnsavedEditorDialog';
+import {notify} from './utils/notifications';
 import {desktopConnectionStatus} from '../scripts/desktop-connection-presentation.mjs';
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import Sidebar from './components/Sidebar';
@@ -257,6 +259,53 @@ export default function App() {
     ],
   });
 
+  const [navigationRequest,setNavigationRequest]=useState<{scope:string;action:()=>void}|null>(null);
+  const navigationLock=React.useRef(false);
+  const navigationScope=JSON.stringify([sessionToken,authUser?.email,authUser?.role,selectedShopId,taxConfig.activeShopId,activeTab]);
+  const liveNavigationScope=React.useRef(navigationScope);
+  React.useLayoutEffect(()=>{
+    liveNavigationScope.current=navigationScope;
+    if(navigationRequest&&navigationRequest.scope!==navigationScope){setNavigationRequest(null);navigationLock.current=false;}
+  },[navigationScope,navigationRequest]);
+  const navigationWarning=()=>notify.warning('Finish or close the current editor, or review the pending transaction, before leaving this workspace.');
+  const requestNavigation=(action:()=>void)=>{
+    if(navigationLock.current)return;
+    try{
+      const bridge=desktopCloseBridge();
+      const state=bridge.inspectNavigation();
+      if(state==='clean'){
+        if(bridge.prepareNavigation())action();else navigationWarning();
+        return;
+      }
+      if(state!=='dirty'){navigationWarning();return;}
+      navigationLock.current=true;
+      setNavigationRequest({scope:navigationScope,action});
+    }catch{navigationWarning();}
+  };
+  const settleNavigation=(choice:UnsavedEditorDecision)=>{
+    const request=navigationRequest;
+    if(!request)return;
+    setNavigationRequest(null);
+    if(choice==='stay'){navigationLock.current=false;return;}
+    // Let the native decision dialog close before inspecting the workspace.
+    requestAnimationFrame(()=>{void (async()=>{
+      try{
+        if(liveNavigationScope.current!==request.scope)return;
+        const bridge=desktopCloseBridge();
+        if(!await bridge.resolveNavigation(choice)){navigationWarning();return;}
+        // React must commit the saved/discarded state before leaving. If
+        // anything changed during the save, do not silently leave new work.
+        await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
+        if(liveNavigationScope.current!==request.scope)return;
+        if(!bridge.prepareNavigation()){navigationWarning();return;}
+        request.action();
+      }catch{navigationWarning();}finally{navigationLock.current=false;}
+    })();});
+  };
+  const navigateToTab=(tab:AppTab)=>{
+    if(!authUser||tab===activeTab||!permittedTabs(authUser.role).includes(tab))return;
+    requestNavigation(()=>setActiveTab(tab));
+  };
   const [isLoading, setIsLoading] = useState<boolean>(true);
   React.useLayoutEffect(()=>{try{return installDesktopCloseBridge(window);}catch{/* Native host keeps the window open if inspection is unavailable. */}},[]);
 
@@ -794,8 +843,8 @@ export default function App() {
     if (authUser?.allowedShopIds && authUser.allowedShopIds.length > 0 && !authUser.allowedShopIds.includes(shopId)) {
       return;
     }
-    setSelectedShopId(shopId);
-    sessionStorage.setItem(SHOP_SESSION_KEY, shopId);
+    if(shopId===selectedShopId)return;
+    requestNavigation(()=>{setSelectedShopId(shopId);sessionStorage.setItem(SHOP_SESSION_KEY,shopId);});
   };
 
   const openLoginResetModal = () => {
@@ -1379,6 +1428,7 @@ export default function App() {
   return (
     <div className="h-screen w-screen flex flex-col md:flex-row bg-[#f3f6fb] text-slate-800 antialiased font-sans overflow-hidden relative">
       <NotificationCenter />
+      {navigationRequest&&navigationRequest.scope===navigationScope&&<UnsavedEditorDialog title="Save your invoice draft?" description="Save the current work as an editable draft before leaving, discard only the unrecorded changes, or keep editing. Saving a draft does not issue an invoice or post stock or money." saveLabel="Save draft and continue" onDecision={settleNavigation}/>}
       {/* Mobile Header Bar */}
       <header className="md:hidden h-16 bg-[#101d32] text-white flex items-center justify-between px-4 border-b border-white/10 shrink-0 z-40 shadow-sm">
         <div className="flex items-center gap-3">
@@ -1409,7 +1459,7 @@ export default function App() {
       <div className={`fixed inset-y-0 left-0 z-50 transform transition-transform duration-300 md:relative md:transform-none md:z-auto ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'} ${isSidebarCollapsed ? 'md:hidden' : ''}`}>
         <Sidebar
           activeTab={activeTab}
-          setActiveTab={setActiveTab}
+          setActiveTab={navigateToTab}
           currentRole={currentRole}
           currentUser={currentUser}
           activeShopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || ''}
@@ -1417,7 +1467,7 @@ export default function App() {
           isShopLocked={Boolean(authUser.scopedShopId)}
           onOpenProfile={()=>openProfileModal()}
           onSwitchShop={handleShopSwitch}
-          onLogout={handleLogout}
+          onLogout={()=>requestNavigation(handleLogout)}
           onClose={() => setIsSidebarOpen(false)}
         />
       </div>
@@ -1457,10 +1507,10 @@ export default function App() {
                   <span>{desktopConnection==='ready'?'System ready':desktopConnection==='recovery-checking'?'Checking recovery':desktopConnection==='recovery-required'?'Recovery needed':desktopConnection==='protected'?'Maintenance':desktopConnection==='checking'?'Reconnecting':desktopConnection==='unknown'?'Checking system':'Service unavailable'}</span>
                 </span>
               )}
-              {desktopUpdate&&currentRole==='Super Admin'&&<button type="button" onClick={()=>setActiveTab('software-update')} className="rounded-lg bg-blue-50 border border-blue-200 px-2 py-1.5 text-xs font-bold text-blue-900">Update {desktopUpdate} available</button>}
+              {desktopUpdate&&currentRole==='Super Admin'&&<button type="button" onClick={()=>navigateToTab('software-update')} className="rounded-lg bg-blue-50 border border-blue-200 px-2 py-1.5 text-xs font-bold text-blue-900">Update {desktopUpdate} available</button>}
               <span className="hidden sm:flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs font-semibold text-slate-600"><Store className="h-4 w-4 text-amber-600" /> <span className="max-w-[170px] truncate">{taxConfig.storeName}</span></span>
               {(['Super Admin', 'Store Manager', 'Cashier'] as Role[]).includes(currentRole) && (
-                <button type="button" onClick={() => { if(activeTab==='pos')window.dispatchEvent(new Event('ars:new-invoice'));else setActiveTab('pos'); }} className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-slate-900 hover:bg-amber-300 transition shadow-sm">
+                <button type="button" onClick={() => { if(activeTab==='pos')window.dispatchEvent(new Event('ars:new-invoice'));else navigateToTab('pos'); }} className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-slate-900 hover:bg-amber-300 transition shadow-sm">
                   <Bolt className="h-4 w-4" /> <span className="hidden sm:inline">{activeTab==='pos'?'New Invoice':'Open Billing'}</span><span className="sm:hidden">Invoice</span>
                 </button>
               )}
@@ -1500,7 +1550,7 @@ export default function App() {
                   activityLogs={activityLogs}
                   taxConfig={taxConfig}
                   allowedTabs={permittedTabs(currentRole)}
-                  onNavigateToTab={(tab) => {if(permittedTabs(currentRole).includes(tab as AppTab))setActiveTab(tab as AppTab);}}
+                  onNavigateToTab={(tab) => {if(permittedTabs(currentRole).includes(tab as AppTab))navigateToTab(tab as AppTab);}}
                 />
               )}
 
@@ -1586,9 +1636,9 @@ export default function App() {
                   shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} />
               )}
 
-              {activeTab === 'my-collections' && currentRole === 'Cashier' && <MyCollectionsView owner={authUser.email} authToken={sessionToken} shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} onOpenCustomers={()=>setActiveTab('customers')} />}
+              {activeTab === 'my-collections' && currentRole === 'Cashier' && <MyCollectionsView owner={authUser.email} authToken={sessionToken} shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} onOpenCustomers={()=>navigateToTab('customers')} />}
               {activeTab === 'payroll' && currentRole === 'Super Admin' && <PayrollPreparationPanel authToken={sessionToken} owner={authUser.email} shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} employees={employees}/>}
-              {activeTab==='outstandings' && ['Super Admin','Store Manager'].includes(currentRole) && <OutstandingsView key={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} authToken={sessionToken} shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} settings={taxConfig} role={currentRole} customers={customers} owner={authUser.email} transactions={transactions} purchaseOrders={purchaseOrders} payments={customerCreditPayments} onRefresh={handleRefreshDb} onCollect={(customerId,invoiceId)=>{setOutstandingCollection({customerId,invoiceId});setActiveTab('customers');}}/>}
+              {activeTab==='outstandings' && ['Super Admin','Store Manager'].includes(currentRole) && <OutstandingsView key={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} authToken={sessionToken} shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} settings={taxConfig} role={currentRole} customers={customers} owner={authUser.email} transactions={transactions} purchaseOrders={purchaseOrders} payments={customerCreditPayments} onRefresh={handleRefreshDb} onCollect={(customerId,invoiceId)=>{requestNavigation(()=>{setOutstandingCollection({customerId,invoiceId});setActiveTab('customers');});}}/>}
               {(activeTab === 'customers' || activeTab === 'staff') && (
                 <CustomerEmployeeView
                   taxConfig={taxConfig}
@@ -1679,8 +1729,7 @@ export default function App() {
               {activeTab === 'calculators' && (
                 <CalculatorsView
                   onQuote={['Super Admin', 'Store Manager', 'Cashier'].includes(currentRole) ? draft => {
-                    setEstimateDraft(draft);
-                    setActiveTab('quotations');
+                    requestNavigation(()=>{setEstimateDraft(draft);setActiveTab('quotations');});
                   } : undefined}
                   products={products}
                   taxConfig={taxConfig}
@@ -1711,7 +1760,7 @@ export default function App() {
             </div>
             <div className="shrink-0 flex flex-wrap justify-end gap-2 border-t border-slate-700 p-4">
               <button type="button" className="rounded border border-slate-500 px-3 py-2 text-sm text-slate-200" onClick={()=>{setRegistrationGuide(false);setRegistrationVerification(null);}}>Finish later</button>
-              <button type="button" className="rounded bg-amber-400 px-3 py-2 text-sm font-semibold text-slate-900" onClick={()=>{setRegistrationGuide(false);setRegistrationVerification(null);setActiveTab('backup-recovery');}}>Open backup setup</button>
+              <button type="button" className="rounded bg-amber-400 px-3 py-2 text-sm font-semibold text-slate-900" onClick={()=>{setRegistrationGuide(false);setRegistrationVerification(null);requestAnimationFrame(()=>navigateToTab('backup-recovery'));}}>Open backup setup</button>
             </div>
           </section>
         </div>
