@@ -115,3 +115,29 @@ test('stock adjustment popup protects active submission and retains stock valida
   assert.match(inventory,/adjustmentProduct.quantity \+ baseDifference < 0/);
   assert.match(inventory,/!reason.trim\(\) \? 'Enter an audit reason.'/);
 });
+
+
+test('stock history side panel preserves the stock overview, filters and full exports',()=>{
+  assert.match(inventory,/\{isLedgerFocused&&createPortal\(/);
+  assert.match(inventory,/<SidePanelFrame id="ars-stock-ledger-workspace" aria-label="Full stock movement history">/);
+  assert.match(inventory,/aria-label=\{\x60View stock history for \$\{p\.name\}\x60\}/);
+  assert.match(inventory,/setLedgerProduct\(p\.id\);setSearchTerm\(''\);setLogTypeFilter\('All'\)/);
+  assert.match(inventory,/id="ars-stock-ledger-focus-toggle" onClick=\{\(\) => setIsLedgerFocused\(false\)\}/);
+  assert.doesNotMatch(inventory,/isLedgerFocused \? "hidden" : "space-y-2"/);
+  assert.match(inventory,/rows:filteredLogs\.map/);
+  assert.match(inventory,/report=\{ledgerReport\}/);
+});
+
+test('saved invoice details are read-only, shop scoped and use historical line values',()=>{
+  assert.match(reports,/t\.shopId===taxConfig\.activeShopId/);
+  assert.match(reports,/if\(taxConfig\.activeShopId&&t\.shopId===taxConfig\.activeShopId\)setInvoiceSelection/);
+  assert.match(reports,/invoiceSelection\?\.shopId===taxConfig\.activeShopId\?filteredTx\.find/);
+  assert.match(reports,/useEffect\(\(\)=>setInvoiceSelection\(null\),\[taxConfig\.activeShopId\]\)/);
+  const panel=reports.slice(reports.indexOf('<SidePanelFrame aria-label="Saved sales invoice details"'),reports.indexOf('</SidePanelFrame>'));
+  assert.match(panel,/selectedInvoice\.items\.map/);
+  assert.match(panel,/savedSaleUnit\(item\)/);
+  assert.match(panel,/amount\(item\.sellingPrice\)/);
+  assert.match(panel,/amount\(selectedInvoice\.total\)/);
+  assert.match(panel,/not the current receivable balance/);
+  assert.doesNotMatch(panel,/\bfetch\(|onRefund|onEdit|onPrint|handleCheckout/);
+});
