@@ -36,6 +36,16 @@ export function calculatePayroll(i:PayrollCalculationInput){
  return {baseSalary:money(base),additionalEarnings:money(sum(earnings)),grossSalary:money(gross),ordinaryDeductions:money(ordinary),employeeContributions:money(employee),employerContributions:money(employer),totalDeductions:money(total),netSalary:money(gross-total),employerCost:money(gross+employer),contributions,policyReference:i.policyReference};
 }
 
+/** Actual earned salary cost for financial reporting. Keep the version-one
+ * calculation snapshot's pre-leave employerCost unchanged for hash compatibility.
+ * Advance recovery and employee contributions settle liabilities/assets, not salary expense. */
+export function earnedPayrollCost(i:PayrollCalculationInput){
+ const result=calculatePayroll(i);
+ const leave=i.deductions.filter(d=>d.kind==='UnpaidLeave').reduce((n,d)=>n+moneyCents(d.amount),0n);
+ const earned=moneyCents(result.grossSalary)-leave;
+ return {earnedSalary:money(earned),employerCost:money(earned+moneyCents(result.employerContributions))};
+}
+
 /** Restricted executable policy v1: only expressly classified earnings and leave treatment.
  * Employee eligibility, exceptions and legal compliance must be verified outside this arithmetic helper.
  */
