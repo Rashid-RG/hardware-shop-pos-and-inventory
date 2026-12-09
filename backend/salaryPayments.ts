@@ -1,4 +1,4 @@
-import type {Pool} from 'pg';
+import type {Pool,PoolClient} from 'pg';
 import {moneyCents} from './generalLedger';
 import {decimal} from './supplierAdvance';
 import {postJournal} from './ledgerPosting';
@@ -18,6 +18,18 @@ export async function listSalaryBalances(db:Pool,shopId:string,employeeId?:strin
  FROM ars_gl_payroll_accruals a LEFT JOIN ars_gl_payroll_details d ON d.shop_id=a.shop_id AND d.proposal_id=a.id
  LEFT JOIN LATERAL(SELECT SUM(amount) AS paid FROM ars_gl_salary_payments WHERE shop_id=a.shop_id AND accrual_id=a.id) p ON TRUE
  WHERE a.shop_id=$1 AND ($2::text IS NULL OR a.employee_id=$2) ORDER BY a.period_key DESC,a.employee_name,a.id`,[shopId,employeeId??null])).rows;
+}
+
+/** Verify prior settlement records before reducing the same salary liability again.
+ * Caller holds the accrual lock and has resolved the active salary payable mapping. */
+export async function assertSalaryPaymentHistory(c:PoolClient,shopId:string,accrualId:string,payable:string){
+ const result=await c.query(`SELECT 1 FROM ars_gl_salary_payments p WHERE p.shop_id=$1 AND p.accrual_id=$2 AND (
+ NOT EXISTS(SELECT 1 FROM ars_gl_journals j WHERE j.shop_id=p.shop_id AND j.id=p.journal_id AND j.source_kind='SalaryPayment' AND j.source_id=p.id AND j.posting_date=p.posting_date AND j.recorded_by=p.recorded_by
+ AND NOT EXISTS(SELECT 1 FROM ars_gl_journals v WHERE v.shop_id=j.shop_id AND v.source_kind='Reversal' AND v.source_id=j.id)
+ AND (SELECT COALESCE(SUM(l.debit-l.credit),0) FROM ars_gl_lines l WHERE l.shop_id=j.shop_id AND l.journal_id=j.id AND l.account_code=$3)=p.amount)
+ OR (SELECT COUNT(*) FROM ars_financial_movements m WHERE m.shop_id=p.shop_id AND m.movement_kind='Salary Payment' AND (m.id=p.journal_id OR m.source_id=p.id))<>1
+ OR NOT EXISTS(SELECT 1 FROM ars_financial_movements m WHERE m.shop_id=p.shop_id AND m.id=p.journal_id AND m.source_id=p.id AND m.movement_kind='Salary Payment' AND m.account_id=p.financial_account_id AND m.amount=-p.amount AND m.effective_date=p.posting_date AND m.recorded_by=p.recorded_by)) LIMIT 1`,[shopId,accrualId,payable]);
+ if(result.rowCount)throw Error('Prior salary payment evidence requires reconciliation.');
 }
 
 /** Internal only pending payroll acceptance. No public payment endpoint. */
@@ -52,7 +64,7 @@ export async function payAccruedSalary(db:Pool,shopId:string,actor:string,i:Paym
   const account=(await c.query("SELECT id FROM ars_financial_accounts WHERE shop_id=$1 AND id=$2 AND active AND kind IN ('Office Cash','Bank') FOR UPDATE",[shopId,i.accountId])).rows[0];
   if(!account)throw Error('Active bank or office cash account required.');
   const funds=(await c.query(`SELECT (SELECT COALESCE(SUM(amount),0) FROM ars_financial_movements WHERE shop_id=$1 AND account_id=$2 AND effective_date<=$4)
-   -(SELECT COALESCE(SUM(amount),0) FROM ars_supplier_cheques WHERE shop_id=$1 AND bank_account_id=$2 AND status='Issued') >= $3::numeric AS sufficient,
+   -(SELECT COALESCE(SUM(amount),0) FROM ars_supplier_cheques WHERE shop_id=$1 AND bank_account_id=$2 AND status='Issued') -(SELECT COALESCE(SUM(amount),0) FROM ars_cash_handovers WHERE shop_id=$1 AND from_account_id=$2 AND status='Pending') >= $3::numeric AS sufficient,
    NOT EXISTS(SELECT 1 FROM ars_financial_movements WHERE shop_id=$1 AND account_id=$2 AND effective_date>$4) AS no_future`,[shopId,i.accountId,value,i.postingDate])).rows[0];
   if(!funds?.sufficient||!funds.no_future)throw Error('Insufficient uncommitted funds or future movements require reconciliation.');
   const map=async(kind:string,source:string,classification:string)=>{
@@ -60,6 +72,7 @@ export async function payAccruedSalary(db:Pool,shopId:string,actor:string,i:Paym
    if(!m)throw Error('Missing active salary accounting mapping: '+kind);return m.code as string;
   };
   const payable=await map('salaryPayable','control','Liability'),financial=await map('financialAccount',i.accountId,'Asset');
+  await assertSalaryPaymentHistory(c,shopId,i.accrualId,payable);
   const liability=(await c.query('SELECT COALESCE(SUM(credit-debit),0)::text AS amount FROM ars_gl_lines WHERE shop_id=$1 AND journal_id=$2 AND account_code=$3',[shopId,a.journal_id,payable])).rows[0];
   if(moneyCents(liability.amount)!==moneyCents(a.net)||payable===financial)throw Error('Accrued salary liability requires reconciliation.');
   await c.query("INSERT INTO ars_financial_movements(id,shop_id,account_id,amount,movement_kind,source_id,recorded_by,effective_date,note) VALUES($1,$2,$3,-$4::numeric,'Salary Payment',$5,$6,$7,$8)",[journalId,shopId,i.accountId,value,i.id,actor,i.postingDate,evidence]);
