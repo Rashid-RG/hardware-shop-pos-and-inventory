@@ -46,7 +46,12 @@ test('individual partner statement is a dedicated paginated workspace',()=>{
 test('capital posting form is collapsed by default but exact-request recovery is always visible',()=>{
  assert.match(ui,/\[capitalFormOpen,setCapitalFormOpen\]=useState\(false\)/);
  assert.match(ui,/aria-expanded=\{capitalFormOpen\}/);
- assert.match(ui,/capitalFormOpen&&<form id="partner-capital-form" onSubmit=\{postCapital\}/);
+ assert.match(ui,/capitalFormOpen&&<div/);
+ assert.match(ui,/<EditorDialogFrame compact title="Record partner capital"/);
+ assert.match(ui,/<form id="partner-capital-form" onSubmit=\{postCapital\}/);
+ assert.match(ui,/busy=\{busy\} onClose=\{\(\)=>setCapitalFormOpen\(false\)\}/);
+ assert.match(ui,/disabled=\{busy\|\|!!pending\|\|!storageReady\} onClick=\{\(\)=>setCapitalFormOpen\(true\)\}/);
+ assert.match(ui,/Request retained\. Close this editor to check committed status or retry the exact request/);
  const capital=ui.slice(ui.indexOf('aria-label="Record partner capital"'),ui.indexOf('aria-label="Partner capital entries"'));
  assert.ok(capital.indexOf('{pending&&')>=0);
  assert.ok(capital.indexOf('{pending&&')<capital.indexOf('{capitalFormOpen&&'));
