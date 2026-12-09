@@ -1346,7 +1346,7 @@ export const updateCustomerContact = async (
 };
 
 export const updateCustomerCreditLimit = async (customerId: string, shopId: string, creditLimit: number) => {
-  if (!Number.isFinite(creditLimit) || creditLimit < 0 || Math.round(creditLimit * 100) !== creditLimit * 100) {
+  if (!Number.isFinite(creditLimit) || creditLimit < 0 || Math.abs(creditLimit * 100 - Math.round(creditLimit * 100)) > 0.00001) {
     throw new Error('Invalid credit limit.');
   }
   const result = await pool.query(
