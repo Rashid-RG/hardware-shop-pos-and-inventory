@@ -2,10 +2,11 @@
 // credentials. No production activation or outbox scheduling in this module.
 import {randomBytes} from 'node:crypto';
 import {accountIdValid,validateAccountCredential} from './windows-account-credentials.mjs';
+import {resolveManagedCredential} from './managed-mail-renewal-client.mjs';
 
 const kinds=new Set(['registration-welcome','invoice','customer-payment','invoice-refund','partial-sales-return','daily-summary']);
 const bound=(a,b)=>a.origin===b.origin&&a.ownerId===b.ownerId&&a.installationId===b.installationId&&a.email===b.email;
-export function createManagedMailClient({origin,store,fetcher=globalThis.fetch}){
+export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,renewalEnabled=false,renewalAllowed=()=>true}){
  const url=new URL(origin);
  if(url.protocol!=='https:'||url.origin!==origin||typeof store?.read!=='function'||typeof store?.write!=='function'||typeof fetcher!=='function')throw Error('Bound managed email client required.');
  async function read(kind,id){
@@ -26,10 +27,15 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch})
    return {status:response.status,data};
   }catch{return {status:0,data:null};}
  }
- async function status(record,scope){
+ async function probe(record,scope){
   const r=await post('/v1/installation/status',record,{});
   const d=r.data;
-  return r.status===200&&d?.state==='authorized'&&d.scope===scope&&d.ownerId===record.ownerId&&d.installationId===record.installationId&&d.email===record.email&&Number.isSafeInteger(d.revision)&&d.revision>0;
+  const authorized=r.status===200&&d?.state==='authorized'&&d.scope===scope&&d.ownerId===record.ownerId&&d.installationId===record.installationId&&d.email===record.email&&Number.isSafeInteger(d.revision)&&d.revision>0;
+  return {authorized,httpStatus:r.status===401&&d?.state!=='unauthorized'?0:r.status,revision:authorized?d.revision:null,expiresAt:authorized?d.expiresAt:null};
+ }
+ async function status(record,scope){return (await probe(record,scope)).authorized;}
+ async function resolve(root,renew){
+  return resolveManagedCredential({root,store,read,probe:record=>probe(record,'notifications'),rotate:(old,next)=>post('/v1/installation/renew',old,{nextToken:next.token}),renew,allowed:renewalAllowed});
  }
  const locks=new Set();
  async function exclusively(id,operation){
@@ -99,7 +105,7 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch})
   },
   async inspectCredential(credentialId,expectedEmail){
    const record=await read('mailnext',credentialId);
-   if(record.email!==expectedEmail||!await status(record,'notifications'))return {state:'unavailable'};
+   if(record.email!==expectedEmail||!await resolve(record,renewalEnabled))return {state:'unavailable'};
    return {state:'authorized',ownerId:record.ownerId,installationId:record.installationId};
   },
   // Intended for a future immutable outbox adapter only. No retry or SMTP
@@ -108,8 +114,10 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch})
    if(!kinds.has(kind))throw Error('Unsupported managed notification.');
    return exclusively(credentialId,async()=>{
     const record=await read('mailnext',credentialId);
-    if(record.email!==expectedEmail||(expectedOwnerId!==undefined&&record.ownerId!==expectedOwnerId)||(expectedInstallationId!==undefined&&record.installationId!==expectedInstallationId)||!await status(record,'notifications'))return {state:'not-submitted'};
-    const r=await post('/v1/notifications/'+kind,record,snapshot);
+    if(record.email!==expectedEmail||(expectedOwnerId!==undefined&&record.ownerId!==expectedOwnerId)||(expectedInstallationId!==undefined&&record.installationId!==expectedInstallationId))return {state:'not-submitted'};
+    const active=await resolve(record,false);
+    if(!active||!renewalAllowed())return {state:'not-submitted'};
+    const r=await post('/v1/notifications/'+kind,active,snapshot);
     return {state:r.status===200&&r.data?.state==='accepted'?'accepted':'held-for-review'};
    });
   }
