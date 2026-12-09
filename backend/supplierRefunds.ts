@@ -1,4 +1,4 @@
-import type {Pool} from 'pg';
+import type {Pool,PoolClient} from 'pg';
 import {moneyCents} from './generalLedger';
 import {decimal,supplierOrderBalances} from './supplierAdvance';
 import {postJournal} from './ledgerPosting';
@@ -7,6 +7,24 @@ type Input={shopId:string;id:string;returnId:string;accountId:string;amount:stri
 
 export function validateSupplierRefund(amount:bigint,orderAdvance:bigint,returnCredit:bigint,previousRefunds:bigint){
  if(amount<=0n||orderAdvance<0n||returnCredit<0n||previousRefunds<0n||amount>orderAdvance||amount>returnCredit-previousRefunds)throw Error('Refund exceeds available supplier return credit.');
+}
+
+/** Conservative lower bound: receipt consumption on or after the return day
+ * may have used this credit. Later new advances must never resurrect it.
+ * Same-day ordering is intentionally not inferred from posting dates. */
+export function remainingSupplierReturnCredit(credit:bigint,refunded:bigint,possibleReceiptUse:bigint){
+ if(credit<0n||refunded<0n||possibleReceiptUse<0n||refunded>credit)throw Error('Supplier return credit requires reconciliation.');
+ const left=credit-refunded-possibleReceiptUse;
+ return left>0n?left:0n;
+}
+async function possibleReturnCreditUse(c:PoolClient,shopId:string,poId:string,returnDay:string,advanceAccount:string){
+ const row=(await c.query(`SELECT COALESCE(SUM(l.credit),0)::numeric(24,2)::text AS used
+ FROM ars_gl_journals j JOIN ars_gl_lines l ON l.shop_id=j.shop_id AND l.journal_id=j.id
+ WHERE j.shop_id=$1 AND j.posting_date >= $3::date AND l.account_code=$4 AND (
+ (j.source_kind='PurchaseReceipt' AND j.source_id=$2)
+ OR (j.source_kind='ReceiptBatch' AND EXISTS(SELECT 1 FROM ars_receipt_batches b WHERE b.shop_id=j.shop_id AND b.id=j.source_id AND b.purchase_order_id=$2)))`,[shopId,poId,returnDay,advanceAccount])).rows[0];
+ if(!row)throw Error('Supplier receipt credit use requires reconciliation.');
+ return moneyCents(row.used);
 }
 
 export async function recordSupplierRefund(db:Pool,i:Input){
@@ -37,7 +55,8 @@ export async function recordSupplierRefund(db:Pool,i:Input){
  if(future)throw Error('Refund date precedes later supplier transactions.');
  const credit=(await c.query('SELECT COALESCE(sum(debit-credit),0)::text AS credit FROM ars_gl_lines WHERE shop_id=$1 AND journal_id=$2 AND account_code=$3',[i.shopId,h.journal_id,b.advanceAccount])).rows[0];
  const used=(await c.query('SELECT COALESCE(sum(amount),0)::text AS amount FROM ars_gl_supplier_refunds WHERE shop_id=$1 AND return_id=$2',[i.shopId,i.returnId])).rows[0];
- validateSupplierRefund(amount,b.advance,moneyCents(credit.credit),moneyCents(used.amount));
+ const availableCredit=remainingSupplierReturnCredit(moneyCents(credit.credit),moneyCents(used.amount),await possibleReturnCreditUse(c,i.shopId,h.purchase_order_id,h.day,b.advanceAccount));
+ validateSupplierRefund(amount,b.advance,availableCredit,0n);
  const a=(await c.query("SELECT kind FROM ars_financial_accounts WHERE shop_id=$1 AND id=$2 AND active FOR UPDATE",[i.shopId,i.accountId])).rows[0];
  if(!a||!['Office Cash','Bank'].includes(a.kind))throw Error('Active cash or bank account required.');
  const map=(await c.query("SELECT a.code FROM ars_gl_account_mappings m JOIN ars_gl_accounts a ON a.shop_id=m.shop_id AND a.code=m.account_code WHERE m.shop_id=$1 AND m.mapping_kind='financialAccount' AND m.source_id=$2 AND a.kind='Asset' AND a.active FOR SHARE OF a",[i.shopId,i.accountId])).rows[0];
@@ -61,10 +80,11 @@ export async function supplierRefundAvailability(db:Pool,shopId:string,returnId:
  const b=await supplierOrderBalances(c,shopId,h.purchase_order_id);
  const credit=moneyCents((await c.query('SELECT COALESCE(sum(debit-credit),0)::text AS credit FROM ars_gl_lines WHERE shop_id=$1 AND journal_id=$2 AND account_code=$3',[shopId,h.journal_id,b.advanceAccount])).rows[0].credit);
  const used=moneyCents((await c.query('SELECT COALESCE(sum(amount),0)::text AS amount FROM ars_gl_supplier_refunds WHERE shop_id=$1 AND return_id=$2',[shopId,returnId])).rows[0].amount);
- const remaining=credit>used?credit-used:0n;
+ const possibleReceiptUse=await possibleReturnCreditUse(c,shopId,h.purchase_order_id,h.day,b.advanceAccount);
+ const remaining=remainingSupplierReturnCredit(credit,used,possibleReceiptUse);
  const available=remaining<b.advance?remaining:b.advance;
  const accounts=(await c.query("SELECT f.id,f.name,f.kind FROM ars_financial_accounts f JOIN ars_gl_account_mappings m ON m.shop_id=f.shop_id AND m.mapping_kind='financialAccount' AND m.source_id=f.id JOIN ars_gl_accounts a ON a.shop_id=m.shop_id AND a.code=m.account_code WHERE f.shop_id=$1 AND f.active AND f.kind IN ('Office Cash','Bank') AND a.active AND a.kind='Asset' AND a.code<>ALL($2::text[]) ORDER BY f.name,f.id",[shopId,[b.advanceAccount,b.payableAccount]])).rows;
  await c.query('COMMIT');
- return {returnId,returnDate:h.day,returnCredit:decimal(credit),refunded:decimal(used),orderAdvance:decimal(b.advance),available:decimal(available),accounts};
+ return {returnId,returnDate:h.day,returnCredit:decimal(credit),refunded:decimal(used),orderAdvance:decimal(b.advance),possibleReceiptUse:decimal(possibleReceiptUse),available:decimal(available),accounts};
  }catch(error){await c.query('ROLLBACK');throw error;}finally{c.release();}
 }
