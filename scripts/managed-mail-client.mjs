@@ -108,6 +108,21 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
    if(record.email!==expectedEmail||!await resolve(record,renewalEnabled))return {state:'unavailable'};
    return {state:'authorized',ownerId:record.ownerId,installationId:record.installationId};
   },
+  // Internal server-only recovery delivery. Never renew, enroll, or fall back
+  // to another transport while handling an unauthenticated recovery request.
+  async deliverRecovery({credentialId,expectedEmail,expectedOwnerId,expectedInstallationId,challengeId,code,stillCurrent}){
+   if(!accountIdValid(challengeId)||typeof code!=='string'||!/^\d{6}$/.test(code)||typeof expectedOwnerId!=='string'||!expectedOwnerId||typeof expectedInstallationId!=='string'||!expectedInstallationId||typeof stillCurrent!=='function')return {state:'not-submitted'};
+   return exclusively(credentialId,async()=>{
+    try{
+     const record=await read('mailnext',credentialId);
+     if(record.email!==expectedEmail||record.ownerId!==expectedOwnerId||record.installationId!==expectedInstallationId||!await stillCurrent())return {state:'not-submitted'};
+     const active=await resolve(record,false);
+     if(!active||!renewalAllowed()||!await stillCurrent())return {state:'not-submitted'};
+     const result=await post('/v1/recovery/deliver',active,{challengeId,code});
+     return {state:result.status===200&&result.data?.state==='accepted'?'accepted':'held-for-review'};
+    }catch{return {state:'held-for-review'};}
+   });
+  },
   // Intended for a future immutable outbox adapter only. No retry or SMTP
   // fallback after a submission. Caller must retain its existing local intent.
   async submitNotification({credentialId,expectedEmail,expectedOwnerId,expectedInstallationId,kind,snapshot}){
