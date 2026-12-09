@@ -627,6 +627,8 @@ export async function initGeneralLedger(db:Pool|PoolClient){
  FOREIGN KEY(shop_id,return_id) REFERENCES ars_gl_sales_returns(shop_id,id),
  CHECK(returned_base_quantity::numeric<=sold_quantity::numeric*units_per_sale_unit)
  );
+ -- Nullable for historical return lines; new weighted returns supply immutable cost evidence.
+ ALTER TABLE ars_gl_sales_return_lines ADD COLUMN IF NOT EXISTS costing_snapshot JSONB;
  DROP TRIGGER IF EXISTS ars_gl_sales_return_immutable ON ars_gl_sales_returns;
  CREATE TRIGGER ars_gl_sales_return_immutable BEFORE UPDATE OR DELETE ON ars_gl_sales_returns
  FOR EACH ROW EXECUTE FUNCTION ars_gl_reject_mutation();
