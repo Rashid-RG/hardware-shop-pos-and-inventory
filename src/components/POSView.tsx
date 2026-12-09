@@ -8,7 +8,7 @@ import { notify } from '../utils/notifications';
 import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog';
 import { billingLayoutPreference, billingShortcut } from '../utils/billingWorkspace';
 import {desktopCloseBridge,sameEditableDraft} from '../utils/desktopCloseBridge.mjs';
-import { snapshotInvoiceLines,restoreInvoiceLines,canCheckoutWithSavedDraft,validateSavedInvoiceDraft,restoreLocalInvoicePayment,type SavedInvoiceDraft,type EditableInvoiceDraft } from '../utils/invoiceDraftWorkspace';
+import { invoiceDraftHasWork,snapshotInvoiceLines,restoreInvoiceLines,canCheckoutWithSavedDraft,validateSavedInvoiceDraft,restoreLocalInvoicePayment,type SavedInvoiceDraft,type EditableInvoiceDraft } from '../utils/invoiceDraftWorkspace';
 import { sanitizeImageSrc } from '../utils/sanitizeImageSrc';
 import { invoiceTotals, roundMoney } from '../utils/invoiceTotals';
 import {normalizeImmediateCheckoutPayments,planMixedCheckout,readCheckoutPaymentSummary,type ImmediateCheckoutPayment} from '../utils/mixedCheckout';
@@ -285,7 +285,7 @@ export default function POSView({
   const persistDraft = (pending = checkoutUncertain, requestBody = pendingCheckoutBody, printAfterSave=pendingPrint) => {
     if (!draftKey) return false;
     try {
-      if (cart.length === 0 && !requestBody) sessionStorage.removeItem(draftKey);
+      if (!draftHasWork && !pending && !requestBody) sessionStorage.removeItem(draftKey);
       else sessionStorage.setItem(draftKey, JSON.stringify({
         cart, customer: selectedCustomer, repId: selectedSalesRepId,
         discountMode, discountInput, paymentMethod, invoiceAccountId, creditDueDate, creditEvidence, chequeSelected,chequeRows,multipleChequeAmounts,mixedSelected,mixedCash,mixedBank,mixedCashAccount,mixedBankAccount, wholesaleMeta: wholesaleMetaDraft, pending, requestBody:pending?requestBody:null, printAfterSave,
@@ -293,9 +293,6 @@ export default function POSView({
       return true;
     } catch { return false; }
   };
-  useEffect(() => {
-    setDraftSaved(persistDraft());
-  }, [draftKey, cart, selectedCustomer, selectedSalesRepId, discountMode, discountInput, paymentMethod, invoiceAccountId, wholesaleMetaDraft, creditDueDate,creditEvidence,chequeSelected,chequeRows,multipleChequeAmounts,mixedSelected,mixedCash,mixedBank,mixedCashAccount,mixedBankAccount,checkoutUncertain,pendingCheckoutBody,pendingPrint]);
   const [barcodeBuffer, setBarcodeBuffer] = useState('');
   const [barcodeNotification, setBarcodeNotification] = useState<{ msg: string; type: 'ok' | 'err' } | null>(null);
   const [lastScannedItem, setLastScannedItem] = useState<{ label: string; code: string } | null>(null);
@@ -334,10 +331,13 @@ export default function POSView({
   });
   // Session storage is a temporary editing aid, not a confirmed database save.
   const durableDraftMatches=!!savedAttached&&!!savedInvoice&&sameEditableDraft(makeEditableDraft(),savedInvoice.draft);
-  const draftHasWork=cart.length>0||!!selectedSalesRepId||!!selectedCustomer.id;
-  const draftStatusText=checkoutUncertain?'Checkout needs review':savedBusy?'Checking draft…':savedError?'Save status needs review':savedInvoice&&!savedAttached?'Saved draft to restore':durableDraftMatches?'Saved to database':!draftHasWork?'No draft yet':draftSaved&&cart.length>0?'Session copy only · Save draft':'Unsaved changes';
+  const draftHasWork=invoiceDraftHasWork(makeEditableDraft());
+  useEffect(() => {
+    setDraftSaved(persistDraft());
+  }, [draftKey, cart, selectedCustomer, selectedSalesRepId, billingCustomerName,billingCustomerPhone,billingCustomerAddress,discountMode, discountInput, paymentMethod, invoiceAccountId, wholesaleMetaDraft, creditDueDate,creditEvidence,chequeSelected,chequeRows,multipleChequeAmounts,mixedSelected,mixedCash,mixedBank,mixedCashAccount,mixedBankAccount,checkoutUncertain,pendingCheckoutBody,pendingPrint]);
+  const draftStatusText=checkoutUncertain?'Checkout needs review':savedBusy?'Checking draft…':savedError?'Save status needs review':savedInvoice&&!savedAttached?'Saved draft to restore':durableDraftMatches?'Saved to database':!draftHasWork?'No draft yet':draftSaved?'Session copy only · Save draft':'Unsaved changes';
   const saveEditableDraft=async()=>{
-    if(!draftCanCheckout||checkoutUncertain||checkoutLock.current||isSubmitting||savedAction.current||(!cart.length&&!selectedCustomer.id&&!selectedSalesRepId))return false;
+    if(!draftCanCheckout||checkoutUncertain||checkoutLock.current||isSubmitting||savedAction.current||!draftHasWork)return false;
     savedAction.current=true;setSavedBusy(true);
     const generation=++savedGeneration.current;
     try{
@@ -362,8 +362,7 @@ export default function POSView({
         if(checkoutUncertain||pendingCheckoutBody||checkoutLock.current||isSubmitting)return 'unconfirmed';
         if(savedAction.current)return 'busy';
         if(document.querySelector('[aria-modal="true"],dialog[open]'))return 'busy';
-        const hasWork=cart.length>0||!!selectedSalesRepId||(!receiptModel&&!!selectedCustomer.id);
-        if(!hasWork)return 'clean';
+        if(!draftHasWork)return 'clean';
         if(savedAttached&&savedInvoice&&sameEditableDraft(makeEditableDraft(),savedInvoice.draft))return 'clean';
         return 'dirty';
       },
@@ -374,7 +373,7 @@ export default function POSView({
         if(savedAttached&&savedInvoice&&sameEditableDraft(makeEditableDraft(),savedInvoice.draft)){
           try{sessionStorage.removeItem(draftKey);return sessionStorage.getItem(draftKey)===null;}catch{return false;}
         }
-        return !cart.length&&!selectedSalesRepId&&(!!receiptModel||!selectedCustomer.id);
+        return !draftHasWork;
       },
       resolve:async(choice:string)=>{
         if(checkoutUncertain||pendingCheckoutBody||checkoutLock.current||isSubmitting||savedAction.current)return false;
@@ -478,11 +477,11 @@ export default function POSView({
     const startNewInvoice=async()=>{
       if(isSubmitting || checkoutUncertain || checkoutLock.current || savedBusy || savedAction.current){notify.warning('Resolve the current checkout or draft operation before starting a new invoice.');return;}
       if(document.querySelector('[aria-modal="true"],dialog[open]'))return;
-      if((cart.length||selectedSalesRepId||(!receiptModel&&selectedCustomer.id)) && !await confirmation.ask({title:'Start a new invoice',message:savedInvoice?'Clear the current editing workspace? Any saved database copy is retained. No sale will be posted.':'Discard the current unpaid invoice draft? No sale will be posted.',confirmLabel:'Discard draft',destructive:true,facts:[{label:'Draft lines',value:String(cart.length)}]}))return;
+      if(draftHasWork && !await confirmation.ask({title:'Start a new invoice',message:savedInvoice?'Clear the current editing workspace? Any saved database copy is retained. No sale will be posted.':'Discard the current unpaid invoice draft? No sale will be posted.',confirmLabel:'Discard draft',destructive:true,facts:[{label:'Draft lines',value:String(cart.length)}]}))return;
       try{if(draftKey)sessionStorage.removeItem(draftKey);}catch{notify.error('Unable to clear the saved draft.');return;}
       setSavedAttached(false);setCart([]);setSelectedCustomer({id:'',name:'',phone:'',email:'',address:'',loyaltyBalance:0,purchaseCount:0});
       setSelectedSalesRepId('');setBillingCustomerName('');setBillingCustomerPhone('');setBillingCustomerAddress('');
-      setDiscountMode('amount');setDiscountInput('0');setPaymentMethod('Credit Account');setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeRows([blankCheque()]);setMultipleChequeAmounts(false);resetMixed();setPendingPrint(true);
+      setDiscountMode('amount');setDiscountInput('0');setPaymentMethod('Credit Account');setInvoiceAccountId('');setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeRows([blankCheque()]);setMultipleChequeAmounts(false);resetMixed();setPendingPrint(true);
       setWholesaleMetaDraft({transportCharges:'',deliveryCharges:'',warrantyInformation:'',dispatchMethod:'',vehicleNumber:'',deliveryNoteNumber:'',batchNumber:'',supplierReference:'',deliveryStatus:''});
       setIsReviewOpen(false);setReceiptModel(null);setEditingDescriptionKey(null);setDescriptionDraft('');
       setDraftCustomerId('');setDraftRepId('');setCustomerSearch('');setSetupDialog('customer');
@@ -490,7 +489,7 @@ export default function POSView({
     };
     window.addEventListener('ars:new-invoice',startNewInvoice);
     return ()=>window.removeEventListener('ars:new-invoice',startNewInvoice);
-  },[isSubmitting,checkoutUncertain,cart.length,draftKey,savedBusy,savedInvoice,selectedSalesRepId,selectedCustomer.id,receiptModel]);
+  },[isSubmitting,checkoutUncertain,cart.length,draftKey,savedBusy,savedInvoice,draftHasWork]);
   const [selectedCopyType, setSelectedCopyType] = useState<InvoiceCopyType>('Duplicate Copy');
   const [isLoggingPrint, setIsLoggingPrint] = useState(false);
   const [invoicePrintHistory, setInvoicePrintHistory] = useState<Array<{ copyType: InvoiceCopyType; printSequence: number; printedBy: string; printedAt: string }>>([]);
@@ -1568,9 +1567,15 @@ export default function POSView({
         const completedTx = await response.json();
         if(!completedTx?.id||!completedTx?.invoiceNumber)throw Error('Invalid invoice confirmation.');
         try { sessionStorage.removeItem(draftKey); } catch { /* exact replay remains safe */ }
-        setPendingCheckoutBody(null);
-        setCart([]);
-        setCheckoutUncertain(false);
+        // Retire every active editing field together after the committed sale.
+        // Receipt display uses completedTx, not the now-empty next invoice.
+        setPendingCheckoutBody(null);setCheckoutUncertain(false);setCart([]);
+        setSelectedCustomer({id:'',name:'',phone:'',email:'',address:'',loyaltyBalance:0,purchaseCount:0});
+        setSelectedSalesRepId('');setBillingCustomerName('');setBillingCustomerPhone('');setBillingCustomerAddress('');
+        setDiscountMode('amount');setDiscountInput('0');setPaymentMethod('Credit Account');setInvoiceAccountId('');
+        setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeRows([blankCheque()]);setMultipleChequeAmounts(false);resetMixed();
+        setWholesaleMetaDraft({transportCharges:'',deliveryCharges:'',warrantyInformation:'',dispatchMethod:'',vehicleNumber:'',deliveryNoteNumber:'',batchNumber:'',supplierReference:'',deliveryStatus:''});
+        setEditingDescriptionKey(null);setDescriptionDraft('');setSavedAttached(false);
         // A retry may have committed earlier and a newer saved copy may exist.
         // Read current storage instead of assuming all drafts were consumed.
         void refreshSavedInvoice();
@@ -1615,13 +1620,6 @@ export default function POSView({
           notify.warning('Sale saved, but print audit log failed. Printed without tracked copy label.');
         }
         }else{void loadInvoicePrintHistory(txWithQr);}
-        // Require an explicit representative for each new invoice; another rep may handle the next sale.
-        setSelectedSalesRepId('');
-        // Clear active cart states
-        setCart([]);
-        setDiscountMode('amount');
-        setDiscountInput('0');
-        setPaymentMethod('Credit Account');setCreditDueDate('');setCreditEvidence('');setChequeSelected(false);setChequeRows([blankCheque()]);setMultipleChequeAmounts(false);resetMixed();
         onRefreshDb(); // Reload stock amounts parent state
       } else {
         // Keep the exact request until confirmed or manually reconciled; a retry must never create a new ID.
@@ -1976,7 +1974,7 @@ export default function POSView({
                 {savedError?<button type="button" className="underline font-semibold" disabled={savedBusy||isSubmitting||checkoutUncertain} onClick={()=>void refreshSavedInvoice()}>Reload saved drafts</button>:<>
                   {savedInvoice&&!savedAttached&&<button type="button" className="rounded border px-2 py-1 font-semibold" disabled={savedBusy||isSubmitting||checkoutUncertain} onClick={()=>void restoreEditableDraft()}>Continue saved draft</button>}
                   {savedInvoice&&<button type="button" className="underline text-slate-600" disabled={savedBusy||isSubmitting||checkoutUncertain} onClick={()=>void deleteEditableDraft()}>Delete saved copy</button>}
-                  <button type="button" className="rounded border border-indigo-200 bg-white px-2 py-1 font-semibold text-indigo-800 disabled:opacity-40" disabled={!draftCanCheckout||isSubmitting||checkoutUncertain||(!cart.length&&!selectedCustomer.id&&!selectedSalesRepId)} onClick={()=>void saveEditableDraft()}>Save draft</button>
+                  <button type="button" className="rounded border border-indigo-200 bg-white px-2 py-1 font-semibold text-indigo-800 disabled:opacity-40" disabled={!draftCanCheckout||isSubmitting||checkoutUncertain||!draftHasWork} onClick={()=>void saveEditableDraft()}>Save draft</button>
                 </>}
               </div>
             </div>
