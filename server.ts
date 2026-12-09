@@ -26,6 +26,8 @@ import {resolveBackupRcloneArgs,recoveryOnlyConnection,assertCloudUploadAllowed}
 import {freshDriveSetupStatus,configureFreshDrive,managedReconnectStatus,reconnectManagedDrive,withVerifiedManagedRecoveryKeys} from './scripts/drive-setup.mjs';
 import {createAccountBrokerClient} from './scripts/account-broker-client.mjs';
 import {createWindowsAccountCredentialStore,accountIdValid} from './scripts/windows-account-credentials.mjs';
+import {createManagedMailClient} from './scripts/managed-mail-client.mjs';
+import {createManagedRegistration} from './scripts/managed-registration.mjs';
 import {listEncryptedRecoverySets,downloadEncryptedRecoverySet,firstCloudBackupVerified,listDownloadedRecoveryCopies,describeRecoverySets,inspectEncryptedCloudRetention} from './scripts/cloud-recovery-download.mjs';
 import {testDownloadedCloudRecovery} from './scripts/cloud-recovery-isolated-test.mjs';
 import {prepareGuidedCloudRecovery} from './scripts/cloud-recovery-guided.mjs';
@@ -3702,6 +3704,9 @@ const requireBusinessEmailOwner:express.RequestHandler=(req,res,next)=>{
  if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')||!auth||auth.role!=='Super Admin'||auth.scopedShopId||auth.fixedShopId||(auth.allowedShopIds||[]).length)return res.status(403).json({error:'Local unrestricted administrator required.'});
  res.setHeader('Cache-Control','no-store');next();
 };
+// Staging is explicitly configured by the installed host, not the browser.
+const managedMailStagingSelected=()=>process.env.ARS_MANAGED_MAIL_STAGING==='true';
+let managedRegistrationBusy=false;
 const ownerEmailDigest=(id:string,revision:string,code:string)=>createHmac('sha256',JWT_SECRET).update(JSON.stringify(['ARS business email verification v1',id,revision,code])).digest('hex');
 const ownerEmailAccount=(req:express.Request)=>db.users.find(u=>u.email.toLowerCase()===(req as AppRequest).authUser?.email.toLowerCase()&&u.role==='Super Admin');
 async function currentEmailDeliveryGuard(revision?:string){
@@ -3732,10 +3737,11 @@ app.get('/api/admin/business-email',requireRole(['Super Admin']),requireBusiness
   const result=await pool.query("SELECT o.enabled,o.verified_at,o.revision FROM ars_business_email_owner o JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email WHERE o.id='owner' AND u.id=$1 AND u.email=$2 AND u.role='Super Admin'",[account.id,account.email]);
   const counts=result.rowCount===1?await pool.query("SELECT j.state,count(*)::integer AS count FROM ars_business_email_outbox j JOIN ars_business_email_owner o ON o.email=j.recipient JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin' WHERE o.user_id=$1 AND o.email=$2 GROUP BY j.state",[account.id,account.email]):null;
   const deliveryGuard=result.rows[0]?.enabled===true?await currentEmailDeliveryGuard(result.rows[0].revision):null;
-  return res.json({email:account.email,verified:result.rowCount===1,enabled:result.rows[0]?.enabled===true,deliveryProtected:!!deliveryGuard,transportConfigured:!!recoveryConfig(),counts:Object.fromEntries((counts?.rows||[]).map(row=>[row.state,row.count]))});
+  return res.json({email:account.email,verified:result.rowCount===1,enabled:result.rows[0]?.enabled===true,deliveryProtected:!!deliveryGuard,transportConfigured:!managedMailStagingSelected()&&!!recoveryConfig(),managedStaging:managedMailStagingSelected(),counts:Object.fromEntries((counts?.rows||[]).map(row=>[row.state,row.count]))});
  }catch{return res.status(503).json({error:'Business email status unavailable.'});}
 });
 app.post('/api/admin/business-email/request',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,async(req,res)=>{
+ if(managedMailStagingSelected())return res.status(409).json({error:'Managed staging is selected. SMTP verification is unavailable.'});
  const account=ownerEmailAccount(req),config=recoveryConfig();
  const password=typeof req.body?.currentPassword==='string'?req.body.currentPassword:'';
  if(!account||!validNotificationEmail(account.email)||!password||password.length>128||!await bcrypt.compare(password,account.passwordHash))return res.status(401).json({error:'Current administrator password is incorrect.'});
@@ -3766,6 +3772,7 @@ app.post('/api/admin/business-email/request',requireRole(['Super Admin']),requir
  finally{transport.close();}
 });
 app.post('/api/admin/business-email/verify',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,async(req,res)=>{
+ if(managedMailStagingSelected())return res.status(409).json({error:'Managed staging is selected. SMTP verification is unavailable.'});
  const account=ownerEmailAccount(req),config=recoveryConfig();
  const code=typeof req.body?.code==='string'?req.body.code:'',challenge=typeof req.body?.challengeId==='string'?req.body.challengeId:'';
  const ownerRevision=randomUUID(),reactivate=req.body?.reactivate===true;
@@ -3813,6 +3820,44 @@ app.post('/api/admin/business-email/verify',requireRole(['Super Admin']),require
  try{await transport.sendMail({from:config.from,to:account.email,...registrationEmail({name:account.name,verified:true})});welcomeAccepted=true;}catch{/* Enrollment is already committed. Never undo it or promise delivery. */}
  finally{transport.close();}
  return res.json({verified:true,enabled:true,welcomeAccepted,deliveryProtected});
+});
+
+// Staging-only registration. No owner row, delivery binding or outbox is
+// activated. Restored or existing SMTP owners require a separate cutover.
+app.post('/api/admin/managed-mail-staging/:action',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,async(req,res)=>{
+ if(!managedMailStagingSelected()||!cloudWizardAvailable(req)||!backupChangeObservationAllowed()||recoveryColdStart)return res.status(403).json({error:'Managed registration staging is unavailable.'});
+ const action=req.params.action;
+ if(!['request','confirm','inspect'].includes(action))return res.status(404).json({error:'Unsupported registration action.'});
+ if(managedRegistrationBusy)return res.status(409).json({error:'Another registration operation is running.'});
+ managedRegistrationBusy=true;
+ try{
+  const account=ownerEmailAccount(req),password=req.body?.currentPassword;
+  if(!account||typeof password!=='string'||!password||password.length>128||!await bcrypt.compare(password,account.passwordHash))return res.status(401).json({error:'Current administrator password is incorrect.'});
+  if(action==='request'&&req.body?.consent!==true)return res.status(400).json({error:'Confirm managed email processing before requesting a code.'});
+  const authRevision=getAuthRevision(account);
+  const readOwner=async()=>{
+   if(!managedMailStagingSelected()||!cloudWizardAvailable(req)||!backupChangeObservationAllowed()||recoveryColdStart)return null;
+   const latest=ownerEmailAccount(req);
+   if(!latest||getAuthRevision(latest)!==authRevision)return null;
+   const row=(await pool.query("SELECT id,email,created_at FROM users WHERE id=$1 AND email=$2 AND password_hash=$3 AND role='Super Admin' AND NOT EXISTS(SELECT 1 FROM ars_business_email_owner) AND NOT EXISTS(SELECT 1 FROM ars_business_email_outbox) AND NOT EXISTS(SELECT 1 FROM ars_business_email_verification)",[account.id,account.email,account.passwordHash])).rows[0];
+   return row?{userId:String(row.id),email:String(row.email),userCreatedAt:new Date(row.created_at).toISOString(),role:'Super Admin'}:null;
+  };
+  const owner=await readOwner();
+  if(!owner)return res.status(409).json({error:'Fresh local administrator required; existing email enrollment or restored notification records need review.'});
+  const database=await activeBackupIdentity();
+  const stillCurrent=async()=>{
+   const current=await readOwner();if(!current||current.userId!==owner.userId||current.email!==owner.email||current.userCreatedAt!==owner.userCreatedAt)return false;
+   const identity=await activeBackupIdentity();
+   return identity.database===database.database&&identity.system_identifier===database.system_identifier&&identity.database_oid===database.database_oid;
+  };
+  const origin=String(process.env.ARS_MANAGED_MAIL_ORIGIN||''),bootstrapId=String(process.env.ARS_MANAGED_MAIL_BOOTSTRAP_ID||'');
+  const store=createWindowsAccountCredentialStore(process.cwd()),client=createManagedMailClient({origin,store});
+  const registration=createManagedRegistration({origin,bootstrapId,store,client,stillCurrent});
+  const result=action==='request'?await registration.request({owner,database,consent:true}):action==='confirm'?await registration.confirm({owner,database,challengeId:req.body?.challengeId,code:req.body?.code}):await registration.inspect({owner,database});
+  if(!await stillCurrent())throw Error('Local identity changed.');
+  return res.json(result);
+ }catch{return res.status(409).json({error:'Managed registration could not be confirmed. No local notification owner was activated. Check the protected installation and try status review.'});}
+ finally{managedRegistrationBusy=false;}
 });
 
 // Safe, read-only support snapshot. Requires an active authorized session and
@@ -9880,6 +9925,7 @@ async function startServer() {
   // A restored database must receive a separate notification replay policy
   // before automatic recovery activation is implemented.
   const deliverInvoiceEmail=async()=>{
+    if(managedMailStagingSelected())return; // No SMTP fallback in managed staging.
     if(!IS_PRODUCTION||listenHost!=='127.0.0.1'||!backgroundAllowed()||recoveryColdStart)return;
     const config=recoveryConfig();
     if(!config)return;
