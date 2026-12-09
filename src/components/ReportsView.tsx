@@ -96,12 +96,12 @@ export default function ReportsView({ customerCreditPayments, transactions, prod
         const factor = item.sellingUnitId && Number.isSafeInteger(item.baseUnitsPerSaleUnit) && Number(item.baseUnitsPerSaleUnit)>0 ? Number(item.baseUnitsPerSaleUnit) : null;
         const key = JSON.stringify([item.productId,item.variantId ?? null,item.sellingUnitId ?? null,unit,factor]);
         const existing = map.get(key) || { name: item.productName, unit, factor, qty: 0, revenue: 0, profit: 0 };
-        const rev = lineRevenue(item);
+        const rev = lineRevenue(item,t.wholesaleMeta?.lineMathVersion);
         map.set(key, {
           name: item.productName, unit, factor,
           qty: existing.qty + item.quantity,
           revenue: existing.revenue + rev,
-          profit: existing.profit + lineProfit(item, productCostMap),
+          profit: existing.profit + lineProfit(item, productCostMap,t.wholesaleMeta?.lineMathVersion),
         });
       });
     });
