@@ -26,7 +26,7 @@ test('supplier profile only displays exact supplier and shop records and labels 
  assert.match(source,/detailOrders.filter\(p=>p.status!=='Cancelled'\)/);
  assert.match(source,/detailOrders.slice\(0,5\)/);
  assert.match(source,/detailPayments.slice\(0,5\)/);
- const profile=source.slice(source.indexOf('{supplierDetail&&createPortal('),source.indexOf('{supplierExit&&'));
+ const profile=source.slice(source.indexOf('{supplierDetail&&!supplierContact&&createPortal('),source.indexOf('{supplierExit&&'));
  assert.match(profile,/not a reconciled payable balance/);
  assert.match(profile,/Read-only overview/);
  assert.doesNotMatch(profile,/onAddSupplierPayment|onCreatePO|onReceivePO|fetch\(/);
