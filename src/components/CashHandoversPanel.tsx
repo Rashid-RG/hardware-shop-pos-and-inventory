@@ -1,3 +1,4 @@
+import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import { EditorDialogFrame } from './EditorDialogFrame';
 import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog';
 import { createPortal } from 'react-dom';
@@ -11,6 +12,7 @@ export default function CashHandoversPanel({authToken,shopId,owner,manager=false
  const storageKey='ars:handover:'+JSON.stringify([owner,shopId]);
  const [pending,setPending]=useState<Request|null>(null);
  const lock=useRef(false);
+ useWorkspaceBlocker(()=>lock.current||busy||!!decision||(open&&!pending));
  const discard=useConfirmationDialog();
  const [storageReady,setStorageReady]=useState(false),[storageError,setStorageError]=useState(''),[decisionUnconfirmed,setDecisionUnconfirmed]=useState(false);
  const draftDirty=!!(amount||account||note);
