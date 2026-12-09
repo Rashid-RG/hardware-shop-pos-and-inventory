@@ -29,7 +29,14 @@ export const clearedCustomerChequeEvidence = `q.status='Cleared' AND q.payment_i
  AND (SELECT COUNT(*) FROM ars_financial_movements f WHERE f.shop_id=q.shop_id AND f.source_id=p.id AND f.movement_kind='Invoice Refund')=1
  AND EXISTS(SELECT 1 FROM ars_financial_movements f WHERE f.shop_id=q.shop_id AND f.source_id=p.id AND f.movement_kind='Invoice Refund' AND f.account_id=q.deposit_account_id AND f.amount=-p.amount AND f.effective_date=v.posting_date AND f.effective_date>=p.date)))
  OR (SELECT COALESCE(SUM(l.debit),0) FROM ars_gl_lines l WHERE l.shop_id=j.shop_id AND l.journal_id=j.id)<>p.amount
- OR (SELECT COALESCE(SUM(l.credit),0) FROM ars_gl_lines l WHERE l.shop_id=j.shop_id AND l.journal_id=j.id)<>p.amount)))`;
+ OR (SELECT COALESCE(SUM(l.credit),0) FROM ars_gl_lines l WHERE l.shop_id=j.shop_id AND l.journal_id=j.id)<>p.amount
+ OR (SELECT COUNT(*) FROM ars_gl_lines l WHERE l.shop_id=j.shop_id AND l.journal_id=j.id)<>2
+ OR NOT EXISTS(SELECT 1 FROM ars_gl_lines l JOIN ars_gl_account_mappings m ON m.shop_id=l.shop_id AND m.account_code=l.account_code
+ JOIN ars_gl_accounts a ON a.shop_id=l.shop_id AND a.code=l.account_code
+ WHERE l.shop_id=j.shop_id AND l.journal_id=j.id AND m.mapping_kind='financialAccount' AND m.source_id=q.deposit_account_id AND a.kind='Asset' AND l.debit=p.amount AND l.credit=0)
+ OR NOT EXISTS(SELECT 1 FROM ars_gl_lines l JOIN ars_gl_account_mappings m ON m.shop_id=l.shop_id AND m.account_code=l.account_code
+ JOIN ars_gl_accounts a ON a.shop_id=l.shop_id AND a.code=l.account_code
+ WHERE l.shop_id=j.shop_id AND l.journal_id=j.id AND m.mapping_kind='receivables' AND m.source_id='control' AND a.kind='Asset' AND l.credit=p.amount AND l.debit=0))))`;
 
 export async function assertClearedCustomerChequeEvidence(c:PoolClient,shopId:string,chequeId:string){
  const row=(await c.query(`SELECT (${clearedCustomerChequeEvidence}) AS verified FROM ars_customer_cheques q WHERE q.shop_id=$1 AND q.id=$2`,[shopId,chequeId])).rows[0];
