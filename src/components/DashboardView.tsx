@@ -1,4 +1,6 @@
 import { reportDay, lineRevenue, saleProfit } from '../utils/reporting';
+import {dashboardStockMetrics} from '../utils/dashboardStock';
+import {sumMoney} from '../utils/invoiceTotals';
 import React,{useEffect,useState} from 'react';
 import {
   TrendingUp,
@@ -68,7 +70,7 @@ export default function DashboardView({
   const todayTransactions = completedSales.filter(t => reportDay(t.date) === todayStr);
   const todayRevenue = todayTransactions.reduce((sum, t) => sum + t.total, 0);
 
-  const inventoryValue = products.reduce((sum, p) => sum + p.quantity * p.costPrice, 0);
+  const {inventoryValue,potentialProfit:stockPotentialProfit}=dashboardStockMetrics(products);
   const lowStockCount = products.filter((p) => p.quantity <= 0 || p.quantity <= p.reorderLevel).length;
   const outOfStockCount = products.filter(p => p.quantity <= 0).length;
 
@@ -77,7 +79,7 @@ export default function DashboardView({
   const productCostMap = new Map(products.map((p) => [p.id, p.costPrice]));
   const grossProfit = completedSales.reduce((sum, tx) => sum + saleProfit(tx, productCostMap), 0);
   const todayProfit = todayTransactions.reduce((sum, tx) => sum + saleProfit(tx, productCostMap), 0);
-  const stockPotentialProfit = products.reduce((sum, p) => sum + (p.sellingPrice - p.costPrice) * p.quantity, 0);
+
 
   // Pie chart mapping - Category sales distribution
   const salesByCategoryRecord: Record<string, number> = {};
@@ -86,15 +88,15 @@ export default function DashboardView({
       // Find category from catalog matching product
       const product = products.find((p) => p.id === item.productId);
       const cat = product ? product.category : 'General Hardware';
-      const itemRev = lineRevenue(item);
-      salesByCategoryRecord[cat] = (salesByCategoryRecord[cat] || 0) + itemRev;
+      const itemRev = lineRevenue(item,t.wholesaleMeta?.lineMathVersion);
+      salesByCategoryRecord[cat] = sumMoney([salesByCategoryRecord[cat] || 0,itemRev]);
     });
   });
 
   const COLORS = ['#6366f1', '#60a5fa', '#10b981', '#f59e0b', '#8b5cf6', '#64748b'];
   const categoryData = Object.entries(salesByCategoryRecord).map(([name, value]) => ({
     name,
-    value: Math.round(value),
+    value,
   }));
 
   // Trend line mapping - past 14 days
@@ -156,17 +158,18 @@ export default function DashboardView({
           ['Current customer receivables',customers.reduce((s,c)=>s+Number(c.creditBalance||0),0),'Outstanding across customer accounts']
         ].map(([label,value,description])=><div key={String(label)} className="rounded-xl border border-slate-200 bg-white p-3"><p className="text-xs font-semibold text-slate-600">{label}</p><p className="mt-1 text-xl font-bold">Rs. {Number(value).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}</p><p className="mt-1 text-xs text-slate-500">{description}</p></div>)}
       </section>
+      <p className="text-xs text-slate-600">Billing and profit indicators are operational estimates, not accounting statements. Partial returns are not deducted; missing historical costs may use catalogue estimates. Use Accounting reports for reconciled information.</p>
       {/* KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6 gap-2">
         {/* Total Revenue */}
         <div id="kpi-total-revenue" className="min-w-0 bg-white p-3 rounded-xl border border-slate-200/70 shadow-sm hover:shadow-md transition-shadow flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">Total Sales</p>
+            <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">Recorded billing</p>
             <h3 className="text-lg xl:text-xl font-bold font-sans text-slate-950 mt-1 break-words leading-tight">
               {currencySymbol}{totalRevenue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </h3>
             <p className="text-[10px] text-emerald-600 mt-1 flex items-center gap-1 font-mono">
-              <span className="font-bold">Based on recorded sales</span>
+              <span className="font-bold">Includes tax; excludes fully refunded invoices</span>
             </p>
           </div>
           <div className="shrink-0 p-2 bg-indigo-50 rounded-lg text-indigo-500">
@@ -193,7 +196,7 @@ export default function DashboardView({
         {/* Gross Profit (all sales) */}
         <div id="kpi-gross-profit" className="min-w-0 bg-white p-3 rounded-xl border border-emerald-100 shadow-2xs flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">Gross Profit</p>
+            <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">Estimated gross profit</p>
             <h3 className={`text-lg xl:text-xl font-bold font-sans mt-1 break-words leading-tight ${grossProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
               {grossProfit >= 0 ? '+' : '-'}{currencySymbol}{Math.abs(grossProfit).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </h3>
@@ -211,10 +214,10 @@ export default function DashboardView({
           <div className="min-w-0 flex-1">
             <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">Stock Potential</p>
             <h3 className="text-lg xl:text-xl font-bold font-sans text-indigo-600 mt-1 break-words leading-tight">
-              {currencySymbol}{stockPotentialProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {stockPotentialProfit===null?'Review prices':currencySymbol+stockPotentialProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </h3>
             <p className="text-[10px] text-slate-500 mt-1 font-mono">
-              If all stock is sold today
+              At current base-unit or variant rates
             </p>
           </div>
           <div className="shrink-0 p-2 bg-indigo-50 rounded-lg text-indigo-500">
@@ -225,9 +228,9 @@ export default function DashboardView({
         {/* Inventory capital value */}
         <div id="kpi-inventory-value" className="min-w-0 bg-white p-3 rounded-xl border border-slate-200/70 shadow-sm hover:shadow-md transition-shadow flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">Stock Capital</p>
+            <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">Stock cost estimate</p>
             <h3 className="text-lg xl:text-xl font-bold font-sans text-slate-950 mt-1 break-words leading-tight">
-              {currencySymbol}{inventoryValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {inventoryValue===null?'Review costs':currencySymbol+inventoryValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </h3>
             <p className="text-[10px] text-slate-500 mt-1 font-mono">
               {products.length} items in catalog
@@ -290,7 +293,7 @@ export default function DashboardView({
           <div className="flex items-center justify-between mb-4">
             <div>
               <h4 className="font-medium text-slate-900 text-sm">Sales trend</h4>
-              <p className="text-[11px] text-slate-400">Daily invoice values</p>
+              <p className="text-[11px] text-slate-400">Invoice totals incl. tax; profit estimates before partial returns</p>
             </div>
             <div className="text-xs text-slate-500 flex items-center gap-1 font-sans">
               <TrendingUp className="w-3.5 h-3.5 text-emerald-500" />
@@ -315,8 +318,8 @@ export default function DashboardView({
                 <YAxis stroke="#94a3b8" fontSize={10} tickLine={false} axisLine={false} />
                 <Tooltip formatter={(value, name) => [`${currencySymbol}${value}`, name]} contentStyle={{ fontSize: 11, borderRadius: 8 }} />
                 <Legend wrapperStyle={{ fontSize: 11 }} />
-                <Area type="monotone" dataKey="Revenue" stroke="#6366f1" strokeWidth={2} fillOpacity={1} fill="url(#colorRevenue)" />
-                <Area type="monotone" dataKey="Profit" stroke="#10b981" strokeWidth={2} fillOpacity={1} fill="url(#colorProfit)" />
+                <Area type="monotone" dataKey="Revenue" name="Invoice value" stroke="#6366f1" strokeWidth={2} fillOpacity={1} fill="url(#colorRevenue)" />
+                <Area type="monotone" dataKey="Profit" name="Estimated profit" stroke="#10b981" strokeWidth={2} fillOpacity={1} fill="url(#colorProfit)" />
               </AreaChart>
             </ResponsiveContainer>
           </div>
@@ -326,7 +329,7 @@ export default function DashboardView({
         <div className="bg-white p-3 rounded-xl border border-slate-200/70 shadow-sm flex flex-col justify-between">
           <div>
             <h4 className="font-medium text-slate-900 text-sm">Department Sales Breakdown</h4>
-            <p className="text-[11px] text-slate-400">Sales volume percentage across product categories.</p>
+            <p className="text-[11px] text-slate-400">Line sales value before invoice-wide discounts and partial returns.</p>
           </div>
           <div className="h-40 my-2 flex items-center justify-center">
             {categoryData.length > 0 ? (
@@ -393,8 +396,8 @@ export default function DashboardView({
                   <th className="pb-2">Invoice #</th>
                   <th className="pb-2">Customer</th>
                   <th className="pb-2">Date</th>
-                  <th className="pb-2 text-right">Revenue</th>
-                  <th className="pb-2 text-right">Profit</th>
+                  <th className="pb-2 text-right">Invoice total</th>
+                  <th className="pb-2 text-right">Estimated profit</th>
                   <th className="pb-2 text-right">Payment</th>
                 </tr>
               </thead>
