@@ -14,7 +14,7 @@ import {initHistoricalReceivables} from './historicalReceivables';
 import {initHistoricalPayables} from './historicalPayables';
 import {initWhatsAppReminders} from './whatsappReminders';
 import {initCustomerEmailPreferences,invalidateChangedCustomerEmail} from './services/customerEmailPreferences.mjs';
-import {initCustomerEmailDelivery,customerEmailHeldStaging,holdCustomerInvoiceEmail,holdCustomerPaymentEmail} from './services/customerEmailDelivery.mjs';
+import {initCustomerEmailDelivery,customerEmailHeldStaging,holdCustomerInvoiceEmail,holdCustomerPaymentEmail,holdCustomerChequeEmail,holdCustomerCancellationEmail} from './services/customerEmailDelivery.mjs';
 import {initCustomerEmailReminders} from './services/customerEmailReminders.mjs';
 import {initOutstandingReports} from './outstandingReports';
 import {initFifoCollections} from './fifoCollections';
@@ -1518,6 +1518,7 @@ export const addCustomerCreditPayment = async (p: CustomerCreditPayment, replayS
     }
     await postFinancialJournal(client,p.shopId,p.id,'CustomerCollection');
     if(customerEmailHeldStaging()&&destinationAccountId)await holdCustomerPaymentEmail(client,{shopId:p.shopId,customerId:p.customerId,paymentId:p.id});
+    if(customerEmailHeldStaging()&&chequeClearance)await holdCustomerChequeEmail(client,{shopId:p.shopId,customerId:p.customerId,eventId:chequeClearance.eventId});
     if(queuePaymentEmail)await queuePaymentEmail(client,{kind:'customer-payment',id:p.id,shopId:p.shopId,reference:p.id,customerName:result.rows[0].name,date:p.date,amount:p.amount,method:p.paymentMethod,invoiceNumber,balanceAfter:receiptSnapshot.balanceAfter});
     await client.query('COMMIT');
     return receiptSnapshot;
@@ -2306,6 +2307,7 @@ export const refundTransaction = async (txId: string, shopId: string, reason: st
       }
     }
     await postSaleRefund(client,shopId,txId,cashierName,reason,useWeightedCost?{originalCost:refundOriginalCost,rounding:refundRounding}:undefined);
+    if(customerEmailHeldStaging()&&tx.customer_id)await holdCustomerCancellationEmail(client,{shopId,customerId:tx.customer_id,invoiceId:txId});
     if(queueRefundEmail)await queueRefundEmail(client,{kind:'invoice-refund',id:txId,shopId,reference:tx.invoice_number,customerName:tx.customer_name,date:new Date().toISOString(),amount:Number(tx.total)});
     await client.query('COMMIT');
   } catch (error) {

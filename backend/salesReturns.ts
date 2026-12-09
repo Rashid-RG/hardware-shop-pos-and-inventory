@@ -1,5 +1,6 @@
 import type {Pool,PoolClient} from 'pg';
 import {createHash} from 'node:crypto';
+import {customerEmailHeldStaging,holdCustomerPartialReturnEmail} from './services/customerEmailDelivery.mjs';
 import {moneyCents} from './generalLedger';
 import {decimal} from './supplierAdvance';
 import {reconcileReturnReceivable} from './salesReturnReconciliation';
@@ -70,6 +71,7 @@ export async function recordPartialSalesReturn(db:Pool,i:Input,queueReturnEmail?
  }
  // Optional integration for the authorized posting caller. This does not
  // activate accounting or expose a new sales return endpoint.
+ if(customerEmailHeldStaging())await holdCustomerPartialReturnEmail(c,{shopId:i.shopId,customerId:original.customerId,returnId:i.id});
  if(queueReturnEmail)await queueReturnEmail(c,{kind:'partial-sales-return',id:createHash('sha256').update(JSON.stringify([i.shopId,i.id])).digest('hex'),shopId:i.shopId,reference:i.id,customerName:original.invoice.customer_name,date:i.date,amount:Number(decimal(total)),invoiceNumber:original.invoice.invoice_number,receivableReduction:Number(decimal(applied))});
  await c.query('COMMIT');return {id:i.id,replayed:false};
  }catch(error){await c.query('ROLLBACK');throw error;}finally{c.release();}

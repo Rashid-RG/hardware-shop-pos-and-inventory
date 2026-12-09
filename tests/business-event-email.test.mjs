@@ -30,6 +30,6 @@ test('event worker sends a summary without rendering a PDF',async()=>{
 });
 test('payment and full refund notifications queue before the financial commit',()=>{
  const src=readFileSync(new URL('../backend/db.ts',import.meta.url),'utf8');
- assert.match(src,/await postFinancialJournal\(client,p.shopId,p.id,'CustomerCollection'\);\s+if\(customerEmailHeldStaging\(\)&&destinationAccountId\)await holdCustomerPaymentEmail\([^\n]+\s+if\(queuePaymentEmail\)[^\n]+\s+await client.query\('COMMIT'\)/);
- assert.match(src,/await postSaleRefund\(client,shopId,txId,cashierName,reason,useWeightedCost\?\{originalCost:refundOriginalCost,rounding:refundRounding\}:undefined\);\s+if\(queueRefundEmail\)[^\n]+\s+await client.query\('COMMIT'\)/);
+ assert.match(src,/await postFinancialJournal\(client,p.shopId,p.id,'CustomerCollection'\);\s+if\(customerEmailHeldStaging\(\)&&destinationAccountId\)await holdCustomerPaymentEmail\([^\n]+\s+if\(customerEmailHeldStaging\(\)&&chequeClearance\)await holdCustomerChequeEmail\([^\n]+\s+if\(queuePaymentEmail\)[^\n]+\s+await client.query\('COMMIT'\)/);
+ assert.match(src,/await postSaleRefund\(client,shopId,txId,cashierName,reason,useWeightedCost\?\{originalCost:refundOriginalCost,rounding:refundRounding\}:undefined\);\s+if\(customerEmailHeldStaging\(\)&&tx\.customer_id\)await holdCustomerCancellationEmail\([^\n]+\s+if\(queueRefundEmail\)[^\n]+\s+await client.query\('COMMIT'\)/);
 });

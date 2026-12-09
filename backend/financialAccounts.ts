@@ -1,4 +1,5 @@
 import {clearedCustomerChequeEvidence} from './customerChequeEvidence';
+import {customerEmailHeldStaging,holdCustomerChequeEmail} from './services/customerEmailDelivery.mjs';
 import {readInvoiceReturnReduction,invoiceReceivableCents} from './returnAwareReceivables';
 import {assertSupplierOrderCommitment} from './supplierAdvance';
 import { postFinancialJournal } from './financialJournalPosting';
@@ -430,6 +431,7 @@ export async function registerCustomerChequeInTransaction(client:PoolClient,inpu
     await client.query(`INSERT INTO ars_customer_cheques(id,shop_id,customer_id,invoice_id,cheque_number,issuing_bank,drawer_name,amount,received_date,due_date,recorded_by,note,historical_bill_id)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,[id,shopId,customerId,invoiceId||null,chequeNumber,issuingBank,drawerName,amount,receivedDate,dueDate,recordedBy,note,historicalBillId||null]);
     await client.query("INSERT INTO ars_customer_cheque_events(id,shop_id,cheque_id,next_status,effective_date,recorded_by,note) VALUES($1,$2,$3,'Received',$4,$5,$6)",[id+'-received',shopId,id,receivedDate,recordedBy,note]);
+    if(customerEmailHeldStaging())await holdCustomerChequeEmail(client,{shopId,customerId,eventId:id+'-received'});
     return {id,replayed:false};
 }
 export async function listCustomerCheques(db:Pool|PoolClient,shopId:string){
@@ -474,6 +476,7 @@ export async function transitionCustomerCheque(db:Pool,input:{shopId:string;cheq
     }
     await client.query('UPDATE ars_customer_cheques SET status=$1,deposit_account_id=COALESCE($2,deposit_account_id) WHERE shop_id=$3 AND id=$4',[nextStatus,depositAccountId||null,shopId,chequeId]);
     await client.query('INSERT INTO ars_customer_cheque_events(id,shop_id,cheque_id,previous_status,next_status,effective_date,recorded_by,note) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[eventId,shopId,chequeId,cheque.status,nextStatus,effectiveDate,recordedBy,note]);
+    if(customerEmailHeldStaging())await holdCustomerChequeEmail(client,{shopId,customerId:cheque.customer_id,eventId});
     await client.query('COMMIT');return {id:chequeId,status:nextStatus,replayed:false};
   }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
 }
