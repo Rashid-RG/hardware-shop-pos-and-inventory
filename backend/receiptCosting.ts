@@ -39,3 +39,12 @@ export function inventoryLineValue(quantity:number,cost:number|null){
  if(cents>MAX_REPORT_CENTS)return {issue:'Value exceeds report precision range',value:null,cents:0n};
  return {issue:'',value:Number(cents)/100,cents};
 }
+
+/** Local receipts use the agreed PO price per purchase unit, not the current
+ * product price or a rounded conversion to the base-unit price. */
+export function localReceiptCost(purchaseUnitCost:number,purchaseQuantity:number):number{
+ const price=cents(purchaseUnitCost),quantity=units(purchaseQuantity);
+ const total=price*quantity;
+ if(price===0n||quantity===0n||total>999999999999n)throw Error('Verified local purchase cost within supported range required.');
+ return Number(total)/100;
+}
