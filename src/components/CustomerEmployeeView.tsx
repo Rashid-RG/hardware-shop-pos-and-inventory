@@ -1,3 +1,4 @@
+import { SidePanelFrame } from './SidePanelFrame';
 import { reportDay } from '../utils/reporting';
 import { ReportExportMenu } from './ReportExportMenu';
 import type { BusinessReport } from '../utils/businessReport';
@@ -653,8 +654,7 @@ export default function CustomerEmployeeView({
       )}
 
       {activeTab === 'customers' && selectedCustomer && createPortal(
-        <div id="ars-customer-workspace" role="dialog" aria-modal="true" aria-label="Customer details and full history"
-          className="fixed inset-0 z-[100] flex flex-col bg-slate-50 font-sans">
+        <SidePanelFrame id="ars-customer-workspace" aria-label="Customer details and full history">
           <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 sm:px-4">
             <div>
               <p className="text-xs font-bold uppercase tracking-wide text-indigo-700">Customer file</p>
@@ -672,7 +672,7 @@ export default function CustomerEmployeeView({
               <X className="mr-1 inline-block h-4 w-4" /> Close customer file
             </button>
           </header>
-          <nav aria-label="Customer file sections" className="flex shrink-0 gap-2 border-b bg-white px-3 py-2">{([["overview","Overview"],["ledger","Account ledger"],["activity","Invoices & payments"]] as const).map(([id,label])=><button key={id} type="button" aria-pressed={customerFileTab===id} onClick={()=>setCustomerFileTab(id)} className={customerFileTab===id?"rounded-lg bg-[#182a45] px-3 py-2 text-xs font-bold text-white":"rounded-lg px-3 py-2 text-xs font-semibold text-slate-600"}>{label}</button>)}</nav>
+          <nav aria-label="Customer file sections" className="flex shrink-0 gap-2 overflow-x-auto border-b bg-white px-3 py-2">{([["overview","Overview"],["ledger","Account ledger"],["activity","Invoices & payments"]] as const).map(([id,label])=><button key={id} type="button" aria-pressed={customerFileTab===id} onClick={()=>setCustomerFileTab(id)} className={customerFileTab===id?"rounded-lg bg-[#182a45] px-3 py-2 text-xs font-bold text-white":"rounded-lg px-3 py-2 text-xs font-semibold text-slate-600"}>{label}</button>)}</nav>
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 sm:p-4">
             <div className="mx-auto max-w-7xl space-y-3">
               <div hidden={customerFileTab!=="overview"} className="space-y-3"><section className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -797,7 +797,7 @@ export default function CustomerEmployeeView({
               </section>
             </div>
           </div>
-        </div>, document.body
+        </SidePanelFrame>, document.body
       )}
 
       {editingCustomer && createPortal(
