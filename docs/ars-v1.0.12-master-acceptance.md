@@ -360,6 +360,14 @@ No CI run, installer rebuild, deployment or business-data mutation. Next: partne
 - [ ] Actual installed Windows visual acceptance at small and normal viewport, keyboard focus/close and nested documentary/creditor workflow, offline/restart recovery, report export and physical printing. Shared native dialog behavior and browser/WebView discard prompts not physically verified. Historical settlement and documentary review uncertain request recovery remain memory-based, not newly crash-durable. Source modernization is implemented for the targeted accounting areas but not production-approved or accounting-activated.
 - [ ] Prior passing release branch codex/windows-v1.0.12-reliability at b62987a9 remains unchanged. Incorporate this branch into the release only after verification; run final complete CI on the resulting candidate before preparing the signed offline installer.
 
+
+### Focused compatibility and transfer confirmation audit
+
+- [x] Rechecked backend transfer response contract: new and replayed operations return sourceId = transfer-<shopId>-<requestId> and boolean replayed. FinancialAccountsPanel previously treated any successful HTTP status as confirmation. Now requires both exact identity and replay flag before clearing persisted request (d35b0e6d). Mismatched, incomplete or unsuccessful response retains exact request; no change to backend accounting or retry semantics.
+- [x] Added executed extracted-handler test covering wrong shop identity, empty/incomplete success, unsuccessful response, new committed response and replayed committed response. Six cases in existing accounting-editor-modernization suite passed in JS adapter (d6b462b6). Combined distinct new accounting checks now 25; expected native interface count 166 (141 baseline plus 25).
+- [x] Re-ran 11 existing cases from financial editor UI, cheque unsaved editor and workspace editor protection suites against current GitHub source in adapter. All passed without changing their assertions. This is not a native full test run.
+- [ ] Direct repository checkout from assistant environment failed DNS; native Windows verification not yet received. No new CI started and no changes to installed application. Proceed with previously supplied isolated PowerShell gate on latest accounting UI branch head, then full CI only after successful focused verification.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
