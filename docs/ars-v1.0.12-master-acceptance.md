@@ -68,6 +68,16 @@ No tests or installer builds were executed in this batch. Supplier registration 
 
 No test execution, deployment, installer build or changes to operational data in this batch.
 
+### Customer payment editor modernization checkpoint
+
+- [x] Shared compact payment popup with independently scrollable inputs, fixed Cancel / Save Payment / Save & Print Receipt actions, labeled controls and a clear outstanding/maximum amount summary. Existing account and invoice remaining estimates retained.
+- [x] All four entry paths use a common initialized draft and cannot replace an open or preserved payment. X, Cancel and Escape ask before discarding changed, unrecorded details. A close prompt cannot submit money or delete a preserved request; explicit financial submission remains mandatory. Automatically assigned representative destination is not itself a dirty change.
+- [x] Source comparison against a71850ae confirmed balance validation, receipt generation and preserved request submission unchanged apart from the additional confirmation guard in the submit handler. Three source regression tests added in `tests/ars-customer-payment-editor.test.mjs`.
+- [ ] Execute regression tests, TypeScript/build and installed payment acceptance, including representative cash, manager account selection, invoice/account allocation, amount/date rejection, draft discard and cancel, repeated save, uncertain response retry, and both receipt actions. Existing request persistence is preserved, not newly certified for every shop/session transition.
+- [ ] Next UI batch: cheque registration. Review both customer and supplier cheque editors without changing bank clearance, posting or reconciliation rules.
+
+No test suite or installer build executed. No payment, balance or operational data was changed.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
