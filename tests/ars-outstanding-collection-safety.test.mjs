@@ -1,7 +1,8 @@
+import {tsImport} from 'tsx/esm/api';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {previewOldestFirst,buildOutstandingActions,collectionRunRate} from '../src/utils/outstandingActions.ts';
+const {previewOldestFirst,buildOutstandingActions,collectionRunRate}=await tsImport('../src/utils/outstandingActions.ts',import.meta.url);
 const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
 const bill={id:'a',customer_id:'c',customer_name:'Customer',invoice_number:'10010',invoice_day:'2026-11-01',due_date:'2026-11-20',outstanding:100,bucket:'1–30'};
 const account={id:'c',difference:0,unallocated_payments:0,pending_cheques:0};
