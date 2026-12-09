@@ -1,7 +1,8 @@
+import {tsImport} from 'tsx/esm/api';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {assertUnreversedSaleJournals} from '../backend/salesReturnReconciliation.ts';
+const {assertUnreversedSaleJournals}=await tsImport('../backend/salesReturnReconciliation.ts',import.meta.url);
 const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 const db=read('backend/db.ts'),reconcile=read('backend/salesReturnReconciliation.ts'),mixed=read('backend/mixedCheckoutRefund.ts');
 const refund=db.slice(db.indexOf('export const refundTransaction'),db.indexOf('export async function allocateTradeDocumentNumber'));
