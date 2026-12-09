@@ -1,4 +1,5 @@
 import type { SalesTransaction } from '../types';
+import { invoiceLinePricing, moneyTimesQuantity, sumMoney } from './invoiceTotals.ts';
 
 const zone = 'Asia/Colombo';
 const dayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -22,17 +23,19 @@ export function inReportPeriod(value: string, from: string, to: string): boolean
 }
 
 type SaleLine = SalesTransaction['items'][number];
-export function lineRevenue(item: SaleLine): number {
+export function lineRevenue(item: SaleLine, version?:number): number {
+  if(version===1)return invoiceLinePricing(item.sellingPrice,item.quantity,item.discount,item.discountAmount).lineTotal;
   return item.sellingPrice * item.quantity * (1 - (item.discount || 0) / 100) - (item.discountAmount || 0);
 }
 
-export function lineProfit(item: SaleLine, costs: ReadonlyMap<string, number>): number {
+export function lineProfit(item: SaleLine, costs: ReadonlyMap<string, number>, version?:number): number {
   const unitCost = item.costPrice ?? costs.get(item.productId) ?? item.sellingPrice;
-  return lineRevenue(item) - unitCost * item.quantity;
+  return version===1?sumMoney([lineRevenue(item,version),-moneyTimesQuantity(unitCost,item.quantity)]):lineRevenue(item) - unitCost * item.quantity;
 }
 
 export function saleProfit(tx: SalesTransaction, costs: ReadonlyMap<string, number>): number {
   if (tx.status === 'Refunded') return 0;
+  if(tx.wholesaleMeta?.lineMathVersion===1)return sumMoney([...tx.items.map(item=>lineProfit(item,costs,1)),-(tx.discountAmount||0)]);
   const gross = tx.items.reduce((sum, item) => sum + lineProfit(item, costs), 0);
   return Math.round((gross - (tx.discountAmount || 0)) * 100) / 100;
 }
