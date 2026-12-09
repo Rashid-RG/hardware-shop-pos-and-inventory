@@ -4,6 +4,7 @@
 import {authorizeMailInstallation,reserveMailDelivery,settleMailDelivery} from './delivery-ledger.mjs';
 import {requestMailVerification,confirmMailVerification} from './verification.mjs';
 import {redeemMailEnrollmentInvite} from './enrollment.mjs';
+import {rotateMailCredential} from './renewal.mjs';
 import {prepareManagedProviderRequest,submitManagedProviderMail} from './brevo-provider.mjs';
 import {invoiceEmail,businessEventEmail,registrationEmail,dailyBusinessDigestEmail} from '../../backend/services/businessEmail.mjs';
 
@@ -77,9 +78,10 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
  const verification=url.pathname==='/v1/verification/request'?'request':url.pathname==='/v1/verification/confirm'?'confirm':null;
  const statusOnly=url.pathname==='/v1/installation/status';
  const enrollment=url.pathname==='/v1/enrollment/redeem';
- if(url.protocol!=='https:'||url.search||(!enrollment&&!statusOnly&&!verification&&(!match||!kinds.has(match[1]))))return response(404,'unavailable');
+ const renewal=url.pathname==='/v1/installation/renew';
+ if(url.protocol!=='https:'||url.search||(!renewal&&!enrollment&&!statusOnly&&!verification&&(!match||!kinds.has(match[1]))))return response(404,'unavailable');
  if(request.method!=='POST')return response(405,'unavailable');
- const kind=enrollment?'enrollment':verification?'owner-verification':statusOnly?'invoice':match[1],token=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.get('authorization')||'')?.[1];
+ const kind=enrollment?'enrollment':verification?'owner-verification':(statusOnly||renewal)?'invoice':match[1],token=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.get('authorization')||'')?.[1];
  if(!token)return response(401,'unauthorized');
  // First rate limit per network identity, then per authenticated owner.
  // CF-Connecting-IP must be supplied by the trusted hosting platform.
@@ -98,10 +100,17 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
  const authorization=await authorizeMailInstallation(env.DB,token,kind)||(statusOnly?await authorizeMailInstallation(env.DB,token,'owner-verification'):null);
  if(!authorization)return response(401,'unauthorized');
  try{if(!(await env.MAIL_RATE_LIMIT.limit({key:'owner:'+authorization.ownerId})).success)return response(429,'unavailable');}catch{return response(503,'unavailable');}
+ if(renewal){
+  if(env.MAIL_RENEWAL_ENABLED!=='true')return response(503,'unavailable');
+  let body;try{body=await readBoundedJson(request,4096);}catch{return response(400,'not-confirmed');}
+  if(!only(body,['nextToken'])||Object.keys(body).length!==1)return response(400,'not-confirmed');
+  const result=await rotateMailCredential(env.DB,{currentToken:token,nextToken:body.nextToken});
+  return response(result.state==='rotated'?200:409,result.state);
+ }
  if(statusOnly){
   let body;try{body=await readBoundedJson(request,4096);}catch{return response(400,'not-submitted');}
   if(!only(body,[])||Object.keys(body).length)return response(400,'not-submitted');
-  return new Response(JSON.stringify({state:'authorized',ownerId:authorization.ownerId,installationId:authorization.installationId,email:authorization.recipient,revision:authorization.revision,scope:authorization.kind==='owner-verification'?'verification':'notifications'}),{status:200,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+  return new Response(JSON.stringify({state:'authorized',ownerId:authorization.ownerId,installationId:authorization.installationId,email:authorization.recipient,revision:authorization.revision,expiresAt:authorization.expiresAt,scope:authorization.kind==='owner-verification'?'verification':'notifications'}),{status:200,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
  }
  if(verification){
   if(typeof env.MAIL_VERIFICATION_SECRET!=='string'||! /^[A-Za-z0-9_-]{43}$/.test(env.MAIL_VERIFICATION_SECRET))return response(503,'unavailable');
