@@ -1,7 +1,8 @@
+import {tsImport} from 'tsx/esm/api';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {supplierOrderBalances} from '../backend/supplierAdvance.ts';
-import {recordPurchaseReturn} from '../backend/purchaseReturns.ts';
+const {supplierOrderBalances}=await tsImport('../backend/supplierAdvance.ts',import.meta.url);
+const {recordPurchaseReturn}=await tsImport('../backend/purchaseReturns.ts',import.meta.url);
 
 function mock({reversed=false,future=false}={}){
  const queries=[];
