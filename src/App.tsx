@@ -1455,7 +1455,8 @@ export default function App() {
                   employees={employees}
                   activityLogs={activityLogs}
                   taxConfig={taxConfig}
-                  onNavigateToTab={(tab) => setActiveTab(tab as AppTab)}
+                  allowedTabs={permittedTabs(currentRole)}
+                  onNavigateToTab={(tab) => {if(permittedTabs(currentRole).includes(tab as AppTab))setActiveTab(tab as AppTab);}}
                 />
               )}
 
