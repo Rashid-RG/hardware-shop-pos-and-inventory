@@ -25,6 +25,7 @@ export default function DBAdminView({ authToken, shopId, shopName, onSamplesAdde
   const [isLoadingUsers, setIsLoadingUsers] = useState(false);
   const [userForm, setUserForm] = useState({ email: '', name: '', role: 'Cashier', password: '' });
   const [editingUserId, setEditingUserId] = useState('');
+  const administratorEmailLocked=!!editingUserId&&users.some(user=>user.id===editingUserId&&user.role==='Super Admin');
   const [userStatus, setUserStatus] = useState('');
   const [error, setError] = useState('');
   const [syncStatus, setSyncStatus] = useState('');
@@ -432,10 +433,12 @@ export default function DBAdminView({ authToken, shopId, shopName, onSamplesAdde
             <input
               type="email"
               value={userForm.email}
-              onChange={(e) => setUserForm((current) => ({ ...current, email: e.target.value }))}
+              readOnly={administratorEmailLocked}
+              onChange={(e) => {if(!administratorEmailLocked)setUserForm((current) => ({ ...current, email: e.target.value }));}}
               className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
               required
             />
+            {administratorEmailLocked&&<p className="text-xs text-slate-600">Administrator email is protected because it identifies the login and recovery account. Protected email migration is not available yet.</p>}
           </div>
           <div className="md:col-span-1 space-y-1">
             <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Name</label>
