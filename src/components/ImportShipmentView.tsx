@@ -1,3 +1,4 @@
+import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import { WizardProgress, WizardNavigation } from './WizardNavigation';
 import { EditorDialogFrame } from './EditorDialogFrame';
 import LandedCostApprovalPanel from './LandedCostApprovalPanel';
@@ -35,6 +36,14 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
  const [etaTo,setEtaTo]=useState('');
  const [form,setForm]=useState({purchaseOrderId:'',shipmentReference:'',containerNumber:'',etaDate:'',
    currency:'CNY',exchangeRateLkr:'',freightLkr:'0',customsLkr:'0',clearanceLkr:'0',notes:''});
+ const shipmentDirty=!!(form.purchaseOrderId||form.shipmentReference||form.containerNumber||form.etaDate||form.currency!=='CNY'||form.exchangeRateLkr||form.freightLkr!=='0'||form.customsLkr!=='0'||form.clearanceLkr!=='0'||form.notes);
+ useWorkspaceBlocker(()=>registrationLock.current||saving||registerOpen);
+ const closeRegistration=()=>{
+  if(registrationLock.current||saving)return;
+  if(shipmentDirty&&!window.confirm('Discard unrecorded shipment details? No shipment will be registered.'))return;
+  setRegisterOpen(false);setShipmentStep(0);setForm({purchaseOrderId:'',shipmentReference:'',containerNumber:'',etaDate:'',currency:'CNY',exchangeRateLkr:'',freightLkr:'0',customsLkr:'0',clearanceLkr:'0',notes:''});
+ };
+ useEffect(()=>{if(!registerOpen)return;const handler=(event:KeyboardEvent)=>{if(event.key!=='Escape'||event.defaultPrevented||event.target instanceof HTMLElement&&event.target.closest('dialog[open]'))return;event.preventDefault();closeRegistration();};document.addEventListener('keydown',handler);return()=>document.removeEventListener('keydown',handler);});
  const fetchWithAuth=(url:string,options:RequestInit={})=>fetch(url,{
    ...options,headers:{Authorization:`Bearer ${authToken}`,'X-Shop-Id':shopId,'Content-Type':'application/json',...options.headers}
  });
@@ -96,7 +105,7 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
    {notice&&<p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">{notice}</p>}
    {mode==='shipments'&&registerOpen&&['Super Admin','Store Manager'].includes(currentRole)&&createPortal(
     <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3">
-      <EditorDialogFrame title="Register incoming shipment" subtitle="Link the purchase order, record shipping costs and review before saving." section="Import shipments" closeLabel="Close shipment registration" busy={saving} onClose={()=>setRegisterOpen(false)}>
+      <EditorDialogFrame title="Register incoming shipment" subtitle="Link the purchase order, record shipping costs and review before saving." section="Import shipments" closeLabel="Close shipment registration" busy={saving} onClose={closeRegistration}>
       <WizardProgress steps={["Shipment details","Import charges","Review & register"]} step={shipmentStep}/>
       <form id="shipment-register-form" onSubmit={add} onInvalidCapture={event=>{const field=event.target;if(!(field instanceof HTMLElement))return;const section=field.closest("[data-shipment-step]");const n=Number(section?.getAttribute("data-shipment-step"));if(n===0||n===1||n===2)setShipmentStep(n);}} className="min-h-0 flex-1 overflow-y-auto p-4">
       {error&&<p role="alert" className="mb-2 rounded bg-rose-50 p-2 text-sm text-rose-700">{error}</p>}
@@ -146,7 +155,7 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
       </section>
       {shipmentStepIssue&&<p role="status" className="mt-3 text-xs text-amber-800">{shipmentStepIssue}</p>}
       </form>
-      <footer className="shrink-0 flex justify-end gap-2 border-t p-3"><button type="button" disabled={saving} onClick={()=>setRegisterOpen(false)} className="rounded-lg border px-4 py-2 text-xs font-semibold">Cancel</button><WizardNavigation step={shipmentStep} lastStep={2} busy={saving} nextDisabled={loading||!!shipmentStepIssue} onBack={()=>setShipmentStep(n=>Math.max(0,n-1))} onNext={advanceShipment}/>{shipmentStep===2&&<button type="submit" form="shipment-register-form" disabled={saving||loading||!!registrationIssue} className="rounded-lg bg-amber-400 px-4 py-2 text-xs font-bold disabled:opacity-50">{saving?'Saving…':'Register shipment'}</button>}</footer>
+      <footer className="shrink-0 flex justify-end gap-2 border-t p-3"><button type="button" disabled={saving} onClick={closeRegistration} className="rounded-lg border px-4 py-2 text-xs font-semibold">Cancel</button><WizardNavigation step={shipmentStep} lastStep={2} busy={saving} nextDisabled={loading||!!shipmentStepIssue} onBack={()=>setShipmentStep(n=>Math.max(0,n-1))} onNext={advanceShipment}/>{shipmentStep===2&&<button type="submit" form="shipment-register-form" disabled={saving||loading||!!registrationIssue} className="rounded-lg bg-amber-400 px-4 py-2 text-xs font-bold disabled:opacity-50">{saving?'Saving…':'Register shipment'}</button>}</footer>
       </EditorDialogFrame>
     </div>,document.body)}
    <section className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
@@ -182,7 +191,7 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
            <p className="mt-1 text-xs text-slate-500">ETA: {row.eta_date?reportDay(row.eta_date):'Not set'} · Freight Rs.{format(row.freight_lkr)} · Customs Rs.{format(row.customs_lkr)} · Clearance Rs.{format(row.clearance_lkr)}</p></div>
          <div className="flex shrink-0 items-center gap-3"><span className={`rounded-full px-3 py-1 text-xs font-bold ${row.status==='Received'?'bg-emerald-100 text-emerald-700':'bg-amber-100 text-amber-800'}`}>{row.status}</span>
            {mode==='shipments'&&['Super Admin','Store Manager'].includes(currentRole)&&<button type="button" onClick={()=>setCostReview({id:row.id,reference:row.shipment_reference,shopId})} className="rounded-lg border bg-white px-3 py-2 text-xs font-bold">Review landed cost</button>}
-           {mode==='receiving'&&['In Transit','Partially Received'].includes(row.status)&&<button type="button" disabled={saving} onClick={()=>setReceivingPo({id:row.purchase_order_id,number:row.po_number})} className="rounded-xl bg-[#172a47] px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50">Receive quantities</button>}
+           {mode==='receiving'&&['In Transit','Partially Received'].includes(row.status)&&<button type="button" disabled={saving} onClick={()=>{if(!receivingPo)setReceivingPo({id:row.purchase_order_id,number:row.po_number});}} className="rounded-xl bg-[#172a47] px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50">Receive quantities</button>}
          </div>
        </article>)}
        {visibleRows.length===0&&<p className="rounded-xl bg-slate-50 p-8 text-center text-sm text-slate-500">No shipments to show. Create a supplier purchase order first, then register its shipment.</p>}
