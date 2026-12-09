@@ -1,5 +1,5 @@
 import type {Pool} from 'pg';
-import {calculatePayroll} from './payrollCalculation';
+import {calculatePayroll,earnedPayrollCost} from './payrollCalculation';
 import {moneyCents} from './generalLedger';
 import {decimal} from './supplierAdvance';
 import {createHash} from 'node:crypto';
@@ -42,7 +42,7 @@ export async function monthlyPayrollReport(db:Pool,shopId:string,period:string){
    const contribution=(id:string)=>decimal(calc.contributions.filter(x=>x.id===id).reduce((n,x)=>n+moneyCents(x.amount),0n));
    const paid=moneyCents(r.paid),net=moneyCents(calc.netSalary);
    if(paid>net)throw Error('Salary payment exceeds liability.');
-   const amounts:Amounts={baseSalary:calc.baseSalary,overtime:sum(input.earnings,'Overtime'),bonus:sum(input.earnings,'Bonus'),allowances:sum(input.earnings,'Allowance'),grossSalary:calc.grossSalary,advanceRecovery:sum(input.deductions,'AdvanceRecovery'),otherDeductions:decimal(moneyCents(calc.ordinaryDeductions)-moneyCents(sum(input.deductions,'AdvanceRecovery'))),employeeEpf:contribution('statutory-employee-epf'),employerEpf:contribution('statutory-employer-epf'),employerEtf:contribution('statutory-employer-etf'),totalDeductions:calc.totalDeductions,netSalary:calc.netSalary,employerCost:calc.employerCost,paid:decimal(paid),outstanding:decimal(net-paid)};
+   const amounts:Amounts={baseSalary:calc.baseSalary,overtime:sum(input.earnings,'Overtime'),bonus:sum(input.earnings,'Bonus'),allowances:sum(input.earnings,'Allowance'),grossSalary:calc.grossSalary,advanceRecovery:sum(input.deductions,'AdvanceRecovery'),otherDeductions:decimal(moneyCents(calc.ordinaryDeductions)-moneyCents(sum(input.deductions,'AdvanceRecovery'))),employeeEpf:contribution('statutory-employee-epf'),employerEpf:contribution('statutory-employer-epf'),employerEtf:contribution('statutory-employer-etf'),totalDeductions:calc.totalDeductions,netSalary:calc.netSalary,employerCost:earnedPayrollCost(input).employerCost,paid:decimal(paid),outstanding:decimal(net-paid)};
    for(const k of metrics)totals[k]+=moneyCents(amounts[k]);
    return {...identity,amounts,issue:null};
   }catch(e){return {...identity,amounts:null,issue:e instanceof Error?e.message:'Payroll requires review.'};}
