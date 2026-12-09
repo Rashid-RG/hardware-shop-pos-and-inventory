@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import {moneyCents} from './generalLedger';
 import {readCheckoutPaymentSummary} from '../src/utils/mixedCheckout';
 import {reverseJournal} from './ledgerPosting';
-import {reconcileOriginalSale} from './salesReturnReconciliation';
+import {reconcileOriginalSale,assertUnreversedSaleJournals} from './salesReturnReconciliation';
 
 type OriginalPayment={id:string;method:string;amount:string};
 export function originalMixedRefundPlan(invoiceId:string,total:number,snapshot:unknown,payments:OriginalPayment[]){
@@ -117,6 +117,7 @@ export async function refundOriginalMixedCollections(c:PoolClient,input:{shopId:
   if(cheque&&cheque.accountId!==rows[0].account_id)throw Error('Cleared cheque deposit account requires reconciliation.');
   movements.push({...p,accountId:rows[0].account_id,journalId:journal?.id,chequeEvidence:cheque?.evidence});
  }
+ await assertUnreversedSaleJournals(c,shopId,movements.flatMap(m=>m.journalId?[m.journalId]:[]));
  const reviewFingerprint=refundReviewFingerprint(shopId,invoiceId,plan,movements);
  if(!input.previewOnly&&input.expectedReview!==reviewFingerprint)throw Error('Refund review changed or is missing. Reconcile the amounts before recording.');
  const destinations:{accountId:string;method:string;accountName:string;amount:number;clearedChequeAmount:number}[]=[];
