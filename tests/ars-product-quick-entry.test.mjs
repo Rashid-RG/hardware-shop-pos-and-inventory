@@ -17,14 +17,14 @@ test('technical codes are auto-generated and visible before optional product set
   assert.match(editor, /crypto\.randomUUID\(\)/);
   assert.match(editor, /setSku\(generatedCode\)/);
   assert.match(editor, /setBarcode\(generatedCode\)/);
-  const technicalSection = editor.split('showAdvancedProduct && <div')[0] || '';
+  const technicalSection = editor.split('data-product-tab="details"')[0] || '';
   assert.match(technicalSection, /id="input-prod-sku"/);
   assert.match(technicalSection, /id="input-prod-barcode"/);
-  assert.ok(editor.indexOf('id="input-prod-sku"') < editor.indexOf('showAdvancedProduct && <div'));
-  assert.ok(editor.indexOf('id="input-prod-barcode"') < editor.indexOf('showAdvancedProduct && <div'));
+  assert.ok(editor.indexOf('id="input-prod-sku"') < editor.indexOf('data-product-tab="details"'));
+  assert.ok(editor.indexOf('id="input-prod-barcode"') < editor.indexOf('data-product-tab="details"'));
   assert.match(technicalSection, /Product code \(SKU\)/);
   assert.match(technicalSection, /Number of loose pieces in one box/);
-  assert.match(editor, /setShowAdvancedProduct\(false\)/);
+  assert.match(editor, /setProductTab\('quick'\);setProductValidation\(''\)/);
 });
 
 test('product details stay optional without removing saved descriptions and variants', () => {
