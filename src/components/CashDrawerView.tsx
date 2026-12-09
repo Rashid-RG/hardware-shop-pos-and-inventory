@@ -60,7 +60,7 @@ export default function CashDrawerView({ taxConfig, cashShifts, transactions, au
   const [closingShiftId,setClosingShiftId]=useState('');
   const shiftDraftDirty=!!(floatAmount||actualCash||closingNote);
   useWorkspaceBlocker(()=>shiftLock.current||isBusy||shiftDraftDirty||uncertain);
-  const switchWorkspace=(id:'current'|'close'|'history')=>{if(shiftLock.current||isBusy||uncertain)return;setWorkspace(id);};
+  const switchWorkspace=(id:'current'|'close'|'history')=>{if(shiftLock.current||isBusy)return;setWorkspace(id);};
   const discardShiftDraft=()=>{if(shiftLock.current||isBusy||uncertain||!window.confirm('Discard unrecorded cash shift details? No shift will be opened or closed.'))return;setFloatAmount('');setActualCash('');setClosingNote('');setClosingShiftId('');};
 
   const handleOpenShift = async () => {
@@ -73,6 +73,7 @@ export default function CashDrawerView({ taxConfig, cashShifts, transactions, au
       if (!res.ok) {
         const data = await res.json().catch(() => ({ error: 'Failed to open shift' }));
         notify.warning(data.error || 'Failed to open shift.');
+        if(res.status>=500)setUncertain(true);
         return;
       }
       notify.success('Cash shift opened successfully.');
@@ -98,6 +99,7 @@ export default function CashDrawerView({ taxConfig, cashShifts, transactions, au
       if (!res.ok) {
         const data = await res.json().catch(() => ({ error: 'Failed to close shift' }));
         notify.warning(data.error || 'Failed to close shift.');
+        if(res.status>=500)setUncertain(true);
         return;
       }
       notify.success('Cash shift closed and reconciliation saved.');
