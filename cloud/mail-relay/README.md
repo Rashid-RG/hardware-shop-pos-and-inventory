@@ -83,10 +83,20 @@ Successful verification is explicitly **verified-staging**, not production regis
 
 Focused test execution: Node 22.16.0, **45 passed, 0 failed** across the eight previously passing suites and five new staging registration coordinator tests. Mocked transport and credential storage, actual SQLite and temporary replay files where applicable. The updated credential validator, registration coordinator and new test blobs match GitHub: ec44f800d515e3c2b8431248fdda1483d05b7891, 4e94129aeb5d28feb6e2b383af0c5d159f1b2180, ca742b6b24568625d52e81e5b355869b6a72e579. The new application source assertions are committed but not executed. Type checking, full build, native DPAPI, real PostgreSQL route acceptance, hosted service and actual delivery remain unverified. No operational data or live emails were changed.
 
+## Trusted installation invitations
+
+Apply the new `0003_enrollment.sql` migration after the earlier two migrations on a separate staging database. The internal `issueMailEnrollmentInvite` function requires an independently approved, enabled, unverified owner row and the exact approved email. There is no public issuance or owner creation endpoint. A single invitation expires after 15 minutes and can create one verification-only installation credential, valid for one hour. Only hashed secrets are stored centrally. The redemption trigger rechecks the owner revision, email, status and existing installations atomically. Revoked, expired, consumed or changed invitations cannot authorize another installation. Reissue and replacement require a separate reviewed workflow.
+
+The rate-limited staging POST `/v1/enrollment/redeem` accepts a bearer invitation and client-generated bootstrap token, not a recipient or installation override. It sends no email. The internal desktop client `redeemInvitation` retains the client-generated token in the existing immutable protected credential store before redemption, verifies exact local and remote identity, and reconciles a lost response through authenticated installation status. Invitation delivery and the operator-facing issuance/import workflow are still outstanding. Do not paste invitation secrets into ordinary logs or renderer storage.
+
+The existing application staging registration screen still expects a pre-retained bootstrap record. This batch does not activate the local notification owner, change production scheduling, enable self-registration, or implement credential renewal. No hosted migration or native Windows storage test was performed. No live emails or operational records were modified.
+
+Focused local regression execution: Node 22.16.0, **51 passed, 0 failed**. The initial SQLite migration test exposed a column/table constraint ordering error, corrected before the passing run. All five changed source/test blobs were verified against GitHub. The test fixtures use actual SQLite and simulated Windows protected storage and network delivery.
+
 ## Focused tests
 
 ```sh
-node --test tests/managed-email-provider.test.mjs tests/managed-email-ledger.test.mjs tests/managed-email-relay.test.mjs tests/managed-email-verification.test.mjs tests/managed-mail-client.test.mjs tests/managed-mail-binding.test.mjs tests/business-email-worker.test.mjs tests/managed-outbox-adapter.test.mjs tests/managed-registration.test.mjs tests/windows-account-credential-native.test.mjs
+node --test tests/managed-email-provider.test.mjs tests/managed-email-ledger.test.mjs tests/managed-email-relay.test.mjs tests/managed-email-verification.test.mjs tests/managed-mail-client.test.mjs tests/managed-mail-binding.test.mjs tests/business-email-worker.test.mjs tests/managed-outbox-adapter.test.mjs tests/managed-registration.test.mjs tests/managed-email-enrollment.test.mjs tests/windows-account-credential-native.test.mjs
 ```
 
 The test injects mock fetch and reservation functions, uses no credentials or network, and does not establish live provider delivery, durable reservation persistence, authorization, or deployment readiness.
