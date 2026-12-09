@@ -1,0 +1,41 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+const s=read('src/components/AccountingSettingsView.tsx'),server=read('server.ts');
+test('expense draft close protects unrecorded details without posting or removing requests',()=>{
+ const close=s.slice(s.indexOf('const closeExpenseEditor='),s.indexOf('const sendExpense='));
+ assert.match(s,/expenseDirty=!!\(expDesc\|\|expAmt!==0\|\|expCat!=='Utilities'\|\|expenseMethod!=='Cash'\|\|expenseSource\)/);
+ assert.match(close,/if\(!isExpOpen\|\|expenseLock.current\|\|expenseBusy\|\|expensePending\|\|expenseDiscard.request\)return/);
+ assert.match(close,/expenseDirty&&!await expenseDiscard.ask/);
+ assert.match(close,/event.preventDefault\(\);void closeExpenseEditor\(\)/);
+ assert.doesNotMatch(close,/localStorage|requestSubmit|onAddManualExpense|fetch\(/);
+ assert.match(s,/expenseDiscard.settle\(false\);\s*setExpenseReady\(false\)/);
+});
+test('expense popup remains bounded and pending requests are accessible outside it',()=>{
+ const start=s.indexOf('id="ars-expense-editor"'),end=s.indexOf('</EditorDialogFrame>',start);
+ assert.ok(start>=0&&end>start);
+ const form=s.slice(start,end);
+ assert.match(s,/isExpOpen && isManager && !expensePending && createPortal/);
+ assert.match(s,/onClick=\{openExpenseEditor\}/);
+ assert.match(form,/<fieldset disabled=\{expenseBusy\|\|!!expensePending\}/);
+ assert.match(form,/min-h-0 flex-1 overflow-y-auto/);
+ assert.match(form,/shrink-0 border-t/);
+ assert.match(form,/onClick=\{\(\)=>void closeExpenseEditor\(\)\}/);
+ assert.match(form,/Recorded account balance/);
+ assert.match(form,/Estimated remaining balance/);
+ assert.match(form,/Insufficient recorded funds/);
+ assert.match(form,/disabled=\{expenseBusy\|\|expenseLoading\|\|!!expensePending\|\|!expenseReady\|\|!expenseSource\}/);
+ assert.match(s,/sendExpense\(expensePending\)/);
+});
+test('expense amount guard mirrors server restrictions and retains exact saved request',()=>{
+ assert.match(s,/expenseAmountValid=Number.isFinite\(expAmt\)&&expAmt>0&&expAmt<=1_000_000_000&&Math.abs\(expAmt\*100-Math.round\(expAmt\*100\)\)<=0.00001/);
+ assert.match(s,/expenseLock.current\|\|expensePending\|\|!expenseReady\|\|expenseDiscard.request\|\|expenseLoading\|\|!isManager/);
+ assert.match(s,/chosenExpenseAccount.balance<expAmt/);
+ assert.match(s,/requestId:crypto.randomUUID\(\)/);
+ assert.match(s,/localStorage.setItem\(expenseKey,JSON.stringify\(request\)\)/);
+ assert.match(s,/setExpensePending\(request\);await sendExpense\(request\)/);
+ assert.match(s,/await onAddManualExpense\(request\);\s*localStorage.removeItem\(expenseKey\)/);
+ assert.match(server,/app.post\('\/api\/manual-expenses',requireRole\(\['Super Admin','Store Manager'\]\)/);
+ assert.match(server,/amount>1_000_000_000/);
+});
