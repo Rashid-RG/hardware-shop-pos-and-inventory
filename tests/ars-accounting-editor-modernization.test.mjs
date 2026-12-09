@@ -57,3 +57,22 @@ test('financial account transfer editor retains exact request and synchronous op
  assert.match(accounts,/value>source.balance/);
  assert.match(accounts,/source.kind!=='Representative Cash'\|\|target.kind!=='Office Cash'/);
 });
+
+test('transfer recovery retires only an exact committed transfer response',async()=>{
+ const source=accounts.slice(accounts.indexOf('async function submitTransfer('),accounts.indexOf('const headers=')).replace('request:TransferRequest','request');
+ const request={requestId:'test-request',fromAccountId:'a',toAccountId:'b',amount:100,effectiveDate:'2026-12-10',note:''};
+ const run=async(ok,data)=>{
+  let removed=0,cleared=0,message='',error='',busy=false;
+  const lock={current:false};
+  await new Function('transferLock','accountLock','busy','setBusy','setError','setMessage','fetch','headers','shopId','localStorage','transferKey','setPendingTransfer','setMode','setRevision','request',source+'\nreturn submitTransfer(request);')(lock,{current:false},false,v=>{busy=v},v=>{error=v},v=>{message=v},async()=>({ok,json:async()=>data}),{},'shop-a',{removeItem(){removed++}},'saved',v=>{if(v===null)cleared++},()=>{},()=>{},request);
+  return {removed,cleared,message,error,busy,locked:lock.current};
+ };
+ for(const [ok,data] of [[true,{}],[true,{sourceId:'transfer-shop-b-test-request',replayed:false}],[true,{sourceId:'transfer-shop-a-test-request'}],[false,{sourceId:'transfer-shop-a-test-request',replayed:false}]]){
+  const result=await run(ok,data);
+  assert.equal(result.removed,0);assert.equal(result.cleared,0);assert.ok(result.error);assert.equal(result.busy,false);assert.equal(result.locked,false);
+ }
+ for(const replayed of [false,true]){
+  const result=await run(true,{sourceId:'transfer-shop-a-test-request',replayed});
+  assert.equal(result.removed,1);assert.equal(result.cleared,1);assert.equal(result.message,'Transfer confirmed.');assert.equal(result.error,'');
+ }
+});
