@@ -113,3 +113,32 @@ test('managed registration is explicitly staged, locally authorized and cannot a
  assert.match(panel,/Check previously completed verification/);
  assert.match(panel,/Automatic delivery remains disabled/);
 });
+
+
+test('managed activation and scheduling require separate staging switches and never replace SMTP owner history',()=>{
+ const route=server.slice(server.indexOf("app.post('/api/admin/managed-mail-staging/activate'"),server.indexOf('// Staging-only registration.'));
+ assert.match(route,/requireRole\(\['Super Admin'\]\),requireBusinessEmailOwner,recoveryLimiter/);
+ assert.match(route,/!managedMailActivationAllowed\(\)\|\|!cloudWizardAvailable\(req\)\|\|!backupChangeObservationAllowed\(\)\|\|recoveryColdStart/);
+ assert.match(route,/bcrypt.compare\(password,account.passwordHash\)/);
+ assert.match(route,/confirmation!=='ACTIVATE NEW MANAGED NOTIFICATIONS'/);
+ assert.match(route,/await acquireTransactionFence\(c\)/);
+ assert.match(route,/pg_advisory_xact_lock/);
+ assert.match(route,/existing\.transport!=='managed'/);
+ assert.match(route,/history\?\.present!==false/);
+ assert.match(route,/INSERT INTO ars_business_email_owner[\s\S]*'managed'\) ON CONFLICT\(id\) DO NOTHING/);
+ assert.match(route,/await assertWriterBeforeCommit\(\);await c\.query\('COMMIT'\)/);
+ assert.doesNotMatch(route,/DELETE FROM|TRUNCATE|sendMail\(/);
+ const worker=server.slice(server.indexOf('const deliverInvoiceEmail=async()=>{'),server.indexOf('let lastDigestAttempt=0;'));
+ assert.match(worker,/if\(managedMailStagingSelected\(\)&&!managedMailDeliveryAllowed\(\)\)return/);
+ assert.match(worker,/if\(row\.transport==='managed'\)/);
+ assert.match(worker,/if\(!selected\|\|!backgroundAllowed\(\)\|\|!managedMailDeliveryAllowed\(\)\)return/);
+ assert.match(worker,/managed:createManagedOutboxAdapter/);
+ assert.match(worker,/reserveDelivery:job=>selected\.guard\.reserve\(job\)/);
+ assert.match(worker,/if\(row\.transport!=='smtp'\|\|managedMailStagingSelected\(\)\)return/);
+ assert.match(server,/const managedMailActivationAllowed=\(\)=>managedMailStagingSelected\(\)&&process\.env\.ARS_MANAGED_MAIL_STAGING_ACTIVATION==='true'/);
+ assert.match(server,/const managedMailDeliveryAllowed=\(\)=>managedMailActivationAllowed\(\)&&process\.env\.ARS_MANAGED_MAIL_STAGING_DELIVERY==='true'/);
+ const panel=readFileSync(new URL('../src/components/BusinessEmailPanel.tsx',import.meta.url),'utf8');
+ assert.match(panel,/!activationConsent\|\|!staged\|\|!status\.managedActivationAvailable\|\|!password/);
+ assert.match(panel,/confirmation:'ACTIVATE NEW MANAGED NOTIFICATIONS'/);
+ assert.match(panel,/Staging delivery selected; current service authorization and actual delivery are not confirmed/);
+});
