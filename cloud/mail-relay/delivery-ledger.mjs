@@ -3,7 +3,7 @@
 const tokenPattern=/^[A-Za-z0-9_-]{43}$/;
 const identityPattern=/^[A-Za-z0-9_-]{1,128}$/;
 const eventPattern=/^[A-Za-z0-9:._-]{1,256}$/;
-const notificationKinds=new Set(['registration-welcome','invoice','customer-payment','invoice-refund','partial-sales-return','daily-summary']);
+const notificationKinds=new Set(['registration-welcome','invoice','customer-payment','invoice-refund','partial-sales-return','supplier-payment','purchase-order-created','daily-summary']);
 const seconds=()=>Math.floor(Date.now()/1000);
 const sha256=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))),b=>b.toString(16).padStart(2,'0')).join('');
 const validEmail=value=>typeof value==='string'&&value.length<=254&&/^[^\s@<>,;:"\\\u0000-\u001f\u007f]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(value);

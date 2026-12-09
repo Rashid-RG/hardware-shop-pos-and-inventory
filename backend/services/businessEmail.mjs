@@ -46,8 +46,14 @@ export function registrationEmail({name,verified=false}){
 }
 
 export function businessEventEmail(event,shopName='ARS Distributors'){
- if(!event||!['customer-payment','invoice-refund','partial-sales-return'].includes(event.kind)||typeof event.reference!=='string'||!event.reference||!Number.isFinite(event.amount)||event.amount<0)throw Error('Invalid business notification.');
+ if(!event||!['customer-payment','invoice-refund','partial-sales-return','supplier-payment','purchase-order-created'].includes(event.kind)||typeof event.reference!=='string'||!event.reference||!Number.isFinite(event.amount)||event.amount<0)throw Error('Invalid business notification.');
  const amount='LKR '+event.amount.toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2});
+ if(['supplier-payment','purchase-order-created'].includes(event.kind)){
+  if(typeof event.supplierName!=='string'||!event.supplierName.trim()||(event.kind==='supplier-payment'&&(event.amount<=0||!['Cash','Bank Transfer','Cheque'].includes(event.method))))throw Error('Invalid supplier notification.');
+  const rows=[['Reference',event.reference],['Supplier',event.supplierName],['Date',event.date]];
+  if(event.kind==='supplier-payment')return compose({brand:shopName,title:'Supplier payment recorded',subject:'ARS Distributors | Supplier payment '+event.reference,intro:'A supplier payment has been recorded against business funds.',rows:[...rows,['Payment method',event.method],['Amount paid',amount]],message:'This is an owner notification, not a remittance advice or confirmation sent to the supplier.'});
+  return compose({brand:shopName,title:'Purchase order created',subject:'ARS Distributors | Purchase order '+event.reference,intro:'A new purchase order has been recorded.',rows:[...rows,['Order value',amount],['Status','Pending']],message:'Order value is not proof of payment, receipt of stock or supplier acceptance.'});
+ }
  const common=[['Reference',event.reference],['Customer',event.customerName||'Customer'],['Date',event.date]];
  if(event.kind==='customer-payment'){
   return compose({brand:shopName,title:'Customer payment recorded',subject:'ARS Distributors | Payment '+event.reference,intro:'A customer payment has been recorded successfully.',rows:[...common,...(event.invoiceNumber?[['Invoice',event.invoiceNumber]]:[]),['Payment method',event.method],['Amount received',amount],...(Number.isFinite(event.balanceAfter)?[['Remaining balance','LKR '+event.balanceAfter.toFixed(2)]]:[])]});

@@ -18,7 +18,7 @@ export async function runInvoiceEmailWorker({db,allowed,transport,from,render,re
   if(!allowed())return 'paused';
   const {invoice,shopName,schema,event,digest,name}=job.snapshot||{};
   const validInvoice=schema===1&&invoice&&invoice.id===job.invoice_id&&invoice.shopId===job.shop_id;
-  const validEvent=schema===2&&event&&['customer-payment','invoice-refund','partial-sales-return'].includes(event.kind)&&event.kind+':'+event.id===job.invoice_id&&event.shopId===job.shop_id;
+  const validEvent=schema===2&&event&&['customer-payment','invoice-refund','partial-sales-return','supplier-payment','purchase-order-created'].includes(event.kind)&&event.kind+':'+event.id===job.invoice_id&&event.shopId===job.shop_id;
   const validDigest=schema===3&&digest&&typeof digest.salesDay==='string'&&dailyDigestSource(job.shop_id,digest.salesDay)===job.invoice_id;
   const validWelcome=!!managed&&schema===4&&job.invoice_id===managedWelcomeSource&&job.shop_id===managedWelcomeScope&&job.id==='welcome-owner:'+job.owner_revision&&typeof name==='string'&&name.length>0&&name.length<=160;
   if((!validInvoice&&!validEvent&&!validDigest&&!validWelcome)||!validNotificationEmail(job.recipient)){

@@ -1556,7 +1556,7 @@ export const insertManualExpense = async (e: ManualExpense) => {
   );
 };
 
-export const insertSupplierPayment = async (p: SupplierPayment, sourceAccountId?:string, chequeClearance?:{chequeId:string;eventId:string;evidence:string}) => {
+export const insertSupplierPayment = async (p: SupplierPayment, sourceAccountId?:string, chequeClearance?:{chequeId:string;eventId:string;evidence:string},queueSupplierEmail?:(client:PoolClient,event:{kind:string;id:string;shopId:string;reference:string;supplierName:string;date:string;amount:number;method?:string})=>Promise<unknown>) => {
   if (!p.shopId || !Number.isFinite(p.amount) || p.amount <= 0 ||
       Math.abs(p.amount * 100 - Math.round(p.amount * 100)) > 0.00001) {
     throw new Error('Supplier payment amount must be positive with at most two decimal places.');
@@ -1639,6 +1639,7 @@ export const insertSupplierPayment = async (p: SupplierPayment, sourceAccountId?
       if(updated.rowCount!==1)throw Error('Supplier cheque clearance state changed.');
       await client.query("INSERT INTO ars_supplier_cheque_events(id,shop_id,cheque_id,previous_status,next_status,effective_date,recorded_by,note) VALUES($1,$2,$3,'Issued','Cleared',$4,$5,$6)",[chequeClearance.eventId,p.shopId,chequeClearance.chequeId,p.date,p.createdBy,chequeClearance.evidence.trim()]);
     }
+    if(sourceAccountId&&queueSupplierEmail)await queueSupplierEmail(client,{kind:'supplier-payment',id:p.id,shopId:p.shopId,reference:p.id,supplierName,date:p.date,amount:p.amount,method:p.paymentMethod});
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');
@@ -2326,7 +2327,7 @@ export async function allocateTradeDocumentNumber(client: PoolClient, kind: 'QTN
   return prefix+year+'-'+result.rows[0].last_number;
 }
 
-export const createPurchaseOrder = async (po: PurchaseOrder) => {
+export const createPurchaseOrder = async (po: PurchaseOrder,queuePurchaseEmail?:(client:PoolClient,event:{kind:string;id:string;shopId:string;reference:string;supplierName:string;date:string;amount:number;method?:string})=>Promise<unknown>) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -2363,6 +2364,7 @@ export const createPurchaseOrder = async (po: PurchaseOrder) => {
       );
     }
 
+    if(queuePurchaseEmail&&po.shopId)await queuePurchaseEmail(client,{kind:'purchase-order-created',id:po.id,shopId:po.shopId,reference:po.poNumber,supplierName:po.supplierName,date:po.date,amount:po.total});
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');

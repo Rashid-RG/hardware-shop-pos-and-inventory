@@ -6945,7 +6945,7 @@ app.post('/api/purchases', requireRole(['Super Admin', 'Store Manager', 'Invento
     status: 'Pending',
   };
   try {
-    await createPurchaseOrder(po);
+    await createPurchaseOrder(po,(client,event)=>enqueueBusinessOwnerEvent(client,event,getActiveShopContext(db,req).activeShopName));
   } catch (error) {
     return res.status(409).json({ error: (error as Error).message });
   }
@@ -7543,7 +7543,7 @@ app.post('/api/supplier-payments', requireRole(['Super Admin', 'Store Manager'])
     createdBy: sourceAccountId?authUser?.email:authUser?.name,
   };
   try {
-    await insertSupplierPayment(sp,sourceAccountId);
+    await insertSupplierPayment(sp,sourceAccountId,undefined,(client,event)=>enqueueBusinessOwnerEvent(client,event,getActiveShopContext(db,req).activeShopName));
   } catch (error) {
     return res.status(409).json({ error: (error as Error).message });
   }
@@ -8380,7 +8380,7 @@ app.get('/api/historical-payables/:id/payments',requireRole(['Super Admin','Stor
 app.post('/api/historical-payables/:id/settle',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
  const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'Historical supplier access denied.'});
  if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
- try{const result=await settleHistoricalPayable(pool,scope.shopId,scope.recordedBy,req.params.id,req.body);
+ try{const result=await settleHistoricalPayable(pool,scope.shopId,scope.recordedBy,req.params.id,req.body,(client,event)=>enqueueBusinessOwnerEvent(client,event,(db.settings.shopProfiles||[]).find(shop=>shop.id===scope.shopId)?.name||'ARS Distributors'));
  try{const refreshed=await loadStateFromNormalized();if(!refreshed)throw Error('Reload failed');db=refreshed;}catch(error){databaseWriteHealthy=false;console.error('Historical settlement committed; writes disabled',error);}
  return res.status(result.replayed?200:201).json(result);}
  catch(error){const message=error instanceof Error?error.message:'';if(['Invalid historical supplier settlement.','Settlement request already used.','Historical supplier settlement after accounting cutover requires a verified opening journal.','Historical supplier bill is not active.','Invalid settlement date.','Supplier not found in this branch.','Payment exceeds historical outstanding balance.','Payment conflicts with issued historical cheques.','Payment conflicts with pending historical cheques.','Select an active matching payment account.','Insufficient recorded funds for supplier payment.'].includes(message))return res.status(409).json({error:message});console.error('Historical settlement failed',error);return res.status(503).json({error:'Settlement not confirmed. Retry exact request.'});}
@@ -8716,7 +8716,7 @@ app.post('/api/supplier-cheques/:id/clear',requireRole(['Super Admin','Store Man
     if(!c)return res.status(404).json({error:'Supplier cheque not found in this shop.'});
     if(!c.purchase_order_id&&!c.historical_bill_id)return res.status(409).json({error:'A linked purchase order is required for supplier cheque clearance.'});
     const payment:SupplierPayment={id:'spay-cheque-'+chequeId,shopId:scope.shopId,supplierId:c.supplier_id,supplierName:c.supplier_name,purchaseOrderId:c.purchase_order_id,amount:Number(c.amount),paymentMethod:'Cheque',date:effectiveDate,note:'Supplier cheque '+c.cheque_number,createdBy:scope.recordedBy};
-    await insertSupplierPayment(payment,c.bank_account_id,{chequeId,eventId:'supplier-cheque-event-'+requestId,evidence:evidence.trim()});
+    await insertSupplierPayment(payment,c.bank_account_id,{chequeId,eventId:'supplier-cheque-event-'+requestId,evidence:evidence.trim()},(client,event)=>enqueueBusinessOwnerEvent(client,event,(db.settings.shopProfiles||[]).find(shop=>shop.id===scope.shopId)?.name||'ARS Distributors'));
     try{const fresh=await loadStateFromNormalized();if(!fresh)throw Error('Unable to reload cleared supplier payment.');db=fresh;}
     catch(error){databaseWriteHealthy=false;console.error('Supplier cheque clearance committed but reload failed; writes disabled.',error);}
     return res.json({id:chequeId,status:'Cleared',paymentId:payment.id});

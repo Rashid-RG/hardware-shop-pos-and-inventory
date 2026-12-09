@@ -6,7 +6,7 @@ import {validNotificationEmail} from './businessEmail.mjs';
 import {renderManagedNotification} from '../../cloud/mail-relay/worker.mjs';
 const uuid=v=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(v);
 const identity=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
-const kinds=new Set(['customer-payment','invoice-refund','partial-sales-return']);
+const kinds=new Set(['customer-payment','invoice-refund','partial-sales-return','supplier-payment','purchase-order-created']);
 const pick=(value,fields)=>Object.fromEntries(fields.filter(k=>value[k]!==undefined).map(k=>[k,value[k]]));
 
 export function createManagedOutboxAdapter({client,binding}){
@@ -29,7 +29,7 @@ export function createManagedOutboxAdapter({client,binding}){
     snapshot={shopName,invoice:pick(invoice,['id','invoiceNumber','customerName','date','paymentMethod','total']),attachment:{content:pdf.toString('base64')}};
    }else if(schema===2&&kinds.has(event?.kind)&&event.kind+':'+event.id===job.invoice_id&&event.shopId===job.shop_id){
     kind=event.kind;
-    snapshot={shopName,event:pick(event,['id','reference','customerName','date','amount',...(kind==='customer-payment'?['method','invoiceNumber','balanceAfter']:kind==='partial-sales-return'?['invoiceNumber','receivableReduction']:[])])};
+    snapshot={shopName,event:pick(event,['id','reference','date','amount',...(['supplier-payment','purchase-order-created'].includes(kind)?['supplierName']:['customerName']),...(kind==='supplier-payment'?['method']:[]),...(kind==='customer-payment'?['method','invoiceNumber','balanceAfter']:kind==='partial-sales-return'?['invoiceNumber','receivableReduction']:[])])};
    }else if(schema===3&&digest&&dailyDigestSource(job.shop_id,digest.salesDay)===job.invoice_id){
     kind='daily-summary';
     const summary=pick(digest,['salesDay','observedDay','invoices','cancelled','grossInvoiceValue','lowStockCount','backupHealth','lastVerifiedAt']);

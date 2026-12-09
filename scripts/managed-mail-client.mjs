@@ -4,7 +4,7 @@ import {randomBytes} from 'node:crypto';
 import {accountIdValid,validateAccountCredential} from './windows-account-credentials.mjs';
 import {resolveManagedCredential} from './managed-mail-renewal-client.mjs';
 
-const kinds=new Set(['registration-welcome','invoice','customer-payment','invoice-refund','partial-sales-return','daily-summary']);
+const kinds=new Set(['registration-welcome','invoice','customer-payment','invoice-refund','partial-sales-return','supplier-payment','purchase-order-created','daily-summary']);
 const bound=(a,b)=>a.origin===b.origin&&a.ownerId===b.ownerId&&a.installationId===b.installationId&&a.email===b.email;
 export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,renewalEnabled=false,renewalAllowed=()=>true}){
  const url=new URL(origin);

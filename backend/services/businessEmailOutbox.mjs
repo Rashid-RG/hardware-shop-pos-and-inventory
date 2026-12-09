@@ -29,14 +29,17 @@ export async function enqueueInvoiceOwnerEmail(client,invoice,shopName){
 // invoice_id is the existing outbox's unique source key. Non-invoice
 // notifications use disjoint prefixes, never a synthetic sales transaction.
 export async function enqueueBusinessOwnerEvent(client,event,shopName){
- if(!event||!['customer-payment','invoice-refund','partial-sales-return'].includes(event.kind)||!event.id||!event.shopId||!event.reference||!Number.isFinite(event.amount)||event.amount<0)throw Error('Invalid business notification source.');
- const source=event.kind+':'+event.id;
+ if(!event||!['customer-payment','invoice-refund','partial-sales-return','supplier-payment','purchase-order-created'].includes(event.kind)||!event.id||!event.shopId||!event.reference||!Number.isFinite(event.amount)||event.amount<0)throw Error('Invalid business notification source.');
+ const supplierEvent=['supplier-payment','purchase-order-created'].includes(event.kind);
+ if(supplierEvent&&(typeof event.supplierName!=='string'||!event.supplierName.trim()||(event.kind==='supplier-payment'&&(event.amount<=0||!['Cash','Bank Transfer','Cheque'].includes(event.method)))))throw Error('Invalid supplier notification source.');
+ const eventId=supplierEvent?createHash('sha256').update(JSON.stringify([event.shopId,event.id])).digest('hex'):event.id;
+ const source=event.kind+':'+eventId;
  const owner=await client.query("SELECT o.email,o.revision FROM ars_business_email_owner o JOIN users u ON "+ownerJoin+" FOR SHARE OF o,u");
  if(!owner.rows.length||!validNotificationEmail(owner.rows[0].email))return false;
  const record=owner.rows[0];
  // Strictly whitelist business fields; no cheque numbers, notes, credentials,
  // account identifiers or customer contact details are copied into these jobs.
- const snapshot=JSON.stringify({schema:2,shopName:String(shopName||'ARS Distributors'),event:{kind:event.kind,id:event.id,shopId:event.shopId,reference:event.reference,customerName:event.customerName,date:event.date,amount:event.amount,...(event.kind==='customer-payment'?{method:event.method,invoiceNumber:event.invoiceNumber,balanceAfter:event.balanceAfter}:event.kind==='partial-sales-return'?{invoiceNumber:event.invoiceNumber,receivableReduction:event.receivableReduction}:{})}});
+ const snapshot=JSON.stringify({schema:2,shopName:String(shopName||'ARS Distributors'),event:{kind:event.kind,id:eventId,shopId:event.shopId,reference:event.reference,...(supplierEvent?{supplierName:event.supplierName}:{customerName:event.customerName}),date:event.date,amount:event.amount,...(event.kind==='customer-payment'?{method:event.method,invoiceNumber:event.invoiceNumber,balanceAfter:event.balanceAfter}:event.kind==='partial-sales-return'?{invoiceNumber:event.invoiceNumber,receivableReduction:event.receivableReduction}:event.kind==='supplier-payment'?{method:event.method}:{})}});
  await client.query("INSERT INTO ars_business_email_outbox(id,invoice_id,shop_id,owner_revision,recipient,snapshot) VALUES($1,$2,$3,$4,$5,$6::jsonb) ON CONFLICT DO NOTHING",
  ['event-owner:'+source,source,event.shopId,record.revision,record.email,snapshot]);
  return true;

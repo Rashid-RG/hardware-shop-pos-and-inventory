@@ -9,7 +9,7 @@ import {deliverRecoveryCode,validRecoveryDelivery} from './recovery-delivery.mjs
 import {prepareManagedProviderRequest,submitManagedProviderMail} from './brevo-provider.mjs';
 import {invoiceEmail,businessEventEmail,registrationEmail,dailyBusinessDigestEmail} from '../../backend/services/businessEmail.mjs';
 
-const kinds=new Set(['registration-welcome','invoice','customer-payment','invoice-refund','partial-sales-return','daily-summary']);
+const kinds=new Set(['registration-welcome','invoice','customer-payment','invoice-refund','partial-sales-return','supplier-payment','purchase-order-created','daily-summary']);
 const key=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(v);
 const short=(v,n=160)=>typeof v==='string'&&v.trim().length>0&&v.length<=n&&!/[\u0000-\u001f\u007f]/.test(v);
 const money=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1e12;
@@ -34,11 +34,13 @@ export function renderManagedNotification(kind,input){
   const rendered=invoiceEmail({invoice:i,shopName:input.shopName,copyType:'Duplicate Copy'});
   return {eventId:i.id,rendered:{...rendered,attachment:{name:i.invoiceNumber.replace(/[^A-Za-z0-9_-]/g,'_')+'.pdf',content:input.attachment.content}}};
  }
- if(['customer-payment','invoice-refund','partial-sales-return'].includes(kind)){
+ if(['customer-payment','invoice-refund','partial-sales-return','supplier-payment','purchase-order-created'].includes(kind)){
   if(!only(input,['shopName','event'])||!short(input.shopName))invalid();
   const e=input.event;
-  const fields=['id','reference','customerName','date','amount',...(kind==='customer-payment'?['method','invoiceNumber','balanceAfter']:kind==='partial-sales-return'?['invoiceNumber','receivableReduction']:[])];
-  if(!only(e,fields)||!key(e.id)||!short(e.reference)||!short(e.customerName)||!date(e.date)||!money(e.amount)||!optional(e.invoiceNumber,v=>short(v,100)))invalid();
+  const supplierEvent=['supplier-payment','purchase-order-created'].includes(kind);
+  const fields=['id','reference','date','amount',...(supplierEvent?['supplierName']:['customerName']),...(kind==='supplier-payment'?['method']:[]),...(kind==='customer-payment'?['method','invoiceNumber','balanceAfter']:kind==='partial-sales-return'?['invoiceNumber','receivableReduction']:[])];
+  if(!only(e,fields)||!key(e.id)||!short(e.reference)||!short(supplierEvent?e.supplierName:e.customerName)||!date(e.date)||!money(e.amount)||!optional(e.invoiceNumber,v=>short(v,100)))invalid();
+  if(kind==='supplier-payment'&&(e.amount<=0||!['Cash','Bank Transfer','Cheque'].includes(e.method)))invalid();
   if(kind==='customer-payment'&&(!short(e.method,80)||!optional(e.balanceAfter,money)))invalid();
   if(kind==='partial-sales-return'&&(!money(e.receivableReduction)||e.receivableReduction>e.amount))invalid();
   return {eventId:e.id,rendered:businessEventEmail({...e,kind},input.shopName)};

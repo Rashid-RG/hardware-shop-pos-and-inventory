@@ -102,7 +102,7 @@ export async function listHistoricalSupplierPayments(db:Pool,shopId:string,billI
  const r=await db.query(`SELECT p.id,p.amount,p.date::text AS day,p.payment_method,p.note,h.balance_after FROM ars_historical_payable_payments h JOIN supplier_payments p ON p.shop_id=h.shop_id AND p.id=h.payment_id WHERE h.shop_id=$1 AND h.bill_id=$2 ORDER BY p.date DESC,p.id DESC`,[shopId,billId]);
  return r.rows.map(x=>({...x,amount:Number(x.amount),balance_after:Number(x.balance_after)}));
 }
-export async function settleHistoricalPayable(db:Pool,shopId:string,actor:string,billId:string,input:any){
+export async function settleHistoricalPayable(db:Pool,shopId:string,actor:string,billId:string,input:any,queueSupplierEmail?:(client:PoolClient,event:{kind:string;id:string;shopId:string;reference:string;supplierName:string;date:string;amount:number;method?:string})=>Promise<unknown>){
  const {requestId,amount,date,method,accountId}=input||{},note=typeof input?.note==='string'?input.note.trim():'';
  if(!shopId||!actor||!/^[-a-zA-Z0-9_]{1,100}$/.test(billId)||typeof requestId!=='string'||!/^[-a-zA-Z0-9_]{1,100}$/.test(requestId)||!validMoney(amount)||amount<=0||!validDay(date)||!['Cash','Bank Transfer'].includes(method)||typeof accountId!=='string'||!accountId||accountId.length>200||note.length>500)throw Error('Invalid historical supplier settlement.');
  const id='historical-supplier-'+shopId+'-'+requestId;
@@ -132,6 +132,7 @@ export async function settleHistoricalPayable(db:Pool,shopId:string,actor:string
  await client.query('INSERT INTO supplier_payments(id,shop_id,supplier_id,supplier_name,purchase_order_id,amount,payment_method,date,note,created_by) VALUES($1,$2,$3,$4,NULL,$5,$6,$7,$8,$9)',[id,shopId,a.supplier_id,supplier.company_name||supplier.name,amount,method,date,note||null,actor]);
  await client.query('INSERT INTO ars_historical_payable_payments(shop_id,bill_id,payment_id,balance_after) VALUES($1,$2,$3,$4)',[shopId,billId,id,remaining/100]);
  await client.query("INSERT INTO ars_financial_movements(id,shop_id,account_id,amount,movement_kind,source_id,recorded_by,effective_date,note) VALUES($1,$2,$3,-$4::numeric,'Supplier Payment',$5,$6,$7,$8)",['supplier-out-'+id,shopId,accountId,amount,id,actor,date,note||null]);
+ if(queueSupplierEmail)await queueSupplierEmail(client,{kind:'supplier-payment',id,shopId,reference:billId,supplierName:supplier.company_name||supplier.name,date,amount,method});
  await client.query('COMMIT');return {id,replayed:false,receipt:{balanceAfter:remaining/100}};
  }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
 }
