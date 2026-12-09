@@ -1,3 +1,4 @@
+import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import {buildGrnHtml} from '../utils/grnDocument';
 import React, { useEffect, useMemo, useState, useRef } from 'react';
 import { PackageCheck, RefreshCcw, ShieldCheck, X } from 'lucide-react';
@@ -35,6 +36,18 @@ export default function PartialReceiptPanel({ poId, poNumber, authToken, shopId,
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [balancesVerified,setBalancesVerified]=useState(false);
+  const draftDirty=!!note||Object.values(quantities).some(value=>value.trim()!==''&&value!=='0');
+  useWorkspaceBlocker(()=>posting.current||saving||(!pendingReceipt&&draftDirty));
+  const closeReceiving=()=>{
+    if(posting.current||saving||pendingReceipt)return;
+    if(draftDirty&&!window.confirm('Discard these unrecorded receiving quantities and note? Stock will not change.'))return;
+    onClose();
+  };
+  useEffect(()=>{
+    const keydown=(event:KeyboardEvent)=>{if(event.key!=='Escape'||event.defaultPrevented||event.target instanceof HTMLElement&&event.target.closest('dialog[open]'))return;event.preventDefault();closeReceiving();};
+    document.addEventListener('keydown',keydown);return()=>document.removeEventListener('keydown',keydown);
+  });
   const headers = { Authorization: `Bearer ${authToken}`, 'X-Shop-Id': shopId, 'Content-Type': 'application/json' };
   const printBatch=async(batchId:string)=>{
     const popup=window.open('','_blank','width=850,height=800');
@@ -49,13 +62,14 @@ export default function PartialReceiptPanel({ poId, poNumber, authToken, shopId,
     }catch(e){popup.close();setError(e instanceof Error?e.message:'Unable to open receiving document.');}
   };
   const refresh = async () => {
-    setLoading(true);
+    setLoading(true);setBalancesVerified(false);
     try {
       const response = await fetch(`/api/ars/purchases/${encodeURIComponent(poId)}/receipts`, { headers });
       const data = await response.json();
       if (!response.ok) throw Error(data.error || 'Cannot load receiving history');
+      if(!Array.isArray(data.items)||!Array.isArray(data.batches))throw Error('Invalid receiving balances');
       setOverview(data);
-      setQuantities({});
+      setBalancesVerified(true);
       setError('');
     } catch (e) { setError(e instanceof Error ? e.message : 'Unable to load receipts'); }
     finally { setLoading(false); }
@@ -77,7 +91,8 @@ export default function PartialReceiptPanel({ poId, poNumber, authToken, shopId,
     const quantity = Number(raw);
     return [{ purchaseOrderItemId: line.purchaseOrderItemId, quantity }];
   }), [overview, quantities]);
-  const valid = selected.length > 0 && selected.every(line => {
+  const enteredLineCount=Object.values(quantities).filter(value=>value.trim()!==''&&value!=='0').length;
+  const valid = balancesVerified && selected.length > 0 && selected.length===enteredLineCount && selected.every(line => {
     const info = overview?.items.find(item => item.purchaseOrderItemId === line.purchaseOrderItemId);
     return info && Number.isSafeInteger(line.quantity) && line.quantity > 0 && line.quantity <= info.remaining;
   });
@@ -101,7 +116,7 @@ export default function PartialReceiptPanel({ poId, poNumber, authToken, shopId,
       if (!response.ok) throw Error(data.error || 'Could not save goods receipt');
       setSuccess(data.repeated ? 'Previous receipt found; stock was not added again.' : `Goods receipt recorded. Status: ${data.status}.`);
       localStorage.removeItem(storageKey);
-      setPendingReceipt(null); setRequestKey(crypto.randomUUID()); setNote('');setStorageError('');
+      setPendingReceipt(null); setRequestKey(crypto.randomUUID()); setNote('');setQuantities({});setStorageError('');
       await refresh(); onCommitted();
     } catch (e) {
       // Keep the request key unchanged so a retry is idempotent after an uncertain network result.
@@ -113,7 +128,7 @@ export default function PartialReceiptPanel({ poId, poNumber, authToken, shopId,
       <section className="flex max-h-[94dvh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
         <header className="flex items-center justify-between border-b border-slate-200 bg-slate-900 px-5 py-4 text-white">
           <div><p className="text-xs font-bold uppercase tracking-wider text-amber-300">ARS Warehouse / Goods Received Note</p><h3 className="text-lg font-bold">{poNumber}</h3></div>
-          <button type="button" aria-label="Close receiving" onClick={onClose} disabled={saving || !!pendingReceipt} className="rounded-lg p-2 hover:bg-slate-700"><X className="h-5 w-5" /></button>
+          <button type="button" aria-label="Close receiving" onClick={closeReceiving} disabled={saving || !!pendingReceipt} className="rounded-lg p-2 hover:bg-slate-700"><X className="h-5 w-5" /></button>
         </header>
         <div className="space-y-4 overflow-y-auto p-5">
           <p className="flex items-center gap-2 text-sm text-slate-600"><ShieldCheck className="h-4 w-4 text-emerald-600" />Only enter quantities physically checked and accepted at the warehouse.</p>
@@ -168,8 +183,8 @@ export default function PartialReceiptPanel({ poId, poNumber, authToken, shopId,
           </>}
         </div>
         <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 p-4">
-          <div><p className="text-xs text-slate-500">{selected.length} line(s) selected · quantities use each line’s U/M</p>{selected.length>0&&!valid&&<p role="alert" className="mt-1 text-xs text-rose-700">Correct invalid quantities before posting. Each quantity must be a whole number within its remaining balance.</p>}</div>
-          <div className="flex gap-2"><button type="button" onClick={onClose} disabled={saving || !!pendingReceipt} className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm">Close</button>
+          <div><p className="text-xs text-slate-500">{selected.length} line(s) selected · quantities use each line’s U/M</p>{enteredLineCount>0&&!valid&&<p role="alert" className="mt-1 text-xs text-rose-700">Refresh verified balances and correct invalid or removed lines before posting. Each quantity must be a whole number within its remaining balance. Clear quantities and re-enter if a line no longer exists.</p>}</div>
+          <div className="flex gap-2"><button type="button" onClick={closeReceiving} disabled={saving || !!pendingReceipt} className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm">Close</button>
             <button type="button" onClick={() => void submit()} disabled={saving || loading || !storageReady || (!pendingReceipt && (!valid || overview?.status === 'Received'))} className="inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-40"><PackageCheck className="h-4 w-4" />{saving ? 'Recording…' : pendingReceipt ? 'Retry exact receipt' : 'Confirm received quantities'}</button></div>
         </footer>
       </section>
