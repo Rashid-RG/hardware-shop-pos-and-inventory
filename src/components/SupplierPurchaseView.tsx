@@ -199,7 +199,7 @@ export default function SupplierPurchaseView({
     }).finally(()=>{if(!controller.signal.aborted)setRefundLoading(false);});
     return ()=>controller.abort();
   },[refundReturnId,canViewReturns,financialAuthToken,financialShopId,refundVersion]);
-  const openRefund=(id:string)=>{if(refundReturnId||refundSaved||refundLock.current||returnOrder||returnLock.current||paymentLock.current){notify.warning('Finish or close the existing procurement operation first.');return;}setRefundReturnId(id);setRefundAvailability(null);setRefundLoading(true);setRefundError('');setRefundAmount('');setRefundAccount('');setRefundEvidence('');setRefundDate(reportDay(new Date()));setRefundVersion(v=>v+1);};
+  const openRefund=(id:string)=>{if(refundReturnId||refundSaved||refundLock.current||returnOrder||returnSaved||returnLock.current||paymentLock.current||paymentDraft||pendingPayment){notify.warning('Finish or close the existing procurement operation first.');return;}setRefundReturnId(id);setRefundAvailability(null);setRefundLoading(true);setRefundError('');setRefundAmount('');setRefundAccount('');setRefundEvidence('');setRefundDate(reportDay(new Date()));setRefundVersion(v=>v+1);};
   async function postSavedRefund(request:RefundRequest){
     if(refundLock.current||!canPostReturn||!refundStorageReady)return;
     refundLock.current=true;setRefundBusy(true);setRefundError('');
@@ -290,7 +290,21 @@ export default function SupplierPurchaseView({
   const [pendingPayment,setPendingPayment]=useState<SupplierPaymentRequest|null>(null);
   const [storageReady,setStorageReady]=useState(false);
   const paymentLock=useRef(false);
-  const procurementOperationBlocked=()=>returnLock.current||refundLock.current||paymentLock.current||returnBusy||refundBusy||isPaymentSubmitting||!!returnOrder||!!(refundReturnId&&canPostReturn&&!refundSaved&&(refundAmount||refundAccount||refundEvidence||refundDate!==reportDay(new Date())));
+  const paymentInitialDate=useRef('');
+  const closeSupplierPayment=()=>{
+    if(paymentLock.current||isPaymentSubmitting||pendingPayment)return;
+    if((paymentAmount||paymentMethod!=='Bank Transfer'||paymentDate!==paymentInitialDate.current||paymentNote||sourceId)&&!window.confirm('Discard these unrecorded supplier payment details?'))return;
+    setPaymentDraft(null);
+  };
+  useEffect(()=>{
+    if(!paymentDraft||pendingPayment||isPaymentSubmitting)return;
+    const keydown=(event:KeyboardEvent)=>{
+      if(event.key!=='Escape'||event.defaultPrevented||event.target instanceof HTMLElement&&event.target.closest('dialog[open]'))return;
+      event.preventDefault();closeSupplierPayment();
+    };
+    document.addEventListener('keydown',keydown);return()=>document.removeEventListener('keydown',keydown);
+  });
+  const procurementOperationBlocked=()=>returnLock.current||refundLock.current||paymentLock.current||returnBusy||refundBusy||isPaymentSubmitting||!!(returnOrder&&!returnSaved)||!!(refundReturnId&&canPostReturn&&!refundSaved&&(refundAmount||refundAccount||refundEvidence||refundDate!==reportDay(new Date())));
   useWorkspaceBlocker(procurementOperationBlocked);
   const financialEnabled=!!financialAuthToken&&!!financialShopId&&!!financialOwner&&['Super Admin','Store Manager'].includes(currentRole);
   const paymentStorageKey='ars:pending-supplier-payment:'+JSON.stringify([financialOwner||'',financialShopId||'']);
@@ -504,6 +518,7 @@ export default function SupplierPurchaseView({
   const detailPaid=detailPayments.reduce((sum,p)=>sum+p.amount,0);
   const openPaymentModal = (supplierId: string, supplierName: string, purchaseOrderId?: string) => {
     if(paymentDraft||pendingPayment||paymentLock.current||procurementOperationBlocked()){notify.warning('Finish or review the existing procurement operation first.');return;}
+    paymentInitialDate.current=reportDay(new Date());
     setPaymentDraft({ supplierId, supplierName, purchaseOrderId });
     setPaymentAmount('');
     setPaymentMethod('Bank Transfer');
@@ -571,7 +586,7 @@ export default function SupplierPurchaseView({
         <div className="flex bg-slate-100 p-1.5 rounded-lg border border-slate-200">
           <button
             onClick={() => {
-              if(procurementOperationBlocked()||isPOOpen||isSupOpen||paymentDraft||supplierContactId){notify.warning('Finish or close the current procurement editor before switching.');return;}
+              if(procurementOperationBlocked()||isPOOpen||isSupOpen||(paymentDraft&&!pendingPayment)||supplierContactId){notify.warning('Finish or close the current procurement editor before switching.');return;}
               setActiveTab('purchases');
               setSearchTerm('');
             }}
@@ -583,7 +598,7 @@ export default function SupplierPurchaseView({
           </button>
           <button
             onClick={() => {
-              if(procurementOperationBlocked()||isPOOpen||isSupOpen||paymentDraft||supplierContactId){notify.warning('Finish or close the current procurement editor before switching.');return;}
+              if(procurementOperationBlocked()||isPOOpen||isSupOpen||(paymentDraft&&!pendingPayment)||supplierContactId){notify.warning('Finish or close the current procurement editor before switching.');return;}
               setActiveTab('suppliers');
               setSearchTerm('');
             }}
@@ -597,7 +612,7 @@ export default function SupplierPurchaseView({
       </div>
 
       {canPostReturn&&(returnOrder||returnSaved||returnError)&&<section className="rounded-xl border border-slate-200 bg-white p-4 space-y-3" aria-label="Purchase return">
-        <div className="flex justify-between"><div><h3 className="font-semibold">Record purchase return</h3><p className="text-xs text-slate-600">{returnOrder?.poNumber||returnSaved?.poId} · {returnOrder?.supplierName}</p></div>{!returnSaved&&<button type="button" onClick={()=>{if(returnLock.current||returnBusy)return;if((returnReason||returnEvidence||Object.keys(returnDraft).length)&&!window.confirm('Discard these unrecorded purchase return details?'))return;setReturnOrder(null);setReturnError('');}} className="text-sm underline">Close</button>}</div>
+        <div className="flex justify-between"><div><h3 className="font-semibold">Record purchase return</h3><p className="text-xs text-slate-600">{returnOrder?.poNumber||returnSaved?.poId} · {returnOrder?.supplierName}</p></div>{!returnSaved&&<button type="button" onClick={()=>{if(returnLock.current||returnBusy)return;if((returnReason||returnEvidence||returnDate!==reportDay(new Date())||Object.keys(returnDraft).length)&&!window.confirm('Discard these unrecorded purchase return details?'))return;setReturnOrder(null);setReturnError('');}} className="text-sm underline">Close</button>}</div>
         {returnError&&<p role="alert" className="text-sm text-red-700">{returnError}</p>}
         {returnSaved?<div className="space-y-2"><p className="text-sm">Saved request: {returnSaved.requestId}. {returnSaved.items.length} lines. Retry only this request to avoid duplicate stock deductions.</p><button type="button" disabled={returnBusy||!returnStorageReady} onClick={()=>void postSavedReturn(returnSaved)} className="rounded bg-slate-900 text-white px-3 py-2 disabled:opacity-50">{returnBusy?'Submitting…':'Retry saved return'}</button></div>:returnOrder&&<form onSubmit={submitReturn} className="space-y-3">
           <label className="block text-sm">Return date<input type="date" required max={reportDay(new Date())} value={returnDate} onChange={e=>{if(Object.keys(returnDraft).length&&!window.confirm('Changing the return date reloads eligible quantities and clears the entered return lines. Continue?'))return;setReturnDate(e.target.value);}} className="block rounded border p-2"/></label>
@@ -893,9 +908,9 @@ export default function SupplierPurchaseView({
       )}
 
       {pendingPayment&&<div className="rounded border border-amber-300 bg-amber-50 p-3 text-sm"><strong>Unconfirmed supplier payment</strong><p>{pendingPayment.supplierName} · Rs. {pendingPayment.amount.toFixed(2)} · {pendingPayment.date}</p><p>Retry the original request, not a new payment.</p>{sourceError&&<p role="alert">{sourceError}</p>}<button type="button" disabled={isPaymentSubmitting} className="rounded bg-slate-900 text-white px-3 py-2" onClick={()=>void submitSavedSupplierPayment(pendingPayment)}>Retry exact payment</button></div>}
-      {paymentDraft && (
+      {paymentDraft && !pendingPayment && (
         <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 z-[120]">
-          <EditorDialogFrame compact title="Record supplier payment" subtitle="Confirm the completed payment and its source account." section="Supplier payments" closeLabel="Close supplier payment" busy={isPaymentSubmitting} onClose={()=>setPaymentDraft(null)}>
+          <EditorDialogFrame compact title="Record supplier payment" subtitle="Confirm the completed payment and its source account." section="Supplier payments" closeLabel="Close supplier payment" busy={isPaymentSubmitting} onClose={closeSupplierPayment}>
             <form onSubmit={handleSubmitPayment} className="min-h-0 flex flex-1 flex-col text-sm font-sans">
               <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-3 p-4">
               <div className="rounded-lg bg-slate-50 border border-slate-100 p-3 text-slate-700">
@@ -935,7 +950,7 @@ export default function SupplierPurchaseView({
 
               </div>
               <div className="shrink-0 border-t border-slate-200 bg-white p-4 flex gap-3">
-                <button type="button" disabled={isPaymentSubmitting} onClick={() => setPaymentDraft(null)} className="flex-1 py-2 text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded">Cancel</button>
+                <button type="button" disabled={isPaymentSubmitting} onClick={closeSupplierPayment} className="flex-1 py-2 text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded">Cancel</button>
                 <button type="submit" disabled={isPaymentSubmitting||!!pendingPayment||!supplierPaymentReady} className="flex-1 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded shadow-3xs transition">
                   {isPaymentSubmitting ? 'Saving...' : 'Save Payment'}
                 </button>
