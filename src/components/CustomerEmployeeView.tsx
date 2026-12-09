@@ -1,3 +1,4 @@
+import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import { SidePanelFrame } from './SidePanelFrame';
 import { reportDay, savedSaleUnit } from '../utils/reporting';
 import { ReportExportMenu } from './ReportExportMenu';
@@ -136,6 +137,7 @@ export default function CustomerEmployeeView({
   const paymentStorageKey='ars:pending-collection:'+JSON.stringify([paymentDraftOwner,taxConfig.activeShopId]);
   const [pendingCollection,setPendingCollection]=useState<PendingCollection|null>(()=>{try{return JSON.parse(localStorage.getItem(paymentStorageKey)||'null');}catch{return null;}});
   const paymentLock=useRef(false);
+  useWorkspaceBlocker(()=>paymentLock.current||isPaymentSubmitting);
   const [destinationAccountId,setDestinationAccountId]=useState('');
   const [collectionAccounts,setCollectionAccounts]=useState<CollectionAccount[]>([]);
   const [destinationError,setDestinationError]=useState('');
