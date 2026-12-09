@@ -43,6 +43,20 @@ test('historical bill activation, pending cheque reservations, cancellation, cle
  assert.equal(receipt.invoiceNumber,'OLD-001');assert.equal(receipt.balanceAfter,100);
  assert.deepEqual(await addCustomerCreditPayment(cp,true,bank,ce),receipt);
  assert.equal(await customerOutstanding(),100);assert.equal(await bankBalance(),800);
+ const {listCustomerCheques}=await import('../backend/financialAccounts.ts');
+ const verified=(await listCustomerCheques(pool,shopId)).find(q=>q.id===c.id);
+ assert.equal(verified.clearanceReviewRequired,false);assert.equal(verified.paymentId,cp.id);
+ // Isolate deliberately inconsistent evidence within an uncommitted transaction.
+ const proof=await pool.connect();
+ try{
+  await proof.query('BEGIN');
+  const {assertClearedCustomerChequeEvidence}=await import('../backend/customerChequeEvidence.ts');
+  await assertClearedCustomerChequeEvidence(proof,shopId,c.id);
+  await proof.query("UPDATE customer_credit_payments SET amount=amount+0.01 WHERE shop_id=$1 AND id=$2",[shopId,cp.id]);
+  await assert.rejects(assertClearedCustomerChequeEvidence(proof,shopId,c.id),/evidence requires reconciliation/);
+  assert.equal((await listCustomerCheques(proof,shopId)).find(q=>q.id===c.id).clearanceReviewRequired,true);
+ }finally{await proof.query('ROLLBACK');proof.release();}
+ assert.equal(await customerOutstanding(),100);assert.equal(await bankBalance(),800);
  const s={id:'supplier-cheque-'+id(),shopId,supplierId,historicalBillId:sBill,bankAccountId:bank,chequeNumber:'OUT-001',amount:300,issuedDate:day,dueDate:day,recordedBy:actor};
  await registerSupplierCheque(pool,s);assert.equal((await registerSupplierCheque(pool,s)).replayed,true);
  await assert.rejects(registerSupplierCheque(pool,{...s,id:id(),chequeNumber:'OUT-002',amount:101}),/available historical supplier/);
