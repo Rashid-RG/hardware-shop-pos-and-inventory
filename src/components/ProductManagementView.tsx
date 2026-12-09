@@ -723,9 +723,6 @@ export default function ProductManagementView({
       ]};
       try{validateSharedStock(newSharedStock);}catch(error){notify.warning(String(error));return;}
     }
-    submitInFlight.current=true;
-    setIsSubmitting(true);
-
     const finalVariants = hasVariants 
       ? cleanedVariants 
       : (hasSimpleAttributes || existingSynthetic
@@ -770,6 +767,8 @@ export default function ProductManagementView({
       variants: finalVariants,
     };
 
+    submitInFlight.current=true;
+    setIsSubmitting(true);
     try {
       if (editingProduct) {
         await onEditProduct(editingProduct.id, { ...payload, expectedStockQuantity:editingProduct.quantity, expectedVariantStock:(editingProduct.variants||[]).map(v=>({id:v.id,quantity:v.quantity})), reason: 'Modified catalog specifications' });
