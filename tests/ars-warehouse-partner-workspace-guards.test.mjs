@@ -33,6 +33,10 @@ test('receiving validation refuses stale balances and missing or excessive lines
  assert.equal(check({1:'2'},selected,overview,true),true);
  assert.equal(check({1:'2'},selected,overview,false),false);
  assert.equal(check({1:'2',2:'1'},selected,overview,true),false);
+ assert.equal(check({1:'2',2:undefined},selected,overview,true),false);
+ assert.equal(check({1:'2',2:3},selected,overview,true),false);
+ assert.equal(check({1:'2',2:''},selected,overview,true),true);
+ assert.equal(check({1:'2',2:'0'},selected,overview,true),true);
  assert.equal(check({1:'5'},[{purchaseOrderItemId:1,quantity:5}],overview,true),false);
  assert.match(s,/const request = pendingReceipt \|\| \{ requestKey, note, items: selected \}/);
  assert.match(s,/setPendingReceipt\(null\); setRequestKey\(crypto.randomUUID\(\)\); setNote\(''\);setQuantities\(\{\}\)/);
