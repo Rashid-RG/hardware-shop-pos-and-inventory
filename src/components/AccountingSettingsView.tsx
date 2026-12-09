@@ -1,6 +1,6 @@
 import { EditorDialogFrame } from './EditorDialogFrame';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
-import {sameEditableDraft} from '../utils/desktopCloseBridge.mjs';
+import {desktopCloseBridge,sameEditableDraft} from '../utils/desktopCloseBridge.mjs';
 import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog';
 import { createPortal } from 'react-dom';
 import {activeFinanceNavigation} from '../utils/financeNavigation';
@@ -124,6 +124,7 @@ export default function AccountingSettingsView({
   const [expensePending,setExpensePending]=useState<ExpenseRequest|null>(null);
   const [expenseReady,setExpenseReady]=useState(false);
   const expenseLock=useRef(false);
+  useWorkspaceBlocker(()=>expenseLock.current||expenseBusy);
   const expenseDiscard=useConfirmationDialog();
   const expenseShop=financialShopId||taxConfig.activeShopId||'';
   const expenseKey='ars:pending-expense:'+JSON.stringify([financialOwner||'',expenseShop]);
@@ -217,12 +218,17 @@ export default function AccountingSettingsView({
     if(settingsDirty){notify.warning('Save or discard the unsaved company settings before switching.');return false;}
     return true;
   };
+  const financialNavigationReady=()=>{
+    try{if(desktopCloseBridge().inspectNavigation()==='clean')return true;}catch{/* Fail closed. */}
+    notify.warning('Finish the active editor or wait for the current financial operation before switching.');return false;
+  };
   const switchFinanceTab=(tab:'accounting'|'settings')=>{
-    if(tab===activeTab||!settingsCanSwitch())return;
+    if(tab===activeTab||!settingsCanSwitch()||!financialNavigationReady())return;
     if(document.querySelector('[aria-modal="true"],dialog[open]')){notify.warning('Close the current editor before switching.');return;}
     setActiveTab(tab);
   };
   const switchFinancialWorkspace=(id:string)=>{
+    if(id===financeWorkspace||!financialNavigationReady())return;
     if(document.querySelector('[aria-modal="true"],dialog[open]')){notify.warning('Close the current editor before switching.');return;}
     setFinanceWorkspace(id);
   };
