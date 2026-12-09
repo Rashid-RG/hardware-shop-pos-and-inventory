@@ -1,4 +1,6 @@
 import { EditorDialogFrame } from './EditorDialogFrame';
+import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
+import {sameEditableDraft} from '../utils/desktopCloseBridge.mjs';
 import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog';
 import { createPortal } from 'react-dom';
 import {activeFinanceNavigation} from '../utils/financeNavigation';
@@ -194,6 +196,34 @@ export default function AccountingSettingsView({
   const [websiteUrl, setWebsiteUrl] = useState(defaultInvoiceCompanyMeta.websiteUrl);
   const [socialLinks, setSocialLinks] = useState(defaultInvoiceCompanyMeta.socialLinks);
   const [isSettingsSaved, setIsSettingsSaved] = useState(false);
+  const [settingsBaseline,setSettingsBaseline]=useState<Record<string,unknown>|null>(null);
+  const [settingsSource,setSettingsSource]=useState<{scope:string;signature:string}|null>(null);
+  const [settingsBusy,setSettingsBusy]=useState(false);
+  const [logoBusy,setLogoBusy]=useState(false);
+  const settingsLock=useRef(false),logoLock=useRef(false);
+  const settingsDiscard=useConfirmationDialog();
+  const settingsScope=JSON.stringify([authToken,financialOwner,financialShopId,currentRole,canManageGlobalSettings]);
+  const settingsScopeRef=useRef(settingsScope);
+  React.useLayoutEffect(()=>{settingsScopeRef.current=settingsScope;},[settingsScope]);
+  const settingsSignature=JSON.stringify([taxConfig.activeShopId,taxConfig.currency,taxConfig.storeName,taxConfig.taxRate,taxConfig.invoicePrefix,taxConfig.logoUrl,toDefaultShopProfiles(taxConfig)]);
+  const settingsSnapshot={storeName,taxRate,currency,invoicePrefix,logoUrl,shopAddress,shopPhone,printFormat,shopProfiles,activeShopId,companyLegalName,companyTagline,businessRegistrationNo,vatRegistrationNo,tinNo,supportPhone,supportEmail,websiteUrl,socialLinks};
+  const settingsDirty=!!settingsBaseline&&!sameEditableDraft(settingsSnapshot,settingsBaseline);
+  const settingsConflict=!!settingsSource&&(settingsSource.scope!==settingsScope||settingsSource.signature!==settingsSignature);
+  useWorkspaceBlocker(()=>settingsDirty||settingsLock.current||logoLock.current||settingsBusy||logoBusy);
+  const settingsCanSwitch=()=>{
+    if(settingsLock.current||logoLock.current||settingsBusy||logoBusy)return false;
+    if(settingsDirty){notify.warning('Save or discard the unsaved company settings before switching.');return false;}
+    return true;
+  };
+  const switchFinanceTab=(tab:'accounting'|'settings')=>{
+    if(tab===activeTab||!settingsCanSwitch())return;
+    if(document.querySelector('[aria-modal="true"],dialog[open]')){notify.warning('Close the current editor before switching.');return;}
+    setActiveTab(tab);
+  };
+  const switchFinancialWorkspace=(id:string)=>{
+    if(document.querySelector('[aria-modal="true"],dialog[open]')){notify.warning('Close the current editor before switching.');return;}
+    setFinanceWorkspace(id);
+  };
 
   const isWholesaleShopProfile = (shop: { id?: string; name?: string }) => {
     const normalizedName = String(shop.name || '').toLowerCase();
@@ -207,6 +237,9 @@ export default function AccountingSettingsView({
   };
 
   const handleUploadShopLogo = async (file: File) => {
+    if(logoLock.current||settingsLock.current||settingsConflict||!settingsBaseline)return;
+    logoLock.current=true;setLogoBusy(true);const scope=settingsScope;
+    try{
     const formData = new FormData();
     formData.append('image', file);
 
@@ -219,41 +252,49 @@ export default function AccountingSettingsView({
       throw new Error(data.error || 'Failed to upload shop logo');
     }
 
-    setLogoUrl(sanitizeImageSrc(data.imageUrl) || '');
+    if(settingsScopeRef.current===scope)setLogoUrl(sanitizeImageSrc(data.imageUrl) || '');
+    }finally{logoLock.current=false;setLogoBusy(false);}
   };
 
-  useEffect(() => {
-    const profiles = toDefaultShopProfiles(taxConfig);
-    const selectedShopId = taxConfig.activeShopId || profiles[0].id;
-    const activeShop = profiles.find((shop) => shop.id === selectedShopId) || profiles[0];
-    const activeInvoiceMeta = {
-      ...defaultInvoiceCompanyMeta,
-      ...(activeShop.invoiceCompanyMeta || {}),
+  const loadSettingsProfile=(config:StoreSettings,requestedShopId?:string)=>{
+    const profiles=toDefaultShopProfiles(config);
+    const selectedShopId=requestedShopId||config.activeShopId||profiles[0].id;
+    const activeShop=profiles.find(shop=>shop.id===selectedShopId)||profiles[0];
+    const meta={...defaultInvoiceCompanyMeta,...(activeShop.invoiceCompanyMeta||{})};
+    const next={
+      storeName:arsDisplayName(activeShop.name||config.storeName),taxRate:activeShop.taxRate??config.taxRate,
+      currency:config.currency,invoicePrefix:activeShop.invoicePrefix??config.invoicePrefix,
+      logoUrl:sanitizeImageSrc(activeShop.logoUrl||config.logoUrl||'')||'',shopAddress:activeShop.address||'',shopPhone:activeShop.phone||'',
+      printFormat:(activeShop.printFormat==='thermal'?'thermal':'a4') as 'a4'|'thermal',
+      shopProfiles:profiles,activeShopId:activeShop.id,
+      companyLegalName:meta.companyLegalName||defaultInvoiceCompanyMeta.companyLegalName,companyTagline:meta.companyTagline||defaultInvoiceCompanyMeta.companyTagline,
+      businessRegistrationNo:meta.businessRegistrationNo||'',vatRegistrationNo:meta.vatRegistrationNo||'',tinNo:meta.tinNo||'',
+      supportPhone:meta.supportPhone||'',supportEmail:meta.supportEmail||'',websiteUrl:meta.websiteUrl||'',socialLinks:meta.socialLinks||''
     };
-
-    setShopProfiles(profiles);
-    setActiveShopId(selectedShopId);
-    setStoreName(arsDisplayName(activeShop.name || taxConfig.storeName));
-    setTaxRate(activeShop.taxRate ?? taxConfig.taxRate);
-    setCurrency(taxConfig.currency);
-    setInvoicePrefix(activeShop.invoicePrefix ?? taxConfig.invoicePrefix);
-    setLogoUrl(sanitizeImageSrc(activeShop.logoUrl || taxConfig.logoUrl || '') || '');
-    setShopAddress(activeShop.address || '');
-    setShopPhone(activeShop.phone || '');
-    setPrintFormat((activeShop.printFormat as 'a4' | 'thermal') || 'a4');
-    setCompanyLegalName(activeInvoiceMeta.companyLegalName || defaultInvoiceCompanyMeta.companyLegalName);
-    setCompanyTagline(activeInvoiceMeta.companyTagline || defaultInvoiceCompanyMeta.companyTagline);
-    setBusinessRegistrationNo(activeInvoiceMeta.businessRegistrationNo || '');
-    setVatRegistrationNo(activeInvoiceMeta.vatRegistrationNo || '');
-    setTinNo(activeInvoiceMeta.tinNo || '');
-    setSupportPhone(activeInvoiceMeta.supportPhone || '');
-    setSupportEmail(activeInvoiceMeta.supportEmail || '');
-    setWebsiteUrl(activeInvoiceMeta.websiteUrl || '');
-    setSocialLinks(activeInvoiceMeta.socialLinks || '');
-  }, [taxConfig]);
+    setShopProfiles(next.shopProfiles);setActiveShopId(next.activeShopId);setStoreName(next.storeName);setTaxRate(next.taxRate);setCurrency(next.currency);
+    setInvoicePrefix(next.invoicePrefix);setLogoUrl(next.logoUrl);setShopAddress(next.shopAddress);setShopPhone(next.shopPhone);setPrintFormat(next.printFormat);
+    setCompanyLegalName(next.companyLegalName);setCompanyTagline(next.companyTagline);setBusinessRegistrationNo(next.businessRegistrationNo);setVatRegistrationNo(next.vatRegistrationNo);
+    setTinNo(next.tinNo);setSupportPhone(next.supportPhone);setSupportEmail(next.supportEmail);setWebsiteUrl(next.websiteUrl);setSocialLinks(next.socialLinks);
+    setSettingsBaseline(next);setSettingsSource({scope:settingsScope,signature:settingsSignature});
+  };
+  useEffect(()=>{
+    if(settingsBusy||logoBusy)return;
+    // An intentional switch is guarded. Forced authorization changes must
+    // never carry settings from an earlier account into the new scope.
+    if(!settingsSource||settingsSource.scope!==settingsScope||(!settingsDirty&&settingsSource.signature!==settingsSignature)){
+      loadSettingsProfile(taxConfig);
+    }
+  },[settingsScope,settingsSignature,settingsBusy,logoBusy,settingsDirty]);
+  const discardSettings=async()=>{
+    if(settingsLock.current||logoLock.current||settingsBusy||logoBusy)return;
+    const scope=settingsScope;
+    if(!await settingsDiscard.ask({title:'Discard unsaved company settings?',message:'Reload the latest saved company profile. Unsaved configuration changes will be lost; no save will be submitted.',confirmLabel:'Discard changes',destructive:true}))return;
+    if(settingsScopeRef.current!==scope||settingsLock.current||logoLock.current)return;
+    loadSettingsProfile(taxConfig);
+  };
 
   const addShopProfile = () => {
-    if(!canManageGlobalSettings)return;
+    if(!canManageGlobalSettings||!settingsCanSwitch()||settingsConflict)return;
     const newShopId = `shop-${Date.now()}`;
     const newShop = {
       id: newShopId,
@@ -290,32 +331,14 @@ export default function AccountingSettingsView({
   };
 
   const handleShopChange = (shopId: string) => {
+    if(!settingsCanSwitch()||settingsConflict)return;
     if(!canManageGlobalSettings&&shopId!==financialShopId)return;
     const activeShop = shopProfiles.find((shop) => shop.id === shopId);
     if (!activeShop) {
       return;
     }
-    setActiveShopId(shopId);
-    setStoreName(arsDisplayName(activeShop.name || 'ARS Distributor'));
-    setInvoicePrefix(activeShop.invoicePrefix || 'SL-INV');
-    setTaxRate(Number(activeShop.taxRate ?? 0));
-    setLogoUrl(sanitizeImageSrc(activeShop.logoUrl || '') || '');
-    setShopAddress(activeShop.address || '');
-    setShopPhone(activeShop.phone || '');
-    setPrintFormat(isWholesaleShopProfile(activeShop) ? 'a4' : ((activeShop.printFormat as 'a4' | 'thermal') || 'a4'));
-    const activeInvoiceMeta = {
-      ...defaultInvoiceCompanyMeta,
-      ...(activeShop.invoiceCompanyMeta || {}),
-    };
-    setCompanyLegalName(activeInvoiceMeta.companyLegalName || defaultInvoiceCompanyMeta.companyLegalName);
-    setCompanyTagline(activeInvoiceMeta.companyTagline || defaultInvoiceCompanyMeta.companyTagline);
-    setBusinessRegistrationNo(activeInvoiceMeta.businessRegistrationNo || '');
-    setVatRegistrationNo(activeInvoiceMeta.vatRegistrationNo || '');
-    setTinNo(activeInvoiceMeta.tinNo || '');
-    setSupportPhone(activeInvoiceMeta.supportPhone || '');
-    setSupportEmail(activeInvoiceMeta.supportEmail || '');
-    setWebsiteUrl(activeInvoiceMeta.websiteUrl || '');
-    setSocialLinks(activeInvoiceMeta.socialLinks || '');
+    loadSettingsProfile(taxConfig,shopId);
+
   };
 
   // Invoice value is not cash income; stock procurement is not cost of goods sold.
@@ -372,6 +395,8 @@ export default function AccountingSettingsView({
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    if(settingsLock.current||logoLock.current||settingsBusy||logoBusy||!settingsBaseline)return;
+    if(settingsConflict){notify.warning('Saved company settings changed. Discard this draft and review the latest settings before saving.');return;}
 
     if(!canManageGlobalSettings&&(!financialShopId||activeShopId!==financialShopId)){notify.warning('Select your authorized branch.');return;}
     const sourceProfiles=canManageGlobalSettings?shopProfiles:(taxConfig.shopProfiles||[]);
@@ -405,6 +430,8 @@ export default function AccountingSettingsView({
 
     const activeShop = nextProfiles.find((shop) => shop.id === activeShopId) || nextProfiles[0];
 
+    settingsLock.current=true;setSettingsBusy(true);
+    const submittedScope=settingsScope;
     try {
       await onUpdateTaxConfig(canManageGlobalSettings?{
         storeName: activeShop?.name || storeName,
@@ -417,11 +444,13 @@ export default function AccountingSettingsView({
         activeShopId: activeShop?.id,
         shopProfiles: nextProfiles,
       }:{...taxConfig,shopProfiles:nextProfiles});
+      if(settingsScopeRef.current!==submittedScope)return;
+      setSettingsBaseline(settingsSnapshot);
       setIsSettingsSaved(true);
       setTimeout(() => setIsSettingsSaved(false), 3000);
     } catch (err: any) {
       notify.warning(err.message || 'Failed to save settings');
-    }
+    }finally{settingsLock.current=false;setSettingsBusy(false);}
   };
 
   const isManager = ['Super Admin', 'Store Manager'].includes(currentRole);
@@ -430,11 +459,12 @@ export default function AccountingSettingsView({
 
   return (
     <div className="space-y-3 motion-safe:animate-fade-in font-sans selection:bg-amber-100">
+      {settingsDiscard.request&&<ConfirmationDialog request={settingsDiscard.request} onDecision={settingsDiscard.settle}/>}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-2">
         <span className="px-2 text-xs font-semibold text-slate-600">Finance &amp; company profile</span>
         <div className="flex bg-slate-100 p-1.5 rounded-lg border border-slate-200 shrink-0">
           <button
-            onClick={() => setActiveTab('accounting')}
+            onClick={()=>switchFinanceTab('accounting')}
             className={`px-4 py-1.5 rounded text-xs font-semibold tracking-tight transition-all ${
               activeTab === 'accounting' ? 'bg-white text-slate-950 shadow-xs' : 'text-slate-500 hover:text-slate-800'
             }`}
@@ -442,7 +472,7 @@ export default function AccountingSettingsView({
             Financial Ledger
           </button>
           <button
-            onClick={() => setActiveTab('settings')}
+            onClick={()=>switchFinanceTab('settings')}
             className={`px-4 py-1.5 rounded text-xs font-semibold tracking-tight transition-all ${
               activeTab === 'settings' ? 'bg-white text-slate-950 shadow-xs' : 'text-slate-500 hover:text-slate-800'
             }`}
@@ -467,12 +497,12 @@ export default function AccountingSettingsView({
               {financeGroups.map(group=>{
                 const Icon=financeIcons[group.id as keyof typeof financeIcons]||BookOpen;
                 const selected=financeGroup.id===group.id;
-                return <button key={group.id} type="button" aria-pressed={selected} title={group.description} onClick={()=>{if(!selected)setFinanceWorkspace(group.items[0].id);}} className={'flex min-w-fit flex-1 items-center justify-center gap-2 rounded-lg px-3 py-3 text-sm font-semibold transition-colors '+(selected?'bg-[#182a45] text-white':'text-slate-600 hover:bg-slate-100')}><Icon className="h-4 w-4 shrink-0" aria-hidden="true"/>{group.label}</button>;
+                return <button key={group.id} type="button" aria-pressed={selected} title={group.description} onClick={()=>{if(!selected)switchFinancialWorkspace(group.items[0].id);}} className={'flex min-w-fit flex-1 items-center justify-center gap-2 rounded-lg px-3 py-3 text-sm font-semibold transition-colors '+(selected?'bg-[#182a45] text-white':'text-slate-600 hover:bg-slate-100')}><Icon className="h-4 w-4 shrink-0" aria-hidden="true"/>{group.label}</button>;
               })}
             </nav>
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/70 px-3 py-2">
               <div className="flex items-center gap-2 text-xs text-slate-500"><span>{financeGroup.label}</span>{financeGroup.items.length>1&&<><ChevronRight className="h-3 w-3" aria-hidden="true"/><strong className="text-slate-800">{financeItem.label}</strong></>}</div>
-              {financeGroup.items.length>1&&<label className="flex items-center gap-2 text-xs font-semibold text-slate-600">Section<select aria-label="Financial workspaces" value={financeWorkspace} onChange={e=>setFinanceWorkspace(e.target.value)} className="max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900">{financeGroup.items.map(item=><option key={item.id} value={item.id}>{item.label}</option>)}</select></label>}
+              {financeGroup.items.length>1&&<label className="flex items-center gap-2 text-xs font-semibold text-slate-600">Section<select aria-label="Financial workspaces" value={financeWorkspace} onChange={e=>switchFinancialWorkspace(e.target.value)} className="max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900">{financeGroup.items.map(item=><option key={item.id} value={item.id}>{item.label}</option>)}</select></label>}
             </div>
           </div>
           {financeWorkspace==='logins' && currentRole==='Super Admin' && <RepresentativeLoginsPanel authToken={authToken} shopId={financialShopId || taxConfig.activeShopId || toDefaultShopProfiles(taxConfig)[0].id} />}
@@ -657,6 +687,7 @@ export default function AccountingSettingsView({
 
           <p className="mb-3 rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs text-slate-700">{canManageGlobalSettings?'Global administrator · manage company branches':'Branch access · only your assigned company profile can be changed'}</p>
           <form onSubmit={handleSaveSettings} onInvalidCapture={event=>{const target=event.target as HTMLElement;if(target.closest('section[hidden]'))setSettingsWorkspace('legal');else setSettingsWorkspace('profile');}} className="space-y-3 text-xs font-sans">
+            <fieldset disabled={settingsBusy||logoBusy||!settingsBaseline||settingsSource?.scope!==settingsScope} className="space-y-3">
             <div hidden={settingsWorkspace!=='profile'}><div className="grid gap-3 lg:grid-cols-2">
               <div className="space-y-3">
             <div className="grid grid-cols-1 md:grid-cols-[1fr_auto] gap-3 items-end">
@@ -921,13 +952,18 @@ export default function AccountingSettingsView({
               <strong>Caution:</strong> Changes configured in settings will propagate instantly into checkout receipts generated inside POS and reports summaries. Ensure tax ratios map actual legislative mandates.
             </div>
 
-            <div className="sticky bottom-0 z-10 border-t border-slate-200 bg-white/95 py-3 backdrop-blur-sm">
+            </fieldset>
+            <div className="sticky bottom-0 z-10 border-t border-slate-200 bg-white/95 py-3 backdrop-blur-sm space-y-2">
+              {settingsConflict&&<p role="alert" className="text-amber-800">Saved company settings changed. Discard this draft and review the latest configuration before saving.</p>}
+              <p role="status" className="text-slate-600">{settingsDirty?'Unsaved company settings':'No unsaved changes'}</p>
+              {(settingsDirty||settingsConflict)&&<button type="button" disabled={settingsBusy||logoBusy} onClick={()=>void discardSettings()} className="rounded-lg border border-slate-300 px-3 py-2 font-semibold">Discard changes</button>}
               <button
                 id="btn-save-settings"
                 type="submit"
+                disabled={settingsBusy||logoBusy||!settingsBaseline||settingsConflict}
                 className="w-full py-3 bg-slate-900 hover:bg-slate-950 text-slate-100 font-bold rounded-lg shadow-sm transition"
               >
-                Save configurations
+                {settingsBusy?'Saving configurations…':'Save configurations'}
               </button>
             </div>
           </form>
