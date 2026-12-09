@@ -1,0 +1,93 @@
+// Internal customer mailbox verification and invoice notification admission.
+// No HTTP routes, provider calls, scheduler, or production activation.
+// The caller must supply a separate protected 32-byte HMAC key, never in a POS backup.
+import {createHash,createHmac,randomInt,randomUUID,timingSafeEqual} from 'node:crypto';
+import {validNotificationEmail} from './businessEmail.mjs';
+const mailbox=v=>validNotificationEmail(v)&&!/[\x00-\x1f\x7f]/.test(v);
+const named=id=>typeof id==='string'&&id.length>0&&id.length<=200&&id!=='cust-walkin';
+const uuid=v=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(v);
+const validKey=k=>Buffer.isBuffer(k)&&k.length===32;
+const digest=(key,scope,code)=>createHmac('sha256',key).update(JSON.stringify(['ARS customer mailbox v1',scope.shopId,scope.customerId,scope.incarnation,scope.email,scope.revision,scope.challengeId,code])).digest('hex');
+export async function initCustomerEmailDelivery(db){
+ await db.query(`CREATE TABLE IF NOT EXISTS ars_customer_email_verification(
+ shop_id TEXT NOT NULL,customer_id TEXT NOT NULL,customer_created_at TIMESTAMPTZ NOT NULL,
+ email TEXT NOT NULL,preference_revision UUID NOT NULL,challenge_id UUID NOT NULL UNIQUE,
+ digest TEXT,requested_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),expires_at TIMESTAMPTZ NOT NULL,
+ attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts BETWEEN 0 AND 5),verified_at TIMESTAMPTZ,
+ PRIMARY KEY(shop_id,customer_id),CHECK((verified_at IS NULL AND digest IS NOT NULL) OR (verified_at IS NOT NULL AND digest IS NULL)));
+ CREATE TABLE IF NOT EXISTS ars_customer_email_outbox(
+ id TEXT PRIMARY KEY,shop_id TEXT NOT NULL,customer_id TEXT NOT NULL,customer_created_at TIMESTAMPTZ NOT NULL,
+ preference_revision UUID NOT NULL,recipient TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind='invoice'),
+ source_id TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'held' CHECK(state IN ('held','cancelled')),
+ created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),UNIQUE(shop_id,kind,source_id));
+ CREATE INDEX IF NOT EXISTS ars_customer_email_outbox_scope_idx ON ars_customer_email_outbox(shop_id,customer_id,state);`);
+}
+// Lock order mirrors customer preference updates. Every access matches current identity,
+// exact address, and current consent revision. A disabled or changed address is ineligible.
+async function binding(c,shopId,customerId){
+ const row=(await c.query('SELECT email,created_at::text AS incarnation FROM customers WHERE shop_id=$1 AND id=$2 FOR UPDATE',[shopId,customerId])).rows[0];
+ if(!row||!mailbox(row.email))return null;
+ const p=(await c.query(`SELECT revision,kinds FROM ars_customer_email_preferences
+ WHERE shop_id=$1 AND customer_id=$2 AND enabled AND email=$3 AND customer_created_at=$4::timestamptz FOR UPDATE`,[shopId,customerId,row.email,row.incarnation])).rows[0];
+ if(!p||!uuid(p.revision)||!Array.isArray(p.kinds))return null;
+ return {shopId,customerId,email:row.email,incarnation:row.incarnation,revision:p.revision,kinds:p.kinds};
+}
+async function transaction(db,work){
+ const c=await db.connect();
+ try{await c.query('BEGIN');const result=await work(c);await c.query('COMMIT');return result;}
+ catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
+}
+// Internal transport input only: never expose the returned code to an API response,
+// log, UI, backup or administrator. Real sender admission remains a separate gate.
+export async function issueCustomerMailboxChallenge(db,{shopId,customerId,key}){
+ if(!shopId||!named(customerId)||!validKey(key))throw Error('Protected customer verification required.');
+ return transaction(db,async c=>{
+  const scope=await binding(c,shopId,customerId);
+  if(!scope)throw Error('Current customer consent required.');
+  const old=(await c.query(`SELECT preference_revision,verified_at,requested_at>NOW()-INTERVAL '5 minutes' AS cooling
+   FROM ars_customer_email_verification WHERE shop_id=$1 AND customer_id=$2 FOR UPDATE`,[shopId,customerId])).rows[0];
+  if(old?.verified_at&&old.preference_revision===scope.revision)throw Error('Current mailbox already verified.');
+  if(old?.cooling)throw Error('Customer verification cooldown active.');
+  const challengeId=randomUUID(),code=String(randomInt(0,1000000)).padStart(6,'0');
+  const value=digest(key,{...scope,challengeId},code);
+  await c.query(`INSERT INTO ars_customer_email_verification(shop_id,customer_id,customer_created_at,email,preference_revision,challenge_id,digest,expires_at)
+   VALUES($1,$2,$3,$4,$5,$6,$7,NOW()+INTERVAL '10 minutes') ON CONFLICT(shop_id,customer_id) DO UPDATE SET
+   customer_created_at=EXCLUDED.customer_created_at,email=EXCLUDED.email,preference_revision=EXCLUDED.preference_revision,
+   challenge_id=EXCLUDED.challenge_id,digest=EXCLUDED.digest,requested_at=NOW(),expires_at=EXCLUDED.expires_at,attempts=0,verified_at=NULL`,
+   [shopId,customerId,scope.incarnation,scope.email,scope.revision,challengeId,value]);
+  return {challengeId,recipient:scope.email,code};
+ });
+}
+export async function confirmCustomerMailboxChallenge(db,{shopId,customerId,key,challengeId,code}){
+ if(!shopId||!named(customerId)||!validKey(key)||!uuid(challengeId)||typeof code!=='string'||!/^\d{6}$/.test(code))return false;
+ return transaction(db,async c=>{
+  const scope=await binding(c,shopId,customerId);
+  if(!scope)return false;
+  const row=(await c.query(`SELECT digest FROM ars_customer_email_verification WHERE shop_id=$1 AND customer_id=$2 AND
+   customer_created_at=$3::timestamptz AND email=$4 AND preference_revision=$5 AND challenge_id=$6
+   AND verified_at IS NULL AND attempts<5 AND expires_at>NOW() FOR UPDATE`,
+   [shopId,customerId,scope.incarnation,scope.email,scope.revision,challengeId])).rows[0];
+  if(!row||typeof row.digest!=='string'||!(/^[a-f0-9]{64}$/).test(row.digest))return false;
+  const matches=timingSafeEqual(Buffer.from(row.digest,'hex'),Buffer.from(digest(key,{...scope,challengeId},code),'hex'));
+  if(!matches){await c.query('UPDATE ars_customer_email_verification SET attempts=attempts+1 WHERE shop_id=$1 AND customer_id=$2 AND challenge_id=$3',[shopId,customerId,challengeId]);return false;}
+  await c.query('UPDATE ars_customer_email_verification SET verified_at=NOW(),digest=NULL WHERE shop_id=$1 AND customer_id=$2 AND challenge_id=$3',[shopId,customerId,challengeId]);
+  return true;
+ });
+}
+// Only called by a trusted posting transaction in a later integration. Store a
+// reference rather than a financial payload. Held rows cannot be sent by any worker.
+export async function holdCustomerInvoiceEmail(client,{shopId,customerId,invoiceId}){
+ if(!shopId||!named(customerId)||typeof invoiceId!=='string'||!invoiceId||invoiceId.length>200)return false;
+ const scope=await binding(client,shopId,customerId);
+ if(!scope||!scope.kinds.includes('invoice'))return false;
+ const verified=(await client.query(`SELECT 1 FROM ars_customer_email_verification WHERE shop_id=$1 AND customer_id=$2
+  AND customer_created_at=$3::timestamptz AND email=$4 AND preference_revision=$5 AND verified_at IS NOT NULL FOR SHARE`,
+  [shopId,customerId,scope.incarnation,scope.email,scope.revision])).rowCount;
+ if(verified!==1)return false;
+ const invoice=(await client.query("SELECT 1 FROM sales_transactions WHERE shop_id=$1 AND customer_id=$2 AND id=$3 AND status='Completed'",[shopId,customerId,invoiceId])).rowCount;
+ if(invoice!==1)return false;
+ const id=createHash('sha256').update(JSON.stringify(['customer-invoice',shopId,invoiceId])).digest('hex');
+ const result=await client.query(`INSERT INTO ars_customer_email_outbox(id,shop_id,customer_id,customer_created_at,preference_revision,recipient,kind,source_id)
+  VALUES($1,$2,$3,$4,$5,$6,'invoice',$7) ON CONFLICT DO NOTHING RETURNING id`,[id,shopId,customerId,scope.incarnation,scope.revision,scope.email,invoiceId]);
+ return result.rowCount===1;
+}

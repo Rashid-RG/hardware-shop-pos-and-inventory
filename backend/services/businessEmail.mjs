@@ -42,6 +42,10 @@ export function passwordRecoveryEmail(code){
  if(!/^\d{6}$/.test(code))throw Error('Invalid recovery code.');
  return compose({title:'Password recovery',subject:'ARS Distributors password recovery',intro:'Use this verification code to reset your password.',rows:[['Verification code',code],['Expires in','5 minutes']],footer:'If you did not request a password reset, ignore this email. Never share this code.'});
 }
+export function customerMailboxVerificationEmail(code){
+ if(typeof code!=='string'||!/^\d{6}$/.test(code))throw Error('Invalid customer verification code.');
+ return compose({title:'Confirm your customer email address',subject:'ARS Distributors | Customer email verification',intro:'Use this code to confirm your email address with ARS Distributors. No payment or account access is requested.',rows:[['Verification code',code],['Expires in','10 minutes']],footer:'If you did not request this verification, ignore this email. Provide the code only through the authorized verification process; never send it by email.'});
+}
 export function ownerVerificationEmail(code){
  if(!/^\d{6}$/.test(code))throw Error('Invalid verification code.');
  return compose({title:'Verify your business email',subject:'ARS Distributors | Verify your email',intro:'Enter this code in the ARS application to verify your business notification email.',rows:[['Verification code',code],['Expires in','10 minutes']],footer:'Never share this code. Ignore this email if you did not request verification.'});
