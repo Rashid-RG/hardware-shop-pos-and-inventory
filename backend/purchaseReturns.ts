@@ -6,6 +6,7 @@ import {validatePurchaseReturnQuantity,buildPurchaseReturnJournal,buildImportPur
 import {postJournal} from './ledgerPosting';
 import {purchaseVariant} from './purchaseVariant';
 import type {ProductVariant} from '../src/types';
+import {validStoredMoney} from '../src/utils/invoiceTotals';
 
 type Input={shopId:string;id:string;poId:string;actor:string;date:string;reason:string;evidence:string;items:{itemId:number;baseQuantity:number;supplierCredit:string}[]};
 export async function recordPurchaseReturn(db:Pool,i:Input,options:{allowImported?:boolean}={}){
@@ -47,7 +48,9 @@ export async function recordPurchaseReturn(db:Pool,i:Input,options:{allowImporte
  const receivedBase=Number(full?row.quantity:received.quantity)*factor;
  const previous=(await c.query('SELECT COALESCE(sum(l.base_quantity),0)::text AS qty,COALESCE(sum(l.supplier_credit),0)::text AS credit FROM ars_gl_purchase_return_lines l JOIN ars_gl_purchase_returns h ON h.shop_id=l.shop_id AND h.id=l.return_id WHERE h.shop_id=$1 AND h.purchase_order_id=$2 AND l.purchase_order_item_id=$3',[i.shopId,i.poId,x.itemId])).rows[0];
  const qty=validatePurchaseReturnQuantity({quantity:x.baseQuantity,unitsPerReturnUnit:1,receivedBaseQuantity:receivedBase,previousReturnedBaseQuantity:Number(previous.qty),availableBaseQuantity:Number(variant?variant.quantity:p.quantity)});
- const cost=moneyCents(variant?Number(variant.costPrice).toFixed(2):String(p.cost_price))*BigInt(qty),credit=moneyCents(x.supplierCredit);
+ const unitCost=Number(variant?variant.costPrice:p.cost_price);
+ if(!validStoredMoney(unitCost)||unitCost<=0)throw Error('Verified current inventory carrying cost required for return.');
+ const cost=moneyCents(unitCost.toFixed(2))*BigInt(qty),credit=moneyCents(x.supplierCredit);
  if(cost<=0n||credit+moneyCents(previous.credit)>moneyCents(String(row.cost_price))*BigInt(Number(previous.qty)+qty)/BigInt(factor))throw Error('Return credit exceeds verified purchase cost.');
  const importCost=imported?await verifiedImportReturnCosts(c,{shopId:i.shopId,poId:i.poId,itemId:x.itemId,date:i.date,previousReturnedBaseQuantity:Number(previous.qty),returnBaseQuantity:qty}):null;
  if(importCost&&importCost.receivedBaseQuantity!==BigInt(receivedBase))throw Error('Import receipt quantities require reconciliation.');
