@@ -30,6 +30,14 @@ export async function recordPurchaseReturn(db:Pool,i:Input,options:{allowImporte
  const imported=!!(await c.query('SELECT 1 FROM ars_landed_cost_approvals WHERE shop_id=$1 AND purchase_order_id=$2',[i.shopId,i.poId])).rowCount;
  if(imported&&!options.allowImported)throw Error('Import returns require landed charge reconciliation.');
  const b=await supplierOrderBalances(c,i.shopId,i.poId);
+ // Current supplier balances cannot safely allocate a return dated before later postings.
+ const future=(await c.query(`SELECT 1 FROM ars_gl_journals j WHERE j.shop_id=$1 AND j.posting_date>$3 AND (
+ (j.source_kind='PurchaseReceipt' AND j.source_id=$2)
+ OR (j.source_kind='ReceiptBatch' AND EXISTS(SELECT 1 FROM ars_receipt_batches r WHERE r.shop_id=$1 AND r.id=j.source_id AND r.purchase_order_id=$2))
+ OR (j.source_kind='SupplierPayment' AND EXISTS(SELECT 1 FROM supplier_payments p WHERE p.shop_id=$1 AND p.id=j.source_id AND p.purchase_order_id=$2))
+ OR (j.source_kind='PurchaseReturn' AND EXISTS(SELECT 1 FROM ars_gl_purchase_returns r WHERE r.shop_id=$1 AND r.id=j.source_id AND r.purchase_order_id=$2))
+ OR (j.source_kind='SupplierReturnRefund' AND EXISTS(SELECT 1 FROM ars_gl_supplier_refunds f JOIN ars_gl_purchase_returns r ON r.shop_id=f.shop_id AND r.id=f.return_id WHERE f.shop_id=$1 AND f.id=j.source_id AND r.purchase_order_id=$2))) LIMIT 1`,[i.shopId,i.poId,i.date])).rowCount;
+ if(future)throw Error('Return date precedes later supplier transactions.');
  const full=(await c.query("SELECT 1 FROM ars_gl_journals WHERE shop_id=$1 AND source_kind='PurchaseReceipt' AND source_id=$2 AND posting_date<=$3",[i.shopId,i.poId,i.date])).rowCount;
  if((await c.query("SELECT 1 FROM ars_receipt_batches b WHERE b.shop_id=$1 AND b.purchase_order_id=$2 AND NOT EXISTS(SELECT 1 FROM ars_gl_journals j WHERE j.shop_id=b.shop_id AND j.source_kind='ReceiptBatch' AND j.source_id=b.id) LIMIT 1",[i.shopId,i.poId])).rowCount)throw Error('Unposted receipt history requires reconciliation.');
  await c.query('INSERT INTO ars_gl_purchase_returns(shop_id,id,purchase_order_id,return_date,reason,evidence,recorded_by) VALUES($1,$2,$3,$4,$5,$6,$7)',[i.shopId,i.id,i.poId,i.date,i.reason.trim(),i.evidence.trim(),i.actor]);
