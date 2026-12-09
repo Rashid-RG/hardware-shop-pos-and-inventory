@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-const app=readFileSync(new URL('../src/App.tsx',import.meta.url),'utf8');
+// Git may check out CRLF on Windows. Keep the same source assertions on both platforms.
+const app=readFileSync(new URL('../src/App.tsx',import.meta.url),'utf8').replace(/\r\n/g,'\n');
 const start=app.indexOf('  const handleRefreshDb = async () => {');
 const end=app.indexOf('  // Product CRUD',start);
 assert.ok(start>=0&&end>start);
@@ -78,4 +79,33 @@ test('workspace rendering uses verified scope, not in-flight state; stale sessio
   assert.ok(!app.includes('setIsLoading('));
   assert.ok(app.includes('if (liveHydration.current.token === sessionToken) handleLogout();'));
   assert.ok(app.includes('setHydratedScope(\'\');\n      setSelectedShopId(shopId);'));
+});
+
+test('shop switch invalidates previous verified scope and sequence before selecting the next shop',()=>{
+  const start=app.indexOf('  const handleShopSwitch = (shopId: string) => {');
+  const end=app.indexOf('  const openLoginResetModal',start);
+  assert.ok(start>=0&&end>start);
+  const source=app.slice(start,end).replace('(shopId: string)','(shopId)');
+  const run=(shopId,authUser,allowNavigation)=>{
+    const liveHydration={current:{scope:'scope-a',sequence:3,token:'token-a'}};
+    const writes=[];
+    const env={liveHydration,authUser,selectedShopId:'shop-a',
+      requestNavigation:fn=>{writes.push('navigation');if(allowNavigation)fn();},
+      setHydratedScope:v=>writes.push(['scope',v,{...liveHydration.current}]),
+      setSelectedShopId:v=>writes.push(['shop',v,{...liveHydration.current}]),
+      sessionStorage:{setItem:(k,v)=>writes.push(['preference',k,v])},
+      SHOP_SESSION_KEY:'shop'};
+    const switchShop=new Function('env','const {'+Object.keys(env).join(',')+'}=env;\n'+source+'\nreturn handleShopSwitch;')(env);
+    switchShop(shopId);
+    return {writes,live:liveHydration.current};
+  };
+  const original={scope:'scope-a',sequence:3,token:'token-a'};
+  const invalidated={scope:'',sequence:4,token:'token-a'};
+  assert.deepEqual(run('shop-b',{allowedShopIds:['shop-a','shop-b']},true),{
+    writes:['navigation',['scope','',invalidated],['shop','shop-b',invalidated],['preference','shop','shop-b']],
+    live:invalidated});
+  assert.deepEqual(run('shop-b',{allowedShopIds:['shop-a','shop-b']},false),{writes:['navigation'],live:original});
+  for(const [shop,auth] of [['shop-a',{}],['shop-b',{allowedShopIds:['shop-a']}],['shop-b',{scopedShopId:'shop-a'}]]){
+    assert.deepEqual(run(shop,auth,true),{writes:[],live:original});
+  }
 });
