@@ -1,6 +1,7 @@
 import {postPurchaseReceipt,postSaleRefund} from './purchaseJournal';
 import {weightedSalesReturnCost} from './salesReturnCosting';
 import {moneyCents} from './generalLedger';
+import {assertSupplierOrderCommitment} from './supplierAdvance';
 import {assertNoPriorPartialSalesReturn} from './salesReturnProtection';
 import {readInvoiceReturnReduction, invoiceReceivableCents} from './returnAwareReceivables';
 import { postFinancialJournal } from './financialJournalPosting';
@@ -1595,14 +1596,7 @@ export const insertSupplierPayment = async (p: SupplierPayment, sourceAccountId?
       if (!po.rowCount || po.rows[0].supplier_id !== p.supplierId) {
         throw new Error('Purchase order does not belong to this supplier and shop.');
       }
-      const previous = await client.query(
-        'SELECT COALESCE(SUM(amount), 0) AS paid FROM supplier_payments WHERE purchase_order_id = $1 AND shop_id = $2',
-        [p.purchaseOrderId, p.shopId]
-      );
-      const available = Number(po.rows[0].total) - Number(previous.rows[0].paid);
-      if (!Number.isFinite(available) || Math.round(p.amount * 100) > Math.round(available * 100)) {
-        throw new Error('Supplier payment exceeds the remaining purchase order balance.');
-      }
+      await assertSupplierOrderCommitment(client,p.shopId,p.purchaseOrderId,p.supplierId,p.amount,chequeClearance?.chequeId);
     }
 
     let historicalRemaining=0;
@@ -1626,7 +1620,7 @@ export const insertSupplierPayment = async (p: SupplierPayment, sourceAccountId?
       const account=await client.query('SELECT kind FROM ars_financial_accounts WHERE shop_id=$1 AND id=$2 AND active=TRUE FOR UPDATE',[p.shopId,sourceAccountId]);
       const kind=account.rows[0]?.kind;
       if(!((p.paymentMethod==='Cash'&&kind==='Office Cash')||((p.paymentMethod==='Bank Transfer'||(p.paymentMethod==='Cheque'&&!!chequeClearance))&&kind==='Bank')))throw Error('Select an active supplier payment account matching the payment method.');
-      const balance=await client.query(`SELECT (SELECT COALESCE(SUM(amount),0) FROM ars_financial_movements WHERE shop_id=$1 AND account_id=$2)-(SELECT COALESCE(SUM(amount),0) FROM ars_supplier_cheques WHERE shop_id=$1 AND bank_account_id=$2 AND status='Issued' AND ($4::text IS NULL OR id<>$4)) >= $3::numeric AS sufficient`,[p.shopId,sourceAccountId,p.amount,chequeClearance?.chequeId||null]);
+      const balance=await client.query(`SELECT (SELECT COALESCE(SUM(amount),0) FROM ars_financial_movements WHERE shop_id=$1 AND account_id=$2 AND effective_date<=$5::date)-(SELECT COALESCE(SUM(amount),0) FROM ars_supplier_cheques WHERE shop_id=$1 AND bank_account_id=$2 AND status='Issued' AND ($4::text IS NULL OR id<>$4))-(SELECT COALESCE(SUM(amount),0) FROM ars_cash_handovers WHERE shop_id=$1 AND from_account_id=$2 AND status='Pending') >= $3::numeric AS sufficient`,[p.shopId,sourceAccountId,p.amount,chequeClearance?.chequeId||null,p.date]);
       if(!balance.rows[0]?.sufficient)throw Error('Insufficient recorded funds for supplier payment.');
       await client.query(`INSERT INTO ars_financial_movements(id,shop_id,account_id,amount,movement_kind,source_id,recorded_by,effective_date,note)
         VALUES($1,$2,$3,-$4::numeric,'Supplier Payment',$5,$6,$7,$8)`,['supplier-out-'+p.id,p.shopId,sourceAccountId,p.amount,p.id,p.createdBy||'Manager',p.date,p.note||null]);
