@@ -178,6 +178,16 @@ No full CI, installer build or operational record changes in this batch.
 
 No full CI, installer build, operational data writes or production deployment performed in this batch.
 
+### Windows workstation verification and TypeScript correction
+
+- [x] User's Windows development checkout fast-forwarded to bf2ab140, preserving untracked cloud/account-broker/wrangler.migrations.toml. Native `npm run test:interface` passed 99/99, zero failures/skips. `npm run build` completed successfully with three CommonJS import.meta warnings in signed-update, backup-verification and installed-readiness script entry-point guards. Those warnings remain to be reviewed during installed/release validation; do not change bundle format merely to suppress them.
+- [x] User's `npm run lint` found eight errors: five from inferred discovery callback/result types and three from JSX key attributes on named components. Added explicit JSDoc discovery types without changing runtime checks, and placed the same keys on React fragments to preserve remount identities without passing key as a component prop.
+- [x] Isolated TypeScript 5.8.3 consumer check passed using the exact committed discovery source (Git blob b33d8d830af6e5407f5bc73b57baa4770ddc4545) and a declaration-only stand-in for the imported recovery helpers. This confirms callback and candidate typing, not full application compilation.
+- [ ] Fast-forward Windows checkout and rerun `npm run lint`, `npm run test:interface`, `node --test tests/account-recovery-discovery.test.mjs`, and `npm run build`. Full repository checkout here remains blocked by DNS; full lint and integration after these corrections are not yet verified. No runtime guards, authorization, financial behavior or compiler settings were relaxed.
+- [ ] Resume application-wide unsaved-work work after the corrected compilation passes.
+
+No new installer, CI run or production changes.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
