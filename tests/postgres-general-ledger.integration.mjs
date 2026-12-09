@@ -570,3 +570,51 @@ test('customer advance receipt and allocation are atomic, replay-safe and never 
  assert.deepEqual(ledger,[{account_code:'1000',net:'50.00'},{account_code:'1200',net:'30.00'},{account_code:'2100',net:'0.00'},{account_code:'4000',net:'-80.00'}]);
  }finally{if(pool)await pool.end();await admin.query('DROP SCHEMA IF EXISTS '+schema+' CASCADE');await admin.end();}
 });
+
+
+test('combined ARS wholesale accounting cycle reconciles stock, receivables, payables and net profit',{timeout:60000},async()=>{
+ const {buildBusinessCycle}=await import('./fixtures/ars-business-cycle.mjs');
+ const helpers=Object.assign({},...await Promise.all([
+ '../backend/generalLedger.ts','../backend/supplierAdvance.ts','../backend/receiptCosting.ts','../backend/importCapitalization.ts','../backend/salesJournal.ts','../backend/salesReturnJournal.ts','../backend/salesReturnCosting.ts','../backend/purchaseReturnJournal.ts','../backend/customerAdvances.ts','../backend/payrollJournalPlan.ts','../backend/ledgerReports.ts'
+ ].map(p=>import(p))));
+ const cycle=buildBusinessCycle(helpers,assert);
+ const schema='cycle_ci_'+randomUUID().replaceAll('-',''),shop='cycle-shop',day='2026-01-01';
+ const db=new pg.Client({connectionString:url.toString()});
+ await db.connect();
+ try{
+  await db.query('CREATE SCHEMA '+schema);
+  await db.query('SET search_path TO '+schema);
+  await initGeneralLedger(db);
+  for(const [code,name,kind] of cycle.accounts)await db.query('INSERT INTO ars_gl_accounts(shop_id,code,name,kind) VALUES($1,$2,$3,$4)',[shop,code,name,kind]);
+  await db.query("INSERT INTO ars_gl_cutover(shop_id,cutover_date,evidence,approved_by,posting_enabled) VALUES($1,$2,'Synthetic CI only','CI',true)",[shop,day]);
+  const eventInput=e=>({id:e.id,shopId:shop,postingDate:day,sourceKind:e.kind,sourceId:e.id,description:'Synthetic business cycle '+e.id,actor:'CI',lines:e.lines});
+  for(const e of cycle.events){
+   await db.query('BEGIN');
+   await postJournal(db,eventInput(e));
+   await db.query('COMMIT');
+  }
+  // Replay and rollback must not change the closing totals.
+  await db.query('BEGIN');
+  assert.equal((await postJournal(db,eventInput(cycle.events.at(-1)))).replayed,true);
+  await db.query('COMMIT');
+  await db.query('BEGIN');
+  await assert.rejects(postJournal(db,{...eventInput(cycle.events[0]),lines:[{accountCode:'1000',debit:'0.01',credit:'0'},{accountCode:'3000',debit:'0',credit:'0.01'}]}),/different details/);
+  await db.query('ROLLBACK');
+  await db.query('BEGIN');
+  await postJournal(db,{...eventInput(cycle.events[0]),id:'rolled-back',sourceId:'rolled-back',sourceKind:'Test'});
+  await db.query('ROLLBACK');
+  // Read from the same isolated schema through the actual reporting adapter.
+  const report=await helpers.ledgerStatements({connect:async()=>({query:db.query.bind(db),release(){}})},shop,day);
+  assert.equal(report.journalCount,String(cycle.events.length));
+  assert.equal(report.integrity.balanced,true);
+  assert.deepEqual(report.profitAndLoss,{revenue:'35000.00',expenses:'33250.00',netProfit:'1750.00'});
+  assert.deepEqual(report.balanceSheet,{assets:'111900.00',liabilities:'10150.00',recordedEquity:'100000.00',cumulativeProfit:'1750.00',totalEquity:'101750.00',difference:'0.00'});
+  for(const a of report.accounts){const signed=a.balance.startsWith('-')?-helpers.moneyCents(a.balance.slice(1)):helpers.moneyCents(a.balance);assert.equal(signed,cycle.nets.get(a.code));}
+  assert.equal(report.operationallyReconciled,false);
+ }finally{
+  await db.query('ROLLBACK').catch(()=>{});
+  await db.query('SET search_path TO public');
+  await db.query('DROP SCHEMA '+schema+' CASCADE');
+  await db.end();
+ }
+});
