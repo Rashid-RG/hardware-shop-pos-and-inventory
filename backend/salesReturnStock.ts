@@ -1,10 +1,33 @@
 import type {PoolClient} from 'pg';
 import type {ProductVariant} from '../src/types';
+import {moneyCents} from './generalLedger';
+import {validStoredMoney} from '../src/utils/invoiceTotals';
 
 const MAX=2147483647;
 export function restoredQuantity(existing:number,returned:number){
  if(!Number.isSafeInteger(existing)||existing<0||!Number.isSafeInteger(returned)||returned<=0||existing+returned>MAX)throw Error('Invalid or excessive returned stock quantity.');
  return existing+returned;
+}
+
+/** The existing quantity-only restock must increase the carrying value by
+ * exactly the historical cost being debited to inventory in the return journal.
+ * Otherwise weighted revaluation and any rounding variance need separate approval. */
+export function assertReturnCarryingValue(quantity:number,unitCost:number,originalCost:bigint){
+ if(!Number.isSafeInteger(quantity)||quantity<=0||quantity>MAX||!validStoredMoney(unitCost)||unitCost<=0||originalCost<=0n)throw Error('Verified sales return carrying cost required.');
+ if(moneyCents(unitCost.toFixed(2))*BigInt(quantity)!==originalCost)throw Error('Sales return carrying value differs from original cost; inventory reconciliation required.');
+}
+
+/** Production posting entry: hold the product lock through both the valuation
+ * check and the stock mutation. Never guess the cost of a missing variant. */
+export async function restoreReconciledPartialSaleStock(c:PoolClient,input:Parameters<typeof restorePartialSaleStock>[1],originalCost:bigint){
+ const p=(await c.query('SELECT cost_price,variants_json FROM products WHERE shop_id=$1 AND id=$2 FOR UPDATE',[input.shopId,input.productId])).rows[0];
+ if(!p)throw Error('Return stock product requires reconciliation.');
+ const variants:ProductVariant[]=Array.isArray(p.variants_json)?p.variants_json:[];
+ const matches=input.variantId?variants.filter(v=>v.id===input.variantId):[];
+ if(input.variantId&&matches.length!==1)throw Error('Return variant cost requires reconciliation.');
+ const unitCost=Number(input.variantId?matches[0].costPrice:p.cost_price);
+ assertReturnCarryingValue(input.returnedBaseQuantity,unitCost,originalCost);
+ return restorePartialSaleStock(c,input);
 }
 
 /** Internal helper: caller must reconcile invoice quantities, lock invoice and
