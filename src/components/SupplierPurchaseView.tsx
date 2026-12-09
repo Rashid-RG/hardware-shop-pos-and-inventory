@@ -9,6 +9,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { notify } from '../utils/notifications';
 import { EditorDialogFrame } from './EditorDialogFrame';
+import {ConfirmationDialog,useConfirmationDialog} from './ConfirmationDialog';
+import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import { SupplierContactEditor, type SupplierContactUpdate } from './SupplierContactEditor';
 import { UnsavedEditorDialog, type UnsavedEditorDecision } from './UnsavedEditorDialog';
 import {
@@ -247,6 +249,31 @@ export default function SupplierPurchaseView({
   const [addQty, setAddQty] = useState(20);
   const [addCost, setAddCost] = useState(5.0);
   const [isPOSubmitting, setIsPOSubmitting] = useState(false);
+  const poDiscard=useConfirmationDialog();
+  const poCloseLock=useRef(false);
+  const [poCloseBusy,setPOCloseBusy]=useState(false);
+  const poDirty=!!(poSupplierId||poItems.length||selectedAddProductId||variantId||sellingUnitId||addQty!==20||addCost!==5);
+  const resetPOComposer=()=>{
+    setIsPOOpen(false);setPoSupplierId('');setPoItems([]);setSelectedAddProductId('');setVariantId('');setSellingUnitId('');setAddQty(20);setAddCost(5);setPOStep(0);
+  };
+  const requestPOClose=async()=>{
+    if(poSubmitLock.current||isPOSubmitting||poCloseLock.current)return;
+    poCloseLock.current=true;setPOCloseBusy(true);
+    try{
+      if(poDirty&&!await poDiscard.ask({title:'Discard unrecorded purchase order?',message:'This purchase order has not been created. Keep editing to review and explicitly create it, or discard these unrecorded details.',confirmLabel:'Discard draft',destructive:true}))return;
+      if(!poSubmitLock.current)resetPOComposer();
+    }finally{poCloseLock.current=false;setPOCloseBusy(false);}
+  };
+  useWorkspaceBlocker(()=>isPOOpen||poSubmitLock.current||poCloseLock.current||isPOSubmitting);
+  useEffect(()=>{
+    if(!isPOOpen||isPOSubmitting||poCloseBusy||poDiscard.request)return;
+    const handler=(event:KeyboardEvent)=>{
+      if(event.key!=='Escape'||event.defaultPrevented)return;
+      if(event.target instanceof HTMLElement&&event.target.closest('dialog[open]'))return;
+      event.preventDefault();void requestPOClose();
+    };
+    document.addEventListener('keydown',handler);return ()=>document.removeEventListener('keydown',handler);
+  });
   const [paymentDraft, setPaymentDraft] = useState<{ supplierId: string; supplierName: string; purchaseOrderId?: string } | null>(null);
   const [paymentAmount, setPaymentAmount] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('Bank Transfer');
@@ -408,7 +435,7 @@ export default function SupplierPurchaseView({
   };
 
   const handleCreatePurchaseRequest = async () => {
-    if(isPOSubmitting||poSubmitLock.current||poStep!==2||selectedAddProductId)return;
+    if(!isPOOpen||poCloseLock.current||!canModify||isPOSubmitting||poSubmitLock.current||poStep!==2||selectedAddProductId)return;
     if (!poSupplierId) {
       notify.warning('Please designate concrete Supplier target.');
       return;
@@ -429,9 +456,7 @@ export default function SupplierPurchaseView({
         orderUser: currentUser,
       });
       notify.success('Purchase order created successfully.');
-      setIsPOOpen(false);
-      setPoSupplierId('');
-      setPoItems([]);
+      resetPOComposer();
     } catch (err) {
       notify.error('Failed to create purchase order: ' + err);
     } finally {
@@ -613,7 +638,7 @@ export default function SupplierPurchaseView({
       {activeTab === 'purchases' && (
         <div className="space-y-3">
           <div className="space-y-3 bg-white p-3 rounded-xl border border-slate-100 shadow-2xs">
-            <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold text-slate-900">Purchase orders</h3>{canModify&&<button type="button" id="btn-trigger-po-create" onClick={()=>{setPoItems([]);setPoSupplierId('');setSelectedAddProductId('');setVariantId('');setSellingUnitId('');setPOStep(0);setIsPOOpen(true);}} className="flex items-center gap-2 rounded-lg bg-[#182a45] px-4 py-2.5 text-sm font-semibold text-white"><Plus className="h-4 w-4"/>New purchase order</button>}</div>
+            <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold text-slate-900">Purchase orders</h3>{canModify&&<button type="button" id="btn-trigger-po-create" onClick={()=>{setPoItems([]);setPoSupplierId('');setSelectedAddProductId('');setVariantId('');setSellingUnitId('');setAddQty(20);setAddCost(5);setPOStep(0);setIsPOOpen(true);}} className="flex items-center gap-2 rounded-lg bg-[#182a45] px-4 py-2.5 text-sm font-semibold text-white"><Plus className="h-4 w-4"/>New purchase order</button>}</div>
             <div className="flex flex-wrap items-end gap-2">
             <label className="flex-1 min-w-44 text-xs font-semibold text-slate-600">Search
               
@@ -1042,10 +1067,11 @@ export default function SupplierPurchaseView({
         </div>, document.body
       )}
 
+      {poDiscard.request&&<ConfirmationDialog request={poDiscard.request} onDecision={poDiscard.settle}/>}
       {/* DIALOG 2: DYNAMIC PO COMPOSER MODAL */}
       {isPOOpen && createPortal(
         <div id="po-modal-backdrop" className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-[120]">
-          <EditorDialogFrame title="Create purchase order" subtitle="Select a supplier, add products and review the estimated order cost." section="Purchasing" closeLabel="Close purchase order" busy={isPOSubmitting} onClose={()=>setIsPOOpen(false)}>
+          <EditorDialogFrame title="Create purchase order" subtitle="Select a supplier, add products and review the estimated order cost." section="Purchasing" closeLabel="Close purchase order" busy={isPOSubmitting||poCloseBusy} onClose={()=>void requestPOClose()}>
             <WizardProgress steps={["Supplier","Order items","Review & create"]} step={poStep}/>
             <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 space-y-3 text-xs font-sans">
               <section hidden={poStep!==0}>
@@ -1206,17 +1232,17 @@ export default function SupplierPurchaseView({
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    disabled={isPOSubmitting}
-                    onClick={() => setIsPOOpen(false)}
+                    disabled={isPOSubmitting||poCloseBusy}
+                    onClick={()=>void requestPOClose()}
                     className="px-3 py-2 text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded"
                   >
                     Cancel
                   </button>
-                  <WizardNavigation step={poStep} lastStep={2} busy={isPOSubmitting} nextDisabled={!suppliers.some(s=>s.id===poSupplierId)||(poStep===1&&(poItems.length===0||!!selectedAddProductId))} onBack={()=>setPOStep(n=>Math.max(0,n-1))} onNext={()=>setPOStep(n=>Math.min(2,n+1))}/>
+                  <WizardNavigation step={poStep} lastStep={2} busy={isPOSubmitting||poCloseBusy} nextDisabled={!suppliers.some(s=>s.id===poSupplierId)||(poStep===1&&(poItems.length===0||!!selectedAddProductId))} onBack={()=>setPOStep(n=>Math.max(0,n-1))} onNext={()=>setPOStep(n=>Math.min(2,n+1))}/>
                   {poStep===2&&<button
                     id="btn-po-create-submit"
                     type="button"
-                    disabled={isPOSubmitting || !suppliers.some(s=>s.id===poSupplierId) || poItems.length === 0}
+                    disabled={isPOSubmitting || poCloseBusy || !suppliers.some(s=>s.id===poSupplierId) || poItems.length === 0}
                     onClick={handleCreatePurchaseRequest}
                     className="px-4 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded shadow-3xs"
                   >
