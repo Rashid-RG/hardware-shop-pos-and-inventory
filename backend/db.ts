@@ -2136,6 +2136,14 @@ export const refundTransaction = async (txId: string, shopId: string, reason: st
     // Marked invoices have verified stored cost precision. Active accounting
     // also requires reconciled carrying value even for an older invoice.
     const cutover=(await client.query('SELECT posting_enabled FROM ars_gl_cutover WHERE shop_id=$1 FOR SHARE',[shopId])).rows[0];
+    // Advance-funded invoices require explicit allocation restoration. An old
+    // liability debit must not be cancelled against unrelated customer debt.
+    if(tx.payment_method==='Credit Account'){
+      const usedAdvance=await client.query(`SELECT 1 FROM ars_gl_journals j JOIN ars_gl_lines l ON l.shop_id=j.shop_id AND l.journal_id=j.id
+        JOIN ars_gl_accounts a ON a.shop_id=l.shop_id AND a.code=l.account_code
+        WHERE j.shop_id=$1 AND j.source_kind='Sale' AND j.source_id=$2 AND a.kind='Liability' AND l.debit>0 LIMIT 1`,[shopId,txId]);
+      if(usedAdvance.rowCount)throw Error('Advance-funded invoice refund requires allocation reconciliation.');
+    }
     const useWeightedCost=!!cutover?.posting_enabled||tx.wholesale_meta?.lineMathVersion===1;
     let refundOriginalCost=0n,refundRounding=0n;
 
