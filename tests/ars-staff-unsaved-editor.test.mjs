@@ -1,0 +1,43 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const source=readFileSync(new URL('../src/components/CustomerEmployeeView.tsx',import.meta.url),'utf8');
+const server=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+test('staff registration detects all edited fields and protects validated save and close',()=>{
+ assert.match(source,/employeeDirty=!!\(empName\|\|empPhone\|\|empEmail\|\|empRole!=='Cashier'\|\|empSalary!==3000\|\|empAttendance!=='Present'\)/);
+ assert.match(source,/if\(employeeBusy\|\|employeeExit\)return/);
+ assert.match(source,/if\(employeeDirty\)\{setEmployeeExit\(true\);return;\}/);
+ assert.match(source,/if\(choice==='stay'\|\|employeeBusy\)return/);
+ assert.match(source,/if\(choice==='discard'\)\{discardEmployeeEditor\(\);return;\}/);
+ assert.match(source,/event.preventDefault\(\);requestEmployeeClose\(\)/);
+ assert.match(source,/form.requestSubmit\(\)/);
+ assert.match(source,/setIsEmpOpen\(false\);setEmpName\(''\);setEmpRole\('Cashier'\);setEmpPhone\(''\);setEmpEmail\(''\);setEmpSalary\(3000\);setEmpAttendance\('Present'\)/);
+ const start=source.indexOf('id="ars-staff-editor"'),end=source.indexOf('</EditorDialogFrame>',start);
+ assert.ok(start>=0&&end>start);
+ const form=source.slice(start,end);
+ assert.match(form,/<fieldset disabled=\{employeeBusy\}/);
+ assert.match(form,/onClick=\{requestEmployeeClose\}/);
+ assert.match(form,/Unsaved changes/);
+ assert.doesNotMatch(form,/\bnoValidate\b|formNoValidate/);
+ for(const id of ['name','role','phone','email','salary','attendance'])assert.ok(form.includes('htmlFor="input-emp-'+id+'"'));
+});
+test('staff registration retains manager authorization and the original data payload',()=>{
+ assert.match(source,/const canOnboard = \['Super Admin', 'Store Manager'\].includes\(currentRole\)/);
+ assert.match(source,/isEmpOpen && canOnboard && createPortal/);
+ assert.match(source,/if\(employeeSaveLock.current\|\|isEmpSubmitting\|\|employeeExit\|\|!canOnboard\)return/);
+ assert.match(source,/employeeSaveLock.current=true;\s*setIsEmpSubmitting\(true\);\s*try/);
+ assert.match(source,/finally \{\s*employeeSaveLock.current=false;\s*setIsEmpSubmitting\(false\)/);
+ const payload=source.slice(source.indexOf('await onAddEmployee({'),source.indexOf("notify.success('Staff member registered"));
+ for(const field of ['name: empName','role: empRole','phone: empPhone','email: empEmail','salary: empSalary','attendanceStatus: empAttendance'])assert.ok(payload.includes(field));
+ assert.match(server,/app\.post\('\/api\/employees', requireRole\(\['Super Admin', 'Store Manager'\]\)/);
+});
+test('Sales Representative display and search retain the internal Cashier role and existing salary visibility',()=>{
+ assert.match(source,/staffRoleLabel=\(role:Role\)=>role==='Cashier'\?'Sales Representative':role/);
+ assert.match(source,/staffRoleLabel\(e.role\).toLowerCase\(\).includes/);
+ assert.match(source,/\{staffRoleLabel\(emp.role\)\}/);
+ assert.match(source,/\{staffRoleLabel\(staffFile.role\)\}/);
+ assert.match(source,/<option value="Cashier">Sales Representative<\/option>/);
+ assert.match(source,/const hidesSalaries = \['Cashier', 'Inventory Staff'\].includes\(currentRole\)/);
+ assert.match(source,/\{!hidesSalaries&&<div[^>]*><p[^>]*>Monthly base wage<\/p><strong>\{formatSalary\(staffFile.salary\)\}/);
+ assert.match(source,/\.\.\.\(!hidesSalaries\?\[e.salary\]:\[\]\)/);
+});
