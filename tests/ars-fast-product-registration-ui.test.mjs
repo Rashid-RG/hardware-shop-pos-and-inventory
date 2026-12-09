@@ -3,11 +3,16 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const product = readFileSync(new URL('../src/components/ProductManagementView.tsx', import.meta.url), 'utf8');
+const frame = readFileSync(new URL('../src/components/EditorDialogFrame.tsx', import.meta.url), 'utf8');
 const server = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
 
 test('ARS Add Product shows required fields immediately and keeps Save visible', () => {
   assert.match(product, /id="ars-product-editor"/);
-  assert.match(product, /max-h-\[92dvh\] flex flex-col overflow-hidden/);
+  assert.match(frame, /max-h-\[92dvh\] flex flex-col overflow-hidden/);
+  assert.match(product, /<EditorDialogFrame/);
+  assert.match(frame, /role="dialog" aria-modal="true" aria-labelledby=\{titleId\}/);
+  assert.match(frame, /disabled=\{busy\} onClick=\{\(\)=>\{if\(!busy\)onClose\(\);\}\}/);
+  assert.match(product, /busy=\{isSubmitting\|\|isUploadingImage\}/);
   assert.match(product, /min-h-0 flex-1 overflow-y-auto/);
   assert.match(product, /id="input-prod-category"/);
   assert.match(product, /id="input-prod-name"/);
