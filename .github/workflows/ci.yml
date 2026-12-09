@@ -1,4 +1,5 @@
 name: Hardware POS checks
+# Native acceptance candidate after business logic and UI batches 1–17; retain every existing gate.
 # Final accounting candidate: Windows native 166/166, TypeScript and production build passed at c518a311.
 # Revalidate corrected legacy assertions; all application code and safety gates retained.
 # Final candidate gate: Windows focused 141/141, TypeScript and production build passed at 36ff3c7c.
@@ -17,6 +18,7 @@ on:
       - codex/windows-v1.0.11-reliability
       - codex/windows-v1.0.12-reliability
       - codex/windows-v1.0.12-accounting-ui
+      - codex/windows-v1.0.12-business-logic
     paths:
       - .github/workflows/ci.yml
   # Pull requests validate the proposed merge; use workflow_dispatch for branches without a PR.
