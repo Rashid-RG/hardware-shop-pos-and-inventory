@@ -323,6 +323,15 @@ No CI run, installer rebuild, deployment or business-data mutation. Next: partne
 - [x] Four new cases in tests/ars-opening-reconciliation-ui.test.mjs passed in JavaScript assertion adapter (including actual extracted proposal close behavior). Commit f15f92ed. Together with prior five checks, 9 focused cases passed in simulation. No native React/TS/build or full CI run.
 - [ ] Continue with receivables/payables, position register and historical/import review forms, then reporting presentation. Actual viewport, native modal interaction, nested review usability, retry outcomes and all legacy regression tests remain to be verified. Do not treat prior CI on b62987a9 as covering this branch.
 
+
+### Advanced accounting UI — receivables, payables and carrying balances
+
+- [x] ReceivableAgingPanel and SupplierPayablePanel: shared bounded due-date editor with fixed action footer, disabled fields during submission, explicit discard of unrecorded terms, guarded opener and active-operation workspace protection. Preserved owner/approval checks, minimum dates, evidence, exact saved payload and confirmation identity. Pending requests are visible outside the modal; no automatic retry or payment posting. Supplier order reconciliation uses the same bounded read-only dialog. Commits cf4bb87a, 083fe953.
+- [x] PositionRegisterPanel: shared bounded carrying-balance registration editor, baseline captured for new or dated existing row, dirty detection of all six fields, explicit discard and locked submission. Existing negative amount/category constraints, date/evidence checks, immutable history, saved request and exact confirmation remain. Commit 11561504.
+- [x] Four new focused cases passed using source and extracted-handler assertions in the JavaScript adapter (test commit e327cdd7). Total new accounting checks 13/13 in simulation. Complete filtered report exports remain unchanged. No native compilation or physical acceptance claimed.
+- [ ] HistoricalSupplierRegister nested in payables still needs separate editor audit. Historical cost/import expense review, advanced financial statements and valuation/report layout remain next. Scope-forced unmount, cross-device pending recovery and storage availability are not newly solved; prior exact retry mechanisms retained.
+- [ ] Verify legacy regression compatibility, native TypeScript and build, actual Windows keyboard/focus/scroll behavior and full CI once accounting UI scope is complete. Previous verified release candidate b62987a9 unchanged.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
