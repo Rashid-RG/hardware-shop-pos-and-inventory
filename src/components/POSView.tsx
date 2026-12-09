@@ -10,7 +10,7 @@ import { billingLayoutPreference, billingShortcut } from '../utils/billingWorksp
 import {desktopCloseBridge,sameEditableDraft} from '../utils/desktopCloseBridge.mjs';
 import { invoiceDraftHasWork,snapshotInvoiceLines,restoreInvoiceLines,canCheckoutWithSavedDraft,validateSavedInvoiceDraft,restoreLocalInvoicePayment,type SavedInvoiceDraft,type EditableInvoiceDraft } from '../utils/invoiceDraftWorkspace';
 import { sanitizeImageSrc } from '../utils/sanitizeImageSrc';
-import { invoiceTotals, roundMoney, moneyPercent, appliedInvoiceDiscount } from '../utils/invoiceTotals';
+import { invoiceTotals, roundMoney, moneyPercent, appliedInvoiceDiscount, invoiceLinePricing, moneyTimesQuantity, sumMoney, savedInvoiceLinePricing } from '../utils/invoiceTotals';
 import {normalizeImmediateCheckoutPayments,planMixedCheckout,readCheckoutPaymentSummary,type ImmediateCheckoutPayment} from '../utils/mixedCheckout';
 import { checkoutChequeDraftError } from '../utils/checkoutCheque';
 import { planSharedUnitAddition, sharedUnitSelectionLimit, initialSellingUnitQuantities, type SellingPriceTier } from '../utils/unitConversion';
@@ -735,7 +735,7 @@ export default function POSView({
       if (existing && (existing.customUnitPrice ?? unit.sellingPrice)!==(customPrice ?? unit.sellingPrice)) { notify.warning('This unit is already on the invoice at another price. Use the same rate or edit its existing line price and quantity.'); return false; }
       const next: CartItem[] = existing ? cart.map(entry=>entry===existing?{...entry,quantity:entry.quantity+requestedQty}:entry) : [...cart,{
         product, quantity:requestedQty, discount:0, sellingUnitId:unit.id, variantUnit:unit.label,
-        unitPrice:unit.sellingPrice, customUnitPrice:customPrice, priceOverrideReason:customPrice!==undefined?reason?.trim():undefined, unitCostPrice:Math.round(product.costPrice*unit.baseUnits*100)/100,
+        unitPrice:unit.sellingPrice, customUnitPrice:customPrice, priceOverrideReason:customPrice!==undefined?reason?.trim():undefined, unitCostPrice:moneyTimesQuantity(product.costPrice,unit.baseUnits),
         invoiceDescription:String(product.description || product.longDescription || '').trim().slice(0,250)
       }];
       if (!fitsSharedStock(product,next)) { notify.warning('Insufficient shared stock.'); return; }
@@ -829,7 +829,7 @@ export default function POSView({
           unitPrice:line.unit.sellingPrice,customUnitPrice:line.custom||line.tier!=='standard'?line.rate:undefined,
           priceTier:line.tier==='standard'?undefined:line.tier,
           priceOverrideReason:line.custom?pickerPriceReason.trim():undefined,
-          unitCostPrice:roundMoney(pickerProduct.costPrice*line.unit.baseUnits),
+          unitCostPrice:moneyTimesQuantity(pickerProduct.costPrice,line.unit.baseUnits),
           invoiceDescription:String(pickerProduct.description || pickerProduct.longDescription || '').trim().slice(0,250)
         }];
       }
@@ -876,7 +876,7 @@ export default function POSView({
       notify.warning('This selling unit is already on the invoice. Adjust its quantity separately.'); return;
     }
     const next = cart.map(entry=>entry===item?{...entry,product,sellingUnitId:unit.id,variantUnit:unit.label,
-      unitPrice:unit.sellingPrice,customUnitPrice:undefined,priceTier:undefined,priceOverrideReason:undefined,unitCostPrice:Math.round(product.costPrice*unit.baseUnits*100)/100,discount:0,discountAmount:0}:entry);
+      unitPrice:unit.sellingPrice,customUnitPrice:undefined,priceTier:undefined,priceOverrideReason:undefined,unitCostPrice:moneyTimesQuantity(product.costPrice,unit.baseUnits),discount:0,discountAmount:0}:entry);
     if (!fitsSharedStock(product,next)) { notify.warning('Insufficient shared stock for this unit.'); return; }
     setCart(next);
   };
@@ -903,7 +903,7 @@ export default function POSView({
 
   // Modify individual item discount percentage
   const updateItemDiscount = (itemKey: string, discountPct: number) => {
-    const parsed = Math.min(100, Math.max(0, discountPct));
+    const parsed = roundMoney(Math.min(100, Math.max(0, discountPct)));
     const updated = cart.map((item) => {
       if (getCartKey(item) === itemKey) {
         return { ...item, discount: parsed };
@@ -916,7 +916,7 @@ export default function POSView({
   const updateItemDiscountAmount = (itemKey: string, amount: number) => {
     const updated = cart.map((item) => {
       if (getCartKey(item) === itemKey) {
-        return { ...item, discountAmount: Math.max(0, amount || 0) };
+        return { ...item, discountAmount: roundMoney(Math.max(0, amount || 0)) };
       }
       return item;
     });
@@ -930,24 +930,12 @@ export default function POSView({
 
   const getLinePricing = (item: CartItem) => {
     const unitPrice = Number(item.customUnitPrice ?? item.unitPrice ?? item.product.sellingPrice) || 0;
-    const gross = unitPrice * item.quantity;
-    const percentDiscount = Math.min(100, Math.max(0, item.discount || 0));
-    const percentAdjusted = gross * (1 - percentDiscount / 100);
-    const rupeeDiscount = Math.min(percentAdjusted, Math.max(0, item.discountAmount || 0));
-    const lineTotal = Math.max(0, percentAdjusted - rupeeDiscount);
-    const lineDiscountTotal = gross - lineTotal;
-    return {
-      gross,
-      percentDiscount,
-      rupeeDiscount,
-      lineTotal,
-      lineDiscountTotal,
-    };
+    return invoiceLinePricing(unitPrice,item.quantity,item.discount,item.discountAmount);
   };
 
-  const grossSubtotal = cart.reduce((acc, item) => acc + getLinePricing(item).gross, 0);
-  const itemDiscountTotal = cart.reduce((acc, item) => acc + getLinePricing(item).lineDiscountTotal, 0);
-  const subtotal = cart.reduce((acc, item) => acc + roundMoney(getLinePricing(item).lineTotal), 0);
+  const grossSubtotal = sumMoney(cart.map(item=>getLinePricing(item).gross));
+  const itemDiscountTotal = sumMoney(cart.map(item=>getLinePricing(item).lineDiscountTotal));
+  const subtotal = sumMoney(cart.map(item=>getLinePricing(item).lineTotal));
 
   // The API and A4 invoice always receive an actual rupee discount.
   // Percentage is applied to the already item-discounted subtotal, never compounded on tax.
@@ -1246,10 +1234,7 @@ export default function POSView({
           const discountPct = Number(itm.discount || 0);
           const lineUnit = Number(itm.sellingPrice || 0);
           const lineQty = Number(itm.quantity || 0);
-          const gross = lineUnit * lineQty;
-          const percentAdjusted = gross * (1 - discountPct / 100);
-          const lineDiscountAmount = Math.min(percentAdjusted, Number(itm.discountAmount || 0));
-          const lineTotal = Math.max(0, percentAdjusted - lineDiscountAmount);
+          const {rupeeDiscount:lineDiscountAmount,lineTotal}=savedInvoiceLinePricing(itm,tx.wholesaleMeta?.lineMathVersion);
           return `
             <div class="item-row">
               <div class="item-name">${escapeHtml(itm.productName)}</div>
@@ -1262,10 +1247,7 @@ export default function POSView({
         .join('');
 
       const itemDiscountTotal = tx.items.reduce((acc, itm) => {
-        const gross = Number(itm.sellingPrice || 0) * Number(itm.quantity || 0);
-        const percentAdjusted = gross * (1 - Number(itm.discount || 0) / 100);
-        const lineDiscountAmount = Math.min(percentAdjusted, Number(itm.discountAmount || 0));
-        return acc + (gross - Math.max(0, percentAdjusted - lineDiscountAmount));
+        return acc + savedInvoiceLinePricing(itm,tx.wholesaleMeta?.lineMathVersion).lineDiscountTotal;
       }, 0);
 
       const thermalHtml = `
@@ -2696,10 +2678,7 @@ export default function POSView({
                       </div>
 
                       {receiptModel.items.map((itm, i) => {
-                        const gross = itm.sellingPrice * itm.quantity;
-                        const percentAdjusted = gross * (1 - itm.discount / 100);
-                        const rupeeDiscount = Math.min(percentAdjusted, itm.discountAmount || 0);
-                        const lineFinal = Math.max(0, percentAdjusted - rupeeDiscount);
+                        const lineFinal=savedInvoiceLinePricing(itm,receiptModel.wholesaleMeta?.lineMathVersion).lineTotal;
                         const productRef = products.find((p) => p.id === itm.productId);
                         const variantRef = productRef?.variants?.find((variant) => variant.id === itm.variantId);
                         return isWholesaleShop ? (
@@ -2735,18 +2714,12 @@ export default function POSView({
                 {/* Financial overview */}
                 <div className="py-3.5 space-y-1.5 text-xs font-sans text-slate-800">
                   {receiptModel.items.reduce((acc, itm) => {
-                    const gross = itm.sellingPrice * itm.quantity;
-                    const percentAdjusted = gross * (1 - itm.discount / 100);
-                    const rupeeDiscount = Math.min(percentAdjusted, itm.discountAmount || 0);
-                    return acc + (gross - Math.max(0, percentAdjusted - rupeeDiscount));
+                    return acc + savedInvoiceLinePricing(itm,receiptModel.wholesaleMeta?.lineMathVersion).lineDiscountTotal;
                   }, 0) > 0 && (
                     <div className="flex justify-between text-emerald-600">
                       <span>Item Discounts</span>
                       <span className="font-mono">-{currencySymbol}{receiptModel.items.reduce((acc, itm) => {
-                        const gross = itm.sellingPrice * itm.quantity;
-                        const percentAdjusted = gross * (1 - itm.discount / 100);
-                        const rupeeDiscount = Math.min(percentAdjusted, itm.discountAmount || 0);
-                        return acc + (gross - Math.max(0, percentAdjusted - rupeeDiscount));
+                        return acc + savedInvoiceLinePricing(itm,receiptModel.wholesaleMeta?.lineMathVersion).lineDiscountTotal;
                       }, 0).toFixed(2)}</span>
                     </div>
                   )}
