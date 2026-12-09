@@ -201,6 +201,18 @@ No new installer, CI run or production changes.
 
 No full CI, installer build or operational data mutation in this batch.
 
+### Application-wide navigation protection — second implementation
+
+- [x] Shared bridge supports independent workspace blockers that refuse navigation and native close without invoking any invoice or financial resolution. Hook registers and releases each inspector with its owning React component.
+- [x] Quotation composer detects edited customer, lines, discount, notes, validity and pending selling-unit selections. Close/cancel/Escape require explicit discard confirmation for edited work. Save remains the existing explicit quotation creation operation, with a synchronous lock and disabled composer fields. Conversion remains an explicitly confirmed separate operation.
+- [x] Purchase-order wizard detects edited supplier, lines, pending item, variant, unit, quantity and cost. Close/cancel/Escape confirm discard, never create an order. Creation still requires the final review step and original supplier/line checks; added role and active-editor guards. Composer fields disabled during submission and close confirmation.
+- [x] Company settings track all editable fields and branch profiles against a loaded baseline. Guard intentional module/branch switches, explicit discard, concurrent save/logo upload and stale settings props while mounted. Changed settings source requires review before saving; confirmation cannot silently accept a subsequently changed source. Existing server authorization and save payload remain intact.
+- [x] Native Node 22.16.0 ran 17/17 shared navigation and workspace-state cases, including three new independent-blocker tests. Five local Git blob hashes matched exact committed files. 28 existing source regression cases and three new editor-protection source cases passed in the JavaScript assertion adapter (31/31 source cases; not native UI acceptance).
+- [ ] IMPORTANT discovered blocker: App.handleRefreshDb sets isLoading=true and the JSX replaces the active workspace with a loading screen. This can unmount the editor and unregister its guard during a same-scope refresh. Do not claim refresh resilience or full unsaved-work protection until this is corrected. Next implement scope-bound refresh hydration that preserves mounted workspace only when the authenticated user and shop remain the same, rejects stale responses and keeps security-sensitive scope changes gated. Verify concurrent refresh, save success, network loss and scope invalidation.
+- [ ] Full TypeScript/build, real browser interactions and native installed Windows acceptance for these changes pending. Non-invoice editors use explicit save/discard within their own workspace rather than a generic navigation save action. Internal non-modal financial panels, forced shutdown and durable draft handling remain to be reviewed. No universal financial auto-save or discard was added.
+
+Run `node --test tests/ars-workspace-blockers.test.mjs tests/ars-workspace-editor-protection.test.mjs tests/ars-navigation-draft-bridge.test.mjs tests/desktop-work-state.test.mjs` during consolidated verification.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
