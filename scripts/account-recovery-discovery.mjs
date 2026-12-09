@@ -2,8 +2,25 @@
 // are hints only; no download, restore, backup writes or operational grant.
 import {describeRecoverySets, recoveryMembers} from './cloud-recovery-download.mjs';
 
+/**
+ * @typedef {'authorization-changed'|'review-required'|'no-backups'|'candidate-found'|'discovery-unavailable'} RecoveryDiscoveryState
+ * @typedef {{stem:string,capturedAt:string|null,includesUploads:boolean,verification:'not-tested'}} RecoveryCandidate
+ * @typedef {{state:RecoveryDiscoveryState,operationalRecoveryAuthorized:false,count?:number,reason?:string,candidate?:Readonly<RecoveryCandidate>}} RecoveryDiscoveryResult
+ */
+
+/**
+ * Missing callbacks are rejected by the runtime guard; listing data is
+ * deliberately unknown until its shape and every archive name are validated.
+ * @param {{listSets?:()=>unknown,assertCurrent?:()=>boolean|Promise<boolean>,now?:()=>number}} [options]
+ * @returns {Promise<Readonly<RecoveryDiscoveryResult>>}
+ */
 export async function discoverAccountRecoveryBackups({listSets,assertCurrent,now=Date.now}={}){
  if(![listSets,assertCurrent,now].every(f=>typeof f==='function'))throw Error('Bound account recovery discovery required.');
+ /**
+  * @param {RecoveryDiscoveryState} state
+  * @param {Omit<RecoveryDiscoveryResult,'state'|'operationalRecoveryAuthorized'>} [extra]
+  * @returns {Readonly<RecoveryDiscoveryResult>}
+  */
  const result=(state,extra={})=>Object.freeze({state,operationalRecoveryAuthorized:false,...extra});
  try{
   if(await assertCurrent()!==true)return result('authorization-changed');
