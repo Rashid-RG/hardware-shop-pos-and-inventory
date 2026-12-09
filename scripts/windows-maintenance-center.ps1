@@ -245,34 +245,77 @@ function Get-ArsMaintenanceSummary {
 function Show-ArsMaintenanceMenu([switch]$Stopped) {
  $form=New-ArsSetupForm 'Maintenance Center'
  try {
-  $form.ClientSize=New-Object Drawing.Size(660,700)
-   Enable-ArsMaintenanceViewport $form
-  $summary=New-Object Windows.Forms.Label
-  $summary.SetBounds(26,130,586,174)
-  $summary.BackColor=[Drawing.Color]::FromArgb(242,246,250)
-  $summary.ForeColor=[Drawing.Color]::FromArgb(34,51,72)
-  $summary.Padding=New-Object Windows.Forms.Padding(12)
-  $summary.Text='Checking installed application and local database status...'
-  $form.Controls.Add($summary)
-  # Paint the window before probing the local endpoint. Keep all existing
-  # per-action checks and the interrupted-update routing unchanged.
+  $form.ClientSize=New-Object Drawing.Size(660,470)
+  Enable-ArsMaintenanceViewport $form
+  $form.BackColor=[Drawing.Color]::FromArgb(248,250,252)
+  # Compact branded header; the refresh control has its own reserved column.
+  foreach ($control in @($form.Controls)) {
+   if ($control -is [Windows.Forms.PictureBox]) {$control.SetBounds(26,12,206,50);$control.BackColor=[Drawing.Color]::White}
+   elseif ($control -is [Windows.Forms.Label]) {$control.SetBounds(26,69,426,37);$control.ForeColor=[Drawing.Color]::FromArgb(24,51,79)}
+  }
   $refreshStatus=New-Object Windows.Forms.Button
   $refreshStatus.Text='Refresh status'
-  $refreshStatus.SetBounds(480,74,132,38)
+  $refreshStatus.SetBounds(480,69,132,34)
   $refreshStatus.FlatStyle='Flat'
+  $refreshStatus.BackColor=[Drawing.Color]::White
   $form.Controls.Add($refreshStatus)
+  $statusCard=New-Object Windows.Forms.Panel
+  $statusCard.SetBounds(26,114,586,88)
+  $statusCard.BackColor=[Drawing.Color]::FromArgb(235,241,248)
+  $form.Controls.Add($statusCard)
+  $statusTitle=New-Object Windows.Forms.Label
+  $statusTitle.SetBounds(12,8,558,25)
+  $statusTitle.Font=New-Object Drawing.Font('Segoe UI',12,[Drawing.FontStyle]::Bold)
+  $statusTitle.Text='Checking system status'
+  $statusCard.Controls.Add($statusTitle)
+  $guidance=New-Object Windows.Forms.Label
+  $guidance.SetBounds(12,35,558,49)
+  $guidance.ForeColor=[Drawing.Color]::FromArgb(34,51,72)
+  $guidance.Text='Checking installed application and local database status...'
+  $statusCard.Controls.Add($guidance)
+  # Technical evidence remains accessible without crowding the home screen.
+  $tabs=New-Object Windows.Forms.TabControl
+  $tabs.SetBounds(26,216,586,186)
+  $form.Controls.Add($tabs)
+  $home=New-Object Windows.Forms.TabPage
+  $home.Text='Quick actions';$home.BackColor=[Drawing.Color]::White;$home.AutoScroll=$true
+  $advancedPanel=New-Object Windows.Forms.TabPage
+  $advancedPanel.Text='Advanced tools';$advancedPanel.BackColor=[Drawing.Color]::White;$advancedPanel.AutoScroll=$true
+  $details=New-Object Windows.Forms.TabPage
+  $details.Text='Diagnostics';$details.BackColor=[Drawing.Color]::White
+  $tabs.TabPages.AddRange([Windows.Forms.TabPage[]]@($home,$advancedPanel,$details))
+  $summary=New-Object Windows.Forms.TextBox
+  $summary.Multiline=$true;$summary.ReadOnly=$true;$summary.ScrollBars='Vertical';$summary.WordWrap=$true
+  $summary.Dock='Fill';$summary.BackColor=[Drawing.Color]::White
+  $summary.ForeColor=[Drawing.Color]::FromArgb(34,51,72)
+  $summary.Text='Checking installed application and local database status...'
+  $details.Controls.Add($summary)
+  # Paint before probing. Status presentation grants no operational authority.
   $updateStatus={
    $refreshStatus.Enabled=$false
-   $summary.Text='Checking installed application and local database status...'
-   $summary.Refresh()
+   $statusTitle.Text='Checking system status'
+   $statusCard.BackColor=[Drawing.Color]::FromArgb(235,241,248)
+   $statusTitle.ForeColor=[Drawing.Color]::FromArgb(24,51,79)
+   $guidance.Text='Checking installed application and local database status...'
+   $statusCard.Refresh()
    try {$summary.Text=Get-ArsMaintenanceSummary}
    catch {$summary.Text='Application status could not be verified. Use Software updates or Database Recovery Center for a protected review. No changes were made.'}
    finally {$refreshStatus.Enabled=$true}
+   $first=($summary.Text -split '\r?\n',2)[0]
+   $guidance.Text=$first
+   if ($first -ceq 'POS is responding and the database reports ready. No repair is recommended by this check.') {
+    $statusTitle.Text='System reports ready'
+    $statusTitle.ForeColor=[Drawing.Color]::FromArgb(22,101,68)
+    $statusCard.BackColor=[Drawing.Color]::FromArgb(232,247,238)
+   } else {
+    $statusTitle.Text='Status needs review'
+    $statusTitle.ForeColor=[Drawing.Color]::FromArgb(139,87,17)
+    $statusCard.BackColor=[Drawing.Color]::FromArgb(255,248,230)
+   }
+   $summary.SelectionStart=0;$summary.SelectionLength=0;$summary.ScrollToCaret()
   }.GetNewClosure()
   $form.Add_Shown($updateStatus)
   $refreshStatus.Add_Click($updateStatus)
-  # Normal operators see two everyday actions. Advanced tools remain
-  # available, but none is executed merely by revealing the group.
   $items=@(
    @{id='update';label='Software updates';primary=$true},
    @{id='database-recovery';label='Check / recover database';primary=$true},
@@ -296,20 +339,6 @@ function Show-ArsMaintenanceMenu([switch]$Stopped) {
     @{id='repair-review';label='Review protected repair';primary=$false}
    )
   }
-  $caption=New-Object Windows.Forms.Label
-  $caption.Text='What would you like to do?';$caption.SetBounds(26,308,586,26)
-  $caption.Font=New-Object Drawing.Font('Segoe UI',11,[Drawing.FontStyle]::Bold)
-  $form.Controls.Add($caption)
-  $advancedPanel=New-Object Windows.Forms.Panel
-  $advancedPanel.SetBounds(26,420,586,208)
-  $advancedPanel.Visible=$false
-  $advancedPanel.AutoScroll=$true
-  $form.Controls.Add($advancedPanel)
-  $advanced=New-Object Windows.Forms.CheckBox
-  $advanced.Text='Show advanced tools (administrator / support)'
-  $advanced.SetBounds(26,395,586,26)
-  $form.Controls.Add($advanced)
-  $advanced.Add_CheckedChanged({$advancedPanel.Visible=$advanced.Checked}.GetNewClosure())
   $primaryIndex=0;$advancedIndex=0
   foreach ($item in $items) {
    $button=New-Object Windows.Forms.Button
@@ -318,19 +347,31 @@ function Show-ArsMaintenanceMenu([switch]$Stopped) {
    $button.FlatStyle='Flat'
    $button.FlatAppearance.BorderColor=[Drawing.Color]::FromArgb(190,198,208)
    if ($item.primary) {
-    $button.SetBounds((26+$primaryIndex*298),340,286,50)
+    $button.SetBounds((12+$primaryIndex*278),16,264,54)
     $primaryIndex++
     $button.BackColor=[Drawing.Color]::FromArgb(24,51,79);$button.ForeColor=[Drawing.Color]::White
-    $form.Controls.Add($button)
+    $home.Controls.Add($button)
    } else {
-    $button.SetBounds((($advancedIndex%2)*288),([int][Math]::Floor($advancedIndex/2)*48),278,42)
+    $button.SetBounds((12+($advancedIndex%2)*270), (12+[int][Math]::Floor($advancedIndex/2)*48),258,42)
     $advancedIndex++
+    $button.BackColor=[Drawing.Color]::White
     $advancedPanel.Controls.Add($button)
    }
    $button.Add_Click({param($sender,$eventArgs) $parent=$sender.FindForm();$parent.Tag=[string]$sender.Tag;$parent.DialogResult=[Windows.Forms.DialogResult]::OK})
   }
+  $homeHelp=New-Object Windows.Forms.Label
+  $homeHelp.SetBounds(12,82,544,58)
+  $homeHelp.ForeColor=[Drawing.Color]::FromArgb(71,85,105)
+  $homeHelp.Text=if ($Stopped) {'The application is stopped for maintenance. Select an action to continue or cancel preparation safely.'} else {'Choose an update or database review only when needed. Advanced tools are intended for administrators and support.'}
+  $home.Controls.Add($homeHelp)
+  $footer=New-Object Windows.Forms.Label
+  $footer.SetBounds(26,418,430,38)
+  $footer.ForeColor=[Drawing.Color]::FromArgb(71,85,105)
+  $footer.Text='RS Nextward | Diagnostic status only. Protected actions verify independently.'
+  $form.Controls.Add($footer)
   $close=New-Object Windows.Forms.Button
-  $close.Text='Close';$close.SetBounds(482,642,128,42);$close.DialogResult='Cancel'
+  $close.Text='Close';$close.SetBounds(482,418,130,38);$close.DialogResult='Cancel'
+  $close.FlatStyle='Flat';$close.BackColor=[Drawing.Color]::White
   $form.Controls.Add($close);$form.CancelButton=$close;$form.ActiveControl=$close
   if ($form.ShowDialog() -eq 'OK') {return [string]$form.Tag}
   return 'close'
