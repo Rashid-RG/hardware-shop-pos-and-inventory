@@ -17,10 +17,12 @@ export async function beginRegistrationEmailVerification(authToken:string,email:
   return {status,challengeId:result.challengeId,message:'Verification email accepted by the provider. Check your inbox.'};
  }catch{return {status,message:'Automatic verification could not be confirmed. You can request a code manually when the connection is available.'};}
 }
-export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConfigureTransport,registrationVerification}:{authToken:string;initiallyOpen?:boolean;onConfigureTransport?:()=>void;registrationVerification?:Promise<RegistrationVerificationResult>|null}){
+export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConfigureTransport,registrationVerification,onStatusChange,onBusyChange}:{authToken:string;initiallyOpen?:boolean;onConfigureTransport?:()=>void;registrationVerification?:Promise<RegistrationVerificationResult>|null;onStatusChange?:(status:Status|null)=>void;onBusyChange?:(busy:boolean)=>void}){
  const [open,setOpen]=useState(initiallyOpen),[status,setStatus]=useState<Status|null>(null),[password,setPassword]=useState(''),[code,setCode]=useState(''),[challenge,setChallenge]=useState(''),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
  const running=useRef(false),active=useRef<AbortController|null>(null);
  const codeInput=useRef<HTMLInputElement>(null);
+ useEffect(()=>{onStatusChange?.(status);},[status,onStatusChange]);
+ useEffect(()=>{onBusyChange?.(busy);return ()=>onBusyChange?.(false);},[busy,onBusyChange]);
  useEffect(()=>{if(open&&challenge&&!busy)codeInput.current?.focus();},[open,challenge,busy]);
  useEffect(()=>()=>{active.current?.abort();},[authToken]);
  useEffect(()=>{
