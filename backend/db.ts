@@ -1,4 +1,6 @@
 import {postPurchaseReceipt,postSaleRefund} from './purchaseJournal';
+import {weightedSalesReturnCost} from './salesReturnCosting';
+import {moneyCents} from './generalLedger';
 import {assertNoPriorPartialSalesReturn} from './salesReturnProtection';
 import {readInvoiceReturnReduction, invoiceReceivableCents} from './returnAwareReceivables';
 import { postFinancialJournal } from './financialJournalPosting';
@@ -353,6 +355,7 @@ export const initDbTables = async () => {
     ALTER TABLE sales_transactions ADD COLUMN IF NOT EXISTS sales_rep_name TEXT;
       ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS shop_id TEXT;
       ALTER TABLE stock_logs ADD COLUMN IF NOT EXISTS shop_id TEXT;
+      ALTER TABLE stock_logs ADD COLUMN IF NOT EXISTS refund_costing_snapshot JSONB;
       ALTER TABLE activity_logs ADD COLUMN IF NOT EXISTS shop_id TEXT;
       ALTER TABLE manual_expenses ADD COLUMN IF NOT EXISTS shop_id TEXT;
       CREATE INDEX IF NOT EXISTS manual_expenses_shop_date ON manual_expenses(shop_id,date);
@@ -2130,6 +2133,11 @@ export const refundTransaction = async (txId: string, shopId: string, reason: st
       [txId]
     );
     if (!itemsRes.rowCount) throw new Error('Cannot refund an invoice with no saved items.');
+    // Marked invoices have verified stored cost precision. Active accounting
+    // also requires reconciled carrying value even for an older invoice.
+    const cutover=(await client.query('SELECT posting_enabled FROM ars_gl_cutover WHERE shop_id=$1 FOR SHARE',[shopId])).rows[0];
+    const useWeightedCost=!!cutover?.posting_enabled||tx.wholesale_meta?.lineMathVersion===1;
+    let refundOriginalCost=0n,refundRounding=0n;
 
     // All checks and mutations occur under the same PostgreSQL transaction.
     // Any missing variant/product causes a ROLLBACK, not a partial return.
@@ -2145,6 +2153,11 @@ export const refundTransaction = async (txId: string, shopId: string, reason: st
       if (!productRes.rowCount) throw new Error(`Cannot refund: product ${item.product_name} is missing from this shop.`);
       const product = productRes.rows[0];
       const variants: ProductVariant[] = Array.isArray(product.variants_json) ? product.variants_json : [];
+
+      const originalVariant=item.variant_id?variants.find(entry=>entry.id===item.variant_id):undefined;
+      const existingQuantity=Number(item.variant_id?originalVariant?.quantity:product.quantity);
+      const existingUnitCost=Number(item.variant_id?originalVariant?.costPrice:product.cost_price);
+      if(useWeightedCost&&item.variant_id&&(variants.filter(entry=>entry.id===item.variant_id).length!==1||product.shared_stock_units||variants.some(entry=>!Number.isSafeInteger(Number(entry.quantity))||Number(entry.quantity)<0)||variants.reduce((n,entry)=>n+Number(entry.quantity),0)!==Number(product.quantity)))throw Error('Refund variant stock requires reconciliation.');
 
       let stockReturned = quantity;
       if (item.selling_unit_id || item.base_units_per_sale_unit != null) {
@@ -2173,12 +2186,31 @@ export const refundTransaction = async (txId: string, shopId: string, reason: st
         );
       }
 
+      let costing:ReturnType<typeof weightedSalesReturnCost>|undefined;
+      if(useWeightedCost){
+        const savedCost=Number(item.cost_price);
+        if(!validStoredMoney(savedCost)||savedCost<=0)throw Error('Verified historical full refund cost required.');
+        costing=weightedSalesReturnCost({existingQuantity,existingUnitCost,returnedBaseQuantity:stockReturned,originalCost:moneyCents(savedCost.toFixed(2))*BigInt(quantity)});
+        if(item.variant_id){
+          if(!originalVariant||Number(originalVariant.quantity)!==costing.newQuantity||variants.reduce((n,entry)=>n+Number(entry.quantity),0)>2147483647)throw Error('Refund variant quantity requires reconciliation.');
+          originalVariant.costPrice=costing.newUnitCost;
+          await client.query('UPDATE products SET variants_json=$1::jsonb,cost_price=$2,updated_at=NOW() WHERE shop_id=$3 AND id=$4',[JSON.stringify(variants),variants[0].costPrice,shopId,item.product_id]);
+        }else{
+          await client.query('UPDATE products SET cost_price=$1,updated_at=NOW() WHERE shop_id=$2 AND id=$3',[costing.newUnitCost,shopId,item.product_id]);
+        }
+        refundOriginalCost+=costing.originalCost;refundRounding+=costing.rounding;
+      }
+
       await client.query(
         `INSERT INTO stock_logs (id, shop_id, date, product_id, product_name, type, quantity, reason, user_name, reference_id)
          VALUES ($1, $2, NOW(), $3, $4, 'Return', $5, $6, $7, $8)`,
         ['return-' + txId + '-' + item.id, shopId, item.product_id, item.product_name, stockReturned,
           reason ? 'Refund processed: ' + reason : 'Refund of invoice ' + tx.invoice_number, cashierName, txId]
       );
+      if(costing){
+        const evidence={version:1,previousQuantity:costing.previousQuantity,previousUnitCost:costing.previousUnitCost.toFixed(2),returnedBaseQuantity:costing.returnedBaseQuantity,originalCostCents:costing.originalCost.toString(),newQuantity:costing.newQuantity,newUnitCost:costing.newUnitCost.toFixed(2),inventoryIncreaseCents:costing.inventoryIncrease.toString(),roundingCents:costing.rounding.toString()};
+        await client.query('UPDATE stock_logs SET refund_costing_snapshot=$1::jsonb WHERE shop_id=$2 AND id=$3',[JSON.stringify(evidence),shopId,'return-'+txId+'-'+item.id]);
+      }
     }
 
     if (tx.customer_id && tx.customer_id !== 'cust-walkin') {
@@ -2253,7 +2285,7 @@ export const refundTransaction = async (txId: string, shopId: string, reason: st
           VALUES($1,$2,$3,-$4::numeric,'Invoice Refund',$5,$6,(NOW() AT TIME ZONE 'Asia/Colombo')::date,$7)`,['invoice-out-'+txId,shopId,entry.account_id,entry.amount,txId,cashierName,reason||'Invoice refund']);
       }
     }
-    await postSaleRefund(client,shopId,txId,cashierName,reason);
+    await postSaleRefund(client,shopId,txId,cashierName,reason,useWeightedCost?{originalCost:refundOriginalCost,rounding:refundRounding}:undefined);
     if(queueRefundEmail)await queueRefundEmail(client,{kind:'invoice-refund',id:txId,shopId,reference:tx.invoice_number,customerName:tx.customer_name,date:new Date().toISOString(),amount:Number(tx.total)});
     await client.query('COMMIT');
   } catch (error) {
