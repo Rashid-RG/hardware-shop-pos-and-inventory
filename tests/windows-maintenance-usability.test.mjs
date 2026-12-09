@@ -240,3 +240,30 @@ test('cloud recovery production policy blocks shutdown and activation until enab
  assert.match(branch,/\$final\.protectedReadinessVerified -isnot \[bool\]/);
  assert.match(branch,/\$final\.recoveryId -cne \$recoveryId/);
 });
+
+test('compact maintenance home preserves every explicit action and isolates technical diagnostics',()=>{
+ const s=read('scripts/windows-maintenance-center.ps1');
+ const menu=s.slice(s.indexOf('function Show-ArsMaintenanceMenu('),s.indexOf("$maintenanceStage='checking installation'"));
+ assert.match(menu,/\$form\.ClientSize=New-Object Drawing\.Size\(660,470\)/);
+ assert.match(menu,/\$control\.SetBounds\(26,69,426,37\)/);
+ assert.match(menu,/\$refreshStatus\.SetBounds\(480,69,132,34\)/);
+ assert.match(menu,/\$home\.Text='Quick actions'/);
+ assert.match(menu,/\$advancedPanel\.Text='Advanced tools'/);
+ assert.match(menu,/\$details\.Text='Diagnostics'/);
+ assert.match(menu,/\$advancedPanel\.AutoScroll=\$true/);
+ assert.match(menu,/\$summary\.ReadOnly=\$true;\$summary\.ScrollBars='Vertical'/);
+ assert.match(menu,/\$summary\.Dock='Fill'/);
+ assert.match(menu,/\$details\.Controls\.Add\(\$summary\)/);
+ const ready=menu.indexOf("if ($first -ceq 'POS is responding and the database reports ready. No repair is recommended by this check.')");
+ assert.ok(ready>=0&&menu.indexOf("$statusTitle.Text='System reports ready'",ready)>ready);
+ assert.match(menu,/\$statusTitle\.Text='Status needs review'/);
+ const normal=menu.slice(menu.indexOf('$items=@('),menu.indexOf('if ($Stopped)'));
+ const stopped=menu.slice(menu.indexOf('if ($Stopped)'),menu.indexOf('$primaryIndex=0'));
+ const ids=v=>[...v.matchAll(/id='([^']+)'/g)].map(m=>m[1]);
+ assert.deepEqual(ids(normal),['update','database-recovery','recovery','cloud-request-review','shutdown','uninstall','repair-review','repair-new','repair-test','repair-backup']);
+ assert.deepEqual(ids(stopped),['backup','cancel-preparation','repair-new','cloud-request-review','repair-backup','repair-test','repair-review']);
+ assert.match(menu,/\$button\.Tag=\$item\.id/);
+ assert.match(menu,/\$parent\.Tag=\[string\]\$sender\.Tag;\$parent\.DialogResult=\[Windows\.Forms\.DialogResult\]::OK/);
+ assert.match(menu,/\$form\.CancelButton=\$close;\$form\.ActiveControl=\$close/);
+ assert.doesNotMatch(menu,/Start-Process|Remove-Item|PerformClick|Stop-Process/);
+});
