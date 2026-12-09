@@ -642,6 +642,17 @@ export default function App() {
     await handleRefreshDb();
   };
 
+  const handleUpdateStaffContact = async (id:string,update:import('./components/StaffContactEditor').StaffContactUpdate) => {
+    const res=await apiRequest('/api/employees/'+encodeURIComponent(id)+'/profile',{
+      method:'PUT',headers:{'X-Shop-Id':update.shopId},body:JSON.stringify(update)
+    });
+    if(!res.ok){
+      const error=await res.json().catch(()=>({}));
+      throw Error(error.error||'Staff edit not confirmed. Reload before editing again.');
+    }
+    await handleRefreshDb();
+  };
+
   // Employee Add
   const handleAddEmployee = async (payload: Omit<Employee, 'id' | 'performanceScore'>) => {
     const res = await apiRequest('/api/employees', {
@@ -1592,6 +1603,7 @@ export default function App() {
                   onAddCustomer={handleAddCustomer}
                   onUpdateCustomer={handleUpdateCustomer}
                   onAddEmployee={handleAddEmployee}
+                  onUpdateStaffContact={handleUpdateStaffContact}
                   onSetCreditLimit={handleSetCreditLimit}
                   paymentDraftOwner={authUser.email}
                   collectionAuthToken={sessionToken}
