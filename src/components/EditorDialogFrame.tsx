@@ -7,17 +7,18 @@ type EditorDialogFrameProps = {
   section: string;
   closeLabel: string;
   busy?: boolean;
+  compact?: boolean;
   onClose: () => void;
   children: ReactNode;
 };
 
 /** Presentation frame for existing editor portals. Callers own form state,
  * close decisions, nested overlays, and submission authorization. */
-export function EditorDialogFrame({title,subtitle,section,closeLabel,busy=false,onClose,children}:EditorDialogFrameProps) {
+export function EditorDialogFrame({title,subtitle,section,closeLabel,busy=false,compact=false,onClose,children}:EditorDialogFrameProps) {
   const titleId=useId();
   return (
     <div role="dialog" aria-modal="true" aria-labelledby={titleId}
-      className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl border border-slate-200 max-h-[92dvh] flex flex-col overflow-hidden font-sans relative">
+      className={(compact ? "max-w-xl " : "max-w-4xl ")+"bg-white rounded-2xl shadow-2xl w-full border border-slate-200 max-h-[92dvh] flex flex-col overflow-hidden font-sans relative"}>
       <header className="shrink-0 bg-[#182a45] px-5 py-4 pr-14 text-white">
         <p className="text-[11px] font-semibold uppercase tracking-widest text-amber-300">ARS Distributors · {section}</p>
         <h2 id={titleId} className="mt-1 text-xl font-bold">{title}</h2>
