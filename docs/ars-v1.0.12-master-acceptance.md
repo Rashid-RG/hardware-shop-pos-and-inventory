@@ -33,6 +33,18 @@ Prior live Google authentication, device authorization and cloud account verific
 - [ ] Reinstall/replacement computer: verify owner, discover latest authorized backup, restore into isolated candidate and verify business contents before protected activation; never overwrite a newer local database automatically. Existing production policy gates must remain until supported native acceptance.
 - [ ] Offline billing, network outage/reconnect, backup age and quota behavior, lost device, revoked credentials, wrong owner, tampered archives and interrupted restore.
 
+### Account and recovery implementation checkpoint (2026-12-09)
+
+- [x] Managed recovery OTP delivery and local Forgot Password integration, trusted staging owner approval/invitation issuance and reviewed expired-invitation replacement are present in source. This does not certify hosted email delivery or installed registration.
+- [x] Account reconnection can discover a complete-format backup and request exact, owner-confirmed guided preparation. The existing native cutover/rollback coordinator has terminal-journal acknowledgement protection and interrupted readiness completion review.
+- [x] Focused recovery acceptance procedure recorded in [Windows cloud recovery acceptance](windows-cloud-recovery-acceptance.md), with 14 required scenarios and an evidence template. Eight accumulated test paths verified to exist on the development branch. No new execution result from preparing this procedure.
+- [ ] Execute accumulated focused regression batch, full TypeScript/build validation, hosted staging and disposable Windows tests. Previous passing isolated tests are not final-candidate acceptance.
+- [ ] Supply and verify a disposable installed Windows acceptance harness for the internal protected cutover/rollback/restart coordinator (CR06–CR12). Production selection stays disabled. The existing native gate test alone is insufficient.
+- [ ] Prove safe post-restore writable backup reconnection, daily backup continuity and replacement-device approval when the original device is unavailable. Read-only recovery is not ongoing writable backup, and email alone cannot restore encrypted keys.
+- [ ] Review production activation only after required acceptance, on a new immutable signed release candidate. Existing release policies, CI suites, owner and native protection checks remain intact.
+
+Development can proceed with independent UI work while these acceptance dependencies are tracked; do not mark the recovery phase production-complete.
+
 ## Entire business acceptance
 Use synthetic data until production approval. For each feature test create/edit/view/search, permissions, cancellation, validation, persistence after reopen, and resulting ledgers/stock; exercise failures and duplicate submission as appropriate.
 - [ ] Product/barcode/variant/shared Box/Piece stock, receiving/adjustments, low stock and stock valuation.
