@@ -1,7 +1,7 @@
 import { postReceiptBatch } from './receiptJournal';
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { allocateReceiptCost, weightedAverageReceiptCost, MAX_INVENTORY_QUANTITY } from './receiptCosting';
+import { allocateReceiptCost, weightedAverageReceiptCost, MAX_INVENTORY_QUANTITY, localReceiptCost } from './receiptCosting';
 import { initLandedCostTables } from './landedCost';
 import { purchaseVariant } from './purchaseVariant';
 import { baseQuantity } from '../src/utils/unitConversion';
@@ -33,7 +33,7 @@ export const initPartialReceivingTables = async (pool: Pool|PoolClient) => {
       shop_id TEXT NOT NULL,
       product_id TEXT NOT NULL,
       variant_id TEXT,
-      approval_id TEXT NOT NULL REFERENCES ars_landed_cost_approvals(id),
+      approval_id TEXT REFERENCES ars_landed_cost_approvals(id),
       previous_quantity INTEGER NOT NULL,
       previous_unit_cost NUMERIC(12,2) NOT NULL,
       received_base_quantity INTEGER NOT NULL CHECK(received_base_quantity>0),
@@ -45,6 +45,7 @@ export const initPartialReceivingTables = async (pool: Pool|PoolClient) => {
       PRIMARY KEY(batch_id,purchase_order_item_id),
       CHECK(new_quantity=previous_quantity+received_base_quantity)
     );
+    ALTER TABLE ars_receipt_cost_entries ALTER COLUMN approval_id DROP NOT NULL;
     CREATE INDEX IF NOT EXISTS ars_receipt_cost_shop_idx ON ars_receipt_cost_entries(shop_id,product_id,recorded_at);
     CREATE INDEX IF NOT EXISTS ars_receipt_items_lookup_idx
       ON ars_receipt_batch_items(purchase_order_item_id);
@@ -98,10 +99,11 @@ export const receivePartialOrder = async (
       if (!row) throw new Error('Receipt line does not belong to this purchase order.');
       if (Number(row.received) + line.quantity > Number(row.quantity)) throw new Error('Received quantity exceeds ordered quantity.');
     }
-    // Legacy and local purchase receipts keep their existing behavior. Only an
-    // explicitly approved import snapshot activates landed inventory costing.
+    // Local receipts use the agreed PO goods cost. Registered imports require
+    // the approved landed snapshot; never classify an unapproved shipment as local.
     const approvalResult=await client.query('SELECT id,snapshot FROM ars_landed_cost_approvals WHERE shop_id=$1 AND purchase_order_id=$2',[shopId,poId]);
     const approval=approvalResult.rows[0];
+    if(!approval&&(await client.query('SELECT 1 FROM ars_import_shipments WHERE shop_id=$1 AND purchase_order_id=$2 LIMIT 1',[shopId,poId])).rowCount)throw Error('Approve landed cost before receiving this import shipment.');
     const batchId = 'grn-' + randomUUID();
     await client.query(
       `INSERT INTO ars_receipt_batches(id,shop_id,purchase_order_id,request_key,received_by,note)
@@ -120,7 +122,7 @@ export const receivePartialOrder = async (
         stockIn = baseQuantity(line.quantity,Number(row.base_units_per_purchase_unit));
       }
       const variant = purchaseVariant(variants,row.variant_id,product.name,true);
-      let costing:ReturnType<typeof weightedAverageReceiptCost>|undefined;
+      let receivedCost:number;
       const previousQuantity=Number(variant?variant.quantity:product.quantity);
       const previousCost=Number(variant?variant.costPrice:product.cost_price);
       if(!Number.isSafeInteger(previousQuantity)||previousQuantity<0||!Number.isSafeInteger(stockIn)||stockIn<1||previousQuantity+stockIn>MAX_INVENTORY_QUANTITY)throw Error('Inventory quantity exceeds the supported storage range.');
@@ -128,9 +130,11 @@ export const receivePartialOrder = async (
         const approved=approval.snapshot.items.find((i:any)=>i.itemId===String(row.id));
         const factor=row.selling_unit_id?Number(row.base_units_per_purchase_unit):1;
         if(!approved||approved.productId!==row.product_id||(approved.variantId||null)!==(row.variant_id||null)||(approved.sellingUnitId||null)!==(row.selling_unit_id||null)||approved.factor!==factor||approved.quantity!==Number(row.quantity)||approved.purchaseUnitCost!==Number(row.cost_price))throw Error('Purchase order differs from approved landed cost. Receipt blocked.');
-        const receivedCost=allocateReceiptCost({landedTotal:approved.landedTotal,orderedQuantity:approved.quantity,previouslyReceived:Number(row.received),receivingQuantity:line.quantity});
-        costing=weightedAverageReceiptCost({existingQuantity:previousQuantity,existingUnitCost:previousCost,receivedBaseQuantity:stockIn,receivedTotalCost:receivedCost});
+        receivedCost=allocateReceiptCost({landedTotal:approved.landedTotal,orderedQuantity:approved.quantity,previouslyReceived:Number(row.received),receivingQuantity:line.quantity});
+      }else{
+        receivedCost=localReceiptCost(Number(row.cost_price),line.quantity);
       }
+      const costing=weightedAverageReceiptCost({existingQuantity:previousQuantity,existingUnitCost:previousCost,receivedBaseQuantity:stockIn,receivedTotalCost:receivedCost});
       if (variant) {
         if(costing)variant.costPrice=costing.unitCost;
         variant.quantity = Number(variant.quantity || 0) + line.quantity;
@@ -151,7 +155,7 @@ export const receivePartialOrder = async (
         `INSERT INTO stock_logs(id,shop_id,date,product_id,product_name,type,quantity,reason,user_name,reference_id)
          VALUES($1,$2,NOW(),$3,$4,'Stock In',$5,'ARS Partial Goods Receipt',$6,$7)`,
         ['stock-'+batchId+'-'+line.purchaseOrderItemId,shopId,row.product_id,row.product_name,stockIn,user,batchId]);
-      if(costing)await client.query(`INSERT INTO ars_receipt_cost_entries(batch_id,purchase_order_item_id,shop_id,product_id,variant_id,approval_id,previous_quantity,previous_unit_cost,received_base_quantity,received_cost,new_quantity,new_unit_cost,rounding_difference) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,[batchId,line.purchaseOrderItemId,shopId,product.id,variant?.id||null,approval.id,previousQuantity,previousCost,stockIn,costing.receivedTotalCost,costing.quantity,costing.unitCost,costing.roundingDifference]);
+      await client.query(`INSERT INTO ars_receipt_cost_entries(batch_id,purchase_order_item_id,shop_id,product_id,variant_id,approval_id,previous_quantity,previous_unit_cost,received_base_quantity,received_cost,new_quantity,new_unit_cost,rounding_difference) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,[batchId,line.purchaseOrderItemId,shopId,product.id,variant?.id||null,approval?.id??null,previousQuantity,previousCost,stockIn,costing.receivedTotalCost,costing.quantity,costing.unitCost,costing.roundingDifference]);
       row.received = Number(row.received) + line.quantity;
     }
     const fullyReceived = ordered.rows.every(row => Number(row.received) === Number(row.quantity));
