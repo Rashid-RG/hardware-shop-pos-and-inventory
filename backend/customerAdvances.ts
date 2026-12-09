@@ -72,6 +72,24 @@ export async function receiveCustomerAdvance(db:Pool,shop:string,actor:string,i:
  await c.query('COMMIT');return {id:i.id,replayed:false};
  }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
 }
+/** A receipt and every previous allocation must still have their original
+ * source journal, correct control-account amount and no reversal. */
+export async function assertCustomerAdvanceEvidence(c:PoolClient,shop:string,advanceId:string,liability:string,receivables:string){
+ const result=await c.query(`SELECT 1 FROM ars_gl_customer_advances a WHERE a.shop_id=$1 AND a.id=$2 AND (
+ NOT EXISTS(SELECT 1 FROM ars_gl_journals j WHERE j.shop_id=a.shop_id AND j.id=a.journal_id AND j.source_kind='CustomerAdvanceReceipt' AND j.source_id=a.id AND j.posting_date=a.posting_date
+ AND NOT EXISTS(SELECT 1 FROM ars_gl_journals v WHERE v.shop_id=j.shop_id AND v.source_kind='Reversal' AND v.source_id=j.id)
+ AND (SELECT COALESCE(SUM(l.credit-l.debit),0) FROM ars_gl_lines l WHERE l.shop_id=j.shop_id AND l.journal_id=j.id AND l.account_code=$3)=a.amount)
+ OR (SELECT COUNT(*) FROM ars_financial_movements m WHERE m.shop_id=a.shop_id AND m.source_id=a.id AND m.movement_kind='Customer Advance')<>1
+ OR NOT EXISTS(SELECT 1 FROM ars_financial_movements m WHERE m.shop_id=a.shop_id AND m.source_id=a.id AND m.movement_kind='Customer Advance' AND m.account_id=a.account_id AND m.amount=a.amount AND m.effective_date=a.posting_date AND m.recorded_by=a.recorded_by)
+ OR EXISTS(SELECT 1 FROM ars_gl_customer_advance_allocations x WHERE x.shop_id=a.shop_id AND x.advance_id=a.id AND (
+ NOT EXISTS(SELECT 1 FROM ars_gl_journals j WHERE j.shop_id=x.shop_id AND j.id=x.journal_id AND j.source_kind='CustomerAdvanceAllocation' AND j.source_id=x.id AND j.posting_date=x.posting_date
+ AND NOT EXISTS(SELECT 1 FROM ars_gl_journals v WHERE v.shop_id=j.shop_id AND v.source_kind='Reversal' AND v.source_id=j.id)
+ AND (SELECT COALESCE(SUM(l.debit-l.credit),0) FROM ars_gl_lines l WHERE l.shop_id=j.shop_id AND l.journal_id=j.id AND l.account_code=$3)=x.amount
+ AND (SELECT COALESCE(SUM(l.credit-l.debit),0) FROM ars_gl_lines l WHERE l.shop_id=j.shop_id AND l.journal_id=j.id AND l.account_code=$4)=x.amount)
+ OR NOT EXISTS(SELECT 1 FROM customer_credit_payments p WHERE p.shop_id=x.shop_id AND p.id=x.payment_id AND p.customer_id=a.customer_id AND p.invoice_id=x.invoice_id AND p.amount=x.amount AND p.date=x.posting_date AND p.payment_method='Advance Allocation')))) LIMIT 1`,[shop,advanceId,liability,receivables]);
+ if(result.rowCount)throw Error('Customer advance journal or payment evidence requires reconciliation.');
+}
+
 export async function applyCustomerAdvance(db:Pool,shop:string,actor:string,i:Common&{advanceId:string;invoiceId:string;expectedAvailable:string;expectedOutstanding:string}){
  const n=check(shop,actor,i),amount=decimal(n);
  if(!text(i.advanceId)||!text(i.invoiceId))throw Error('Advance and invoice required.');
@@ -96,7 +114,8 @@ export async function applyCustomerAdvance(db:Pool,shop:string,actor:string,i:Co
  if((await c.query('SELECT 1 FROM ars_historical_receivable_activations WHERE shop_id=$1 AND customer_id=$2 LIMIT 1',[shop,advance.customer_id])).rowCount||(await c.query('SELECT 1 FROM customer_credit_payments WHERE shop_id=$1 AND customer_id=$2 AND invoice_id IS NULL LIMIT 1',[shop,advance.customer_id])).rowCount)throw Error('Historical or unallocated customer payments require reconciliation.');
  if((await c.query('SELECT 1 FROM ars_gl_sales_returns WHERE shop_id=$1 AND customer_id=$2 LIMIT 1',[shop,advance.customer_id])).rowCount)throw Error('Customer return credits require reconciliation before advance allocation.');
  const receivables=await mapping(c,shop,'receivables','control','Asset'),liability=await mapping(c,shop,'customerCredits','control','Liability');
- const posted=(await c.query("SELECT COALESCE(SUM(l.debit-l.credit),0)::text AS net FROM ars_gl_journals j JOIN ars_gl_lines l ON l.shop_id=j.shop_id AND l.journal_id=j.id WHERE j.shop_id=$1 AND j.source_kind='Sale' AND j.source_id=$2 AND l.account_code=$3",[shop,i.invoiceId,receivables])).rows[0];
+ await assertCustomerAdvanceEvidence(c,shop,i.advanceId,liability,receivables);
+ const posted=(await c.query("SELECT COALESCE(SUM(l.debit-l.credit),0)::text AS net FROM ars_gl_journals j JOIN ars_gl_lines l ON l.shop_id=j.shop_id AND l.journal_id=j.id WHERE j.shop_id=$1 AND j.source_kind='Sale' AND j.source_id=$2 AND NOT EXISTS(SELECT 1 FROM ars_gl_journals v WHERE v.shop_id=j.shop_id AND v.source_kind='Reversal' AND v.source_id=j.id) AND l.account_code=$3",[shop,i.invoiceId,receivables])).rows[0];
  if(moneyCents(posted.net)!==moneyCents(invoice.total))throw Error('Full original receivable journal required.');
  const priorPaid=(await c.query('SELECT COALESCE(SUM(amount),0)::text AS paid FROM customer_credit_payments WHERE shop_id=$1 AND customer_id=$2 AND invoice_id=$3',[shop,advance.customer_id,i.invoiceId])).rows[0];
  const priorUsed=(await c.query('SELECT COALESCE(SUM(amount),0)::text AS used FROM ars_gl_customer_advance_allocations WHERE shop_id=$1 AND advance_id=$2',[shop,i.advanceId])).rows[0];
