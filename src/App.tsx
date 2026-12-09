@@ -193,6 +193,8 @@ export default function App() {
   const [resetSuccess, setResetSuccess] = useState('');
   const [isResetSubmitting, setIsResetSubmitting] = useState(false);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
+  const [profileSection,setProfileSection]=useState<'profile'|'email'|'recovery'>('profile');
+  const [emailPanelRevision,setEmailPanelRevision]=useState(0);
   const [profileName, setProfileName] = useState('');
   const [profileCurrentPassword, setProfileCurrentPassword] = useState('');
   const [profileNewPassword, setProfileNewPassword] = useState('');
@@ -874,7 +876,7 @@ export default function App() {
   const openRecoveryPanel = async () => {
     setRecoveryRotate(false);
     setRecoveryForm({username:'',smtpKey:'',sender:'',currentPassword:''});
-    setSmtpConfigMessage('');
+    setSmtpConfigMessage('');setProfileError('');
     try {
       const response=await apiRequest('/api/admin/email-recovery');
       const data=await response.json();
@@ -896,10 +898,11 @@ export default function App() {
       setRecoveryRotate(false);
       setSmtpConfigMessage(data.message);
       setRecoveryForm({username:'',smtpKey:'',sender:'',currentPassword:''});
+      setEmailPanelRevision(value=>value+1);
     } catch(error:any) { setSmtpConfigMessage(error.message); }
     finally { setSmtpConfigBusy(false); }
   };
-  const openProfileModal = () => {
+  const openProfileModal = (section:'profile'|'email'|'recovery'='profile') => {
     if (!authUser) {
       return;
     }
@@ -916,6 +919,7 @@ export default function App() {
     setShowProfileConfirmPassword(false);
     setProfileError('');
     setProfileSuccess('');
+    setProfileSection(section);
     setIsProfileModalOpen(true);
   };
 
@@ -1655,7 +1659,7 @@ export default function App() {
           <section key={sessionToken} role="dialog" aria-modal="true" aria-label="Complete business account setup" className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 p-5 shadow-2xl">
             <h3 className="text-lg font-semibold text-slate-100">Complete your business account</h3>
             <p className="mt-2 text-sm text-slate-300">Verify the registered email to receive business notifications and invoice emails. Then connect Google Drive for encrypted backups. You can finish later without interrupting offline billing.</p>
-            <BusinessEmailPanel authToken={sessionToken} initiallyOpen registrationVerification={registrationVerification} onConfigureTransport={()=>{setRegistrationGuide(false);setRegistrationVerification(null);openProfileModal();}}/>
+            <BusinessEmailPanel authToken={sessionToken} initiallyOpen registrationVerification={registrationVerification} onConfigureTransport={()=>{setRegistrationGuide(false);setRegistrationVerification(null);openProfileModal('email');}}/>
             <div className="mt-4 flex flex-wrap justify-end gap-2">
               <button type="button" className="rounded border border-slate-500 px-3 py-2 text-sm text-slate-200" onClick={()=>{setRegistrationGuide(false);setRegistrationVerification(null);}}>Finish later</button>
               <button type="button" className="rounded bg-amber-400 px-3 py-2 text-sm font-semibold text-slate-900" onClick={()=>{setRegistrationGuide(false);setRegistrationVerification(null);setActiveTab('backup-recovery');}}>Open backup setup</button>
@@ -1664,14 +1668,23 @@ export default function App() {
         </div>
       )}
       {isProfileModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4">
-          <div className="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-5 shadow-2xl">
-            <div className="mb-4">
-              <h3 className="text-base font-semibold text-slate-100">Profile Management</h3>
-              <p className="text-xs text-slate-400">Update your display name or change your password.</p>
-            </div>
-
-            <form className="space-y-3" onSubmit={handleProfileSave}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-2 sm:p-4">
+          <section role="dialog" aria-modal="true" aria-labelledby="account-settings-title" className="flex max-h-[calc(100dvh-1rem)] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 text-slate-100 shadow-2xl sm:max-h-[calc(100dvh-2rem)]">
+            <header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-700 bg-slate-800/70 px-4 py-4 sm:px-6">
+              <div className="min-w-0">
+                <p className="text-[10px] font-bold uppercase tracking-widest text-amber-300">ARS Distributors · Account</p>
+                <h3 id="account-settings-title" className="text-lg font-bold">Account &amp; settings</h3>
+                <p className="truncate text-xs text-slate-300">{authUser?.name} · {authUser?.role}</p>
+              </div>
+              <button type="button" disabled={ownerKeyBusy||smtpConfigBusy||isSavingProfile||!!ownerKeyValue} onClick={()=>{clearOwnerKey();setIsProfileModalOpen(false);setRecoveryPanel(false);setRecoveryForm({username:'',smtpKey:'',sender:'',currentPassword:''});setProfileCurrentPassword('');setProfileNewPassword('');setProfileConfirmPassword('');}} className="shrink-0 rounded-lg border border-slate-600 px-3 py-2 text-sm font-semibold hover:bg-slate-700 disabled:opacity-50">Close</button>
+            </header>
+            <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
+              <nav aria-label="Account settings sections" className="flex shrink-0 gap-2 overflow-x-auto border-b border-slate-700 bg-slate-950/40 p-3 sm:w-56 sm:flex-col sm:overflow-x-hidden sm:border-b-0 sm:border-r">
+                {([{id:'profile',name:'Profile & password',detail:'Personal details and sign-in'},{id:'email',name:'Business email',detail:'Verification and notifications'},{id:'recovery',name:'Account recovery',detail:'Offline recovery key'}] as const).filter(item=>item.id==='profile'||(authUser?.role==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!(authUser.allowedShopIds||[]).length)).map(item=><button key={item.id} type="button" aria-current={profileSection===item.id?'page':undefined} disabled={ownerKeyBusy||smtpConfigBusy||isSavingProfile||!!ownerKeyValue} onClick={()=>{setProfileSection(item.id);setProfileError('');setProfileSuccess('');}} className={'min-w-max rounded-xl border px-3 py-3 text-left text-sm font-semibold transition sm:min-w-0 '+(profileSection===item.id?'border-amber-400/50 bg-amber-400/10 text-amber-300':'border-transparent text-slate-200 hover:bg-slate-800')}><span className="block">{item.name}</span><span className="mt-1 hidden text-xs font-normal text-slate-400 sm:block">{item.detail}</span></button>)}
+              </nav>
+              <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 sm:px-6">
+                {profileSection==='profile' && <form className="space-y-4" onSubmit={handleProfileSave}>
+                  <div><h4 className="text-base font-bold">Personal profile</h4><p className="mt-1 text-sm text-slate-400">Update your display name. Leave the password fields blank unless you want to change your password.</p><p className="mt-3 break-all text-sm text-slate-300">{authUser?.email}</p></div>
               <div className="space-y-1">
                 <label className="text-xs text-slate-300">Display Name</label>
                 <input
@@ -1741,13 +1754,17 @@ export default function App() {
                   </div>
               </div>
 
-              {authUser?.role==='Super Admin' && !authUser.scopedShopId && !authUser.fixedShopId && !(authUser.allowedShopIds||[]).length && <BusinessEmailPanel authToken={sessionToken}/>}
+
+                  <button type="submit" disabled={isSavingProfile||smtpConfigBusy||ownerKeyBusy||ownerKeyPanel} className="rounded-xl bg-amber-400 px-4 py-2.5 text-sm font-bold text-slate-900 hover:bg-amber-300 disabled:opacity-50">{isSavingProfile?'Saving…':'Save profile'}</button>
+                </form>}
+                {profileSection==='email' && <div className="space-y-4">
+                  <div><h4 className="text-base font-bold">Business email &amp; notifications</h4><p className="mt-1 text-sm text-slate-400">Connect the protected mail service, verify your registered email, and receive invoices and daily summaries.</p></div>
               {authUser?.role === 'Super Admin' && !authUser.scopedShopId && !authUser.fixedShopId && !(authUser.allowedShopIds || []).length && <div className="border-t border-slate-700 pt-3">
-                <button type="button" onClick={openRecoveryPanel} className="text-sm font-semibold text-amber-300">Configure email password recovery</button>
+                <button type="button" onClick={openRecoveryPanel} className="text-sm font-semibold text-amber-300">Configure email connection</button>
                 {recoveryPanel && <div className="mt-2 space-y-2 rounded-xl bg-slate-800 p-3">
                   <p className="text-xs text-slate-300">Brevo SMTP · STARTTLS · Port 587</p>
                   {recoveryConfigured && !recoveryRotate ? <div className="space-y-2">
-                    <p className="text-xs text-emerald-400">Email recovery is configured. Existing settings are protected.</p>
+                    <p className="text-xs text-emerald-400">Email connection configured. Password recovery and business notifications share this protected connection.</p>
                     {recoveryLocalConfigured ? <button type="button" disabled={smtpConfigBusy} onClick={()=>{setRecoveryRotate(true);setSmtpConfigMessage('');setRecoveryForm({username:'',smtpKey:'',sender:'',currentPassword:''});}} className="rounded-lg border border-slate-500 px-3 py-2 text-xs font-semibold text-slate-100">Replace SMTP credentials</button> : <p className="text-xs text-slate-300">Email recovery is managed by your system administrator.</p>}
                   </div> : <>
                     {recoveryRotate && <p className="text-xs text-amber-300">Your previous settings remain active until the replacement passes the email test. Existing recovery codes will no longer work after replacement.</p>}
@@ -1759,6 +1776,11 @@ export default function App() {
                   <button type="button" disabled={smtpConfigBusy} onClick={()=>{setRecoveryPanel(false);setRecoveryForm({username:'',smtpKey:'',sender:'',currentPassword:''});}} className="block text-xs text-slate-300">Close recovery settings</button>
                 </div>}
               </div>}
+
+                  <div key={emailPanelRevision}><BusinessEmailPanel authToken={sessionToken} initiallyOpen onConfigureTransport={()=>void openRecoveryPanel()}/></div>
+                </div>}
+                {profileSection==='recovery' && <div className="space-y-4">
+                  <div><h4 className="text-base font-bold">Account recovery</h4><p className="mt-1 text-sm text-slate-400">Prepare a private offline recovery key. Keep it separate from your computer.</p></div>
               {authUser?.role==='Super Admin' && !authUser.scopedShopId && !authUser.fixedShopId && !(authUser.allowedShopIds||[]).length && <div className="border-t border-slate-700 pt-3">
                 <button type="button" disabled={ownerKeyBusy} onClick={openOwnerKeyPanel} className="text-sm font-semibold text-amber-300">Offline owner recovery key</button>
                 {ownerKeyPanel && <div className="mt-2 space-y-3 rounded-xl bg-slate-800 p-3 text-xs text-slate-200">
@@ -1771,27 +1793,14 @@ export default function App() {
                   {ownerKeyMessage && <p role="status">{ownerKeyMessage}</p>}
                 </div>}
               </div>}
-              {profileError && <p className="text-xs text-rose-400">{profileError}</p>}
-              {profileSuccess && <p className="text-xs text-emerald-400">{profileSuccess}</p>}
 
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  disabled={ownerKeyBusy || smtpConfigBusy} onClick={() => { clearOwnerKey(); setIsProfileModalOpen(false); setRecoveryPanel(false); setRecoveryForm({username:'',smtpKey:'',sender:'',currentPassword:''}); }}
-                  className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700"
-                >
-                  Close
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSavingProfile || smtpConfigBusy || ownerKeyBusy || ownerKeyPanel}
-                  className="rounded-lg bg-amber-500 px-3 py-2 text-xs font-semibold text-slate-900 hover:bg-amber-400 disabled:opacity-60"
-                >
-                  {isSavingProfile ? 'Saving...' : 'Save Profile'}
-                </button>
+                </div>}
+                {profileError && <p role="alert" className="mt-4 rounded-xl border border-rose-500/40 bg-rose-950/30 p-3 text-sm text-rose-300">{profileError}</p>}
+                {profileSuccess && <p role="status" className="mt-4 rounded-xl border border-emerald-500/40 bg-emerald-950/30 p-3 text-sm text-emerald-300">{profileSuccess}</p>}
               </div>
-            </form>
-          </div>
+            </div>
+            <footer className="shrink-0 border-t border-slate-700 px-4 py-3 text-xs text-slate-400 sm:px-6">Your local billing remains available while email or cloud services are offline. · RS Nextward</footer>
+          </section>
         </div>
       )}
 
