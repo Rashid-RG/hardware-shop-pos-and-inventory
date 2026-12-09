@@ -4,7 +4,7 @@
 // render approved templates, enforce quotas, and durably reserve the job.
 const endpoint='https://api.brevo.com/v3/smtp/email';
 const kinds=new Set(['owner-verification','registration-welcome','password-recovery','invoice','customer-payment','invoice-refund','partial-sales-return','daily-summary']);
-const email=value=>typeof value==='string'&&value.length<=254&&/^[^\s@<>\r\n]+@[^\s@<>\r\n]+\.[^\s@<>\r\n]+$/.test(value);
+const email=value=>typeof value==='string'&&value.length<=254&&/^[^\s@<>,;:"\\\u0000-\u001f\u007f]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(value);
 const text=(value,max)=>typeof value==='string'&&value.length>0&&value.length<=max;
 const maxPdfBytes=5*1024*1024;
 const maxBase64Length=4*Math.ceil(maxPdfBytes/3);
@@ -23,7 +23,7 @@ export function prepareManagedProviderRequest({authorizedRecipient,sender,kind,r
  // Do not accept caller overrides for recipient, sender, BCC, links to
  // remote attachments, provider headers, scheduled delivery or templates.
  if(Object.keys(rendered).some(k=>!['subject','html','text','attachment'].includes(k)))throw Error('Unsupported managed email fields.');
- if(!text(rendered.subject,180)||/[\r\n]/.test(rendered.subject)||!text(rendered.html,100000)||!text(rendered.text,30000))throw Error('Invalid managed email content.');
+ if(!text(rendered.subject,180)||/[\u0000-\u001f\u007f]/.test(rendered.subject)||!text(rendered.html,100000)||!text(rendered.text,30000))throw Error('Invalid managed email content.');
  let attachment;
  if(kind==='invoice'){
   attachment=pdfAttachment(rendered.attachment);
