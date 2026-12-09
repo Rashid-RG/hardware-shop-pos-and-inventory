@@ -72,3 +72,18 @@ test('backup history exposes exact verified-set companions including fingerprint
  assert.match(ui,/Manifest checksum/);
  assert.match(ui,/Database verified today — uploads not included/);
 });
+
+
+test('backup overview distinguishes current-day verification, stale evidence and unavailable status',()=>{
+ assert.match(ui,/aria-label="Backup protection overview"/);
+ assert.match(ui,/dailyLocal\.day===reportDay\(new Date\(\)\)/);
+ assert.match(ui,/dailyCurrent&&dailyLocal\.phase==='verified'&&!!dailyLocal\.verifiedAt/);
+ assert.match(ui,/Number\.isFinite\(Date\.parse\(dailyLocal\.verifiedAt\)\)&&reportDay\(dailyLocal\.verifiedAt\)===dailyLocal\.day/);
+ assert.match(ui,/Today’s backup not confirmed/);
+ assert.match(ui,/if\(!r\.ok\)throw Error\('Daily backup status unavailable\.'\)/);
+ assert.match(ui,/catch\{if\(!controller\.signal\.aborted\)setDailyLocal\(null\);\}/);
+ assert.match(ui,/health\?\.health==='verified'&&!health\.lockPresent&&!health\.verificationOverdue&&!!health\.lastVerifiedAt/);
+ assert.match(ui,/health&&health\.health!=='verified'\?healthLabels/);
+ assert.match(ui,/Daily schedule not confirmed/);
+ assert.match(ui,/A verified backup is not permission to replace live data/);
+});
