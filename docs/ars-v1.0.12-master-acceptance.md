@@ -47,6 +47,16 @@ Registration already had the shared compact frame; contact editing now also uses
 
 No tests or installer builds were executed for the customer batch. Source changes were confirmed through the connected repository; full local checkout has been unavailable.
 
+### Supplier editor modernization checkpoint
+
+- [x] Reused the existing supplier registration popup, added explicit three-choice unsaved-work close protection, synchronous save lock, disabled inputs while saving, associated field labels and responsive contact layout.
+- [x] Added a read-only supplier profile with contact details, shop-matched order/payment summaries and five recent orders and payments, clearly labeled as previews. The estimated order gap is not an authoritative payable balance.
+- [ ] Supplier contact editing is not supported by the existing API. Implement a separately authorized, shop-scoped contact-only update with targeted database writes and preserved historical supplier snapshots before exposing an Edit action.
+- [ ] Run the three new source regression tests in `tests/ars-supplier-unsaved-editor.test.mjs`, existing purchase safety tests, TypeScript/build and installed visual acceptance. Verify close/save/discard, validation failure, duplicate submission, scoped profile and no change to existing purchasing, return, receipt or payment semantics.
+- [ ] Continue staff and sales representative editor improvements. Native shutdown and global navigation protection remain separate.
+
+No tests or installer builds were executed in this batch. Supplier registration payload and financial handlers were preserved. No live records were changed.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
