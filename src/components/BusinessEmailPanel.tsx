@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
-type Status={email:string;verified:boolean;enabled:boolean;transportConfigured:boolean;deliveryProtected?:boolean;managedStaging?:boolean;counts?:Record<string,number>};
+type Status={email:string;verified:boolean;enabled:boolean;transportConfigured:boolean;deliveryProtected?:boolean;managedStaging?:boolean;managedActivated?:boolean;managedActivationAvailable?:boolean;managedDeliverySelected?:boolean;counts?:Record<string,number>};
 export type RegistrationVerificationResult={status?:Status;challengeId?:string;message?:string};
 // A single promise is created by the successful first login, not by a React
 // effect. No password is retained in component state or browser storage.
@@ -20,7 +20,7 @@ export async function beginRegistrationEmailVerification(authToken:string,email:
 }
 export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConfigureTransport,registrationVerification,onStatusChange,onBusyChange}:{authToken:string;initiallyOpen?:boolean;onConfigureTransport?:()=>void;registrationVerification?:Promise<RegistrationVerificationResult>|null;onStatusChange?:(status:Status|null)=>void;onBusyChange?:(busy:boolean)=>void}){
  const [open,setOpen]=useState(initiallyOpen),[status,setStatus]=useState<Status|null>(null),[password,setPassword]=useState(''),[code,setCode]=useState(''),[challenge,setChallenge]=useState(''),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
- const [consent,setConsent]=useState(false),[staged,setStaged]=useState(false);
+ const [consent,setConsent]=useState(false),[staged,setStaged]=useState(false),[activationConsent,setActivationConsent]=useState(false);
  const running=useRef(false),active=useRef<AbortController|null>(null);
  const codeInput=useRef<HTMLInputElement>(null);
  useEffect(()=>{onStatusChange?.(status);},[status,onStatusChange]);
@@ -46,11 +46,17 @@ export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConf
   if(!response.ok)throw Error(typeof result.error==='string'?result.error:'Email operation failed.');
   return result;
  }
- async function operate(action:'status'|'request'|'verify'|'inspect'){
+ async function operate(action:'status'|'request'|'verify'|'inspect'|'activate'){
   if(running.current||busy)return;
   running.current=true;setBusy(true);setMessage('');
   try{
    if(action==='status')setStatus(await request(''));
+   if(status?.managedStaging&&action==='activate'){
+    if(!activationConsent||!staged||!status.managedActivationAvailable||!password)return;
+    const result=await request('/activate',{currentPassword:password,confirmation:'ACTIVATE NEW MANAGED NOTIFICATIONS'},true);
+    if(result.state!=='activated-staging')throw Error('Activation could not be confirmed.');
+    setStatus(await request(''));setActivationConsent(false);setMessage('Staging owner activated. Delivery is subject to the protected scheduler and service authorization.');return;
+   }
    if(status?.managedStaging&&action!=='status'){
     const result=await request(action==='request'?'/request':action==='verify'?'/confirm':'/inspect',{currentPassword:password,...(action==='request'?{consent}:action==='verify'?{challengeId:challenge,code}:{})},true);
     if(result.state==='verified-staging'){setStaged(true);setChallenge('');setCode('');setMessage('Managed email verified in staging. Automatic delivery is not activated.');}
@@ -72,13 +78,13 @@ export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConf
   finally{setPassword('');setBusy(false);running.current=false;active.current=null;}
  }
  return <section className="border-t border-slate-700 pt-3 text-xs text-slate-200">
-  <button type="button" className="text-sm font-semibold text-amber-300" disabled={busy} onClick={()=>{if(open){setOpen(false);setPassword('');setCode('');setChallenge('');setStatus(null);setConsent(false);setStaged(false);setMessage('');}else{setOpen(true);void operate('status');}}}>{open?'Close business email':'Business email & notifications'}</button>
+  <button type="button" className="text-sm font-semibold text-amber-300" disabled={busy} onClick={()=>{if(open){setOpen(false);setPassword('');setCode('');setChallenge('');setStatus(null);setConsent(false);setStaged(false);setActivationConsent(false);setMessage('');}else{setOpen(true);void operate('status');}}}>{open?'Close business email':'Business email & notifications'}</button>
   {open&&<div className="mt-2 space-y-3 rounded-xl bg-slate-800 p-3">
    {status?<><p className="break-all">Registered email: <strong>{status.email}</strong></p>{!status.managedStaging&&status.verified&&!status.deliveryProtected&&<p role="status" className="text-amber-300">Automatic delivery is paused. Confirm your password and email code to resume new notifications only. Older pending notifications will be held for review, not resent.</p>}
-   {status.managedStaging?<form onSubmit={event=>{event.preventDefault();if(!busy&&password&&!staged&&(challenge?code.length===6:consent))void operate(challenge?'verify':'request');}} className="space-y-3 rounded-xl border border-slate-600 bg-slate-900/60 p-4">
+   {status.managedActivated?<div className="space-y-2 rounded-xl border border-slate-600 bg-slate-900/60 p-4"><p className="font-bold text-amber-300">Managed email · Staging owner retained</p><p role="status">{status.managedDeliverySelected?'Staging delivery selected; current service authorization and actual delivery are not confirmed.':'Automatic delivery remains disabled.'}</p><p>No SMTP fallback. Existing notifications stay in the protected queue.</p><div className="grid grid-cols-2 gap-2">{[['queued','Pending'],['accepted','Accepted by provider'],['uncertain','Needs review'],['blocked','Blocked']].map(([key,label])=><div key={key} className="rounded bg-slate-900 p-2">{label}<strong className="block text-lg">{status.counts?.[key]||0}</strong></div>)}</div></div>:status.managedStaging?<form onSubmit={event=>{event.preventDefault();if(!busy&&password&&!staged&&(challenge?code.length===6:consent))void operate(challenge?'verify':'request');}} className="space-y-3 rounded-xl border border-slate-600 bg-slate-900/60 p-4">
     <p className="font-bold text-amber-300">Managed email · Staging verification</p>
     <p>Only a pre-authorized installation can verify. This test does not activate billing notifications or backup recovery.</p>
-    {staged?<p role="status" className="text-emerald-300">Email verified in staging. Automatic delivery remains disabled.</p>:<>
+    {staged?<><p role="status" className="text-emerald-300">Email verified in staging. Automatic delivery remains disabled.</p>{status.managedActivationAvailable&&<div className="space-y-3 border-t border-slate-600 pt-3"><label className="flex items-start gap-2"><input type="checkbox" checked={activationConsent} disabled={busy} onChange={e=>setActivationConsent(e.target.checked)}/>I authorize the managed email service and its provider to process new invoice PDFs, payments, refunds and business summaries for this isolated staging account.</label><label className="block">Current administrator password<input type="password" autoComplete="current-password" value={password} disabled={busy} onChange={e=>setPassword(e.target.value)} className="mt-2 block w-full rounded-lg border border-slate-500 bg-slate-950 p-3"/></label><button type="button" disabled={busy||!password||!activationConsent} onClick={()=>void operate('activate')} className="w-full rounded-lg bg-amber-400 p-3 font-bold text-slate-900 disabled:opacity-50">Activate staging notifications</button></div>}</>:<>
      {!challenge&&<label className="flex items-start gap-2"><input type="checkbox" checked={consent} disabled={busy} onChange={e=>setConsent(e.target.checked)}/>I agree to the managed service and its email provider processing this verification email. Invoice delivery requires separate activation.</label>}
      {challenge&&<label className="block">Verification code<input ref={codeInput} type="text" inputMode="numeric" autoComplete="one-time-code" required maxLength={6} value={code} disabled={busy} onChange={e=>setCode(e.target.value.replace(/\D/g,''))} className="mt-2 block w-full rounded-lg border border-slate-500 bg-slate-950 p-3 text-center tracking-widest"/></label>}
      <label className="block">Current administrator password<input type="password" required autoComplete="current-password" value={password} disabled={busy} onChange={e=>setPassword(e.target.value)} className="mt-2 block w-full rounded-lg border border-slate-500 bg-slate-950 p-3"/></label>
