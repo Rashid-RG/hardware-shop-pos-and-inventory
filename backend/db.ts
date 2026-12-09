@@ -21,6 +21,7 @@ import {recordImmediateCheckoutPayments} from './mixedCheckout';
 import {refundOriginalMixedCollections} from './mixedCheckoutRefund';
 import {normalizeCheckoutCheque,normalizeCheckoutCheques,planChequeAllocation,type CheckoutCheque,type CheckoutChequeAllocation} from '../src/utils/checkoutCheque';
 import { baseQuantity, sellingTierRate } from '../src/utils/unitConversion';
+import { invoiceLinePricing, sumMoney, validStoredMoney } from '../src/utils/invoiceTotals';
 import { deductSharedSale, restoreSharedSale, type SharedSaleSnapshot } from './sharedStock';
 import { getLegacyReturnFactor, parsePackagingDraft, sharedStockActivationEnabled } from './packagingDrafts';
 import bcrypt from 'bcryptjs';
@@ -1743,6 +1744,14 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
         await client.query('COMMIT');return {replayed:true};
       }
     }
+    if(tx.wholesaleMeta?.lineMathVersion===1){
+      if(![tx.subtotal,tx.tax,tx.discountAmount,tx.total].every(validStoredMoney)||tx.discountAmount>tx.subtotal||
+        tx.items.some(item=>!Number.isSafeInteger(item.quantity)||item.quantity<1||!validStoredMoney(item.sellingPrice)||!validStoredMoney(item.costPrice??0)||!validStoredMoney(item.discount)||item.discount>100||!validStoredMoney(item.discountAmount??0)||
+          invoiceLinePricing(item.sellingPrice,item.quantity,item.discount,item.discountAmount).rupeeDiscount!==(item.discountAmount??0))||
+        sumMoney(tx.items.map(item=>invoiceLinePricing(item.sellingPrice,item.quantity,item.discount,item.discountAmount).lineTotal))!==tx.subtotal||
+        sumMoney([tx.subtotal,tx.tax,-tx.discountAmount])!==tx.total)
+        throw Error('Invoice line amounts or totals do not reconcile to stored precision.');
+    }
     if(retireDraft&&(!request||quotationId))throw Error('Saved draft checkout requires a protected ordinary invoice request.');
     if(checkoutCheque&&checkoutCheques)throw Error('Choose one checkout cheque format.');
     if((checkoutCheque||checkoutCheques)&&(!request||!['Super Admin','Store Manager'].includes(cashierRole)||financialPayment||quotationId||tx.paymentMethod!=='Credit Account'||tx.paymentStatus!=='CREDIT SALE'||!tx.shopId||!tx.customerId||tx.customerId==='cust-walkin'||!Number.isFinite(tx.total)||tx.total<=0))throw Error('Direct cheque requires a protected manager-authorized credit invoice.');
@@ -1775,6 +1784,7 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
       // ARS operates in Sri Lanka; check the business date, not UTC midnight.
       if(saved.is_expired) throw new Error('Quotation validity has expired. Issue a new approved quotation.');
       const savedItems=Array.isArray(saved.items)?saved.items:[];
+      if((savedItems.length>0&&savedItems.every((row:any)=>row.lineMathVersion===1))!==(tx.wholesaleMeta?.lineMathVersion===1))throw Error('Quotation arithmetic version changed. Reload the quotation.');
       if(savedItems.length!==tx.items.length||Math.round(Number(saved.total)*100)!==Math.round(tx.total*100)||
          Math.round(Number(saved.subtotal)*100)!==Math.round(tx.subtotal*100)||
          Math.round(Number(saved.tax)*100)!==Math.round(tx.tax*100)||
