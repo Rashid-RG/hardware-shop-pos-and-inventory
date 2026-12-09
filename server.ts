@@ -2,6 +2,7 @@ import {initOperationalDatabaseIndexes} from './backend/operationalDatabaseAudit
 import {initWhatsAppReminders,listReminderQueue,saveReminderConsent,runWhatsAppReminders} from './backend/whatsappReminders';
 import {readCustomerEmailPreferences,saveCustomerEmailPreferences} from './backend/services/customerEmailPreferences.mjs';
 import {runManagedCustomerVerification} from './backend/services/managedCustomerVerification.mjs';
+import {customerEmailHeldStaging,holdCustomerQuotationEmail} from './backend/services/customerEmailDelivery.mjs';
 import {invoiceEmail,passwordRecoveryEmail,validNotificationEmail,ownerVerificationEmail,registrationEmail,recoveryConnectionTestEmail} from './backend/services/businessEmail.mjs';
 import {initBusinessEmailOutbox,enqueueInvoiceOwnerEmail,enqueueBusinessOwnerEvent,quarantinePreviousOwnerJobs,enqueueManagedWelcome} from './backend/services/businessEmailOutbox.mjs';
 import {runInvoiceEmailWorker} from './backend/services/businessEmailWorker.mjs';
@@ -8989,13 +8990,14 @@ app.put('/api/quotations/:id/status',requireRole(['Super Admin','Store Manager',
   try{
     await client.query('BEGIN');
     await acquireTransactionFence(client);
-    const row=await client.query('SELECT status FROM quotations WHERE id=$1 AND shop_id=$2 FOR UPDATE',[req.params.id,activeShopId]);
+    const row=await client.query('SELECT status,customer_id FROM quotations WHERE id=$1 AND shop_id=$2 FOR UPDATE',[req.params.id,activeShopId]);
     if(!row.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'Quotation not found.'});}
     if(!(allowed[row.rows[0].status]||[]).includes(status)){
       await client.query('ROLLBACK');
       return res.status(409).json({error:'Invalid quotation state change.'});
     }
     await client.query('UPDATE quotations SET status=$1 WHERE id=$2 AND shop_id=$3',[status,req.params.id,activeShopId]);
+    if(status==='Sent'&&customerEmailHeldStaging()&&row.rows[0].customer_id)await holdCustomerQuotationEmail(client,{shopId:activeShopId,customerId:row.rows[0].customer_id,quotationId:req.params.id});
     await assertWriterBeforeCommit();
     await client.query('COMMIT');
   }catch(error){
