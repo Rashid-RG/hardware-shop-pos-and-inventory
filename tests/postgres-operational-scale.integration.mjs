@@ -114,6 +114,10 @@ test('operational scale: populated schema, index migration, receivable reconcili
   }finally{c.release();}
   assert.equal((await receivableAging(pool,shop)).needsReview,0);
   metrics.schemaBytes=Number((await pool.query(`SELECT COALESCE(SUM(pg_total_relation_size(c.oid)),0)::text AS bytes FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relkind='r'`,[schema])).rows[0].bytes);
+  if(process.env.ARS_DB_SCALE_BACKUP==='1'){
+   const {verifyScaleBackup}=await import('./fixtures/ars-scale-backup.mjs');
+   metrics.backup=await verifyScaleBackup({url,schema,source:pool});
+  }
   console.log('ARS_DB_SCALE_METRICS '+JSON.stringify(metrics));
  }finally{
   try{if(pool)await pool.end();}finally{
