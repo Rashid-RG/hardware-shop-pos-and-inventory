@@ -1,6 +1,7 @@
 import type {Pool,PoolClient} from 'pg';
 import {postFinancialJournal} from './financialJournalPosting';
 import {createHash} from 'node:crypto';
+import {customerEmailHeldStaging,holdCustomerFifoEmail} from './services/customerEmailDelivery.mjs';
 import {invoiceReceivableCents,readInvoiceReturnReduction} from './returnAwareReceivables';
 export async function initFifoCollections(db:Pool|PoolClient){
  await db.query(`CREATE TABLE IF NOT EXISTS ars_fifo_collections(shop_id TEXT NOT NULL,request_id TEXT NOT NULL,actor TEXT NOT NULL,input JSONB NOT NULL,result JSONB NOT NULL,recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),PRIMARY KEY(shop_id,request_id))`);
@@ -62,6 +63,7 @@ export async function postFifoCollection(db:Pool,shopId:string,actor:string,inpu
  const result={receipts,total:amount,balanceAfter:(cents(customer.credit_balance)-cents(amount))/100,day};
  await c.query('INSERT INTO ars_fifo_collections(shop_id,request_id,actor,input,result) VALUES($1,$2,$3,$4::jsonb,$5::jsonb)',[shopId,requestId,actor,JSON.stringify(canonical),JSON.stringify(result)]);
  // One notification for the entire collection, not one per allocated bill.
+ if(customerEmailHeldStaging())await holdCustomerFifoEmail(c,{shopId,customerId,requestId});
  if(queuePaymentEmail)await queuePaymentEmail(c,{kind:'customer-payment',id:'fifo-batch-'+createHash('sha256').update(JSON.stringify([shopId,requestId])).digest('hex'),shopId,reference:requestId,customerName:customer.name,date:day,amount,method,balanceAfter:result.balanceAfter});
  await c.query('COMMIT');return {...result,replayed:false};
  }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}

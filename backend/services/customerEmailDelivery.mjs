@@ -17,9 +17,14 @@ export async function initCustomerEmailDelivery(db){
  PRIMARY KEY(shop_id,customer_id),CHECK((verified_at IS NULL AND digest IS NOT NULL) OR (verified_at IS NOT NULL AND digest IS NULL)));
  CREATE TABLE IF NOT EXISTS ars_customer_email_outbox(
  id TEXT PRIMARY KEY,shop_id TEXT NOT NULL,customer_id TEXT NOT NULL,customer_created_at TIMESTAMPTZ NOT NULL,
- preference_revision UUID NOT NULL,recipient TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind='invoice'),
+ preference_revision UUID NOT NULL,recipient TEXT NOT NULL,kind TEXT NOT NULL CONSTRAINT ars_customer_email_outbox_kind_check CHECK(kind IN ('invoice','payment-receipt','fifo-receipt')),
  source_id TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'held' CHECK(state IN ('held','cancelled')),
  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),UNIQUE(shop_id,kind,source_id));
+ DO $ BEGIN
+ IF EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='ars_customer_email_outbox'::regclass AND conname='ars_customer_email_outbox_kind_check' AND pg_get_constraintdef(oid) NOT LIKE '%fifo-receipt%') THEN
+ ALTER TABLE ars_customer_email_outbox DROP CONSTRAINT ars_customer_email_outbox_kind_check;
+ ALTER TABLE ars_customer_email_outbox ADD CONSTRAINT ars_customer_email_outbox_kind_check CHECK(kind IN ('invoice','payment-receipt','fifo-receipt'));
+ END IF; END $;
  CREATE INDEX IF NOT EXISTS ars_customer_email_outbox_scope_idx ON ars_customer_email_outbox(shop_id,customer_id,state);`);
 }
 // Lock order mirrors customer preference updates. Every access matches current identity,
@@ -74,20 +79,35 @@ export async function confirmCustomerMailboxChallenge(db,{shopId,customerId,key,
   return true;
  });
 }
-// Only called by a trusted posting transaction in a later integration. Store a
-// reference rather than a financial payload. Held rows cannot be sent by any worker.
-export async function holdCustomerInvoiceEmail(client,{shopId,customerId,invoiceId}){
- if(!shopId||!named(customerId)||typeof invoiceId!=='string'||!invoiceId||invoiceId.length>200)return false;
+// Only trusted posting transactions call these functions. Store source
+// references, not financial payloads. Held rows cannot be sent by any worker.
+export const customerEmailHeldStaging=()=>process.env.ARS_CUSTOMER_EMAIL_HELD_STAGING==='true';
+async function holdCustomerSource(client,{shopId,customerId,sourceId,kind}){
+ if(!shopId||!named(customerId)||typeof sourceId!=='string'||!sourceId||sourceId.length>200)return false;
  const scope=await binding(client,shopId,customerId);
- if(!scope||!scope.kinds.includes('invoice'))return false;
+ if(!scope||!scope.kinds.includes(kind==='invoice'?'invoice':'payment-receipt'))return false;
  const verified=(await client.query(`SELECT 1 FROM ars_customer_email_verification WHERE shop_id=$1 AND customer_id=$2
   AND customer_created_at=$3::timestamptz AND email=$4 AND preference_revision=$5 AND verified_at IS NOT NULL FOR SHARE`,
   [shopId,customerId,scope.incarnation,scope.email,scope.revision])).rowCount;
  if(verified!==1)return false;
- const invoice=(await client.query("SELECT 1 FROM sales_transactions WHERE shop_id=$1 AND customer_id=$2 AND id=$3 AND status='Completed'",[shopId,customerId,invoiceId])).rowCount;
- if(invoice!==1)return false;
- const id=createHash('sha256').update(JSON.stringify(['customer-invoice',shopId,invoiceId])).digest('hex');
+ const args=[shopId,customerId,sourceId];
+ let source;
+ if(kind==='invoice')source=await client.query("SELECT 1 FROM sales_transactions WHERE shop_id=$1 AND customer_id=$2 AND id=$3 AND status='Completed'",args);
+ else if(kind==='payment-receipt')source=await client.query(`SELECT 1 FROM customer_credit_payments p
+ WHERE p.shop_id=$1 AND p.customer_id=$2 AND p.id=$3 AND p.amount>0 AND p.receipt_snapshot IS NOT NULL
+ AND EXISTS(SELECT 1 FROM ars_financial_movements m WHERE m.shop_id=p.shop_id AND m.source_id=p.id AND m.movement_kind='Customer Collection' AND m.amount=p.amount)
+ AND (p.payment_method IN ('Cash','Bank Transfer') OR (p.payment_method='Cheque' AND EXISTS(
+ SELECT 1 FROM ars_customer_cheques q WHERE q.shop_id=p.shop_id AND q.customer_id=p.customer_id AND q.payment_id=p.id AND q.status='Cleared' AND q.amount=p.amount)))`,args);
+ else if(kind==='fifo-receipt')source=await client.query(`SELECT 1 FROM ars_fifo_collections f WHERE f.shop_id=$1 AND f.input->>'customerId'=$2 AND f.request_id=$3
+ AND jsonb_typeof(f.result->'receipts')='array' AND jsonb_array_length(f.result->'receipts')>0
+ AND (f.result->>'total')::numeric>0 AND f.input->>'method' IN ('Cash','Bank Transfer')`,args);
+ else return false;
+ if(source.rowCount!==1)return false;
+ const id=createHash('sha256').update(JSON.stringify(['customer-'+kind,shopId,sourceId])).digest('hex');
  const result=await client.query(`INSERT INTO ars_customer_email_outbox(id,shop_id,customer_id,customer_created_at,preference_revision,recipient,kind,source_id)
-  VALUES($1,$2,$3,$4,$5,$6,'invoice',$7) ON CONFLICT DO NOTHING RETURNING id`,[id,shopId,customerId,scope.incarnation,scope.revision,scope.email,invoiceId]);
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING id`,[id,shopId,customerId,scope.incarnation,scope.revision,scope.email,kind,sourceId]);
  return result.rowCount===1;
 }
+export const holdCustomerInvoiceEmail=(client,{shopId,customerId,invoiceId})=>holdCustomerSource(client,{shopId,customerId,sourceId:invoiceId,kind:'invoice'});
+export const holdCustomerPaymentEmail=(client,{shopId,customerId,paymentId})=>holdCustomerSource(client,{shopId,customerId,sourceId:paymentId,kind:'payment-receipt'});
+export const holdCustomerFifoEmail=(client,{shopId,customerId,requestId})=>holdCustomerSource(client,{shopId,customerId,sourceId:requestId,kind:'fifo-receipt'});

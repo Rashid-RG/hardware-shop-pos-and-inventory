@@ -14,7 +14,7 @@ import {initHistoricalReceivables} from './historicalReceivables';
 import {initHistoricalPayables} from './historicalPayables';
 import {initWhatsAppReminders} from './whatsappReminders';
 import {initCustomerEmailPreferences,invalidateChangedCustomerEmail} from './services/customerEmailPreferences.mjs';
-import {initCustomerEmailDelivery} from './services/customerEmailDelivery.mjs';
+import {initCustomerEmailDelivery,customerEmailHeldStaging,holdCustomerInvoiceEmail,holdCustomerPaymentEmail} from './services/customerEmailDelivery.mjs';
 import {initOutstandingReports} from './outstandingReports';
 import {initFifoCollections} from './fifoCollections';
 import {initCollectionAssignments} from './collectionAssignments';
@@ -1515,6 +1515,7 @@ export const addCustomerCreditPayment = async (p: CustomerCreditPayment, replayS
       await client.query("INSERT INTO ars_customer_cheque_events(id,shop_id,cheque_id,previous_status,next_status,effective_date,recorded_by,note) VALUES($1,$2,$3,'Deposited','Cleared',$4,$5,$6)",[chequeClearance.eventId,p.shopId,chequeClearance.chequeId,p.date,chequeClearance.recordedBy,p.note||null]);
     }
     await postFinancialJournal(client,p.shopId,p.id,'CustomerCollection');
+    if(customerEmailHeldStaging()&&destinationAccountId)await holdCustomerPaymentEmail(client,{shopId:p.shopId,customerId:p.customerId,paymentId:p.id});
     if(queuePaymentEmail)await queuePaymentEmail(client,{kind:'customer-payment',id:p.id,shopId:p.shopId,reference:p.id,customerName:result.rows[0].name,date:p.date,amount:p.amount,method:p.paymentMethod,invoiceNumber,balanceAfter:receiptSnapshot.balanceAfter});
     await client.query('COMMIT');
     return receiptSnapshot;
@@ -2079,6 +2080,7 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
     // Any stale draft revision rolls back the entire sale.
     if(retireDraft)await retireDraft(client);
     // Queue only the final sale snapshot. Existing request replays return above.
+    if(customerEmailHeldStaging()&&tx.shopId&&tx.customerId)await holdCustomerInvoiceEmail(client,{shopId:tx.shopId,customerId:tx.customerId,invoiceId:tx.id});
     if(queueOwnerEmail)await queueOwnerEmail(client,{...tx,wholesaleMeta:savedWholesaleMeta,paymentStatus:mixedPlan?'PARTIALLY PAID':tx.paymentStatus});
     await client.query('COMMIT');
     tx.wholesaleMeta=savedWholesaleMeta;

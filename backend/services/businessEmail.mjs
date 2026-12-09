@@ -35,6 +35,13 @@ export function invoiceEmail({invoice,shopName='ARS Distributors',copyType='Dupl
  rows:[['Invoice number',invoice.invoiceNumber],['Copy type',copyType],['Customer',invoice.customerName||'Customer'],['Date',new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Colombo'}).format(date)],['Payment method',invoice.paymentMethod||'Not specified'],['Total','LKR '+total.toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2})]],message,
  footer:'Keep this invoice for your business records. Thank you for choosing ARS Distributors.'});
 }
+// Customer-facing wording is deliberately distinct from internal owner notices.
+export function customerPaymentReceiptEmail({reference,customerName,date,amount,method,balanceAfter,balanceScope,invoiceNumber},shopName='ARS Distributors'){
+ const money=n=>'LKR '+n.toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2});
+ const validMoney=n=>typeof n==='number'&&Number.isSafeInteger(Math.round(n*100))&&Math.abs(n*100-Math.round(n*100))<0.0001&&n>=0;
+ if(typeof reference!=='string'||!reference.trim()||typeof customerName!=='string'||!customerName.trim()||typeof date!=='string'||!Number.isFinite(Date.parse(date))||!validMoney(amount)||amount<=0||!['Cash','Bank Transfer','Cheque'].includes(method)||!validMoney(balanceAfter)||!['invoice','account'].includes(balanceScope)||(balanceScope==='invoice'&&(typeof invoiceNumber!=='string'||!invoiceNumber.trim())))throw Error('Invalid customer payment receipt.');
+ return compose({brand:shopName,title:'Payment confirmation',subject:'ARS Distributors | Payment receipt '+reference,intro:'Dear '+customerName+', thank you for your payment. The following payment has been recorded.',rows:[['Receipt reference',reference],['Date',date],...(invoiceNumber?[['Invoice',invoiceNumber]]:[]),['Payment method',method==='Cheque'?'Cleared cheque':method],['Amount received',money(amount)],[balanceScope==='invoice'?'Remaining invoice balance at payment':'Remaining account balance at payment',money(balanceAfter)]],footer:'Keep this confirmation for your records. The balance reflects the recorded payment, not subsequent account activity.'});
+}
 export function recoveryConnectionTestEmail(){
  return compose({title:'Email recovery connection test',subject:'ARS Distributors recovery connection test',intro:'Your administrator has tested the email recovery connection.',footer:'No action is required.'});
 }

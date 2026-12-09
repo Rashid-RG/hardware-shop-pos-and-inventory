@@ -1,22 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {issueCustomerMailboxChallenge,confirmCustomerMailboxChallenge,holdCustomerInvoiceEmail} from '../backend/services/customerEmailDelivery.mjs';
-import {customerMailboxVerificationEmail} from '../backend/services/businessEmail.mjs';
+import {issueCustomerMailboxChallenge,confirmCustomerMailboxChallenge,holdCustomerInvoiceEmail,holdCustomerPaymentEmail,holdCustomerFifoEmail} from '../backend/services/customerEmailDelivery.mjs';
+import {customerMailboxVerificationEmail,customerPaymentReceiptEmail} from '../backend/services/businessEmail.mjs';
 const key=randomBytes(32),revision=randomUUID(),scope={shopId:'shop-1',customerId:'customer-1',key};
 function fixture(){
  const calls=[];let saved,attempts=0,verified=false,consent=true,currentRevision=revision,expired=false,invoice=true,queued=false;
  const c={async query(sql,args=[]){
   calls.push({sql,args});
   if(sql.startsWith('SELECT email,created_at'))return {rows:[{email:'customer@example.com',incarnation:'2026-12-10 00:00:00+00'}]};
-  if(sql.startsWith('SELECT revision,kinds'))return {rows:consent?[{revision:currentRevision,kinds:['invoice']}]:[]};
+  if(sql.startsWith('SELECT revision,kinds'))return {rows:consent?[{revision:currentRevision,kinds:['invoice','payment-receipt']}]:[]};
   if(sql.startsWith('SELECT preference_revision'))return {rows:saved?[{preference_revision:saved[4],verified_at:verified?'now':null,cooling:true}]:[]};
   if(sql.startsWith('INSERT INTO ars_customer_email_verification')){saved=args;attempts=0;verified=false;return {rowCount:1};}
   if(sql.startsWith('SELECT digest'))return {rows:saved&&!expired&&!verified&&attempts<5&&args[4]===saved[4]&&args[5]===saved[5]?[{digest:saved[6]}]:[]};
   if(sql.includes('SET attempts=attempts+1')){attempts++;return {rowCount:1};}
   if(sql.includes('SET verified_at=NOW()')){verified=true;return {rowCount:1};}
   if(sql.startsWith('SELECT 1 FROM ars_customer_email_verification'))return {rowCount:verified&&saved[4]===args[4]?1:0};
-  if(sql.startsWith('SELECT 1 FROM sales_transactions'))return {rowCount:invoice?1:0};
+  if(sql.startsWith('SELECT 1 FROM sales_transactions')||sql.startsWith('SELECT 1 FROM customer_credit_payments')||sql.startsWith('SELECT 1 FROM ars_fifo_collections'))return {rowCount:invoice?1:0};
   if(sql.startsWith('INSERT INTO ars_customer_email_outbox')){if(queued)return {rowCount:0};queued=true;return {rowCount:1};}
   return {rows:[],rowCount:0};
  },release(){}};
@@ -60,4 +60,30 @@ test('verification email contains no financial information, has both logos and n
  const m=customerMailboxVerificationEmail('012345');
  for(const body of [m.html,m.text]){assert.match(body,/012345/);assert.match(body,/Please do not reply/);assert.match(body,/10 minutes/);}
  assert.throws(()=>customerMailboxVerificationEmail('123'));
+});
+
+test('receipt queue requires current verified customer and one scoped financial source',async()=>{
+ for(const [hold,input] of [[holdCustomerPaymentEmail,{paymentId:'pay-1'}],[holdCustomerFifoEmail,{requestId:'fifo-1'}]]){
+  const f=fixture(),args={shopId:scope.shopId,customerId:scope.customerId,...input};
+  assert.equal(await hold(f.c,args),false);
+  const ch=await issueCustomerMailboxChallenge(f.db,scope);
+  await confirmCustomerMailboxChallenge(f.db,{...scope,...ch});
+  assert.equal(await hold(f.c,args),true);assert.equal(await hold(f.c,args),false);
+  const source=f.calls.find(x=>x.sql.startsWith('SELECT 1 FROM customer_credit_payments')||x.sql.startsWith('SELECT 1 FROM ars_fifo_collections'));
+  assert.deepEqual(source.args,[scope.shopId,scope.customerId,Object.values(input)[0]]);
+  if(input.paymentId){assert.match(source.sql,/m.amount=p.amount/);assert.match(source.sql,/q.status='Cleared'/);}
+  else assert.match(source.sql,/f.input->>'customerId'=\$2/);
+  const insert=f.calls.find(x=>x.sql.startsWith('INSERT INTO ars_customer_email_outbox'));
+  assert.equal(insert.args[5],'customer@example.com');
+  assert.equal(insert.args[6],input.paymentId?'payment-receipt':'fifo-receipt');
+  f.withdraw();assert.equal(await hold(f.c,args),false);
+ }
+});
+test('customer receipt states exact balance scope and cleared cheque, never conflates invoice with account',()=>{
+ const e={reference:'PAY-1',customerName:'A & B',date:'2026-12-10',amount:75000,method:'Cheque',balanceAfter:125000,balanceScope:'invoice',invoiceNumber:'10010'};
+ const m=customerPaymentReceiptEmail(e);
+ assert.match(m.text,/Amount received: LKR 75,000\.00/);assert.match(m.text,/Remaining invoice balance at payment: LKR 125,000\.00/);
+ assert.match(m.text,/Cleared cheque/);assert.match(m.html,/A &amp; B/);assert.match(m.text,/Please do not reply/);
+ assert.match(customerPaymentReceiptEmail({...e,method:'Cash',balanceScope:'account',invoiceNumber:undefined}).text,/Remaining account balance at payment/);
+ for(const patch of [{method:'Pending Cheque'},{amount:0},{balanceAfter:-1},{balanceScope:'unknown'},{invoiceNumber:undefined}])assert.throws(()=>customerPaymentReceiptEmail({...e,...patch}));
 });
