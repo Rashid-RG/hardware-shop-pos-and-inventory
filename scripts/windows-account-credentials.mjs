@@ -5,11 +5,17 @@ import {isDeepStrictEqual} from 'node:util';
 import {secretValid} from '../cloud/account-broker/google-identity.mjs';
 import {validateRecoveryEnvelope} from '../cloud/account-broker/recovery-envelope.mjs';
 export const accountIdValid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
-const nameOk=x=>typeof x==='string'&&/^(pending|device|recovery)-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
+const nameOk=x=>typeof x==='string'&&/^(pending|device|recovery|mailbootstrap|mailnext)-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
 const same=(a,b)=>a.toLowerCase()===b.toLowerCase();
 export function validateAccountCredential(name,r){
  if(!nameOk(name)||!r||typeof r!=='object'||Array.isArray(r)||r.schema!==1||r.kind!==name.split('-')[0]||r.id!==name.slice(name.indexOf('-')+1))throw Error('Invalid protected account credential.');
  const base=['schema','kind','id','origin'];
+ if(r.kind==='mailbootstrap'||r.kind==='mailnext'){
+  const fields=[...base,'ownerId','email','installationId','token',...(r.kind==='mailnext'?['challengeId']:[])];
+  let origin;try{origin=new URL(r.origin);}catch{throw Error('Invalid mail service origin.');}
+  if(origin.protocol!=='https:'||origin.origin!==r.origin||!fields.every(k=>Object.hasOwn(r,k))||Object.keys(r).length!==fields.length||!ownerOk(r.ownerId)||!ownerOk(r.installationId)||typeof r.email!=='string'||r.email.length>254||! /^[^\s@<>,;:"\\\u0000-\u001f\u007f]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(r.email)||r.email!==r.email.toLowerCase()||!secretValid(r.token)||(r.kind==='mailnext'&&!accountIdValid(r.challengeId)))throw Error('Invalid protected mail credential.');
+  return Object.freeze({...r});
+ }
  const fields=r.kind==='recovery'?[...base,'ownerId','recoveryCode','envelope']:[...base,'deviceVerifier','expiresAt',...(r.kind==='device'?['ownerId','email']:[])];
  let origin;try{origin=new URL(r.origin);}catch{throw Error('Invalid account origin.');}
  if(origin.protocol!=='https:'||origin.origin!==r.origin||Object.keys(r).length!==fields.length||!fields.every(k=>Object.hasOwn(r,k)))throw Error('Invalid protected account credential.');
