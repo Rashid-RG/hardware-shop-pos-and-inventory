@@ -34,6 +34,12 @@ The account panel shows the outcome and directs the owner to the retained-copy w
 
 Three isolated smoke tests passed with Node 22.16.0 using the exact guided coordinator Git blob 718e817863d46f05565fa13251b64cfcbc4e0cba, a minimal local copy of its pure filename-validation dependency, and mocked download, drill, receipt, target and authorization operations. They exercised normal non-authorizing preparation, denial at each of six asynchronous checkpoints and local protection loss during a remote check. The full committed suite (including the new route/UI source-contract test), TypeScript build, actual remote discovery/Google authorization and Windows isolated PostgreSQL restoration were not run. No live backup, production data or operational installation was changed. True replacement-PC recovery still requires independent owner/device authorization and protected activation; it is not an email-only restore.
 
+## Protected recovery cutover rollback boundary
+
+The existing Windows cutover coordinator already switches the disconnected database, upload directory and registered identity under a protected journal. The final candidate-verified journal publication is now inside the automatic rollback boundary. A transient acknowledgement failure is reconciled by rechecking protection and inspecting the exact valid journal chain before rolling back all three selections. If protection remains unavailable or the chain is invalid, stop without further mutations; retain the hold and evidence for protected review. No cutover result grants operational startup.
+
+Two focused tests in `tests/cloud-cutover-terminal-acknowledgement.test.mjs` passed on Node 22.16.0 with real temporary filesystem journals, simulated switches, and fail-closed stubs for unused native dependencies. Executed Git blob hashes matched the repository: coordinator 8b63a025aee502c00cc9055e44086fb9687d16b1 and test 69f3462964becf6215342c0e0d4783d5f715ff0c. They cover a transient lost terminal acknowledgement followed by verified rollback and persistent protection loss with no further mutations. Direct checkout still fails DNS; the complete dependency graph, actual PostgreSQL switches, native Windows readiness, final startup and live recovery acceptance were not exercised. No operational database or installed application was changed.
+
 ## Deployment prerequisites (not provisioned)
 
 1. Create a separate Cloudflare D1 database and apply all three migrations in order (`0001_identity.sql`, `0002_device_approval.sql`, `0003_recovery_envelope.sql`).
