@@ -1,12 +1,17 @@
 // No host objects, credentials, invoice contents or database authority cross this interface.
 const prefix='ars:invoice-draft:v1:';
-export function createDesktopCloseBridge(storage){
+export function createDesktopCloseBridge(storage,hasOpenEditor=()=>false){
  let editor=null, operation=null;
+ function inspectNavigation(){
+  try{
+   if(operation?.pending||hasOpenEditor())return 'busy';
+   const active=editor?editor.inspect():'clean';
+   return ['clean','dirty','busy','unconfirmed','unavailable'].includes(active)?active:'unavailable';
+  }catch{return 'unavailable';}
+ }
  function inspect(){
   try{
-   if(operation?.pending)return 'busy';
-   const active=editor?editor.inspect():'clean';
-   if(!['clean','dirty','busy','unconfirmed','unavailable'].includes(active))return 'unavailable';
+   const active=inspectNavigation();
    if(active==='busy'||active==='unconfirmed'||active==='unavailable')return active;
    // Never read or discard another operator's or shop's workspace here.
    for(let i=0;i<storage.length;i++){
@@ -20,6 +25,15 @@ export function createDesktopCloseBridge(storage){
  return {
   register(value){editor=value;return ()=>{if(editor===value)editor=null;};},
   inspect,
+  inspectNavigation,
+  async resolveNavigation(choice){
+   if(!['save','discard'].includes(choice)||inspectNavigation()!=='dirty'||!editor)return false;
+   const bound=editor,current={id:null,pending:true,result:'failed'};operation=current;
+   try{
+    const ok=await bound.resolve(choice);
+    return ok===true&&editor?.key===bound.key;
+   }catch{return false;}finally{current.pending=false;}
+  },
   begin(choice,id){
    if(!['save','discard'].includes(choice)||typeof id!=='string'||!id||operation?.pending||inspect()!=='dirty'||!editor)return 'rejected';
    const bound=editor;const current={id,pending:true,result:'failed'};operation=current;
@@ -33,7 +47,7 @@ export function createDesktopCloseBridge(storage){
 }
 let bridge;
 export function desktopCloseBridge(){
- if(!bridge)bridge=createDesktopCloseBridge(window.sessionStorage);
+ if(!bridge)bridge=createDesktopCloseBridge(window.sessionStorage,()=>!!document.querySelector('[aria-modal="true"],dialog[open]'));
  return bridge;
 }
 export function installDesktopCloseBridge(target){
