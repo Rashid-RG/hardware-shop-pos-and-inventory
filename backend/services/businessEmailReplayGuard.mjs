@@ -17,10 +17,10 @@ async function writeExclusive(p,value){
  const file=await open(p,'wx',0o600);
  try{await file.writeFile(JSON.stringify(value));await file.sync();}finally{await file.close();}
 }
-export async function createEmailDeliveryBinding(root,revision,dbIdentity){
- if(!uuid(revision)||!identity(dbIdentity))throw Error('Invalid notification enrollment identity.');
+export async function createEmailDeliveryBinding(root,revision,dbIdentity,transport='smtp'){
+ if(!['smtp','managed'].includes(transport)||!uuid(revision)||!identity(dbIdentity))throw Error('Invalid notification enrollment identity.');
  const dir=await folder(root,true);
- await writeExclusive(join(dir,'binding.json'),{schema:1,revision,database:dbIdentity});
+ await writeExclusive(join(dir,'binding.json'),{schema:1,revision,database:dbIdentity,...(transport==='managed'?{transport}: {})});
 }
 // Caller must hold the owner enrollment transaction lock, verify a new OTP
 // and quarantine old jobs before replacing this binding. Old intent files
@@ -30,17 +30,17 @@ export async function replaceEmailDeliveryBinding(root,revision,dbIdentity){
  const dir=await folder(root,true),target=join(dir,'binding.json'),temporary=join(dir,'binding-'+randomUUID()+'.tmp');
  try{
   await writeExclusive(temporary,{schema:1,revision,database:dbIdentity});
-  try{const info=await lstat(target);if(!info.isFile()||info.isSymbolicLink()||!samePath(await realpath(target),target))throw Error('Invalid existing notification evidence.');}catch(e){if(e.code!=='ENOENT')throw e;}
+  try{const info=await lstat(target);if(!info.isFile()||info.isSymbolicLink()||info.size>8192||!samePath(await realpath(target),target))throw Error('Invalid existing notification evidence.');const previous=JSON.parse(await readFile(target,'utf8'));if(previous.transport!==undefined&&previous.transport!=='smtp')throw Error('Managed delivery cannot be replaced through SMTP reactivation.');}catch(e){if(e.code!=='ENOENT')throw e;}
   await rename(temporary,target);
  }finally{await unlink(temporary).catch(()=>{});}
 }
-export async function openEmailDeliveryGuard(root,revision,dbIdentity){
- if(!uuid(revision)||!identity(dbIdentity))return null;
+export async function openEmailDeliveryGuard(root,revision,dbIdentity,transport='smtp'){
+ if(!['smtp','managed'].includes(transport)||!uuid(revision)||!identity(dbIdentity))return null;
  try{
   const dir=await folder(root),p=join(dir,'binding.json'),stat=await lstat(p);
   if(!stat.isFile()||stat.isSymbolicLink()||stat.size<1||stat.size>8192||!samePath(await realpath(p),p))return null;
   const r=JSON.parse(await readFile(p,'utf8'));
-  if(r.schema!==1||r.revision!==revision||!identity(r.database)||r.database.system_identifier!==dbIdentity.system_identifier||r.database.database_oid!==dbIdentity.database_oid)return null;
+  if(r.schema!==1||(r.transport??'smtp')!==transport||r.revision!==revision||!identity(r.database)||r.database.system_identifier!==dbIdentity.system_identifier||r.database.database_oid!==dbIdentity.database_oid)return null;
   return {async reserve(job){
    if(job?.owner_revision!==revision||typeof job.id!=='string'||!job.id||job.id.length>512)throw Error('Notification binding changed.');
    // One durable intent per job; no recipient address or business payload.
