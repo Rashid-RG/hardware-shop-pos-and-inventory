@@ -124,7 +124,7 @@ import { listImportExpenseReview, linkImportExpense } from './backend/importExpe
 import { initFinancialAccounts, listFinancialAccounts, createFinancialAccount, registerFinancialOpeningBalance, recordFinancialTransfer, registerCustomerCheque, listCustomerCheques, transitionCustomerCheque, registerSupplierCheque, listSupplierCheques, transitionSupplierCheque, recordFinancialReconciliation, listFinancialReconciliations, listFinancialMovements, recordPaidExpense, assignRepresentativeAccount, listRepresentativeAccounts, linkRepresentativeLogin, resolveRepresentativeFinancialIdentity, requestCashHandover, decideCashHandover, financialCashFlow, financialProfitReport, correctHistoricalInvoiceCost, type FinancialAccountKind } from './backend/financialAccounts';
 import { initArsProfitLedger, recordArsProfitAllocation, recordArsOwnershipAgreement } from './backend/partnerProfit';
 import { checkoutTransaction, refundTransaction, previewMixedInvoiceRefund, createPurchaseOrder, allocateTradeDocumentNumber, receivePurchaseOrder, updatePurchaseOrderStatus, updateCustomerCreditLimit, updateCustomerContact, addCustomerCreditPayment, insertSupplierPayment, insertSupplier, insertCustomer, createProductWithIntake, updateProductWithAudit, archiveProduct } from './backend/db';
-import { invoiceTotals, roundMoney, moneyPercent, appliedInvoiceDiscount } from './src/utils/invoiceTotals';
+import { invoiceTotals, roundMoney, moneyPercent, appliedInvoiceDiscount, invoiceLinePricing, moneyTimesQuantity, sumMoney, validStoredMoney } from './src/utils/invoiceTotals';
 import {parseSupplierContact,updateSupplierContact} from './backend/supplierContact.mjs';
 import {parseStaffContact,updateStaffContact} from './backend/staffContact.mjs';
 import express from 'express';
@@ -5694,12 +5694,12 @@ const validateCheckoutPayload = (cartItems: any[]): string | null => {
       return `${label} quantity must be a positive whole number`;
     }
     const discountPct = Number(item.discount || 0);
-    if (!Number.isFinite(discountPct) || discountPct < 0 || discountPct > 100) {
-      return `${label} discount percent must be between 0 and 100`;
+    if (!Number.isFinite(discountPct) || discountPct < 0 || discountPct > 100 || roundMoney(discountPct)!==discountPct) {
+      return `${label} discount percent must be between 0 and 100 with at most two decimals`;
     }
     const amountDiscount = Number(item.discountAmount || 0);
-    if (!Number.isFinite(amountDiscount) || amountDiscount < 0) {
-      return `${label} discount amount cannot be negative`;
+    if (!validStoredMoney(amountDiscount)) {
+      return `${label} discount amount must be valid to two decimal places`;
     }
   }
 
@@ -6268,11 +6268,11 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
       }
       priceOverride = { standardPrice: standardUnitPrice, reason,...(item.priceTier!==undefined?{tier:item.priceTier}:{}) };
     }
-    const unitCostPrice = sellingUnit ? roundMoney(Number(dbProduct.costPrice) * sellingUnit.baseUnits) : targetVariant ? Number(targetVariant.costPrice || 0) : Number(dbProduct.costPrice || 0);
-    const baseItemCost = unitSellingPrice * quantity;
-    const percentAdjustedLineTotal = baseItemCost * (1 - discountPct / 100);
-    const lineDiscountAmount = Math.min(percentAdjustedLineTotal, Math.max(0, Number(item.discountAmount) || 0));
-    const lineTotal = Math.max(0, percentAdjustedLineTotal - lineDiscountAmount);
+    const rawCost=targetVariant ? Number(targetVariant.costPrice || 0) : Number(dbProduct.costPrice || 0);
+    const unitCostPrice = moneyTimesQuantity(rawCost,sellingUnit?.baseUnits??1);
+    const pricing=invoiceLinePricing(unitSellingPrice,quantity,discountPct,Number(item.discountAmount??0));
+    if(!validStoredMoney(unitSellingPrice)||!Number.isFinite(rawCost)||rawCost<0||!validStoredMoney(unitCostPrice)||!validStoredMoney(pricing.gross)||!validStoredMoney(pricing.lineTotal))return res.status(400).json({error:'Review line price, quantity or recorded unit cost; amount exceeds stored precision or range.'});
+    const lineDiscountAmount=pricing.rupeeDiscount,lineTotal=pricing.lineTotal;
 
     pendingStockUpdates.push({ product: dbProduct, variantId: targetVariant?.id, quantity });
 
@@ -6306,10 +6306,11 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
       priceOverride,
       costPrice: unitCostPrice,
       discount: discountPct,
-      discountAmount: Math.round(lineDiscountAmount * 100) / 100,
+      discountAmount: lineDiscountAmount,
     });
 
-    subtotal += Math.round(lineTotal * 100) / 100;
+    subtotal = sumMoney([subtotal,lineTotal]);
+    if(!validStoredMoney(subtotal))return res.status(400).json({error:'Invoice subtotal exceeds supported range.'});
 
     pendingStockLogs.push({
       id: 'log-' + Date.now() + Math.random().toString(36).substring(2, 5),
@@ -6359,8 +6360,8 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
         ? 'UNPAID'
         : ((cashPaid ?? total) < total ? 'PARTIALLY PAID' : 'PAID')));
 
-  if (!Number.isFinite(total) || total < 0) {
-    return res.status(400).json({ error: 'Invalid invoice total' });
+  if (!validStoredMoney(total) || !validStoredMoney(tax)) {
+    return res.status(400).json({ error: 'Invalid invoice total or tax exceeds supported range' });
   }
   if (paymentMethod === 'Cash' && (!Number.isFinite(cashPaid) || (cashPaid ?? 0) < total)) {
     return res.status(400).json({ error: `Cash received must be at least Rs.${total.toFixed(2)}.` });
@@ -6410,7 +6411,7 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
     changeDue: cashChange,
     paymentMethod: paymentMethod || 'Cash',
     paymentStatus: normalizedPaymentStatus as any,
-    wholesaleMeta: wholesaleMeta && typeof wholesaleMeta === 'object' ? wholesaleMeta : undefined,
+    wholesaleMeta: {...(wholesaleMeta && typeof wholesaleMeta === 'object' ? wholesaleMeta : {}),lineMathVersion:1},
     status: 'Completed',
   };
 
@@ -8909,10 +8910,9 @@ app.post('/api/quotations',requireRole(['Super Admin','Store Manager','Cashier']
     const discount=Number(raw?.discount??0);
     const discountFixed=Number(raw?.discountAmount??0);
     if(!product||!Number.isSafeInteger(quantity)||quantity<1||quantity>1_000_000_000||
-       !Number.isFinite(unitPrice)||unitPrice<0||unitPrice>1_000_000_000||
-       !Number.isFinite(discount)||discount<0||discount>100||
-       !Number.isFinite(discountFixed)||discountFixed<0||
-       (unitPrice*quantity*(1-discount/100))<discountFixed) {
+       !validStoredMoney(unitPrice)||unitPrice>1_000_000_000||
+       !Number.isFinite(discount)||discount<0||discount>100||roundMoney(discount)!==discount||
+       !validStoredMoney(discountFixed)) {
       return res.status(400).json({error:'Invalid product or quantity, unit price, and discount.'});
     }
     const unit=product.sharedStockUnits?.units.find(u=>u.id===raw.sellingUnitId);
@@ -8921,17 +8921,18 @@ app.post('/api/quotations',requireRole(['Super Admin','Store Manager','Cashier']
       try{if (!unit || product.variants?.length || sellingTierRate(unit,raw.priceTier)!==unitPrice)throw Error('Choose a current selling unit and price.');}catch(error){return res.status(400).json({error:(error as Error).message});}
       try {baseQuantity(quantity,unit.baseUnits);} catch {return res.status(400).json({error:'Invalid packaging quantity.'});}
     }
-    const lineAmount=roundMoney(unitPrice*quantity*(1-discount/100)-discountFixed);
-    lineSubtotal+=lineAmount;
+    const pricing=invoiceLinePricing(unitPrice,quantity,discount,discountFixed);
+    if(!validStoredMoney(pricing.gross)||pricing.rupeeDiscount!==discountFixed)return res.status(400).json({error:'Line amount or discount exceeds the permitted quotation amount.'});
+    lineSubtotal=sumMoney([lineSubtotal,pricing.lineTotal]);
     normalizedItems.push({productId:product.id,productName:product.name,
-      quantity,sellingPrice:unitPrice,discount,discountAmount:discountFixed,sellingUnitId:unit?.id,sellingUnitLabel:unit?.label,baseUnitsPerSaleUnit:unit?.baseUnits,...(raw.priceTier!==undefined?{priceTier:raw.priceTier}:{})});
+      quantity,sellingPrice:unitPrice,discount,discountAmount:pricing.rupeeDiscount,lineMathVersion:1,sellingUnitId:unit?.id,sellingUnitLabel:unit?.label,baseUnitsPerSaleUnit:unit?.baseUnits,...(raw.priceTier!==undefined?{priceTier:raw.priceTier}:{})});
   }
   if(!Number.isFinite(lineSubtotal)||lineSubtotal>9_000_000_000)
     return res.status(400).json({error:'Quotation total exceeds allowed range.'});
   const profile=db.settings.shopProfiles?.find(shop=>shop.id===activeShopId);
   const appliedDiscount=appliedInvoiceDiscount(lineSubtotal,discountAmount);
   const {subtotal,tax,total}=invoiceTotals(lineSubtotal,profile?.taxRate??db.settings.taxRate,appliedDiscount);
-  if(!Number.isFinite(total)||total<0)return res.status(400).json({error:'Invalid quotation totals.'});
+  if(!validStoredMoney(total)||!validStoredMoney(tax))return res.status(400).json({error:'Invalid quotation totals.'});
   const quotation:Quotation={
     id:'quo-'+randomUUID(),shopId:activeShopId,quoteNumber:'',
     date:new Date().toISOString(),validUntil:dateRaw||undefined,
@@ -9034,7 +9035,7 @@ app.post('/api/quotations/:id/convert',requireRole(['Super Admin','Store Manager
       try{if(!unit||unit.baseUnits!==line.baseUnitsPerSaleUnit||unit.label!==line.sellingUnitLabel||sellingTierRate(unit,line.priceTier)!==line.sellingPrice)throw Error('Quotation packaging or price changed. Issue a new quotation.');}
       catch(error){return res.status(409).json({error:(error as Error).message});}
     }
-    items.push({...line,quotationPriceTier:line.priceTier,variantSku:product.sku,variantUnit:unit?.label,costPrice:roundMoney((product.costPrice||0)*(unit?.baseUnits ?? 1))});
+    items.push({...line,quotationPriceTier:line.priceTier,variantSku:product.sku,variantUnit:unit?.label,costPrice:moneyTimesQuantity(product.costPrice||0,unit?.baseUnits ?? 1)});
   }
   const tx:SalesTransaction={
     id:'tx-quote-'+createHash('sha256').update(JSON.stringify([activeShopId,q.id])).digest('hex'),shopId:activeShopId,
@@ -9043,6 +9044,7 @@ app.post('/api/quotations/:id/convert',requireRole(['Super Admin','Store Manager
     customerPhone:customer.phone||undefined,customerAddress:customer.address||undefined,
     cashierName:auth?.name||'System',salesRepId:salesRep.id,salesRepName:salesRep.name,items,subtotal:q.subtotal,tax:q.tax,
     discountAmount:q.discountAmount,total:q.total,
+    wholesaleMeta:q.items.every(line=>line.lineMathVersion===1)?{lineMathVersion:1}:undefined,
     paymentMethod:paymentMethod as SalesTransaction['paymentMethod'],
     cashReceived:paymentMethod==='Cash'?q.total:undefined,
     changeDue:paymentMethod==='Cash'?0:undefined,
