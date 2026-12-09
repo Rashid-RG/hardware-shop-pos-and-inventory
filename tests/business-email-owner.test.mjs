@@ -106,7 +106,8 @@ test('managed registration is explicitly staged, locally authorized and cannot a
  assert.match(route,/identity\.database_oid===database\.database_oid/);
  assert.match(route,/process\.env\.ARS_MANAGED_MAIL_BOOTSTRAP_ID/);
  assert.doesNotMatch(route,/req\.body\?\.bootstrapId|req\.body\?\.origin|INSERT INTO|UPDATE ars_business_email|createEmailDeliveryBinding|sendMail\(/);
- assert.match(server,/const deliverInvoiceEmail=async\(\)=>\{\s*if\(managedMailStagingSelected\(\)\)return/);
+ assert.match(server,/if\(row\.transport!=='smtp'\|\|managedMailStagingSelected\(\)\)return/);
+ assert.match(server,/if\(!managedMailDeliveryAllowed\(\)\|\|process\.platform!=='win32'\|\|!installedBackupMode\(\)\)return/);
  const panel=readFileSync(new URL('../src/components/BusinessEmailPanel.tsx',import.meta.url),'utf8');
  assert.match(panel,/if\(status\.managedStaging\)return \{status,message:/);
  assert.match(panel,/Check previously completed verification/);
