@@ -2,20 +2,24 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const people=readFileSync(new URL('../src/components/CustomerEmployeeView.tsx',import.meta.url),'utf8');
+const frame=readFileSync(new URL('../src/components/EditorDialogFrame.tsx',import.meta.url),'utf8');
 const shipments=readFileSync(new URL('../src/components/ImportShipmentView.tsx',import.meta.url),'utf8');
 
 test('ARS buyer directory keeps credit limits and balances visible but hides secondary credit actions',()=>{
   assert.match(people,/Credit Limit/);
-  assert.match(people,/Credit Balance/);
+  assert.match(people,/Outstanding balance/);
   assert.match(people,/<details className="mt-2 rounded-lg border border-slate-100 bg-slate-50\/80 p-2 space-y-2">/);
-  assert.match(people,/Credit actions & recent payments/);
+  assert.match(people,/Credit actions &amp; recent payments/);
   assert.match(people,/Record Payment/);
 });
 test('customer and representative registration stays within the visible laptop viewport',()=>{
-  assert.match(people,/max-h-\[90dvh\] overflow-y-auto/);
+  assert.match(frame,/max-h-\[92dvh\] flex flex-col overflow-hidden/);
+  assert.match(people,/<EditorDialogFrame compact title="Register wholesale customer shop"/);
+  assert.match(people,/<EditorDialogFrame compact title="Register staff member"/);
+  assert.match(people,/min-h-0 flex-1 overflow-y-auto/);
   assert.match(people,/Add Customer Shop/);
   assert.match(people,/Add Sales Representative/);
-  assert.match(people,/Register Sales Representative/);
+  assert.match(people,/<option value="Cashier">Sales Representative<\/option>/);
   assert.match(people,/id="btn-emp-onboard-submit"/);
 });
 test('warehouse shipment listings remain searchable and progressively render without hiding receiving',()=>{
@@ -29,8 +33,14 @@ test('warehouse shipment listings remain searchable and progressively render wit
 test('shipment creation is collapsed until selected to avoid dominating the whole page',()=>{
   assert.match(shipments,/\[registerOpen,setRegisterOpen\]=useState\(false\)/);
   assert.match(shipments,/registerOpen&&\['Super Admin','Store Manager'\]\.includes\(currentRole\)&&createPortal/);
-  assert.match(shipments,/aria-label="Register incoming shipment"/);
-  assert.match(shipments,/max-h-\[92dvh\]/);
+  assert.match(shipments,/<EditorDialogFrame title="Register incoming shipment"/);
+  assert.match(frame,/max-h-\[92dvh\]/);
+  assert.match(shipments,/min-h-0 flex-1 overflow-y-auto/);
+  assert.match(shipments,/shrink-0 flex justify-end gap-2 border-t/);
+  assert.match(shipments,/busy=\{saving\}/);
+  assert.match(shipments,/1\. Purchase order and shipment details/);
+  assert.match(shipments,/2\. Currency and import charges/);
+  assert.match(shipments,/3\. Review shipment and estimated landed cost/);
   assert.match(shipments,/<form id="shipment-register-form" onSubmit=\{add\}/);
   assert.match(shipments,/type="submit" form="shipment-register-form"/);
   assert.match(shipments,/Registering a shipment does not add stock or pay suppliers/);
