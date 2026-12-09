@@ -28,6 +28,7 @@ import {createAccountBrokerClient} from './scripts/account-broker-client.mjs';
 import {createWindowsAccountCredentialStore,accountIdValid} from './scripts/windows-account-credentials.mjs';
 import {createManagedMailClient} from './scripts/managed-mail-client.mjs';
 import {createManagedRegistration} from './scripts/managed-registration.mjs';
+import {enrollManagedInstallation} from './scripts/managed-mail-enrollment.mjs';
 import {activateManagedMail} from './scripts/managed-mail-activation.mjs';
 import {createManagedMailBindingStore} from './scripts/managed-mail-binding.mjs';
 import {createManagedOutboxAdapter} from './backend/services/managedOutboxAdapter.mjs';
@@ -3742,7 +3743,7 @@ app.get('/api/admin/business-email',requireRole(['Super Admin']),requireBusiness
   const result=await pool.query("SELECT o.enabled,o.verified_at,o.revision,o.transport FROM ars_business_email_owner o JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email WHERE o.id='owner' AND u.id=$1 AND u.email=$2 AND u.role='Super Admin'",[account.id,account.email]);
   const counts=result.rowCount===1?await pool.query("SELECT j.state,count(*)::integer AS count FROM ars_business_email_outbox j JOIN ars_business_email_owner o ON o.email=j.recipient JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin' WHERE o.user_id=$1 AND o.email=$2 GROUP BY j.state",[account.id,account.email]):null;
   const deliveryGuard=result.rows[0]?.enabled===true?await currentEmailDeliveryGuard(result.rows[0].revision):null;
-  return res.json({email:account.email,verified:result.rowCount===1,enabled:result.rows[0]?.enabled===true,deliveryProtected:!!deliveryGuard,transportConfigured:!managedMailStagingSelected()&&result.rows[0]?.transport!=='managed'&&!!recoveryConfig(),managedStaging:managedMailStagingSelected()||result.rows[0]?.transport==='managed',managedActivated:result.rows[0]?.transport==='managed',managedActivationAvailable:managedMailActivationAllowed(),managedDeliverySelected:managedMailDeliveryAllowed(),counts:Object.fromEntries((counts?.rows||[]).map(row=>[row.state,row.count]))});
+  return res.json({email:account.email,verified:result.rowCount===1,enabled:result.rows[0]?.enabled===true,deliveryProtected:!!deliveryGuard,transportConfigured:!managedMailStagingSelected()&&result.rows[0]?.transport!=='managed'&&!!recoveryConfig(),managedStaging:managedMailStagingSelected()||result.rows[0]?.transport==='managed',managedActivated:result.rows[0]?.transport==='managed',managedEnrollmentAvailable:managedMailStagingSelected()&&process.env.ARS_MANAGED_MAIL_STAGING_ENROLLMENT==='true'&&!result.rowCount,managedActivationAvailable:managedMailActivationAllowed(),managedDeliverySelected:managedMailDeliveryAllowed(),counts:Object.fromEntries((counts?.rows||[]).map(row=>[row.state,row.count]))});
  }catch{return res.status(503).json({error:'Business email status unavailable.'});}
 });
 app.post('/api/admin/business-email/request',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,async(req,res)=>{
@@ -3891,13 +3892,13 @@ app.post('/api/admin/managed-mail-staging/activate',requireRole(['Super Admin'])
 app.post('/api/admin/managed-mail-staging/:action',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,async(req,res)=>{
  if(!managedMailStagingSelected()||!cloudWizardAvailable(req)||!backupChangeObservationAllowed()||recoveryColdStart)return res.status(403).json({error:'Managed registration staging is unavailable.'});
  const action=req.params.action;
- if(!['request','confirm','inspect'].includes(action))return res.status(404).json({error:'Unsupported registration action.'});
+ if(!['enroll','request','confirm','inspect'].includes(action))return res.status(404).json({error:'Unsupported registration action.'});
  if(managedRegistrationBusy)return res.status(409).json({error:'Another registration operation is running.'});
  managedRegistrationBusy=true;
  try{
   const account=ownerEmailAccount(req),password=req.body?.currentPassword;
   if(!account||typeof password!=='string'||!password||password.length>128||!await bcrypt.compare(password,account.passwordHash))return res.status(401).json({error:'Current administrator password is incorrect.'});
-  if(action==='request'&&req.body?.consent!==true)return res.status(400).json({error:'Confirm managed email processing before requesting a code.'});
+  if((action==='request'||action==='enroll')&&req.body?.consent!==true)return res.status(400).json({error:'Confirm managed email processing before enrollment or requesting a code.'});
   const authRevision=getAuthRevision(account);
   const readOwner=async()=>{
    if(!managedMailStagingSelected()||!cloudWizardAvailable(req)||!backupChangeObservationAllowed()||recoveryColdStart)return null;
@@ -3916,6 +3917,15 @@ app.post('/api/admin/managed-mail-staging/:action',requireRole(['Super Admin']),
   };
   const origin=String(process.env.ARS_MANAGED_MAIL_ORIGIN||''),bootstrapId=String(process.env.ARS_MANAGED_MAIL_BOOTSTRAP_ID||'');
   const store=createWindowsAccountCredentialStore(process.cwd()),client=createManagedMailClient({origin,store});
+  if(action==='enroll'){
+   if(process.env.ARS_MANAGED_MAIL_STAGING_ENROLLMENT!=='true')return res.status(403).json({error:'Invitation enrollment is not enabled for this installation.'});
+   const invitation=req.body?.invitation;
+   // Do not retain invitation or password in request data beyond this operation.
+   if(req.body&&typeof req.body==='object'){delete req.body.invitation;delete req.body.currentPassword;}
+   const result=await enrollManagedInstallation({origin,bootstrapId,owner,database,consent:true,invitation,store,client,stillCurrent:async()=>process.env.ARS_MANAGED_MAIL_STAGING_ENROLLMENT==='true'&&await stillCurrent()});
+   if(!await stillCurrent())throw Error('Local identity changed.');
+   return res.json(result);
+  }
   const registration=createManagedRegistration({origin,bootstrapId,store,client,stillCurrent});
   const result=action==='request'?await registration.request({owner,database,consent:true}):action==='confirm'?await registration.confirm({owner,database,challengeId:req.body?.challengeId,code:req.body?.code}):await registration.inspect({owner,database});
   if(!await stillCurrent())throw Error('Local identity changed.');
