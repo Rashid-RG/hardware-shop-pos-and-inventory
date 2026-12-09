@@ -6,6 +6,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { notify } from '../utils/notifications';
 import { EditorDialogFrame } from './EditorDialogFrame';
+import { StaffContactEditor, type StaffContactUpdate } from './StaffContactEditor';
 import { UnsavedEditorDialog, type UnsavedEditorDecision } from './UnsavedEditorDialog';
 import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog';
 import {
@@ -49,6 +50,7 @@ interface CustomerEmployeeViewProps {
   onAddCustomer: (custData: Omit<Customer, 'id' | 'purchaseCount'>) => Promise<void>;
   onUpdateCustomer: (customerId: string, details: Pick<Customer, 'name' | 'phone' | 'email' | 'address'>) => Promise<void>;
   onAddEmployee: (empData: Omit<Employee, 'id' | 'performanceScore'>) => Promise<void>;
+  onUpdateStaffContact?: (id:string,update:StaffContactUpdate)=>Promise<void>;
   onSetCreditLimit: (customerId: string, creditLimit: number) => Promise<void>;
   onAddCreditPayment: (payload: PendingCollection) => Promise<CustomerCreditPayment>;
   onFetchPaymentReceipt: (paymentId:string)=>Promise<Blob>;
@@ -67,6 +69,7 @@ export default function CustomerEmployeeView({
   onAddCustomer,
   onUpdateCustomer,
   onAddEmployee,
+  onUpdateStaffContact,
   onSetCreditLimit,
   paymentDraftOwner,
   collectionAuthToken,
@@ -80,7 +83,11 @@ export default function CustomerEmployeeView({
   const [searchTerm, setSearchTerm] = useState('');
   const [visibleCount, setVisibleCount] = useState(12);
   const [staffFileId,setStaffFileId]=useState<string|null>(null);
-  const staffFile=employees.find(emp=>emp.id===staffFileId);
+  const [staffContactId,setStaffContactId]=useState<string|null>(null);
+  const staffFile=employees.find(emp=>emp.id===staffFileId&&(!collectionShopId||emp.shopId===collectionShopId));
+  const canEditStaff=!!onUpdateStaffContact&&!!collectionShopId&&['Super Admin','Store Manager'].includes(currentRole);
+  const staffContact=canEditStaff?employees.find(emp=>emp.id===staffContactId&&emp.shopId===collectionShopId):undefined;
+  useEffect(()=>{setStaffFileId(null);setStaffContactId(null);},[collectionAuthToken,collectionShopId,paymentDraftOwner,currentRole,viewMode]);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const [customerFileTab, setCustomerFileTab] = useState<'overview'|'ledger'|'activity'>('overview');
   useEffect(()=>setCustomerFileTab('overview'),[selectedCustomerId]);
@@ -1062,7 +1069,8 @@ export default function CustomerEmployeeView({
         </div>
       )}
 
-      {activeTab==='employees'&&staffFile&&createPortal(
+      {activeTab==='employees'&&staffContact&&collectionShopId&&onUpdateStaffContact&&<StaffContactEditor key={JSON.stringify([collectionAuthToken,collectionShopId,paymentDraftOwner,staffContact.id])} employee={staffContact} shopId={collectionShopId} onSave={onUpdateStaffContact} onClose={()=>setStaffContactId(null)}/>}
+      {activeTab==='employees'&&staffFile&&!staffContact&&createPortal(
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3">
           <EditorDialogFrame compact title={staffFile.name} subtitle={staffRoleLabel(staffFile.role)+' · Staff record'} section="Staff directory" closeLabel="Close representative profile" onClose={()=>setStaffFileId(null)}>
             <div aria-label="Sales representative profile" className="min-h-0 flex-1 grid grid-cols-1 gap-3 overflow-y-auto overscroll-contain p-4 text-sm sm:grid-cols-2">
@@ -1070,7 +1078,7 @@ export default function CustomerEmployeeView({
               <div><p className="text-xs text-slate-500">Phone</p><p className="break-words">{staffFile.phone||'—'}</p></div><div><p className="text-xs text-slate-500">Email</p><p className="break-words">{staffFile.email||'—'}</p></div>
               {!hidesSalaries&&<div className="rounded-lg border p-3"><p className="text-xs text-slate-500">Monthly base wage</p><strong>{formatSalary(staffFile.salary)}</strong></div>}<div className="rounded-lg border p-3"><p className="text-xs text-slate-500">Performance score</p><strong>{staffFile.performanceScore}%</strong></div>
             </div>
-            <footer className="shrink-0 border-t p-3"><button type="button" onClick={()=>setStaffFileId(null)} className="w-full rounded-lg bg-[#182a45] py-2.5 text-sm font-semibold text-white">Back to staff directory</button></footer>
+            <footer className="shrink-0 border-t p-3 flex flex-wrap justify-end gap-2">{canEditStaff&&staffFile.shopId===collectionShopId&&<button type="button" onClick={()=>setStaffContactId(staffFile.id)} className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold">Edit contact details</button>}<button type="button" onClick={()=>setStaffFileId(null)} className="rounded-lg bg-[#182a45] px-4 py-2.5 text-sm font-semibold text-white">Back to staff directory</button></footer>
           </EditorDialogFrame>
         </div>,document.body)}
       {/* DIALOG 1: ADD CUSTOMER MODAL */}
