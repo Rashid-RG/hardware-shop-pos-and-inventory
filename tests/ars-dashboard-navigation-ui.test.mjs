@@ -17,7 +17,9 @@ test('module search only considers role-permitted destinations and resets on sco
 });
 test('dashboard actions use existing role permissions and valid destinations',()=>{
  assert.match(app,/allowedTabs=\{permittedTabs\(currentRole\)\}/);
- assert.match(app,/if\(permittedTabs\(currentRole\)\.includes\(tab as AppTab\)\)setActiveTab\(tab as AppTab\)/);
+ assert.match(app,/if\(permittedTabs\(currentRole\)\.includes\(tab as AppTab\)\)navigateToTab\(tab as AppTab\)/);
+ assert.match(app,/if\(!authUser\|\|tab===activeTab\|\|!permittedTabs\(authUser.role\).includes\(tab\)\)return/);
+ assert.match(app,/requestNavigation\(\(\)=>setActiveTab\(tab\)\)/);
  assert.match(dashboard,/allowedTabs\.includes\(tab\)/);
  assert.match(dashboard,/\.filter\(action=>canNavigate\(action\.tab\)\)/);
  assert.match(dashboard,/aria-label="Daily work shortcuts"/);
