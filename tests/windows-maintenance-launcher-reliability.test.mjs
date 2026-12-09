@@ -24,7 +24,14 @@ test('maintenance initialization and imports are protected and its window lock i
 });
 test('menu is created before summary probe and protected recovery routing remains',()=>{
  const s=read('scripts/windows-maintenance-center.ps1');
- assert.match(s,/\$form\.Add_Shown\(\{/);
+ const menu=s.slice(s.indexOf('function Show-ArsMaintenanceMenu('),s.indexOf("$maintenanceStage='checking installation'"));
+ const shown=menu.indexOf('$form.Add_Shown($updateStatus)');
+ const handler=menu.indexOf('$updateStatus={');
+ const probe=menu.indexOf('try {$summary.Text=Get-ArsMaintenanceSummary}');
+ const open=menu.indexOf('$form.ShowDialog()');
+ assert.ok(handler>=0&&probe>handler&&shown>probe&&open>shown);
+ assert.match(menu,/\$updateStatus=\{[\s\S]*?try \{\$summary\.Text=Get-ArsMaintenanceSummary\}[\s\S]*?\}\.GetNewClosure\(\)\s+\$form\.Add_Shown\(\$updateStatus\)/);
+ assert.match(menu,/\$refreshStatus\.Add_Click\(\$updateStatus\)/);
  assert.match(s,/try \{\$summary\.Text=Get-ArsMaintenanceSummary\}/);
  assert.match(s,/installed-update-pending\.json/);
  assert.match(s,/show-windows-installed-recovery-review\.ps1/);
