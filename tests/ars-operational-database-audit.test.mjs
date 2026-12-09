@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {tsImport} from 'tsx/esm/api';
-const {initOperationalDatabaseIndexes,auditOperationalRelationships}=await tsImport('../backend/operationalDatabaseAudit.ts',import.meta.url);
+const {initOperationalDatabaseIndexes,auditOperationalRelationships,auditOperationalSchema}=await tsImport('../backend/operationalDatabaseAudit.ts',import.meta.url);
 const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
 test('operational indexes are additive, nonunique, and idempotent in the initializer',async()=>{
  const calls=[];const db={query:async(sql)=>{calls.push(sql);return {rows:[]};}};
@@ -37,4 +37,28 @@ test('normal and recovery schema initialization keep indexes inside existing sta
  assert.match(cli,/SET LOCAL statement_timeout='30s'/);
  assert.match(cli,/!process.env.DATABASE_URL/);
  assert.match(cli,/await client.query\('ROLLBACK'\)/);
+});
+
+test('catalog inventory detects missing primary keys, nullable scope and invalid indexes without changing schema',async()=>{
+ const calls=[];
+ const fixture=[
+  [{table:'products',column:'id',nullable:false},{table:'products',column:'shop_id',nullable:true}],
+  [{table:'products',name:'products_pkey',kind:'p',validated:true},{table:'products',name:'legacy_fk',kind:'f',validated:false}],
+  [{table:'products',name:'broken_index',valid:false,ready:true}]
+ ];
+ const db={query:async(sql,params)=>{calls.push({sql,params});return {rows:fixture[calls.length-1]};}};
+ const r=await auditOperationalSchema(db);
+ assert.equal(calls.length,3);
+ assert.equal(r.tables.length,11);
+ assert.equal(r.missingTables.length,10);
+ assert.equal(r.missingPrimaryKeys.length,10);
+ assert.deepEqual(r.nullableShopColumns,['products']);
+ assert.deepEqual(r.unvalidatedConstraints,[{table:'products',name:'legacy_fk'}]);
+ assert.deepEqual(r.invalidIndexes,[{table:'products',name:'broken_index'}]);
+ assert.equal(r.complete,false);
+ for(const c of calls){
+  assert.match(c.sql,/current_schema\(\)/);
+  assert.doesNotMatch(c.sql,/\b(INSERT|UPDATE|DELETE|ALTER|DROP|TRUNCATE)\b/i);
+  assert.deepEqual(c.params,[r.tables]);
+ }
 });
