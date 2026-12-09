@@ -12,7 +12,7 @@ async function fixture({withGuard=true}={}){
  const root=await mkdtemp(join(tmpdir(),'ars-managed-binding-'));
  const owner={revision:randomUUID(),userId:'usr-owner',userCreatedAt:'2026-12-01T00:00:00.000Z',email:'owner@example.com',enabled:true,verified:true,role:'Super Admin'};
  const database={database:'hardware_pos_ars',system_identifier:'123456789',database_oid:'12345'};
- if(withGuard)await createEmailDeliveryBinding(root,owner.revision,database);
+ if(withGuard)await createEmailDeliveryBinding(root,owner.revision,database,'managed');
  const records=new Map();let reads=0,writes=0,checks=0,remoteOwner='owner-1';
  const store={async read(name){reads++;if(!records.has(name))throw Error('Missing');return structuredClone(records.get(name));},async write(name,record){writes++;if(records.has(name))assert.deepEqual(records.get(name),record);else records.set(name,structuredClone(record));return true;}};
  const client={async inspectCredential(id,email){checks++;return email===owner.email?{state:'authorized',ownerId:remoteOwner,installationId:'device-1'}:{state:'unavailable'};}};
