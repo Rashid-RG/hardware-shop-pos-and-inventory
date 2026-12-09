@@ -17,14 +17,19 @@ export async function initCustomerEmailDelivery(db){
  PRIMARY KEY(shop_id,customer_id),CHECK((verified_at IS NULL AND digest IS NOT NULL) OR (verified_at IS NOT NULL AND digest IS NULL)));
  CREATE TABLE IF NOT EXISTS ars_customer_email_outbox(
  id TEXT PRIMARY KEY,shop_id TEXT NOT NULL,customer_id TEXT NOT NULL,customer_created_at TIMESTAMPTZ NOT NULL,
- preference_revision UUID NOT NULL,recipient TEXT NOT NULL,kind TEXT NOT NULL CONSTRAINT ars_customer_email_outbox_kind_check CHECK(kind IN ('invoice','payment-receipt','fifo-receipt','cheque-status','invoice-cancellation','partial-return','registration','quotation')),
+ preference_revision UUID NOT NULL,recipient TEXT NOT NULL,kind TEXT NOT NULL CONSTRAINT ars_customer_email_outbox_kind_check CHECK(kind IN ('invoice','payment-receipt','fifo-receipt','cheque-status','invoice-cancellation','partial-return','registration','quotation','settled-account')),
  source_id TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'held' CHECK(state IN ('held','cancelled')),
  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),UNIQUE(shop_id,kind,source_id));
  DO $ars_customer_mail$ BEGIN
- IF EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='ars_customer_email_outbox'::regclass AND conname='ars_customer_email_outbox_kind_check' AND pg_get_constraintdef(oid) NOT LIKE '%quotation%') THEN
+ IF EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='ars_customer_email_outbox'::regclass AND conname='ars_customer_email_outbox_kind_check' AND pg_get_constraintdef(oid) NOT LIKE '%settled-account%') THEN
  ALTER TABLE ars_customer_email_outbox DROP CONSTRAINT ars_customer_email_outbox_kind_check;
- ALTER TABLE ars_customer_email_outbox ADD CONSTRAINT ars_customer_email_outbox_kind_check CHECK(kind IN ('invoice','payment-receipt','fifo-receipt','cheque-status','invoice-cancellation','partial-return','registration','quotation'));
+ ALTER TABLE ars_customer_email_outbox ADD CONSTRAINT ars_customer_email_outbox_kind_check CHECK(kind IN ('invoice','payment-receipt','fifo-receipt','cheque-status','invoice-cancellation','partial-return','registration','quotation','settled-account'));
  END IF; END $ars_customer_mail$;
+ CREATE TABLE IF NOT EXISTS ars_customer_settlement_email_evidence(
+ shop_id TEXT NOT NULL,customer_id TEXT NOT NULL,source_id TEXT NOT NULL,source_kind TEXT NOT NULL CHECK(source_kind IN ('payment','fifo')),
+ collection_id TEXT NOT NULL,previous_balance NUMERIC(12,2) NOT NULL CHECK(previous_balance>0),
+ collected_amount NUMERIC(12,2) NOT NULL CHECK(collected_amount=previous_balance),
+ settled_day DATE NOT NULL,PRIMARY KEY(shop_id,source_id),UNIQUE(shop_id,source_kind,collection_id));
  CREATE INDEX IF NOT EXISTS ars_customer_email_outbox_scope_idx ON ars_customer_email_outbox(shop_id,customer_id,state);`);
 }
 // Lock order mirrors customer preference updates. Every access matches current identity,
@@ -85,7 +90,7 @@ export const customerEmailHeldStaging=()=>process.env.ARS_CUSTOMER_EMAIL_HELD_ST
 async function holdCustomerSource(client,{shopId,customerId,sourceId,kind}){
  if(!shopId||!named(customerId)||typeof sourceId!=='string'||!sourceId||sourceId.length>200)return false;
  const scope=await binding(client,shopId,customerId);
- const preference={invoice:'invoice','payment-receipt':'payment-receipt','fifo-receipt':'payment-receipt','cheque-status':'cheque-status','invoice-cancellation':'sales-return','partial-return':'sales-return',registration:'registration',quotation:'quotation'}[kind];
+ const preference={invoice:'invoice','payment-receipt':'payment-receipt','fifo-receipt':'payment-receipt','cheque-status':'cheque-status','invoice-cancellation':'sales-return','partial-return':'sales-return',registration:'registration',quotation:'quotation','settled-account':'settled-account'}[kind];
  if(!scope||!preference||!scope.kinds.includes(preference))return false;
  const verified=(await client.query(`SELECT 1 FROM ars_customer_email_verification WHERE shop_id=$1 AND customer_id=$2
   AND customer_created_at=$3::timestamptz AND email=$4 AND preference_revision=$5 AND verified_at IS NOT NULL FOR SHARE`,
@@ -115,6 +120,7 @@ async function holdCustomerSource(client,{shopId,customerId,sourceId,kind}){
  AND NOT EXISTS(SELECT 1 FROM ars_gl_journals v WHERE v.shop_id=j.shop_id AND v.source_kind='Reversal' AND v.source_id=j.id)`,args);
  else if(kind==='registration')source=await client.query('SELECT 1 FROM customers WHERE shop_id=$1 AND id=$2 AND id=$3 AND created_at=$4::timestamptz',[shopId,customerId,sourceId,scope.incarnation]);
  else if(kind==='quotation')source=await client.query("SELECT 1 FROM quotations WHERE shop_id=$1 AND customer_id=$2 AND id=$3 AND status='Sent' AND (valid_until IS NULL OR valid_until >= (NOW() AT TIME ZONE 'Asia/Colombo')::date)",args);
+ else if(kind==='settled-account')source=await client.query("SELECT 1 FROM ars_customer_settlement_email_evidence e JOIN customers c ON c.shop_id=e.shop_id AND c.id=e.customer_id WHERE e.shop_id=$1 AND e.customer_id=$2 AND e.source_id=$3 AND c.credit_balance=0",args);
  else return false;
  if(source.rowCount!==1)return false;
  const id=createHash('sha256').update(JSON.stringify(['customer-'+kind,shopId,sourceId])).digest('hex');
@@ -130,3 +136,4 @@ export const holdCustomerCancellationEmail=(client,{shopId,customerId,invoiceId}
 export const holdCustomerPartialReturnEmail=(client,{shopId,customerId,returnId})=>holdCustomerSource(client,{shopId,customerId,sourceId:returnId,kind:'partial-return'});
 export const holdCustomerRegistrationEmail=(client,{shopId,customerId})=>holdCustomerSource(client,{shopId,customerId,sourceId:customerId,kind:'registration'});
 export const holdCustomerQuotationEmail=(client,{shopId,customerId,quotationId})=>holdCustomerSource(client,{shopId,customerId,sourceId:quotationId,kind:'quotation'});
+export const holdCustomerSettledEmail=(client,{shopId,customerId,sourceId})=>holdCustomerSource(client,{shopId,customerId,sourceId,kind:'settled-account'});

@@ -9,7 +9,8 @@ import {readInvoiceReturnReduction, invoiceReceivableCents} from './returnAwareR
 import { postFinancialJournal } from './financialJournalPosting';
 import { Pool, PoolClient, types } from 'pg';
 import { purchaseVariant } from './purchaseVariant';
-import { initReceivableAging, enforceOverdueCreditPolicy } from './receivableAging';
+import { initReceivableAging, enforceOverdueCreditPolicy, receivableAging } from './receivableAging';
+import {holdSettledCollection} from './services/customerSettledEmail.mjs';
 import {initHistoricalReceivables} from './historicalReceivables';
 import {initHistoricalPayables} from './historicalPayables';
 import {initWhatsAppReminders} from './whatsappReminders';
@@ -1521,6 +1522,7 @@ export const addCustomerCreditPayment = async (p: CustomerCreditPayment, replayS
     await postFinancialJournal(client,p.shopId,p.id,'CustomerCollection');
     if(customerEmailHeldStaging()&&destinationAccountId)await holdCustomerPaymentEmail(client,{shopId:p.shopId,customerId:p.customerId,paymentId:p.id});
     if(customerEmailHeldStaging()&&chequeClearance)await holdCustomerChequeEmail(client,{shopId:p.shopId,customerId:p.customerId,eventId:chequeClearance.eventId});
+    if(customerEmailHeldStaging()&&destinationAccountId&&Math.round(outstanding*100)===Math.round(p.amount*100))await holdSettledCollection(client,{shopId:p.shopId,customerId:p.customerId,collectionId:p.id,sourceKind:'payment',previousBalance:outstanding,collectedAmount:p.amount,afterBalance:0},receivableAging);
     if(queuePaymentEmail)await queuePaymentEmail(client,{kind:'customer-payment',id:p.id,shopId:p.shopId,reference:p.id,customerName:result.rows[0].name,date:p.date,amount:p.amount,method:p.paymentMethod,invoiceNumber,balanceAfter:receiptSnapshot.balanceAfter});
     await client.query('COMMIT');
     return receiptSnapshot;
