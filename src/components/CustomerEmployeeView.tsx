@@ -159,6 +159,8 @@ export default function CustomerEmployeeView({
   const [empSalary, setEmpSalary] = useState(3000);
   const [empAttendance, setEmpAttendance] = useState<'Present' | 'Absent' | 'On Leave'>('Present');
   const [isEmpSubmitting, setIsEmpSubmitting] = useState(false);
+  const employeeSaveLock=useRef(false);
+  const [employeeExit,setEmployeeExit]=useState(false);
 
   const beginCustomerEdit = (customer: Customer) => {
     if(isCustOpen||editingCustomer||customerSaveLock.current||customerExit||!['Super Admin','Store Manager'].includes(currentRole)||customer.id==='cust-walkin')return;
@@ -265,12 +267,45 @@ export default function CustomerEmployeeView({
     document.addEventListener('keydown',keydown);
     return ()=>document.removeEventListener('keydown',keydown);
   });
+  const employeeDirty=!!(empName||empPhone||empEmail||empRole!=='Cashier'||empSalary!==3000||empAttendance!=='Present');
+  const employeeBusy=isEmpSubmitting||employeeSaveLock.current;
+  const staffRoleLabel=(role:Role)=>role==='Cashier'?'Sales Representative':role;
+  const discardEmployeeEditor=()=>{
+    setIsEmpOpen(false);setEmpName('');setEmpRole('Cashier');setEmpPhone('');setEmpEmail('');setEmpSalary(3000);setEmpAttendance('Present');
+  };
+  const requestEmployeeClose=()=>{
+    if(employeeBusy||employeeExit)return;
+    if(employeeDirty){setEmployeeExit(true);return;}
+    discardEmployeeEditor();
+  };
+  const settleEmployeeExit=(choice:UnsavedEditorDecision)=>{
+    if(!employeeExit)return;
+    setEmployeeExit(false);
+    if(choice==='stay'||employeeBusy)return;
+    if(choice==='discard'){discardEmployeeEditor();return;}
+    requestAnimationFrame(()=>{
+      const form=document.getElementById('ars-staff-editor');
+      if(form instanceof HTMLFormElement&&!employeeSaveLock.current)form.requestSubmit();
+    });
+  };
+  useEffect(()=>{
+    if(!isEmpOpen||employeeBusy||employeeExit||isCustOpen||editingCustomer||paymentDraft)return;
+    const keydown=(event:KeyboardEvent)=>{
+      if(event.key!=='Escape'||event.defaultPrevented)return;
+      if(event.target instanceof HTMLElement&&event.target.closest('dialog[open]'))return;
+      event.preventDefault();requestEmployeeClose();
+    };
+    document.addEventListener('keydown',keydown);
+    return ()=>document.removeEventListener('keydown',keydown);
+  });
   const handleSubmitEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
+    if(employeeSaveLock.current||isEmpSubmitting||employeeExit||!canOnboard)return;
     if (!empName.trim() || !empRole) {
       notify.warning('Must designate staff name and role');
       return;
     }
+    employeeSaveLock.current=true;
     setIsEmpSubmitting(true);
     try {
       await onAddEmployee({
@@ -283,15 +318,11 @@ export default function CustomerEmployeeView({
       });
       notify.success('Staff member registered successfully. Showing matching records in the staff directory.');
       setSearchTerm(empName.trim());setVisibleCount(12);
-      setIsEmpOpen(false);
-      setEmpName('');
-      setEmpPhone('');
-      setEmpEmail('');
-      setEmpSalary(3000);
-      setEmpAttendance('Present');
+      discardEmployeeEditor();
     } catch (err) {
       notify.error('Failed to register employee: ' + err);
     } finally {
+      employeeSaveLock.current=false;
       setIsEmpSubmitting(false);
     }
   };
@@ -370,6 +401,7 @@ export default function CustomerEmployeeView({
     (e) =>
       e.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
       e.role.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      staffRoleLabel(e.role).toLowerCase().includes(searchTerm.toLowerCase()) ||
       e.email.toLowerCase().includes(searchTerm.toLowerCase())
   );
 
@@ -389,7 +421,7 @@ export default function CustomerEmployeeView({
 
   const staffReport = ():BusinessReport => ({
  title:'Staff directory',filename:'ars-staff',period:'Matching employees',headers:['Name','Role','Phone','Email','Attendance','Performance score',...(!hidesSalaries?['Salary (LKR)']:[])],moneyColumns:!hidesSalaries?[6]:[],
- rows:filteredEmployees.map(e=>[e.name,e.role,e.phone,e.email,e.attendanceStatus,e.performanceScore,...(!hidesSalaries?[e.salary]:[])]),summary:[{label:'Matching employees',value:filteredEmployees.length}]
+ rows:filteredEmployees.map(e=>[e.name,staffRoleLabel(e.role),e.phone,e.email,e.attendanceStatus,e.performanceScore,...(!hidesSalaries?[e.salary]:[])]),summary:[{label:'Matching employees',value:filteredEmployees.length}]
  });
   const formatSalary = (amount: number) => `Rs.${amount.toLocaleString('en-US')}`;
   const formatMoney = (amount: number) => `Rs.${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -557,7 +589,7 @@ export default function CustomerEmployeeView({
             canOnboard && (
               <button
                 id="btn-onboard-employee"
-                onClick={() => setIsEmpOpen(true)}
+                onClick={() => {if(canOnboard&&!employeeBusy&&!employeeExit&&!isCustOpen&&!editingCustomer&&!staffFile)setIsEmpOpen(true);}}
                 className="bg-[#182a45] hover:bg-[#294264] text-white text-xs font-bold px-4 py-3 rounded-xl flex items-center justify-center gap-1.5 transition"
               >
                 <Plus className="w-4 h-4" /> Add Sales Representative
@@ -973,7 +1005,7 @@ export default function CustomerEmployeeView({
                     <div className="min-w-0 pr-2">
                       <h4 className="font-sans font-bold text-slate-900 text-sm truncate">{emp.name}</h4>
                       <p className="text-[10px] font-mono font-bold text-slate-400 uppercase tracking-widest mt-0.5 truncate flex items-center gap-1.5">
-                        <Briefcase className="w-3.5 h-3.5 text-slate-400" /> {emp.role}
+                        <Briefcase className="w-3.5 h-3.5 text-slate-400" /> {staffRoleLabel(emp.role)}
                       </p>
                     </div>
 
@@ -992,14 +1024,14 @@ export default function CustomerEmployeeView({
 
                   <p className="mt-2 text-xs text-slate-600 truncate">{emp.phone || 'No phone registered'}</p>
                 </div>
-                <button type="button" onClick={()=>setStaffFileId(emp.id)} className="mt-2 w-full rounded-lg border border-indigo-100 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700">Open representative profile</button>
+                <button type="button" onClick={()=>setStaffFileId(emp.id)} className="mt-2 w-full rounded-lg border border-indigo-100 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700">Open staff profile</button>
               </div>
             );
           })}
           {filteredEmployees.length > visibleCount && (
             <button type="button" className="col-span-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-700 hover:bg-slate-50"
               onClick={() => setVisibleCount(value => value + 12)}>
-              Show 12 more representatives ({filteredEmployees.length - visibleCount} remaining)
+              Show 12 more staff members ({filteredEmployees.length - visibleCount} remaining)
             </button>
           )}
         </div>
@@ -1007,15 +1039,14 @@ export default function CustomerEmployeeView({
 
       {activeTab==='employees'&&staffFile&&createPortal(
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3">
-          <section role="dialog" aria-modal="true" aria-label="Sales representative profile" className="flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-xl bg-white shadow-xl">
-            <header className="flex items-center justify-between bg-[#182a45] px-4 py-3 text-white"><div><p className="text-xs text-amber-300">SALES REPRESENTATIVE</p><h2 className="font-bold">{staffFile.name}</h2></div><button type="button" aria-label="Close representative profile" onClick={()=>setStaffFileId(null)}><X className="h-5 w-5"/></button></header>
-            <div className="grid grid-cols-2 gap-3 overflow-y-auto p-4 text-sm">
-              <div><p className="text-xs text-slate-500">Role</p><strong>{staffFile.role}</strong></div><div><p className="text-xs text-slate-500">Attendance status</p><strong>{staffFile.attendanceStatus}</strong></div>
+          <EditorDialogFrame compact title={staffFile.name} subtitle={staffRoleLabel(staffFile.role)+' · Staff record'} section="Staff directory" closeLabel="Close representative profile" onClose={()=>setStaffFileId(null)}>
+            <div aria-label="Sales representative profile" className="min-h-0 flex-1 grid grid-cols-1 gap-3 overflow-y-auto overscroll-contain p-4 text-sm sm:grid-cols-2">
+              <div><p className="text-xs text-slate-500">Role</p><strong>{staffRoleLabel(staffFile.role)}</strong></div><div><p className="text-xs text-slate-500">Attendance status</p><strong>{staffFile.attendanceStatus}</strong></div>
               <div><p className="text-xs text-slate-500">Phone</p><p className="break-words">{staffFile.phone||'—'}</p></div><div><p className="text-xs text-slate-500">Email</p><p className="break-words">{staffFile.email||'—'}</p></div>
-              <div className="rounded-lg border p-3"><p className="text-xs text-slate-500">Monthly base wage</p><strong>{hidesSalaries?'••••':formatSalary(staffFile.salary)}</strong></div><div className="rounded-lg border p-3"><p className="text-xs text-slate-500">Performance score</p><strong>{staffFile.performanceScore}%</strong></div>
+              {!hidesSalaries&&<div className="rounded-lg border p-3"><p className="text-xs text-slate-500">Monthly base wage</p><strong>{formatSalary(staffFile.salary)}</strong></div>}<div className="rounded-lg border p-3"><p className="text-xs text-slate-500">Performance score</p><strong>{staffFile.performanceScore}%</strong></div>
             </div>
-            <footer className="border-t p-3"><button type="button" onClick={()=>setStaffFileId(null)} className="w-full rounded-lg bg-slate-100 py-2 text-xs font-bold">Back to staff directory</button></footer>
-          </section>
+            <footer className="shrink-0 border-t p-3"><button type="button" onClick={()=>setStaffFileId(null)} className="w-full rounded-lg bg-[#182a45] py-2.5 text-sm font-semibold text-white">Back to staff directory</button></footer>
+          </EditorDialogFrame>
         </div>,document.body)}
       {/* DIALOG 1: ADD CUSTOMER MODAL */}
       {isCustOpen && createPortal(
@@ -1112,13 +1143,14 @@ export default function CustomerEmployeeView({
       )}
 
       {/* DIALOG 2: ONBOARD STAFF MODAL */}
-      {isEmpOpen && createPortal(
+      {employeeExit&&isEmpOpen&&canOnboard&&<UnsavedEditorDialog title="Save staff changes?" onDecision={settleEmployeeExit}/>}
+      {isEmpOpen && canOnboard && createPortal(
         <div id="employee-modal-backdrop" className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 z-[120]">
-          <EditorDialogFrame compact title="Register staff member" subtitle="Add a staff record and assign its existing operational role." section="Staff" closeLabel="Close staff registration" busy={isEmpSubmitting} onClose={()=>setIsEmpOpen(false)}>
-            <form onSubmit={handleSubmitEmployee} className="min-h-0 flex flex-1 flex-col text-sm font-sans">
-              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-3 p-4">
+          <EditorDialogFrame compact title="Register staff member" subtitle="Add a staff record and assign its existing operational role." section="Staff" closeLabel="Close staff registration" busy={isEmpSubmitting} onClose={requestEmployeeClose}>
+            <form id="ars-staff-editor" onSubmit={handleSubmitEmployee} className="min-h-0 flex flex-1 flex-col text-sm font-sans">
+              <fieldset disabled={employeeBusy} className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-3 p-4">
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Staff Member Name *</label>
+                <label htmlFor="input-emp-name" className="block text-slate-700 font-semibold mb-1">Staff Member Name *</label>
                 <input
                   id="input-emp-name"
                   type="text"
@@ -1131,11 +1163,11 @@ export default function CustomerEmployeeView({
               </div>
 
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Operational role</label>
+                <label htmlFor="input-emp-role" className="block text-slate-700 font-semibold mb-1">Operational role</label>
                 <select
                   id="input-emp-role"
                   value={empRole}
-                  onChange={(e) => setEmpRole(e.target.value as any)}
+                  onChange={(e) => setEmpRole(e.target.value as Role)}
                   className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500 text-xs"
                 >
                   <option value="Super Admin">Super Admin</option>
@@ -1143,11 +1175,12 @@ export default function CustomerEmployeeView({
                   <option value="Cashier">Sales Representative</option>
                   <option value="Inventory Staff">Inventory Staff</option>
                 </select>
+                <p className="mt-1 text-xs text-slate-600">This is a staff record, not a login account. Login access is managed separately.</p>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="block text-slate-500 font-semibold mb-1">Phone Contact</label>
+                  <label htmlFor="input-emp-phone" className="block text-slate-700 font-semibold mb-1">Phone Contact</label>
                   <input
                     id="input-emp-phone"
                     type="text"
@@ -1159,7 +1192,7 @@ export default function CustomerEmployeeView({
                 </div>
 
                 <div>
-                  <label className="block text-slate-500 font-semibold mb-1">Email address</label>
+                  <label htmlFor="input-emp-email" className="block text-slate-700 font-semibold mb-1">Email address</label>
                   <input
                     id="input-emp-email"
                     type="email"
@@ -1172,7 +1205,7 @@ export default function CustomerEmployeeView({
               </div>
 
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Base Monthly Salary (Rs.)</label>
+                <label htmlFor="input-emp-salary" className="block text-slate-700 font-semibold mb-1">Base Monthly Salary (Rs.)</label>
                 <input
                   id="input-emp-salary"
                   type="number"
@@ -1184,11 +1217,11 @@ export default function CustomerEmployeeView({
               </div>
 
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Initial Shift Status</label>
+                <label htmlFor="input-emp-attendance" className="block text-slate-700 font-semibold mb-1">Initial Shift Status</label>
                 <select
                   id="input-emp-attendance"
                   value={empAttendance}
-                  onChange={(e) => setEmpAttendance(e.target.value as any)}
+                  onChange={(e) => setEmpAttendance(e.target.value as typeof empAttendance)}
                   className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none text-xs"
                 >
                   <option value="Present">Present (On Duty)</option>
@@ -1197,12 +1230,13 @@ export default function CustomerEmployeeView({
                 </select>
               </div>
 
-              </div>
-              <div className="shrink-0 border-t border-slate-200 bg-white p-4 flex gap-3">
+              </fieldset>
+              <div className="shrink-0 border-t border-slate-200 bg-white p-4 flex flex-wrap gap-3">
+                <p role="status" className="w-full text-xs text-slate-600">{employeeDirty?'Unsaved changes':'No unsaved changes'}</p>
                 <button
                   type="button"
                   disabled={isEmpSubmitting}
-                  onClick={() => setIsEmpOpen(false)}
+                  onClick={requestEmployeeClose}
                   className="flex-1 py-2.5 text-sm font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded"
                 >
                   Cancel
@@ -1211,7 +1245,7 @@ export default function CustomerEmployeeView({
                   id="btn-emp-onboard-submit"
                   type="submit"
                   disabled={isEmpSubmitting}
-                  className="flex-1 py-2.5 text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded shadow-3xs"
+                  className="flex-1 py-2.5 text-sm font-bold text-white bg-[#182a45] hover:bg-slate-700 rounded-lg shadow-3xs"
                 >
                   {isEmpSubmitting ? 'Onboarding staff...' : 'Register staff member'}
                 </button>
