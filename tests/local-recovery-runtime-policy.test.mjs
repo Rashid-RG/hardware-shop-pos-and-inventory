@@ -47,7 +47,9 @@ test('account workspace is height-bounded, sectioned and routes first setup dire
  assert.match(panel,/max-h-\[calc\(100dvh-1rem\)\]/);
  assert.match(panel,/min-h-0 min-w-0 flex-1 overflow-y-auto/);
  for(const section of ['profile','email','recovery']) assert.ok(panel.includes("profileSection==='"+section+"'"));
- assert.match(panel,/disabled=\{ownerKeyBusy\|\|smtpConfigBusy\|\|isSavingProfile\|\|!!ownerKeyValue\}/);
+ assert.match(panel,/disabled=\{ownerKeyBusy\|\|smtpConfigBusy\|\|isSavingProfile\|\|profileEmailBusy\|\|!!ownerKeyValue\}/);
+ assert.match(ui,/const navigateProfile=[^\n]*\n\s*if\(ownerKeyBusy\|\|smtpConfigBusy\|\|isSavingProfile\|\|profileEmailBusy\|\|!!ownerKeyValue\)return;/);
+ assert.match(ui,/if\(!discard&&dirty\)\{setProfileDiscardTarget\(target\);return;\}/);
  assert.match(panel,/onConfigureTransport=\{\(\)=>void openRecoveryPanel\(\)\}/);
  assert.match(ui,/openProfileModal\('email'\)/);
  assert.match(ui,/setEmailPanelRevision\(value=>value\+1\)/);
