@@ -49,13 +49,13 @@ test('supplier registration reveals the saved company and purchase submission va
   const start=procurement.indexOf('const handleCreatePurchaseRequest = async');
   const end=procurement.indexOf('// Filter supplier listings',start);
   const submit=procurement.slice(start,end);
-  assert.match(submit,/if\(isPOSubmitting\)return;/);
+  assert.match(submit,/if\(isPOSubmitting\|\|poSubmitLock\.current\|\|poStep!==2\|\|selectedAddProductId\)return;/);
   const selected=submit.indexOf('const matchSup = suppliers.find');
   const invalid=submit.indexOf('if (!matchSup)');
   const busy=submit.indexOf('setIsPOSubmitting(true)');
   const post=submit.indexOf('await onCreatePO');
   assert.ok(selected>=0&&invalid>selected&&busy>invalid&&post>busy);
-  assert.match(submit,/finally \{\s*setIsPOSubmitting\(false\)/);
+  assert.match(submit,/finally \{\s*poSubmitLock\.current=false;setIsPOSubmitting\(false\)/);
   assert.match(procurement,/disabled=\{isPOSubmitting \|\| !suppliers\.some\(s=>s\.id===poSupplierId\) \|\| poItems\.length === 0\}/);
 });
 
@@ -70,4 +70,18 @@ test('payment popup retains exact request retry and financial account safeguards
   assert.match(submit,/await submitSavedSupplierPayment\(request\)/);
   assert.match(procurement,/submitSavedSupplierPayment\(pendingPayment\)/);
   assert.match(procurement,/disabled=\{isPaymentSubmitting\|\|!!pendingPayment\|\|!supplierPaymentReady\}/);
+});
+
+
+test('purchase wizard requires supplier, completed item selection and review before posting',()=>{
+  assert.match(procurement,/<WizardProgress steps=\{\["Supplier","Order items","Review & create"\]\} step=\{poStep\}/);
+  assert.match(procurement,/hidden=\{poStep!==0\}/);
+  assert.match(procurement,/hidden=\{poStep!==1\}/);
+  assert.match(procurement,/nextDisabled=\{!suppliers\.some\(s=>s\.id===poSupplierId\)\|\|\(poStep===1&&\(poItems\.length===0\|\|!!selectedAddProductId\)\)\}/);
+  assert.match(procurement,/\{poStep===2&&<button\s+id="btn-po-create-submit"/);
+  assert.match(procurement,/poSubmitLock\.current=true;setIsPOSubmitting\(true\)/);
+  assert.match(procurement,/onBack=\{\(\)=>setPOStep\(n=>Math\.max\(0,n-1\)\)\}/);
+  assert.match(procurement,/items: poItems/);
+  assert.match(procurement,/Choose a valid purchasing U\/M/);
+  assert.match(procurement,/Receiving and payment are separate operations/);
 });
