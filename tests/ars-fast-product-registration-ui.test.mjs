@@ -38,15 +38,16 @@ test('basic form uses internal generated scan codes without inventing manufactur
   assert.match(product, /Barcode \/ Internal Scan Code/);
 });
 test('advanced product fields remain available but optional for simple goods', () => {
-  assert.match(product, /showAdvancedProduct && <div className="col-span-2 grid grid-cols-2 gap-3"/);
+  assert.match(product, /data-product-tab="details" hidden=\{productTab!=='details'\}/);
+  assert.match(product, /data-product-tab="variants" hidden=\{productTab!=='variants'\}/);
   assert.match(product, /Product Variants \(Unit-Based Pricing\)/);
   assert.match(product, /id="input-prod-image"/);
   assert.match(product, /Add product photo/);
   assert.match(product, /alt="Product photo preview"/);
-  assert.ok(product.indexOf('id="input-prod-image"') < product.indexOf('showAdvancedProduct && <div'));
+  assert.ok(product.indexOf('id="input-prod-image"') < product.indexOf('data-product-tab="details"'));
   assert.match(product, /disabled=\{isSubmitting \|\| isUploadingImage\}/);
-  assert.match(product, /setShowAdvancedProduct\(false\)/);
-  assert.match(product, /setShowAdvancedProduct\(value => !value\)/);
+  assert.match(product, /setProductTab\('quick'\);setProductValidation\(''\)/);
+  assert.match(product, /onClick=\{\(\)=>setProductTab\('details'\)\}/);
   assert.match(product, /notify\.success\(editingProduct/);
 });
 
@@ -55,4 +56,23 @@ test('catalog dialogs use viewport portals and table supports bounded scrolling'
   assert.match(product, /max-h-\[62dvh\] overflow-auto/);
   assert.match(product, /visibleProducts\.map/);
   assert.match(product, /showCatalogMetrics/);
+});
+
+
+test('tabbed product editor keeps required quick entry fields together and validates inactive sections',()=>{
+  const start=product.indexOf('data-product-tab="quick"');
+  const end=product.indexOf('data-product-tab="details"',start);
+  const quick=product.slice(start,end);
+  for(const id of ['category','name','sku','barcode','cost','sell','qty','image'])assert.ok(quick.includes('id="input-prod-'+id+'"'),id);
+  assert.match(quick,/Pieces per box/);
+  assert.match(quick,/Opening loose pieces/);
+  assert.match(product,/onInvalidCapture=\{revealInvalidProductField\}/);
+  assert.match(product,/event\.preventDefault\(\);\s*if\(invalidProductField\.current\)return/);
+  assert.match(product,/field\.closest\('\[data-product-tab\]'\)/);
+  assert.match(product,/setProductTab\(tab\)/);
+  assert.match(product,/field\.validationMessage/);
+  assert.match(product,/if\(field\.isConnected\)field\.focus\(\)/);
+  assert.match(product,/productValidation&&<p role="alert"/);
+  assert.doesNotMatch(product,/\bnoValidate\b|formNoValidate/);
+  assert.match(product,/id="input-prod-reorder"\s+type="number"\s+min="0"/);
 });
