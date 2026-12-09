@@ -40,8 +40,11 @@ async function verifyAdvanceDeductions(c:PoolClient,shopId:string,employeeId:str
   if(!row||row.day>postingDate)throw Error('Advance recovery requires matching disbursement before payroll date.');
   const balance=moneyCents(row.issued)-moneyCents(row.recovered);
   if(moneyCents(d.amount)>balance)throw Error('Payroll recovery exceeds outstanding employee advance.');
-  const reversed=(await c.query("SELECT 1 FROM ars_gl_journals j JOIN ars_gl_employee_advance_disbursements a ON a.shop_id=j.shop_id AND a.journal_id=j.source_id WHERE a.shop_id=$1 AND a.id=$2 AND j.source_kind='Reversal'",[shopId,id])).rowCount;
+  const reversed=(await c.query(`SELECT 1 FROM ars_gl_journals j WHERE j.shop_id=$1 AND j.source_kind='Reversal' AND (
+  EXISTS(SELECT 1 FROM ars_gl_employee_advance_disbursements a WHERE a.shop_id=j.shop_id AND a.id=$2 AND a.journal_id=j.source_id)
+  OR EXISTS(SELECT 1 FROM ars_gl_employee_advance_recoveries r WHERE r.shop_id=j.shop_id AND r.disbursement_id=$2 AND r.journal_id=j.source_id)) LIMIT 1`,[shopId,id])).rowCount;
   if(reversed)throw Error('Reversed employee advance requires reconciliation.');
+  if((await c.query('SELECT 1 FROM ars_gl_employee_advance_recoveries WHERE shop_id=$1 AND disbursement_id=$2 AND posting_date>$3::date LIMIT 1',[shopId,id,postingDate])).rowCount)throw Error('Payroll recovery date precedes later employee advance recovery.');
  }
 }
 export async function preparePayroll(db:Pool,shopId:string,actor:string,i:Proposal){
