@@ -5,15 +5,15 @@ import {isDeepStrictEqual} from 'node:util';
 import {secretValid} from '../cloud/account-broker/google-identity.mjs';
 import {validateRecoveryEnvelope} from '../cloud/account-broker/recovery-envelope.mjs';
 export const accountIdValid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
-const nameOk=x=>typeof x==='string'&&/^(pending|device|recovery|mailbootstrap|mailnext|mailbinding)-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
+const nameOk=x=>typeof x==='string'&&/^(pending|device|recovery|mailbootstrap|mailnext|mailbinding|mailstage)-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
 const same=(a,b)=>a.toLowerCase()===b.toLowerCase();
 export function validateAccountCredential(name,r){
  if(!nameOk(name)||!r||typeof r!=='object'||Array.isArray(r)||r.schema!==1||r.kind!==name.split('-')[0]||r.id!==name.slice(name.indexOf('-')+1))throw Error('Invalid protected account credential.');
  const base=['schema','kind','id','origin'];
- if(r.kind==='mailbinding'){
-  const fields=[...base,'ownerId','email','installationId','credentialId','userId','userCreatedAt','database','systemIdentifier','databaseOid'];
+ if(r.kind==='mailbinding'||r.kind==='mailstage'){
+  const fields=[...base,'ownerId','email','installationId',...(r.kind==='mailbinding'?['credentialId']:[]),'userId','userCreatedAt','database','systemIdentifier','databaseOid'];
   let origin;try{origin=new URL(r.origin);}catch{throw Error('Invalid mail service origin.');}
-  if(origin.protocol!=='https:'||origin.origin!==r.origin||Object.keys(r).length!==fields.length||!fields.every(k=>Object.hasOwn(r,k))||!ownerOk(r.ownerId)||!ownerOk(r.installationId)||!accountIdValid(r.credentialId)||typeof r.email!=='string'||r.email.length>254||! /^[^\s@<>,;:"\\\u0000-\u001f\u007f]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(r.email)||r.email!==r.email.toLowerCase()||typeof r.userId!=='string'||!r.userId||r.userId.length>512||typeof r.userCreatedAt!=='string'||!Number.isFinite(Date.parse(r.userCreatedAt))||new Date(r.userCreatedAt).toISOString()!==r.userCreatedAt||r.database!=='hardware_pos_ars'||typeof r.systemIdentifier!=='string'||! /^\d{1,30}$/.test(r.systemIdentifier)||typeof r.databaseOid!=='string'||! /^\d{1,20}$/.test(r.databaseOid))throw Error('Invalid managed mail owner binding.');
+  if(origin.protocol!=='https:'||origin.origin!==r.origin||Object.keys(r).length!==fields.length||!fields.every(k=>Object.hasOwn(r,k))||!ownerOk(r.ownerId)||!ownerOk(r.installationId)||(r.kind==='mailbinding'&&!accountIdValid(r.credentialId))||typeof r.email!=='string'||r.email.length>254||! /^[^\s@<>,;:"\\\u0000-\u001f\u007f]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(r.email)||r.email!==r.email.toLowerCase()||typeof r.userId!=='string'||!r.userId||r.userId.length>512||typeof r.userCreatedAt!=='string'||!Number.isFinite(Date.parse(r.userCreatedAt))||new Date(r.userCreatedAt).toISOString()!==r.userCreatedAt||r.database!=='hardware_pos_ars'||typeof r.systemIdentifier!=='string'||! /^\d{1,30}$/.test(r.systemIdentifier)||typeof r.databaseOid!=='string'||! /^\d{1,20}$/.test(r.databaseOid))throw Error('Invalid managed mail owner binding.');
   return Object.freeze({...r});
  }
  if(r.kind==='mailbootstrap'||r.kind==='mailnext'){
@@ -45,7 +45,21 @@ export function createWindowsAccountCredentialStore(project){
   });
  };
  const read=async name=>validateAccountCredential(name,JSON.parse(await run('Read',name)));
- return Object.freeze({read,async listDevices(){
+ return Object.freeze({read,async listMailNext(){
+  if(!isAbsolute(process.env.LOCALAPPDATA||''))throw Error('Windows profile unavailable.');
+  const folder=join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor','account-credentials');
+  const stat=await lstat(folder);
+  if(!stat.isDirectory()||stat.isSymbolicLink()||!same(await realpath(folder),folder))throw Error('Invalid account credential directory.');
+  const names=await readdir(folder);
+  if(names.length>2000)throw Error('Account credential inventory requires review.');
+  const records=[];
+  for(const name of names){
+   if(!name.startsWith('mailnext-'))continue;
+   if(!name.endsWith('.dpapi')||!nameOk(name.slice(0,-6)))throw Error('Invalid mail credential inventory.');
+   records.push(await read(name.slice(0,-6)));
+  }
+  return records;
+ },async listDevices(){
   if(!isAbsolute(process.env.LOCALAPPDATA||''))throw Error('Windows profile unavailable.');
   const folder=join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor','account-credentials');
   let stat;
