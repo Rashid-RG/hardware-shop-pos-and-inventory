@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {invoiceEmail,passwordRecoveryEmail,registrationEmail,validNotificationEmail,ownerVerificationEmail,businessEventEmail,dailyBusinessDigestEmail,businessEmailLogos} from '../backend/services/businessEmail.mjs';
 test('invoice mail escapes user values, provides plain text and preserves branding',()=>{
  const mail=invoiceEmail({invoice:{invoiceNumber:'10010',customerName:'<img src=x onerror=alert(1)>',date:'2026-12-08T01:00:00Z',total:45750,paymentMethod:'Cash'},shopName:'ARS & Distributors',message:'<script>bad</script>',subject:'Invoice\r\nBcc: unexpected'});
@@ -46,4 +47,17 @@ test('every automatic template retains both fixed approved PNG logos and text fa
  for(const url of Object.values(businessEmailLogos)){
   assert.match(url,/^https:\/\/raw\.githubusercontent\.com\/Rashid-RG\/hardware-shop-pos-and-inventory\/[a-f0-9]{40}\/public\/email\/[a-z-]+\.png$/);
  }
+});
+
+test('email logo assets are PNGs and the parent wordmark matches the existing print artwork',()=>{
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url));
+ const ars=read('public/email/ars-distributors.png'),rs=read('public/email/rs-nextward.png');
+ const signature=Buffer.from([137,80,78,71,13,10,26,10]);
+ for(const b of [ars,rs])assert.deepEqual(b.subarray(0,8),signature);
+ assert.equal(ars.readUInt32BE(16),160);
+ assert.equal(ars.readUInt32BE(20),160);
+ assert.equal(rs.readUInt32BE(16),350);
+ assert.equal(rs.readUInt32BE(20),72);
+ const source=read('src/utils/rsNextwardPrintLogo.ts').toString();
+ assert.equal(rs.toString('base64'),source.match(/rsNextwardLogoBase64='([^']+)'/)[1]);
 });
