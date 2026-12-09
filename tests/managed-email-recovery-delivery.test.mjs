@@ -5,6 +5,8 @@ import {readFileSync} from 'node:fs';
 import {randomUUID,randomBytes} from 'node:crypto';
 import {hashInstallationCredential,authorizeMailInstallation,reserveMailDelivery,settleMailDelivery} from '../cloud/mail-relay/delivery-ledger.mjs';
 import {deliverRecoveryCode} from '../cloud/mail-relay/recovery-delivery.mjs';
+import {handleManagedMail} from '../cloud/mail-relay/worker.mjs';
+import {createManagedMailClient} from '../scripts/managed-mail-client.mjs';
 const sqlFile=name=>readFileSync(new URL('../cloud/mail-relay/migrations/'+name,import.meta.url),'utf8');
 async function fixture({ownerLimit=10,globalLimit=10,migrate=true}={}){
  const sql=new DatabaseSync(':memory:');
@@ -93,4 +95,61 @@ test('recovery and invoice delivery share owner and global quotas in both direct
    assert.equal(await reserveMailDelivery(second.db,auth,'invoice',limits.globalLimit||10),null);
   }finally{second.sql.close();}
  }
+});
+
+function recoveryHttpFixture(f){
+ const env={DB:f.db,MAIL_RELAY_MODE:'staging',MAIL_RECOVERY_DELIVERY_ENABLED:'true',MAIL_RATE_LIMIT:{limit:async()=>({success:true})},BREVO_API_KEY:'fixture',MAIL_SENDER:'mail@example.com',MAIL_GLOBAL_DAILY_LIMIT:'10'};
+ const provider=async(_,opts)=>{f.calls.push(JSON.parse(opts.body));return {status:201,json:async()=>({messageId:'fixture'})};};
+ const origin='https://mail.example.com';
+ const request=(body=f.body,token=f.token,route='/v1/recovery/deliver',method='POST')=>new Request(origin+route,{method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json','CF-Connecting-IP':'192.0.2.1'},...(method==='POST'?{body:JSON.stringify(body)}:{})});
+ const handle=(req,overrides={})=>handleManagedMail(req,{...env,...overrides},{fetchImpl:provider});
+ return {origin,env,request,handle,provider};
+}
+test('recovery HTTP route is separately gated and accepts only owner-bound requests',async()=>{
+ const f=await fixture();try{
+  const h=recoveryHttpFixture(f);
+  assert.equal((await h.handle(h.request(),{MAIL_RECOVERY_DELIVERY_ENABLED:undefined})).status,503);
+  assert.equal((await h.handle(h.request(),{MAIL_RELAY_MODE:'production'})).status,503);
+  assert.equal((await h.handle(h.request(f.body,f.verification))).status,401);
+  assert.equal((await h.handle(h.request(f.body,f.token,'/v1/recovery/deliver','GET'))).status,405);
+  assert.equal((await h.handle(h.request({...f.body,email:'other@example.com'}))).status,400);
+  assert.equal((await h.handle(h.request({...f.body,code:'x'.repeat(5000)}))).status,400);
+  assert.equal((await h.handle(h.request(),{MAIL_RATE_LIMIT:{limit:async()=>({success:false})}})).status,429);
+  assert.equal((await h.handle(h.request(f.body,f.token,'/v1/notifications/password-recovery'))).status,404);
+  assert.equal(f.calls.length,0);
+  const r=await h.handle(h.request());
+  assert.equal(r.status,200);assert.deepEqual(await r.json(),{state:'accepted'});
+  assert.deepEqual(f.calls[0].to,[{email:'owner@example.com'}]);
+  assert.equal((await h.handle(h.request())).status,409);
+  assert.equal(f.calls.length,1);
+ }finally{f.sql.close();}
+});
+test('desktop recovery client uses exact protected identity, rechecks admission and never retries ambiguous delivery',async()=>{
+ const f=await fixture();try{
+  const h=recoveryHttpFixture(f),id=randomUUID();
+  const record={schema:1,kind:'mailnext',id,origin:h.origin,ownerId:'owner',email:'owner@example.com',installationId:'device',token:f.token,challengeId:id};
+  const store={read:async name=>{assert.equal(name,'mailnext-'+id);return record;},write:async()=>{assert.fail('Recovery must not write credentials');}};
+  const requests=[];
+  const fetcher=async(url,options)=>{
+   const headers=new Headers(options.headers);headers.set('CF-Connecting-IP','192.0.2.1');
+   requests.push(new URL(url).pathname);
+   const req=new Request(url,{method:options.method,headers,body:options.body});
+   const res=await h.handle(req);
+   if(new URL(url).pathname==='/v1/recovery/deliver')throw Error('Lost response after provider submission');
+   return res;
+  };
+  const client=createManagedMailClient({origin:h.origin,store,fetcher,renewalEnabled:true});
+  const args={credentialId:id,expectedEmail:record.email,expectedOwnerId:record.ownerId,expectedInstallationId:record.installationId,...f.body,stillCurrent:async()=>true};
+  assert.equal((await client.deliverRecovery({...args,expectedOwnerId:'different'})).state,'not-submitted');
+  assert.equal((await client.deliverRecovery({...args,expectedEmail:'other@example.com'})).state,'not-submitted');
+  assert.equal(requests.length,0);
+  let checks=0;
+  assert.equal((await client.deliverRecovery({...args,stillCurrent:async()=>++checks===1})).state,'not-submitted');
+  assert.deepEqual(requests,['/v1/installation/status']);
+  assert.equal(f.calls.length,0);
+  assert.equal((await client.deliverRecovery(args)).state,'held-for-review');
+  assert.equal(f.calls.length,1);
+  assert.deepEqual(requests,['/v1/installation/status','/v1/installation/status','/v1/recovery/deliver']);
+  assert.equal(requests.filter(p=>p.includes('/renew')).length,0);
+ }finally{f.sql.close();}
 });
