@@ -39,3 +39,27 @@ test('combined selling-unit picker uses explicit quantities, shared limits and n
  assert.match(pos,/onSubmit=\{event=>\{event.preventDefault\(\);if\(pickerPlan\)addSelectedUnits\(\);\}\}/);
  assert.match(pos,/type="submit" disabled=\{!pickerPlan\|\|isSubmitting\|\|checkoutUncertain\}/);
 });
+
+
+test('new invoice action is visible and uses the same guarded draft reset as the keyboard shortcut',()=>{
+ assert.match(pos,/id="pos-new-invoice" disabled=\{isSubmitting\|\|checkoutUncertain\|\|savedBusy\}/);
+ assert.match(pos,/onClick=\{\(\)=>window.dispatchEvent\(new Event\('ars:new-invoice'\)\)\}/);
+ const start=pos.indexOf('const startNewInvoice=async');
+ const end=pos.indexOf("window.addEventListener('ars:new-invoice'",start);
+ const reset=pos.slice(start,end);
+ assert.match(reset,/isSubmitting \|\| checkoutUncertain \|\| checkoutLock.current \|\| savedBusy \|\| savedAction.current/);
+ assert.match(reset,/cart.length\|\|selectedSalesRepId\|\|\(!receiptModel&&selectedCustomer.id\)/);
+ assert.match(reset,/confirmation\.ask/);
+ assert.match(reset,/Any saved database copy is retained/);
+ assert.doesNotMatch(reset,/deleteEditableDraft\(|handleCheckout\(|submitCheckout\(/);
+});
+
+test('draft status distinguishes temporary session copies from matching database revisions',()=>{
+ assert.match(pos,/durableDraftMatches=!!savedAttached&&!!savedInvoice&&sameEditableDraft\(makeEditableDraft\(\),savedInvoice.draft\)/);
+ assert.match(pos,/checkoutUncertain\?'Checkout needs review':savedBusy\?'Checking draft…':savedError\?'Save status needs review'/);
+ assert.match(pos,/durableDraftMatches\?'Saved to database'/);
+ assert.match(pos,/draftSaved&&cart.length>0\?'Session copy only · Save draft'/);
+ assert.match(pos,/Save draft stores the current invoice in the database without posting a sale or changing stock/);
+ assert.doesNotMatch(pos,/'Draft saved locally'/);
+ assert.match(pos,/expectedRevision:savedInvoice\?\.revision\?\?null/);
+});
