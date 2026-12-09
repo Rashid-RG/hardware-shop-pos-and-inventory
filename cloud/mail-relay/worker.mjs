@@ -5,6 +5,7 @@ import {authorizeMailInstallation,reserveMailDelivery,settleMailDelivery} from '
 import {requestMailVerification,confirmMailVerification} from './verification.mjs';
 import {redeemMailEnrollmentInvite} from './enrollment.mjs';
 import {rotateMailCredential} from './renewal.mjs';
+import {deliverRecoveryCode,validRecoveryDelivery} from './recovery-delivery.mjs';
 import {prepareManagedProviderRequest,submitManagedProviderMail} from './brevo-provider.mjs';
 import {invoiceEmail,businessEventEmail,registrationEmail,dailyBusinessDigestEmail} from '../../backend/services/businessEmail.mjs';
 
@@ -79,9 +80,10 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
  const statusOnly=url.pathname==='/v1/installation/status';
  const enrollment=url.pathname==='/v1/enrollment/redeem';
  const renewal=url.pathname==='/v1/installation/renew';
- if(url.protocol!=='https:'||url.search||(!renewal&&!enrollment&&!statusOnly&&!verification&&(!match||!kinds.has(match[1]))))return response(404,'unavailable');
+ const recoveryDelivery=url.pathname==='/v1/recovery/deliver';
+ if(url.protocol!=='https:'||url.search||(!recoveryDelivery&&!renewal&&!enrollment&&!statusOnly&&!verification&&(!match||!kinds.has(match[1]))))return response(404,'unavailable');
  if(request.method!=='POST')return response(405,'unavailable');
- const kind=enrollment?'enrollment':verification?'owner-verification':(statusOnly||renewal)?'invoice':match[1],token=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.get('authorization')||'')?.[1];
+ const kind=enrollment?'enrollment':verification?'owner-verification':(statusOnly||renewal||recoveryDelivery)?'invoice':match[1],token=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.get('authorization')||'')?.[1];
  if(!token)return response(401,'unauthorized');
  // First rate limit per network identity, then per authenticated owner.
  // CF-Connecting-IP must be supplied by the trusted hosting platform.
@@ -100,6 +102,13 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
  const authorization=await authorizeMailInstallation(env.DB,token,kind)||(statusOnly?await authorizeMailInstallation(env.DB,token,'owner-verification'):null);
  if(!authorization)return response(401,'unauthorized');
  try{if(!(await env.MAIL_RATE_LIMIT.limit({key:'owner:'+authorization.ownerId})).success)return response(429,'unavailable');}catch{return response(503,'unavailable');}
+ if(recoveryDelivery){
+  if(env.MAIL_RECOVERY_DELIVERY_ENABLED!=='true')return response(503,'unavailable');
+  let body;try{body=await readBoundedJson(request,4096);}catch{return response(400,'not-submitted');}
+  if(!validRecoveryDelivery(body))return response(400,'not-submitted');
+  const result=await deliverRecoveryCode({db:env.DB,token,body,apiKey:env.BREVO_API_KEY,sender:env.MAIL_SENDER,globalDailyLimit:Number(env.MAIL_GLOBAL_DAILY_LIMIT),fetchImpl});
+  return response(result.state==='accepted'?200:result.state==='uncertain'?202:result.state==='unauthorized'?401:409,result.state);
+ }
  if(renewal){
   if(env.MAIL_RENEWAL_ENABLED!=='true')return response(503,'unavailable');
   let body;try{body=await readBoundedJson(request,4096);}catch{return response(400,'not-confirmed');}
