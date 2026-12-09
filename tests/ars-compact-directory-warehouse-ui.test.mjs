@@ -45,3 +45,20 @@ test('shipment creation is collapsed until selected to avoid dominating the whol
   assert.match(shipments,/type="submit" form="shipment-register-form"/);
   assert.match(shipments,/Registering a shipment does not add stock or pay suppliers/);
 });
+
+
+test('shipment wizard preserves the original registration payload and requires review before submission',()=>{
+  const wizard=readFileSync(new URL('../src/components/WizardNavigation.tsx',import.meta.url),'utf8');
+  assert.match(wizard,/aria-current=\{index===step\?'step':undefined\}/);
+  assert.match(wizard,/disabled=\{busy\|\|nextDisabled\}/);
+  assert.match(wizard,/if\(!busy&&!nextDisabled&&step<lastStep\)onNext\(\)/);
+  assert.match(shipments,/<WizardProgress steps=\{\["Shipment details","Import charges","Review & register"\]\}/);
+  for(let i=0;i<3;i++)assert.ok(shipments.includes('data-shipment-step="'+i+'" hidden={shipmentStep!=='+i+'}'));
+  assert.match(shipments,/if\(registrationLock\.current\|\|loading\|\|shipmentStep!==2\)return;if\(registrationIssue\)/);
+  assert.match(shipments,/if\(saving\|\|loading\|\|shipmentStepIssue\)return/);
+  assert.match(shipments,/\{shipmentStep===2&&<button type="submit" form="shipment-register-form" disabled=\{saving\|\|loading\|\|!!registrationIssue\}/);
+  assert.match(shipments,/JSON\.stringify\(\{\.\.\.form,shipmentReference:form\.shipmentReference\.trim\(\),containerNumber:form\.containerNumber\.trim\(\)\}\)/);
+  assert.match(shipments,/form\.currency==='LKR'&&rate!==1/);
+  assert.match(shipments,/Number\(selectedOrder\.total\)\+totalCharges/);
+  assert.match(shipments,/Registration|Registering a shipment does not add stock or pay suppliers/);
+});
