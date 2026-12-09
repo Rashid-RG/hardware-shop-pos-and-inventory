@@ -2,9 +2,12 @@
 // Provider acceptance is not proof of inbox delivery.
 import {claimInvoiceEmail,beginInvoiceEmailSend,settleInvoiceEmail,recoverInterruptedEmailJobs,dailyDigestSource} from './businessEmailOutbox.mjs';
 import {validNotificationEmail,invoiceEmail,businessEventEmail,dailyBusinessDigestEmail} from './businessEmail.mjs';
-export async function runInvoiceEmailWorker({db,allowed,transport,from,render,reserveDelivery=null}){
- if(!transport)return 'paused';
+export async function runInvoiceEmailWorker({db,allowed,transport,from,render,reserveDelivery=null,managed=null}){
+ if(!transport&&!managed)return 'paused';
  try{
+  // A managed send must use retained local intent evidence. Never select a
+  // second transport automatically, including on failed or uncertain sends.
+  if(managed&&(transport||typeof reserveDelivery!=='function'))return 'paused';
   if(!allowed())return 'paused';
   // The caller serializes worker invocations and owns the database writer.
   // Previous send intent is ambiguous; never resend it automatically.
@@ -20,9 +23,10 @@ export async function runInvoiceEmailWorker({db,allowed,transport,from,render,re
   if((!validInvoice&&!validEvent&&!validDigest)||!validNotificationEmail(job.recipient)){
    await settleInvoiceEmail(db,job,'blocked');return 'blocked';
   }
-  let message;
+  let message,prepared;
   try{
-   if(validDigest){message={from,to:job.recipient,...dailyBusinessDigestEmail(digest,shopName)};}else if(validEvent){message={from,to:job.recipient,...businessEventEmail(event,shopName)};}else{
+   if(managed){prepared=await managed.prepare(job,render);}
+   else if(validDigest){message={from,to:job.recipient,...dailyBusinessDigestEmail(digest,shopName)};}else if(validEvent){message={from,to:job.recipient,...businessEventEmail(event,shopName)};}else{
    const pdf=await render(invoice,shopName);
    if(!Buffer.isBuffer(pdf)||!pdf.length||pdf.length>15*1024*1024)throw Error('Invalid PDF attachment.');
    const filename=String(invoice.invoiceNumber).replace(/[^a-zA-Z0-9_-]/g,'_').slice(0,100)+'.pdf';
@@ -30,7 +34,7 @@ export async function runInvoiceEmailWorker({db,allowed,transport,from,render,re
    }
    // Preflight is safe to repeat; nothing has been submitted yet.
    if(!allowed())return 'paused';
-   await transport.verify();
+   if(managed)await managed.verify(job);else await transport.verify();
   }catch{
    if(allowed())await settleInvoiceEmail(db,job,'retry');
    return 'retry';
@@ -51,10 +55,13 @@ export async function runInvoiceEmailWorker({db,allowed,transport,from,render,re
   if(!allowed())return 'paused';
   let accepted=false;
   try{
-   const response=await transport.sendMail(message);
-   accepted=Array.isArray(response?.accepted)&&response.accepted.some(value=>String(value).toLowerCase()===job.recipient.toLowerCase());
+   if(managed)accepted=await managed.submit(job,prepared)===true;
+   else{
+    const response=await transport.sendMail(message);
+    accepted=Array.isArray(response?.accepted)&&response.accepted.some(value=>String(value).toLowerCase()===job.recipient.toLowerCase());
+   }
   }catch{/* SMTP may have accepted the message before disconnecting. */}
   if(allowed())await settleInvoiceEmail(db,job,accepted?'accepted':'uncertain');
   return accepted?'accepted':'uncertain';
- }finally{transport.close();}
+ }finally{transport?.close();}
 }
