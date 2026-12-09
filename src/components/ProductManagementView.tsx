@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { notify } from '../utils/notifications';
 import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog';
+import { EditorDialogFrame } from './EditorDialogFrame';
 import {
   Plus,
   Edit2,
@@ -613,7 +614,7 @@ export default function ProductManagementView({
     if(isSubmitting||isUploadingImage)return;
     const finalCategory = category.trim();
     if (!name.trim() || !sku.trim() || !barcode.trim()) {
-      notify.warning('Enter a product name. Product codes are generated automatically.');
+      notify.warning('Enter a product name, product code and barcode. New product codes are filled in automatically.');
       return;
     }
     if (!finalCategory) {
@@ -1007,22 +1008,10 @@ export default function ProductManagementView({
       {/* FORM MODAL PANEL (DRAWER overlay style) */}
       {isFormOpen && createPortal(
         <div id="product-modal-root" className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 z-[100]">
-          <div role="dialog" aria-modal="true" aria-label={editingProduct ? "Edit product" : "Add product"} className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl border border-slate-200 max-h-[92dvh] flex flex-col overflow-hidden font-sans relative">
-            <button
-              type="button"
-              aria-label="Close product editor"
-              disabled={isSubmitting||isUploadingImage}
-              onClick={() => setIsFormOpen(false)}
-              className="absolute top-4 right-4 z-10 rounded-lg p-2 text-white hover:bg-white/10"
-            >
-              <X className="w-5 h-5" />
-            </button>
-
-            <div className="shrink-0 bg-[#182a45] px-5 py-4 pr-14 text-white">
-              <p className="text-[11px] font-semibold uppercase tracking-widest text-amber-300">ARS Distributors · Product catalog</p>
-              <h3 className="mt-1 text-xl font-bold">{editingProduct ? 'Edit product' : 'Add product'}</h3>
-              <p className="mt-1 text-sm text-slate-300">{editingProduct ? editingProduct.name+' · '+editingProduct.sku : 'Register a wholesale product and its selling units.'}</p>
-            </div>
+          <EditorDialogFrame title={editingProduct ? 'Edit product' : 'Add product'}
+            subtitle={editingProduct ? editingProduct.name+' · '+editingProduct.sku : 'Register a wholesale product and its selling units.'}
+            section="Product catalog" closeLabel="Close product editor"
+            busy={isSubmitting||isUploadingImage} onClose={()=>setIsFormOpen(false)}>
             <form id="ars-product-editor" onSubmit={handleSubmit} className="min-h-0 flex flex-1 flex-col text-xs font-sans">
               <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-slate-50/70 px-4 py-4 sm:px-6">
               <div className="grid grid-cols-2 gap-3">
@@ -1073,8 +1062,38 @@ export default function ProductManagementView({
                       </div>
                     )}
 
-                    <div className="col-span-2 rounded-xl border border-emerald-100 bg-emerald-50/60 px-3 py-2 text-xs text-emerald-800">
-                       <strong>No product code to remember.</strong> ARS creates a code for you. Use More product options when you have a barcode or special specifications.
+                    <div className="col-span-2 rounded-xl border border-slate-200 bg-white p-3 grid grid-cols-2 gap-3">
+                       <div className="col-span-2">
+                         <h4 className="text-sm font-semibold text-slate-900">Product identification</h4>
+                         <p className="mt-1 text-xs text-slate-600">Codes are filled in automatically for new products. Keep them or enter your own unique SKU and supplier barcode.</p>
+                       </div>
+                     <div>
+                      <label className="block text-slate-500 font-semibold mb-1" htmlFor="input-prod-sku">Product code (SKU) *</label>
+                      <input
+                        id="input-prod-sku"
+                        type="text"
+                        required
+                        value={sku}
+                        onChange={(e) => setSku(e.target.value)}
+                        className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500 uppercase font-mono"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-slate-500 font-semibold mb-1" htmlFor="input-prod-barcode">Barcode / Internal Scan Code *</label>
+                      <input
+                        id="input-prod-barcode"
+                        type="text"
+                        required
+                        value={barcode}
+                        onChange={(e) => setBarcode(e.target.value)}
+                        className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500 font-mono"
+                      />
+                    </div>
+                     </div>
+                     <div className="col-span-2 border-t border-slate-200 pt-3">
+                       <h4 className="text-sm font-semibold text-slate-900">Selling units, prices &amp; stock</h4>
+                       <p className="mt-1 text-xs text-slate-600">Choose how the item is sold and enter its stock.</p>
                      </div>
 
                     {!editingProduct&&canActivatePackaging&&<div className="col-span-2 rounded-lg border border-slate-200 p-3"><label className="block font-semibold mb-1">Selling units<select className="mt-1 w-full rounded border p-2" value={newProductMultipleUnits?'multiple':'single'} onChange={e=>{if(e.target.value==='single'&&newBoxCount>0){notify.warning('Clear opening boxes before switching to a single unit.');return;}setNewProductMultipleUnits(e.target.value==='multiple');}}><option value="single">Single unit</option><option value="multiple">Box &amp; Piece — shared inventory</option></select></label>{newProductMultipleUnits&&<p className="text-xs text-slate-600">Enter per-piece prices and opening boxes or loose pieces. No separate activation is needed for a new product.</p>}</div>}
@@ -1119,7 +1138,7 @@ export default function ProductManagementView({
 
                     {editingProduct?.sharedStockUnits&&<div className="col-span-2 rounded-lg border bg-white p-3 text-xs"><p className="font-semibold">Active selling units</p>{editingProduct.sharedStockUnits.units.map(u=><div key={u.id} className="mt-1 flex justify-between"><span>{u.label} · {u.baseUnits} {editingProduct.sharedStockUnits?.baseUnit}</span><strong>{currencySymbol}{moneyValue(u.sellingPrice)}</strong></div>)}<p className="mt-2 text-slate-600">Use Edit selling unit prices below to change rates. Stock is stored in the base unit.</p></div>}
                     {!editingProduct&&newProductMultipleUnits&&<div className="col-span-2 rounded-xl border border-slate-200 bg-slate-50 p-3 grid grid-cols-2 gap-2">
-                      <label className="text-xs font-semibold">Pieces per box<input type="number" min="2" step="1" required value={newBoxFactor} onChange={e=>setNewBoxFactor(e.target.value)} placeholder="e.g. 100" className="mt-1 w-full rounded border p-2"/></label>
+                      <label className="text-xs font-semibold">Pieces per box<input type="number" min="2" step="1" required value={newBoxFactor} onChange={e=>setNewBoxFactor(e.target.value)} placeholder="e.g. 12" className="mt-1 w-full rounded border p-2"/><span className="mt-1 block font-normal text-slate-600">Number of loose pieces in one box.</span></label>
                       <label className="text-xs font-semibold">Box selling price ({currencySymbol})<input type="number" min="0" step="0.01" required value={newBoxPrice} onChange={e=>setNewBoxPrice(e.target.value)} className="mt-1 w-full rounded border p-2"/></label>
                       <label className="text-xs font-semibold">Opening boxes<input type="number" min="0" step="1" value={newBoxCount} onChange={e=>setNewBoxCount(Number(e.target.value))} className="mt-1 w-full rounded border p-2"/></label>
                       <div className="text-xs text-slate-700 self-center">Buying cost per box <strong className="block">{currencySymbol}{(costPrice*(Number(newBoxFactor)||0)).toFixed(2)}</strong></div>
@@ -1142,32 +1161,6 @@ export default function ProductManagementView({
                 </div>
                 {showAdvancedProduct && <div className="col-span-2 grid grid-cols-2 gap-3">
                   <p className="col-span-2 text-[11px] font-semibold uppercase tracking-wide text-slate-600">Optional product details</p>
-                     <div className="col-span-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">ARS codes can be replaced if your product has a supplier barcode. Keep them unique for accurate stock tracking.</div>
-                     <div>
-                      <label className="block text-slate-500 font-semibold mb-1">Product SKU *</label>
-                      <input
-                        id="input-prod-sku"
-                        type="text"
-                        required
-                        value={sku}
-                        onChange={(e) => setSku(e.target.value)}
-                        className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500 uppercase font-mono"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-slate-500 font-semibold mb-1">Barcode / Internal Scan Code *</label>
-                      <input
-                        id="input-prod-barcode"
-                        type="text"
-                        required
-                        value={barcode}
-                        onChange={(e) => setBarcode(e.target.value)}
-                        className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500 font-mono"
-                      />
-                    </div>
-
-                    
                     <div>
                       <label className="block text-slate-500 font-semibold mb-1">Manufacturer Brand</label>
                       <input
@@ -1521,7 +1514,7 @@ export default function ProductManagementView({
                 </button>
               </div>
             </form>
-          </div>
+          </EditorDialogFrame>
         </div>, document.body
       )}
 
