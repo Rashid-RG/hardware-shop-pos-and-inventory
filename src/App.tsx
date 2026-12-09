@@ -210,6 +210,7 @@ export default function App() {
   const [profileError, setProfileError] = useState('');
   const [profileSuccess, setProfileSuccess] = useState('');
   const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const profileSaveLock=React.useRef(false);
 
   // Core Data Hydration states
   const [products, setProducts] = useState<Product[]>([]);
@@ -951,14 +952,14 @@ export default function App() {
     setProfileSuccess('');
 
     const wantsPasswordChange = profileSection==='recovery';
-    if(isSavingProfile||smtpConfigBusy||ownerKeyBusy||ownerKeyPanel||!['profile','recovery'].includes(profileSection))return;
+    if(profileSaveLock.current||isSavingProfile||smtpConfigBusy||ownerKeyBusy||ownerKeyPanel||!['profile','recovery'].includes(profileSection))return;
     if(wantsPasswordChange&&(!profileCurrentPassword||!profileNewPassword)){setProfileError('Enter your current and new password.');return;}
     if (wantsPasswordChange && profileNewPassword !== profileConfirmPassword) {
       setProfileError('New password and confirm password do not match');
       return;
     }
 
-    setIsSavingProfile(true);
+    profileSaveLock.current=true;setIsSavingProfile(true);
     try {
       const response = await apiRequest('/api/profile', {
         method: 'PUT',
@@ -982,12 +983,12 @@ export default function App() {
       setProfileCurrentPassword('');
       setProfileNewPassword('');
       setProfileConfirmPassword('');
-      setProfileName(updatedUser.name||'');
+      setProfileName(updatedUser.name||'');setProfileEmailStatus(null);
       setProfileSuccess(wantsPasswordChange?'Password updated successfully':'Profile updated successfully');
     } catch (error: any) {
       setProfileError(error.message || 'Failed to update profile');
     } finally {
-      setIsSavingProfile(false);
+      profileSaveLock.current=false;setIsSavingProfile(false);
     }
   };
 
