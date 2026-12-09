@@ -126,6 +126,7 @@ import { initArsProfitLedger, recordArsProfitAllocation, recordArsOwnershipAgree
 import { checkoutTransaction, refundTransaction, previewMixedInvoiceRefund, createPurchaseOrder, allocateTradeDocumentNumber, receivePurchaseOrder, updatePurchaseOrderStatus, updateCustomerCreditLimit, updateCustomerContact, addCustomerCreditPayment, insertSupplierPayment, insertSupplier, insertCustomer, createProductWithIntake, updateProductWithAudit, archiveProduct } from './backend/db';
 import { invoiceTotals, roundMoney } from './src/utils/invoiceTotals';
 import {parseSupplierContact,updateSupplierContact} from './backend/supplierContact.mjs';
+import {parseStaffContact,updateStaffContact} from './backend/staffContact.mjs';
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
@@ -7175,6 +7176,26 @@ app.post('/api/employees', requireRole(['Super Admin', 'Store Manager']), async 
   } catch(error) { return res.status(409).json({error:'Staff record could not be created.'}); }
   if (!(await refreshCommittedEmployeeState(res))) return;
   res.status(201).json(employee);
+});
+// Staff contact edits intentionally exclude operational roles, salary and attendance.
+app.put('/api/employees/:id/profile',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
+  if(!databaseWriteHealthy||interruptedWriteRequiresReview)return res.status(503).json({error:'Database recovery is required.'});
+  const scope=chequeShopAccess(req),auth=(req as AppRequest).authUser;
+  if(!scope||!auth||req.body?.shopId!==scope.shopId)return res.status(403).json({error:'Staff shop access denied.'});
+  if(!req.body||Object.keys(req.body).some(k=>!['shopId','expected','details'].includes(k)))return res.status(400).json({error:'Invalid staff profile request.'});
+  let expected,details;
+  try{expected=parseStaffContact(req.body.expected,true);details=parseStaffContact(req.body.details);}
+  catch(error){return res.status(400).json({error:(error as Error).message});}
+  try{await updateStaffContact(pool,{id:req.params.id,shopId:scope.shopId,expected,details,actor:auth.email,role:auth.role});}
+  catch(error){
+    const message=(error as Error).message;
+    if(message==='Staff member not found in this shop.')return res.status(404).json({error:message});
+    if(message==='Staff details changed. Reload the staff record before editing again.')return res.status(409).json({error:message});
+    console.error('Staff contact edit could not be confirmed',error);
+    return res.status(500).json({error:'Staff edit not confirmed. Reload the staff record before editing again.'});
+  }
+  if(!(await refreshCommittedEmployeeState(res)))return;
+  return res.json({id:req.params.id,shopId:scope.shopId,updated:true});
 });
 app.put('/api/employees/:id',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
   if (!databaseWriteHealthy) return res.status(503).json({error:'Database writes are disabled.'});
