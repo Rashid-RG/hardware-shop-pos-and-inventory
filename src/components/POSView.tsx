@@ -10,7 +10,7 @@ import { billingLayoutPreference, billingShortcut } from '../utils/billingWorksp
 import {desktopCloseBridge,sameEditableDraft} from '../utils/desktopCloseBridge.mjs';
 import { invoiceDraftHasWork,snapshotInvoiceLines,restoreInvoiceLines,canCheckoutWithSavedDraft,validateSavedInvoiceDraft,restoreLocalInvoicePayment,type SavedInvoiceDraft,type EditableInvoiceDraft } from '../utils/invoiceDraftWorkspace';
 import { sanitizeImageSrc } from '../utils/sanitizeImageSrc';
-import { invoiceTotals, roundMoney } from '../utils/invoiceTotals';
+import { invoiceTotals, roundMoney, moneyPercent, appliedInvoiceDiscount } from '../utils/invoiceTotals';
 import {normalizeImmediateCheckoutPayments,planMixedCheckout,readCheckoutPaymentSummary,type ImmediateCheckoutPayment} from '../utils/mixedCheckout';
 import { checkoutChequeDraftError } from '../utils/checkoutCheque';
 import { planSharedUnitAddition, sharedUnitSelectionLimit, initialSellingUnitQuantities, type SellingPriceTier } from '../utils/unitConversion';
@@ -953,10 +953,10 @@ export default function POSView({
   // Percentage is applied to the already item-discounted subtotal, never compounded on tax.
   const requestedDiscount = Number(discountInput);
   const normalizedDiscountInput = Number.isFinite(requestedDiscount) ? Math.max(0, requestedDiscount) : 0;
-  const cashDiscount = roundMoney(Math.min(subtotal,
+  const cashDiscount = appliedInvoiceDiscount(subtotal,
     discountMode === 'percent'
-      ? subtotal * Math.min(100, normalizedDiscountInput) / 100
-      : normalizedDiscountInput));
+      ? moneyPercent(subtotal, Math.min(100, normalizedDiscountInput))
+      : normalizedDiscountInput);
   const { tax, total } = invoiceTotals(subtotal, taxConfig.taxRate, cashDiscount);
   const chequeAllocations=chequeRows.map(({amount,...details})=>({...details,amount:multipleChequeAmounts?Number(amount):total}));
   const chequePendingCents=chequeAllocations.reduce((sum,row)=>sum+Math.round(row.amount*100),0);
