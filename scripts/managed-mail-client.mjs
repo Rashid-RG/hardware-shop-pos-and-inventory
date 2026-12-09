@@ -82,11 +82,11 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch})
   },
   // Intended for a future immutable outbox adapter only. No retry or SMTP
   // fallback after a submission. Caller must retain its existing local intent.
-  async submitNotification({credentialId,expectedEmail,kind,snapshot}){
+  async submitNotification({credentialId,expectedEmail,expectedOwnerId,expectedInstallationId,kind,snapshot}){
    if(!kinds.has(kind))throw Error('Unsupported managed notification.');
    return exclusively(credentialId,async()=>{
     const record=await read('mailnext',credentialId);
-    if(record.email!==expectedEmail||!await status(record,'notifications'))return {state:'not-submitted'};
+    if(record.email!==expectedEmail||(expectedOwnerId!==undefined&&record.ownerId!==expectedOwnerId)||(expectedInstallationId!==undefined&&record.installationId!==expectedInstallationId)||!await status(record,'notifications'))return {state:'not-submitted'};
     const r=await post('/v1/notifications/'+kind,record,snapshot);
     return {state:r.status===200&&r.data?.state==='accepted'?'accepted':'held-for-review'};
    });
