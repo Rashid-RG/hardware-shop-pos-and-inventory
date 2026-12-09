@@ -38,7 +38,10 @@ test('empty state distinguishes missing catalog records from filtering',()=>{
 });
 
 test('wholesale invoices default to credit and do not require retail cash tender',()=>{
-  assert.match(pos,/const \[paymentMethod, setPaymentMethod\] = useState<[^\n]+>\('Credit Account'\)/);
+  assert.match(pos,/const restoredPayment=restoreLocalInvoicePayment\(restoredDraft,managerFinancialPosting\);/);
+  assert.match(pos,/const \[paymentMethod, setPaymentMethod\] = useState<[^\n]+>\(restoredPayment\.method\)/);
+  const defaults=readFileSync(new URL('../src/utils/invoiceDraftWorkspace.ts',import.meta.url),'utf8');
+  assert.match(defaults,/const method=methods\.includes\(draft\.paymentMethod as DraftPaymentMethod\)\?draft\.paymentMethod as DraftPaymentMethod:'Credit Account';/);
   assert.match(pos,/setPaymentMethod\('Credit Account'\)/);
   assert.match(pos,/label: 'Pay later'/);
   assert.doesNotMatch(pos,/id="pos-cash-received-input"|Cash received is less than the bill total|Exact cash/);
