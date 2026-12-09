@@ -93,3 +93,22 @@ test('notification summary uses an existing status snapshot and cloud section ca
  assert.match(panel,/Backup verification is not performed in My account/);
  assert.doesNotMatch(panel,/\bfetch\(|localStorage|sessionStorage|setActiveTab|method:/);
 });
+
+
+test('managed registration is explicitly staged, locally authorized and cannot activate the live notification owner',()=>{
+ const route=server.slice(server.indexOf("app.post('/api/admin/managed-mail-staging/:action'"),server.indexOf('// Safe, read-only support snapshot.'));
+ assert.match(route,/requireRole\(\['Super Admin'\]\),requireBusinessEmailOwner,recoveryLimiter/);
+ assert.match(route,/!managedMailStagingSelected\(\)\|\|!cloudWizardAvailable\(req\)\|\|!backupChangeObservationAllowed\(\)\|\|recoveryColdStart/);
+ assert.match(route,/bcrypt.compare\(password,account.passwordHash\)/);
+ assert.match(route,/req\.body\?\.consent!==true/);
+ assert.match(route,/NOT EXISTS\(SELECT 1 FROM ars_business_email_owner\).*NOT EXISTS\(SELECT 1 FROM ars_business_email_outbox\).*NOT EXISTS\(SELECT 1 FROM ars_business_email_verification\)/);
+ assert.match(route,/getAuthRevision\(latest\)!==authRevision/);
+ assert.match(route,/identity\.database_oid===database\.database_oid/);
+ assert.match(route,/process\.env\.ARS_MANAGED_MAIL_BOOTSTRAP_ID/);
+ assert.doesNotMatch(route,/req\.body\?\.bootstrapId|req\.body\?\.origin|INSERT INTO|UPDATE ars_business_email|createEmailDeliveryBinding|sendMail\(/);
+ assert.match(server,/const deliverInvoiceEmail=async\(\)=>\{\s*if\(managedMailStagingSelected\(\)\)return/);
+ const panel=readFileSync(new URL('../src/components/BusinessEmailPanel.tsx',import.meta.url),'utf8');
+ assert.match(panel,/if\(status\.managedStaging\)return \{status,message:/);
+ assert.match(panel,/Check previously completed verification/);
+ assert.match(panel,/Automatic delivery remains disabled/);
+});
