@@ -6843,6 +6843,19 @@ app.get(['/api/invoice-print-audit/export.csv', '/api/invoice-print-audit/export
   }
 });
 
+// Read-only reconciliation: a recorded status is not evidence of physical payment.
+app.get('/api/transactions/:id/refund-status', requireRole(['Super Admin', 'Store Manager']), async (req,res)=>{
+ const {activeShopId}=getActiveShopContext(db,req);
+ res.setHeader('Cache-Control','no-store');
+ if(!databaseWriteHealthy||interruptedWriteRequiresReview)return res.status(503).json({error:'Database recovery is required before checking refund status.'});
+ try{
+  const result=await pool.query('SELECT id,invoice_number,status,refunded_at FROM sales_transactions WHERE shop_id=$1 AND id=$2',[activeShopId,req.params.id]);
+  const row=result.rows[0];
+  if(!row)return res.status(404).json({error:'Invoice not found in this shop.'});
+  return res.json({shopId:activeShopId,invoiceId:row.id,invoiceNumber:row.invoice_number,status:row.status,refundedAt:row.refunded_at});
+ }catch{return res.status(503).json({error:'Unable to verify recorded refund status.'});}
+});
+
 app.get('/api/transactions/:id/mixed-refund-preview', requireRole(['Super Admin', 'Store Manager']), async (req,res)=>{
  const {activeShopId}=getActiveShopContext(db,req);
  const authUser=(req as AppRequest).authUser;
