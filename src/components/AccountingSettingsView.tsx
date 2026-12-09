@@ -206,6 +206,8 @@ export default function AccountingSettingsView({
   const settingsScopeRef=useRef(settingsScope);
   React.useLayoutEffect(()=>{settingsScopeRef.current=settingsScope;},[settingsScope]);
   const settingsSignature=JSON.stringify([taxConfig.activeShopId,taxConfig.currency,taxConfig.storeName,taxConfig.taxRate,taxConfig.invoicePrefix,taxConfig.logoUrl,toDefaultShopProfiles(taxConfig)]);
+  const settingsSignatureRef=useRef(settingsSignature);
+  React.useLayoutEffect(()=>{settingsSignatureRef.current=settingsSignature;},[settingsSignature]);
   const settingsSnapshot={storeName,taxRate,currency,invoicePrefix,logoUrl,shopAddress,shopPhone,printFormat,shopProfiles,activeShopId,companyLegalName,companyTagline,businessRegistrationNo,vatRegistrationNo,tinNo,supportPhone,supportEmail,websiteUrl,socialLinks};
   const settingsDirty=!!settingsBaseline&&!sameEditableDraft(settingsSnapshot,settingsBaseline);
   const settingsConflict=!!settingsSource&&(settingsSource.scope!==settingsScope||settingsSource.signature!==settingsSignature);
@@ -290,6 +292,7 @@ export default function AccountingSettingsView({
     const scope=settingsScope;
     if(!await settingsDiscard.ask({title:'Discard unsaved company settings?',message:'Reload the latest saved company profile. Unsaved configuration changes will be lost; no save will be submitted.',confirmLabel:'Discard changes',destructive:true}))return;
     if(settingsScopeRef.current!==scope||settingsLock.current||logoLock.current)return;
+    if(settingsSignatureRef.current!==settingsSignature){notify.warning('Company settings changed during confirmation. Review and discard again.');return;}
     loadSettingsProfile(taxConfig);
   };
 
@@ -677,7 +680,7 @@ export default function AccountingSettingsView({
 
       {/* RENDER TAB 2: STORE SETTINGS PANEL */}
       {activeTab === 'settings' && <nav aria-label="Company settings workspaces" className="flex flex-wrap gap-2 rounded-xl border border-slate-200 bg-white p-2">
-        {([['profile','Company & billing'],['legal','Legal & contact details'],['support','System health']] as const).filter(([id])=>id!=='support'||['Super Admin','Store Manager'].includes(currentRole)).map(([id,label])=><button key={id} type="button" aria-pressed={settingsWorkspace===id} onClick={()=>setSettingsWorkspace(id)} className={settingsWorkspace===id?'rounded-lg bg-[#182a45] px-3 py-2 text-xs font-bold text-white':'rounded-lg px-3 py-2 text-xs font-semibold text-slate-600'}>{label}</button>)}
+        {([['profile','Company & billing'],['legal','Legal & contact details'],['support','System health']] as const).filter(([id])=>id!=='support'||['Super Admin','Store Manager'].includes(currentRole)).map(([id,label])=><button key={id} type="button" aria-pressed={settingsWorkspace===id} onClick={()=>{if(id==='support'&&!settingsCanSwitch())return;setSettingsWorkspace(id);}} className={settingsWorkspace===id?'rounded-lg bg-[#182a45] px-3 py-2 text-xs font-bold text-white':'rounded-lg px-3 py-2 text-xs font-semibold text-slate-600'}>{label}</button>)}
       </nav>}
       {activeTab === 'settings' && (
         <div hidden={settingsWorkspace==='support'} className="bg-white p-3 rounded-xl border border-slate-150 shadow-xs max-w-6xl mx-auto">
