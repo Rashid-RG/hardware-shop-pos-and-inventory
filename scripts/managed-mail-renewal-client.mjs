@@ -53,5 +53,12 @@ export async function resolveManagedCredential({root,store,read,probe,rotate,ren
  await rotate(active,next);
  if(!allowed())return null;
  const confirmed=await probe(next);
- return confirmed.authorized&&confirmed.revision===status.revision?next:null;
+ if(confirmed.authorized)return confirmed.revision===status.revision?next:null;
+ // A rejected renewal must not prematurely interrupt a still-authorized
+ // installation. Prove the original credential again, never guess.
+ if(confirmed.httpStatus===401&&allowed()){
+  const previous=await probe(active);
+  if(previous.authorized&&previous.revision===status.revision)return active;
+ }
+ return null;
 }
