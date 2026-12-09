@@ -53,3 +53,17 @@ export async function supplierReceiptCredits(client:PoolClient,shopId:string,poI
  const allocation=allocateSupplierReceipt(amount,b.advance);
  return [...(allocation.applied>0n?[{accountCode:b.advanceAccount,debit:'0.00',credit:decimal(allocation.applied)}]:[]),...(allocation.payable>0n?[{accountCode:b.payableAccount,debit:'0.00',credit:decimal(allocation.payable)}]:[])];
 }
+
+
+/** Operational commitment ceiling, not an accounting-certified payable.
+ * Caller holds the supplier and purchase order locks. Issued cheques reserve
+ * capacity until cancelled, dishonoured or cleared; clearance excludes itself. */
+export async function assertSupplierOrderCommitment(c:PoolClient,shopId:string,poId:string,supplierId:string,amount:number,excludeCheque?:string){
+ const row=(await c.query(`SELECT o.status,
+ o.total-COALESCE((SELECT SUM(p.amount) FROM supplier_payments p WHERE p.shop_id=o.shop_id AND p.purchase_order_id=o.id),0)
+ -COALESCE((SELECT SUM(l.supplier_credit) FROM ars_gl_purchase_returns h JOIN ars_gl_purchase_return_lines l ON l.shop_id=h.shop_id AND l.return_id=h.id WHERE h.shop_id=o.shop_id AND h.purchase_order_id=o.id),0)
+ +COALESCE((SELECT SUM(f.amount) FROM ars_gl_supplier_refunds f JOIN ars_gl_purchase_returns h ON h.shop_id=f.shop_id AND h.id=f.return_id WHERE f.shop_id=o.shop_id AND h.purchase_order_id=o.id),0)
+ -COALESCE((SELECT SUM(q.amount) FROM ars_supplier_cheques q WHERE q.shop_id=o.shop_id AND q.purchase_order_id=o.id AND q.status='Issued' AND ($5::text IS NULL OR q.id<>$5)),0) >= $4::numeric AS sufficient
+ FROM purchase_orders o WHERE o.shop_id=$1 AND o.id=$2 AND o.supplier_id=$3`,[shopId,poId,supplierId,amount,excludeCheque??null])).rows[0];
+ if(!row||!['Pending','Ordered','Partially Received','Received'].includes(row.status)||!row.sufficient)throw Error('Supplier payment or cheque exceeds the remaining unreserved purchase order balance.');
+}
