@@ -179,6 +179,29 @@ The lifecycle functions are not yet exposed through the existing operator comman
 
 Focused local test result: Node 22.16.0, three tests passed, zero failed, using real in-memory SQLite, the relevant existing table definitions (not the full migration chain), the actual new migration and lifecycle module. Git blob hashes of the executed migration, module and test matched the repository: a33d68fa38a8e895b000a25559b865383ee5a711, c7bbe8541fc7a120e4b15206d49f3b96a94b59d5, bd3094a87e467c196a715a125acdb089530fe7c4. Full migration chain, hosted D1, operator integration and production acceptance remain untested. No real owner, database, installation or invitation was changed.
 
+## Reviewed operator command integration
+
+The trusted POSIX operator command now exposes the owner approval and expired invitation replacement primitives. The staging-only D1 configuration and private directory requirements above still apply; apply migration 0005 before use. Independent owner approval remains mandatory. The `--reviewed` marker is an explicit operator acknowledgement, not proof of authorization or email ownership.
+
+Approve an independently reviewed owner with an exact non-secret evidence reference and an explicit integer daily delivery quota from 1 to 1000. Then issue the original invitation through the existing command:
+
+```sh
+node cloud/mail-relay/operator-invite.mjs approve APPROVED_OWNER_ID owner@example.com REVIEW_REFERENCE 10 --reviewed
+node cloud/mail-relay/operator-invite.mjs issue APPROVED_OWNER_ID owner@example.com /absolute/private/ars-invites
+```
+
+Approval creates an enabled but unverified owner; it does not send email. An uncertain approval response may be reconciled by repeating exactly the same approval arguments while the owner remains eligible. Never change the email, evidence reference, or quota to retry an uncertain approval.
+
+For an independently reviewed, expired, unrevoked, unredeemed invitation belonging to the same unverified owner without installations:
+
+```sh
+node cloud/mail-relay/operator-invite.mjs replace APPROVED_OWNER_ID owner@example.com PREVIOUS_INSTALLATION_UUID /absolute/private/ars-invites --reviewed
+```
+
+The previous installation UUID is mandatory and must match the database record. Replacement uses distinct OWNER.replacement-PREVIOUS_UUID.pending.json and OWNER.replacement-PREVIOUS_UUID.ready.json paths, preserving the original invitation files. The fresh secret and UUID are retained before the remote write. After a lost response, use `resume-replacement` with exactly the same remaining arguments, only if no ready file exists. Never generate a new successor to reconcile uncertainty. The ready package retains the same five-field import format as original issuance. The prior invitation cannot redeem. The operator must update the trusted host configuration to the exact new UUID and review any stale local bootstrap evidence before the customer imports the replacement. Do not apply this operation to a registered, redeemed, revoked, or active installation. Review any rejected or expired pending package; do not silently delete or overwrite retained evidence.
+
+The trusted operator CLI remains separate from the Windows customer application. It is not an automatic customer approval service or a graphical operator console. Two additional regression tests extend `tests/managed-email-operator-invite.test.mjs` to cover explicit review, exact quota, approval lost-response reconciliation, predecessor-specific private files, rejected active replacement, interrupted replacement, old-secret rejection and successor redemption. The fixture now loads the full five-migration staging chain. The new tests are committed but not executed; direct GitHub checkout remains blocked by DNS in this environment. No live operator command, database migration, account approval, email or invitation was executed. Hosted D1, controlled delivery, host setup and Windows acceptance are still pending.
+
 ## Focused tests
 
 ```sh
