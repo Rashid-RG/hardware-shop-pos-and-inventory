@@ -213,6 +213,17 @@ No full CI, installer build or operational data mutation in this batch.
 
 Run `node --test tests/ars-workspace-blockers.test.mjs tests/ars-workspace-editor-protection.test.mjs tests/ars-navigation-draft-bridge.test.mjs tests/desktop-work-state.test.mjs` during consolidated verification.
 
+
+### Scope-bound refresh and mounted workspace checkpoint
+
+- [x] Replaced unconditional workspace loading/unmounting with verified authenticated session, role, shop and allowed-shop scope admission. Same-scope refresh leaves the mounted editor in place, displays unobtrusive progress and provides an explicit read-only retry after transient failure.
+- [x] Monotonic request sequence and live scope checks before and after JSON parsing reject stale responses. Logout and shop changes invalidate prior hydration; prior-session 401 cannot sign out a replacement session. Server `_meta.activeShopId` must match an authorized shop profile; an authorized fallback starts a separate scope hydration without applying its data under the previous scope. Unauthorized/missing scope or 403 gates the workspace. Late settings writes are scope-checked before updating client state.
+- [x] Eight focused cases in `tests/ars-scoped-refresh.test.mjs` passed using a JavaScript assertion adapter against the exact committed App refresh function with mocked fetch/state setters. This is behavioral simulation, not React mounting, native Node runner or live PostgreSQL/Windows acceptance. Application commits ab38bcff and 604b4b86; tests c60ff213.
+- [ ] Run native focused tests, lint/build, actual Windows browser and native close tests. Check overlapping saves/refresh, failed refresh, login/logout, shop switches, 401/403, and dirty quotation/purchase/settings/invoice forms. Verify editor components do not themselves reset local fields on refreshed props. Other direct-fetch modules, forced session expiry, full shutdown/power-loss persistence and business request reconciliation remain separate.
+- [ ] Next: audit component-level refresh effects and pending nonmodal financial actions; then consolidate native acceptance without weakening safety checks.
+
+No full CI, installer build, production deployment or business data mutation performed.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
