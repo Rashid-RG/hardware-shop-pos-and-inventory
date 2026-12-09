@@ -30,7 +30,18 @@ export function CloudAccountPanel({authToken,onRecoveryConnected}:{authToken:str
     const data=await call(action,{deviceId:device,currentPassword:password,...(action==='retry-recovery'?{}:{recoveryCode:recoveryCode.trim()}),confirmation:action==='connect-recovery'?'CONNECT ORIGINAL READ ONLY':'SAVED OFFLINE RECOVERY CODE'});
     if(action==='connect-recovery'){
      if(data.connected!==true||data.recoveryOnly!==true)throw Error('Recovery connection unavailable.');
-     onRecoveryConnected?.();setMessage('Original Drive connected read-only. Select and verify a backup below before restoring business data.');
+     onRecoveryConnected?.();
+     const discovery=data.discovery;
+     const candidate=discovery?.candidate;
+     if(discovery?.state==='candidate-found'&&typeof candidate?.capturedAt==='string'&&Number.isFinite(Date.parse(candidate.capturedAt))&&candidate.verification==='not-tested'&&discovery.operationalRecoveryAuthorized===false){
+      setMessage('Original Drive connected read-only. Newest complete-format backup found: '+new Date(candidate.capturedAt).toLocaleString('en-LK',{timeZone:'Asia/Colombo'})+'. Select and verify this backup below before restoring business data.');
+     }else if(discovery?.state==='no-backups'){
+      setMessage('Original Drive connected read-only. No managed backup sets were found. Check the original backup folder.');
+     }else if(discovery?.state==='review-required'){
+      setMessage('Original Drive connected read-only. Backup dates or completeness require review. Choose the correct backup manually below.');
+     }else{
+      setMessage('Original Drive connected read-only. Automatic discovery was not confirmed. Find and verify encrypted backups below; do not reconnect just to retry discovery.');
+     }
     }else{if(data.stored!==true)throw Error('Encrypted recovery publication unavailable.');setMessage('Encrypted recovery record verified. Keep your recovery code safe offline.');}
     setRecoveryMode(null);setSaved(false);
    }
