@@ -79,3 +79,42 @@ test('payment, full refund, partial return and daily summary retain event identi
  assert.equal(mapped.snapshot.shopId,'shop-1');
  assert.equal(Object.hasOwn(mapped.snapshot.digest,'privateKey'),false);
 });
+
+
+test('fresh managed welcome uses the owner-scoped stable source and whitelists the name',async()=>{
+ const f=fixture();
+ const {enqueueManagedWelcome}=await import('../backend/services/businessEmailOutbox.mjs');
+ const queries=[];
+ const db={async query(sql,params){queries.push({sql,params});return {rowCount:queries.length===1?1:0};}};
+ assert.equal(await enqueueManagedWelcome(db,{revision:binding.ownerRevision,email:binding.email},'Owner\nName'),true);
+ assert.equal(await enqueueManagedWelcome(db,{revision:binding.ownerRevision,email:binding.email},'Owner\nName'),false);
+ const {sql,params}=queries[0];
+ assert.match(sql,/o\.transport='managed'/);
+ assert.match(sql,/ON CONFLICT DO NOTHING RETURNING id/);
+ assert.deepEqual(params,['welcome-owner:'+binding.ownerRevision,'registration-welcome','owner-account',JSON.stringify({schema:4,name:'Owner Name'}),binding.ownerRevision,binding.email]);
+ Object.assign(f.job,{id:params[0],invoice_id:params[1],shop_id:params[2],snapshot:{schema:4,name:'Owner Name',privateNote:'secret'}});
+ f.options.render=()=>{throw Error('Welcome must not render PDF');};
+ assert.equal(await runInvoiceEmailWorker(f.options),'accepted');
+ assert.equal(f.submissions[0].kind,'registration-welcome');
+ assert.deepEqual(f.submissions[0].snapshot,{name:'Owner Name'});
+ assert.deepEqual(f.calls,['recover','claim','verify','intent','reserve','send','accepted']);
+});
+test('managed welcome is blocked under SMTP and cannot use an arbitrary source',async()=>{
+ const f=fixture();
+ Object.assign(f.job,{id:'welcome-owner:'+binding.ownerRevision,invoice_id:'registration-welcome',shop_id:'owner-account',snapshot:{schema:4,name:'Owner'}});
+ const transport={verify(){throw Error('SMTP must not send welcome');},sendMail(){throw Error('SMTP must not send welcome');},close(){f.calls.push('close');}};
+ assert.equal(await runInvoiceEmailWorker({...f.options,managed:null,transport}),'blocked');
+ assert.deepEqual(f.calls,['recover','claim','blocked','close']);
+ const bad=fixture();
+ Object.assign(bad.job,{id:'unrelated',invoice_id:'registration-welcome',shop_id:'owner-account',snapshot:{schema:4,name:'Owner'}});
+ assert.equal(await runInvoiceEmailWorker(bad.options),'blocked');
+ assert.equal(bad.submissions.length,0);
+});
+test('ambiguous welcome delivery is held and retained intent prevents resubmission',async()=>{
+ for(const flags of [{ambiguous:true},{allowReserve:false}]){
+  const f=fixture(flags);
+  Object.assign(f.job,{id:'welcome-owner:'+binding.ownerRevision,invoice_id:'registration-welcome',shop_id:'owner-account',snapshot:{schema:4,name:'Owner'}});
+  assert.equal(await runInvoiceEmailWorker(f.options),'uncertain');
+  assert.equal(f.submissions.length,flags.allowReserve===false?0:1);
+ }
+});
