@@ -13,7 +13,7 @@ test('return credit reduces debt separately from actual payments',()=>{
  assert.throws(()=>invoiceReceivableCents(10000,1.5,0),/reconciliation/);
 });
 test('return lookup is scoped and prevents backdated collection',async()=>{
- const client={query:async(sql,args)=>{assert.deepEqual(args,['s','c','i']);assert.match(sql,/shop_id=\$1 AND customer_id=\$2 AND invoice_id=\$3/);return {rows:[{reduction:'12.34',last_day:'2026-12-01'}]};}};
+ const client={query:async(sql,args)=>{assert.deepEqual(args,['s','c','i']);assert.match(sql,/r.shop_id=\$1 AND r.invoice_id=\$3/);assert.match(sql,/r.customer_id IS DISTINCT FROM \$2/);return {rows:[{reduction:'12.34',last_day:'2026-12-01',invalid_count:0}]};}};
  assert.equal(await readInvoiceReturnReduction(client,'s','c','i','2026-12-02'),1234);
  await assert.rejects(readInvoiceReturnReduction(client,'s','c','i','2026-11-30'),/precedes/);
 });
