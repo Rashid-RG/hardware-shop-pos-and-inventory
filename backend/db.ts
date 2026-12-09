@@ -2201,9 +2201,11 @@ export const refundTransaction = async (txId: string, shopId: string, reason: st
           const debtToCancel=mixedRefund?mixedRefund.outstandingCents/100:total;
           const pendingCheques=await client.query("SELECT 1 FROM ars_customer_cheques WHERE shop_id=$1 AND customer_id=$2 AND (invoice_id=$3 OR (invoice_id IS NULL AND historical_bill_id IS NULL)) AND status IN ('Received','Deposited') LIMIT 1",[shopId,tx.customer_id,txId]);
           if(pendingCheques.rowCount)throw Error('Resolve pending customer cheques before refunding this credit invoice.');
-          const outstanding = Number(customerRes.rows[0].credit_balance);
-          if (!Number.isFinite(outstanding) || outstanding + 0.005 < debtToCancel) {
-            throw new Error('Credit balance is below this invoice total. Reconcile customer payments before refunding.');
+          // Other invoices' pending cheques also reserve the customer's shared debt.
+          // PostgreSQL numeric comparison avoids a floating-point tolerance.
+          const exposure=(await client.query("SELECT credit_balance-COALESCE((SELECT SUM(amount) FROM ars_customer_cheques WHERE shop_id=$1 AND customer_id=$2 AND status IN ('Received','Deposited')),0)>=$3::numeric AS sufficient FROM customers WHERE shop_id=$1 AND id=$2",[shopId,tx.customer_id,debtToCancel])).rows[0];
+          if (!exposure?.sufficient) {
+            throw new Error('Credit balance is below this invoice total or reserved by pending cheques. Reconcile customer payments before refunding.');
           }
           await client.query(
             `UPDATE customers
@@ -2243,8 +2245,9 @@ export const refundTransaction = async (txId: string, shopId: string, reason: st
         const entry=original.rows[0];
         if(original.rowCount!==1||Number(entry.amount)!==Number(tx.total)||!['Cash','Bank Transfer'].includes(tx.payment_method))throw Error('Invoice financial movement requires reconciliation before refund.');
         const account=await client.query('SELECT kind FROM ars_financial_accounts WHERE shop_id=$1 AND id=$2 AND active=TRUE FOR UPDATE',[shopId,entry.account_id]);
-        if(!account.rowCount)throw Error('Original invoice payment account is inactive; reconcile before refund.');
-        const balance=await client.query(`SELECT (SELECT COALESCE(SUM(amount),0) FROM ars_financial_movements WHERE shop_id=$1 AND account_id=$2)-(SELECT COALESCE(SUM(amount),0) FROM ars_supplier_cheques WHERE shop_id=$1 AND bank_account_id=$2 AND status='Issued') >= $3::numeric AS sufficient`,[shopId,entry.account_id,entry.amount]);
+        if(!account.rowCount||account.rows[0].kind!==(tx.payment_method==='Cash'?'Office Cash':'Bank'))throw Error('Original invoice payment account is inactive or changed; reconcile before refund.');
+        // Match mixed-refund availability: exclude future funds and reserved outflows.
+        const balance=await client.query(`SELECT (SELECT COALESCE(SUM(amount),0) FROM ars_financial_movements WHERE shop_id=$1 AND account_id=$2 AND effective_date<=(NOW() AT TIME ZONE 'Asia/Colombo')::date)-(SELECT COALESCE(SUM(amount),0) FROM ars_supplier_cheques WHERE shop_id=$1 AND bank_account_id=$2 AND status='Issued')-(SELECT COALESCE(SUM(amount),0) FROM ars_cash_handovers WHERE shop_id=$1 AND from_account_id=$2 AND status='Pending') >= $3::numeric AS sufficient`,[shopId,entry.account_id,entry.amount]);
         if(!balance.rows[0]?.sufficient)throw Error('Insufficient recorded funds in the original invoice payment account.');
         await client.query(`INSERT INTO ars_financial_movements(id,shop_id,account_id,amount,movement_kind,source_id,recorded_by,effective_date,note)
           VALUES($1,$2,$3,-$4::numeric,'Invoice Refund',$5,$6,(NOW() AT TIME ZONE 'Asia/Colombo')::date,$7)`,['invoice-out-'+txId,shopId,entry.account_id,entry.amount,txId,cashierName,reason||'Invoice refund']);
