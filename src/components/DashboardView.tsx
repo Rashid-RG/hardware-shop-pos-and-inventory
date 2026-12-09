@@ -12,6 +12,7 @@ import {
   Calendar,
   TrendingDown,
   Layers,
+  ArrowRight, FileText, Wallet,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -37,6 +38,7 @@ interface DashboardViewProps {
   employees: Employee[];
   activityLogs: ActivityLog[];
   taxConfig?: { taxRate: number; storeName: string; currency: string; invoicePrefix: string };
+  allowedTabs: readonly string[];
   onNavigateToTab: (tab: string) => void;
 }
 
@@ -49,10 +51,13 @@ export default function DashboardView({
   employees,
   activityLogs,
   taxConfig,
+  allowedTabs,
   onNavigateToTab,
 }: DashboardViewProps) {
   const [clock,setClock]=useState(()=>new Date());
   useEffect(()=>{const tick=()=>setClock(new Date());const timer=setInterval(tick,1000);window.addEventListener('focus',tick);return()=>{clearInterval(timer);window.removeEventListener('focus',tick);};},[]);
+  const canNavigate=(tab:string)=>allowedTabs.includes(tab);
+  const quickActions=[{tab:'pos',label:'Wholesale billing',icon:ShoppingCart},{tab:'quotations',label:'Quotations',icon:FileText},{tab:'inventory',label:'Stock management',icon:Package},{tab:'outstandings',label:'Outstandings',icon:Wallet},{tab:'my-collections',label:'My collections',icon:Wallet},{tab:'purchases',label:'Purchasing',icon:Backpack}].filter(action=>canNavigate(action.tab));
   const currencySymbol = 'Rs.';
   // Metric Calculations
   const completedSales = transactions.filter(t => t.status !== 'Refunded');
@@ -131,7 +136,7 @@ export default function DashboardView({
             Business Overview
           </h2>
           <p className="text-xs text-slate-200 mt-0.5">
-            Sales activity, inventory health and the numbers that matter to your business.
+            {taxConfig?.storeName || "Your business"} · Sales activity and inventory health
           </p>
         </div>
         <div id="timestamp-tag" className="flex items-center gap-2 text-xs font-semibold bg-white/10 text-slate-100 px-3 py-2 rounded-xl border border-white/15">
@@ -140,6 +145,10 @@ export default function DashboardView({
         </div>
       </div>
 
+      {quickActions.length>0&&<section aria-label="Daily work shortcuts" className="rounded-xl border border-slate-200 bg-white p-3">
+        <h3 className="mb-2 text-sm font-bold text-slate-900">Daily work</h3>
+        <div className="grid grid-cols-2 gap-2 md:grid-cols-3 2xl:grid-cols-6">{quickActions.map(({tab,label,icon:Icon})=><button key={tab} type="button" onClick={()=>onNavigateToTab(tab)} className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-left text-xs font-semibold text-slate-800 hover:border-indigo-300 hover:bg-indigo-50 focus-visible:outline-2 focus-visible:outline-indigo-500"><Icon className="h-4 w-4 shrink-0 text-indigo-700" aria-hidden="true"/><span className="flex-1">{label}</span><ArrowRight className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true"/></button>)}</div>
+      </section>}
       <section className="grid grid-cols-1 gap-2 sm:grid-cols-3" aria-label="Customer collections">
         {[
           ['Today’s credit collections',customerCreditPayments.filter(p=>reportDay(p.date)===todayStr).reduce((s,p)=>s+Number(p.amount),0),'Recorded repayments only'],
@@ -232,8 +241,7 @@ export default function DashboardView({
         {/* Low Stock Alerts */}
         <div
           id="kpi-low-stock"
-          onClick={() => onNavigateToTab('inventory')}
-          className={`min-w-0 p-3 rounded-xl border shadow-2xs flex items-start justify-between gap-3 cursor-pointer transition-all ${
+          className={`min-w-0 p-3 rounded-xl border shadow-2xs flex items-start justify-between gap-3 ${
             lowStockCount > 0
               ? 'bg-rose-50/60 border-rose-100 text-rose-950 hover:bg-rose-50'
               : 'bg-white border-slate-100 text-slate-950'
@@ -266,12 +274,12 @@ export default function DashboardView({
               </p>
             </div>
           </div>
-          <button
+          {canNavigate('inventory')&&<button type="button"
             onClick={() => onNavigateToTab('inventory')}
             className="text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-500 px-4 py-2 rounded-lg transition"
           >
             Review inventory
-          </button>
+          </button>}
         </div>
       )}
 
@@ -371,12 +379,12 @@ export default function DashboardView({
               <h4 className="font-medium text-slate-900 text-sm">Recent Invoices</h4>
               <p className="text-[11px] text-slate-400">Latest recorded invoices.</p>
             </div>
-            <button
+            {canNavigate('pos')&&<button type="button"
               onClick={() => onNavigateToTab('pos')}
               className="text-[11px] font-bold text-indigo-600 hover:text-indigo-700 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded transition"
             >
-              Open Register
-            </button>
+              Open billing
+            </button>}
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -447,12 +455,12 @@ export default function DashboardView({
               <p className="text-slate-400 text-xs text-center border border-dashed border-slate-200 p-8 rounded">No products at or below the configured stock threshold.</p>
             )}
           </div>
-          <button
+          {canNavigate('purchases')&&<button type="button"
             onClick={() => onNavigateToTab('purchases')}
             className="w-full text-center block text-xs font-semibold text-slate-600 hover:text-slate-800 hover:bg-slate-50 border border-slate-200 rounded-lg py-2 transition"
           >
-            Create Supplier Purchase Order
-          </button>
+            Open purchasing
+          </button>}
         </div>
       </div>
 
@@ -490,12 +498,12 @@ export default function DashboardView({
               <h4 className="font-medium text-slate-900 text-sm">Staff Attendance & Scorecard</h4>
               <p className="text-[11px] text-slate-400">Daily attendance and efficiency metrics.</p>
             </div>
-            <button
-              onClick={() => onNavigateToTab('relationships')}
+            {canNavigate('staff')&&<button type="button"
+              onClick={() => onNavigateToTab('staff')}
               className="text-[11px] font-bold text-indigo-600 hover:text-indigo-700 font-sans transition"
             >
-              Manage
-            </button>
+              Manage staff
+            </button>}
           </div>
           <div className="space-y-3 max-h-48 overflow-y-auto">
             {employees.map((emp) => (
