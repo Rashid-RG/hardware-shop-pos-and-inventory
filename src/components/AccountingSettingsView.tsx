@@ -1,4 +1,6 @@
 import { EditorDialogFrame } from './EditorDialogFrame';
+import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog';
+import { createPortal } from 'react-dom';
 import {activeFinanceNavigation} from '../utils/financeNavigation';
 import LedgerReportsPanel from './LedgerReportsPanel';
 import ReceivableAgingPanel from './ReceivableAgingPanel';
@@ -120,17 +122,21 @@ export default function AccountingSettingsView({
   const [expensePending,setExpensePending]=useState<ExpenseRequest|null>(null);
   const [expenseReady,setExpenseReady]=useState(false);
   const expenseLock=useRef(false);
+  const expenseDiscard=useConfirmationDialog();
   const expenseShop=financialShopId||taxConfig.activeShopId||'';
   const expenseKey='ars:pending-expense:'+JSON.stringify([financialOwner||'',expenseShop]);
   const matchingExpenseAccounts=expenseAccounts.filter(a=>a.active&&a.kind===(expenseMethod==='Cash'?'Office Cash':'Bank'));
   const chosenExpenseAccount=matchingExpenseAccounts.find(a=>a.id===expenseSource);
   useEffect(()=>{
+    expenseDiscard.settle(false);
     setExpenseReady(false);setExpensePending(null);setIsExpOpen(false);setExpenseError('');
+    setExpDesc('');setExpAmt(0);setExpCat('Utilities');setExpenseMethod('Cash');setExpenseSource('');
     if(!financialOwner||!expenseShop)return;
     try{setExpensePending(JSON.parse(localStorage.getItem(expenseKey)||'null'));setExpenseReady(true);}catch{setExpenseError('Cannot read saved expense. Check browser storage.');}
-  },[expenseKey,financialOwner,expenseShop]);
+  },[expenseKey,financialOwner,expenseShop,authToken,currentRole]);
   useEffect(()=>{
     setExpenseAccounts([]);setExpenseSource('');
+    setExpenseLoading(false);
     if(!isExpOpen||!expenseShop)return;
     const controller=new AbortController();setExpenseLoading(true);setExpenseError('');
     fetch('/api/financial-accounts',{headers:{Authorization:'Bearer '+authToken,'X-Shop-Id':expenseShop},cache:'no-store',signal:controller.signal})
@@ -319,20 +325,44 @@ export default function AccountingSettingsView({
   const totalExpensesAmt=manualExpenses.reduce((sum,e)=>sum+e.amount,0);
   const creditInvoiceValue=completedSales.filter(t=>t.paymentMethod==='Credit Account').reduce((sum,t)=>sum+t.total,0);
 
+  const expenseDirty=!!(expDesc||expAmt!==0||expCat!=='Utilities'||expenseMethod!=='Cash'||expenseSource);
+  const expenseAmountValid=Number.isFinite(expAmt)&&expAmt>0&&expAmt<=1_000_000_000&&Math.abs(expAmt*100-Math.round(expAmt*100))<=0.00001;
+  const resetExpenseDraft=()=>{
+    setIsExpOpen(false);setExpDesc('');setExpAmt(0);setExpCat('Utilities');setExpenseMethod('Cash');setExpenseSource('');setExpenseError('');
+  };
+  const openExpenseEditor=()=>{
+    if(isExpOpen||expenseLock.current||expenseBusy||expensePending||!expenseReady||expenseDiscard.request||!isManager)return;
+    resetExpenseDraft();setIsExpOpen(true);
+  };
+  const closeExpenseEditor=async()=>{
+    if(!isExpOpen||expenseLock.current||expenseBusy||expensePending||expenseDiscard.request)return;
+    if(expenseDirty&&!await expenseDiscard.ask({title:'Discard unrecorded expense?',message:'This expense has not been recorded. Keep editing to review and explicitly record it, or discard these unrecorded details. No financial transaction will be submitted by closing this form.',confirmLabel:'Discard draft',destructive:true}))return;
+    if(expenseLock.current)return;
+    resetExpenseDraft();
+  };
+  useEffect(()=>{
+    if(!isExpOpen||expenseBusy||expensePending||expenseDiscard.request)return;
+    const keydown=(event:KeyboardEvent)=>{
+      if(event.key!=='Escape'||event.defaultPrevented)return;
+      if(event.target instanceof HTMLElement&&event.target.closest('dialog[open]'))return;
+      event.preventDefault();void closeExpenseEditor();
+    };
+    document.addEventListener('keydown',keydown);return ()=>document.removeEventListener('keydown',keydown);
+  });
   const sendExpense=async(request:ExpenseRequest)=>{
     if(expenseLock.current)return;
     expenseLock.current=true;setExpenseBusy(true);setExpenseError('');
     try{
       await onAddManualExpense(request);
-      localStorage.removeItem(expenseKey);setExpensePending(null);setIsExpOpen(false);setExpDesc('');setExpAmt(0);
+      localStorage.removeItem(expenseKey);setExpensePending(null);resetExpenseDraft();
       notify.success('Expense recorded.');
     }catch(err){setExpenseError(err instanceof Error?err.message:'Unable to confirm expense. Retry the original request.');}
     finally{expenseLock.current=false;setExpenseBusy(false);}
   };
   const handleLogManualExpense = async (e: React.FormEvent) => {
     e.preventDefault();
-    if(expenseLock.current||expensePending||!expenseReady)return;
-    if(!expDesc.trim()||!Number.isFinite(expAmt)||expAmt<=0||!chosenExpenseAccount||chosenExpenseAccount.balance<expAmt){
+    if(expenseLock.current||expensePending||!expenseReady||expenseDiscard.request||expenseLoading||!isManager)return;
+    if(!expDesc.trim()||expDesc.trim().length>1000||!expenseAmountValid||!chosenExpenseAccount||chosenExpenseAccount.balance<expAmt){
       setExpenseError('Enter valid expense details and select an account with sufficient recorded funds.');return;
     }
     const request:ExpenseRequest={desc:expDesc.trim(),amount:expAmt,category:expCat,sourceAccountId:expenseSource,paymentMethod:expenseMethod,requestId:crypto.randomUUID()};
@@ -522,7 +552,8 @@ export default function AccountingSettingsView({
                 {isManager && (
                   <button
                     id="btn-trigger-expense"
-                    onClick={() => setIsExpOpen(true)}
+                    disabled={!expenseReady||expenseBusy||!!expensePending}
+                    onClick={openExpenseEditor}
                     className="bg-slate-900 hover:bg-slate-950 text-slate-100 text-xs font-bold px-3 py-1.5 rounded-lg flex items-center gap-1 leading-none shadow-3xs transition"
                   >
                     <Plus className="w-4 h-4" /> Log Store Expense
@@ -908,18 +939,20 @@ export default function AccountingSettingsView({
       )}
 
       {expensePending&&isManager&&<div className="rounded border border-amber-300 bg-amber-50 p-3 text-sm"><strong>Unconfirmed expense</strong><p>{expensePending.desc} · Rs. {expensePending.amount.toFixed(2)}</p><p>Retry the original request; do not enter another expense.</p>{expenseError&&<p role="alert">{expenseError}</p>}<button type="button" disabled={expenseBusy} className="rounded bg-slate-900 text-white px-3 py-2" onClick={()=>void sendExpense(expensePending)}>Retry exact expense</button></div>}
+      {expenseError&&!expensePending&&!isExpOpen&&isManager&&<p role="alert" className="text-sm text-red-700">{expenseError}</p>}
+      {expenseDiscard.request&&<ConfirmationDialog request={expenseDiscard.request} onDecision={expenseDiscard.settle}/>}
       {/* FIXED LOG OVERHEAD EXPENSE DRAWER MODAL */}
-      {isExpOpen && (
-        <div id="expense-modal-backdrop" className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 z-40 animate-fade-in">
-          <EditorDialogFrame compact title="Record business expense" subtitle="Enter an actual payment and select the financial account it was paid from." section="Accounting" closeLabel="Close expense editor" busy={expenseBusy} onClose={()=>setIsExpOpen(false)}>
-            <form onSubmit={handleLogManualExpense} className="min-h-0 flex flex-1 flex-col text-sm font-sans">
-              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 space-y-3">
+      {isExpOpen && isManager && !expensePending && createPortal(
+        <div id="expense-modal-backdrop" className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 z-[120] motion-safe:animate-fade-in">
+          <EditorDialogFrame compact title="Record business expense" subtitle="Enter an actual payment and select the financial account it was paid from." section="Accounting" closeLabel="Close expense editor" busy={expenseBusy} onClose={()=>void closeExpenseEditor()}>
+            <form id="ars-expense-editor" onSubmit={handleLogManualExpense} className="min-h-0 flex flex-1 flex-col text-sm font-sans">
+              <fieldset disabled={expenseBusy||!!expensePending} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 space-y-3">
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Expense Description *</label>
+                <label htmlFor="input-exp-desc" className="block text-slate-700 font-semibold mb-1">Expense description *</label>
                 <input
                   id="input-exp-desc"
                   type="text"
-                  required
+                  required maxLength={1000}
                   value={expDesc}
                   onChange={(e) => setExpDesc(e.target.value)}
                   placeholder="e.g. Daily diesel for generator back-up"
@@ -927,14 +960,14 @@ export default function AccountingSettingsView({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="block text-slate-500 font-semibold mb-1">Amount ({currencySymbol}) *</label>
+                  <label htmlFor="input-exp-amount" className="block text-slate-700 font-semibold mb-1">Amount (LKR) *</label>
                   <input
                     id="input-exp-amount"
                     type="number"
                     step="0.01"
-                    min="0.01"
+                    min="0.01" max={1000000000}
                     required
                     value={expAmt}
                     onChange={(e) => setExpAmt(Number(e.target.value))}
@@ -943,7 +976,7 @@ export default function AccountingSettingsView({
                 </div>
 
                 <div>
-                  <label className="block text-slate-500 font-semibold mb-1">Expense Category</label>
+                  <label htmlFor="input-exp-category" className="block text-slate-700 font-semibold mb-1">Expense category</label>
                   <select
                     id="input-exp-category"
                     value={expCat}
@@ -962,16 +995,19 @@ export default function AccountingSettingsView({
               <label className="block">Payment method<select value={expenseMethod} onChange={e=>{setExpenseMethod(e.target.value);setExpenseSource('');}} className="block w-full rounded border p-2"><option>Cash</option><option>Bank Transfer</option></select></label>
               <label className="block">Paid from *<select required value={expenseSource} disabled={expenseLoading||expenseBusy} onChange={e=>setExpenseSource(e.target.value)} className="block w-full rounded border p-2"><option value="">{expenseLoading?'Loading accounts…':'Select financial account'}</option>{matchingExpenseAccounts.map(a=><option key={a.id} value={a.id}>{a.name} · Rs. {a.balance.toFixed(2)}</option>)}</select></label>
               {!expenseLoading&&!matchingExpenseAccounts.length&&<p className="text-amber-800">Create a matching financial account first.</p>}
-              {chosenExpenseAccount&&<p className="rounded bg-slate-50 p-2">Estimated remaining balance: Rs. {(chosenExpenseAccount.balance-expAmt).toFixed(2)}</p>}
+              {chosenExpenseAccount&&<div className="grid grid-cols-1 gap-2 sm:grid-cols-2"><div className="rounded-xl border border-slate-200 bg-slate-50 p-3"><p className="text-xs text-slate-600">Recorded account balance</p><strong className="block text-lg tabular-nums">Rs. {chosenExpenseAccount.balance.toFixed(2)}</strong></div><div className="rounded-xl border border-slate-200 p-3"><p className="text-xs text-slate-600">Estimated remaining balance</p><strong className="block text-lg tabular-nums">{expenseAmountValid&&chosenExpenseAccount.balance>=expAmt?'Rs. '+(chosenExpenseAccount.balance-expAmt).toFixed(2):'—'}</strong></div></div>}
+              {expAmt!==0&&!expenseAmountValid&&<p role="alert" className="text-xs text-red-700">Enter a positive amount up to Rs. 1,000,000,000, with at most two decimal places.</p>}
+              {chosenExpenseAccount&&expenseAmountValid&&chosenExpenseAccount.balance<expAmt&&<p role="alert" className="text-xs text-red-700">Insufficient recorded funds in this account.</p>}
               <p className="text-slate-500">Record only actual payments. Do not duplicate supplier payments or inventory costs as overhead expenses.</p>
               {expenseError&&<p role="alert" className="text-red-700">{expenseError}</p>}
-              </div>
-              <div className="shrink-0 border-t border-slate-200 bg-white p-4 flex gap-3">
+              </fieldset>
+              <div className="shrink-0 border-t border-slate-200 bg-white p-4 flex flex-wrap gap-3">
+                <p role="status" className="w-full text-xs text-slate-600">{expenseDirty?'Unrecorded expense details':'No changes to draft'}</p>
                 <button
                   type="button"
                   disabled={expenseBusy}
-                  onClick={() => setIsExpOpen(false)}
-                  className="flex-1 py-1.5 text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded"
+                  onClick={()=>void closeExpenseEditor()}
+                  className="flex-1 py-2.5 text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
                 >
                   Cancel
                 </button>
@@ -979,14 +1015,14 @@ export default function AccountingSettingsView({
                   id="btn-log-expense-submit"
                   type="submit"
                   disabled={expenseBusy||expenseLoading||!!expensePending||!expenseReady||!expenseSource}
-                  className="flex-1 py-1.5 text-xs font-bold text-slate-150 bg-rose-500 hover:bg-rose-600 rounded shadow-3xs text-slate-100"
+                  className="flex-1 py-2.5 text-sm font-bold bg-[#182a45] hover:bg-slate-700 rounded-lg text-white disabled:opacity-40"
                 >
                   {expenseBusy?'Recording…':'Record expense'}
                 </button>
               </div>
             </form>
           </EditorDialogFrame>
-        </div>
+        </div>,document.body
       )}
     </div>
   );
