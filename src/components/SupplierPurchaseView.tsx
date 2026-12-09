@@ -7,6 +7,7 @@ import type { BusinessReport } from '../utils/businessReport';
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { notify } from '../utils/notifications';
+import { EditorDialogFrame } from './EditorDialogFrame';
 import {
   Truck,
   Plus,
@@ -289,6 +290,7 @@ export default function SupplierPurchaseView({
 
   const handleSubmitSupplier = async (e: React.FormEvent) => {
     e.preventDefault();
+    if(isSupSubmitting)return;
     if (!supName.trim() || !supCompany.trim()) {
       notify.warning('Please fill out Name and Company fields');
       return;
@@ -303,7 +305,8 @@ export default function SupplierPurchaseView({
         address: supAddress,
         taxNumber: supTax,
       });
-      notify.success('Supplier registered successfully.');
+      notify.success('Supplier registered successfully. Showing matching suppliers.');
+      setSearchTerm(supCompany.trim());setVisibleSupplierCount(12);
       setIsSupOpen(false);
       setSupName('');
       setSupCompany('');
@@ -362,6 +365,7 @@ export default function SupplierPurchaseView({
   };
 
   const handleCreatePurchaseRequest = async () => {
+    if(isPOSubmitting)return;
     if (!poSupplierId) {
       notify.warning('Please designate concrete Supplier target.');
       return;
@@ -370,10 +374,9 @@ export default function SupplierPurchaseView({
       notify.warning('Must populate at least one catalog item line draft.');
       return;
     }
-    setIsPOSubmitting(true);
-
     const matchSup = suppliers.find((s) => s.id === poSupplierId);
-    if (!matchSup) return;
+    if (!matchSup) {notify.warning('The selected supplier is no longer available. Choose another supplier.');return;}
+    setIsPOSubmitting(true);
 
     try {
       await onCreatePO({
@@ -806,14 +809,9 @@ export default function SupplierPurchaseView({
       {pendingPayment&&<div className="rounded border border-amber-300 bg-amber-50 p-3 text-sm"><strong>Unconfirmed supplier payment</strong><p>{pendingPayment.supplierName} · Rs. {pendingPayment.amount.toFixed(2)} · {pendingPayment.date}</p><p>Retry the original request, not a new payment.</p>{sourceError&&<p role="alert">{sourceError}</p>}<button type="button" disabled={isPaymentSubmitting} className="rounded bg-slate-900 text-white px-3 py-2" onClick={()=>void submitSavedSupplierPayment(pendingPayment)}>Retry exact payment</button></div>}
       {paymentDraft && (
         <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 z-[120]">
-          <div className="bg-white rounded-xl shadow-2xl p-4 w-full max-w-sm border border-slate-250 font-sans relative max-h-[90dvh] overflow-y-auto">
-            <button onClick={() => setPaymentDraft(null)} className="absolute top-4 right-4 text-slate-400 hover:text-slate-600">
-              <X className="w-5 h-5" />
-            </button>
-
-            <h3 className="font-heading font-semibold text-slate-900 text-sm mb-4">Record Supplier Payment</h3>
-
-            <form onSubmit={handleSubmitPayment} className="space-y-3 text-xs font-sans">
+          <EditorDialogFrame compact title="Record supplier payment" subtitle="Confirm the completed payment and its source account." section="Supplier payments" closeLabel="Close supplier payment" busy={isPaymentSubmitting} onClose={()=>setPaymentDraft(null)}>
+            <form onSubmit={handleSubmitPayment} className="min-h-0 flex flex-1 flex-col text-sm font-sans">
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-3 p-4">
               <div className="rounded-lg bg-slate-50 border border-slate-100 p-3 text-slate-700">
                 <div className="font-semibold">{paymentDraft.supplierName}</div>
                 {paymentDraft.purchaseOrderId ? <div className="text-[10px] font-mono text-slate-500 mt-1">PO Ref: {purchaseOrders.find(po=>po.id===paymentDraft.purchaseOrderId)?.poNumber||paymentDraft.purchaseOrderId}</div> : <p className="mt-1 text-xs text-slate-500">Supplier-level payment. Allocation is determined by the ledger; this preview does not establish a payable balance.</p>}
@@ -849,48 +847,39 @@ export default function SupplierPurchaseView({
                 <input value={paymentNote} onChange={(e) => setPaymentNote(e.target.value)} className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500" placeholder="Reference, bank slip, memo..." />
               </div>
 
-              <div className="pt-4 border-t border-slate-100 flex gap-3">
-                <button type="button" onClick={() => setPaymentDraft(null)} className="flex-1 py-2 text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded">Cancel</button>
+              </div>
+              <div className="shrink-0 border-t border-slate-200 bg-white p-4 flex gap-3">
+                <button type="button" disabled={isPaymentSubmitting} onClick={() => setPaymentDraft(null)} className="flex-1 py-2 text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded">Cancel</button>
                 <button type="submit" disabled={isPaymentSubmitting||!!pendingPayment||!supplierPaymentReady} className="flex-1 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded shadow-3xs transition">
                   {isPaymentSubmitting ? 'Saving...' : 'Save Payment'}
                 </button>
               </div>
             </form>
-          </div>
+          </EditorDialogFrame>
         </div>
       )}
 
       {/* DIALOG 1: ADD SUPPLIER MODAL */}
       {isSupOpen && createPortal(
         <div id="supplier-modal-backdrop" className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 z-[120]">
-          <div className="bg-white rounded-xl shadow-2xl p-6 w-full max-w-sm border border-slate-250 font-sans relative">
-            <button
-              onClick={() => setIsSupOpen(false)}
-              className="absolute top-4 right-4 text-slate-400 hover:text-slate-600"
-            >
-              <X className="w-5 h-5" />
-            </button>
-
-            <h3 className="font-heading font-semibold text-slate-900 text-sm mb-4">
-              Register Wholesale Supplier Vendor
-            </h3>
-
-            <form onSubmit={handleSubmitSupplier} className="space-y-3 text-xs font-sans">
+          <EditorDialogFrame compact title="Register supplier" subtitle="Add a supplier contact and business details." section="Supplier directory" closeLabel="Close supplier registration" busy={isSupSubmitting} onClose={()=>setIsSupOpen(false)}>
+            <form onSubmit={handleSubmitSupplier} className="min-h-0 flex flex-1 flex-col text-sm font-sans">
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-3 p-4">
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Contract Name / Rep *</label>
+                <label className="block text-slate-500 font-semibold mb-1">Contact person / representative *</label>
                 <input
                   id="input-sup-name"
                   type="text"
                   required
                   value={supName}
                   onChange={(e) => setSupName(e.target.value)}
-                  placeholder="e.g. Richard Hendricks (Tools Manager)"
+                  placeholder="Contact person’s name"
                   className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500"
                 />
               </div>
 
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Company Registered Legal Name *</label>
+                <label className="block text-slate-500 font-semibold mb-1">Company name *</label>
                 <input
                   id="input-sup-company"
                   type="text"
@@ -904,19 +893,19 @@ export default function SupplierPurchaseView({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-500 font-semibold mb-1">Support Phone</label>
+                  <label className="block text-slate-500 font-semibold mb-1">Phone number</label>
                   <input
                     id="input-sup-phone"
                     type="text"
                     value={supPhone}
                     onChange={(e) => setSupPhone(e.target.value)}
-                    placeholder="+1-555-4040"
+                    placeholder="e.g. +94 77 123 4567"
                     className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500 font-mono"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-slate-500 font-semibold mb-1">Commerce Email</label>
+                  <label className="block text-slate-500 font-semibold mb-1">Email address</label>
                   <input
                     id="input-sup-email"
                     type="email"
@@ -929,7 +918,7 @@ export default function SupplierPurchaseView({
               </div>
 
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Tax EIN Number</label>
+                <label className="block text-slate-500 font-semibold mb-1">Tax registration number (optional)</label>
                 <input
                   id="input-sup-tax"
                   type="text"
@@ -941,20 +930,22 @@ export default function SupplierPurchaseView({
               </div>
 
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Corporate Headquarters Address</label>
+                <label className="block text-slate-500 font-semibold mb-1">Business address</label>
                 <input
                   id="input-sup-address"
                   type="text"
                   value={supAddress}
                   onChange={(e) => setSupAddress(e.target.value)}
-                  placeholder="220 Industry Parkway, Dallas, TX"
+                  placeholder="Street, city, country"
                   className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500"
                 />
               </div>
 
-              <div className="pt-4 border-t border-slate-100 flex gap-3">
+              </div>
+              <div className="shrink-0 border-t border-slate-200 bg-white p-4 flex gap-3">
                 <button
                   type="button"
+                  disabled={isSupSubmitting}
                   onClick={() => setIsSupOpen(false)}
                   className="flex-1 py-2 text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded"
                 >
@@ -970,25 +961,14 @@ export default function SupplierPurchaseView({
                 </button>
               </div>
             </form>
-          </div>
+          </EditorDialogFrame>
         </div>, document.body
       )}
 
       {/* DIALOG 2: DYNAMIC PO COMPOSER MODAL */}
       {isPOOpen && createPortal(
         <div id="po-modal-backdrop" className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-[120]">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-4xl border border-slate-200 max-h-[90dvh] flex flex-col font-sans relative overflow-hidden">
-            <button
-              onClick={() => setIsPOOpen(false)}
-              className="absolute top-4 right-4 text-slate-400 hover:text-slate-600"
-            >
-              <X className="w-5 h-5" />
-            </button>
-
-            <h3 className="shrink-0 px-4 py-3 border-b border-slate-100 font-heading font-medium text-slate-900 text-lg flex items-center gap-2">
-              <ShoppingCart className="w-5 h-5 text-amber-500" /> Procurement Purchase Order Composer
-            </h3>
-
+          <EditorDialogFrame title="Create purchase order" subtitle="Select a supplier, add products and review the estimated order cost." section="Purchasing" closeLabel="Close purchase order" busy={isPOSubmitting} onClose={()=>setIsPOOpen(false)}>
             {/* Step 1: Supplier Selector */}
             <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 space-y-3 text-xs font-sans">
               <div>
@@ -1132,8 +1112,9 @@ export default function SupplierPurchaseView({
                 </div>
               </div>
 
+            </div>
               {/* Step 4: Submission */}
-              <div className="sticky bottom-0 z-10 bg-white pt-3 border-t border-slate-100 flex items-center justify-between">
+              <div className="shrink-0 bg-white p-4 border-t border-slate-200 flex flex-wrap gap-3 items-center justify-between">
                 <div>
                   <span className="text-slate-400 text-[10px] block font-mono">Estimated Order Cost:</span>
                   <strong className="text-slate-900 text-lg font-mono">
@@ -1144,6 +1125,7 @@ export default function SupplierPurchaseView({
                 <div className="flex gap-2">
                   <button
                     type="button"
+                    disabled={isPOSubmitting}
                     onClick={() => setIsPOOpen(false)}
                     className="px-3 py-2 text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded"
                   >
@@ -1152,16 +1134,15 @@ export default function SupplierPurchaseView({
                   <button
                     id="btn-po-create-submit"
                     type="button"
-                    disabled={isPOSubmitting || poItems.length === 0}
+                    disabled={isPOSubmitting || !suppliers.some(s=>s.id===poSupplierId) || poItems.length === 0}
                     onClick={handleCreatePurchaseRequest}
                     className="px-4 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded shadow-3xs"
                   >
-                    {isPOSubmitting ? 'Submitting PO draft...' : 'Create Purchase Request'}
+                    {isPOSubmitting ? 'Submitting PO draft...' : 'Create purchase order'}
                   </button>
                 </div>
               </div>
-            </div>
-          </div>
+          </EditorDialogFrame>
         </div>, document.body
       )}
     </div>
