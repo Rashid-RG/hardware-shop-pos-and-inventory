@@ -19,7 +19,7 @@ export function createManagedRegistration({origin,bootstrapId,store,client,still
   const retained=validateAccountCredential(stageName,await store.read(stageName));
   if(!same(expected,retained))throw Error('Protected enrollment identity differs.');
  }
- async function reconcile(expected){
+ async function reconcile(expected,internal=false){
   // Discovery is explicit, bounded by the native inventory, and never sends.
   const candidates=(await store.listMailNext()).filter(r=>r.origin===origin&&r.ownerId===expected.ownerId&&r.installationId===expected.installationId&&r.email===expected.email);
   if(candidates.length>8)throw Error('Multiple enrollment records require review.');
@@ -31,7 +31,7 @@ export function createManagedRegistration({origin,bootstrapId,store,client,still
    if(status?.state==='authorized'&&status.ownerId===expected.ownerId&&status.installationId===expected.installationId)active.push(next.id);
   }
   await check();
-  return active.length===1?{state:'verified-staging'}:active.length>1?{state:'held-for-review'}:{state:'not-confirmed'};
+  return active.length===1?{state:'verified-staging',...(internal?{credentialId:active[0],ownerId:expected.ownerId,installationId:expected.installationId}: {})}:active.length>1?{state:'held-for-review'}:{state:'not-confirmed'};
  }
  return Object.freeze({
   async request({owner,database,consent}){
@@ -58,6 +58,13 @@ export function createManagedRegistration({origin,bootstrapId,store,client,still
    await check();
    if(result?.state==='verified')return reconcile(expected);
    return {state:result?.state==='not-confirmed'?'not-confirmed':'held-for-review'};
+  },
+  // Server-only activation proof; never expose this result through a route.
+  async activationProof({owner,database}){
+   await check();
+   const expected=await expectedStage(owner,database);
+   await requireStage(expected);
+   return reconcile(expected,true);
   },
   async inspect({owner,database}){
    await check();
