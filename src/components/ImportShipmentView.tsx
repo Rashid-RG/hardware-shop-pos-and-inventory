@@ -1,3 +1,4 @@
+import { WizardProgress, WizardNavigation } from './WizardNavigation';
 import { EditorDialogFrame } from './EditorDialogFrame';
 import LandedCostApprovalPanel from './LandedCostApprovalPanel';
 import { reportDay } from '../utils/reporting';
@@ -24,6 +25,7 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
  const [saving,setSaving]=useState(false);
  const registrationLock=useRef(false);
  const [registerOpen,setRegisterOpen]=useState(false);
+ const [shipmentStep,setShipmentStep]=useState(0);
  const [error,setError]=useState('');
  const [notice,setNotice]=useState('');
  const [search,setSearch]=useState('');
@@ -45,7 +47,7 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
  };
  useEffect(()=>{void refresh();},[authToken,shopId]);
  const add=async(event:React.FormEvent)=>{
-   event.preventDefault();if(registrationLock.current||loading)return;if(registrationIssue){setError(registrationIssue);return;}registrationLock.current=true;setSaving(true);setError('');setNotice('');
+   event.preventDefault();if(registrationLock.current||loading||shipmentStep!==2)return;if(registrationIssue){setError(registrationIssue);return;}registrationLock.current=true;setSaving(true);setError('');setNotice('');
    try{const response=await fetchWithAuth('/api/ars/import-shipments',{method:'POST',body:JSON.stringify({...form,shipmentReference:form.shipmentReference.trim(),containerNumber:form.containerNumber.trim()})});
      const data=await response.json();if(!response.ok)throw Error(data.error||'Could not register shipment');
      setNotice('Shipment registered. Stock has NOT been changed.');
@@ -61,6 +63,8 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
  const totalCharges=charges.reduce((sum,v)=>sum+Math.round(Number(v)*100),0)/100;
  const rate=Number(form.exchangeRateLkr);
  const registrationIssue=!selectedOrder?'Select an eligible purchase order.':!form.shipmentReference.trim()?'Enter a shipment reference.':!Number.isFinite(rate)||rate<0.000001?'Enter the recorded exchange rate.':form.currency==='LKR'&&rate!==1?'LKR exchange rate must be 1.':!validCharges||!Number.isSafeInteger(Math.round(totalCharges*100))?'Enter valid non-negative charges with at most two decimal places.':'';
+ const shipmentStepIssue=shipmentStep===0?(!selectedOrder?'Select an eligible purchase order.':!form.shipmentReference.trim()?'Enter a shipment reference.':''):registrationIssue;
+ const advanceShipment=()=>{if(saving||loading||shipmentStepIssue)return;setShipmentStep(n=>Math.min(2,n+1));};
  const format=(value:any)=>Number(value||0).toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2});
  const hasActiveFilters=Boolean(search.trim()||statusFilter||etaFrom||etaTo);
  const visibleRows=rows.filter(row=>{
@@ -85,7 +89,7 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-2">
      <span className="flex-1 px-2 text-xs font-semibold text-slate-600">{mode==='shipments'?'Import shipment register':'Warehouse receiving queue'}</span>
      {taxConfig&&<ReportExportMenu report={shipmentReport} settings={taxConfig}/>}
-     {mode==='shipments'&&['Super Admin','Store Manager'].includes(currentRole)&&<button type="button" onClick={()=>{setError('');setRegisterOpen(true);}} className="rounded-lg bg-[#182a45] px-3 py-2 text-xs font-bold text-white">+ Register shipment</button>}
+     {mode==='shipments'&&['Super Admin','Store Manager'].includes(currentRole)&&<button type="button" onClick={()=>{setError('');setShipmentStep(0);setRegisterOpen(true);}} className="rounded-lg bg-[#182a45] px-3 py-2 text-xs font-bold text-white">+ Register shipment</button>}
    </div>
    {pendingRecoveryOrders.length>0&&<section aria-label="Unconfirmed warehouse receipts" className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2"><h3 className="text-sm font-bold text-amber-900">Unconfirmed warehouse receipts</h3><p className="text-xs text-amber-900">Recover the original saved request even if the shipment is fully received. Do not create another delivery.</p>{pendingRecoveryOrders.map(po=><div key={po.id} className="flex flex-wrap items-center justify-between gap-2 text-xs"><span>{po.poNumber} · {po.supplierName} · {po.status}</span><button type="button" disabled={!!receivingPo} onClick={()=>setReceivingPo({id:po.id,number:po.poNumber})} className="rounded-lg bg-slate-900 px-3 py-2 font-semibold text-white disabled:opacity-50">Recover saved receipt</button></div>)}</section>}
    {error&&<p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
@@ -93,8 +97,10 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
    {mode==='shipments'&&registerOpen&&['Super Admin','Store Manager'].includes(currentRole)&&createPortal(
     <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3">
       <EditorDialogFrame title="Register incoming shipment" subtitle="Link the purchase order, record shipping costs and review before saving." section="Import shipments" closeLabel="Close shipment registration" busy={saving} onClose={()=>setRegisterOpen(false)}>
-      <form id="shipment-register-form" onSubmit={add} className="min-h-0 flex-1 overflow-y-auto p-4">
+      <WizardProgress steps={["Shipment details","Import charges","Review & register"]} step={shipmentStep}/>
+      <form id="shipment-register-form" onSubmit={add} onInvalidCapture={event=>{const field=event.target;if(!(field instanceof HTMLElement))return;const section=field.closest("[data-shipment-step]");const n=Number(section?.getAttribute("data-shipment-step"));if(n===0||n===1||n===2)setShipmentStep(n);}} className="min-h-0 flex-1 overflow-y-auto p-4">
       {error&&<p role="alert" className="mb-2 rounded bg-rose-50 p-2 text-sm text-rose-700">{error}</p>}
+      <section data-shipment-step="0" hidden={shipmentStep!==0}>
       <h3 className="mb-2 text-sm font-semibold text-slate-900">1. Purchase order and shipment details</h3>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <label className="text-xs font-semibold">Purchase order *
@@ -109,6 +115,8 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
               className="mt-1 block w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm" />
           </label>)}
       </div>
+      </section>
+      <section data-shipment-step="1" hidden={shipmentStep!==1}>
       <h3 className="mb-2 mt-4 border-t pt-3 text-sm font-semibold text-slate-900">2. Currency and import charges</h3>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <label className="text-xs font-semibold">Invoice currency<select value={form.currency} onChange={e=>setForm(v=>({...v,currency:e.target.value,exchangeRateLkr:e.target.value==='LKR'?'1':''}))}
@@ -117,9 +125,12 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
         {([['exchangeRateLkr','LKR per foreign unit *'],['freightLkr','Freight LKR'],['customsLkr','Customs / duty LKR'],['clearanceLkr','Clearance LKR']] as const).map(([field,label])=><label key={field} className="text-xs font-semibold">{label}<input required={field==='exchangeRateLkr'} type="number" min={field==='exchangeRateLkr'?'0.000001':'0'} step={field==='exchangeRateLkr'?'any':'0.01'} value={form[field]} onChange={e=>setForm(v=>({...v,[field]:e.target.value}))} className="mt-1 block w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm"/></label>)}
       </div>
       <p className="mt-2 text-xs text-slate-600">Exchange rate is the documented LKR rate per foreign currency unit. Purchase order values are already in LKR; do not convert them again.</p>
+      </section>
+      <section data-shipment-step="2" hidden={shipmentStep!==2}>
       <h3 className="mb-2 mt-4 border-t pt-3 text-sm font-semibold text-slate-900">3. Review shipment and estimated landed cost</h3>
+      <dl className="grid gap-2 rounded-lg border bg-white p-3 text-sm sm:grid-cols-2"><div><dt className="text-xs text-slate-500">Purchase order</dt><dd className="font-semibold">{selectedOrder?.poNumber||"Unavailable"}</dd></div><div><dt className="text-xs text-slate-500">Supplier</dt><dd className="font-semibold">{selectedOrder?.supplierName||"Unavailable"}</dd></div><div><dt className="text-xs text-slate-500">Shipment reference</dt><dd>{form.shipmentReference}</dd></div><div><dt className="text-xs text-slate-500">Container / BL</dt><dd>{form.containerNumber||"Not provided"}</dd></div><div><dt className="text-xs text-slate-500">Expected arrival</dt><dd>{form.etaDate||"Not provided"}</dd></div><div><dt className="text-xs text-slate-500">Recorded exchange rate</dt><dd>{form.currency} · {form.exchangeRateLkr} LKR per unit</dd></div>{([["Freight",form.freightLkr],["Customs / duty",form.customsLkr],["Clearance",form.clearanceLkr]] as const).map(([label,value])=><div key={label}><dt className="text-xs text-slate-500">{label}</dt><dd>Rs. {format(value)}</dd></div>)}</dl>
       {validCharges&&selectedOrder&&<div className="mt-3 grid grid-cols-1 gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:grid-cols-3"><div><p className="text-xs text-slate-500">Purchase order value (LKR)</p><strong>Rs. {format(selectedOrder.total)}</strong></div><div><p className="text-xs text-slate-500">Import charges (LKR)</p><strong>Rs. {format(totalCharges)}</strong></div><div><p className="text-xs text-slate-500">Estimated landed total (LKR)</p><strong>Rs. {format(Number(selectedOrder.total)+totalCharges)}</strong></div></div>}
-      {registrationIssue&&<p role="status" className="mt-2 text-xs text-amber-800">{registrationIssue}</p>}
+
       {form.purchaseOrderId && <div className="mt-3 rounded-xl border border-slate-200 p-3">
         <h4 className="mb-2 text-xs font-bold text-slate-700">Linked purchase order · packaging quantities</h4>
         <div className="max-h-40 overflow-auto"><table className="w-full text-left text-xs">
@@ -132,8 +143,10 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
         <textarea value={form.notes} onChange={e=>setForm(v=>({...v,notes:e.target.value}))} rows={2} maxLength={2000} className="mt-1 w-full rounded-xl border border-slate-200 p-3 text-sm" />
       </label>
       <p className="mt-3 flex items-center gap-2 text-xs text-slate-500"><ShieldCheck className="h-4 w-4 text-emerald-600"/>Registering a shipment does not add stock or pay suppliers.</p>
+      </section>
+      {shipmentStepIssue&&<p role="status" className="mt-3 text-xs text-amber-800">{shipmentStepIssue}</p>}
       </form>
-      <footer className="shrink-0 flex justify-end gap-2 border-t p-3"><button type="button" disabled={saving} onClick={()=>setRegisterOpen(false)} className="rounded-lg border px-4 py-2 text-xs font-semibold">Cancel</button><button type="submit" form="shipment-register-form" disabled={saving||loading||!!registrationIssue} className="rounded-lg bg-amber-400 px-4 py-2 text-xs font-bold disabled:opacity-50">{saving?'Saving…':'Register shipment'}</button></footer>
+      <footer className="shrink-0 flex justify-end gap-2 border-t p-3"><button type="button" disabled={saving} onClick={()=>setRegisterOpen(false)} className="rounded-lg border px-4 py-2 text-xs font-semibold">Cancel</button><WizardNavigation step={shipmentStep} lastStep={2} busy={saving} nextDisabled={loading||!!shipmentStepIssue} onBack={()=>setShipmentStep(n=>Math.max(0,n-1))} onNext={advanceShipment}/>{shipmentStep===2&&<button type="submit" form="shipment-register-form" disabled={saving||loading||!!registrationIssue} className="rounded-lg bg-amber-400 px-4 py-2 text-xs font-bold disabled:opacity-50">{saving?'Saving…':'Register shipment'}</button>}</footer>
       </EditorDialogFrame>
     </div>,document.body)}
    <section className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
