@@ -24,6 +24,16 @@ export async function supplierOrderBalances(client:PoolClient,shopId:string,poId
  const missing=await client.query("SELECT 1 FROM supplier_payments p WHERE p.shop_id=$1 AND p.purchase_order_id=$2 AND ($3::text IS NULL OR p.id<>$3) AND NOT EXISTS(SELECT 1 FROM ars_gl_journals j WHERE j.shop_id=p.shop_id AND j.source_kind='SupplierPayment' AND j.source_id=p.id) LIMIT 1",[shopId,poId,excludePayment??null]);
  if(missing.rowCount)throw Error('Historical supplier payments require reconciliation.');
  const a=await supplierControl(client,shopId,'supplierAdvances'),p=await supplierControl(client,shopId,'supplierPayables');
+ // Order-linked reversals are not included in the source-kind balance query below.
+ // Fail closed rather than allocating new money against balances known to be stale.
+ const reversed=await client.query(`SELECT 1 FROM ars_gl_journals j WHERE j.shop_id=$1 AND EXISTS(
+ SELECT 1 FROM ars_gl_journals r WHERE r.shop_id=j.shop_id AND r.source_kind='Reversal' AND r.source_id=j.id) AND (
+ (j.source_kind='SupplierPayment' AND EXISTS(SELECT 1 FROM supplier_payments s WHERE s.shop_id=$1 AND s.id=j.source_id AND s.purchase_order_id=$2))
+ OR (j.source_kind='PurchaseReceipt' AND j.source_id=$2)
+ OR (j.source_kind='ReceiptBatch' AND EXISTS(SELECT 1 FROM ars_receipt_batches b WHERE b.shop_id=$1 AND b.id=j.source_id AND b.purchase_order_id=$2))
+ OR (j.source_kind='PurchaseReturn' AND EXISTS(SELECT 1 FROM ars_gl_purchase_returns h WHERE h.shop_id=$1 AND h.id=j.source_id AND h.purchase_order_id=$2))
+ OR (j.source_kind='SupplierReturnRefund' AND EXISTS(SELECT 1 FROM ars_gl_supplier_refunds f JOIN ars_gl_purchase_returns h ON h.shop_id=f.shop_id AND h.id=f.return_id WHERE f.shop_id=$1 AND f.id=j.source_id AND h.purchase_order_id=$2))) LIMIT 1`,[shopId,poId]);
+ if(reversed.rowCount)throw Error('Reversed supplier journals require reconciliation.');
  const rows=(await client.query(`SELECT l.account_code,COALESCE(SUM(l.debit-l.credit),0)::numeric(24,2)::text AS net
  FROM ars_gl_journals j JOIN ars_gl_lines l ON l.shop_id=j.shop_id AND l.journal_id=j.id
  WHERE j.shop_id=$1 AND l.account_code=ANY($3::text[]) AND (
