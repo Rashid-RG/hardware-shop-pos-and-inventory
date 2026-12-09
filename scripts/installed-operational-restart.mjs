@@ -242,14 +242,16 @@ export async function assertOperationalStartup(client,{project,runtime,version,s
   if(locks.rows.length!==1||locks.rows[0]?.owned!==true)throw Error('Ordinary startup protection unavailable.');
   return true;
  };
+ let verifiedRepair=false;
  if(loc.platform==='win32'&&exists(path.join(loc.control,'repair-operational-authorization.json'))){
   if(!windowsRepairExecutionEnabled)throw Error('Repair operational startup is not enabled.');
   const identity=await client.query("SELECT current_database() AS database, system_identifier::text AS \"systemIdentifier\", (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS \"databaseOid\" FROM pg_control_system()");
   if(identity.rows.length!==1)throw Error('Repair operational database identity unavailable.');
   await inspectRepairOperationalAuthorization(loc,{project:fs.realpathSync(project),runtime:fs.realpathSync(runtime),version,serverPath,expected:identity.rows[0],assertProtected:check});
+  verifiedRepair=true;
  }
  const r=await inspectOperationalRelease(loc,check,coldAuthorizationDigest);
- if(!r)return;
+ if(!r){if(verifiedRepair)await check();return verifiedRepair;}
  const actualProject=fs.realpathSync(project),actualRuntime=fs.realpathSync(runtime);
  if(!samePath(actualProject,r.release.project)||version!==r.release.version||!samePath(serverPath,path.join(actualProject,'dist','server.cjs')))throw Error('Unauthorized installed release startup.');
  if(!samePath(actualRuntime,r.runtime)){
@@ -261,4 +263,5 @@ export async function assertOperationalStartup(client,{project,runtime,version,s
  const identity=await client.query("SELECT current_database() AS database, system_identifier::text AS \"systemIdentifier\", (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS \"databaseOid\" FROM pg_control_system()");
  if(identity.rows.length!==1||!equal(identity.rows[0],r.database,dbKeys))throw Error('Operational database identity mismatch.');
  await check();
+ return true;
 }
