@@ -1,3 +1,4 @@
+import { WizardProgress, WizardNavigation } from './WizardNavigation';
 import {purchaseOrderDocument} from '../utils/purchaseOrderDocument';
 import ImportChargeRecovery from './ImportChargeRecovery';
 import DisbursementVoucherActions from './DisbursementVoucherActions';
@@ -226,6 +227,8 @@ export default function SupplierPurchaseView({
 
   // New PO Composer details
   const [isPOOpen, setIsPOOpen] = useState(false);
+  const [poStep,setPOStep]=useState(0);
+  const poSubmitLock=React.useRef(false);
   const [poSupplierId, setPoSupplierId] = useState('');
   const [poItems, setPoItems] = useState<PurchaseOrder['items']>([]);
   const [selectedAddProductId, setSelectedAddProductId] = useState('');
@@ -365,7 +368,7 @@ export default function SupplierPurchaseView({
   };
 
   const handleCreatePurchaseRequest = async () => {
-    if(isPOSubmitting)return;
+    if(isPOSubmitting||poSubmitLock.current||poStep!==2||selectedAddProductId)return;
     if (!poSupplierId) {
       notify.warning('Please designate concrete Supplier target.');
       return;
@@ -376,7 +379,7 @@ export default function SupplierPurchaseView({
     }
     const matchSup = suppliers.find((s) => s.id === poSupplierId);
     if (!matchSup) {notify.warning('The selected supplier is no longer available. Choose another supplier.');return;}
-    setIsPOSubmitting(true);
+    poSubmitLock.current=true;setIsPOSubmitting(true);
 
     try {
       await onCreatePO({
@@ -392,7 +395,7 @@ export default function SupplierPurchaseView({
     } catch (err) {
       notify.error('Failed to create purchase order: ' + err);
     } finally {
-      setIsPOSubmitting(false);
+      poSubmitLock.current=false;setIsPOSubmitting(false);
     }
   };
 
@@ -561,7 +564,7 @@ export default function SupplierPurchaseView({
       {activeTab === 'purchases' && (
         <div className="space-y-3">
           <div className="space-y-3 bg-white p-3 rounded-xl border border-slate-100 shadow-2xs">
-            <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold text-slate-900">Purchase orders</h3>{canModify&&<button type="button" id="btn-trigger-po-create" onClick={()=>{setPoItems([]);setIsPOOpen(true);}} className="flex items-center gap-2 rounded-lg bg-[#182a45] px-4 py-2.5 text-sm font-semibold text-white"><Plus className="h-4 w-4"/>New purchase order</button>}</div>
+            <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold text-slate-900">Purchase orders</h3>{canModify&&<button type="button" id="btn-trigger-po-create" onClick={()=>{setPoItems([]);setPoSupplierId('');setSelectedAddProductId('');setVariantId('');setSellingUnitId('');setPOStep(0);setIsPOOpen(true);}} className="flex items-center gap-2 rounded-lg bg-[#182a45] px-4 py-2.5 text-sm font-semibold text-white"><Plus className="h-4 w-4"/>New purchase order</button>}</div>
             <div className="flex flex-wrap items-end gap-2">
             <label className="flex-1 min-w-44 text-xs font-semibold text-slate-600">Search
               
@@ -969,9 +972,9 @@ export default function SupplierPurchaseView({
       {isPOOpen && createPortal(
         <div id="po-modal-backdrop" className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-[120]">
           <EditorDialogFrame title="Create purchase order" subtitle="Select a supplier, add products and review the estimated order cost." section="Purchasing" closeLabel="Close purchase order" busy={isPOSubmitting} onClose={()=>setIsPOOpen(false)}>
-            {/* Step 1: Supplier Selector */}
+            <WizardProgress steps={["Supplier","Order items","Review & create"]} step={poStep}/>
             <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 space-y-3 text-xs font-sans">
-              <div>
+              <section hidden={poStep!==0}>
                 <label className="block text-slate-500 font-semibold mb-1">Designated Wholesale Vendor *</label>
                 <select
                   id="po-vendor-select"
@@ -986,10 +989,11 @@ export default function SupplierPurchaseView({
                     </option>
                   ))}
                 </select>
-              </div>
+                <p className="mt-2 text-xs text-slate-600">Choose the supplier for this order before adding products.</p>
+              </section>
 
               {/* Step 2: Add lines tool */}
-              <div className="bg-slate-50 p-3 rounded-lg border border-slate-150 space-y-3.5">
+              <section hidden={poStep!==1}><div className="bg-slate-50 p-3 rounded-lg border border-slate-150 space-y-3.5">
                 <p className="font-bold text-slate-900 text-[11px] uppercase tracking-wide">
                   Draft Restock item Line Composer
                 </p>
@@ -1078,12 +1082,15 @@ export default function SupplierPurchaseView({
                   onClick={handleAddItemLine}
                   className="w-full py-1.5 bg-slate-900 hover:bg-slate-950 text-slate-100 font-bold rounded-lg text-[10px] uppercase"
                 >
-                  Add line item line
+                  Add line item
                 </button>
               </div>
 
+              {selectedAddProductId&&<p role="status" className="mt-2 text-xs text-amber-800">Add the selected product before continuing, or clear the product selection.</p>}
+              </section>
+              {poStep===2&&<section className="rounded-xl border bg-slate-50 p-3 space-y-2"><h3 className="text-sm font-bold">Review purchase order</h3><p>Supplier: <strong>{suppliers.find(s=>s.id===poSupplierId)?.companyName||suppliers.find(s=>s.id===poSupplierId)?.name||"Supplier unavailable"}</strong></p><p className="text-slate-600">Check quantities, purchasing units and costs before creating the order. Receiving and payment are separate operations.</p></section>}
               {/* Step 3: Lines visual checklist */}
-              <div className="space-y-2.5">
+              <section hidden={poStep===0} className="space-y-2.5">
                 <p className="font-semibold text-slate-500">Draft Line Items checklist:</p>
                 <div className="divide-y divide-slate-100 border border-slate-150 rounded-lg max-h-36 overflow-y-auto bg-white">
                   {poItems.map((lin, index) => (
@@ -1096,7 +1103,7 @@ export default function SupplierPurchaseView({
                       </div>
                       <div className="flex items-center gap-4">
                         <span className="font-bold text-slate-900">{currencySymbol}{(lin.quantity * lin.costPrice).toFixed(2)}</span>
-                        <button
+                        <button type="button" hidden={poStep!==1} disabled={isPOSubmitting}
                           onClick={() => handleRemoveLine(index)}
                           className="text-slate-400 hover:text-rose-500"
                         >
@@ -1110,7 +1117,7 @@ export default function SupplierPurchaseView({
                     <p className="text-center py-6 text-slate-400 text-[11px] font-sans">No lines compiled. Compile at least 1 purchase target above</p>
                   )}
                 </div>
-              </div>
+              </section>
 
             </div>
               {/* Step 4: Submission */}
@@ -1131,7 +1138,8 @@ export default function SupplierPurchaseView({
                   >
                     Cancel
                   </button>
-                  <button
+                  <WizardNavigation step={poStep} lastStep={2} busy={isPOSubmitting} nextDisabled={!suppliers.some(s=>s.id===poSupplierId)||(poStep===1&&(poItems.length===0||!!selectedAddProductId))} onBack={()=>setPOStep(n=>Math.max(0,n-1))} onNext={()=>setPOStep(n=>Math.min(2,n+1))}/>
+                  {poStep===2&&<button
                     id="btn-po-create-submit"
                     type="button"
                     disabled={isPOSubmitting || !suppliers.some(s=>s.id===poSupplierId) || poItems.length === 0}
@@ -1139,7 +1147,7 @@ export default function SupplierPurchaseView({
                     className="px-4 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded shadow-3xs"
                   >
                     {isPOSubmitting ? 'Submitting PO draft...' : 'Create purchase order'}
-                  </button>
+                  </button>}
                 </div>
               </div>
           </EditorDialogFrame>
