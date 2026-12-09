@@ -1,3 +1,15 @@
+// Only registered Express route templates are recorded; never use the URL,
+// headers, query, route parameters, request body or error text.
+export function normalizeDesktopRequestFailure(value){
+ if(!value||typeof value.finished!=='boolean')return undefined;
+ const method=['GET','POST','PUT','PATCH','DELETE','HEAD','OPTIONS'].includes(value.method)?value.method:'other';
+ const route=typeof value.route==='string'&&/^\/api\/[A-Za-z0-9_/:.-]{1,150}$/.test(value.route)?value.route:'unresolved-route';
+ const statusCode=Number.isInteger(value.statusCode)&&value.statusCode>=100&&value.statusCode<=599?value.statusCode:null;
+ return {method,route,finished:value.finished,statusCode};
+}
+export function desktopRequestFailureEvidence(response,finished){
+ return normalizeDesktopRequestFailure({method:response.req?.method,route:response.req?.route?.path,finished,statusCode:response.statusCode});
+}
 // Server-owned request admission evidence. Never infer safety from HTTP
 // status codes, client claims or a missing response after route admission.
 export function createMutationAdmissionTracker(){
@@ -39,8 +51,12 @@ export function bindAdmittedDesktopResponse(response,tracker,beginActivity){
  if(response.destroyed||response.writableEnded)throw Error('Response unavailable before business admission.');
  const finish=beginActivity('request');
  if(!finish)return;
- response.once('finish',()=>finish(tracker.responseSettled(response,true)));
- response.once('close',()=>{if(!response.writableFinished)finish(tracker.responseSettled(response,false));});
+ const settle=finished=>{
+  const ok=tracker.responseSettled(response,finished);
+  finish(ok,ok?undefined:desktopRequestFailureEvidence(response,finished));
+ };
+ response.once('finish',()=>settle(true));
+ response.once('close',()=>{if(!response.writableFinished)settle(false);});
 }
 
 // Exact server-owned allowlist, relative to the /api admission middleware.
@@ -48,5 +64,5 @@ export function bindAdmittedDesktopResponse(response,tracker,beginActivity){
 // or deferred business side effects. The independent transaction fence is
 // never bypassed. Re-audit this list if any handler gains side effects.
 export function isAuditedDesktopReadRequest(method,route){
- return method==='GET'&&(route==='/auth/setup-status'||route==='/desktop-update/status'||route==='/desktop-update/details'||route==='/invoice-draft'||route==='/db'||route==='/settings'||route==='/auth/recovery-status');
+ return method==='GET'&&(route==='/auth/setup-status'||route==='/desktop-update/status'||route==='/desktop-update/details'||route==='/invoice-draft'||route==='/db'||route==='/settings'||route==='/auth/recovery-status'||route==='/financial-accounts'||route==='/admin/email-recovery'||route==='/admin/offline-recovery'||route==='/backup/daily-local-status');
 }

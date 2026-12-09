@@ -309,3 +309,15 @@ test('typed interrupted-session refusal navigates to maintenance without startin
  assert.doesNotMatch(branch,/Remove-Item|Move-Item|Start-Process/);
  assert.match(menu,/\$checkpoint\.phase -ceq 'busy' -or \$retainedCommit/);
 });
+
+test('request failure metadata is diagnostic only and cannot turn a failed shutdown into safe restart',t=>{
+ const f=fixture(t),c=f.create();c.startupFinished();
+ const finish=c.enter('request');
+ finish(false,{method:'PUT',route:'/api/invoice-draft',finished:false,statusCode:200,body:{password:'not-recorded'}});
+ const file=path.join(f.loc.control,'session-diagnostic-'+'a'.repeat(32)+'-activity-failed.json');
+ const d=JSON.parse(fs.readFileSync(file,'utf8'));
+ assert.deepEqual(d.request,{method:'PUT',route:'/api/invoice-draft',finished:false,statusCode:200});
+ assert.equal(d.startupAllowed,false);assert.equal(d.recoveryAllowed,false);
+ assert.equal(c.finishShutdown(true),false);
+ assert.throws(f.inspect,{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
+});

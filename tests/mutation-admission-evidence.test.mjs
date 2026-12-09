@@ -83,12 +83,12 @@ test('durable request admission occurs after body parsing and the write queue ch
 
 
 test('only exact audited read routes omit HTTP response uncertainty; mutations and unknown GETs stay protected',()=>{
- for(const p of ['/auth/setup-status','/desktop-update/status','/desktop-update/details','/invoice-draft','/db','/settings','/auth/recovery-status']){
+ for(const p of ['/auth/setup-status','/desktop-update/status','/desktop-update/details','/invoice-draft','/db','/settings','/auth/recovery-status','/financial-accounts','/admin/email-recovery','/admin/offline-recovery','/backup/daily-local-status']){
   assert.equal(isAuditedDesktopReadRequest('GET',p),true);
   for(const method of ['POST','PUT','PATCH','DELETE','HEAD','OPTIONS'])assert.equal(isAuditedDesktopReadRequest(method,p),false);
   for(const other of [p+'/',p+'/extra',p.toUpperCase()])assert.equal(isAuditedDesktopReadRequest('GET',other),false);
  }
- for(const p of ['/db/reset','/sales','/auth/login','/desktop-update/check','/desktop-update/download','/desktop-update/prepare','/backup/daily-local-status'])assert.equal(isAuditedDesktopReadRequest('GET',p),false);
+ for(const p of ['/db/reset','/sales','/auth/login','/desktop-update/check','/desktop-update/download','/desktop-update/prepare','/backup/storage-health','/admin/business-email','/backup/cloud-setup'])assert.equal(isAuditedDesktopReadRequest('GET',p),false);
 });
 test('audited response omission occurs after health admission and does not bypass the database fence',()=>{
  const s=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
@@ -119,4 +119,40 @@ test('audited POS hydration and recovery status are read-only while business mut
   response.emit('close');
  }
  assert.deepEqual(events,['/db/reset',false]);
+});
+
+test('audited financial lookup and status reads have no business mutation; neighboring writes remain tracked',()=>{
+ const s=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ for(const route of ['/financial-accounts','/admin/email-recovery','/admin/offline-recovery','/backup/daily-local-status']){
+  const start=s.indexOf("app.get('/api"+route+"',");
+  const end=s.indexOf('\n});',start);
+  assert.ok(start>0&&end>start,route);
+  const handler=s.slice(start,end);
+  assert.match(handler,/res\.json\(/);
+  assert.doesNotMatch(handler,/INSERT INTO|UPDATE\s+\w+\s+SET|DELETE FROM|saveDb\(|writeFile|unlink|sendMail/);
+  assert.equal(isAuditedDesktopReadRequest('GET',route),true);
+  assert.equal(isAuditedDesktopReadRequest('POST',route),false);
+ }
+ const f=readFileSync(new URL('../backend/financialAccounts.ts',import.meta.url),'utf8');
+ const read=f.slice(f.indexOf('export async function listFinancialAccounts'),f.indexOf('export async function createFinancialAccount'));
+ assert.match(read,/SELECT a\.id,a\.name/);
+ assert.doesNotMatch(read,/INSERT INTO|UPDATE\s+\w+\s+SET|DELETE FROM/);
+ const tracker=createMutationAdmissionTracker(),events=[];
+ for(const [method,route] of [['GET','/financial-accounts'],['GET','/admin/offline-recovery'],['POST','/financial-accounts'],['GET','/unknown']]){
+  const response=Object.assign(new EventEmitter(),{statusCode:503,writableFinished:false});
+  if(!isAuditedDesktopReadRequest(method,route))bindAdmittedDesktopResponse(response,tracker,()=>{events.push(method+' '+route);return ok=>events.push(ok);});
+  response.emit('close');
+ }
+ assert.deepEqual(events,['POST /financial-accounts',false,'GET /unknown',false]);
+});
+test('uncertain request diagnostic includes only method, registered template and response outcome',()=>{
+ const tracker=createMutationAdmissionTracker(),events=[];
+ const response=Object.assign(new EventEmitter(),{statusCode:503,writableFinished:false,req:{method:'PUT',route:{path:'/api/transactions/:id'},originalUrl:'/api/transactions/private-id?secret=secret',body:{password:'private'},headers:{authorization:'private'}}});
+ tracker.queued(response);bindAdmittedDesktopResponse(response,tracker,()=> (ok,evidence)=>events.push({ok,evidence}));tracker.admitted(response);
+ response.emit('close');
+ assert.deepEqual(events,[{ok:false,evidence:{method:'PUT',route:'/api/transactions/:id',finished:false,statusCode:503}}]);
+ const unknown=Object.assign(new EventEmitter(),{statusCode:500,writableFinished:true,req:{method:'GET',originalUrl:'/api/private-secret?token=private'}});
+ bindAdmittedDesktopResponse(unknown,tracker,()=> (ok,evidence)=>events.push({ok,evidence}));
+ unknown.emit('finish');
+ assert.deepEqual(events[1],{ok:false,evidence:{method:'GET',route:'unresolved-route',finished:true,statusCode:500}});
 });

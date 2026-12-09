@@ -401,10 +401,10 @@ const desktopCheckpointFailure=(error:unknown)=>{
   console.error('Desktop session evidence persistence failed.',error);
 };
 const beginDesktopActivity=(category:'database'|'request'|'background'='database')=>{
-  let finish: ((ok?:boolean)=>void)|undefined;
+  let finish: ((ok?:boolean,requestFailure?:unknown)=>void)|undefined;
   try{finish=desktopCheckpoint?.enter(category);}catch(error){desktopCheckpointFailure(error);throw error;}
   if(!finish)return undefined;
-  return (ok=true)=>{try{finish!(ok);}catch(error){desktopCheckpointFailure(error);}};
+  return (ok=true,requestFailure?:unknown)=>{try{finish!(ok,requestFailure);}catch(error){desktopCheckpointFailure(error);}};
 };
 
 const flagWriterLeaseLoss = (client:Client, error:unknown, origin:'transport'|'heartbeat'|'commit'|'startup') => {

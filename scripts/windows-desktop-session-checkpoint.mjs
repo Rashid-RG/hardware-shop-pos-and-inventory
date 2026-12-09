@@ -8,6 +8,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {inspectWindowsRepairRuntime} from './windows-repair-runtime-binding.mjs';
 import {validateInstalledDatabaseBinding} from './installed-database-host.mjs';
 import {createIdleRearmTracker} from './desktop-idle-rearm.mjs';
+import {normalizeDesktopRequestFailure} from './mutation-admission-evidence.mjs';
 import {allowLiveIdleOperationalPublication} from './writer-loss-closure-policy.mjs';
 import {assertNoUnsettledIdlePublication} from './idle-operational-publication.mjs';
 const digest=b=>createHash('sha256').update(b).digest('hex');
@@ -84,13 +85,14 @@ function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
  const reasons=['activity-failed','uncaught-exception','unhandled-rejection','background-stage-failed'];
  const stages=['outstanding-schedules','local-backup','cloud-backup','whatsapp-reminders','owner-digest','invoice-email'];
  let backgroundStage=null;
- const diagnostic=(reason,category)=>{
+ const diagnostic=(reason,category,requestFailure=undefined)=>{
   if(!reasons.includes(reason)||!categories.includes(category))return false;
   try{
    const saved=readDesktopEvidence(file);
    if(saved.digest!==current)return false;
    const report=path.join(path.dirname(file),'session-diagnostic-'+identity.pipe.slice(8)+'-'+reason+'.json');
-   const raw=Buffer.from(JSON.stringify({schema:1,kind:'windows-desktop-session-diagnostic',pid:identity.pid,pipe:identity.pipe,sequence,checkpointDigest:current,phase,reason,category,backgroundStage,active,activeByCategory:{...pending},fault,startupAllowed:false,recoveryAllowed:false,automaticReplayAllowed:false})+'\n');
+   const request=category==='request'?normalizeDesktopRequestFailure(requestFailure):undefined;
+   const raw=Buffer.from(JSON.stringify({schema:1,kind:'windows-desktop-session-diagnostic',pid:identity.pid,pipe:identity.pipe,sequence,checkpointDigest:current,phase,reason,category,backgroundStage,active,activeByCategory:{...pending},fault,...(request?{request}:{}),startupAllowed:false,recoveryAllowed:false,automaticReplayAllowed:false})+'\n');
    if(!same(fs.realpathSync(path.dirname(file)),path.dirname(file)))return false;
    const fd=fs.openSync(report,'wx',0o600);
    try{if(fs.writeSync(fd,raw,0,raw.length,0)!==raw.length)throw Error('Incomplete session diagnostic.');fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
@@ -117,10 +119,10 @@ function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
  };
  publish('busy',true);
  const fail=()=>{fault=true;if(phase!=='busy')publish('busy');};
- const settle=(ok=true,category='unspecified')=>{
+ const settle=(ok=true,category='unspecified',requestFailure=undefined)=>{
   if(!ok)fault=true;
   if(active<1||pending[category]<1){fail();throw Error('Unbalanced desktop activity.');}
-  if(!ok)diagnostic('activity-failed',category);
+  if(!ok)diagnostic('activity-failed',category,requestFailure);
   pending[category]--;
   active--;
   if(active===0&&!fault&&mayIdle()&&phase!=='idle'&&!hasRetainedDesktopCommitIntent(path.dirname(file)))publish('idle');
@@ -149,7 +151,7 @@ function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
    if(phase!=='busy')publish('busy');
    active++;pending[category]++;
    let done=false;
-   return (ok=true)=>{if(done)return;done=true;settle(ok,category);};
+   return (ok=true,requestFailure=undefined)=>{if(done)return;done=true;settle(ok,category,requestFailure);};
   },
   startupFinished(){settle(true,'startup');},
   // Only this still-running session can settle a transiently unhealthy
