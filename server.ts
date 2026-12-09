@@ -1,6 +1,6 @@
 import {initOperationalDatabaseIndexes} from './backend/operationalDatabaseAudit';
 import {initWhatsAppReminders,listReminderQueue,saveReminderConsent,runWhatsAppReminders} from './backend/whatsappReminders';
-import {invoiceEmail,passwordRecoveryEmail,validNotificationEmail,ownerVerificationEmail,registrationEmail} from './backend/services/businessEmail.mjs';
+import {invoiceEmail,passwordRecoveryEmail,validNotificationEmail,ownerVerificationEmail,registrationEmail,recoveryConnectionTestEmail} from './backend/services/businessEmail.mjs';
 import {initBusinessEmailOutbox,enqueueInvoiceOwnerEmail,enqueueBusinessOwnerEvent,quarantinePreviousOwnerJobs,enqueueManagedWelcome} from './backend/services/businessEmailOutbox.mjs';
 import {runInvoiceEmailWorker} from './backend/services/businessEmailWorker.mjs';
 import {createEmailDeliveryBinding,openEmailDeliveryGuard,replaceEmailDeliveryBinding} from './backend/services/businessEmailReplayGuard.mjs';
@@ -3741,7 +3741,7 @@ app.post('/api/admin/email-recovery', requireLocalRecoveryOwner, recoveryLimiter
   const transport=nodemailer.createTransport({host:config.host,port:config.port,secure:false,requireTLS:true,auth:{user,pass},connectionTimeout:10000,greetingTimeout:10000,socketTimeout:15000});
   try {
     await transport.verify();
-    await transport.sendMail({from,to:account.email,subject:'ARS Distributors recovery connection test',text:'Your administrator has tested the email recovery connection.'});
+    await transport.sendMail({from,to:account.email,...recoveryConnectionTestEmail()});
   } catch { return res.status(502).json({error:'Brevo connection or test delivery failed. Check your SMTP key and verified sender.'}); }
   finally { transport.close(); }
   if (req.aborted || res.destroyed) return;

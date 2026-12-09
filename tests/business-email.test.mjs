@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {invoiceEmail,passwordRecoveryEmail,registrationEmail,validNotificationEmail,ownerVerificationEmail,businessEventEmail,dailyBusinessDigestEmail,businessEmailLogos} from '../backend/services/businessEmail.mjs';
+import {invoiceEmail,passwordRecoveryEmail,registrationEmail,validNotificationEmail,ownerVerificationEmail,businessEventEmail,dailyBusinessDigestEmail,businessEmailLogos,recoveryConnectionTestEmail} from '../backend/services/businessEmail.mjs';
 test('invoice mail escapes user values, provides plain text and preserves branding',()=>{
  const mail=invoiceEmail({invoice:{invoiceNumber:'10010',customerName:'<img src=x onerror=alert(1)>',date:'2026-12-08T01:00:00Z',total:45750,paymentMethod:'Cash'},shopName:'ARS & Distributors',message:'<script>bad</script>',subject:'Invoice\r\nBcc: unexpected'});
  assert.match(mail.html,/ARS &amp; Distributors/);
@@ -32,13 +32,18 @@ test('every automatic template retains both fixed approved PNG logos and text fa
  const invoice={invoiceNumber:'10010',customerName:'Customer',date:'2026-12-08T01:00:00Z',total:45750,paymentMethod:'Cash'};
  const event={reference:'PAY-1',customerName:'A & B',date:'2026-12-08',amount:500,method:'Cash',invoiceNumber:'10010'};
  const digest={salesDay:'2026-12-08',observedDay:'2026-12-09',invoices:1,cancelled:0,grossInvoiceValue:45750,lowStockCount:0,lowStock:[],cheques:[],backupHealth:'Not verified'};
- const mail=[invoiceEmail({invoice}),passwordRecoveryEmail('012345'),ownerVerificationEmail('012345'),registrationEmail({name:'Owner',verified:true}),registrationEmail({name:'Owner'}),businessEventEmail({...event,kind:'customer-payment'}),businessEventEmail({...event,kind:'invoice-refund'}),businessEventEmail({...event,kind:'partial-sales-return',receivableReduction:100}),dailyBusinessDigestEmail(digest)];
+ const mail=[invoiceEmail({invoice}),passwordRecoveryEmail('012345'),ownerVerificationEmail('012345'),registrationEmail({name:'Owner',verified:true}),registrationEmail({name:'Owner'}),businessEventEmail({...event,kind:'customer-payment'}),businessEventEmail({...event,kind:'invoice-refund'}),businessEventEmail({...event,kind:'partial-sales-return',receivableReduction:100}),dailyBusinessDigestEmail(digest),businessEventEmail({...event,kind:'supplier-payment',supplierName:'Supplier'}),businessEventEmail({...event,kind:'purchase-order-created',supplierName:'Supplier'}),recoveryConnectionTestEmail()];
  for(const m of mail){
   assert.deepEqual([...m.html.matchAll(/<img src="([^"]+)"/g)].map(x=>x[1]),[businessEmailLogos.ars,businessEmailLogos.rsNextward]);
   assert.match(m.html,/alt="ARS logo"/);
   assert.match(m.html,/alt="RS Nextward"/);
   assert.match(m.html,/Powered by RS Nextward/);
   assert.match(m.text,/Powered by RS Nextward/);
+  for(const body of [m.html,m.text]){
+   assert.equal((body.match(/This is an automatically generated email\. Please do not reply to this message\./g)||[]).length,1);
+   assert.match(body,/For assistance, please contact our authorized support team\./);
+   assert.ok(body.indexOf('Please do not reply')<body.indexOf('Powered by RS Nextward'));
+  }
   assert.match(m.html,/name="viewport"/);
   assert.doesNotMatch(m.html,/<script>|<iframe|<form|data:image|cid:/i);
   assert.ok(m.html.length<100000);
@@ -60,4 +65,11 @@ test('email logo assets are PNGs and the parent wordmark matches the existing pr
  assert.equal(rs.readUInt32BE(20),72);
  const source=read('src/utils/rsNextwardPrintLogo.ts').toString();
  assert.equal(rs.toString('base64'),source.match(/rsNextwardLogoBase64='([^']+)'/)[1]);
+});
+
+test('recovery connection test uses shared branded no-reply template',()=>{
+ const server=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ assert.match(server,/sendMail\(\{from,to:account\.email,\.\.\.recoveryConnectionTestEmail\(\)\}\)/);
+ assert.match(passwordRecoveryEmail('012345').text,/Never share this code/);
+ assert.match(ownerVerificationEmail('012345').text,/Never share this code/);
 });

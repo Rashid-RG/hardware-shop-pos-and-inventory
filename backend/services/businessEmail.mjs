@@ -12,6 +12,8 @@ export const businessEmailLogos=Object.freeze({
  ars:'https://raw.githubusercontent.com/Rashid-RG/hardware-shop-pos-and-inventory/3a27f6441898f6203452b7ed1f7978aeec230b2d/public/email/ars-distributors.png',
  rsNextward:'https://raw.githubusercontent.com/Rashid-RG/hardware-shop-pos-and-inventory/3a27f6441898f6203452b7ed1f7978aeec230b2d/public/email/rs-nextward.png'
 });
+const automatedNotice='This is an automatically generated email. Please do not reply to this message.';
+const supportNotice='For assistance, please contact our authorized support team.';
 function compose({title,subject,intro,rows=[],message='',footer='This is an automated notification from your business workspace.',brand='ARS Distributors'}){
  const safeBrand=escapeHtml(brand);
  const table=rows.map(([label,value])=>{
@@ -19,8 +21,8 @@ function compose({title,subject,intro,rows=[],message='',footer='This is an auto
   return '<tr><td style="padding:12px 10px;color:#475569;vertical-align:top;border-bottom:1px solid #e2e8f0;word-break:break-word">'+escapeHtml(label)+'</td><td align="right" style="padding:12px 10px;color:#10243e;font-size:'+(prominent?'20':'14')+'px;font-weight:700;vertical-align:top;word-break:break-word;border-bottom:1px solid #e2e8f0">'+escapeHtml(value)+'</td></tr>';
  }).join('');
  const header='<tr><td bgcolor="#10253e" style="padding:22px;background:#10253e;color:#ffffff"><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td width="60" valign="middle"><img src="'+businessEmailLogos.ars+'" width="52" height="52" alt="ARS logo" style="display:block;background:#ffffff;border:0;border-radius:8px"></td><td valign="middle" style="padding-left:8px;color:#ffffff;font-size:21px;line-height:1.3;font-weight:700;word-break:break-word">'+safeBrand+'<div style="font-size:11px;line-height:1.5;font-weight:400;color:#dbeafe;margin-top:4px">Business notifications</div></td></tr></table></td></tr>';
- const end='<tr><td bgcolor="#f8fafc" style="background:#f8fafc;padding:22px 16px;text-align:center;color:#475569;font-size:12px;line-height:1.6;border-top:1px solid #e2e8f0">'+escapeHtml(footer)+'<p style="margin:16px 0 6px;font-weight:bold">Powered by RS Nextward</p><img src="'+businessEmailLogos.rsNextward+'" width="140" height="29" alt="RS Nextward" style="display:block;margin:0 auto;border:0;background:#ffffff;max-width:100%;height:auto"></td></tr>';
- return {subject:cleanHeader(subject),text:[brand,title,intro,...rows.map(([k,v])=>k+': '+v),message,footer,'Powered by RS Nextward'].filter(Boolean).join('\n\n'),
+ const end='<tr><td bgcolor="#f8fafc" style="background:#f8fafc;padding:22px 16px;text-align:center;color:#475569;font-size:12px;line-height:1.6;border-top:1px solid #e2e8f0">'+escapeHtml(footer)+'<p style="margin:14px 0 4px;font-weight:bold">'+escapeHtml(automatedNotice)+'</p><p style="margin:0 0 8px">'+escapeHtml(supportNotice)+'</p><p style="margin:16px 0 6px;font-weight:bold">Powered by RS Nextward</p><img src="'+businessEmailLogos.rsNextward+'" width="140" height="29" alt="RS Nextward" style="display:block;margin:0 auto;border:0;background:#ffffff;max-width:100%;height:auto"></td></tr>';
+ return {subject:cleanHeader(subject),text:[brand,title,intro,...rows.map(([k,v])=>k+': '+v),message,footer,automatedNotice,supportNotice,'Powered by RS Nextward'].filter(Boolean).join('\n\n'),
  html:'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+escapeHtml(title)+'</title></head><body style="margin:0;padding:0;background:#f1f5f9;font-family:Arial,sans-serif;color:#172b42"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#f1f5f9"><tr><td align="center" style="padding:20px 10px"><!--[if mso]><table role="presentation" width="600" cellspacing="0" cellpadding="0"><tr><td><![endif]--><table role="presentation" width="100%" style="width:100%;max-width:600px;background:#ffffff;border:1px solid #dce4ed;border-radius:12px;overflow:hidden" cellspacing="0" cellpadding="0">'+header+'<tr><td style="padding:22px;font-size:14px;line-height:1.6"><h1 style="font-size:22px;line-height:1.3;margin:0 0 16px;color:#10253e">'+escapeHtml(title)+'</h1><p style="margin:0 0 16px;line-height:1.6">'+escapeHtml(intro)+'</p>'+(rows.length?'<table width="100%" cellspacing="0" cellpadding="0" style="margin:18px 0;background:#f8fafc;table-layout:fixed">'+table+'</table>':'')+(message?'<p style="white-space:pre-wrap;line-height:1.6;word-break:break-word">'+escapeHtml(message)+'</p>':'')+'</td></tr>'+end+'</table><!--[if mso]></td></tr></table><![endif]--></td></tr></table></body></html>'};
 }
 export function invoiceEmail({invoice,shopName='ARS Distributors',copyType='Duplicate Copy',message='',subject=''}){
@@ -32,6 +34,9 @@ export function invoiceEmail({invoice,shopName='ARS Distributors',copyType='Dupl
  intro:'Please find the invoice PDF attached for your records.',
  rows:[['Invoice number',invoice.invoiceNumber],['Copy type',copyType],['Customer',invoice.customerName||'Customer'],['Date',new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Colombo'}).format(date)],['Payment method',invoice.paymentMethod||'Not specified'],['Total','LKR '+total.toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2})]],message,
  footer:'Keep this invoice for your business records. Thank you for choosing ARS Distributors.'});
+}
+export function recoveryConnectionTestEmail(){
+ return compose({title:'Email recovery connection test',subject:'ARS Distributors recovery connection test',intro:'Your administrator has tested the email recovery connection.',footer:'No action is required.'});
 }
 export function passwordRecoveryEmail(code){
  if(!/^\d{6}$/.test(code))throw Error('Invalid recovery code.');
