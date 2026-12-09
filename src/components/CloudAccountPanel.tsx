@@ -5,8 +5,9 @@ type Status={available:boolean;reason?:string;email?:string;devices?:Device[];pe
 export function CloudAccountPanel({authToken,onRecoveryConnected}:{authToken:string;onRecoveryConnected?:()=>void}){
  const [state,setState]=useState<Status|null>(null),[open,setOpen]=useState(false),[password,setPassword]=useState(''),[enrollment,setEnrollment]=useState(''),[approval,setApproval]=useState(''),[pending,setPending]=useState(''),[url,setUrl]=useState(''),[phase,setPhase]=useState(''),[device,setDevice]=useState(''),[target,setTarget]=useState(''),[issued,setIssued]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false);
  const [recoveryCode,setRecoveryCode]=useState(''),[saved,setSaved]=useState(false),[recoveryMode,setRecoveryMode]=useState<'publish'|'connect'|null>(null);
+ const [candidate,setCandidate]=useState<{stem:string;capturedAt:string;deviceId:string}|null>(null),[trusted,setTrusted]=useState(false);
  const running=useRef(false),active=useRef<AbortController|null>(null);
- useEffect(()=>()=>{active.current?.abort();},[authToken]);
+ useEffect(()=>{setCandidate(null);setTrusted(false);return ()=>{active.current?.abort();};},[authToken]);
  async function call(action='',body?:object){
   const c=new AbortController();active.current=c;
   const r=await fetch('/api/admin/cloud-account'+(action?'/'+action:''),{method:body?'POST':'GET',headers:{Authorization:'Bearer '+authToken,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store',signal:c.signal});
@@ -17,6 +18,7 @@ export function CloudAccountPanel({authToken,onRecoveryConnected}:{authToken:str
   try{
    if(action==='load'){const data=await call();setState(data);if(!device&&data.devices?.length)setDevice(data.devices[0].deviceId);}
    else if(action==='start'){
+    setCandidate(null);setTrusted(false);
     const data=await call('start',{currentPassword:password,...(enrollment?{enrollmentCode:enrollment.trim()}:{})});setPending(data.requestId);setUrl(data.authorizationUrl);setPhase('waiting');setMessage('Open the secure Google sign-in page, then check the status.');
    }else if(action==='status'){
     const data=await call('status',{requestId:pending});setPhase(data.status);setMessage(data.status==='pending-approval'?'Google identity verified. A separate device approval code is required.':data.status==='approved'?'Device approved. Confirm your local administrator password to finish.':data.status==='waiting'?'Complete Google sign-in first.':'Sign-in expired or was not confirmed.');
@@ -26,15 +28,26 @@ export function CloudAccountPanel({authToken,onRecoveryConnected}:{authToken:str
     const data=await call('inspect',{deviceId:device});setMessage(data.envelopeExists?'Device authorized. An encrypted recovery record exists.':'Device authorized. No encrypted recovery record has been published.');
    }else if(action==='issue'){
     const data=await call('issue',{deviceId:device,requestId:target.trim(),currentPassword:password});setIssued(data.approvalCode);setTarget('');setMessage('Give the single-use approval code only to the replacement computer you intend to authorize.');
+   }else if(action==='prepare-discovered-recovery'){
+    if(!candidate||candidate.deviceId!==device||!trusted||!password)throw Error('Confirm the displayed backup and administrator password.');
+    const selected=candidate;
+    setCandidate(null);setTrusted(false);
+    const data=await call(action,{deviceId:selected.deviceId,currentPassword:password,stem:selected.stem,trustedBackupConfirmed:true,confirmation:'PREPARE TRUSTED RECOVERY COPY'});
+    if(data.operationalRecoveryAuthorized!==false)throw Error('Unexpected recovery authorization.');
+    if(data.state==='review-complete'&&data.copy?.stem===selected.stem&&data.review?.operationalRecoveryAuthorized===false){
+     setMessage(data.review.handoffEvidenceReady===true?'Isolated verification passed. Review the retained recovery copy in Backup & Recovery before maintenance handoff. No live data was replaced.':'Recovery copy tested, but further evidence is required before maintenance handoff. Review the retained recovery copy below. No live data was replaced.');
+    }else{setMessage('Preparation was not confirmed. Check retained recovery copies below before retrying. No operational restoration was authorized.');}
    }else if(action==='publish-recovery'||action==='retry-recovery'||action==='connect-recovery'){
+    if(action==='connect-recovery'){setCandidate(null);setTrusted(false);}
     const data=await call(action,{deviceId:device,currentPassword:password,...(action==='retry-recovery'?{}:{recoveryCode:recoveryCode.trim()}),confirmation:action==='connect-recovery'?'CONNECT ORIGINAL READ ONLY':'SAVED OFFLINE RECOVERY CODE'});
     if(action==='connect-recovery'){
      if(data.connected!==true||data.recoveryOnly!==true)throw Error('Recovery connection unavailable.');
      onRecoveryConnected?.();
      const discovery=data.discovery;
      const candidate=discovery?.candidate;
-     if(discovery?.state==='candidate-found'&&typeof candidate?.capturedAt==='string'&&Number.isFinite(Date.parse(candidate.capturedAt))&&candidate.verification==='not-tested'&&discovery.operationalRecoveryAuthorized===false){
-      setMessage('Original Drive connected read-only. Newest complete-format backup found: '+new Date(candidate.capturedAt).toLocaleString('en-LK',{timeZone:'Asia/Colombo'})+'. Select and verify this backup below before restoring business data.');
+     if(discovery?.state==='candidate-found'&&typeof candidate?.stem==='string'&&/^ars-[a-z0-9_-]{1,140}-v2-with-uploads$/i.test(candidate.stem)&&typeof candidate?.capturedAt==='string'&&Number.isFinite(Date.parse(candidate.capturedAt))&&candidate.verification==='not-tested'&&discovery.operationalRecoveryAuthorized===false){
+      setCandidate({stem:candidate.stem,capturedAt:candidate.capturedAt,deviceId:device});
+      setMessage('Original Drive connected read-only. Review and prepare the discovered backup below. No live data will be replaced.');
      }else if(discovery?.state==='no-backups'){
       setMessage('Original Drive connected read-only. No managed backup sets were found. Check the original backup folder.');
      }else if(discovery?.state==='review-required'){
@@ -51,7 +64,7 @@ export function CloudAccountPanel({authToken,onRecoveryConnected}:{authToken:str
  const input='mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm';
  const button='rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold disabled:opacity-40';
  return <section className="rounded-xl border bg-white p-4 space-y-3">
-  <button type="button" disabled={busy} className="flex w-full items-center gap-2 text-left font-semibold text-slate-900" onClick={()=>{if(open){setOpen(false);setPassword('');setEnrollment('');setApproval('');setIssued('');setRecoveryCode('');setSaved(false);setRecoveryMode(null);}else{setOpen(true);void run('load');}}}><ShieldCheck size={20}/> Business account & device authorization <span className="ml-auto text-xs text-slate-500">{open?'Close':'Open'}</span></button>
+  <button type="button" disabled={busy} className="flex w-full items-center gap-2 text-left font-semibold text-slate-900" onClick={()=>{if(open){setOpen(false);setPassword('');setEnrollment('');setApproval('');setIssued('');setRecoveryCode('');setSaved(false);setRecoveryMode(null);setCandidate(null);setTrusted(false);}else{setOpen(true);void run('load');}}}><ShieldCheck size={20}/> Business account & device authorization <span className="ml-auto text-xs text-slate-500">{open?'Close':'Open'}</span></button>
   {open&&<div className="space-y-3">
    <p className="text-xs text-slate-600">Connect the registered business account for protected recovery. Your normal offline login and billing are unchanged.</p>
    {!state?.available?<p role="status">{busy?'Checking account settings…':state?.reason==='verify-owner'?'Verify your registered business email in Business email & notifications first.':'Account service is not configured on this installation.'}</p>:<>
@@ -66,7 +79,7 @@ export function CloudAccountPanel({authToken,onRecoveryConnected}:{authToken:str
      <button className="ml-2 underline text-xs" disabled={busy} onClick={()=>{setPending('');setPhase('');setUrl('');setApproval('');}}>Start again</button>
     </>}
     {!!state.devices?.length&&<div className="space-y-2 border-t pt-3">
-     <label className="block">Stored device<select className={input} disabled={busy} value={device} onChange={e=>setDevice(e.target.value)}><option value="">Select device</option>{state.devices.map(d=><option key={d.deviceId} value={d.deviceId}>{d.deviceId.slice(0,8)} · expires {new Date(d.expiresAt*1000).toLocaleDateString()}</option>)}</select></label>
+     <label className="block">Stored device<select className={input} disabled={busy} value={device} onChange={e=>{setDevice(e.target.value);setCandidate(null);setTrusted(false);}}><option value="">Select device</option>{state.devices.map(d=><option key={d.deviceId} value={d.deviceId}>{d.deviceId.slice(0,8)} · expires {new Date(d.expiresAt*1000).toLocaleDateString()}</option>)}</select></label>
      <button className={button} disabled={busy||!device} onClick={()=>void run('inspect')}>Verify device authorization</button>
      <div className="rounded-lg border p-3 space-y-2">
       <h4 className="font-semibold">Encrypted backup recovery</h4>
@@ -83,6 +96,15 @@ export function CloudAccountPanel({authToken,onRecoveryConnected}:{authToken:str
        {recoveryMode==='publish'&&<button type="button" className="ml-2 text-xs underline" disabled={busy||!device||!password} onClick={()=>void run('retry-recovery')}>Retry previously saved record</button>}
        <button type="button" className="ml-2 text-xs underline" disabled={busy} onClick={()=>{setRecoveryMode(null);setRecoveryCode('');setSaved(false);}}>Cancel</button>
       </>}
+      {candidate&&candidate.deviceId===device&&<div className="rounded-lg border border-slate-300 bg-slate-50 p-3 space-y-2">
+       <h5 className="font-semibold text-sm">Prepare discovered backup</h5>
+       <p className="text-xs">{new Date(candidate.capturedAt).toLocaleString('en-LK',{timeZone:'Asia/Colombo'})} · Database and uploads · Not yet tested</p>
+       <p className="break-all text-xs text-slate-600">{candidate.stem}</p>
+       <p className="text-xs">This selection expires after five minutes. The app checks it again, downloads a separate copy and tests it in isolation. Live data is not replaced.</p>
+       <label className="flex items-start gap-2 text-xs"><input type="checkbox" checked={trusted} disabled={busy} onChange={e=>setTrusted(e.target.checked)}/>I recognize this backup as my trusted business backup.</label>
+       <button type="button" className={button} disabled={busy||!password||!trusted} onClick={()=>void run('prepare-discovered-recovery')}>Verify and prepare this backup</button>
+       <button type="button" className="ml-2 text-xs underline" disabled={busy} onClick={()=>{setCandidate(null);setTrusted(false);}}>Choose manually</button>
+      </div>}
      </div>
      <label className="block">New computer request ID<input className={input} maxLength={36} disabled={busy} value={target} onChange={e=>setTarget(e.target.value)}/></label>
      <button className={button} disabled={busy||!device||!password||target.trim().length!==36} onClick={()=>void run('issue')}>Issue one-time device approval</button>
