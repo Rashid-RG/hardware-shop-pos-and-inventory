@@ -306,7 +306,19 @@ export default function App() {
     if(!authUser||tab===activeTab||!permittedTabs(authUser.role).includes(tab))return;
     requestNavigation(()=>setActiveTab(tab));
   };
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  // Only a verified snapshot of the current authenticated shop may render a
+  // business workspace. Same-scope refreshes must not unmount its editors.
+  const hydrationScope = sessionToken && authUser ? JSON.stringify([sessionToken, authUser.email, authUser.role, authUser.scopedShopId || '', authUser.fixedShopId || '', [...(authUser.allowedShopIds || [])].sort(), selectedShopId]) : '';
+  const liveHydration = React.useRef({ scope: hydrationScope, sequence: 0, token: sessionToken });
+  const [hydratedScope, setHydratedScope] = useState('');
+  const [refreshStatus, setRefreshStatus] = useState<{scope:string;pending:boolean;error:string}>({scope:'',pending:false,error:''});
+  const workspaceReady = !!hydrationScope && hydratedScope === hydrationScope;
+  const currentRefresh = refreshStatus.scope === hydrationScope ? refreshStatus : null;
+  React.useLayoutEffect(() => {
+    if (liveHydration.current.scope !== hydrationScope) {
+      liveHydration.current = {scope:hydrationScope,sequence:liveHydration.current.sequence+1,token:sessionToken};
+    }
+  }, [hydrationScope,sessionToken]);
   React.useLayoutEffect(()=>{try{return installDesktopCloseBridge(window);}catch{/* Native host keeps the window open if inspection is unavailable. */}},[]);
 
   useEffect(() => {
@@ -359,7 +371,6 @@ export default function App() {
   useEffect(() => {
     const savedSession = sessionStorage.getItem(SESSION_KEY);
     if (!savedSession) {
-      setIsLoading(false);
       return;
     }
 
@@ -377,22 +388,11 @@ export default function App() {
     } catch {
       sessionStorage.removeItem(SESSION_KEY);
     }
-    setIsLoading(false);
   }, []);
 
   useEffect(() => {
-    if (!sessionToken) {
-      return;
-    }
-    handleRefreshDb();
-  }, [sessionToken]);
-
-  useEffect(() => {
-    if (!sessionToken || !selectedShopId) {
-      return;
-    }
-    handleRefreshDb();
-  }, [selectedShopId]);
+    if (hydrationScope) void handleRefreshDb();
+  }, [hydrationScope]);
 
   useEffect(() => {
     if (!authUser || !sessionToken) return;
@@ -406,6 +406,9 @@ export default function App() {
   }, [authUser, sessionToken, activeTab]);
 
   const handleLogout = () => {
+    if (liveHydration.current.token !== sessionToken) return;
+    liveHydration.current = {scope:'',sequence:liveHydration.current.sequence+1,token:''};
+    setHydratedScope('');
     // Revoke this exact session on the server before clearing its browser copy.
     // The server keeps the revocation in PostgreSQL across restarts.
     if (sessionToken) {
@@ -429,8 +432,8 @@ export default function App() {
   };
 
   const apiRequest = async (url: string, init?: RequestInit) => {
-    if (!sessionToken) {
-      throw new Error('No active session token found');
+    if (!sessionToken || liveHydration.current.scope !== hydrationScope) {
+      throw new Error('No active session for this workspace');
     }
 
     const headers = new Headers(init?.headers || {});
@@ -448,7 +451,9 @@ export default function App() {
     });
 
     if (response.status === 401) {
-      handleLogout();
+      // A late response from a revoked or replaced session must not sign
+      // the newly authenticated user out.
+      if (liveHydration.current.token === sessionToken) handleLogout();
       throw new Error('Session expired. Please log in again.');
     }
 
@@ -535,20 +540,37 @@ export default function App() {
   };
 
   const handleRefreshDb = async () => {
-    setIsLoading(true);
+    if (!hydrationScope || liveHydration.current.scope !== hydrationScope) return;
+    const sequence = ++liveHydration.current.sequence;
+    const isCurrent = () => liveHydration.current.scope === hydrationScope && liveHydration.current.sequence === sequence;
+    setRefreshStatus({scope:hydrationScope,pending:true,error:''});
     try {
       const res = await apiRequest('/api/db');
+      if (!isCurrent()) return;
+      if (res.status === 403) setHydratedScope('');
       if (!res.ok) throw new Error('Database hydration failed');
       const data = await res.json();
-      const settings = data.settings || taxConfig;
-      const profiles = Array.isArray(settings.shopProfiles) ? settings.shopProfiles : [];
-      const fallbackShopId = data?._meta?.activeShopId || settings.activeShopId || profiles[0]?.id || '';
-      const scopedShopId = authUser?.scopedShopId || '';
+      if (!isCurrent()) return;
+      const settings = data.settings;
+      const profiles = Array.isArray(settings?.shopProfiles) ? settings.shopProfiles : [];
+      const effectiveShopId = data?._meta?.activeShopId;
+      const scopedShopId = authUser?.scopedShopId || authUser?.fixedShopId || '';
       const allowedShopIds = authUser?.allowedShopIds || [];
-      const hasSelectedShop = selectedShopId && profiles.some((shop: { id: string }) => shop.id === selectedShopId);
-      const selectedAllowed = allowedShopIds.length === 0 || allowedShopIds.includes(selectedShopId);
-      const allowedFallbackShopId = allowedShopIds.find((shopId) => profiles.some((shop: { id: string }) => shop.id === shopId)) || fallbackShopId;
-      const effectiveShopId = scopedShopId || (hasSelectedShop && selectedAllowed ? selectedShopId : allowedFallbackShopId);
+      if (typeof effectiveShopId !== 'string' || !effectiveShopId || !profiles.some((shop: {id:string}) => shop.id === effectiveShopId)
+        || (scopedShopId && scopedShopId !== effectiveShopId) || (allowedShopIds.length > 0 && !allowedShopIds.includes(effectiveShopId))) {
+        setHydratedScope('');
+        throw new Error('Database returned an unverified shop scope');
+      }
+      if (effectiveShopId !== selectedShopId) {
+        // A server-selected fallback is a scope transition, not an ordinary
+        // refresh. Do not apply its records under the previous scope.
+        setHydratedScope('');
+        liveHydration.current = {...liveHydration.current,scope:'',sequence:sequence+1};
+        setSelectedShopId(effectiveShopId);
+        try { sessionStorage.setItem(SHOP_SESSION_KEY,effectiveShopId); } catch { /* preference only */ }
+        if (selectedShopId) notify.warning('The selected shop changed. Review the active shop before continuing.');
+        return;
+      }
 
       setProducts(data.products || []);
       setSuppliers(data.suppliers || []);
@@ -565,14 +587,12 @@ export default function App() {
       setCashShifts(data.cashShifts || []);
       setCustomerCreditPayments(data.customerCreditPayments || []);
 
-      if (effectiveShopId && effectiveShopId !== selectedShopId) {
-        setSelectedShopId(effectiveShopId);
-        sessionStorage.setItem(SHOP_SESSION_KEY, effectiveShopId);
-      }
+      setHydratedScope(hydrationScope);
+      setRefreshStatus({scope:hydrationScope,pending:false,error:''});
     } catch (err) {
+      if (!isCurrent()) return;
       console.error('Failed to sync state from backend database API:', err);
-    } finally {
-      setIsLoading(false);
+      setRefreshStatus({scope:hydrationScope,pending:false,error:'Unable to refresh records. Check the connection and retry. Do not repeat an unconfirmed transaction.'});
     }
   };
 
@@ -1418,7 +1438,7 @@ export default function App() {
 
   const currentRole: Role = authUser.role;
   const currentUser = authUser.name;
-  const visibleShopProfiles = (taxConfig.shopProfiles || []).filter((shop) => {
+  const visibleShopProfiles = (workspaceReady ? taxConfig.shopProfiles || [] : []).filter((shop) => {
     if (!authUser.allowedShopIds || authUser.allowedShopIds.length === 0) {
       return true;
     }
@@ -1439,7 +1459,7 @@ export default function App() {
             <Menu className="w-5 h-5" />
           </button>
           <span className="font-heading font-medium text-sm tracking-tight text-slate-100">
-            {taxConfig.storeName}
+            {workspaceReady ? taxConfig.storeName : 'ARS Distributors'}
           </span>
         </div>
         <div className="text-[9px] uppercase font-mono tracking-wider text-indigo-400 bg-slate-950 px-2 py-0.5 rounded border border-slate-800">
@@ -1462,7 +1482,7 @@ export default function App() {
           setActiveTab={navigateToTab}
           currentRole={currentRole}
           currentUser={currentUser}
-          activeShopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || ''}
+          activeShopId={authUser.scopedShopId || selectedShopId || (workspaceReady ? taxConfig.activeShopId : '') || ''}
           shopProfiles={visibleShopProfiles}
           isShopLocked={Boolean(authUser.scopedShopId)}
           onOpenProfile={()=>openProfileModal()}
@@ -1508,9 +1528,9 @@ export default function App() {
                 </span>
               )}
               {desktopUpdate&&currentRole==='Super Admin'&&<button type="button" onClick={()=>navigateToTab('software-update')} className="rounded-lg bg-blue-50 border border-blue-200 px-2 py-1.5 text-xs font-bold text-blue-900">Update {desktopUpdate} available</button>}
-              <span className="hidden sm:flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs font-semibold text-slate-600"><Store className="h-4 w-4 text-amber-600" /> <span className="max-w-[170px] truncate">{taxConfig.storeName}</span></span>
+              <span className="hidden sm:flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs font-semibold text-slate-600"><Store className="h-4 w-4 text-amber-600" /> <span className="max-w-[170px] truncate">{workspaceReady ? taxConfig.storeName : 'ARS Distributors'}</span></span>
               {(['Super Admin', 'Store Manager', 'Cashier'] as Role[]).includes(currentRole) && (
-                <button type="button" onClick={() => { if(activeTab==='pos')window.dispatchEvent(new Event('ars:new-invoice'));else navigateToTab('pos'); }} className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-slate-900 hover:bg-amber-300 transition shadow-sm">
+                <button type="button" disabled={!workspaceReady} onClick={() => { if(activeTab==='pos')window.dispatchEvent(new Event('ars:new-invoice'));else navigateToTab('pos'); }} className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-slate-900 hover:bg-amber-300 transition shadow-sm">
                   <Bolt className="h-4 w-4" /> <span className="hidden sm:inline">{activeTab==='pos'?'New Invoice':'Open Billing'}</span><span className="sm:hidden">Invoice</span>
                 </button>
               )}
@@ -1522,15 +1542,20 @@ export default function App() {
           </div>}
         </header>
         <div className="p-2 sm:p-3 lg:p-4">
-        {isLoading ? (
-          <div className="flex flex-col items-center justify-center h-full space-y-4">
-            <div className="h-9 w-9 border-4 border-amber-400 border-t-transparent rounded-full animate-spin"></div>
-            <p className="text-xs font-mono text-slate-400 animate-pulse uppercase tracking-widest">
-              Hydrating warehouse records...
-            </p>
+        {!workspaceReady ? (
+          <div className="flex flex-col items-center justify-center min-h-[18rem] space-y-4">
+            {currentRefresh?.error ? <>
+              <p role="alert" className="max-w-md text-center text-sm text-slate-700">{currentRefresh.error}</p>
+              <button type="button" onClick={()=>void handleRefreshDb()} className="rounded-lg bg-amber-400 px-4 py-2 text-sm font-bold text-slate-900">Retry loading records</button>
+            </> : <>
+              <div className="h-9 w-9 border-4 border-amber-400 border-t-transparent rounded-full animate-spin"></div>
+              <p role="status" className="text-xs text-slate-500">Loading verified shop records...</p>
+            </>}
           </div>
         ) : (
           <div className="max-w-[1800px] mx-auto">
+            {currentRefresh?.pending && <p role="status" className="mb-2 text-xs text-slate-500">Refreshing records — your workspace stays open.</p>}
+            {currentRefresh?.error && <div role="alert" className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-slate-800"><span>{currentRefresh.error}</span><button type="button" onClick={()=>void handleRefreshDb()} className="font-semibold underline">Retry refresh</button></div>}
             <Suspense
               fallback={
                 <div className="flex min-h-[24rem] flex-col items-center justify-center space-y-4 rounded-3xl border border-slate-200 bg-white/70">
