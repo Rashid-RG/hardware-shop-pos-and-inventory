@@ -1,8 +1,9 @@
+import {tsImport} from 'tsx/esm/api';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {assertReturnCarryingValue,restoreReconciledPartialSaleStock} from '../backend/salesReturnStock.ts';
-import {allocateSalesReturn} from '../backend/salesReturnJournal.ts';
+const {assertReturnCarryingValue,restoreReconciledPartialSaleStock}=await tsImport('../backend/salesReturnStock.ts',import.meta.url);
+const {allocateSalesReturn}=await tsImport('../backend/salesReturnJournal.ts',import.meta.url);
 
 test('quantity-only returns must reconcile to the exact original inventory cents',()=>{
  let count=0;
