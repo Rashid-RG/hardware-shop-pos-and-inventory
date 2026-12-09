@@ -29,7 +29,9 @@ test('diagnostic GETs do not mark the desktop session checkpoint as a failed bus
  // Preserve the original fail-closed invariant for every admitted or
  // unclassified request; only proven pre-admission cancellation is exempt.
  const admission=read('scripts/mutation-admission-evidence.mjs');
- assert.match(admission,/response\.once\('close',\(\)=>\{if\(!response\.writableFinished\)finish\(tracker\.responseSettled\(response,false\)\);\}\)/);
+ assert.match(admission,/response\.once\('close',\(\)=>\{if\(!response\.writableFinished\)settle\(false\);\}\)/);
+ assert.match(admission,/const ok=tracker\.responseSettled\(response,finished\);/);
+ assert.match(admission,/finish\(ok,ok\?undefined:desktopRequestFailureEvidence\(response,finished\)\);/);
  const finalGate=server.lastIndexOf("if (req.method==='GET' && (req.path==='/health'||req.path==='/ready')) return next();",enter);
  assert.ok(finalGate>guard&&finalGate<enter);
  const queued=server.indexOf('mutationAdmission.queued(res)',enter);
@@ -48,14 +50,15 @@ test('diagnostic GETs do not mark the desktop session checkpoint as a failed bus
   assert.equal(tracker.responseSettled(refused,false),true);
   // Exercise the actual relocated response lifecycle for each state.
   for(const state of ['unknown','admitted','queued','refused']){
-   const response=Object.assign(new EventEmitter(),{statusCode,writableFinished:false});
+   const response=Object.assign(new EventEmitter(),{statusCode,writableFinished:false,req:{method:'POST',route:{path:'/api/checkout'}}});
    if(state!=='unknown')tracker.queued(response);
    if(state==='admitted')tracker.admitted(response);
    if(state==='refused')tracker.refused(response);
    const settled=[];
-   bindAdmittedDesktopResponse(response,tracker,()=>ok=>settled.push(ok));
+   bindAdmittedDesktopResponse(response,tracker,()=>(ok,evidence)=>settled.push({ok,evidence}));
    response.emit('close');
-   assert.deepEqual(settled,[state==='queued'||state==='refused']);
+   const safe=state==='queued'||state==='refused';
+   assert.deepEqual(settled,[{ok:safe,evidence:safe?undefined:{method:'POST',route:'/api/checkout',finished:false,statusCode}}]);
   }
  }
 
