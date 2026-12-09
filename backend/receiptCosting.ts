@@ -3,8 +3,9 @@ function cents(value:number){
  if(!Number.isFinite(value)||value<0||value>9999999999.99||Math.abs(value*100-Math.round(value*100))>0.001)throw Error('Invalid inventory cost.');
  return BigInt(Math.round(value*100));
 }
+export const MAX_INVENTORY_QUANTITY=2147483647;
 function units(value:number){
- if(!Number.isSafeInteger(value)||value<0)throw Error('Invalid inventory quantity.');
+ if(!Number.isSafeInteger(value)||value<0||value>MAX_INVENTORY_QUANTITY)throw Error('Invalid inventory quantity.');
  return BigInt(value);
 }
 export function allocateReceiptCost(input:{landedTotal:number;orderedQuantity:number;previouslyReceived:number;receivingQuantity:number}){
@@ -19,7 +20,9 @@ export function weightedAverageReceiptCost(input:{existingQuantity:number;existi
  const oldCost=cents(input.existingUnitCost),receivedCost=cents(input.receivedTotalCost);
  if(received===0n||receivedCost===0n||(existing>0n&&oldCost===0n))throw Error('Verified existing and incoming inventory costs are required.');
  const quantity=existing+received,total=existing*oldCost+receivedCost;
+ if(quantity>BigInt(MAX_INVENTORY_QUANTITY))throw Error('Inventory quantity exceeds the supported storage range.');
  const rounded=(total+quantity/2n)/quantity;
+ if(rounded===0n)throw Error('Weighted unit cost is below one cent; review inventory cost precision before receiving.');
  const cost=Number(rounded)/100;
  cents(cost);
  return {quantity:Number(quantity),unitCost:cost,receivedTotalCost:input.receivedTotalCost,roundingDifference:Number(quantity*rounded-total)/100};
