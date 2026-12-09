@@ -113,10 +113,22 @@ Fresh managed owner activation now queues a single owner-scoped welcome notifica
 
 Combined local regression run: Node 22.16.0, **62 passed, 0 failed**, including 56 previous cases rerun, three new welcome cases and three new renewal cases. All six changed executable/test blobs were matched against GitHub. SQLite and temporary replay evidence were real; SMTP/provider transport, Windows credential storage and POS database calls were simulated where applicable. The new server route assertion is committed but not run. Full application compilation, live PostgreSQL activation, native Windows, hosted service and actual email acceptance remain outstanding. No production data or real emails were changed.
 
+## Installation invitation interface
+
+The registration/My Account Business Email panel now accepts an operator-issued, one-line JSON invitation package (the object returned by `issueMailEnrollmentInvite`, serialized with JSON.stringify). This is a staging-only operation, enabled by `ARS_MANAGED_MAIL_STAGING_ENROLLMENT=true` in addition to staging mode. The trusted host must already set the exact service origin and the approved installation UUID as `ARS_MANAGED_MAIL_BOOTSTRAP_ID`. The invitation cannot choose either. The local authenticated administrator's email must match the package exactly.
+
+The local `POST /api/admin/managed-mail-staging/enroll` operation requires the same unrestricted local administrator, current password, consent, healthy writer admission and fresh owner/database conditions as the existing verification routes. The coordinator retains the exact local identity in the immutable mailstage record before redemption. The existing desktop client securely retains the bootstrap token and reconciles status. Only a staging result is returned; the invitation itself is not saved in the local stage record. The masked UI field is cleared before submission, and does not use browser storage. A successful connection does not send OTP automatically, activate notifications, or recover a database. The administrator can then request and confirm the email code. Incorrect or conflicting retained identity requires review; no automatic overwrite or owner substitution is provided.
+
+Operator-side owner approval, invitation issuance/delivery and host configuration still require trusted administration; this is not unrestricted self-registration. No live relay or installer has been activated. Five new coordinator tests passed locally on Node 22.16.0 with simulated credential storage and redemption. The exact executed blobs matched GitHub: coordinator f6784d2e6a6b66f22a6e4ef0ae3c96dd6094ecd9 and tests e466884e06dd750367a3494923a7304637b1219c. Full repository checkout was unavailable in this test environment, so the combined regression suite, React/TypeScript build, actual Windows UI, and hosted relay were not executed in this batch.
+
+### Renewal configuration (supersedes the internal-only description above)
+
+The relay renewal endpoint now requires `MAIL_RENEWAL_ENABLED=true` in staging, and desktop background renewal requires `ARS_MANAGED_MAIL_STAGING_RENEWAL=true` in addition to the existing activation and delivery settings. The original local binding remains the anchor for immutable successor generations. Do not activate these switches on operational installations until native storage and hosted acceptance have passed.
+
 ## Focused tests
 
 ```sh
-node --test tests/managed-email-provider.test.mjs tests/managed-email-ledger.test.mjs tests/managed-email-relay.test.mjs tests/managed-email-verification.test.mjs tests/managed-mail-client.test.mjs tests/managed-mail-binding.test.mjs tests/business-email-worker.test.mjs tests/managed-outbox-adapter.test.mjs tests/managed-registration.test.mjs tests/managed-email-enrollment.test.mjs tests/managed-mail-activation.test.mjs tests/managed-email-renewal.test.mjs tests/windows-account-credential-native.test.mjs
+node --test tests/managed-email-provider.test.mjs tests/managed-email-ledger.test.mjs tests/managed-email-relay.test.mjs tests/managed-email-verification.test.mjs tests/managed-mail-client.test.mjs tests/managed-mail-binding.test.mjs tests/business-email-worker.test.mjs tests/managed-outbox-adapter.test.mjs tests/managed-registration.test.mjs tests/managed-email-enrollment.test.mjs tests/managed-mail-activation.test.mjs tests/managed-email-renewal.test.mjs tests/managed-mail-renewal-client.test.mjs tests/managed-mail-enrollment-ui.test.mjs tests/windows-account-credential-native.test.mjs
 ```
 
 The test injects mock fetch and reservation functions, uses no credentials or network, and does not establish live provider delivery, durable reservation persistence, authorization, or deployment readiness.
