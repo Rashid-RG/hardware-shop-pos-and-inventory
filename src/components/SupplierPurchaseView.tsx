@@ -1073,7 +1073,7 @@ export default function SupplierPurchaseView({
         <div id="po-modal-backdrop" className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-[120]">
           <EditorDialogFrame title="Create purchase order" subtitle="Select a supplier, add products and review the estimated order cost." section="Purchasing" closeLabel="Close purchase order" busy={isPOSubmitting||poCloseBusy} onClose={()=>void requestPOClose()}>
             <WizardProgress steps={["Supplier","Order items","Review & create"]} step={poStep}/>
-            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 space-y-3 text-xs font-sans">
+            <fieldset disabled={isPOSubmitting||poCloseBusy} className="min-h-0 flex-1 overflow-y-auto px-4 py-3 space-y-3 text-xs font-sans">
               <section hidden={poStep!==0}>
                 <label className="block text-slate-500 font-semibold mb-1">Designated Wholesale Vendor *</label>
                 <select
@@ -1219,7 +1219,7 @@ export default function SupplierPurchaseView({
                 </div>
               </section>
 
-            </div>
+            </fieldset>
               {/* Step 4: Submission */}
               <div className="shrink-0 bg-white p-4 border-t border-slate-200 flex flex-wrap gap-3 items-center justify-between">
                 <div>
