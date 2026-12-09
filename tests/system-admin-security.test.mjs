@@ -42,3 +42,17 @@ test('user changes do not trigger the destructive whole-database rewrite', () =>
   assert.match(endpoints, /Cannot demote the last System Administrator/);
   assert.match(endpoints, /at least 12 characters/);
 });
+
+
+test('administrator identity cannot be silently changed by ordinary account editing',()=>{
+ const route=server.slice(server.indexOf("app.put('/api/users/:id'"),server.indexOf("app.delete('/api/users/:id'"));
+ const guard=route.indexOf("existing.role === 'Super Admin' && nextEmail !== existing.email.toLowerCase()");
+ assert.ok(guard>=0&&guard<route.indexOf('UPDATE users SET email'));
+ assert.match(route,/Administrator email changes require protected account migration/);
+ assert.match(admin,/administratorEmailLocked=!!editingUserId&&users.some\(user=>user.id===editingUserId&&user.role==='Super Admin'\)/);
+ assert.match(admin,/readOnly=\{administratorEmailLocked\}/);
+ const profile=server.slice(server.indexOf("app.put('/api/profile'"),server.indexOf("app.get('/api/users'"));
+ assert.match(profile,/Object\.prototype\.hasOwnProperty\.call\(req\.body \|\| \{\}, 'email'\)/);
+ assert.match(profile,/Email is not editable through profile settings/);
+ assert.equal((profile.match(/name: nextUser\.name/g)||[]).length,2);
+});
