@@ -101,6 +101,17 @@ No test suite, installer build, production cheque operation or changes to busine
 
 Nine direct source assertions against the committed inventory file passed; this is not execution of the committed Node regression suite. No installer build, full CI, actual stock write or operational data change was performed.
 
+### Expense editor modernization checkpoint
+
+- [x] Shared compact expense popup now uses a viewport portal, responsive field layout, clear labels, fixed actions, recorded account balance and estimated balance after payment.
+- [x] X, Cancel and Escape ask before discarding changed unrecorded details. Closing does not post money or remove a preserved request. New drafts reset all form fields, including category and payment method, while scope/session changes clear unsubmitted form state.
+- [x] Amount and description checks mirror the existing server limits (positive amount up to Rs. 1 billion, two decimal places, description up to 1,000 characters); matching active cash/bank accounts and sufficient recorded funds remain mandatory. Existing request persistence, UUID and financial transport preserved.
+- [x] Pending expense controls remain visible outside the modal; another expense cannot be opened while a saved request awaits confirmation. Six direct source comparison/check assertions passed. Three source regression tests added in `tests/ars-expense-editor.test.mjs`.
+- [ ] Execute focused tests, TypeScript/build and installed Windows acceptance. Verify cash and bank expenses, amount/category checks, insufficient funds, dirty close, duplicate clicks, ambiguous response and exact retry, storage failures and receipt/voucher records. The existing async request lifecycle across concurrent shop/session changes has not been independently verified; do not claim full cross-session idempotency from this UI improvement.
+- [ ] Next UI batch: cash handover. Preserve assigned representative account, authorized receiving account, decision evidence, durable request and independent acceptance.
+
+No Node test suite, installer build, CI run or actual financial transaction executed in this batch.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
