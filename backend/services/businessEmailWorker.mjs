@@ -1,6 +1,6 @@
 // One job per tick; no network call in the checkout transaction.
 // Provider acceptance is not proof of inbox delivery.
-import {claimInvoiceEmail,beginInvoiceEmailSend,settleInvoiceEmail,recoverInterruptedEmailJobs,dailyDigestSource} from './businessEmailOutbox.mjs';
+import {claimInvoiceEmail,beginInvoiceEmailSend,settleInvoiceEmail,recoverInterruptedEmailJobs,dailyDigestSource,managedWelcomeSource,managedWelcomeScope} from './businessEmailOutbox.mjs';
 import {validNotificationEmail,invoiceEmail,businessEventEmail,dailyBusinessDigestEmail} from './businessEmail.mjs';
 export async function runInvoiceEmailWorker({db,allowed,transport,from,render,reserveDelivery=null,managed=null}){
  if(!transport&&!managed)return 'paused';
@@ -16,11 +16,12 @@ export async function runInvoiceEmailWorker({db,allowed,transport,from,render,re
   const job=await claimInvoiceEmail(db);
   if(!job)return 'idle';
   if(!allowed())return 'paused';
-  const {invoice,shopName,schema,event,digest}=job.snapshot||{};
+  const {invoice,shopName,schema,event,digest,name}=job.snapshot||{};
   const validInvoice=schema===1&&invoice&&invoice.id===job.invoice_id&&invoice.shopId===job.shop_id;
   const validEvent=schema===2&&event&&['customer-payment','invoice-refund','partial-sales-return'].includes(event.kind)&&event.kind+':'+event.id===job.invoice_id&&event.shopId===job.shop_id;
   const validDigest=schema===3&&digest&&typeof digest.salesDay==='string'&&dailyDigestSource(job.shop_id,digest.salesDay)===job.invoice_id;
-  if((!validInvoice&&!validEvent&&!validDigest)||!validNotificationEmail(job.recipient)){
+  const validWelcome=!!managed&&schema===4&&job.invoice_id===managedWelcomeSource&&job.shop_id===managedWelcomeScope&&job.id==='welcome-owner:'+job.owner_revision&&typeof name==='string'&&name.length>0&&name.length<=160;
+  if((!validInvoice&&!validEvent&&!validDigest&&!validWelcome)||!validNotificationEmail(job.recipient)){
    await settleInvoiceEmail(db,job,'blocked');return 'blocked';
   }
   let message,prepared;
