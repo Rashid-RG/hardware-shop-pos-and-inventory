@@ -9316,21 +9316,29 @@ app.post('/api/ars/import-shipments', requireRole(['Super Admin','Store Manager'
       charges.some(n=>n===null) || (eta && !/^\d{4}-\d{2}-\d{2}$/.test(eta))) {
     return res.status(400).json({error:'Valid purchase order, shipment reference, currency, exchange rate and expenses are required.'});
   }
+  let client:PoolClient|undefined;
   try {
-    const po=await pool.query('SELECT status FROM purchase_orders WHERE id=$1 AND shop_id=$2',[poId,activeShopId]);
+    client=await pool.connect();
+    await client.query('BEGIN');
+    await acquireTransactionFence(client);
+    const po=await client.query('SELECT status FROM purchase_orders WHERE id=$1 AND shop_id=$2 FOR UPDATE',[poId,activeShopId]);
     if (!po.rowCount || !['Pending','Ordered'].includes(po.rows[0].status)) {
+      await client.query('ROLLBACK');
       return res.status(409).json({error:'Select an open purchase order belonging to this branch.'});
     }
     const id='shipment-'+randomUUID();
     const auth=(req as AppRequest).authUser!;
-    await pool.query(`INSERT INTO ars_import_shipments
+    await client.query(`INSERT INTO ars_import_shipments
       (id,shop_id,purchase_order_id,shipment_reference,container_number,eta_date,invoice_currency,exchange_rate_lkr,freight_lkr,customs_lkr,clearance_lkr,notes,created_by)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
       [id,activeShopId,poId,reference,container,eta||null,currency,fx,charges[0],charges[1],charges[2],notes,auth.email]);
+    await assertWriterBeforeCommit();
+    await client.query('COMMIT');
     res.status(201).json({id,shipmentReference:reference,status:'In Transit'});
   } catch(e:any) {
+    if(client)await client.query('ROLLBACK').catch(()=>{});
     res.status(e?.code==='23505'?409:503).json({error:e?.code==='23505'?'Shipment reference or purchase order already registered.':'Could not register import shipment.'});
-  }
+  } finally { client?.release(); }
 });
 // Legacy all-at-once receipt has been intentionally disabled. Staff must
 // submit a traceable GRN with explicit per-line quantities instead.
