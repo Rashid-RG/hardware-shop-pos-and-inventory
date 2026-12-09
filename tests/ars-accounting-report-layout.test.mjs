@@ -43,6 +43,8 @@ test('ledger and statement preserve export scope and inventory history remains r
  assert.match(ledger,/Exports include all accounts, not only search results/);
  assert.match(statement,/Exports contain only the displayed page/);
  assert.match(inventory,/<AccountingEditorModal title="Receipt cost history"/);
- assert.match(inventory,/Approved import receipt history only/);
+ assert.match(inventory,/Recorded weighted-average local and approved import receipt history/);
+ assert.match(inventory,/Older receipts without cost records, manual cost changes and sales returns are not included/);
+ assert.match(inventory,/h.shipment_id\?'Shipment '\+h.shipment_id:'Local purchase'/);
  assert.doesNotMatch(inventory,/method:\s*['"]POST/);
 });
