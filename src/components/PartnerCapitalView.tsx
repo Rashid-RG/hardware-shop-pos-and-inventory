@@ -70,8 +70,13 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
  const [notice,setNotice]=useState('');
  const [busy,setBusy]=useState(false);
  const permanentLock=useRef(false);
+ const [ownershipDrafts,setOwnershipDrafts]=useState<Record<string,{value:string;baseline:string|null}>>({});
+ const ownershipBusy=useRef(false);
+ const ownershipDirty=Object.keys(ownershipDrafts).length>0;
+ const editOwnership=(partner:Partner,value:string)=>setOwnershipDrafts(previous=>{const next={...previous};const baseline=previous[partner.id]?previous[partner.id].baseline:partner.ownership_percent;if(value===String(baseline??''))delete next[partner.id];else next[partner.id]={value,baseline};return next;});
+ const discardOwnership=(id:string)=>{if(ownershipBusy.current||busy||!window.confirm('Discard this unrecorded ownership percentage? No ownership will change.'))return;setOwnershipDrafts(previous=>{const next={...previous};delete next[id];return next;});};
  const [agreementEdited,setAgreementEdited]=useState(false),[profitEdited,setProfitEdited]=useState(false);
- const partnerOperationBlocked=()=>busy||permanentLock.current||registrationLock.current||capitalLock.current||reviewLock.current||reviewBusy||partnerFormOpen||(capitalFormOpen&&!pending)||!!capitalDetail||!!discard.request||agreementEdited||profitEdited;
+ const partnerOperationBlocked=()=>busy||permanentLock.current||registrationLock.current||capitalLock.current||reviewLock.current||reviewBusy||partnerFormOpen||(capitalFormOpen&&!pending)||!!capitalDetail||!!discard.request||agreementEdited||profitEdited||ownershipDirty||ownershipBusy.current;
  useWorkspaceBlocker(partnerOperationBlocked);
  const discardAgreement=()=>{if(busy||permanentLock.current||!window.confirm('Discard unrecorded ownership agreement details? No ownership will change.'))return;setAgreementMonth(new Date().toISOString().slice(0,7));setAgreementReference('');setAgreementShares(Object.fromEntries(partners.filter(p=>p.is_active).map(p=>[p.id,String(p.ownership_percent??'')])));setAgreementEdited(false);};
  const discardProfit=()=>{if(busy||permanentLock.current||!window.confirm('Discard unrecorded profit allocation details? No allocation will be created.'))return;setProfitPeriod(new Date().toISOString().slice(0,7));setApprovedProfit('');setProfitApproval('');setProfitNote('');setProfitEdited(false);};
@@ -176,18 +181,25 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
    }catch(e:any){setRegistrationUnconfirmed(true);setError(e.message+' Registration not confirmed. Refresh and review the directory before registering again.');}finally{registrationLock.current=false;setBusy(false);}
  };
  const updateOwnership=async(partner:Partner,value:string)=>{
+   const draft=ownershipDrafts[partner.id];
+   if(busy||ownershipBusy.current||!draft||draft.value!==value||!partner.is_active)return;
+   if(draft.baseline!==partner.ownership_percent){setError('Ownership changed since editing began. Discard this draft and review the current percentage before editing again.');return;}
+   if(value!==''&&(!/^\d{1,3}(?:\.\d{1,2})?$/.test(value)||Number(value)>100)){setError('Enter a percentage between 0 and 100 with up to two decimals, or leave blank.');return;}
    const reference=window.prompt(`Approval/reason for updating ${partner.name}'s ownership:`);
    if(reference===null)return;
    if(reference.trim().length<3||reference.trim().length>160){
      setError('Enter an ownership approval/reference between 3 and 160 characters.');return;
    }
-   setBusy(true);setError('');setNotice('');
-   try{await call(`/api/ars/partners/${encodeURIComponent(partner.id)}/ownership`,{
-     method:'PUT',body:JSON.stringify({ownershipPercent:value===''?null:Number(value),reference:reference.trim()})});
+   ownershipBusy.current=true;setBusy(true);setError('');setNotice('');
+   try{const result=await call(`/api/ars/partners/${encodeURIComponent(partner.id)}/ownership`,{
+     method:'PUT',body:JSON.stringify({ownershipPercent:value===''?null:Number(value),expectedOwnershipPercent:draft.baseline===null?null:Number(draft.baseline),reference:reference.trim()})});
+     if(result.id!==partner.id||result.ownership_percent!==(value===''?null:Number(value)))throw Error('Ownership update not confirmed.');
+     setOwnershipDrafts(previous=>{const next={...previous};delete next[partner.id];return next;});
      setNotice('Ownership updated; no profit distribution was posted.');await refresh();
-   }catch(e:any){setError(e.message)}finally{setBusy(false);}
+   }catch(e:any){setError(e.message+' Review refreshed ownership and audit history before another update.');await refresh();}finally{ownershipBusy.current=false;setBusy(false);}
  };
  const changeStatus=async(partner:Partner)=>{
+   if(busy||ownershipBusy.current||ownershipDirty){setError('Finish or discard the ownership draft before changing partner status.');return;}
    const next=!partner.is_active;
    const reference=window.prompt(`Reason/reference for ${next?'reactivating':'deactivating'} ${partner.name}:`);
    if(reference===null)return;
@@ -298,11 +310,12 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
         <button type="button" disabled={busy} onClick={()=>void changeStatus(p)}
           className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 disabled:opacity-50">{p.is_active?'Deactivate':'Reactivate'}</button></div>
         {p.is_active&&<label className="mt-2 block text-xs font-semibold text-slate-600">Agreed ownership percentage
-        <div className="mt-1 flex items-center gap-2"><input key={p.id+'-'+p.ownership_percent} id={'partner-pct-'+p.id} type="number" min="0" max="100" step="0.01" defaultValue={p.ownership_percent===null?'':p.ownership_percent} placeholder="Not yet agreed" className={formField+' mt-0'}/>
-        <button type="button" disabled={busy} onClick={()=>{const element=document.getElementById('partner-pct-'+p.id) as HTMLInputElement|null;void updateOwnership(p,element?.value||'')}} className="shrink-0 rounded-lg bg-[#172a47] px-3 py-2.5 text-xs font-bold text-white disabled:opacity-50">Update</button></div></label>}
+        <div className="mt-1 flex items-center gap-2"><input id={'partner-pct-'+p.id} type="number" min="0" max="100" step="0.01" disabled={busy} value={ownershipDrafts[p.id]?.value??String(p.ownership_percent??'')} onChange={e=>editOwnership(p,e.target.value)} placeholder="Not yet agreed" className={formField+' mt-0'}/>
+        <button type="button" disabled={busy||!ownershipDrafts[p.id]||ownershipDrafts[p.id].baseline!==p.ownership_percent} onClick={()=>void updateOwnership(p,ownershipDrafts[p.id]?.value??'')} className="shrink-0 rounded-lg bg-[#172a47] px-3 py-2.5 text-xs font-bold text-white disabled:opacity-50">Update</button></div></label>}
+        {ownershipDrafts[p.id]&&<div className="mt-2 flex flex-wrap items-center gap-2 text-xs"><span role="status">{!p.is_active||ownershipDrafts[p.id].baseline!==p.ownership_percent?'Recorded ownership changed. Discard this draft and review.':'Unrecorded ownership change'}</span><button type="button" disabled={busy} onClick={()=>discardOwnership(p.id)} className="font-semibold underline">Discard change</button></div>}
       </div>)}</div>
       <p className="mt-3 text-xs font-bold text-slate-600">Allocated ownership: {ownershipTotal.toFixed(2)}% {ownershipTotal<100?'· Remainder unassigned':''}</p>
-      <button type="button" disabled={busy||partnerFormOpen||capitalFormOpen} onClick={()=>{if(registrationLock.current||discard.request)return;setName('');setOwnership('');setRegistrationUnconfirmed(false);setError('');setPartnerFormOpen(true);}} className="mt-4 flex items-center gap-2 rounded-lg bg-[#172a47] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"><Plus className="h-4 w-4"/>Add partner</button>
+      <button type="button" disabled={busy||ownershipDirty||partnerFormOpen||capitalFormOpen} onClick={()=>{if(registrationLock.current||discard.request)return;setName('');setOwnership('');setRegistrationUnconfirmed(false);setError('');setPartnerFormOpen(true);}} className="mt-4 flex items-center gap-2 rounded-lg bg-[#172a47] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"><Plus className="h-4 w-4"/>Add partner</button>
       {partnerFormOpen&&createPortal(<div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3">
         <EditorDialogFrame compact title="Register business partner" subtitle="Register an ownership record without posting money." section="Ownership" busy={busy} closeLabel="Close partner registration" onClose={()=>void closeEditor('partner')}>
           <form id="ars-partner-registration-editor" onSubmit={register} className="min-h-0 flex flex-1 flex-col text-sm">
