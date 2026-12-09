@@ -1,4 +1,6 @@
 import { EditorDialogFrame } from './EditorDialogFrame';
+import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog';
+import { createPortal } from 'react-dom';
 import PartnerStatementPanel from './PartnerStatementPanel';
 import { reportDay, reportTime } from '../utils/reporting';
 import { ReportExportMenu } from './ReportExportMenu';
@@ -29,8 +31,12 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
  const [partners,setPartners]=useState<Partner[]>([]);
  const [workspace,setWorkspace]=useState<PartnerWorkspace>('overview');
  const [capitalFormOpen,setCapitalFormOpen]=useState(false);
+ const [partnerFormOpen,setPartnerFormOpen]=useState(false);
+ const [registrationUnconfirmed,setRegistrationUnconfirmed]=useState(false);
+ const registrationLock=useRef(false);
+ const discard=useConfirmationDialog();
  const group=partnerGroups.find(g=>g.sections.some(item=>item.id===workspace))||partnerGroups[0];
- const navigate=(id:PartnerWorkspace)=>{setWorkspace(id);setError('');setNotice('');};
+ const navigate=(id:PartnerWorkspace)=>{if(capitalFormOpen||partnerFormOpen||busy||discard.request)return;setWorkspace(id);setError('');setNotice('');};
 
  const [entries,setEntries]=useState<Capital[]>([]);
  const [capitalSearch,setCapitalSearch]=useState(''),[capitalStatus,setCapitalStatus]=useState('all'),[capitalPartner,setCapitalPartner]=useState('all'),[capitalDetail,setCapitalDetail]=useState<Capital|null>(null);
@@ -133,11 +139,34 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
    }catch(e:any){setError(e.message)}finally{setBusy(false);}
  };
  useEffect(()=>{setAccounts([]);setAccountId('');setPending(null);setStorageReady(false);try{if(!owner||localStorage.getItem(legacyStorageKey)!==null)throw Error('Unscoped saved request requires administrator review');const raw=localStorage.getItem(storageKey);if(raw){const p=JSON.parse(raw);if(!p||typeof p.requestId!=='string'||typeof p.accountId!=='string'||typeof p.amountLkr!=='string')throw Error('Invalid saved capital request');setPending(p);}setStorageReady(true);}catch{setError('Saved capital request cannot be read. Administrator review required.');}void refresh()},[authToken,shopId,owner]);
+ const capitalInitialDate=useRef('');
+ const capitalDirty=!!(partnerId||accountId||amount||reference||note||type!=='Contribution'||date!==capitalInitialDate.current);
+ const partnerDirty=!!(name||ownership);
+ const resetCapitalDraft=()=>{setCapitalFormOpen(false);setPartnerId('');setType('Contribution');setAccountId('');setAmount('');setReference('');setNote('');const day=reportDay(new Date());capitalInitialDate.current=day;setDate(day);};
+ const openCapitalEditor=()=>{
+   if(busy||capitalLock.current||pending||!storageReady||capitalFormOpen||partnerFormOpen||discard.request)return;
+   resetCapitalDraft();setError('');setCapitalFormOpen(true);
+ };
+ const closeEditor=async(kind:'partner'|'capital')=>{
+   if(busy||capitalLock.current||registrationLock.current||discard.request||(kind==='capital'&&pending))return;
+   if(kind==='partner'&&registrationUnconfirmed){setPartnerFormOpen(false);setRegistrationUnconfirmed(false);setName('');setOwnership('');await refresh();return;}
+   if((kind==='partner'?partnerDirty:capitalDirty)&&!await discard.ask({title:'Discard unrecorded partner details?',message:'Closing does not register a partner or post a capital transaction. Keep editing or discard the unrecorded details.',confirmLabel:'Discard draft',destructive:true}))return;
+   if(capitalLock.current||registrationLock.current)return;
+   if(kind==='partner'){setPartnerFormOpen(false);setName('');setOwnership('');}else resetCapitalDraft();
+ };
+ useEffect(()=>{
+   if((!capitalFormOpen&&!partnerFormOpen)||busy||discard.request||pending||capitalDetail)return;
+   const keydown=(event:KeyboardEvent)=>{if(event.key!=='Escape'||event.defaultPrevented)return;if(event.target instanceof HTMLElement&&event.target.closest('dialog[open]'))return;event.preventDefault();void closeEditor(partnerFormOpen?'partner':'capital');};
+   document.addEventListener('keydown',keydown);return ()=>document.removeEventListener('keydown',keydown);
+ });
  const register=async(e:React.FormEvent)=>{
-   e.preventDefault();setBusy(true);setError('');setNotice('');
+   e.preventDefault();
+   if(busy||registrationLock.current||registrationUnconfirmed||discard.request||!partnerFormOpen)return;
+   if(name.trim().length<2||name.trim().length>120||(ownership!==''&&(!/^\d{1,3}(?:\.\d{1,2})?$/.test(ownership)||Number(ownership)>100||Math.round((ownershipTotal+Number(ownership))*100)>10000))){setError('Enter a valid name and an agreed share within the remaining ownership.');return;}
+   registrationLock.current=true;setBusy(true);setError('');setNotice('');
    try{await call('/api/ars/partners',{method:'POST',body:JSON.stringify({name,ownershipPercent:ownership===''?null:Number(ownership)})});
-     setName('');setOwnership('');setNotice('Partner registered without any assumed ownership or capital.');await refresh();
-   }catch(e:any){setError(e.message)}finally{setBusy(false);}
+     setName('');setOwnership('');setPartnerFormOpen(false);setNotice('Partner registered without any assumed ownership or capital.');await refresh();
+   }catch(e:any){setRegistrationUnconfirmed(true);setError(e.message+' Registration not confirmed. Refresh and review the directory before registering again.');}finally{registrationLock.current=false;setBusy(false);}
  };
  const updateOwnership=async(partner:Partner,value:string)=>{
    const reference=window.prompt(`Approval/reason for updating ${partner.name}'s ownership:`);
@@ -170,7 +199,7 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
    if(capitalLock.current||!owner||!storageReady)return;capitalLock.current=true;setBusy(true);setError('');setNotice('');
    try{const result=await call('/api/ars/partner-capital/post',{method:'POST',body:JSON.stringify(p)});
      if(result.id!=='capital-'+p.requestId||typeof result.replayed!=='boolean')throw Error('Capital transaction not confirmed.');
-     localStorage.removeItem(storageKey);setPending(null);setAmount('');setReference('');setNote('');setCapitalFormOpen(false);setNotice('Capital transaction and financial journal confirmed.');await refresh();
+     localStorage.removeItem(storageKey);setPending(null);resetCapitalDraft();setNotice('Capital transaction and financial journal confirmed.');await refresh();
    }catch(e:any){setError(e.message+' Original request retained for safe retry.');}finally{capitalLock.current=false;setBusy(false);}
  };
  const verifyCapital=async(p:CapitalRequest)=>{
@@ -182,11 +211,11 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
      const cents=(v:unknown)=>typeof v==='string'&&/^\d{1,12}(?:\.\d{1,2})?$/.test(v)?Math.round(Number(v)*100):null;
      if(result.status!=='Committed'||result.requestId!==p.requestId||result.id!=='capital-'+p.requestId||result.partnerId!==p.partnerId||result.accountId!==p.accountId||result.entryType!==p.entryType||cents(result.amountLkr)===null||cents(result.amountLkr)!==cents(p.amountLkr)||result.entryDate!==p.entryDate||result.reference!==p.reference||result.note!==p.note||result.consistent!==true||result.journalId!=='partner-capital:'+result.id||result.movementId!=='partner-capital:'+result.id)throw Error('Committed details do not match saved request. Accounting review required.');
      if(localStorage.getItem(storageKey)!==JSON.stringify(p))throw Error('Saved request changed. Review before clearing.');
-     localStorage.removeItem(storageKey);setPending(null);setAmount('');setReference('');setNote('');setNotice('Original capital transaction verified. No additional payment was posted.');await refresh();
+     localStorage.removeItem(storageKey);setPending(null);resetCapitalDraft();setNotice('Original capital transaction verified. No additional payment was posted.');await refresh();
    }catch(e:any){setError(e.message+' Original request retained.');}finally{capitalLock.current=false;setBusy(false);}
  };
  const postCapital=async(e:React.FormEvent)=>{
-   e.preventDefault();if(busy||pending||!storageReady||capitalIssue||capitalLock.current)return;
+   e.preventDefault();if(busy||pending||!storageReady||capitalIssue||capitalLock.current||discard.request)return;
    if(!window.confirm('Confirm this actual '+type.toLowerCase()+'? This permanently posts capital, financial movement and journal.'))return;
    const p:CapitalRequest={requestId:crypto.randomUUID(),partnerId,accountId,entryType:type,amountLkr:amount,entryDate:date,reference:reference.trim(),note:note.trim()};
    try{localStorage.setItem(storageKey,JSON.stringify(p));}catch{setError('Cannot safely preserve capital request.');return;}
@@ -212,6 +241,7 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
     <h2 className="mt-1 flex items-center gap-2 font-heading text-base font-bold"><Landmark className="h-4 w-4"/>Partner Capital & Ownership Ledger</h2>
     <p className="mt-1 text-xs text-slate-300">Add or deactivate partners as the business evolves. Profit allocations require all active ownership shares to total 100%, and never transfer funds.</p></header>
   {error&&<p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
+  {discard.request&&<ConfirmationDialog request={discard.request} onDecision={discard.settle}/>}
   {notice&&<p role="status" className="rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p>}
   <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
    <nav aria-label="Partner management workspaces" className="flex gap-1 overflow-x-auto p-2">
@@ -265,11 +295,21 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
         <button type="button" disabled={busy} onClick={()=>{const element=document.getElementById('partner-pct-'+p.id) as HTMLInputElement|null;void updateOwnership(p,element?.value||'')}} className="shrink-0 rounded-lg bg-[#172a47] px-3 py-2.5 text-xs font-bold text-white disabled:opacity-50">Update</button></div></label>}
       </div>)}</div>
       <p className="mt-3 text-xs font-bold text-slate-600">Allocated ownership: {ownershipTotal.toFixed(2)}% {ownershipTotal<100?'· Remainder unassigned':''}</p>
-      <form onSubmit={register} className="mt-4 flex flex-col gap-3 border-t border-slate-100 pt-4 sm:flex-row">
-        <input aria-label="Partner name" required minLength={2} maxLength={120} placeholder="Partner full name" value={name} onChange={e=>setName(e.target.value)} className={formField+' mt-0 flex-1'}/>
-        <input aria-label="Ownership percent optional" type="number" min="0" max="100" step="0.01" placeholder="% (optional)" value={ownership} onChange={e=>setOwnership(e.target.value)} className={formField+' mt-0 w-full sm:w-32'}/>
-        <button disabled={busy} type="submit" className="flex items-center justify-center gap-1 rounded-xl bg-amber-400 px-4 py-2.5 text-xs font-bold text-slate-900 disabled:opacity-50"><Plus className="h-4 w-4"/>Add partner</button>
-      </form>
+      <button type="button" disabled={busy||partnerFormOpen||capitalFormOpen} onClick={()=>{if(registrationLock.current||discard.request)return;setName('');setOwnership('');setRegistrationUnconfirmed(false);setError('');setPartnerFormOpen(true);}} className="mt-4 flex items-center gap-2 rounded-lg bg-[#172a47] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"><Plus className="h-4 w-4"/>Add partner</button>
+      {partnerFormOpen&&createPortal(<div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3">
+        <EditorDialogFrame compact title="Register business partner" subtitle="Register an ownership record without posting money." section="Ownership" busy={busy} closeLabel="Close partner registration" onClose={()=>void closeEditor('partner')}>
+          <form id="ars-partner-registration-editor" onSubmit={register} className="min-h-0 flex flex-1 flex-col text-sm">
+            <fieldset disabled={busy||registrationUnconfirmed} className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-3 p-4">
+              <label className="block text-sm font-semibold">Partner full name<input aria-label="Partner name" required minLength={2} maxLength={120} placeholder="Partner full name" value={name} onChange={e=>setName(e.target.value)} className={formField}/></label>
+              <label className="block text-sm font-semibold">Agreed ownership (%) — optional<input aria-label="Ownership percent optional" type="number" min="0" max="100" step="0.01" placeholder="Not yet agreed" value={ownership} onChange={e=>setOwnership(e.target.value)} className={formField}/></label>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm"><p>Assigned active ownership: {ownershipTotal.toFixed(2)}%</p><p>Remaining unassigned: {Math.max(0,100-ownershipTotal).toFixed(2)}%</p>{ownership!==''&&Number.isFinite(Number(ownership))&&<p>Proposed assigned total: {(ownershipTotal+Number(ownership)).toFixed(2)}%</p>}</div>
+              <p className="text-xs text-slate-600">Leave the share blank if it has not been agreed. Registration does not contribute capital or approve a profit allocation.</p>
+              {error&&<p role="alert" className="text-sm text-rose-700">{error}</p>}
+            </fieldset>
+            <footer className="shrink-0 border-t border-slate-200 p-4 flex flex-wrap justify-end gap-2"><p role="status" className="w-full text-xs text-slate-600">{registrationUnconfirmed?'Review required':partnerDirty?'Unrecorded partner details':'No changes to draft'}</p><button type="button" disabled={busy} onClick={()=>void closeEditor('partner')} className="rounded-lg border px-3 py-2">{registrationUnconfirmed?'Refresh and review':'Cancel'}</button><button type="submit" disabled={busy||registrationUnconfirmed} className="rounded-lg bg-[#172a47] px-4 py-2 text-white disabled:opacity-50">Register partner</button></footer>
+          </form>
+        </EditorDialogFrame></div>,document.body)}
+
     </section>}
     {workspace==='agreements'&&<section aria-label="Effective-dated ownership agreements"
     className="space-y-3">
@@ -312,23 +352,23 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
     </div>
   </section>}
   {workspace==='capital'&&<section aria-label="Record partner capital" className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
-      <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold">Record partner contribution or drawing</h3><button type="button" aria-expanded={capitalFormOpen} aria-controls="partner-capital-form" disabled={busy||!!pending||!storageReady} onClick={()=>setCapitalFormOpen(true)} className="flex items-center gap-2 rounded-lg bg-[#172a47] px-3 py-2 text-xs font-semibold text-white"><><Plus className="h-4 w-4"/>New capital entry</></button></div>
+      <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold">Record partner contribution or drawing</h3><button type="button" aria-expanded={capitalFormOpen} aria-controls="partner-capital-form" disabled={busy||!!pending||!storageReady} onClick={openCapitalEditor} className="flex items-center gap-2 rounded-lg bg-[#172a47] px-3 py-2 text-xs font-semibold text-white"><><Plus className="h-4 w-4"/>New capital entry</></button></div>
       <p className="mt-1 text-xs text-slate-500">Records are immutable. Verify payment evidence and reference before saving.</p>
-      {pending&&<div role="status" className="mt-2 rounded border border-amber-300 bg-amber-50 p-3 text-sm">Unconfirmed capital request. <p className="my-1 text-xs">{pending.entryType} · Rs. {n(pending.amountLkr)} · {pending.entryDate} · {pending.reference}</p><button type="button" disabled={busy} className="mr-2 rounded border px-2 py-1" onClick={()=>void verifyCapital(pending)}>Check committed status</button><button type="button" disabled={busy} className="rounded border px-2 py-1" onClick={()=>void sendCapital(pending)}>Retry exact request</button></div>}
+      {pending&&<div role="status" className="mt-2 rounded border border-amber-300 bg-amber-50 p-3 text-sm">Unconfirmed capital request. Request retained. Check committed status or retry the exact request. <p className="my-1 text-xs">{pending.entryType} · Rs. {n(pending.amountLkr)} · {pending.entryDate} · {pending.reference}</p><button type="button" disabled={busy} className="mr-2 rounded border px-2 py-1" onClick={()=>void verifyCapital(pending)}>Check committed status</button><button type="button" disabled={busy} className="rounded border px-2 py-1" onClick={()=>void sendCapital(pending)}>Retry exact request</button></div>}
       {capitalIssue&&<p className="text-xs text-amber-800">{capitalIssue}</p>}
-      {capitalFormOpen&&<div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3"><EditorDialogFrame compact title="Record partner capital" subtitle="Confirm the actual contribution or drawing and financial account." section="Partner capital" closeLabel="Close capital editor" busy={busy} onClose={()=>setCapitalFormOpen(false)}><form id="partner-capital-form" onSubmit={postCapital} className="min-h-0 flex flex-1 flex-col text-sm"><div className="min-h-0 flex-1 overflow-y-auto p-4 grid gap-3 sm:grid-cols-2">
+      {capitalFormOpen&&!pending&&createPortal(<div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3"><EditorDialogFrame compact title="Record partner capital" subtitle="Confirm the actual contribution or drawing and financial account." section="Partner capital" closeLabel="Close capital editor" busy={busy} onClose={()=>void closeEditor('capital')}><form id="partner-capital-form" onSubmit={postCapital} className="min-h-0 flex flex-1 flex-col text-sm"><fieldset disabled={busy||!!pending} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 grid gap-3 sm:grid-cols-2"><p className="sm:col-span-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">{type==='Contribution'?'Contribution adds funds to the selected account.':'Drawing withdraws funds from the selected account. Verify uncommitted funds.'} Posting creates a permanent capital record, financial movement and journal.</p>
         <label className="text-xs font-semibold">Partner
-          <select required value={partnerId} onChange={e=>setPartnerId(e.target.value)} className={formField}><option value="">Select partner</option>{partners.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+          <select required value={partnerId} onChange={e=>setPartnerId(e.target.value)} className={formField}><option value="">Select partner</option>{activePartners.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
         <label className="text-xs font-semibold">Transaction type
           <select value={type} onChange={e=>setType(e.target.value as 'Contribution'|'Drawing')} className={formField}><option value="Contribution">Capital contribution</option><option value="Drawing">Partner drawing</option></select></label>
         <label className="text-xs font-semibold sm:col-span-2">Financial account<select required value={accountId} onChange={e=>setAccountId(e.target.value)} className={formField}><option value="">Select bank or office cash</option>{accounts.map(a=><option key={a.id} value={a.id}>{a.name} · {a.kind}</option>)}</select></label>
-        {selectedAccount&&<p className="text-xs sm:col-span-2">Recorded balance: Rs. {n(selectedAccount.balance)} · After cheque commitments: {selectedAccount.balanceAfterChequeCommitments===undefined?'Unavailable':'Rs. '+n(selectedAccount.balanceAfterChequeCommitments)}</p>}
+        {selectedAccount&&<div className="sm:col-span-2 grid grid-cols-1 gap-2 sm:grid-cols-2"><div className="rounded-lg border p-3"><p className="text-xs text-slate-500">Recorded balance</p><strong>Rs. {n(selectedAccount.balance)}</strong></div><div className="rounded-lg border p-3"><p className="text-xs text-slate-500">After cheque commitments</p><strong>{selectedAccount.balanceAfterChequeCommitments===undefined?'Unavailable':'Rs. '+n(selectedAccount.balanceAfterChequeCommitments)}</strong></div>{!capitalIssue&&<p className="sm:col-span-2 text-xs text-slate-600">Estimated recorded balance after posting: Rs. {n(selectedAccount.balance+(type==='Contribution'?Number(amount):-Number(amount)))}</p>}</div>}
         <label className="text-xs font-semibold">Amount LKR<input required min="0.01" step="0.01" type="number" value={amount} onChange={e=>setAmount(e.target.value)} className={formField}/></label>
-        <label className="text-xs font-semibold">Effective date<input required type="date" value={date} onChange={e=>setDate(e.target.value)} className={formField}/></label>
+        <label className="text-xs font-semibold">Effective date<input required type="date" max={reportDay(new Date())} value={date} onChange={e=>setDate(e.target.value)} className={formField}/></label>
         <label className="text-xs font-semibold sm:col-span-2">Bank transfer / voucher reference<input required maxLength={120} value={reference} onChange={e=>setReference(e.target.value)} className={formField}/></label>
         <label className="text-xs font-semibold sm:col-span-2">Notes<textarea maxLength={1000} rows={2} value={note} onChange={e=>setNote(e.target.value)} className={formField}/></label>
-        {capitalIssue&&<p role="status" className="sm:col-span-2 text-xs text-amber-800">{capitalIssue}</p>}{error&&<p role="alert" className="sm:col-span-2 text-xs text-rose-700">{error}</p>}{pending&&<p role="status" className="sm:col-span-2 text-xs text-amber-800">Request retained. Close this editor to check committed status or retry the exact request.</p>}</div><footer className="shrink-0 border-t border-slate-200 p-4 flex flex-wrap justify-end gap-2"><button type="button" disabled={busy} onClick={()=>setCapitalFormOpen(false)} className="rounded-lg border px-3 py-2 text-sm">Close</button><button type="submit" disabled={busy||!!pending||!storageReady||!!capitalIssue} className="rounded-xl bg-[#172a47] px-4 py-3 text-xs font-bold text-white disabled:opacity-50">{busy?'Saving…':'Post capital and accounting journal'}</button></footer>
-      </form></EditorDialogFrame></div>}
+        {capitalIssue&&<p role="status" className="sm:col-span-2 text-xs text-amber-800">{capitalIssue}</p>}{error&&<p role="alert" className="sm:col-span-2 text-xs text-rose-700">{error}</p>}</fieldset><footer className="shrink-0 border-t border-slate-200 p-4 flex flex-wrap justify-end gap-2"><p role="status" className="w-full text-xs text-slate-600">{capitalDirty?'Unrecorded capital details':'No changes to draft'}</p><button type="button" disabled={busy} onClick={()=>void closeEditor('capital')} className="rounded-lg border px-3 py-2 text-sm">Close</button><button type="submit" disabled={busy||!!pending||!storageReady||!!capitalIssue} className="rounded-xl bg-[#172a47] px-4 py-3 text-xs font-bold text-white disabled:opacity-50">{busy?'Saving…':'Post capital and accounting journal'}</button></footer>
+      </form></EditorDialogFrame></div>,document.body)}
     </section>}
   {workspace==='capital'&&<section aria-label="Partner capital entries" className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
     <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold">Partner capital activity</h3><span className="text-xs text-slate-500">{capitalFiltered.length} of {entries.length} loaded records · latest 500 maximum</span></div>
