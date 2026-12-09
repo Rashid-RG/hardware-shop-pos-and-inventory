@@ -1,4 +1,5 @@
 name: Hardware POS checks
+# Consolidated email trigger and recovery candidate; retain all existing acceptance gates.
 # Native acceptance retry after completed run 48416133220; batches 18–20 and confirmed CI fixes.
 # Native acceptance candidate after business logic and UI batches 1–17; retain every existing gate.
 # Final accounting candidate: Windows native 166/166, TypeScript and production build passed at c518a311.
@@ -265,6 +266,8 @@ jobs:
         run: npm run lint
       - name: Regression tests
         run: npm test
+      - name: Verify publicly accessible approved email logo bytes
+        run: node scripts/verify-business-email-branding.mjs
       - name: Verify generated A4 mixed-unit invoice
         run: |
           if ! command -v pdftotext >/dev/null; then
