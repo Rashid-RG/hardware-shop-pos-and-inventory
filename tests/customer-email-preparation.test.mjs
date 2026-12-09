@@ -1,0 +1,45 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {prepareHeldCustomerEmail} from '../backend/services/customerEmailPreparation.mjs';
+const shop={id:'shop-1',name:'ARS Distributors'};
+const job={id:'job-1',shop_id:shop.id,customer_id:'c-1',incarnation:'2026-12-10',preference_revision:'r-1',recipient:'customer@example.com',kind:'invoice',source_id:'tx-1'};
+const invoice={id:'tx-1',shop_id:shop.id,customer_id:'c-1',invoice_number:'10010',customer_name:'A & B',date:'2026-12-10T01:00:00Z',status:'Completed',subtotal:'100.00',tax:'0.00',discount_amount:'0.00',total:'100.00',payment_method:'Cash',sales_rep_name:'Rep'};
+const item={product_id:'p-1',product_name:'Hammer',quantity:1,selling_price:100,discount:0,discount_amount:0};
+const receipt={id:'pay-1',shop_id:shop.id,customer_id:'c-1',customer_name:'A & B',day:'2026-12-10',amount:'40.00',payment_method:'Cash',invoice_id:'tx-1',receipt_snapshot:{invoiceNumber:'10010',invoiceTotal:100,previousPayments:0,balanceAfter:60}};
+const pdf=Buffer.from('%PDF-1.4\n%%EOF\n'); // fixture only; actual renderer acceptance is separate.
+function fixture({held=job,sale=invoice,payment=receipt,changed=false}={}){
+ const calls=[];
+ const c={async query(sql,args){calls.push({sql,args});if(sql.startsWith('SELECT o.id'))return {rows:held?[held]:[]};if(sql.startsWith('SELECT t.*'))return {rows:sale?[sale]:[]};if(sql.startsWith('SELECT i.*'))return {rows:[item]};if(sql.startsWith('SELECT p.id'))return {rows:payment?[payment]:[]};return {rows:[]};},release(){}};
+ const db={connect:async()=>c,query:async(sql,args)=>{calls.push({sql,args});return {rows:changed?[]:held?[held]:[]};}};
+ return {db,calls};
+}
+test('invoice preparation reads scoped committed records and attaches a duplicate PDF only to the verified recipient',async()=>{
+ const f=fixture();const result=await prepareHeldCustomerEmail({db:f.db,jobId:job.id,shop,renderInvoice:async(tx,profile)=>{assert.equal(tx.shopId,shop.id);assert.equal(tx.customerId,'c-1');assert.equal(tx.salesRepName,'Rep');assert.equal(tx.items[0].productName,'Hammer');assert.equal(profile.id,shop.id);return pdf;}});
+ assert.equal(result.recipient,job.recipient);assert.equal(result.deliveryAvailable,false);
+ assert.equal(result.message.attachments[0].filename,'Invoice-10010.pdf');assert.equal(result.message.attachments[0].content,pdf);
+ assert.match(result.message.text,/Please do not reply/);
+ assert.deepEqual(f.calls.find(x=>x.sql.startsWith('SELECT t.*')).args,[shop.id,'c-1','tx-1']);
+ assert.equal(f.calls.some(x=>/^(UPDATE|INSERT|DELETE)/.test(x.sql)),false);
+});
+test('withdrawn or changed consent and cross-customer invoice cannot prepare a message',async()=>{
+ for(const settings of [{held:null},{held:{...job,shop_id:'other'}},{changed:true}]){
+  const f=fixture(settings);assert.equal(await prepareHeldCustomerEmail({db:f.db,jobId:job.id,shop,renderInvoice:async()=>pdf}),null);
+ }
+ for(const sale of [{...invoice,customer_id:'other'},{...invoice,status:'Refunded'},{...invoice,total:'99.00'}]){
+  const f=fixture({sale});await assert.rejects(prepareHeldCustomerEmail({db:f.db,jobId:job.id,shop,renderInvoice:async()=>pdf}));
+  assert.equal(f.calls.at(-1).sql,'ROLLBACK');
+ }
+});
+test('invalid PDF bytes are rejected',async()=>{
+ const f=fixture();await assert.rejects(prepareHeldCustomerEmail({db:f.db,jobId:job.id,shop,renderInvoice:async()=>Buffer.from('not a pdf')}),/Invalid invoice PDF/);
+});
+test('receipt uses saved payment balance and excludes refunded or historical payment paths',async()=>{
+ const held={...job,kind:'payment-receipt',source_id:'pay-1'},f=fixture({held});
+ const m=await prepareHeldCustomerEmail({db:f.db,jobId:job.id,shop});
+ assert.match(m.message.text,/Remaining invoice balance at payment: LKR 60.00/);
+ assert.equal(m.message.attachments,undefined);
+ const sql=f.calls.find(x=>x.sql.startsWith('SELECT p.id')).sql;
+ assert.match(sql,/Invoice Refund/);assert.match(sql,/q.status='Cleared'/);assert.match(sql,/ars_historical_receivable_payments/);
+ const bad=fixture({held,payment:{...receipt,receipt_snapshot:{...receipt.receipt_snapshot,balanceAfter:61}}});
+ await assert.rejects(prepareHeldCustomerEmail({db:bad.db,jobId:job.id,shop}),/reconciliation/);
+});

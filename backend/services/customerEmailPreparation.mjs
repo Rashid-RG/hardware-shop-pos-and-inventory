@@ -1,0 +1,52 @@
+// Held-job message preparation only. No provider calls or queue state changes.
+// The eventual transport must independently authorize the recipient and source again.
+import {validNotificationEmail,invoiceEmail,customerPaymentReceiptEmail} from './businessEmail.mjs';
+const kinds=['invoice','payment-receipt'];
+const cents=n=>{if(typeof n!=='number'||!Number.isSafeInteger(Math.round(n*100))||n<0||Math.abs(n*100-Math.round(n*100))>0.00001)throw Error('Invalid saved amount.');return Math.round(n*100);};
+const bindingSql="SELECT o.id,o.shop_id,o.customer_id,o.customer_created_at::text AS incarnation,o.preference_revision,o.recipient,o.kind,o.source_id FROM ars_customer_email_outbox o JOIN customers c ON c.shop_id=o.shop_id AND c.id=o.customer_id AND c.created_at=o.customer_created_at AND c.email=o.recipient JOIN ars_customer_email_preferences p ON p.shop_id=o.shop_id AND p.customer_id=o.customer_id AND p.customer_created_at=o.customer_created_at AND p.email=o.recipient AND p.revision=o.preference_revision AND p.enabled JOIN ars_customer_email_verification v ON v.shop_id=o.shop_id AND v.customer_id=o.customer_id AND v.customer_created_at=o.customer_created_at AND v.email=o.recipient AND v.preference_revision=o.preference_revision AND v.verified_at IS NOT NULL WHERE o.id=$1 AND o.shop_id=$2 AND o.state='held' AND o.customer_id<>'cust-walkin' AND o.kind IN ('invoice','payment-receipt') AND p.kinds ? o.kind";
+async function readBinding(db,jobId,shopId){
+ const rows=(await db.query(bindingSql,[jobId,shopId])).rows;
+ const row=rows.length===1?rows[0]:null;
+ return row&&row.id===jobId&&row.shop_id===shopId&&row.customer_id!=='cust-walkin'&&kinds.includes(row.kind)&&validNotificationEmail(row.recipient)?row:null;
+}
+const same=(a,b)=>a&&b&&['id','shop_id','customer_id','incarnation','preference_revision','recipient','kind','source_id'].every(k=>a[k]===b[k]);
+async function invoiceSource(c,j){
+ const args=[j.shop_id,j.customer_id,j.source_id];
+ const t=(await c.query("SELECT t.*,d.due_date::text AS due_day FROM sales_transactions t LEFT JOIN ars_invoice_due_dates d ON d.shop_id=t.shop_id AND d.invoice_id=t.id WHERE t.shop_id=$1 AND t.customer_id=$2 AND t.id=$3 AND t.status='Completed'",args)).rows[0];
+ if(!t||!t.invoice_number||!t.customer_name||t.shop_id!==j.shop_id||t.customer_id!==j.customer_id||t.id!==j.source_id||t.status!=='Completed')throw Error('Invoice source unavailable.');
+ const items=(await c.query("SELECT i.* FROM sales_transaction_items i JOIN sales_transactions t ON t.id=i.transaction_id WHERE t.shop_id=$1 AND t.customer_id=$2 AND t.id=$3 ORDER BY i.id",args)).rows.map(x=>({productId:x.product_id,productName:x.product_name,invoiceDescription:x.invoice_description,variantId:x.variant_id,variantName:x.variant_name,variantUnit:x.variant_unit,variantSku:x.variant_sku,sellingUnitId:x.selling_unit_id,sellingUnitLabel:x.selling_unit_label,baseUnitsPerSaleUnit:x.base_units_per_sale_unit,quantity:Number(x.quantity),sellingPrice:Number(x.selling_price),discount:Number(x.discount),discountAmount:Number(x.discount_amount)}));
+ if(!items.length||items.some(x=>!x.productName||!Number.isFinite(x.quantity)||x.quantity<=0||cents(x.sellingPrice)<0||!Number.isFinite(x.discount)||x.discount<0||x.discount>100||cents(x.discountAmount)<0))throw Error('Invalid saved invoice items.');
+ const invoice={id:t.id,shopId:t.shop_id,customerId:t.customer_id,invoiceNumber:t.invoice_number,date:new Date(t.date).toISOString(),customerName:t.customer_name,customerPhone:t.customer_phone,customerAddress:t.customer_address,cashierName:t.cashier_name,salesRepId:t.sales_rep_id,salesRepName:t.sales_rep_name,creditDueDate:t.due_day,subtotal:Number(t.subtotal),tax:Number(t.tax),discountAmount:Number(t.discount_amount),total:Number(t.total),cashReceived:t.cash_received==null?undefined:Number(t.cash_received),paymentMethod:t.payment_method,paymentStatus:t.payment_status,wholesaleMeta:t.wholesale_meta,status:t.status,items};
+ if(cents(invoice.subtotal)-cents(invoice.discountAmount)+cents(invoice.tax)!==cents(invoice.total))throw Error('Invoice totals require reconciliation.');
+ return invoice;
+}
+async function receiptSource(c,j){
+ const args=[j.shop_id,j.customer_id,j.source_id];
+ const p=(await c.query("SELECT p.id,p.shop_id,p.customer_id,p.customer_name,p.date::text AS day,p.amount,p.payment_method,p.invoice_id,p.receipt_snapshot FROM customer_credit_payments p WHERE p.shop_id=$1 AND p.customer_id=$2 AND p.id=$3 AND EXISTS(SELECT 1 FROM ars_financial_movements m WHERE m.shop_id=p.shop_id AND m.source_id=p.id AND m.movement_kind='Customer Collection' AND m.amount=p.amount) AND NOT EXISTS(SELECT 1 FROM ars_financial_movements m WHERE m.shop_id=p.shop_id AND m.source_id=p.id AND m.movement_kind='Invoice Refund') AND NOT EXISTS(SELECT 1 FROM ars_historical_receivable_payments h WHERE h.shop_id=p.shop_id AND h.payment_id=p.id) AND (p.invoice_id IS NULL OR EXISTS(SELECT 1 FROM sales_transactions t WHERE t.shop_id=p.shop_id AND t.customer_id=p.customer_id AND t.id=p.invoice_id AND t.status='Completed')) AND (p.payment_method IN ('Cash','Bank Transfer') OR (p.payment_method='Cheque' AND EXISTS(SELECT 1 FROM ars_customer_cheques q WHERE q.shop_id=p.shop_id AND q.customer_id=p.customer_id AND q.payment_id=p.id AND q.status='Cleared' AND q.amount=p.amount)))",args)).rows[0];
+ if(!p||p.id!==j.source_id||p.shop_id!==j.shop_id||p.customer_id!==j.customer_id||!p.receipt_snapshot)throw Error('Payment source unavailable.');
+ const s=p.receipt_snapshot,amount=Number(p.amount);
+ if(p.invoice_id&&(cents(s.invoiceTotal)-cents(s.previousPayments)-cents(s.returnReduction??0)-cents(amount)!==cents(s.balanceAfter)))throw Error('Payment receipt requires reconciliation.');
+ if(!p.invoice_id&&(s.invoiceNumber||s.invoiceTotal!==undefined))throw Error('Historical receipt requires dedicated preparation.');
+ return {reference:p.id,customerName:p.customer_name,date:p.day,amount,method:p.payment_method,balanceAfter:s.balanceAfter,balanceScope:p.invoice_id?'invoice':'account',invoiceNumber:p.invoice_id?s.invoiceNumber:undefined};
+}
+export async function prepareHeldCustomerEmail({db,jobId,shop,renderInvoice}){
+ if(typeof jobId!=='string'||!jobId||typeof shop?.id!=='string'||!shop.id||typeof shop.name!=='string'||!shop.name.trim())throw Error('Trusted shop scope required.');
+ const c=await db.connect();let job,source;
+ try{
+  await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+  job=await readBinding(c,jobId,shop.id);
+  if(!job){await c.query('COMMIT');return null;}
+  source=job.kind==='invoice'?await invoiceSource(c,job):await receiptSource(c,job);
+  await c.query('COMMIT');
+ }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
+ let message;
+ if(job.kind==='invoice'){
+  if(typeof renderInvoice!=='function')throw Error('Approved invoice renderer required.');
+  const pdf=await renderInvoice(source,shop);
+  if(!Buffer.isBuffer(pdf)||pdf.length<10||pdf.length>5*1024*1024||pdf.subarray(0,5).toString()!=='%PDF-'||!pdf.subarray(-1024).toString().trimEnd().endsWith('%%EOF'))throw Error('Invalid invoice PDF.');
+  message={...invoiceEmail({invoice:source,shopName:shop.name,copyType:'Duplicate Copy'}),attachments:[{filename:'Invoice-'+source.invoiceNumber.replace(/[^a-zA-Z0-9_-]/g,'_').slice(0,100)+'.pdf',contentType:'application/pdf',content:pdf}]};
+ }else message=customerPaymentReceiptEmail(source,shop.name);
+ // Recheck the binding after rendering. Preparation is not permission to send.
+ if(!same(job,await readBinding(db,jobId,shop.id)))return null;
+ return {job:{id:job.id,shopId:job.shop_id,customerId:job.customer_id,kind:job.kind,sourceId:job.source_id,preferenceRevision:job.preference_revision},recipient:job.recipient,message,deliveryAvailable:false};
+}
