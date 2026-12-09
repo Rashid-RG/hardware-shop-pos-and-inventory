@@ -45,7 +45,7 @@ The Windows account credential worker now accepts two independent immutable reco
 
 This client is not called by the installed POS, registration flow or invoice worker. A trusted provisioning mechanism, durable local selection of the active credential, consent, outbox snapshot mapping, status/error UI, credential renewal, hosted acceptance and Windows native acceptance must precede activation. No master provider secret is stored in the client. Existing local SMTP and checkout remain unchanged. Do not implement fallback to SMTP after ambiguous central submission.
 
-New tests: `tests/managed-mail-client.test.mjs` (mocked transport and storage), extended status-route coverage in `tests/managed-email-verification.test.mjs`, and extended actual Windows DPAPI checks in `tests/windows-account-credential-native.test.mjs`. These changes have not yet been executed.
+New tests: `tests/managed-mail-client.test.mjs` (mocked transport and storage), extended status-route coverage in `tests/managed-email-verification.test.mjs`, and extended actual Windows DPAPI checks in `tests/windows-account-credential-native.test.mjs`. The desktop client and updated relay authorization tests are included in the latest passing focused run. The native Windows checks remain unexecuted.
 
 ## Managed local outbox adapter
 
@@ -63,10 +63,20 @@ Focused execution: Node 22.16.0, 11 passed, 0 failed, using the existing mocked 
 node --test tests/business-email-worker.test.mjs tests/managed-outbox-adapter.test.mjs
 ```
 
+## Protected local owner selection
+
+`scripts/managed-mail-binding.mjs` retains and reopens a managed credential selection as a new immutable Windows DPAPI record, `mailbinding-<local owner revision>`. The record binds the local administrator's ID, creation time, email and notification revision to the configured service origin, independently provisioned remote owner/installation, verified credential ID, and PostgreSQL system identifier/database OID. It contains no bearer token or provider API key. The protected native worker uses the same exclusive creation, ACL and DPAPI checks as the existing account credentials.
+
+Both retain and open require matching existing non-archive delivery evidence. Opening a missing, changed, or unauthorized binding returns no selection; it does not recreate the replay guard, switch transport, or authorize a restored database. Retention is an internal primitive for a future explicitly authorized enrollment transaction, not automatic enrollment or a public route. An existing selection cannot be replaced by an ordinary credential change. Renewal and migration need their own protected workflow.
+
+The worker-level managed outbox adapter has been tested together with the desktop client and this binding. The installed scheduler remains unchanged: the managed service is not enabled by this work. Registration enrollment, safe transport cutover, renewal, native Windows testing, hosted acceptance and live provider delivery are still outstanding.
+
+Latest focused run: Node 22.16.0, **40 passed, 0 failed**. All executed test and imported source blobs matched the committed GitHub files. This combines five original SMTP worker tests, twenty relay/provider/ledger/OTP tests, six managed-outbox adapter tests, five desktop client tests and four local binding tests. SQLite and temporary replay evidence files were real; provider responses, POS database calls, and the Windows credential store were simulated where applicable. Native Windows tests were expanded but not executed on Windows. No operational database, live email, account, or deployed service was modified.
+
 ## Focused tests
 
 ```sh
-node --test tests/managed-email-provider.test.mjs tests/managed-email-ledger.test.mjs tests/managed-email-relay.test.mjs tests/managed-email-verification.test.mjs tests/managed-mail-client.test.mjs tests/windows-account-credential-native.test.mjs
+node --test tests/managed-email-provider.test.mjs tests/managed-email-ledger.test.mjs tests/managed-email-relay.test.mjs tests/managed-email-verification.test.mjs tests/managed-mail-client.test.mjs tests/managed-mail-binding.test.mjs tests/business-email-worker.test.mjs tests/managed-outbox-adapter.test.mjs tests/windows-account-credential-native.test.mjs
 ```
 
 The test injects mock fetch and reservation functions, uses no credentials or network, and does not establish live provider delivery, durable reservation persistence, authorization, or deployment readiness.
