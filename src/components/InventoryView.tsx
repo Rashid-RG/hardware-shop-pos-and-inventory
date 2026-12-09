@@ -1,7 +1,8 @@
 import { SidePanelFrame } from './SidePanelFrame';
 import { EditorDialogFrame } from './EditorDialogFrame';
+import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog';
 import { reportDay, reportTime, inReportPeriod } from '../utils/reporting';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { notify } from '../utils/notifications';
 import {
@@ -26,7 +27,7 @@ interface InventoryViewProps {
   stockLogs: StockLog[];
   currentRole: Role;
   currentUser: string;
-  onEditProduct: (id: string, prodData: Partial<Product> & { reason?: string; user?: string }) => Promise<void>;
+  onEditProduct: (id: string, prodData: Partial<Product> & { reason?: string; user?: string; expectedStockQuantity?: number }) => Promise<void>;
 }
 
 export default function InventoryView({
@@ -65,12 +66,27 @@ export default function InventoryView({
   const [adjustType, setAdjustType] = useState<'Stock In' | 'Stock Out' | 'Stock Adjust' | 'Return'>('Stock Adjust');
   const [reason, setReason] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const adjustmentLock=useRef(false);
+  const discard=useConfirmationDialog();
+  const [reviewRequired,setReviewRequired]=useState(false);
+  const [originalStock,setOriginalStock]=useState<{id:string;shopId:string|undefined;quantity:number;packaging:string}|null>(null);
+  const packagingSignature=(p:Product)=>JSON.stringify({shared:p.sharedStockUnits??null,variants:(p.variants||[]).map(v=>({id:v.id,quantity:v.quantity}))});
+  const selectAdjustmentProduct=(id:string)=>{
+    const p=products.find(item=>item.id===id);
+    setOriginalStock(p?{id:p.id,shopId:taxConfig.activeShopId,quantity:p.quantity,packaging:packagingSignature(p)}:null);
+    setSelectedProductId(id);setAdjustUnitId('');setQtyDifference(0);setReason('');
+  };
+  const adjustmentDirty=!!(adjustUnitId||qtyDifference!==0||adjustType!=='Stock Adjust'||reason);
+  const stockChanged=!!adjustmentProduct&&(!originalStock||originalStock.id!==adjustmentProduct.id||originalStock.shopId!==taxConfig.activeShopId||originalStock.quantity!==adjustmentProduct.quantity||originalStock.packaging!==packagingSignature(adjustmentProduct));
 
   // Validate Operator Role for Adjustments
   const canAdjust = ['Super Admin', 'Store Manager', 'Inventory Staff'].includes(currentRole);
 
   const adjustmentIssue = !canAdjust ? 'You do not have permission to adjust stock.'
+    : reviewRequired ? 'Adjustment outcome unconfirmed. Review recorded stock and movement history before making another adjustment.'
     : !adjustmentProduct ? 'Select a product.'
+    : stockChanged ? 'Stock or packaging changed. Close and reopen the adjustment after reviewing current stock.'
+    : (adjustmentProduct.variants||[]).length>0 ? 'Adjust the individual variant quantities in the product editor.'
     : adjustmentProduct.sharedStockUnits && !adjustmentUnit ? 'Select an adjustment U/M.'
     : !Number.isSafeInteger(qtyDifference) || qtyDifference === 0 ? 'Enter a non-zero whole quantity.'
     : adjustType === 'Stock Out' && qtyDifference > 0 ? 'Stock Out requires a negative quantity.'
@@ -80,19 +96,40 @@ export default function InventoryView({
     : !reason.trim() ? 'Enter an audit reason.'
     : '';
 
+  const closeAdjustment=async()=>{
+    if(isSubmitting||adjustmentLock.current||discard.request)return;
+    if(!reviewRequired&&adjustmentDirty&&!await discard.ask({title:'Discard stock adjustment draft?',message:'This adjustment has not been submitted. Keep editing or discard the unrecorded details. Discarding will not change stock.',confirmLabel:'Discard draft',destructive:true}))return;
+    if(adjustmentLock.current)return;
+    if(reviewRequired){
+      setLedgerProduct(selectedProductId);setSearchTerm('');setLogTypeFilter('All');setLogDateFrom('');setLogDateTo('');setLogLimit(25);setIsLedgerFocused(true);
+      notify.warning('Review the current stock and recorded movements. Refresh records if needed before entering another adjustment.');
+    }
+    setIsAdjustOpen(false);selectAdjustmentProduct('');setAdjustType('Stock Adjust');setReviewRequired(false);
+  };
+  useEffect(()=>{
+    if(!isAdjustOpen||isSubmitting||discard.request)return;
+    const keydown=(event:KeyboardEvent)=>{
+      if(event.key!=='Escape'||event.defaultPrevented)return;
+      if(event.target instanceof HTMLElement&&event.target.closest('dialog[open]'))return;
+      event.preventDefault();void closeAdjustment();
+    };
+    document.addEventListener('keydown',keydown);return ()=>document.removeEventListener('keydown',keydown);
+  });
   const handleSubmitAdjustment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmitting) return;
-    if (adjustmentIssue || !adjustmentProduct) {
+    if (isSubmitting||adjustmentLock.current||discard.request||reviewRequired) return;
+    if (adjustmentIssue || !adjustmentProduct || !originalStock) {
       notify.warning(adjustmentIssue || 'Select a product.');
       return;
     }
     const newQty = adjustmentProduct.quantity + baseDifference;
+    adjustmentLock.current=true;
     setIsSubmitting(true);
 
     try {
       await onEditProduct(selectedProductId, {
         quantity: newQty,
+        expectedStockQuantity: originalStock.quantity,
         reason: `${adjustType}: ${adjustmentUnit ? `${qtyDifference} ${adjustmentUnit.label} (${baseDifference} base units); ` : ''}${reason.trim()}`,
         user: currentUser,
       });
@@ -102,22 +139,23 @@ export default function InventoryView({
       setQtyDifference(0);
       setReason('');
     } catch (err) {
-      notify.error('Adjustment failed: ' + err);
+      setReviewRequired(true);
+      notify.error('Adjustment not confirmed. Do not repeat it before reviewing stock and movement history: ' + err);
     } finally {
+      adjustmentLock.current=false;
       setIsSubmitting(false);
     }
   };
 
   const handleOpenAdjustForProduct = (productId: string) => {
+    if(isAdjustOpen||isSubmitting||adjustmentLock.current||discard.request)return;
     if (!canAdjust) {
       notify.error('Permission Denied: Your active security clearance restricts manual audit updates.');
       return;
     }
-    setSelectedProductId(productId);
-    setAdjustUnitId('');
-    setQtyDifference(0);
+    selectAdjustmentProduct(productId);
+    setReviewRequired(false);
     setAdjustType('Stock Adjust');
-    setReason('');
     setIsAdjustOpen(true);
   };
 
@@ -380,18 +418,20 @@ export default function InventoryView({
         </SidePanelFrame>,document.body
       )}
 
+      {discard.request&&<ConfirmationDialog request={discard.request} onDecision={discard.settle}/>}
       {/* ADJUST QUANTITY OVERLAY MODAL */}
       {isAdjustOpen && createPortal(
         <div id="adjust-dialog-backdrop" className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 z-[120]">
-          <EditorDialogFrame compact title="Stock adjustment" subtitle="Review the stock change and record the audit reason." section="Inventory" closeLabel="Close stock adjustment" busy={isSubmitting} onClose={()=>setIsAdjustOpen(false)}>
-            <form onSubmit={handleSubmitAdjustment} className="min-h-0 flex flex-1 flex-col text-sm font-sans">
-              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 space-y-3">
+          <EditorDialogFrame compact title="Stock adjustment" subtitle="Review the stock change and record the audit reason." section="Inventory" closeLabel="Close stock adjustment" busy={isSubmitting} onClose={()=>void closeAdjustment()}>
+            <form id="ars-stock-adjustment-editor" onSubmit={handleSubmitAdjustment} className="min-h-0 flex flex-1 flex-col text-sm font-sans">
+              <fieldset disabled={isSubmitting||reviewRequired} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 space-y-3">
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Select Product *</label>
+                <label htmlFor="adjust-prod-select" className="block text-slate-700 font-semibold mb-1">Select Product *</label>
                 <select
                   id="adjust-prod-select"
                   value={selectedProductId}
-                  onChange={(e) => {setSelectedProductId(e.target.value);setAdjustUnitId('');setQtyDifference(0);setReason('');}}
+                  disabled={adjustmentDirty}
+                  onChange={(e) => selectAdjustmentProduct(e.target.value)}
                   className="w-full bg-slate-50 border border-slate-200 p-2 rounded text-xs focus:outline-none focus:border-amber-500"
                 >
                   <option value="">-- Choose Hardware SKU --</option>
@@ -403,15 +443,17 @@ export default function InventoryView({
                 </select>
               </div>
 
+              {adjustmentDirty&&<p className="text-xs text-slate-600">To change product, discard this draft and open a new adjustment.</p>}
+              {adjustmentProduct&&<div className="grid grid-cols-1 gap-2 sm:grid-cols-2"><div className="rounded-xl border border-slate-200 bg-slate-50 p-3"><p className="text-xs text-slate-500">Current recorded stock</p><strong className="text-lg tabular-nums">{adjustmentProduct.quantity} {adjustmentProduct.sharedStockUnits?.baseUnit||'units'}</strong></div><div className="rounded-xl border border-slate-200 p-3"><p className="text-xs text-slate-500">Proposed stock</p><strong className="text-lg tabular-nums">{!stockChanged&&!reviewRequired&&Number.isSafeInteger(baseDifference)&&(!adjustmentProduct.sharedStockUnits||!!adjustmentUnit)&&adjustmentProduct.quantity+baseDifference>=0&&adjustmentProduct.quantity+baseDifference<=2147483647?adjustmentProduct.quantity+baseDifference:'—'} {adjustmentProduct.sharedStockUnits?.baseUnit||'units'}</strong></div></div>}
               {adjustmentProduct?.sharedStockUnits && <label className="block text-slate-500 font-semibold">Adjustment U/M
                 <select required value={adjustUnitId} onChange={e=>setAdjustUnitId(e.target.value)} className="w-full border rounded p-2">
                   <option value="">Select U/M</option>
                   {adjustmentProduct.sharedStockUnits.units.map(u=><option key={u.id} value={u.id}>{u.label} ({u.baseUnits} base units)</option>)}
                 </select>
               </label>}
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="block text-slate-500 font-semibold mb-1">Difference amount ({adjustmentUnit?.label || 'base stock units'}) *</label>
+                  <label htmlFor="adjust-qty-diff" className="block text-slate-700 font-semibold mb-1">Difference amount ({adjustmentUnit?.label || 'base stock units'}) *</label>
                   <input
                     id="adjust-qty-diff"
                     type="number"
@@ -424,23 +466,23 @@ export default function InventoryView({
                 </div>
 
                 <div>
-                  <label className="block text-slate-500 font-semibold mb-1">Adjustment Type</label>
+                  <label htmlFor="adjust-type-select" className="block text-slate-700 font-semibold mb-1">Adjustment Type</label>
                   <select
                     id="adjust-type-select"
                     value={adjustType}
-                    onChange={(e) => {setAdjustType(e.target.value as typeof adjustType);setQtyDifference(0);}}
+                    onChange={(e) => setAdjustType(e.target.value as typeof adjustType)}
                     className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500 text-xs"
                   >
                     <option value="Stock Adjust">Stock Adjust (*)</option>
                     <option value="Stock In">Stock In (+)</option>
                     <option value="Stock Out">Stock Out (-)</option>
-                    <option value="Return">Customer Return</option>
+                    <option value="Return">Return (stock only)</option>
                   </select>
                 </div>
               </div>
 
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Audit Log Reason *</label>
+                <label htmlFor="adjust-reason-input" className="block text-slate-700 font-semibold mb-1">Audit Log Reason *</label>
                 <input
                   id="adjust-reason-input"
                   type="text"
@@ -453,6 +495,7 @@ export default function InventoryView({
               </div>
 
               {adjustmentIssue && <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">{adjustmentIssue}</p>}
+              {adjustType==='Return'&&<p className="text-xs text-slate-600">Stock-only adjustment. Use the sales return workflow for invoice returns, refunds and customer account changes.</p>}
               {adjustmentProduct && !adjustmentIssue && (
                 <div className="bg-amber-50/50 border border-amber-200 p-2.5 rounded text-[10px] text-slate-600 font-sans leading-relaxed">
                   <strong>Stock after adjustment:</strong> <br />
@@ -468,21 +511,22 @@ export default function InventoryView({
                 </div>
               )}
 
-              </div>
-              <div className="shrink-0 border-t border-slate-200 bg-white p-4 flex gap-3">
+              </fieldset>
+              <div className="shrink-0 border-t border-slate-200 bg-white p-4 flex flex-wrap gap-3">
+                <p role="status" className="w-full text-xs text-slate-600">{reviewRequired?'Review required before retrying':adjustmentDirty?'Unrecorded adjustment':'No changes to draft'}</p>
                 <button
                   type="button"
                   disabled={isSubmitting}
-                  onClick={() => setIsAdjustOpen(false)}
+                  onClick={()=>void closeAdjustment()}
                   className="flex-1 py-2 text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded"
                 >
-                  Cancel
+                  {reviewRequired?'Review stock history':'Cancel'}
                 </button>
                 <button
                   id="btn-confirm-adjust"
                   type="submit"
                   disabled={isSubmitting || !!adjustmentIssue}
-                  className="flex-1 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded shadow-sm hover:shadow-md transition disabled:cursor-not-allowed disabled:opacity-50"
+                  className="flex-1 py-2.5 text-sm font-bold text-white bg-[#182a45] hover:bg-slate-700 rounded-lg shadow-sm hover:shadow-md transition disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {isSubmitting ? 'Adjusting Ledger...' : 'Apply adjustment'}
                 </button>
