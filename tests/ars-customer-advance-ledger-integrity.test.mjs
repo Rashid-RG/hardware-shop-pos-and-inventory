@@ -1,8 +1,9 @@
+import {tsImport} from 'tsx/esm/api';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {planAdvanceAllocation,assertCustomerAdvanceEvidence} from '../backend/customerAdvances.ts';
-import {ledgerStatementIntegrity} from '../backend/ledgerReports.ts';
+const {planAdvanceAllocation,assertCustomerAdvanceEvidence}=await tsImport('../backend/customerAdvances.ts',import.meta.url);
+const {ledgerStatementIntegrity}=await tsImport('../backend/ledgerReports.ts',import.meta.url);
 const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 
 test('advance allocation preserves liability and receivable balances independently',()=>{
