@@ -26,6 +26,10 @@ export function createDesktopCloseBridge(storage,hasOpenEditor=()=>false){
   register(value){editor=value;return ()=>{if(editor===value)editor=null;};},
   inspect,
   inspectNavigation,
+  prepareNavigation(){
+   if(inspectNavigation()!=='clean')return false;
+   try{return !editor?.leave||editor.leave()===true;}catch{return false;}
+  },
   async resolveNavigation(choice){
    if(!['save','discard'].includes(choice)||inspectNavigation()!=='dirty'||!editor)return false;
    const bound=editor,current={id:null,pending:true,result:'failed'};operation=current;
