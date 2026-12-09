@@ -3,7 +3,7 @@ import {
   LayoutDashboard, ShoppingCart, Package, Truck, Users2,
   Settings2, LogOut, ShieldCheck, FileBarChart2, FileText,
   Timer, Calculator, X, ChevronDown, Store, ArrowUpRight, Layers3,
-  UserRoundCog, Ship, Building2, Landmark, ClipboardCheck, DatabaseBackup, RefreshCw,
+  UserRoundCog, Ship, Building2, Landmark, ClipboardCheck, DatabaseBackup, RefreshCw, Search,
 } from 'lucide-react';
 import { Role } from '../types';
 import ARSBrand from './ARSBrand';
@@ -90,7 +90,12 @@ export default function Sidebar({
     if (group) setExpandedGroups((previous) => previous.includes(group) ? previous : [...previous, group]);
   }, [activeTab]);
 
-  const navigate = (tab: Tab) => { setActiveTab(tab); onClose?.(); };
+  const [moduleSearch,setModuleSearch]=useState('');
+  useEffect(()=>setModuleSearch(''),[currentRole,activeShopId]);
+  const query=moduleSearch.trim().toLowerCase();
+  const availableItems=[...pinnedItems,...groups.flatMap(group=>group.items)].filter(item=>item.roles.includes(currentRole));
+  const matchingItems=availableItems.filter(item=>item.label.toLowerCase().includes(query)||groups.some(group=>group.items.some(member=>member.id===item.id)&&group.title.toLowerCase().includes(query)));
+  const navigate = (tab: Tab) => { if(!availableItems.some(item=>item.id===tab))return;setModuleSearch('');setActiveTab(tab);onClose?.(); };
   const renderItem = (item: NavItem) => {
     const Icon = item.icon;
     const selected = activeTab === item.id;
@@ -118,7 +123,9 @@ export default function Sidebar({
         </div>
       </div>
 
+      <div className="shrink-0 px-2 pt-2"><div className="flex items-center gap-2 rounded-lg border border-white/15 bg-white/[0.06] px-2 py-1.5"><Search className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true"/><input type="search" aria-label="Find a module" placeholder="Find a module..." value={moduleSearch} onChange={e=>setModuleSearch(e.target.value)} onKeyDown={e=>{if(e.key==='Escape')setModuleSearch('');}} className="min-w-0 flex-1 bg-transparent text-xs text-white placeholder:text-slate-400 outline-none focus-visible:ring-1 focus-visible:ring-amber-300"/>{moduleSearch&&<button type="button" aria-label="Clear module search" onClick={()=>setModuleSearch('')} className="rounded p-1 hover:bg-white/10"><X className="h-3.5 w-3.5"/></button>}</div></div>
       <nav aria-label="Modules" className="min-h-0 flex-1 overflow-y-auto px-2 py-2 [scrollbar-width:thin] [scrollbar-color:#536078_transparent]">
+        {query?<div className="space-y-1"><p role="status" className="px-2 py-1 text-xs text-slate-400">{matchingItems.length} matching modules</p>{matchingItems.map(renderItem)}{!matchingItems.length&&<p className="px-2 py-3 text-xs text-slate-300">No accessible modules match your search.</p>}</div>:<>
         <div className="space-y-0.5 border-b border-white/10 pb-2">
           {pinnedItems.filter((item) => item.roles.includes(currentRole)).map(renderItem)}
         </div>
@@ -145,6 +152,7 @@ export default function Sidebar({
             );
           })}
         </div>
+        </>}
       </nav>
 
       <div className="shrink-0 border-t border-white/10 bg-[#0c1729] px-2.5 py-2">
@@ -161,7 +169,7 @@ export default function Sidebar({
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-700 text-xs font-bold">{initials}</span>
             <span className="min-w-0 flex-1">
               <span className="block truncate text-xs font-semibold">{currentUser}</span>
-              <span className="block truncate text-[10px] text-slate-400">{currentRole}</span>
+              <span className="block truncate text-[10px] text-slate-400">{currentRole==='Cashier'?'Sales Representative':currentRole}</span>
             </span>
             <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
           </button>
