@@ -167,6 +167,17 @@ No production record changes, full CI or installer build were performed.
 
 No full CI, installer build or operational record changes in this batch.
 
+### Consolidated interface verification checkpoint
+
+- [x] Reviewed 19 source-based regression files against the committed branch (initial application source at 46dd6756). Ran their synchronous test bodies in a JavaScript assertion adapter against exact GitHub source contents, not a native Node test-suite run. Initial 17-file pass: 76/81 cases passed; five failures were obsolete low-scroll labels/frame expectations and stock-history button wording. Inspected actual controls before changing tests.
+- [x] Updated `ars-low-scroll-workspaces.test.mjs` and `ars-wholesale-workspace-staff.test.mjs` to assert current credit values and disclosure, shared dialog viewport bounds, separately scrollable body and fixed submit actions, final-step shipment confirmation, and actual movement-history open/close behavior. No financial safety assertions removed. Rechecked all 11 cases in the changed files successfully; remaining original passing cases were unaffected because application source was not changed. Two additional billing/notification suites passed 8/8. Combined final source-case evidence: 89/89 across 19 files.
+- [x] Independently executed both supplier/staff contact suites with Node 22.16.0 against local copies whose four Git blob hashes match the committed source/test files. Result: 10/10 tests passed with simulated PostgreSQL clients; not a live database test.
+- [x] Added `npm run test:interface` to run all 21 selected files under the native Node runner in one command. Full `npm test` remains unchanged; no workflow or release safety gates changed.
+- [ ] Full local checkout unavailable in this environment (GitHub hostname resolution failed). The combined npm command, TypeScript check, build, live PostgreSQL/HTTP tests, real visual/accessibility and installed Windows tests are still required. The source assertion adapter cannot establish runtime behavior or compilation. Billing draft/workspace behavioral suites and other safety suites are not replaced by this focused selection.
+- [ ] Next: implement application-wide unsaved-work protection for navigation and native window close, keeping financial pending requests separate from editable drafts. Review the existing desktop shutdown protocol and invoice draft durability before extending it.
+
+No full CI, installer build, operational data writes or production deployment performed in this batch.
+
 ## Identity, automatic email and cloud
 Prior live Google authentication, device authorization and cloud account verification were reported successful; owner email/password recovery regression tests passed. Earlier installed recovery-status showed both email and offline recovery disabled. These do not establish live installed email delivery or recovery.
 - [ ] Owner registration, verified email, registration confirmation/welcome, password reset OTP and device authorization; no customer SMTP configuration burden. Distinguish owner notifications from customer/staff recipients, enforce consent and scope.
