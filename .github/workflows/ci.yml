@@ -3,6 +3,7 @@ name: Hardware POS checks
 # Release candidate verification after passing focused Windows and PostgreSQL recovery acceptance.
 # Candidate validation includes interrupted-session navigation, foreground scheduling and cloud account regressions.
 # Revalidate after locally passing registration TypeScript and maintenance callback corrections.
+# Revalidate after all 22 affected billing, draft and pre-commit writer regression checks passed locally.
 
 on:
   workflow_dispatch:
