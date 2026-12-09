@@ -10,8 +10,8 @@ CREATE TABLE IF NOT EXISTS mail_enrollment_invites (
  expires_at INTEGER NOT NULL CHECK(expires_at>issued_at),
  revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1)),
  redeemed_at INTEGER,
- CHECK(redeemed_at IS NULL OR redeemed_at>=issued_at),
  credential_hash TEXT UNIQUE CHECK(credential_hash IS NULL OR length(credential_hash)=64),
+ CHECK(redeemed_at IS NULL OR redeemed_at>=issued_at),
  CHECK((redeemed_at IS NULL AND credential_hash IS NULL) OR (redeemed_at IS NOT NULL AND credential_hash IS NOT NULL))
 );
 CREATE TRIGGER IF NOT EXISTS mail_enrollment_redeem
