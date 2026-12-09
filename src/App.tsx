@@ -317,6 +317,7 @@ export default function App() {
   React.useLayoutEffect(() => {
     if (liveHydration.current.scope !== hydrationScope) {
       liveHydration.current = {scope:hydrationScope,sequence:liveHydration.current.sequence+1,token:sessionToken};
+      setHydratedScope('');
     }
   }, [hydrationScope,sessionToken]);
   React.useLayoutEffect(()=>{try{return installDesktopCloseBridge(window);}catch{/* Native host keeps the window open if inspection is unavailable. */}},[]);
@@ -813,7 +814,8 @@ export default function App() {
       throw new Error(err.error || err.message || 'Failed to save settings');
     }
     const data = await res.json();
-    setTaxConfig(data);
+    if (liveHydration.current.scope !== hydrationScope) return;
+    setTaxConfig({...data,activeShopId:selectedShopId});
     await handleRefreshDb();
   };
 
@@ -852,7 +854,8 @@ export default function App() {
       throw new Error(err.message || err.error || 'Failed to add category');
     }
     const data = await res.json();
-    setTaxConfig(data);
+    if (liveHydration.current.scope !== hydrationScope) return;
+    setTaxConfig({...data,activeShopId:selectedShopId});
     await handleRefreshDb();
   };
 
@@ -864,7 +867,12 @@ export default function App() {
       return;
     }
     if(shopId===selectedShopId)return;
-    requestNavigation(()=>{setSelectedShopId(shopId);sessionStorage.setItem(SHOP_SESSION_KEY,shopId);});
+    requestNavigation(()=>{
+      liveHydration.current = {...liveHydration.current,scope:'',sequence:liveHydration.current.sequence+1};
+      setHydratedScope('');
+      setSelectedShopId(shopId);
+      try { sessionStorage.setItem(SHOP_SESSION_KEY,shopId); } catch { /* preference only */ }
+    });
   };
 
   const openLoginResetModal = () => {
