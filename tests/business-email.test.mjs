@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {invoiceEmail,passwordRecoveryEmail,registrationEmail,validNotificationEmail} from '../backend/services/businessEmail.mjs';
+import {invoiceEmail,passwordRecoveryEmail,registrationEmail,validNotificationEmail,ownerVerificationEmail,businessEventEmail,dailyBusinessDigestEmail,businessEmailLogos} from '../backend/services/businessEmail.mjs';
 test('invoice mail escapes user values, provides plain text and preserves branding',()=>{
  const mail=invoiceEmail({invoice:{invoiceNumber:'10010',customerName:'<img src=x onerror=alert(1)>',date:'2026-12-08T01:00:00Z',total:45750,paymentMethod:'Cash'},shopName:'ARS & Distributors',message:'<script>bad</script>',subject:'Invoice\r\nBcc: unexpected'});
  assert.match(mail.html,/ARS &amp; Distributors/);
  assert.match(mail.html,/&lt;img/);
- assert.doesNotMatch(mail.html,/<img|<script>/);
+ assert.doesNotMatch(mail.html,/<script>|<img src=x|<img[^>]*\sonerror\s*=/i);
+ assert.deepEqual([...mail.html.matchAll(/<img src="([^"]+)"/g)].map(m=>m[1]),[businessEmailLogos.ars,businessEmailLogos.rsNextward]);
  assert.match(mail.text,/10010/);
  assert.match(mail.text,/LKR 45,750\.00/);
  assert.match(mail.html,/Powered by RS Nextward/);
@@ -24,4 +25,25 @@ test('OTP remains six digits and recipients must be a single mailbox',()=>{
 test('invalid invoice amount or date is rejected',()=>{
  assert.throws(()=>invoiceEmail({invoice:{invoiceNumber:'1',total:NaN,date:'2026-12-08'}}));
  assert.throws(()=>invoiceEmail({invoice:{invoiceNumber:'1',total:10,date:'invalid'}}));
+});
+
+test('every automatic template retains both fixed approved PNG logos and text fallback',()=>{
+ const invoice={invoiceNumber:'10010',customerName:'Customer',date:'2026-12-08T01:00:00Z',total:45750,paymentMethod:'Cash'};
+ const event={reference:'PAY-1',customerName:'A & B',date:'2026-12-08',amount:500,method:'Cash',invoiceNumber:'10010'};
+ const digest={salesDay:'2026-12-08',observedDay:'2026-12-09',invoices:1,cancelled:0,grossInvoiceValue:45750,lowStockCount:0,lowStock:[],cheques:[],backupHealth:'Not verified'};
+ const mail=[invoiceEmail({invoice}),passwordRecoveryEmail('012345'),ownerVerificationEmail('012345'),registrationEmail({name:'Owner',verified:true}),registrationEmail({name:'Owner'}),businessEventEmail({...event,kind:'customer-payment'}),businessEventEmail({...event,kind:'invoice-refund'}),businessEventEmail({...event,kind:'partial-sales-return',receivableReduction:100}),dailyBusinessDigestEmail(digest)];
+ for(const m of mail){
+  assert.deepEqual([...m.html.matchAll(/<img src="([^"]+)"/g)].map(x=>x[1]),[businessEmailLogos.ars,businessEmailLogos.rsNextward]);
+  assert.match(m.html,/alt="ARS logo"/);
+  assert.match(m.html,/alt="RS Nextward"/);
+  assert.match(m.html,/Powered by RS Nextward/);
+  assert.match(m.text,/Powered by RS Nextward/);
+  assert.match(m.html,/name="viewport"/);
+  assert.doesNotMatch(m.html,/<script>|<iframe|<form|data:image|cid:/i);
+  assert.ok(m.html.length<100000);
+  assert.ok(m.text.length<30000);
+ }
+ for(const url of Object.values(businessEmailLogos)){
+  assert.match(url,/^https:\/\/raw\.githubusercontent\.com\/Rashid-RG\/hardware-shop-pos-and-inventory\/[a-f0-9]{40}\/public\/email\/[a-z-]+\.png$/);
+ }
 });
