@@ -48,8 +48,8 @@ test('email verification provides explicit keyboard-friendly steps without chang
  assert.match(panel,/if\(!busy&&code\.length===6\)void operate\('verify'\)/);
  assert.match(panel,/if\(!busy&&password\)void operate\('request'\)/);
  assert.match(panel,/if\(running\.current\|\|busy\)return/);
- assert.match(panel,/currentPassword:password,reactivate:status\?\.verified===true&&!status\.deliveryProtected/);
- assert.match(panel,/challengeId:challenge,code,reactivate:status\?\.verified===true&&!status\.deliveryProtected,confirmation:'RESUME NEW NOTIFICATIONS ONLY'/);
+ assert.match(panel,/currentPassword:password,reactivate:\(status\?\.verified===true&&!status\.deliveryProtected\)\|\|status\?\.precisionRepairRequired===true/);
+ assert.match(panel,/challengeId:challenge,code,reactivate:\(status\?\.verified===true&&!status\.deliveryProtected\)\|\|status\?\.precisionRepairRequired===true,confirmation:'RESUME NEW NOTIFICATIONS ONLY'/);
  assert.match(panel,/finally\{setPassword\(''\);setBusy\(false\)/);
  assert.match(panel,/Provider acceptance is not confirmation of inbox delivery/);
  const start=app.indexOf('{registrationGuide && authUser?.role');
@@ -152,4 +152,18 @@ test('fresh managed activation queues the welcome event inside the same fenced o
  assert.ok(created>=0&&welcome>created&&commit>welcome);
  assert.match(route,/if\(!await enqueueManagedWelcome\(c,selected,account\.name\)\)throw Error/);
  assert.doesNotMatch(route,/sendMail\(/);
+});
+
+test('owner timestamps are read as exact PostgreSQL text and precision repair is explicitly gated',()=>{
+ const section=server.slice(server.indexOf('async function precisionRepairOwner'),server.indexOf('// Activation is a distinct'));
+ assert.equal((section.match(/SELECT id,created_at::text AS created_at FROM users/g)||[]).length,2);
+ assert.match(section,/o\.user_created_at=date_trunc\('milliseconds',u\.created_at\) AND o\.user_created_at<u\.created_at/);
+ assert.match(section,/if\(repair&&!guard\)throw Error/);
+ assert.match(section,/precisionRepairRequired=!!precisionCandidate&&!!await currentEmailDeliveryGuard/);
+ assert.match(section,/verified:result\.rowCount===1,precisionRepairRequired/);
+ assert.match(section,/email-precision-repair-v1/);
+ assert.match(section,/user_created_at=\$3 WHERE id='owner' AND revision=\$2 AND user_created_at=\$4 AND user_id=\$5 AND email=\$6/);
+ assert.match(section,/confirmation!=='RESUME NEW NOTIFICATIONS ONLY'/);
+ assert.match(section,/quarantinePreviousOwnerJobs/);
+ assert.match(section,/replaceEmailDeliveryBinding/);
 });

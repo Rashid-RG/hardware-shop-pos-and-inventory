@@ -3806,18 +3806,30 @@ async function currentEmailDeliveryGuard(revision?:string){
   return await openEmailDeliveryGuard(runtimePaths.root,revision,await activeBackupIdentity());
  }catch{return null;}
 }
+// Detect only the old pg Date round-trip defect. Never accept this relaxed
+// predicate as verified ownership: repair requires fresh password, OTP and
+// the original non-archive SMTP delivery binding in the same database.
+async function precisionRepairOwner(connection:Pick<PoolClient,'query'>,account:{id:string;email:string},lock=false){
+ const row=(await connection.query("SELECT o.revision,o.user_created_at::text AS stored_created_at,u.created_at::text AS exact_created_at FROM ars_business_email_owner o JOIN users u ON u.id=o.user_id AND u.email=o.email WHERE o.id='owner' AND u.id=$1 AND u.email=$2 AND u.role='Super Admin' AND o.enabled AND o.verified_at IS NOT NULL AND o.transport='smtp' AND o.user_created_at=date_trunc('milliseconds',u.created_at) AND o.user_created_at<u.created_at"+(lock?' FOR UPDATE OF u,o':''),[account.id,account.email])).rows[0];
+ return row||null;
+}
 // Run inside the existing owner advisory transaction lock. Bind the OTP to
 // the exact stored owner revision and destination database, never just email.
 async function emailReactivationContext(client:PoolClient,account:{id:string;email:string},createdAt:unknown){
  if(!backupChangeObservationAllowed()||!installedBackupMode()||recoveryColdStart)throw Error('Normal installed recovery context required.');
  const owner=(await client.query("SELECT revision FROM ars_business_email_owner WHERE id='owner' AND user_id=$1 AND email=$2 AND user_created_at=$3 AND enabled AND transport='smtp' FOR UPDATE",[account.id,account.email,createdAt])).rows[0];
- if(!owner)throw Error('Original verified business owner required.');
+ const repair=owner?null:await precisionRepairOwner(client,account,true);
+ if(!owner&&!repair)throw Error('Original verified business owner required.');
+ if(repair&&repair.exact_created_at!==createdAt)throw Error('Original account identity changed.');
  const identity=(await client.query("SELECT current_database() AS database,system_identifier::text AS system_identifier,(SELECT oid::text FROM pg_catalog.pg_database WHERE datname=current_database()) AS database_oid FROM pg_catalog.pg_control_system()")).rows[0];
  if(identity?.database!=='hardware_pos_ars'||!/^\d+$/.test(identity.system_identifier)||!/^\d+$/.test(identity.database_oid))throw Error('Database identity unavailable.');
- if(await openEmailDeliveryGuard(runtimePaths.root,owner.revision,identity))throw Error('Automatic delivery is already protected.');
- return {ownerRevision:String(owner.revision),identity};
+ const revision=String((owner||repair).revision);
+ const guard=await openEmailDeliveryGuard(runtimePaths.root,revision,identity);
+ if(repair&&!guard)throw Error('Original notification delivery evidence required for precision repair.');
+ if(!repair&&guard)throw Error('Automatic delivery is already protected.');
+ return {ownerRevision:revision,identity,repair:repair?{storedCreatedAt:String(repair.stored_created_at),exactCreatedAt:String(repair.exact_created_at)}:null};
 }
-const emailReactivationRevision=(authRevision:string,context:{ownerRevision:string;identity:unknown})=>createHash('sha256').update(JSON.stringify(['email-reactivation-v1',authRevision,context.ownerRevision,context.identity])).digest('hex');
+const emailReactivationRevision=(authRevision:string,context:{ownerRevision:string;identity:unknown;repair?:{storedCreatedAt:string;exactCreatedAt:string}|null})=>createHash('sha256').update(JSON.stringify(context.repair?['email-precision-repair-v1',authRevision,context.ownerRevision,context.identity,context.repair]:['email-reactivation-v1',authRevision,context.ownerRevision,context.identity])).digest('hex');
 const ownerEmailTransport=(config:LocalRecoveryConfig)=>nodemailer.createTransport({host:config.host,port:config.port,secure:config.secure,requireTLS:!config.secure,auth:{user:config.user,pass:config.pass},connectionTimeout:10000,greetingTimeout:10000,socketTimeout:15000});
 app.get('/api/admin/business-email',requireRole(['Super Admin']),requireBusinessEmailOwner,async(req,res)=>{
  const account=ownerEmailAccount(req);
@@ -3826,7 +3838,9 @@ app.get('/api/admin/business-email',requireRole(['Super Admin']),requireBusiness
   const result=await pool.query("SELECT o.enabled,o.verified_at,o.revision,o.transport FROM ars_business_email_owner o JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email WHERE o.id='owner' AND u.id=$1 AND u.email=$2 AND u.role='Super Admin'",[account.id,account.email]);
   const counts=result.rowCount===1?await pool.query("SELECT j.state,count(*)::integer AS count FROM ars_business_email_outbox j JOIN ars_business_email_owner o ON o.email=j.recipient JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin' WHERE o.user_id=$1 AND o.email=$2 GROUP BY j.state",[account.id,account.email]):null;
   const deliveryGuard=result.rows[0]?.enabled===true?await currentEmailDeliveryGuard(result.rows[0].revision):null;
-  return res.json({email:account.email,verified:result.rowCount===1,enabled:result.rows[0]?.enabled===true,deliveryProtected:!!deliveryGuard,transportConfigured:!managedMailStagingSelected()&&result.rows[0]?.transport!=='managed'&&!!recoveryConfig(),managedStaging:managedMailStagingSelected()||result.rows[0]?.transport==='managed',managedActivated:result.rows[0]?.transport==='managed',managedEnrollmentAvailable:managedMailStagingSelected()&&process.env.ARS_MANAGED_MAIL_STAGING_ENROLLMENT==='true'&&!result.rowCount,managedActivationAvailable:managedMailActivationAllowed(),managedDeliverySelected:managedMailDeliveryAllowed(),counts:Object.fromEntries((counts?.rows||[]).map(row=>[row.state,row.count]))});
+  const precisionCandidate=!result.rowCount&&!managedMailStagingSelected()&&installedBackupMode()&&!recoveryColdStart&&backupChangeObservationAllowed()?await precisionRepairOwner(pool,account):null;
+  const precisionRepairRequired=!!precisionCandidate&&!!await currentEmailDeliveryGuard(precisionCandidate.revision);
+  return res.json({email:account.email,verified:result.rowCount===1,precisionRepairRequired,enabled:result.rows[0]?.enabled===true,deliveryProtected:!!deliveryGuard,transportConfigured:!managedMailStagingSelected()&&result.rows[0]?.transport!=='managed'&&!!recoveryConfig(),managedStaging:managedMailStagingSelected()||result.rows[0]?.transport==='managed',managedActivated:result.rows[0]?.transport==='managed',managedEnrollmentAvailable:managedMailStagingSelected()&&process.env.ARS_MANAGED_MAIL_STAGING_ENROLLMENT==='true'&&!result.rowCount,managedActivationAvailable:managedMailActivationAllowed(),managedDeliverySelected:managedMailDeliveryAllowed(),counts:Object.fromEntries((counts?.rows||[]).map(row=>[row.state,row.count]))});
  }catch{return res.status(503).json({error:'Business email status unavailable.'});}
 });
 app.post('/api/admin/business-email/request',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,async(req,res)=>{
@@ -3841,7 +3855,7 @@ app.post('/api/admin/business-email/request',requireRole(['Super Admin']),requir
  try{
   client=await pool.connect();await client.query('BEGIN');await acquireTransactionFence(client);
   await client.query('SELECT pg_advisory_xact_lock($1)',[5412928]);
-  const current=await client.query("SELECT id,created_at FROM users WHERE id=$1 AND email=$2 AND password_hash=$3 AND role='Super Admin' FOR UPDATE",[account.id,account.email,account.passwordHash]);
+  const current=await client.query("SELECT id,created_at::text AS created_at FROM users WHERE id=$1 AND email=$2 AND password_hash=$3 AND role='Super Admin' FOR UPDATE",[account.id,account.email,account.passwordHash]);
   if(current.rowCount!==1){await client.query('ROLLBACK');return res.status(409).json({error:'Account changed. Sign in again.'});}
   if(reactivate){revision=emailReactivationRevision(revision,await emailReactivationContext(client,account,current.rows[0].created_at));}
   else{
@@ -3870,7 +3884,7 @@ app.post('/api/admin/business-email/verify',requireRole(['Super Admin']),require
  try{
   client=await pool.connect();await client.query('BEGIN');await acquireTransactionFence(client);
   await client.query('SELECT pg_advisory_xact_lock($1)',[5412928]);
-  const current=await client.query("SELECT id,created_at FROM users WHERE id=$1 AND email=$2 AND password_hash=$3 AND role='Super Admin' FOR UPDATE",[account.id,account.email,account.passwordHash]);
+  const current=await client.query("SELECT id,created_at::text AS created_at FROM users WHERE id=$1 AND email=$2 AND password_hash=$3 AND role='Super Admin' FOR UPDATE",[account.id,account.email,account.passwordHash]);
   if(current.rowCount!==1){await client.query('ROLLBACK');return res.status(409).json({error:'Account changed. Sign in again.'});}
   const context=reactivate?await emailReactivationContext(client,account,current.rows[0].created_at):null;
   const revision=context?emailReactivationRevision(getAuthRevision(account),context):getAuthRevision(account);
@@ -3884,7 +3898,9 @@ app.post('/api/admin/business-email/verify',requireRole(['Super Admin']),require
   if(context){
    if(req.body?.confirmation!=='RESUME NEW NOTIFICATIONS ONLY'){await client.query('ROLLBACK');return res.status(400).json({error:'Confirm that older notifications will be held for review.'});}
    await quarantinePreviousOwnerJobs(client);
-   const changed=await client.query("UPDATE ars_business_email_owner SET revision=$1,verified_at=NOW() WHERE id='owner' AND revision=$2 RETURNING id",[ownerRevision,context.ownerRevision]);
+   const changed=context.repair
+    ?await client.query("UPDATE ars_business_email_owner SET revision=$1,verified_at=NOW(),user_created_at=$3 WHERE id='owner' AND revision=$2 AND user_created_at=$4 AND user_id=$5 AND email=$6 AND enabled AND transport='smtp' RETURNING id",[ownerRevision,context.ownerRevision,context.repair.exactCreatedAt,context.repair.storedCreatedAt,account.id,account.email])
+    :await client.query("UPDATE ars_business_email_owner SET revision=$1,verified_at=NOW() WHERE id='owner' AND revision=$2 RETURNING id",[ownerRevision,context.ownerRevision]);
    if(changed.rowCount!==1||!backupChangeObservationAllowed())throw Error('Owner protection changed.');
    // File first, then database commit: either matching new evidence or
    // mismatch and pause. Do not activate on incomplete publication.
@@ -3949,7 +3965,7 @@ app.post('/api/admin/managed-mail-staging/activate',requireRole(['Super Admin'])
      await c.query('SELECT pg_advisory_xact_lock($1)',[5412928]);
      const identity=(await c.query("SELECT current_database() AS database,system_identifier::text AS system_identifier,(SELECT oid::text FROM pg_catalog.pg_database WHERE datname=current_database()) AS database_oid FROM pg_catalog.pg_control_system()")).rows[0];
      if(identity?.database!==expectedDatabase.database||identity?.system_identifier!==expectedDatabase.system_identifier||identity?.database_oid!==expectedDatabase.database_oid)throw Error('Database identity changed.');
-     const user=(await c.query("SELECT id,created_at FROM users WHERE id=$1 AND email=$2 AND password_hash=$3 AND role='Super Admin' FOR UPDATE",[account.id,account.email,account.passwordHash])).rows[0];
+     const user=(await c.query("SELECT id,created_at::text AS created_at FROM users WHERE id=$1 AND email=$2 AND password_hash=$3 AND role='Super Admin' FOR UPDATE",[account.id,account.email,account.passwordHash])).rows[0];
      if(!user||new Date(user.created_at).toISOString()!==selected.userCreatedAt||selected.userId!==account.id||selected.email!==account.email||selected.revision!==bootstrapId)throw Error('Local owner changed.');
      const existing=(await c.query("SELECT user_id,user_created_at,email,revision,transport,enabled FROM ars_business_email_owner WHERE id='owner' FOR UPDATE")).rows[0];
      if(existing){

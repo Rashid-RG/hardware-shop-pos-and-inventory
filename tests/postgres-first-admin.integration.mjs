@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import pg from 'pg';
@@ -159,6 +160,44 @@ test('first owner setup creates only one PostgreSQL admin and becomes permanentl
       assert.equal(result.rowCount, 1);
       assert.equal(result.rows[0].email, email);
       assert.equal(result.rows[0].role, 'Super Admin');
+
+      // Reproduce the actual Windows defect against PostgreSQL, using the
+      // same statements extracted from the enrollment routes. The scratch
+      // database is discarded and no SMTP provider is contacted.
+      const source=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+      const statement=(prefix)=>{
+        const found=source.split('\n').filter(line=>line.includes('"'+prefix));
+        assert.ok(found.length>=1,'Missing source statement: '+prefix);
+        return found[0].split('"'+prefix)[1].split('"')[0]===undefined?null:prefix+found[0].split('"'+prefix)[1].split('"')[0];
+      };
+      await scratch.query('BEGIN');
+      try{
+        await scratch.query("UPDATE users SET created_at='2026-12-10 11:15:43.748755+00' WHERE email=$1",[email]);
+        const account=(await scratch.query('SELECT id,password_hash FROM users WHERE email=$1',[email])).rows[0];
+        const timestamp=(await scratch.query(statement("SELECT id,created_at::text AS created_at FROM users WHERE id=$1"),[account.id,email,account.password_hash])).rows[0].created_at;
+        assert.equal(typeof timestamp,'string');
+        assert.match(timestamp,/\.748755/);
+        const challenge=randomUUID(),revision=randomUUID(),authRevision='a'.repeat(64),digest='b'.repeat(64);
+        const requested=await scratch.query(statement("INSERT INTO ars_business_email_verification("),[account.id,timestamp,email,authRevision,challenge,digest]);
+        assert.equal(requested.rowCount,1);
+        const verified=await scratch.query(statement("SELECT digest FROM ars_business_email_verification"),[account.id,timestamp,email,authRevision,challenge]);
+        assert.equal(verified.rows[0].digest,digest);
+        const published=await scratch.query(statement("INSERT INTO ars_business_email_owner("),[account.id,timestamp,email,revision]);
+        assert.equal(published.rowCount,1);
+        const exact=async()=> (await scratch.query("SELECT count(*)::int AS n FROM ars_business_email_owner o JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email WHERE o.id='owner' AND o.enabled AND u.role='Super Admin'")).rows[0].n;
+        assert.equal(await exact(),1);
+        // A millisecond-truncated legacy value must fail exact ownership and
+        // only qualify as a repair candidate, never as a verified owner.
+        await scratch.query("UPDATE ars_business_email_owner SET user_created_at=date_trunc('milliseconds',user_created_at) WHERE id='owner'");
+        assert.equal(await exact(),0);
+        const findRepair=statement("SELECT o.revision,o.user_created_at::text AS stored_created_at");
+        const candidate=(await scratch.query(findRepair,[account.id,email])).rows[0];
+        assert.equal(candidate.revision,revision);
+        assert.equal(candidate.exact_created_at,timestamp);
+        assert.equal((await scratch.query(findRepair,[account.id,'other@example.invalid'])).rowCount,0);
+        await scratch.query("UPDATE ars_business_email_owner SET user_created_at=user_created_at-interval '1 second' WHERE id='owner'");
+        assert.equal((await scratch.query(findRepair,[account.id,email])).rowCount,0);
+      }finally{await scratch.query('ROLLBACK');}
     } finally {
       await scratch.end().catch(() => {});
     }
