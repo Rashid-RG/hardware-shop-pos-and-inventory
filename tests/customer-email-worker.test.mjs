@@ -103,3 +103,10 @@ test('statement adapter preserves month and PDF snapshot',async()=>{
  const j={...job,kind:'monthly-statement',sourceId:'2026-11'},snapshot={statement:{from:'2026-11-01'},attachment:{content:'pdf'}};
  assert.equal(await a.submit(j,{recipient:j.recipient,transportSnapshot:snapshot},async()=>true),true);assert.equal(captured.kind,'customer-monthly-statement');assert.equal(captured.body.snapshot,snapshot);
 });
+
+test('refund transport uses a separate route and exact immutable summary',async()=>{
+ let captured;const a=createCustomerFinancialAdapter({client:{async customerFinancial(args){captured=args;return {state:'accepted'};}},binding:{credentialId:'cred',ownerId:'owner',installationId:'device',email:'owner@example.com'},shop:{id:'shop',name:'ARS Distributors'}});
+ const j={...job,kind:'refund-payment'},snapshot={eventId:j.sourceId,refundAmount:60,debtCancelled:40};
+ assert.equal(await a.submit(j,{recipient:j.recipient,transportSnapshot:snapshot},async()=>true),true);
+ assert.equal(captured.kind,'customer-refund-payment');assert.equal(captured.body.sourceId,j.sourceId);assert.equal(captured.body.snapshot,snapshot);
+});

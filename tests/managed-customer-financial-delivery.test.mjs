@@ -13,7 +13,7 @@ const body={binding:{shopId:'shop-1',customerId:'customer-1',preferenceRevision:
 const receipt={...body,sourceId:'pay-1',snapshot:{reference:'pay-1',customerName:'A & B',date:'2026-12-10',amount:40,method:'Cash',balanceAfter:60,balanceScope:'invoice',invoiceNumber:'10010'}};
 async function fixture(limit=10){
  const sql=new DatabaseSync(':memory:');
- for(const name of ['0001_delivery.sql','0004_password_recovery_delivery.sql','0006_supplier_notifications.sql','0007_customer_verification.sql','0008_customer_financial_delivery.sql','0009_customer_revocations.sql','0010_customer_registration_delivery.sql','0011_customer_quotation_delivery.sql','0012_customer_cheque_delivery.sql','0013_customer_reminder_delivery.sql','0014_customer_statement_delivery.sql','0015_customer_settlement_delivery.sql','0016_customer_return_delivery.sql','0017_customer_fifo_delivery.sql'])sql.exec(readFileSync(new URL('../cloud/mail-relay/migrations/'+name,import.meta.url),'utf8'));
+ for(const name of ['0001_delivery.sql','0004_password_recovery_delivery.sql','0006_supplier_notifications.sql','0007_customer_verification.sql','0008_customer_financial_delivery.sql','0009_customer_revocations.sql','0010_customer_registration_delivery.sql','0011_customer_quotation_delivery.sql','0012_customer_cheque_delivery.sql','0013_customer_reminder_delivery.sql','0014_customer_statement_delivery.sql','0015_customer_settlement_delivery.sql','0016_customer_return_delivery.sql','0017_customer_fifo_delivery.sql','0018_customer_refund_delivery.sql'])sql.exec(readFileSync(new URL('../cloud/mail-relay/migrations/'+name,import.meta.url),'utf8'));
  const now=Math.floor(Date.now()/1000);
  sql.prepare('INSERT INTO mail_owners VALUES (?,?,?,?,?,?)').run('owner-1','owner@example.com',1,1,1,limit);
  sql.prepare('INSERT INTO mail_installations VALUES (?,?,?,?,?,?,?)').run('device-1','owner-1',1,await hashInstallationCredential(token),'notifications',now+3600,0);
@@ -250,5 +250,29 @@ test('FIFO receipt requires its own grant, reconciled split and one stable batch
   for(const patch of [{reference:'other'},{saleAmount:59},{billCount:0},{method:'Cheque'},{balanceAfter:-1},{accountId:'private'}])assert.equal((await submitCustomerFinancialNotification({...args,body:{...args.body,snapshot:{...snapshot,...patch}}})).state,'not-submitted');
   assert.equal((await submitCustomerFinancialNotification(args)).state,'accepted');assert.match(f.sends[0].textContent,/Remaining account balance at payment: LKR 50.00/);assert.equal(f.sends[0].attachment,undefined);
   assert.equal((await submitCustomerFinancialNotification(args)).state,'held-for-review');assert.equal(f.sends.length,1);
+ }finally{f.sql.close();}
+});
+
+test('recorded refund needs its own grant, exact breakdown, and no bank settlement assertion',async()=>{
+ const f=await fixture();try{
+  const snapshot={eventId:'invoice-1',customerName:'A & B',invoiceNumber:'10010',date:new Date(Date.now()+19800000).toISOString().slice(0,10),invoiceTotal:100,refundAmount:60,debtCancelled:40,cashAmount:20,bankTransferAmount:10,clearedChequeAmount:30};
+  const args={...f.args,kind:'customer-refund-payment',body:{...body,sourceId:snapshot.eventId,snapshot}};
+  assert.equal((await submitCustomerFinancialNotification(args)).state,'held-for-review');
+  f.sql.prepare('INSERT INTO mail_customer_financial_grants VALUES(?,?,?,?,?,?,1)').run('owner-1','shop-1','customer-1',1,revision,args.kind);
+  for(const patch of [{eventId:'other'},{refundAmount:0},{debtCancelled:39},{cashAmount:19},{bankTransferAmount:-1},{bankSettled:true},{attachment:body.snapshot.attachment},{date:'2099-01-01'}])assert.equal((await submitCustomerFinancialNotification({...args,body:{...args.body,snapshot:{...snapshot,...patch}}})).state,'not-submitted');
+  assert.equal((await submitCustomerFinancialNotification(args)).state,'accepted');
+  assert.match(f.sends[0].textContent,/Total recorded refund: LKR 60.00/);assert.match(f.sends[0].textContent,/does not independently confirm bank settlement/);
+  assert.match(f.sends[0].htmlContent,/A &amp; B/);assert.equal(f.sends[0].attachment,undefined);assert.deepEqual(f.sends[0].to,[{email:'customer@example.com'}]);
+  assert.equal((await submitCustomerFinancialNotification(args)).state,'held-for-review');assert.equal(f.sends.length,1);
+ }finally{f.sql.close();}
+});
+test('refund status and submission routes are separately gated',async()=>{
+ const f=await fixture();try{
+  const env={MAIL_RELAY_MODE:'staging',DB:f.db,MAIL_RATE_LIMIT:{limit:async()=>({success:true})},BREVO_API_KEY:'test',MAIL_SENDER:'sender@example.com',MAIL_GLOBAL_DAILY_LIMIT:20,MAIL_CUSTOMER_FINANCIAL_ENABLED:'true'};
+  for(const suffix of ['', '/status']){
+   const req=new Request('https://relay.example.com/v1/customer-notifications/customer-refund-payment'+suffix,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json','cf-connecting-ip':'192.0.2.1'},body:JSON.stringify(suffix?body.binding:body)});
+   assert.equal((await handleManagedMail(req,env,{fetchImpl:f.args.fetchImpl})).status,503);
+  }
+  assert.equal(f.sends.length,0);
  }finally{f.sql.close();}
 });
