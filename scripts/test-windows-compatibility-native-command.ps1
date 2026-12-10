@@ -23,9 +23,11 @@ Write-Host 'Native nonzero exit and strict caller policy verified.'
 $node=Resolve-ArsPlainNodeExecutable
 if (-not (Test-Path -LiteralPath $node -PathType Leaf)) {throw 'Supported Node executable is missing.'}
 $arguments=@('a"b','C:\path with space\','','{{.Id}} {{.Os}}')
-$probe=@(Invoke-ArsCompatibilityNative $node (@('-e','console.log(JSON.stringify(process.argv.slice(1)))','--')+$arguments))
+$probe=@(Invoke-ArsCompatibilityNative $node (@('-e','console.log(JSON.stringify({args:process.argv.slice(1)}))','--')+$arguments))
 if ($probe.Count -ne 1) {throw 'Native argument probe did not return one line.'}
-$actual=@(ConvertFrom-Json -InputObject $probe[0])
+$parsed=ConvertFrom-Json -InputObject $probe[0]
+if ($parsed.args -isnot [array]) {throw 'Native argument probe did not return an array.'}
+$actual=$parsed.args
 if ($actual.Count -ne $arguments.Count) {throw 'Native argument count changed.'}
 for ($i=0;$i -lt $arguments.Count;$i++) {
  if ($actual[$i] -cne $arguments[$i]) {throw 'Native argument content changed.'}
