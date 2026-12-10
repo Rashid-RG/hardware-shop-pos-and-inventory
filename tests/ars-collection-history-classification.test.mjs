@@ -37,7 +37,10 @@ test('cleared cheque receipts require matching clearance and refund evidence',()
 });
 test('clearance evidence guards replay, account identity and the event chronology',()=>{
  const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
- const db=read('backend/db.ts'),sql=read('backend/customerChequeEvidence.ts'),ui=read('src/components/ChequeManagementPanel.tsx');
+ const db=read('backend/db.ts'),wrapper=read('backend/customerChequeEvidence.ts'),sql=read('backend/services/clearedCustomerChequeEvidence.mjs'),ui=read('src/components/ChequeManagementPanel.tsx');
+ assert.match(wrapper,/import \{clearedCustomerChequeEvidence\} from '\.\/services\/clearedCustomerChequeEvidence\.mjs';/);
+ assert.match(wrapper,/SELECT \(\$\{clearedCustomerChequeEvidence\}\) AS verified FROM ars_customer_cheques q/);
+ assert.match(wrapper,/if\(row\?\.verified!==true\)throw Error/);
  assert.match(db,/await assertClearedCustomerChequeEvidence\(client,p.shopId,chequeClearance.chequeId\)/);
  assert.match(db,/chequeClearance&&!alreadyCleared/);
  assert.match(db,/if\(usedAdvance.rowCount\)throw Error\('Advance-funded invoice refund requires allocation reconciliation.'\)/);

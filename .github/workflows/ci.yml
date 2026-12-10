@@ -1,4 +1,5 @@
 name: Hardware POS checks
+# Supersede failed run 48456037355: retain cheque evidence and precommit queue assertions at their current implementation locations.
 # Retry after run 48453561289: correct typed editor remount and missing customer background diagnostic stages; retain all gates.
 # Batch 46 consolidated 1.0.12 release candidate: run all existing gates after financial, email and recovery changes.
 # Consolidated email trigger and recovery candidate; retain all existing acceptance gates.
