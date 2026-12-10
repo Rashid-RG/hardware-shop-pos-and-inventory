@@ -55,7 +55,7 @@ try {
  $node=Resolve-ArsPlainNodeExecutable
  Push-Location -LiteralPath $original
  try {
-  $probe=@(Invoke-ArsCompatibilityNative $node @('--input-type=module','-e',"import {installedStartupLocations} from './scripts/installed-startup-evidence.mjs'; import {assertFreshCoordinatorPreflight} from './scripts/installed-coordinator-preflight.mjs'; await assertFreshCoordinatorPreflight(installedStartupLocations()); console.log('ARS_MIGRATION_BASE_PREFLIGHT');"))
+  $probe=@(Invoke-ArsCompatibilityNative $node @('--input-type=module','-e',"import {pathToFileURL} from 'node:url'; import {join} from 'node:path'; const root=process.argv[1]; const {installedStartupLocations}=await import(pathToFileURL(join(root,'scripts','installed-startup-evidence.mjs'))); const {assertFreshCoordinatorPreflight}=await import(pathToFileURL(join(root,'scripts','installed-coordinator-preflight.mjs'))); await assertFreshCoordinatorPreflight(installedStartupLocations()); console.log('ARS_MIGRATION_BASE_PREFLIGHT');",$original))
   if ($probe.Count -ne 1 -or $probe[0] -cne 'ARS_MIGRATION_BASE_PREFLIGHT') {throw 'Original coordinator preflight failed.'}
   $cap=@(Invoke-ArsCompatibilityNative $node @((Join-Path $original 'scripts\installed-coordinator-entry.mjs'),'--capabilities'))
   if ($cap.Count -ne 1) {throw 'Original capability output invalid.'}
