@@ -2,14 +2,8 @@
 // Called only inside a trusted, locked collection transaction, after posting.
 import {createHash} from 'node:crypto';
 import {holdCustomerSettledEmail} from './customerEmailDelivery.mjs';
-const cents=n=>typeof n==='number'&&Number.isSafeInteger(Math.round(n*100))&&Math.abs(n*100-Math.round(n*100))<0.00001&&n>=0?Math.round(n*100):null;
-export function settledTransition({previousBalance,collectedAmount,afterBalance}){
- const before=cents(previousBalance),paid=cents(collectedAmount),after=cents(afterBalance);
- return before!==null&&before>0&&paid===before&&after===0;
-}
-export function cleanSettledAging(aging,customerId){
- return typeof aging?.asOf==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(aging.asOf)&&Array.isArray(aging.customers)&&Array.isArray(aging.invoices)&&!aging.customers.some(c=>c.id===customerId)&&!aging.invoices.some(i=>i.customer_id===customerId);
-}
+import {cleanSettledAging,settledTransition} from './customerSettlementMath.mjs';
+export {cleanSettledAging,settledTransition} from './customerSettlementMath.mjs';
 export async function holdSettledCollection(c,{shopId,customerId,collectionId,sourceKind,previousBalance,collectedAmount,afterBalance},readAging){
  if(!shopId||!customerId||customerId==='cust-walkin'||!collectionId||!['payment','fifo'].includes(sourceKind)||!settledTransition({previousBalance,collectedAmount,afterBalance})||typeof readAging!=='function')return false;
  const customer=(await c.query('SELECT credit_balance FROM customers WHERE shop_id=$1 AND id=$2 FOR UPDATE',[shopId,customerId])).rows[0];

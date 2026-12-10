@@ -4,6 +4,7 @@ import type {CustomerReturnHistory} from '../src/utils/customerReturnHistory';
 import {buildCustomerLedger} from '../src/utils/customerLedger';
 import {reportDay} from '../src/utils/reporting';
 import {receivableAging} from './receivableAging';
+import {clearedCustomerChequeEvidence} from './services/clearedCustomerChequeEvidence.mjs';
 import {previousCustomerStatementMonth,reconcileCustomerStatement} from './services/customerEmailStatements.mjs';
 import {validNotificationEmail,customerMonthlyStatementEmail} from './services/businessEmail.mjs';
 import {buildCustomerMonthlyStatementReport,customerPdfAttachment} from './services/customerEmailDocuments.mjs';
@@ -23,7 +24,7 @@ export async function readMonthlyCustomerStatement(c:PoolClient,shopId:string,cu
  c.query(`SELECT p.id,p.invoice_id,p.amount,p.date::text AS day,p.payment_method,p.receipt_snapshot,
  EXISTS(SELECT 1 FROM ars_financial_movements m WHERE m.shop_id=p.shop_id AND m.source_id=p.id AND m.movement_kind='Customer Collection' AND m.amount=p.amount) AS recorded,
  (p.invoice_id IS NOT NULL AND EXISTS(SELECT 1 FROM sales_transactions t WHERE t.shop_id=p.shop_id AND t.id=p.invoice_id AND t.customer_id=p.customer_id AND t.payment_method='Credit Account') OR EXISTS(SELECT 1 FROM ars_historical_receivable_payments h JOIN ars_historical_receivable_activations a ON a.shop_id=h.shop_id AND a.id=h.bill_id AND a.customer_id=p.customer_id WHERE h.shop_id=p.shop_id AND h.payment_id=p.id)) AS allocated,
- (p.payment_method<>'Cheque' OR EXISTS(SELECT 1 FROM ars_customer_cheques q WHERE q.shop_id=p.shop_id AND q.customer_id=p.customer_id AND q.payment_id=p.id AND q.amount=p.amount AND q.status='Cleared')) AS cleared
+ (p.payment_method<>'Cheque' OR (SELECT COUNT(*) FROM ars_customer_cheques q WHERE q.shop_id=p.shop_id AND q.customer_id=p.customer_id AND q.payment_id=p.id AND q.amount=p.amount AND (${clearedCustomerChequeEvidence}))=1) AS cleared
  FROM customer_credit_payments p WHERE p.shop_id=$1 AND p.customer_id=$2`,[shopId,customerId]),
  c.query(`SELECT a.id,d.bill_number,(a.activated_at AT TIME ZONE 'Asia/Colombo')::date::text AS day,a.opening_amount FROM ars_historical_receivable_activations a JOIN ars_historical_receivable_drafts d ON d.shop_id=a.shop_id AND d.id=a.id WHERE a.shop_id=$1 AND a.customer_id=$2`,[shopId,customerId]),
  c.query(`SELECT COALESCE((SELECT jsonb_agg(jsonb_build_object('id',r.id,'shopId',r.shop_id,'customerId',r.customer_id,'invoiceId',r.invoice_id,'date',r.return_date::text,'reason','Sales return','receivableReduction',r.receivable_reduction,'total',r.net_revenue+r.tax,'customerCredit',r.customer_credit)) FROM ars_gl_sales_returns r JOIN ars_gl_journals j ON j.shop_id=r.shop_id AND j.id=r.journal_id AND j.source_kind='SalesReturn' AND j.source_id=r.id AND j.posting_date=r.return_date JOIN sales_transactions t ON t.shop_id=r.shop_id AND t.id=r.invoice_id AND t.customer_id=r.customer_id AND t.status='Completed' AND t.payment_method='Credit Account' WHERE r.shop_id=$1 AND r.customer_id=$2 AND NOT EXISTS(SELECT 1 FROM ars_gl_journals v WHERE v.shop_id=r.shop_id AND v.source_kind='Reversal' AND v.source_id IN (r.journal_id,r.original_journal_id))),'[]'::jsonb) AS returns,
