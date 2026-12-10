@@ -39,3 +39,14 @@ test('PowerShell publishes manifest companions before selectable dump and preser
  assert.ok(script.indexOf('Move-Item -LiteralPath $manifestTemp -Destination $manifest')<script.indexOf('Move-Item -LiteralPath $tempFile -Destination $backupFile'));
  assert.match(script,/\$base\.manifest\.json\.sha256/);
 });
+
+test('ordinary snapshot and explicitly protected backups recheck the same captured cluster identity',async()=>{
+ const script=await readFile(new URL('../scripts/backup-local-postgres.ps1',import.meta.url),'utf8');
+ assert.match(script,/if \(\$sourceSnapshot\) \{[\s\S]*?\$originalCluster=Get-ArsDockerClusterIdentity \$Database/);
+ assert.match(script,/if \(\$clusterBound\) \{\s*\$originalCluster=Confirm-ArsProtectedDockerCluster \$Database \$ExpectedSystemIdentifier \$ExpectedDatabaseOid/);
+ const check=script.slice(script.indexOf('function Assert-ProtectedBackupCluster'),script.indexOf('& docker inspect $Container'));
+ assert.match(check,/if \(\$clusterBound -or \$sourceSnapshot\)/);
+ assert.match(check,/Confirm-ArsProtectedDockerCluster \$originalCluster\.database \$originalCluster\.systemIdentifier \$originalCluster\.databaseOid/);
+ assert.doesNotMatch(check,/\$ExpectedSystemIdentifier|\$ExpectedDatabaseOid/);
+ assert.match(check,/\$current\.containerId -cne \$originalCluster\.containerId/);
+});
