@@ -10298,11 +10298,12 @@ async function startServer() {
    try{
     const row=(await pool.query("SELECT o.revision,o.user_id,o.user_created_at,o.email FROM ars_business_email_owner o JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin' WHERE o.id='owner' AND o.enabled AND o.transport='managed'")).rows[0];
     if(!row||!customerRevocationAllowed())return;
-    const database=await activeBackupIdentity(),guard=await openCustomerDeliveryGuard(runtimePaths.root,String(row.revision),database);
-    if(!guard||!customerRevocationAllowed())return;
+    const database=await activeBackupIdentity(),databaseKey=JSON.stringify(database),owner=customerOwnerFingerprint(row),guard=await openCustomerDeliveryGuard(runtimePaths.root,String(row.revision),database);
+    const current=async()=>customerRevocationAllowed()&&customerOwnerFingerprint(await customerOwnerRow())===owner&&JSON.stringify(await activeBackupIdentity())===databaseKey&&customerRevocationAllowed();
+    if(!guard||!await current())return;
     const origin=String(process.env.ARS_MANAGED_MAIL_ORIGIN||''),store=createWindowsAccountCredentialStore(process.cwd()),client=createManagedMailClient({origin,store,renewalAllowed:customerRevocationAllowed});
     const selected=await createManagedMailBindingStore({root:runtimePaths.root,origin,store,client}).open({owner:{revision:String(row.revision),userId:String(row.user_id),userCreatedAt:new Date(row.user_created_at).toISOString(),email:String(row.email),role:'Super Admin',enabled:true,verified:true},database});
-    if(selected&&customerRevocationAllowed())await syncCustomerRevocations({guard,client,binding:selected.binding,allowed:customerRevocationAllowed,limit:1});
+    if(selected&&await current())await syncCustomerRevocations({guard,client,binding:selected.binding,allowed:customerRevocationAllowed,current,limit:1});
    }catch{/* Revocations remain retained for a later authorized cycle. */}
   };
   // Held scheduling is separate from all transport and recovery flags.
@@ -10338,7 +10339,7 @@ async function startServer() {
     return {identity:JSON.stringify([owner,databaseKey,selected.binding.ownerId,selected.binding.installationId]),current,guard,client,binding:selected.binding};
    },
    recover:(shopId:string)=>recoverInterruptedCustomerDelivery(pool,shopId),
-   syncRevocations:(context:any,allowed:()=>boolean)=>syncCustomerRevocations({guard:context.guard,client:context.client,binding:context.binding,allowed,limit:1}),
+   syncRevocations:(context:any,allowed:()=>boolean)=>syncCustomerRevocations({guard:context.guard,client:context.client,binding:context.binding,allowed,current:context.current,limit:1}),
    run:async({context,shop,guard,allowed}:any)=>{
     const profile=(db.settings.shopProfiles||[]).find(s=>s.id===shop.id);
     if(!profile||!allowed())return 'paused';
