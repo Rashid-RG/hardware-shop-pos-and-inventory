@@ -57,11 +57,40 @@ export async function inspectSupportArtifact(directory,key){
  if(await names()!==JSON.stringify(inventory))throw Error('Support inventory changed.');
  return Object.freeze({schema:1,kind:'windows-coordinator-support-observation',sourceCommit:m.sourceCommit,originalVersion:m.originalVersion,payloadDigest:m.sha256,manifestDigest:sha(bytes[0]),signatureVerified:true,executionAllowed:false,migrationAllowed:false,activationAllowed:false});
 }
-export async function reviewRegisteredSupport(directory){
+async function readRegisteredKey(){
  if(process.platform!=='win32'||!process.env.LOCALAPPDATA||!isAbsolute(process.env.LOCALAPPDATA))throw Error('Registered Windows support review required.');
  const trust=join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor','release-signing-public.pem');
  const bytes=await snapshot(trust,65536),key=createPublicKey(bytes);
  if(key.asymmetricKeyType!=='rsa'||sha(key.export({type:'spki',format:'der'}))!==publisher)throw Error('Registered publisher key mismatch.');
+ return {trust,bytes,key};
+}
+export async function inspectSignedMigrationOffer(feed,key,fetcher=fetch){
+ const base=new URL(feed);
+ if(base.protocol!=='https:'||base.username||base.password||base.search||base.hash||!base.pathname.endsWith('/'))throw Error('Invalid registered release feed.');
+ async function asset(name,limit){
+  const r=await fetcher(new URL(name,base),{redirect:'error',signal:AbortSignal.timeout(15000)});
+  if(!r.ok||!r.body){await r.body?.cancel();throw Error('Signed migration offer unavailable.');}
+  const chunks=[];let size=0;
+  for await(const chunk of r.body){size+=chunk.length;if(size>limit)throw Error('Signed migration offer too large.');chunks.push(chunk);}
+  if(!size)throw Error('Signed migration offer empty.');
+  return Buffer.concat(chunks,size);
+ }
+ const [raw,signature]=await Promise.all([asset('manifest.json',65536),asset('manifest.sig',16384)]);
+ if(!verify('sha256',raw,key,signature))throw Error('Current offer signature invalid.');
+ const m=JSON.parse(raw.toString('utf8'));
+ if(m?.product!=='ARS Distributor'||m.platform!=='windows'||typeof m.version!=='string'||!/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/.test(m.version)||typeof m.commit!=='string'||!/^[a-f0-9]{40}$/.test(m.commit)||typeof m.sha256!=='string'||!/^[a-f0-9]{64}$/.test(m.sha256))throw Error('Current offer scope invalid.');
+ return Object.freeze({signatureVerified:true,version:m.version,sourceCommit:m.commit,archiveDigest:m.sha256});
+}
+export async function reviewRegisteredMigrationOffer(){
+ const {trust,bytes,key}=await readRegisteredKey();
+ const path=join(dirname(trust),'release-feed-url.txt');
+ const config=await snapshot(path,2048);
+ const result=await inspectSignedMigrationOffer(config.toString('utf8').trim(),key);
+ if(!config.equals(await snapshot(path,2048))||!bytes.equals(await snapshot(trust,65536)))throw Error('Registered feed or key changed.');
+ return result;
+}
+export async function reviewRegisteredSupport(directory){
+ const {trust,bytes,key}=await readRegisteredKey();
  const result=await inspectSupportArtifact(directory,key);
  if(!bytes.equals(await snapshot(trust,65536)))throw Error('Registered publisher key changed.');
  return result;

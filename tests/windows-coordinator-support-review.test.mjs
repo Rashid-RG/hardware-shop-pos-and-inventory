@@ -4,7 +4,7 @@ import {mkdtemp,writeFile,rm,symlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash,generateKeyPairSync,sign} from 'node:crypto';
-import {inspectSupportArtifact} from '../scripts/windows-coordinator-support-review.mjs';
+import {inspectSupportArtifact,inspectSignedMigrationOffer} from '../scripts/windows-coordinator-support-review.mjs';
 const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
 const wrong=generateKeyPairSync('rsa',{modulusLength:2048}).publicKey;
 const payload='windows-compatibility-images.ps1';
@@ -34,3 +34,16 @@ test('linked support directory rejected',async t=>{
  await symlink(dir,link,process.platform==='win32'?'junction':'dir');
  await assert.rejects(inspectSupportArtifact(link,publicKey),/Linked/);
 });
+
+function offerFixture(overrides={},signingKey=privateKey){
+ const raw=Buffer.from(JSON.stringify({product:'ARS Distributor',platform:'windows',version:'1.0.15',commit:'a'.repeat(40),sha256:'b'.repeat(64),...overrides}));
+ const signature=sign('sha256',raw,signingKey);
+ return async(url,options)=>{assert.equal(options.redirect,'error');return new Response(url.pathname.endsWith('manifest.json')?raw:signature);};
+}
+test('current offer checks signature and exact archive identity',async()=>{
+ const r=await inspectSignedMigrationOffer('https://example.test/',publicKey,offerFixture());
+ assert.deepEqual(r,{signatureVerified:true,version:'1.0.15',sourceCommit:'a'.repeat(40),archiveDigest:'b'.repeat(64)});
+});
+test('wrong current-offer key rejected',async()=>{await assert.rejects(inspectSignedMigrationOffer('https://example.test/',wrong,offerFixture()),/signature invalid/);});
+test('signed wrong-platform offer rejected',async()=>{await assert.rejects(inspectSignedMigrationOffer('https://example.test/',publicKey,offerFixture({platform:'linux-mint'})),/scope invalid/);});
+test('non-HTTPS feed rejected',async()=>{await assert.rejects(inspectSignedMigrationOffer('http://example.test/',publicKey,offerFixture()),/Invalid registered release feed/);});
