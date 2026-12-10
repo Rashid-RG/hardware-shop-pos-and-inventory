@@ -7,7 +7,7 @@ import {createCustomerDeliveryBinding,openCustomerDeliveryGuard,attestCustomerCo
 import {saveCustomerEmailPreferences,invalidateChangedCustomerEmail} from '../backend/services/customerEmailPreferences.mjs';
 const installation='12345678-1234-4123-8123-123456789abc',revision='12345678-1234-4123-8123-123456789abd',next='12345678-1234-4123-8123-123456789abe';
 const database={database:'hardware_pos_ars',system_identifier:'123',database_oid:'456'};
-const scope={shopId:'s',customerId:'c',preferenceRevision:revision,recipient:'private@example.com'};
+const scope={shopId:'s',customerId:'c',preferenceRevision:revision,recipient:'private@example.com',incarnation:'2026-12-10'};
 async function fixture(t){const root=await mkdtemp(join(tmpdir(),'ars-consent-'));t.after(()=>rm(root,{recursive:true,force:true}));await createCustomerDeliveryBinding(root,installation,database);return root;}
 test('restored database revision cannot restore revoked consent even after restart or address change back',async t=>{
  const root=await fixture(t),g=await openCustomerDeliveryGuard(root,installation,database);
@@ -15,6 +15,8 @@ test('restored database revision cannot restore revoked consent even after resta
  assert.equal(await attestCustomerConsent(root,installation,database,scope),true);
  assert.equal(await g.authorizeConsent(scope),true);
  assert.equal(await g.authorizeConsent({...scope,recipient:'other@example.com'}),false);
+ assert.equal(await g.authorizeConsent({...scope,incarnation:'2026-12-11'}),false);
+ assert.equal(await g.authorizeConsent({...scope,incarnation:undefined}),false);
  assert.equal(await retainCustomerConsentRevocation(root,scope),true);
  const restarted=await openCustomerDeliveryGuard(root,installation,database);
  assert.equal(await restarted.authorizeConsent(scope),false);

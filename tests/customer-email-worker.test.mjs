@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {runCustomerEmailWorker,recoverInterruptedCustomerDelivery} from '../backend/services/customerEmailWorker.mjs';
 import {createCustomerFinancialAdapter} from '../backend/services/managedCustomerFinancialAdapter.mjs';
-const job={id:'job',shopId:'shop',customerId:'c',kind:'invoice',sourceId:'inv',preferenceRevision:'revision',recipient:'customer@example.com'};
+const job={id:'job',shopId:'shop',customerId:'c',incarnation:'2026-12-10',kind:'invoice',sourceId:'inv',preferenceRevision:'revision',recipient:'customer@example.com'};
 function fixture(){
  let state=null,paused=false,current=true,reserved=false,backoff=false,send=0;const events=[];
  const db={async query(sql,args){if(sql.startsWith('SELECT o.id'))return {rows:current&&(!sql.includes('LIMIT 1')||!state&&!backoff)?[job]:[]};
@@ -109,4 +109,9 @@ test('refund transport uses a separate route and exact immutable summary',async(
  const j={...job,kind:'refund-payment'},snapshot={eventId:j.sourceId,refundAmount:60,debtCancelled:40};
  assert.equal(await a.submit(j,{recipient:j.recipient,transportSnapshot:snapshot},async()=>true),true);
  assert.equal(captured.kind,'customer-refund-payment');assert.equal(captured.body.sourceId,j.sourceId);assert.equal(captured.body.snapshot,snapshot);
+});
+
+test('prepared job from a different customer incarnation cannot reserve or send',async()=>{
+ const f=fixture(),prepare=async()=>({...await f.input.prepare(),job:{...job,incarnation:'2026-12-11'}});
+ assert.equal(await runCustomerEmailWorker({...f.input,prepare}),'retry');assert.equal(f.send(),0);assert.equal(f.state(),null);
 });

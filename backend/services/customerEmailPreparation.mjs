@@ -153,5 +153,5 @@ export async function prepareHeldCustomerEmail({db,jobId,shop,renderInvoice,rend
    return valid&&digest(transportSnapshot)===transportDigest&&digest(candidate)===transportDigest;
   }catch{try{await current.query('ROLLBACK');}catch{}return false;}finally{current.release();}
  };
- return {job:{id:job.id,shopId:job.shop_id,customerId:job.customer_id,kind:job.kind,sourceId:job.source_id,preferenceRevision:job.preference_revision},recipient:job.recipient,message,transportSnapshot,validateSource,deliveryAvailable:false};
+ return {job:{id:job.id,shopId:job.shop_id,customerId:job.customer_id,incarnation:job.incarnation,kind:job.kind,sourceId:job.source_id,preferenceRevision:job.preference_revision},recipient:job.recipient,message,transportSnapshot,validateSource,deliveryAvailable:false};
 }

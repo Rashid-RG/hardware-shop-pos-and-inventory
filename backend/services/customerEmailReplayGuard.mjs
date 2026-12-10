@@ -43,7 +43,8 @@ function consentKey({shopId,customerId,preferenceRevision}){
 }
 function consentProof(scope){
  if(typeof scope.recipient!=='string'||!scope.recipient||scope.recipient.length>254||/[\x00-\x1f\x7f]/.test(scope.recipient))throw Error('Invalid consent recipient.');
- return createHash('sha256').update(JSON.stringify(['ars-customer-consent-address-v1',consentKey(scope),scope.recipient])).digest('hex');
+ if(typeof scope.incarnation!=='string'||!scope.incarnation.trim()||scope.incarnation.length>100||/[\x00-\x1f\x7f]/.test(scope.incarnation))throw Error('Invalid consent customer identity.');
+ return createHash('sha256').update(JSON.stringify(['ars-customer-consent-address-v2',consentKey(scope),scope.recipient,scope.incarnation])).digest('hex');
 }
 async function exists(path){
  try{await lstat(path);return true;}catch(e){if(e.code==='ENOENT')return false;throw e;}
@@ -55,7 +56,7 @@ async function approved(dir,scope,installationRevision){
   const info=await lstat(path);
   if(!info.isFile()||info.isSymbolicLink()||info.size<1||info.size>4096||!samePath(await realpath(path),path))return false;
   const p=JSON.parse(await readFile(path,'utf8'));
-  return p.schema===1&&p.key===key&&p.installationRevision===installationRevision&&p.proof===consentProof(scope)&&!await exists(revocation);
+  return p.schema===2&&p.key===key&&p.installationRevision===installationRevision&&p.proof===consentProof(scope)&&!await exists(revocation);
  }catch{return false;}
 }
 // Called BEFORE committing a consent replacement or address change, even if
@@ -78,7 +79,7 @@ export async function attestCustomerConsent(root,installationRevision,database,s
  if(!dir)throw Error('Customer consent evidence unavailable.');
  const key=consentKey(scope),proof=consentProof(scope);
  if(await exists(join(dir,key+'.revoked')))return false;
- try{await exclusive(join(dir,key+'.approved'),{schema:1,key,proof,installationRevision});}
+ try{await exclusive(join(dir,key+'.approved'),{schema:2,key,proof,installationRevision});}
  catch(e){if(e.code!=='EEXIST')throw e;}
  return approved(dir,scope,installationRevision);
 }

@@ -1,0 +1,25 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,rm,readFile,writeFile,readdir} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createCustomerDeliveryBinding,openCustomerDeliveryGuard,attestCustomerConsent} from '../backend/services/customerEmailReplayGuard.mjs';
+const revision='12345678-1234-4123-8123-123456789abc';
+const database={database:'hardware_pos_ars',system_identifier:'123',database_oid:'456'};
+const scope={shopId:'shop',customerId:'customer',preferenceRevision:revision,recipient:'customer@example.com',incarnation:'2026-12-10 01:00:00+00'};
+test('retained positive consent binds customer incarnation and legacy evidence stays held',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'ars-consent-incarnation-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ await createCustomerDeliveryBinding(root,revision,database);
+ const g=await openCustomerDeliveryGuard(root,revision,database);
+ assert.equal(await attestCustomerConsent(root,revision,database,scope),true);
+ assert.equal(await g.authorizeConsent(scope),true);
+ assert.equal(await g.authorizeConsent({...scope,incarnation:'2026-12-11 01:00:00+00'}),false);
+ assert.equal(await g.authorizeConsent({...scope,incarnation:undefined}),false);
+ const dir=join(root,'customer-email-delivery-evidence'),file=join(dir,(await readdir(dir)).find(x=>x.endsWith('.approved')));
+ const evidence=JSON.parse(await readFile(file,'utf8'));
+ assert.equal(evidence.schema,2);assert.doesNotMatch(JSON.stringify(evidence),/customer@example.com|2026-12-10/);
+ await writeFile(file,JSON.stringify({...evidence,schema:1}));
+ assert.equal(await g.authorizeConsent(scope),false);
+ assert.equal(await attestCustomerConsent(root,revision,database,scope),false);
+ assert.equal(await g.authorizeConsent(scope),false);
+});
