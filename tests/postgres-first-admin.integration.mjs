@@ -168,7 +168,7 @@ test('first owner setup creates only one PostgreSQL admin and becomes permanentl
       const statement=(prefix)=>{
         const found=source.split('\n').filter(line=>line.includes('"'+prefix));
         assert.ok(found.length>=1,'Missing source statement: '+prefix);
-        return found[0].split('"'+prefix)[1].split('"')[0]===undefined?null:prefix+found[0].split('"'+prefix)[1].split('"')[0];
+        return prefix+found[0].split('"'+prefix)[1].split('"')[0];
       };
       await scratch.query('BEGIN');
       try{
@@ -197,6 +197,17 @@ test('first owner setup creates only one PostgreSQL admin and becomes permanentl
         assert.equal((await scratch.query(findRepair,[account.id,'other@example.invalid'])).rowCount,0);
         await scratch.query("UPDATE ars_business_email_owner SET user_created_at=user_created_at-interval '1 second' WHERE id='owner'");
         assert.equal((await scratch.query(findRepair,[account.id,email])).rowCount,0);
+        await scratch.query("UPDATE ars_business_email_owner SET user_created_at=$1 WHERE id='owner'",[candidate.stored_created_at]);
+        const repairSql=statement("UPDATE ars_business_email_owner SET revision=$1,verified_at=NOW(),user_created_at=$3");
+        const nextRevision=randomUUID();
+        const args=[nextRevision,revision,candidate.exact_created_at,candidate.stored_created_at,account.id,email];
+        assert.equal((await scratch.query(repairSql,[...args.slice(0,3),'2026-12-10 11:15:43.747+00',...args.slice(4)])).rowCount,0,'Wrong original timestamp cannot repair');
+        assert.equal((await scratch.query(repairSql,[...args.slice(0,5),'other@example.invalid'])).rowCount,0,'Wrong owner cannot repair');
+        assert.equal(await exact(),0);
+        assert.equal((await scratch.query(repairSql,args)).rowCount,1);
+        assert.equal(await exact(),1,'Repair must restore the exact original timestamp');
+        assert.equal((await scratch.query(repairSql,args)).rowCount,0,'Repair cannot replay');
+        assert.equal((await scratch.query(findRepair,[account.id,email])).rowCount,0,'Exact owner no longer qualifies for precision repair');
       }finally{await scratch.query('ROLLBACK');}
     } finally {
       await scratch.end().catch(() => {});
