@@ -13,7 +13,7 @@ const body={binding:{shopId:'shop-1',customerId:'customer-1',preferenceRevision:
 const receipt={...body,sourceId:'pay-1',snapshot:{reference:'pay-1',customerName:'A & B',date:'2026-12-10',amount:40,method:'Cash',balanceAfter:60,balanceScope:'invoice',invoiceNumber:'10010'}};
 async function fixture(limit=10){
  const sql=new DatabaseSync(':memory:');
- for(const name of ['0001_delivery.sql','0004_password_recovery_delivery.sql','0006_supplier_notifications.sql','0007_customer_verification.sql','0008_customer_financial_delivery.sql','0009_customer_revocations.sql','0010_customer_registration_delivery.sql','0011_customer_quotation_delivery.sql'])sql.exec(readFileSync(new URL('../cloud/mail-relay/migrations/'+name,import.meta.url),'utf8'));
+ for(const name of ['0001_delivery.sql','0004_password_recovery_delivery.sql','0006_supplier_notifications.sql','0007_customer_verification.sql','0008_customer_financial_delivery.sql','0009_customer_revocations.sql','0010_customer_registration_delivery.sql','0011_customer_quotation_delivery.sql','0012_customer_cheque_delivery.sql'])sql.exec(readFileSync(new URL('../cloud/mail-relay/migrations/'+name,import.meta.url),'utf8'));
  const now=Math.floor(Date.now()/1000);
  sql.prepare('INSERT INTO mail_owners VALUES (?,?,?,?,?,?)').run('owner-1','owner@example.com',1,1,1,limit);
  sql.prepare('INSERT INTO mail_installations VALUES (?,?,?,?,?,?,?)').run('device-1','owner-1',1,await hashInstallationCredential(token),'notifications',now+3600,0);
@@ -133,5 +133,19 @@ test('quotation route stays disabled with only the general financial flag enable
   const req=new Request('https://relay.example.com/v1/customer-notifications/customer-quotation',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json','cf-connecting-ip':'192.0.2.1'},body:JSON.stringify(body)});
   const env={MAIL_RELAY_MODE:'staging',DB:f.db,MAIL_RATE_LIMIT:{limit:async()=>({success:true})},BREVO_API_KEY:'test',MAIL_SENDER:'sender@example.com',MAIL_GLOBAL_DAILY_LIMIT:20,MAIL_CUSTOMER_FINANCIAL_ENABLED:'true'};
   assert.equal((await handleManagedMail(req,env,{fetchImpl:f.args.fetchImpl})).status,503);assert.equal(f.sends.length,0);
+ }finally{f.sql.close();}
+});
+
+test('cheque notices require a distinct grant, stable event ID, no private fields or attachment',async()=>{
+ const f=await fixture();try{
+  const today=new Date(Date.now()+19800000).toISOString().slice(0,10);
+  const cheque={...body,sourceId:'event-1',snapshot:{eventId:'event-1',reference:'cheque-1',customerName:'A & B',status:'Cleared',date:today,amount:100}};
+  const args={...f.args,kind:'customer-cheque-status',body:cheque};
+  assert.equal((await submitCustomerFinancialNotification(args)).state,'held-for-review');
+  f.sql.prepare('INSERT INTO mail_customer_financial_grants VALUES(?,?,?,?,?,?,1)').run('owner-1','shop-1','customer-1',1,revision,'customer-cheque-status');
+  for(const patch of [{eventId:'other'},{status:'Paid'},{amount:0},{bankAccount:'private'},{attachment:body.snapshot.attachment}])assert.equal((await submitCustomerFinancialNotification({...args,body:{...cheque,snapshot:{...cheque.snapshot,...patch}}})).state,'not-submitted');
+  assert.equal((await submitCustomerFinancialNotification(args)).state,'accepted');
+  assert.match(f.sends[0].textContent,/corresponding payment have been recorded/);assert.equal(f.sends[0].attachment,undefined);
+  assert.equal((await submitCustomerFinancialNotification(args)).state,'held-for-review');assert.equal(f.sends.length,1);
  }finally{f.sql.close();}
 });

@@ -1,11 +1,12 @@
 // Held-job message preparation only. No provider calls or queue state changes.
 // The transport must independently authorize the recipient and source again.
 import {createHash} from 'node:crypto';
-import {validNotificationEmail,invoiceEmail,customerPaymentReceiptEmail,customerRegistrationConfirmationEmail,customerQuotationEmail} from './businessEmail.mjs';
+import {validNotificationEmail,invoiceEmail,customerPaymentReceiptEmail,customerRegistrationConfirmationEmail,customerQuotationEmail,customerChequeStatusEmail} from './businessEmail.mjs';
 import {buildCustomerQuotationReport,customerPdfAttachment} from './customerEmailDocuments.mjs';
-const kinds=['invoice','payment-receipt','registration','quotation'];
+import {readCustomerChequeEmailSource} from './customerChequeEmailSource.mjs';
+const kinds=['invoice','payment-receipt','registration','quotation','cheque-status'];
 const cents=n=>{if(typeof n!=='number'||!Number.isSafeInteger(Math.round(n*100))||n<0||Math.abs(n*100-Math.round(n*100))>0.00001)throw Error('Invalid saved amount.');return Math.round(n*100);};
-const bindingSql="SELECT o.id,o.shop_id,o.customer_id,o.customer_created_at::text AS incarnation,o.preference_revision,o.recipient,o.kind,o.source_id FROM ars_customer_email_outbox o JOIN customers c ON c.shop_id=o.shop_id AND c.id=o.customer_id AND c.created_at=o.customer_created_at AND c.email=o.recipient JOIN ars_customer_email_preferences p ON p.shop_id=o.shop_id AND p.customer_id=o.customer_id AND p.customer_created_at=o.customer_created_at AND p.email=o.recipient AND p.revision=o.preference_revision AND p.enabled JOIN ars_customer_email_verification v ON v.shop_id=o.shop_id AND v.customer_id=o.customer_id AND v.customer_created_at=o.customer_created_at AND v.email=o.recipient AND v.preference_revision=o.preference_revision AND v.verified_at IS NOT NULL WHERE o.id=$1 AND o.shop_id=$2 AND o.state='held' AND o.customer_id<>'cust-walkin' AND o.kind IN ('invoice','payment-receipt','registration','quotation') AND p.kinds ? o.kind";
+const bindingSql="SELECT o.id,o.shop_id,o.customer_id,o.customer_created_at::text AS incarnation,o.preference_revision,o.recipient,o.kind,o.source_id FROM ars_customer_email_outbox o JOIN customers c ON c.shop_id=o.shop_id AND c.id=o.customer_id AND c.created_at=o.customer_created_at AND c.email=o.recipient JOIN ars_customer_email_preferences p ON p.shop_id=o.shop_id AND p.customer_id=o.customer_id AND p.customer_created_at=o.customer_created_at AND p.email=o.recipient AND p.revision=o.preference_revision AND p.enabled JOIN ars_customer_email_verification v ON v.shop_id=o.shop_id AND v.customer_id=o.customer_id AND v.customer_created_at=o.customer_created_at AND v.email=o.recipient AND v.preference_revision=o.preference_revision AND v.verified_at IS NOT NULL WHERE o.id=$1 AND o.shop_id=$2 AND o.state='held' AND o.customer_id<>'cust-walkin' AND o.kind IN ('invoice','payment-receipt','registration','quotation','cheque-status') AND p.kinds ? o.kind";
 async function readBinding(db,jobId,shopId){
  const rows=(await db.query(bindingSql,[jobId,shopId])).rows;
  const row=rows.length===1?rows[0]:null;
@@ -87,7 +88,7 @@ export async function prepareHeldCustomerEmail({db,jobId,shop,renderInvoice,rend
   await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
   job=await readBinding(c,jobId,shop.id);
   if(!job){await c.query('COMMIT');return null;}
-  source=job.kind==='invoice'?await invoiceSource(c,job):job.kind==='payment-receipt'?await receiptSource(c,job):job.kind==='registration'?await registrationSource(c,job):await quotationSource(c,job);
+  source=job.kind==='invoice'?await invoiceSource(c,job):job.kind==='payment-receipt'?await receiptSource(c,job):job.kind==='registration'?await registrationSource(c,job):job.kind==='cheque-status'?await readCustomerChequeEmailSource(c,job):await quotationSource(c,job);
   await c.query('COMMIT');
  }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
  let message,transportSnapshot;
@@ -102,6 +103,8 @@ export async function prepareHeldCustomerEmail({db,jobId,shop,renderInvoice,rend
   const attachment=customerPdfAttachment(await renderQuotation(report,shop),report.filename);
   message={...customerQuotationEmail({...source,attached:true},shop.name),attachments:[attachment]};
   transportSnapshot={quotation:{id:job.source_id,...Object.fromEntries(['customerName','quoteNumber','day','validUntil','total'].map(k=>[k,source[k]]))},attachment:{content:attachment.content.toString('base64')}};
+ }else if(job.kind==='cheque-status'){
+  transportSnapshot={...source};message=customerChequeStatusEmail(source,shop.name);
  }else message=job.kind==='payment-receipt'?customerPaymentReceiptEmail(source,shop.name):job.kind==='registration'?customerRegistrationConfirmationEmail(source,shop.name):customerQuotationEmail(source,shop.name);
  if(job.kind==='registration')transportSnapshot={customerName:source.customerName};
  if(job.kind==='payment-receipt')transportSnapshot=Object.fromEntries(Object.entries(source).filter(([,v])=>v!==undefined));
@@ -118,9 +121,9 @@ export async function prepareHeldCustomerEmail({db,jobId,shop,renderInvoice,rend
    await current.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
    const live=await readBinding(current,jobId,shop.id);
    let valid=false;
-   if(same(job,live)&&['invoice','payment-receipt','registration','quotation'].includes(live.kind)){
-    const saved=live.kind==='invoice'?await invoiceSource(current,live):live.kind==='registration'?await registrationSource(current,live):live.kind==='quotation'?await quotationSource(current,live):await receiptSource(current,live);
-    valid=digest(saved)===sourceDigest&&(['registration','quotation'].includes(live.kind)||await currentFinancialEvidence(current,live,saved));
+   if(same(job,live)&&['invoice','payment-receipt','registration','quotation','cheque-status'].includes(live.kind)){
+    const saved=live.kind==='invoice'?await invoiceSource(current,live):live.kind==='registration'?await registrationSource(current,live):live.kind==='quotation'?await quotationSource(current,live):live.kind==='cheque-status'?await readCustomerChequeEmailSource(current,live):await receiptSource(current,live);
+    valid=digest(saved)===sourceDigest&&(['registration','quotation','cheque-status'].includes(live.kind)||await currentFinancialEvidence(current,live,saved));
    }
    await current.query('COMMIT');
    return valid&&digest(transportSnapshot)===transportDigest&&digest(candidate)===transportDigest;

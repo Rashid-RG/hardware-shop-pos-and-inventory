@@ -85,3 +85,9 @@ test('quotation adapter routes the exact PDF snapshot through protected customer
  assert.equal(await a.submit(j,{recipient:j.recipient,transportSnapshot:snapshot},async()=>true),true);
  assert.equal(captured.kind,'customer-quotation');assert.equal(captured.body.snapshot,snapshot);
 });
+
+test('cheque adapter routes the immutable event through protected customer transport',async()=>{
+ let captured;const a=createCustomerFinancialAdapter({client:{async customerFinancial(args){captured=args;return {state:'accepted'};}},binding:{credentialId:'cred',ownerId:'owner',installationId:'device',email:'owner@example.com'},shop:{id:'shop',name:'ARS Distributors'}});
+ const j={...job,kind:'cheque-status',sourceId:'event-1'},snapshot={eventId:'event-1',status:'Cleared'};
+ assert.equal(await a.submit(j,{recipient:j.recipient,transportSnapshot:snapshot},async()=>true),true);assert.equal(captured.kind,'customer-cheque-status');assert.equal(captured.body.sourceId,'event-1');
+});
