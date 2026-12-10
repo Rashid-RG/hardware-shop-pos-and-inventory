@@ -9,3 +9,19 @@ export function assertMigrationReviewRequest(action,args){
  if(action==='compatibility-images'&&args?.prepare!==false)throw Error('Migration review cannot prepare images.');
  return true;
 }
+
+// Execution scope is independent of approval. This function never grants
+// execution; it only rejects requests outside an already reviewed pair.
+const digest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+const id=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v);
+const samePath=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.toLowerCase()===b.toLowerCase();
+const sameRelease=(a,b)=>!!a&&!!b&&samePath(a.project,b.project)&&a.version===b.version&&a.digest===b.digest&&a.serverDigest===b.serverDigest;
+export function assertMigrationExecutionRequest(action,args,{previous,candidate,recoveryId,transactionId}={}){
+ if(!['shutdown','restart','assert-stopped'].includes(action))return assertMigrationReviewRequest(action,args);
+ if(action==='assert-stopped')return true;
+ if(!previous||!candidate||!digest(previous.digest)||!digest(previous.serverDigest)||!digest(candidate.digest)||!digest(candidate.serverDigest)||previous.digest===candidate.digest||previous.version!=='1.0.12'||(recoveryId!==undefined&&!id(recoveryId)))throw Error('Exact authenticated migration pair required.');
+ if(action==='shutdown'){
+  if(!id(args?.updateId)||args.previous!==previous.digest||args.candidate!==candidate.digest||!samePath(args.project,previous.project)||args.version!==previous.version||typeof args.recover!=='boolean'||(recoveryId!==undefined&&(args.updateId!==recoveryId||!args.recover))||(recoveryId===undefined&&args.recover)||(transactionId!==undefined&&args.updateId!==transactionId))throw Error('Migration shutdown scope differs.');
+ }else if(!id(transactionId)||args?.updateId!==transactionId||(!sameRelease(args,previous)&&!sameRelease(args,candidate)))throw Error('Migration restart scope differs.');
+ return true;
+}

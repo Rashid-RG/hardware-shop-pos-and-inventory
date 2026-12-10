@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {inspectWindowsPermanentRegistration} from './windows-repair-runtime-binding.mjs';
-import {migrationReviewWorkerArguments,assertMigrationReviewRequest} from './windows-coordinator-migration-host-policy.mjs';
+import {migrationReviewWorkerArguments,assertMigrationReviewRequest,assertMigrationExecutionRequest} from './windows-coordinator-migration-host-policy.mjs';
 import {assertMigrationExecutionAccepted,validateMigrationExecutionConfirmation} from './windows-coordinator-migration-execution-policy.mjs';
 import {lstat,realpath} from 'node:fs/promises';
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -20,7 +20,7 @@ export const WINDOWS_RELEASE_REVIEW_TIMEOUT_MS=20*60*1000;
 export const WINDOWS_MIGRATION_REVIEW_TIMEOUT_MS=40*60*1000;
 export function createWindowsNativeHost({loc,toolProject,migrationReview,migrationExecution}={}){
  if(process.platform!=='win32'||loc?.platform!=='win32'||typeof toolProject!=='string'||!isAbsolute(toolProject))throw Error('Installed Windows native host required.');
- let worker,channel,entered=false,tail=Promise.resolve(),migrationObservation;
+ let worker,channel,entered=false,tail=Promise.resolve(),migrationObservation,migrationPair={},migrationTransactionId;
  if(migrationExecution!==undefined){
   assertMigrationExecutionAccepted();
   if(!migrationReview||typeof migrationExecution!=='string')throw Error('Verified migration scope required.');
@@ -49,6 +49,10 @@ export function createWindowsNativeHost({loc,toolProject,migrationReview,migrati
  }
  async function reviewRelease(project,version,role){
   if(!entered||!isAbsolute(project)||!versionOk(version)||!['previous','candidate'].includes(role))throw Error('Bound native release review required.');
+  if(migrationReview){
+   const expected=role==='previous'?{project:toolProject,version:'1.0.12'}:{project:join(loc.state,'prepared-releases',migrationReview.version),version:migrationReview.version};
+   if(!same(project,expected.project)||version!==expected.version)throw Error('Migration release review scope differs.');
+  }
   if((await call('assert-mutex')).locked!==true)throw Error('Native mutex unavailable.');
   const script=join(toolProject,'scripts','review-windows-installed-release.ps1'),root=process.env.SystemRoot;
   if(!root||!isAbsolute(root)||!same(await realpath(toolProject),toolProject)||!same(await realpath(script),script)||!(await lstat(script)).isFile())throw Error('Invalid release review source.');
@@ -73,6 +77,12 @@ export function createWindowsNativeHost({loc,toolProject,migrationReview,migrati
    });
   });
   if(!entered||(await call('assert-mutex')).locked!==true)throw Error('Native mutex lost during release review.');
+  if(migrationReview){
+   if(result?.schema!==1||result.activationAllowed!==false||!same(result.project||'',project)||result.version!==version||!hex(result.digest)||!hex(result.serverDigest)||(role==='candidate'&&(result.digest!==migrationObservation?.candidateDigest||result.serverDigest!==migrationObservation?.candidateServerDigest)))throw Error('Migration release identity differs.');
+   const prior=migrationPair[role];
+   if(prior&&['project','version','digest','serverDigest'].some(k=>prior[k]!==result[k]))throw Error('Migration release changed.');
+   migrationPair[role]=Object.freeze({project:result.project,version:result.version,digest:result.digest,serverDigest:result.serverDigest});
+  }
   return result;
  }
  async function start(){
@@ -128,11 +138,13 @@ export function createWindowsNativeHost({loc,toolProject,migrationReview,migrati
   };
   const ready=await receive(0,migration?WINDOWS_MIGRATION_REVIEW_TIMEOUT_MS:30000);if(ready.locked!==true)throw Error('Native Windows mutex unavailable.');
   migrationObservation=migration?.observation;
+  migrationTransactionId=migrationReview?.recoveryId;
  }
  const call=(...args)=>{
   if(!entered||!channel)throw Error('Native mutex scope unavailable.');
   if(migrationExecution!==undefined){
-   if(!['shutdown','assert-stopped','restart'].includes(args[0]))assertMigrationReviewRequest(args[0],args[1]);
+   assertMigrationExecutionRequest(args[0],args[1],{...migrationPair,recoveryId:migrationReview.recoveryId,transactionId:migrationTransactionId});
+   if(args[0]==='shutdown')migrationTransactionId=args[1].updateId;
   }else if(migrationReview)assertMigrationReviewRequest(args[0],args[1]);
   // The heartbeat and foreground stage may both inspect the native mutex.
   // Keep the owner-thread protocol strictly sequential.
@@ -142,7 +154,7 @@ export function createWindowsNativeHost({loc,toolProject,migrationReview,migrati
   async withMutex(work){
    if(entered||worker||typeof work!=='function')throw Error('Native Windows scope already used.');
    try{await start();entered=true;return await work();}
-   finally{entered=false;await tail;if(channel)await channel.close();channel=undefined;worker=undefined;migrationObservation=undefined;}
+   finally{entered=false;await tail;if(channel)await channel.close();channel=undefined;worker=undefined;migrationObservation=undefined;migrationPair={};migrationTransactionId=undefined;}
   },
   async assertMutex(){return entered&&(await call('assert-mutex')).locked===true;},
   async authenticatedMigrationObservation(){if(!migrationObservation||await this.assertMutex()!==true)throw Error('Authenticated migration scope unavailable.');return migrationObservation;},
@@ -207,9 +219,9 @@ export function createWindowsNativeHost({loc,toolProject,migrationReview,migrati
    if(r.verified!==true||r.version!==release.version||r.digest!==release.digest||!Number.isSafeInteger(r.pid)||r.pid<1)throw Error('Cloud operational readiness unconfirmed.');
    return r;
   },
-  async restartAndVerify(release){
+  async restartAndVerify(release,{id}={}){
    if(!hex(release?.digest)||!hex(release.serverDigest)||!versionOk(release.version)||!isAbsolute(release.project))throw Error('Bound Windows restart required.');
-   return call('restart',{project:release.project,version:release.version,digest:release.digest,serverDigest:release.serverDigest},360000);
+   return call('restart',{project:release.project,version:release.version,digest:release.digest,serverDigest:release.serverDigest,...(migrationExecution!==undefined?{updateId:id}:{})},360000);
   }
  });
 }
