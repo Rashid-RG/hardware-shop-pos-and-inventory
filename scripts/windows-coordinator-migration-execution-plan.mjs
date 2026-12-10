@@ -10,7 +10,7 @@ export function planProtectedMigration({loc,toolProject,previous,candidate,revie
  const recovering=recoveryId!==undefined;
  if(loc?.platform!=='win32'||!isAbsolute(loc.state||'')||!isAbsolute(toolProject||'')||!same(previous?.project,toolProject)||!same(candidate?.project,join(loc.state,'prepared-releases',candidate?.version||''))||expected?.database!=='hardware_pos_ars'||!/^\d{1,10}$/.test(expected.databaseOid||'')||!/^\d{1,20}$/.test(expected.systemIdentifier||'')||confirmation!==(recovering?'RECOVER VERIFIED COORDINATOR MIGRATION':'INSTALL VERIFIED COORDINATOR MIGRATION'))throw Error('Exact migration scope and explicit approval required.');
  const pair={platform:loc.platform,previous,candidate};
- const migrationBinding=createMigrationTransactionBinding(review,pair);
+ const migrationBinding=createMigrationTransactionBinding(review,{...pair,recoveryId});
  validateCompatibilityPrerequisites('win32',windowsImages);
  if(recovering){
   const retained=requireRecoverableBinding(recoveryReview,recoveryId,{migrationBinding});

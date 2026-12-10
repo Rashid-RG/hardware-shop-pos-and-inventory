@@ -21,3 +21,10 @@ test('native recovery review verifies original, candidate and database and never
  for(const token of ['Review-ArsInstallationIdentity','Get-ArsInstalledReleaseReview','windows-database-binding.ps1','installed-update-pending.json','orchestration.json','Observe-Hashes','ARSDistributorPOSLauncher'])assert.ok(src.includes(token),token);
  assert.doesNotMatch(src,/api\/ready|assertFreshCoordinatorPreflight|reviewRegisteredMigrationOffer|Remove-Item|--install|--recover/);
 });
+
+test('native host selects offline authentication only for explicit recovery ID',()=>{
+ const src=readFileSync(new URL('../scripts/windows-installed-native-host.mjs',import.meta.url),'utf8');
+ assert.match(src,/recovering\?'review-windows-coordinator-migration-recovery\.ps1':'review-windows-coordinator-migration-candidate\.ps1'/);
+ assert.match(src,/r\.id===migrationReview\.recoveryId&&r\.retainedToolkitVerified===true&&r\.currentOfferVerified===false/);
+ assert.match(src,/if\(migrationReview\)assertMigrationReviewRequest/);
+});

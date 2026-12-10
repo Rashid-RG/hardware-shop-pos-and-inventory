@@ -23,10 +23,14 @@ test('missing approval, mismatched original, invalid database and mutable image 
 test('recovery requires exact retained migration evidence and unchanged journal',()=>{
  const f=fixture(),p=planProtectedMigration(f);
  const r={schema:1,kind:'installed-recovery-review',id,state:'protected-rollback-review',phase:'candidate-selected',activationAllowed:false,recoveryAuthorized:false,binding:{id,previous:f.previous,candidate:f.candidate,database:f.expected,journalRevision:d('4'),holdDigest:d('5'),migrationBinding:p.migrationBinding}};
- const recovery={...f,confirmation:'RECOVER VERIFIED COORDINATOR MIGRATION',recoveryId:id,recoveryReview:r,latestRecoveryReview:r};
+ const retainedReview={...f.review,kind:'windows-coordinator-migration-recovery-toolkit-review',id,retainedToolkitVerified:true,currentOfferVerified:false};
+ const recovery={...f,review:retainedReview,confirmation:'RECOVER VERIFIED COORDINATOR MIGRATION',recoveryId:id,recoveryReview:r,latestRecoveryReview:r};
  assert.equal(planProtectedMigration(recovery).recoveryId,id);
  assert.throws(()=>planProtectedMigration({...recovery,latestRecoveryReview:{...r,binding:{...r.binding,journalRevision:d('6')}}}),/changed after review/);
- assert.throws(()=>planProtectedMigration({...recovery,review:{...f.review,payloadDigest:d('7')}}),/exact retained/);
+ assert.throws(()=>planProtectedMigration({...recovery,review:{...retainedReview,payloadDigest:d('7')}}),/exact retained/);
+ assert.throws(()=>planProtectedMigration({...recovery,review:f.review}),/Non-authorizing migration review/);
+ assert.throws(()=>planProtectedMigration({...f,review:retainedReview}),/Non-authorizing migration review/);
+ assert.throws(()=>planProtectedMigration({...recovery,review:{...retainedReview,id:'9'.repeat(32)}}),/Non-authorizing migration review/);
  assert.throws(()=>planProtectedMigration({...f,recoveryReview:r}),/fresh migration/);
 });
 test('shared host refuses missing adapters and wrong platform toolkit',()=>{

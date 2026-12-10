@@ -23,19 +23,21 @@ export function createWindowsNativeHost({loc,toolProject,migrationReview}={}){
  // Only the explicit, non-authorizing migration review route may choose a
  // different worker. The original registered project remains the tool root.
  if(migrationReview!==undefined){
-  if(!migrationReview||!isAbsolute(migrationReview.supportDirectory||'')||!/^1\.0\.(1[5-9]|[2-9][0-9]|[1-9][0-9]{2,8})$/.test(migrationReview.version||''))throw Error('Exact migration review inputs required.');
-  migrationReview=Object.freeze({version:migrationReview.version,supportDirectory:resolve(migrationReview.supportDirectory)});
+  if(!migrationReview||!isAbsolute(migrationReview.supportDirectory||'')||!/^1\.0\.(1[5-9]|[2-9][0-9]|[1-9][0-9]{2,8})$/.test(migrationReview.version||'')||(migrationReview.recoveryId!==undefined&&!idOk(migrationReview.recoveryId)))throw Error('Exact migration review inputs required.');
+  migrationReview=Object.freeze({version:migrationReview.version,supportDirectory:resolve(migrationReview.supportDirectory),recoveryId:migrationReview.recoveryId});
  }
  async function authenticateMigration(){
   if(!migrationReview)return null;
   if(inspectWindowsPermanentRegistration(loc,toolProject).mode!=='permanent')throw Error('Registered original required.');
   for(const name of ['NODE_OPTIONS','NODE_PATH','NODE_CHANNEL_FD','NODE_UNIQUE_ID','ARS_RUNTIME_ROOT','DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH'])if(process.env[name])throw Error('Custom runtime environment requires review.');
-  const bootstrap=join(fileURLToPath(new URL('./',import.meta.url)),'review-windows-coordinator-migration-candidate.ps1');
+  const recovering=migrationReview.recoveryId!==undefined;
+  const bootstrap=join(fileURLToPath(new URL('./',import.meta.url)),recovering?'review-windows-coordinator-migration-recovery.ps1':'review-windows-coordinator-migration-candidate.ps1');
   if(!same(await realpath(bootstrap),bootstrap)||!(await lstat(bootstrap)).isFile())throw Error('Trusted development review unavailable.');
   const exe=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
-  const {stdout}=await promisify(execFile)(exe,['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',bootstrap,'-Version',migrationReview.version,'-SupportDirectory',migrationReview.supportDirectory],{cwd:toolProject,windowsHide:true,timeout:WINDOWS_MIGRATION_REVIEW_TIMEOUT_MS,maxBuffer:65536});
+  const {stdout}=await promisify(execFile)(exe,['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',bootstrap,...(recovering?['-RecoveryId',migrationReview.recoveryId]:['-Version',migrationReview.version]),'-SupportDirectory',migrationReview.supportDirectory],{cwd:toolProject,windowsHide:true,timeout:WINDOWS_MIGRATION_REVIEW_TIMEOUT_MS,maxBuffer:65536});
   const r=JSON.parse(stdout.replace(/^\uFEFF/,''));
-  if(r?.schema!==1||r.kind!=='windows-coordinator-migration-bound-review'||r.originalVersion!=='1.0.12'||r.candidateVersion!==migrationReview.version||r.originalIdentityVerified!==true||r.publisherTrustVerified!==true||r.databaseBindingVerified!==true||r.candidateVerified!==true||r.currentOfferVerified!==true||r.executionAllowed!==false||r.migrationAllowed!==false||r.activationAllowed!==false||!hex(r.candidateDigest)||!hex(r.payloadDigest))throw Error('Signed migration review not verified.');
+  const modeOk=recovering?r?.kind==='windows-coordinator-migration-recovery-toolkit-review'&&r.id===migrationReview.recoveryId&&r.retainedToolkitVerified===true&&r.currentOfferVerified===false:r?.kind==='windows-coordinator-migration-bound-review'&&r.currentOfferVerified===true;
+  if(r?.schema!==1||!modeOk||r.originalVersion!=='1.0.12'||r.candidateVersion!==migrationReview.version||r.originalIdentityVerified!==true||r.publisherTrustVerified!==true||r.databaseBindingVerified!==true||r.candidateVerified!==true||r.executionAllowed!==false||r.migrationAllowed!==false||r.activationAllowed!==false||!hex(r.candidateDigest)||!hex(r.payloadDigest))throw Error('Signed migration review not verified.');
   if(inspectWindowsPermanentRegistration(loc,toolProject).mode!=='permanent')throw Error('Registered original changed.');
   return Object.freeze({version:r.candidateVersion,digest:r.candidateDigest,project:join(loc.state,'prepared-releases',r.candidateVersion)});
  }
