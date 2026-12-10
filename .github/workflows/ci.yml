@@ -1,4 +1,5 @@
 name: Hardware POS checks
+# Retry run 48561090336 after registering the system-notifications checkpoint stage; all 30 focused Windows checkpoint and email tests passed locally. Preserve every existing gate.
 # v1.0.13 candidate: 254 email regressions passed, 4 platform skips; latest owner checks 15/15, TypeScript, build and isolated PostgreSQL passed. Retain all existing gates.
 # Supersede failed run 48456037355: retain cheque evidence and precommit queue assertions at their current implementation locations.
 # Retry after run 48453561289: correct typed editor remount and missing customer background diagnostic stages; retain all gates.
