@@ -56,3 +56,18 @@ test('missing source validator fails closed before provider inspection',async()=
  const f=fixture();const prepare=async()=>({...await f.input.prepare(),validateSource:undefined});
  assert.equal(await runCustomerEmailWorker({...f.input,prepare}),'retry');assert.equal(f.send(),0);assert.equal(f.state(),null);
 });
+
+test('withdrawal during asynchronous source validation blocks remote inspection and transport',async()=>{
+ const f=fixture();let consent=true;
+ const prepare=async()=>({...await f.input.prepare(),validateSource:async()=>{consent=false;return true;}});
+ const guard={...f.input.guard,authorizeConsent:async()=>consent};
+ assert.equal(await runCustomerEmailWorker({...f.input,prepare,guard}),'retry');
+ assert.deepEqual(f.events,['defer']);assert.equal(f.send(),0);assert.equal(f.state(),null);
+});
+test('withdrawal during final source validation after durable intent prevents submission',async()=>{
+ const f=fixture();let consent=true,reserved=false;
+ const prepare=async()=>({...await f.input.prepare(),validateSource:async()=>{if(reserved)consent=false;return true;}});
+ const guard={...f.input.guard,authorizeConsent:async()=>consent,reserve:async()=>{reserved=true;return f.input.guard.reserve();}};
+ assert.equal(await runCustomerEmailWorker({...f.input,prepare,guard}),'uncertain');
+ assert.equal(f.send(),0);assert.equal(f.state(),'uncertain');assert.equal(await runCustomerEmailWorker(f.input),'idle');
+});
