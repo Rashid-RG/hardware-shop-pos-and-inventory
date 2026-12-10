@@ -13,7 +13,7 @@ const body={binding:{shopId:'shop-1',customerId:'customer-1',preferenceRevision:
 const receipt={...body,sourceId:'pay-1',snapshot:{reference:'pay-1',customerName:'A & B',date:'2026-12-10',amount:40,method:'Cash',balanceAfter:60,balanceScope:'invoice',invoiceNumber:'10010'}};
 async function fixture(limit=10){
  const sql=new DatabaseSync(':memory:');
- for(const name of ['0001_delivery.sql','0004_password_recovery_delivery.sql','0006_supplier_notifications.sql','0007_customer_verification.sql','0008_customer_financial_delivery.sql','0009_customer_revocations.sql','0010_customer_registration_delivery.sql','0011_customer_quotation_delivery.sql','0012_customer_cheque_delivery.sql'])sql.exec(readFileSync(new URL('../cloud/mail-relay/migrations/'+name,import.meta.url),'utf8'));
+ for(const name of ['0001_delivery.sql','0004_password_recovery_delivery.sql','0006_supplier_notifications.sql','0007_customer_verification.sql','0008_customer_financial_delivery.sql','0009_customer_revocations.sql','0010_customer_registration_delivery.sql','0011_customer_quotation_delivery.sql','0012_customer_cheque_delivery.sql','0013_customer_reminder_delivery.sql'])sql.exec(readFileSync(new URL('../cloud/mail-relay/migrations/'+name,import.meta.url),'utf8'));
  const now=Math.floor(Date.now()/1000);
  sql.prepare('INSERT INTO mail_owners VALUES (?,?,?,?,?,?)').run('owner-1','owner@example.com',1,1,1,limit);
  sql.prepare('INSERT INTO mail_installations VALUES (?,?,?,?,?,?,?)').run('device-1','owner-1',1,await hashInstallationCredential(token),'notifications',now+3600,0);
@@ -147,5 +147,44 @@ test('cheque notices require a distinct grant, stable event ID, no private field
   assert.equal((await submitCustomerFinancialNotification(args)).state,'accepted');
   assert.match(f.sends[0].textContent,/corresponding payment have been recorded/);assert.equal(f.sends[0].attachment,undefined);
   assert.equal((await submitCustomerFinancialNotification(args)).state,'held-for-review');assert.equal(f.sends.length,1);
+ }finally{f.sql.close();}
+});
+
+function reminderArgs(f,kind='overdue-reminder'){
+ const today=new Date(Date.now()+19800000).toISOString().slice(0,10);
+ return {...f.args,kind:'customer-'+kind,body:{...body,sourceId:today,snapshot:{customerName:'Customer',kind,day:today,accountBalance:100,reminderAmount:40,billCount:1}}};
+}
+function grantReminder(f,kind,customer='customer-1'){
+ f.sql.prepare('INSERT INTO mail_customer_financial_grants VALUES(?,?,?,?,?,?,1)').run('owner-1','shop-1',customer,1,revision,'customer-'+kind);
+}
+test('daily reminder identity spans categories but separates customers and requires grants',async()=>{
+ const f=await fixture();try{
+  const args=reminderArgs(f);assert.equal((await submitCustomerFinancialNotification(args)).state,'held-for-review');
+  grantReminder(f,'overdue-reminder');grantReminder(f,'due-reminder');grantReminder(f,'upcoming-reminder');
+  assert.equal((await submitCustomerFinancialNotification(args)).state,'accepted');
+  for(const kind of ['due-reminder','upcoming-reminder','overdue-reminder'])assert.equal((await submitCustomerFinancialNotification(reminderArgs(f,kind))).state,'held-for-review');
+  f.sql.prepare('INSERT INTO mail_customer_approvals(owner_id,owner_revision,shop_id,customer_id,preference_revision,email,enabled,challenge_installation_id,verified_at) VALUES(?,?,?,?,?,?,1,?,?)').run('owner-1',1,'shop-1','customer-2',revision,'second@example.com','device-1',Math.floor(Date.now()/1000));
+  grantReminder(f,'due-reminder','customer-2');const other=reminderArgs(f,'due-reminder');other.body={...other.body,binding:{...body.binding,customerId:'customer-2',addressProof:proof('second@example.com')}};
+  assert.equal((await submitCustomerFinancialNotification(other)).state,'accepted');assert.equal(f.sends.length,2);assert.deepEqual(f.sends[1].to,[{email:'second@example.com'}]);
+ }finally{f.sql.close();}
+});
+test('hosted overdue cooldown survives local restore; uncertain prior attempts count and policy boundary is exact',async()=>{
+ for(const [interval,age,expected] of [[null,29,'held-for-review'],[null,30,'accepted'],[7,6,'held-for-review'],[7,7,'accepted'],[3,2,'held-for-review'],[3,3,'accepted']]){
+  const f=await fixture();try{
+   grantReminder(f,'overdue-reminder');const args=reminderArgs(f),prior=new Date(Date.parse(args.body.sourceId)-age*86400000).toISOString().slice(0,10);
+   if(interval!==null)f.sql.prepare('INSERT INTO mail_customer_reminder_policy VALUES(?,?,?,?)').run('owner-1','shop-1','customer-1',interval);
+   const key=createHash('sha256').update(JSON.stringify(['ARS customer daily reminder v1','owner-1','shop-1','customer-1',prior])).digest('hex');const stamp=Math.floor(Date.now()/1000)-age*86400;
+   f.sql.prepare('INSERT INTO mail_delivery_ledger(owner_id,event_key,installation_id,owner_revision,kind,attempt_id,quota_day,reserved_at,settled_at,state) VALUES(?,?,?,?,?,?,?,?,?,?)').run('owner-1',key,'device-1',1,'customer-overdue-reminder','prior',Math.floor(stamp/86400),stamp,stamp,'uncertain');
+   assert.equal((await submitCustomerFinancialNotification(args)).state,expected);assert.equal(f.sends.length,expected==='accepted'?1:0);
+  }finally{f.sql.close();}
+ }
+});
+test('reminder rejects outdated dates, mismatched kind, impossible balance and remains disabled without its flag',async()=>{
+ const f=await fixture();try{
+  const args=reminderArgs(f);grantReminder(f,'overdue-reminder');
+  for(const patch of [{day:'2000-01-01'},{kind:'due-reminder'},{reminderAmount:101},{billCount:0},{attachment:body.snapshot.attachment}])assert.equal((await submitCustomerFinancialNotification({...args,body:{...args.body,snapshot:{...args.body.snapshot,...patch}}})).state,'not-submitted');
+  const req=new Request('https://relay.example.com/v1/customer-notifications/customer-overdue-reminder',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json','cf-connecting-ip':'192.0.2.1'},body:JSON.stringify(args.body)});
+  const env={MAIL_RELAY_MODE:'staging',DB:f.db,MAIL_RATE_LIMIT:{limit:async()=>({success:true})},BREVO_API_KEY:'test',MAIL_SENDER:'sender@example.com',MAIL_GLOBAL_DAILY_LIMIT:20,MAIL_CUSTOMER_FINANCIAL_ENABLED:'true'};
+  assert.equal((await handleManagedMail(req,env,{fetchImpl:f.args.fetchImpl})).status,503);assert.equal(f.sends.length,0);
  }finally{f.sql.close();}
 });

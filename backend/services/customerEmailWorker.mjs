@@ -2,10 +2,11 @@
 // Invoke under a single database-writer lifecycle. An interrupted intent
 // is never automatically retried. A separate guard survives database restore.
 import {randomUUID} from 'node:crypto';
-const supported=['invoice','payment-receipt','registration','quotation','cheque-status'];
+import {customerEmailQueueSource,reminderKinds} from './customerEmailQueueSource.mjs';
+const supported=['invoice','payment-receipt','registration','quotation','cheque-status',...reminderKinds];
 const keyFields=['id','shopId','customerId','kind','sourceId','preferenceRevision'];
 const matches=(j,p)=>p&&p.recipient===j.recipient&&keyFields.every(k=>p.job?.[k]===j[k]);
-const currentSql="SELECT o.id,o.shop_id AS \"shopId\",o.customer_id AS \"customerId\",o.kind,o.source_id AS \"sourceId\",o.preference_revision AS \"preferenceRevision\",o.recipient FROM ars_customer_email_outbox o JOIN customers c ON c.shop_id=o.shop_id AND c.id=o.customer_id AND c.created_at=o.customer_created_at AND c.email=o.recipient JOIN ars_customer_email_preferences p ON p.shop_id=o.shop_id AND p.customer_id=o.customer_id AND p.customer_created_at=o.customer_created_at AND p.revision=o.preference_revision AND p.email=o.recipient AND p.enabled JOIN ars_customer_email_verification v ON v.shop_id=o.shop_id AND v.customer_id=o.customer_id AND v.customer_created_at=o.customer_created_at AND v.preference_revision=o.preference_revision AND v.email=o.recipient AND v.verified_at IS NOT NULL WHERE o.state='held' AND o.kind IN ('invoice','payment-receipt','registration','quotation','cheque-status') AND p.kinds ? o.kind AND o.customer_id<>'cust-walkin'";
+const currentSql="SELECT o.id,o.shop_id AS \"shopId\",o.customer_id AS \"customerId\",o.kind,o.source_id AS \"sourceId\",o.preference_revision AS \"preferenceRevision\",o.recipient FROM "+customerEmailQueueSource+" o JOIN customers c ON c.shop_id=o.shop_id AND c.id=o.customer_id AND c.created_at=o.customer_created_at AND c.email=o.recipient JOIN ars_customer_email_preferences p ON p.shop_id=o.shop_id AND p.customer_id=o.customer_id AND p.customer_created_at=o.customer_created_at AND p.revision=o.preference_revision AND p.email=o.recipient AND p.enabled JOIN ars_customer_email_verification v ON v.shop_id=o.shop_id AND v.customer_id=o.customer_id AND v.customer_created_at=o.customer_created_at AND v.preference_revision=o.preference_revision AND v.email=o.recipient AND v.verified_at IS NOT NULL WHERE o.state='held' AND o.kind IN ('invoice','payment-receipt','registration','quotation','cheque-status','upcoming-reminder','due-reminder','overdue-reminder') AND (o.kind NOT IN ('upcoming-reminder','due-reminder','overdue-reminder') OR o.source_id=(NOW() AT TIME ZONE 'Asia/Colombo')::date::text) AND p.kinds ? o.kind AND o.customer_id<>'cust-walkin'";
 async function defer(db,j){
  await db.query("INSERT INTO ars_customer_email_preflight(job_id,shop_id,failures,next_attempt_at) VALUES($1,$2,1,NOW()+INTERVAL '1 minute') ON CONFLICT(job_id) DO UPDATE SET failures=LEAST(10,ars_customer_email_preflight.failures+1),next_attempt_at=NOW()+LEAST(60,power(2,ars_customer_email_preflight.failures)) * INTERVAL '1 minute' WHERE ars_customer_email_preflight.shop_id=EXCLUDED.shop_id",[j.id,j.shopId]);
 }
@@ -34,7 +35,7 @@ export async function runCustomerEmailWorker({db,shop,allowed,prepare,inspect,su
  if(!await stillCurrent())return 'paused';
  const attemptId=randomUUID();
  // Atomic first intent. Competing workers cannot both obtain this row.
- const insert=await db.query("INSERT INTO ars_customer_email_attempts(job_id,shop_id,attempt_id,state) SELECT o.id,o.shop_id,$3,'submitting' FROM ("+currentSql+" AND o.shop_id=$1 AND o.id=$2) q JOIN ars_customer_email_outbox o ON o.id=q.id WHERE q.\"preferenceRevision\"=$4 AND q.recipient=$5 ON CONFLICT DO NOTHING RETURNING attempt_id",[j.shopId,j.id,attemptId,j.preferenceRevision,j.recipient]);
+ const insert=await db.query("INSERT INTO ars_customer_email_attempts(job_id,shop_id,attempt_id,state) SELECT q.id,q.\"shopId\",$3,'submitting' FROM ("+currentSql+" AND o.shop_id=$1 AND o.id=$2) q WHERE q.\"preferenceRevision\"=$4 AND q.recipient=$5 ON CONFLICT DO NOTHING RETURNING attempt_id",[j.shopId,j.id,attemptId,j.preferenceRevision,j.recipient]);
  if(insert.rowCount!==1)return 'held';
  let accepted=false;
  try{

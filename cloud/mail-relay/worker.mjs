@@ -83,8 +83,8 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
  const match=/^\/v1\/notifications\/([a-z-]+)$/.exec(url.pathname);
  const verification=url.pathname==='/v1/verification/request'?'request':url.pathname==='/v1/verification/confirm'?'confirm':null;
  const customerVerification=url.pathname==='/v1/customer-verification/request'?'request':url.pathname==='/v1/customer-verification/confirm'?'confirm':url.pathname==='/v1/customer-verification/status'?'status':null;
- const customerFinancial=/^\/v1\/customer-notifications\/(customer-invoice|customer-payment-receipt|customer-registration|customer-quotation|customer-cheque-status)$/.exec(url.pathname);
- const customerGrant=/^\/v1\/customer-notifications\/(customer-invoice|customer-payment-receipt|customer-registration|customer-quotation|customer-cheque-status)\/status$/.exec(url.pathname);
+ const customerFinancial=/^\/v1\/customer-notifications\/(customer-invoice|customer-payment-receipt|customer-registration|customer-quotation|customer-cheque-status|customer-upcoming-reminder|customer-due-reminder|customer-overdue-reminder)$/.exec(url.pathname);
+ const customerGrant=/^\/v1\/customer-notifications\/(customer-invoice|customer-payment-receipt|customer-registration|customer-quotation|customer-cheque-status|customer-upcoming-reminder|customer-due-reminder|customer-overdue-reminder)\/status$/.exec(url.pathname);
  const customerRevocation=url.pathname==='/v1/customer-consent/revoke';
  const statusOnly=url.pathname==='/v1/installation/status';
  const enrollment=url.pathname==='/v1/enrollment/redeem';
@@ -119,6 +119,7 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
   return response(result.state==='revoked'?200:result.state==='unauthorized'?401:409,result.state);
  }
  if(customerGrant){
+  if(customerGrant[1].endsWith('-reminder')&&env.MAIL_CUSTOMER_REMINDER_ENABLED!=='true')return response(503,'unavailable');
   if(customerGrant[1]==='customer-cheque-status'&&env.MAIL_CUSTOMER_CHEQUE_ENABLED!=='true')return response(503,'unavailable');
   if(customerGrant[1]==='customer-quotation'&&env.MAIL_CUSTOMER_QUOTATION_ENABLED!=='true')return response(503,'unavailable');
   if(customerGrant[1]==='customer-registration'&&env.MAIL_CUSTOMER_REGISTRATION_ENABLED!=='true')return response(503,'unavailable');
@@ -128,6 +129,7 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
   return response(result.state==='authorized'?200:result.state==='unauthorized'?401:409,result.state);
  }
  if(customerFinancial){
+  if(customerFinancial[1].endsWith('-reminder')&&env.MAIL_CUSTOMER_REMINDER_ENABLED!=='true')return response(503,'unavailable');
   if(customerFinancial[1]==='customer-cheque-status'&&env.MAIL_CUSTOMER_CHEQUE_ENABLED!=='true')return response(503,'unavailable');
   if(customerFinancial[1]==='customer-quotation'&&env.MAIL_CUSTOMER_QUOTATION_ENABLED!=='true')return response(503,'unavailable');
   if(customerFinancial[1]==='customer-registration'&&env.MAIL_CUSTOMER_REGISTRATION_ENABLED!=='true')return response(503,'unavailable');
