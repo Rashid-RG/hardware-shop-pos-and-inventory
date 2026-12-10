@@ -3,11 +3,11 @@
 // The trusted POS is responsible for source reconciliation and document provenance.
 import {authorizeMailInstallation,settleMailDelivery} from './delivery-ledger.mjs';
 import {prepareManagedProviderRequest,submitManagedProviderMail} from './brevo-provider.mjs';
-import {invoiceEmail,customerPaymentReceiptEmail,customerRegistrationConfirmationEmail,customerQuotationEmail,customerChequeStatusEmail,customerOutstandingReminderEmail,customerMonthlyStatementEmail,validNotificationEmail} from '../../backend/services/businessEmail.mjs';
+import {invoiceEmail,customerPaymentReceiptEmail,customerRegistrationConfirmationEmail,customerQuotationEmail,customerChequeStatusEmail,customerOutstandingReminderEmail,customerMonthlyStatementEmail,customerSettledAccountEmail,validNotificationEmail} from '../../backend/services/businessEmail.mjs';
 import {validCustomerVerificationInput} from './customer-verification.mjs';
 import {customerConsentKey} from './customer-revocation.mjs';
 const reminders=new Set(['customer-upcoming-reminder','customer-due-reminder','customer-overdue-reminder']);
-const kinds=new Set(['customer-invoice','customer-payment-receipt','customer-registration','customer-quotation','customer-cheque-status','customer-monthly-statement',...reminders]);
+const kinds=new Set(['customer-invoice','customer-payment-receipt','customer-registration','customer-quotation','customer-cheque-status','customer-monthly-statement','customer-settled-account',...reminders]);
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
 const short=(v,n=160)=>typeof v==='string'&&v.trim().length>0&&v.length<=n&&!/[\u0000-\u001f\u007f]/.test(v);
 const day=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
@@ -22,6 +22,10 @@ const invalid=()=>{throw Error('Invalid customer notification.');};
 export function renderCustomerFinancialNotification(kind,body){
  if(!kinds.has(kind)||!only(body,['binding','sourceId','shopName','snapshot'])||!id(body.sourceId)||!short(body.shopName)||!validCustomerVerificationInput(body.binding)||typeof body.binding.addressProof!=='string')invalid();
  const s=body.snapshot;
+ if(kind==='customer-settled-account'){
+  if(!only(s,['eventId','customerName','day','collectedAmount'])||s.eventId!==body.sourceId||!/^[a-f0-9]{64}$/.test(s.eventId)||!short(s.customerName)||!day(s.day)||s.day!==colomboDay(Date.now())||!money(s.collectedAmount)||s.collectedAmount<=0)invalid();
+  return customerSettledAccountEmail(s,body.shopName);
+ }
  if(kind==='customer-monthly-statement'){
   const m=s?.statement,period=statementPeriod(Date.now());
   if(!only(s,['statement','attachment'])||!only(m,['customerName','from','to','opening','debit','credit','closing'])||!short(m.customerName)||body.sourceId!==period.month||m.from!==period.from||m.to!==period.to||![m.opening,m.debit,m.credit,m.closing].every(money)||Math.round(m.opening*100)+Math.round(m.debit*100)-Math.round(m.credit*100)!==Math.round(m.closing*100)||!(m.opening||m.debit||m.credit||m.closing)||!only(s.attachment,['content'])||typeof s.attachment.content!=='string')invalid();
@@ -57,12 +61,13 @@ async function lookup(db,auth,b,kind){
  const a=await db.prepare("SELECT a.email FROM mail_customer_approvals a JOIN mail_customer_financial_grants g ON g.owner_id=a.owner_id AND g.shop_id=a.shop_id AND g.customer_id=a.customer_id AND g.owner_revision=a.owner_revision AND g.preference_revision=a.preference_revision WHERE a.owner_id=? AND a.owner_revision=? AND a.shop_id=? AND a.customer_id=? AND a.preference_revision=? AND a.enabled=1 AND a.verified_at IS NOT NULL AND a.challenge_installation_id=? AND g.kind=? AND g.enabled=1 AND NOT EXISTS(SELECT 1 FROM mail_customer_revocations r WHERE r.owner_id=a.owner_id AND r.consent_key=?)").bind(auth.ownerId,auth.revision,b.shopId,b.customerId,b.preferenceRevision,auth.installationId,kind,await customerConsentKey(b)).first();
  return a&&validNotificationEmail(a.email)&&await sha(['ARS customer address v1',a.email])===b.addressProof?a.email:null;
 }
-async function reserve(db,auth,b,kind,source,recipient,globalLimit){
+async function reserve(db,auth,b,kind,source,recipient,globalLimit,settlementDay){
  if(!Number.isSafeInteger(globalLimit)||globalLimit<1||globalLimit>100000)return null;
  const now=nowSeconds(),day=Math.floor(now/86400),attemptId=crypto.randomUUID();
  // Do not include mutable customer/address/revision in invoice/payment identity.
  const isReminder=reminders.has(kind);
  if(isReminder&&source!==colomboDay(now*1000))return null;
+ if(kind==='customer-settled-account'&&settlementDay!==colomboDay(now*1000))return null;
  if(kind==='customer-monthly-statement'&&source!==statementPeriod(now*1000).month)return null;
  const eventKey=kind==='customer-monthly-statement'?await sha(['ARS customer monthly statement v1',auth.ownerId,b.shopId,b.customerId,source]):isReminder?await reminderKey(auth.ownerId,b,source):await sha(['ARS customer financial event v1',auth.ownerId,b.shopId,kind,source]);
  // Check every prior day in the largest supported interval. The hosted policy
@@ -89,7 +94,7 @@ export async function submitCustomerFinancialNotification({db,token,kind,body,ap
   try{prepareManagedProviderRequest({authorizedRecipient:recipient,sender,kind,rendered});}catch{return {state:'not-submitted'};}
   let reservation=null;
   const result=await submitManagedProviderMail({apiKey,sender,authorizedRecipient:recipient,kind,rendered,fetchImpl,reserve:async()=>{
-   reservation=await reserve(db,auth,body.binding,kind,body.sourceId,recipient,globalDailyLimit);return !!reservation;
+   reservation=await reserve(db,auth,body.binding,kind,body.sourceId,recipient,globalDailyLimit,kind==='customer-settled-account'?body.snapshot.day:undefined);return !!reservation;
   }});
   if(!reservation)return {state:'held-for-review'};
   const accepted=result.state==='accepted';
