@@ -5,6 +5,8 @@ import {UnsavedEditorDialog,type UnsavedEditorDecision} from './UnsavedEditorDia
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 const options=[['registration','Registration confirmation'],['invoice','Invoice PDF'],['quotation','Quotation PDF'],['payment-receipt','Payment receipts'],['cheque-status','Cheque status'],['upcoming-reminder','Upcoming payment reminders'],['due-reminder','Payment due reminders'],['overdue-reminder','Overdue payment reminders'],['settled-account','Fully settled account'],['monthly-statement','Monthly account statement'],['sales-return','Sales return notifications']] as const;
 type Status={email:string;enabled:boolean;kinds:string[];overdueDays:number;reviewStatus:string;deliveryAvailable:boolean;revision:string|null;verificationAvailable?:boolean};
+type DeliveryEntry={kind:string;status:string;createdAt:string;finishedAt:string|null;nextAttemptAt:string|null};
+const deliveryLabels:Record<string,string>={held:'Held (not sent)',retry:'Deferred before submission',submitting:'Submission in progress',accepted:'Provider accepted',uncertain:'Uncertain - review required',cancelled:'Cancelled','review-required':'Permission review required'};
 type Draft={enabled:boolean;kinds:string[];overdueDays:number;reviewed:boolean;evidence:string};
 const draftFrom=(s:Status):Draft=>({enabled:s.enabled,kinds:s.kinds,overdueDays:s.overdueDays,reviewed:false,evidence:''});
 const valid=(s:unknown):s is Status=>{
@@ -15,6 +17,7 @@ const valid=(s:unknown):s is Status=>{
 export function CustomerEmailPreferencesEditor({customerId,customerName,customerEmail,shopId,authToken,canEdit,onClose}:{customerId:string;customerName:string;customerEmail:string;shopId:string;authToken:string;canEdit:boolean;onClose:()=>void}){
  const [status,setStatus]=useState<Status|null>(null),[draft,setDraft]=useState<Draft|null>(null),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[confirm,setConfirm]=useState(false),[error,setError]=useState(''),[saved,setSaved]=useState(false),[reload,setReload]=useState(0);
  const [challenge,setChallenge]=useState(''),[code,setCode]=useState(''),[verificationMessage,setVerificationMessage]=useState('');
+ const [history,setHistory]=useState<DeliveryEntry[]|null>(null),[historyError,setHistoryError]=useState(false),[historyReload,setHistoryReload]=useState(0);
  const lock=useRef(false),active=useRef<AbortController|null>(null);
  const endpoint='/api/customers/'+encodeURIComponent(customerId)+'/email-preferences';
  const headers={Authorization:'Bearer '+authToken,'X-Shop-Id':shopId};
@@ -29,6 +32,13 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
    .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
   return ()=>{controller.abort();active.current?.abort();};
  },[endpoint,authToken,shopId,reload]);
+ useEffect(()=>{
+  const controller=new AbortController();setHistory(null);setHistoryError(false);
+  fetch('/api/customers/'+encodeURIComponent(customerId)+'/email-delivery-history',{headers,cache:'no-store',signal:controller.signal})
+   .then(async r=>{const data=await r.json();if(!r.ok||!Array.isArray(data.entries)||data.entries.length>50||data.entries.some((e:DeliveryEntry)=>!e||typeof e.kind!=='string'||!Object.hasOwn(deliveryLabels,e.status)||typeof e.createdAt!=='string'))throw Error('History unavailable');if(!controller.signal.aborted)setHistory(data.entries);})
+   .catch(()=>{if(!controller.signal.aborted)setHistoryError(true);});
+  return ()=>controller.abort();
+ },[customerId,shopId,authToken,historyReload]);
  const ready=canEdit&&!!status&&!!draft&&!stale&&!loading&&!busy&&!confirm&&dirty&&!!draft.evidence.trim()&&(!draft.enabled||(!!status.email&&draft.reviewed&&draft.kinds.length>0));
  const requestClose=()=>{if(lock.current||busy||confirm)return;if(dirty)setConfirm(true);else onClose();};
  const settle=(choice:UnsavedEditorDecision)=>{
@@ -87,6 +97,11 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
        {challenge&&<div className="flex flex-wrap gap-2"><input aria-label="Customer verification code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} disabled={busy||dirty||stale} onChange={e=>setCode(e.target.value.replace(/[^0-9]/g,''))} className="rounded-lg border p-2" placeholder="6-digit code"/><button type="button" disabled={busy||dirty||stale||code.length!==6} onClick={()=>void verifyMailbox('confirm')} className="rounded-lg border px-3 py-2 disabled:opacity-40">Confirm code</button></div>}
        {verificationMessage&&<p role="status" className="text-xs text-slate-700">{verificationMessage}</p>}
       </div>}
+     </section>
+     <section className="rounded-xl border border-slate-200 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">Email delivery history</h3><button type="button" onClick={()=>setHistoryReload(n=>n+1)} disabled={busy} className="rounded-lg border px-2 py-1 text-xs">Refresh</button></div>
+      <p className="mt-1 text-xs text-slate-600">Most recent 50 event notifications. Provider acceptance does not confirm inbox delivery. Automatic sending is unavailable.</p>
+      {historyError?<p role="status" className="mt-2 text-amber-800">History unavailable. Refresh to retry.</p>:history===null?<p role="status" className="mt-2 text-slate-600">Loading history…</p>:history.length===0?<p className="mt-2 text-slate-600">No event notifications recorded.</p>:<div className="mt-2 max-h-48 overflow-auto divide-y">{history.map((entry,i)=><div key={entry.createdAt+'-'+i} className="py-2 flex flex-wrap justify-between gap-2"><div><p className="font-medium">{entry.kind.replace(/-/g,' ')}</p><p className="text-xs text-slate-500">{entry.createdAt}</p></div><span className="text-xs font-semibold">{deliveryLabels[entry.status]}</span></div>)}</div>}
      </section>
      <fieldset disabled={!canEdit||busy||stale} className="space-y-4">
       {!canEdit&&<p className="text-slate-600">Read only. A Super Admin must review and save consent.</p>}

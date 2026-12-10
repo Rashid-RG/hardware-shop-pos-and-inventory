@@ -2,6 +2,9 @@ import {initOperationalDatabaseIndexes} from './backend/operationalDatabaseAudit
 import {initWhatsAppReminders,listReminderQueue,saveReminderConsent,runWhatsAppReminders} from './backend/whatsappReminders';
 import {readCustomerEmailPreferences,saveCustomerEmailPreferences} from './backend/services/customerEmailPreferences.mjs';
 import {runManagedCustomerVerification} from './backend/services/managedCustomerVerification.mjs';
+import {readCustomerDeliveryHistory,createCustomerRecoveryStage} from './backend/services/customerEmailStatus.mjs';
+import {openCustomerDeliveryGuard} from './backend/services/customerEmailReplayGuard.mjs';
+import {recoverInterruptedCustomerDelivery} from './backend/services/customerEmailWorker.mjs';
 import {customerEmailHeldStaging,holdCustomerQuotationEmail} from './backend/services/customerEmailDelivery.mjs';
 import {invoiceEmail,passwordRecoveryEmail,validNotificationEmail,ownerVerificationEmail,registrationEmail,recoveryConnectionTestEmail} from './backend/services/businessEmail.mjs';
 import {initBusinessEmailOutbox,enqueueInvoiceOwnerEmail,enqueueBusinessOwnerEvent,quarantinePreviousOwnerJobs,enqueueManagedWelcome} from './backend/services/businessEmailOutbox.mjs';
@@ -7736,6 +7739,16 @@ app.get('/api/customers/:id/email-preferences',requireRole(['Super Admin','Store
  try{res.setHeader('Cache-Control','no-store');return res.json({...await readCustomerEmailPreferences(pool,scope.shopId,req.params.id),verificationAvailable:customerVerificationAvailable(req)});}
  catch(e){const message=e instanceof Error?e.message:'';if(['Select a named customer.','Customer not found.'].includes(message))return res.status(404).json({error:message});return res.status(503).json({error:'Customer email preferences unavailable.'});}
 });
+app.get('/api/customers/:id/email-delivery-history',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
+ const scope=chequeShopAccess(req);
+ if(!scope)return res.status(403).json({error:'Customer delivery history access denied.'});
+ try{
+  const exists=await pool.query("SELECT 1 FROM customers WHERE shop_id=$1 AND id=$2 AND id<>'cust-walkin'",[scope.shopId,req.params.id]);
+  if(exists.rowCount!==1)return res.status(404).json({error:'Customer not found.'});
+  res.setHeader('Cache-Control','no-store');
+  return res.json(await readCustomerDeliveryHistory(pool,scope.shopId,req.params.id));
+ }catch{return res.status(503).json({error:'Customer delivery history unavailable.'});}
+});
 app.put('/api/customers/:id/email-preferences',requireRole(['Super Admin']),async(req,res)=>{
  const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'Customer email review access denied.'});
  if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
@@ -10244,6 +10257,19 @@ async function startServer() {
     if(!guard||!backgroundAllowed())return;
     await runInvoiceEmailWorker({db:pool,allowed:backgroundAllowed,transport:ownerEmailTransport(config),from:config.from,reserveDelivery:job=>guard.reserve(job),render});
   };
+  // Recovery-only stage: do not run the customer submission worker until
+  // external consent revocation and source revalidation have been accepted.
+  const customerRecoveryAllowed=()=>IS_PRODUCTION&&listenHost==='127.0.0.1'&&process.platform==='win32'&&installedBackupMode()&&managedMailActivationAllowed()&&process.env.ARS_CUSTOMER_EMAIL_HELD_STAGING==='true'&&process.env.ARS_CUSTOMER_EMAIL_STAGING_RECOVERY==='true'&&!recoveryColdStart&&backgroundAllowed();
+  const recoverCustomerEmail=createCustomerRecoveryStage({
+   allowed:customerRecoveryAllowed,
+   shops:async()=>(db.settings.shopProfiles||[]).map(s=>s.id),
+   openGuard:async()=>{
+    if(!customerRecoveryAllowed())return null;
+    const row=(await pool.query("SELECT o.revision FROM ars_business_email_owner o JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin' WHERE o.id='owner' AND o.enabled AND o.transport='managed'")).rows[0];
+    return row&&customerRecoveryAllowed()?openCustomerDeliveryGuard(runtimePaths.root,String(row.revision),await activeBackupIdentity()):null;
+   },
+   recover:(shopId:string)=>recoverInterruptedCustomerDelivery(pool,shopId)
+  });
   let lastDigestAttempt=0;
   const queueOwnerDigest=async()=>{
     if(!IS_PRODUCTION||listenHost!=='127.0.0.1'||!backgroundAllowed()||recoveryColdStart||Date.now()-lastDigestAttempt<15*60*1000)return;
@@ -10267,7 +10293,7 @@ async function startServer() {
     try{finish=beginDesktopActivity('background');}catch{return;}
     let settled=true;
     writerActivityEpoch++;backgroundMutationActive=true;
-    reportWork=runOperationalStages(backgroundAllowed,[observedBackgroundStage('outstanding-schedules',()=>runOutstandingSchedules(pool)),observedBackgroundStage('local-backup',()=>dailyInstalledLocalBackup()),observedBackgroundStage('cloud-backup',()=>dailyInstalledCloudBackup()),observedBackgroundStage('whatsapp-reminders',()=>runWhatsAppReminders(pool,backgroundAllowed)),observedBackgroundStage('owner-digest',queueOwnerDigest),observedBackgroundStage('invoice-email',deliverInvoiceEmail)]).then(()=>undefined).catch(e=>{settled=false;console.error('Outstanding schedule failed',e);}).finally(()=>{reportWork=null;backgroundMutationActive=false;finish?.(settled);});
+    reportWork=runOperationalStages(backgroundAllowed,[observedBackgroundStage('outstanding-schedules',()=>runOutstandingSchedules(pool)),observedBackgroundStage('local-backup',()=>dailyInstalledLocalBackup()),observedBackgroundStage('cloud-backup',()=>dailyInstalledCloudBackup()),observedBackgroundStage('whatsapp-reminders',()=>runWhatsAppReminders(pool,backgroundAllowed)),observedBackgroundStage('owner-digest',queueOwnerDigest),observedBackgroundStage('invoice-email',deliverInvoiceEmail),observedBackgroundStage('customer-email-recovery',recoverCustomerEmail)]).then(()=>undefined).catch(e=>{settled=false;console.error('Outstanding schedule failed',e);}).finally(()=>{reportWork=null;backgroundMutationActive=false;finish?.(settled);});
   };
   const outstandingReportTimer=setInterval(reportTick,60000);
   outstandingReportTimer.unref();
