@@ -10,14 +10,18 @@ $good=New-Encoded '[Console]::Error.WriteLine("npm warn diagnostic"); [Console]:
 $bad=New-Encoded '[Console]::Error.WriteLine("native failure"); [Console]::WriteLine("ARS_NATIVE_OK"); exit 7'
 $output=@(Invoke-ArsCompatibilityNative $exe @('-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',$good))
 if ($output.Count -ne 1 -or $output[0] -cne 'ARS_NATIVE_OK') {throw 'Native success with stderr was not preserved.'}
+Write-Host 'Native success with stderr verified.'
 $blocked=$false
 try { $null=Invoke-ArsCompatibilityNative $exe @('-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',$bad) }
 catch {if ($_.Exception.Message -notlike '*exit 7*') {throw}; $blocked=$true}
 if (-not $blocked) {throw 'Nonzero native exit was accepted.'}
 if ($ErrorActionPreference -ne 'Stop') {throw 'Strict caller error handling changed.'}
+Write-Host 'Native nonzero exit and strict caller policy verified.'
 # Exercise real argument boundaries, not merely simple flags. Docker's
 # offline Node probe and Go templates contain literal double quotes.
-$node=(Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+. (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
+$node=Resolve-ArsPlainNodeExecutable
+if (-not (Test-Path -LiteralPath $node -PathType Leaf)) {throw 'Supported Node executable is missing.'}
 $arguments=@('a"b','C:\path with space\','','{{.Id}} {{.Os}}')
 $probe=@(Invoke-ArsCompatibilityNative $node (@('-e','console.log(JSON.stringify(process.argv.slice(1)))','--')+$arguments))
 if ($probe.Count -ne 1) {throw 'Native argument probe did not return one line.'}

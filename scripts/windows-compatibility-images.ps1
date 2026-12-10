@@ -44,7 +44,7 @@ function Get-ArsCompatibilityImages($Previous,$Candidate,[bool]$Prepare,[string]
  foreach ($key in @('DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH')) {
   if ([Environment]::GetEnvironmentVariable($key,'Process')) {throw 'Custom Docker connection is unsupported.'}
  }
- $dockerExe=(Get-Command docker.exe -CommandType Application -ErrorAction Stop).Source
+ $dockerExe=(Get-Command docker.exe -CommandType Application -All -ErrorAction Stop | Select-Object -First 1).Source
  function Invoke-ImageDocker([string[]]$Arguments) {
   Invoke-ArsCompatibilityNative $dockerExe $Arguments
  }
