@@ -270,3 +270,11 @@ test('compact maintenance home preserves every explicit action and isolates tech
  assert.match(menu,/\$form\.CancelButton=\$close;\$form\.ActiveControl=\$close/);
  assert.doesNotMatch(menu,/Start-Process|Remove-Item|PerformClick|Stop-Process/);
 });
+
+test('maintenance menu does not use the read-only PowerShell HOME automatic variable',()=>{
+ const source=read('scripts/windows-maintenance-center.ps1');
+ const menu=source.slice(source.indexOf('function Show-ArsMaintenanceMenu'),source.indexOf("$maintenanceStage='checking installation'"));
+ assert.doesNotMatch(menu,/\$home\b/i);
+ assert.match(menu,/\$quickActionsTab=New-Object Windows\.Forms\.TabPage/);
+ assert.match(menu,/\$quickActionsTab\.Controls\.Add\(\$button\)/);
+});

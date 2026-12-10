@@ -277,13 +277,13 @@ function Show-ArsMaintenanceMenu([switch]$Stopped) {
   $tabs=New-Object Windows.Forms.TabControl
   $tabs.SetBounds(26,216,586,186)
   $form.Controls.Add($tabs)
-  $home=New-Object Windows.Forms.TabPage
-  $home.Text='Quick actions';$home.BackColor=[Drawing.Color]::White;$home.AutoScroll=$true
+  $quickActionsTab=New-Object Windows.Forms.TabPage
+  $quickActionsTab.Text='Quick actions';$quickActionsTab.BackColor=[Drawing.Color]::White;$quickActionsTab.AutoScroll=$true
   $advancedPanel=New-Object Windows.Forms.TabPage
   $advancedPanel.Text='Advanced tools';$advancedPanel.BackColor=[Drawing.Color]::White;$advancedPanel.AutoScroll=$true
   $details=New-Object Windows.Forms.TabPage
   $details.Text='Diagnostics';$details.BackColor=[Drawing.Color]::White
-  $tabs.TabPages.AddRange([Windows.Forms.TabPage[]]@($home,$advancedPanel,$details))
+  $tabs.TabPages.AddRange([Windows.Forms.TabPage[]]@($quickActionsTab,$advancedPanel,$details))
   $summary=New-Object Windows.Forms.TextBox
   $summary.Multiline=$true;$summary.ReadOnly=$true;$summary.ScrollBars='Vertical';$summary.WordWrap=$true
   $summary.Dock='Fill';$summary.BackColor=[Drawing.Color]::White
@@ -350,7 +350,7 @@ function Show-ArsMaintenanceMenu([switch]$Stopped) {
     $button.SetBounds((12+$primaryIndex*278),16,264,54)
     $primaryIndex++
     $button.BackColor=[Drawing.Color]::FromArgb(24,51,79);$button.ForeColor=[Drawing.Color]::White
-    $home.Controls.Add($button)
+    $quickActionsTab.Controls.Add($button)
    } else {
     $button.SetBounds((12+($advancedIndex%2)*270), (12+[int][Math]::Floor($advancedIndex/2)*48),258,42)
     $advancedIndex++
@@ -363,7 +363,7 @@ function Show-ArsMaintenanceMenu([switch]$Stopped) {
   $homeHelp.SetBounds(12,82,544,58)
   $homeHelp.ForeColor=[Drawing.Color]::FromArgb(71,85,105)
   $homeHelp.Text=if ($Stopped) {'The application is stopped for maintenance. Select an action to continue or cancel preparation safely.'} else {'Choose an update or database review only when needed. Advanced tools are intended for administrators and support.'}
-  $home.Controls.Add($homeHelp)
+  $quickActionsTab.Controls.Add($homeHelp)
   $footer=New-Object Windows.Forms.Label
   $footer.SetBounds(26,418,430,38)
   $footer.ForeColor=[Drawing.Color]::FromArgb(71,85,105)
