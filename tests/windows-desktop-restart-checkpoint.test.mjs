@@ -325,7 +325,7 @@ test('request failure metadata is diagnostic only and cannot turn a failed shutd
 test('every actual operational background stage is accepted by the bounded diagnostic checkpoint',t=>{
  const source=fs.readFileSync(new URL('../server.ts',import.meta.url),'utf8');
  const stages=[...source.matchAll(/observedBackgroundStage\('([^']+)'/g)].map(m=>m[1]);
- for(const required of ['customer-email-recovery','customer-consent-revocation','customer-email-planning','customer-email-delivery'])assert.ok(stages.includes(required));
+ for(const required of ['system-notifications','customer-email-recovery','customer-consent-revocation','customer-email-planning','customer-email-delivery'])assert.ok(stages.includes(required));
  assert.equal(new Set(stages).size,stages.length);
  for(const stage of stages){
   const f=fixture(t),c=f.create();c.startupFinished();const finish=c.enter('background');

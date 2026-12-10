@@ -83,7 +83,7 @@ function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
  const categories=['startup','database','request','background','unspecified'];
  const pending=Object.fromEntries(categories.map(k=>[k,k==='startup'?1:0]));
  const reasons=['activity-failed','uncaught-exception','unhandled-rejection','background-stage-failed'];
- const stages=['outstanding-schedules','local-backup','cloud-backup','whatsapp-reminders','owner-digest','invoice-email','customer-email-recovery','customer-consent-revocation','customer-email-planning','customer-email-delivery'];
+ const stages=['outstanding-schedules','local-backup','cloud-backup','whatsapp-reminders','owner-digest','system-notifications','invoice-email','customer-email-recovery','customer-consent-revocation','customer-email-planning','customer-email-delivery'];
  let backgroundStage=null;
  const diagnostic=(reason,category,requestFailure=undefined)=>{
   if(!reasons.includes(reason)||!categories.includes(category))return false;
