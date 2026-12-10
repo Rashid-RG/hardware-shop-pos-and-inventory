@@ -139,6 +139,20 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
     }catch{return {state:'held-for-review'};}
    });
   },
+  // Idempotent withdrawal, independent of customer sending flags.
+  async revokeCustomerConsent({credentialId,expectedEmail,expectedOwnerId,expectedInstallationId,consentKey,stillCurrent}){
+   if(typeof consentKey!=='string'||!/^[a-f0-9]{64}$/.test(consentKey)||typeof stillCurrent!=='function')return {state:'held-for-review'};
+   return exclusively(credentialId,async()=>{
+    try{
+     const record=await read('mailnext',credentialId);
+     if(record.email!==expectedEmail||record.ownerId!==expectedOwnerId||record.installationId!==expectedInstallationId||!await stillCurrent())return {state:'held-for-review'};
+     const active=await resolve(record,false);
+     if(!active||!renewalAllowed()||!await stillCurrent())return {state:'held-for-review'};
+     const r=await post('/v1/customer-consent/revoke',active,{consentKey});
+     return {state:r.status===200&&r.data?.state==='revoked'?'revoked':'held-for-review'};
+    }catch{return {state:'held-for-review'};}
+   });
+  },
   // Internal customer financial transport, no SMTP fallback or automatic renewal.
   async customerFinancial({credentialId,expectedEmail,expectedOwnerId,expectedInstallationId,customerEmail,kind,body,operation,stillCurrent}){
    if(!['customer-invoice','customer-payment-receipt'].includes(kind)||!['inspect','submit'].includes(operation)||typeof customerEmail!=='string'||!customerEmail||typeof stillCurrent!=='function'||!body?.binding)return {state:'held-for-review'};

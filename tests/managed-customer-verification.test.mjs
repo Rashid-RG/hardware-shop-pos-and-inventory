@@ -5,11 +5,12 @@ import {readFileSync} from 'node:fs';
 import {hashInstallationCredential} from '../cloud/mail-relay/delivery-ledger.mjs';
 import {requestCustomerVerification,confirmCustomerVerification} from '../cloud/mail-relay/customer-verification.mjs';
 import {handleManagedMail} from '../cloud/mail-relay/worker.mjs';
+import {revokeCustomerConsent,customerConsentKey} from '../cloud/mail-relay/customer-revocation.mjs';
 const token='A'.repeat(43),secret='C'.repeat(43),revision='12345678-1234-4123-8123-123456789abc';
 const body={shopId:'shop-1',customerId:'customer-1',preferenceRevision:revision};
 async function fixture(limit=5){
  const sql=new DatabaseSync(':memory:');
- for(const name of ['0001_delivery.sql','0004_password_recovery_delivery.sql','0006_supplier_notifications.sql','0007_customer_verification.sql'])sql.exec(readFileSync(new URL('../cloud/mail-relay/migrations/'+name,import.meta.url),'utf8'));
+ for(const name of ['0001_delivery.sql','0004_password_recovery_delivery.sql','0006_supplier_notifications.sql','0007_customer_verification.sql','0009_customer_revocations.sql'])sql.exec(readFileSync(new URL('../cloud/mail-relay/migrations/'+name,import.meta.url),'utf8'));
  sql.prepare('INSERT INTO mail_owners VALUES (?,?,?,?,?,?)').run('owner-1','owner@example.com',1,1,1,limit);
  sql.prepare('INSERT INTO mail_installations VALUES (?,?,?,?,?,?,?)').run('device-1','owner-1',1,await hashInstallationCredential(token),'notifications',Math.floor(Date.now()/1000)+3600,0);
  sql.prepare('INSERT INTO mail_customer_approvals(owner_id,owner_revision,shop_id,customer_id,preference_revision,email,enabled) VALUES(?,?,?,?,?,?,1)').run('owner-1',1,body.shopId,body.customerId,revision,'customer@example.com');
@@ -57,5 +58,16 @@ test('customer verification route is disabled by default and rejects arbitrary a
   assert.equal((await handleManagedMail(req(body),env,{fetchImpl:f.args.fetchImpl})).status,503);
   assert.equal((await handleManagedMail(req({...body,email:'other@example.com'}),{...env,MAIL_CUSTOMER_VERIFICATION_ENABLED:'true'},{fetchImpl:f.args.fetchImpl})).status,400);
   assert.equal(f.sends.length,0);
+ }finally{f.sql.close();}
+});
+
+test('revocation prevents OTP confirmation and subsequent verification requests',async()=>{
+ const f=await fixture();try{
+  const result=await requestCustomerVerification(f.args),code=f.code();
+  assert.equal((await revokeCustomerConsent({db:f.db,token,body:{consentKey:await customerConsentKey(body)}})).state,'revoked');
+  assert.equal((await confirmCustomerVerification({...f.args,body:{...body,challengeId:result.challengeId,code}})).state,'not-confirmed');
+  f.sql.exec('UPDATE mail_customer_approvals SET requested_at=0');
+  assert.equal((await requestCustomerVerification(f.args)).state,'held-for-review');
+  assert.equal(f.sends.length,1);
  }finally{f.sql.close();}
 });

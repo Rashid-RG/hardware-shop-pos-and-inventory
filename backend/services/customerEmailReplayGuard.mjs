@@ -2,7 +2,7 @@
 // Explicit installation binding; never recreate missing evidence on restore.
 // The caller must separately establish current consent outside restored state.
 import {createHash} from 'node:crypto';
-import {open,lstat,realpath,mkdir,readFile} from 'node:fs/promises';
+import {open,lstat,realpath,mkdir,readFile,readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 const uuid=v=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(v);
 const identity=v=>v?.database==='hardware_pos_ars'&&typeof v.system_identifier==='string'&&/^\d+$/.test(v.system_identifier)&&typeof v.database_oid==='string'&&/^\d+$/.test(v.database_oid);
@@ -109,7 +109,35 @@ export async function openCustomerDeliveryGuard(root,installationRevision,databa
    return p.schema===1&&p.installationRevision===installationRevision&&p.proof===consentProof(scope)&&p.incarnation===scope.incarnation&&p.challengeId===challengeId&&Number.isSafeInteger(p.retainedAt)&&p.retainedAt<=now&&now-p.retainedAt<600000&&!await exists(join(dir,consentKey(scope)+'.revoked'));
   }catch{return false;}
  };
- return {async retainChallenge(scope,challengeId){
+ const ackPath=(dir,ownerId,key)=>{
+  if(!id(ownerId)||typeof key!=='string'||!/^[a-f0-9]{64}$/.test(key))throw Error('Invalid hosted revocation identity.');
+  const ackKey=createHash('sha256').update(JSON.stringify(['ars-customer-revocation-ack-v1',ownerId,key])).digest('hex');
+  return join(dir,ackKey+'.revocation-ack');
+ };
+ const hasAck=async(dir,ownerId,key)=>{
+  const path=ackPath(dir,ownerId,key);
+  try{const info=await lstat(path);if(!info.isFile()||info.isSymbolicLink()||info.size<1||info.size>4096||!samePath(await realpath(path),path))return false;
+   const p=JSON.parse(await readFile(path,'utf8'));return p.schema===1&&p.key===key&&p.ownerId===ownerId;
+  }catch{return false;}
+ };
+ return {async pendingRevocations(ownerId,limit=10){
+  if(!id(ownerId)||!Number.isSafeInteger(limit)||limit<1||limit>100)throw Error('Invalid revocation batch.');
+  const dir=await binding(root,installationRevision,database);if(!dir)throw Error('Customer delivery evidence unavailable.');
+  const pending=[];
+  for(const filename of (await readdir(dir)).sort()){
+   if(!/^[a-f0-9]{64}\.revoked$/.test(filename))continue;
+   const key=filename.slice(0,64);
+   if(!await hasAck(dir,ownerId,key))pending.push(key);
+   if(pending.length>=limit)break;
+  }
+  return pending;
+ },async acknowledgeRevocation(ownerId,key){
+  const dir=await binding(root,installationRevision,database);if(!dir)return false;
+  const path=ackPath(dir,ownerId,key);
+  if(!await exists(join(dir,key+'.revoked')))return false;
+  try{await exclusive(path,{schema:1,key,ownerId});}catch(e){if(e.code!=='EEXIST')throw e;}
+  return hasAck(dir,ownerId,key);
+ },async retainChallenge(scope,challengeId){
   const dir=await binding(root,installationRevision,database);
   if(!dir||await exists(join(dir,consentKey(scope)+'.revoked')))return false;
   const path=challengePath(dir,scope,challengeId);

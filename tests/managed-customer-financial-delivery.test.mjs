@@ -6,13 +6,14 @@ import {createHash} from 'node:crypto';
 import {hashInstallationCredential} from '../cloud/mail-relay/delivery-ledger.mjs';
 import {renderCustomerFinancialNotification,submitCustomerFinancialNotification} from '../cloud/mail-relay/customer-financial-delivery.mjs';
 import {handleManagedMail} from '../cloud/mail-relay/worker.mjs';
+import {revokeCustomerConsent,customerConsentKey} from '../cloud/mail-relay/customer-revocation.mjs';
 const token='A'.repeat(43),revision='12345678-1234-4123-8123-123456789abc';
 const proof=email=>createHash('sha256').update(JSON.stringify(['ARS customer address v1',email])).digest('hex');
 const body={binding:{shopId:'shop-1',customerId:'customer-1',preferenceRevision:revision,addressProof:proof('customer@example.com')},sourceId:'invoice-1',shopName:'ARS Distributors',snapshot:{invoice:{id:'invoice-1',invoiceNumber:'10010',customerName:'A & B',date:'2026-12-10T00:00:00Z',paymentMethod:'Credit Account',total:100},attachment:{content:Buffer.from('%PDF-1.4\n%%EOF\n').toString('base64')}}};
 const receipt={...body,sourceId:'pay-1',snapshot:{reference:'pay-1',customerName:'A & B',date:'2026-12-10',amount:40,method:'Cash',balanceAfter:60,balanceScope:'invoice',invoiceNumber:'10010'}};
 async function fixture(limit=10){
  const sql=new DatabaseSync(':memory:');
- for(const name of ['0001_delivery.sql','0004_password_recovery_delivery.sql','0006_supplier_notifications.sql','0007_customer_verification.sql','0008_customer_financial_delivery.sql'])sql.exec(readFileSync(new URL('../cloud/mail-relay/migrations/'+name,import.meta.url),'utf8'));
+ for(const name of ['0001_delivery.sql','0004_password_recovery_delivery.sql','0006_supplier_notifications.sql','0007_customer_verification.sql','0008_customer_financial_delivery.sql','0009_customer_revocations.sql'])sql.exec(readFileSync(new URL('../cloud/mail-relay/migrations/'+name,import.meta.url),'utf8'));
  const now=Math.floor(Date.now()/1000);
  sql.prepare('INSERT INTO mail_owners VALUES (?,?,?,?,?,?)').run('owner-1','owner@example.com',1,1,1,limit);
  sql.prepare('INSERT INTO mail_installations VALUES (?,?,?,?,?,?,?)').run('device-1','owner-1',1,await hashInstallationCredential(token),'notifications',now+3600,0);
@@ -72,5 +73,17 @@ test('only approved input fields and fixed templates, staging route disabled by 
   assert.equal((await handleManagedMail(req(),env,{fetchImpl:f.args.fetchImpl})).status,503);
   assert.equal((await handleManagedMail(req(),{...env,MAIL_CUSTOMER_FINANCIAL_ENABLED:'true'},{fetchImpl:f.args.fetchImpl})).status,200);
   assert.equal(f.sends.length,1);
+ }finally{f.sql.close();}
+});
+
+test('hosted revocation persists across approval re-enable and is safe to repeat',async()=>{
+ const f=await fixture();try{
+  const consentKey=await customerConsentKey(body.binding);
+  assert.equal((await revokeCustomerConsent({db:f.db,token,body:{consentKey}})).state,'revoked');
+  assert.equal((await revokeCustomerConsent({db:f.db,token,body:{consentKey}})).state,'revoked');
+  assert.equal(f.sql.prepare('SELECT count(*) AS n FROM mail_customer_revocations').get().n,1);
+  f.sql.exec('UPDATE mail_customer_approvals SET enabled=1; UPDATE mail_customer_financial_grants SET enabled=1;');
+  assert.equal((await submitCustomerFinancialNotification(f.args)).state,'held-for-review');
+  assert.equal(f.sends.length,0);
  }finally{f.sql.close();}
 });
