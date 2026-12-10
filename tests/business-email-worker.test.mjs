@@ -27,3 +27,17 @@ test('retained intent prevents a restored job from reaching SMTP',async()=>{
  assert.equal(await runInvoiceEmailWorker({...options,reserveDelivery:async()=>{calls.push('reserve');return false;}}),'uncertain');
  assert.deepEqual(calls,['recover','claim','verify','intent','reserve','uncertain','close']);
 });
+
+test('configured business sender is used for invoice copies and system sender for daily digest',async()=>{
+ const {options}=fixture();
+ const seen=[];
+ options.from='ARS Distributors <billing@example.com>';options.systemFrom='RS Nextward <system@example.com>';
+ options.transport.sendMail=async mail=>{seen.push(mail.from);return {accepted:['owner@example.com']};};
+ assert.equal(await runInvoiceEmailWorker(options),'accepted');
+ assert.deepEqual(seen,[options.from]);
+ const digest={salesDay:'2026-12-08',observedDay:'2026-12-09',invoices:1,cancelled:0,grossInvoiceValue:100,lowStockCount:0,lowStock:[],cheques:[],backupHealth:'Not verified'};
+ const {dailyDigestSource}=await import('../backend/services/businessEmailOutbox.mjs');
+ const db={async query(sql,args){if(sql.startsWith('WITH candidate'))return {rows:[{id:'digest',attempt_id:'a',invoice_id:dailyDigestSource('shop',digest.salesDay),shop_id:'shop',recipient:'owner@example.com',snapshot:{schema:3,shopName:'ARS',digest}}]};return {rowCount:1};}};
+ assert.equal(await runInvoiceEmailWorker({...options,db}),'accepted');
+ assert.deepEqual(seen,[options.from,options.systemFrom]);
+});

@@ -2,7 +2,7 @@
 // Provider acceptance is not proof of inbox delivery.
 import {claimInvoiceEmail,beginInvoiceEmailSend,settleInvoiceEmail,recoverInterruptedEmailJobs,dailyDigestSource,managedWelcomeSource,managedWelcomeScope} from './businessEmailOutbox.mjs';
 import {validNotificationEmail,invoiceEmail,businessEventEmail,dailyBusinessDigestEmail} from './businessEmail.mjs';
-export async function runInvoiceEmailWorker({db,allowed,transport,from,render,reserveDelivery=null,managed=null}){
+export async function runInvoiceEmailWorker({db,allowed,transport,from,systemFrom=from,render,reserveDelivery=null,managed=null}){
  if(!transport&&!managed)return 'paused';
  try{
   // A managed send must use retained local intent evidence. Never select a
@@ -27,7 +27,7 @@ export async function runInvoiceEmailWorker({db,allowed,transport,from,render,re
   let message,prepared;
   try{
    if(managed){prepared=await managed.prepare(job,render);}
-   else if(validDigest){message={from,to:job.recipient,...dailyBusinessDigestEmail(digest,shopName)};}else if(validEvent){message={from,to:job.recipient,...businessEventEmail(event,shopName)};}else{
+   else if(validDigest){message={from:systemFrom,to:job.recipient,...dailyBusinessDigestEmail(digest,shopName)};}else if(validEvent){message={from,to:job.recipient,...businessEventEmail(event,shopName)};}else{
    const pdf=await render(invoice,shopName);
    if(!Buffer.isBuffer(pdf)||!pdf.length||pdf.length>15*1024*1024)throw Error('Invalid PDF attachment.');
    const filename=String(invoice.invoiceNumber).replace(/[^a-zA-Z0-9_-]/g,'_').slice(0,100)+'.pdf';

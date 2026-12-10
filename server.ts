@@ -18,6 +18,7 @@ import {customerEmailHeldStaging,holdCustomerQuotationEmail} from './backend/ser
 import {invoiceEmail,passwordRecoveryEmail,validNotificationEmail,ownerVerificationEmail,registrationEmail,recoveryConnectionTestEmail} from './backend/services/businessEmail.mjs';
 import {initBusinessEmailOutbox,enqueueInvoiceOwnerEmail,enqueueBusinessOwnerEvent,quarantinePreviousOwnerJobs,enqueueManagedWelcome} from './backend/services/businessEmailOutbox.mjs';
 import {runInvoiceEmailWorker} from './backend/services/businessEmailWorker.mjs';
+import {senderIdentity, validSenderPair} from './backend/services/emailSenderRouting.mjs';
 import {createEmailDeliveryBinding,openEmailDeliveryGuard,replaceEmailDeliveryBinding} from './backend/services/businessEmailReplayGuard.mjs';
 import {queueDailyBusinessDigests} from './backend/services/businessEmailDigest.mjs';
 import {inspectDriveBackupHealth} from './scripts/drive-backup-health.mjs';
@@ -3401,7 +3402,7 @@ const localRecoverySupported = () => {
   });
 };
 const localRecoveryKey = () => createHmac('sha256', JWT_SECRET).update('ARS local email recovery v1').digest();
-type LocalRecoveryConfig = {host:string; user:string; pass:string; from:string; secret:string; port:number; secure:boolean};
+type LocalRecoveryConfig = {host:string; user:string; pass:string; from:string; businessFrom?:string; secret:string; port:number; secure:boolean};
 function readLocalRecovery(): LocalRecoveryConfig | null {
   if (!localRecoverySupported()) return null;
   try {
@@ -3413,9 +3414,9 @@ function readLocalRecovery(): LocalRecoveryConfig | null {
     return JSON.parse(Buffer.concat([decipher.update(Buffer.from(envelope.data,'base64')),decipher.final()]).toString('utf8'));
   } catch { return null; }
 }
-const recoveryConfig = () => {
+const recoveryConfig = ():LocalRecoveryConfig|null => {
   const local=readLocalRecovery();
-  if (local) return local;
+  if (local) return validSenderPair(local.from,local.businessFrom)?local:null;
   const host = process.env.EMAIL_SMTP_HOST?.trim();
   const user = process.env.EMAIL_SMTP_USER?.trim();
   const pass = process.env.EMAIL_SMTP_PASS;
@@ -3528,7 +3529,7 @@ app.post('/api/auth/recovery/request', recoveryLimiter, async (req, res) => {
       const transport = nodemailer.createTransport({host:config.host,port:config.port,secure:config.secure,
         requireTLS:!config.secure,auth:{user:config.user,pass:config.pass},connectionTimeout:10000,greetingTimeout:10000,socketTimeout:15000});
       // Delivery is intentionally outside the request response; failures fail closed.
-      void transport.sendMail({from:config.from,to:account.email,...passwordRecoveryEmail(code)})
+      void transport.sendMail({from:senderIdentity(config,'system'),to:account.email,...passwordRecoveryEmail(code)})
         .catch(() => { console.warn('Password recovery email delivery failed.'); });
     }
   } catch { console.warn('Password recovery request could not be processed.'); }
@@ -3735,7 +3736,8 @@ app.post('/api/admin/offline-recovery',requireLocalRecoveryOwner,recoveryLimiter
   }finally{client?.release();}
 });
 app.get('/api/admin/email-recovery', requireLocalRecoveryOwner, (_req,res) => {
-  res.json({configured:!!recoveryConfig(),localConfigured:!!readLocalRecovery()});
+  const local=readLocalRecovery();
+  res.json({configured:!!recoveryConfig(),localConfigured:!!local,businessSender:local?.businessFrom||'',separateSenders:!!local?.businessFrom});
 });
 app.post('/api/admin/email-recovery', requireLocalRecoveryOwner, recoveryLimiter, async (req,res) => {
   const previous=readLocalRecovery();
@@ -3752,11 +3754,20 @@ app.post('/api/admin/email-recovery', requireLocalRecoveryOwner, recoveryLimiter
   const from=typeof req.body?.sender==='string'?req.body.sender.trim():'';
   if (!user || user.length>254 || /[\r\n]/.test(user) || !pass || pass.length>1024 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(from) || from.length>254)
     return res.status(400).json({error:'Enter a valid Brevo SMTP username, key and verified sender email.'});
-  const config={host:'smtp-relay.brevo.com',port:587,secure:false,user,pass,from,secret:randomBytes(48).toString('hex')};
+  const businessFrom=req.body?.businessSender===undefined?'':typeof req.body.businessSender==='string'?req.body.businessSender.trim():null;
+  if(businessFrom===null||!validSenderPair(from,businessFrom))return res.status(400).json({error:'Enter distinct verified system and business sender addresses, or leave the optional business sender empty.'});
+  // A legacy client cannot silently remove a configured business identity.
+  if(previous?.businessFrom&&req.body?.businessSender===undefined)return res.status(409).json({error:'Review both sender identities using the current account settings.'});
+  const config={host:'smtp-relay.brevo.com',port:587,secure:false,user,pass,from,...(businessFrom?{businessFrom}:{}),secret:randomBytes(48).toString('hex')};
   const transport=nodemailer.createTransport({host:config.host,port:config.port,secure:false,requireTLS:true,auth:{user,pass},connectionTimeout:10000,greetingTimeout:10000,socketTimeout:15000});
   try {
     await transport.verify();
-    await transport.sendMail({from,to:account.email,...recoveryConnectionTestEmail()});
+    const systemTest=await transport.sendMail({from:senderIdentity(config,'system'),to:account.email,...recoveryConnectionTestEmail()});
+    if(!systemTest.accepted.some(value=>String(value).toLowerCase()===account.email.toLowerCase()))throw Error('System sender not accepted.');
+    if(businessFrom){
+      const businessTest=await transport.sendMail({from:senderIdentity(config,'business'),to:account.email,...recoveryConnectionTestEmail()});
+      if(!businessTest.accepted.some(value=>String(value).toLowerCase()===account.email.toLowerCase()))throw Error('Business sender not accepted.');
+    }
   } catch { return res.status(502).json({error:'Brevo connection or test delivery failed. Check your SMTP key and verified sender.'}); }
   finally { transport.close(); }
   if (req.aborted || res.destroyed) return;
@@ -3779,7 +3790,7 @@ app.post('/api/admin/email-recovery', requireLocalRecoveryOwner, recoveryLimiter
         fs.renameSync(temporary,localRecoveryFile);
       } finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary); }
     }
-    return res.json({configured:true,message:'Test email accepted and recovery enabled.'});
+    return res.json({configured:true,businessSender:businessFrom,separateSenders:!!businessFrom,message:businessFrom?'Both sender test emails accepted; email recovery enabled.':'Test email accepted and recovery enabled.'});
   } catch { return res.status(503).json({error:'Could not securely save recovery settings. Existing files have been retained.'}); }
 });
 
@@ -3869,7 +3880,7 @@ app.post('/api/admin/business-email/request',requireRole(['Super Admin']),requir
  finally{client?.release();}
  const transport=ownerEmailTransport(config);
  try{
-  await transport.sendMail({from:config.from,to:account.email,...ownerVerificationEmail(code)});
+  await transport.sendMail({from:senderIdentity(config,'system'),to:account.email,...ownerVerificationEmail(code)});
   return res.json({challengeId:challenge,message:'Verification email accepted by mail provider.'});
  }catch{return res.status(502).json({error:'Email could not be confirmed. Retry after two minutes.'});}
  finally{transport.close();}
@@ -3922,7 +3933,7 @@ app.post('/api/admin/business-email/verify',requireRole(['Super Admin']),require
  }
  const transport=ownerEmailTransport(config);
  let welcomeAccepted=false;
- try{await transport.sendMail({from:config.from,to:account.email,...registrationEmail({name:account.name,verified:true})});welcomeAccepted=true;}catch{/* Enrollment is already committed. Never undo it or promise delivery. */}
+ try{await transport.sendMail({from:senderIdentity(config,'system'),to:account.email,...registrationEmail({name:account.name,verified:true})});welcomeAccepted=true;}catch{/* Enrollment is already committed. Never undo it or promise delivery. */}
  finally{transport.close();}
  return res.json({verified:true,enabled:true,welcomeAccepted,deliveryProtected});
 });
@@ -6632,7 +6643,7 @@ app.post('/api/transactions/:id/share/email', requireRole(['Super Admin', 'Store
   const smtpSecure = configured?.secure ?? (smtpPort===465 || String(process.env.EMAIL_SMTP_SECURE || 'false').trim().toLowerCase() === 'true');
   const smtpUser = configured?.user || String(process.env.EMAIL_SMTP_USER || '').trim();
   const smtpPass = configured?.pass || String(process.env.EMAIL_SMTP_PASS || '').trim();
-  const fromEmail = configured?.from || String(process.env.EMAIL_FROM || smtpUser).trim();
+  const fromEmail = configured ? senderIdentity(configured,'business') : String(process.env.EMAIL_FROM || smtpUser).trim();
   if (!smtpHost || !smtpPort || !smtpUser || !smtpPass || !fromEmail) {
     return res.status(400).json({ error: 'Email delivery is not configured. Ask the administrator to configure the email connection.' });
   }
@@ -10292,7 +10303,7 @@ async function startServer() {
     if(!config)return;
     const guard=await currentEmailDeliveryGuard(row.revision);
     if(!guard||!backgroundAllowed())return;
-    await runInvoiceEmailWorker({db:pool,allowed:backgroundAllowed,transport:ownerEmailTransport(config),from:config.from,reserveDelivery:job=>guard.reserve(job),render});
+    await runInvoiceEmailWorker({db:pool,allowed:backgroundAllowed,transport:ownerEmailTransport(config),from:senderIdentity(config,'business'),systemFrom:senderIdentity(config,'system'),reserveDelivery:job=>guard.reserve(job),render});
   };
   // Independent startup recovery; the opt-in customer runtime also requires
   // identity-bound recovery before the first submission for each shop.

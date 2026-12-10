@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {senderIdentity,validSenderPair} from '../backend/services/emailSenderRouting.mjs';
 import {invoiceEmail,passwordRecoveryEmail,registrationEmail,validNotificationEmail,ownerVerificationEmail,businessEventEmail,dailyBusinessDigestEmail,businessEmailLogos,recoveryConnectionTestEmail} from '../backend/services/businessEmail.mjs';
 test('invoice mail escapes user values, provides plain text and preserves branding',()=>{
  const mail=invoiceEmail({invoice:{invoiceNumber:'10010',customerName:'<img src=x onerror=alert(1)>',date:'2026-12-08T01:00:00Z',total:45750,paymentMethod:'Cash'},shopName:'ARS & Distributors',message:'<script>bad</script>',subject:'Invoice\r\nBcc: unexpected'});
@@ -69,7 +70,29 @@ test('email logo assets are PNGs and the parent wordmark matches the existing pr
 
 test('recovery connection test uses shared branded no-reply template',()=>{
  const server=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
- assert.match(server,/sendMail\(\{from,to:account\.email,\.\.\.recoveryConnectionTestEmail\(\)\}\)/);
+ assert.match(server,/sendMail\(\{from:senderIdentity\(config,'system'\),to:account\.email,\.\.\.recoveryConnectionTestEmail\(\)\}\)/);
+ assert.match(server,/sendMail\(\{from:senderIdentity\(config,'business'\),to:account\.email,\.\.\.recoveryConnectionTestEmail\(\)\}\)/);
+ assert.ok(server.indexOf('Business sender not accepted.')<server.indexOf('const iv=randomBytes(12);',server.indexOf('Business sender not accepted.')));
  assert.match(passwordRecoveryEmail('012345').text,/Never share this code/);
  assert.match(ownerVerificationEmail('012345').text,/Never share this code/);
+});
+
+test('dual sender selection is deterministic, validates addresses, and preserves legacy configurations',()=>{
+ const config={from:'system@example.com',businessFrom:'billing@example.com'};
+ assert.equal(senderIdentity(config,'system'),'RS Nextward <system@example.com>');
+ assert.equal(senderIdentity(config,'business'),'ARS Distributors <billing@example.com>');
+ for(const kind of ['system','business'])assert.equal(senderIdentity({from:'legacy@example.com'},kind),'legacy@example.com');
+ for(const invalid of ['SYSTEM@example.com','bad','billing@example.com\r\nBcc:other@example.com','A <billing@example.com>',null]){
+  assert.equal(validSenderPair(config.from,invalid),false);
+  assert.throws(()=>senderIdentity({...config,businessFrom:invalid},'business'));
+ }
+ assert.throws(()=>senderIdentity(config,'customer-supplied'));
+});
+test('server selects system identity for account emails and business identity for invoice sharing and queued business events',()=>{
+ const server=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ for(const template of ['passwordRecoveryEmail(code)','ownerVerificationEmail(code)','registrationEmail({name:account.name,verified:true})'])
+  assert.ok(server.includes("from:senderIdentity(config,'system'),to:account.email,..."+template));
+ assert.match(server,/const fromEmail = configured \? senderIdentity\(configured,'business'\)/);
+ assert.match(server,/from:senderIdentity\(config,'business'\),systemFrom:senderIdentity\(config,'system'\)/);
+ assert.match(server,/previous\?\.businessFrom&&req\.body\?\.businessSender===undefined/);
 });
