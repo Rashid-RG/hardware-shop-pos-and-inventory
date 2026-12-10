@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {prepareManagedProviderRequest,submitManagedProviderMail} from '../cloud/mail-relay/brevo-provider.mjs';
+import {prepareManagedProviderRequest,submitManagedProviderMail,managedSenderConfiguration} from '../cloud/mail-relay/brevo-provider.mjs';
 
 const common={authorizedRecipient:'owner@example.com',sender:'notifications@example.com',kind:'registration-welcome',rendered:{subject:'Welcome',html:'<p>Welcome</p>',text:'Welcome'}};
 const pdf={name:'10010.pdf',content:Buffer.from('%PDF-1.4\n%%EOF').toString('base64')};
@@ -70,4 +70,31 @@ test('all four document kinds reject truncated PDF before reservation or provide
   }
  }
  assert.equal(reservations,0);assert.equal(sends,0);
+});
+
+test('trusted dual sender configuration routes account emails to RS Nextward and customer communications to ARS',()=>{
+ const sender=managedSenderConfiguration({MAIL_SYSTEM_SENDER:'system@example.com',MAIL_BUSINESS_SENDER:'billing@example.com'});
+ for(const kind of ['owner-verification','registration-welcome','password-recovery','daily-summary']){
+  assert.deepEqual(prepareManagedProviderRequest({...common,sender,kind}).sender,{email:'system@example.com',name:'RS Nextward'});
+ }
+ for(const kind of ['customer-mailbox-verification','customer-payment-receipt','customer-registration','customer-cheque-status','customer-upcoming-reminder','customer-due-reminder','customer-overdue-reminder','customer-settled-account','customer-invoice-cancellation','customer-partial-return','customer-fifo-receipt','customer-refund-payment','customer-payment','invoice-refund','partial-sales-return','supplier-payment','purchase-order-created']){
+  assert.deepEqual(prepareManagedProviderRequest({...common,sender,kind}).sender,{email:'billing@example.com',name:'ARS Distributors'});
+ }
+ const pdf={name:'invoice.pdf',content:Buffer.from('%PDF-1.4\n%%EOF').toString('base64')};
+ for(const kind of ['invoice','customer-invoice','customer-quotation','customer-monthly-statement']){
+  assert.deepEqual(prepareManagedProviderRequest({...common,sender,kind,rendered:{...common.rendered,attachment:pdf}}).sender,{email:'billing@example.com',name:'ARS Distributors'});
+ }
+ assert.equal(managedSenderConfiguration({MAIL_SENDER:'legacy@example.com'}),'legacy@example.com');
+});
+test('incomplete or invalid dual sender deployment fails closed before reservation or submission',async()=>{
+ for(const env of [
+  {MAIL_SENDER:'legacy@example.com',MAIL_SYSTEM_SENDER:'system@example.com'},
+  {MAIL_SENDER:'legacy@example.com',MAIL_BUSINESS_SENDER:'billing@example.com'},
+  {MAIL_SYSTEM_SENDER:'system@example.com',MAIL_BUSINESS_SENDER:'SYSTEM@example.com'},
+  {MAIL_SYSTEM_SENDER:'system@example.com',MAIL_BUSINESS_SENDER:'billing@example.com\r\nBcc:x@example.com'}
+ ])assert.throws(()=>managedSenderConfiguration(env));
+ let reserved=0,sent=0;
+ const result=await submitManagedProviderMail({...common,sender:{system:'system@example.com'},apiKey:'fixture',reserve:async()=>{reserved++;return true;},fetchImpl:async()=>{sent++;throw Error('unexpected');}});
+ assert.deepEqual(result,{state:'not-submitted'});
+ assert.equal(reserved,0);assert.equal(sent,0);
 });

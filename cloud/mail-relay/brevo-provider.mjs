@@ -5,6 +5,24 @@
 const endpoint='https://api.brevo.com/v3/smtp/email';
 const kinds=new Set(['owner-verification','customer-mailbox-verification','customer-invoice','customer-payment-receipt','customer-registration','customer-quotation','customer-cheque-status','customer-upcoming-reminder','customer-due-reminder','customer-overdue-reminder','customer-monthly-statement','customer-settled-account','customer-invoice-cancellation','customer-partial-return','customer-fifo-receipt','customer-refund-payment','registration-welcome','password-recovery','invoice','customer-payment','invoice-refund','partial-sales-return','supplier-payment','purchase-order-created','daily-summary']);
 const email=value=>typeof value==='string'&&value.length<=254&&/^[^\s@<>,;:"\\\u0000-\u001f\u007f]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(value);
+// Only the trusted relay environment supplies these identities. A partial
+// pair is an invalid deployment, not permission to fall back to another sender.
+const systemKinds=new Set(['owner-verification','registration-welcome','password-recovery','daily-summary']);
+export function managedSenderConfiguration(env){
+ const system=env?.MAIL_SYSTEM_SENDER,business=env?.MAIL_BUSINESS_SENDER;
+ if(system===undefined&&business===undefined){
+  if(!email(env?.MAIL_SENDER))throw Error('Invalid legacy relay sender.');
+  return env.MAIL_SENDER;
+ }
+ if(!email(system)||!email(business)||system.toLowerCase()===business.toLowerCase())throw Error('Two distinct verified relay sender addresses required.');
+ return Object.freeze({system,business});
+}
+function selectManagedSender(sender,kind){
+ if(!kinds.has(kind))throw Error('Invalid managed email kind.');
+ if(email(sender))return {email:sender,name:'ARS Distributors'};
+ if(!sender||typeof sender!=='object'||Array.isArray(sender)||Object.keys(sender).length!==2||!email(sender.system)||!email(sender.business)||sender.system.toLowerCase()===sender.business.toLowerCase())throw Error('Invalid managed sender pair.');
+ return systemKinds.has(kind)?{email:sender.system,name:'RS Nextward'}:{email:sender.business,name:'ARS Distributors'};
+}
 const text=(value,max)=>typeof value==='string'&&value.length>0&&value.length<=max;
 const maxPdfBytes=5*1024*1024;
 const maxBase64Length=4*Math.ceil(maxPdfBytes/3);
@@ -19,7 +37,7 @@ function pdfAttachment(value){
 }
 
 export function prepareManagedProviderRequest({authorizedRecipient,sender,kind,rendered}={}){
- if(!email(authorizedRecipient)||!email(sender)||!kinds.has(kind)||!rendered||typeof rendered!=='object')throw Error('Invalid managed email input.');
+ if(!email(authorizedRecipient)||!kinds.has(kind)||!rendered||typeof rendered!=='object')throw Error('Invalid managed email input.');
  // Do not accept caller overrides for recipient, sender, BCC, links to
  // remote attachments, provider headers, scheduled delivery or templates.
  if(Object.keys(rendered).some(k=>!['subject','html','text','attachment'].includes(k)))throw Error('Unsupported managed email fields.');
@@ -30,7 +48,7 @@ export function prepareManagedProviderRequest({authorizedRecipient,sender,kind,r
   if(!attachment)throw Error('Valid bounded document PDF required.');
   if(!atob(attachment.content.slice(-1368)).trimEnd().endsWith('%%EOF'))throw Error('Incomplete document PDF.');
  }else if(rendered.attachment!==undefined)throw Error('Attachments are permitted only for approved invoice, quotation or statement notifications.');
- return {sender:{email:sender,name:'ARS Distributors'},to:[{email:authorizedRecipient}],subject:rendered.subject,htmlContent:rendered.html,textContent:rendered.text,...(attachment?{attachment:[attachment]}:{})};
+ return {sender:selectManagedSender(sender,kind),to:[{email:authorizedRecipient}],subject:rendered.subject,htmlContent:rendered.html,textContent:rendered.text,...(attachment?{attachment:[attachment]}:{})};
 }
 
 // reserve is a required server-side durable, atomic first-attempt reservation
