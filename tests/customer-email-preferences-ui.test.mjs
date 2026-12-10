@@ -26,3 +26,14 @@ test('customer consent editor retains keyed identity boundary without passing ke
  assert.ok(view.includes('<React.Fragment key={JSON.stringify([collectionAuthToken,collectionShopId,selectedCustomer.id,currentRole])}><CustomerEmailPreferencesEditor customerId='));
  assert.ok(view.includes('onClose={()=>setEmailPreferencesId(null)}/></React.Fragment>'));
 });
+
+test('delivery history filters existing records without granting send, retry or approval authority',()=>{
+ const ui=read('src/components/CustomerEmailPreferencesEditor.tsx');
+ for(const label of ['All','Held / deferred','Provider accepted','Needs review','Cancelled'])assert.ok(ui.includes(label));
+ assert.ok(ui.includes('aria-pressed={historyFilter===id}'));
+ assert.ok(ui.includes('history?.filter(entry=>historyMatches(entry,historyFilter))'));
+ assert.ok(ui.includes('Showing {visibleHistory.length} of {history.length} recent events'));
+ assert.ok(ui.includes('Uncertain deliveries must be reviewed, not automatically resent.'));
+ assert.ok(ui.includes("entry.status==='retry'&&entry.nextAttemptAt"));
+ assert.ok(ui.includes('Automatic delivery unavailable'));
+});
