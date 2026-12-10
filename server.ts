@@ -6,6 +6,9 @@ import {readCustomerDeliveryHistory,createCustomerRecoveryStage} from './backend
 import {openCustomerDeliveryGuard,retainCustomerConsentRevocation} from './backend/services/customerEmailReplayGuard.mjs';
 import {recoverInterruptedCustomerDelivery} from './backend/services/customerEmailWorker.mjs';
 import {syncCustomerRevocations} from './backend/services/customerConsentSync.mjs';
+import {createCustomerEmailPlanningStage,nextHeldStatementCustomer} from './backend/services/customerEmailPlanningStage.mjs';
+import {prepareHeldCustomerReminders} from './backend/services/customerEmailReminders.mjs';
+import {prepareHeldMonthlyCustomerStatement} from './backend/customerEmailStatements';
 import {customerEmailHeldStaging,holdCustomerQuotationEmail} from './backend/services/customerEmailDelivery.mjs';
 import {invoiceEmail,passwordRecoveryEmail,validNotificationEmail,ownerVerificationEmail,registrationEmail,recoveryConnectionTestEmail} from './backend/services/businessEmail.mjs';
 import {initBusinessEmailOutbox,enqueueInvoiceOwnerEmail,enqueueBusinessOwnerEvent,quarantinePreviousOwnerJobs,enqueueManagedWelcome} from './backend/services/businessEmailOutbox.mjs';
@@ -10292,6 +10295,16 @@ async function startServer() {
     if(selected&&customerRevocationAllowed())await syncCustomerRevocations({guard,client,binding:selected.binding,allowed:customerRevocationAllowed,limit:1});
    }catch{/* Revocations remain retained for a later authorized cycle. */}
   };
+  // Held scheduling is separate from all transport and recovery flags.
+  const customerPlanningAllowed=()=>IS_PRODUCTION&&listenHost==='127.0.0.1'&&process.platform==='win32'&&installedBackupMode()&&customerEmailHeldStaging()&&process.env.ARS_CUSTOMER_EMAIL_STAGING_PLANNING==='true'&&!recoveryColdStart&&backgroundAllowed();
+  const planCustomerEmail=createCustomerEmailPlanningStage({
+   allowed:customerPlanningAllowed,
+   shops:async()=>(db.settings.shopProfiles||[]).map(s=>s.id),
+   readDay:async()=>(await pool.query("SELECT (NOW() AT TIME ZONE 'Asia/Colombo')::date::text AS day")).rows[0]?.day,
+   planReminders:(shopId:string,allowed:()=>boolean)=>prepareHeldCustomerReminders(pool,shopId,receivableAging,allowed),
+   nextStatement:(shopId:string,cursor:string|null,day:string)=>nextHeldStatementCustomer(pool,shopId,cursor,day),
+   planStatement:(shopId:string,customerId:string,allowed:()=>boolean)=>prepareHeldMonthlyCustomerStatement(pool,shopId,customerId,allowed)
+  });
   let lastDigestAttempt=0;
   const queueOwnerDigest=async()=>{
     if(!IS_PRODUCTION||listenHost!=='127.0.0.1'||!backgroundAllowed()||recoveryColdStart||Date.now()-lastDigestAttempt<15*60*1000)return;
@@ -10315,7 +10328,7 @@ async function startServer() {
     try{finish=beginDesktopActivity('background');}catch{return;}
     let settled=true;
     writerActivityEpoch++;backgroundMutationActive=true;
-    reportWork=runOperationalStages(backgroundAllowed,[observedBackgroundStage('outstanding-schedules',()=>runOutstandingSchedules(pool)),observedBackgroundStage('local-backup',()=>dailyInstalledLocalBackup()),observedBackgroundStage('cloud-backup',()=>dailyInstalledCloudBackup()),observedBackgroundStage('whatsapp-reminders',()=>runWhatsAppReminders(pool,backgroundAllowed)),observedBackgroundStage('owner-digest',queueOwnerDigest),observedBackgroundStage('invoice-email',deliverInvoiceEmail),observedBackgroundStage('customer-email-recovery',recoverCustomerEmail),observedBackgroundStage('customer-consent-revocation',syncHostedCustomerRevocations)]).then(()=>undefined).catch(e=>{settled=false;console.error('Outstanding schedule failed',e);}).finally(()=>{reportWork=null;backgroundMutationActive=false;finish?.(settled);});
+    reportWork=runOperationalStages(backgroundAllowed,[observedBackgroundStage('outstanding-schedules',()=>runOutstandingSchedules(pool)),observedBackgroundStage('local-backup',()=>dailyInstalledLocalBackup()),observedBackgroundStage('cloud-backup',()=>dailyInstalledCloudBackup()),observedBackgroundStage('whatsapp-reminders',()=>runWhatsAppReminders(pool,backgroundAllowed)),observedBackgroundStage('owner-digest',queueOwnerDigest),observedBackgroundStage('invoice-email',deliverInvoiceEmail),observedBackgroundStage('customer-email-recovery',recoverCustomerEmail),observedBackgroundStage('customer-consent-revocation',syncHostedCustomerRevocations),observedBackgroundStage('customer-email-planning',planCustomerEmail)]).then(()=>undefined).catch(e=>{settled=false;console.error('Outstanding schedule failed',e);}).finally(()=>{reportWork=null;backgroundMutationActive=false;finish?.(settled);});
   };
   const outstandingReportTimer=setInterval(reportTick,60000);
   outstandingReportTimer.unref();

@@ -44,10 +44,11 @@ export async function initCustomerEmailReminders(db){
  state TEXT NOT NULL DEFAULT 'held' CHECK(state IN ('held','cancelled')),
  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),PRIMARY KEY(shop_id,customer_id,day));`);
 }
-// Internal isolated rehearsal only. Caller supplies trusted receivableAging
-// implementation. No scheduler calls this yet. No persisted amounts or PDF.
-export async function prepareHeldCustomerReminders(db,shopId,readAging){
+// Held planning only. Caller supplies trusted receivableAging and optional lifecycle guard.
+// No persisted amounts or PDF.
+export async function prepareHeldCustomerReminders(db,shopId,readAging,allowed=()=>true){
  if(!shopId||typeof readAging!=='function')throw Error('Trusted reminder preparation required.');
+ if(typeof allowed!=='function'||!allowed())throw Error('Customer reminder planning paused.');
  const c=await db.connect();
  try{
   await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
@@ -64,6 +65,7 @@ export async function prepareHeldCustomerReminders(db,shopId,readAging){
   const eligibleKeys=new Set(eligible.map(p=>p.customerId+':'+p.kind));
   const held=(await c.query("SELECT customer_id,kind,day::text,preference_revision,recipient FROM ars_customer_email_reminders WHERE shop_id=$1 AND state='held' FOR UPDATE",[shopId])).rows;
   for(const h of held){
+   if(!allowed())throw Error('Customer reminder planning paused.');
    const p=rows.find(x=>x.customer_id===h.customer_id);
    if(h.day!==aging.asOf||!p||p.revision!==h.preference_revision||p.email!==h.recipient||!eligibleKeys.has(h.customer_id+':'+h.kind))
     await c.query("UPDATE ars_customer_email_reminders SET state='cancelled' WHERE shop_id=$1 AND customer_id=$2 AND day=$3::date AND state='held'",[shopId,h.customer_id,h.day]);
@@ -71,11 +73,13 @@ export async function prepareHeldCustomerReminders(db,shopId,readAging){
   const plans=planCustomerReminders(aging,prefs,history);
   let inserted=0;
   for(const p of plans){
+   if(!allowed())throw Error('Customer reminder planning paused.');
    const binding=rows.find(x=>x.customer_id===p.customerId);
    const result=await c.query(`INSERT INTO ars_customer_email_reminders(shop_id,customer_id,customer_created_at,preference_revision,recipient,day,kind)
    VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,[shopId,p.customerId,binding.incarnation,binding.revision,binding.email,p.day,p.kind]);
    inserted+=result.rowCount||0;
   }
+  if(!allowed())throw Error('Customer reminder planning paused.');
   await c.query('COMMIT');return {day:aging.asOf,inserted,deliveryAvailable:false};
  }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
 }

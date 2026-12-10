@@ -42,7 +42,8 @@ export async function readMonthlyCustomerStatement(c:PoolClient,shopId:string,cu
  );
  return reconcileCustomerStatement({...ledger,entries:ledger.entries.map(e=>({...e,day:reportDay(e.date)}))},asOf,previousCustomerStatementMonth(asOf));
 }
-export async function prepareHeldMonthlyCustomerStatement(db:Pool,shopId:string,customerId:string){
+export async function prepareHeldMonthlyCustomerStatement(db:Pool,shopId:string,customerId:string,allowed:()=>boolean=()=>true){
+ if(!allowed())return false;
  const c=await db.connect();try{
  await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
  const asOf=(await c.query("SELECT (NOW() AT TIME ZONE 'Asia/Colombo')::date::text AS day")).rows[0].day;
@@ -52,8 +53,10 @@ export async function prepareHeldMonthlyCustomerStatement(db:Pool,shopId:string,
  if(!p||customerId==='cust-walkin'||!validNotificationEmail(p.email)||/[\x00-\x1f\x7f]/.test(p.email)){await c.query('COMMIT');return false;}
  const statement=await readMonthlyCustomerStatement(c,shopId,customerId,asOf);
  if(!statement.entries.length&&!statement.opening&&!statement.closing){await c.query('COMMIT');return false;}
+ if(!allowed())throw Error('Customer statement planning paused.');
  const result=await c.query(`INSERT INTO ars_customer_email_statements(shop_id,customer_id,customer_created_at,preference_revision,recipient,month)
  VALUES($1,$2,$3,$4,$5,$6::date) ON CONFLICT DO NOTHING RETURNING month`,[shopId,customerId,p.incarnation,p.revision,p.email,statement.from]);
+ if(!allowed())throw Error('Customer statement planning paused.');
  await c.query('COMMIT');return result.rowCount===1;
  }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
 }
