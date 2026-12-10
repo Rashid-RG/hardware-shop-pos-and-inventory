@@ -1,13 +1,38 @@
-# Windows PowerShell 5.1 represents redirected native stderr as error records.
-# Keep strict PowerShell errors at the caller; scope native stderr handling
-# to the invocation and retain the actual native exit code as the failure gate.
+# Native Windows process API: stderr is data, not a PowerShell error record.
+# Quote each argument using Windows CRT rules, including embedded quotes
+# and trailing backslashes. No shell or command string interpretation.
 function Invoke-ArsCompatibilityNative([string]$Executable,[string[]]$Arguments) {
- $ErrorActionPreference='Continue'
- $LASTEXITCODE=$null
- $output=@(& $Executable @Arguments 2>$null)
- $exitCode=$LASTEXITCODE
- if ($null -eq $exitCode -or $exitCode -ne 0) {throw "Compatibility native command failed (exit $exitCode)."}
- return $output
+ $ErrorActionPreference='Stop'
+ $info=New-Object Diagnostics.ProcessStartInfo
+ $info.FileName=$Executable
+ $quoted=@(foreach ($arg in $Arguments) {
+  '"'+(($arg -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1')+'"'
+ })
+ $info.Arguments=$quoted -join ' '
+ $info.UseShellExecute=$false
+ $info.CreateNoWindow=$true
+ $info.RedirectStandardOutput=$true
+ $info.RedirectStandardError=$true
+ $process=New-Object Diagnostics.Process
+ $process.StartInfo=$info
+ try {
+  if (-not $process.Start()) {throw 'Compatibility native process did not start.'}
+  # Drain both streams concurrently to prevent pipe deadlock.
+  $stdout=$process.StandardOutput.ReadToEndAsync()
+  $stderr=$process.StandardError.ReadToEndAsync()
+  if (-not $process.WaitForExit(600000)) {
+   try {$process.Kill()} catch {}
+   throw 'Compatibility native command timed out.'
+  }
+  if (-not $stdout.Wait(5000) -or -not $stderr.Wait(5000)) {throw 'Compatibility native output did not close.'}
+  $exitCode=$process.ExitCode
+  # Never emit untrusted stderr into the native JSON protocol or disclose
+  # raw command arguments. Exit status remains authoritative.
+  if ($exitCode -ne 0) {throw "Compatibility native command failed (exit $exitCode)."}
+  $reader=New-Object IO.StringReader($stdout.Result)
+  try {while ($null -ne ($line=$reader.ReadLine())) {$line}}
+  finally {$reader.Dispose()}
+ } finally {$process.Dispose()}
 }
 
 # Build only disposable Linux dependency images from already verified

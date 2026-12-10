@@ -15,4 +15,19 @@ try { $null=Invoke-ArsCompatibilityNative $exe @('-NoLogo','-NoProfile','-NonInt
 catch {if ($_.Exception.Message -notlike '*exit 7*') {throw}; $blocked=$true}
 if (-not $blocked) {throw 'Nonzero native exit was accepted.'}
 if ($ErrorActionPreference -ne 'Stop') {throw 'Strict caller error handling changed.'}
-Write-Host 'Windows native stderr and exit-code regression passed.'
+# Exercise real argument boundaries, not merely simple flags. Docker's
+# offline Node probe and Go templates contain literal double quotes.
+$node=(Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+$arguments=@('a"b','C:\path with space\','','{{.Id}} {{.Os}}')
+$probe=@(Invoke-ArsCompatibilityNative $node (@('-e','console.log(JSON.stringify(process.argv.slice(1)))','--')+$arguments))
+if ($probe.Count -ne 1) {throw 'Native argument probe did not return one line.'}
+$actual=@(ConvertFrom-Json -InputObject $probe[0])
+if ($actual.Count -ne $arguments.Count) {throw 'Native argument count changed.'}
+for ($i=0;$i -lt $arguments.Count;$i++) {
+ if ($actual[$i] -cne $arguments[$i]) {throw 'Native argument content changed.'}
+}
+$missing=$false
+try {$null=Invoke-ArsCompatibilityNative (Join-Path $env:TEMP ('ars-missing-'+[guid]::NewGuid()+'.exe')) @()}
+catch {$missing=$true}
+if (-not $missing) {throw 'Missing native executable was accepted.'}
+Write-Host 'Windows native stderr, exit-code and argument regression passed.'
