@@ -57,3 +57,17 @@ test('ambiguous outcomes do not trigger provider retries or return raw errors',a
   assert.equal(calls,1);
  }
 });
+
+test('all four document kinds reject truncated PDF before reservation or provider submission',async()=>{
+ let reservations=0,sends=0;
+ for(const kind of ['invoice','customer-invoice','customer-quotation','customer-monthly-statement']){
+  const valid={...common,kind,rendered:{...common.rendered,attachment:pdf}};
+  assert.deepEqual(prepareManagedProviderRequest(valid).attachment,[pdf]);
+  for(const content of [Buffer.from('%PDF-1.4\ntruncated').toString('base64'),Buffer.from('%PDF-1.4\n%%EOF\nextra').toString('base64')]){
+   const args={...valid,rendered:{...valid.rendered,attachment:{...pdf,content}}};
+   assert.throws(()=>prepareManagedProviderRequest(args),/Incomplete document PDF/);
+   assert.deepEqual(await submitManagedProviderMail({...args,apiKey:'fixture',reserve:async()=>{reservations++;return true;},fetchImpl:async()=>{sends++;throw Error('must not run');}}),{state:'not-submitted'});
+  }
+ }
+ assert.equal(reservations,0);assert.equal(sends,0);
+});

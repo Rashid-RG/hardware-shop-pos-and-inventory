@@ -106,7 +106,8 @@ export async function prepareHeldCustomerEmail({db,jobId,shop,renderInvoice,rend
   if(!Buffer.isBuffer(pdf)||pdf.length<10||pdf.length>5*1024*1024||pdf.subarray(0,5).toString()!=='%PDF-'||!pdf.subarray(-1024).toString().trimEnd().endsWith('%%EOF'))throw Error('Invalid invoice PDF.');
   transportSnapshot={invoice:Object.fromEntries(['id','invoiceNumber','customerName','date','paymentMethod','total'].map(k=>[k,source[k]])),attachment:{content:pdf.toString('base64')}};
   message={...invoiceEmail({invoice:source,shopName:shop.name,copyType:'Duplicate Copy'}),attachments:[{filename:'Invoice-'+source.invoiceNumber.replace(/[^a-zA-Z0-9_-]/g,'_').slice(0,100)+'.pdf',contentType:'application/pdf',content:pdf}]};
- }else if(job.kind==='quotation'&&typeof renderQuotation==='function'){
+ }else if(job.kind==='quotation'){
+  if(typeof renderQuotation!=='function')throw Error('Approved quotation renderer required.');
   const report=buildCustomerQuotationReport(source);
   const attachment=customerPdfAttachment(await renderQuotation(report,shop),report.filename);
   message={...customerQuotationEmail({...source,attached:true},shop.name),attachments:[attachment]};
@@ -129,7 +130,9 @@ export async function prepareHeldCustomerEmail({db,jobId,shop,renderInvoice,rend
   transportSnapshot={...source};message=customerOutstandingReminderEmail(source,shop.name);
  }else if(job.kind==='cheque-status'){
   transportSnapshot={...source};message=customerChequeStatusEmail(source,shop.name);
- }else message=job.kind==='payment-receipt'?customerPaymentReceiptEmail(source,shop.name):job.kind==='registration'?customerRegistrationConfirmationEmail(source,shop.name):customerQuotationEmail(source,shop.name);
+ }else if(job.kind==='payment-receipt')message=customerPaymentReceiptEmail(source,shop.name);
+ else if(job.kind==='registration')message=customerRegistrationConfirmationEmail(source,shop.name);
+ else throw Error('Unsupported customer notification.');
  if(job.kind==='registration')transportSnapshot={customerName:source.customerName};
  if(job.kind==='payment-receipt')transportSnapshot=Object.fromEntries(Object.entries(source).filter(([,v])=>v!==undefined));
  // Recheck the binding after rendering. Preparation is not permission to send.

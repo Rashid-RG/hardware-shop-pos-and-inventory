@@ -28,7 +28,7 @@ export function prepareManagedProviderRequest({authorizedRecipient,sender,kind,r
  if(kind==='invoice'||kind==='customer-invoice'||kind==='customer-quotation'||kind==='customer-monthly-statement'){
   attachment=pdfAttachment(rendered.attachment);
   if(!attachment)throw Error('Valid bounded document PDF required.');
-  if(['customer-quotation','customer-monthly-statement'].includes(kind)&&!atob(attachment.content.slice(-1368)).trimEnd().endsWith('%%EOF'))throw Error('Incomplete customer document PDF.');
+  if(!atob(attachment.content.slice(-1368)).trimEnd().endsWith('%%EOF'))throw Error('Incomplete document PDF.');
  }else if(rendered.attachment!==undefined)throw Error('Attachments are permitted only for approved invoice, quotation or statement notifications.');
  return {sender:{email:sender,name:'ARS Distributors'},to:[{email:authorizedRecipient}],subject:rendered.subject,htmlContent:rendered.html,textContent:rendered.text,...(attachment?{attachment:[attachment]}:{})};
 }
