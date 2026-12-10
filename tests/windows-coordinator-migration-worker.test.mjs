@@ -19,3 +19,8 @@ test('regular original coordinator retains its existing dispatch and explicit mo
  assert.match(src,/Assert-NativeHold \$request/);
  assert.match(src,/scripts\/stop-local\.ps1'\) -DesktopLaunch -Maintenance/);
 });
+
+test('native worker has exactly one handshake, mutex owner and dispatch loop',()=>{
+ for(const token of ['function Send-NativeResult(','Send-NativeResult 0','switch -CaseSensitive ($request.action)','$last=$request.id','$mutex.WaitOne(0)','$toolkit.digest -cne $MigrationToolkitDigest'])assert.equal(src.split(token).length-1,1,token);
+ assert.ok(src.length<35000,'Unexpected native worker duplication');
+});
