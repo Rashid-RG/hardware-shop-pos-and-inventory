@@ -7,7 +7,7 @@ import {join} from 'node:path';
 const uuid=v=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(v);
 const identity=v=>v?.database==='hardware_pos_ars'&&typeof v.system_identifier==='string'&&/^\d+$/.test(v.system_identifier)&&typeof v.database_oid==='string'&&/^\d+$/.test(v.database_oid);
 const samePath=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
-const kinds=new Set(['invoice','payment-receipt','fifo-receipt','cheque-status','invoice-cancellation','partial-return','upcoming-reminder','due-reminder','overdue-reminder','monthly-statement','registration','quotation','settled-account']);
+const kinds=new Set(['invoice','payment-receipt','fifo-receipt','cheque-status','invoice-cancellation','partial-return','upcoming-reminder','due-reminder','overdue-reminder','monthly-statement','registration','quotation','settled-account','refund-payment']);
 const id=v=>typeof v==='string'&&v.length>0&&v.length<=200&&!/[\x00-\x1f\x7f]/.test(v);
 async function directory(root,create=false){
  const canonical=await realpath(root),dir=join(canonical,'customer-email-delivery-evidence');

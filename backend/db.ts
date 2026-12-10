@@ -15,7 +15,7 @@ import {initHistoricalReceivables} from './historicalReceivables';
 import {initHistoricalPayables} from './historicalPayables';
 import {initWhatsAppReminders} from './whatsappReminders';
 import {initCustomerEmailPreferences,invalidateChangedCustomerEmail} from './services/customerEmailPreferences.mjs';
-import {initCustomerEmailDelivery,customerEmailHeldStaging,holdCustomerInvoiceEmail,holdCustomerPaymentEmail,holdCustomerChequeEmail,holdCustomerCancellationEmail} from './services/customerEmailDelivery.mjs';
+import {initCustomerEmailDelivery,customerEmailHeldStaging,holdCustomerInvoiceEmail,holdCustomerPaymentEmail,holdCustomerChequeEmail,holdCustomerCancellationEmail,holdCustomerRefundPaymentEmail} from './services/customerEmailDelivery.mjs';
 import {initCustomerEmailReminders} from './services/customerEmailReminders.mjs';
 import {initCustomerEmailStatements} from './services/customerEmailStatements.mjs';
 import {initOutstandingReports} from './outstandingReports';
@@ -2312,7 +2312,10 @@ export const refundTransaction = async (txId: string, shopId: string, reason: st
       }
     }
     await postSaleRefund(client,shopId,txId,cashierName,reason,useWeightedCost?{originalCost:refundOriginalCost,rounding:refundRounding}:undefined);
-    if(customerEmailHeldStaging()&&tx.customer_id)await holdCustomerCancellationEmail(client,{shopId,customerId:tx.customer_id,invoiceId:txId});
+    if(customerEmailHeldStaging()&&tx.customer_id){
+      await holdCustomerCancellationEmail(client,{shopId,customerId:tx.customer_id,invoiceId:txId});
+      await holdCustomerRefundPaymentEmail(client,{shopId,customerId:tx.customer_id,invoiceId:txId});
+    }
     if(queueRefundEmail)await queueRefundEmail(client,{kind:'invoice-refund',id:txId,shopId,reference:tx.invoice_number,customerName:tx.customer_name,date:new Date().toISOString(),amount:Number(tx.total)});
     await client.query('COMMIT');
   } catch (error) {
