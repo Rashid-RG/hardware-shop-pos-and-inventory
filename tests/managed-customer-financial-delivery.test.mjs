@@ -13,7 +13,7 @@ const body={binding:{shopId:'shop-1',customerId:'customer-1',preferenceRevision:
 const receipt={...body,sourceId:'pay-1',snapshot:{reference:'pay-1',customerName:'A & B',date:'2026-12-10',amount:40,method:'Cash',balanceAfter:60,balanceScope:'invoice',invoiceNumber:'10010'}};
 async function fixture(limit=10){
  const sql=new DatabaseSync(':memory:');
- for(const name of ['0001_delivery.sql','0004_password_recovery_delivery.sql','0006_supplier_notifications.sql','0007_customer_verification.sql','0008_customer_financial_delivery.sql','0009_customer_revocations.sql','0010_customer_registration_delivery.sql','0011_customer_quotation_delivery.sql','0012_customer_cheque_delivery.sql','0013_customer_reminder_delivery.sql','0014_customer_statement_delivery.sql','0015_customer_settlement_delivery.sql','0016_customer_return_delivery.sql','0017_customer_fifo_delivery.sql','0018_customer_refund_delivery.sql'])sql.exec(readFileSync(new URL('../cloud/mail-relay/migrations/'+name,import.meta.url),'utf8'));
+ for(const name of ['0001_delivery.sql','0004_password_recovery_delivery.sql','0006_supplier_notifications.sql','0007_customer_verification.sql','0008_customer_financial_delivery.sql','0009_customer_revocations.sql','0010_customer_registration_delivery.sql','0011_customer_quotation_delivery.sql','0012_customer_cheque_delivery.sql','0013_customer_reminder_delivery.sql','0014_customer_statement_delivery.sql','0015_customer_settlement_delivery.sql','0016_customer_return_delivery.sql','0017_customer_fifo_delivery.sql','0018_customer_refund_delivery.sql','0019_customer_reminder_policy_revision.sql'])sql.exec(readFileSync(new URL('../cloud/mail-relay/migrations/'+name,import.meta.url),'utf8'));
  const now=Math.floor(Date.now()/1000);
  sql.prepare('INSERT INTO mail_owners VALUES (?,?,?,?,?,?)').run('owner-1','owner@example.com',1,1,1,limit);
  sql.prepare('INSERT INTO mail_installations VALUES (?,?,?,?,?,?,?)').run('device-1','owner-1',1,await hashInstallationCredential(token),'notifications',now+3600,0);
@@ -172,7 +172,7 @@ test('hosted overdue cooldown survives local restore; uncertain prior attempts c
  for(const [interval,age,expected] of [[null,29,'held-for-review'],[null,30,'accepted'],[7,6,'held-for-review'],[7,7,'accepted'],[3,2,'held-for-review'],[3,3,'accepted']]){
   const f=await fixture();try{
    grantReminder(f,'overdue-reminder');const args=reminderArgs(f),prior=new Date(Date.parse(args.body.sourceId)-age*86400000).toISOString().slice(0,10);
-   if(interval!==null)f.sql.prepare('INSERT INTO mail_customer_reminder_policy VALUES(?,?,?,?)').run('owner-1','shop-1','customer-1',interval);
+   if(interval!==null)f.sql.prepare('INSERT INTO mail_customer_reminder_policy VALUES(?,?,?,?,?)').run('owner-1','shop-1','customer-1',interval,revision);
    const key=createHash('sha256').update(JSON.stringify(['ARS customer daily reminder v1','owner-1','shop-1','customer-1',prior])).digest('hex');const stamp=Math.floor(Date.now()/1000)-age*86400;
    f.sql.prepare('INSERT INTO mail_delivery_ledger(owner_id,event_key,installation_id,owner_revision,kind,attempt_id,quota_day,reserved_at,settled_at,state) VALUES(?,?,?,?,?,?,?,?,?,?)').run('owner-1',key,'device-1',1,'customer-overdue-reminder','prior',Math.floor(stamp/86400),stamp,stamp,'uncertain');
    assert.equal((await submitCustomerFinancialNotification(args)).state,expected);assert.equal(f.sends.length,expected==='accepted'?1:0);
