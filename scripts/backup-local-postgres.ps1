@@ -106,7 +106,8 @@ if ($clusterBound) {
 }
 function Assert-ProtectedBackupCluster {
   if ($clusterBound -or $sourceSnapshot) {
-    $current=Confirm-ArsProtectedDockerCluster $Database $ExpectedSystemIdentifier $ExpectedDatabaseOid
+    # Both ordinary snapshot and protected backups must recheck the captured identity.
+    $current=Confirm-ArsProtectedDockerCluster $originalCluster.database $originalCluster.systemIdentifier $originalCluster.databaseOid
     if ($current.containerId -cne $originalCluster.containerId) {throw 'Protected Docker container changed.'}
   }
 }
