@@ -3838,6 +3838,7 @@ async function emailReactivationContext(client:PoolClient,account:{id:string;ema
  const identity=(await client.query("SELECT current_database() AS database,system_identifier::text AS system_identifier,(SELECT oid::text FROM pg_catalog.pg_database WHERE datname=current_database()) AS database_oid FROM pg_catalog.pg_control_system()")).rows[0];
  if(identity?.database!=='hardware_pos_ars'||!/^\d+$/.test(identity.system_identifier)||!/^\d+$/.test(identity.database_oid))throw Error('Database identity unavailable.');
  const revision=String((owner||repair).revision);
+ if(!accountIdValid(revision))throw Error('Invalid original owner revision.');
  const guard=await openEmailDeliveryGuard(runtimePaths.root,revision,identity);
  if(repair&&!guard)throw Error('Original notification delivery evidence required for precision repair.');
  if(!repair&&guard)throw Error('Automatic delivery is already protected.');
@@ -3893,7 +3894,7 @@ app.post('/api/admin/business-email/verify',requireRole(['Super Admin']),require
  if(managedMailStagingSelected())return res.status(409).json({error:'Managed staging is selected. SMTP verification is unavailable.'});
  const account=ownerEmailAccount(req),config=recoveryConfig();
  const code=typeof req.body?.code==='string'?req.body.code:'',challenge=typeof req.body?.challengeId==='string'?req.body.challengeId:'';
- let ownerRevision=randomUUID();const reactivate=req.body?.reactivate===true;
+ let ownerRevision:string=randomUUID();const reactivate=req.body?.reactivate===true;
  if(!account||!config||!/^\d{6}$/.test(code)||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(challenge))return res.status(400).json({error:'Invalid verification request.'});
  let client:PoolClient|undefined;
  try{

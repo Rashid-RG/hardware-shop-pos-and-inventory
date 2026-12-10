@@ -174,3 +174,8 @@ test('precision-only repair retains the existing revision and intent evidence wi
  assert.match(section,/if\(context\.repair\)\{\s*if\(!await openEmailDeliveryGuard\(runtimePaths\.root,ownerRevision,context\.identity\)\)throw Error[\s\S]*?\}else await replaceEmailDeliveryBinding/);
  assert.match(server,/precisionRepairBlocked=!!precisionCandidate&&!precisionRepairRequired/);
 });
+
+test('owner revision retains string typing and validates original UUID before opening replay evidence',()=>{
+ assert.match(server,/let ownerRevision:string=randomUUID\(\)/);
+ assert.match(server,/const revision=String\(\(owner\|\|repair\)\.revision\);\s*if\(!accountIdValid\(revision\)\)throw Error\('Invalid original owner revision\.'\);\s*const guard=await openEmailDeliveryGuard/);
+});
