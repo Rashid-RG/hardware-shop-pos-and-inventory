@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import {verifyCustomerEmailQueue} from './postgres-customer-email-queue.fixture.mjs';
 
 const url = new URL(process.env.DATABASE_URL || 'postgresql://invalid/invalid');
 if (!['localhost', '127.0.0.1'].includes(url.hostname) || url.pathname !== '/hardware_pos_ci') {
@@ -74,6 +75,10 @@ test('customer contact edits are shop-scoped and preserve financial balances and
       assert.equal((await auditOperationalRelationships(client,otherShop)).requiresReview,false);
       await client.query('BEGIN READ ONLY');
       assert.equal((await auditOperationalRelationships(client,shopId)).requiresReview,false);
+      await client.query('ROLLBACK');
+      // Use the same real application schema; roll back all email fixtures.
+      await client.query('BEGIN');
+      await verifyCustomerEmailQueue(client,shopId,customerId);
       await client.query('ROLLBACK');
     } finally {
       await client.query('ROLLBACK').catch(()=>{});
