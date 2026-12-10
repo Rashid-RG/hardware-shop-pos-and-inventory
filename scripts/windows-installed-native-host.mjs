@@ -2,7 +2,12 @@
 // fixed private PowerShell worker owns the real named launcher mutex.
 import {spawn} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
-import {join,isAbsolute} from 'node:path';
+import {join,isAbsolute,resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {inspectWindowsPermanentRegistration} from './windows-repair-runtime-binding.mjs';
+import {migrationReviewWorkerArguments,assertMigrationReviewRequest} from './windows-coordinator-migration-host-policy.mjs';
 import {lstat,realpath} from 'node:fs/promises';
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const idOk=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v);
@@ -11,9 +16,29 @@ const same=(a,b)=>a.toLowerCase()===b.toLowerCase();
 // Full installed-tree hashing is disk-bound: physical acceptance measured 306.95s.
 // Keep a hard deadline, but allow slower shop PCs to complete every integrity check.
 export const WINDOWS_RELEASE_REVIEW_TIMEOUT_MS=20*60*1000;
-export function createWindowsNativeHost({loc,toolProject}={}){
+export const WINDOWS_MIGRATION_REVIEW_TIMEOUT_MS=40*60*1000;
+export function createWindowsNativeHost({loc,toolProject,migrationReview}={}){
  if(process.platform!=='win32'||loc?.platform!=='win32'||typeof toolProject!=='string'||!isAbsolute(toolProject))throw Error('Installed Windows native host required.');
  let worker,channel,entered=false,tail=Promise.resolve();
+ // Only the explicit, non-authorizing migration review route may choose a
+ // different worker. The original registered project remains the tool root.
+ if(migrationReview!==undefined){
+  if(!migrationReview||!isAbsolute(migrationReview.supportDirectory||'')||!/^1\.0\.(1[5-9]|[2-9][0-9]|[1-9][0-9]{2,8})$/.test(migrationReview.version||''))throw Error('Exact migration review inputs required.');
+  migrationReview=Object.freeze({version:migrationReview.version,supportDirectory:resolve(migrationReview.supportDirectory)});
+ }
+ async function authenticateMigration(){
+  if(!migrationReview)return null;
+  if(inspectWindowsPermanentRegistration(loc,toolProject).mode!=='permanent')throw Error('Registered original required.');
+  for(const name of ['NODE_OPTIONS','NODE_PATH','NODE_CHANNEL_FD','NODE_UNIQUE_ID','ARS_RUNTIME_ROOT','DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH'])if(process.env[name])throw Error('Custom runtime environment requires review.');
+  const bootstrap=join(fileURLToPath(new URL('./',import.meta.url)),'review-windows-coordinator-migration-candidate.ps1');
+  if(!same(await realpath(bootstrap),bootstrap)||!(await lstat(bootstrap)).isFile())throw Error('Trusted development review unavailable.');
+  const exe=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
+  const {stdout}=await promisify(execFile)(exe,['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',bootstrap,'-Version',migrationReview.version,'-SupportDirectory',migrationReview.supportDirectory],{cwd:toolProject,windowsHide:true,timeout:WINDOWS_MIGRATION_REVIEW_TIMEOUT_MS,maxBuffer:65536});
+  const r=JSON.parse(stdout.replace(/^\uFEFF/,''));
+  if(r?.schema!==1||r.kind!=='windows-coordinator-migration-bound-review'||r.originalVersion!=='1.0.12'||r.candidateVersion!==migrationReview.version||r.originalIdentityVerified!==true||r.publisherTrustVerified!==true||r.databaseBindingVerified!==true||r.candidateVerified!==true||r.currentOfferVerified!==true||r.executionAllowed!==false||r.migrationAllowed!==false||r.activationAllowed!==false||!hex(r.candidateDigest)||!hex(r.payloadDigest))throw Error('Signed migration review not verified.');
+  if(inspectWindowsPermanentRegistration(loc,toolProject).mode!=='permanent')throw Error('Registered original changed.');
+  return Object.freeze({version:r.candidateVersion,digest:r.candidateDigest,project:join(loc.state,'prepared-releases',r.candidateVersion)});
+ }
  async function reviewRelease(project,version,role){
   if(!entered||!isAbsolute(project)||!versionOk(version)||!['previous','candidate'].includes(role))throw Error('Bound native release review required.');
   if((await call('assert-mutex')).locked!==true)throw Error('Native mutex unavailable.');
@@ -43,14 +68,17 @@ export function createWindowsNativeHost({loc,toolProject}={}){
   return result;
  }
  async function start(){
-  const script=join(toolProject,'scripts','windows-installed-update-native.ps1');
-  if(!same(await realpath(toolProject),toolProject)||!same(await realpath(script),script)||!(await lstat(script)).isFile())throw Error('Invalid native host source.');
+  const migration=await authenticateMigration();
+  const workerRoot=migration?.project??toolProject;
+  const script=join(workerRoot,'scripts','windows-installed-update-native.ps1');
+  if(!same(await realpath(toolProject),toolProject)||!same(await realpath(workerRoot),workerRoot)||!same(await realpath(script),script)||!(await lstat(script)).isFile())throw Error('Invalid native host source.');
   const root=process.env.SystemRoot;
   if(!root||!isAbsolute(root))throw Error('Windows system directory unavailable.');
   const exe=join(root,'System32','WindowsPowerShell','v1.0','powershell.exe');
   if(!(await lstat(exe)).isFile())throw Error('Native PowerShell unavailable.');
   const token=randomBytes(32).toString('hex');
-  const child=spawn(exe,['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',script,'-SessionToken',token],{cwd:toolProject,windowsHide:true,stdio:['pipe','pipe','pipe']});
+  const migrationArgs=migration?migrationReviewWorkerArguments({original:toolProject,toolkitDigest:migration.digest}):[];
+  const child=spawn(exe,['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',script,'-SessionToken',token,...migrationArgs],{cwd:toolProject,windowsHide:true,stdio:['pipe','pipe','pipe']});
   worker=child;
   let pending,buffer='',failure,seq=0;
   const fail=error=>{if(!failure)failure=error;if(pending){const p=pending;pending=null;clearTimeout(p.timer);p.reject(failure);}child.stdin.destroy();};
@@ -89,10 +117,11 @@ export function createWindowsNativeHost({loc,toolProject}={}){
     let timer;try{return await Promise.race([exit,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Native mutex release unconfirmed.')),30000);})]);}finally{clearTimeout(timer);}
    }
   };
-  const ready=await receive(0,30000);if(ready.locked!==true)throw Error('Native Windows mutex unavailable.');
+  const ready=await receive(0,migration?WINDOWS_MIGRATION_REVIEW_TIMEOUT_MS:30000);if(ready.locked!==true)throw Error('Native Windows mutex unavailable.');
  }
  const call=(...args)=>{
   if(!entered||!channel)throw Error('Native mutex scope unavailable.');
+  if(migrationReview)assertMigrationReviewRequest(args[0],args[1]);
   // The heartbeat and foreground stage may both inspect the native mutex.
   // Keep the owner-thread protocol strictly sequential.
   const task=tail.then(()=>channel.request(...args));tail=task.catch(()=>{});return task;
@@ -137,7 +166,7 @@ export function createWindowsNativeHost({loc,toolProject}={}){
   async reviewNativeRelease(project,version,role){return reviewRelease(project,version,role);},
   async prepareCompatibilityImages(previous,candidate,prepare){
    if(typeof prepare!=='boolean'||![previous,candidate].every(r=>hex(r?.digest)&&hex(r.serverDigest)&&versionOk(r.version)&&isAbsolute(r.project)))throw Error('Bound compatibility image request required.');
-   return call('compatibility-images',{previous,candidate,prepare},1200000);
+   return call('compatibility-images',{previous,candidate,prepare},migrationReview?WINDOWS_MIGRATION_REVIEW_TIMEOUT_MS:1200000);
   },
   async observeIncidentReady(authorization){
    const release=authorization?.release;
