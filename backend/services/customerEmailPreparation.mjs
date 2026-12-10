@@ -109,8 +109,8 @@ export async function prepareHeldCustomerEmail({db,jobId,shop,renderInvoice,rend
  // Check the exact source, attachment bytes and submitted snapshot on every
  // admission callback. No PDF regeneration or network call is needed.
  const sourceDigest=digest(source),transportDigest=transportSnapshot?digest(transportSnapshot):null;
- const validateSource=async()=>{
-  if(!transportDigest||digest(transportSnapshot)!==transportDigest)return false;
+ const validateSource=async(candidate=transportSnapshot)=>{
+  if(!transportDigest||digest(transportSnapshot)!==transportDigest||digest(candidate)!==transportDigest)return false;
   const current=await db.connect();
   try{
    await current.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
@@ -121,7 +121,7 @@ export async function prepareHeldCustomerEmail({db,jobId,shop,renderInvoice,rend
     valid=digest(saved)===sourceDigest&&await currentFinancialEvidence(current,live,saved);
    }
    await current.query('COMMIT');
-   return valid&&digest(transportSnapshot)===transportDigest;
+   return valid&&digest(transportSnapshot)===transportDigest&&digest(candidate)===transportDigest;
   }catch{try{await current.query('ROLLBACK');}catch{}return false;}finally{current.release();}
  };
  return {job:{id:job.id,shopId:job.shop_id,customerId:job.customer_id,kind:job.kind,sourceId:job.source_id,preferenceRevision:job.preference_revision},recipient:job.recipient,message,transportSnapshot,validateSource,deliveryAvailable:false};

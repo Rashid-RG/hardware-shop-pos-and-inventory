@@ -25,7 +25,7 @@ export async function runCustomerEmailWorker({db,shop,allowed,prepare,inspect,su
  const stillCurrent=async()=>{
   if(!allowed())return false;
   const row=(await db.query(currentSql+" AND o.shop_id=$1 AND o.id=$2",[j.shopId,j.id])).rows[0];
-  return !!row&&row.recipient===j.recipient&&keyFields.every(k=>row[k]===j[k])&&allowed()&&await guard.authorizeConsent(j)===true&&allowed()&&typeof p?.validateSource==='function'&&await p.validateSource()===true&&allowed();
+  return !!row&&row.recipient===j.recipient&&keyFields.every(k=>row[k]===j[k])&&allowed()&&await guard.authorizeConsent(j)===true&&allowed()&&typeof p?.validateSource==='function'&&await p.validateSource(p.transportSnapshot)===true&&allowed();
  };
  try{
   p=await prepare(j);

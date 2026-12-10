@@ -52,6 +52,7 @@ test('prepared invoice source must still match its complete saved snapshot, line
  f.changeItem(item);f.changeSale({...invoice,status:'Refunded'});assert.equal(await p.validateSource(),false);
  f.changeSale(invoice);f.reverse();assert.equal(await p.validateSource(),false);
  const g=fixture(),q=await prepareHeldCustomerEmail({db:g.db,jobId:job.id,shop,renderInvoice:async()=>pdf});
+ assert.equal(await q.validateSource({...q.transportSnapshot,attachment:{content:'replacement'}}),false);
  q.transportSnapshot.attachment.content='tampered';assert.equal(await q.validateSource(),false);
 });
 test('legacy math, wrong line subtotal or missing collection evidence cannot authorize sending',async()=>{
