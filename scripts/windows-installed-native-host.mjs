@@ -8,6 +8,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {inspectWindowsPermanentRegistration} from './windows-repair-runtime-binding.mjs';
 import {migrationReviewWorkerArguments,assertMigrationReviewRequest} from './windows-coordinator-migration-host-policy.mjs';
+import {assertMigrationExecutionAccepted,validateMigrationExecutionConfirmation} from './windows-coordinator-migration-execution-policy.mjs';
 import {lstat,realpath} from 'node:fs/promises';
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const idOk=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v);
@@ -17,9 +18,14 @@ const same=(a,b)=>a.toLowerCase()===b.toLowerCase();
 // Keep a hard deadline, but allow slower shop PCs to complete every integrity check.
 export const WINDOWS_RELEASE_REVIEW_TIMEOUT_MS=20*60*1000;
 export const WINDOWS_MIGRATION_REVIEW_TIMEOUT_MS=40*60*1000;
-export function createWindowsNativeHost({loc,toolProject,migrationReview}={}){
+export function createWindowsNativeHost({loc,toolProject,migrationReview,migrationExecution}={}){
  if(process.platform!=='win32'||loc?.platform!=='win32'||typeof toolProject!=='string'||!isAbsolute(toolProject))throw Error('Installed Windows native host required.');
- let worker,channel,entered=false,tail=Promise.resolve();
+ let worker,channel,entered=false,tail=Promise.resolve(),migrationObservation;
+ if(migrationExecution!==undefined){
+  assertMigrationExecutionAccepted();
+  if(!migrationReview||typeof migrationExecution!=='string')throw Error('Verified migration scope required.');
+  validateMigrationExecutionConfirmation(migrationExecution,migrationReview.recoveryId);
+ }
  // Only the explicit, non-authorizing migration review route may choose a
  // different worker. The original registered project remains the tool root.
  if(migrationReview!==undefined){
@@ -39,7 +45,7 @@ export function createWindowsNativeHost({loc,toolProject,migrationReview}={}){
   const modeOk=recovering?r?.kind==='windows-coordinator-migration-recovery-toolkit-review'&&r.id===migrationReview.recoveryId&&r.retainedToolkitVerified===true&&r.currentOfferVerified===false:r?.kind==='windows-coordinator-migration-bound-review'&&r.currentOfferVerified===true;
   if(r?.schema!==1||!modeOk||r.originalVersion!=='1.0.12'||r.candidateVersion!==migrationReview.version||r.originalIdentityVerified!==true||r.publisherTrustVerified!==true||r.databaseBindingVerified!==true||r.candidateVerified!==true||r.executionAllowed!==false||r.migrationAllowed!==false||r.activationAllowed!==false||!hex(r.candidateDigest)||!hex(r.payloadDigest))throw Error('Signed migration review not verified.');
   if(inspectWindowsPermanentRegistration(loc,toolProject).mode!=='permanent')throw Error('Registered original changed.');
-  return Object.freeze({version:r.candidateVersion,digest:r.candidateDigest,project:join(loc.state,'prepared-releases',r.candidateVersion)});
+  return Object.freeze({version:r.candidateVersion,digest:r.candidateDigest,project:join(loc.state,'prepared-releases',r.candidateVersion),observation:Object.freeze(r)});
  }
  async function reviewRelease(project,version,role){
   if(!entered||!isAbsolute(project)||!versionOk(version)||!['previous','candidate'].includes(role))throw Error('Bound native release review required.');
@@ -80,6 +86,7 @@ export function createWindowsNativeHost({loc,toolProject,migrationReview}={}){
   if(!(await lstat(exe)).isFile())throw Error('Native PowerShell unavailable.');
   const token=randomBytes(32).toString('hex');
   const migrationArgs=migration?migrationReviewWorkerArguments({original:toolProject,toolkitDigest:migration.digest}):[];
+  if(migrationExecution!==undefined)migrationArgs.push('-MigrationExecutionConfirmation',migrationExecution,...(migrationReview.recoveryId?['-MigrationRecoveryId',migrationReview.recoveryId]:[]));
   const child=spawn(exe,['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',script,'-SessionToken',token,...migrationArgs],{cwd:toolProject,windowsHide:true,stdio:['pipe','pipe','pipe']});
   worker=child;
   let pending,buffer='',failure,seq=0;
@@ -120,10 +127,13 @@ export function createWindowsNativeHost({loc,toolProject,migrationReview}={}){
    }
   };
   const ready=await receive(0,migration?WINDOWS_MIGRATION_REVIEW_TIMEOUT_MS:30000);if(ready.locked!==true)throw Error('Native Windows mutex unavailable.');
+  migrationObservation=migration?.observation;
  }
  const call=(...args)=>{
   if(!entered||!channel)throw Error('Native mutex scope unavailable.');
-  if(migrationReview)assertMigrationReviewRequest(args[0],args[1]);
+  if(migrationExecution!==undefined){
+   if(!['shutdown','assert-stopped','restart'].includes(args[0]))assertMigrationReviewRequest(args[0],args[1]);
+  }else if(migrationReview)assertMigrationReviewRequest(args[0],args[1]);
   // The heartbeat and foreground stage may both inspect the native mutex.
   // Keep the owner-thread protocol strictly sequential.
   const task=tail.then(()=>channel.request(...args));tail=task.catch(()=>{});return task;
@@ -132,9 +142,10 @@ export function createWindowsNativeHost({loc,toolProject,migrationReview}={}){
   async withMutex(work){
    if(entered||worker||typeof work!=='function')throw Error('Native Windows scope already used.');
    try{await start();entered=true;return await work();}
-   finally{entered=false;await tail;if(channel)await channel.close();channel=undefined;worker=undefined;}
+   finally{entered=false;await tail;if(channel)await channel.close();channel=undefined;worker=undefined;migrationObservation=undefined;}
   },
   async assertMutex(){return entered&&(await call('assert-mutex')).locked===true;},
+  async authenticatedMigrationObservation(){if(!migrationObservation||await this.assertMutex()!==true)throw Error('Authenticated migration scope unavailable.');return migrationObservation;},
   async ensureMaintenanceShutdown({intent,previous,recover}){
    if(!idOk(intent?.id)||!hex(intent.previous)||!hex(intent.candidate)||previous?.digest!==intent.previous||!versionOk(previous.version)||!isAbsolute(previous.project)||typeof recover!=='boolean')throw Error('Bound Windows shutdown required.');
    return (await call('shutdown',{updateId:intent.id,previous:intent.previous,candidate:intent.candidate,project:previous.project,version:previous.version,recover},300000)).stopped===true;

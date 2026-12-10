@@ -1,8 +1,13 @@
 # Private synchronous Windows native lifecycle host. The SAME owning
 # PowerShell thread holds the existing launcher mutex for every command.
 # Never selects releases, restores a database or removes maintenance markers.
-param([Parameter(Mandatory=$true)][string]$SessionToken,[switch]$MigrationReviewOnly,[string]$RegisteredOriginalProject,[string]$MigrationToolkitDigest)
+param([Parameter(Mandatory=$true)][string]$SessionToken,[switch]$MigrationReviewOnly,[string]$RegisteredOriginalProject,[string]$MigrationToolkitDigest,[string]$MigrationExecutionConfirmation,[string]$MigrationRecoveryId)
 $ErrorActionPreference='Stop'
+$executeMigration=$false
+if ($MigrationExecutionConfirmation -or $MigrationRecoveryId) {
+ # Independent native acceptance lock, deliberately disabled in this source.
+ throw 'Signed Windows migration execution acceptance is incomplete.'
+}
 if ($SessionToken -cnotmatch '^[a-f0-9]{64}$' -or -not [Console]::IsInputRedirected -or -not [Console]::IsOutputRedirected) {throw 'Private native lifecycle channel required.'}
 $toolkitScripts=$PSScriptRoot
 $toolkitProject=Split-Path -Parent $toolkitScripts
@@ -136,7 +141,9 @@ try {
     $request=$line|ConvertFrom-Json
     if ($request.schema -ne 1 -or $request.token -cne $SessionToken -or $request.id -ne ($last+1)) {throw 'Invalid private native request.'}
     $last=$request.id
-    if ($MigrationReviewOnly -and $request.action -cnotin @('assert-mutex','assert-service','database-identity','release-review','compatibility-images')) {throw 'Migration worker is restricted to review and existing image verification.'}
+    if ($MigrationReviewOnly -and $request.action -cnotin @('assert-mutex','assert-service','database-identity','release-review','compatibility-images')) {
+      if (-not $executeMigration -or $request.action -cnotin @('shutdown','assert-stopped','restart')) {throw 'Migration worker is restricted to review and existing image verification.'}
+    }
     switch -CaseSensitive ($request.action) {
       'assert-mutex' {$result=[ordered]@{locked=$true}}
       'assert-stopped' {$result=[ordered]@{stopped=(Assert-NativeStopped)}}
