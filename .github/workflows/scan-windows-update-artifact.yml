@@ -1,0 +1,73 @@
+name: Windows update artifact security review
+on:
+  push:
+    branches:
+      - codex/windows-v1.0.13-owner-identity-precision
+    paths:
+      - .github/workflows/scan-windows-update-artifact.yml
+permissions:
+  actions: read
+  contents: read
+jobs:
+  scan-exact-artifact:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: Rashid-RG/hardware-shop-pos-and-inventory
+      ARTIFACT_ID: '16421853765'
+      RELEASE_COMMIT: '54c3d973d904a068bfe5737cb464ccae5f2c0749'
+      ARCHIVE_SHA256: 'cc54dafc15b08e5d78dd5de15beb71a35670027876b9d7cb40c6d9070fa50000'
+    steps:
+      - name: Verify artifact identity and download exact archive for analysis only
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT_ID" > "$RUNNER_TEMP/ars-artifact.json"
+          jq -e --arg sha "$RELEASE_COMMIT" --arg digest "sha256:$ARCHIVE_SHA256" '.expired == false and .workflow_run.id == 48579456493 and .workflow_run.head_sha == $sha and .digest == $digest and .size_in_bytes == 285325' "$RUNNER_TEMP/ars-artifact.json"
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/ars-artifact.zip"
+          echo "$ARCHIVE_SHA256  $RUNNER_TEMP/ars-artifact.zip" | sha256sum -c -
+      - name: Inspect bounded archive contents without executing binaries
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, io, os, pathlib, zipfile
+          root = pathlib.Path(os.environ["RUNNER_TEMP"])
+          out = root / "ars-scan"
+          out.mkdir()
+          with zipfile.ZipFile(root / "ars-artifact.zip") as outer:
+              names = outer.namelist()
+              assert len(names) == 2 and set(names) == {"windows-native-components.zip", "windows-native-components.zip.sha256"}, names
+              assert all(0 < i.file_size < 10_000_000 for i in outer.infolist())
+              data = outer.read("windows-native-components.zip")
+              expected = outer.read("windows-native-components.zip.sha256").decode().split()[0]
+              assert hashlib.sha256(data).hexdigest() == expected
+              (out / "native.zip").write_bytes(data)
+          with zipfile.ZipFile(io.BytesIO(data)) as inner:
+              entries = inner.infolist()
+              assert 1 <= len(entries) <= 20
+              assert sum(i.file_size for i in entries) < 50_000_000
+              for index, item in enumerate(entries):
+                  if item.is_dir():
+                      continue
+                  name = pathlib.PurePosixPath(item.filename)
+                  assert not name.is_absolute() and ".." not in name.parts and "\\" not in item.filename
+                  payload = inner.read(item)
+                  (out / (str(index) + "-" + name.name)).write_bytes(payload)
+                  print(item.filename, len(payload), hashlib.sha256(payload).hexdigest())
+          PY
+      - name: Install current ClamAV and refresh malware definitions
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y clamav
+          sudo systemctl stop clamav-freshclam.service || true
+          sudo freshclam
+          clamscan --version
+      - name: Scan exact archive and extracted members without execution
+        shell: bash
+        run: |
+          set -euo pipefail
+          clamscan --recursive --infected --alert-encrypted=yes --alert-exceeds-max=yes "$RUNNER_TEMP/ars-artifact.zip" "$RUNNER_TEMP/ars-scan"
+          echo "ClamAV reported no detections; this is not a Safe Browsing clearance or activation approval."
