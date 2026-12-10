@@ -8,7 +8,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {inspectWindowsPermanentRegistration} from './windows-repair-runtime-binding.mjs';
 import {migrationReviewWorkerArguments,assertMigrationReviewRequest,assertMigrationExecutionRequest} from './windows-coordinator-migration-host-policy.mjs';
-import {assertMigrationExecutionAccepted,validateMigrationExecutionConfirmation} from './windows-coordinator-migration-execution-policy.mjs';
+import {assertMigrationExecutionAccepted,assertScopedMigrationAcceptance,validateMigrationExecutionConfirmation} from './windows-coordinator-migration-execution-policy.mjs';
 import {lstat,realpath} from 'node:fs/promises';
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const idOk=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v);
@@ -18,14 +18,15 @@ const same=(a,b)=>a.toLowerCase()===b.toLowerCase();
 // Keep a hard deadline, but allow slower shop PCs to complete every integrity check.
 export const WINDOWS_RELEASE_REVIEW_TIMEOUT_MS=20*60*1000;
 export const WINDOWS_MIGRATION_REVIEW_TIMEOUT_MS=40*60*1000;
-export function createWindowsNativeHost({loc,toolProject,migrationReview,migrationExecution}={}){
+export function createWindowsNativeHost({loc,toolProject,migrationReview,migrationExecution,acceptanceOnly=false}={}){
  if(process.platform!=='win32'||loc?.platform!=='win32'||typeof toolProject!=='string'||!isAbsolute(toolProject))throw Error('Installed Windows native host required.');
  let worker,channel,entered=false,tail=Promise.resolve(),migrationObservation,migrationPair={},migrationTransactionId;
  if(migrationExecution!==undefined){
-  assertMigrationExecutionAccepted();
+  if(acceptanceOnly!==true)assertMigrationExecutionAccepted();
+  else assertScopedMigrationAcceptance({loc,toolProject,version:migrationReview?.version});
   if(!migrationReview||typeof migrationExecution!=='string')throw Error('Verified migration scope required.');
   validateMigrationExecutionConfirmation(migrationExecution,migrationReview.recoveryId);
- }
+ }else if(acceptanceOnly)throw Error('Explicit scoped migration execution required.');
  // Only the explicit, non-authorizing migration review route may choose a
  // different worker. The original registered project remains the tool root.
  if(migrationReview!==undefined){
@@ -96,7 +97,7 @@ export function createWindowsNativeHost({loc,toolProject,migrationReview,migrati
   if(!(await lstat(exe)).isFile())throw Error('Native PowerShell unavailable.');
   const token=randomBytes(32).toString('hex');
   const migrationArgs=migration?migrationReviewWorkerArguments({original:toolProject,toolkitDigest:migration.digest}):[];
-  if(migrationExecution!==undefined)migrationArgs.push('-MigrationExecutionConfirmation',migrationExecution,...(migrationReview.recoveryId?['-MigrationRecoveryId',migrationReview.recoveryId]:[]));
+  if(migrationExecution!==undefined)migrationArgs.push('-MigrationExecutionConfirmation',migrationExecution,...(acceptanceOnly===true?['-MigrationAcceptanceOnly']:[]),...(migrationReview.recoveryId?['-MigrationRecoveryId',migrationReview.recoveryId]:[]));
   const child=spawn(exe,['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',script,'-SessionToken',token,...migrationArgs],{cwd:toolProject,windowsHide:true,stdio:['pipe','pipe','pipe']});
   worker=child;
   let pending,buffer='',failure,seq=0;
@@ -143,6 +144,7 @@ export function createWindowsNativeHost({loc,toolProject,migrationReview,migrati
  const call=(...args)=>{
   if(!entered||!channel)throw Error('Native mutex scope unavailable.');
   if(migrationExecution!==undefined){
+   if(acceptanceOnly===true&&['shutdown','restart'].includes(args[0]))assertScopedMigrationAcceptance({loc,toolProject,version:migrationReview.version});
    assertMigrationExecutionRequest(args[0],args[1],{...migrationPair,recoveryId:migrationReview.recoveryId,transactionId:migrationTransactionId});
    if(args[0]==='shutdown')migrationTransactionId=args[1].updateId;
   }else if(migrationReview)assertMigrationReviewRequest(args[0],args[1]);

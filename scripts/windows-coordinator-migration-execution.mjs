@@ -13,11 +13,11 @@ import {inspectInstalledRecovery} from './installed-recovery-review.mjs';
 import {planProtectedMigration} from './windows-coordinator-migration-execution-plan.mjs';
 import {reviewRegisteredMigrationOffer,reviewRegisteredSupport} from './windows-coordinator-support-review.mjs';
 import {inspectWindowsPermanentRegistration} from './windows-repair-runtime-binding.mjs';
-import {assertMigrationExecutionAccepted,validateMigrationExecutionConfirmation} from './windows-coordinator-migration-execution-policy.mjs';
+import {assertMigrationExecutionAccepted,assertScopedMigrationAcceptance,validateMigrationExecutionConfirmation} from './windows-coordinator-migration-execution-policy.mjs';
 import pg from 'pg';
 import dotenv from 'dotenv';
-export async function executeProtectedMigration({version,supportDirectory,confirmation,recoveryId,onProgress=()=>{}}={}){
- assertMigrationExecutionAccepted();
+export async function executeProtectedMigration({version,supportDirectory,confirmation,recoveryId,acceptanceOnly=false,onProgress=()=>{}}={}){
+ if(acceptanceOnly!==true)assertMigrationExecutionAccepted();
  validateMigrationExecutionConfirmation(confirmation,recoveryId);
  if(process.platform!=='win32'||typeof onProgress!=='function'||!isAbsolute(supportDirectory||'')||!/^1\.0\.(1[5-9]|[2-9][0-9]|[1-9][0-9]{2,8})$/.test(version||''))throw Error('Exact Windows migration scope required.');
  const loc=installedStartupLocations(),reg=join(loc.state,'runtime-registration.json');
@@ -25,9 +25,11 @@ export async function executeProtectedMigration({version,supportDirectory,confir
  if(!st.isFile()||st.isSymbolicLink()||st.size<1||st.size>65536||(await realpath(reg)).toLowerCase()!==reg.toLowerCase())throw Error('Original registration unavailable.');
  const toolProject=JSON.parse(await readFile(reg,'utf8')).project;
  if(!isAbsolute(toolProject||'')||inspectWindowsPermanentRegistration(loc,toolProject).mode!=='permanent')throw Error('Registered original unavailable.');
+ if(acceptanceOnly===true)assertScopedMigrationAcceptance({loc,toolProject,version});
  const recovering=recoveryId!==undefined;
- const native=createWindowsNativeHost({loc,toolProject,migrationReview:{version,supportDirectory,recoveryId},migrationExecution:confirmation});
+ const native=createWindowsNativeHost({loc,toolProject,migrationReview:{version,supportDirectory,recoveryId},migrationExecution:confirmation,acceptanceOnly});
  return native.withMutex(async()=>{
+  if(acceptanceOnly===true)assertScopedMigrationAcceptance({loc,toolProject,version});
   const report=stage=>onProgress(Object.freeze({schema:1,stage}));
   await report('checking-migration-prerequisites');
   const review=await native.authenticatedMigrationObservation();
@@ -55,6 +57,7 @@ export async function executeProtectedMigration({version,supportDirectory,confir
   if(await database.verifyDatabase()!==true||await native.assertMutex()!==true)throw Error('Migration database or mutex changed.');
   const latestRecoveryReview=recovering?await inspectInstalledRecovery(loc,native.assertMutex,{includeBinding:true}):undefined;
   const plan=planProtectedMigration({loc,toolProject,previous,candidate,review,windowsImages,expected:database.expected,confirmation,recoveryId,recoveryReview,latestRecoveryReview});
+  if(acceptanceOnly===true)assertScopedMigrationAcceptance({loc,toolProject,version});
   const host=composeInstalledCoordinatorHost({loc,toolProject,native,database,releaseHost,windowsImages:plan.windowsImages,correctedToolkit:plan.correctedToolkit});
   const old=process.env.ARS_RUNTIME_ROOT;
   if(old!==undefined&&old.toLowerCase()!==loc.runtime.toLowerCase())throw Error('Unexpected runtime override.');
@@ -70,7 +73,8 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const a=process.argv.slice(2);
   if(a.length!==4&&a.length!==5)throw Error('Exact migration command required.');
   const [mode,version,supportDirectory,confirmation,recoveryId]=a;
-  if(mode!==(recoveryId?'--recover':'--install'))throw Error('Exact migration mode required.');
-  console.log(JSON.stringify(await executeProtectedMigration({version,supportDirectory,confirmation,recoveryId,onProgress:r=>console.log(JSON.stringify(r))})));
+  const acceptanceOnly=mode===(recoveryId?'--acceptance-recover':'--acceptance-install');
+  if(!acceptanceOnly&&mode!==(recoveryId?'--recover':'--install'))throw Error('Exact migration mode required.');
+  console.log(JSON.stringify(await executeProtectedMigration({version,supportDirectory,confirmation,recoveryId,acceptanceOnly,onProgress:r=>console.log(JSON.stringify(r))})));
  }catch(error){console.error('Migration execution blocked: '+error.message);process.exitCode=1;}
 }
