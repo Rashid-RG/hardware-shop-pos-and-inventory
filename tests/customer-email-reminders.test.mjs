@@ -48,3 +48,11 @@ test('duplicate aging bill identities cannot create an apparently reconciled rem
  const duplicate={...aging,invoices:[...aging.invoices,{...aging.invoices[0]}],customers:[{...aging.customers[0],recorded_balance:175000,invoice_balance:175000}]};
  assert.deepEqual(planCustomerReminders(duplicate,[p]),[]);
 });
+
+test('reminders require unique account and consent rows and separately reconciled debt categories',()=>{
+ const split={...aging,customers:[{...aging.customers[0],invoice_balance:95000,historical_balance:30000}],invoices:aging.invoices.map(i=>i.id==='c'?{...i,source:'Historical'}:i)};
+ assert.equal(planCustomerReminders(split,[p])[0].reminderAmount,50000);
+ assert.deepEqual(planCustomerReminders({...split,customers:aging.customers},[p]),[]);
+ assert.deepEqual(planCustomerReminders({...split,customers:[...split.customers,...split.customers]},[p]),[]);
+ assert.deepEqual(planCustomerReminders(split,[p,{...p}]),[]);
+});
