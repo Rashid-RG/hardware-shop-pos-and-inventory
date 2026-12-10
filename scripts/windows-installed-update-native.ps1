@@ -3,11 +3,18 @@
 # Never selects releases, restores a database or removes maintenance markers.
 param([Parameter(Mandatory=$true)][string]$SessionToken,[switch]$MigrationReviewOnly,[string]$RegisteredOriginalProject,[string]$MigrationToolkitDigest,[string]$MigrationExecutionConfirmation,[string]$MigrationRecoveryId)
 $ErrorActionPreference='Stop'
+# Independent, source-controlled native acceptance lock. Never derive it
+# from command arguments, local receipts or the process environment.
+$migrationExecutionAccepted=$false
 $executeMigration=$false
 if ($MigrationExecutionConfirmation -or $MigrationRecoveryId) {
- # Independent native acceptance lock, deliberately disabled in this source.
- throw 'Signed Windows migration execution acceptance is incomplete.'
-}
+ if (-not $migrationExecutionAccepted) {throw 'Signed Windows migration execution acceptance is incomplete.'}
+ if (-not $MigrationReviewOnly) {throw 'Bound signed migration mode required.'}
+ if ($PSBoundParameters.ContainsKey('MigrationRecoveryId')) {
+  if ($MigrationRecoveryId -cnotmatch '^[a-f0-9]{32}$' -or $MigrationExecutionConfirmation -cne 'RECOVER VERIFIED COORDINATOR MIGRATION') {throw 'Exact recovery ID and migration recovery approval required.'}
+ } elseif ($MigrationExecutionConfirmation -cne 'INSTALL VERIFIED COORDINATOR MIGRATION') {throw 'Explicit migration installation approval required.'}
+ $executeMigration=$true
+} elseif ($PSBoundParameters.ContainsKey('MigrationExecutionConfirmation') -or $PSBoundParameters.ContainsKey('MigrationRecoveryId')) {throw 'Empty migration execution parameters are forbidden.'}
 if ($SessionToken -cnotmatch '^[a-f0-9]{64}$' -or -not [Console]::IsInputRedirected -or -not [Console]::IsOutputRedirected) {throw 'Private native lifecycle channel required.'}
 $toolkitScripts=$PSScriptRoot
 $toolkitProject=Split-Path -Parent $toolkitScripts
@@ -139,6 +146,20 @@ try {
   . (Join-Path $lifecycleScripts 'windows-runtime-paths.ps1')
   Assert-ArsAdapterPlainPath $toolProject
   Assert-ArsAdapterPlainPath $control
+  if ($executeMigration -and $MigrationRecoveryId) {
+    # Independently bind recovery to the durable original transaction before
+    # the private RPC channel can accept any lifecycle requests.
+    $recoveryFolder=Join-Path (Join-Path $state 'installed-update-recovery') $MigrationRecoveryId
+    $saved=Read-NativeRecord (Join-Path $recoveryFolder 'orchestration.json')
+    $hold=Read-NativeRecord (Join-Path $control 'installed-update-pending.json')
+    $binding=$saved.migrationBinding
+    $manifest=Read-NativeRecord (Join-Path $toolkitProject '.ars-release-manifest.json')
+    if ($saved.schema -ne 1 -or $saved.id -cne $MigrationRecoveryId -or $saved.activationAllowed -isnot [bool] -or $saved.activationAllowed -or $hold.schema -ne 1 -or $hold.kind -cne 'installed-update-pending' -or $hold.id -cne $MigrationRecoveryId -or $hold.activationAllowed -isnot [bool] -or $hold.activationAllowed) {throw 'Exact retained migration transaction required.'}
+    foreach ($key in @('project','version','digest','serverDigest')) {
+      if ($saved.previous.$key -cne $originalRelease.$key -or $saved.candidate.$key -cne $toolkit.$key) {throw 'Retained migration release pair differs.'}
+    }
+    if ($hold.previous -cne $originalRelease.digest -or $hold.candidate -cne $toolkit.digest -or $binding.schema -ne 1 -or $binding.kind -cne 'windows-coordinator-migration-transaction' -or $binding.activationAllowed -isnot [bool] -or $binding.activationAllowed -or $binding.originalVersion -cne '1.0.12' -or $binding.candidateVersion -cne $toolkit.version -or $binding.previousDigest -cne $originalRelease.digest -or $binding.candidateDigest -cne $toolkit.digest -or $binding.candidateServerDigest -cne $toolkit.serverDigest -or $binding.candidateArchiveDigest -cne $manifest.sha256 -or $binding.sourceCommit -cne $manifest.commit -or $binding.payloadDigest -cne $executorDigest.ToLowerInvariant()) {throw 'Retained migration toolkit binding differs.'}
+  }
   Send-NativeResult 0 ([ordered]@{locked=$true})
   $last=0
   while ($null -ne ($line=[Console]::ReadLine())) {
