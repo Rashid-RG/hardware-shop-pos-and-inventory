@@ -309,49 +309,7 @@ try {
       }
       'restart' {
         if ($MigrationReviewOnly -and $executeMigration) {
-          if ($migrationTransactionId -cnotmatch '^[a-f0-9]{32} -cnotmatch '^[a-f0-9]{64}$' -or $request.serverDigest -cnotmatch '^[a-f0-9]{64}$') {throw 'Invalid selected release.'}
-        $null=New-ArsInstalledLifecycle $request.project $control $request.version
-        $receipt=Read-NativeRecord (Join-Path $control 'installed-operational-release.json')
-        if ($receipt.release.digest -cne $request.digest -or $receipt.release.project -ine $request.project -or $receipt.release.serverDigest -cne $request.serverDigest -or $receipt.release.version -cne $request.version) {throw 'Restart receipt mismatch.'}
-        # Re-enter the existing mutex on this SAME thread. The ordinary
-        # launcher checks retained markers, pointer and permanent runtime.
-        # A recovered already-running instance must pass exact verification.
-        if (-not (Test-Path -LiteralPath (Join-Path $control 'instance.json'))) {
-          $null=Assert-NativeStopped
-          & (Join-Path $lifecycleScripts 'start-local.ps1') -DesktopLaunch *> $null
-        }
-        $result=Get-NativeReady $request
-      }
-      'restart-cloud' {
-        if ($request.digest -cnotmatch '^[a-f0-9]{64}$' -or $request.serverDigest -cnotmatch '^[a-f0-9]{64}$' -or $request.authorizationDigest -cnotmatch '^[a-f0-9]{64}$') {throw 'Invalid cloud restart identity.'}
-        $null=New-ArsInstalledLifecycle $request.project $control $request.version
-        $receipt=Read-NativeRecord (Join-Path $control 'cloud-operational-restart.json')
-        if ($receipt.schema -ne 1 -or $receipt.kind -cne 'windows-cloud-operational-restart' -or $receipt.project -ine $request.project -or $receipt.version -cne $request.version -or $receipt.serverDigest -cne $request.serverDigest -or $receipt.authorizationDigest -cne $request.authorizationDigest -or $receipt.operationalReady -isnot [bool] -or $receipt.operationalReady) {throw 'Cloud restart receipt mismatch.'}
-        foreach ($name in @('cloud-recovery-pending.json','maintenance.json','maintenance-shutdown.json','installed-update-pending.json')) {
-          if (Test-Path -LiteralPath (Join-Path $control $name)) {throw 'Recovery closure incomplete.'}
-        }
-        $resolved=@(& node (Join-Path $lifecycleScripts 'resolve-installed-operational-release.mjs'))
-        if ($LASTEXITCODE -ne 0) {throw 'Cloud release authorization could not be verified.'}
-        $selected=($resolved -join "`n") | ConvertFrom-Json
-        if ($selected.managed -ne $true -or $selected.project -ine $request.project -or $selected.version -cne $request.version -or $selected.serverDigest -cne $request.serverDigest) {throw 'Cloud selected release differs.'}
-        if (-not (Test-Path -LiteralPath (Join-Path $control 'instance.json'))) {
-          $null=Assert-NativeStopped
-          & (Join-Path $lifecycleScripts 'start-local.ps1') -DesktopLaunch *> $null
-        }
-        $result=Get-NativeReadyInstance $request
-      }
-      default {throw 'Unknown native lifecycle operation.'}
-    }
-    Send-NativeResult $last $result
-  }
-} catch {
-  [Console]::Error.WriteLine('Windows native lifecycle operation blocked. Retained maintenance evidence was not cleared by this host.')
-  exit 1
-} finally {
-  if ($owned) {$mutex.ReleaseMutex()}
-  $mutex.Dispose()
-}
- -or $request.updateId -cne $migrationTransactionId) {throw 'Migration restart transaction differs.'}
+          if ($migrationTransactionId -cnotmatch '^[a-f0-9]{32}$' -or $request.updateId -cne $migrationTransactionId) {throw 'Migration restart transaction differs.'}
           $matchesOriginal=$request.project -ieq $toolProject -and $request.version -ceq '1.0.12' -and $request.digest -ceq $originalRelease.digest -and $request.serverDigest -ceq $originalRelease.serverDigest
           $matchesCandidate=$request.project -ieq $toolkitProject -and $request.version -ceq $toolkit.version -and $request.digest -ceq $toolkit.digest -and $request.serverDigest -ceq $toolkit.serverDigest
           if (-not ($matchesOriginal -or $matchesCandidate)) {throw 'Migration restart release differs.'}
