@@ -276,3 +276,35 @@ test('refund status and submission routes are separately gated',async()=>{
   assert.equal(f.sends.length,0);
  }finally{f.sql.close();}
 });
+
+test('lost hosted reservation response holds the durable event as uncertain and never calls provider',async()=>{
+ const f=await fixture();try{
+  const db={prepare(q){return {bind(...args){const original=f.db.prepare(q).bind(...args);return {async first(){const result=await original.first();if(q.startsWith('INSERT INTO mail_delivery_ledger'))throw Error('lost response after commit');return result;}};}};}};
+  assert.equal((await submitCustomerFinancialNotification({...f.args,db})).state,'uncertain');
+  assert.equal(f.sql.prepare('SELECT state FROM mail_delivery_ledger').get().state,'reserved');
+  assert.equal(f.sends.length,0);
+  assert.equal((await submitCustomerFinancialNotification(f.args)).state,'held-for-review');
+  assert.equal(f.sends.length,0);
+ }finally{f.sql.close();}
+});
+test('provider accepted but hosted settlement write failed is uncertain and cannot replay',async()=>{
+ const f=await fixture();try{
+  const db={prepare(q){return {bind(...args){const original=f.db.prepare(q).bind(...args);return {async first(){if(q.startsWith('UPDATE mail_delivery_ledger SET state='))throw Error('lost settlement');return original.first();}};}};}};
+  assert.equal((await submitCustomerFinancialNotification({...f.args,db})).state,'uncertain');
+  assert.equal(f.sql.prepare('SELECT state FROM mail_delivery_ledger').get().state,'reserved');
+  assert.equal(f.sends.length,1);
+  assert.equal((await submitCustomerFinancialNotification(f.args)).state,'held-for-review');
+  assert.equal(f.sends.length,1);
+ }finally{f.sql.close();}
+});
+test('global quota counts reservations including ambiguous attempts across kinds',async()=>{
+ const f=await fixture(10);try{
+  f.sql.prepare('INSERT INTO mail_customer_financial_grants VALUES(?,?,?,?,?,?,1)').run('owner-1','shop-1','customer-1',1,revision,'customer-payment-receipt');
+  const args={...f.args,globalDailyLimit:1};
+  let calls=0;
+  assert.equal((await submitCustomerFinancialNotification({...args,fetchImpl:async()=>{calls++;throw Error('ambiguous');}})).state,'uncertain');
+  assert.equal((await submitCustomerFinancialNotification({...args,kind:'customer-payment-receipt',body:receipt})).state,'held-for-review');
+  assert.equal(calls,1);assert.equal(f.sends.length,0);
+  assert.equal(f.sql.prepare('SELECT count(*) AS n FROM mail_delivery_ledger').get().n,1);
+ }finally{f.sql.close();}
+});

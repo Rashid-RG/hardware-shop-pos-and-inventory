@@ -106,11 +106,12 @@ export async function submitCustomerFinancialNotification({db,token,kind,body,ap
   const recipient=await lookup(db,auth,body.binding,kind);
   if(!recipient)return {state:'held-for-review'};
   try{prepareManagedProviderRequest({authorizedRecipient:recipient,sender,kind,rendered});}catch{return {state:'not-submitted'};}
-  let reservation=null;
+  let reservation=null,reservationUnknown=false;
   const result=await submitManagedProviderMail({apiKey,sender,authorizedRecipient:recipient,kind,rendered,fetchImpl,reserve:async()=>{
-   reservation=await reserve(db,auth,body.binding,kind,body.sourceId,recipient,globalDailyLimit,kind==='customer-settled-account'?body.snapshot.day:undefined);return !!reservation;
+   try{reservation=await reserve(db,auth,body.binding,kind,body.sourceId,recipient,globalDailyLimit,kind==='customer-settled-account'?body.snapshot.day:undefined);return !!reservation;}
+   catch(e){reservationUnknown=true;throw e;}
   }});
-  if(!reservation)return {state:'held-for-review'};
+  if(!reservation)return {state:reservationUnknown?'uncertain':'held-for-review'};
   const accepted=result.state==='accepted';
   const settled=await settleMailDelivery(db,reservation,accepted?'accepted':'uncertain');
   return {state:accepted&&settled?'accepted':'uncertain'};
