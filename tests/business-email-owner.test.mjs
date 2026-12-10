@@ -167,3 +167,10 @@ test('owner timestamps are read as exact PostgreSQL text and precision repair is
  assert.match(section,/quarantinePreviousOwnerJobs/);
  assert.match(section,/replaceEmailDeliveryBinding/);
 });
+
+test('precision-only repair retains the existing revision and intent evidence without file publication',()=>{
+ const section=server.slice(server.indexOf("app.post('/api/admin/business-email/verify'"),server.indexOf('// Activation is a distinct'));
+ assert.match(section,/if\(context\.repair\)ownerRevision=context\.ownerRevision/);
+ assert.match(section,/if\(context\.repair\)\{\s*if\(!await openEmailDeliveryGuard\(runtimePaths\.root,ownerRevision,context\.identity\)\)throw Error[\s\S]*?\}else await replaceEmailDeliveryBinding/);
+ assert.match(server,/precisionRepairBlocked=!!precisionCandidate&&!precisionRepairRequired/);
+});

@@ -3853,7 +3853,8 @@ app.get('/api/admin/business-email',requireRole(['Super Admin']),requireBusiness
   const deliveryGuard=result.rows[0]?.enabled===true?await currentEmailDeliveryGuard(result.rows[0].revision):null;
   const precisionCandidate=!result.rowCount&&!managedMailStagingSelected()&&installedBackupMode()&&!recoveryColdStart&&backupChangeObservationAllowed()?await precisionRepairOwner(pool,account):null;
   const precisionRepairRequired=!!precisionCandidate&&!!await currentEmailDeliveryGuard(precisionCandidate.revision);
-  return res.json({email:account.email,verified:result.rowCount===1,precisionRepairRequired,enabled:result.rows[0]?.enabled===true,deliveryProtected:!!deliveryGuard,transportConfigured:!managedMailStagingSelected()&&result.rows[0]?.transport!=='managed'&&!!recoveryConfig(),managedStaging:managedMailStagingSelected()||result.rows[0]?.transport==='managed',managedActivated:result.rows[0]?.transport==='managed',managedEnrollmentAvailable:managedMailStagingSelected()&&process.env.ARS_MANAGED_MAIL_STAGING_ENROLLMENT==='true'&&!result.rowCount,managedActivationAvailable:managedMailActivationAllowed(),managedDeliverySelected:managedMailDeliveryAllowed(),counts:Object.fromEntries((counts?.rows||[]).map(row=>[row.state,row.count]))});
+  const precisionRepairBlocked=!!precisionCandidate&&!precisionRepairRequired;
+  return res.json({email:account.email,verified:result.rowCount===1,precisionRepairRequired,precisionRepairBlocked,enabled:result.rows[0]?.enabled===true,deliveryProtected:!!deliveryGuard,transportConfigured:!managedMailStagingSelected()&&result.rows[0]?.transport!=='managed'&&!!recoveryConfig(),managedStaging:managedMailStagingSelected()||result.rows[0]?.transport==='managed',managedActivated:result.rows[0]?.transport==='managed',managedEnrollmentAvailable:managedMailStagingSelected()&&process.env.ARS_MANAGED_MAIL_STAGING_ENROLLMENT==='true'&&!result.rowCount,managedActivationAvailable:managedMailActivationAllowed(),managedDeliverySelected:managedMailDeliveryAllowed(),counts:Object.fromEntries((counts?.rows||[]).map(row=>[row.state,row.count]))});
  }catch{return res.status(503).json({error:'Business email status unavailable.'});}
 });
 app.post('/api/admin/business-email/request',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,async(req,res)=>{
@@ -3891,7 +3892,7 @@ app.post('/api/admin/business-email/verify',requireRole(['Super Admin']),require
  if(managedMailStagingSelected())return res.status(409).json({error:'Managed staging is selected. SMTP verification is unavailable.'});
  const account=ownerEmailAccount(req),config=recoveryConfig();
  const code=typeof req.body?.code==='string'?req.body.code:'',challenge=typeof req.body?.challengeId==='string'?req.body.challengeId:'';
- const ownerRevision=randomUUID(),reactivate=req.body?.reactivate===true;
+ let ownerRevision=randomUUID();const reactivate=req.body?.reactivate===true;
  if(!account||!config||!/^\d{6}$/.test(code)||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(challenge))return res.status(400).json({error:'Invalid verification request.'});
  let client:PoolClient|undefined;
  try{
@@ -3911,13 +3912,19 @@ app.post('/api/admin/business-email/verify',requireRole(['Super Admin']),require
   if(context){
    if(req.body?.confirmation!=='RESUME NEW NOTIFICATIONS ONLY'){await client.query('ROLLBACK');return res.status(400).json({error:'Confirm that older notifications will be held for review.'});}
    await quarantinePreviousOwnerJobs(client);
+   // A precision-only repair on the same proven database retains its original
+   // revision and external intent ledger. A crash cannot split publication
+   // across the binding file and PostgreSQL. The OTP and quarantine are atomic.
+   if(context.repair)ownerRevision=context.ownerRevision;
    const changed=context.repair
     ?await client.query("UPDATE ars_business_email_owner SET revision=$1,verified_at=NOW(),user_created_at=$3 WHERE id='owner' AND revision=$2 AND user_created_at=$4 AND user_id=$5 AND email=$6 AND enabled AND transport='smtp' RETURNING id",[ownerRevision,context.ownerRevision,context.repair.exactCreatedAt,context.repair.storedCreatedAt,account.id,account.email])
     :await client.query("UPDATE ars_business_email_owner SET revision=$1,verified_at=NOW() WHERE id='owner' AND revision=$2 RETURNING id",[ownerRevision,context.ownerRevision]);
    if(changed.rowCount!==1||!backupChangeObservationAllowed())throw Error('Owner protection changed.');
    // File first, then database commit: either matching new evidence or
    // mismatch and pause. Do not activate on incomplete publication.
-   await replaceEmailDeliveryBinding(runtimePaths.root,ownerRevision,context.identity);
+   if(context.repair){
+    if(!await openEmailDeliveryGuard(runtimePaths.root,ownerRevision,context.identity))throw Error('Original notification delivery evidence changed.');
+   }else await replaceEmailDeliveryBinding(runtimePaths.root,ownerRevision,context.identity);
   }else{
    const inserted=await client.query("INSERT INTO ars_business_email_owner(id,user_id,user_created_at,email,verified_at,enabled,revision) VALUES('owner',$1,$2,$3,NOW(),TRUE,$4) ON CONFLICT(id) DO NOTHING RETURNING id",[account.id,current.rows[0].created_at,account.email,ownerRevision]);
    if(!inserted.rowCount){await client.query('ROLLBACK');return res.status(409).json({error:'An owner email is already registered.'});}

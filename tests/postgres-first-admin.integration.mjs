@@ -204,8 +204,8 @@ test('first owner setup creates only one PostgreSQL admin and becomes permanentl
         assert.equal((await scratch.query(findRepair,[account.id,email])).rowCount,0);
         await scratch.query("UPDATE ars_business_email_owner SET user_created_at=$1 WHERE id='owner'",[candidate.stored_created_at]);
         const repairSql=statement("UPDATE ars_business_email_owner SET revision=$1,verified_at=NOW(),user_created_at=$3");
-        const nextRevision=randomUUID();
-        const args=[nextRevision,revision,candidate.exact_created_at,candidate.stored_created_at,account.id,email];
+        // Precision repair retains the original external intent identity.
+        const args=[revision,revision,candidate.exact_created_at,candidate.stored_created_at,account.id,email];
         assert.equal((await scratch.query(repairSql,[...args.slice(0,3),'2026-12-10 11:15:43.747+00',...args.slice(4)])).rowCount,0,'Wrong original timestamp cannot repair');
         assert.equal((await scratch.query(repairSql,[...args.slice(0,5),'other@example.invalid'])).rowCount,0,'Wrong owner cannot repair');
         assert.equal(await exact(),0);
