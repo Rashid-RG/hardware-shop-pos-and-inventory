@@ -10,7 +10,7 @@ function fixture(){
  if(sql.startsWith('INSERT INTO ars_customer_email_attempts')){if(state)return {rowCount:0};state='submitting';events.push('intent');return {rowCount:1};}
  if(sql.startsWith('UPDATE ars_customer_email_attempts')){state=args[3]||'uncertain';events.push(state);return {rowCount:1};}
  throw Error('Unexpected query');}};
- const input={db,shop:{id:'shop',name:'ARS Distributors'},allowed:()=>!paused,prepare:async()=>({job,recipient:job.recipient,transportSnapshot:{invoice:{id:'inv'}}}),inspect:async()=>{events.push('inspect');return true;},guard:{authorizeConsent:async()=>true,async reserve(){events.push('guard');if(reserved)return false;reserved=true;return true;}},submit:async()=>{send++;events.push('submit');return true;}};
+ const input={db,shop:{id:'shop',name:'ARS Distributors'},allowed:()=>!paused,prepare:async()=>({job,recipient:job.recipient,transportSnapshot:{invoice:{id:'inv'}},validateSource:async()=>true}),inspect:async()=>{events.push('inspect');return true;},guard:{authorizeConsent:async()=>true,async reserve(){events.push('guard');if(reserved)return false;reserved=true;return true;}},submit:async()=>{send++;events.push('submit');return true;}};
  return {input,events,state:()=>state,send:()=>send,pause:()=>{paused=true;},resume:()=>{paused=false;},withdraw:()=>{current=false;}};
 }
 test('provider acceptance follows both durable intents; second tick cannot resend',async()=>{
@@ -39,4 +39,20 @@ test('adapter sends structured snapshot to distinct customer route through prote
 
 test('restored local consent without external authorization cannot submit',async()=>{
  const f=fixture();assert.equal(await runCustomerEmailWorker({...f.input,guard:{...f.input.guard,authorizeConsent:async()=>false}}),'retry');assert.equal(f.send(),0);assert.equal(f.state(),null);
+});
+
+test('source changed during remote preflight or after external reservation prevents provider call',async()=>{
+ for(const phase of ['inspect','reserve']){
+  const f=fixture();let valid=true;
+  const prepare=async()=>({...await f.input.prepare(),validateSource:async()=>valid});
+  const input={...f.input,prepare};
+  if(phase==='inspect')input.inspect=async()=>{valid=false;return true;};
+  else input.guard={...f.input.guard,reserve:async()=>{valid=false;return true;}};
+  assert.equal(await runCustomerEmailWorker(input),phase==='inspect'?'paused':'uncertain');
+  assert.equal(f.send(),0);
+ }
+});
+test('missing source validator fails closed before provider inspection',async()=>{
+ const f=fixture();const prepare=async()=>({...await f.input.prepare(),validateSource:undefined});
+ assert.equal(await runCustomerEmailWorker({...f.input,prepare}),'retry');assert.equal(f.send(),0);assert.equal(f.state(),null);
 });

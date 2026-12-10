@@ -21,12 +21,12 @@ export async function runCustomerEmailWorker({db,shop,allowed,prepare,inspect,su
  const rows=(await db.query(currentSql+" AND o.shop_id=$1 AND NOT EXISTS(SELECT 1 FROM ars_customer_email_attempts a WHERE a.job_id=o.id) AND NOT EXISTS(SELECT 1 FROM ars_customer_email_preflight f WHERE f.job_id=o.id AND f.next_attempt_at>NOW()) ORDER BY o.created_at,o.id LIMIT 1",[shop.id])).rows;
  const j=rows[0];if(!j)return 'idle';
  if(j.shopId!==shop.id||!supported.includes(j.kind))return 'paused';
+ let p;
  const stillCurrent=async()=>{
   if(!allowed())return false;
   const row=(await db.query(currentSql+" AND o.shop_id=$1 AND o.id=$2",[j.shopId,j.id])).rows[0];
-  return !!row&&row.recipient===j.recipient&&keyFields.every(k=>row[k]===j[k])&&allowed()&&await guard.authorizeConsent(j)===true&&allowed();
+  return !!row&&row.recipient===j.recipient&&keyFields.every(k=>row[k]===j[k])&&allowed()&&await guard.authorizeConsent(j)===true&&allowed()&&typeof p?.validateSource==='function'&&await p.validateSource()===true&&allowed();
  };
- let p;
  try{
   p=await prepare(j);
   if(!matches(j,p)||!p.transportSnapshot||!await stillCurrent()||await inspect(j,p,stillCurrent)!==true){if(allowed())await defer(db,j);return 'retry';}

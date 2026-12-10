@@ -1,5 +1,6 @@
 // Held-job message preparation only. No provider calls or queue state changes.
-// The eventual transport must independently authorize the recipient and source again.
+// The transport must independently authorize the recipient and source again.
+import {createHash} from 'node:crypto';
 import {validNotificationEmail,invoiceEmail,customerPaymentReceiptEmail,customerRegistrationConfirmationEmail,customerQuotationEmail} from './businessEmail.mjs';
 import {buildCustomerQuotationReport,customerPdfAttachment} from './customerEmailDocuments.mjs';
 const kinds=['invoice','payment-receipt','registration','quotation'];
@@ -13,7 +14,7 @@ async function readBinding(db,jobId,shopId){
 const same=(a,b)=>a&&b&&['id','shop_id','customer_id','incarnation','preference_revision','recipient','kind','source_id'].every(k=>a[k]===b[k]);
 async function invoiceSource(c,j){
  const args=[j.shop_id,j.customer_id,j.source_id];
- const t=(await c.query("SELECT t.*,d.due_date::text AS due_day FROM sales_transactions t LEFT JOIN ars_invoice_due_dates d ON d.shop_id=t.shop_id AND d.invoice_id=t.id WHERE t.shop_id=$1 AND t.customer_id=$2 AND t.id=$3 AND t.status='Completed'",args)).rows[0];
+ const t=(await c.query("SELECT t.*,d.due_date::text AS due_day FROM sales_transactions t LEFT JOIN ars_invoice_due_dates d ON d.shop_id=t.shop_id AND d.invoice_id=t.id WHERE t.shop_id=$1 AND t.customer_id=$2 AND t.id=$3 AND t.status='Completed' AND NOT EXISTS(SELECT 1 FROM ars_gl_sales_returns r WHERE r.shop_id=t.shop_id AND r.invoice_id=t.id)",args)).rows[0];
  if(!t||!t.invoice_number||!t.customer_name||t.shop_id!==j.shop_id||t.customer_id!==j.customer_id||t.id!==j.source_id||t.status!=='Completed')throw Error('Invoice source unavailable.');
  const items=(await c.query("SELECT i.* FROM sales_transaction_items i JOIN sales_transactions t ON t.id=i.transaction_id WHERE t.shop_id=$1 AND t.customer_id=$2 AND t.id=$3 ORDER BY i.id",args)).rows.map(x=>({productId:x.product_id,productName:x.product_name,invoiceDescription:x.invoice_description,variantId:x.variant_id,variantName:x.variant_name,variantUnit:x.variant_unit,variantSku:x.variant_sku,sellingUnitId:x.selling_unit_id,sellingUnitLabel:x.selling_unit_label,baseUnitsPerSaleUnit:x.base_units_per_sale_unit,quantity:Number(x.quantity),sellingPrice:Number(x.selling_price),discount:Number(x.discount),discountAmount:Number(x.discount_amount)}));
  if(!items.length||items.some(x=>!x.productName||!Number.isFinite(x.quantity)||x.quantity<=0||cents(x.sellingPrice)<0||!Number.isFinite(x.discount)||x.discount<0||x.discount>100||cents(x.discountAmount)<0))throw Error('Invalid saved invoice items.');
@@ -29,6 +30,35 @@ async function receiptSource(c,j){
  if(p.invoice_id&&(cents(s.invoiceTotal)-cents(s.previousPayments)-cents(s.returnReduction??0)-cents(amount)!==cents(s.balanceAfter)))throw Error('Payment receipt requires reconciliation.');
  if(!p.invoice_id&&(s.invoiceNumber||s.invoiceTotal!==undefined))throw Error('Historical receipt requires dedicated preparation.');
  return {reference:p.id,customerName:p.customer_name,date:p.day,amount,method:p.payment_method,balanceAfter:s.balanceAfter,balanceScope:p.invoice_id?'invoice':'account',invoiceNumber:p.invoice_id?s.invoiceNumber:undefined};
+}
+// Strict sending policy: held legacy invoices and unallocated receipts need
+// dedicated reconciliation before automatic transport is enabled for them.
+function invoiceLinesReconcile(source){
+ if(source.wholesaleMeta?.lineMathVersion!==1)return false;
+ let subtotal=0n;
+ for(const i of source.items){
+  if(!Number.isSafeInteger(i.quantity)||i.quantity<=0||cents(i.discount)>10000)return false;
+  const gross=BigInt(cents(i.sellingPrice))*BigInt(i.quantity);
+  const adjusted=(gross*(10000n-BigInt(cents(i.discount)))+5000n)/10000n;
+  const fixed=BigInt(cents(i.discountAmount));
+  if(fixed>adjusted)return false;
+  subtotal+=adjusted-fixed;
+ }
+ return subtotal===BigInt(cents(source.subtotal))&&cents(source.discountAmount)<=cents(source.subtotal);
+}
+const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+async function currentFinancialEvidence(c,j,source){
+ if(j.kind==='invoice'){
+  if(!invoiceLinesReconcile(source))return false;
+  const rows=(await c.query("SELECT 1 FROM ars_gl_journals g WHERE g.shop_id=$1 AND g.source_kind='Sale' AND g.source_id=$2 AND NOT EXISTS(SELECT 1 FROM ars_gl_journals v WHERE v.shop_id=g.shop_id AND v.source_kind='Reversal' AND v.source_id=g.id)",[j.shop_id,j.source_id])).rows;
+  return rows.length===1;
+ }
+ if(j.kind==='payment-receipt'){
+  if(source.balanceScope!=='invoice'||!source.invoiceNumber)return false;
+  const rows=(await c.query("SELECT 1 FROM customer_credit_payments p JOIN sales_transactions t ON t.shop_id=p.shop_id AND t.id=p.invoice_id AND t.customer_id=p.customer_id JOIN ars_gl_journals g ON g.shop_id=p.shop_id AND g.source_kind='CustomerCollection' AND g.source_id=p.id AND g.posting_date=p.date JOIN ars_gl_journals s ON s.shop_id=t.shop_id AND s.source_kind='Sale' AND s.source_id=t.id WHERE p.shop_id=$1 AND p.customer_id=$2 AND p.id=$3 AND t.status='Completed' AND t.invoice_number=$4 AND t.total=(p.receipt_snapshot->>'invoiceTotal')::numeric AND NOT EXISTS(SELECT 1 FROM ars_gl_sales_returns r WHERE r.shop_id=t.shop_id AND r.invoice_id=t.id) AND NOT EXISTS(SELECT 1 FROM ars_gl_journals v WHERE v.shop_id=p.shop_id AND v.source_kind='Reversal' AND v.source_id IN (g.id,s.id))",[j.shop_id,j.customer_id,j.source_id,source.invoiceNumber])).rows;
+  return rows.length===1;
+ }
+ return false;
 }
 async function registrationSource(c,j){
  const row=(await c.query('SELECT id,shop_id,name FROM customers WHERE shop_id=$1 AND id=$2 AND id=$3 AND created_at=$4::timestamptz',[j.shop_id,j.customer_id,j.source_id,j.incarnation])).rows[0];
@@ -75,5 +105,24 @@ export async function prepareHeldCustomerEmail({db,jobId,shop,renderInvoice,rend
  if(job.kind==='payment-receipt')transportSnapshot=Object.fromEntries(Object.entries(source).filter(([,v])=>v!==undefined));
  // Recheck the binding after rendering. Preparation is not permission to send.
  if(!same(job,await readBinding(db,jobId,shop.id)))return null;
- return {job:{id:job.id,shopId:job.shop_id,customerId:job.customer_id,kind:job.kind,sourceId:job.source_id,preferenceRevision:job.preference_revision},recipient:job.recipient,message,transportSnapshot,deliveryAvailable:false};
+ // Capture immutable digests in the closure, not a writable flag on the job.
+ // Check the exact source, attachment bytes and submitted snapshot on every
+ // admission callback. No PDF regeneration or network call is needed.
+ const sourceDigest=digest(source),transportDigest=transportSnapshot?digest(transportSnapshot):null;
+ const validateSource=async()=>{
+  if(!transportDigest||digest(transportSnapshot)!==transportDigest)return false;
+  const current=await db.connect();
+  try{
+   await current.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+   const live=await readBinding(current,jobId,shop.id);
+   let valid=false;
+   if(same(job,live)&&['invoice','payment-receipt'].includes(live.kind)){
+    const saved=live.kind==='invoice'?await invoiceSource(current,live):await receiptSource(current,live);
+    valid=digest(saved)===sourceDigest&&await currentFinancialEvidence(current,live,saved);
+   }
+   await current.query('COMMIT');
+   return valid&&digest(transportSnapshot)===transportDigest;
+  }catch{try{await current.query('ROLLBACK');}catch{}return false;}finally{current.release();}
+ };
+ return {job:{id:job.id,shopId:job.shop_id,customerId:job.customer_id,kind:job.kind,sourceId:job.source_id,preferenceRevision:job.preference_revision},recipient:job.recipient,message,transportSnapshot,validateSource,deliveryAvailable:false};
 }
