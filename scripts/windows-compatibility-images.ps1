@@ -1,3 +1,14 @@
+# Windows PowerShell 5.1 represents redirected native stderr as error records.
+# Keep strict PowerShell errors at the caller; scope native stderr handling
+# to the invocation and retain the actual native exit code as the failure gate.
+function Invoke-ArsCompatibilityNative([string]$Executable,[string[]]$Arguments) {
+ $ErrorActionPreference='Continue'
+ $output=@(& $Executable @Arguments 2>$null)
+ $exitCode=$LASTEXITCODE
+ if ($exitCode -ne 0) {throw "Compatibility native command failed (exit $exitCode)."}
+ return $output
+}
+
 # Build only disposable Linux dependency images from already verified
 # package/lock files, before creating any installed maintenance hold.
 # No live application tree, database, Docker socket, or secrets are mounted.
@@ -7,10 +18,9 @@ function Get-ArsCompatibilityImages($Previous,$Candidate,[bool]$Prepare,[string]
  foreach ($key in @('DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH')) {
   if ([Environment]::GetEnvironmentVariable($key,'Process')) {throw 'Custom Docker connection is unsupported.'}
  }
+ $dockerExe=(Get-Command docker.exe -CommandType Application -ErrorAction Stop).Source
  function Invoke-ImageDocker([string[]]$Arguments) {
-  $output=@(& docker @Arguments 2>$null)
-  if ($LASTEXITCODE -ne 0) {throw 'Compatibility image preparation failed.'}
-  return $output
+  Invoke-ArsCompatibilityNative $dockerExe $Arguments
  }
  $endpoint=@(Invoke-ImageDocker @('context','inspect','--format','{{.Endpoints.docker.Host}}'))
  if ($endpoint.Count -ne 1 -or $endpoint[0] -notin @('npipe:////./pipe/docker_engine','npipe:////./pipe/dockerDesktopLinuxEngine')) {throw 'Local Docker engine required.'}

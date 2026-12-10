@@ -52,6 +52,7 @@ Write-Host 'Windows PowerShell credential creation and exclusive ACL verified.'
 & (Join-Path $PSScriptRoot 'test-windows-identity-probe-bundle.ps1')
 & (Join-Path $PSScriptRoot 'test-windows-setup-destination.ps1')
 & (Join-Path $PSScriptRoot 'test-windows-prerequisite-docker.ps1')
+Invoke-Checked (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe') @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $PSScriptRoot 'test-windows-compatibility-native-command.ps1'))
 & (Join-Path $PSScriptRoot 'test-windows-prepare-repair.ps1')
 & (Join-Path $PSScriptRoot 'test-windows-repair-backup-review.ps1')
 & (Join-Path $PSScriptRoot 'test-windows-repair-readiness.ps1')
