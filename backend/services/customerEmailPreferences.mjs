@@ -34,7 +34,7 @@ export async function readCustomerEmailPreferences(db,shopId,customerId){
  const enabled=row.enabled===true&&row.current_review===true&&validNotificationEmail(row.email);
  return {email:row.email||'',enabled,kinds:enabled?row.kinds:[],overdueDays:row.overdue_days||7,reviewStatus:enabled?'administrator-reviewed':row.revision?'review-required':'not-reviewed',deliveryAvailable:false,revision:row.revision||null};
 }
-export async function saveCustomerEmailPreferences(db,shopId,customerId,actor,input){
+export async function saveCustomerEmailPreferences(db,shopId,customerId,actor,input,retainRevocation){
  if(!eligible(customerId)||!shopId||!actor)throw Error('Select a named customer.');
  const p=parseCustomerEmailPreferences(input);
  const c=await db.connect();
@@ -43,9 +43,10 @@ export async function saveCustomerEmailPreferences(db,shopId,customerId,actor,in
   const customer=(await c.query('SELECT email,created_at::text AS incarnation FROM customers WHERE shop_id=$1 AND id=$2 FOR UPDATE',[shopId,customerId])).rows[0];
   if(!customer)throw Error('Customer not found.');
   if(p.enabled&&(!validNotificationEmail(customer.email)||customer.email!==p.reviewedEmail))throw Error('Customer email changed. Review the current address.');
-  if(Object.hasOwn(input,'expectedRevision')){
+  if(Object.hasOwn(input,'expectedRevision')||typeof retainRevocation==='function'){
    const previous=(await c.query('SELECT revision FROM ars_customer_email_preferences WHERE shop_id=$1 AND customer_id=$2 FOR UPDATE',[shopId,customerId])).rows[0];
-   if((previous?.revision||null)!==input.expectedRevision)throw Error('Customer email preferences changed. Reload and review again.');
+   if(Object.hasOwn(input,'expectedRevision')&&(previous?.revision||null)!==input.expectedRevision)throw Error('Customer email preferences changed. Reload and review again.');
+   if(previous?.revision&&typeof retainRevocation==='function')await retainRevocation({shopId,customerId,preferenceRevision:previous.revision});
   }
   const revision=randomUUID(),args=[shopId,customerId,customer.incarnation,customer.email||'',p.enabled,JSON.stringify(p.kinds),p.overdueDays,revision,p.evidence,actor];
   await c.query(`INSERT INTO ars_customer_email_preferences(shop_id,customer_id,customer_created_at,email,enabled,kinds,overdue_days,revision,evidence,actor)
@@ -58,7 +59,11 @@ export async function saveCustomerEmailPreferences(db,shopId,customerId,actor,in
 }
 // Called inside the same locked customer contact transaction. Even a later
 // change back to the old address does not restore the previous permission.
-export async function invalidateChangedCustomerEmail(client,shopId,customerId,email,actor){
+export async function invalidateChangedCustomerEmail(client,shopId,customerId,email,actor,retainRevocation){
+ if(typeof retainRevocation==='function'){
+  const previous=(await client.query("SELECT revision FROM ars_customer_email_preferences WHERE shop_id=$1 AND customer_id=$2 AND email IS DISTINCT FROM COALESCE($3,'') FOR UPDATE",[shopId,customerId,email])).rows[0];
+  if(previous?.revision)await retainRevocation({shopId,customerId,preferenceRevision:previous.revision});
+ }
  const revision=randomUUID();
  await client.query(`WITH revoked AS (
  UPDATE ars_customer_email_preferences SET enabled=FALSE,kinds='[]'::jsonb,revision=$4,

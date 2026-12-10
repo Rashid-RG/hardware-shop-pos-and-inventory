@@ -1336,7 +1336,8 @@ export const updateCustomerContact = async (
   shopId: string,
   details: Pick<Customer, 'name' | 'phone' | 'email' | 'address'>,
   actor: string,
-  role: string
+  role: string,
+  retainRevocation?:(scope:{shopId:string;customerId:string;preferenceRevision:string})=>Promise<unknown>
 ) => {
   const client = await pool.connect();
   try {
@@ -1347,7 +1348,7 @@ export const updateCustomerContact = async (
       [details.name, details.phone, details.email, details.address, customerId, shopId]
     );
     if (!updated.rowCount) throw new Error('Customer not found in this shop.');
-    await invalidateChangedCustomerEmail(client,shopId,customerId,details.email,actor);
+    await invalidateChangedCustomerEmail(client,shopId,customerId,details.email,actor,retainRevocation);
     await client.query(
       `INSERT INTO activity_logs (id, shop_id, date, user_name, role, action, details)
        VALUES ($1,$2,NOW(),$3,$4,'Updated Customer',$5)`,

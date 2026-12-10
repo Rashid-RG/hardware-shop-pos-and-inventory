@@ -35,6 +35,53 @@ async function binding(root,installationRevision,database){
   return dir;
  }catch{return null;}
 }
+// Consent evidence is independent of the database and owner revision.
+// No raw email, name, address or consent document is retained here.
+function consentKey({shopId,customerId,preferenceRevision}){
+ if(!id(shopId)||!id(customerId)||customerId==='cust-walkin'||!uuid(preferenceRevision))throw Error('Invalid customer consent identity.');
+ return createHash('sha256').update(JSON.stringify(['ars-customer-consent-v1',shopId,customerId,preferenceRevision])).digest('hex');
+}
+function consentProof(scope){
+ if(typeof scope.recipient!=='string'||!scope.recipient||scope.recipient.length>254||/[\x00-\x1f\x7f]/.test(scope.recipient))throw Error('Invalid consent recipient.');
+ return createHash('sha256').update(JSON.stringify(['ars-customer-consent-address-v1',consentKey(scope),scope.recipient])).digest('hex');
+}
+async function exists(path){
+ try{await lstat(path);return true;}catch(e){if(e.code==='ENOENT')return false;throw e;}
+}
+async function approved(dir,scope,installationRevision){
+ const key=consentKey(scope),revocation=join(dir,key+'.revoked'),path=join(dir,key+'.approved');
+ if(await exists(revocation))return false;
+ try{
+  const info=await lstat(path);
+  if(!info.isFile()||info.isSymbolicLink()||info.size<1||info.size>4096||!samePath(await realpath(path),path))return false;
+  const p=JSON.parse(await readFile(path,'utf8'));
+  return p.schema===1&&p.key===key&&p.installationRevision===installationRevision&&p.proof===consentProof(scope)&&!await exists(revocation);
+ }catch{return false;}
+}
+// Called BEFORE committing a consent replacement or address change, even if
+// delivery flags are off. A failed database commit intentionally leaves the
+// old approval revoked. Only explicit fresh consent may create a new revision.
+export async function retainCustomerConsentRevocation(root,scope){
+ const key=consentKey(scope),canonical=await realpath(root);
+ // A never-provisioned directory contains no positive authorization. Do not
+ // silently create or recreate a delivery binding here.
+ if(!await exists(join(canonical,'customer-email-delivery-evidence')))return false;
+ const dir=await directory(root);
+ try{await exclusive(join(dir,key+'.revoked'),{schema:1,key,revokedAt:new Date().toISOString()});}
+ catch(e){if(e.code!=='EEXIST')throw e;}
+ return true;
+}
+// Explicit internal provisioning only, after fresh independent mailbox and
+// consent review. Never call automatically from a restored database row.
+export async function attestCustomerConsent(root,installationRevision,database,scope){
+ const dir=await binding(root,installationRevision,database);
+ if(!dir)throw Error('Customer consent evidence unavailable.');
+ const key=consentKey(scope),proof=consentProof(scope);
+ if(await exists(join(dir,key+'.revoked')))return false;
+ try{await exclusive(join(dir,key+'.approved'),{schema:1,key,proof,installationRevision});}
+ catch(e){if(e.code!=='EEXIST')throw e;}
+ return approved(dir,scope,installationRevision);
+}
 // No recipient, amount or payload is stored in the intent. Deduplicate by
 // stable event identity, not the mutable preference revision or address.
 export function customerDeliveryIntentKey(job){
@@ -47,7 +94,11 @@ export function customerDeliveryIntentKey(job){
 }
 export async function openCustomerDeliveryGuard(root,installationRevision,database){
  if(!await binding(root,installationRevision,database))return null;
- return {async reserve(job){
+ return {async authorizeConsent(job){
+  const dir=await binding(root,installationRevision,database);
+  if(!dir)return false;
+  try{return await approved(dir,job,installationRevision);}catch{return false;}
+ },async reserve(job){
   const key=customerDeliveryIntentKey(job);
   const dir=await binding(root,installationRevision,database);
   if(!dir)throw Error('Customer delivery evidence is unavailable.');

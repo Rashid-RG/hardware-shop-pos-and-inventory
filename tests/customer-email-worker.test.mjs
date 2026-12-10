@@ -10,7 +10,7 @@ function fixture(){
  if(sql.startsWith('INSERT INTO ars_customer_email_attempts')){if(state)return {rowCount:0};state='submitting';events.push('intent');return {rowCount:1};}
  if(sql.startsWith('UPDATE ars_customer_email_attempts')){state=args[3]||'uncertain';events.push(state);return {rowCount:1};}
  throw Error('Unexpected query');}};
- const input={db,shop:{id:'shop',name:'ARS Distributors'},allowed:()=>!paused,prepare:async()=>({job,recipient:job.recipient,transportSnapshot:{invoice:{id:'inv'}}}),inspect:async()=>{events.push('inspect');return true;},guard:{async reserve(){events.push('guard');if(reserved)return false;reserved=true;return true;}},submit:async()=>{send++;events.push('submit');return true;}};
+ const input={db,shop:{id:'shop',name:'ARS Distributors'},allowed:()=>!paused,prepare:async()=>({job,recipient:job.recipient,transportSnapshot:{invoice:{id:'inv'}}}),inspect:async()=>{events.push('inspect');return true;},guard:{authorizeConsent:async()=>true,async reserve(){events.push('guard');if(reserved)return false;reserved=true;return true;}},submit:async()=>{send++;events.push('submit');return true;}};
  return {input,events,state:()=>state,send:()=>send,pause:()=>{paused=true;},resume:()=>{paused=false;},withdraw:()=>{current=false;}};
 }
 test('provider acceptance follows both durable intents; second tick cannot resend',async()=>{
@@ -21,7 +21,7 @@ test('offline preflight defers without reserving; missing guard fails closed',as
  const g=fixture();assert.equal(await runCustomerEmailWorker({...g.input,guard:null}),'paused');assert.equal(g.send(),0);
 });
 test('ambiguous provider result and duplicate external intent are never retried',async()=>{
- for(const patch of [{submit:async()=>{throw Error('lost');}},{guard:{reserve:async()=>false}}]){
+ for(const patch of [{submit:async()=>{throw Error('lost');}},{guard:{authorizeConsent:async()=>true,reserve:async()=>false}}]){
   const f=fixture();assert.equal(await runCustomerEmailWorker({...f.input,...patch}),'uncertain');assert.equal(await runCustomerEmailWorker(f.input),'idle');assert.equal(f.state(),'uncertain');assert.equal(f.send(),0);
  }
 });
@@ -29,10 +29,14 @@ test('shutdown during submission preserves intent for exclusive restart recovery
  const f=fixture();assert.equal(await runCustomerEmailWorker({...f.input,submit:async()=>{f.pause();return true;}}),'accepted');assert.equal(f.state(),'submitting');f.resume();await recoverInterruptedCustomerDelivery(f.input.db,'shop');assert.equal(f.state(),'uncertain');assert.equal(await runCustomerEmailWorker(f.input),'idle');
 });
 test('changed consent after reserve cannot submit',async()=>{
- const f=fixture();assert.equal(await runCustomerEmailWorker({...f.input,guard:{reserve:async()=>{f.withdraw();return true;}}}),'uncertain');assert.equal(f.send(),0);
+ const f=fixture();assert.equal(await runCustomerEmailWorker({...f.input,guard:{authorizeConsent:async()=>true,reserve:async()=>{f.withdraw();return true;}}}),'uncertain');assert.equal(f.send(),0);
 });
 test('adapter sends structured snapshot to distinct customer route through protected binding',async()=>{
  let captured;const a=createCustomerFinancialAdapter({client:{async customerFinancial(args){captured=args;return {state:'accepted'};}},binding:{credentialId:'cred',ownerId:'owner',installationId:'device',email:'owner@example.com'},shop:{id:'shop',name:'ARS Distributors'}});
  assert.equal(await a.submit(job,{recipient:job.recipient,transportSnapshot:{invoice:{id:'inv'}}},async()=>true),true);
  assert.equal(captured.expectedEmail,'owner@example.com');assert.equal(captured.customerEmail,job.recipient);assert.equal(captured.kind,'customer-invoice');assert.equal(captured.body.sourceId,'inv');
+});
+
+test('restored local consent without external authorization cannot submit',async()=>{
+ const f=fixture();assert.equal(await runCustomerEmailWorker({...f.input,guard:{...f.input.guard,authorizeConsent:async()=>false}}),'retry');assert.equal(f.send(),0);assert.equal(f.state(),null);
 });
