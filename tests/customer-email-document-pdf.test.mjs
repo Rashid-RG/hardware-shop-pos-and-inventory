@@ -12,6 +12,6 @@ test('server PDF quotation and statement use shared numbered layout and complete
  for(const report of [quote,statement]){
   const pdf=await renderBusinessReportPdf(report,brand,null);assert.equal(customerPdfAttachment(pdf,report.filename).content,pdf);const p=pages(pdf);
   assert.ok(p.length>=1);p.forEach((v,i)=>{assert.ok(v.includes('Powered by RS Nextward'));assert.ok(v.includes('Page '+(i+1)+' of '+p.length));});
-  if(report===statement){assert.ok(p.length>1);assert.ok(p.join(' ').includes('INV-080'));}else assert.ok(p.join(' ').includes('Hammer'));
+  if(report===statement){assert.ok(p.length>1);for(let i=1;i<=80;i++){const id='INV-'+String(i).padStart(3,'0');assert.equal(p.filter(page=>page.includes(id)).length,1,'Expected one page with '+id);}p.forEach(page=>{assert.ok(page.includes('ARS Distributors'));assert.ok(page.includes('Reference'));});}else assert.ok(p.join(' ').includes('Hammer'));
  }
 });

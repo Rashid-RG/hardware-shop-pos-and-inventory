@@ -3,7 +3,7 @@
 const escapeHtml=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const cleanHeader=value=>String(value??'').replace(/[\r\n\u0000-\u001f\u007f]/g,' ').trim().slice(0,180);
 export function validNotificationEmail(value){
- return typeof value==='string'&&value.length<=254&&/^[^\s@<>,;:"\\]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(value);
+ return typeof value==='string'&&value.length<=254&&!/[\u0000-\u001f\u007f]/.test(value)&&/^[^\s@<>,;:"\\]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(value);
 }
 // Fixed public brand artwork only. Pin to the reviewed asset commit; never
 // derive a URL from a recipient, invoice, shop, environment or user input.
