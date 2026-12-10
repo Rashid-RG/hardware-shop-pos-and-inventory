@@ -1,4 +1,5 @@
 name: Hardware POS checks
+# Batch 46 consolidated 1.0.12 release candidate: run all existing gates after financial, email and recovery changes.
 # Consolidated email trigger and recovery candidate; retain all existing acceptance gates.
 # Native acceptance retry after completed run 48416133220; batches 18–20 and confirmed CI fixes.
 # Native acceptance candidate after business logic and UI batches 1–17; retain every existing gate.
