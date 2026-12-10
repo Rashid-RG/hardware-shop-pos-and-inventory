@@ -6,8 +6,8 @@ import {prepareManagedProviderRequest,submitManagedProviderMail} from './brevo-p
 import {invoiceEmail,customerPaymentReceiptEmail,customerRegistrationConfirmationEmail,customerQuotationEmail,customerChequeStatusEmail,customerOutstandingReminderEmail,customerMonthlyStatementEmail,customerSettledAccountEmail,customerSalesReturnEmail,customerFifoReceiptEmail,customerRefundPaymentEmail,validNotificationEmail} from '../../backend/services/businessEmail.mjs';
 import {validCustomerVerificationInput} from './customer-verification.mjs';
 import {customerConsentKey} from './customer-revocation.mjs';
+import {isCustomerNotificationKind} from './customer-notification-policy.mjs';
 const reminders=new Set(['customer-upcoming-reminder','customer-due-reminder','customer-overdue-reminder']);
-const kinds=new Set(['customer-invoice','customer-payment-receipt','customer-registration','customer-quotation','customer-cheque-status','customer-monthly-statement','customer-settled-account','customer-invoice-cancellation','customer-partial-return','customer-fifo-receipt','customer-refund-payment',...reminders]);
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
 const short=(v,n=160)=>typeof v==='string'&&v.trim().length>0&&v.length<=n&&!/[\u0000-\u001f\u007f]/.test(v);
 const day=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
@@ -20,7 +20,7 @@ const statementPeriod=ms=>{const to=new Date(Date.parse(colomboDay(ms).slice(0,7
 const reminderKey=(owner,b,source)=>sha(['ARS customer daily reminder v1',owner,b.shopId,b.customerId,source]);
 const invalid=()=>{throw Error('Invalid customer notification.');};
 export function renderCustomerFinancialNotification(kind,body){
- if(!kinds.has(kind)||!only(body,['binding','sourceId','shopName','snapshot'])||!id(body.sourceId)||!short(body.shopName)||!validCustomerVerificationInput(body.binding)||typeof body.binding.addressProof!=='string')invalid();
+ if(!isCustomerNotificationKind(kind)||!only(body,['binding','sourceId','shopName','snapshot'])||!id(body.sourceId)||!short(body.shopName)||!validCustomerVerificationInput(body.binding)||typeof body.binding.addressProof!=='string')invalid();
  const s=body.snapshot;
  if(kind==='customer-refund-payment'){
   const fields=['eventId','customerName','invoiceNumber','date','invoiceTotal','refundAmount','debtCancelled','cashAmount','bankTransferAmount','clearedChequeAmount'];
@@ -92,7 +92,7 @@ async function reserve(db,auth,b,kind,source,recipient,globalLimit,settlementDay
  return row?.attempt_id===attemptId?{ownerId:auth.ownerId,eventKey,attemptId}:null;
 }
 export async function inspectCustomerFinancialGrant({db,token,kind,binding}){
- if(!kinds.has(kind)||!validCustomerVerificationInput(binding)||typeof binding.addressProof!=='string')return {state:'held-for-review'};
+ if(!isCustomerNotificationKind(kind)||!validCustomerVerificationInput(binding)||typeof binding.addressProof!=='string')return {state:'held-for-review'};
  const auth=await authorizeMailInstallation(db,token,'invoice');
  if(!auth)return {state:'unauthorized'};
  try{return {state:await lookup(db,auth,binding,kind)?'authorized':'held-for-review'};}catch{return {state:'held-for-review'};}
