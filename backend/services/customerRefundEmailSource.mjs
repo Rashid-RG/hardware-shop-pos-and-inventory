@@ -38,6 +38,16 @@ export async function readCustomerRefundEmailSource(c,j){
  const args=[j.shop_id,j.customer_id,j.source_id];
  const rows=(await c.query("SELECT id,total,payment_method AS method,(date AT TIME ZONE 'Asia/Colombo')::date::text AS day FROM sales_transactions WHERE shop_id=$1 AND customer_id=$2 AND id=$3 AND status='Refunded'",args)).rows;
  const invoice=rows.length===1?rows[0]:null;if(!invoice)fail();
+ // A cancelled unpaid balance is only established by the original full
+ // receivable debit and its exact reversal, not by the invoice total alone.
+ if(invoice.method==='Credit Account'){
+  const evidence=(await c.query(`SELECT g.id,
+   (SELECT COALESCE(SUM(l.debit-l.credit),0) FROM ars_gl_lines l JOIN ars_gl_account_mappings m ON m.shop_id=l.shop_id AND m.account_code=l.account_code AND m.mapping_kind='receivables' AND m.source_id='control' JOIN ars_gl_accounts a ON a.shop_id=m.shop_id AND a.code=m.account_code AND a.kind='Asset' WHERE l.shop_id=g.shop_id AND l.journal_id=g.id) AS receivable,
+   (SELECT COALESCE(SUM(l.debit),0)=COALESCE(SUM(l.credit),0) AND COALESCE(SUM(l.debit),0)>0 FROM ars_gl_lines l WHERE l.shop_id=g.shop_id AND l.journal_id=g.id) AS balanced
+   FROM ars_gl_journals g WHERE g.shop_id=$1 AND g.source_kind='Sale' AND g.source_id=$2 AND g.posting_date=$3::date`,[j.shop_id,invoice.id,invoice.day])).rows;
+  if(evidence.length!==1||evidence[0].balanced!==true||cents(evidence[0].receivable)!==cents(invoice.total))fail();
+ }
+
  const payments=(await c.query(`SELECT p.id,p.amount,p.payment_method AS method,p.date::text AS day,
  (SELECT COUNT(*) FROM ars_gl_journals g WHERE g.shop_id=p.shop_id AND g.source_kind='CustomerCollection' AND g.source_id=p.id)=1 AND
  EXISTS(SELECT 1 FROM ars_gl_journals g WHERE g.shop_id=p.shop_id AND g.source_kind='CustomerCollection' AND g.source_id=p.id AND g.posting_date=p.date) AS posted,

@@ -618,3 +618,61 @@ test('combined ARS wholesale accounting cycle reconciles stock, receivables, pay
   await db.end();
  }
 });
+
+test('customer refund email reads real posted sale, collection and reversal evidence',{timeout:60000},async()=>{
+ const {readCustomerRefundEmailSource}=await import('../backend/services/customerRefundEmailSource.mjs');
+ const {reverseJournal}=await import('../backend/ledgerPosting.ts');
+ const db=new pg.Client({connectionString:url.toString()}),schema='refund_mail_ci_'+randomUUID().replaceAll('-','');
+ const shop='shop-a',customer='c1',day='2026-01-01',refundDay='2026-01-02';
+ await db.connect();
+ try{
+  await db.query('CREATE SCHEMA '+schema);await db.query('SET search_path TO '+schema);
+  await initGeneralLedger(db);
+  // Minimal operational fixture tables, isolated from every actual customer.
+  // Real accounting tables, triggers and the production source reader are used.
+  await db.query(`
+   CREATE TABLE sales_transactions(id text PRIMARY KEY,shop_id text,customer_id text,customer_name text,invoice_number text,total numeric(12,2),payment_method text,status text,date timestamptz,refunded_at timestamptz);
+   CREATE TABLE customer_credit_payments(id text PRIMARY KEY,shop_id text,customer_id text,invoice_id text,amount numeric(12,2),payment_method text,date date,receipt_snapshot jsonb);
+   CREATE TABLE ars_financial_accounts(id text,shop_id text,kind text,PRIMARY KEY(shop_id,id));
+   CREATE TABLE ars_financial_movements(id text PRIMARY KEY,shop_id text,source_id text,account_id text,movement_kind text,amount numeric(12,2),effective_date date);
+   CREATE TABLE ars_customer_cheques(id text,shop_id text,customer_id text,invoice_id text,historical_bill_id text,payment_id text,status text,amount numeric(12,2),deposit_account_id text,received_date date,due_date date);
+   CREATE TABLE ars_customer_cheque_events(shop_id text,cheque_id text,previous_status text,next_status text,effective_date date);
+   CREATE TABLE ars_historical_receivable_payments(shop_id text,payment_id text,bill_id text);
+   CREATE TABLE ars_historical_receivable_activations(shop_id text,id text,customer_id text);
+   INSERT INTO ars_gl_accounts(shop_id,code,name,kind) VALUES('shop-a','1000','Cash','Asset'),('shop-a','1200','Receivables','Asset'),('shop-a','4000','Sales','Revenue');
+   INSERT INTO ars_gl_account_mappings(shop_id,mapping_kind,source_id,account_code,evidence,recorded_by) VALUES('shop-a','financialAccount','cash','1000','CI','CI'),('shop-a','receivables','control','1200','CI','CI');
+   INSERT INTO ars_gl_cutover(shop_id,cutover_date,evidence,approved_by,posting_enabled) VALUES('shop-a','2026-01-01','CI','CI',true);
+   INSERT INTO ars_financial_accounts VALUES('cash','shop-a','Office Cash');
+  `);
+  const read=id=>readCustomerRefundEmailSource(db,{kind:'refund-payment',shop_id:shop,customer_id:customer,source_id:id});
+  const tx=async fn=>{await db.query('BEGIN');try{await fn();await db.query('COMMIT');}catch(e){await db.query('ROLLBACK');throw e;}};
+  const journal=(id,sourceKind,sourceId,destination,origin,amount)=>postJournal(db,{id,shopId:shop,postingDate:day,sourceKind,sourceId,description:'CI synthetic',actor:'CI',lines:[{accountCode:destination,debit:amount,credit:'0'},{accountCode:origin,debit:'0',credit:amount}]});
+  const reverse=(id,originalId)=>reverseJournal(db,{id,originalId,shopId:shop,postingDate:refundDay,actor:'CI',reason:'CI synthetic reversal'});
+  async function makeInvoice(id,amount,receivable,paid){
+   await tx(async()=>{
+    await db.query("INSERT INTO sales_transactions VALUES($1,$2,$3,'CI customer',$1,$4,'Credit Account','Refunded',$5::date,$6::date)",[id,shop,customer,amount,day,refundDay]);
+    await journal('sale:'+id,'Sale',id,'1200','4000',receivable);
+    await reverse('refund:'+id,'sale:'+id);
+    if(paid){
+     const payment='pay-'+id;
+     await db.query("INSERT INTO customer_credit_payments VALUES($1,$2,$3,$4,$5,'Cash',$6,'{}'::jsonb)",[payment,shop,customer,id,paid,day]);
+     await journal('collection:'+payment,'CustomerCollection',payment,'1000','1200',paid);
+     await reverse('refund-collection:'+payment,'collection:'+payment);
+     await db.query("INSERT INTO ars_financial_movements VALUES($1,$2,$3,'cash','Customer Collection',$4,$5),($6,$2,$3,'cash','Invoice Refund',-$4::numeric,$7)",['in-'+payment,shop,payment,paid,day,'invoice-out-'+payment,refundDay]);
+    }
+   });
+  }
+  await makeInvoice('valid','100.00','100.00','40.00');
+  const result=await read('valid');
+  assert.equal(result.invoiceTotal,100);assert.equal(result.refundAmount,40);assert.equal(result.debtCancelled,60);assert.equal(result.cashAmount,40);
+  await makeInvoice('unpaid','100.00','100.00',null);assert.equal(await read('unpaid'),null);
+  await makeInvoice('wrong-receivable','100.00','90.00','40.00');await assert.rejects(read('wrong-receivable'),/requires reconciliation/);
+  await db.query("UPDATE ars_financial_movements SET amount=-39 WHERE id='invoice-out-pay-valid'");
+  await assert.rejects(read('valid'),/requires reconciliation/);
+  await db.query("UPDATE ars_financial_movements SET amount=-40 WHERE id='invoice-out-pay-valid'");
+  await db.query("UPDATE customer_credit_payments SET customer_id='other' WHERE id='pay-valid'");
+  await assert.rejects(read('valid'),/requires reconciliation/);
+ }finally{
+  await db.query('ROLLBACK').catch(()=>{});await db.query('SET search_path TO public');await db.query('DROP SCHEMA IF EXISTS '+schema+' CASCADE');await db.end();
+ }
+});
