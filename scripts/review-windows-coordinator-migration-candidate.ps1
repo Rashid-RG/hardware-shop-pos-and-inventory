@@ -1,5 +1,5 @@
 # Development-only read-only candidate observation. No support payload execution.
-param([Parameter(Mandatory=$true)][string]$Version,[Parameter(Mandatory=$true)][string]$SupportDirectory)
+param([Parameter(Mandatory=$true)][string]$Version,[Parameter(Mandatory=$true)][string]$SupportDirectory,[switch]$AcceptanceOnly)
 $ErrorActionPreference='Stop'
 if ($Version -cnotmatch '^1\.0\.(1[5-9]|[2-9][0-9]|[1-9][0-9]{2,8})$') {throw 'Only a corrected 1.0.15 or later 1.0.x candidate is eligible in this review.'}
 . (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
@@ -33,9 +33,12 @@ try {
  $node=Resolve-ArsPlainNodeExecutable
  $entry=Join-Path $PSScriptRoot 'windows-coordinator-migration-bound-review.mjs'
  $evidence=[ordered]@{base=$base;candidate=$candidateObservation}|ConvertTo-Json -Depth 8 -Compress
- $result=@(Invoke-ArsCompatibilityNative $node @($entry,$SupportDirectory,$evidence))
+ $arguments=@($entry,$SupportDirectory,$evidence)
+ if ($AcceptanceOnly) {$arguments+='--scoped-acceptance'}
+ $result=@(Invoke-ArsCompatibilityNative $node $arguments)
  if ($result.Count -ne 1) {throw 'Invalid bound observation output.'}
  $observation=$result[0]|ConvertFrom-Json
+ if ($AcceptanceOnly) {if ($observation.acceptanceOnly -ne $true -or $observation.scopedOfferVerified -ne $true -or $observation.currentOfferVerified -ne $false) {throw 'Scoped signed offer required.'}} elseif ($observation.currentOfferVerified -ne $true -or $observation.acceptanceOnly) {throw 'Registered signed offer required.'}
  if ($observation.kind -cne 'windows-coordinator-migration-bound-review' -or $observation.candidateVersion -cne $Version -or $observation.candidateDigest -cne $review.digest -or $observation.executionAllowed -ne $false -or $observation.migrationAllowed -ne $false -or $observation.activationAllowed -ne $false) {throw 'Invalid migration review result.'}
  if ((Observe-BindingHashes) -cne $before) {throw 'Migration evidence changed.'}
  $probe=@(Invoke-ArsCompatibilityNative $node @('--input-type=module','-e',"import {pathToFileURL} from 'node:url'; import {join} from 'node:path'; const root=process.argv[1]; const {installedStartupLocations}=await import(pathToFileURL(join(root,'scripts','installed-startup-evidence.mjs'))); const {assertFreshCoordinatorPreflight}=await import(pathToFileURL(join(root,'scripts','installed-coordinator-preflight.mjs'))); await assertFreshCoordinatorPreflight(installedStartupLocations()); console.log('ARS_MIGRATION_BASE_PREFLIGHT');",$original))

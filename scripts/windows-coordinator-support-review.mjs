@@ -4,6 +4,8 @@ import {createHash,createPublicKey,verify} from 'node:crypto';
 import {lstat,realpath,open,readdir} from 'node:fs/promises';
 import {join,resolve,isAbsolute,dirname} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {installedStartupLocations} from './installed-startup-evidence.mjs';
+import {assertScopedMigrationAcceptance} from './windows-coordinator-migration-execution-policy.mjs';
 const publisher='5585a52128cf936b283116885a9c6f47555827ea1f092e9e82651ef77a0a9fb6';
 const payload='windows-compatibility-images.ps1';
 const inventory=['manifest.json','manifest.sig',payload].sort();
@@ -76,6 +78,9 @@ export async function inspectSignedMigrationOffer(feed,key,fetcher=fetch){
   return Buffer.concat(chunks,size);
  }
  const [raw,signature]=await Promise.all([asset('manifest.json',65536),asset('manifest.sig',16384)]);
+ return verifyOffer(raw,signature,key);
+}
+function verifyOffer(raw,signature,key){
  if(!verify('sha256',raw,key,signature))throw Error('Current offer signature invalid.');
  const m=JSON.parse(raw.toString('utf8'));
  if(m?.product!=='ARS Distributor'||m.platform!=='windows'||typeof m.version!=='string'||!/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/.test(m.version)||typeof m.commit!=='string'||!/^[a-f0-9]{40}$/.test(m.commit)||typeof m.sha256!=='string'||!/^[a-f0-9]{64}$/.test(m.sha256))throw Error('Current offer scope invalid.');
@@ -88,6 +93,24 @@ export async function reviewRegisteredMigrationOffer(){
  const result=await inspectSignedMigrationOffer(config.toString('utf8').trim(),key);
  if(!config.equals(await snapshot(path,2048))||!bytes.equals(await snapshot(trust,65536)))throw Error('Registered feed or key changed.');
  return result;
+}
+// Only the explicitly scoped acceptance route may use a locally retained
+// signed offer. No feed URL or publisher trust is changed.
+export async function reviewScopedMigrationOffer(version){
+ const loc=installedStartupLocations();
+ if(loc.platform!=='win32'||version!=='1.0.16')throw Error('Exact scoped Windows acceptance offer required.');
+ const registration=await snapshot(join(loc.state,'runtime-registration.json'),65536);
+ const toolProject=JSON.parse(registration.toString('utf8')).project;
+ const scope={loc,toolProject,version};
+ assertScopedMigrationAcceptance(scope);
+ const {trust,bytes,key}=await readRegisteredKey();
+ const folder=join(loc.state,'prepared-releases',version);
+ const mp=join(folder,'.ars-release-manifest.json'),sp=join(folder,'.ars-release-manifest.sig');
+ const raw=await snapshot(mp,65536),sig=await snapshot(sp,16384);
+ const offer=verifyOffer(raw,sig,key);
+ if(offer.version!==version||!raw.equals(await snapshot(mp,65536))||!sig.equals(await snapshot(sp,16384))||!bytes.equals(await snapshot(trust,65536))||!registration.equals(await snapshot(join(loc.state,'runtime-registration.json'),65536)))throw Error('Scoped signed offer changed.');
+ assertScopedMigrationAcceptance(scope);
+ return Object.freeze({...offer,acceptanceOnly:true});
 }
 export async function reviewRegisteredSupport(directory){
  const {trust,bytes,key}=await readRegisteredKey();

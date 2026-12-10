@@ -6,11 +6,11 @@ import {requireRecoverableBinding,assertRecoveryPair,assertSameRecoveryReview} f
 import {validateCompatibilityPrerequisites} from './installed-coordinator-preflight.mjs';
 const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.toLowerCase()===b.toLowerCase();
 const dbKeys=['database','databaseOid','systemIdentifier'];
-export function planProtectedMigration({loc,toolProject,previous,candidate,review,windowsImages,expected,confirmation,recoveryId,recoveryReview,latestRecoveryReview}={}){
+export function planProtectedMigration({loc,toolProject,previous,candidate,review,windowsImages,expected,confirmation,recoveryId,recoveryReview,latestRecoveryReview,acceptanceOnly=false}={}){
  const recovering=recoveryId!==undefined;
  if(loc?.platform!=='win32'||!isAbsolute(loc.state||'')||!isAbsolute(toolProject||'')||!same(previous?.project,toolProject)||!same(candidate?.project,join(loc.state,'prepared-releases',candidate?.version||''))||expected?.database!=='hardware_pos_ars'||!/^\d{1,10}$/.test(expected.databaseOid||'')||!/^\d{1,20}$/.test(expected.systemIdentifier||'')||confirmation!==(recovering?'RECOVER VERIFIED COORDINATOR MIGRATION':'INSTALL VERIFIED COORDINATOR MIGRATION'))throw Error('Exact migration scope and explicit approval required.');
  const pair={platform:loc.platform,previous,candidate};
- const migrationBinding=createMigrationTransactionBinding(review,{...pair,recoveryId});
+ const migrationBinding=createMigrationTransactionBinding(review,{...pair,recoveryId,acceptanceOnly});
  validateCompatibilityPrerequisites('win32',windowsImages);
  if(recovering){
   const retained=requireRecoverableBinding(recoveryReview,recoveryId,{migrationBinding});

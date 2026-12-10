@@ -4,7 +4,7 @@ import {mkdtemp,writeFile,rm,symlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash,generateKeyPairSync,sign} from 'node:crypto';
-import {inspectSupportArtifact,inspectSignedMigrationOffer} from '../scripts/windows-coordinator-support-review.mjs';
+import {inspectSupportArtifact,inspectSignedMigrationOffer,reviewScopedMigrationOffer} from '../scripts/windows-coordinator-support-review.mjs';
 const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
 const wrong=generateKeyPairSync('rsa',{modulusLength:2048}).publicKey;
 const payload='windows-compatibility-images.ps1';
@@ -47,3 +47,7 @@ test('current offer checks signature and exact archive identity',async()=>{
 test('wrong current-offer key rejected',async()=>{await assert.rejects(inspectSignedMigrationOffer('https://example.test/',wrong,offerFixture()),/signature invalid/);});
 test('signed wrong-platform offer rejected',async()=>{await assert.rejects(inspectSignedMigrationOffer('https://example.test/',publicKey,offerFixture({platform:'linux-mint'})),/scope invalid/);});
 test('non-HTTPS feed rejected',async()=>{await assert.rejects(inspectSignedMigrationOffer('http://example.test/',publicKey,offerFixture()),/Invalid registered release feed/);});
+
+test('local scoped acceptance rejects other versions before reading an offer',async()=>{
+ await assert.rejects(reviewScopedMigrationOffer('1.0.15'),/Exact scoped Windows acceptance offer required/);
+});

@@ -2,7 +2,7 @@
 # creates an update hold, chooses a release, or grants activation.
 param([Parameter(Mandatory=$true)][string]$Version,
       [Parameter(Mandatory=$true)][string]$SupportDirectory,
-      [switch]$Prepare,[string]$Confirmation)
+      [switch]$Prepare,[string]$Confirmation,[switch]$AcceptanceOnly)
 $ErrorActionPreference='Stop'
 if ($Version -cnotmatch '^1\.0\.(1[5-9]|[2-9][0-9]|[1-9][0-9]{2,8})$') {throw 'Unsupported migration candidate.'}
 if ($Prepare -and $Confirmation -cne 'PREPARE SIGNED COMPATIBILITY IMAGES') {throw 'Explicit isolated preparation approval required.'}
@@ -19,8 +19,8 @@ try {
  if (-not $owned) {throw 'Another maintenance operation is active.'}
  # Both reviews reenter the same mutex on this thread. Only the observation,
  # not the support bundle, is executed at this point.
- $bound=(@(& (Join-Path $PSScriptRoot 'review-windows-coordinator-migration-candidate.ps1') -Version $Version -SupportDirectory $SupportDirectory) -join [Environment]::NewLine)|ConvertFrom-Json
- if ($bound.kind -cne 'windows-coordinator-migration-bound-review' -or $bound.candidateVerified -ne $true -or $bound.currentOfferVerified -ne $true -or $bound.executionAllowed -ne $false -or $bound.migrationAllowed -ne $false -or $bound.activationAllowed -ne $false) {throw 'Exact non-authorizing candidate review required.'}
+ $bound=(@(& (Join-Path $PSScriptRoot 'review-windows-coordinator-migration-candidate.ps1') -Version $Version -SupportDirectory $SupportDirectory -AcceptanceOnly:$AcceptanceOnly) -join [Environment]::NewLine)|ConvertFrom-Json
+ if ($bound.kind -cne 'windows-coordinator-migration-bound-review' -or $bound.candidateVerified -ne $true -or ($AcceptanceOnly -and ($bound.acceptanceOnly -ne $true -or $bound.scopedOfferVerified -ne $true -or $bound.currentOfferVerified -ne $false)) -or (-not $AcceptanceOnly -and ($bound.currentOfferVerified -ne $true -or $bound.acceptanceOnly)) -or $bound.executionAllowed -ne $false -or $bound.migrationAllowed -ne $false -or $bound.activationAllowed -ne $false) {throw 'Exact non-authorizing candidate review required.'}
  $original=(Get-Content -LiteralPath $registration -Raw|ConvertFrom-Json).project
  $candidate=Join-Path (Join-Path $state 'prepared-releases') $Version
  . (Join-Path $original 'scripts\windows-installed-release-review.ps1')

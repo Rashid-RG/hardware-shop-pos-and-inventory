@@ -6,7 +6,7 @@ export function validMigrationCandidateVersion(version){
  const [a,b,c]=version.split('.').map(Number);
  return a>1||a===1&&(b>0||b===0&&c>=15);
 }
-export function bindMigrationObservations({base,support,candidate,offer}={}){
+export function bindMigrationObservations({base,support,candidate,offer,acceptanceOnly=false}={}){
  if(base?.schema!==1||base.kind!=='windows-coordinator-migration-base-review'||base.originalVersion!=='1.0.12'||
  ['originalIdentityVerified','publisherTrustVerified','databaseBindingVerified','preflightPassed','operationalReady'].some(k=>base[k]!==true)||
  ['candidateVerified','migrationAllowed','activationAllowed'].some(k=>base[k]!==false))throw Error('Original installation observation incomplete.');
@@ -16,6 +16,6 @@ export function bindMigrationObservations({base,support,candidate,offer}={}){
  !validMigrationCandidateVersion(candidate.version)||!hex(candidate.digest)||!hex(candidate.serverDigest)||
  !hex(candidate.archiveDigest)||!hex(candidate.executorDigest)||!commit(candidate.sourceCommit))throw Error('Invalid candidate observation.');
  if(candidate.sourceCommit!==support.sourceCommit||candidate.executorDigest!==support.payloadDigest)throw Error('Support and candidate release differ.');
- if(offer?.signatureVerified!==true||offer.version!==candidate.version||offer.sourceCommit!==candidate.sourceCommit||offer.archiveDigest!==candidate.archiveDigest)throw Error('Current signed offer differs from candidate.');
- return Object.freeze({schema:1,kind:'windows-coordinator-migration-bound-review',originalVersion:base.originalVersion,candidateVersion:candidate.version,candidateDigest:candidate.digest,candidateServerDigest:candidate.serverDigest,candidateArchiveDigest:candidate.archiveDigest,sourceCommit:support.sourceCommit,payloadDigest:support.payloadDigest,supportManifestDigest:support.manifestDigest,originalIdentityVerified:true,publisherTrustVerified:true,databaseBindingVerified:true,candidateVerified:true,currentOfferVerified:true,executionAllowed:false,migrationAllowed:false,activationAllowed:false});
+ if((acceptanceOnly===true)!==(offer?.acceptanceOnly===true)||acceptanceOnly===true&&candidate.version!=='1.0.16'||offer?.signatureVerified!==true||offer.version!==candidate.version||offer.sourceCommit!==candidate.sourceCommit||offer.archiveDigest!==candidate.archiveDigest)throw Error('Current signed offer differs from candidate.');
+ return Object.freeze({schema:1,kind:'windows-coordinator-migration-bound-review',originalVersion:base.originalVersion,candidateVersion:candidate.version,candidateDigest:candidate.digest,candidateServerDigest:candidate.serverDigest,candidateArchiveDigest:candidate.archiveDigest,sourceCommit:support.sourceCommit,payloadDigest:support.payloadDigest,supportManifestDigest:support.manifestDigest,originalIdentityVerified:true,publisherTrustVerified:true,databaseBindingVerified:true,candidateVerified:true,currentOfferVerified:acceptanceOnly!==true,...(acceptanceOnly===true?{acceptanceOnly:true,scopedOfferVerified:true}:{}),executionAllowed:false,migrationAllowed:false,activationAllowed:false});
 }

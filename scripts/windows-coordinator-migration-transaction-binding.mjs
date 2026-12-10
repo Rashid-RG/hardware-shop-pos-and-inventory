@@ -13,9 +13,9 @@ export function assertSameMigrationTransactionBinding(retained,current,pair){
  if((a===undefined)!==(b===undefined)||a&&keys.some(k=>a[k]!==b[k]))throw Error('Recovery requires exact retained migration toolkit.');
  return true;
 }
-export function createMigrationTransactionBinding(review,{platform,previous,candidate,recoveryId}={}){
+export function createMigrationTransactionBinding(review,{platform,previous,candidate,recoveryId,acceptanceOnly=false}={}){
  const recovering=recoveryId!==undefined;
- const modeOk=recovering?typeof recoveryId==='string'&&/^[a-f0-9]{32}$/.test(recoveryId)&&review?.kind==='windows-coordinator-migration-recovery-toolkit-review'&&review.id===recoveryId&&review.retainedToolkitVerified===true&&review.currentOfferVerified===false:review?.kind==='windows-coordinator-migration-bound-review'&&review.currentOfferVerified===true;
+ const modeOk=recovering?typeof recoveryId==='string'&&/^[a-f0-9]{32}$/.test(recoveryId)&&review?.kind==='windows-coordinator-migration-recovery-toolkit-review'&&review.id===recoveryId&&review.retainedToolkitVerified===true&&review.currentOfferVerified===false:review?.kind==='windows-coordinator-migration-bound-review'&&(acceptanceOnly===true?review.acceptanceOnly===true&&review.scopedOfferVerified===true&&review.currentOfferVerified===false&&candidate?.version==='1.0.16':review.currentOfferVerified===true&&review.acceptanceOnly!==true);
  if(review?.schema!==1||!modeOk||['originalIdentityVerified','publisherTrustVerified','databaseBindingVerified','candidateVerified'].some(k=>review[k]!==true)||['executionAllowed','migrationAllowed','activationAllowed'].some(k=>review[k]!==false))throw Error('Non-authorizing migration review required.');
  return validateMigrationTransactionBinding({schema:1,kind:'windows-coordinator-migration-transaction',originalVersion:review.originalVersion,candidateVersion:review.candidateVersion,previousDigest:previous?.digest,candidateDigest:review.candidateDigest,candidateServerDigest:review.candidateServerDigest,candidateArchiveDigest:review.candidateArchiveDigest,sourceCommit:review.sourceCommit,payloadDigest:review.payloadDigest,supportManifestDigest:review.supportManifestDigest,activationAllowed:false},{platform,previous,candidate});
 }

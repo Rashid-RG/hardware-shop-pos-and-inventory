@@ -11,7 +11,7 @@ import {orchestrateInstalledUpdate} from './installed-update-orchestrator.mjs';
 import {assertFreshCoordinatorPreflight,resolveCurrentInstalledRelease} from './installed-coordinator-preflight.mjs';
 import {inspectInstalledRecovery} from './installed-recovery-review.mjs';
 import {planProtectedMigration} from './windows-coordinator-migration-execution-plan.mjs';
-import {reviewRegisteredMigrationOffer,reviewRegisteredSupport} from './windows-coordinator-support-review.mjs';
+import {reviewRegisteredMigrationOffer,reviewRegisteredSupport,reviewScopedMigrationOffer} from './windows-coordinator-support-review.mjs';
 import {inspectWindowsPermanentRegistration} from './windows-repair-runtime-binding.mjs';
 import {assertMigrationExecutionAccepted,assertScopedMigrationAcceptance,validateMigrationExecutionConfirmation} from './windows-coordinator-migration-execution-policy.mjs';
 import pg from 'pg';
@@ -48,7 +48,7 @@ export async function executeProtectedMigration({version,supportDirectory,confir
   const support=await reviewRegisteredSupport(supportDirectory);
   if(support.sourceCommit!==review.sourceCommit||support.payloadDigest!==review.payloadDigest||support.manifestDigest!==review.supportManifestDigest)throw Error('Migration support changed.');
   if(!recovering){
-   const offer=await reviewRegisteredMigrationOffer();
+   const offer=acceptanceOnly===true?await reviewScopedMigrationOffer(version):await reviewRegisteredMigrationOffer();
    if(offer.version!==version||offer.sourceCommit!==review.sourceCommit||offer.archiveDigest!==review.candidateArchiveDigest)throw Error('Current migration offer changed.');
    await assertFreshCoordinatorPreflight(loc);
    const latest=await resolveCurrentInstalledRelease(loc,toolProject,native.assertMutex);
@@ -56,7 +56,7 @@ export async function executeProtectedMigration({version,supportDirectory,confir
   }
   if(await database.verifyDatabase()!==true||await native.assertMutex()!==true)throw Error('Migration database or mutex changed.');
   const latestRecoveryReview=recovering?await inspectInstalledRecovery(loc,native.assertMutex,{includeBinding:true}):undefined;
-  const plan=planProtectedMigration({loc,toolProject,previous,candidate,review,windowsImages,expected:database.expected,confirmation,recoveryId,recoveryReview,latestRecoveryReview});
+  const plan=planProtectedMigration({loc,toolProject,previous,candidate,review,windowsImages,expected:database.expected,confirmation,recoveryId,recoveryReview,latestRecoveryReview,acceptanceOnly});
   if(acceptanceOnly===true)assertScopedMigrationAcceptance({loc,toolProject,version});
   const host=composeInstalledCoordinatorHost({loc,toolProject,native,database,releaseHost,windowsImages:plan.windowsImages,correctedToolkit:plan.correctedToolkit});
   const old=process.env.ARS_RUNTIME_ROOT;

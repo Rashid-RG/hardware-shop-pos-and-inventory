@@ -20,3 +20,17 @@ for(const [name,group,key,value] of [
  ['different archive','offer','archiveDigest',d('a')],
  ['different offered commit','offer','sourceCommit','b'.repeat(40)]
 ])test(name+' rejected',()=>{const f=fixture();f[group][key]=value;assert.throws(()=>bindMigrationObservations(f));});
+
+test('scoped local signed offer never masquerades as production feed offer',()=>{
+ const f=fixture();
+ f.candidate.version=f.offer.version='1.0.16';
+ f.offer.acceptanceOnly=true;
+ assert.throws(()=>bindMigrationObservations(f),/offer differs/);
+ const r=bindMigrationObservations({...f,acceptanceOnly:true});
+ assert.equal(r.currentOfferVerified,false);
+ assert.equal(r.scopedOfferVerified,true);
+ assert.equal(r.acceptanceOnly,true);
+ assert.equal(r.activationAllowed,false);
+ delete f.offer.acceptanceOnly;
+ assert.throws(()=>bindMigrationObservations({...f,acceptanceOnly:true}),/offer differs/);
+});
