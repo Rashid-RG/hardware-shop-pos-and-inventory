@@ -321,3 +321,17 @@ test('request failure metadata is diagnostic only and cannot turn a failed shutd
  assert.equal(c.finishShutdown(true),false);
  assert.throws(f.inspect,{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
 });
+
+test('every actual operational background stage is accepted by the bounded diagnostic checkpoint',t=>{
+ const source=fs.readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const stages=[...source.matchAll(/observedBackgroundStage\('([^']+)'/g)].map(m=>m[1]);
+ for(const required of ['customer-email-recovery','customer-consent-revocation','customer-email-planning','customer-email-delivery'])assert.ok(stages.includes(required));
+ assert.equal(new Set(stages).size,stages.length);
+ for(const stage of stages){
+  const f=fixture(t),c=f.create();c.startupFinished();const finish=c.enter('background');
+  c.setBackgroundStage(stage);assert.equal(c.recordDiagnostic('background-stage-failed'),true);
+  const diagnostic=JSON.parse(fs.readFileSync(path.join(f.loc.control,'session-diagnostic-'+'a'.repeat(32)+'-background-stage-failed.json'),'utf8'));
+  assert.equal(diagnostic.backgroundStage,stage);assert.equal(diagnostic.startupAllowed,false);assert.equal(diagnostic.recoveryAllowed,false);assert.equal(diagnostic.automaticReplayAllowed,false);
+  assert.throws(()=>c.setBackgroundStage('arbitrary private input'));c.setBackgroundStage(null);finish();
+ }
+});

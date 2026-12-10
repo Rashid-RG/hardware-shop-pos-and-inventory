@@ -917,7 +917,7 @@ export default function CustomerEmployeeView({
         </SidePanelFrame>, document.body
       )}
 
-      {activeTab==='customers'&&canOnboard&&collectionAuthToken&&collectionShopId&&selectedCustomer&&selectedCustomer.id===emailPreferencesId&&selectedCustomer.shopId===collectionShopId&&<CustomerEmailPreferencesEditor key={JSON.stringify([collectionAuthToken,collectionShopId,selectedCustomer.id,currentRole])} customerId={selectedCustomer.id} customerName={selectedCustomer.name} customerEmail={selectedCustomer.email||''} shopId={collectionShopId} authToken={collectionAuthToken} canEdit={currentRole==='Super Admin'} onClose={()=>setEmailPreferencesId(null)}/>}
+      {activeTab==='customers'&&canOnboard&&collectionAuthToken&&collectionShopId&&selectedCustomer&&selectedCustomer.id===emailPreferencesId&&selectedCustomer.shopId===collectionShopId&&<React.Fragment key={JSON.stringify([collectionAuthToken,collectionShopId,selectedCustomer.id,currentRole])}><CustomerEmailPreferencesEditor customerId={selectedCustomer.id} customerName={selectedCustomer.name} customerEmail={selectedCustomer.email||''} shopId={collectionShopId} authToken={collectionAuthToken} canEdit={currentRole==='Super Admin'} onClose={()=>setEmailPreferencesId(null)}/></React.Fragment>}
       {customerExit&&<UnsavedEditorDialog title="Save customer changes?" onDecision={settleCustomerExit}/>}
       {editingCustomer && createPortal(
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3">

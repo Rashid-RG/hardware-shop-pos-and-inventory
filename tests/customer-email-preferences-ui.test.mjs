@@ -20,3 +20,9 @@ test('hosted consent review is explicitly read-only, owner-scoped and not an app
  const ui=read('src/components/CustomerEmailPreferencesEditor.tsx'),server=read('server.ts');
  assert.ok(ui.includes('/email-verification/status'));assert.ok(ui.includes('Copy private review handoff'));assert.ok(ui.includes('reviewRequest.reviewed===false'));assert.ok(ui.includes('Automatic delivery unavailable'));assert.ok(server.includes("requireRole(['Super Admin']),requireBusinessEmailOwner"));assert.ok(server.includes('inspectCustomerConsentReview({db:pool,shopId:scope.shopId'));
 });
+
+test('customer consent editor retains keyed identity boundary without passing key as business props',()=>{
+ const view=read('src/components/CustomerEmployeeView.tsx');
+ assert.ok(view.includes('<React.Fragment key={JSON.stringify([collectionAuthToken,collectionShopId,selectedCustomer.id,currentRole])}><CustomerEmailPreferencesEditor customerId='));
+ assert.ok(view.includes('onClose={()=>setEmailPreferencesId(null)}/></React.Fragment>'));
+});
