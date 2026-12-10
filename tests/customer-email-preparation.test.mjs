@@ -56,10 +56,10 @@ test('prepared invoice source must still match its complete saved snapshot, line
  q.transportSnapshot.attachment.content='tampered';assert.equal(await q.validateSource(),false);
 });
 test('legacy math, wrong line subtotal or missing collection evidence cannot authorize sending',async()=>{
- for(const sale of [{...invoice,wholesale_meta:null},{...invoice,subtotal:'99.00',total:'99.00'}]){
-  const f=fixture({sale}),p=await prepareHeldCustomerEmail({db:f.db,jobId:job.id,shop,renderInvoice:async()=>pdf});
-  assert.equal(await p.validateSource(),false);
- }
+ const legacy=fixture({sale:{...invoice,wholesale_meta:null}}),legacyPreview=await prepareHeldCustomerEmail({db:legacy.db,jobId:job.id,shop,renderInvoice:async()=>pdf});
+ assert.equal(await legacyPreview.validateSource(),false);
+ const invalid=fixture({sale:{...invoice,subtotal:'99.00',total:'99.00'}});
+ await assert.rejects(prepareHeldCustomerEmail({db:invalid.db,jobId:job.id,shop,renderInvoice:async()=>{assert.fail('Invalid modern invoice must not render');}}),/reconciliation/);
  const f=fixture({held:{...job,kind:'payment-receipt',source_id:'pay-1'}});
  const p=await prepareHeldCustomerEmail({db:f.db,jobId:job.id,shop});
  assert.equal(await p.validateSource(),true);

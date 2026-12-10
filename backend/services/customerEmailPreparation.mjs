@@ -1,6 +1,7 @@
 // Held-job message preparation only. No provider calls or queue state changes.
 // The transport must independently authorize the recipient and source again.
 import {createHash} from 'node:crypto';
+import {reconcileCustomerDocumentTotals} from './customerDocumentMath.mjs';
 import {validNotificationEmail,invoiceEmail,customerPaymentReceiptEmail,customerRegistrationConfirmationEmail,customerQuotationEmail,customerChequeStatusEmail,customerOutstandingReminderEmail,customerMonthlyStatementEmail,customerSettledAccountEmail,customerSalesReturnEmail,customerFifoReceiptEmail,customerRefundPaymentEmail} from './businessEmail.mjs';
 import {buildCustomerQuotationReport,buildCustomerMonthlyStatementReport,customerPdfAttachment} from './customerEmailDocuments.mjs';
 import {readCustomerChequeEmailSource} from './customerChequeEmailSource.mjs';
@@ -42,17 +43,7 @@ async function receiptSource(c,j){
 // Strict sending policy: held legacy invoices and unallocated receipts need
 // dedicated reconciliation before automatic transport is enabled for them.
 function invoiceLinesReconcile(source){
- if(source.wholesaleMeta?.lineMathVersion!==1)return false;
- let subtotal=0n;
- for(const i of source.items){
-  if(!Number.isSafeInteger(i.quantity)||i.quantity<=0||cents(i.discount)>10000)return false;
-  const gross=BigInt(cents(i.sellingPrice))*BigInt(i.quantity);
-  const adjusted=(gross*(10000n-BigInt(cents(i.discount)))+5000n)/10000n;
-  const fixed=BigInt(cents(i.discountAmount));
-  if(fixed>adjusted)return false;
-  subtotal+=adjusted-fixed;
- }
- return subtotal===BigInt(cents(source.subtotal))&&cents(source.discountAmount)<=cents(source.subtotal);
+ try{reconcileCustomerDocumentTotals(source,'invoice');return true;}catch{return false;}
 }
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 async function currentFinancialEvidence(c,j,source){
@@ -76,17 +67,10 @@ async function registrationSource(c,j){
 async function quotationSource(c,j){
  const q=(await c.query("SELECT id,shop_id,customer_id,customer_name,quote_number,(date AT TIME ZONE 'Asia/Colombo')::date::text AS day,valid_until::text,subtotal,tax,discount_amount,total,items,status FROM quotations WHERE shop_id=$1 AND customer_id=$2 AND id=$3 AND status='Sent' AND (valid_until IS NULL OR valid_until >= (NOW() AT TIME ZONE 'Asia/Colombo')::date)",[j.shop_id,j.customer_id,j.source_id])).rows[0];
  if(!q||q.id!==j.source_id||q.shop_id!==j.shop_id||q.customer_id!==j.customer_id||q.status!=='Sent'||!Array.isArray(q.items)||!q.items.length||q.items.length>100)throw Error('Quotation source unavailable.');
- let subtotal=0n;
- for(const item of q.items){
-  if(item.lineMathVersion!==1||!Number.isSafeInteger(item.quantity)||item.quantity<=0||!item.productName)throw Error('Quotation line requires reconciliation.');
-  const gross=BigInt(cents(item.sellingPrice))*BigInt(item.quantity),rate=BigInt(cents(item.discount)),fixed=BigInt(cents(item.discountAmount??0));
-  if(rate>10000n)throw Error('Quotation discount invalid.');
-  const adjusted=(gross*(10000n-rate)+5000n)/10000n;
-  if(fixed>adjusted)throw Error('Quotation discount invalid.');
-  subtotal+=adjusted-fixed;
- }
- if(subtotal!==BigInt(cents(Number(q.subtotal)))||cents(Number(q.discount_amount))>cents(Number(q.subtotal))||cents(Number(q.subtotal))-cents(Number(q.discount_amount))+cents(Number(q.tax))!==cents(Number(q.total)))throw Error('Quotation totals require reconciliation.');
- return {customerName:q.customer_name,quoteNumber:q.quote_number,day:q.day,validUntil:q.valid_until,total:Number(q.total),subtotal:Number(q.subtotal),discountAmount:Number(q.discount_amount),tax:Number(q.tax),items:q.items};
+ const source={customerName:q.customer_name,quoteNumber:q.quote_number,day:q.day,validUntil:q.valid_until,total:Number(q.total),subtotal:Number(q.subtotal),discountAmount:Number(q.discount_amount),tax:Number(q.tax),items:q.items};
+ if(q.items.some(i=>typeof i?.productName!=='string'||!i.productName.trim()))throw Error('Quotation line requires reconciliation.');
+ reconcileCustomerDocumentTotals(source,'quotation');
+ return source;
 }
 export async function prepareHeldCustomerEmail({db,jobId,shop,renderInvoice,renderQuotation,readAging,readStatement,renderStatement}){
  if(typeof jobId!=='string'||!jobId||typeof shop?.id!=='string'||!shop.id||typeof shop.name!=='string'||!shop.name.trim())throw Error('Trusted shop scope required.');
@@ -97,6 +81,7 @@ export async function prepareHeldCustomerEmail({db,jobId,shop,renderInvoice,rend
   if(!job){await c.query('COMMIT');return null;}
   source=job.kind==='invoice'?await invoiceSource(c,job):job.kind==='payment-receipt'?await receiptSource(c,job):job.kind==='fifo-receipt'?await readCustomerFifoEmailSource(c,job):job.kind==='refund-payment'?await readCustomerRefundEmailSource(c,job):job.kind==='registration'?await registrationSource(c,job):job.kind==='cheque-status'?await readCustomerChequeEmailSource(c,job):reminderKinds.includes(job.kind)?await readCustomerReminderEmailSource(c,job,readAging):job.kind==='monthly-statement'?await readCustomerStatementEmailSource(c,job,readStatement):job.kind==='settled-account'?await readCustomerSettlementEmailSource(c,job,readAging):returnEmailKinds.includes(job.kind)?await readCustomerReturnEmailSource(c,job):await quotationSource(c,job);
   if(!source)throw Error('Refund payment source requires review.');
+  if(job.kind==='invoice'&&source.wholesaleMeta?.lineMathVersion===1)reconcileCustomerDocumentTotals(source,'invoice');
   await c.query('COMMIT');
  }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
  let message,transportSnapshot;

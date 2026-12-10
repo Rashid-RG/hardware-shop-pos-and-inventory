@@ -1,20 +1,18 @@
 // Shared report descriptions for server-rendered customer attachments.
 // No recipient information, internal cost or account credentials in reports.
+import {savedCustomerLineCents,reconcileCustomerDocumentTotals} from './customerDocumentMath.mjs';
 const cents=n=>{if(typeof n!=='number'||!Number.isSafeInteger(Math.round(n*100))||n<0||Math.abs(n*100-Math.round(n*100))>0.00001)throw Error('Invalid document amount.');return Math.round(n*100);};
 const name=v=>typeof v==='string'&&v.trim().length>0&&v.length<=200;
 const day=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
 export function buildCustomerQuotationReport(q){
  if(!name(q?.customerName)||!name(q.quoteNumber)||!day(q.day)||(q.validUntil!==null&&(!day(q.validUntil)||q.validUntil<q.day))||!Array.isArray(q.items)||!q.items.length||q.items.length>100)throw Error('Invalid saved quotation.');
+ reconcileCustomerDocumentTotals(q,'quotation');
  const rows=q.items.map((i,n)=>{
   if(i.lineMathVersion!==1||!name(i.productName)||!Number.isSafeInteger(i.quantity)||i.quantity<=0||cents(i.discount)>10000)throw Error('Invalid quotation line.');
-  const gross=BigInt(cents(i.sellingPrice))*BigInt(i.quantity);
-  const net=(gross*(10000n-BigInt(cents(i.discount)))+5000n)/10000n;
-  const fixed=BigInt(cents(i.discountAmount??0));
-  if(fixed>net||net-fixed>BigInt(Number.MAX_SAFE_INTEGER))throw Error('Invalid quotation line discount.');
-  return [n+1,i.productName,i.sellingUnitLabel||'Not recorded',i.quantity,i.sellingPrice,i.discount+'% / '+(i.discountAmount??0).toFixed(2),Number(net-fixed)/100];
+  const net=savedCustomerLineCents(i);
+  return [n+1,i.productName,i.sellingUnitLabel||'Not recorded',i.quantity,i.sellingPrice,i.discount+'% / '+(i.discountAmount??0).toFixed(2),Number(net)/100];
  });
- const sum=rows.reduce((n,row)=>n+BigInt(cents(row[6])),0n);
- if(sum!==BigInt(cents(q.subtotal))||cents(q.discountAmount)>cents(q.subtotal)||cents(q.subtotal)-cents(q.discountAmount)+cents(q.tax)!==cents(q.total))throw Error('Quotation totals require reconciliation.');
+
  return {title:'Quotation '+q.quoteNumber,filename:'Quotation-'+q.quoteNumber.replace(/[^A-Za-z0-9_-]/g,'_').slice(0,90),period:'Prepared for: '+q.customerName+' | Issued: '+q.day+' | Valid until: '+(q.validUntil||'Not specified')+' | Quotation only - not an invoice or proof of payment.',headers:['#','Product','U/M','Qty','Rate (LKR)','Disc % / LKR','Amount (LKR)'],moneyColumns:[4,6],rows,summary:[{label:'Subtotal (LKR)',value:q.subtotal.toFixed(2)},{label:'Discount (LKR)',value:q.discountAmount.toFixed(2)},{label:'Tax (LKR)',value:q.tax.toFixed(2)},{label:'Total (LKR)',value:q.total.toFixed(2)}]};
 }
 export function buildCustomerMonthlyStatementReport(s,customerName){
