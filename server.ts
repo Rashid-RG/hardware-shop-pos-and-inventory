@@ -7733,9 +7733,11 @@ app.post('/api/customers/:id/email-verification/:operation',requireRole(['Super 
   if(!row)return res.status(403).json({state:'unavailable'});
   const allowed=()=>customerVerificationAvailable(req);
   const origin=String(process.env.ARS_MANAGED_MAIL_ORIGIN||''),store=createWindowsAccountCredentialStore(process.cwd()),client=createManagedMailClient({origin,store,renewalAllowed:allowed});
-  const selected=await createManagedMailBindingStore({root:runtimePaths.root,origin,store,client}).open({owner:{revision:String(row.revision),userId:String(row.user_id),userCreatedAt:new Date(row.user_created_at).toISOString(),email:String(row.email),role:'Super Admin',enabled:true,verified:true},database:await activeBackupIdentity()});
-  if(!selected||!allowed())return res.status(403).json({state:'unavailable'});
-  const result=await runManagedCustomerVerification({db:pool,shopId:scope.shopId,customerId,revision:body.revision,operation,challengeId:body.challengeId,code:body.code,client,binding:selected.binding,allowed});
+  const database=await activeBackupIdentity();
+  const selected=await createManagedMailBindingStore({root:runtimePaths.root,origin,store,client}).open({owner:{revision:String(row.revision),userId:String(row.user_id),userCreatedAt:new Date(row.user_created_at).toISOString(),email:String(row.email),role:'Super Admin',enabled:true,verified:true},database});
+  const guard=await openCustomerDeliveryGuard(runtimePaths.root,String(row.revision),database);
+  if(!selected||!guard||!allowed())return res.status(403).json({state:'unavailable'});
+  const result=await runManagedCustomerVerification({db:pool,shopId:scope.shopId,customerId,revision:body.revision,operation,challengeId:body.challengeId,code:body.code,client,binding:selected.binding,allowed,guard});
   return res.status(['accepted','verified'].includes(result.state)?200:result.state==='uncertain'?202:409).json(result);
  }catch{return res.status(503).json({state:'held-for-review'});}
 });

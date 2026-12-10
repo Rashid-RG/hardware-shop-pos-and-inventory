@@ -1,0 +1,26 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,rm,readdir,readFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createCustomerDeliveryBinding,openCustomerDeliveryGuard,retainCustomerConsentRevocation} from '../backend/services/customerEmailReplayGuard.mjs';
+const installation='12345678-1234-4123-8123-123456789abc',revision='12345678-1234-4123-8123-123456789abd',challenge='12345678-1234-4123-8123-123456789abe';
+const database={database:'hardware_pos_ars',system_identifier:'123',database_oid:'456'};
+const scope={shopId:'s',customerId:'c',preferenceRevision:revision,recipient:'customer@example.com',incarnation:'2026-12-10'};
+test('fresh retained challenge is required for attestation, exact scope, restart and revocation',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'ars-managed-proof-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ await createCustomerDeliveryBinding(root,installation,database);const g=await openCustomerDeliveryGuard(root,installation,database);
+ assert.equal(await g.attestVerifiedChallenge(scope,challenge),false);
+ assert.equal(await g.retainChallenge(scope,challenge),true);
+ assert.equal(await g.authorizeChallenge({...scope,recipient:'other@example.com'},challenge),false);
+ assert.equal(await g.authorizeChallenge({...scope,incarnation:'other'},challenge),false);
+ const restarted=await openCustomerDeliveryGuard(root,installation,database);
+ assert.equal(await restarted.authorizeChallenge(scope,challenge),true);
+ assert.equal(await restarted.attestVerifiedChallenge(scope,challenge),true);
+ assert.equal(await restarted.authorizeConsent(scope),true);
+ await retainCustomerConsentRevocation(root,scope);
+ assert.equal(await restarted.attestVerifiedChallenge(scope,challenge),false);
+ assert.equal(await restarted.retainChallenge(scope,challenge),false);
+ assert.equal(await restarted.authorizeConsent(scope),false);
+ for(const f of await readdir(join(root,'customer-email-delivery-evidence')))assert.doesNotMatch(await readFile(join(root,'customer-email-delivery-evidence',f),'utf8'),/customer@example\.com/);
+});

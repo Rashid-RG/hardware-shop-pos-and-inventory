@@ -72,7 +72,7 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
    const data=await response.json();
    if(controller.signal.aborted)return;
    if(operation==='request'&&(data.state==='accepted'||data.state==='uncertain')&&typeof data.challengeId==='string'){setChallenge(data.challengeId);setCode('');setVerificationMessage(data.state==='accepted'?'Code accepted by mail provider. Ask the customer to check their inbox.':'Delivery uncertain. If the customer receives a code, it can still be confirmed.');}
-   else if(operation==='confirm'&&response.ok&&data.state==='verified'){setChallenge('');setCode('');setVerificationMessage('Mailbox verified at the managed relay. Financial email delivery is still disabled.');}
+   else if(operation==='confirm'&&response.ok&&data.state==='verified'){setChallenge('');setCode('');setVerificationMessage('Mailbox verified and local consent evidence retained. Automatic sending is still disabled.');}
    else setVerificationMessage(data.state==='not-confirmed'?'Code not confirmed. Check the code and expiration.':'Verification unavailable or awaiting reviewed recipient approval. Do not repeatedly request codes.');
   }catch{if(!controller.signal.aborted)setVerificationMessage('Verification result unavailable. Do not assume the code was sent.');}
   finally{setCode('');lock.current=false;if(!controller.signal.aborted)setBusy(false);}
