@@ -28,7 +28,11 @@ function Invoke-ArsCompatibilityNative([string]$Executable,[string[]]$Arguments)
   $exitCode=$process.ExitCode
   # Never emit untrusted stderr into the native JSON protocol or disclose
   # raw command arguments. Exit status remains authoritative.
-  if ($exitCode -ne 0) {throw "Compatibility native command failed (exit $exitCode)."}
+  if ($exitCode -ne 0) {
+    $failure=[InvalidOperationException]::new("Compatibility native command failed (exit $exitCode).")
+    $failure.Data['ArsNativeExitCode']=[int]$exitCode
+    throw $failure
+   }
   $reader=New-Object IO.StringReader($stdout.Result)
   try {while ($null -ne ($line=$reader.ReadLine())) {$line}}
   finally {$reader.Dispose()}

@@ -3,6 +3,17 @@ param([Parameter(Mandatory=$true)][string]$RecoveryId,[switch]$CandidateStartup,
 $ErrorActionPreference='Stop'
 if ($PreviousVersion -and -not $CandidateStartup) { throw 'Previous-version rehearsal requires candidate startup.' }
 . (Join-Path $PSScriptRoot 'windows-prepared-fingerprint.ps1')
+. (Join-Path $PSScriptRoot 'windows-compatibility-images.ps1')
+$dockerExe=(Get-Command docker.exe -CommandType Application -All -ErrorAction Stop | Select-Object -First 1).Source
+if (-not [IO.Path]::IsPathRooted($dockerExe)) {throw 'Exact Docker executable required.'}
+function Test-DisposableDockerReady([string[]]$Arguments,[int[]]$RetryExitCodes) {
+  try { $null=Invoke-ArsCompatibilityNative $dockerExe $Arguments; return $true }
+  catch {
+    $exit=$_.Exception.Data['ArsNativeExitCode']
+    if ($exit -is [int] -and $exit -ne 0 -and $exit -in $RetryExitCodes) {return $false}
+    throw
+  }
+}
 if ($InstalledFinal) {
  if ($RecoveryId -cnotmatch '^[a-f0-9]{32}$' -or -not $CandidateStartup -or -not $PreviousVersion -or $RepairFolder -or $Confirmation -cne 'OFFLINE RESTORE') {throw 'Exact installed final rehearsal required.'}
 } elseif ($RecoveryId -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-[a-f0-9]{32}$') {throw 'Invalid recovery identifier.'}
@@ -16,8 +27,8 @@ if ($InstalledFinal) {
  foreach ($key in @('DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH')) {
   if ([Environment]::GetEnvironmentVariable($key,'Process')) {throw 'Custom Docker connection is unsupported.'}
  }
- $endpoint=(& docker context inspect --format '{{.Endpoints.docker.Host}}')
- if ($LASTEXITCODE -ne 0 -or $endpoint -notin @('npipe:////./pipe/docker_engine','npipe:////./pipe/dockerDesktopLinuxEngine')) {throw 'Local Docker engine required.'}
+ $endpoint=@(Invoke-ArsCompatibilityNative $dockerExe @('context','inspect','--format','{{.Endpoints.docker.Host}}'))
+ if ($endpoint.Count -ne 1 -or $endpoint[0] -notin @('npipe:////./pipe/docker_engine','npipe:////./pipe/dockerDesktopLinuxEngine')) {throw 'Local Docker engine required.'}
  $transaction=Join-Path (Join-Path $state 'installed-update-recovery') $RecoveryId
  $folder=Join-Path $transaction 'final-backup'
  $contextPath=Join-Path $transaction 'compatibility-request.json'
@@ -60,9 +71,7 @@ if (-not $RepairFolder) {
  if ($Confirmation -cne 'OFFLINE RESTORE') { throw 'Explicit offline rehearsal approval required.' }
 }
 function Invoke-DockerChecked([string[]]$Arguments) {
-  $result=& docker @Arguments
-  if ($LASTEXITCODE -ne 0) { throw 'Disposable container command failed.' }
-  $result
+  Invoke-ArsCompatibilityNative $dockerExe $Arguments
 }
 # Capture existing column projections and hash sorted JSON rows inside the test container.
 function Get-TestSchema([string]$Container) {
@@ -129,8 +138,8 @@ try {
     foreach ($key in @('DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH')) {
       if ([Environment]::GetEnvironmentVariable($key,'Process')) { throw 'Custom Docker connection is unsupported.' }
     }
-    $endpoint=(& docker context inspect --format '{{.Endpoints.docker.Host}}')
-    if ($LASTEXITCODE -ne 0 -or $endpoint -notin @('npipe:////./pipe/docker_engine','npipe:////./pipe/dockerDesktopLinuxEngine')) { throw 'Local Docker engine required.' }
+    $endpoint=@(Invoke-ArsCompatibilityNative $dockerExe @('context','inspect','--format','{{.Endpoints.docker.Host}}'))
+    if ($endpoint.Count -ne 1 -or $endpoint[0] -notin @('npipe:////./pipe/docker_engine','npipe:////./pipe/dockerDesktopLinuxEngine')) { throw 'Local Docker engine required.' }
     $repairBinding=Get-ArsRepairReviewBinding $root $state $RepairFolder
     $backupPath=Join-Path $RepairFolder 'backup-observation.json'
     $backupHash=Get-ArsRepairMetadataHash $RepairFolder 'backup-observation.json'
@@ -173,8 +182,7 @@ try {
   $created=$true
   $ready=$false
   for ($i=0;$i -lt 90;$i++) {
-    & docker exec $name pg_isready -h 127.0.0.1 -U restore_admin -d ars_update_test | Out-Null
-    if ($LASTEXITCODE -eq 0) { $ready=$true;break }
+    if (Test-DisposableDockerReady @('exec',$name,'pg_isready','-h','127.0.0.1','-U','restore_admin','-d','ars_update_test') @(1,2)) { $ready=$true;break }
     Start-Sleep -Seconds 2
   }
   if (-not $ready) { throw 'Offline PostgreSQL did not become ready.' }
@@ -207,8 +215,7 @@ try {
     $appCreated=$true
     $probe="fetch('http://127.0.0.1:3000/api/ready',{signal:AbortSignal.timeout(3000)}).then(r=>r.json()).then(d=>process.exit(d.ok===true&&d.status==='ready'&&d.database==='reachable'&&d.sourceOfTruth==='normalized'?0:1)).catch(()=>process.exit(1))"
     for ($i=0;$i -lt 90;$i++) {
-      & docker exec $appName node -e $probe | Out-Null
-      if ($LASTEXITCODE -eq 0) { $startupPassed=$true;break }
+      if (Test-DisposableDockerReady @('exec',$appName,'node','-e',$probe) @(1)) { $startupPassed=$true;break }
       Start-Sleep -Seconds 2
     }
     if (-not $startupPassed) { throw 'Candidate failed disconnected readiness check.' }
@@ -232,8 +239,7 @@ try {
     $null=Invoke-DockerChecked @('start',$appName)
     $writeReady=$false
     for ($i=0;$i -lt 90;$i++) {
-      & docker exec $appName node -e $probe | Out-Null
-      if ($LASTEXITCODE -eq 0) { $writeReady=$true;break }
+      if (Test-DisposableDockerReady @('exec',$appName,'node','-e',$probe) @(1)) { $writeReady=$true;break }
       Start-Sleep -Seconds 2
     }
     if (-not $writeReady) { throw 'Candidate failed readiness before transaction tests.' }
@@ -249,8 +255,7 @@ try {
       $null=Invoke-DockerChecked @('start',$appName)
       $restartReady=$false
       for ($i=0;$i -lt 90;$i++) {
-        & docker exec $appName node -e $probe | Out-Null
-        if ($LASTEXITCODE -eq 0) { $restartReady=$true;break }
+        if (Test-DisposableDockerReady @('exec',$appName,'node','-e',$probe) @(1)) { $restartReady=$true;break }
         Start-Sleep -Seconds 2
       }
       if (-not $restartReady) { throw 'Post-write restart failed readiness.' }
@@ -287,8 +292,7 @@ try {
       $null=Invoke-DockerChecked @('run','-d','--pull=never','--name',$appName,'--network',('container:'+$name),'--read-only','--tmpfs','/tmp','--tmpfs','/app/uploads','--cap-drop','ALL','--security-opt','no-new-privileges','--mount',('type=bind,source='+$oldCopy+',target=/app/dist,readonly'),'-w','/app','-e','NODE_ENV=production','-e','ARS_LISTEN_HOST=127.0.0.1','-e','PORT=3000','-e',('JWT_SECRET='+$jwt),'-e',('DATABASE_URL=postgresql://restore_admin:'+$password+'@127.0.0.1:5432/ars_update_test'),'--entrypoint','node',$PreviousDependencyImage,'dist/server.cjs')
       $appCreated=$true
       for ($i=0;$i -lt 90;$i++) {
-        & docker exec $appName node -e $probe | Out-Null
-        if ($LASTEXITCODE -eq 0) { $backwardStartupPassed=$true;break }
+        if (Test-DisposableDockerReady @('exec',$appName,'node','-e',$probe) @(1)) { $backwardStartupPassed=$true;break }
         Start-Sleep -Seconds 2
       }
       if (-not $backwardStartupPassed) { throw 'Previous version failed startup on candidate-updated test database.' }
@@ -303,8 +307,7 @@ try {
       $null=Invoke-DockerChecked @('start',$appName)
       $oldReady=$false
       for ($i=0;$i -lt 90;$i++) {
-        & docker exec $appName node -e $probe | Out-Null
-        if ($LASTEXITCODE -eq 0) { $oldReady=$true;break }
+        if (Test-DisposableDockerReady @('exec',$appName,'node','-e',$probe) @(1)) { $oldReady=$true;break }
         Start-Sleep -Seconds 2
       }
       if (-not $oldReady) { throw 'Previous version failed readiness before write test.' }
@@ -319,8 +322,7 @@ try {
       $null=Invoke-DockerChecked @('start',$appName)
       $restartReady=$false
       for ($i=0;$i -lt 90;$i++) {
-        & docker exec $appName node -e $probe | Out-Null
-        if ($LASTEXITCODE -eq 0) { $restartReady=$true;break }
+        if (Test-DisposableDockerReady @('exec',$appName,'node','-e',$probe) @(1)) { $restartReady=$true;break }
         Start-Sleep -Seconds 2
       }
       if (-not $restartReady) { throw 'Post-write restart failed readiness.' }

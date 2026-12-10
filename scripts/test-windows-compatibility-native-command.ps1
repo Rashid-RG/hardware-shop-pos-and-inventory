@@ -13,7 +13,7 @@ if ($output.Count -ne 1 -or $output[0] -cne 'ARS_NATIVE_OK') {throw 'Native succ
 Write-Host 'Native success with stderr verified.'
 $blocked=$false
 try { $null=Invoke-ArsCompatibilityNative $exe @('-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',$bad) }
-catch {if ($_.Exception.Message -notlike '*exit 7*') {throw}; $blocked=$true}
+catch {if ($_.Exception.Message -notlike '*exit 7*') {throw}; if ($_.Exception.Data['ArsNativeExitCode'] -ne 7) {throw 'Native exit code metadata mismatch.'}; $blocked=$true}
 if (-not $blocked) {throw 'Nonzero native exit was accepted.'}
 if ($ErrorActionPreference -ne 'Stop') {throw 'Strict caller error handling changed.'}
 Write-Host 'Native nonzero exit and strict caller policy verified.'
