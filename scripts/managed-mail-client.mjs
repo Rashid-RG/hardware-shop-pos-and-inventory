@@ -155,7 +155,7 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
   },
   // Internal customer financial transport, no SMTP fallback or automatic renewal.
   async customerFinancial({credentialId,expectedEmail,expectedOwnerId,expectedInstallationId,customerEmail,kind,body,operation,stillCurrent}){
-   if(!['customer-invoice','customer-payment-receipt','customer-registration'].includes(kind)||!['inspect','submit'].includes(operation)||typeof customerEmail!=='string'||!customerEmail||typeof stillCurrent!=='function'||!body?.binding)return {state:'held-for-review'};
+   if(!['customer-invoice','customer-payment-receipt','customer-registration','customer-quotation'].includes(kind)||!['inspect','submit'].includes(operation)||typeof customerEmail!=='string'||!customerEmail||typeof stillCurrent!=='function'||!body?.binding)return {state:'held-for-review'};
    return exclusively(credentialId,async()=>{
     try{
      const record=await read('mailnext',credentialId);

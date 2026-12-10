@@ -3,10 +3,10 @@
 // The trusted POS is responsible for source reconciliation and document provenance.
 import {authorizeMailInstallation,settleMailDelivery} from './delivery-ledger.mjs';
 import {prepareManagedProviderRequest,submitManagedProviderMail} from './brevo-provider.mjs';
-import {invoiceEmail,customerPaymentReceiptEmail,customerRegistrationConfirmationEmail,validNotificationEmail} from '../../backend/services/businessEmail.mjs';
+import {invoiceEmail,customerPaymentReceiptEmail,customerRegistrationConfirmationEmail,customerQuotationEmail,validNotificationEmail} from '../../backend/services/businessEmail.mjs';
 import {validCustomerVerificationInput} from './customer-verification.mjs';
 import {customerConsentKey} from './customer-revocation.mjs';
-const kinds=new Set(['customer-invoice','customer-payment-receipt','customer-registration']);
+const kinds=new Set(['customer-invoice','customer-payment-receipt','customer-registration','customer-quotation']);
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
 const short=(v,n=160)=>typeof v==='string'&&v.trim().length>0&&v.length<=n&&!/[\u0000-\u001f\u007f]/.test(v);
 const day=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
@@ -18,6 +18,11 @@ const invalid=()=>{throw Error('Invalid customer notification.');};
 export function renderCustomerFinancialNotification(kind,body){
  if(!kinds.has(kind)||!only(body,['binding','sourceId','shopName','snapshot'])||!id(body.sourceId)||!short(body.shopName)||!validCustomerVerificationInput(body.binding)||typeof body.binding.addressProof!=='string')invalid();
  const s=body.snapshot;
+ if(kind==='customer-quotation'){
+  const q=s?.quotation, today=new Date(Date.now()+19800000).toISOString().slice(0,10);
+  if(!only(s,['quotation','attachment'])||!only(q,['id','customerName','quoteNumber','day','validUntil','total'])||q.id!==body.sourceId||!short(q.customerName)||!short(q.quoteNumber,90)||!day(q.day)||q.day>today||(q.validUntil!==null&&(!day(q.validUntil)||q.validUntil<q.day||q.validUntil<today))||!money(q.total)||!only(s.attachment,['content'])||typeof s.attachment.content!=='string')invalid();
+  return {...customerQuotationEmail({...q,attached:true},body.shopName),attachment:{name:'Quotation-'+q.quoteNumber.replace(/[^A-Za-z0-9_-]/g,'_')+'.pdf',content:s.attachment.content}};
+ }
  if(kind==='customer-registration'){
   if(body.sourceId!==body.binding.customerId||!only(s,['customerName'])||!short(s.customerName))invalid();
   return customerRegistrationConfirmationEmail(s,body.shopName);

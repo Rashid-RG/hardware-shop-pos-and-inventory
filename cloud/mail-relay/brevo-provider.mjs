@@ -3,7 +3,7 @@
 // the installation, derive authorizedRecipient from a trusted owner binding,
 // render approved templates, enforce quotas, and durably reserve the job.
 const endpoint='https://api.brevo.com/v3/smtp/email';
-const kinds=new Set(['owner-verification','customer-mailbox-verification','customer-invoice','customer-payment-receipt','customer-registration','registration-welcome','password-recovery','invoice','customer-payment','invoice-refund','partial-sales-return','supplier-payment','purchase-order-created','daily-summary']);
+const kinds=new Set(['owner-verification','customer-mailbox-verification','customer-invoice','customer-payment-receipt','customer-registration','customer-quotation','registration-welcome','password-recovery','invoice','customer-payment','invoice-refund','partial-sales-return','supplier-payment','purchase-order-created','daily-summary']);
 const email=value=>typeof value==='string'&&value.length<=254&&/^[^\s@<>,;:"\\\u0000-\u001f\u007f]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(value);
 const text=(value,max)=>typeof value==='string'&&value.length>0&&value.length<=max;
 const maxPdfBytes=5*1024*1024;
@@ -25,10 +25,11 @@ export function prepareManagedProviderRequest({authorizedRecipient,sender,kind,r
  if(Object.keys(rendered).some(k=>!['subject','html','text','attachment'].includes(k)))throw Error('Unsupported managed email fields.');
  if(!text(rendered.subject,180)||/[\u0000-\u001f\u007f]/.test(rendered.subject)||!text(rendered.html,100000)||!text(rendered.text,30000))throw Error('Invalid managed email content.');
  let attachment;
- if(kind==='invoice'||kind==='customer-invoice'){
+ if(kind==='invoice'||kind==='customer-invoice'||kind==='customer-quotation'){
   attachment=pdfAttachment(rendered.attachment);
-  if(!attachment)throw Error('Valid bounded invoice PDF required.');
- }else if(rendered.attachment!==undefined)throw Error('Attachments are permitted only for invoice notifications.');
+  if(!attachment)throw Error('Valid bounded document PDF required.');
+  if(kind==='customer-quotation'&&!atob(attachment.content.slice(-1368)).trimEnd().endsWith('%%EOF'))throw Error('Incomplete quotation PDF.');
+ }else if(rendered.attachment!==undefined)throw Error('Attachments are permitted only for approved invoice or quotation notifications.');
  return {sender:{email:sender,name:'ARS Distributors'},to:[{email:authorizedRecipient}],subject:rendered.subject,htmlContent:rendered.html,textContent:rendered.text,...(attachment?{attachment:[attachment]}:{})};
 }
 

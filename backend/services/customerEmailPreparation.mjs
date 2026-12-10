@@ -101,6 +101,7 @@ export async function prepareHeldCustomerEmail({db,jobId,shop,renderInvoice,rend
   const report=buildCustomerQuotationReport(source);
   const attachment=customerPdfAttachment(await renderQuotation(report,shop),report.filename);
   message={...customerQuotationEmail({...source,attached:true},shop.name),attachments:[attachment]};
+  transportSnapshot={quotation:{id:job.source_id,...Object.fromEntries(['customerName','quoteNumber','day','validUntil','total'].map(k=>[k,source[k]]))},attachment:{content:attachment.content.toString('base64')}};
  }else message=job.kind==='payment-receipt'?customerPaymentReceiptEmail(source,shop.name):job.kind==='registration'?customerRegistrationConfirmationEmail(source,shop.name):customerQuotationEmail(source,shop.name);
  if(job.kind==='registration')transportSnapshot={customerName:source.customerName};
  if(job.kind==='payment-receipt')transportSnapshot=Object.fromEntries(Object.entries(source).filter(([,v])=>v!==undefined));
@@ -117,9 +118,9 @@ export async function prepareHeldCustomerEmail({db,jobId,shop,renderInvoice,rend
    await current.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
    const live=await readBinding(current,jobId,shop.id);
    let valid=false;
-   if(same(job,live)&&['invoice','payment-receipt','registration'].includes(live.kind)){
-    const saved=live.kind==='invoice'?await invoiceSource(current,live):live.kind==='registration'?await registrationSource(current,live):await receiptSource(current,live);
-    valid=digest(saved)===sourceDigest&&(live.kind==='registration'||await currentFinancialEvidence(current,live,saved));
+   if(same(job,live)&&['invoice','payment-receipt','registration','quotation'].includes(live.kind)){
+    const saved=live.kind==='invoice'?await invoiceSource(current,live):live.kind==='registration'?await registrationSource(current,live):live.kind==='quotation'?await quotationSource(current,live):await receiptSource(current,live);
+    valid=digest(saved)===sourceDigest&&(['registration','quotation'].includes(live.kind)||await currentFinancialEvidence(current,live,saved));
    }
    await current.query('COMMIT');
    return valid&&digest(transportSnapshot)===transportDigest&&digest(candidate)===transportDigest;

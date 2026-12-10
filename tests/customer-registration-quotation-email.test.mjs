@@ -37,3 +37,13 @@ test('registration snapshot revalidates exact saved customer name and blocks mut
  assert.equal(await r.validateSource({customerName:'Other'}),false);
  row.name='Changed';assert.equal(await r.validateSource(),false);
 });
+
+test('quotation transport requires PDF and exact current source and attachment fingerprints',async()=>{
+ const q={...quote,items:quote.items.map(i=>({...i}))},f=fixture('quotation',q);
+ const args={db:f.db,jobId:'job',shop};
+ const preview=await prepareHeldCustomerEmail(args);assert.equal(await preview.validateSource(),false);
+ const r=await prepareHeldCustomerEmail({...args,renderQuotation:async()=>Buffer.from('%PDF-1.4\\n%%EOF\\n'.replaceAll('\\n','\n'))});
+ assert.equal(r.transportSnapshot.quotation.id,'q');assert.equal(await r.validateSource(),true);
+ assert.equal(await r.validateSource({...r.transportSnapshot,attachment:{content:'different'}}),false);
+ q.items[0].productName='Changed';assert.equal(await r.validateSource(),false);
+});

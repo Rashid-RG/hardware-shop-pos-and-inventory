@@ -2,8 +2,8 @@
 export function createCustomerFinancialAdapter({client,binding,shop}){
  if(typeof client?.customerFinancial!=='function'||!binding?.credentialId||!binding?.ownerId||!binding?.installationId||!binding?.email||!shop?.id||!shop?.name)throw Error('Protected managed customer binding required.');
  const call=async(operation,j,p,stillCurrent)=>{
-  if(j.shopId!==shop.id||!['invoice','payment-receipt','registration'].includes(j.kind)||p.recipient!==j.recipient||!p.transportSnapshot)return false;
-  const r=await client.customerFinancial({credentialId:binding.credentialId,expectedEmail:binding.email,expectedOwnerId:binding.ownerId,expectedInstallationId:binding.installationId,customerEmail:j.recipient,kind:j.kind==='registration'?'customer-registration':j.kind==='invoice'?'customer-invoice':'customer-payment-receipt',operation,body:{binding:{shopId:j.shopId,customerId:j.customerId,preferenceRevision:j.preferenceRevision},sourceId:j.sourceId,shopName:shop.name,snapshot:p.transportSnapshot},stillCurrent});
+  if(j.shopId!==shop.id||!['invoice','payment-receipt','registration','quotation'].includes(j.kind)||p.recipient!==j.recipient||!p.transportSnapshot)return false;
+  const r=await client.customerFinancial({credentialId:binding.credentialId,expectedEmail:binding.email,expectedOwnerId:binding.ownerId,expectedInstallationId:binding.installationId,customerEmail:j.recipient,kind:j.kind==='quotation'?'customer-quotation':j.kind==='registration'?'customer-registration':j.kind==='invoice'?'customer-invoice':'customer-payment-receipt',operation,body:{binding:{shopId:j.shopId,customerId:j.customerId,preferenceRevision:j.preferenceRevision},sourceId:j.sourceId,shopName:shop.name,snapshot:p.transportSnapshot},stillCurrent});
   return r?.state===(operation==='inspect'?'authorized':'accepted');
  };
  return {inspect:(j,p,current)=>call('inspect',j,p,current),submit:(j,p,current)=>call('submit',j,p,current)};

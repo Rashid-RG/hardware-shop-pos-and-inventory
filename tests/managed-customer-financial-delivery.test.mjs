@@ -13,7 +13,7 @@ const body={binding:{shopId:'shop-1',customerId:'customer-1',preferenceRevision:
 const receipt={...body,sourceId:'pay-1',snapshot:{reference:'pay-1',customerName:'A & B',date:'2026-12-10',amount:40,method:'Cash',balanceAfter:60,balanceScope:'invoice',invoiceNumber:'10010'}};
 async function fixture(limit=10){
  const sql=new DatabaseSync(':memory:');
- for(const name of ['0001_delivery.sql','0004_password_recovery_delivery.sql','0006_supplier_notifications.sql','0007_customer_verification.sql','0008_customer_financial_delivery.sql','0009_customer_revocations.sql','0010_customer_registration_delivery.sql'])sql.exec(readFileSync(new URL('../cloud/mail-relay/migrations/'+name,import.meta.url),'utf8'));
+ for(const name of ['0001_delivery.sql','0004_password_recovery_delivery.sql','0006_supplier_notifications.sql','0007_customer_verification.sql','0008_customer_financial_delivery.sql','0009_customer_revocations.sql','0010_customer_registration_delivery.sql','0011_customer_quotation_delivery.sql'])sql.exec(readFileSync(new URL('../cloud/mail-relay/migrations/'+name,import.meta.url),'utf8'));
  const now=Math.floor(Date.now()/1000);
  sql.prepare('INSERT INTO mail_owners VALUES (?,?,?,?,?,?)').run('owner-1','owner@example.com',1,1,1,limit);
  sql.prepare('INSERT INTO mail_installations VALUES (?,?,?,?,?,?,?)').run('device-1','owner-1',1,await hashInstallationCredential(token),'notifications',now+3600,0);
@@ -108,5 +108,30 @@ test('registration route requires its own activation flag in addition to financi
   const req=()=>new Request('https://relay.example.com/v1/customer-notifications/customer-registration',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json','cf-connecting-ip':'192.0.2.1'},body:JSON.stringify({...body,sourceId:body.binding.customerId,snapshot:{customerName:'A'}})});
   const env={MAIL_RELAY_MODE:'staging',DB:f.db,MAIL_RATE_LIMIT:{limit:async()=>({success:true})},BREVO_API_KEY:'test',MAIL_SENDER:'sender@example.com',MAIL_GLOBAL_DAILY_LIMIT:20,MAIL_CUSTOMER_FINANCIAL_ENABLED:'true'};
   assert.equal((await handleManagedMail(req(),env,{fetchImpl:f.args.fetchImpl})).status,503);assert.equal(f.sends.length,0);
+ }finally{f.sql.close();}
+});
+
+test('quotation requires its own grant and a bounded PDF; expired or mutated payload is rejected',async()=>{
+ const f=await fixture();try{
+  const today=new Date(Date.now()+19800000).toISOString().slice(0,10);
+  const quote={...body,sourceId:'q-1',snapshot:{quotation:{id:'q-1',customerName:'A & B',quoteNumber:'QTN-1001',day:today,validUntil:today,total:170},attachment:body.snapshot.attachment}};
+  const args={...f.args,kind:'customer-quotation',body:quote};
+  assert.equal((await submitCustomerFinancialNotification(args)).state,'held-for-review');
+  f.sql.prepare('INSERT INTO mail_customer_financial_grants VALUES(?,?,?,?,?,?,1)').run('owner-1','shop-1','customer-1',1,revision,'customer-quotation');
+  for(const patch of [{quotation:{...quote.snapshot.quotation,validUntil:'2000-01-01'}},{quotation:{...quote.snapshot.quotation,id:'wrong'}},{attachment:{content:Buffer.from('%PDF-1.4 broken').toString('base64')}}]){
+   assert.equal((await submitCustomerFinancialNotification({...args,body:{...quote,snapshot:{...quote.snapshot,...patch}}})).state,'not-submitted');
+  }
+  assert.equal(f.sends.length,0);
+  assert.equal((await submitCustomerFinancialNotification(args)).state,'accepted');
+  assert.equal(f.sends[0].attachment[0].name,'Quotation-QTN-1001.pdf');assert.deepEqual(f.sends[0].to,[{email:'customer@example.com'}]);
+  assert.match(f.sends[0].textContent,/not a sales invoice/);
+  assert.equal((await submitCustomerFinancialNotification(args)).state,'held-for-review');assert.equal(f.sends.length,1);
+ }finally{f.sql.close();}
+});
+test('quotation route stays disabled with only the general financial flag enabled',async()=>{
+ const f=await fixture();try{
+  const req=new Request('https://relay.example.com/v1/customer-notifications/customer-quotation',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json','cf-connecting-ip':'192.0.2.1'},body:JSON.stringify(body)});
+  const env={MAIL_RELAY_MODE:'staging',DB:f.db,MAIL_RATE_LIMIT:{limit:async()=>({success:true})},BREVO_API_KEY:'test',MAIL_SENDER:'sender@example.com',MAIL_GLOBAL_DAILY_LIMIT:20,MAIL_CUSTOMER_FINANCIAL_ENABLED:'true'};
+  assert.equal((await handleManagedMail(req,env,{fetchImpl:f.args.fetchImpl})).status,503);assert.equal(f.sends.length,0);
  }finally{f.sql.close();}
 });
