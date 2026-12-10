@@ -13,7 +13,7 @@ const body={binding:{shopId:'shop-1',customerId:'customer-1',preferenceRevision:
 const receipt={...body,sourceId:'pay-1',snapshot:{reference:'pay-1',customerName:'A & B',date:'2026-12-10',amount:40,method:'Cash',balanceAfter:60,balanceScope:'invoice',invoiceNumber:'10010'}};
 async function fixture(limit=10){
  const sql=new DatabaseSync(':memory:');
- for(const name of ['0001_delivery.sql','0004_password_recovery_delivery.sql','0006_supplier_notifications.sql','0007_customer_verification.sql','0008_customer_financial_delivery.sql','0009_customer_revocations.sql','0010_customer_registration_delivery.sql','0011_customer_quotation_delivery.sql','0012_customer_cheque_delivery.sql','0013_customer_reminder_delivery.sql','0014_customer_statement_delivery.sql','0015_customer_settlement_delivery.sql'])sql.exec(readFileSync(new URL('../cloud/mail-relay/migrations/'+name,import.meta.url),'utf8'));
+ for(const name of ['0001_delivery.sql','0004_password_recovery_delivery.sql','0006_supplier_notifications.sql','0007_customer_verification.sql','0008_customer_financial_delivery.sql','0009_customer_revocations.sql','0010_customer_registration_delivery.sql','0011_customer_quotation_delivery.sql','0012_customer_cheque_delivery.sql','0013_customer_reminder_delivery.sql','0014_customer_statement_delivery.sql','0015_customer_settlement_delivery.sql','0016_customer_return_delivery.sql'])sql.exec(readFileSync(new URL('../cloud/mail-relay/migrations/'+name,import.meta.url),'utf8'));
  const now=Math.floor(Date.now()/1000);
  sql.prepare('INSERT INTO mail_owners VALUES (?,?,?,?,?,?)').run('owner-1','owner@example.com',1,1,1,limit);
  sql.prepare('INSERT INTO mail_installations VALUES (?,?,?,?,?,?,?)').run('device-1','owner-1',1,await hashInstallationCredential(token),'notifications',now+3600,0);
@@ -222,5 +222,21 @@ test('settlement delivery requires positive exact event, dedicated permission an
   for(const patch of [{eventId:'b'.repeat(64)},{day:'2000-01-01'},{collectedAmount:0},{balanceAfter:1}])assert.equal((await submitCustomerFinancialNotification({...args,body:{...args.body,snapshot:{...args.body.snapshot,...patch}}})).state,'not-submitted');
   assert.equal((await submitCustomerFinancialNotification(args)).state,'accepted');assert.match(f.sends[0].textContent,/Outstanding at settlement: LKR 0.00/);assert.equal(f.sends[0].attachment,undefined);
   assert.equal((await submitCustomerFinancialNotification(args)).state,'held-for-review');assert.equal(f.sends.length,1);
+ }finally{f.sql.close();}
+});
+
+test('cancellation and return have separate grants, exact event IDs, and no cash refund assertion',async()=>{
+ const f=await fixture();try{
+  const date=new Date(Date.now()+19800000).toISOString().slice(0,10);
+  for(const kind of ['invoice-cancellation','partial-return']){
+   const snapshot={eventId:'event-'+kind,kind,customerName:'Customer',invoiceNumber:'10010',date,amount:100,...(kind==='partial-return'?{receivableReduction:100}:{})};
+   const args={...f.args,kind:'customer-'+kind,body:{...body,sourceId:snapshot.eventId,snapshot}};
+   assert.equal((await submitCustomerFinancialNotification(args)).state,'held-for-review');
+   f.sql.prepare('INSERT INTO mail_customer_financial_grants VALUES(?,?,?,?,?,?,1)').run('owner-1','shop-1','customer-1',1,revision,args.kind);
+   for(const patch of [{eventId:'wrong'},{amount:0},{cashRefunded:true},{receivableReduction:20}])assert.equal((await submitCustomerFinancialNotification({...args,body:{...args.body,snapshot:{...snapshot,...patch}}})).state,'not-submitted');
+   assert.equal((await submitCustomerFinancialNotification(args)).state,'accepted');assert.match(f.sends.at(-1).textContent,/not confirmation that cash has been refunded/);
+   assert.equal((await submitCustomerFinancialNotification(args)).state,'held-for-review');
+  }
+  assert.equal(f.sends.length,2);
  }finally{f.sql.close();}
 });
