@@ -59,3 +59,15 @@ test('verified prepared journal is classified for protected previous-version rec
  assert.equal(report.phase,'prepared');
  assert.equal(report.recoveryAuthorized,false);
 });
+
+test('migration recovery reports exact retained toolkit without granting authority',async t=>{
+ const f=await fixture(t),p=join(f.folder,'orchestration.json'),s=JSON.parse(await readFile(p,'utf8'));
+ f.loc.platform='win32';
+ s.previous.version='1.0.12';s.candidate.version='1.0.15';s.candidate.project=join(f.loc.state,'prepared-releases','1.0.15');
+ s.migrationBinding={schema:1,kind:'windows-coordinator-migration-transaction',originalVersion:s.previous.version,candidateVersion:s.candidate.version,previousDigest:s.previous.digest,candidateDigest:s.candidate.digest,candidateServerDigest:s.candidate.serverDigest,candidateArchiveDigest:'1'.repeat(64),sourceCommit:'2'.repeat(40),payloadDigest:'3'.repeat(64),supportManifestDigest:'4'.repeat(64),activationAllowed:false};
+ await writeFile(p,JSON.stringify(s));
+ const store=await openInstalledUpdateJournal(f.journalPath,check);await store.initialize(f.binding,'PREPARE VERIFIED UPDATE JOURNAL');
+ const result=await inspectInstalledRecovery(f.loc,check,{includeBinding:true});
+ assert.equal(result.migrationToolkitRequired,true);assert.deepEqual(result.binding.migrationBinding,s.migrationBinding);assert.equal(result.recoveryAuthorized,false);
+ s.migrationBinding.activationAllowed=true;await writeFile(p,JSON.stringify(s));await assert.rejects(inspectInstalledRecovery(f.loc,check),/Invalid migration transaction binding/);
+});

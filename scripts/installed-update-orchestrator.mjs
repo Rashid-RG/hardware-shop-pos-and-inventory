@@ -14,6 +14,7 @@ import {openInstalledUpdateJournal} from './installed-update-journal.mjs';
 import {assertPriorProtectedProcessesExited} from './installed-process-recovery.mjs';
 import {inspectEmptyPreparation,retainInterruptedPreparation} from './installed-preparation-recovery.mjs';
 import {assertFreshCoordinatorPreflight,assertNoPendingBackupOperation} from './installed-coordinator-preflight.mjs';
+import {validateMigrationTransactionBinding,assertSameMigrationTransactionBinding} from './windows-coordinator-migration-transaction-binding.mjs';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const idOk=x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x);
 const same=(a,b)=>!!a&&!!b&&['project','version','digest','serverDigest'].every(k=>a[k]===b[k]);
@@ -25,10 +26,12 @@ async function readJson(p){
  const f=await open(p,'r');try{const s=await f.stat(),raw=await f.readFile(),z=await lstat(p);if(raw.length!==a.size||['ino','dev','size','mtimeMs','ctimeMs'].some(k=>a[k]!==s[k]||a[k]!==z[k]))throw Error('Installed evidence changed.');return JSON.parse(raw.toString('utf8').replace(/^\uFEFF/,''));}finally{await f.close();}
 }
 async function writeJson(p,v){const fd=await open(p,'wx',0o600);try{await fd.writeFile(JSON.stringify(v)+'\n');await fd.sync();}finally{await fd.close();}if(process.platform!=='win32'){const parent=await open(resolve(p,'..'),'r');try{await parent.sync();}finally{await parent.close();}}}
-export async function orchestrateInstalledUpdate({loc,host,previous,candidate,expected,toolProject=previous?.project,confirmation,recoveryId,onProgress=()=>{}}={}){
+export async function orchestrateInstalledUpdate({loc,host,previous,candidate,expected,toolProject=previous?.project,confirmation,recoveryId,migrationBinding,onProgress=()=>{}}={}){
  if(confirmation!=='INSTALL VERIFIED UPDATE'||!['win32','linux'].includes(loc?.platform)||expected?.database!=='hardware_pos_ars'||!/^\d{1,10}$/.test(expected.databaseOid)||!/^\d{1,20}$/.test(expected.systemIdentifier)||typeof onProgress!=='function'||!host||!['withMutex','assertMutex','assertInstallation','verifyRelease','ensureMaintenanceShutdown','assertStopped','createClient','observeSession','environmentForRelease','verifyFinalCompatibility','restartAndVerify'].every(k=>typeof host[k]==='function'))throw Error('Trusted installed update host required.');
  for(const r of [previous,candidate])if(!r||!hex(r.digest)||!hex(r.serverDigest)||typeof r.project!=='string'||typeof r.version!=='string')throw Error('Bound installed release pair required.');
  if(previous.digest===candidate.digest||previous.project===candidate.project||previous.version===candidate.version||recoveryId!==undefined&&!idOk(recoveryId))throw Error('Invalid installed update binding.');
+ const migrationPair={platform:loc.platform,previous,candidate};
+ const migration=validateMigrationTransactionBinding(migrationBinding,migrationPair);
  const id=recoveryId??randomUUID().replaceAll('-',''),intent={schema:1,id,previous:previous.digest,candidate:candidate.digest},root=join(loc.state,'installed-update-recovery'),archiveRoot=join(root,id),journalPath=join(archiveRoot,'journal'),pending=join(loc.control,'installed-update-pending.json');
  const progress=async(stage)=>{await onProgress(Object.freeze({schema:1,id,stage}));};
  let entered=false,output;
@@ -46,7 +49,7 @@ export async function orchestrateInstalledUpdate({loc,host,previous,candidate,ex
    await assertFreshCoordinatorPreflight(loc);
    if(await exists(pending))throw Error('Interrupted update requires recovery.');
    await mkdir(root,{mode:0o700,recursive:true});await plain(root);await mkdir(archiveRoot,{mode:0o700});await mkdir(journalPath,{mode:0o700});
-   await writeJson(join(archiveRoot,'orchestration.json'),{schema:1,id,previous,candidate,database:expected,activationAllowed:false});
+   await writeJson(join(archiveRoot,'orchestration.json'),{schema:1,id,previous,candidate,database:expected,activationAllowed:false,...(migration?{migrationBinding:migration}:{})});
    // Recheck after creating the archive, before publishing the startup hold.
    // Any abandoned empty archive is retained, never overwritten.
    await mutex();await assertFreshCoordinatorPreflight(loc);
@@ -57,6 +60,7 @@ export async function orchestrateInstalledUpdate({loc,host,previous,candidate,ex
    await plain(archiveRoot);await plain(journalPath);
    const saved=await readJson(join(archiveRoot,'orchestration.json'));
    if(saved.schema!==1||saved.id!==id||saved.activationAllowed!==false||!same(saved.previous,previous)||!same(saved.candidate,candidate)||['database','databaseOid','systemIdentifier'].some(k=>saved.database?.[k]!==expected[k]))throw Error('Interrupted update identity mismatch.');
+   assertSameMigrationTransactionBinding(saved.migrationBinding,migration,migrationPair);
   }
   const hasCold=await exists(join(archiveRoot,'cold-restart.json'));
   let binding=intent,recover=false,prepare=!recoveryId,recoverPrepared=false,resumePreparation=false;
