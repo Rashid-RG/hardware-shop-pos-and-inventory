@@ -71,3 +71,4 @@ jobs:
           set -euo pipefail
           clamscan --recursive --infected --alert-encrypted=yes --alert-exceeds-max=yes "$RUNNER_TEMP/ars-artifact.zip" "$RUNNER_TEMP/ars-scan"
           echo "ClamAV reported no detections; this is not a Safe Browsing clearance or activation approval."
+# Request isolated artifact security review
