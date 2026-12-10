@@ -250,7 +250,7 @@ test('compact maintenance home preserves every explicit action and isolates tech
  assert.match(menu,/\$form\.ClientSize=New-Object Drawing\.Size\(660,470\)/);
  assert.match(menu,/\$control\.SetBounds\(26,69,426,37\)/);
  assert.match(menu,/\$refreshStatus\.SetBounds\(480,69,132,34\)/);
- assert.match(menu,/\$home\.Text='Quick actions'/);
+ assert.match(menu,/\$quickActionsTab\.Text='Quick actions'/);
  assert.match(menu,/\$advancedPanel\.Text='Advanced tools'/);
  assert.match(menu,/\$details\.Text='Diagnostics'/);
  assert.match(menu,/\$advancedPanel\.AutoScroll=\$true/);
