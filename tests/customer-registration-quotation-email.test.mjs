@@ -11,9 +11,9 @@ function fixture(kind,source){
  return {calls,db:{connect:async()=>c,query:async()=>({rows:[j]})}};
 }
 test('sent quotation summary reconciles saved lines and does not imply stock reservation or invoice',async()=>{
- const f=fixture('quotation',quote),r=await prepareHeldCustomerEmail({db:f.db,jobId:'job',shop});
+ const f=fixture('quotation',quote),r=await prepareHeldCustomerEmail({db:f.db,jobId:'job',shop,renderQuotation:async()=>Buffer.from('%PDF-1.4\n%%EOF\n')});
  assert.match(r.message.text,/LKR 170\.00/);assert.match(r.message.text,/not a sales invoice/);assert.match(r.message.html,/A &amp; B/);
- assert.equal(r.message.attachments,undefined);assert.equal(r.deliveryAvailable,false);
+ assert.equal(r.message.attachments[0].filename,'Quotation-QTN-1001.pdf');assert.equal(r.deliveryAvailable,false);
  assert.match(f.calls.find(x=>x.sql.startsWith('SELECT id,')).sql,/status='Sent'/);
 });
 test('draft, different customer, wrong line total and mismatched tax fail closed',async()=>{
@@ -41,7 +41,7 @@ test('registration snapshot revalidates exact saved customer name and blocks mut
 test('quotation transport requires PDF and exact current source and attachment fingerprints',async()=>{
  const q={...quote,items:quote.items.map(i=>({...i}))},f=fixture('quotation',q);
  const args={db:f.db,jobId:'job',shop};
- const preview=await prepareHeldCustomerEmail(args);assert.equal(await preview.validateSource(),false);
+ await assert.rejects(prepareHeldCustomerEmail(args),/Approved quotation renderer required/);
  const r=await prepareHeldCustomerEmail({...args,renderQuotation:async()=>Buffer.from('%PDF-1.4\\n%%EOF\\n'.replaceAll('\\n','\n'))});
  assert.equal(r.transportSnapshot.quotation.id,'q');assert.equal(await r.validateSource(),true);
  assert.equal(await r.validateSource({...r.transportSnapshot,attachment:{content:'different'}}),false);
