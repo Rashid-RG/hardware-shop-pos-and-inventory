@@ -3,7 +3,7 @@
 // the installation, derive authorizedRecipient from a trusted owner binding,
 // render approved templates, enforce quotas, and durably reserve the job.
 const endpoint='https://api.brevo.com/v3/smtp/email';
-const kinds=new Set(['owner-verification','customer-mailbox-verification','customer-invoice','customer-payment-receipt','customer-registration','customer-quotation','customer-cheque-status','customer-upcoming-reminder','customer-due-reminder','customer-overdue-reminder','customer-monthly-statement','customer-settled-account','customer-invoice-cancellation','customer-partial-return','registration-welcome','password-recovery','invoice','customer-payment','invoice-refund','partial-sales-return','supplier-payment','purchase-order-created','daily-summary']);
+const kinds=new Set(['owner-verification','customer-mailbox-verification','customer-invoice','customer-payment-receipt','customer-registration','customer-quotation','customer-cheque-status','customer-upcoming-reminder','customer-due-reminder','customer-overdue-reminder','customer-monthly-statement','customer-settled-account','customer-invoice-cancellation','customer-partial-return','customer-fifo-receipt','registration-welcome','password-recovery','invoice','customer-payment','invoice-refund','partial-sales-return','supplier-payment','purchase-order-created','daily-summary']);
 const email=value=>typeof value==='string'&&value.length<=254&&/^[^\s@<>,;:"\\\u0000-\u001f\u007f]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(value);
 const text=(value,max)=>typeof value==='string'&&value.length>0&&value.length<=max;
 const maxPdfBytes=5*1024*1024;
