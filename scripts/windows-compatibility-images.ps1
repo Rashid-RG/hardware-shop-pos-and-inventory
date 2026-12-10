@@ -3,9 +3,10 @@
 # to the invocation and retain the actual native exit code as the failure gate.
 function Invoke-ArsCompatibilityNative([string]$Executable,[string[]]$Arguments) {
  $ErrorActionPreference='Continue'
+ $LASTEXITCODE=$null
  $output=@(& $Executable @Arguments 2>$null)
  $exitCode=$LASTEXITCODE
- if ($exitCode -ne 0) {throw "Compatibility native command failed (exit $exitCode)."}
+ if ($null -eq $exitCode -or $exitCode -ne 0) {throw "Compatibility native command failed (exit $exitCode)."}
  return $output
 }
 
