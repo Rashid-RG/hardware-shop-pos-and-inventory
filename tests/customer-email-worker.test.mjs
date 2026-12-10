@@ -97,3 +97,9 @@ test('reminder adapter keeps date and category in the protected transport',async
  const j={...job,kind:'overdue-reminder',sourceId:'2026-12-10'},snapshot={kind:j.kind,day:j.sourceId};
  assert.equal(await a.submit(j,{recipient:j.recipient,transportSnapshot:snapshot},async()=>true),true);assert.equal(captured.kind,'customer-overdue-reminder');assert.equal(captured.body.sourceId,j.sourceId);
 });
+
+test('statement adapter preserves month and PDF snapshot',async()=>{
+ let captured;const a=createCustomerFinancialAdapter({client:{async customerFinancial(args){captured=args;return {state:'accepted'};}},binding:{credentialId:'cred',ownerId:'owner',installationId:'device',email:'owner@example.com'},shop:{id:'shop',name:'ARS Distributors'}});
+ const j={...job,kind:'monthly-statement',sourceId:'2026-11'},snapshot={statement:{from:'2026-11-01'},attachment:{content:'pdf'}};
+ assert.equal(await a.submit(j,{recipient:j.recipient,transportSnapshot:snapshot},async()=>true),true);assert.equal(captured.kind,'customer-monthly-statement');assert.equal(captured.body.snapshot,snapshot);
+});

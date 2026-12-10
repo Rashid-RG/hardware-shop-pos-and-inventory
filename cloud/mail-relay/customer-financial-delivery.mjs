@@ -3,11 +3,11 @@
 // The trusted POS is responsible for source reconciliation and document provenance.
 import {authorizeMailInstallation,settleMailDelivery} from './delivery-ledger.mjs';
 import {prepareManagedProviderRequest,submitManagedProviderMail} from './brevo-provider.mjs';
-import {invoiceEmail,customerPaymentReceiptEmail,customerRegistrationConfirmationEmail,customerQuotationEmail,customerChequeStatusEmail,customerOutstandingReminderEmail,validNotificationEmail} from '../../backend/services/businessEmail.mjs';
+import {invoiceEmail,customerPaymentReceiptEmail,customerRegistrationConfirmationEmail,customerQuotationEmail,customerChequeStatusEmail,customerOutstandingReminderEmail,customerMonthlyStatementEmail,validNotificationEmail} from '../../backend/services/businessEmail.mjs';
 import {validCustomerVerificationInput} from './customer-verification.mjs';
 import {customerConsentKey} from './customer-revocation.mjs';
 const reminders=new Set(['customer-upcoming-reminder','customer-due-reminder','customer-overdue-reminder']);
-const kinds=new Set(['customer-invoice','customer-payment-receipt','customer-registration','customer-quotation','customer-cheque-status',...reminders]);
+const kinds=new Set(['customer-invoice','customer-payment-receipt','customer-registration','customer-quotation','customer-cheque-status','customer-monthly-statement',...reminders]);
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
 const short=(v,n=160)=>typeof v==='string'&&v.trim().length>0&&v.length<=n&&!/[\u0000-\u001f\u007f]/.test(v);
 const day=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
@@ -16,11 +16,17 @@ const only=(v,keys,required=keys)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&
 const sha=async v=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(v)))),b=>b.toString(16).padStart(2,'0')).join('');
 const nowSeconds=()=>Math.floor(Date.now()/1000);
 const colomboDay=ms=>new Date(ms+19800000).toISOString().slice(0,10);
+const statementPeriod=ms=>{const to=new Date(Date.parse(colomboDay(ms).slice(0,7)+'-01')-86400000).toISOString().slice(0,10);return {from:to.slice(0,7)+'-01',to,month:to.slice(0,7)};};
 const reminderKey=(owner,b,source)=>sha(['ARS customer daily reminder v1',owner,b.shopId,b.customerId,source]);
 const invalid=()=>{throw Error('Invalid customer notification.');};
 export function renderCustomerFinancialNotification(kind,body){
  if(!kinds.has(kind)||!only(body,['binding','sourceId','shopName','snapshot'])||!id(body.sourceId)||!short(body.shopName)||!validCustomerVerificationInput(body.binding)||typeof body.binding.addressProof!=='string')invalid();
  const s=body.snapshot;
+ if(kind==='customer-monthly-statement'){
+  const m=s?.statement,period=statementPeriod(Date.now());
+  if(!only(s,['statement','attachment'])||!only(m,['customerName','from','to','opening','debit','credit','closing'])||!short(m.customerName)||body.sourceId!==period.month||m.from!==period.from||m.to!==period.to||![m.opening,m.debit,m.credit,m.closing].every(money)||Math.round(m.opening*100)+Math.round(m.debit*100)-Math.round(m.credit*100)!==Math.round(m.closing*100)||!(m.opening||m.debit||m.credit||m.closing)||!only(s.attachment,['content'])||typeof s.attachment.content!=='string')invalid();
+  return {...customerMonthlyStatementEmail({...m,attached:true},body.shopName),attachment:{name:'Statement-'+period.month+'.pdf',content:s.attachment.content}};
+ }
  if(reminders.has(kind)){
   if(!only(s,['customerName','kind','day','accountBalance','reminderAmount','billCount'])||s.kind!==kind.slice(9)||!short(s.customerName)||!day(s.day)||s.day!==body.sourceId||s.day!==colomboDay(Date.now())||!money(s.accountBalance)||!money(s.reminderAmount)||s.reminderAmount<=0||s.accountBalance<s.reminderAmount||!Number.isSafeInteger(s.billCount)||s.billCount<1||s.billCount>1000000)invalid();
   return customerOutstandingReminderEmail(s,body.shopName);
@@ -57,7 +63,8 @@ async function reserve(db,auth,b,kind,source,recipient,globalLimit){
  // Do not include mutable customer/address/revision in invoice/payment identity.
  const isReminder=reminders.has(kind);
  if(isReminder&&source!==colomboDay(now*1000))return null;
- const eventKey=isReminder?await reminderKey(auth.ownerId,b,source):await sha(['ARS customer financial event v1',auth.ownerId,b.shopId,kind,source]);
+ if(kind==='customer-monthly-statement'&&source!==statementPeriod(now*1000).month)return null;
+ const eventKey=kind==='customer-monthly-statement'?await sha(['ARS customer monthly statement v1',auth.ownerId,b.shopId,b.customerId,source]):isReminder?await reminderKey(auth.ownerId,b,source):await sha(['ARS customer financial event v1',auth.ownerId,b.shopId,kind,source]);
  // Check every prior day in the largest supported interval. The hosted policy
  // is independent of POS backups; reserved/uncertain attempts count too.
  const prior=kind==='customer-overdue-reminder'?await Promise.all(Array.from({length:29},(_,i)=>reminderKey(auth.ownerId,b,new Date(Date.parse(source)-(i+1)*86400000).toISOString().slice(0,10)))):[];

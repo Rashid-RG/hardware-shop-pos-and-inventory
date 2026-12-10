@@ -1,14 +1,15 @@
 // Held-job message preparation only. No provider calls or queue state changes.
 // The transport must independently authorize the recipient and source again.
 import {createHash} from 'node:crypto';
-import {validNotificationEmail,invoiceEmail,customerPaymentReceiptEmail,customerRegistrationConfirmationEmail,customerQuotationEmail,customerChequeStatusEmail,customerOutstandingReminderEmail} from './businessEmail.mjs';
-import {buildCustomerQuotationReport,customerPdfAttachment} from './customerEmailDocuments.mjs';
+import {validNotificationEmail,invoiceEmail,customerPaymentReceiptEmail,customerRegistrationConfirmationEmail,customerQuotationEmail,customerChequeStatusEmail,customerOutstandingReminderEmail,customerMonthlyStatementEmail} from './businessEmail.mjs';
+import {buildCustomerQuotationReport,buildCustomerMonthlyStatementReport,customerPdfAttachment} from './customerEmailDocuments.mjs';
 import {readCustomerChequeEmailSource} from './customerChequeEmailSource.mjs';
 import {customerEmailQueueSource,reminderKinds} from './customerEmailQueueSource.mjs';
 import {readCustomerReminderEmailSource} from './customerReminderEmailSource.mjs';
-const kinds=['invoice','payment-receipt','registration','quotation','cheque-status',...reminderKinds];
+import {readCustomerStatementEmailSource} from './customerStatementEmailSource.mjs';
+const kinds=['invoice','payment-receipt','registration','quotation','cheque-status','monthly-statement',...reminderKinds];
 const cents=n=>{if(typeof n!=='number'||!Number.isSafeInteger(Math.round(n*100))||n<0||Math.abs(n*100-Math.round(n*100))>0.00001)throw Error('Invalid saved amount.');return Math.round(n*100);};
-const bindingSql="SELECT o.id,o.shop_id,o.customer_id,o.customer_created_at::text AS incarnation,o.preference_revision,o.recipient,o.kind,o.source_id FROM "+customerEmailQueueSource+" o JOIN customers c ON c.shop_id=o.shop_id AND c.id=o.customer_id AND c.created_at=o.customer_created_at AND c.email=o.recipient JOIN ars_customer_email_preferences p ON p.shop_id=o.shop_id AND p.customer_id=o.customer_id AND p.customer_created_at=o.customer_created_at AND p.email=o.recipient AND p.revision=o.preference_revision AND p.enabled JOIN ars_customer_email_verification v ON v.shop_id=o.shop_id AND v.customer_id=o.customer_id AND v.customer_created_at=o.customer_created_at AND v.email=o.recipient AND v.preference_revision=o.preference_revision AND v.verified_at IS NOT NULL WHERE o.id=$1 AND o.shop_id=$2 AND o.state='held' AND o.customer_id<>'cust-walkin' AND o.kind IN ('invoice','payment-receipt','registration','quotation','cheque-status','upcoming-reminder','due-reminder','overdue-reminder') AND p.kinds ? o.kind";
+const bindingSql="SELECT o.id,o.shop_id,o.customer_id,o.customer_created_at::text AS incarnation,o.preference_revision,o.recipient,o.kind,o.source_id FROM "+customerEmailQueueSource+" o JOIN customers c ON c.shop_id=o.shop_id AND c.id=o.customer_id AND c.created_at=o.customer_created_at AND c.email=o.recipient JOIN ars_customer_email_preferences p ON p.shop_id=o.shop_id AND p.customer_id=o.customer_id AND p.customer_created_at=o.customer_created_at AND p.email=o.recipient AND p.revision=o.preference_revision AND p.enabled JOIN ars_customer_email_verification v ON v.shop_id=o.shop_id AND v.customer_id=o.customer_id AND v.customer_created_at=o.customer_created_at AND v.email=o.recipient AND v.preference_revision=o.preference_revision AND v.verified_at IS NOT NULL WHERE o.id=$1 AND o.shop_id=$2 AND o.state='held' AND o.customer_id<>'cust-walkin' AND o.kind IN ('invoice','payment-receipt','registration','quotation','cheque-status','upcoming-reminder','due-reminder','overdue-reminder','monthly-statement') AND p.kinds ? o.kind";
 async function readBinding(db,jobId,shopId){
  const rows=(await db.query(bindingSql,[jobId,shopId])).rows;
  const row=rows.length===1?rows[0]:null;
@@ -83,14 +84,14 @@ async function quotationSource(c,j){
  if(subtotal!==BigInt(cents(Number(q.subtotal)))||cents(Number(q.discount_amount))>cents(Number(q.subtotal))||cents(Number(q.subtotal))-cents(Number(q.discount_amount))+cents(Number(q.tax))!==cents(Number(q.total)))throw Error('Quotation totals require reconciliation.');
  return {customerName:q.customer_name,quoteNumber:q.quote_number,day:q.day,validUntil:q.valid_until,total:Number(q.total),subtotal:Number(q.subtotal),discountAmount:Number(q.discount_amount),tax:Number(q.tax),items:q.items};
 }
-export async function prepareHeldCustomerEmail({db,jobId,shop,renderInvoice,renderQuotation,readAging}){
+export async function prepareHeldCustomerEmail({db,jobId,shop,renderInvoice,renderQuotation,readAging,readStatement,renderStatement}){
  if(typeof jobId!=='string'||!jobId||typeof shop?.id!=='string'||!shop.id||typeof shop.name!=='string'||!shop.name.trim())throw Error('Trusted shop scope required.');
  const c=await db.connect();let job,source;
  try{
   await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
   job=await readBinding(c,jobId,shop.id);
   if(!job){await c.query('COMMIT');return null;}
-  source=job.kind==='invoice'?await invoiceSource(c,job):job.kind==='payment-receipt'?await receiptSource(c,job):job.kind==='registration'?await registrationSource(c,job):job.kind==='cheque-status'?await readCustomerChequeEmailSource(c,job):reminderKinds.includes(job.kind)?await readCustomerReminderEmailSource(c,job,readAging):await quotationSource(c,job);
+  source=job.kind==='invoice'?await invoiceSource(c,job):job.kind==='payment-receipt'?await receiptSource(c,job):job.kind==='registration'?await registrationSource(c,job):job.kind==='cheque-status'?await readCustomerChequeEmailSource(c,job):reminderKinds.includes(job.kind)?await readCustomerReminderEmailSource(c,job,readAging):job.kind==='monthly-statement'?await readCustomerStatementEmailSource(c,job,readStatement):await quotationSource(c,job);
   await c.query('COMMIT');
  }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
  let message,transportSnapshot;
@@ -105,6 +106,12 @@ export async function prepareHeldCustomerEmail({db,jobId,shop,renderInvoice,rend
   const attachment=customerPdfAttachment(await renderQuotation(report,shop),report.filename);
   message={...customerQuotationEmail({...source,attached:true},shop.name),attachments:[attachment]};
   transportSnapshot={quotation:{id:job.source_id,...Object.fromEntries(['customerName','quoteNumber','day','validUntil','total'].map(k=>[k,source[k]]))},attachment:{content:attachment.content.toString('base64')}};
+ }else if(job.kind==='monthly-statement'){
+  if(typeof renderStatement!=='function')throw Error('Approved statement renderer required.');
+  const report=buildCustomerMonthlyStatementReport(source,source.customerName);
+  const attachment=customerPdfAttachment(await renderStatement(report,shop),report.filename);
+  message={...customerMonthlyStatementEmail({...source,attached:true},shop.name),attachments:[attachment]};
+  transportSnapshot={statement:Object.fromEntries(['customerName','from','to','opening','debit','credit','closing'].map(k=>[k,source[k]])),attachment:{content:attachment.content.toString('base64')}};
  }else if(reminderKinds.includes(job.kind)){
   transportSnapshot={...source};message=customerOutstandingReminderEmail(source,shop.name);
  }else if(job.kind==='cheque-status'){
@@ -126,8 +133,8 @@ export async function prepareHeldCustomerEmail({db,jobId,shop,renderInvoice,rend
    const live=await readBinding(current,jobId,shop.id);
    let valid=false;
    if(same(job,live)&&kinds.includes(live.kind)){
-    const saved=live.kind==='invoice'?await invoiceSource(current,live):live.kind==='registration'?await registrationSource(current,live):live.kind==='quotation'?await quotationSource(current,live):live.kind==='cheque-status'?await readCustomerChequeEmailSource(current,live):reminderKinds.includes(live.kind)?await readCustomerReminderEmailSource(current,live,readAging):await receiptSource(current,live);
-    valid=digest(saved)===sourceDigest&&(['registration','quotation','cheque-status',...reminderKinds].includes(live.kind)||await currentFinancialEvidence(current,live,saved));
+    const saved=live.kind==='invoice'?await invoiceSource(current,live):live.kind==='registration'?await registrationSource(current,live):live.kind==='quotation'?await quotationSource(current,live):live.kind==='cheque-status'?await readCustomerChequeEmailSource(current,live):reminderKinds.includes(live.kind)?await readCustomerReminderEmailSource(current,live,readAging):live.kind==='monthly-statement'?await readCustomerStatementEmailSource(current,live,readStatement):await receiptSource(current,live);
+    valid=digest(saved)===sourceDigest&&(['registration','quotation','cheque-status','monthly-statement',...reminderKinds].includes(live.kind)||await currentFinancialEvidence(current,live,saved));
    }
    await current.query('COMMIT');
    return valid&&digest(transportSnapshot)===transportDigest&&digest(candidate)===transportDigest;
