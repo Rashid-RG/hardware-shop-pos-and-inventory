@@ -65,6 +65,9 @@ jobs:
       - name: Early Windows installed lifecycle syntax and shutdown evidence checks
         shell: powershell
         run: ./scripts/test-windows-installed-lifecycle.ps1
+      - name: Exercise Windows backup identity recheck paths
+        shell: powershell
+        run: ./scripts/test-windows-backup-identity-recheck.ps1
       - name: Verify recovery bootstrap filesystem and signature safeguards
         shell: powershell
         run: |
