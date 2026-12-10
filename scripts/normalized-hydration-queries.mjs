@@ -1,6 +1,6 @@
 // The exact SELECT inventory used by normal and protected POS hydration.
 export const normalizedHydrationQueries=Object.freeze([
- "SELECT * FROM users ORDER BY email",
+ "SELECT *, to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at_exact FROM users ORDER BY email",
  "SELECT * FROM products ORDER BY id",
  "SELECT * FROM suppliers ORDER BY id",
  "SELECT * FROM customers ORDER BY id",

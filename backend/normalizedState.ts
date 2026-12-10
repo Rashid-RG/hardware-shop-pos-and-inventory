@@ -197,7 +197,8 @@ export const reconstructNormalizedState = (results:QueryResult<any>[]): DBState 
       name: row.name,
       role: row.role as Role,
       passwordHash: row.password_hash,
-      createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : undefined,
+      // Account incarnation is an identity, not a display date. Retain all six PostgreSQL fractional digits.
+      createdAt: typeof row.created_at_exact === 'string' ? row.created_at_exact : row.created_at instanceof Date ? row.created_at.toISOString() : undefined,
       updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : undefined,
     })),
     products: productsRes.rows.map((row) => ({

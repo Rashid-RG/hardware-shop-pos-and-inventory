@@ -3292,10 +3292,12 @@ app.post('/api/auth/setup-admin', requireLocalSetup, loginLimiter, async (req, r
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
-    await client.query(
-      'INSERT INTO users (id, email, name, role, password_hash) VALUES ($1,$2,$3,$4,$5)',
+    const created=await client.query(
+      "INSERT INTO users (id, email, name, role, password_hash) VALUES ($1,$2,$3,$4,$5) RETURNING to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at_exact,updated_at",
       [user.id, user.email, user.name, user.role, user.passwordHash]
     );
+    user.createdAt=created.rows[0].created_at_exact;
+    user.updatedAt=created.rows[0].updated_at.toISOString();
     await assertWriterBeforeCommit();
     await client.query('COMMIT');
     db.users = [user];
@@ -4239,10 +4241,12 @@ app.post('/api/users', requireRole(['Super Admin']), async (req, res) => {
   };
 
   try {
-    await pool.query(
-      'INSERT INTO users (id, email, name, role, password_hash, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,NOW(),NOW())',
+    const created=await pool.query(
+      "INSERT INTO users (id, email, name, role, password_hash, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,NOW(),NOW()) RETURNING to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at_exact,updated_at",
       [newUser.id, newUser.email, newUser.name, newUser.role, newUser.passwordHash]
     );
+    newUser.createdAt=created.rows[0].created_at_exact;
+    newUser.updatedAt=created.rows[0].updated_at.toISOString();
   } catch {
     return res.status(409).json({ error: 'Could not create the account. Check whether the email is already registered.' });
   }

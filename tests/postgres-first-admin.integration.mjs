@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { normalizedHydrationQueries } from '../scripts/normalized-hydration-queries.mjs';
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import pg from 'pg';
@@ -177,6 +178,10 @@ test('first owner setup creates only one PostgreSQL admin and becomes permanentl
         const timestamp=(await scratch.query(statement("SELECT id,created_at::text AS created_at FROM users WHERE id=$1"),[account.id,email,account.password_hash])).rows[0].created_at;
         assert.equal(typeof timestamp,'string');
         assert.match(timestamp,/\.748755/);
+        const hydrated=(await scratch.query(normalizedHydrationQueries[0])).rows[0];
+        assert.equal(hydrated.created_at_exact,'2026-12-10T11:15:43.748755Z');
+        assert.equal(hydrated.created_at.toISOString(),'2026-12-10T11:15:43.748Z');
+        assert.equal((await scratch.query('SELECT $1::timestamptz=$2::timestamptz AS exact',[hydrated.created_at_exact,timestamp])).rows[0].exact,true);
         const challenge=randomUUID(),revision=randomUUID(),authRevision='a'.repeat(64),digest='b'.repeat(64);
         const requested=await scratch.query(statement("INSERT INTO ars_business_email_verification("),[account.id,timestamp,email,authRevision,challenge,digest]);
         assert.equal(requested.rowCount,1);

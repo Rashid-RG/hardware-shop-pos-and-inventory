@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {normalizedHydrationQueries,rehearseNormalizedHydration,hydrationQueryEvidence} from '../scripts/normalized-hydration-queries.mjs';
 test('hydration rehearsal uses only the fixed SELECT inventory and returns no business rows',async()=>{
  const queries=[];let checks=0;
@@ -26,4 +27,16 @@ test('content digest detects changed values at equal counts and is stable under 
  assert.equal(before.observationVersion,2);
  assert.notEqual(before.observationDigest,after.observationDigest);
  assert.doesNotMatch(JSON.stringify(before),/p1|quantity|rowsDigest/);
+});
+
+test('user hydration retains exact UTC creation time instead of a millisecond Date',()=>{
+ assert.match(normalizedHydrationQueries[0],/to_char\(created_at AT TIME ZONE 'UTC',/);
+ assert.match(normalizedHydrationQueries[0],/SS\.US/);
+ assert.match(normalizedHydrationQueries[0],/AS created_at_exact FROM users/);
+ const source=readFileSync(new URL('../backend/normalizedState.ts',import.meta.url),'utf8');
+ assert.match(source,/createdAt: typeof row\.created_at_exact === 'string' \? row\.created_at_exact/);
+ const server=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ assert.equal((server.match(/AS created_at_exact,updated_at/g)||[]).length,2);
+ assert.match(server,/user\.createdAt=created\.rows\[0\]\.created_at_exact/);
+ assert.match(server,/newUser\.createdAt=created\.rows\[0\]\.created_at_exact/);
 });
