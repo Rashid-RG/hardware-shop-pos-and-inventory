@@ -15,10 +15,11 @@ export function planCustomerReminders(aging,preferences,history=[]){
   const account=aging.customers.find(a=>a.id===p.customerId);
   if(!account||account.requires_review!==false||account.difference!==0||account.unallocated_payments!==0||account.pending_cheques!==0)continue;
   const balance=cents(account.recorded_balance),invoiceBalance=cents(account.invoice_balance),historicalBalance=cents(account.historical_balance);
-  if(balance===null||balance<=0||invoiceBalance===null||historicalBalance===null||balance!==invoiceBalance+historicalBalance)continue;
+  if(balance===null||balance<=0||invoiceBalance===null||historicalBalance===null||!Number.isSafeInteger(invoiceBalance+historicalBalance)||balance!==invoiceBalance+historicalBalance)continue;
   const rows=aging.invoices.filter(i=>i.customer_id===p.customerId);
   const invalid=rows.some(i=>i.bucket==='Review'||i.return_requires_review!==false||i.pending_cheques!==0||cents(i.outstanding)===null||cents(i.total)===null||cents(i.paid)===null||cents(i.return_reduction)===null||cents(i.total)-cents(i.paid)-cents(i.return_reduction)!==cents(i.outstanding)||!['Sale','Historical'].includes(i.source));
-  if(invalid||rows.reduce((n,i)=>n+cents(i.outstanding),0)!==balance)continue;
+  const reconciled=rows.reduce((n,i)=>n+BigInt(cents(i.outstanding)??0),0n);
+  if(invalid||reconciled!==BigInt(balance)||new Set(rows.map(i=>JSON.stringify([i.source,i.id]))).size!==rows.length)continue;
   const matches=rows.filter(i=>cents(i.outstanding)>0&&day(i.due_date));
   // One notice per customer per day, most urgent eligible category first.
   if(history.some(h=>h.customerId===p.customerId&&h.day===aging.asOf))continue;

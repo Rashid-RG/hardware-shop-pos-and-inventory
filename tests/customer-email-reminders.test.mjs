@@ -43,3 +43,8 @@ test('held rehearsal cancels stale or withdrawn jobs and inserts only current ve
  assert.ok(calls.some(x=>x.sql.includes("SET state='cancelled'")));
  assert.equal(calls.at(-1).sql,'COMMIT');
 });
+
+test('duplicate aging bill identities cannot create an apparently reconciled reminder',()=>{
+ const duplicate={...aging,invoices:[...aging.invoices,{...aging.invoices[0]}],customers:[{...aging.customers[0],recorded_balance:175000,invoice_balance:175000}]};
+ assert.deepEqual(planCustomerReminders(duplicate,[p]),[]);
+});
