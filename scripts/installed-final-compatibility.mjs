@@ -7,6 +7,7 @@ import {runMaintenanceChild} from './database-maintenance-child.mjs';
 import {runWindowsMaintenanceWorker} from './windows-maintenance-supervisor-adapter.mjs';
 import {reviewCurrentWindowsMaintenanceInstallation} from './windows-maintenance-current-identity.mjs';
 import {validateFinalCompatibilityReceipt} from './installed-final-compatibility-receipt.mjs';
+import {selectSignedFinalRehearsal} from './windows-signed-final-rehearsal.mjs';
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const image=x=>typeof x==='string'&&/^sha256:[a-f0-9]{64}$/.test(x);
 const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&(process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b);
@@ -28,7 +29,7 @@ async function retain(p,raw){
  }
  if(!(await read(p)).raw.equals(raw))throw Error('Retained compatibility evidence differs.');
 }
-export function createFinalCompatibilityHost({loc,toolProject,native,releaseHost,mintFds,windowsImages}={}){
+export function createFinalCompatibilityHost({loc,toolProject,native,releaseHost,mintFds,windowsImages,correctedToolkit}={}){
  if(!loc||loc.platform!==process.platform||!isAbsolute(toolProject||'')||typeof native?.assertMutex!=='function'||typeof releaseHost?.verifyRelease!=='function')throw Error('Trusted installed compatibility host required.');
  return async({binding,previous,candidate,archiveRoot,expected,scope})=>{
   const check=async()=>{
@@ -57,8 +58,11 @@ export function createFinalCompatibilityHost({loc,toolProject,native,releaseHost
     if(!Array.isArray(mintFds)||mintFds.length!==2)throw Error('Inherited Mint compatibility locks required.');
     await runMaintenanceChild(scope,'/usr/bin/python3',['-E','-s','-B',join(toolProject,'scripts/mint/test-update-restore.py'),folder,'--compatibility','--installed-final'],{cwd:toolProject,inheritedFds:mintFds,timeoutMs:1200000,maxOutput:1048576});
    }else{
+    const worker=await selectSignedFinalRehearsal({loc,toolProject,candidate,correctedToolkit,releaseHost,assertProtected:check});
     const identity=await reviewCurrentWindowsMaintenanceInstallation(toolProject);
-    await runWindowsMaintenanceWorker(scope,identity.executable,join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe'),['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',join(toolProject,'scripts/rehearse-windows-update-container.ps1'),'-RecoveryId',binding.id,'-InstalledFinal','-CandidateStartup','-PreviousVersion','-DependencyImage',request.dependencyImage,'-PreviousDependencyImage',request.previousDependencyImage,'-Confirmation','OFFLINE RESTORE'],{cwd:toolProject,timeoutMs:1200000});
+    await worker.assertCurrent();
+    await runWindowsMaintenanceWorker(scope,identity.executable,join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe'),['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',worker.script,'-RecoveryId',binding.id,'-InstalledFinal','-CandidateStartup','-PreviousVersion','-DependencyImage',request.dependencyImage,'-PreviousDependencyImage',request.previousDependencyImage,'-Confirmation','OFFLINE RESTORE'],{cwd:toolProject,timeoutMs:1200000});
+    await worker.assertCurrent();
    }
   }
   await check();
