@@ -6,6 +6,10 @@ import {readCustomerDeliveryHistory,createCustomerRecoveryStage} from './backend
 import {openCustomerDeliveryGuard,retainCustomerConsentRevocation} from './backend/services/customerEmailReplayGuard.mjs';
 import {recoverInterruptedCustomerDelivery} from './backend/services/customerEmailWorker.mjs';
 import {syncCustomerRevocations} from './backend/services/customerConsentSync.mjs';
+import {createCustomerEmailRuntimeStage} from './backend/services/customerEmailRuntimeStage.mjs';
+import {runCustomerEmailWorker} from './backend/services/customerEmailWorker.mjs';
+import {createCustomerFinancialAdapter} from './backend/services/managedCustomerFinancialAdapter.mjs';
+import {prepareCustomerInvoiceOrReceipt} from './backend/customerEmailPreparation';
 import {createCustomerEmailPlanningStage,nextHeldStatementCustomer} from './backend/services/customerEmailPlanningStage.mjs';
 import {prepareHeldCustomerReminders} from './backend/services/customerEmailReminders.mjs';
 import {prepareHeldMonthlyCustomerStatement} from './backend/customerEmailStatements';
@@ -10268,8 +10272,8 @@ async function startServer() {
     if(!guard||!backgroundAllowed())return;
     await runInvoiceEmailWorker({db:pool,allowed:backgroundAllowed,transport:ownerEmailTransport(config),from:config.from,reserveDelivery:job=>guard.reserve(job),render});
   };
-  // Recovery-only stage: do not run the customer submission worker until
-  // external consent revocation and source revalidation have been accepted.
+  // Independent startup recovery; the opt-in customer runtime also requires
+  // identity-bound recovery before the first submission for each shop.
   const customerRecoveryAllowed=()=>IS_PRODUCTION&&listenHost==='127.0.0.1'&&process.platform==='win32'&&installedBackupMode()&&managedMailActivationAllowed()&&process.env.ARS_CUSTOMER_EMAIL_HELD_STAGING==='true'&&process.env.ARS_CUSTOMER_EMAIL_STAGING_RECOVERY==='true'&&!recoveryColdStart&&backgroundAllowed();
   const recoverCustomerEmail=createCustomerRecoveryStage({
    allowed:customerRecoveryAllowed,
@@ -10305,6 +10309,38 @@ async function startServer() {
    nextStatement:(shopId:string,cursor:string|null,day:string)=>nextHeldStatementCustomer(pool,shopId,cursor,day),
    planStatement:(shopId:string,customerId:string,allowed:()=>boolean)=>prepareHeldMonthlyCustomerStatement(pool,shopId,customerId,allowed)
   });
+  // Staging delivery remains explicitly disabled by default. Reuse the
+  // operational writer lifecycle and protected native credential binding.
+  const customerDeliveryAllowed=()=>customerRecoveryAllowed()&&managedMailDeliveryAllowed()&&process.env.ARS_CUSTOMER_EMAIL_STAGING_DELIVERY==='true'&&pendingMutationRequests===0&&!manualBackupRunning;
+  const customerOwnerRow=async()=>(await pool.query("SELECT o.revision,o.user_id,o.user_created_at,o.email FROM ars_business_email_owner o JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin' WHERE o.id='owner' AND o.enabled AND o.transport='managed'")).rows[0];
+  const customerOwnerFingerprint=(r:any)=>r?JSON.stringify([String(r.revision),String(r.user_id),new Date(r.user_created_at).toISOString(),String(r.email)]):null;
+  const deliverCustomerEmail=createCustomerEmailRuntimeStage({
+   allowed:customerDeliveryAllowed,
+   shops:async()=>db.settings.shopProfiles||[],
+   openContext:async()=>{
+    if(!customerDeliveryAllowed())return null;
+    const row=await customerOwnerRow();
+    if(!row||!customerDeliveryAllowed())return null;
+    const database=await activeBackupIdentity(),owner=customerOwnerFingerprint(row),databaseKey=JSON.stringify(database);
+    const guard=await openCustomerDeliveryGuard(runtimePaths.root,String(row.revision),database);
+    if(!guard||!customerDeliveryAllowed())return null;
+    const origin=String(process.env.ARS_MANAGED_MAIL_ORIGIN||''),store=createWindowsAccountCredentialStore(process.cwd()),client=createManagedMailClient({origin,store,renewalAllowed:customerDeliveryAllowed});
+    const selected=await createManagedMailBindingStore({root:runtimePaths.root,origin,store,client}).open({owner:{revision:String(row.revision),userId:String(row.user_id),userCreatedAt:new Date(row.user_created_at).toISOString(),email:String(row.email),role:'Super Admin',enabled:true,verified:true},database});
+    if(!selected||!customerDeliveryAllowed())return null;
+    const current=async()=>customerDeliveryAllowed()&&customerOwnerFingerprint(await customerOwnerRow())===owner&&JSON.stringify(await activeBackupIdentity())===databaseKey&&customerDeliveryAllowed();
+    if(!await current())return null;
+    return {identity:JSON.stringify([owner,databaseKey,selected.binding.ownerId,selected.binding.installationId]),current,guard,client,binding:selected.binding};
+   },
+   recover:(shopId:string)=>recoverInterruptedCustomerDelivery(pool,shopId),
+   syncRevocations:(context:any,allowed:()=>boolean)=>syncCustomerRevocations({guard:context.guard,client:context.client,binding:context.binding,allowed,limit:1}),
+   run:async({context,shop,guard,allowed}:any)=>{
+    const profile=(db.settings.shopProfiles||[]).find(s=>s.id===shop.id);
+    if(!profile||!allowed())return 'paused';
+    const snapshot=JSON.stringify(profile),profileCurrent=()=>allowed()&&JSON.stringify((db.settings.shopProfiles||[]).find(s=>s.id===shop.id))===snapshot;
+    const adapter=createCustomerFinancialAdapter({client:context.client,binding:context.binding,shop:profile});
+    return runCustomerEmailWorker({db:pool,shop:profile,allowed:profileCurrent,guard,prepare:(job:any)=>prepareCustomerInvoiceOrReceipt(pool,job.id,profile,resolvePrintableLogoBuffer(profile.logoUrl||db.settings.logoUrl||'')),inspect:adapter.inspect,submit:adapter.submit});
+   }
+  });
   let lastDigestAttempt=0;
   const queueOwnerDigest=async()=>{
     if(!IS_PRODUCTION||listenHost!=='127.0.0.1'||!backgroundAllowed()||recoveryColdStart||Date.now()-lastDigestAttempt<15*60*1000)return;
@@ -10328,7 +10364,7 @@ async function startServer() {
     try{finish=beginDesktopActivity('background');}catch{return;}
     let settled=true;
     writerActivityEpoch++;backgroundMutationActive=true;
-    reportWork=runOperationalStages(backgroundAllowed,[observedBackgroundStage('outstanding-schedules',()=>runOutstandingSchedules(pool)),observedBackgroundStage('local-backup',()=>dailyInstalledLocalBackup()),observedBackgroundStage('cloud-backup',()=>dailyInstalledCloudBackup()),observedBackgroundStage('whatsapp-reminders',()=>runWhatsAppReminders(pool,backgroundAllowed)),observedBackgroundStage('owner-digest',queueOwnerDigest),observedBackgroundStage('invoice-email',deliverInvoiceEmail),observedBackgroundStage('customer-email-recovery',recoverCustomerEmail),observedBackgroundStage('customer-consent-revocation',syncHostedCustomerRevocations),observedBackgroundStage('customer-email-planning',planCustomerEmail)]).then(()=>undefined).catch(e=>{settled=false;console.error('Outstanding schedule failed',e);}).finally(()=>{reportWork=null;backgroundMutationActive=false;finish?.(settled);});
+    reportWork=runOperationalStages(backgroundAllowed,[observedBackgroundStage('outstanding-schedules',()=>runOutstandingSchedules(pool)),observedBackgroundStage('local-backup',()=>dailyInstalledLocalBackup()),observedBackgroundStage('cloud-backup',()=>dailyInstalledCloudBackup()),observedBackgroundStage('whatsapp-reminders',()=>runWhatsAppReminders(pool,backgroundAllowed)),observedBackgroundStage('owner-digest',queueOwnerDigest),observedBackgroundStage('invoice-email',deliverInvoiceEmail),observedBackgroundStage('customer-email-recovery',recoverCustomerEmail),observedBackgroundStage('customer-consent-revocation',syncHostedCustomerRevocations),observedBackgroundStage('customer-email-planning',planCustomerEmail),observedBackgroundStage('customer-email-delivery',deliverCustomerEmail)]).then(()=>undefined).catch(e=>{settled=false;console.error('Outstanding schedule failed',e);}).finally(()=>{reportWork=null;backgroundMutationActive=false;finish?.(settled);});
   };
   const outstandingReportTimer=setInterval(reportTick,60000);
   outstandingReportTimer.unref();
