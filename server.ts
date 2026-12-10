@@ -16,9 +16,10 @@ import {prepareHeldCustomerReminders} from './backend/services/customerEmailRemi
 import {prepareHeldMonthlyCustomerStatement} from './backend/customerEmailStatements';
 import {customerEmailHeldStaging,holdCustomerQuotationEmail} from './backend/services/customerEmailDelivery.mjs';
 import {invoiceEmail,passwordRecoveryEmail,validNotificationEmail,ownerVerificationEmail,registrationEmail,recoveryConnectionTestEmail} from './backend/services/businessEmail.mjs';
-import {initBusinessEmailOutbox,enqueueInvoiceOwnerEmail,enqueueBusinessOwnerEvent,quarantinePreviousOwnerJobs,enqueueManagedWelcome} from './backend/services/businessEmailOutbox.mjs';
+import {initBusinessEmailOutbox,enqueueInvoiceOwnerEmail,enqueueBusinessOwnerEvent,quarantinePreviousOwnerJobs,enqueueManagedWelcome,enqueueSystemNotification} from './backend/services/businessEmailOutbox.mjs';
 import {runInvoiceEmailWorker} from './backend/services/businessEmailWorker.mjs';
 import {senderIdentity, validSenderPair} from './backend/services/emailSenderRouting.mjs';
+import {observedSystemEvents} from './backend/services/systemNotificationEvents.mjs';
 import {createEmailDeliveryBinding,openEmailDeliveryGuard,replaceEmailDeliveryBinding} from './backend/services/businessEmailReplayGuard.mjs';
 import {queueDailyBusinessDigests} from './backend/services/businessEmailDigest.mjs';
 import {inspectDriveBackupHealth} from './scripts/drive-backup-health.mjs';
@@ -10394,6 +10395,23 @@ async function startServer() {
     if(!backgroundAllowed())return;
     await queueDailyBusinessDigests(pool,db.settings.shopProfiles||[],health,backgroundAllowed);
   };
+  // Observe authoritative internal status, not user-submitted email content.
+  // Alert production is independently gated by the original SMTP owner binding.
+  let lastSystemNotificationAttempt=0;
+  const queueSystemNotifications=async()=>{
+   if(!IS_PRODUCTION||listenHost!=='127.0.0.1'||!installedBackupMode()||!backgroundAllowed()||recoveryColdStart||managedMailStagingSelected()||Date.now()-lastSystemNotificationAttempt<15*60*1000)return;
+   lastSystemNotificationAttempt=Date.now();
+   if(!recoveryConfig())return;
+   const owner=(await pool.query("SELECT o.revision FROM ars_business_email_owner o JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin' WHERE o.id='owner' AND o.enabled AND o.transport='smtp' AND o.verified_at IS NOT NULL")).rows[0];
+   if(!owner||!await currentEmailDeliveryGuard(owner.revision)||!backgroundAllowed())return;
+   const day=reportDay(new Date());
+   const cloudScheduled=await readInstalledCloudSchedule();
+   const cloud=cloudScheduled?await inspectDriveBackupHealth(backupRoot):null;
+   const events=observedSystemEvents({day,local:dailyLocalStatus,cloud,cloudScheduled,update:desktopUpdateMonitor?.details(),download:desktopUpdateDownload?.status()});
+   const recovered=(await pool.query("SELECT EXISTS(SELECT 1 FROM password_recovery_audit a JOIN ars_business_email_owner o ON o.user_id=a.user_id JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin' WHERE o.id='owner' AND o.enabled AND o.transport='smtp' AND a.event IN ('completed','offline_completed') AND a.created_at>=o.verified_at AND a.created_at<=NOW() AND (a.created_at AT TIME ZONE 'Asia/Colombo')::date=$1::date) AS present",[day])).rows[0];
+   if(recovered?.present===true)events.push({kind:'password-recovery-completed',day});
+   for(const event of events){if(!backgroundAllowed())return;await enqueueSystemNotification(pool,event);}
+  };
   const observedBackgroundStage=(name:string,work:()=>Promise<unknown>)=>async()=>{
     desktopCheckpoint?.setBackgroundStage(name);
     try{return await work();}
@@ -10409,7 +10427,7 @@ async function startServer() {
     try{finish=beginDesktopActivity('background');}catch{return;}
     let settled=true;
     writerActivityEpoch++;backgroundMutationActive=true;
-    reportWork=runOperationalStages(backgroundAllowed,[observedBackgroundStage('outstanding-schedules',()=>runOutstandingSchedules(pool)),observedBackgroundStage('local-backup',()=>dailyInstalledLocalBackup()),observedBackgroundStage('cloud-backup',()=>dailyInstalledCloudBackup()),observedBackgroundStage('whatsapp-reminders',()=>runWhatsAppReminders(pool,backgroundAllowed)),observedBackgroundStage('owner-digest',queueOwnerDigest),observedBackgroundStage('invoice-email',deliverInvoiceEmail),observedBackgroundStage('customer-email-recovery',recoverCustomerEmail),observedBackgroundStage('customer-consent-revocation',syncHostedCustomerRevocations),observedBackgroundStage('customer-email-planning',planCustomerEmail),observedBackgroundStage('customer-email-delivery',deliverCustomerEmail)]).then(()=>undefined).catch(e=>{settled=false;console.error('Outstanding schedule failed',e);}).finally(()=>{reportWork=null;backgroundMutationActive=false;finish?.(settled);});
+    reportWork=runOperationalStages(backgroundAllowed,[observedBackgroundStage('outstanding-schedules',()=>runOutstandingSchedules(pool)),observedBackgroundStage('local-backup',()=>dailyInstalledLocalBackup()),observedBackgroundStage('cloud-backup',()=>dailyInstalledCloudBackup()),observedBackgroundStage('whatsapp-reminders',()=>runWhatsAppReminders(pool,backgroundAllowed)),observedBackgroundStage('owner-digest',queueOwnerDigest),observedBackgroundStage('system-notifications',queueSystemNotifications),observedBackgroundStage('invoice-email',deliverInvoiceEmail),observedBackgroundStage('customer-email-recovery',recoverCustomerEmail),observedBackgroundStage('customer-consent-revocation',syncHostedCustomerRevocations),observedBackgroundStage('customer-email-planning',planCustomerEmail),observedBackgroundStage('customer-email-delivery',deliverCustomerEmail)]).then(()=>undefined).catch(e=>{settled=false;console.error('Outstanding schedule failed',e);}).finally(()=>{reportWork=null;backgroundMutationActive=false;finish?.(settled);});
   };
   const outstandingReportTimer=setInterval(reportTick,60000);
   outstandingReportTimer.unref();

@@ -35,6 +35,24 @@ export function invoiceEmail({invoice,shopName='ARS Distributors',copyType='Dupl
  rows:[['Invoice number',invoice.invoiceNumber],['Copy type',copyType],['Customer',invoice.customerName||'Customer'],['Date',new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Colombo'}).format(date)],['Payment method',invoice.paymentMethod||'Not specified'],['Total','LKR '+total.toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2})]],message,
  footer:'Keep this invoice for your business records. Thank you for choosing ARS Distributors.'});
 }
+// Operational alerts intentionally use fixed wording and no sensitive diagnostics.
+export function systemNotificationEmail(event){
+ const entries={
+  'local-backup-verified':['Local backup verified','Today’s local database and uploads backup passed checksum verification. A separate recovery test is still required.'],
+  'local-backup-failed':['Local backup needs attention','The scheduled local backup did not complete. Open Backup & Recovery to review the retained archives and storage.'],
+  'cloud-backup-verified':['Encrypted cloud backup verified','The application recorded a verified encrypted cloud backup today. This is not proof of a successful restore.'],
+  'cloud-backup-review':['Cloud backup needs attention','The scheduled cloud backup has a failed, overdue or unconfirmed status. Open Backup & Recovery to inspect the latest evidence.'],
+  'password-recovery-completed':['Password recovery completed','A password recovery for your registered administrator account was recorded today. If you did not perform it, contact authorized support and review your account security.'],
+  'update-available':['Software update available','The trusted update checker reported a newer release. Open Software Update to review it. No installation or activation is implied.'],
+  'update-download-failed':['Software update download failed','The update download did not complete. Review Software Update before retrying.'],
+  'update-stage-failed':['Software update preparation failed','The update source preparation did not complete. Review Software Update before retrying.'],
+  'update-build-failed':['Software update build failed','The update build did not complete. Review Software Update before retrying.'],
+  'update-backup-failed':['Software update backup failed','The protected pre-update backup was not confirmed. Do not activate the update until maintenance review.']
+ };
+ if(!event||!Object.hasOwn(entries,event.kind)||typeof event.day!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(event.day))throw Error('Invalid system notification.');
+ const [title,intro]=entries[event.kind];
+ return compose({title,subject:'RS Nextward | '+title,intro,rows:[['Observed date (Sri Lanka)',event.day],...(event.version?[['Release version',event.version]]:[])],footer:'Review the current status inside ARS Distributors. No password, recovery key or download link is requested by this email.'});
+}
 // Customer-facing wording is deliberately distinct from internal owner notices.
 export function customerPaymentReceiptEmail({reference,customerName,date,amount,method,balanceAfter,balanceScope,invoiceNumber},shopName='ARS Distributors'){
  const money=n=>'LKR '+n.toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2});

@@ -3,6 +3,7 @@
 // A restored backup may contain old sending records: never blindly retry them.
 import {randomUUID,createHash} from 'node:crypto';
 import {validNotificationEmail} from './businessEmail.mjs';
+import {systemEventSource,systemScope} from './systemNotificationEvents.mjs';
 
 export async function initBusinessEmailOutbox(db){
  await db.query("CREATE TABLE IF NOT EXISTS ars_business_email_owner (id TEXT PRIMARY KEY CHECK(id='owner'), user_id TEXT NOT NULL, user_created_at TIMESTAMPTZ NOT NULL, email TEXT NOT NULL, verified_at TIMESTAMPTZ NOT NULL, enabled BOOLEAN NOT NULL DEFAULT FALSE, revision UUID NOT NULL)");
@@ -53,6 +54,16 @@ export async function enqueueDailyBusinessDigest(client,shopId,shopName,digest){
  if(!owner.rows.length||!validNotificationEmail(owner.rows[0].email))return false;
  const record=owner.rows[0];
  const result=await client.query("INSERT INTO ars_business_email_outbox(id,invoice_id,shop_id,owner_revision,recipient,snapshot) VALUES($1,$2,$3,$4,$5,$6::jsonb) ON CONFLICT DO NOTHING RETURNING id",['digest-owner:'+source,source,shopId,record.revision,record.email,JSON.stringify({schema:3,shopName,digest})]);
+ return result.rowCount===1;
+}
+// SMTP-only until the managed relay has an independently approved system-event
+// contract. Source keys are stable across restarts and owner revisions.
+export async function enqueueSystemNotification(client,event){
+ const source=systemEventSource(event);
+ const owner=await client.query("SELECT o.email,o.revision FROM ars_business_email_owner o JOIN users u ON "+ownerJoin+" WHERE o.transport='smtp' AND o.verified_at IS NOT NULL FOR SHARE OF o,u");
+ if(!owner.rows.length||!validNotificationEmail(owner.rows[0].email))return false;
+ const record=owner.rows[0];
+ const result=await client.query("INSERT INTO ars_business_email_outbox(id,invoice_id,shop_id,owner_revision,recipient,snapshot) VALUES($1,$2,$3,$4,$5,$6::jsonb) ON CONFLICT DO NOTHING RETURNING id",['system-owner:'+source,source,systemScope,record.revision,record.email,JSON.stringify({schema:5,event})]);
  return result.rowCount===1;
 }
 // Owner-scoped (not branch-scoped) welcome event. Called only in the
