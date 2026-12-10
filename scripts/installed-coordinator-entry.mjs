@@ -2,7 +2,7 @@
 import {installedStartupLocations} from './installed-startup-evidence.mjs';
 import {createInstalledDatabaseHost} from './installed-database-host.mjs';
 import {createInstalledReleaseHost} from './installed-release-host.mjs';
-import {createFinalCompatibilityHost} from './installed-final-compatibility.mjs';
+import {composeInstalledCoordinatorHost} from './installed-coordinator-host-composition.mjs';
 import {orchestrateInstalledUpdate} from './installed-update-orchestrator.mjs';
 import {assertFreshCoordinatorPreflight,resolveCurrentInstalledRelease,validateCompatibilityPrerequisites} from './installed-coordinator-preflight.mjs';
 import {createWindowsNativeHost} from './windows-installed-native-host.mjs';
@@ -48,12 +48,7 @@ export async function runNativeCoordinator({candidateVersion,recoveryId,confirma
    windowsImages=prepared;
   }
   validateCompatibilityPrerequisites(loc.platform,windowsImages);
-  // No second database connection is opened inside the table-fenced backup.
-  const assertInstallation=async()=>await native.assertMutex()===true&&await database.assertConfiguration()===true;
-  const verifyFinalCompatibility=createFinalCompatibilityHost({loc,toolProject,native,releaseHost,mintFds,windowsImages});
-  const host=Object.freeze({...native,...database,...releaseHost,assertInstallation,verifyFinalCompatibility,
-   async withMutex(work){if(await native.assertMutex()!==true)throw Error('Native mutex lost.');return work();}
-  });
+  const host=composeInstalledCoordinatorHost({loc,toolProject,native,database,releaseHost,mintFds,windowsImages});
   if(reviewOnly){
    await progress('preflight-reviewed');
    return {schema:1,kind:'installed-coordinator-preflight',previous,candidate,preflightPassed:true,activationAllowed:false,operationalReady:false};
