@@ -2,6 +2,7 @@ import {initOperationalDatabaseIndexes} from './backend/operationalDatabaseAudit
 import {initWhatsAppReminders,listReminderQueue,saveReminderConsent,runWhatsAppReminders} from './backend/whatsappReminders';
 import {readCustomerEmailPreferences,saveCustomerEmailPreferences} from './backend/services/customerEmailPreferences.mjs';
 import {runManagedCustomerVerification} from './backend/services/managedCustomerVerification.mjs';
+import {inspectCustomerConsentReview,validConsentReviewKind} from './backend/services/customerConsentReview.mjs';
 import {readCustomerDeliveryHistory,createCustomerRecoveryStage} from './backend/services/customerEmailStatus.mjs';
 import {openCustomerDeliveryGuard,retainCustomerConsentRevocation} from './backend/services/customerEmailReplayGuard.mjs';
 import {recoverInterruptedCustomerDelivery} from './backend/services/customerEmailWorker.mjs';
@@ -7732,9 +7733,9 @@ const customerVerificationAvailable=(req:express.Request)=>managedMailActivation
 app.post('/api/customers/:id/email-verification/:operation',requireRole(['Super Admin']),requireBusinessEmailOwner,async(req,res)=>{
  const scope=chequeShopAccess(req),operation=String(req.params.operation),customerId=String(req.params.id);
  if(!scope||!customerVerificationAvailable(req))return res.status(403).json({state:'unavailable'});
- const body=req.body||{},keys=operation==='confirm'?['revision','challengeId','code']:['revision'];
+ const body=req.body||{},keys=operation==='confirm'?['revision','challengeId','code']:operation==='status'?['revision','kind']:['revision'];
  const uuid=(v:unknown)=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(v);
- if(!['request','confirm'].includes(operation)||Object.keys(body).length!==keys.length||Object.keys(body).some(k=>!keys.includes(k))||!uuid(body.revision)||(operation==='confirm'&&(!uuid(body.challengeId)||typeof body.code!=='string'||!/^[0-9]{6}$/.test(body.code)))||customerId==='cust-walkin')return res.status(400).json({state:'not-confirmed'});
+ if(!['request','confirm','status'].includes(operation)||(operation==='status'&&!validConsentReviewKind(body.kind))||Object.keys(body).length!==keys.length||Object.keys(body).some(k=>!keys.includes(k))||!uuid(body.revision)||(operation==='confirm'&&(!uuid(body.challengeId)||typeof body.code!=='string'||!/^[0-9]{6}$/.test(body.code)))||customerId==='cust-walkin')return res.status(400).json({state:'not-confirmed'});
  try{
   const account=ownerEmailAccount(req);if(!account)return res.status(403).json({state:'unavailable'});
   const row=(await pool.query("SELECT o.revision,o.user_id,o.user_created_at,o.email FROM ars_business_email_owner o JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin' WHERE o.id='owner' AND o.enabled AND o.transport='managed' AND u.id=$1 AND u.email=$2",[account.id,account.email])).rows[0];
@@ -7745,6 +7746,11 @@ app.post('/api/customers/:id/email-verification/:operation',requireRole(['Super 
   const selected=await createManagedMailBindingStore({root:runtimePaths.root,origin,store,client}).open({owner:{revision:String(row.revision),userId:String(row.user_id),userCreatedAt:new Date(row.user_created_at).toISOString(),email:String(row.email),role:'Super Admin',enabled:true,verified:true},database});
   const guard=await openCustomerDeliveryGuard(runtimePaths.root,String(row.revision),database);
   if(!selected||!guard||!allowed())return res.status(403).json({state:'unavailable'});
+  if(operation==='status'){
+   res.setHeader('Cache-Control','no-store');
+   const review=await inspectCustomerConsentReview({db:pool,shopId:scope.shopId,customerId,revision:body.revision,kind:body.kind,client,binding:selected.binding,allowed,guard});
+   return res.status(review.state==='review'?200:409).json(review);
+  }
   const result=await runManagedCustomerVerification({db:pool,shopId:scope.shopId,customerId,revision:body.revision,operation,challengeId:body.challengeId,code:body.code,client,binding:selected.binding,allowed,guard});
   return res.status(['accepted','verified'].includes(result.state)?200:result.state==='uncertain'?202:409).json(result);
  }catch{return res.status(503).json({state:'held-for-review'});}

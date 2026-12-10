@@ -15,3 +15,8 @@ test('customer email editor uses scoped API, role limits, consent and explicit u
  assert.ok(view.includes("selectedCustomer.id!=='cust-walkin'"));
  assert.ok(server.includes("app.put('/api/customers/:id/email-preferences',requireRole(['Super Admin'])"));
 });
+
+test('hosted consent review is explicitly read-only, owner-scoped and not an approval command',()=>{
+ const ui=read('src/components/CustomerEmailPreferencesEditor.tsx'),server=read('server.ts');
+ assert.ok(ui.includes('/email-verification/status'));assert.ok(ui.includes('Copy private review handoff'));assert.ok(ui.includes('reviewRequest.reviewed===false'));assert.ok(ui.includes('Automatic delivery unavailable'));assert.ok(server.includes("requireRole(['Super Admin']),requireBusinessEmailOwner"));assert.ok(server.includes('inspectCustomerConsentReview({db:pool,shopId:scope.shopId'));
+});

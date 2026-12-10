@@ -5,6 +5,9 @@ import {UnsavedEditorDialog,type UnsavedEditorDecision} from './UnsavedEditorDia
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 const options=[['registration','Registration confirmation'],['invoice','Invoice PDF'],['quotation','Quotation PDF'],['payment-receipt','Payment receipts'],['cheque-status','Cheque status'],['upcoming-reminder','Upcoming payment reminders'],['due-reminder','Payment due reminders'],['overdue-reminder','Overdue payment reminders'],['settled-account','Fully settled account'],['monthly-statement','Monthly account statement'],['sales-return','Sales return notifications (including recorded refunds)']] as const;
 type Status={email:string;enabled:boolean;kinds:string[];overdueDays:number;reviewStatus:string;deliveryAvailable:boolean;revision:string|null;verificationAvailable?:boolean};
+type ConsentReview={state:'review';revision:string;localVerified:boolean;mailbox:'verified'|'awaiting-verification'|'not-confirmed';kind:string|null;permission:'authorized'|'not-confirmed'|'not-checked';reviewRequest:{schema:number;reviewed:boolean;ownerId:string;shopId:string;customerId:string;preferenceRevision:string;email:string;requestedKinds:string[];overdueDays:number}};
+const hostedLabels:Record<string,string>={'customer-registration':'Registration','customer-invoice':'Invoice PDF','customer-quotation':'Quotation PDF','customer-payment-receipt':'Payment receipt','customer-fifo-receipt':'Combined collection receipt','customer-cheque-status':'Cheque status','customer-upcoming-reminder':'Upcoming reminder','customer-due-reminder':'Due today reminder','customer-overdue-reminder':'Overdue reminder','customer-settled-account':'Settled account','customer-monthly-statement':'Monthly statement','customer-invoice-cancellation':'Invoice cancellation','customer-partial-return':'Partial return','customer-refund-payment':'Recorded refund'};
+const validReview=(v:any,revision:string,shopId:string,customerId:string,email:string):v is ConsentReview=>v?.state==='review'&&v.revision===revision&&typeof v.localVerified==='boolean'&&['verified','awaiting-verification','not-confirmed'].includes(v.mailbox)&&['authorized','not-confirmed','not-checked'].includes(v.permission)&&(v.kind===null||Object.hasOwn(hostedLabels,v.kind))&&v.reviewRequest?.schema===1&&v.reviewRequest.reviewed===false&&v.reviewRequest.shopId===shopId&&v.reviewRequest.customerId===customerId&&v.reviewRequest.preferenceRevision===revision&&v.reviewRequest.email===email&&typeof v.reviewRequest.ownerId==='string'&&Array.isArray(v.reviewRequest.requestedKinds)&&v.reviewRequest.requestedKinds.length<=14&&v.reviewRequest.requestedKinds.every((k:string)=>Object.hasOwn(hostedLabels,k))&&[3,7,14,30].includes(v.reviewRequest.overdueDays);
 type DeliveryEntry={kind:string;status:string;createdAt:string;finishedAt:string|null;nextAttemptAt:string|null};
 const deliveryLabels:Record<string,string>={held:'Held (not sent)',retry:'Deferred before submission',submitting:'Submission in progress',accepted:'Provider accepted',uncertain:'Uncertain - review required',cancelled:'Cancelled','review-required':'Permission review required'};
 type Draft={enabled:boolean;kinds:string[];overdueDays:number;reviewed:boolean;evidence:string};
@@ -17,6 +20,7 @@ const valid=(s:unknown):s is Status=>{
 export function CustomerEmailPreferencesEditor({customerId,customerName,customerEmail,shopId,authToken,canEdit,onClose}:{customerId:string;customerName:string;customerEmail:string;shopId:string;authToken:string;canEdit:boolean;onClose:()=>void}){
  const [status,setStatus]=useState<Status|null>(null),[draft,setDraft]=useState<Draft|null>(null),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[confirm,setConfirm]=useState(false),[error,setError]=useState(''),[saved,setSaved]=useState(false),[reload,setReload]=useState(0);
  const [challenge,setChallenge]=useState(''),[code,setCode]=useState(''),[verificationMessage,setVerificationMessage]=useState('');
+ const [review,setReview]=useState<ConsentReview|null>(null),[reviewKind,setReviewKind]=useState(''),[reviewMessage,setReviewMessage]=useState('');
  const [history,setHistory]=useState<DeliveryEntry[]|null>(null),[historyError,setHistoryError]=useState(false),[historyReload,setHistoryReload]=useState(0);
  const lock=useRef(false),active=useRef<AbortController|null>(null);
  const endpoint='/api/customers/'+encodeURIComponent(customerId)+'/email-preferences';
@@ -26,7 +30,7 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
  useWorkspaceBlocker(()=>dirty||lock.current||busy);
  useEffect(()=>{
   const controller=new AbortController();active.current=controller;
-  setLoading(true);setStatus(null);setDraft(null);setError('');setSaved(false);setChallenge('');setCode('');setVerificationMessage('');
+  setLoading(true);setStatus(null);setDraft(null);setError('');setSaved(false);setChallenge('');setCode('');setVerificationMessage('');setReview(null);setReviewKind('');setReviewMessage('');
   fetch(endpoint,{headers,cache:'no-store',signal:controller.signal}).then(async r=>{const data=await r.json();if(!r.ok||!valid(data))throw Error('Customer email settings unavailable.');if(!controller.signal.aborted){setStatus(data);setDraft(draftFrom(data));}})
    .catch(()=>{if(!controller.signal.aborted)setError('Could not load customer email preferences. Retry before editing.');})
    .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
@@ -59,13 +63,13 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
    const response=await fetch(endpoint,{method:'PUT',headers:{...headers,'Content-Type':'application/json'},cache:'no-store',signal:controller.signal,body:JSON.stringify({...draft,reviewedEmail:status.email,expectedRevision:status.revision})});
    const data=await response.json();
    if(!response.ok||!valid(data))throw Error(typeof data?.error==='string'?data.error:'Save not confirmed. Reload to review saved preferences.');
-   if(!controller.signal.aborted){setStatus({...data,verificationAvailable:status.verificationAvailable});setDraft(draftFrom(data));setSaved(true);setChallenge('');setCode('');setVerificationMessage('');}
+   if(!controller.signal.aborted){setStatus({...data,verificationAvailable:status.verificationAvailable});setDraft(draftFrom(data));setSaved(true);setChallenge('');setCode('');setVerificationMessage('');setReview(null);setReviewKind('');setReviewMessage('');}
   }catch(e){if(!controller.signal.aborted)setError(e instanceof Error?e.message:'Save not confirmed. Reload before retrying.');}
   finally{lock.current=false;if(!controller.signal.aborted)setBusy(false);}
  }
  async function verifyMailbox(operation:'request'|'confirm'){
   if(!canEdit||!status?.enabled||!status.verificationAvailable||!status.revision||dirty||stale||lock.current||busy||(operation==='confirm'&&(!challenge||!/^\d{6}$/.test(code))))return;
-  lock.current=true;setBusy(true);setVerificationMessage('');
+  lock.current=true;setBusy(true);setVerificationMessage('');setReview(null);setReviewKind('');setReviewMessage('');
   const controller=new AbortController();active.current=controller;
   try{
    const response=await fetch('/api/customers/'+encodeURIComponent(customerId)+'/email-verification/'+operation,{method:'POST',headers:{...headers,'Content-Type':'application/json'},cache:'no-store',signal:controller.signal,body:JSON.stringify({revision:status.revision,...(operation==='confirm'?{challengeId:challenge,code}:{})})});
@@ -76,6 +80,23 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
    else setVerificationMessage(data.state==='not-confirmed'?'Code not confirmed. Check the code and expiration.':'Verification unavailable or awaiting reviewed recipient approval. Do not repeatedly request codes.');
   }catch{if(!controller.signal.aborted)setVerificationMessage('Verification result unavailable. Do not assume the code was sent.');}
   finally{setCode('');lock.current=false;if(!controller.signal.aborted)setBusy(false);}
+ }
+ async function refreshConsentReview(kind:string|null){
+  if(!canEdit||!status?.enabled||!status.verificationAvailable||!status.revision||dirty||stale||lock.current||busy)return;
+  lock.current=true;setBusy(true);setReviewMessage('');setReview(null);
+  const controller=new AbortController();active.current=controller;
+  try{
+   const response=await fetch('/api/customers/'+encodeURIComponent(customerId)+'/email-verification/status',{method:'POST',headers:{...headers,'Content-Type':'application/json'},cache:'no-store',signal:controller.signal,body:JSON.stringify({revision:status.revision,kind})});
+   const data=await response.json();
+   if(!response.ok||!validReview(data,status.revision,shopId,customerId,status.email)||data.kind!==kind)throw Error('Hosted review not confirmed.');
+   if(!controller.signal.aborted)setReview(data);
+  }catch{if(!controller.signal.aborted)setReviewMessage('Hosted review unavailable. No permission has been confirmed.');}
+  finally{lock.current=false;if(!controller.signal.aborted)setBusy(false);}
+ }
+ async function copyReviewRequest(){
+  if(!review||!status||dirty||stale||busy||lock.current||review.revision!==status.revision)return;
+  try{await navigator.clipboard.writeText(JSON.stringify(review.reviewRequest,null,2));setReviewMessage('Review handoff copied. Share only with the trusted consent operator through a private channel.');}
+  catch{setReviewMessage('Clipboard unavailable. No request was copied.');}
  }
  return <>{createPortal(<div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3">
   <EditorDialogFrame title="Customer email preferences" subtitle={customerName+' · Review permission and choose notifications'} section="Customer communications" closeLabel="Close email preferences" busy={busy} onClose={requestClose}>
@@ -96,6 +117,20 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
        <button type="button" disabled={busy||dirty||stale} onClick={()=>void verifyMailbox('request')} className="rounded-lg border px-3 py-2 disabled:opacity-40">Send verification code</button>
        {challenge&&<div className="flex flex-wrap gap-2"><input aria-label="Customer verification code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} disabled={busy||dirty||stale} onChange={e=>setCode(e.target.value.replace(/[^0-9]/g,''))} className="rounded-lg border p-2" placeholder="6-digit code"/><button type="button" disabled={busy||dirty||stale||code.length!==6} onClick={()=>void verifyMailbox('confirm')} className="rounded-lg border px-3 py-2 disabled:opacity-40">Confirm code</button></div>}
        {verificationMessage&&<p role="status" className="text-xs text-slate-700">{verificationMessage}</p>}
+      </div>}
+      {canEdit&&status.enabled&&status.verificationAvailable&&<div className="mt-3 space-y-3 border-t pt-3">
+       <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">Hosted consent and permissions</h3><button type="button" disabled={busy||dirty||stale} onClick={()=>{setReviewKind('');void refreshConsentReview(null);}} className="rounded-lg border px-3 py-2 disabled:opacity-40">Refresh approval status</button></div>
+       <p className="text-xs text-slate-600">Local preferences are not hosted approval. Status checks never send email or change permission. Independent operator review remains required.</p>
+       {review&&!dirty&&!stale&&review.revision===status.revision&&<div className="space-y-2 rounded-lg border bg-white p-3">
+        <p>Mailbox: <strong>{review.mailbox==='verified'?'Hosted verified':review.mailbox==='awaiting-verification'?'Approved address — code verification required':'Not confirmed'}</strong></p>
+        <p>Independent local evidence: <strong>{review.localVerified?'Retained':'Not confirmed'}</strong></p>
+        <label className="block">Notification to check<select value={reviewKind} disabled={busy} onChange={e=>setReviewKind(e.target.value)} className="mt-1 block w-full rounded-lg border p-2"><option value="">Select notification</option>{review.reviewRequest.requestedKinds.map(k=><option key={k} value={k}>{hostedLabels[k]}</option>)}</select></label>
+        <button type="button" disabled={busy||!reviewKind} onClick={()=>void refreshConsentReview(reviewKind)} className="rounded-lg border px-3 py-2 disabled:opacity-40">Check permission</button>
+        {review.kind===reviewKind&&review.permission!=='not-checked'&&<p role="status" className="text-xs font-semibold">{review.permission==='authorized'?'Hosted permission confirmed at last check. Sending still requires runtime admission.':'Permission not confirmed — review required or service unavailable.'}</p>}
+        <button type="button" disabled={busy} onClick={()=>void copyReviewRequest()} className="block rounded-lg border px-3 py-2">Copy private review handoff</button>
+        <p className="text-xs text-slate-500">Contains customer email and requested permissions, not credentials or verification codes. This is not an approval command.</p>
+       </div>}
+       {reviewMessage&&<p role="status" className="text-xs text-slate-700">{reviewMessage}</p>}
       </div>}
      </section>
      <section className="rounded-xl border border-slate-200 p-3">

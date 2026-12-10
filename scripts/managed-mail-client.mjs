@@ -111,7 +111,7 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
   // Customer OTP is managed independently by the relay. An address digest is
   // an equality assertion, never a destination override.
   async customerVerification({credentialId,expectedEmail,expectedOwnerId,expectedInstallationId,shopId,customerId,preferenceRevision,customerEmail,operation,challengeId,code,stillCurrent}){
-   if(!['request','confirm'].includes(operation)||!accountIdValid(preferenceRevision)||!['shopId','customerId'].every(k=>typeof ({shopId,customerId})[k]==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(({shopId,customerId})[k]))||customerId==='cust-walkin'||typeof customerEmail!=='string'||!customerEmail||typeof stillCurrent!=='function'||(operation==='confirm'&&(!accountIdValid(challengeId)||typeof code!=='string'||!/^[0-9]{6}$/.test(code))))return {state:'held-for-review'};
+   if(!['request','confirm','inspect'].includes(operation)||!accountIdValid(preferenceRevision)||!['shopId','customerId'].every(k=>typeof ({shopId,customerId})[k]==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(({shopId,customerId})[k]))||customerId==='cust-walkin'||typeof customerEmail!=='string'||!customerEmail||typeof stillCurrent!=='function'||(operation==='confirm'&&(!accountIdValid(challengeId)||typeof code!=='string'||!/^[0-9]{6}$/.test(code))))return {state:'held-for-review'};
    return exclusively(credentialId,async()=>{
     try{
      const record=await read('mailnext',credentialId);
@@ -125,6 +125,7 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
      };
      const prior=await inspect();
      if(!prior||!await stillCurrent()||!renewalAllowed())return {state:'held-for-review'};
+     if(operation==='inspect')return {state:'authorized',verified:prior.verified};
      if(operation==='confirm'&&prior.verified&&prior.challengeId===challengeId)return {state:'verified',challengeId};
      if(prior.verified)return {state:'held-for-review'};
      if(operation==='confirm'&&prior.challengeId!==challengeId)return {state:'held-for-review'};
