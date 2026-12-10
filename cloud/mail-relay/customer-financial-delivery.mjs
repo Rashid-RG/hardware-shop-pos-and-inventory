@@ -3,10 +3,10 @@
 // The trusted POS is responsible for source reconciliation and document provenance.
 import {authorizeMailInstallation,settleMailDelivery} from './delivery-ledger.mjs';
 import {prepareManagedProviderRequest,submitManagedProviderMail} from './brevo-provider.mjs';
-import {invoiceEmail,customerPaymentReceiptEmail,validNotificationEmail} from '../../backend/services/businessEmail.mjs';
+import {invoiceEmail,customerPaymentReceiptEmail,customerRegistrationConfirmationEmail,validNotificationEmail} from '../../backend/services/businessEmail.mjs';
 import {validCustomerVerificationInput} from './customer-verification.mjs';
 import {customerConsentKey} from './customer-revocation.mjs';
-const kinds=new Set(['customer-invoice','customer-payment-receipt']);
+const kinds=new Set(['customer-invoice','customer-payment-receipt','customer-registration']);
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
 const short=(v,n=160)=>typeof v==='string'&&v.trim().length>0&&v.length<=n&&!/[\u0000-\u001f\u007f]/.test(v);
 const day=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
@@ -18,6 +18,10 @@ const invalid=()=>{throw Error('Invalid customer notification.');};
 export function renderCustomerFinancialNotification(kind,body){
  if(!kinds.has(kind)||!only(body,['binding','sourceId','shopName','snapshot'])||!id(body.sourceId)||!short(body.shopName)||!validCustomerVerificationInput(body.binding)||typeof body.binding.addressProof!=='string')invalid();
  const s=body.snapshot;
+ if(kind==='customer-registration'){
+  if(body.sourceId!==body.binding.customerId||!only(s,['customerName'])||!short(s.customerName))invalid();
+  return customerRegistrationConfirmationEmail(s,body.shopName);
+ }
  if(kind==='customer-invoice'){
   if(!only(s,['invoice','attachment'])||!only(s.invoice,['id','invoiceNumber','customerName','date','paymentMethod','total'])||s.invoice.id!==body.sourceId||!short(s.invoice.invoiceNumber,90)||!short(s.invoice.customerName)||!short(s.invoice.date,35)||!/^\d{4}-\d{2}-\d{2}(?:T.*)?$/.test(s.invoice.date)||!Number.isFinite(Date.parse(s.invoice.date))||!['Cash','Credit Account','Bank Transfer','Credit Card','Debit Card','QR Code','Mobile Wallet'].includes(s.invoice.paymentMethod)||!money(s.invoice.total)||!only(s.attachment,['content'])||typeof s.attachment.content!=='string')invalid();
   const rendered=invoiceEmail({invoice:s.invoice,shopName:body.shopName,copyType:'Duplicate Copy'});

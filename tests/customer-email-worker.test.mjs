@@ -71,3 +71,10 @@ test('withdrawal during final source validation after durable intent prevents su
  assert.equal(await runCustomerEmailWorker({...f.input,prepare,guard}),'uncertain');
  assert.equal(f.send(),0);assert.equal(f.state(),'uncertain');assert.equal(await runCustomerEmailWorker(f.input),'idle');
 });
+
+test('registration adapter uses separate protected customer route',async()=>{
+ let captured;const a=createCustomerFinancialAdapter({client:{async customerFinancial(args){captured=args;return {state:'accepted'};}},binding:{credentialId:'cred',ownerId:'owner',installationId:'device',email:'owner@example.com'},shop:{id:'shop',name:'ARS Distributors'}});
+ const j={...job,kind:'registration',sourceId:job.customerId};
+ assert.equal(await a.submit(j,{recipient:j.recipient,transportSnapshot:{customerName:'Customer'}},async()=>true),true);
+ assert.equal(captured.kind,'customer-registration');assert.equal(captured.body.sourceId,j.customerId);
+});

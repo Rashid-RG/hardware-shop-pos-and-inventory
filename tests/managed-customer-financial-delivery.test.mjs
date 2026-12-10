@@ -13,7 +13,7 @@ const body={binding:{shopId:'shop-1',customerId:'customer-1',preferenceRevision:
 const receipt={...body,sourceId:'pay-1',snapshot:{reference:'pay-1',customerName:'A & B',date:'2026-12-10',amount:40,method:'Cash',balanceAfter:60,balanceScope:'invoice',invoiceNumber:'10010'}};
 async function fixture(limit=10){
  const sql=new DatabaseSync(':memory:');
- for(const name of ['0001_delivery.sql','0004_password_recovery_delivery.sql','0006_supplier_notifications.sql','0007_customer_verification.sql','0008_customer_financial_delivery.sql','0009_customer_revocations.sql'])sql.exec(readFileSync(new URL('../cloud/mail-relay/migrations/'+name,import.meta.url),'utf8'));
+ for(const name of ['0001_delivery.sql','0004_password_recovery_delivery.sql','0006_supplier_notifications.sql','0007_customer_verification.sql','0008_customer_financial_delivery.sql','0009_customer_revocations.sql','0010_customer_registration_delivery.sql'])sql.exec(readFileSync(new URL('../cloud/mail-relay/migrations/'+name,import.meta.url),'utf8'));
  const now=Math.floor(Date.now()/1000);
  sql.prepare('INSERT INTO mail_owners VALUES (?,?,?,?,?,?)').run('owner-1','owner@example.com',1,1,1,limit);
  sql.prepare('INSERT INTO mail_installations VALUES (?,?,?,?,?,?,?)').run('device-1','owner-1',1,await hashInstallationCredential(token),'notifications',now+3600,0);
@@ -85,5 +85,28 @@ test('hosted revocation persists across approval re-enable and is safe to repeat
   f.sql.exec('UPDATE mail_customer_approvals SET enabled=1; UPDATE mail_customer_financial_grants SET enabled=1;');
   assert.equal((await submitCustomerFinancialNotification(f.args)).state,'held-for-review');
   assert.equal(f.sends.length,0);
+ }finally{f.sql.close();}
+});
+
+test('customer registration requires separate grant, respects revocation and uses stable source identity',async()=>{
+ const f=await fixture();try{
+  const registration={...body,sourceId:body.binding.customerId,snapshot:{customerName:'A & B'}};
+  const args={...f.args,kind:'customer-registration',body:registration};
+  assert.equal((await submitCustomerFinancialNotification(args)).state,'held-for-review');
+  f.sql.prepare('INSERT INTO mail_customer_financial_grants VALUES(?,?,?,?,?,?,1)').run('owner-1','shop-1','customer-1',1,revision,'customer-registration');
+  assert.throws(()=>renderCustomerFinancialNotification('customer-registration',{...registration,sourceId:'other'}));
+  assert.throws(()=>renderCustomerFinancialNotification('customer-registration',{...registration,snapshot:{customerName:'A',amount:20}}));
+  assert.equal((await submitCustomerFinancialNotification(args)).state,'accepted');
+  assert.deepEqual(f.sends[0].to,[{email:'customer@example.com'}]);
+  assert.equal(f.sends[0].attachment,undefined);
+  assert.equal((await submitCustomerFinancialNotification(args)).state,'held-for-review');
+  assert.equal(f.sends.length,1);
+ }finally{f.sql.close();}
+});
+test('registration route requires its own activation flag in addition to financial flag',async()=>{
+ const f=await fixture();try{
+  const req=()=>new Request('https://relay.example.com/v1/customer-notifications/customer-registration',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json','cf-connecting-ip':'192.0.2.1'},body:JSON.stringify({...body,sourceId:body.binding.customerId,snapshot:{customerName:'A'}})});
+  const env={MAIL_RELAY_MODE:'staging',DB:f.db,MAIL_RATE_LIMIT:{limit:async()=>({success:true})},BREVO_API_KEY:'test',MAIL_SENDER:'sender@example.com',MAIL_GLOBAL_DAILY_LIMIT:20,MAIL_CUSTOMER_FINANCIAL_ENABLED:'true'};
+  assert.equal((await handleManagedMail(req(),env,{fetchImpl:f.args.fetchImpl})).status,503);assert.equal(f.sends.length,0);
  }finally{f.sql.close();}
 });

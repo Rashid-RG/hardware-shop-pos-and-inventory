@@ -83,8 +83,8 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
  const match=/^\/v1\/notifications\/([a-z-]+)$/.exec(url.pathname);
  const verification=url.pathname==='/v1/verification/request'?'request':url.pathname==='/v1/verification/confirm'?'confirm':null;
  const customerVerification=url.pathname==='/v1/customer-verification/request'?'request':url.pathname==='/v1/customer-verification/confirm'?'confirm':url.pathname==='/v1/customer-verification/status'?'status':null;
- const customerFinancial=/^\/v1\/customer-notifications\/(customer-invoice|customer-payment-receipt)$/.exec(url.pathname);
- const customerGrant=/^\/v1\/customer-notifications\/(customer-invoice|customer-payment-receipt)\/status$/.exec(url.pathname);
+ const customerFinancial=/^\/v1\/customer-notifications\/(customer-invoice|customer-payment-receipt|customer-registration)$/.exec(url.pathname);
+ const customerGrant=/^\/v1\/customer-notifications\/(customer-invoice|customer-payment-receipt|customer-registration)\/status$/.exec(url.pathname);
  const customerRevocation=url.pathname==='/v1/customer-consent/revoke';
  const statusOnly=url.pathname==='/v1/installation/status';
  const enrollment=url.pathname==='/v1/enrollment/redeem';
@@ -119,12 +119,14 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
   return response(result.state==='revoked'?200:result.state==='unauthorized'?401:409,result.state);
  }
  if(customerGrant){
+  if(customerGrant[1]==='customer-registration'&&env.MAIL_CUSTOMER_REGISTRATION_ENABLED!=='true')return response(503,'unavailable');
   if(env.MAIL_CUSTOMER_FINANCIAL_ENABLED!=='true')return response(503,'unavailable');
   let binding;try{binding=await readBoundedJson(request,4096);}catch{return response(400,'not-submitted');}
   const result=await inspectCustomerFinancialGrant({db:env.DB,token,kind:customerGrant[1],binding});
   return response(result.state==='authorized'?200:result.state==='unauthorized'?401:409,result.state);
  }
  if(customerFinancial){
+  if(customerFinancial[1]==='customer-registration'&&env.MAIL_CUSTOMER_REGISTRATION_ENABLED!=='true')return response(503,'unavailable');
   if(env.MAIL_CUSTOMER_FINANCIAL_ENABLED!=='true')return response(503,'unavailable');
   let body;try{body=await readBoundedJson(request,customerFinancial[1]==='customer-invoice'?maxBody:128*1024);}catch{return response(400,'not-submitted');}
   const result=await submitCustomerFinancialNotification({db:env.DB,token,kind:customerFinancial[1],body,apiKey:env.BREVO_API_KEY,sender:env.MAIL_SENDER,globalDailyLimit:Number(env.MAIL_GLOBAL_DAILY_LIMIT),fetchImpl});

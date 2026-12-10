@@ -28,3 +28,12 @@ test('registration confirmation is not a login or credit approval, and carries n
  assert.throws(()=>customerRegistrationConfirmationEmail({customerName:''}));
  assert.throws(()=>customerQuotationEmail({customerName:'C',quoteNumber:'Q',day:'2026-12-10',validUntil:'2026-12-01',total:10}));
 });
+
+test('registration snapshot revalidates exact saved customer name and blocks mutation',async()=>{
+ const row={id:'c',shop_id:'s',name:'A & B'},f=fixture('registration',row);
+ const r=await prepareHeldCustomerEmail({db:f.db,jobId:'job',shop});
+ assert.deepEqual(r.transportSnapshot,{customerName:'A & B'});
+ assert.equal(await r.validateSource(),true);
+ assert.equal(await r.validateSource({customerName:'Other'}),false);
+ row.name='Changed';assert.equal(await r.validateSource(),false);
+});
