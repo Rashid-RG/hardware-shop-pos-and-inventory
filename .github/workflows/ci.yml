@@ -24,6 +24,7 @@ on:
       - codex/windows-v1.0.12-reliability
       - codex/windows-v1.0.12-accounting-ui
       - codex/windows-v1.0.12-business-logic
+      - codex/windows-backup-identity-physical-fix
     paths:
       - .github/workflows/ci.yml
   # Pull requests validate the proposed merge; use workflow_dispatch for branches without a PR.
