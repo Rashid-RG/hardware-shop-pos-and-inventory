@@ -1,0 +1,39 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync,mkdtempSync,writeFileSync,mkdirSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {createHash} from 'node:crypto';
+import {spawnSync} from 'node:child_process';
+const read=p=>readFileSync(new URL('../scripts/'+p,import.meta.url),'utf8');
+test('original release returns the exact verified installation digest, not an unchecked second scan',()=>{
+ const s=read('windows-installed-release-review.ps1'),i=read('windows-installation-identity.ps1');
+ assert.match(s,/Review-ArsInstallationIdentity \$Project \$State -IncludeVerifiedDigest/);
+ assert.doesNotMatch(s,/\(Get-ArsInstallationIdentity \$Project \$State\)\.applicationTreeDigest/);
+ assert.match(i,/\$result\['applicationTreeDigest'\]=\$observed\.applicationTreeDigest/);
+});
+test('prepared hashing still reads full contents and refuses changed file metadata and links',()=>{
+ const s=read('windows-prepared-fingerprint.ps1');
+ assert.match(s,/\$fileSha\.ComputeHash\(\$stream\)/);
+ assert.match(s,/\[IO.FileShare\]::Read/);
+ assert.match(s,/\$item\.Refresh\(\)/);
+ assert.match(s,/\$item\.LastWriteTimeUtc -ne \$modified/);
+ assert.match(s,/Prepared release contains a reparse point/);
+});
+test('Windows fingerprint matches independent canonical SHA-256 and rejects same-length tampering',{skip:process.platform!=='win32'},()=>{
+ const root=mkdtempSync(join(tmpdir(),'ars-fingerprint-'));
+ const script=fileURLToPath(new URL('../scripts/windows-prepared-fingerprint.ps1',import.meta.url));
+ const ps=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
+ const sha=b=>createHash('sha256').update(b).digest('hex');
+ const files={'a.txt':Buffer.from('hello'),'z/x.bin':Buffer.from([0,1,2,255]),'z/empty':Buffer.alloc(0)};
+ const lines=Object.entries(files).map(([p,b])=>p+'\t'+b.length+'\t'+sha(b)).sort();
+ const expected={schema:1,algorithm:'sha256',files:lines.length,digest:sha(lines.join('\n'))};
+ try{
+  mkdirSync(join(root,'z'));for(const [p,b] of Object.entries(files))writeFileSync(join(root,p),b);
+  writeFileSync(join(root,'.ars-prepared-fingerprint.json'),JSON.stringify(expected));
+  const run=()=>spawnSync(ps,['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-Command',"$ErrorActionPreference='Stop'; . '"+script.replaceAll("'","''")+"'; Assert-ArsPreparedFingerprint '"+root.replaceAll("'","''")+"' | ConvertTo-Json -Compress"],{encoding:'utf8',timeout:30000,windowsHide:true});
+  let r=run();assert.ifError(r.error);assert.equal(r.status,0,r.stderr);assert.deepEqual(JSON.parse(r.stdout),expected);
+  writeFileSync(join(root,'a.txt'),'world');r=run();assert.ifError(r.error);assert.notEqual(r.status,0);assert.match(r.stderr,/Prepared release fingerprint mismatch/);
+ }finally{rmSync(root,{recursive:true,force:true});}
+});

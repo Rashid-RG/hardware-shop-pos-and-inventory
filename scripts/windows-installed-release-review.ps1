@@ -58,8 +58,42 @@ function Get-ArsInstalledReleaseReview([string]$Project,[string]$Version,[string
   $digest=$fingerprint.digest
   $provenance='signed-source-and-local-build'
  } else {
-  $null=Review-ArsInstallationIdentity $Project $State
-  $digest=(Get-ArsInstallationIdentity $Project $State).applicationTreeDigest
+  # Reuse only the full observation just compared to the retained identity.
+  # Do not perform a second unbound scan and use its unchecked digest.
+  $identity=Review-ArsInstallationIdentity $Project $State -IncludeVerifiedDigest
+  if ($identity.installationIdentityMatched -ne $true -or $identity.applicationTreeDigest -cnotmatch '^[a-f0-9]{64}
+  $provenance='retained-initial-installation'
+ }
+ if ((Get-FileHash -LiteralPath (Join-Path $Project 'dist/server.cjs') -Algorithm SHA256).Hash -ine $server) {throw 'Server executable changed.'}
+ [ordered]@{schema=1;project=$Project;version=$Version;digest=$digest;serverDigest=$server;provenance=$provenance;activationAllowed=$false}
+}
+
+# A read-only preflight for a managed maintenance toolkit. The observation
+# must be obtained from the operational release resolver, not a staged
+# directory or version typed by an operator. This is NOT launch authority.
+function Get-ArsMaintenanceToolkitReview($Observation,[string]$State) {
+ $ErrorActionPreference='Stop'
+ if ($Observation.schema -ne 1 -or $Observation.kind -cne 'maintenance-release-observation' -or
+     $Observation.managed -isnot [bool] -or -not $Observation.managed -or
+     $Observation.executionAllowed -isnot [bool] -or $Observation.executionAllowed -or
+     $Observation.version -isnot [string] -or $Observation.version -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$' -or
+     $Observation.digest -cnotmatch '^[a-f0-9]{64}$' -or $Observation.serverDigest -cnotmatch '^[a-f0-9]{64}$' -or
+     $Observation.project -isnot [string] -or $Observation.runtime -isnot [string]) {throw 'Invalid maintenance release observation.'}
+ if ($State -ine (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor') -or
+     $Observation.runtime -ine (Join-Path $State 'runtime') -or
+     $Observation.project -ine (Join-Path (Join-Path $State 'prepared-releases') $Observation.version)) {throw 'Maintenance release is outside managed installation paths.'}
+ $review=Get-ArsInstalledReleaseReview $Observation.project $Observation.version 'candidate' $State
+ if ($review.schema -ne 1 -or $review.activationAllowed -isnot [bool] -or $review.activationAllowed -or
+     $review.provenance -cne 'signed-source-and-local-build' -or $review.project -ine $Observation.project -or
+     $review.version -cne $Observation.version -or $review.digest -cne $Observation.digest -or
+     $review.serverDigest -cne $Observation.serverDigest) {throw 'Maintenance toolkit differs from authorized release.'}
+ $entry=Join-Path $review.project 'scripts\windows-maintenance-center.ps1'
+ Assert-ArsPlainPath $entry
+ if (-not (Test-Path -LiteralPath $entry -PathType Leaf)) {throw 'Maintenance entry unavailable.'}
+ [ordered]@{schema=1;kind='maintenance-toolkit-review';project=$review.project;version=$review.version;digest=$review.digest;serverDigest=$review.serverDigest;entry=$entry;publisherVerified=$true;executionAllowed=$false;activationAllowed=$false}
+}
+) {throw 'Original installation identity differs.'}
+  $digest=$identity.applicationTreeDigest
   $provenance='retained-initial-installation'
  }
  if ((Get-FileHash -LiteralPath (Join-Path $Project 'dist/server.cjs') -Algorithm SHA256).Hash -ine $server) {throw 'Server executable changed.'}

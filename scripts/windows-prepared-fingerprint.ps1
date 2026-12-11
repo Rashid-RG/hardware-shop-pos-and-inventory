@@ -5,6 +5,8 @@ function Get-ArsPreparedFingerprint([string]$Root) {
   $queue = New-Object 'System.Collections.Generic.Queue[string]'
   $queue.Enqueue($rootPath)
   $records = New-Object 'System.Collections.Generic.List[string]'
+  $fileSha=[Security.Cryptography.SHA256]::Create()
+  try {
   while ($queue.Count) {
     foreach ($item in ([IO.DirectoryInfo]::new($queue.Dequeue())).EnumerateFileSystemInfos()) {
       if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Prepared release contains a reparse point.' }
@@ -13,10 +15,21 @@ function Get-ArsPreparedFingerprint([string]$Root) {
       if ($relative -ceq '.ars-prepared-fingerprint.json') { if ($item.Attributes -band [IO.FileAttributes]::Directory) { throw 'Invalid fingerprint record.' }; continue }
       if ($item.Attributes -band [IO.FileAttributes]::Directory) { $queue.Enqueue($item.FullName); continue }
       if ($records.Count -ge 200000) { throw 'Prepared release exceeds fingerprint file limit.' }
-      $hash = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-      $records.Add("$relative`t$($item.Length)`t$hash")
+      # Full SHA-256 of every file, with stable length/timestamp and no writes
+      # or deletes permitted while the file handle is open.
+      $length=$item.Length
+      $modified=$item.LastWriteTimeUtc
+      $stream=[IO.File]::Open($item.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+      try {
+        if ($stream.Length -ne $length) {throw 'Prepared file length changed.'}
+        $hash=[BitConverter]::ToString($fileSha.ComputeHash($stream)).Replace('-','').ToLowerInvariant()
+        $item.Refresh()
+        if (-not $item.Exists -or $item.Length -ne $length -or $item.LastWriteTimeUtc -ne $modified -or $stream.Length -ne $length -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'Prepared file changed.'}
+        $records.Add("$relative`t$length`t$hash")
+      } finally {$stream.Dispose()}
     }
   }
+  } finally {$fileSha.Dispose()}
   $lines = $records.ToArray()
   [Array]::Sort($lines,[StringComparer]::Ordinal)
   $sha = [Security.Cryptography.SHA256]::Create()

@@ -72,12 +72,14 @@ function Write-ArsInstallationIdentity([string]$project,[string]$state) {
  $stream=[IO.File]::Open($target,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
  try {$bytes=[Text.Encoding]::UTF8.GetBytes(($record|ConvertTo-Json -Compress));$stream.Write($bytes,0,$bytes.Length);$stream.Flush($true)} finally {$stream.Dispose()}
 }
-function Review-ArsInstallationIdentity([string]$project,[string]$state) {
+function Review-ArsInstallationIdentity([string]$project,[string]$state,[switch]$IncludeVerifiedDigest) {
  $target=Join-Path $state 'installation-identity.json'
  Assert-ArsPlainPath $target
  if ((Get-Item -LiteralPath $target).Length -gt 65536) {throw 'Invalid identity evidence size.'}
  $raw=Get-Content -LiteralPath $target -Raw
  $observed=Get-ArsInstallationIdentity $project $state
  if (($observed|ConvertTo-Json -Compress) -cne $raw -or (Get-Content -LiteralPath $target -Raw) -cne $raw) {throw 'Recorded installation identity differs.'}
- [ordered]@{installationIdentityMatched=$true;installationOwnershipCertified=$false;applicationRemovalAllowed=$false}
+ $result=[ordered]@{installationIdentityMatched=$true;installationOwnershipCertified=$false;applicationRemovalAllowed=$false}
+ if ($IncludeVerifiedDigest) {$result['applicationTreeDigest']=$observed.applicationTreeDigest}
+ return $result
 }
