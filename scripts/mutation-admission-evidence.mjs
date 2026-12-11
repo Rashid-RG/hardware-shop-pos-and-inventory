@@ -64,5 +64,5 @@ export function bindAdmittedDesktopResponse(response,tracker,beginActivity){
 // or deferred business side effects. The independent transaction fence is
 // never bypassed. Re-audit this list if any handler gains side effects.
 export function isAuditedDesktopReadRequest(method,route){
- return method==='GET'&&(route==='/auth/setup-status'||route==='/desktop-update/status'||route==='/desktop-update/details'||route==='/invoice-draft'||route==='/db'||route==='/settings'||route==='/auth/recovery-status'||route==='/financial-accounts'||route==='/admin/email-recovery'||route==='/admin/offline-recovery'||route==='/backup/daily-local-status');
+ return method==='GET'&&(route==='/auth/setup-status'||route==='/desktop-update/status'||route==='/desktop-update/details'||route==='/invoice-draft'||route==='/db'||route==='/settings'||route==='/auth/recovery-status'||route==='/financial-accounts'||route==='/admin/email-recovery'||route==='/admin/offline-recovery'||route==='/backup/daily-local-status'||route==='/backup/drive-health');
 }

@@ -83,7 +83,7 @@ test('durable request admission occurs after body parsing and the write queue ch
 
 
 test('only exact audited read routes omit HTTP response uncertainty; mutations and unknown GETs stay protected',()=>{
- for(const p of ['/auth/setup-status','/desktop-update/status','/desktop-update/details','/invoice-draft','/db','/settings','/auth/recovery-status','/financial-accounts','/admin/email-recovery','/admin/offline-recovery','/backup/daily-local-status']){
+ for(const p of ['/auth/setup-status','/desktop-update/status','/desktop-update/details','/invoice-draft','/db','/settings','/auth/recovery-status','/financial-accounts','/admin/email-recovery','/admin/offline-recovery','/backup/daily-local-status','/backup/drive-health']){
   assert.equal(isAuditedDesktopReadRequest('GET',p),true);
   for(const method of ['POST','PUT','PATCH','DELETE','HEAD','OPTIONS'])assert.equal(isAuditedDesktopReadRequest(method,p),false);
   for(const other of [p+'/',p+'/extra',p.toUpperCase()])assert.equal(isAuditedDesktopReadRequest('GET',other),false);
@@ -155,4 +155,16 @@ test('uncertain request diagnostic includes only method, registered template and
  bindAdmittedDesktopResponse(unknown,tracker,()=> (ok,evidence)=>events.push({ok,evidence}));
  unknown.emit('finish');
  assert.deepEqual(events[1],{ok:false,evidence:{method:'GET',route:'unresolved-route',finished:true,statusCode:500}});
+});
+
+ test('backup health response cancellation or failure does not fault business settlement',()=>{
+ const tracker=createMutationAdmissionTracker(),events=[];
+ for(const [method,route] of [['GET','/backup/drive-health'],['PUT','/invoice-draft'],['POST','/transactions'],['GET','/backup/drive-recovery-inspection']]){
+  for(const finished of [false,true]){
+   const response=Object.assign(new EventEmitter(),{statusCode:503,writableFinished:finished});
+   if(!isAuditedDesktopReadRequest(method,route))bindAdmittedDesktopResponse(response,tracker,()=>ok=>events.push([method,route,ok]));
+   response.emit(finished?'finish':'close');
+  }
+ }
+ assert.deepEqual(events,[['PUT','/invoice-draft',false],['PUT','/invoice-draft',false],['POST','/transactions',false],['POST','/transactions',false],['GET','/backup/drive-recovery-inspection',false],['GET','/backup/drive-recovery-inspection',false]]);
 });
