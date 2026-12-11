@@ -323,7 +323,13 @@ test('recovery background services require business release and recheck each sta
  const s=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
  const b=s.slice(s.indexOf('  const backgroundAllowed=()=>'),s.indexOf('  const outstandingReportTimer='));
  assert.match(b,/if \(!backgroundAllowed\(\) \|\| desktopUpdateMonitor \|\| desktopUpdateDownload\) return/);
- assert.match(b,/backgroundAllowed\(\)\?checkDesktopFeed/);
+ const monitor=b.slice(b.indexOf('desktopUpdateMonitor = startDesktopUpdateMonitor(async signal =>{'));
+ assert.match(monitor,/if\(!backgroundAllowed\(\)\)return \{state:'unavailable'\};\s*const offer=await checkDesktopFeed\(/);
+ assert.match(monitor,/if\(!signal\.aborted\)automaticDesktopUpdate\?\.observe\(offer\)/);
+ assert.match(b,/createAutomaticDesktopUpdate\(\{download,allowed:\(\)=>!!desktopCheckpoint&&!shutdownRequested&&backgroundAllowed\(\)\}\)/);
+ const automatic=readFileSync(new URL('../scripts/automatic-desktop-update.mjs',import.meta.url),'utf8');
+ assert.match(automatic,/observe\(offer\)\{\s*if\(!allowed\(\)\|\|/);
+ assert.match(automatic,/readyVersion\(offer\)\{\s*if\(!allowed\(\)\|\|/);
  assert.match(b,/runOperationalStages\(backgroundAllowed,/);
  assert.match(b,/runWhatsAppReminders\(pool,backgroundAllowed\)/);
 });
