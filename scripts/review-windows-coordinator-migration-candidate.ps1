@@ -19,7 +19,7 @@ try {
  $SupportDirectory=[IO.Path]::GetFullPath($SupportDirectory)
  Assert-ArsPlainPath $SupportDirectory
  Assert-ArsPlainPath $candidate
- . (Join-Path $original 'scripts\windows-installed-release-review.ps1')
+ . (Join-Path $PSScriptRoot 'windows-installed-release-review.ps1')
  $boundFiles=@($registration,(Join-Path $state 'installation-identity.json'),(Join-Path $control 'database-binding.json'),(Join-Path $state 'release-signing-public.pem'),(Join-Path $state 'release-feed-url.txt'),(Join-Path $state 'runtime\.env.local'),(Join-Path $candidate '.ars-release-manifest.json'),(Join-Path $candidate '.ars-release-manifest.sig'),(Join-Path $candidate '.ars-release.zip'),(Join-Path $candidate '.ars-prepared-fingerprint.json'),(Join-Path $candidate 'scripts\windows-compatibility-images.ps1'))
  function Observe-BindingHashes {
   $result=[ordered]@{}

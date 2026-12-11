@@ -52,7 +52,7 @@ try {
  $sha=[Security.Cryptography.SHA256]::Create()
  try {$pin=[BitConverter]::ToString($sha.ComputeHash([Convert]::FromBase64String($Matches[1]))).Replace('-','').ToLowerInvariant()} finally {$sha.Dispose()}
  if ($pin -cne '5585a52128cf936b283116885a9c6f47555827ea1f092e9e82651ef77a0a9fb6') {throw 'Publisher pin mismatch.'}
- . (Join-Path $original 'scripts\windows-installed-release-review.ps1')
+ . (Join-Path $PSScriptRoot 'windows-installed-release-review.ps1')
  $candidateFiles=@('.ars-release-manifest.json','.ars-release-manifest.sig','.ars-release.zip','.ars-prepared-fingerprint.json','scripts\windows-compatibility-images.ps1')
  foreach ($name in $candidateFiles) {$files+=Join-Path $candidate $name}
  $candidateBefore=Observe-Hashes

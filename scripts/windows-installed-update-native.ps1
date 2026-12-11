@@ -133,7 +133,7 @@ try {
     }
     if ($MigrationAcceptanceOnly) {Assert-ScopedMigrationAcceptance}
     if ($version -cnotmatch '^1\.0\.(1[5-9]|[2-9][0-9]|[1-9][0-9]{2,8})$' -or $toolkitProject -ine (Join-Path (Join-Path $state 'prepared-releases') $version)) {throw 'Managed corrected toolkit required.'}
-    . (Join-Path $lifecycleScripts 'windows-installed-release-review.ps1')
+    . (Join-Path $toolkitScripts 'windows-installed-release-review.ps1')
     [Console]::Error.WriteLine('ARS_NATIVE_STAGE:checking-candidate-signature')
     $toolkit=Get-ArsInstalledReleaseReview $toolkitProject $version 'candidate' $state
     if ($toolkit.digest -cne $MigrationToolkitDigest -or $toolkit.activationAllowed -ne $false) {throw 'Signed migration toolkit differs.'}
@@ -205,7 +205,7 @@ try {
         }
       }
       'release-review' {
-        . (Join-Path $lifecycleScripts 'windows-installed-release-review.ps1')
+        . (Join-Path $toolkitScripts 'windows-installed-release-review.ps1')
         $result=Get-ArsInstalledReleaseReview $request.project $request.version $request.role $state
       }
       'repair-plan-review' {

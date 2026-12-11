@@ -37,3 +37,17 @@ test('Windows fingerprint matches independent canonical SHA-256 and rejects same
   writeFileSync(join(root,'a.txt'),'world');r=run();assert.ifError(r.error);assert.notEqual(r.status,0);assert.match(r.stderr,/Prepared release fingerprint mismatch/);
  }finally{rmSync(root,{recursive:true,force:true});}
 });
+
+test('migration uses corrected verifier in development bootstrap and signed native toolkit',()=>{
+ for(const p of ['review-windows-coordinator-migration-candidate.ps1','review-windows-coordinator-migration-recovery.ps1','windows-coordinator-migration-prepare.ps1']){
+  const s=read(p);
+  assert.ok(s.includes("Join-Path $PSScriptRoot 'windows-installed-release-review.ps1'"),p);
+  assert.ok(!s.includes("Join-Path $original 'scripts\\\\windows-installed-release-review.ps1'"),p);
+ }
+ const worker=read('windows-installed-update-native.ps1'),host=read('windows-installed-native-host.mjs');
+ assert.ok(worker.includes("Join-Path $toolkitScripts 'windows-installed-release-review.ps1'"));
+ assert.ok(worker.includes("Join-Path $lifecycleScripts 'windows-installed-lifecycle.ps1'"));
+ assert.ok(host.includes("const reviewRoot=migrationReview?join(loc.state,'prepared-releases',migrationReview.version):toolProject;"));
+ assert.ok(host.includes("const migration=await authenticateMigration();"));
+ assert.ok(host.includes("report('verifying-'+role+'-release')"));
+});

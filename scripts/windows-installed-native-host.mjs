@@ -58,12 +58,16 @@ export function createWindowsNativeHost({loc,toolProject,migrationReview,migrati
    if(!same(project,expected.project)||version!==expected.version)throw Error('Migration release review scope differs.');
   }
   if((await call('assert-mutex')).locked!==true)throw Error('Native mutex unavailable.');
-  const script=join(toolProject,'scripts','review-windows-installed-release.ps1'),root=process.env.SystemRoot;
-  if(!root||!isAbsolute(root)||!same(await realpath(toolProject),toolProject)||!same(await realpath(script),script)||!(await lstat(script)).isFile())throw Error('Invalid release review source.');
+  // The migration bootstrap has already authenticated the signed toolkit.
+  // Ordinary installed updates keep their original registered verifier.
+  const reviewRoot=migrationReview?join(loc.state,'prepared-releases',migrationReview.version):toolProject;
+  const script=join(reviewRoot,'scripts','review-windows-installed-release.ps1'),root=process.env.SystemRoot;
+  if(!root||!isAbsolute(root)||!same(await realpath(toolProject),toolProject)||!same(await realpath(reviewRoot),reviewRoot)||!same(await realpath(script),script)||!(await lstat(script)).isFile())throw Error('Invalid release review source.');
   const exe=join(root,'System32','WindowsPowerShell','v1.0','powershell.exe');
   if(!(await lstat(exe)).isFile())throw Error('Native PowerShell unavailable.');
   // A long hash/signature scan must not occupy the mutex owner's RPC queue.
   // The independent worker has no service/selection/DB mutation commands.
+  if(migrationReview)report('verifying-'+role+'-release');
   const result=await new Promise((resolve,reject)=>{
    const child=spawn(exe,['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',script,'-Project',project,'-Version',version,'-Role',role],{cwd:toolProject,windowsHide:true,stdio:['ignore','pipe','pipe']});
    let output=[],bytes=0,failure=null;
@@ -87,6 +91,7 @@ export function createWindowsNativeHost({loc,toolProject,migrationReview,migrati
    if(prior&&['project','version','digest','serverDigest'].some(k=>prior[k]!==result[k]))throw Error('Migration release changed.');
    migrationPair[role]=Object.freeze({project:result.project,version:result.version,digest:result.digest,serverDigest:result.serverDigest});
   }
+  if(migrationReview)report(role+'-release-verified');
   return result;
  }
  async function start(){

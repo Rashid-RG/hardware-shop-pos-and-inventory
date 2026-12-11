@@ -23,7 +23,7 @@ try {
  if ($bound.kind -cne 'windows-coordinator-migration-bound-review' -or $bound.candidateVerified -ne $true -or ($AcceptanceOnly -and ($bound.acceptanceOnly -ne $true -or $bound.scopedOfferVerified -ne $true -or $bound.currentOfferVerified -ne $false)) -or (-not $AcceptanceOnly -and ($bound.currentOfferVerified -ne $true -or $bound.acceptanceOnly)) -or $bound.executionAllowed -ne $false -or $bound.migrationAllowed -ne $false -or $bound.activationAllowed -ne $false) {throw 'Exact non-authorizing candidate review required.'}
  $original=(Get-Content -LiteralPath $registration -Raw|ConvertFrom-Json).project
  $candidate=Join-Path (Join-Path $state 'prepared-releases') $Version
- . (Join-Path $original 'scripts\windows-installed-release-review.ps1')
+ . (Join-Path $PSScriptRoot 'windows-installed-release-review.ps1')
  $previous=Get-ArsInstalledReleaseReview $original '1.0.12' 'previous' $state
  $next=Get-ArsInstalledReleaseReview $candidate $Version 'candidate' $state
  if ($next.digest -cne $bound.candidateDigest -or $next.serverDigest -cne $bound.candidateServerDigest) {throw 'Candidate changed after migration review.'}
