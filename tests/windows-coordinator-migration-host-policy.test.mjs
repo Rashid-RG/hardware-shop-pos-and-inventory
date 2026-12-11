@@ -14,7 +14,7 @@ test('client blocks mutating and unknown migration requests',()=>{
  for(const prepare of [true,undefined,'false'])assert.throws(()=>assertMigrationReviewRequest('compatibility-images',{prepare}),/cannot prepare/);
  assert.equal(assertMigrationReviewRequest('compatibility-images',{prepare:false}),true);
 });
-test('migration worker launch independently authenticates candidate before spawning and retains original review root',()=>{
+test('migration worker launch independently authenticates candidate and uses the bound toolkit only in migration mode',()=>{
  const s=readFileSync(new URL('../scripts/windows-installed-native-host.mjs',import.meta.url),'utf8');
  assert.match(s,/const migration=await authenticateMigration\(\)/);
  assert.match(s,/const workerRoot=migration\?\.project\?\?toolProject/);
@@ -23,7 +23,13 @@ test('migration worker launch independently authenticates candidate before spawn
  assert.match(s,/activationAllowed!==false/);
  assert.match(s,/receive\(0,migration\?WINDOWS_MIGRATION_REVIEW_TIMEOUT_MS:30000\)/);
  assert.match(s,/if\(migrationReview\)assertMigrationReviewRequest\(args\[0\],args\[1\]\)/);
- assert.match(s,/const script=join\(toolProject,'scripts','review-windows-installed-release.ps1'\)/);
+ assert.match(s,/const reviewRoot=migrationReview\?join\(loc.state,'prepared-releases',migrationReview.version\):toolProject/);
+ assert.match(s,/const script=join\(reviewRoot,'scripts','review-windows-installed-release.ps1'\)/);
+ assert.match(s,/!same\(await realpath\(reviewRoot\),reviewRoot\)/);
+ assert.match(s,/!same\(await realpath\(script\),script\)/);
+ assert.ok(s.indexOf('const migration=await authenticateMigration()')<s.indexOf('const workerRoot=migration?.project??toolProject'));
+ assert.match(s,/if\(!entered\|\|!isAbsolute\(project\)/);
+ assert.match(s,/if\(!same\(project,expected.project\)\|\|version!==expected.version\)/);
 });
 
 test('migration execution requests bind shutdown and restart to exact reviewed releases and transaction',()=>{

@@ -53,3 +53,18 @@ test('migration uses corrected verifier in development bootstrap and signed nati
 });
 
 test('migration shutdown allows bounded full release authentication while ordinary deadline stays unchanged',()=>{const s=read('windows-installed-native-host.mjs');assert.match(s,/version:previous\.version,recover\},migrationReview\?WINDOWS_MIGRATION_REVIEW_TIMEOUT_MS:300000\)/);});
+
+test('release reviewer contains exactly one intact original identity guard and maintenance review',()=>{
+ const s=read('windows-installed-release-review.ps1');
+ assert.equal(s.split('function Get-ArsInstalledReleaseReview(').length-1,1);
+ assert.equal(s.split('function Get-ArsMaintenanceToolkitReview(').length-1,1);
+ assert.ok(s.includes("if ($identity.installationIdentityMatched -ne $true -or $identity.applicationTreeDigest -cnotmatch '^[a-f0-9]{64}$') {throw 'Original installation identity differs.'}"));
+ assert.equal(s.split("$provenance='retained-initial-installation'").length-1,1);
+});
+test('all changed migration PowerShell sources parse on Windows before physical acceptance',{skip:process.platform!=='win32'},()=>{
+ const dir=fileURLToPath(new URL('../scripts/',import.meta.url));
+ const ps=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
+ const command="$ErrorActionPreference='Stop'; Get-ChildItem -LiteralPath '"+dir.replaceAll("'","''")+"' -Recurse -Filter '*.ps1' | ForEach-Object { $tokens=$null; $errorsFound=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$tokens,[ref]$errorsFound); if($errorsFound){throw ($_.Name+': '+($errorsFound.Message -join '; '))} }; 'ALL POWERSHELL SCRIPTS PARSED'";
+ const result=spawnSync(ps,['-NoProfile','-NonInteractive','-Command',command],{encoding:'utf8',timeout:120000,windowsHide:true});
+ assert.ifError(result.error);assert.equal(result.status,0,result.stderr);assert.match(result.stdout,/ALL POWERSHELL SCRIPTS PARSED/);
+});
