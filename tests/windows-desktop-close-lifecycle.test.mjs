@@ -19,7 +19,7 @@ test('native desktop close uses the bound server identity and authenticated shut
  assert.ok(native.indexOf('AssertNoListener();')<native.indexOf('File.Move(recordPath'));
  assert.doesNotMatch(native,/Process.Start|\.Kill\(|File.Delete/);
  assert.doesNotMatch(host,/stop-local\.ps1/);
- const closing=host.slice(host.indexOf('private void StartGracefulShutdown()'),host.indexOf('private void OpenMaintenanceCenter()'));
+ const closing=host.slice(host.indexOf('private void StartGracefulShutdown()'),host.indexOf('private static string PreparedUpdateVersion()'));
  assert.ok(closing.includes('ArsNativeShutdown.Close'));
  assert.doesNotMatch(closing,/powershell\.exe|Process\.Start|ProcessStartInfo/);
  assert.match(closing,/windowsSessionEnding = true;[\s\S]*?StartGracefulShutdown\(\)/);
@@ -84,7 +84,7 @@ test('ordinary desktop close checks billing work before protected shutdown witho
  assert.match(host,/__arsDesktopClose\.begin/);
  assert.match(host,/__arsDesktopClose\.poll/);
  assert.match(host,/if\(result=="verified"\)\{proceed=true;break;\}/);
- assert.match(host,/if\(proceed&&!IsDisposed&&!boundServerExited\)FinishGracefulShutdown\(\)/);
+ assert.match(host,/if\(proceed&&!IsDisposed&&!boundServerExited\)FinishCloseWithPreparedUpdate\(\)/);
  assert.match(host,/AreHostObjectsAllowed = false/);
  assert.match(host,/IsWebMessageEnabled = false/);
 });

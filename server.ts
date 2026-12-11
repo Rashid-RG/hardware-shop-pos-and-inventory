@@ -58,6 +58,7 @@ import {retainCloudMaintenanceRequest} from './scripts/cloud-recovery-maintenanc
 import {readCloudDrillReceipt,observeLocalRecoveryTarget,describeRecoveryPreflight} from './scripts/cloud-recovery-preflight.mjs';
 import {prepareCloudRecoveryRollback} from './scripts/cloud-recovery-rollback-preparation.mjs';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
+import { createAutomaticDesktopUpdate } from './scripts/automatic-desktop-update.mjs';
 import {operationalBackgroundAllowed,runOperationalStages,desktopBackgroundCycleAllowed,DESKTOP_BACKGROUND_INITIAL_DELAY_MS} from './scripts/operational-background-guard.mjs';
 import {captureDesktopSessionBinding,observeProtectedDesktopSessionBinding,readDesktopEvidence,parseDesktopEvidence,checkpointName,createDesktopSessionCheckpoint,verifyDesktopSessionDatabase,hasRetainedDesktopCommitIntent} from './scripts/windows-desktop-session-checkpoint.mjs';
 import {createDesktopCommitEvidence} from './scripts/windows-desktop-commit-evidence.mjs';
@@ -217,6 +218,7 @@ let desktopCheckpoint: ReturnType<typeof createDesktopSessionCheckpoint>|undefin
 let verifiedOperationalRelease=false;
 let desktopCommitEvidence: ReturnType<typeof createDesktopCommitEvidence>|undefined;
 let desktopUpdateMonitor: ReturnType<typeof startDesktopUpdateMonitor> | undefined;
+let automaticDesktopUpdate: ReturnType<typeof createAutomaticDesktopUpdate> | undefined;
 let desktopUpdateDownload:ReturnType<typeof createDesktopDownload>|undefined;
 const PROCESS_STARTED_AT = Date.now();
 
@@ -3095,13 +3097,15 @@ app.get('/api/desktop-update/status', (req, res) => {
   if (!desktopUpdateMonitor || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '')) {
     return res.status(404).end();
   }
-  res.set('Cache-Control', 'no-store').json(desktopUpdateMonitor.status());
+  const offer=desktopUpdateMonitor.status();
+  res.set('Cache-Control', 'no-store').json({...offer,preparedUpdateOnClose:automaticDesktopUpdate?.readyVersion(offer)??null});
 });
 
 const desktopUpdateDetails=()=>({
  installedVersion:buildPackage.version,
  platform:process.platform==='win32'?'Windows':process.platform==='linux'?'Linux Mint':process.platform,
  automaticChecks:!!desktopUpdateMonitor,
+ automaticPreparation:!!automaticDesktopUpdate,
  liveInstallationAvailable:false,
  download:desktopUpdateDownload?.status()||null,
  ...(desktopUpdateMonitor?.details()||{state:'unconfigured',checkedAt:null,checking:false,intervalMs:null})
@@ -10276,9 +10280,15 @@ async function startServer() {
       ? (process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'RS Nextward', 'ARS Distributor'))
       : path.join(homedir(), '.local', 'share', 'ars-hardware');
     if (state && path.isAbsolute(state) && ['win32', 'linux'].includes(process.platform)) {
-      desktopUpdateDownload=createDesktopDownload({state,project:process.cwd(),platform,currentVersion:buildPackage.version});
-      desktopUpdateMonitor = startDesktopUpdateMonitor(signal =>
-        backgroundAllowed()?checkDesktopFeed(state, process.cwd(), platform, buildPackage.version, signal,{connectOfficial:platform==='windows'&&!!desktopCheckpoint}):Promise.resolve({state:'unavailable'}));
+      const download=desktopUpdateDownload=createDesktopDownload({state,project:process.cwd(),platform,currentVersion:buildPackage.version});
+      // Only the registered permanent Windows desktop gets automatic preparation.
+      if(platform==='windows'&&desktopCheckpoint)automaticDesktopUpdate=createAutomaticDesktopUpdate({download,allowed:()=>!!desktopCheckpoint&&!shutdownRequested&&backgroundAllowed()});
+      desktopUpdateMonitor = startDesktopUpdateMonitor(async signal =>{
+        if(!backgroundAllowed())return {state:'unavailable'};
+        const offer=await checkDesktopFeed(state, process.cwd(), platform, buildPackage.version, signal,{connectOfficial:platform==='windows'&&!!desktopCheckpoint});
+        if(!signal.aborted)automaticDesktopUpdate?.observe(offer);
+        return offer;
+      });
     }
    }
   };

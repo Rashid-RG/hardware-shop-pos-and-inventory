@@ -1,5 +1,5 @@
 # Native graphical installer; independent of the browser POS.
-param([string]$RegisteredOriginalProject='')
+param([string]$RegisteredOriginalProject='',[string]$ExpectedPreparedVersion='')
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -9,6 +9,7 @@ $operationScripts=$PSScriptRoot
 $title='RS Nextward | ARS Distributors Update'
 $installationStarted=$false
 $script:arsUpdateFailure=$null
+if ($ExpectedPreparedVersion -and $ExpectedPreparedVersion -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$') {exit 1}
 try {
  . (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
  if ($RegisteredOriginalProject) {
@@ -30,6 +31,7 @@ try {
  if ($LASTEXITCODE -ne 0) {throw 'Installed update status unavailable.'}
  $status=($raw -join [Environment]::NewLine)|ConvertFrom-Json
  if ($status.schema -ne 1 -or $status.type -cne 'windows-update-status' -or $status.installationEnabled -isnot [bool]) {throw 'Invalid update status.'}
+ if ($ExpectedPreparedVersion -and ($status.state -cne 'available' -or $status.version -cne $ExpectedPreparedVersion -or -not $status.installationEnabled)) {exit 10}
  $message='Installed version: '+$status.installedVersion+[Environment]::NewLine+[Environment]::NewLine
  $message+=switch ($status.state) {
   'unconfigured' {switch ($status.configurationIssue) {
@@ -57,12 +59,13 @@ try {
  $cap=($raw -join [Environment]::NewLine)|ConvertFrom-Json
  if ($cap.schema -ne 1 -or $cap.type -cne 'capabilities' -or $cap.installationEnabled -ne $true) {throw 'Installed activation remains blocked.'}
  $version=[string]$status.version
+ $declineText=if ($ExpectedPreparedVersion) {"`n`nChoose No to close ARS normally without installing."} else {""}
  # One explicit operator confirmation for the complete verified update.
  # Preparation is isolated; the coordinator independently checks all
  # prerequisites again before stopping billing or switching a release.
  if ([Windows.Forms.MessageBox]::Show(
-  "Install ARS Distributors ${version}?`n`nFinish all open invoices first. The update will be downloaded, verified and prepared automatically. Billing will stop temporarily for a protected backup and installation.",
-  $title,'YesNo','Question') -ne 'Yes') {return}
+  "Install ARS Distributors ${version}?`n`nFinish all open invoices first. The update will be downloaded, verified and prepared automatically. Billing will stop temporarily for a protected backup and installation.$declineText",
+  $title,'YesNo','Question') -ne 'Yes') {if ($ExpectedPreparedVersion) {exit 10};return}
  function Invoke-ArsUpdateWorker([string]$Arguments,[string]$InitialLabel) {
   $progress=New-Object Windows.Forms.Form;$progress.Text=$title;$progress.Size=New-Object Drawing.Size(560,210);$progress.StartPosition='CenterScreen';$progress.ControlBox=$false
   $stage=New-Object Windows.Forms.Label;$stage.SetBounds(20,20,510,55);$stage.Text=$InitialLabel
@@ -128,4 +131,5 @@ try {
   $warning+=[Environment]::NewLine+[Environment]::NewLine+'Support reference: '+$script:arsUpdateFailure.code+[Environment]::NewLine+'Stage: '+$script:arsUpdateFailure.stage
  }
  [void][Windows.Forms.MessageBox]::Show($warning,$title,'OK','Warning')
+ if ($ExpectedPreparedVersion) {exit 1}
 }

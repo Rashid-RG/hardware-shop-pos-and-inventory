@@ -4,6 +4,10 @@ using System.Diagnostics;
 using System.Threading;
 using System.Globalization;
 using System.IO;
+using System.Net;
+using System.Text.RegularExpressions;
+using System.Collections.Generic;
+using System.Web.Script.Serialization;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -78,7 +82,7 @@ internal sealed class ArsWindow : Form {
     private Task shutdownTask;
     private Process boundServer;
     private System.Windows.Forms.Timer serverMonitor;
-    private bool closing, shutdownComplete, boundServerExited, windowsSessionEnding;
+    private bool closing, shutdownComplete, boundServerExited, windowsSessionEnding, updateOnCloseInProgress;
     private Process maintenanceWindow;
     private bool automaticSleepPrevented;
     private DateTime nextPowerPolicyCheck=DateTime.MinValue;
@@ -211,6 +215,7 @@ internal sealed class ArsWindow : Form {
         if (popup || shutdownComplete || e.Cancel) return;
         if(boundServerExited) return;
         e.Cancel = true;
+        if(updateOnCloseInProgress)return;
         if (e.CloseReason == CloseReason.WindowsShutDown) {
             windowsSessionEnding = true;
             ReleaseAutomaticSleepPolicy();
@@ -283,7 +288,7 @@ internal sealed class ArsWindow : Form {
         } catch {
             if(!IsDisposed)MessageBox.Show(this,"ARS could not verify unfinished work. The application remains open.","ARS Distributors",MessageBoxButtons.OK,MessageBoxIcon.Warning);
         } finally {
-            if(proceed&&!IsDisposed&&!boundServerExited)FinishGracefulShutdown();
+            if(proceed&&!IsDisposed&&!boundServerExited)FinishCloseWithPreparedUpdate();
             else if(!IsDisposed){closing=false;Enabled=true;Text="ARS Distributors";}
         }
     }
@@ -321,6 +326,69 @@ internal sealed class ArsWindow : Form {
             closing = false;
             windowsSessionEnding = false;
             if (!IsDisposed) { Enabled = true; Text = "ARS Distributors"; }
+        }
+    }
+    // Untrusted local status is only a hint to open the independently
+    // verified native update dialog. It never grants installation authority.
+    private static string PreparedUpdateVersion() {
+        try {
+            var request=(HttpWebRequest)WebRequest.Create("http://127.0.0.1:3000/api/desktop-update/status");
+            request.Proxy=null;request.AllowAutoRedirect=false;request.Timeout=1500;request.ReadWriteTimeout=1500;
+            using(var response=(HttpWebResponse)request.GetResponse()) {
+                if(response.StatusCode!=HttpStatusCode.OK)return null;
+                using(var stream=response.GetResponseStream()) {
+                    byte[] bytes=new byte[4097];int count=0,n;
+                    while(count<bytes.Length&&(n=stream.Read(bytes,count,bytes.Length-count))>0)count+=n;
+                    if(count==0||count>4096)return null;
+                    var status=new JavaScriptSerializer {MaxJsonLength=4096,RecursionLimit=5}.Deserialize<Dictionary<string,object>>(System.Text.Encoding.UTF8.GetString(bytes,0,count));
+                    object state,version,prepared;
+                    if(status==null||!status.TryGetValue("state",out state)||!Object.Equals(state,"available")||
+                       !status.TryGetValue("version",out version)||!status.TryGetValue("preparedUpdateOnClose",out prepared)||
+                       !(prepared is string)||!Object.Equals(version,prepared)||!Regex.IsMatch((string)prepared,@"\A(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\z"))return null;
+                    return (string)prepared;
+                }
+            }
+        } catch {return null;}
+    }
+    private async void FinishCloseWithPreparedUpdate() {
+        string version=await Task.Run(()=>PreparedUpdateVersion());
+        if(IsDisposed||boundServerExited)return;
+        if(windowsSessionEnding||version==null){FinishGracefulShutdown();return;}
+        if(maintenanceWindow!=null&&!maintenanceWindow.HasExited){closing=false;Enabled=true;Text="ARS Distributors";return;}
+        Process worker=null;
+        try {
+            var project=Directory.GetParent(Directory.GetParent(AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).FullName).FullName;
+            var script=Path.Combine(project,"scripts","open-windows-registered-maintenance.ps1");
+            var powershell=Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe");
+            if(!File.Exists(script)||!File.Exists(powershell))throw new IOException("Verified update entry unavailable.");
+            var info=new ProcessStartInfo(powershell,"-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File \""+script+"\" -InstallPreparedVersion "+version) {
+                WorkingDirectory=project,UseShellExecute=false,CreateNoWindow=true
+            };
+            foreach(var key in new[]{"NODE_OPTIONS","NODE_PATH","NODE_CHANNEL_FD","NODE_UNIQUE_ID","ARS_RUNTIME_ROOT"})info.EnvironmentVariables.Remove(key);
+            updateOnCloseInProgress=true;
+            worker=Process.Start(info);
+            if(worker==null)throw new IOException("Update dialog unavailable.");
+            // Allow the normal external maintenance observer to retire this
+            // window if the verified coordinator stops its bound server.
+            closing=false;
+            Text="ARS Distributors | Checking prepared update...";
+            int code=await Task.Run(()=>{worker.WaitForExit();return worker.ExitCode;});
+            if(IsDisposed||boundServerExited)return;
+            updateOnCloseInProgress=false;
+            if(code==10){closing=true;FinishGracefulShutdown();return;}
+            // An attempted update can retain maintenance evidence. Never
+            // run an ordinary shutdown or start a second installation here.
+            ObserveBoundServer();
+            if(!IsDisposed&&!boundServerExited){Enabled=true;Text="ARS Distributors";}
+        } catch {
+            if(!IsDisposed&&!boundServerExited){
+                MessageBox.Show(this,"The prepared update could not be opened. Use Maintenance Center for review. Your existing records are retained.",Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                Enabled=true;Text="ARS Distributors";
+            }
+        } finally {
+            if(worker!=null)worker.Dispose();
+            updateOnCloseInProgress=false;
+            if(shutdownTask==null)closing=false;
         }
     }
     private void OpenMaintenanceCenter() {

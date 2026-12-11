@@ -1,6 +1,8 @@
 # Graphical access to the registered original maintenance toolkit from a
 # selected signed POS release. Does not replace shortcuts, scripts or receipts.
+param([string]$InstallPreparedVersion='')
 $ErrorActionPreference='Stop'
+if ($InstallPreparedVersion -and $InstallPreparedVersion -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$') {exit 1}
 $title='RS Nextward | ARS Distributors Maintenance Center'
 $form=$null
 $windowMutex=$null
@@ -14,6 +16,7 @@ try {
  try {$ownsWindow=$windowMutex.WaitOne(0)} catch [Threading.AbandonedMutexException] {$ownsWindow=$true}
  if (-not $ownsWindow) {
   [void][Windows.Forms.MessageBox]::Show('Maintenance Center is already opening. Select it from the taskbar.',$title,'OK','Information')
+  if ($InstallPreparedVersion) {exit 1}
   return
  }
  $form=New-Object Windows.Forms.Form
@@ -125,12 +128,25 @@ try {
   } catch {
    # A missing, incompatible, interrupted or unverifiable selected toolkit
    # must never prevent access to the independently verified original.
+   if ($InstallPreparedVersion) {throw 'Prepared update presentation could not be verified.'}
    $label.Text='Using the original protected Maintenance Center.'
    $form.Refresh()
   }
  }
  # No selected-release or recovery markers are removed.
  if ((Get-FileHash -LiteralPath $registration -Algorithm SHA256).Hash -cne $registrationDigest -or (Get-ArsRegisteredPermanentRuntime $original $state) -ine $runtime -or (Get-FileHash -LiteralPath $entry -Algorithm SHA256).Hash -ine $entryProof.Value.sha256) {throw 'Original maintenance binding changed.'}
+ if ($InstallPreparedVersion) {
+  # Reuse the verified original/selected graphical installer, not a new
+  # activation path. The signed offer and operator confirmation are repeated.
+  $updateEntry=Join-Path (Split-Path -Parent $launchEntry) 'show-windows-installed-update.ps1'
+  Assert-ArsPlainPath $updateEntry
+  if ($bridgeProject -ieq $original) {
+   $proof=$manifest.PSObject.Properties['scripts/show-windows-installed-update.ps1']
+   if (-not $proof -or $proof.Value.sha256 -notmatch '^[a-fA-F0-9]{64}$' -or (Get-FileHash -LiteralPath $updateEntry -Algorithm SHA256).Hash -ine $proof.Value.sha256) {throw 'Original update entry differs.'}
+  } elseif ((Get-FileHash -LiteralPath $updateEntry -Algorithm SHA256).Hash -cne $presentationProof['show-windows-installed-update.ps1']) {throw 'Selected update entry differs.'}
+  $launchEntry=$updateEntry
+  $launchArguments+=' -ExpectedPreparedVersion '+$InstallPreparedVersion
+ }
  $form.Close();$form.Dispose();$form=$null
  $exe=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
  Assert-ArsPlainPath $exe
@@ -148,12 +164,14 @@ try {
  $maintenanceStarted=$true
  try {
   $child.WaitForExit()
+  if ($InstallPreparedVersion -and $child.ExitCode -eq 10) {exit 10}
   if ($child.ExitCode -ne 0) {throw 'Maintenance Center did not complete.'}
  } finally {$child.Dispose()}
 } catch {
  if ($form) {$form.Close();$form.Dispose();$form=$null}
  $warning=if ($maintenanceStarted) {'Maintenance Center did not complete normally. If an update was requested, retain its evidence and contact RS Nextward support before retrying. Do not reinstall or reset the database.'} else {'The registered Maintenance Center could not be verified or opened. Contact RS Nextward support. Do not reinstall or reset the database. No update was requested.'}
  [void][Windows.Forms.MessageBox]::Show($warning,$title,'OK','Warning')
+ if ($InstallPreparedVersion) {exit 1}
 } finally {
  if ($form) {$form.Dispose()}
  if ($ownsWindow -and $windowMutex) {$windowMutex.ReleaseMutex()}
