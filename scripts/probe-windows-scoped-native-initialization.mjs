@@ -8,7 +8,7 @@ import {createWindowsNativeHost} from './windows-installed-native-host.mjs';
 import {assertScopedMigrationAcceptance} from './windows-coordinator-migration-execution-policy.mjs';
 try{
  const [version,supportDirectory,...extra]=process.argv.slice(2);
- if(extra.length||!isAbsolute(supportDirectory||'')||version!=='1.0.16')throw Error('Exact scoped acceptance probe required.');
+ if(extra.length||!isAbsolute(supportDirectory||'')||version!=='1.0.17')throw Error('Exact scoped acceptance probe required.');
  const loc=installedStartupLocations();
  const toolProject=JSON.parse(await readFile(join(loc.state,'runtime-registration.json'),'utf8')).project;
  assertScopedMigrationAcceptance({loc,toolProject,version});

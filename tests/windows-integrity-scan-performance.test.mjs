@@ -51,3 +51,5 @@ test('migration uses corrected verifier in development bootstrap and signed nati
  assert.ok(host.includes("const migration=await authenticateMigration();"));
  assert.ok(host.includes("report('verifying-'+role+'-release')"));
 });
+
+test('migration shutdown allows bounded full release authentication while ordinary deadline stays unchanged',()=>{const s=read('windows-installed-native-host.mjs');assert.match(s,/version:previous\.version,recover\},migrationReview\?WINDOWS_MIGRATION_REVIEW_TIMEOUT_MS:300000\)/);});

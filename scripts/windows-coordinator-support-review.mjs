@@ -98,7 +98,7 @@ export async function reviewRegisteredMigrationOffer(){
 // signed offer. No feed URL or publisher trust is changed.
 export async function reviewScopedMigrationOffer(version){
  const loc=installedStartupLocations();
- if(loc.platform!=='win32'||version!=='1.0.16')throw Error('Exact scoped Windows acceptance offer required.');
+ if(loc.platform!=='win32'||version!=='1.0.17')throw Error('Exact scoped Windows acceptance offer required.');
  const registration=await snapshot(join(loc.state,'runtime-registration.json'),65536);
  const toolProject=JSON.parse(registration.toString('utf8')).project;
  const scope={loc,toolProject,version};

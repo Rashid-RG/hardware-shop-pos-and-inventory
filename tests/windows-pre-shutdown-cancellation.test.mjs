@@ -19,12 +19,12 @@ test('migration shutdown uses corrected signed helper and original session bindi
  assert.match(b,/Get-ArsInstalledReleaseReview \$Toolkit \$version 'candidate'/);
 });
 function fixture(){
- const id='a'.repeat(32),project='C:\\ARS',previous={project,version:'1.0.12',digest:'b'.repeat(64)},candidate={version:'1.0.16',digest:'c'.repeat(64)};
- return {id,review:{schema:1,kind:'installed-recovery-review',state:'preparation-interrupted',phase:'empty',id,activationAllowed:false,recoveryAuthorized:false,backupReceiptMatched:false,migrationToolkitRequired:true,previousVersion:'1.0.12',candidateVersion:'1.0.16',binding:{previous,candidate}},hold:{schema:1,kind:'installed-update-pending',id,activationAllowed:false,previous:previous.digest,candidate:candidate.digest},saved:{schema:1,id,activationAllowed:false,previous,candidate},instance:{schema:1,project,pid:100,startedUtc:'123'},running:{schema:1,project,pid:100,startedUtc:'123',instanceDigest:'d'.repeat(64)},ready:{ok:true,status:'ready',database:'reachable',operationalReady:true,businessTrafficAllowed:true,buildVersion:'1.0.12',processId:100}};
+ const id='a'.repeat(32),project='C:\\ARS',previous={project,version:'1.0.12',digest:'b'.repeat(64)},candidate={version:'1.0.17',digest:'c'.repeat(64)};
+ return {id,review:{schema:1,kind:'installed-recovery-review',state:'preparation-interrupted',phase:'empty',id,activationAllowed:false,recoveryAuthorized:false,backupReceiptMatched:false,migrationToolkitRequired:true,previousVersion:'1.0.12',candidateVersion:'1.0.17',binding:{previous,candidate}},hold:{schema:1,kind:'installed-update-pending',id,activationAllowed:false,previous:previous.digest,candidate:candidate.digest},saved:{schema:1,id,activationAllowed:false,previous,candidate},instance:{schema:1,project,pid:100,startedUtc:'123'},running:{schema:1,project,pid:100,startedUtc:'123',instanceDigest:'d'.repeat(64)},ready:{ok:true,status:'ready',database:'reachable',operationalReady:true,businessTrafficAllowed:true,buildVersion:'1.0.12',processId:100}};
 }
 test('only exact empty pre-shutdown state and unchanged live original are accepted',()=>{
  assert.equal(validatePreShutdownObservation(fixture()),true);
- for(const [field,key,value] of [['review','state','preparation-retry-review'],['review','phase','prepared'],['review','backupReceiptMatched',true],['hold','id','e'.repeat(32)],['running','pid',101],['running','startedUtc','456'],['ready','buildVersion','1.0.16'],['ready','operationalReady',false]]){
+ for(const [field,key,value] of [['review','state','preparation-retry-review'],['review','phase','prepared'],['review','backupReceiptMatched',true],['hold','id','e'.repeat(32)],['running','pid',101],['running','startedUtc','456'],['ready','buildVersion','1.0.17'],['ready','operationalReady',false]]){
   const f=fixture();f[field][key]=value;assert.throws(()=>validatePreShutdownObservation(f));
  }
 });

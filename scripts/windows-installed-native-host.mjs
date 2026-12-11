@@ -174,7 +174,7 @@ export function createWindowsNativeHost({loc,toolProject,migrationReview,migrati
   async authenticatedMigrationObservation(){if(!migrationObservation||await this.assertMutex()!==true)throw Error('Authenticated migration scope unavailable.');return migrationObservation;},
   async ensureMaintenanceShutdown({intent,previous,recover}){
    if(!idOk(intent?.id)||!hex(intent.previous)||!hex(intent.candidate)||previous?.digest!==intent.previous||!versionOk(previous.version)||!isAbsolute(previous.project)||typeof recover!=='boolean')throw Error('Bound Windows shutdown required.');
-   return (await call('shutdown',{updateId:intent.id,previous:intent.previous,candidate:intent.candidate,project:previous.project,version:previous.version,recover},300000)).stopped===true;
+   return (await call('shutdown',{updateId:intent.id,previous:intent.previous,candidate:intent.candidate,project:previous.project,version:previous.version,recover},migrationReview?WINDOWS_MIGRATION_REVIEW_TIMEOUT_MS:300000)).stopped===true;
   },
   async assertRecoveryStopped(authorization){
    if(!entered||authorization?.state!=='restart-authorized'||!hex(authorization.incidentDigest)||!hex(authorization.authorizationDigest))throw Error('Bound stopped recovery required.');

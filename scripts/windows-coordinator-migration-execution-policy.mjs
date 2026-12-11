@@ -20,7 +20,7 @@ export function validateMigrationExecutionConfirmation(confirmation,recoveryId){
 // fingerprint binds the exact permanent registration and database record.
 const acceptanceFingerprint='f4247412b67bdee7abe6114c8dec473dd3d6c1df73f3c1cf7915dc64562fbf88';
 export function matchesScopedAcceptance(version,registrationDigest,databaseDigest){
- return version==='1.0.16'&&[registrationDigest,databaseDigest].every(v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v))&&createHash('sha256').update(registrationDigest+':'+databaseDigest).digest('hex')===acceptanceFingerprint;
+ return version==='1.0.17'&&[registrationDigest,databaseDigest].every(v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v))&&createHash('sha256').update(registrationDigest+':'+databaseDigest).digest('hex')===acceptanceFingerprint;
 }
 export function assertScopedMigrationAcceptance({loc,toolProject,version}={}){
  if(process.platform!=='win32'||loc?.platform!=='win32')throw Error('Scoped Windows acceptance installation required.');

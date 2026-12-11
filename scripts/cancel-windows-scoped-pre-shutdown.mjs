@@ -1,5 +1,5 @@
 // Development-only scoped recovery entry. Reuses the exact retained signed
-// v1.0.16 toolkit and support; never executes an installation or shutdown.
+// v1.0.17 toolkit and support; never executes an installation or shutdown.
 import {readFile} from 'node:fs/promises';
 import {join,isAbsolute} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -15,7 +15,7 @@ import {cancelScopedPreShutdown} from './windows-pre-shutdown-cancellation.mjs';
 try{
  const [id,supportDirectory,confirmation,...extra]=process.argv.slice(2);
  if(extra.length||!/^[a-f0-9]{32}$/.test(id||'')||!isAbsolute(supportDirectory||'')||confirmation!=='CANCEL VERIFIED PRE-SHUTDOWN MIGRATION')throw Error('Exact cancellation approval required.');
- const loc=installedStartupLocations(),version='1.0.16';
+ const loc=installedStartupLocations(),version='1.0.17';
  const toolProject=JSON.parse(await readFile(join(loc.state,'runtime-registration.json'),'utf8')).project;
  assertScopedMigrationAcceptance({loc,toolProject,version});
  const require=createRequire(join(loc.state,'prepared-releases',version,'package.json'));

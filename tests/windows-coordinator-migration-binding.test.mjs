@@ -23,7 +23,7 @@ for(const [name,group,key,value] of [
 
 test('scoped local signed offer never masquerades as production feed offer',()=>{
  const f=fixture();
- f.candidate.version=f.offer.version='1.0.16';
+ f.candidate.version=f.offer.version='1.0.17';
  f.offer.acceptanceOnly=true;
  assert.throws(()=>bindMigrationObservations(f),/offer differs/);
  const r=bindMigrationObservations({...f,acceptanceOnly:true});
@@ -34,3 +34,5 @@ test('scoped local signed offer never masquerades as production feed offer',()=>
  delete f.offer.acceptanceOnly;
  assert.throws(()=>bindMigrationObservations({...f,acceptanceOnly:true}),/offer differs/);
 });
+
+test('superseded scoped candidate cannot be newly approved',()=>{const f=fixture();f.candidate.version=f.offer.version='1.0.16';f.offer.acceptanceOnly=true;assert.throws(()=>bindMigrationObservations({...f,acceptanceOnly:true}),/offer differs/);});
