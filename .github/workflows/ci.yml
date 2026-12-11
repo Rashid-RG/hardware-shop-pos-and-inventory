@@ -1,4 +1,5 @@
 name: Hardware POS checks
+# Consolidated v1.0.17 scoped candidate: 55/55 focused Windows tests passed locally. Run all existing gates and build exact native artifacts; production publication remains disabled.
 # v1.0.16 scoped acceptance: 64/64 targeted Windows tests passed; retain all validation gates and build exact native components. Do not publish this acceptance-only build.
 # v1.0.15 acceptance candidate: 18/18 targeted Windows migration tests passed; build exact native artifacts with all existing gates. Production migration remains locked.
 # v1.0.14: actual native maintenance menu and all 38 focused Windows maintenance regressions passed locally; retain every existing validation gate.
