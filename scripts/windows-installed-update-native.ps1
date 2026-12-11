@@ -43,8 +43,7 @@ function Assert-NativeStopped {
   if (@(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue).Count) {throw 'POS port still listening.'}
   $holdPath=Join-Path $control 'maintenance.json'
   $donePath=Join-Path $control 'maintenance-shutdown.json'
-  # During terminal marker closure the original proof may have been archived.
-  # The shared closure checks the exact archived bytes separately.
+  # Terminal closure checks archived proof separately.
   if ((Test-Path -LiteralPath $holdPath) -and (Test-Path -LiteralPath $donePath)) {
     $hold=Read-NativeRecord $holdPath
     $binding=Get-ArsInstalledLifecycleBinding $hold.project $control
@@ -79,7 +78,7 @@ function Assert-NativeIncidentStopped($request) {
   $drain=Read-NativeRecord $drainPath
   $instance=Read-NativeRecord (Join-Path $control 'instance.json')
   if ((Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash.ToLowerInvariant() -cne $request.incidentDigest -or $incident.schema -ne 1 -or $incident.reconciliationRequired -ne $true -or $incident.pid -ne $request.pid -or $drain.kind -cne 'incident-session-drained' -or $drain.incidentDigest -cne $request.incidentDigest -or $drain.pid -ne $request.pid -or $drain.poolDrained -ne $true -or $drain.writerSessionClosed -ne $true -or $drain.startupAllowed -ne $false -or $drain.recoveryAllowed -ne $false -or $instance.schema -ne 1 -or $instance.project -ine $toolProject -or $instance.pid -ne $request.pid) {throw 'Incident and managed process evidence mismatch.'}
-  # Do not infer a normal shutdown, delete the instance record or kill a reused PID.
+  # Never infer shutdown or kill reused PID.
   if (Get-Process -Id ([int]$request.pid) -ErrorAction SilentlyContinue) {throw 'Original process identifier is still in use.'}
   if (@(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue).Count) {throw 'POS listener remains.'}
   [ordered]@{stopped=$true;incidentDigest=$request.incidentDigest;pid=$request.pid;startupAllowed=$false;recoveryAllowed=$false}
@@ -112,9 +111,7 @@ try {
   try {$owned=$mutex.WaitOne(0)} catch [System.Threading.AbandonedMutexException] {$owned=$true;throw 'Abandoned native update requires authenticated recovery.'}
   if (-not $owned) {throw 'Another startup or maintenance operation is active.'}
   if ($MigrationReviewOnly) {
-    # The caller must authenticate this worker before launch. Independently
-    # recheck registration and original manifest here before loading original
-    # lifecycle helpers or using any candidate executor.
+    # Recheck original identity before loading lifecycle helpers.
     . (Join-Path $toolkitScripts 'windows-installation-identity.ps1')
     . (Join-Path $toolkitScripts 'windows-fresh-permanent-runtime.ps1')
     $null=Get-ArsRegisteredPermanentRuntime $toolProject $state
@@ -141,7 +138,7 @@ try {
     $toolkit=Get-ArsInstalledReleaseReview $toolkitProject $version 'candidate' $state
     if ($toolkit.digest -cne $MigrationToolkitDigest -or $toolkit.activationAllowed -ne $false) {throw 'Signed migration toolkit differs.'}
     if ($executeMigration) {
-      # Retain the independently reviewed original, not caller-supplied digests.
+      # Bind independently reviewed original.
       [Console]::Error.WriteLine('ARS_NATIVE_STAGE:checking-original-release')
       $originalRelease=Get-ArsInstalledReleaseReview $toolProject '1.0.12' 'previous' $state
       $migrationTransactionId=$MigrationRecoveryId
@@ -155,8 +152,7 @@ try {
   Assert-ArsAdapterPlainPath $control
   if ($executeMigration -and $MigrationRecoveryId) {
     [Console]::Error.WriteLine('ARS_NATIVE_STAGE:checking-recovery-binding')
-    # Independently bind recovery to the durable original transaction before
-    # the private RPC channel can accept any lifecycle requests.
+    # Bind durable recovery before handshake.
     $recoveryFolder=Join-Path (Join-Path $state 'installed-update-recovery') $MigrationRecoveryId
     $saved=Read-NativeRecord (Join-Path $recoveryFolder 'orchestration.json')
     $hold=Read-NativeRecord (Join-Path $control 'installed-update-pending.json')
