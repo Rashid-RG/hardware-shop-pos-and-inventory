@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {createHash} from 'node:crypto';
+import {EventEmitter} from 'node:events';
+import {bindAdmittedDesktopResponse,createMutationAdmissionTracker,isAuditedDesktopReadRequest} from '../scripts/mutation-admission-evidence.mjs';
 import {captureDesktopSessionBinding,checkpointName,createDesktopSessionCheckpoint,inspectDesktopRestartCheckpoint,observeDesktopRestartEvidence,verifyDesktopSessionDatabase} from '../scripts/windows-desktop-session-checkpoint.mjs';
 const digest=raw=>createHash('sha256').update(raw).digest('hex');
 function fixture(t){
@@ -333,5 +335,63 @@ test('every actual operational background stage is accepted by the bounded diagn
   const diagnostic=JSON.parse(fs.readFileSync(path.join(f.loc.control,'session-diagnostic-'+'a'.repeat(32)+'-background-stage-failed.json'),'utf8'));
   assert.equal(diagnostic.backgroundStage,stage);assert.equal(diagnostic.startupAllowed,false);assert.equal(diagnostic.recoveryAllowed,false);assert.equal(diagnostic.automaticReplayAllowed,false);
   assert.throws(()=>c.setBackgroundStage('arbitrary private input'));c.setBackgroundStage(null);finish();
+ }
+});
+
+
+// Exercise the real checkpoint and response lifecycle together, with the
+// historical HTTP 200 + premature close rather than only a policy mock.
+function cancelDesktopResponse(checkpoint,method,route,{legacy=false,statusCode=200}={}){
+ const response=Object.assign(new EventEmitter(),{statusCode,writableFinished:false,req:{method,route:{path:'/api'+route}}});
+ const tracker=createMutationAdmissionTracker();
+ if(legacy||!isAuditedDesktopReadRequest(method,route)){
+  if(['POST','PUT','PATCH','DELETE'].includes(method)){tracker.queued(response);tracker.admitted(response);}
+  bindAdmittedDesktopResponse(response,tracker,category=>checkpoint.enter(category));
+ }
+ response.emit('close');
+}
+test('cancelled backup drive health while a database operation runs permits a verified clean shutdown only after the operation settles',t=>{
+ const f=fixture(t),c=f.create();c.startupFinished();
+ const finishDatabase=c.enter('database');
+ cancelDesktopResponse(c,'GET','/backup/drive-health');
+ assert.throws(f.inspect,{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
+ finishDatabase();
+ assert.equal(f.inspect().phase,'idle');
+ assert.equal(c.finishShutdown(true),true);
+ assert.equal(f.inspect().phase,'drained');
+ assert.equal(fs.readdirSync(f.loc.control).some(name=>name.startsWith('session-diagnostic-')),false);
+});
+test('cancelled backup drive health never excuses an interrupted invoice mutation or a retained commit intent',t=>{
+ for(const route of ['/invoice-draft','/transactions']){
+  const f=fixture(t),c=f.create();c.startupFinished();
+  cancelDesktopResponse(c,'GET','/backup/drive-health');
+  cancelDesktopResponse(c,'PUT',route);
+  assert.equal(c.finishShutdown(true),false);
+  assert.throws(f.inspect,{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
+ }
+ const f=fixture(t),c=f.create();c.startupFinished();
+ cancelDesktopResponse(c,'GET','/backup/drive-health');
+ fs.writeFileSync(path.join(f.loc.control,'commit-intent-retained.json'),'{}');
+ assert.equal(c.finishShutdown(true),false);
+ assert.throws(f.inspect,{code:'ARS-DESKTOP-COMMIT-INTENT'});
+});
+test('historical first-failure and shutdown diagnostics can hide subsequent mutation failures; neither authorizes recovery',t=>{
+ for(const laterMutation of [false,true]){
+  const f=fixture(t),c=f.create();c.startupFinished();
+  cancelDesktopResponse(c,'GET','/backup/drive-health',{legacy:true});
+  const diagnostic=path.join(f.loc.control,'session-diagnostic-'+'a'.repeat(32)+'-activity-failed.json');
+  const first=fs.readFileSync(diagnostic);
+  if(laterMutation)cancelDesktopResponse(c,'PUT','/invoice-draft');
+  // The legacy format records only the first activity failure.
+  assert.deepEqual(fs.readFileSync(diagnostic),first);
+  assert.deepEqual(JSON.parse(first).request,{method:'GET',route:'/api/backup/drive-health',finished:false,statusCode:200});
+  assert.equal(c.finishShutdown(true),false);
+  const shutdown=JSON.parse(fs.readFileSync(path.join(f.loc.control,'shutdown-diagnostic-'+'a'.repeat(32)+'.json')));
+  assert.equal(shutdown.active,0);
+  assert.equal(shutdown.fault,true);
+  assert.equal(shutdown.verifiedHealthy,true);
+  assert.equal(shutdown.retainedIntent,false);
+  assert.equal(shutdown.sequence,JSON.parse(first).sequence);
+  assert.throws(f.inspect,{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
  }
 });
