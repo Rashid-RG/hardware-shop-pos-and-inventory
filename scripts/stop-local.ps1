@@ -1,4 +1,4 @@
-param([switch]$DesktopLaunch,[switch]$Maintenance,[switch]$UninstallPreparation,[string]$UninstallConfirmation,[switch]$IncidentReview,[switch]$WindowClose,[int]$ExpectedPid,[string]$ExpectedStartedUtc)
+param([switch]$DesktopLaunch,[switch]$Maintenance,[switch]$UninstallPreparation,[string]$UninstallConfirmation,[switch]$IncidentReview,[switch]$WindowClose,[int]$ExpectedPid,[string]$ExpectedStartedUtc,[string]$MigrationOriginalProject)
 if ($WindowClose -and ($DesktopLaunch -or $Maintenance -or $UninstallPreparation -or $IncidentReview -or $ExpectedPid -lt 1 -or $ExpectedStartedUtc -cnotmatch '^[1-9][0-9]{0,18}$')) {throw 'Exact desktop window shutdown identity required.'}
 if ($UninstallPreparation -and ($DesktopLaunch -or -not $Maintenance -or $UninstallConfirmation -cne 'STOP POS FOR UNINSTALL BACKUP')) {throw 'Explicit internal uninstall shutdown confirmation required.'}
 if ($IncidentReview -and ($Maintenance -or $UninstallPreparation)) {throw 'Incident drain cannot authorize normal maintenance.'}
@@ -11,6 +11,11 @@ try {
     if (-not $owns) { throw 'ARS startup is in progress. Wait for startup to finish before shutdown.' }
     $listeners = @(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue)
     $root=Split-Path -Parent $PSScriptRoot
+    if ($PSBoundParameters.ContainsKey('MigrationOriginalProject')) {
+      if (-not $DesktopLaunch -or -not $Maintenance -or $UninstallPreparation -or $IncidentReview -or $WindowClose) {throw 'Exact migration shutdown mode required.'}
+      . (Join-Path $PSScriptRoot 'windows-migration-shutdown-binding.ps1')
+      $root=Get-ArsMigrationShutdownOriginal $root $MigrationOriginalProject
+    }
     $recordPath=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor\desktop-control\instance.json'
     if ($WindowClose) {
       $cursor=Split-Path -Parent $recordPath
@@ -77,11 +82,11 @@ try {
     } elseif ((Read-Host 'Type SHUTDOWN after completing all operations') -cne 'SHUTDOWN') { return }
     if ($Maintenance) {
       $maintenancePath=Join-Path (Split-Path -Parent $recordPath) 'maintenance.json'
-      $maintenance=[ordered]@{schema=1;project=$root;pid=$process.Id;startedUtc=$record.startedUtc;requestedAt=[DateTime]::UtcNow.ToString('o');shutdownVerified=$false;activationApproved=$false}
-      if ($UninstallPreparation) {$maintenance=New-ArsUninstallShutdownHold $root $record $UninstallConfirmation}
+      $maintenanceRecord=[ordered]@{schema=1;project=$root;pid=$process.Id;startedUtc=$record.startedUtc;requestedAt=[DateTime]::UtcNow.ToString('o');shutdownVerified=$false;activationApproved=$false}
+      if ($UninstallPreparation) {$maintenanceRecord=New-ArsUninstallShutdownHold $root $record $UninstallConfirmation}
       $stream=[IO.File]::Open($maintenancePath,[IO.FileMode]::CreateNew)
       try {
-        $bytes=[Text.Encoding]::UTF8.GetBytes(($maintenance | ConvertTo-Json))
+        $bytes=[Text.Encoding]::UTF8.GetBytes(($maintenanceRecord | ConvertTo-Json))
         $stream.Write($bytes,0,$bytes.Length)
         $stream.Flush($true)
       } finally { $stream.Dispose() }
@@ -128,11 +133,11 @@ try {
         $null=Review-ArsInstallationIdentity $root $state
         $null=Review-ArsDesktopRegistration $root $state ([Environment]::GetFolderPath('DesktopDirectory')) ([Environment]::GetFolderPath('Programs'))
       }
-      $maintenance.shutdownVerified=$true
-      $maintenance.completedAt=[DateTime]::UtcNow.ToString('o')
+      $maintenanceRecord.shutdownVerified=$true
+      $maintenanceRecord.completedAt=[DateTime]::UtcNow.ToString('o')
       $stream=[IO.File]::Open($verifiedPath,[IO.FileMode]::CreateNew)
       try {
-        $bytes=[Text.Encoding]::UTF8.GetBytes(($maintenance | ConvertTo-Json))
+        $bytes=[Text.Encoding]::UTF8.GetBytes(($maintenanceRecord | ConvertTo-Json))
         $stream.Write($bytes,0,$bytes.Length)
         $stream.Flush($true)
       } finally { $stream.Dispose() }

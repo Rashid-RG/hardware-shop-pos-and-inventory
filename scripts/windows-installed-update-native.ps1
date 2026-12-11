@@ -274,10 +274,9 @@ try {
           $null=Assert-ArsInstalledLifecycleStopped $binding
         } else {
           if ($request.recover -ne $false) {throw 'Explicit shutdown mode required.'}
-          # The existing DPAPI/named-pipe helper independently validates exact
-          # process and port ownership and drains the running POS. It prompts
-          # for operator consent; no forced termination or database shutdown.
-          & (Join-Path $binding.project 'scripts/stop-local.ps1') -DesktopLaunch -Maintenance *> $null
+          # Signed migration helper preserves original process identity and consent.
+          if ($MigrationReviewOnly) {& (Join-Path $toolkitScripts 'stop-local.ps1') -DesktopLaunch -Maintenance -MigrationOriginalProject $toolProject *> $null}
+          else {& (Join-Path $binding.project 'scripts/stop-local.ps1') -DesktopLaunch -Maintenance *> $null}
           $null=Assert-ArsInstalledLifecycleStopped $binding
         }
         Assert-NativeHold $request
