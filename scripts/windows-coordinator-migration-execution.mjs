@@ -27,7 +27,7 @@ export async function executeProtectedMigration({version,supportDirectory,confir
  if(!isAbsolute(toolProject||'')||inspectWindowsPermanentRegistration(loc,toolProject).mode!=='permanent')throw Error('Registered original unavailable.');
  if(acceptanceOnly===true)assertScopedMigrationAcceptance({loc,toolProject,version});
  const recovering=recoveryId!==undefined;
- const native=createWindowsNativeHost({loc,toolProject,migrationReview:{version,supportDirectory,recoveryId},migrationExecution:confirmation,acceptanceOnly});
+ const native=createWindowsNativeHost({loc,toolProject,migrationReview:{version,supportDirectory,recoveryId},migrationExecution:confirmation,acceptanceOnly,onProgress:stage=>onProgress(Object.freeze({schema:1,stage}))});
  return native.withMutex(async()=>{
   if(acceptanceOnly===true)assertScopedMigrationAcceptance({loc,toolProject,version});
   const report=stage=>onProgress(Object.freeze({schema:1,stage}));

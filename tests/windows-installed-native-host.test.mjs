@@ -38,3 +38,14 @@ test('native full-tree review allows slow installed disks while retaining a hard
  assert.match(review,/JSON\.parse/);
  assert.equal((review.match(/call\('assert-mutex'\)/g)||[]).length,2);
 });
+
+test('native handshake progress is observational and cleanup cannot force-kill after handshake',()=>{
+ const host=readFileSync(new URL('../scripts/windows-installed-native-host.mjs',import.meta.url),'utf8');
+ const probe=readFileSync(new URL('../scripts/probe-windows-scoped-native-initialization.mjs',import.meta.url),'utf8');
+ assert.ok(host.indexOf("report('authenticating-signed-migration-toolkit')")<host.indexOf('await authenticateMigration()'));
+ assert.match(host,/initializing:!handshakeAccepted/);
+ assert.match(host,/handshakeAccepted=true/);
+ assert.match(probe,/native\.assertMutex\(\)/);
+ assert.doesNotMatch(probe,/orchestrateInstalledUpdate|ensureMaintenanceShutdown|restartAndVerify|prepareCompatibilityImages/);
+ assert.match(probe,/activationAllowed:false,migrationAllowed:false/);
+});

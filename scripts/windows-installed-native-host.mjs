@@ -10,6 +10,7 @@ import {inspectWindowsPermanentRegistration} from './windows-repair-runtime-bind
 import {migrationReviewWorkerArguments,assertMigrationReviewRequest,assertMigrationExecutionRequest} from './windows-coordinator-migration-host-policy.mjs';
 import {assertMigrationExecutionAccepted,assertScopedMigrationAcceptance,validateMigrationExecutionConfirmation} from './windows-coordinator-migration-execution-policy.mjs';
 import {lstat,realpath} from 'node:fs/promises';
+import {closeNativeWorker} from './windows-native-worker-close.mjs';
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const idOk=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v);
 const versionOk=v=>typeof v==='string'&&/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(v);
@@ -18,8 +19,10 @@ const same=(a,b)=>a.toLowerCase()===b.toLowerCase();
 // Keep a hard deadline, but allow slower shop PCs to complete every integrity check.
 export const WINDOWS_RELEASE_REVIEW_TIMEOUT_MS=20*60*1000;
 export const WINDOWS_MIGRATION_REVIEW_TIMEOUT_MS=40*60*1000;
-export function createWindowsNativeHost({loc,toolProject,migrationReview,migrationExecution,acceptanceOnly=false}={}){
+export function createWindowsNativeHost({loc,toolProject,migrationReview,migrationExecution,acceptanceOnly=false,onProgress=()=>{}}={}){
  if(process.platform!=='win32'||loc?.platform!=='win32'||typeof toolProject!=='string'||!isAbsolute(toolProject))throw Error('Installed Windows native host required.');
+ if(typeof onProgress!=='function')throw Error('Native progress callback required.');
+ const report=stage=>{try{onProgress(stage);}catch{/* progress is observational */}};
  let worker,channel,entered=false,tail=Promise.resolve(),migrationObservation,migrationPair={},migrationTransactionId;
  if(migrationExecution!==undefined){
   if(acceptanceOnly!==true)assertMigrationExecutionAccepted();
@@ -87,7 +90,9 @@ export function createWindowsNativeHost({loc,toolProject,migrationReview,migrati
   return result;
  }
  async function start(){
+  if(migrationReview)report('authenticating-signed-migration-toolkit');
   const migration=await authenticateMigration();
+  if(migration)report('starting-native-migration-worker');
   const workerRoot=migration?.project??toolProject;
   const script=join(workerRoot,'scripts','windows-installed-update-native.ps1');
   if(!same(await realpath(toolProject),toolProject)||!same(await realpath(workerRoot),workerRoot)||!same(await realpath(script),script)||!(await lstat(script)).isFile())throw Error('Invalid native host source.');
@@ -100,10 +105,16 @@ export function createWindowsNativeHost({loc,toolProject,migrationReview,migrati
   if(migrationExecution!==undefined)migrationArgs.push('-MigrationExecutionConfirmation',migrationExecution,...(acceptanceOnly===true?['-MigrationAcceptanceOnly']:[]),...(migrationReview.recoveryId?['-MigrationRecoveryId',migrationReview.recoveryId]:[]));
   const child=spawn(exe,['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',script,'-SessionToken',token,...migrationArgs],{cwd:toolProject,windowsHide:true,stdio:['pipe','pipe','pipe']});
   worker=child;
-  let pending,buffer='',failure,seq=0;
+  let pending,buffer='',failure,seq=0,handshakeAccepted=false;
   const fail=error=>{if(!failure)failure=error;if(pending){const p=pending;pending=null;clearTimeout(p.timer);p.reject(failure);}child.stdin.destroy();};
   const exit=new Promise(resolve=>child.once('close',(code,signal)=>{fail(Error('Native Windows host closed.'));resolve({code,signal});}));
-  child.once('error',fail);child.stdin.on('error',fail);child.stderr.resume();
+  child.once('error',fail);child.stdin.on('error',fail);
+  // Only fixed stage identifiers, never raw exception text or private tokens.
+  const stages=new Set(['checking-original-identity','checking-candidate-signature','checking-original-release','checking-recovery-binding','native-handshake-ready']);
+  let diagnostic='';child.stderr.setEncoding('utf8');child.stderr.on('data',chunk=>{
+   diagnostic+=chunk;let newline;while((newline=diagnostic.indexOf('\n'))>=0){const line=diagnostic.slice(0,newline).trim();diagnostic=diagnostic.slice(newline+1);if(migration&&line.startsWith('ARS_NATIVE_STAGE:')){const stage=line.slice(17);if(stages.has(stage))report(stage);}}
+   if(diagnostic.length>4096)diagnostic='';
+  });
   child.stdout.setEncoding('utf8');
   child.stdout.on('data',chunk=>{
    if(failure)return;
@@ -130,14 +141,10 @@ export function createWindowsNativeHost({loc,toolProject,migrationReview,migrati
     child.stdin.write(JSON.stringify({schema:1,token,id,action,...args})+'\n',error=>{if(error)fail(error);});
     return response;
    },
-   async close(){
-    // EOF releases the mutex only when the owner has finished its current
-    // native operation. Do not kill an in-progress graceful shutdown.
-    child.stdin.end();
-    let timer;try{return await Promise.race([exit,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Native mutex release unconfirmed.')),30000);})]);}finally{clearTimeout(timer);}
-   }
+   async close(){return closeNativeWorker({child,exit,initializing:!handshakeAccepted});}
   };
   const ready=await receive(0,migration?WINDOWS_MIGRATION_REVIEW_TIMEOUT_MS:30000);if(ready.locked!==true)throw Error('Native Windows mutex unavailable.');
+  handshakeAccepted=true;if(migration)report('native-migration-handshake-verified');
   migrationObservation=migration?.observation;
   migrationTransactionId=migrationReview?.recoveryId;
  }

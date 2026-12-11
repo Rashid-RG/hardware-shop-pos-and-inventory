@@ -118,6 +118,7 @@ try {
     . (Join-Path $toolkitScripts 'windows-installation-identity.ps1')
     . (Join-Path $toolkitScripts 'windows-fresh-permanent-runtime.ps1')
     $null=Get-ArsRegisteredPermanentRuntime $toolProject $state
+    [Console]::Error.WriteLine('ARS_NATIVE_STAGE:checking-original-identity')
     $identity=Review-ArsInstallationIdentity $toolProject $state
     if ($identity.installationIdentityMatched -ne $true) {throw 'Original installation identity differs.'}
     $trust=Join-Path $state 'release-signing-public.pem'
@@ -136,10 +137,12 @@ try {
     if ($MigrationAcceptanceOnly) {Assert-ScopedMigrationAcceptance}
     if ($version -cnotmatch '^1\.0\.(1[5-9]|[2-9][0-9]|[1-9][0-9]{2,8})$' -or $toolkitProject -ine (Join-Path (Join-Path $state 'prepared-releases') $version)) {throw 'Managed corrected toolkit required.'}
     . (Join-Path $lifecycleScripts 'windows-installed-release-review.ps1')
+    [Console]::Error.WriteLine('ARS_NATIVE_STAGE:checking-candidate-signature')
     $toolkit=Get-ArsInstalledReleaseReview $toolkitProject $version 'candidate' $state
     if ($toolkit.digest -cne $MigrationToolkitDigest -or $toolkit.activationAllowed -ne $false) {throw 'Signed migration toolkit differs.'}
     if ($executeMigration) {
       # Retain the independently reviewed original, not caller-supplied digests.
+      [Console]::Error.WriteLine('ARS_NATIVE_STAGE:checking-original-release')
       $originalRelease=Get-ArsInstalledReleaseReview $toolProject '1.0.12' 'previous' $state
       $migrationTransactionId=$MigrationRecoveryId
     }
@@ -151,6 +154,7 @@ try {
   Assert-ArsAdapterPlainPath $toolProject
   Assert-ArsAdapterPlainPath $control
   if ($executeMigration -and $MigrationRecoveryId) {
+    [Console]::Error.WriteLine('ARS_NATIVE_STAGE:checking-recovery-binding')
     # Independently bind recovery to the durable original transaction before
     # the private RPC channel can accept any lifecycle requests.
     $recoveryFolder=Join-Path (Join-Path $state 'installed-update-recovery') $MigrationRecoveryId
@@ -164,6 +168,7 @@ try {
     }
     if ($hold.previous -cne $originalRelease.digest -or $hold.candidate -cne $toolkit.digest -or $binding.schema -ne 1 -or $binding.kind -cne 'windows-coordinator-migration-transaction' -or $binding.activationAllowed -isnot [bool] -or $binding.activationAllowed -or $binding.originalVersion -cne '1.0.12' -or $binding.candidateVersion -cne $toolkit.version -or $binding.previousDigest -cne $originalRelease.digest -or $binding.candidateDigest -cne $toolkit.digest -or $binding.candidateServerDigest -cne $toolkit.serverDigest -or $binding.candidateArchiveDigest -cne $manifest.sha256 -or $binding.sourceCommit -cne $manifest.commit -or $binding.payloadDigest -cne $executorDigest.ToLowerInvariant()) {throw 'Retained migration toolkit binding differs.'}
   }
+  if ($MigrationReviewOnly) {[Console]::Error.WriteLine('ARS_NATIVE_STAGE:native-handshake-ready')}
   Send-NativeResult 0 ([ordered]@{locked=$true})
   $last=0
   while ($null -ne ($line=[Console]::ReadLine())) {
