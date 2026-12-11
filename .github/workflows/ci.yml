@@ -1,4 +1,5 @@
 name: Hardware POS checks
+# Retry v1.0.17 after 12/12 corrective regressions and full local PowerShell parse passed; preserve all existing validation and packaging gates.
 # Consolidated v1.0.17 scoped candidate: 55/55 focused Windows tests passed locally. Run all existing gates and build exact native artifacts; production publication remains disabled.
 # v1.0.16 scoped acceptance: 64/64 targeted Windows tests passed; retain all validation gates and build exact native components. Do not publish this acceptance-only build.
 # v1.0.15 acceptance candidate: 18/18 targeted Windows migration tests passed; build exact native artifacts with all existing gates. Production migration remains locked.
