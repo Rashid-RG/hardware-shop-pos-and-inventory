@@ -69,3 +69,26 @@ test('protected process transport rejects operational or missing billing-lock in
   }finally{await child.stop(child.binding);}
  }
 });
+
+test('slow signed tree verification is outside legacy timed IPC handshake',async t=>{
+ const options=await fixture(t);
+ const entry=join(options.project,'dist','server.cjs');
+ const {readFile}=await import('node:fs/promises');
+ const source=await readFile(entry,'utf8');
+ // A deliberately short legacy deadline exercises the real child transport.
+ const script=source.replace("process.on('message',m=>{if(m.type==='challenge')","const deadline=setTimeout(()=>process.exit(1),300);process.on('message',m=>{if(m.type==='accepted')clearTimeout(deadline);if(m.type==='challenge')");
+ await writeFile(entry,script);
+ let scans=0;
+ const child=await launchProtectedProcess({...options,serverDigest:createHash('sha256').update(script).digest('hex'),assertHandshakeBinding:()=>true,verifyRelease:async()=>{scans++;await new Promise(r=>setTimeout(r,450));return true;}});
+ try{
+  await child.authenticate(child.binding);
+  const auth={pid:session.pid,started:session.started,processPid:child.binding.pid,digest};
+  assert.equal(await child.accept(auth),true);
+  assert.equal(await child.acknowledge(auth),true);
+  assert.equal(scans,1);
+ }finally{await child.stop(child.binding);}
+});
+test('fast handshake binding change fails closed before challenge',async t=>{
+ const options=await fixture(t);
+ await assert.rejects(launchProtectedProcess({...options,assertHandshakeBinding:()=>false}),/handshake identity mismatch/);
+});

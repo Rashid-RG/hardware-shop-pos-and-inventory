@@ -1,4 +1,5 @@
 name: Hardware POS checks
+# Validate v1.0.18 scoped acceptance: slow release verification outside legacy IPC handshake; retain all existing gates.
 # Retry v1.0.17 with the recovery-background regression aligned to asynchronous signed update preparation; all existing gates remain required.
 # Revalidate automatic signed Windows update preparation and safe close-time installation offer; preserve all existing gates and publication restrictions.
 # Revalidate v1.0.17 backup-health cancellation and historical interrupted-session safety regressions; retain all acceptance gates and publication restrictions.
