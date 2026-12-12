@@ -1,6 +1,6 @@
 # Scoped test installation fingerprint; production approval remains independent.
 function Assert-ScopedMigrationAcceptance {
-  if (-not $MigrationAcceptanceOnly -or -not $executeMigration -or $version -cne '1.0.18' -or $state -ine (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor')) {throw 'Scoped Windows acceptance installation required.'}
+  if (-not $MigrationAcceptanceOnly -or -not $executeMigration -or $version -cne '1.0.19' -or $state -ine (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor')) {throw 'Scoped Windows acceptance installation required.'}
   $reg=Join-Path $state 'runtime-registration.json'
   $db=Join-Path $control 'database-binding.json'
   foreach ($p in @($reg,$db)) {

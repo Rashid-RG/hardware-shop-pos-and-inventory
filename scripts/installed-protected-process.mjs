@@ -89,7 +89,7 @@ export async function launchProtectedProcess({project,version,digest,serverDiges
  };
  // The full signed-tree review may take longer than the legacy child's
  // 15-second challenge deadline on Windows. Complete it before fork and
- // after writer confirmation (readiness); inside the timed handshake, check
+ // after writer confirmation (readiness); inside timed transport checks, check
  // the exact executable, durable startup binding and live maintenance gate.
  // This does not grant business traffic or replace the full commit review.
  const checkHandshake=async()=>{
@@ -165,7 +165,18 @@ export async function launchProtectedProcess({project,version,digest,serverDiges
    async ready(){
     if(incidentPreflight)throw Error('Incident preflight cannot certify operational readiness.');
     if(phase!=='initializing'&&phase!=='ready')throw Error('Protected process initialization not confirmed.');
-    await waitForInstalledRelease(version,binding.pid,{port,timeoutMs:Math.min(300000,timeoutMs*5),signal:scope.signal,protectedOnly:true,assertActive:async()=>{alive();await checkRelease();}});
+    // A full Windows signed-tree scan can take minutes and is not an HTTP
+    // startup timeout. Keep the scan outside the bounded readiness polling,
+    // then re-observe the exact process, session and locked readiness before
+    // returning. Generic callers retain their existing full poll guard.
+    if(assertHandshakeBinding!==undefined){
+     await waitForInstalledRelease(version,binding.pid,{port,timeoutMs:300000,signal:scope.signal,protectedOnly:true,assertActive:async()=>{alive();await checkHandshake();}});
+     alive();await checkRelease();await verifySession();await checkHandshake();alive();
+     await verifyInstalledRelease(version,binding.pid,port,{signal:scope.signal,protectedOnly:true});
+     await checkHandshake();
+    }else{
+     await waitForInstalledRelease(version,binding.pid,{port,timeoutMs:Math.min(300000,timeoutMs*5),signal:scope.signal,protectedOnly:true,assertActive:async()=>{alive();await checkRelease();}});
+    }
     alive();phase='ready';return Object.freeze({pid:binding.pid,digest});
    },
    // Commit verifier is already inside the non-reentrant protection scope.

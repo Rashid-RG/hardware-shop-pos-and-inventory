@@ -92,3 +92,25 @@ test('fast handshake binding change fails closed before challenge',async t=>{
  const options=await fixture(t);
  await assert.rejects(launchProtectedProcess({...options,assertHandshakeBinding:()=>false}),/handshake identity mismatch/);
 });
+test('installed protected readiness separates slow full reviews from polling and rechecks the live binding',async t=>{
+ const reserve=net.createServer();
+ await new Promise((resolve,reject)=>{reserve.once('error',reject);reserve.listen(0,'127.0.0.1',resolve);});
+ const port=reserve.address().port;
+ await new Promise((resolve,reject)=>reserve.close(error=>error?reject(error):resolve()));
+ const options=await fixture(t),entry=join(options.project,'dist','server.cjs');
+ const {readFile}=await import('node:fs/promises');
+ const source=await readFile(entry,'utf8');
+ const script=source+";let polls=0;require('node:http').createServer((req,res)=>{if(++polls===1){res.statusCode=503;return res.end();}res.setHeader('Content-Type','application/json');res.end(JSON.stringify({ok:true,status:'ready',database:'reachable',sourceOfTruth:'normalized',buildVersion:'1.2.3',processId:process.pid,businessTrafficAllowed:false,operationalReady:false}));}).listen(Number(process.env.PORT),'127.0.0.1');";
+ await writeFile(entry,script);
+ let scans=0,current=true,changeDuringReview=false;
+ const child=await launchProtectedProcess({...options,port,serverDigest:createHash('sha256').update(script).digest('hex'),environment:{...options.environment,PORT:String(port)},assertHandshakeBinding:()=>current,verifyRelease:async()=>{scans++;await new Promise(r=>setTimeout(r,300));if(changeDuringReview)current=false;return true;}});
+ try{
+  const auth={pid:session.pid,started:session.started,processPid:child.binding.pid,digest};
+  await child.authenticate(child.binding);await child.accept(auth);await child.acknowledge(auth);
+  const proof=await child.ready();
+  assert.equal(scans,2,'full scan once before fork and once after successful polling, not for every retry');
+  assert.equal(await child.verifyCommitReadiness(auth,proof),true);
+  changeDuringReview=true;
+  await assert.rejects(child.ready(),/handshake identity mismatch/);
+ }finally{await child.stop(child.binding);}
+});

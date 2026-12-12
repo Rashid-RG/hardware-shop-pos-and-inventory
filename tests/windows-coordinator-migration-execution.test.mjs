@@ -53,7 +53,7 @@ test('actual Windows native entry rejects approval and environment overrides bef
 test('scoped acceptance rejects arbitrary installation evidence and keeps production disabled',()=>{
  assert.equal(migrationExecutionAccepted,false);
  assert.throws(assertMigrationExecutionAccepted,/acceptance is not complete/);
- for(const v of ['1.0.15','1.0.16','1.0.17','1.0.18']){
+ for(const v of ['1.0.15','1.0.16','1.0.17','1.0.18','1.0.19']){
   assert.equal(matchesScopedAcceptance(v,'a'.repeat(64),'b'.repeat(64)),false);
   assert.equal(matchesScopedAcceptance(v,undefined,undefined),false);
  }
