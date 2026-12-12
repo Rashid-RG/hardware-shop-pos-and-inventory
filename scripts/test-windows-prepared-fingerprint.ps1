@@ -62,6 +62,27 @@ try {
     try {$null=Get-ArsRecoveryToolsFingerprint $scripts} catch {$rejected=$true}
     if (-not $rejected) {throw 'Busy recovery file accepted.'}
   } finally {$writer.Dispose()}
+  # Exercise concurrent directory batches and verify the exact same canonical
+  # digest for one worker and eight workers, including holding a write handle.
+  $parallelRoot=Join-Path $root 'parallel'
+  [void][IO.Directory]::CreateDirectory($parallelRoot)
+  for ($i=0;$i -lt 32;$i++) {
+    $d=Join-Path $parallelRoot ('batch-'+$i)
+    [void][IO.Directory]::CreateDirectory($d)
+    for ($j=0;$j -lt 8;$j++) {[IO.File]::WriteAllText((Join-Path $d ('file-'+$j+'.txt')),('sample '+$i+':'+$j))}
+  }
+  $one=[ArsPreparedIntegrityV2]::Scan($parallelRoot,1)
+  $eight=[ArsPreparedIntegrityV2]::Scan($parallelRoot,8)
+  if ($one.Files -ne 256 -or $eight.Files -ne 256 -or $one.Digest -cne $eight.Digest) {throw 'Parallel canonical digest differs.'}
+  $busy=Join-Path $parallelRoot 'batch-0/file-0.txt'
+  $writer=[IO.File]::Open($busy,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+  try {
+    $rejected=$false
+    try {$null=[ArsPreparedIntegrityV2]::Scan($parallelRoot,8)} catch {$rejected=$true}
+    if (-not $rejected) {throw 'Parallel scan accepted an exclusively locked file.'}
+  } finally {$writer.Dispose()}
+  [IO.File]::WriteAllText($busy,'sample 0:9')
+  if ([ArsPreparedIntegrityV2]::Scan($parallelRoot,8).Digest -ceq $one.Digest) {throw 'Parallel scan missed same-length modification.'}
   . (Join-Path $PSScriptRoot 'windows-publisher-source.ps1')
   Add-Type -AssemblyName System.IO.Compression
   Add-Type -AssemblyName System.IO.Compression.FileSystem

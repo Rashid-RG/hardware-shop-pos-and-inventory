@@ -1,6 +1,6 @@
 # Only the exact registered test installation can use the corrected toolkit.
 function Assert-ArsManagedTestTransition {
- if (-not $ManagedTestTransition -or -not $MigrationReviewOnly -or $version -cne '1.0.23' -or $state -ine (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor')) {throw 'Scoped managed test transition required.'}
+ if (-not $ManagedTestTransition -or -not $MigrationReviewOnly -or $version -cne '1.0.24' -or $state -ine (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor')) {throw 'Scoped managed test transition required.'}
  $reg=Join-Path $state 'runtime-registration.json'
  $db=Join-Path $control 'database-binding.json'
  foreach ($p in @($reg,$db)) {

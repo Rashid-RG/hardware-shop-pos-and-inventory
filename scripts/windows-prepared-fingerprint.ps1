@@ -1,17 +1,21 @@
 # Local prepared-release integrity record. Not a substitute for a signed release or trusted build.
-# The compiled scanner computes the same canonical digest, with full-content
+# The bounded parallel scanner computes the same canonical digest, with full-content
 # SHA-256, stable read handles, metadata checks and refusal of reparse points.
 function Initialize-ArsPreparedIntegrity {
- if ('ArsPreparedIntegrityV1' -as [type]) {return}
+ if ('ArsPreparedIntegrityV2' -as [type]) {return}
  $source = @'
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
-public static class ArsPreparedIntegrityV1 {
+// Bounded full-content verification; never authorizes startup by itself.
+public static class ArsPreparedIntegrityV2 {
     private static string Hex(byte[] value) {
         return BitConverter.ToString(value).Replace("-", "").ToLowerInvariant();
     }
@@ -20,59 +24,98 @@ public static class ArsPreparedIntegrityV1 {
         if (!directory.Exists || (directory.Attributes & FileAttributes.ReparsePoint) != 0)
             throw new IOException("Invalid or linked directory.");
     }
+    private sealed class Work {
+        public DirectoryInfo Directory;
+        public List<FileInfo> Files = new List<FileInfo>();
+    }
     public sealed class Result {
         public int Files { get; set; }
         public string Digest { get; set; }
+        public double InventorySeconds { get; set; }
+        public double HashSeconds { get; set; }
+        public int WorkerCount { get; set; }
+        public int OpensOver100ms { get; set; }
+        public int HashesOver100ms { get; set; }
+        public double OpenAggregateSeconds { get; set; }
+        public double HashAggregateSeconds { get; set; }
     }
-    public static Result Scan(string path) {
+    public static Result Scan(string path, int workers) {
+        if (workers < 1 || workers > 8) throw new ArgumentOutOfRangeException("workers");
         string root = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar);
         DirectoryInfo rootDirectory = new DirectoryInfo(root);
         for (DirectoryInfo parent = rootDirectory; parent != null; parent = parent.Parent)
             CheckDirectory(parent);
+        var clock = Stopwatch.StartNew();
         var queue = new Queue<DirectoryInfo>();
-        var records = new List<string>();
+        var work = new List<Work>();
+        int fileCount = 0;
         queue.Enqueue(rootDirectory);
-        using (SHA256 sha = SHA256.Create()) {
-            while (queue.Count > 0) {
-                DirectoryInfo directory = queue.Dequeue();
-                CheckDirectory(directory);
-                foreach (FileSystemInfo item in directory.EnumerateFileSystemInfos()) {
-                    if ((item.Attributes & FileAttributes.ReparsePoint) != 0)
+        while (queue.Count > 0) {
+            DirectoryInfo directory = queue.Dequeue();
+            CheckDirectory(directory);
+            Work batch = new Work { Directory = directory };
+            foreach (FileSystemInfo item in directory.EnumerateFileSystemInfos()) {
+                if ((item.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("Prepared release contains a reparse point.");
+                string relative = item.FullName.Substring(root.Length + 1).Replace('\\','/');
+                if (relative.IndexOfAny(new char[] {'\r','\n','\t'}) >= 0)
+                    throw new IOException("Invalid fingerprint path.");
+                if (relative == ".ars-prepared-fingerprint.json") {
+                    if ((item.Attributes & FileAttributes.Directory) != 0)
+                        throw new IOException("Invalid fingerprint record.");
+                    continue;
+                }
+                if ((item.Attributes & FileAttributes.Directory) != 0) {
+                    queue.Enqueue((DirectoryInfo)item);
+                    continue;
+                }
+                if (++fileCount > 200000) throw new IOException("Prepared release exceeds fingerprint file limit.");
+                batch.Files.Add((FileInfo)item);
+            }
+            CheckDirectory(directory);
+            work.Add(batch);
+        }
+        double inventory = clock.Elapsed.TotalSeconds;
+        clock.Restart();
+        var records = new List<string>(fileCount);
+        long openTicks = 0, hashTicks = 0;
+        int slowOpens = 0, slowHashes = 0;
+        Parallel.ForEach(work, new ParallelOptions { MaxDegreeOfParallelism = workers }, batch => {
+            CheckDirectory(batch.Directory);
+            var local = new List<string>(batch.Files.Count);
+            using (SHA256 sha = SHA256.Create()) {
+                foreach (FileInfo file in batch.Files) {
+                    if ((file.Attributes & FileAttributes.ReparsePoint) != 0)
                         throw new IOException("Prepared release contains a reparse point.");
-                    string relative = item.FullName.Substring(root.Length + 1).Replace('\\', '/');
-                    if (relative.IndexOfAny(new char[] {'\r','\n','\t'}) >= 0)
-                        throw new IOException("Invalid fingerprint path.");
-                    if (relative == ".ars-prepared-fingerprint.json") {
-                        if ((item.Attributes & FileAttributes.Directory) != 0)
-                            throw new IOException("Invalid fingerprint record.");
-                        continue;
-                    }
-                    if ((item.Attributes & FileAttributes.Directory) != 0) {
-                        queue.Enqueue((DirectoryInfo)item);
-                        continue;
-                    }
-                    if (records.Count >= 200000)
-                        throw new IOException("Prepared release exceeds fingerprint file limit.");
-                    var file = (FileInfo)item;
                     long length = file.Length;
                     DateTime modified = file.LastWriteTimeUtc;
+                    long before = Stopwatch.GetTimestamp();
                     using (var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan)) {
-                        if (stream.Length != length)
-                            throw new IOException("Prepared file length changed.");
+                        long opened = Stopwatch.GetTimestamp();
+                        long elapsed = opened-before;
+                        Interlocked.Add(ref openTicks, elapsed);
+                        if (elapsed > Stopwatch.Frequency/10) Interlocked.Increment(ref slowOpens);
+                        if (stream.Length != length) throw new IOException("Prepared file length changed.");
                         string hash = Hex(sha.ComputeHash(stream));
+                        elapsed = Stopwatch.GetTimestamp()-opened;
+                        Interlocked.Add(ref hashTicks, elapsed);
+                        if (elapsed > Stopwatch.Frequency/10) Interlocked.Increment(ref slowHashes);
                         file.Refresh();
                         if (!file.Exists || file.Length != length || file.LastWriteTimeUtc != modified || stream.Length != length || (file.Attributes & FileAttributes.ReparsePoint) != 0)
                             throw new IOException("Prepared file changed.");
-                        records.Add(relative + "\t" + length.ToString(CultureInfo.InvariantCulture) + "\t" + hash);
+                        local.Add(file.FullName.Substring(root.Length + 1).Replace('\\','/') + "\t" + length.ToString(CultureInfo.InvariantCulture) + "\t" + hash);
                     }
                 }
-                CheckDirectory(directory);
             }
-            records.Sort(StringComparer.Ordinal);
-            return new Result { Files = records.Count, Digest = Hex(sha.ComputeHash(Encoding.UTF8.GetBytes(string.Join("\n", records.ToArray())))) };
+            CheckDirectory(batch.Directory);
+            lock (records) { records.AddRange(local); }
+        });
+        if (records.Count != fileCount) throw new IOException("Fingerprint inventory changed.");
+        records.Sort(StringComparer.Ordinal);
+        using (SHA256 sha = SHA256.Create()) {
+            return new Result { Files = records.Count, Digest = Hex(sha.ComputeHash(Encoding.UTF8.GetBytes(string.Join("\n", records.ToArray())))), InventorySeconds = inventory, HashSeconds = clock.Elapsed.TotalSeconds, WorkerCount = workers, OpensOver100ms = slowOpens, HashesOver100ms = slowHashes, OpenAggregateSeconds = (double)openTicks/Stopwatch.Frequency, HashAggregateSeconds = (double)hashTicks/Stopwatch.Frequency };
         }
     }
-
     private static void CheckAncestors(string path) {
         for (DirectoryInfo parent = new DirectoryInfo(path); parent != null; parent = parent.Parent)
             CheckDirectory(parent);
@@ -151,12 +194,12 @@ public static class ArsPreparedIntegrityV1 {
 }
 function Get-ArsPreparedFingerprint([string]$Root) {
  Initialize-ArsPreparedIntegrity
- $actual=[ArsPreparedIntegrityV1]::Scan($Root)
+ $actual=[ArsPreparedIntegrityV2]::Scan($Root,[Math]::Min(8,[Math]::Max(2,[Environment]::ProcessorCount)))
  [pscustomobject]@{schema=1;algorithm='sha256';files=$actual.Files;digest=$actual.Digest}
 }
 function Assert-ArsPublisherTree([string]$Clean,[string]$Project) {
  Initialize-ArsPreparedIntegrity
- [ArsPreparedIntegrityV1]::VerifyPublisherTree($Clean,$Project)
+ [ArsPreparedIntegrityV2]::VerifyPublisherTree($Clean,$Project)
 }
 function Assert-ArsPreparedFingerprint([string]$Root) {
   $path = Join-Path $Root '.ars-prepared-fingerprint.json'

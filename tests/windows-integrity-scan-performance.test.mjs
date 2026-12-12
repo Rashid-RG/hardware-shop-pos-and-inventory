@@ -16,6 +16,9 @@ test('original release returns the exact verified installation digest, not an un
 test('prepared hashing still reads full contents and refuses changed file metadata and links',()=>{
  const s=read('windows-prepared-fingerprint.ps1');
  assert.match(s,/sha\.ComputeHash\(stream\)/);
+ assert.match(s,/Parallel\.ForEach\(work, new ParallelOptions \{ MaxDegreeOfParallelism = workers \}/);
+ assert.match(s,/workers < 1 \|\| workers > 8/);
+ assert.match(s,/Math\]::Min\(8,/);
  assert.match(s,/FileShare\.Read/);
  assert.match(s,/file\.Refresh\(\)/);
  assert.match(s,/file\.LastWriteTimeUtc != modified/);
