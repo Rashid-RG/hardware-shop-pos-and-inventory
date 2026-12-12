@@ -9,7 +9,7 @@ test('replacement worker separates original lifecycle root from signed toolkit r
 });
 test('migration worker denies all mutating lifecycle operations and unbound image creation',()=>{
  assert.ok(src.includes("$request.action -cnotin @('assert-mutex','assert-service','database-identity','release-review','compatibility-images')"));
- assert.match(src,/if \(\$MigrationReviewOnly\) \{\s+if \(\$request\.prepare -or/);
+ assert.match(src,/elseif \(\$MigrationReviewOnly\) \{\s+if \(\$request\.prepare -or/);
  assert.match(src,/Get-ArsCompatibilityImages \$request.previous \$request.candidate \$false \$state/);
  assert.match(src,/\$actual -cne \$executorDigest/);
 });
@@ -22,5 +22,5 @@ test('regular original coordinator retains its existing dispatch and explicit mo
 
 test('native worker has exactly one handshake, mutex owner and dispatch loop',()=>{
  for(const token of ['function Send-NativeResult(','Send-NativeResult 0','switch -CaseSensitive ($request.action)','$last=$request.id','$mutex.WaitOne(0)','$toolkit.digest -cne $MigrationToolkitDigest'])assert.equal(src.split(token).length-1,1,token);
- assert.ok(src.length<35000,'Unexpected native worker duplication');
+ assert.ok(src.length<40000,'Unexpected native worker duplication');
 });

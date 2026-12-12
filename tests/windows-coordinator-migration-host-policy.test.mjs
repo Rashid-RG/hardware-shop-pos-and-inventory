@@ -24,8 +24,8 @@ test('migration worker launch independently authenticates candidate and uses the
  assert.match(s,/receive\(0,migration\?WINDOWS_MIGRATION_REVIEW_TIMEOUT_MS:30000\)/);
  assert.match(s,/if\(migrationReview\)assertMigrationReviewRequest\(args\[0\],args\[1\]\)/);
  assert.match(s,/const reviewRoot=migrationReview\?join\(loc.state,'prepared-releases',migrationReview.version\):toolProject/);
- assert.match(s,/const script=join\(reviewRoot,'scripts','review-windows-installed-release.ps1'\)/);
- assert.match(s,/!same\(await realpath\(reviewRoot\),reviewRoot\)/);
+ assert.match(s,/const script=join\(effectiveReviewRoot,'scripts','review-windows-installed-release.ps1'\)/);
+ assert.match(s,/!same\(await realpath\(effectiveReviewRoot\),effectiveReviewRoot\)/);
  assert.match(s,/!same\(await realpath\(script\),script\)/);
  assert.ok(s.indexOf('const migration=await authenticateMigration()')<s.indexOf('const workerRoot=migration?.project??toolProject'));
  assert.match(s,/if\(!entered\|\|!isAbsolute\(project\)/);

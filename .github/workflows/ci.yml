@@ -1,4 +1,5 @@
 name: Hardware POS checks
+# v1.0.21 scoped test transition: authenticate the corrected toolkit before using it with the retained registered installation.
 # Development-only coordinator dialog regression; do not publish a replacement for signed v1.0.20.
 # Validate v1.0.20: permanent configuration is initialized before imported backend modules in ordinary installed launches. Production publication remains disabled.
 # Validate v1.0.19 scoped acceptance: bounded HTTP readiness polling with full signed release review outside polling; retain all protection gates.

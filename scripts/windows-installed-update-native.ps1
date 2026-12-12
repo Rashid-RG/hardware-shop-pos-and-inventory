@@ -1,7 +1,7 @@
 # Private synchronous Windows native lifecycle host. The SAME owning
 # PowerShell thread holds the existing launcher mutex for every command.
 # Never selects releases, restores a database or removes maintenance markers.
-param([Parameter(Mandatory=$true)][string]$SessionToken,[switch]$MigrationReviewOnly,[string]$RegisteredOriginalProject,[string]$MigrationToolkitDigest,[string]$MigrationExecutionConfirmation,[string]$MigrationRecoveryId,[switch]$MigrationAcceptanceOnly)
+param([Parameter(Mandatory=$true)][string]$SessionToken,[switch]$MigrationReviewOnly,[string]$RegisteredOriginalProject,[string]$MigrationToolkitDigest,[string]$MigrationExecutionConfirmation,[string]$MigrationRecoveryId,[switch]$MigrationAcceptanceOnly,[switch]$ManagedTestTransition)
 $ErrorActionPreference='Stop'
 # Independent, source-controlled native acceptance lock. Never derive it
 # from command arguments, local receipts or the process environment.
@@ -15,6 +15,7 @@ if ($MigrationExecutionConfirmation -or $MigrationRecoveryId) {
  } elseif ($MigrationExecutionConfirmation -cne 'INSTALL VERIFIED COORDINATOR MIGRATION') {throw 'Explicit migration installation approval required.'}
  $executeMigration=$true
 } elseif ($MigrationAcceptanceOnly -or $PSBoundParameters.ContainsKey('MigrationExecutionConfirmation') -or $PSBoundParameters.ContainsKey('MigrationRecoveryId')) {throw 'Empty migration execution parameters are forbidden.'}
+if ($ManagedTestTransition -and (-not $MigrationReviewOnly -or $MigrationAcceptanceOnly -or $PSBoundParameters.ContainsKey('MigrationExecutionConfirmation') -or $PSBoundParameters.ContainsKey('MigrationRecoveryId'))) {throw 'Mixed managed test transition mode forbidden.'}
 if ($SessionToken -cnotmatch '^[a-f0-9]{64}$' -or -not [Console]::IsInputRedirected -or -not [Console]::IsOutputRedirected) {throw 'Private native lifecycle channel required.'}
 $toolkitScripts=$PSScriptRoot
 $toolkitProject=Split-Path -Parent $toolkitScripts
@@ -132,12 +133,24 @@ try {
       . (Join-Path $toolkitScripts 'windows-scoped-migration-acceptance.ps1')
     }
     if ($MigrationAcceptanceOnly) {Assert-ScopedMigrationAcceptance}
+    if ($ManagedTestTransition) {
+      . (Join-Path $toolkitScripts 'windows-managed-test-transition-policy.ps1')
+      Assert-ArsManagedTestTransition
+    }
     if ($version -cnotmatch '^1\.0\.(1[5-9]|[2-9][0-9]|[1-9][0-9]{2,8})$' -or $toolkitProject -ine (Join-Path (Join-Path $state 'prepared-releases') $version)) {throw 'Managed corrected toolkit required.'}
     . (Join-Path $toolkitScripts 'windows-installed-release-review.ps1')
     [Console]::Error.WriteLine('ARS_NATIVE_STAGE:checking-candidate-signature')
     $toolkit=Get-ArsInstalledReleaseReview $toolkitProject $version 'candidate' $state
     if ($toolkit.digest -cne $MigrationToolkitDigest -or $toolkit.activationAllowed -ne $false) {throw 'Signed migration toolkit differs.'}
-    if ($executeMigration) {
+    if ($ManagedTestTransition) {
+      $previousProject=Join-Path (Join-Path $state 'prepared-releases') '1.0.19'
+      $originalRelease=Get-ArsInstalledReleaseReview $previousProject '1.0.19' 'previous' $state
+      if ($originalRelease.digest -cne '8c1e99c74e6748b79f2b3dfbca250405fbe3a9a692f543a805dde7f81e83cdc2' -or $originalRelease.serverDigest -cne '74d3772a9a0da7dbede5dfb6fb1efddccdef8e86c37f2fe163e7b9b21fabcb07') {throw 'Managed test previous release differs.'}
+      . (Join-Path $lifecycleScripts 'windows-installed-lifecycle.ps1')
+      $operational=Read-NativeRecord (Join-Path $control 'installed-operational-release.json')
+      if ($operational.id -cne '9c53f41b168a4c2d8fa32b2a0c08630f' -or $operational.journal.phase -cne 'rolled-back' -or $operational.journal.revision -cne '69aded415c28309eebe3c1188080cf1cc7706d309037572bc130070caed5fc56' -or $operational.release.digest -cne $originalRelease.digest -or $operational.release.serverDigest -cne $originalRelease.serverDigest -or $operational.release.project -ine $previousProject) {throw 'Exact rolled-back test selection required.'}
+      $executeMigration=$true
+    } elseif ($executeMigration) {
       # Bind independently reviewed original.
       [Console]::Error.WriteLine('ARS_NATIVE_STAGE:checking-original-release')
       $originalRelease=Get-ArsInstalledReleaseReview $toolProject '1.0.12' 'previous' $state
@@ -189,7 +202,15 @@ try {
       }
       'compatibility-images' {
         if ($request.prepare -isnot [bool]) {throw 'Explicit preparation mode required.'}
-        if ($MigrationReviewOnly) {
+        if ($ManagedTestTransition) {
+          Assert-ArsManagedTestTransition
+          foreach ($key in @('project','version','digest','serverDigest')) {
+            if ($request.previous.$key -cne $originalRelease.$key -or $request.candidate.$key -cne $toolkit.$key) {throw 'Managed test compatibility pair differs.'}
+          }
+          if ((Get-FileHash -LiteralPath $executor -Algorithm SHA256).Hash -cne $executorDigest) {throw 'Managed test executor changed.'}
+          . $executor
+          $result=Get-ArsCompatibilityImages $request.previous $request.candidate $request.prepare $state
+        } elseif ($MigrationReviewOnly) {
           if ($request.prepare -or $request.previous.project -ine $toolProject -or $request.previous.version -cne '1.0.12' -or $request.candidate.project -ine $toolkitProject -or $request.candidate.digest -cne $MigrationToolkitDigest -or $request.candidate.version -cne $toolkit.version) {throw 'Only retained, exact migration compatibility images may be reviewed.'}
           $file=[IO.File]::Open($executor,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
           try {
@@ -205,6 +226,9 @@ try {
         }
       }
       'release-review' {
+        if ($ManagedTestTransition) {
+          throw 'Managed test release review must use independent authenticated verifier.'
+        }
         . (Join-Path $toolkitScripts 'windows-installed-release-review.ps1')
         $result=Get-ArsInstalledReleaseReview $request.project $request.version $request.role $state
       }
@@ -265,7 +289,8 @@ try {
       'shutdown' {
         if ($MigrationReviewOnly -and $executeMigration) {
           if ($MigrationAcceptanceOnly) {Assert-ScopedMigrationAcceptance}
-          if ($request.project -ine $toolProject -or $request.version -cne '1.0.12' -or $request.previous -cne $originalRelease.digest -or $request.candidate -cne $toolkit.digest -or $request.recover -isnot [bool] -or ($MigrationRecoveryId -and ($request.updateId -cne $MigrationRecoveryId -or -not $request.recover)) -or (-not $MigrationRecoveryId -and $request.recover) -or ($migrationTransactionId -and $request.updateId -cne $migrationTransactionId)) {throw 'Migration shutdown scope differs.'}
+          if ($ManagedTestTransition) {Assert-ArsManagedTestTransition}
+          if ($request.project -ine $originalRelease.project -or $request.version -cne $originalRelease.version -or $request.previous -cne $originalRelease.digest -or $request.candidate -cne $toolkit.digest -or $request.recover -isnot [bool] -or ($MigrationRecoveryId -and ($request.updateId -cne $MigrationRecoveryId -or -not $request.recover)) -or (-not $MigrationRecoveryId -and $request.recover) -or ($migrationTransactionId -and $request.updateId -cne $migrationTransactionId)) {throw 'Migration shutdown scope differs.'}
         }
         Assert-NativeHold $request
         if ($MigrationReviewOnly -and $executeMigration) {$migrationTransactionId=$request.updateId}
@@ -337,8 +362,9 @@ try {
       'restart' {
         if ($MigrationReviewOnly -and $executeMigration) {
           if ($MigrationAcceptanceOnly) {Assert-ScopedMigrationAcceptance}
+          if ($ManagedTestTransition) {Assert-ArsManagedTestTransition}
           if ($migrationTransactionId -cnotmatch '^[a-f0-9]{32}$' -or $request.updateId -cne $migrationTransactionId) {throw 'Migration restart transaction differs.'}
-          $matchesOriginal=$request.project -ieq $toolProject -and $request.version -ceq '1.0.12' -and $request.digest -ceq $originalRelease.digest -and $request.serverDigest -ceq $originalRelease.serverDigest
+          $matchesOriginal=$request.project -ieq $originalRelease.project -and $request.version -ceq $originalRelease.version -and $request.digest -ceq $originalRelease.digest -and $request.serverDigest -ceq $originalRelease.serverDigest
           $matchesCandidate=$request.project -ieq $toolkitProject -and $request.version -ceq $toolkit.version -and $request.digest -ceq $toolkit.digest -and $request.serverDigest -ceq $toolkit.serverDigest
           if (-not ($matchesOriginal -or $matchesCandidate)) {throw 'Migration restart release differs.'}
           $migrationReceipt=Read-NativeRecord (Join-Path $control 'installed-operational-release.json')

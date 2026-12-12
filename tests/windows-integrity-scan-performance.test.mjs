@@ -52,7 +52,7 @@ test('migration uses corrected verifier in development bootstrap and signed nati
  assert.ok(host.includes("report('verifying-'+role+'-release')"));
 });
 
-test('migration shutdown allows bounded full release authentication while ordinary deadline stays unchanged',()=>{const s=read('windows-installed-native-host.mjs');assert.match(s,/version:previous\.version,recover\},migrationReview\?WINDOWS_MIGRATION_REVIEW_TIMEOUT_MS:300000\)/);});
+test('migration shutdown allows bounded full release authentication while ordinary deadline stays unchanged',()=>{const s=read('windows-installed-native-host.mjs');assert.match(s,/version:previous\.version,recover\},\(migrationReview\|\|managedTest\)\?WINDOWS_MIGRATION_REVIEW_TIMEOUT_MS:300000\)/);});
 
 test('release reviewer contains exactly one intact original identity guard and maintenance review',()=>{
  const s=read('windows-installed-release-review.ps1');
