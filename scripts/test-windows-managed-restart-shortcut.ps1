@@ -9,7 +9,7 @@ try {
  $original=Join-Path $desktop 'ARS Distributor.lnk'
  [IO.File]::WriteAllText($original,'original fixture')
  $originalHash=(Get-FileHash -LiteralPath $original).Hash
- foreach ($n in @('Launch-Hardware-POS.vbs','public\ars-desktop.ico','installer-runtime\desktop-host\ARS-Distributors.exe')) {[IO.File]::WriteAllText((Join-Path $project $n),'fixture')}
+ foreach ($n in @('Launch-Hardware-POS.vbs','installer-runtime\desktop-host\ARS-Distributors.exe')) {[IO.File]::WriteAllText((Join-Path $project $n),'fixture')}
  $rejected=$false
  try {New-ArsManagedRestartLink $desktop $project {throw 'Scope refused.'}|Out-Null} catch {$rejected=$true}
  if (-not $rejected -or (Test-Path -LiteralPath (Join-Path $desktop 'ARS Distributor (Verified Restart).lnk'))) {throw 'Rejected identity created a shortcut.'}

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync,mkdtempSync,writeFileSync,mkdirSync,rmSync} from 'node:fs';
+import {readFileSync,mkdtempSync,writeFileSync,mkdirSync,rmSync,symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -15,11 +15,16 @@ test('original release returns the exact verified installation digest, not an un
 });
 test('prepared hashing still reads full contents and refuses changed file metadata and links',()=>{
  const s=read('windows-prepared-fingerprint.ps1');
- assert.match(s,/\$fileSha\.ComputeHash\(\$stream\)/);
- assert.match(s,/\[IO.FileShare\]::Read/);
- assert.match(s,/\$item\.Refresh\(\)/);
- assert.match(s,/\$item\.LastWriteTimeUtc -ne \$modified/);
+ assert.match(s,/sha\.ComputeHash\(stream\)/);
+ assert.match(s,/FileShare\.Read/);
+ assert.match(s,/file\.Refresh\(\)/);
+ assert.match(s,/file\.LastWriteTimeUtc != modified/);
  assert.match(s,/Prepared release contains a reparse point/);
+ assert.match(s,/records\.Sort\(StringComparer\.Ordinal\)/);
+ const reviewer=read('windows-installed-release-review.ps1');
+ assert.equal((reviewer.match(/Assert-ArsPreparedFingerprint \$Project/g)||[]).length,2);
+ assert.match(reviewer,/Invoke-ArsPublisherSnapshot \$Project \$trust/);
+ assert.match(reviewer,/Assert-ArsPublisherTree \$clean \$Project/);
 });
 test('Windows fingerprint matches independent canonical SHA-256 and rejects same-length tampering',{skip:process.platform!=='win32'},()=>{
  const root=mkdtempSync(join(tmpdir(),'ars-fingerprint-'));
@@ -67,4 +72,26 @@ test('all changed migration PowerShell sources parse on Windows before physical 
  const command="$ErrorActionPreference='Stop'; Get-ChildItem -LiteralPath '"+dir.replaceAll("'","''")+"' -Recurse -Filter '*.ps1' | ForEach-Object { $tokens=$null; $errorsFound=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$tokens,[ref]$errorsFound); if($errorsFound){throw ($_.Name+': '+($errorsFound.Message -join '; '))} }; 'ALL POWERSHELL SCRIPTS PARSED'";
  const result=spawnSync(ps,['-NoProfile','-NonInteractive','-Command',command],{encoding:'utf8',timeout:120000,windowsHide:true});
  assert.ifError(result.error);assert.equal(result.status,0,result.stderr);assert.match(result.stdout,/ALL POWERSHELL SCRIPTS PARSED/);
+});
+
+test('compiled publisher comparison rejects changed, missing, extra and linked source entries',{skip:process.platform!=='win32'},()=>{
+ const root=mkdtempSync(join(tmpdir(),'ars-publisher-compiled-'));
+ const script=fileURLToPath(new URL('../scripts/windows-prepared-fingerprint.ps1',import.meta.url));
+ const ps=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
+ const clean=join(root,'clean'),project=join(root,'project');
+ const quote=p=>"'"+p.replaceAll("'","''")+"'";
+ try{
+  for(const dir of [clean,project]){mkdirSync(join(dir,'scripts'),{recursive:true});writeFileSync(join(dir,'scripts','file.js'),'hello');}
+  mkdirSync(join(project,'dist'));writeFileSync(join(project,'dist','server.cjs'),'generated');
+  mkdirSync(join(project,'node_modules'));writeFileSync(join(project,'node_modules','module.js'),'dependency');
+  writeFileSync(join(project,'.ars-release.zip'),'retained');
+  const run=()=>spawnSync(ps,['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-Command',"$ErrorActionPreference='Stop'; . "+quote(script)+"; Assert-ArsPublisherTree "+quote(clean)+" "+quote(project)+"; 'OK'"],{encoding:'utf8',timeout:30000,windowsHide:true});
+  let r=run();assert.ifError(r.error);assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/OK/);
+  writeFileSync(join(project,'scripts','file.js'),'world');r=run();assert.ifError(r.error);assert.notEqual(r.status,0);assert.match(r.stderr,/Signed source file differs/);
+  rmSync(join(project,'scripts','file.js'));r=run();assert.ifError(r.error);assert.notEqual(r.status,0);
+  writeFileSync(join(project,'scripts','file.js'),'hello');
+  writeFileSync(join(project,'scripts','extra.js'),'extra');r=run();assert.ifError(r.error);assert.notEqual(r.status,0);assert.match(r.stderr,/Unexpected prepared source file/);
+  rmSync(join(project,'scripts','extra.js'));symlinkSync(join(clean,'scripts'),join(project,'linked'),'junction');
+  r=run();assert.ifError(r.error);assert.notEqual(r.status,0);assert.match(r.stderr,/Linked prepared release entry/);
+ }finally{rmSync(root,{recursive:true,force:true});}
 });

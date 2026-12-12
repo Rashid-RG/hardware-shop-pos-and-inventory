@@ -28,27 +28,7 @@ function Get-ArsInstalledReleaseReview([string]$Project,[string]$Version,[string
   Invoke-ArsPublisherSnapshot $Project $trust {
    param($clean,$record,$work)
    if ($record.version -cne $Version) {throw 'Signed version mismatch.'}
-   $sourceFiles=@(Get-ChildItem -LiteralPath $clean -Recurse -File -Force)
-   $allowed=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-   foreach ($file in $sourceFiles) {
-    $rel=$file.FullName.Substring($clean.Length+1)
-    $actual=Join-Path $Project $rel
-    Assert-ArsPlainPath $actual
-    if (-not $allowed.Add($rel) -or (Get-FileHash -LiteralPath $actual -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash) {throw 'Signed source file differs.'}
-   }
-   $reserved=@('.ars-release.zip','.ars-release-manifest.json','.ars-release-manifest.sig','.ars-prepared-fingerprint.json')
-   $queue=New-Object 'System.Collections.Generic.Queue[string]'
-   $queue.Enqueue($Project)
-   while ($queue.Count) {
-    foreach ($item in Get-ChildItem -LiteralPath ($queue.Dequeue()) -Force) {
-     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {throw 'Linked prepared release entry.'}
-     $rel=$item.FullName.Substring($Project.Length+1)
-     if ($item.PSIsContainer) {
-      if ($rel -cin @('dist','node_modules')) {continue}
-      $queue.Enqueue($item.FullName)
-     } elseif ($rel -cnotin $reserved -and -not $allowed.Contains($rel)) {throw 'Unexpected prepared source file.'}
-    }
-   }
+   Assert-ArsPublisherTree $clean $Project
    foreach ($name in @('.ars-release.zip','.ars-release-manifest.json','.ars-release-manifest.sig')) {
     if ((Get-FileHash -LiteralPath (Join-Path $Project $name)).Hash -cne (Get-FileHash -LiteralPath (Join-Path $work $name)).Hash) {throw 'Publisher evidence changed.'}
    }

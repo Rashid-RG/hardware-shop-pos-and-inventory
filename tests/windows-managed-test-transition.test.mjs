@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {managedTestVersion,managedTestPrevious,matchesManagedTest,assertManagedTest} from '../scripts/windows-managed-test-transition-policy.mjs';
 import {assertMigrationExecutionRequest} from '../scripts/windows-coordinator-migration-host-policy.mjs';
 const read=n=>readFileSync(new URL('../scripts/'+n,import.meta.url),'utf8');
-const previous={...managedTestPrevious,serverDigest:'e'.repeat(64),project:'C:\\managed\\1.0.21'},candidate={version:managedTestVersion,digest:'a'.repeat(64),serverDigest:'b'.repeat(64),project:'C:\\managed\\1.0.22'};
+const previous={...managedTestPrevious,serverDigest:'e'.repeat(64),project:'C:\\managed\\1.0.22'},candidate={version:managedTestVersion,digest:'a'.repeat(64),serverDigest:'b'.repeat(64),project:'C:\\managed\\1.0.23'};
 const id='c'.repeat(32);
 test('managed transition fingerprint is limited to version and exact test identity',()=>{
  const reg='18ee81b1ffac3cf2c6aae928e0c1d9411573378fda1e8afd469357001541ac84',db='695081188a854dc364b51e971ebd219e5076ebfab7c87904c5bd558aebf011a6';
@@ -20,7 +20,7 @@ test('managed shutdown and restart permit only exact paired release and transact
  assert.equal(assertMigrationExecutionRequest('restart',{...candidate,updateId:id},{...scope,transactionId:id}),true);
  for(const changes of [{recover:true},{project:'C:\\else'},{candidate:'d'.repeat(64)}])assert.throws(()=>assertMigrationExecutionRequest('shutdown',{...args,...changes},scope));
  assert.throws(()=>assertMigrationExecutionRequest('shutdown',args,{previous,candidate}));
- assert.throws(()=>assertMigrationExecutionRequest('shutdown',args,{...scope,candidate:{...candidate,version:'1.0.23'}}));
+ assert.throws(()=>assertMigrationExecutionRequest('shutdown',args,{...scope,candidate:{...candidate,version:'1.0.24'}}));
  assert.throws(()=>assertMigrationExecutionRequest('shutdown',args,{...scope,previous:{...previous,serverDigest:'d'.repeat(64)}}));
  assert.throws(()=>assertMigrationExecutionRequest('restart',{...candidate,updateId:'f'.repeat(32)},{...scope,transactionId:id}));
  assert.throws(()=>assertMigrationExecutionRequest('restart-cloud',{},scope));

@@ -4,7 +4,7 @@
 function Assert-ArsManagedRestartLink([string]$Path,[string]$Project) {
  $target=Join-Path $env:WINDIR 'System32\wscript.exe'
  $entry=Join-Path $Project 'Launch-Hardware-POS.vbs'
- $icon=Join-Path $Project 'public\ars-desktop.ico'
+ $icon=Join-Path $Project 'installer-runtime\desktop-host\ARS-Distributors.exe'
  Assert-ArsShortcutFile $Path
  $item=Get-Item -LiteralPath $Path -Force
  if ($item.Length -lt 1 -or $item.Length -gt 65536) {throw 'Invalid managed restart shortcut.'}
@@ -23,7 +23,7 @@ function New-ArsManagedRestartLink([string]$Desktop,[string]$Project,[scriptbloc
  Assert-ArsShortcutDirectory $Desktop
  $target=Join-Path $env:WINDIR 'System32\wscript.exe'
  $entry=Join-Path $Project 'Launch-Hardware-POS.vbs'
- $icon=Join-Path $Project 'public\ars-desktop.ico'
+ $icon=Join-Path $Project 'installer-runtime\desktop-host\ARS-Distributors.exe'
  $native=Join-Path $Project 'installer-runtime\desktop-host\ARS-Distributors.exe'
  foreach ($p in @($Project,$target,$entry,$icon,$native)) {Assert-ArsPlainPath $p}
  $path=Join-Path $Desktop 'ARS Distributor (Verified Restart).lnk'
@@ -58,7 +58,7 @@ function Add-ArsVerifiedTestRestartShortcut([string]$State,[string]$Confirmation
  $control=Join-Path $State 'desktop-control'
  $registration=Join-Path $State 'runtime-registration.json'
  $receiptPath=Join-Path $control 'installed-operational-release.json'
- $project=Join-Path $State 'prepared-releases\1.0.22'
+ $project=Join-Path $State 'prepared-releases\1.0.23'
  foreach ($p in @($registration,$receiptPath,$project)) {Assert-ArsPlainPath $p}
  if ((Get-FileHash -LiteralPath $registration).Hash -ine '18ee81b1ffac3cf2c6aae928e0c1d9411573378fda1e8afd469357001541ac84' -or (Get-FileHash -LiteralPath (Join-Path $control 'database-binding.json')).Hash -ine '695081188a854dc364b51e971ebd219e5076ebfab7c87904c5bd558aebf011a6') {throw 'Exact test installation differs.'}
  $original=(Get-Content -LiteralPath $registration -Raw|ConvertFrom-Json).project
@@ -71,12 +71,12 @@ function Add-ArsVerifiedTestRestartShortcut([string]$State,[string]$Confirmation
   if (-not $owned) {throw 'Another launcher or maintenance operation is active.'}
   $runtime=Get-ArsRegisteredPermanentRuntime $original $State
   $node=Resolve-ArsPlainNodeExecutable
-  $review=Get-ArsInstalledReleaseReview $project '1.0.22' 'candidate' $State
+  $review=Get-ArsInstalledReleaseReview $project '1.0.23' 'candidate' $State
   $resolver=Join-Path $project 'scripts\resolve-installed-operational-release.mjs'
   $raw=@(& $node $resolver --maintenance-review)
   if ($LASTEXITCODE -ne 0 -or $raw.Count -ne 1) {throw 'Completed managed selection unavailable.'}
   $observation=$raw[0]|ConvertFrom-Json
-  if ($observation.managed -ne $true -or $observation.project -ine $project -or $observation.runtime -ine $runtime -or $observation.version -cne '1.0.22' -or $observation.executionAllowed -ne $false) {throw 'Verified v1.0.22 selection required.'}
+  if ($observation.managed -ne $true -or $observation.project -ine $project -or $observation.runtime -ine $runtime -or $observation.version -cne '1.0.23' -or $observation.executionAllowed -ne $false) {throw 'Verified v1.0.23 selection required.'}
   if ($review.digest -cne $observation.digest -or $review.serverDigest -cne $observation.serverDigest) {throw 'Selected signed build differs.'}
   $receiptHash=(Get-FileHash -LiteralPath $receiptPath).Hash
   $selectionPath=Join-Path $control 'installed-selected-release.json'
@@ -85,7 +85,7 @@ function Add-ArsVerifiedTestRestartShortcut([string]$State,[string]$Confirmation
    if ((Get-FileHash -LiteralPath $registration).Hash -ine '18ee81b1ffac3cf2c6aae928e0c1d9411573378fda1e8afd469357001541ac84' -or
        (Get-FileHash -LiteralPath $receiptPath).Hash -cne $receiptHash -or (Get-FileHash -LiteralPath $selectionPath).Hash -cne $selectionHash -or
        (Get-ArsRegisteredPermanentRuntime $original $State) -ine $runtime) {throw 'Selected test identity changed.'}
-   $current=Get-ArsInstalledReleaseReview $project '1.0.22' 'candidate' $State
+   $current=Get-ArsInstalledReleaseReview $project '1.0.23' 'candidate' $State
    if ($current.digest -cne $review.digest -or $current.serverDigest -cne $review.serverDigest) {throw 'Signed launcher build changed.'}
   }
   New-ArsManagedRestartLink ([Environment]::GetFolderPath('DesktopDirectory')) $project $identity
