@@ -24,7 +24,10 @@ class Client extends EventEmitter{
  }
 }
 async function fixture(t){
- const state=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ars-operational-restart-')));t.after(()=>fs.rmSync(state,{recursive:true,force:true}));
+ // Windows runner TEMP may use an 8.3 alias; the journal requires the
+ // actual native canonical path, not a short-name or junction spelling.
+ const parent=process.platform==='win32'?fs.realpathSync.native(process.cwd()):fs.realpathSync(os.tmpdir());
+ const state=fs.realpathSync.native(fs.mkdtempSync(path.join(parent,'ars-operational-restart-')));t.after(()=>fs.rmSync(state,{recursive:true,force:true}));
  const loc={state,control:path.join(state,'desktop-control'),runtime:path.join(state,'runtime'),platform:'win32'};
  const previous={project:path.join(state,'old'),version:'1.0.0',digest:intent.previous,serverDigest:'e'.repeat(64)},release={project:path.join(state,'prepared-releases','2.0.0'),version:'2.0.0',digest:intent.candidate,serverDigest:createHash('sha256').update('selected server fixture').digest('hex')};
  const folder=path.join(state,'installed-update-recovery',intent.id);

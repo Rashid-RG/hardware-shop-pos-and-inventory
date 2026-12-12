@@ -39,6 +39,8 @@ test('native close offers only after draft checks and delegates to verified grap
  assert.match(installer,/\$status\.version -cne \$ExpectedPreparedVersion/);
  assert.match(installer,/Dialog|MessageBox/);
  assert.match(installer,/INSTALL VERIFIED UPDATE/);
- assert.match(server,/if\(platform==='windows'&&desktopCheckpoint\)automaticDesktopUpdate=createAutomaticDesktopUpdate/);
+ // Managed selected releases retain their existing non-automatic feed path.
+ assert.match(server,/if\(platform==='windows'&&desktopCheckpoint&&!managedDesktopCheckpoint\)automaticDesktopUpdate=createAutomaticDesktopUpdate/);
+ assert.match(server,/connectOfficial:platform==='windows'&&!!desktopCheckpoint&&!managedDesktopCheckpoint/);
  assert.match(server,/if\(!signal\.aborted\)automaticDesktopUpdate\?\.observe\(offer\)/);
 });
