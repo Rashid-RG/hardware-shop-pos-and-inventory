@@ -45,7 +45,7 @@ function Assert-ArsSameBootSettledReview($Review,$Record,[long]$BootTicks) {
  if ($Review.databaseVerified -isnot [bool] -or -not $Review.databaseVerified -or $Review.activationAllowed -isnot [bool] -or $Review.activationAllowed -or $Review.pid -ne $Record.pid -or $Review.startedUtc -cne $Record.startedUtc) {throw 'Same-boot review identity or database proof is invalid.'}
  Assert-ArsSameBootDrainedProcessAbsent $Record $BootTicks
 }
-function Complete-ArsVerifiedDesktopRestart([string]$Project,[string]$State,[string]$Version) {
+function Complete-ArsVerifiedDesktopRestart([string]$Project,[string]$State,[string]$Version,[switch]$Managed) {
  $ErrorActionPreference='Stop'
  $control=Join-Path $State 'desktop-control'
  $recordPath=Join-Path $control 'instance.json'
@@ -62,7 +62,32 @@ function Complete-ArsVerifiedDesktopRestart([string]$Project,[string]$State,[str
  $sameBoot=$started -ge $boot
  if ($sameBoot) {Assert-ArsSameBootDrainedProcessAbsent $record $boot}
  else {Assert-ArsPreviousDesktopBoot $record $boot}
- $runtime=Get-ArsRegisteredPermanentRuntime $Project $State
+ $registeredProject=$Project
+ $reviewEntry=Join-Path $PSScriptRoot 'windows-desktop-restart-review.mjs'
+ $reviewKind='windows-desktop-restart-review'
+ $selectionPath=Join-Path $control 'installed-selected-release.json'
+ $operationalPath=Join-Path $control 'installed-operational-release.json'
+ if ($Managed) {
+  $registration=Join-Path $State 'runtime-registration.json'
+  foreach ($p in @($registration,$selectionPath,$operationalPath)) {Assert-ArsPlainPath $p}
+  $registeredProject=(Get-Content -LiteralPath $registration -Raw|ConvertFrom-Json).project
+  $pointer=Get-Content -LiteralPath $selectionPath -Raw|ConvertFrom-Json
+  $receipt=Get-Content -LiteralPath $operationalPath -Raw|ConvertFrom-Json
+  $selectionDigest=(Get-FileHash -LiteralPath $selectionPath -Algorithm SHA256).Hash.ToLowerInvariant()
+  $operationalDigest=(Get-FileHash -LiteralPath $operationalPath -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($pointer.project -ine $Project -or $pointer.version -cne $Version -or $receipt.release.project -ine $Project -or $receipt.release.version -cne $Version -or $receipt.release.digest -cne $pointer.digest -or $receipt.release.serverDigest -cne $pointer.serverDigest) {throw 'Managed selection mismatch.'}
+  # Use the already registered launcher toolkit to authenticate candidate source
+  # and locally prepared build before executing the selected reviewer.
+  $null=Get-ArsRegisteredPermanentRuntime $registeredProject $State
+  . (Join-Path $PSScriptRoot 'windows-installed-release-review.ps1')
+  $verified=Get-ArsInstalledReleaseReview $Project $Version 'previous' $State
+  if ($verified.digest -cne $pointer.digest -or $verified.serverDigest -cne $pointer.serverDigest -or $verified.activationAllowed -ne $false) {throw 'Selected release signature or build mismatch.'}
+  $reviewEntry=Join-Path $Project 'scripts\windows-managed-desktop-restart-review.mjs'
+  Assert-ArsPlainPath $reviewEntry
+  $reviewEntryDigest=(Get-FileHash -LiteralPath $reviewEntry -Algorithm SHA256).Hash
+  $reviewKind='windows-managed-desktop-restart-review'
+ }
+ $runtime=Get-ArsRegisteredPermanentRuntime $registeredProject $State
  if ($env:ARS_RUNTIME_ROOT -ine $runtime) {throw 'Desktop restart runtime mapping changed.'}
  $name='session-checkpoint-'+$record.pipe.Substring(8)+'.json'
  $checkpoint=Join-Path $control $name
@@ -74,7 +99,7 @@ function Complete-ArsVerifiedDesktopRestart([string]$Project,[string]$State,[str
   $ErrorActionPreference='Continue'
   $PSNativeCommandUseErrorActionPreference=$false
   $reviewNode=Resolve-ArsPlainNodeExecutable
-  $raw=@(& $reviewNode (Join-Path $PSScriptRoot 'windows-desktop-restart-review.mjs') $Version 2>$null)
+  $raw=@(& $reviewNode $reviewEntry $Version 2>$null)
   $exitCode=$LASTEXITCODE
  } finally {$ErrorActionPreference=$savedPreference}
  if ($exitCode -ne 0 -and $raw.Count -eq 1) {
@@ -93,13 +118,16 @@ function Complete-ArsVerifiedDesktopRestart([string]$Project,[string]$State,[str
  }
  if ($exitCode -ne 0 -or $raw.Count -ne 1) {throw 'Previous desktop session or registered database could not be verified. Recovery evidence retained.'}
  $review=$raw[0]|ConvertFrom-Json
- if ($review.schema -ne 1 -or $review.kind -cne 'windows-desktop-restart-review' -or $review.recordDigest -cne $digest -or $review.checkpointDigest -cne $checkpointDigest -or $review.checkpointName -cne $name -or $review.pid -ne $record.pid -or $review.startedUtc -cne $record.startedUtc -or $review.phase -cnotin @('idle','drained') -or $review.databaseVerified -ne $true -or $review.activationAllowed -ne $false) {throw 'Previous desktop review binding mismatch.'}
+ if ($review.schema -ne 1 -or $review.kind -cne $reviewKind -or $review.recordDigest -cne $digest -or $review.checkpointDigest -cne $checkpointDigest -or $review.checkpointName -cne $name -or $review.pid -ne $record.pid -or $review.startedUtc -cne $record.startedUtc -or $review.phase -cnotin @('idle','drained') -or $review.databaseVerified -ne $true -or $review.activationAllowed -ne $false) {throw 'Previous desktop review binding mismatch.'}
  if ((Get-ArsDesktopBootTicks) -ne $boot) {throw 'Windows boot observation changed.'}
  if ($sameBoot) {
   Assert-ArsSameBootSettledReview $review $record $boot
  } else {Assert-ArsPreviousDesktopBoot $record $boot}
  foreach ($p in @($recordPath,$checkpoint)) {Assert-ArsPlainPath $p}
- if ((Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $digest -or (Get-FileHash -LiteralPath $checkpoint -Algorithm SHA256).Hash.ToLowerInvariant() -cne $checkpointDigest -or (Get-ArsRegisteredPermanentRuntime $Project $State) -ine $runtime) {throw 'Previous desktop review evidence changed.'}
+ if ((Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $digest -or (Get-FileHash -LiteralPath $checkpoint -Algorithm SHA256).Hash.ToLowerInvariant() -cne $checkpointDigest -or (Get-ArsRegisteredPermanentRuntime $registeredProject $State) -ine $runtime) {throw 'Previous desktop review evidence changed.'}
+ if ($Managed) {
+  if ($review.selectionDigest -cne $selectionDigest -or $review.operationalReceiptDigest -cne $operationalDigest -or $review.releaseDigest -cne $verified.digest -or $review.serverDigest -cne $verified.serverDigest -or (Get-FileHash -LiteralPath $selectionPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $selectionDigest -or (Get-FileHash -LiteralPath $operationalPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $operationalDigest -or (Get-FileHash -LiteralPath $reviewEntry -Algorithm SHA256).Hash -cne $reviewEntryDigest) {throw 'Managed restart evidence changed.'}
+ }
  # The review took the actual PostgreSQL gate/writer/fence and observed
  # no other clients. The new server independently reacquires its own
  # locks and rechecks all ordinary startup/incident guards before writes.

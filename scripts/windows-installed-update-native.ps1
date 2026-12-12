@@ -143,12 +143,16 @@ try {
     $toolkit=Get-ArsInstalledReleaseReview $toolkitProject $version 'candidate' $state
     if ($toolkit.digest -cne $MigrationToolkitDigest -or $toolkit.activationAllowed -ne $false) {throw 'Signed migration toolkit differs.'}
     if ($ManagedTestTransition) {
-      $previousProject=Join-Path (Join-Path $state 'prepared-releases') '1.0.19'
-      $originalRelease=Get-ArsInstalledReleaseReview $previousProject '1.0.19' 'previous' $state
-      if ($originalRelease.digest -cne '8c1e99c74e6748b79f2b3dfbca250405fbe3a9a692f543a805dde7f81e83cdc2' -or $originalRelease.serverDigest -cne '74d3772a9a0da7dbede5dfb6fb1efddccdef8e86c37f2fe163e7b9b21fabcb07') {throw 'Managed test previous release differs.'}
+      $previousProject=Join-Path (Join-Path $state 'prepared-releases') '1.0.21'
       . (Join-Path $lifecycleScripts 'windows-installed-lifecycle.ps1')
-      $operational=Read-NativeRecord (Join-Path $control 'installed-operational-release.json')
-      if ($operational.id -cne '9c53f41b168a4c2d8fa32b2a0c08630f' -or $operational.journal.phase -cne 'rolled-back' -or $operational.journal.revision -cne '69aded415c28309eebe3c1188080cf1cc7706d309037572bc130070caed5fc56' -or $operational.release.digest -cne $originalRelease.digest -or $operational.release.serverDigest -cne $originalRelease.serverDigest -or $operational.release.project -ine $previousProject) {throw 'Exact rolled-back test selection required.'}
+      $receiptPath=Join-Path $control 'installed-operational-release.json'
+      Assert-ArsPlainPath $receiptPath
+      $receiptHash=(Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash.ToLowerInvariant()
+      if ($receiptHash -cne '05c498f795eaa1199943f875913d70a6cdc30a6fef4558025aaa610aef05b23e') {throw 'Exact completed test receipt differs.'}
+      $operational=Read-NativeRecord $receiptPath
+      $originalRelease=Get-ArsInstalledReleaseReview $previousProject '1.0.21' 'previous' $state
+      if ($originalRelease.digest -cne 'efbdcf9f3374dbfc5d36a0c0841e55ba71f4b77fa85b1b631bb7f27a3fa799a7' -or $originalRelease.serverDigest -cne $operational.release.serverDigest) {throw 'Managed test previous release differs.'}
+      if ($operational.id -cne '7a87c3726e4747e5be3c6574eddbc996' -or $operational.journal.phase -cne 'completed' -or $operational.release.version -cne '1.0.21' -or $operational.release.digest -cne $originalRelease.digest -or $operational.release.project -ine $previousProject -or $operational.protectedChildStopped -ne $true -or $operational.writerReclaimed -ne $true -or (Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $receiptHash) {throw 'Exact completed test selection required.'}
       $executeMigration=$true
     } elseif ($executeMigration) {
       # Bind independently reviewed original.

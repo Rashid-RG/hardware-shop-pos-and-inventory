@@ -572,14 +572,16 @@ if ($DesktopLaunch) {
   New-Item -ItemType Directory -Path $controlDir -Force | Out-Null
   if ((Get-Item -LiteralPath $controlDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected desktop control directory.' }
   if (Test-Path -LiteralPath $recordPath) {
-    # Do not reinterpret versioned update or incident recovery evidence.
-    if (-not $managedSelection -or $RecoveryAuthorizationDigest -or (Test-Path -LiteralPath (Join-Path $controlDir 'installed-selected-release.json')) -or (Test-Path -LiteralPath (Join-Path $controlDir 'repair-operational-authorization.json'))) {
+    # Completed versioned releases use their own signed checkpoint reviewer.
+    # Repair/cloud incidents continue to require their dedicated workflow.
+    $versionedRestart=Test-Path -LiteralPath (Join-Path $controlDir 'installed-selected-release.json')
+    if (-not $managedSelection -or $RecoveryAuthorizationDigest -or (Test-Path -LiteralPath (Join-Path $controlDir 'repair-operational-authorization.json')) -or (Test-Path -LiteralPath (Join-Path $controlDir 'cloud-operational-restart.json'))) {
       throw 'Previous desktop control record exists. Verify previous shutdown with RS Nextward support before restarting.'
     }
     . (Join-Path $scriptDir 'windows-desktop-restart-review.ps1')
     Publish-ArsStartupStage 'recovery'
     try {
-      Complete-ArsVerifiedDesktopRestart (Get-Location).Path $statePath $version
+      Complete-ArsVerifiedDesktopRestart (Get-Location).Path $statePath $version -Managed:$versionedRestart
     } catch {
       # Only a typed refusal from the protected reviewer can route directly.
       # Release the launcher mutex before opening the read-only maintenance UI;

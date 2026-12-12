@@ -1,5 +1,5 @@
 // Explicit owner-run test transition. Signed prepared toolkit, exact test
-// fingerprint, one retained rollback, no production feed or trust change.
+// fingerprint, one retained completed update, no production feed or trust change.
 import {readFile,realpath} from 'node:fs/promises';
 import {join} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
@@ -14,7 +14,7 @@ import {createInstalledReleaseHost} from './installed-release-host.mjs';
 import {composeInstalledCoordinatorHost} from './installed-coordinator-host-composition.mjs';
 import {orchestrateInstalledUpdate} from './installed-update-orchestrator.mjs';
 import {assertFreshCoordinatorPreflight,resolveCurrentInstalledRelease} from './installed-coordinator-preflight.mjs';
-import {assertManagedTest,managedTestPrevious,managedTestVersion} from './windows-managed-test-transition-policy.mjs';
+import {assertManagedTest,managedTestPrevious,managedTestVersion,readManagedTestPreviousReceipt} from './windows-managed-test-transition-policy.mjs';
 const exact=(v,m)=>{if(!v)throw Error(m);};
 const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.toLowerCase()===b.toLowerCase();
 const hash=b=>createHash('sha256').update(b).digest('hex');
@@ -27,7 +27,7 @@ async function execute(){
  exact(same(await realpath(fileURLToPath(new URL('../',import.meta.url))),candidateProject),'Signed managed test candidate required.');
  const assertScope=async()=>{
   assertManagedTest({loc,toolProject,version:managedTestVersion});
-  exact(hash(await readFile(join(loc.control,'installed-operational-release.json')))==='e816bc7fa27628d43167595328ae6701e9382a7f5a433091f124316464166a05','Exact rollback receipt differs.');
+  readManagedTestPreviousReceipt(loc);
   exact(hash(await readFile(join(loc.runtime,'.env.local')))==='aeb99a3db6574b53eb17012e02755b0a2ad01ff44c91973aa4c9229562cc045d','Permanent configuration differs.');
   await assertFreshCoordinatorPreflight(loc);
  };
@@ -44,15 +44,16 @@ async function execute(){
   report('checking-release-pair');
   const releaseHost=createInstalledReleaseHost({loc,native,previousProject,previousVersion:managedTestPrevious.version,candidateVersion:managedTestVersion});
   const {previous,candidate}=await releaseHost.resolvePair();
-  exact(Object.keys(managedTestPrevious).every(k=>previous[k]===managedTestPrevious[k]),'Exact previous signed release differs.');
+  const expectedPrevious=readManagedTestPreviousReceipt(loc);
+  exact(Object.keys(expectedPrevious).every(k=>previous[k]===expectedPrevious[k]),'Exact previous signed release differs.');
   const ready=await fetch('http://127.0.0.1:3000/api/ready',{signal:AbortSignal.timeout(10000)}).then(r=>{exact(r.ok,'Previous POS not ready.');return r.json();});
   exact(ready.ok===true&&ready.operationalReady===true&&ready.businessTrafficAllowed===true&&ready.buildVersion===previous.version&&ready.database==='reachable','Keep the previous POS at login.');
   report('preparing-compatibility-images');
   const windowsImages=await native.prepareCompatibilityImages(previous,candidate,true);
   report('preflight-reviewed');
   const rl=createInterface({input:process.stdin,output:process.stdout});
-  let answer;try{answer=await rl.question('TEST PC ONLY. Type INSTALL VERIFIED TEST UPDATE 1.0.21 or press Enter to cancel: ');}finally{rl.close();}
-  if(answer!=='INSTALL VERIFIED TEST UPDATE 1.0.21'){console.log('Cancelled before shutdown or update hold.');return;}
+  let answer;try{answer=await rl.question('TEST PC ONLY. Type INSTALL VERIFIED TEST UPDATE 1.0.22 or press Enter to cancel: ');}finally{rl.close();}
+  if(answer!=='INSTALL VERIFIED TEST UPDATE 1.0.22'){console.log('Cancelled before shutdown or update hold.');return;}
   await assertScope();
   const latest=await resolveCurrentInstalledRelease(loc,toolProject,native.assertMutex);
   exact(same(latest.project,previousProject)&&latest.version===previous.version&&await database.verifyDatabase()===true,'Current selection or database changed.');

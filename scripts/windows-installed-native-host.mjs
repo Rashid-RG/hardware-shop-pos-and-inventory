@@ -10,7 +10,7 @@ import {inspectWindowsPermanentRegistration} from './windows-repair-runtime-bind
 import {migrationReviewWorkerArguments,assertMigrationReviewRequest,assertMigrationExecutionRequest} from './windows-coordinator-migration-host-policy.mjs';
 import {assertMigrationExecutionAccepted,assertScopedMigrationAcceptance,validateMigrationExecutionConfirmation} from './windows-coordinator-migration-execution-policy.mjs';
 import {lstat,realpath} from 'node:fs/promises';
-import {assertManagedTest,managedTestVersion,managedTestPrevious} from './windows-managed-test-transition-policy.mjs';
+import {assertManagedTest,managedTestVersion,managedTestPrevious,readManagedTestPreviousReceipt} from './windows-managed-test-transition-policy.mjs';
 import {closeNativeWorker} from './windows-native-worker-close.mjs';
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const idOk=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v);
@@ -24,10 +24,12 @@ export function createWindowsNativeHost({loc,toolProject,migrationReview,migrati
  if(process.platform!=='win32'||loc?.platform!=='win32'||typeof toolProject!=='string'||!isAbsolute(toolProject))throw Error('Installed Windows native host required.');
  if(typeof onProgress!=='function')throw Error('Native progress callback required.');
  const report=stage=>{try{onProgress(stage);}catch{/* progress is observational */}};
+ let managedPreviousReceipt;
  let worker,channel,entered=false,tail=Promise.resolve(),migrationObservation,migrationPair={},migrationTransactionId;
  if(managedTest){
   if(managedTest!==true||migrationReview!==undefined||migrationExecution!==undefined||acceptanceOnly)throw Error('Mixed managed test mode forbidden.');
   assertManagedTest({loc,toolProject,version:managedTestVersion});
+  managedPreviousReceipt=readManagedTestPreviousReceipt(loc);
  }
  if(migrationExecution!==undefined){
   if(acceptanceOnly!==true)assertMigrationExecutionAccepted();
@@ -108,7 +110,7 @@ export function createWindowsNativeHost({loc,toolProject,migrationReview,migrati
   });
   if(!entered||(await call('assert-mutex')).locked!==true)throw Error('Native mutex lost during release review.');
   if(migrationReview||managedTest){
-   if(managedTest&&role==='previous'&&Object.keys(managedTestPrevious).some(k=>result?.[k]!==managedTestPrevious[k]))throw Error('Exact previous test release differs.');
+   if(managedTest&&role==='previous'&&Object.keys(managedPreviousReceipt).some(k=>result?.[k]!==managedPreviousReceipt[k]))throw Error('Exact previous test release differs.');
    if(result?.schema!==1||result.activationAllowed!==false||!same(result.project||'',project)||result.version!==version||!hex(result.digest)||!hex(result.serverDigest)||(role==='candidate'&&(result.digest!==migrationObservation?.candidateDigest||result.serverDigest!==migrationObservation?.candidateServerDigest)))throw Error('Migration release identity differs.');
    const prior=migrationPair[role];
    if(prior&&['project','version','digest','serverDigest'].some(k=>prior[k]!==result[k]))throw Error('Migration release changed.');
@@ -184,7 +186,7 @@ export function createWindowsNativeHost({loc,toolProject,migrationReview,migrati
    if(args[0]==='compatibility-images'){
     if(!migrationPair.previous||!migrationPair.candidate||!['previous','candidate'].every(k=>['project','version','digest','serverDigest'].every(f=>args[1]?.[k]?.[f]===migrationPair[k][f])))throw Error('Managed test images outside reviewed pair.');
    }else{
-    assertMigrationExecutionRequest(args[0],args[1],{...migrationPair,transactionId:migrationTransactionId,managedTest:true});
+    assertMigrationExecutionRequest(args[0],args[1],{...migrationPair,transactionId:migrationTransactionId,managedTest:true,managedPreviousReceipt});
     if(args[0]==='shutdown')migrationTransactionId=args[1].updateId;
    }
   }else if(migrationExecution!==undefined){

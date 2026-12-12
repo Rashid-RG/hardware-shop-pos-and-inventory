@@ -62,6 +62,7 @@ import {prepareCloudRecoveryRollback} from './scripts/cloud-recovery-rollback-pr
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
 import { createAutomaticDesktopUpdate } from './scripts/automatic-desktop-update.mjs';
 import {operationalBackgroundAllowed,runOperationalStages,desktopBackgroundCycleAllowed,DESKTOP_BACKGROUND_INITIAL_DELAY_MS} from './scripts/operational-background-guard.mjs';
+import {captureManagedDesktopSessionBinding} from './scripts/windows-managed-desktop-session-binding.mjs';
 import {captureDesktopSessionBinding,observeProtectedDesktopSessionBinding,readDesktopEvidence,parseDesktopEvidence,checkpointName,createDesktopSessionCheckpoint,verifyDesktopSessionDatabase,hasRetainedDesktopCommitIntent} from './scripts/windows-desktop-session-checkpoint.mjs';
 import {createDesktopCommitEvidence} from './scripts/windows-desktop-commit-evidence.mjs';
 import { confirmIdleWriterHeartbeat, confirmRegisteredIdleWriterHeartbeat, desktopWriterCheckDue, createWriterReadSingleFlight } from './scripts/writer-heartbeat-recheck.mjs';
@@ -209,6 +210,7 @@ const PORT = Number(process.env.PORT || 3000);
 const SHUTDOWN_WARNING_MS = 10_000;
 let shutdownRequested = false;
 let desktopCheckpoint: ReturnType<typeof createDesktopSessionCheckpoint>|undefined;
+let managedDesktopCheckpoint=false;
 let verifiedOperationalRelease=false;
 let desktopCommitEvidence: ReturnType<typeof createDesktopCommitEvidence>|undefined;
 let desktopUpdateMonitor: ReturnType<typeof startDesktopUpdateMonitor> | undefined;
@@ -447,7 +449,7 @@ const flagWriterLeaseLoss = (client:Client, error:unknown, origin:'transport'|'h
   invalidateDesktopCheckpoint();
   try {
     recordWriterLoss(runtimePaths.root);
-    if(firstLoss&&desktopCheckpoint){
+    if(firstLoss&&desktopCheckpoint&&!managedDesktopCheckpoint){
       retainWriterLossObservation(runtimePaths.root,process.pid,observation);
       if(observation.activity==='idle-observed'){
         const saved=readDesktopEvidence(path.join(runtimePaths.root,'.ars-writer-loss.json'),8192);
@@ -488,7 +490,7 @@ function assertContinuityIncidentLocal(incident:ContinuityIncident){
 // not change readiness, hold an exclusive transaction fence, or delay
 // foreground admission. A new activity invalidates the checkpoint proof.
 async function captureCurrentIdleProjection(primary:Client){
-  if(idleProjectionRunning||performance.now()-lastIdleProjectionAttempt<60000||!desktopCheckpoint||singleWriterLease!==primary||!databaseWriteHealthy||interruptedWriteRequiresReview||shutdownRequested||startupGateHeld||writerHeartbeatRetrying||pendingMutationRequests!==0||backgroundMutationActive||manualBackupRunning||pool.waitingCount!==0||pool.totalCount!==pool.idleCount)return;
+  if(managedDesktopCheckpoint||idleProjectionRunning||performance.now()-lastIdleProjectionAttempt<60000||!desktopCheckpoint||singleWriterLease!==primary||!databaseWriteHealthy||interruptedWriteRequiresReview||shutdownRequested||startupGateHeld||writerHeartbeatRetrying||pendingMutationRequests!==0||backgroundMutationActive||manualBackupRunning||pool.waitingCount!==0||pool.totalCount!==pool.idleCount)return;
   const checkpoint=desktopCheckpoint.peekSettledCheckpoint();
   if(!checkpoint||checkpoint.checkpointDigest===lastIdleProjectionDigest)return;
   const session=desktopCheckpoint;
@@ -10096,14 +10098,19 @@ async function startServer() {
     // The private channel and coordinator-gate watchdog own this child's lifetime.
     return;
   }
-  // Only ordinary fresh registered Windows installations use the new
-  // checkpoint path. Signed update and incident recovery have separate guards.
+  // Signed, completed installed updates require the same durable activity
+  // checkpoint, bound to the exact selected receipt and original registration.
+  // Protected children and separate repair/cloud recovery stay isolated.
   if(process.platform==='win32'&&IS_PRODUCTION&&runtimePaths.external&&PORT===3000&&process.env.ARS_LISTEN_HOST==='127.0.0.1'&&!nativeCoordinator&&!recoveryColdStart){
     const loc=installedStartupLocations();
-    if(!['installed-selected-release.json','installed-operational-release.json','repair-operational-authorization.json'].some(name=>fs.existsSync(path.join(loc.control,name)))){
+    const selected= ['installed-selected-release.json','installed-operational-release.json'].some(name=>fs.existsSync(path.join(loc.control,name)));
+    if(!['repair-operational-authorization.json','cloud-operational-restart.json'].some(name=>fs.existsSync(path.join(loc.control,name)))){
+      managedDesktopCheckpoint=selected;
       const pipe=(process.env.ARS_DESKTOP_SHUTDOWN_PIPE||'').split('\\').pop()||'';
       if(!/^ars-pos-[a-f0-9]{32}$/.test(pipe)||!/^[a-f0-9]{64}$/.test(process.env.ARS_DESKTOP_SHUTDOWN_SECRET||'')||!singleWriterLease)throw Error('Managed desktop session required.');
-      const binding=captureDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
+      const binding=selected
+        ? await captureManagedDesktopSessionBinding(singleWriterLease,loc,process.cwd(),buildPackage.version)
+        : captureDesktopSessionBinding(loc,process.cwd(),buildPackage.version);
       await verifyDesktopSessionDatabase(singleWriterLease,binding);
       desktopCheckpoint=createDesktopSessionCheckpoint({file:path.join(loc.control,checkpointName(pipe)),identity:{...binding,pid:process.pid,pipe},mayIdle:()=>databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested&&!!singleWriterLease&&!startupGateHeld});
       desktopCommitEvidence=createDesktopCommitEvidence({control:loc.control,identity:{...binding,pid:process.pid,pipe}});
@@ -10231,7 +10238,7 @@ async function startServer() {
   // Optional witness for ordinary registered Windows installations only.
   // Existing protection still handles all incidents. Witness failure never
   // relaxes startup checks, and does not delay normal desktop launch.
-  if(desktopCheckpoint&&singleWriterLease){
+  if(desktopCheckpoint&&!managedDesktopCheckpoint&&singleWriterLease){
     const primary=singleWriterLease;
     const lifecycle=writerContinuity;
     const eligible=()=>writerContinuity===lifecycle&&singleWriterLease===primary&&databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested&&!startupGateHeld;
@@ -10276,10 +10283,10 @@ async function startServer() {
     if (state && path.isAbsolute(state) && ['win32', 'linux'].includes(process.platform)) {
       const download=desktopUpdateDownload=createDesktopDownload({state,project:process.cwd(),platform,currentVersion:buildPackage.version});
       // Only the registered permanent Windows desktop gets automatic preparation.
-      if(platform==='windows'&&desktopCheckpoint)automaticDesktopUpdate=createAutomaticDesktopUpdate({download,allowed:()=>!!desktopCheckpoint&&!shutdownRequested&&backgroundAllowed()});
+      if(platform==='windows'&&desktopCheckpoint&&!managedDesktopCheckpoint)automaticDesktopUpdate=createAutomaticDesktopUpdate({download,allowed:()=>!!desktopCheckpoint&&!shutdownRequested&&backgroundAllowed()});
       desktopUpdateMonitor = startDesktopUpdateMonitor(async signal =>{
         if(!backgroundAllowed())return {state:'unavailable'};
-        const offer=await checkDesktopFeed(state, process.cwd(), platform, buildPackage.version, signal,{connectOfficial:platform==='windows'&&!!desktopCheckpoint});
+        const offer=await checkDesktopFeed(state, process.cwd(), platform, buildPackage.version, signal,{connectOfficial:platform==='windows'&&!!desktopCheckpoint&&!managedDesktopCheckpoint});
         if(!signal.aborted)automaticDesktopUpdate?.observe(offer);
         return offer;
       });
