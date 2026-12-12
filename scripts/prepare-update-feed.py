@@ -95,6 +95,7 @@ WINDOWS_MAINTENANCE_REQUIRED = {
     "scripts/windows-fresh-permanent-runtime.ps1",
     "scripts/windows-runtime-paths.ps1",
     "scripts/windows-installed-release-review.ps1",
+    "scripts/windows-coordinator-shutdown-binding.ps1",
     "scripts/windows-publisher-source.ps1",
     "scripts/resolve-installed-operational-release.mjs",
     "scripts/show-windows-installed-recovery.ps1",

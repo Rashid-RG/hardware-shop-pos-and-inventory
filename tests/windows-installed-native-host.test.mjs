@@ -4,7 +4,7 @@ test('Windows native host holds the existing launcher mutex and uses only manage
  assert.match(script,/Local\\ARSDistributorPOSLauncher/);
  assert.match(script,/\$mutex\.WaitOne\(0\)/);assert.match(script,/\$mutex\.ReleaseMutex\(\)/);
  assert.match(script,/Assert-NativeHold \$request/);assert.match(script,/Assert-ArsInstalledLifecycleStopped/);
- assert.match(script,/scripts\/stop-local\.ps1'\) -DesktopLaunch -Maintenance/);
+ assert.match(script,/stop-local\.ps1'\) -DesktopLaunch -Maintenance -CoordinatorUpdateId/);
  assert.match(script,/start-local\.ps1'\) -DesktopLaunch/);
  assert.match(script,/verify-installed-release-readiness\.mjs/);
  assert.doesNotMatch(script,/Stop-Process|docker\s+(stop|rm)|Invoke-Expression/);

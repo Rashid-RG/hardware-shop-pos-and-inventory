@@ -274,9 +274,10 @@ try {
           $null=Assert-ArsInstalledLifecycleStopped $binding
         } else {
           if ($request.recover -ne $false) {throw 'Explicit shutdown mode required.'}
-          # Signed migration helper preserves original process identity and consent.
-          if ($MigrationReviewOnly) {& (Join-Path $toolkitScripts 'stop-local.ps1') -DesktopLaunch -Maintenance -MigrationOriginalProject $toolProject *> $null}
-          else {& (Join-Path $binding.project 'scripts/stop-local.ps1') -DesktopLaunch -Maintenance *> $null}
+          # The authenticated toolkit binds the already-approved hold to the
+          # exact previous process. Even an older selected release must not
+          # supply its own blocking GUI shutdown prompt.
+          & (Join-Path $toolkitScripts 'stop-local.ps1') -DesktopLaunch -Maintenance -CoordinatorUpdateId $request.updateId -CoordinatorPreviousProject $binding.project *> $null
           $null=Assert-ArsInstalledLifecycleStopped $binding
         }
         Assert-NativeHold $request
@@ -352,7 +353,7 @@ try {
         # A recovered already-running instance must pass exact verification.
         if (-not (Test-Path -LiteralPath (Join-Path $control 'instance.json'))) {
           $null=Assert-NativeStopped
-          & (Join-Path $lifecycleScripts 'start-local.ps1') -DesktopLaunch *> $null
+          & (Join-Path $toolkitScripts 'start-local.ps1') -DesktopLaunch -CoordinatorRestartId $receipt.id *> $null
         }
         $result=Get-NativeReady $request
       }

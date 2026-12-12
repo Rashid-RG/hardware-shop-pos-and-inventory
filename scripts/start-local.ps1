@@ -1,4 +1,6 @@
-param([switch]$DesktopLaunch,[string]$RecoveryAuthorizationDigest,[string]$InterruptedReadinessPreparationDigest)
+param([switch]$DesktopLaunch,[string]$RecoveryAuthorizationDigest,[string]$InterruptedReadinessPreparationDigest,[string]$CoordinatorRestartId)
+$coordinated=$PSBoundParameters.ContainsKey('CoordinatorRestartId')
+if ($coordinated -and (-not $DesktopLaunch -or $RecoveryAuthorizationDigest -or $InterruptedReadinessPreparationDigest -or $CoordinatorRestartId -cnotmatch '^[a-f0-9]{32}$')) {throw 'Exact coordinated restart required.'}
 $ErrorActionPreference = 'Stop'
 $launchMutex = $null
 $ownsLaunch = $false
@@ -25,6 +27,14 @@ Publish-ArsStartupStage 'installation'
 # Block both desktop and development launcher paths during retained maintenance.
 $maintenancePath=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor\desktop-control\maintenance.json'
 $controlPath=Split-Path -Parent $maintenancePath
+if ($coordinated) {
+  $receiptPath=Join-Path $controlPath 'installed-operational-release.json'
+  Assert-ArsPlainPath $receiptPath
+  $receiptItem=Get-Item -LiteralPath $receiptPath -Force
+  if ($receiptItem.PSIsContainer -or $receiptItem.Length -lt 1 -or $receiptItem.Length -gt 65536) {throw 'Invalid coordinated restart evidence.'}
+  $receipt=Get-Content -LiteralPath $receiptPath -Raw|ConvertFrom-Json
+  if ($receipt.schema -ne 1 -or $receipt.kind -cne 'installed-cold-restart-authorization' -or $receipt.id -cne $CoordinatorRestartId -or $receipt.activationAllowed -isnot [bool] -or $receipt.activationAllowed -or $receipt.protectedChildStopped -ne $true -or $receipt.writerReclaimed -ne $true) {throw 'Coordinated restart receipt mismatch.'}
+}
 if (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $controlPath) 'recovery-bootstrap-transaction')) {throw 'Recovery toolkit transaction requires dedicated support review. Startup remains blocked.'}
 if (Test-Path -LiteralPath $controlPath) {
   $controlItem=Get-Item -LiteralPath $controlPath -Force
@@ -62,6 +72,7 @@ if ($RecoveryAuthorizationDigest) {
  if ($LASTEXITCODE -ne 0) {throw 'Recovery startup authorization unavailable.'}
 } elseif ($DesktopLaunch -and $recoveryEntries.Count -gt 0) {
  if ($ownsLaunch) {$launchMutex.ReleaseMutex();$ownsLaunch=$false}
+ if ($coordinated) {throw 'Retained incident requires dedicated recovery review.'}
  & (Join-Path $scriptDir 'show-windows-recovery-center.ps1')
  return
 }
@@ -91,6 +102,7 @@ $writerIncident=Join-Path $runtimeRoot '.ars-writer-loss.json'
 if ($DesktopLaunch -and ((Test-Path -LiteralPath $writerIncident) -or (Test-Path -LiteralPath (Join-Path $runtimeRoot '.ars-writer-drain.json')) -or (Test-Path -LiteralPath (Join-Path $runtimeRoot '.ars-writer-drain-request.json')) -or (Test-Path -LiteralPath (Join-Path $runtimeRoot '.ars-writer-recovery-pending.json')) -or (Test-Path -LiteralPath (Join-Path $runtimeRoot '.ars-writer-restart-pending.json')))) {
   # The modal recovery center owns no launcher mutex; its workers acquire it independently.
   if ($ownsLaunch) {$launchMutex.ReleaseMutex();$ownsLaunch=$false}
+  if ($coordinated) {throw 'Retained incident requires dedicated recovery review.'}
   & (Join-Path $scriptDir 'show-windows-recovery-center.ps1')
   return
 }
@@ -509,6 +521,7 @@ if ($portProcess) {
         Assert-ArsExistingDesktopIdentity $existing $existingDigest $owner
         Publish-ArsStartupStage 'recovery'
         if ($ownsLaunch) {$launchMutex.ReleaseMutex();$ownsLaunch=$false}
+        if ($coordinated) {throw 'Retained incident requires dedicated recovery review.'}
         & (Join-Path $scriptDir 'show-windows-recovery-center.ps1')
         return
       }
@@ -639,6 +652,7 @@ if ($DesktopLaunch) {
       Assert-ArsExistingDesktopIdentity $record $recordDigest $process
       Publish-ArsStartupStage 'recovery'
       if ($ownsLaunch) {$launchMutex.ReleaseMutex();$ownsLaunch=$false}
+      if ($coordinated) {throw 'Retained incident requires dedicated recovery review.'}
       & (Join-Path $scriptDir 'show-windows-recovery-center.ps1')
       return
     }
@@ -650,6 +664,7 @@ if ($DesktopLaunch) {
   npm run dev
 }
 } catch {
+  if ($coordinated) {Publish-ArsStartupStage 'failed';throw}
   if ($DesktopLaunch) {
     Add-Type -AssemblyName System.Windows.Forms
     Publish-ArsStartupStage 'failed'

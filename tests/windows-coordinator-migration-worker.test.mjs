@@ -17,7 +17,7 @@ test('regular original coordinator retains its existing dispatch and explicit mo
  assert.match(src,/elseif \(\$RegisteredOriginalProject -or \$MigrationToolkitDigest\) \{throw/);
  assert.match(src,/Get-ArsCompatibilityImages \$request.previous \$request.candidate \$request.prepare \$state/);
  assert.match(src,/Assert-NativeHold \$request/);
- assert.match(src,/scripts\/stop-local\.ps1'\) -DesktopLaunch -Maintenance/);
+ assert.match(src,/stop-local\.ps1'\) -DesktopLaunch -Maintenance -CoordinatorUpdateId/);
 });
 
 test('native worker has exactly one handshake, mutex owner and dispatch loop',()=>{

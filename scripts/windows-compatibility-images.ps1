@@ -44,6 +44,7 @@ function Invoke-ArsCompatibilityNative([string]$Executable,[string[]]$Arguments)
 # No live application tree, database, Docker socket, or secrets are mounted.
 function Get-ArsCompatibilityImages($Previous,$Candidate,[bool]$Prepare,[string]$State) {
  $ErrorActionPreference='Stop'
+ . (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
  . (Join-Path $PSScriptRoot 'windows-installed-release-review.ps1')
  foreach ($key in @('DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH')) {
   if ([Environment]::GetEnvironmentVariable($key,'Process')) {throw 'Custom Docker connection is unsupported.'}

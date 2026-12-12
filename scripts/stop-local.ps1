@@ -1,7 +1,9 @@
-param([switch]$DesktopLaunch,[switch]$Maintenance,[switch]$UninstallPreparation,[string]$UninstallConfirmation,[switch]$IncidentReview,[switch]$WindowClose,[int]$ExpectedPid,[string]$ExpectedStartedUtc,[string]$MigrationOriginalProject)
+param([switch]$DesktopLaunch,[switch]$Maintenance,[switch]$UninstallPreparation,[string]$UninstallConfirmation,[switch]$IncidentReview,[switch]$WindowClose,[int]$ExpectedPid,[string]$ExpectedStartedUtc,[string]$MigrationOriginalProject,[string]$CoordinatorUpdateId,[string]$CoordinatorPreviousProject)
 if ($WindowClose -and ($DesktopLaunch -or $Maintenance -or $UninstallPreparation -or $IncidentReview -or $ExpectedPid -lt 1 -or $ExpectedStartedUtc -cnotmatch '^[1-9][0-9]{0,18}$')) {throw 'Exact desktop window shutdown identity required.'}
 if ($UninstallPreparation -and ($DesktopLaunch -or -not $Maintenance -or $UninstallConfirmation -cne 'STOP POS FOR UNINSTALL BACKUP')) {throw 'Explicit internal uninstall shutdown confirmation required.'}
 if ($IncidentReview -and ($Maintenance -or $UninstallPreparation)) {throw 'Incident drain cannot authorize normal maintenance.'}
+$coordinated=$PSBoundParameters.ContainsKey('CoordinatorUpdateId') -or $PSBoundParameters.ContainsKey('CoordinatorPreviousProject')
+if ($coordinated -and (-not $DesktopLaunch -or -not $Maintenance -or $UninstallPreparation -or $IncidentReview -or $WindowClose -or $PSBoundParameters.ContainsKey('MigrationOriginalProject') -or $CoordinatorUpdateId -cnotmatch '^[a-f0-9]{32}$' -or -not $CoordinatorPreviousProject)) {throw 'Exact coordinated maintenance shutdown required.'}
 $ErrorActionPreference = 'Stop'
 try {
   $mutex = New-Object System.Threading.Mutex($false, 'Local\ARSDistributorPOSLauncher')
@@ -15,6 +17,10 @@ try {
       if (-not $DesktopLaunch -or -not $Maintenance -or $UninstallPreparation -or $IncidentReview -or $WindowClose) {throw 'Exact migration shutdown mode required.'}
       . (Join-Path $PSScriptRoot 'windows-migration-shutdown-binding.ps1')
       $root=Get-ArsMigrationShutdownOriginal $root $MigrationOriginalProject
+    }
+    if ($coordinated) {
+      . (Join-Path $PSScriptRoot 'windows-coordinator-shutdown-binding.ps1')
+      $root=Get-ArsCoordinatorShutdownProject $CoordinatorUpdateId $CoordinatorPreviousProject
     }
     $recordPath=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor\desktop-control\instance.json'
     if ($WindowClose) {
@@ -74,6 +80,10 @@ try {
     } elseif ($WindowClose) {
       # Closing the bound native window explicitly requests ordinary graceful
       # shutdown. It never authorizes maintenance, recovery or a forced stop.
+      if ((Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash -cne $instanceDigest) {throw 'Desktop session evidence changed.'}
+    } elseif ($coordinated) {
+      # The explicit update approval already created the bound durable hold.
+      # No hidden modal dialog is allowed to stall the mutex-owning worker.
       if ((Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash -cne $instanceDigest) {throw 'Desktop session evidence changed.'}
     } elseif ($DesktopLaunch) {
       Add-Type -AssemblyName System.Windows.Forms
@@ -151,7 +161,7 @@ try {
     } else {Remove-Item -LiteralPath $recordPath}
     $message='Managed ARS application exited successfully. PostgreSQL was left running.'
     Write-Host $message
-    if ($DesktopLaunch) {
+    if ($DesktopLaunch -and -not $coordinated) {
       Add-Type -AssemblyName System.Windows.Forms
       [void][System.Windows.Forms.MessageBox]::Show($message,'ARS Distributor POS','OK','Information')
     }
@@ -160,6 +170,7 @@ try {
     $mutex.Dispose()
   }
 } catch {
+  if ($coordinated) {throw}
   if ($DesktopLaunch) {
     Add-Type -AssemblyName System.Windows.Forms
     [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message,'ARS Distributor POS','OK','Warning')

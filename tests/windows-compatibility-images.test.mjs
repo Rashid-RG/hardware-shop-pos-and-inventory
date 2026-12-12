@@ -2,7 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import {rea
 const read=p=>readFileSync(new URL('../scripts/'+p,import.meta.url),'utf8');
 test('dependency preparation uses exact local images and only package inputs',()=>{
  const source=read('windows-compatibility-images.ps1');
- assert.match(source,/--pull=never/);assert.match(source,/npm ci --include=dev --ignore-scripts/);
+ assert.match(source,/windows-setup-destination\.ps1/);assert.match(source,/--pull=never/);assert.match(source,/npm ci --include=dev --ignore-scripts/);
  assert.match(source,/--network','none'/);assert.match(source,/--cap-drop','ALL'/);
  assert.match(source,/\$container\+':\/app\/package-lock.json'/);
  assert.match(source,/\$container\+':\/app\/package.json'/);
