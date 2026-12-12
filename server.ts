@@ -1,3 +1,5 @@
+// Load the permanent configuration before any dependency snapshots process.env.
+import { runtimePaths } from './backend/runtimeConfiguration';
 import {initOperationalDatabaseIndexes} from './backend/operationalDatabaseAudit';
 import {initWhatsAppReminders,listReminderQueue,saveReminderConsent,runWhatsAppReminders} from './backend/whatsappReminders';
 import {readCustomerEmailPreferences,saveCustomerEmailPreferences} from './backend/services/customerEmailPreferences.mjs';
@@ -150,7 +152,6 @@ import {parseStaffContact,updateStaffContact} from './backend/staffContact.mjs';
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
-import { resolveRuntimePaths, assertExternalRuntimeConfiguration } from './backend/runtimePaths';
 import { assertOrdinaryStartupAllowed, assertNoWriterLoss, assertNoMaintenanceEvidence, recordWriterLoss } from './backend/maintenanceStartupGuard';
 import {assertOperationalStartup} from './scripts/installed-operational-restart.mjs';
 import {installedStartupLocations} from './scripts/installed-startup-evidence.mjs';
@@ -194,7 +195,6 @@ import {
 
 
 
-const runtimePaths = resolveRuntimePaths(process.cwd(), process.env.ARS_RUNTIME_ROOT);
 let recoveryColdStart: ReturnType<typeof captureRecoveryColdStart> = null;
 let recoveryBusinessReleased=false;
 const recoveryBusinessAllowed=()=>{
@@ -202,12 +202,6 @@ const recoveryBusinessAllowed=()=>{
   try{if(recoveryColdStart.businessReleased(process.pid)){recoveryBusinessReleased=true;return true;}}catch{}
   return false;
 };
-const runtimeConfig = dotenv.config({ path: runtimePaths.config });
-if (runtimePaths.external) {
-  if(runtimeConfig.error) throw new Error('External runtime configuration could not be loaded.');
-  assertExternalRuntimeConfiguration(runtimeConfig.parsed,process.env);
-}
-if (!runtimePaths.external) dotenv.config();
 
 const NODE_ENV = process.env.NODE_ENV || 'development';
 const IS_PRODUCTION = NODE_ENV === 'production';

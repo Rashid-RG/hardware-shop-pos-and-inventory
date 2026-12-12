@@ -1,9 +1,6 @@
-import dotenv from 'dotenv';
+import { runtimePaths } from './runtimeConfiguration';
 import path from 'path';
 import fs from 'fs';
-
-dotenv.config({ path: '.env.local' });
-dotenv.config();
 
 export const NODE_ENV = process.env.NODE_ENV || 'development';
 export const IS_PRODUCTION = NODE_ENV === 'production';
@@ -63,7 +60,7 @@ export const CONTENT_SECURITY_POLICY = [
 
 export const isCorsOriginAllowed = (origin: string) => CORS_ALLOWED_ORIGINS.includes(origin);
 
-export const UPLOADS_ROOT_DIR = path.join(process.cwd(), 'uploads');
+export const UPLOADS_ROOT_DIR = runtimePaths.uploads;
 export const PRODUCT_UPLOADS_DIR = path.join(UPLOADS_ROOT_DIR, 'products');
 export const SHOP_UPLOADS_DIR = path.join(UPLOADS_ROOT_DIR, 'shops');
 export const ALLOWED_UPLOAD_IMAGE_TYPES = new Map([

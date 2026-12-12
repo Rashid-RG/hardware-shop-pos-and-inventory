@@ -1,4 +1,5 @@
 name: Hardware POS checks
+# Validate v1.0.20: permanent configuration is initialized before imported backend modules in ordinary installed launches. Production publication remains disabled.
 # Validate v1.0.19 scoped acceptance: bounded HTTP readiness polling with full signed release review outside polling; retain all protection gates.
 # Validate v1.0.18 scoped acceptance: slow release verification outside legacy IPC handshake; retain all existing gates.
 # Retry v1.0.17 with the recovery-background regression aligned to asynchronous signed update preparation; all existing gates remain required.
