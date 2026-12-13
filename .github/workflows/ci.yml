@@ -1,4 +1,5 @@
 name: Hardware POS checks
+# Test canonical prepared candidate directories across consecutive versions; no installed changes.
 # Source-only shortcut version regression; no release publication or activation.
 # v1.0.27: cross-language exact managed transition receipt binding regression.
 # v1.0.26 isolated cold-start writer and recovery center acceptance; never publish.
