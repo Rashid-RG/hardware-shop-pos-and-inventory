@@ -97,7 +97,7 @@ test('maintenance update status follows the authorized selected version across u
  assert.equal(offered.installedVersion,'2.0.0');assert.equal(offered.version,'2.0.1');assert.equal(offered.installationEnabled,false);
  assert.equal((await readWindowsUpdateStatus({...args,check:async()=>({state:'available',version:'1.0.1'})})).state,'unavailable');
  fs.writeFileSync(path.join(candidate,'package.json'),JSON.stringify({version:'2.0.2'}));
- await assert.rejects(readWindowsUpdateStatus(args),/Invalid installed version/);
+ await assert.rejects(readWindowsUpdateStatus(args),/Selected package version differs/);
  fs.writeFileSync(path.join(candidate,'package.json'),JSON.stringify({version:'2.0.0'}));
  const pending=path.join(f.loc.control,'installed-update-pending.json');
  const interrupted=await readWindowsUpdateStatus({...args,check:async()=>{fs.writeFileSync(pending,'{}');return {state:'available',version:'2.0.1'};}});
@@ -199,4 +199,32 @@ test('stable Windows launch resolution binds exact selected package and executab
  assert.equal(fs.readFileSync(marker,'utf8'),'retained incident');
  fs.unlinkSync(marker);
  assert.deepEqual(await resolveWindowsLaunchSelection(f.loc),selection);
+});
+
+test('launcher, maintenance status and coordinator agree on the authorized current release',async t=>{
+ const {resolveWindowsLaunchSelection}=await import('../scripts/resolve-installed-operational-release.mjs');
+ const {resolveCurrentInstalledRelease}=await import('../scripts/installed-coordinator-preflight.mjs');
+ const f=await fixture(t);
+ const original=path.join(f.state,'old'),project=path.join(f.state,'prepared-releases','2.0.0');
+ fs.writeFileSync(path.join(original,'package.json'),JSON.stringify({version:'1.0.0'}));
+ await assert.rejects(resolveCurrentInstalledRelease(f.loc,original,async()=>true),/no operational authorization/);
+ await f.receipt();await f.finalize();
+ const selected=await resolveWindowsLaunchSelection(f.loc,{maintenance:true});
+ const prior=await resolveCurrentInstalledRelease(f.loc,original,async()=>true);
+ assert.deepEqual(prior,{project,version:selected.version,digest:selected.digest,serverDigest:selected.serverDigest});
+ await assert.rejects(resolveCurrentInstalledRelease(f.loc,original,async()=>false),/protection lost/);
+ const args={state:f.state,project:original,loc:f.loc,check:async()=>({state:'available',version:'2.0.1'})};
+ assert.equal((await readWindowsUpdateStatus(args)).installedVersion,prior.version);
+ const server=path.join(project,'dist','server.cjs'),pkg=path.join(project,'package.json');
+ fs.writeFileSync(pkg,JSON.stringify({version:'2.0.1'}));
+ await assert.rejects(resolveCurrentInstalledRelease(f.loc,original,async()=>true),/Selected package version differs/);
+ await assert.rejects(readWindowsUpdateStatus(args),/Selected package version differs/);
+ fs.writeFileSync(pkg,JSON.stringify({version:'2.0.0'}));
+ fs.writeFileSync(server,'altered');
+ await assert.rejects(resolveCurrentInstalledRelease(f.loc,original,async()=>true),/Selected executable digest differs/);
+ await assert.rejects(readWindowsUpdateStatus(args),/Selected executable digest differs/);
+ fs.writeFileSync(server,'selected server fixture');
+ const result=await readWindowsUpdateStatus({...args,check:async()=>{fs.writeFileSync(server,'altered during feed check');return {state:'available',version:'2.0.1'};}});
+ assert.equal(result.state,'unavailable');
+ assert.equal(fs.readFileSync(server,'utf8'),'altered during feed check');
 });
