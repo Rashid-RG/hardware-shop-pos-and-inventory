@@ -1,4 +1,5 @@
 name: Hardware POS checks
+# v1.0.26 isolated cold-start writer and recovery center acceptance; never publish.
 # v1.0.25 compact runtime and native shutdown ordering; exact TEST receipt only.
 # v1.0.24 scoped startup integrity performance and managed reboot validation.
 # v1.0.21 scoped test transition: authenticate the corrected toolkit before using it with the retained registered installation.
@@ -47,6 +48,7 @@ on:
       - codex/windows-v1.0.16-scoped-acceptance
       - codex/windows-coordinator-dialog-fix
       - codex/windows-compact-runtime-reboot
+      - codex/windows-managed-cold-start-fix
     paths:
       - .github/workflows/ci.yml
   # Pull requests validate the proposed merge; use workflow_dispatch for branches without a PR.
@@ -90,7 +92,7 @@ jobs:
         run: |
           ./scripts/test-windows-installed-lifecycle.ps1
           ./scripts/test-windows-managed-restart-shortcut.ps1
-          node --test tests/windows-managed-desktop-session-binding.test.mjs tests/windows-managed-test-transition.test.mjs tests/windows-integrity-scan-performance.test.mjs
+          node --test tests/windows-managed-desktop-session-binding.test.mjs tests/windows-managed-test-transition.test.mjs tests/windows-integrity-scan-performance.test.mjs tests/windows-managed-cold-start-writer.test.mjs tests/windows-recovery-center.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'Managed reboot regression failed.' }
       - name: Exercise Windows backup identity recheck paths
         shell: powershell
