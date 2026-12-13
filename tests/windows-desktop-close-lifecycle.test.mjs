@@ -93,3 +93,12 @@ test('native reply matches JSON quoted tokens rather than backslash-prefixed str
  const host=read('windows-desktop-host.cs');
  assert.ok(host.includes(String.raw`if(reply=="\""+token+"\"")return token;`));
 });
+
+// Windows must notify the bound desktop before default-priority Node.
+test('managed desktop requests early Windows shutdown ordering without weakening the verified exit',()=>{
+ const host=read('windows-desktop-host.cs'), native=read('windows-native-desktop-shutdown.cs');
+ assert.match(host,/extern bool SetProcessShutdownParameters\(uint level, uint flags\)/);
+ assert.ok(host.indexOf('boundServer.StartTime.ToUniversalTime().Ticks!=startedTicks')<host.indexOf('SetProcessShutdownParameters(0x380, 0)'));
+ assert.match(host,/CloseReason\.WindowsShutDown/);
+ assert.ok(native.indexOf('process.WaitForExit(120000)||process.ExitCode!=0')<native.indexOf('File.Move(recordPath'));
+});

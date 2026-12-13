@@ -20,7 +20,7 @@ const put=async(path,value)=>{await mkdir(dirname(path),{recursive:true});await 
 try{
  process.env.LOCALAPPDATA=root;
  const name='ars-disposable-build-fixture';
- const pkg={name,version,private:true,scripts:{build:'node build.cjs'}};
+ const pkg={name,version,private:true,arsWindowsPreparedRuntime:'production-v1',scripts:{build:'node build.cjs'}};
  await put(join(source,'package.json'),JSON.stringify(pkg));
  await put(join(source,'package-lock.json'),JSON.stringify({name,version,lockfileVersion:3,requires:true,packages:{'':{name,version}}}));
  await put(join(source,'server.ts'),'// disposable fixture\n');
@@ -30,6 +30,7 @@ try{
   "const u=process.env.NPM_CONFIG_USERCONFIG,g=process.env.NPM_CONFIG_GLOBALCONFIG;",
   "assert.ok(u&&g);assert.notEqual(u.toLowerCase(),g.toLowerCase());",
   "assert.equal(fs.readFileSync(u,'utf8'),'');assert.equal(fs.readFileSync(g,'utf8'),'');",
+  "fs.mkdirSync('node_modules',{recursive:true});fs.writeFileSync('node_modules/build-only-marker','must not survive preparation');",
   "fs.mkdirSync('dist');fs.writeFileSync('dist/server.cjs','// synthetic server only');fs.writeFileSync('dist/index.html','fixture');"
  ].join('\n'));
  for(const name of ['maintenance-supervisor.exe','desktop-host/ARS-Distributors.exe','desktop-host/Microsoft.Web.WebView2.Core.dll','desktop-host/Microsoft.Web.WebView2.WinForms.dll','desktop-host/WebView2Loader.dll']){
@@ -47,6 +48,7 @@ try{
  const output=execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',join(project,'scripts','verify-windows-staged-release.ps1'),'-Version',version,'-PrepareBuild','-ApprovedManagedBuild'],{encoding:'utf8',timeout:180000,maxBuffer:4*1024*1024});
  assert.match(output,/ARS_BUILD_PREPARED/);
  assert.equal(await readFile(join(target,'dist','index.html'),'utf8'),'fixture');
+ await assert.rejects(readFile(join(target,'node_modules','build-only-marker')), {code:'ENOENT'});
  const retained=await inspectPreparedWindowsBuild({state,project,version});
  assert.equal(retained.phase,'build-staged');
  assert.equal(retained.activationAllowed,undefined);

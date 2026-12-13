@@ -132,6 +132,15 @@ try {
           $diagnostic='build'
           & $npm --ignore-scripts run build
           if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
+          # Compact only releases explicitly declaring the reviewed runtime
+          # dependency split. A legacy signed source keeps its original tree.
+          # Reinstall from the same lock after building, while still inside
+          # the isolated build environment. Never prune an activated release.
+          if ($package.arsWindowsPreparedRuntime -ceq 'production-v1') {
+            $diagnostic='runtime-dependencies'
+            & $npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+            if ($LASTEXITCODE -ne 0) { throw 'Production runtime dependency preparation failed.' }
+          }
           & $node --check dist/server.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Prepared server syntax check failed.' }
         } finally { Pop-Location }
@@ -163,3 +172,4 @@ try {
 } finally {
   if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
 }
+

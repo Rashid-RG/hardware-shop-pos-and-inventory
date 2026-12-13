@@ -89,6 +89,11 @@ internal sealed class ArsWindow : Form {
     private const uint ES_CONTINUOUS=0x80000000, ES_SYSTEM_REQUIRED=0x00000001;
     [DllImport("kernel32.dll", SetLastError=true)]
     private static extern uint SetThreadExecutionState(uint flags);
+    // Windows ends higher-priority application processes first. Let the
+    // bound desktop request and verify Node shutdown while the backend is
+    // still available (default process level is 0x280). No NORETRY flag.
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool SetProcessShutdownParameters(uint level, uint flags);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     private static extern bool ShutdownBlockReasonCreate(IntPtr window, string reason);
     [DllImport("user32.dll")]
@@ -113,6 +118,9 @@ internal sealed class ArsWindow : Form {
                    boundServer.StartTime.ToUniversalTime().Ticks!=startedTicks||
                    !String.Equals(boundServer.ProcessName,"node",StringComparison.OrdinalIgnoreCase))
                     throw new IOException("The POS window no longer matches the running server.");
+                // Best effort: if the operating system refuses the priority,
+                // preserve the existing verified shutdown/reboot fallback.
+                SetProcessShutdownParameters(0x380, 0);
                 serverMonitor=new System.Windows.Forms.Timer {Interval=250};
                 serverMonitor.Tick+=delegate {ObserveBoundServer();RefreshAutomaticSleepPolicy();};
                 serverMonitor.Start();

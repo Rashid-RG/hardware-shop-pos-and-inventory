@@ -15,9 +15,22 @@ function Invoke-NativeChecked([string]$program,[string[]]$arguments) {
  if ($LASTEXITCODE -ne 0) { throw 'Native smoke command failed.' }
 }
 try {
- foreach ($name in @('dist','node_modules','package.json','package-lock.json')) {
+ # Compare the actual locked Windows runtime against the full development
+ # dependency installation. Exercise the compact tree with the real native
+ # server and disposable historical business fixtures below.
+ $fullFiles=@(Get-ChildItem -LiteralPath (Join-Path $Project 'node_modules') -File -Recurse -Force).Count
+ foreach ($name in @('dist','package.json','package-lock.json')) {
   Copy-Item -LiteralPath (Join-Path $Project $name) -Destination (Join-Path $build $name) -Recurse
  }
+ $npm=(Get-Command npm.cmd -CommandType Application | Select-Object -First 1).Source
+ Push-Location -LiteralPath $build
+ try {Invoke-NativeChecked $npm @('ci','--omit=dev','--ignore-scripts','--no-audit','--no-fund')} finally {Pop-Location}
+ $compactFiles=@(Get-ChildItem -LiteralPath (Join-Path $build 'node_modules') -File -Recurse -Force).Count
+ if ($fullFiles -lt 1 -or $compactFiles -lt 1 -or $compactFiles -ge ($fullFiles * 0.75)) {throw 'Compact Windows runtime did not materially reduce dependency files.'}
+ foreach ($name in @('lucide-react','recharts','motion','vite','react-dom')) {
+  if (Test-Path -LiteralPath (Join-Path $build ('node_modules/'+$name))) {throw 'Unused frontend dependency retained in compact production tree.'}
+ }
+ Write-Host "Compact Windows runtime: $fullFiles -> $compactFiles dependency files."
  $fingerprint=(Get-ArsPreparedFingerprint $build).digest
  # Separate native PostgreSQL cluster; never reuse the existing CI database.
  if (Get-NetTCPConnection -LocalPort 55433 -State Listen -ErrorAction SilentlyContinue) { throw 'Disposable PostgreSQL port occupied.' }
