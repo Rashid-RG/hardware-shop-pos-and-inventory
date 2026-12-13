@@ -49,13 +49,14 @@ export async function resolveCurrentInstalledRelease(loc,toolProject,assertMutex
   if(!(await lstat(pointer)).isSymbolicLink())throw Error('Registered Mint release link required.');
   project=await realpath(pointer);
  }else if(loc.platform==='win32'){
-  let present=true;try{await lstat(join(loc.control,'installed-selected-release.json'));}catch(e){if(e.code!=='ENOENT')throw e;present=false;}
-  if(present){
-   const {inspectOperationalRelease}=await import('./installed-operational-restart.mjs');
-   const observed=await inspectOperationalRelease(loc,assertMutex);
-   if(!observed)throw Error('Managed release authorization missing.');
-   project=observed.release.project;
-  }else project=toolProject;
+  // The same read-only selection verifier used by the desktop launcher.
+  // A cloud-only receipt or an interrupted managed selection may not fall
+  // back to the original registered project.
+  if(typeof assertMutex!=='function')throw Error('Native update mutex required.');
+  const {resolveWindowsLaunchSelection}=await import('./resolve-installed-operational-release.mjs');
+  const observed=await resolveWindowsLaunchSelection(loc,{maintenance:true,assertProtected:assertMutex});
+  if(observed.managed)return Object.freeze({project:observed.project,version:observed.version,digest:observed.digest,serverDigest:observed.serverDigest});
+  project=toolProject;
  }else throw Error('Unsupported installed platform.');
  if(!isAbsolute(project)||!same(await realpath(project),project)||!(await lstat(project)).isDirectory())throw Error('Registered current release unavailable.');
  const p=join(project,'package.json'),st=await lstat(p);
