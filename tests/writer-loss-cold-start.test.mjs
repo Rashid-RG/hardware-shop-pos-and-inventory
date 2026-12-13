@@ -326,7 +326,8 @@ test('recovery background services require business release and recheck each sta
  const monitor=b.slice(b.indexOf('desktopUpdateMonitor = startDesktopUpdateMonitor(async signal =>{'));
  assert.match(monitor,/if\(!backgroundAllowed\(\)\)return \{state:'unavailable'\};\s*const offer=await checkDesktopFeed\(/);
  assert.match(monitor,/if\(!signal\.aborted\)automaticDesktopUpdate\?\.observe\(offer\)/);
- assert.match(b,/createAutomaticDesktopUpdate\(\{download,allowed:\(\)=>!!desktopCheckpoint&&!shutdownRequested&&backgroundAllowed\(\)\}\)/);
+ assert.match(b,/const automaticPreparationAllowed=\(\)=>platform==='windows'&&!!desktopCheckpoint&&!shutdownRequested&&backgroundAllowed\(\)&&\(!managedDesktopCheckpoint\|\|\(verifiedOperationalRelease&&supportsManagedAutomaticPreparation\(/);
+ assert.match(b,/if\(automaticPreparationAllowed\(\)\)automaticDesktopUpdate=createAutomaticDesktopUpdate\(\{download,allowed:automaticPreparationAllowed\}\)/);
  const automatic=readFileSync(new URL('../scripts/automatic-desktop-update.mjs',import.meta.url),'utf8');
  assert.match(automatic,/observe\(offer\)\{\s*if\(!allowed\(\)\|\|/);
  assert.match(automatic,/readyVersion\(offer\)\{\s*if\(!allowed\(\)\|\|/);
