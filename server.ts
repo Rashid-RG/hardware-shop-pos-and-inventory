@@ -60,7 +60,7 @@ import {retainCloudMaintenanceRequest} from './scripts/cloud-recovery-maintenanc
 import {readCloudDrillReceipt,observeLocalRecoveryTarget,describeRecoveryPreflight} from './scripts/cloud-recovery-preflight.mjs';
 import {prepareCloudRecoveryRollback} from './scripts/cloud-recovery-rollback-preparation.mjs';
 import { checkDesktopFeed, startDesktopUpdateMonitor } from './scripts/desktop-update-monitor.mjs';
-import { createAutomaticDesktopUpdate } from './scripts/automatic-desktop-update.mjs';
+import { createAutomaticDesktopUpdate,supportsManagedAutomaticPreparation } from './scripts/automatic-desktop-update.mjs';
 import {operationalBackgroundAllowed,runOperationalStages,desktopBackgroundCycleAllowed,DESKTOP_BACKGROUND_INITIAL_DELAY_MS} from './scripts/operational-background-guard.mjs';
 import {captureManagedDesktopSessionBinding} from './scripts/windows-managed-desktop-session-binding.mjs';
 import {captureDesktopSessionBinding,observeProtectedDesktopSessionBinding,readDesktopEvidence,parseDesktopEvidence,checkpointName,createDesktopSessionCheckpoint,verifyDesktopSessionDatabase,hasRetainedDesktopCommitIntent} from './scripts/windows-desktop-session-checkpoint.mjs';
@@ -10305,8 +10305,10 @@ async function startServer() {
       : path.join(homedir(), '.local', 'share', 'ars-hardware');
     if (state && path.isAbsolute(state) && ['win32', 'linux'].includes(process.platform)) {
       const download=desktopUpdateDownload=createDesktopDownload({state,project:process.cwd(),platform,currentVersion:buildPackage.version});
-      // Only the registered permanent Windows desktop gets automatic preparation.
-      if(platform==='windows'&&desktopCheckpoint&&!managedDesktopCheckpoint)automaticDesktopUpdate=createAutomaticDesktopUpdate({download,allowed:()=>!!desktopCheckpoint&&!shutdownRequested&&backgroundAllowed()});
+      // A fresh verified coordinator may continue preparing signed offers
+      // after a managed switch. Legacy migrated installations stay guarded.
+      const automaticPreparationAllowed=()=>platform==='windows'&&!!desktopCheckpoint&&!shutdownRequested&&backgroundAllowed()&&(!managedDesktopCheckpoint||(verifiedOperationalRelease&&supportsManagedAutomaticPreparation({state,control:path.join(state,'desktop-control'),runtime:path.join(state,'runtime'),platform:'win32'})));
+      if(automaticPreparationAllowed())automaticDesktopUpdate=createAutomaticDesktopUpdate({download,allowed:automaticPreparationAllowed});
       desktopUpdateMonitor = startDesktopUpdateMonitor(async signal =>{
         if(!backgroundAllowed())return {state:'unavailable'};
         const offer=await checkDesktopFeed(state, process.cwd(), platform, buildPackage.version, signal,{connectOfficial:platform==='windows'&&!!desktopCheckpoint&&!managedDesktopCheckpoint});

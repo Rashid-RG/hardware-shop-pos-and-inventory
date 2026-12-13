@@ -1,3 +1,4 @@
+# Validate continued signed automatic preparation after a fresh registered Windows update (v1.0.28 candidate); no production publication.
 # Exercise automatic signed Windows preparation through the actual download verifier, native staging and build, with a disposable fixture only.
 name: Hardware POS checks
 # Verify shared current release identity across Windows launch, status and coordinator review.

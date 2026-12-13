@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
-import {createAutomaticDesktopUpdate} from '../scripts/automatic-desktop-update.mjs';
+import {readFileSync,mkdtempSync,mkdirSync,writeFileSync,rmSync,realpathSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createHash} from 'node:crypto';
+import {createAutomaticDesktopUpdate,supportsManagedAutomaticPreparation} from '../scripts/automatic-desktop-update.mjs';
 function fixture(){
  let state={phase:'idle'},enabled=true;const calls=[];
  const coordinator=createAutomaticDesktopUpdate({allowed:()=>enabled,download:{status:()=>state,prepareOneClick:version=>{calls.push(version);state={phase:'downloading',version};return true;}}});
@@ -39,8 +42,39 @@ test('native close offers only after draft checks and delegates to verified grap
  assert.match(installer,/\$status\.version -cne \$ExpectedPreparedVersion/);
  assert.match(installer,/Dialog|MessageBox/);
  assert.match(installer,/INSTALL VERIFIED UPDATE/);
- // Managed selected releases retain their existing non-automatic feed path.
- assert.match(server,/if\(platform==='windows'&&desktopCheckpoint&&!managedDesktopCheckpoint\)automaticDesktopUpdate=createAutomaticDesktopUpdate/);
+ // Only selected releases with verified fresh coordinator provenance opt in.
+ assert.match(server,/verifiedOperationalRelease&&supportsManagedAutomaticPreparation/);
+ assert.match(server,/if\(automaticPreparationAllowed\(\)\)automaticDesktopUpdate=createAutomaticDesktopUpdate\(\{download,allowed:automaticPreparationAllowed\}\)/);
  assert.match(server,/connectOfficial:platform==='windows'&&!!desktopCheckpoint&&!managedDesktopCheckpoint/);
  assert.match(server,/if\(!signal\.aborted\)automaticDesktopUpdate\?\.observe\(offer\)/);
+});
+
+test('managed automatic preparation requires a manifest-bound fresh coordinator protocol',()=>{
+ const root=realpathSync(mkdtempSync(join(tmpdir(),'ars-auto-provenance-')));
+ try{
+  const state=join(root,'state'),control=join(state,'desktop-control'),runtime=join(state,'runtime'),project=join(root,'original');
+  for(const dir of [control,runtime,project])mkdirSync(dir,{recursive:true});
+  const loc={state,control,runtime,platform:'win32'};
+  const write=(p,value)=>{const raw=JSON.stringify(value);writeFileSync(p,raw);return createHash('sha256').update(raw).digest('hex');};
+  const packagePath=join(project,'package.json'),manifestPath=join(project,'PILOT-FILES.json'),identityPath=join(state,'installation-identity.json'),registrationPath=join(state,'runtime-registration.json');
+  const databaseBindingDigest=write(join(control,'database-binding.json'),{fixture:true});
+  const sid='S-1-5-21-123';
+  const build=(kind='windows-fresh-runtime-registration',protocol='fresh-registered-v1')=>{
+   const packageDigest=write(packagePath,{version:'1.0.28',arsWindowsAutomaticUpdateProtocol:protocol});
+   const packageManifestDigest=write(manifestPath,{'package.json':{sha256:packageDigest.toUpperCase()}});
+   const installationIdentityDigest=write(identityPath,{schema:1,kind:'windows-installation-identity-observation',installation:project,desktopSid:sid,runtimeExcluded:true,applicationRemovalAllowed:false,databaseDeletionAllowed:false,packageManifestDigest:packageManifestDigest.toUpperCase()});
+   write(registrationPath,{schema:1,kind,project,runtime,desktopSid:sid,originalConfigurationRetained:true,activationAllowed:false,databaseBindingDigest,installationIdentityDigest});
+  };
+  assert.equal(supportsManagedAutomaticPreparation(loc),false);
+  build();assert.equal(supportsManagedAutomaticPreparation(loc),true);
+  assert.equal(supportsManagedAutomaticPreparation({...loc,platform:'linux'}),false);
+  write(packagePath,{version:'1.0.29',arsWindowsAutomaticUpdateProtocol:'fresh-registered-v1'});
+  assert.equal(supportsManagedAutomaticPreparation(loc),false);
+  build();write(manifestPath,{'package.json':{sha256:'a'.repeat(64)}});
+  assert.equal(supportsManagedAutomaticPreparation(loc),false);
+  build('windows-migrated-runtime-registration');assert.equal(supportsManagedAutomaticPreparation(loc),false);
+  build('windows-fresh-runtime-registration','');assert.equal(supportsManagedAutomaticPreparation(loc),false);
+  build();write(join(control,'database-binding.json'),{fixture:false});
+  assert.equal(supportsManagedAutomaticPreparation(loc),false);
+ }finally{rmSync(root,{recursive:true,force:true});}
 });

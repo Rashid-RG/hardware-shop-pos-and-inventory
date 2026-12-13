@@ -1,7 +1,8 @@
 {
   "name": "hardware-shop-pos-and-inventory",
   "private": true,
-  "version": "1.0.27",
+  "version": "1.0.28",
+  "arsWindowsAutomaticUpdateProtocol": "fresh-registered-v1",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
