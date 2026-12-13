@@ -10,6 +10,14 @@ function Get-ArsManagedRestartVersion([string]$Project) {
  if ($version -isnot [string] -or $version -cnotmatch '\A[0-9]{1,8}\.[0-9]{1,8}\.[0-9]{1,8}\z') {throw 'Invalid release version.'}
  return $version
 }
+function Resolve-ArsManagedRestartCandidate([string]$State,[string]$CandidateProject) {
+ $ErrorActionPreference='Stop'
+ $version=Get-ArsManagedRestartVersion $CandidateProject
+ $project=Join-Path $State ('prepared-releases\'+$version)
+ if ($CandidateProject -ine $project) {throw 'Shortcut helper must run from the selected prepared candidate.'}
+ Assert-ArsPlainPath $project
+ return [pscustomobject]@{version=$version;project=$project}
+}
 function Assert-ArsManagedRestartLink([string]$Path,[string]$Project) {
  $target=Join-Path $env:WINDIR 'System32\wscript.exe'
  $entry=Join-Path $Project 'Launch-Hardware-POS.vbs'
@@ -68,9 +76,9 @@ function Add-ArsVerifiedTestRestartShortcut([string]$State,[string]$Confirmation
  $control=Join-Path $State 'desktop-control'
  $registration=Join-Path $State 'runtime-registration.json'
  $receiptPath=Join-Path $control 'installed-operational-release.json'
- $version=Get-ArsManagedRestartVersion $script:ArsManagedRestartCandidateProject
- $project=Join-Path $State ('prepared-releases\'+$version)
- if ($script:ArsManagedRestartCandidateProject -ine $project) {throw 'Shortcut helper must run from the selected prepared candidate.'}
+ $candidate=Resolve-ArsManagedRestartCandidate $State $script:ArsManagedRestartCandidateProject
+ $version=$candidate.version
+ $project=$candidate.project
  foreach ($p in @($registration,$receiptPath,$project)) {Assert-ArsPlainPath $p}
  if ((Get-FileHash -LiteralPath $registration).Hash -ine '18ee81b1ffac3cf2c6aae928e0c1d9411573378fda1e8afd469357001541ac84' -or (Get-FileHash -LiteralPath (Join-Path $control 'database-binding.json')).Hash -ine '695081188a854dc364b51e971ebd219e5076ebfab7c87904c5bd558aebf011a6') {throw 'Exact test installation differs.'}
  $original=(Get-Content -LiteralPath $registration -Raw|ConvertFrom-Json).project
