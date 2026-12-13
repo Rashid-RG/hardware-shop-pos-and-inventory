@@ -24,10 +24,13 @@ function readBoundFile(p,limit){
 }
 // No process launch, selection edit, database contact, or activation grant.
 // The native launcher and backend still enforce their own startup gates.
-export async function resolveWindowsLaunchSelection(loc,{maintenance=false,coldAuthorizationDigest}={}){
- if(loc?.platform!=='win32'||typeof maintenance!=='boolean'||(maintenance&&coldAuthorizationDigest!==undefined))throw Error('Windows launch selection review required.');
- const inspect=()=>inspectOperationalRelease(loc,async()=>true,coldAuthorizationDigest);
+export async function resolveWindowsLaunchSelection(loc,{maintenance=false,coldAuthorizationDigest,assertProtected=async()=>true}={}){
+ if(loc?.platform!=='win32'||typeof maintenance!=='boolean'||typeof assertProtected!=='function'||(maintenance&&coldAuthorizationDigest!==undefined))throw Error('Windows launch selection review required.');
+ const check=async()=>{if(await assertProtected()!==true)throw Error('Windows launch selection protection lost.');return true;};
+ const inspect=()=>inspectOperationalRelease(loc,check,coldAuthorizationDigest);
+ await check();
  const r=await inspect();
+ await check();
  if(!r)return maintenance?{schema:1,kind:'maintenance-release-observation',managed:false,executionAllowed:false}:{managed:false};
  const {project,version,digest,serverDigest}=r.release;
  if(!versionOk(version)||!path.isAbsolute(project)||!same(path.resolve(project),project)||!same(fs.realpathSync(project),project)||!fs.lstatSync(project).isDirectory())throw Error('Invalid selected release directory.');
@@ -37,6 +40,7 @@ export async function resolveWindowsLaunchSelection(loc,{maintenance=false,coldA
  const hash=()=>createHash('sha256').update(readBoundFile(server,256*1024*1024)).digest('hex');
  if(hash()!==serverDigest)throw Error('Selected executable digest differs.');
  if(!isDeepStrictEqual(await inspect(),r)||!readBoundFile(pkg,65536).equals(metadata)||hash()!==serverDigest)throw Error('Selected release changed during review.');
+ await check();
  return maintenance?{schema:1,kind:'maintenance-release-observation',managed:true,project,runtime:r.runtime,version,digest,serverDigest,executionAllowed:false}:{managed:true,project,runtime:r.runtime,version,serverDigest};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
