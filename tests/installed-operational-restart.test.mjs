@@ -174,3 +174,29 @@ test('cloud backup binding distinguishes original registered installation from a
  fs.writeFileSync(path.join(f.loc.control,'maintenance.json'),raw({...hold,project:original}));
  await assert.rejects(readCloudFinalBackupBinding(...args),/Matching ordinary shutdown evidence required/);
 });
+
+test('stable Windows launch resolution binds exact selected package and executable before returning',async t=>{
+ const {resolveWindowsLaunchSelection}=await import('../scripts/resolve-installed-operational-release.mjs');
+ const f=await fixture(t);
+ await assert.rejects(resolveWindowsLaunchSelection(f.loc),/no operational authorization/);
+ await f.receipt();await f.finalize();
+ const project=path.join(f.state,'prepared-releases','2.0.0');
+ const server=path.join(project,'dist','server.cjs'),pkg=path.join(project,'package.json');
+ const selection=await resolveWindowsLaunchSelection(f.loc);
+ assert.deepEqual(selection,{managed:true,project,runtime:f.loc.runtime,version:'2.0.0',serverDigest:createHash('sha256').update('selected server fixture').digest('hex')});
+ assert.deepEqual(await resolveWindowsLaunchSelection(f.loc,{maintenance:true}),{schema:1,kind:'maintenance-release-observation',...selection,digest:intent.candidate,executionAllowed:false});
+ await assert.rejects(resolveWindowsLaunchSelection(f.loc,{maintenance:true,coldAuthorizationDigest:'a'.repeat(64)}),/Windows launch selection review required/);
+ fs.writeFileSync(pkg,JSON.stringify({version:'2.0.1'}));
+ await assert.rejects(resolveWindowsLaunchSelection(f.loc),/Selected package version differs/);
+ fs.writeFileSync(pkg,JSON.stringify({version:'2.0.0'}));
+ fs.writeFileSync(server,'changed server');
+ await assert.rejects(resolveWindowsLaunchSelection(f.loc),/Selected executable digest differs/);
+ await assert.rejects(resolveWindowsLaunchSelection(f.loc,{maintenance:true}),/Selected executable digest differs/);
+ fs.writeFileSync(server,'selected server fixture');
+ const marker=path.join(f.loc.runtime,'.ars-writer-loss.json');
+ fs.writeFileSync(marker,'retained incident');
+ await assert.rejects(resolveWindowsLaunchSelection(f.loc),/Unrelated recovery/);
+ assert.equal(fs.readFileSync(marker,'utf8'),'retained incident');
+ fs.unlinkSync(marker);
+ assert.deepEqual(await resolveWindowsLaunchSelection(f.loc),selection);
+});
