@@ -543,6 +543,145 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native compilation failed.' }
           $process=Start-Process -FilePath $exe -ArgumentList '--verify-payload' -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw 'Embedded payload verification failed.' }
+          # Exercise actual extraction into the disposable runner's Windows profile.
+          # This mode does not launch the setup wizard or provision any database.
+          function Test-ArsNativeExtraction([string]$installer) {
+            $local=[Environment]::GetFolderPath('LocalApplicationData')
+            $before=@(Get-ChildItem -LiteralPath $local -Force | Where-Object { $_.Name -cmatch '^AS[0-9a-f]{10} using the real application ZIP,
+          # without redistributing Docker Desktop or using the production private key.
+          $overlay=Join-Path $env:RUNNER_TEMP ('ars-overlay-test-'+[guid]::NewGuid().ToString('N')+'.exe')
+          & ./scripts/build-windows-overlay.ps1 -Payload $windowsPayload -Exe $overlay
+          $corrupt=Join-Path $env:RUNNER_TEMP ('ars-overlay-corrupt-'+[guid]::NewGuid().ToString('N')+'.exe')
+          # Mutate a separate copy before executing it, avoiding Windows image locks.
+          [IO.File]::Copy($overlay,$corrupt,$false)
+          try {
+            $process=Start-Process -FilePath $overlay -ArgumentList '--verify-payload' -Wait -PassThru
+            if ($process.ExitCode -ne 0) {throw 'Streaming installer verification failed.'}
+            Test-ArsNativeExtraction $overlay
+            $stream=[IO.File]::Open($corrupt,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+            try {
+              $stream.Position=$stream.Length-1
+              $value=$stream.ReadByte()
+              $stream.Position=$stream.Length-1
+              $stream.WriteByte([byte]($value -bxor 1))
+            } finally {$stream.Dispose()}
+            $process=Start-Process -FilePath $corrupt -ArgumentList '--verify-payload' -Wait -PassThru
+            if ($process.ExitCode -ne 1) {throw 'Corrupt streaming installer was not rejected.'}
+          } finally {
+            Remove-Item -LiteralPath $overlay,$corrupt -Force -ErrorAction SilentlyContinue
+          }
+          # Export the exact tested native components for the authorized
+          # publisher; this artifact is unsigned and does not approve activation.
+          & ./scripts/export-windows-update-native.ps1 -Payload $windowsPayload -Commit "${{ github.event.pull_request.head.sha || github.sha }}" -Destination windows-update-native
+          $nativeArchive=Join-Path (Resolve-Path windows-update-native).Path 'windows-native-components.zip'
+          $nativeHash=(Get-Content -LiteralPath ($nativeArchive+'.sha256') -Raw).Split(' ')[0]
+          $version=(Get-Content package.json -Raw|ConvertFrom-Json).version
+          python scripts/verify-windows-update-native-artifact.py --archive $nativeArchive --sha256 $nativeHash --commit "${{ github.event.pull_request.head.sha || github.sha }}" --version $version
+          if ($LASTEXITCODE -ne 0) {throw 'Native update artifact failed publisher-format verification.'}
+          '${{ github.event.pull_request.head.sha || github.sha }}' | Set-Content -Encoding ascii -LiteralPath (Join-Path native-package 'release-commit.txt')
+          Remove-Item -LiteralPath $icon,$windowsPayload
+          ((Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()+'  ARS-Distributor-Setup.exe') | Set-Content -Encoding ascii -LiteralPath ($exe+'.sha256')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ars-distributor-windows-native-pilot
+          path: native-package/
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ars-windows-update-native-components
+          path: windows-update-native/
+          retention-days: 14
+
+  package-mint-deb:
+    needs: [package-pilot]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ars-distributor-v1-pilot
+          path: pilot-package
+      - name: Build and inspect Linux Mint native bootstrap package
+        run: python3 scripts/package-mint-deb.py pilot-package native-package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ars-distributor-mint-native-pilot
+          path: native-package/
+          retention-days: 14
+ } | ForEach-Object Name)
+            $extraction=Start-Process -FilePath $installer -ArgumentList '--test-extraction' -Wait -PassThru
+            if ($extraction.ExitCode -ne 0) {throw 'Native setup extraction failed.'}
+            $after=@(Get-ChildItem -LiteralPath $local -Force | Where-Object { $_.Name -cmatch '^AS[0-9a-f]{10} using the real application ZIP,
+          # without redistributing Docker Desktop or using the production private key.
+          $overlay=Join-Path $env:RUNNER_TEMP ('ars-overlay-test-'+[guid]::NewGuid().ToString('N')+'.exe')
+          & ./scripts/build-windows-overlay.ps1 -Payload $windowsPayload -Exe $overlay
+          $corrupt=Join-Path $env:RUNNER_TEMP ('ars-overlay-corrupt-'+[guid]::NewGuid().ToString('N')+'.exe')
+          # Mutate a separate copy before executing it, avoiding Windows image locks.
+          [IO.File]::Copy($overlay,$corrupt,$false)
+          try {
+            $process=Start-Process -FilePath $overlay -ArgumentList '--verify-payload' -Wait -PassThru
+            if ($process.ExitCode -ne 0) {throw 'Streaming installer verification failed.'}
+            $stream=[IO.File]::Open($corrupt,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+            try {
+              $stream.Position=$stream.Length-1
+              $value=$stream.ReadByte()
+              $stream.Position=$stream.Length-1
+              $stream.WriteByte([byte]($value -bxor 1))
+            } finally {$stream.Dispose()}
+            $process=Start-Process -FilePath $corrupt -ArgumentList '--verify-payload' -Wait -PassThru
+            if ($process.ExitCode -ne 1) {throw 'Corrupt streaming installer was not rejected.'}
+          } finally {
+            Remove-Item -LiteralPath $overlay,$corrupt -Force -ErrorAction SilentlyContinue
+          }
+          # Export the exact tested native components for the authorized
+          # publisher; this artifact is unsigned and does not approve activation.
+          & ./scripts/export-windows-update-native.ps1 -Payload $windowsPayload -Commit "${{ github.event.pull_request.head.sha || github.sha }}" -Destination windows-update-native
+          $nativeArchive=Join-Path (Resolve-Path windows-update-native).Path 'windows-native-components.zip'
+          $nativeHash=(Get-Content -LiteralPath ($nativeArchive+'.sha256') -Raw).Split(' ')[0]
+          $version=(Get-Content package.json -Raw|ConvertFrom-Json).version
+          python scripts/verify-windows-update-native-artifact.py --archive $nativeArchive --sha256 $nativeHash --commit "${{ github.event.pull_request.head.sha || github.sha }}" --version $version
+          if ($LASTEXITCODE -ne 0) {throw 'Native update artifact failed publisher-format verification.'}
+          '${{ github.event.pull_request.head.sha || github.sha }}' | Set-Content -Encoding ascii -LiteralPath (Join-Path native-package 'release-commit.txt')
+          Remove-Item -LiteralPath $icon,$windowsPayload
+          ((Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()+'  ARS-Distributor-Setup.exe') | Set-Content -Encoding ascii -LiteralPath ($exe+'.sha256')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ars-distributor-windows-native-pilot
+          path: native-package/
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ars-windows-update-native-components
+          path: windows-update-native/
+          retention-days: 14
+
+  package-mint-deb:
+    needs: [package-pilot]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ars-distributor-v1-pilot
+          path: pilot-package
+      - name: Build and inspect Linux Mint native bootstrap package
+        run: python3 scripts/package-mint-deb.py pilot-package native-package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ars-distributor-mint-native-pilot
+          path: native-package/
+          retention-days: 14
+ } | ForEach-Object Name)
+            if (@($after | Where-Object { $_ -notin $before }).Count -ne 0 -or @($before | Where-Object { $_ -notin $after }).Count -ne 0) {
+              throw 'Native extraction changed retained staging inventory.'
+            }
+            Write-Host 'Native setup extraction and staging cleanup passed (no installation).'
+          }
+          Test-ArsNativeExtraction $exe
           # Rehearse the identical streaming compiler using the real application ZIP,
           # without redistributing Docker Desktop or using the production private key.
           $overlay=Join-Path $env:RUNNER_TEMP ('ars-overlay-test-'+[guid]::NewGuid().ToString('N')+'.exe')
