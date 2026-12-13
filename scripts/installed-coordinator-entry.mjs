@@ -40,6 +40,7 @@ export async function runNativeCoordinator({candidateVersion,recoveryId,confirma
   const releaseHost=createInstalledReleaseHost({loc,native,previousProject:current.project,previousVersion:current.version,candidateVersion});
   const {previous,candidate}=await releaseHost.resolvePair();
   if(recovering)assertRecoveryPair(recoveryBinding,{previous,candidate},database.expected);
+  else if(current.digest!==undefined&&(current.digest!==previous.digest||current.serverDigest!==previous.serverDigest))throw Error('Verified current release differs from native review.');
   if(loc.platform==='win32'){
    await progress(reviewOnly?'checking-compatibility-images':'preparing-compatibility-images');
    const prepared=await native.prepareCompatibilityImages(previous,candidate,!reviewOnly&&!recovering);
@@ -59,7 +60,7 @@ export async function runNativeCoordinator({candidateVersion,recoveryId,confirma
    // rely on the earlier clean-state observation to stop the POS.
    await assertFreshCoordinatorPreflight(loc);
    const latest=await resolveCurrentInstalledRelease(loc,toolProject,native.assertMutex);
-   if(latest.project!==current.project||latest.version!==current.version)throw Error('Current installed release changed during preparation.');
+   if(latest.project!==current.project||latest.version!==current.version||latest.digest!==current.digest||latest.serverDigest!==current.serverDigest)throw Error('Current installed release changed during preparation.');
    if(await database.verifyDatabase()!==true)throw Error('Installed database identity changed during preparation.');
   }
   // Internal integration only. Do not connect public activation until the
