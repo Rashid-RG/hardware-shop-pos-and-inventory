@@ -1,4 +1,5 @@
 name: Hardware POS checks
+# Source-only shortcut version regression; no release publication or activation.
 # v1.0.27: cross-language exact managed transition receipt binding regression.
 # v1.0.26 isolated cold-start writer and recovery center acceptance; never publish.
 # v1.0.25 compact runtime and native shutdown ordering; exact TEST receipt only.
@@ -50,6 +51,7 @@ on:
       - codex/windows-coordinator-dialog-fix
       - codex/windows-compact-runtime-reboot
       - codex/windows-managed-cold-start-fix
+      - codex/windows-managed-shortcut-version
     paths:
       - .github/workflows/ci.yml
   # Pull requests validate the proposed merge; use workflow_dispatch for branches without a PR.
