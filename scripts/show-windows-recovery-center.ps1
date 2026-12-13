@@ -65,8 +65,11 @@ function Get-ArsRecoveryContext {
   $control=Join-Path $state 'desktop-control'
   $registration=Join-Path $state 'runtime-registration.json'
   if ((Test-Path -LiteralPath $registration) -or (Test-Path -LiteralPath (Join-Path $state 'runtime'))) {
-   . (Join-Path $PSScriptRoot 'windows-fresh-permanent-runtime.ps1')
-   $root=Get-ArsRegisteredPermanentRuntime $project $state
+   # Registered storage is bound to the original installation, not the selected
+   # versioned release. The existing read-only resolver verifies both the
+   # original registration and the managed selection (including server hash).
+   # This is a runtime observation only; recovery authorization is unchanged.
+   $root=Get-ArsWindowsBackupRuntimeRoot $project
   } else {
    $root=Get-ArsWindowsRuntimeRoot $project
   }

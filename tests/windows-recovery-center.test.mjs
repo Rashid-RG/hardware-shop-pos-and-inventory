@@ -12,7 +12,12 @@ test('offline recovery center uses verified binding and read-only diagnostics',(
 
 test('Windows recovery center recognizes installed pilot binding and registered runtime without authorizing startup',()=>{
  assert.ok(source.includes("$saved.database -cnotin @('hardware_pos','hardware_pos_ars') -or $saved.port -ne 5433"));
- assert.match(source,/Get-ArsRegisteredPermanentRuntime \$project \$state/);
+ assert.match(source,/Get-ArsWindowsBackupRuntimeRoot \$project/);
+ const resolver=readFileSync(new URL('../scripts/windows-runtime-paths.ps1',import.meta.url),'utf8');
+ assert.match(resolver,/Get-ArsRegisteredPermanentRuntime \$record\.project \$state/);
+ assert.match(resolver,/installed-selected-release\.json/);
+ assert.match(resolver,/installed-operational-release\.json/);
+ assert.match(resolver,/Backup release selection differs/);
  assert.match(source,/finally \{\[Environment\]::SetEnvironmentVariable\('ARS_RUNTIME_ROOT',\$previousRuntime,'Process'\)\}/);
 });
 

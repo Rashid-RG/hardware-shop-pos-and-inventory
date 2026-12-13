@@ -65,6 +65,7 @@ import {operationalBackgroundAllowed,runOperationalStages,desktopBackgroundCycle
 import {captureManagedDesktopSessionBinding} from './scripts/windows-managed-desktop-session-binding.mjs';
 import {captureDesktopSessionBinding,observeProtectedDesktopSessionBinding,readDesktopEvidence,parseDesktopEvidence,checkpointName,createDesktopSessionCheckpoint,verifyDesktopSessionDatabase,hasRetainedDesktopCommitIntent} from './scripts/windows-desktop-session-checkpoint.mjs';
 import {createDesktopCommitEvidence} from './scripts/windows-desktop-commit-evidence.mjs';
+import { writerCommitReadDeadlineMs, classifyWriterFailure } from './scripts/writer-startup-probe.mjs';
 import { confirmIdleWriterHeartbeat, confirmRegisteredIdleWriterHeartbeat, desktopWriterCheckDue, createWriterReadSingleFlight } from './scripts/writer-heartbeat-recheck.mjs';
 import { inspectWriterLoss } from './scripts/writer-loss-inspection.mjs';
 import {classifyWriterLossObservation,retainWriterLossObservation} from './scripts/writer-loss-activity-observation.mjs';
@@ -433,6 +434,22 @@ const beginDesktopActivity=(category:'database'|'request'|'background'='database
   return (ok=true,requestFailure?:unknown)=>{try{finish!(ok,requestFailure);}catch(error){desktopCheckpointFailure(error);}};
 };
 
+// Non-authorizing diagnostics: fixed categories only, never exception text,
+ // SQL, connection URLs, credentials, or a new recovery authorization.
+const retainManagedWriterFailure=(error:unknown,origin:'transport'|'heartbeat'|'commit'|'startup')=>{
+  if(!managedDesktopCheckpoint||!desktopCheckpoint||process.platform!=='win32')return;
+  try{
+    const loc=installedStartupLocations(),pipe=(process.env.ARS_DESKTOP_SHUTDOWN_PIPE||'').split('\\').pop()||'';
+    if(!/^ars-pos-[a-f0-9]{32}$/.test(pipe)||fs.realpathSync(loc.control).toLowerCase()!==loc.control.toLowerCase())return;
+    const checkpoint=readDesktopEvidence(path.join(loc.control,checkpointName(pipe)));
+    const r=parseDesktopEvidence(checkpoint);
+    if(r.pid!==process.pid||r.pipe!==pipe)return;
+    const file=path.join(loc.control,'session-diagnostic-'+pipe.slice(8)+'-writer-cause.json');
+    const bytes=Buffer.from(JSON.stringify({schema:1,kind:'windows-writer-failure-diagnostic',pid:process.pid,pipe,checkpointDigest:checkpoint.digest,origin,classification:classifyWriterFailure(error),startupGateHeld,recordedAt:new Date().toISOString(),startupAllowed:false,recoveryAllowed:false})+'\n');
+    const fd=fs.openSync(file,'wx',0o600);
+    try{fs.writeFileSync(fd,bytes);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+  }catch{/* Original writer marker and checkpoint remain authoritative. */}
+};
 const flagWriterLeaseLoss = (client:Client, error:unknown, origin:'transport'|'heartbeat'|'commit'|'startup') => {
   if(singleWriterLease!==client)return;
   // Multiple reports of the same durable idle incident must not invalidate
@@ -449,6 +466,7 @@ const flagWriterLeaseLoss = (client:Client, error:unknown, origin:'transport'|'h
   invalidateDesktopCheckpoint();
   try {
     recordWriterLoss(runtimePaths.root);
+    if(firstLoss)retainManagedWriterFailure(error,origin);
     if(firstLoss&&desktopCheckpoint&&!managedDesktopCheckpoint){
       retainWriterLossObservation(runtimePaths.root,process.pid,observation);
       if(observation.activity==='idle-observed'){
@@ -904,7 +922,9 @@ const acquireSingleWriterLease = async () => {
     await assertNativeChildWriter(client,nativeCoordinator,false);
     // Keep the transition gate until schema initialization and hydration finish.
     if (connectionLost) throw new Error('Writer lease connection lost during startup.');
-    startWriterLeaseWatchdog(client);
+    // Ordinary startup uses strict per-transaction checks and transport events.
+    // Do not queue a periodic probe on the same writer during initialization.
+    if(nativeCoordinator)startWriterLeaseWatchdog(client);
   } catch (error) {
     stopWriterLeaseWatchdog();
     singleWriterLease = null;
@@ -961,17 +981,19 @@ const releaseSingleWriterLease = async () => {
 const assertWriterBeforeCommit = async () => {
   const lease = singleWriterLease;
   if (!lease || !databaseWriteHealthy || interruptedWriteRequiresReview) throw new Error('Database writer lease unavailable; transaction must roll back.');
-  const result = await lease.query<{ owned: boolean }>(
-    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid=$2::oid AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()) AS owned",
-    [SINGLE_WRITER_LOCK_CLASS, SINGLE_WRITER_LOCK_ID]
-  ).catch(error=>{flagWriterLeaseLoss(lease,error,'commit');throw error;});
+  const ownershipProbe={
+    text: "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid=$2::oid AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()) AS owned",
+    values:[SINGLE_WRITER_LOCK_CLASS, SINGLE_WRITER_LOCK_ID],
+    query_timeout:writerCommitReadDeadlineMs(managedDesktopCheckpoint&&startupGateHeld)
+  };
+  const result = await lease.query<{ owned: boolean }>(ownershipProbe).catch(error=>{flagWriterLeaseLoss(lease,error,'commit');throw error;});
   if (result.rows.length !== 1 || result.rows[0]?.owned !== true || singleWriterLease !== lease || !databaseWriteHealthy || interruptedWriteRequiresReview) {
     databaseWriteHealthy = false;
     interruptedWriteRequiresReview = true;
     // A failed commit boundary must never leave a durable idle checkpoint.
     // Do not classify this path as an idle connection loss or grant replay.
     invalidateDesktopCheckpoint();
-    try { recordWriterLoss(runtimePaths.root); } catch (error) { console.error('Writer loss evidence persistence failed.', error); }
+    try { recordWriterLoss(runtimePaths.root); retainManagedWriterFailure(Error('Writer ownership denied'),'commit'); } catch (error) { console.error('Writer loss evidence persistence failed.', error); }
     throw new Error('Database writer ownership not verified; transaction must roll back.');
   }
 };
@@ -10235,6 +10257,7 @@ async function startServer() {
   if(recoveryColdStart)await runRecoverySchemaTransaction(pool,()=>assertRecoveryInitializationProtected(false),database=>recoveryColdStart!.verifySchemaTransactions(database));
   await finishStartupTransition();
   desktopCheckpoint?.startupFinished();
+  if(!nativeCoordinator&&singleWriterLease)startWriterLeaseWatchdog(singleWriterLease);
   // Optional witness for ordinary registered Windows installations only.
   // Existing protection still handles all incidents. Witness failure never
   // relaxes startup checks, and does not delay normal desktop launch.
