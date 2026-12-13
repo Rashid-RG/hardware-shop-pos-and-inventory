@@ -1,4 +1,5 @@
 name: Hardware POS checks
+# Verify shared current release identity across Windows launch, status and coordinator review.
 # Validate selected package and executable binding in the read-only Windows launcher resolver.
 # Test canonical prepared candidate directories across consecutive versions; no installed changes.
 # Source-only shortcut version regression; no release publication or activation.
