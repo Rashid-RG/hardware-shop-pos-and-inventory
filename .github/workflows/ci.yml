@@ -1,4 +1,5 @@
 name: Hardware POS checks
+# Validate selected package and executable binding in the read-only Windows launcher resolver.
 # Test canonical prepared candidate directories across consecutive versions; no installed changes.
 # Source-only shortcut version regression; no release publication or activation.
 # v1.0.27: cross-language exact managed transition receipt binding regression.
