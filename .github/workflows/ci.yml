@@ -1,4 +1,5 @@
 name: Hardware POS checks
+# v1.0.25 compact runtime and native shutdown ordering; exact TEST receipt only.
 # v1.0.24 scoped startup integrity performance and managed reboot validation.
 # v1.0.21 scoped test transition: authenticate the corrected toolkit before using it with the retained registered installation.
 # Development-only coordinator dialog regression; do not publish a replacement for signed v1.0.20.
