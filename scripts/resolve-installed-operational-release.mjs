@@ -1,15 +1,48 @@
 // Read-only Windows desktop launcher resolver. The backend re-verifies the
 // terminal receipt and actual database under its own startup gate.
+import fs from 'node:fs';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
+import {pathToFileURL} from 'node:url';
 import {inspectOperationalRelease} from './installed-operational-restart.mjs';
 import {installedStartupLocations} from './installed-startup-evidence.mjs';
-try{
- if(process.platform!=='win32')throw Error('Windows launcher required.');
- if(process.argv.length>3)throw Error('Unexpected release resolution arguments.');
- // Maintenance review is observation only. In particular it cannot consume
- // a cold-start authorization or bypass an interrupted update marker.
- const maintenance=process.argv[2]==='--maintenance-review';
- const r=await inspectOperationalRelease(installedStartupLocations(),async()=>true,maintenance?undefined:process.argv[2]);
- if(maintenance){
-  console.log(JSON.stringify(r?{schema:1,kind:'maintenance-release-observation',managed:true,project:r.release.project,runtime:r.runtime,version:r.release.version,digest:r.release.digest,serverDigest:r.release.serverDigest,executionAllowed:false}:{schema:1,kind:'maintenance-release-observation',managed:false,executionAllowed:false}));
- }else console.log(JSON.stringify(r?{managed:true,project:r.release.project,runtime:r.runtime,version:r.release.version,serverDigest:r.release.serverDigest}:{managed:false}));
-}catch{console.error('Installed release selection blocked. Contact RS Nextward support.');process.exitCode=1;}
+const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&(process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b);
+const versionOk=v=>typeof v==='string'&&/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/.test(v);
+const stable=(a,b)=>['dev','ino','size','mtimeMs','ctimeMs'].every(k=>a[k]===b[k]);
+function readBoundFile(p,limit){
+ if(!same(fs.realpathSync(p),p))throw Error('Selected release file path differs.');
+ const before=fs.lstatSync(p);
+ if(!before.isFile()||before.size<1||before.size>limit)throw Error('Invalid selected release file.');
+ const fd=fs.openSync(p,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW??0));
+ try{
+  if(!stable(before,fs.fstatSync(fd)))throw Error('Selected release file replaced.');
+  const raw=fs.readFileSync(fd);
+  if(raw.length!==before.size||!stable(before,fs.fstatSync(fd))||!stable(before,fs.lstatSync(p)))throw Error('Selected release file changed.');
+  return raw;
+ }finally{fs.closeSync(fd);}
+}
+// No process launch, selection edit, database contact, or activation grant.
+// The native launcher and backend still enforce their own startup gates.
+export async function resolveWindowsLaunchSelection(loc,{maintenance=false,coldAuthorizationDigest}={}){
+ if(loc?.platform!=='win32'||typeof maintenance!=='boolean'||(maintenance&&coldAuthorizationDigest!==undefined))throw Error('Windows launch selection review required.');
+ const inspect=()=>inspectOperationalRelease(loc,async()=>true,coldAuthorizationDigest);
+ const r=await inspect();
+ if(!r)return maintenance?{schema:1,kind:'maintenance-release-observation',managed:false,executionAllowed:false}:{managed:false};
+ const {project,version,digest,serverDigest}=r.release;
+ if(!versionOk(version)||!path.isAbsolute(project)||!same(path.resolve(project),project)||!same(fs.realpathSync(project),project)||!fs.lstatSync(project).isDirectory())throw Error('Invalid selected release directory.');
+ const pkg=path.join(project,'package.json'),server=path.join(project,'dist','server.cjs');
+ const metadata=readBoundFile(pkg,65536);
+ if(JSON.parse(metadata.toString('utf8')).version!==version)throw Error('Selected package version differs.');
+ const hash=()=>createHash('sha256').update(readBoundFile(server,256*1024*1024)).digest('hex');
+ if(hash()!==serverDigest)throw Error('Selected executable digest differs.');
+ if(!isDeepStrictEqual(await inspect(),r)||!readBoundFile(pkg,65536).equals(metadata)||hash()!==serverDigest)throw Error('Selected release changed during review.');
+ return maintenance?{schema:1,kind:'maintenance-release-observation',managed:true,project,runtime:r.runtime,version,digest,serverDigest,executionAllowed:false}:{managed:true,project,runtime:r.runtime,version,serverDigest};
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+ try{
+  if(process.platform!=='win32'||process.argv.length>3)throw Error('Windows launcher required.');
+  const maintenance=process.argv[2]==='--maintenance-review';
+  console.log(JSON.stringify(await resolveWindowsLaunchSelection(installedStartupLocations(),{maintenance,coldAuthorizationDigest:maintenance?undefined:process.argv[2]})));
+ }catch{console.error('Installed release selection blocked. Contact RS Nextward support.');process.exitCode=1;}
+}
