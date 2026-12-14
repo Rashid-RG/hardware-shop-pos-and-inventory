@@ -5,7 +5,7 @@ import {transformSync} from 'esbuild';
 import {EventEmitter} from 'node:events';
 const source=readFileSync(new URL('../backend/transactionFence.ts',import.meta.url),'utf8');
 const {installTransactionFence}=await import('data:text/javascript;base64,'+Buffer.from(transformSync(source,{loader:'ts',format:'esm'}).code).toString('base64'));
-function fixture(beginActivity,prepareCommitEvidence){
+function fixture(beginActivity,prepareCommitEvidence,readOnlyScope){
  const pool=new EventEmitter(), calls=[], released=[];
  const flags={admission:false,check:false,commit:false,rollback:false,wrongCommand:false,fenceLost:false};
  const client={query:async sql=>{
@@ -13,8 +13,8 @@ function fixture(beginActivity,prepareCommitEvidence){
    if((sql==='COMMIT'&&flags.commit)||(sql==='ROLLBACK'&&flags.rollback))throw Error('connection failure');
    return {command:sql==='COMMIT'&&flags.wrongCommand?'ROLLBACK':sql};
  },release:err=>released.push(err)};
- pool.connect=callback=>{if(callback){callback(undefined,client);return;}return Promise.resolve(client);};
- installTransactionFence(pool,async()=>{calls.push('check');if(flags.check)throw Error('lost');},async()=>{calls.push('fence');if(flags.admission)throw Error('lost');},async()=>{if(flags.fenceLost)throw Error('Transaction fence ownership not verified');},beginActivity,prepareCommitEvidence);
+ pool.connect=callback=>{client.release=err=>released.push(err);if(callback){callback(undefined,client);return;}return Promise.resolve(client);};
+ installTransactionFence(pool,async()=>{calls.push('check');if(flags.check)throw Error('lost');},async()=>{calls.push('fence');if(flags.admission)throw Error('lost');},async()=>{if(flags.fenceLost)throw Error('Transaction fence ownership not verified');},beginActivity,prepareCommitEvidence,readOnlyScope);
  pool.emit('connect',client);pool.emit('acquire',client);
  return {client,flags,calls,released,pool};
 }
@@ -140,4 +140,27 @@ test('failed durable evidence prevents COMMIT, and writer rejection never acknow
  await assert.rejects(second.client.query('COMMIT'),/lost/);
  assert.equal(ack,0);assert.deepEqual(second.calls,['BEGIN','fence','check']);
  await second.client.query('ROLLBACK');second.client.release();
+});
+
+test('audited desktop reads use a PostgreSQL read-only transaction while ordinary writes retain the normal fence',async()=>{
+ let read=true;
+ const events=[];
+ const {pool,client,calls}=fixture(()=>settled=>events.push(settled),undefined,()=>read);
+ await pool.connect();await client.query('BEGIN');await client.query('SELECT 1');
+ await assert.rejects(client.query('SET TRANSACTION READ WRITE'),/cannot change transaction mode/);
+ await client.query('COMMIT');client.release();
+ assert.deepEqual(calls,['BEGIN READ ONLY','fence','SELECT 1','check','COMMIT']);
+ assert.deepEqual(events,[true]);
+ read=false;
+ await pool.connect();await client.query('BEGIN');await client.query('INSERT INTO customers VALUES (1)');await client.query('COMMIT');client.release();
+ assert.deepEqual(calls.slice(-5),['BEGIN','fence','INSERT INTO customers VALUES (1)','check','COMMIT']);
+ assert.deepEqual(events,[true,true]);
+});
+test('an uncertain database operation in an audited read scope still prevents normal settlement',async()=>{
+ const events=[];
+ const {pool,client,flags}=fixture(()=>settled=>events.push(settled),undefined,()=>true);
+ await pool.connect();await client.query('BEGIN');flags.commit=true;
+ await assert.rejects(client.query('COMMIT'));
+ client.release();
+ assert.deepEqual(events,[false]);
 });

@@ -475,6 +475,76 @@ try{
  assert.equal(afterDraft.status,200);
  assert.deepEqual(await afterDraft.json(),draftBaseline,'Abandoned draft hydration must not change the saved draft.');
  console.log('Fenced invoice draft read cancellation exercised; draft response unchanged.');
+ // Reproduce the v1.0.29 customer save -> failed refresh -> close incident.
+ // A real PostgreSQL query is cancelled while blocked in a read-only lookup;
+ // the resulting HTTP 503 must remain visible, but must not latch a fault.
+ const newCustomerName='CI shutdown customer '+randomUUID();
+ const customerResponse=await fetch('http://127.0.0.1:3000/api/customers',{method:'POST',headers:{...draftHeaders,'Content-Type':'application/json'},body:JSON.stringify({name:newCustomerName,phone:'',email:'',address:'',creditLimit:0}),signal:AbortSignal.timeout(30000)});
+ assert.equal(customerResponse.status,200);
+ const savedCustomer=await customerResponse.json();
+ assert.equal(savedCustomer.name,newCustomerName);
+ const historyUrl='http://127.0.0.1:3000/api/customer-return-history';
+ const historyLocker=createClient();
+ try{
+  await historyLocker.connect();
+  await historyLocker.query('BEGIN');
+  await historyLocker.query('LOCK TABLE public.ars_gl_sales_returns IN ACCESS EXCLUSIVE MODE');
+  const response=fetch(historyUrl,{headers:draftHeaders,signal:AbortSignal.timeout(20000)});
+  // Avoid an unhandled rejection should a fixture assertion fail first.
+  response.catch(()=>{});
+  let blockedPid;
+  await until(async()=>{
+   await historyLocker.query('SELECT pg_stat_clear_snapshot()');
+   const q=await historyLocker.query("SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND query LIKE '%FROM ars_gl_sales_returns r JOIN ars_gl_journals j%'");
+   if(q.rows.length!==1)return false;
+   blockedPid=q.rows[0].pid;return true;
+  },'Customer return-history read did not reach PostgreSQL.');
+  assert.equal(parseDesktopEvidence(readDesktopEvidence(cancelFile)).phase,'busy');
+  assert.equal((await historyLocker.query('SELECT pg_cancel_backend($1) AS cancelled',[blockedPid])).rows[0].cancelled,true);
+  const failed=await response;
+  assert.equal(failed.status,503);
+  assert.match((await failed.json()).error,/Customer return history requires reconciliation/);
+ }finally{
+  try{await historyLocker.query('ROLLBACK');}finally{await historyLocker.end();}
+ }
+ const historyAfter=await fetch(historyUrl,{headers:draftHeaders,signal:AbortSignal.timeout(10000)});
+ assert.equal(historyAfter.status,200);await historyAfter.json();
+ // Repeat the same underlying driver failure on read requests across the
+ // application. Cancelling an authenticated lookup before dispatch is not
+ // evidence of an interrupted business write. Never retry mutations here.
+ const refusedCustomerName='CI unauthenticated customer '+randomUUID();
+ for(const route of ['/api/customers/'+encodeURIComponent(savedCustomer.id)+'/email-preferences','/api/receivable-aging','/api/financial-accounts','/api/inventory-valuation','/api/ledger/accounts','/api/ars/payroll/policies','/api/backup/storage-health','/api/admin/business-email','/api/customers']){
+  const locker=createClient();
+  try{
+   await locker.connect();await locker.query('BEGIN');
+   await locker.query('LOCK TABLE public.auth_sessions IN ACCESS EXCLUSIVE MODE');
+   const response=fetch('http://127.0.0.1:3000'+route,{headers:route==='/api/customers'?{...draftHeaders,'Content-Type':'application/json'}:draftHeaders,...(route==='/api/customers'?{method:'POST',body:JSON.stringify({name:refusedCustomerName})}:{}),signal:AbortSignal.timeout(20000)});
+   response.catch(()=>{});
+   let blockedPid;
+   await until(async()=>{
+    await locker.query('SELECT pg_stat_clear_snapshot()');
+    const q=await locker.query("SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND query LIKE '%SELECT id FROM auth_sessions WHERE%'");
+    if(q.rows.length!==1)return false;
+    blockedPid=q.rows[0].pid;return true;
+   },'Authenticated read did not reach PostgreSQL: '+route);
+   assert.equal((await locker.query('SELECT pg_cancel_backend($1) AS cancelled',[blockedPid])).rows[0].cancelled,true);
+   const failure=await response;
+   assert.equal(failure.status,503,route);
+   assert.match((await failure.json()).error,/Cannot verify account session/);
+  }finally{
+   try{await locker.query('ROLLBACK');}finally{await locker.end();}
+  }
+ }
+ await until(()=>parseDesktopEvidence(readDesktopEvidence(cancelFile)).phase==='idle','Read failure incorrectly retained a busy checkpoint: '+logs);
+ const verifyCustomer=createClient();
+ try{
+  await verifyCustomer.connect();
+  const q=await verifyCustomer.query('SELECT id,name FROM customers WHERE id=$1 AND name=$2',[savedCustomer.id,newCustomerName]);
+  assert.equal(q.rowCount,1,'Confirmed customer must remain saved exactly once.');
+  assert.equal((await verifyCustomer.query('SELECT id FROM customers WHERE name=$1',[refusedCustomerName])).rowCount,0,'Refused authentication must not create a customer.');
+ }finally{await verifyCustomer.end();}
+ console.log('Customer creation, real customer-return-history 503 and cross-module read failures settled without clearing evidence.');
+
  assert.deepEqual(await readFixture(),seeded);
  const normalReply=await new Promise((resolve,reject)=>{
   const socket=net.createConnection('\\\\.\\pipe\\'+activePipe);

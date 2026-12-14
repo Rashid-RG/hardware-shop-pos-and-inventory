@@ -81,7 +81,7 @@ import {transferLiveFullOutageWriter,observeFullOutageIdleDatabase,retryIdleOuta
 import {captureIdleTableEvidence,captureIdleCatalogEvidence} from './scripts/idle-table-content-evidence.mjs';
 import {captureIdleProjection,readIdleProjectionBaseline} from './scripts/desktop-idle-projection-baseline.mjs';
 import {idleWriterLossOrigin,isDuplicateIdleWriterLoss} from './scripts/writer-loss-notification.mjs';
-import {createMutationAdmissionTracker, bindAdmittedDesktopResponse, isAuditedDesktopReadRequest} from './scripts/mutation-admission-evidence.mjs';
+import {createMutationAdmissionTracker, bindAdmittedDesktopResponse, isAuditedDesktopReadRequest, withAuditedDesktopReadScope, desktopReadScopeActive} from './scripts/mutation-admission-evidence.mjs';
 import {observeRecoveryWriter} from './scripts/recovery-writer-identity.mjs';
 import { drainIncidentSession, INCIDENT_DRAIN_EXIT } from './scripts/writer-loss-drain.mjs';
 import { inspectIncidentDrainRequest } from './scripts/writer-loss-drain-request.mjs';
@@ -1007,7 +1007,7 @@ const acquireTransactionFence = async (client: PoolClient) => {
   await assertWriterBeforeCommit();
 };
 installTransactionFence(pool, assertWriterBeforeCommit, acquireTransactionFence, verifyTransactionFenceOwnership,beginDesktopActivity,
-  async query=>desktopCommitEvidence?.prepare(query));
+  async query=>desktopCommitEvidence?.prepare(query),desktopReadScopeActive);
 const LOGIN_ATTEMPT_LIMIT = 5;
 const LOGIN_LOCK_WINDOW_MS = 15 * 60 * 1000;
 const loginAttempts = new Map<string, { failedCount: number; lockUntil: number }>();
@@ -2956,7 +2956,10 @@ const requireAuth: express.RequestHandler = async (req, res, next) => {
         [decoded.jti, currentAccount.id]
       );
     } catch {
-      return res.status(503).json({ error: 'Cannot verify account session. Please try again.' });
+      // This middleware has not called next(); no business handler ran.
+      res.status(503);
+      mutationAdmission.confirmAuthenticationLookupRefusal(res);
+      return res.json({ error: 'Cannot verify account session. Please try again.' });
     }
     if (!activeSession.rowCount) {
       return res.status(401).json({ error: 'Session expired or signed out. Please sign in again.' });
@@ -3022,7 +3025,14 @@ app.use('/api', (req, res, next) => {
     // their independently fenced database reads. A disconnected HTTP client
     // is not an uncertain transaction for these routes. Pool checkout and
     // commit evidence still track the real database work until it settles.
-    if(isAuditedDesktopReadRequest(req.method,req.path))return next();
+    if(isAuditedDesktopReadRequest(req.method,req.path)){
+      // Read-only lookups are allowed to report failure or be cancelled
+      // without inventing a failed business mutation. Their database work
+      // still passes the independent transaction fence and checkout tracker.
+      // The draft read takes row locks and has its existing audited fence.
+      if(req.path==='/invoice-draft'||!desktopCheckpoint)return next();
+      return withAuditedDesktopReadScope(req.method,req.path,next);
+    }
     // All other methods/routes retain conservative response tracking.
     try {bindAdmittedDesktopResponse(res,mutationAdmission,beginDesktopActivity);} catch {return res.status(503).json({error:'Desktop session protection unavailable.'});}
     return next();

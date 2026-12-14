@@ -1,9 +1,9 @@
 // Register only on the main server pool. Independent test pools remain unaffected.
-export function installTransactionFence(pool: import('pg').Pool, beforeWrite: () => Promise<void>, acquireFence: (client: import('pg').PoolClient) => Promise<void>, verifyFence: (query: (sql: string, values: number[]) => Promise<import('pg').QueryResult>) => Promise<void>, beginActivity?: () => ((settled?: boolean) => void) | undefined, prepareCommitEvidence?: (query: (sql: string) => Promise<import('pg').QueryResult>) => Promise<(() => void) | undefined>) {
+export function installTransactionFence(pool: import('pg').Pool, beforeWrite: () => Promise<void>, acquireFence: (client: import('pg').PoolClient) => Promise<void>, verifyFence: (query: (sql: string, values: number[]) => Promise<import('pg').QueryResult>) => Promise<void>, beginActivity?: () => ((settled?: boolean) => void) | undefined, prepareCommitEvidence?: (query: (sql: string) => Promise<import('pg').QueryResult>) => Promise<(() => void) | undefined>, readOnlyScope?: () => boolean) {
   if (typeof verifyFence !== 'function') throw new Error('Transaction-local fence verifier required.');
-  const states = new WeakMap<import('pg').PoolClient, { active: boolean; uncertain: boolean; boundary: boolean; pending: number }>();
+  const states = new WeakMap<import('pg').PoolClient, { active: boolean; uncertain: boolean; boundary: boolean; pending: number; readOnly: boolean }>();
   pool.on('connect', (client) => {
-    const state = { active: false, uncertain: false, boundary: false, pending: 0 };
+    const state = { active: false, uncertain: false, boundary: false, pending: 0, readOnly: false };
     states.set(client, state);
     const original = client.query.bind(client);
     client.query = ((...args: any[]) => {
@@ -18,6 +18,7 @@ export function installTransactionFence(pool: import('pg').Pool, beforeWrite: ()
         // cannot be queued behind a pending COMMIT or ROLLBACK.
         if (!state.active || state.uncertain || state.boundary) return Promise.reject(new Error('Database statement requires an admitted fenced transaction.'));
         if (typeof raw !== 'string' || /^\s*(BEGIN|START\s+TRANSACTION|COMMIT|END|ROLLBACK|ABORT|SAVEPOINT|RELEASE\s+SAVEPOINT|PREPARE\s+TRANSACTION|VACUUM)\b/i.test(raw)) return Promise.reject(new Error('Unsupported transaction boundary invocation.'));
+        if (state.readOnly && /^\s*(SET\s+(?:LOCAL\s+|SESSION\s+)?(?:TRANSACTION|transaction_read_only)|RESET\s+(?:ALL|transaction_read_only))\b/i.test(raw)) return Promise.reject(new Error('Audited desktop read cannot change transaction mode.'));
         if (typeof args[args.length - 1] === 'function') return Promise.reject(new Error('Use promise-based fenced transaction statements.'));
         state.pending++;
         return (async () => { try { return await (original as any)(...args); } finally { state.pending--; } })();
@@ -59,7 +60,7 @@ export function installTransactionFence(pool: import('pg').Pool, beforeWrite: ()
         if (state.active) throw new Error('Nested transaction boundary rejected.');
         state.active = true;
         try {
-          const result = await original(sql);
+          const result = await original(state.readOnly && sql === 'BEGIN' ? 'BEGIN READ ONLY' : sql);
           // Only the trusted admission callback may query before the fence
           // has been acquired. Keep the raw handle private and time-limited.
           let admitting = true;
@@ -93,6 +94,10 @@ export function installTransactionFence(pool: import('pg').Pool, beforeWrite: ()
       throw new Error('Untracked database pool session.');
     }
     const release = client.release.bind(client);
+    // Capture the server-owned read scope at checkout. The same PostgreSQL
+    // client may later be reused for an ordinary mutation; never retain the
+    // read mode across checkouts, and never trust HTTP method alone.
+    state.readOnly = readOnlyScope?.() === true;
     let finish: ReturnType<NonNullable<typeof beginActivity>>;
     try { finish = beginActivity?.(); }
     catch (error) { release(true); throw error; }

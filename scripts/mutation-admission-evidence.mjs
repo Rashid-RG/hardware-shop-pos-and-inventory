@@ -38,6 +38,16 @@ export function createMutationAdmissionTracker(){
    states.set(response,'owner-otp-delivery-failed');
    return true;
   },
+  // Auth middleware has not forwarded to a business handler when its
+  // session lookup fails. A finished explicit refusal cannot be a failed
+  // mutation; independent database/commit evidence remains authoritative.
+  // Do not apply this to arbitrary route-generated 503 responses.
+  confirmAuthenticationLookupRefusal(response){
+   const state=states.get(response);
+   if((state!=='admitted'&&state!==undefined)||response.destroyed||response.writableEnded||response.statusCode!==503)return false;
+   states.set(response,'auth-lookup-refused');
+   return true;
+  },
   neverAdmitted(response){
    const state=states.get(response);
    return state==='queued'||state==='refused';
@@ -57,6 +67,7 @@ export function createMutationAdmissionTracker(){
   responseSettled(response,finished){
    const state=states.get(response);
    if(state==='uncertain')return false;
+   if(state==='auth-lookup-refused')return finished&&response.statusCode===503;
    if(state==='owner-otp-delivery-failed'||state==='email-setup-test-failed')return finished&&response.statusCode===502;
    if(finished)return state==='refused'||response.statusCode<500;
    return state==='queued'||state==='refused';
@@ -80,10 +91,156 @@ export function bindAdmittedDesktopResponse(response,tracker,beginActivity){
  response.once('close',()=>{if(!response.writableFinished)settle(false);});
 }
 
-// Exact server-owned allowlist, relative to the /api admission middleware.
-// These handlers and their authentication middleware have no business writes
-// or deferred business side effects. The independent transaction fence is
-// never bypassed. Re-audit this list if any handler gains side effects.
-export function isAuditedDesktopReadRequest(method,route){
- return method==='GET'&&(route==='/auth/setup-status'||route==='/desktop-update/status'||route==='/desktop-update/details'||route==='/invoice-draft'||route==='/db'||route==='/settings'||route==='/auth/recovery-status'||route==='/financial-accounts'||route==='/admin/email-recovery'||route==='/admin/offline-recovery'||route==='/backup/daily-local-status'||route==='/backup/drive-health');
+// The route inventory is explicit: only server-owned business lookups and
+// reports whose handlers do not write business records or start deferred
+// mutations. Dynamic segments match one conservative, unencoded path segment;
+// no catch-all, prefix, client header or HTTP status grants read classification.
+// All other routes (including recovery/backup operations and mutation
+// previews that acquire row locks) retain normal conservative tracking.
+import {AsyncLocalStorage} from 'node:async_hooks';
+
+export const desktopReadOnlyRoutes=Object.freeze([
+ "/auth/setup-status",
+ "/desktop-update/status",
+ "/desktop-update/details",
+ "/db",
+ "/settings",
+ "/auth/recovery-status",
+ "/financial-accounts",
+ "/admin/email-recovery",
+ "/admin/offline-recovery",
+ "/backup/daily-local-status",
+ "/backup/drive-health",
+ "/public/shops",
+ "/admin/business-email",
+ "/support/diagnostics",
+ "/profile",
+ "/users",
+ "/backup/local-status",
+ "/backup/local-history",
+ "/backup/storage-health",
+ "/backup/drive-status",
+ "/shop-qr",
+ "/manual-expenses",
+ "/manual-expenses/unassigned",
+ "/manual-expenses/:id/pdf",
+ "/products/:id/packaging-draft",
+ "/products/:id/packaging-eligibility",
+ "/products/:id/packaging-history",
+ "/transactions/:id/print-logs",
+ "/transactions/:id/pdf",
+ "/invoice-print-audit",
+ "/transactions/:id/refund-status",
+ "/supplier-payments",
+ "/supplier-payments/:id/pdf",
+ "/customer-credit-payments",
+ "/customer-credit-payments/:id/pdf",
+ "/representative/me",
+ "/customers/:id/email-preferences",
+ "/customers/:id/email-delivery-history",
+ "/whatsapp-reminders",
+ "/outstanding-report-schedule",
+ "/outstanding-report-schedule/:day",
+ "/collection-assignments",
+ "/representative/collection-tasks",
+ "/representative/collections",
+ "/cash-handovers",
+ "/cash-handovers/:id/pdf",
+ "/representative-logins",
+ "/representative-accounts",
+ "/invoice-cost-review",
+ "/invoice-cost-review/:transactionId/:itemId/history",
+ "/import-expense-reconciliation",
+ "/import-obligations/:approvalId",
+ "/import-obligations/:id/settlements",
+ "/ledger/purchase-returns/:poId/candidates",
+ "/ledger/purchase-returns/:poId",
+ "/ledger/import-charge-recoveries/:returnId",
+ "/ledger/import-charge-recovery-receipts/:id/pdf",
+ "/ledger/supplier-refund-receipts/:id/pdf",
+ "/ledger/supplier-refunds/:returnId",
+ "/ledger/supplier-orders/:id/reconciliation",
+ "/ledger/statements",
+ "/ledger/activity",
+ "/ledger/opening-proposals",
+ "/ledger/opening-proposals/:id/documents",
+ "/ledger/mappings",
+ "/ledger/partner-mapping-sources",
+ "/ledger/accounts",
+ "/ledger/accounts/:code/audit",
+ "/position-registers",
+ "/financial-position",
+ "/historical-payables",
+ "/historical-payables/:id/payments",
+ "/supplier-payable-aging",
+ "/customer-return-history",
+ "/historical-receivables",
+ "/historical-receivables/:id/payments",
+ "/outstanding-credit-policy",
+ "/receivable-aging",
+ "/inventory-valuation",
+ "/inventory-valuation/:productId/history",
+ "/financial-profit-report",
+ "/financial-cash-flow",
+ "/supplier-cheques",
+ "/supplier-cheques/requests/:requestId",
+ "/supplier-cheques/:id/history",
+ "/customer-cheques",
+ "/financial-reconciliations",
+ "/financial-accounts/:id/statement",
+ "/quotations",
+ "/shifts",
+ "/shifts/current",
+ "/reports/sales",
+ "/ars/purchases/:id/receipts",
+ "/ars/purchases/:id/receipts/:batchId/document",
+ "/ars/import-shipments",
+ "/ars/ownership-agreements",
+ "/ars/partner-profits",
+ "/ars/partners",
+ "/ars/partner-ownership-audit",
+ "/ars/payroll/policies",
+ "/ars/payroll/policies/effective",
+ "/ars/payroll/proposals",
+ "/ars/payroll/statutory-settlements/reconciliation",
+ "/ars/payroll/statutory-settlements/banks",
+ "/ars/payroll/statutory-settlements/balances",
+ "/ars/payroll/statutory-settlements",
+ "/ars/payroll/advances/reconciliation",
+ "/ars/payroll/statutory-settlements/controls",
+ "/ars/payroll/salary-payable/reconciliation",
+ "/ars/payroll/accounting-overview",
+ "/ars/payroll/reconciliation",
+ "/ars/payroll/monthly-report/pdf",
+ "/ars/payroll/monthly-report",
+ "/ars/payroll/payslips/:id/pdf",
+ "/ars/payroll/salary-payments/balances",
+ "/ars/payroll/salary-payments",
+ "/ars/payroll/advances",
+ "/ars/payroll/advances/balances",
+ "/ars/payroll/eligibility",
+ "/ars/payroll/eligibility/effective",
+ "/ars/partners/:partnerId/capital-statement/export",
+ "/ars/partners/:partnerId/capital-statement",
+ "/ars/partner-capital/:entryId/reviews",
+ "/ars/partner-capital/requests/:requestId",
+]);
+const readTemplates=desktopReadOnlyRoutes.map(route=>route.split('/').slice(1));
+function routeMatches(route){
+ if(typeof route!=='string'||!route.startsWith('/')||route.endsWith('/')||route.includes('//'))return false;
+ const parts=route.slice(1).split('/');
+ return readTemplates.some(template=>template.length===parts.length&&template.every((part,i)=>
+  part.startsWith(':')?(/^[A-Za-z0-9_.:-]{1,200}$/.test(parts[i])&&parts[i]!=='.'&&parts[i]!=='..'):part===parts[i]));
 }
+// This existing draft lookup takes FOR SHARE locks inside a fenced
+// transaction, so it remains separately audited; forcing READ ONLY would
+// reject those locks. It has no durable writes.
+export function isAuditedDesktopReadRequest(method,route){
+ return method==='GET'&&(route==='/invoice-draft'||routeMatches(route));
+}
+const readScope=new AsyncLocalStorage();
+export function withAuditedDesktopReadScope(method,route,dispatch){
+ if(method!=='GET'||!routeMatches(route))throw Error('Unaudited desktop read scope.');
+ return readScope.run(true,dispatch);
+}
+export function desktopReadScopeActive(){return readScope.getStore()===true;}

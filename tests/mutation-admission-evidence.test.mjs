@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createMutationAdmissionTracker,bindAdmittedDesktopResponse,isAuditedDesktopReadRequest} from '../scripts/mutation-admission-evidence.mjs';
+import {createMutationAdmissionTracker,bindAdmittedDesktopResponse,isAuditedDesktopReadRequest,desktopReadOnlyRoutes,withAuditedDesktopReadScope,desktopReadScopeActive} from '../scripts/mutation-admission-evidence.mjs';
 import {EventEmitter} from 'node:events';
 import {readFileSync} from 'node:fs';
 test('explicit pre-admission refusal does not fault the checkpoint',()=>{
@@ -78,7 +78,7 @@ test('durable request admission occurs after body parsing and the write queue ch
  assert.ok(parser>0&&queue>parser&&gate>queue);
  assert.ok(s.indexOf('mutationAdmission.admitted(res)',gate)>gate);
  assert.ok(!s.slice(s.indexOf('const mutationAdmission='),parser).includes('beginDesktopActivity()'));
- assert.match(s,/installTransactionFence\(pool, assertWriterBeforeCommit, acquireTransactionFence, verifyTransactionFenceOwnership,beginDesktopActivity,\s*async query=>desktopCommitEvidence\?\.prepare\(query\)\)/);
+ assert.match(s,/installTransactionFence\(pool, assertWriterBeforeCommit, acquireTransactionFence, verifyTransactionFenceOwnership,beginDesktopActivity,\s*async query=>desktopCommitEvidence\?\.prepare\(query\),desktopReadScopeActive\)/);
 });
 
 
@@ -88,15 +88,15 @@ test('only exact audited read routes omit HTTP response uncertainty; mutations a
   for(const method of ['POST','PUT','PATCH','DELETE','HEAD','OPTIONS'])assert.equal(isAuditedDesktopReadRequest(method,p),false);
   for(const other of [p+'/',p+'/extra',p.toUpperCase()])assert.equal(isAuditedDesktopReadRequest('GET',other),false);
  }
- for(const p of ['/db/reset','/sales','/auth/login','/desktop-update/check','/desktop-update/download','/desktop-update/prepare','/backup/storage-health','/admin/business-email','/backup/cloud-setup'])assert.equal(isAuditedDesktopReadRequest('GET',p),false);
+ for(const p of ['/db/reset','/sales','/auth/login','/desktop-update/check','/desktop-update/download','/desktop-update/prepare','/backup/cloud-quota','/backup/cloud-setup'])assert.equal(isAuditedDesktopReadRequest('GET',p),false);
 });
 test('audited response omission occurs after health admission and does not bypass the database fence',()=>{
  const s=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
- const gate=s.indexOf('if(isAuditedDesktopReadRequest(req.method,req.path))return next();');
+ const gate=s.indexOf('if(isAuditedDesktopReadRequest(req.method,req.path)){');
  assert.ok(gate>s.indexOf('if (shutdownRequested) return res.status(503).json'));
  assert.ok(gate<s.indexOf('bindAdmittedDesktopResponse(res,mutationAdmission,beginDesktopActivity)',gate));
  assert.ok(gate<s.indexOf('mutationAdmission.queued(res)',gate));
- assert.match(s,/installTransactionFence\(pool, assertWriterBeforeCommit, acquireTransactionFence, verifyTransactionFenceOwnership,beginDesktopActivity,\s*async query=>desktopCommitEvidence\?\.prepare\(query\)\)/);
+ assert.match(s,/installTransactionFence\(pool, assertWriterBeforeCommit, acquireTransactionFence, verifyTransactionFenceOwnership,beginDesktopActivity,\s*async query=>desktopCommitEvidence\?\.prepare\(query\),desktopReadScopeActive\)/);
 });
 
 test('audited POS hydration and recovery status are read-only while business mutations remain tracked',()=>{
@@ -229,4 +229,62 @@ test('failed Brevo setup test settles only the completed explicit pre-persistenc
  const persist=route.indexOf('fs.writeFileSync(localRecoveryFile');
  assert.ok(verified>0&&mark>verified&&persist>mark);
  assert.equal(s.split('mutationAdmission.confirmEmailSetupTestFailure(res)').length-1,1);
+});
+
+test('all audited business lookup templates are registered routes; unknown or ambiguous requests stay protected',()=>{
+ const s=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ for(const template of desktopReadOnlyRoutes){
+  assert.ok(s.includes("app.get('/api"+template+"'"),template);
+  const path=template.replace(/:[A-Za-z0-9_]+/g,'fixture-id');
+  assert.equal(isAuditedDesktopReadRequest('GET',path),true,path);
+  for(const method of ['POST','PUT','PATCH','DELETE','HEAD','OPTIONS'])assert.equal(isAuditedDesktopReadRequest(method,path),false,path);
+ }
+ for(const path of ['/customer-return-history/','/customer-return-history/extra','/customers/abc%2Fdef/email-preferences','/customers/../email-preferences','/customers//email-preferences','/unknown','/transactions/x/mixed-refund-preview','/backup/local-package','/backup/cloud-quota'])assert.equal(isAuditedDesktopReadRequest('GET',path),false,path);
+});
+test('completed 503 and cancelled responses from business lookups never latch a request fault; all mutations still do',()=>{
+ const calls=[];
+ const t=createMutationAdmissionTracker();
+ const routes=['/customer-return-history','/customers/cust-fixture/email-preferences','/receivable-aging','/inventory-valuation','/supplier-payable-aging','/ars/payroll/policies','/ledger/accounts','/admin/business-email','/backup/storage-health'];
+ for(const route of routes)for(const finished of [true,false]){
+  const r=Object.assign(new EventEmitter(),{statusCode:503,writableFinished:finished});
+  for(const method of ['GET','POST','PUT','PATCH','DELETE']){
+   if(!isAuditedDesktopReadRequest(method,route)){
+    const m=Object.assign(new EventEmitter(),{statusCode:503,writableFinished:finished});
+    t.queued(m);bindAdmittedDesktopResponse(m,t,()=>ok=>calls.push([method,route,ok]));t.admitted(m);
+    m.emit(finished?'finish':'close');
+   }else r.emit(finished?'finish':'close');
+  }
+ }
+ assert.equal(calls.length,routes.length*2*4);
+ assert.ok(calls.every(([method,,ok])=>method!=='GET'&&ok===false));
+});
+test('database read scope is server-owned and does not leak to concurrent mutations',async()=>{
+ assert.equal(desktopReadScopeActive(),false);
+ let release;const wait=new Promise(resolve=>{release=resolve;});
+ const inside=withAuditedDesktopReadScope('GET','/customer-return-history',async()=>{
+  assert.equal(desktopReadScopeActive(),true);
+  await wait;
+  assert.equal(desktopReadScopeActive(),true);
+ });
+ assert.equal(desktopReadScopeActive(),false);
+ assert.throws(()=>withAuditedDesktopReadScope('POST','/customer-return-history',()=>{}),/Unaudited/);
+ assert.throws(()=>withAuditedDesktopReadScope('GET','/unknown',()=>{}),/Unaudited/);
+ release();await inside;
+ assert.equal(desktopReadScopeActive(),false);
+});
+
+test('completed authentication lookup refusal settles an otherwise unexecuted mutation, but not a dropped or uncertain operation',()=>{
+ const t=createMutationAdmissionTracker(),r={statusCode:503};
+ t.queued(r);t.admitted(r);
+ assert.equal(t.responseSettled(r,true),false);
+ assert.equal(t.confirmAuthenticationLookupRefusal(r),true);
+ assert.equal(t.responseSettled(r,true),true);
+ assert.equal(t.responseSettled(r,false),false);
+ t.uncertain(r);
+ assert.equal(t.confirmAuthenticationLookupRefusal(r),false);
+ assert.equal(t.responseSettled(r,true),false);
+ const s=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const auth=s.slice(s.indexOf('const requireAuth:'),s.indexOf('const requireRole'));
+ assert.match(auth,/res.status\(503\);\s*mutationAdmission.confirmAuthenticationLookupRefusal\(res\);\s*return res.json/);
+ assert.equal(s.split('mutationAdmission.confirmAuthenticationLookupRefusal(res)').length-1,1);
 });
