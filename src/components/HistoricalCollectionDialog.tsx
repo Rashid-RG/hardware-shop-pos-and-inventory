@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import React,{useEffect,useRef,useState} from 'react';
 type Bill={id:string;bill_number:string;customer_name:string|null;outstanding:number};
 type Account={id:string;name:string;kind:string;active:boolean};
@@ -10,6 +11,8 @@ export default function HistoricalCollectionDialog({bill,authToken,shopId,onClos
  const [accounts,setAccounts]=useState<Account[]>([]),[history,setHistory]=useState<Payment[]>([]),[ready,setReady]=useState(false),[error,setError]=useState(''),[busy,setBusy]=useState(false),[revision,setRevision]=useState(0),[receipt,setReceipt]=useState('');
  const [amount,setAmount]=useState(''),[date,setDate]=useState(today),[method,setMethod]=useState<Draft['method']>('Cash'),[accountId,setAccountId]=useState(''),[note,setNote]=useState('');
  const [remaining,setRemaining]=useState(bill.outstanding),[pending,setPending]=useState<Draft|null>(null);
+  useWorkCopy('Historical collection',true,{amount,date,method,accountId,note});
+
  const lock=useRef(false);
  const headers={Authorization:'Bearer '+authToken,'X-Shop-Id':shopId};
  const endpoint='/api/historical-receivables/'+encodeURIComponent(bill.id);

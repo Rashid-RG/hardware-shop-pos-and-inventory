@@ -1,3 +1,5 @@
+import {DriveSummary} from './components/DriveSummary';
+import {WorkRecovery} from './components/WorkRecovery';
 import { AccountServiceStatus, type AccountEmailStatus } from './components/AccountServiceStatus';
 import { arsDisplayName } from './utils/arsPrintLogo';
 import {installDesktopCloseBridge,desktopCloseBridge} from './utils/desktopCloseBridge.mjs';
@@ -94,6 +96,9 @@ export default function App() {
   },[sessionToken]);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [setupRequired, setSetupRequired] = useState(false);
+  const [showLogin,setShowLogin]=useState(false);
+  const [recoverOwner,setRecoverOwner]=useState(false);
+  const [recoverySession,setRecoverySession]=useState('');
   const [setupName, setSetupName] = useState('');
   const [setupEmail, setSetupEmail] = useState('');
   const [setupPassword, setSetupPassword] = useState('');
@@ -360,7 +365,7 @@ export default function App() {
       setSetupCapsLock(false);
       setLoginEmail(setupEmail.trim().toLowerCase());
       setRegistrationEmailPending(setupEmail.trim().toLowerCase());
-      setSetupStatus('Administrator account created. Sign in to verify your business email and set up cloud backup.');
+      setSetupStatus(recoverOwner?'Local administrator created. Sign in to open Drive recovery.':'Administrator account created. Sign in to verify your business email and set up cloud backup.');
       setSetupRequired(false);
     } catch (error: any) {
       setSetupError(error.message || 'Setup failed.');
@@ -433,6 +438,7 @@ export default function App() {
     setSessionToken('');
     setSelectedShopId('');
     setAuthUser(null);
+    setRecoverySession('');
     setRegistrationGuide(false);
     setRegistrationVerification(null);
     setRegistrationEmailPending('');
@@ -528,7 +534,10 @@ export default function App() {
       const token: string = data.token;
       setAuthUser(user);
       setSessionToken(token);
-      if(registrationEmailPending && user.email.toLowerCase()===registrationEmailPending && user.role==='Super Admin' && !user.scopedShopId && !user.fixedShopId && !(user.allowedShopIds||[]).length){
+      const recoveryLogin=recoverOwner&&user.role==='Super Admin'&&!user.scopedShopId&&!user.fixedShopId&&!user.allowedShopIds?.length&&(!registrationEmailPending||registrationEmailPending===user.email.toLowerCase());
+      setRecoverOwner(false);setRecoverySession(recoveryLogin?token:'');
+      if(recoveryLogin){setActiveTab('backup-recovery');}
+      else if(registrationEmailPending && user.email.toLowerCase()===registrationEmailPending && user.role==='Super Admin' && !user.scopedShopId && !user.fixedShopId && !(user.allowedShopIds||[]).length){
         setRegistrationVerification(beginRegistrationEmailVerification(token,user.email,loginPassword));
         setRegistrationGuide(true);
       }
@@ -1102,7 +1111,7 @@ export default function App() {
     }
   };
 
-  if (!authUser && setupRequired) {
+  if (!authUser && setupRequired && !showLogin) {
     const setupInputClass = 'mt-1.5 block w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-amber-500 focus:ring-2 focus:ring-amber-400/30';
     return (
       <div className="relative min-h-[100dvh] w-full overflow-y-auto bg-[#101d32] px-3 py-4 text-slate-900 sm:px-6 sm:py-6">
@@ -1120,6 +1129,11 @@ export default function App() {
               <h1 className="font-heading text-xl font-bold tracking-tight text-slate-950 sm:text-2xl">Create your administrator account</h1>
               <p className="mt-1.5 max-w-2xl text-xs leading-relaxed text-slate-500 sm:text-sm">
                 Set up the first business owner account. Your credentials are securely stored in PostgreSQL.
+              </p>
+              <button type="button" disabled={isCreatingAdmin} className="mt-2 text-sm font-semibold text-blue-800 underline" onClick={()=>{setLoginEmail(setupEmail.trim());setSetupPassword('');setSetupConfirmPassword('');setLoginError('');setShowLogin(true);}}>Already have an account? Log in</button>
+              <label className="mt-2 flex gap-2 text-sm"><input type="checkbox" disabled={isCreatingAdmin} checked={recoverOwner} onChange={e=>setRecoverOwner(e.target.checked)}/>Recover my business from Google Drive after setup</label>
+              <p className="text-xs text-slate-600">
+                {recoverOwner&&'This database has no accounts. Create a local administrator using your registered email, then sign in. Have your linked recovery code or your original Google account and both recovery keys ready. No data will be replaced automatically.'}
               </p>
             </div>
 
@@ -1201,6 +1215,9 @@ export default function App() {
             </div>
             <form onSubmit={handleLogin} className="space-y-3">
 
+          {setupRequired&&<div className="rounded-lg bg-amber-50 p-3 text-sm text-slate-800">No local account was found at setup. Login works if your original database is available. For a new computer, start recovery instead.
+            <div className="mt-2 flex gap-4">{[false,true].map(recover=><button key={String(recover)} type="button" disabled={isLoggingIn} className="font-semibold underline" onClick={()=>{setSetupEmail(loginEmail.trim());setLoginPassword('');setSetupError('');setRecoverOwner(recover);setShowLogin(false);}}>{recover?'Recover from Drive':'Back to signup'}</button>)}</div></div>}
+          {!setupRequired&&<label className="flex gap-2 text-xs text-slate-700"><input type="checkbox" checked={recoverOwner} disabled={isLoggingIn} onChange={e=>setRecoverOwner(e.target.checked)}/>Open Backup &amp; Recovery after owner login</label>}
           {setupStatus && <p role="status" className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-sm text-emerald-800">{setupStatus}</p>}
 
           <div className="space-y-2">
@@ -1456,6 +1473,7 @@ export default function App() {
   }
 
   const currentRole: Role = authUser.role;
+  const recoveryShop=authUser.scopedShopId||selectedShopId||taxConfig.activeShopId||'';
   const currentUser = authUser.name;
   const visibleShopProfiles = (workspaceReady ? taxConfig.shopProfiles || [] : []).filter((shop) => {
     if (!authUser.allowedShopIds || authUser.allowedShopIds.length === 0) {
@@ -1575,6 +1593,8 @@ export default function App() {
           <div className="max-w-[1800px] mx-auto">
             {currentRefresh?.pending && <p role="status" className="mb-2 text-xs text-slate-500">Refreshing records — your workspace stays open.</p>}
             {currentRefresh?.error && <div role="alert" className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-slate-800"><span>{currentRefresh.error}</span><button type="button" onClick={()=>void handleRefreshDb()} className="font-semibold underline">Retry refresh</button></div>}
+            {currentRole==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!authUser.allowedShopIds?.length&&activeTab!=='backup-recovery'&&sessionToken&&<DriveSummary token={sessionToken} open={()=>navigateToTab('backup-recovery')}/>}
+            <WorkRecovery key={JSON.stringify([authUser.email,currentRole,recoveryShop])} shop={recoveryShop} token={sessionToken}>
             <Suspense
               fallback={
                 <div className="flex min-h-[24rem] flex-col items-center justify-center space-y-4 rounded-3xl border border-slate-200 bg-white/70">
@@ -1768,7 +1788,7 @@ export default function App() {
 
               {activeTab === 'software-update' && currentRole === 'Super Admin' && <SoftwareUpdateView authToken={sessionToken}/>}
               {activeTab === 'backup-recovery' && currentRole === 'Super Admin' && (
-                <BackupRecoveryView authToken={sessionToken} />
+                <BackupRecoveryView authToken={sessionToken} startRecovery={!!sessionToken&&recoverySession===sessionToken} onStarted={()=>setRecoverySession('')} />
               )}
 
               {activeTab === 'calculators' && (
@@ -1790,6 +1810,7 @@ export default function App() {
                 />
               )}
             </Suspense>
+            </WorkRecovery>
           </div>
         )}
         </div>

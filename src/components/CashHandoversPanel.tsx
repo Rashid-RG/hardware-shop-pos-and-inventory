@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import { EditorDialogFrame } from './EditorDialogFrame';
 import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog';
@@ -39,6 +40,8 @@ export default function CashHandoversPanel({authToken,shopId,owner,manager=false
  const submit=(e:React.FormEvent)=>{e.preventDefault();if(manager||!storageReady||discard.request||pending||!data||lock.current||!data.officeAccounts.some(a=>a.id===account)||!Number.isFinite(Number(amount))||Number(amount)<=0||Number(amount)>(data.available??0)||!amountValid)return;const request={requestId:crypto.randomUUID(),toAccountId:account,amount:Number(amount),note:note.trim()};try{localStorage.setItem(storageKey,JSON.stringify(request));}catch{setError('Unable to safely save request in browser storage.');return;}setPending(request);void send(request);};
  const decide=async(e:React.FormEvent)=>{e.preventDefault();if(!manager||!decision||!data?.handovers.some(h=>h.id===decision.id&&h.status==='Pending')||lock.current||discard.request||decisionUnconfirmed||(decision.decision==='Rejected'&&!decision.note.trim()))return;lock.current=true;setBusy(true);setError('');try{const r=await fetch('/api/cash-handovers/'+encodeURIComponent(decision.id)+'/decision',{method:'POST',headers:{Authorization:'Bearer '+authToken,'X-Shop-Id':shopId,'Content-Type':'application/json'},body:JSON.stringify({decision:decision.decision,note:decision.note.trim()})});const d=await r.json();if(!r.ok)throw Error(d.error||'Decision not confirmed.');if(scope.current!==storageKey)return;setDecision(null);setDecisionUnconfirmed(false);setMessage('Handover '+d.status.toLowerCase()+'.');setRevision(n=>n+1);onChanged?.();}catch(e){if(scope.current===storageKey){setDecisionUnconfirmed(true);setError((e instanceof Error?e.message:'Decision uncertain.')+' Review refreshed handover status before making another decision.');}}finally{lock.current=false;setBusy(false);}};
  const [voucherBusy,setVoucherBusy]=useState('');
+  useWorkCopy('Cash handover',!!open,{amount,account,note});
+
  const voucherLock=useRef(false);
  const voucher=async(h:Handover,mode:'download'|'print')=>{
   if(h.status!=='Confirmed'||voucherLock.current)return;

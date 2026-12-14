@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import React,{useEffect,useRef,useState} from 'react';
 import {AccountingEditorModal} from './AccountingEditorModal';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
@@ -11,6 +12,8 @@ type Pending={invoiceId:string;dueDate:string;evidence:string};
 const money=(n:number)=>n.toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2});
 export default function ReceivableAgingPanel({authToken,shopId,owner,canApprove,settings}:{authToken:string;shopId:string;owner?:string;canApprove:boolean;settings:StoreSettings}){
  const [loaded,setLoaded]=useState<{scope:string;data:Aging}|null>(null),[revision,setRevision]=useState(0),[error,setError]=useState(''),[search,setSearch]=useState(''),[bucket,setBucket]=useState(''),[page,setPage]=useState(0),[mode,setMode]=useState<'invoices'|'customers'>('invoices'),[selected,setSelected]=useState<Invoice|null>(null),[dueDate,setDueDate]=useState(''),[evidence,setEvidence]=useState(''),[pending,setPending]=useState<Pending|null>(null),[ready,setReady]=useState(false),[busy,setBusy]=useState(false);
+  useWorkCopy('Receivable follow-up',!!selected,{dueDate,evidence});
+
  const key='ars:due-date:'+JSON.stringify([owner||'',shopId]),scope=JSON.stringify([key,authToken,revision]),live=useRef(key),lock=useRef(false);live.current=key;
  const draftDirty=!!(dueDate||evidence);
  useWorkspaceBlocker(()=>lock.current||busy||!!selected&&!pending);

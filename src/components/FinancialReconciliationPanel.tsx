@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import React,{useEffect,useRef,useState} from 'react';
 import {reportDay} from '../utils/reporting';
 import {AccountingEditorModal} from './AccountingEditorModal';
@@ -25,6 +26,8 @@ export default function FinancialReconciliationPanel({authToken,shopId,owner}:{a
   const [accountFilter,setAccountFilter]=useState('');
   const [pending,setPending]=useState<Request|null>(null);
   const [ready,setReady]=useState(false);
+  useWorkCopy('Reconciliation',!!open,{accountId,observed,reference,note});
+
   const lock=useRef(false);
   const draftDirty=!!(accountId||observed||reference||note);
   useWorkspaceBlocker(()=>lock.current||busy||(open&&!pending));

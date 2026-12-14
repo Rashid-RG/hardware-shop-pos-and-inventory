@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import React,{useEffect,useRef,useState} from 'react';
 type Allocation={id:string;source:string;amount:number};
 type Draft={requestId:string;customerId:string;accountId:string;method:string;amount:number;expected:Allocation[]};
@@ -5,6 +6,8 @@ type Result={receipts:{id:string;invoiceNumber:string;amount:number}[];total:num
 const field='rounded border px-3 py-2 text-sm';
 export default function FifoPaymentPanel({authToken,shopId,owner,customerId,amount,expected,onPosted}:{key?:string;authToken:string;shopId:string;owner:string;customerId:string;amount:number;expected:Allocation[];onPosted:()=>void}){
  const [accounts,setAccounts]=useState<{id:string;name:string;kind:string;active:boolean}[]>([]),[method,setMethod]=useState('Cash'),[accountId,setAccount]=useState(''),[confirmed,setConfirmed]=useState(false),[pending,setPending]=useState<Draft|null>(null),[ready,setReady]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[result,setResult]=useState<Result|null>(null);
+  useWorkCopy('Payment allocation',true,{method,accountId});
+
  const key='ars:fifo:'+JSON.stringify([owner,shopId]),headers={Authorization:'Bearer '+authToken,'X-Shop-Id':shopId},lock=useRef(false);
  useEffect(()=>{try{setPending(JSON.parse(localStorage.getItem(key)||'null'));setReady(true);}catch{setError('Saved collection unavailable. Posting disabled.');}},[key]);
  useEffect(()=>{const c=new AbortController();fetch('/api/financial-accounts',{headers,signal:c.signal,cache:'no-store'}).then(async r=>{const d=await r.json();if(!r.ok||!Array.isArray(d))throw Error('Accounts unavailable.');if(!c.signal.aborted)setAccounts(d);}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[authToken,shopId]);

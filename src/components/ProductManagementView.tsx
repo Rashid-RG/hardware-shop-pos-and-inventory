@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import React, { useState, useMemo, useEffect, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { notify } from '../utils/notifications';
@@ -295,6 +296,10 @@ export default function ProductManagementView({
   const [packagingBusy, setPackagingBusy] = useState(false);
   const [packagingEligibility,setPackagingEligibility]=useState<{eligible:boolean;reasons:string[];pilotEnabled:boolean}|null>(null);
   const [savedPackaging,setSavedPackaging]=useState('');
+  useWorkCopy('Product',isFormOpen,{name,sku,barcode,internalCode,brand,category,costPrice,sellingPrice,quantity,reorderLevel,warranty,description,longDescription,status,location,variants,simpleProductAttributes,newProductMultipleUnits,newBoxFactor,newBoxPrice,newTierPrices,newBoxCount});
+  useWorkCopy('Product category',isCategoryModalOpen,{newCategoryName});
+  useWorkCopy('Product packaging',!!packagingProduct,{packaging,legacyUnitId});
+
   const canActivatePackaging=['Super Admin','Store Manager'].includes(currentRole);
   const openPackaging = async (product: Product) => {
     setPackagingBusy(true);

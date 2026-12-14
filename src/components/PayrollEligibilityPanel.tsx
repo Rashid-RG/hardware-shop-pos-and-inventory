@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import React,{useEffect,useRef,useState} from 'react';
 import {reportDay} from '../utils/reporting';
 type Props={shopId:string;authToken:string;owner:string;employees:{id:string;name:string}[]};
@@ -11,6 +12,8 @@ export default function PayrollEligibilityPanel({shopId,authToken,owner,employee
  const [rows,setRows]=useState<Entry[]|null>(null),[revision,setRevision]=useState(0),[search,setSearch]=useState(''),[filter,setFilter]=useState('all'),[page,setPage]=useState(0);
  const [dialog,setDialog]=useState<'prepare'|Entry|null>(null),[employeeId,setEmployeeId]=useState(''),[month,setMonth]=useState(reportDay(new Date()).slice(0,7)),[classification,setClassification]=useState<Entry['classification']>('RequiresSpecialReview'),[authority,setAuthority]=useState(''),[evidence,setEvidence]=useState(''),[decision,setDecision]=useState<'Approved'|'Rejected'>('Rejected');
  const [ready,setReady]=useState(false),[pending,setPending]=useState<Request|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+  useWorkCopy('Payroll eligibility',!!dialog,{employeeId,month,classification,authority,evidence});
+
  const lock=useRef(false);
  useEffect(()=>{try{if(!owner)throw Error('Identity required.');const raw=localStorage.getItem(storageKey);if(raw){const p=JSON.parse(raw);if(!p||!p.body||!['prepare','review'].includes(p.kind))throw Error('Invalid saved request.');setPending(p);}setReady(true);}catch{setError('Saved eligibility request requires administrator assistance.');}},[storageKey]);
  useEffect(()=>{const c=new AbortController();setRows(null);setPage(0);fetch('/api/ars/payroll/eligibility',{headers,cache:'no-store',signal:c.signal}).then(async r=>{const d=await r.json();if(!r.ok||!Array.isArray(d))throw Error(d.error||'Eligibility register unavailable.');if(!c.signal.aborted)setRows(d);}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[shopId,authToken,revision]);

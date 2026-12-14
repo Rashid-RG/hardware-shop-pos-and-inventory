@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import React,{useEffect,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {EditorDialogFrame} from './EditorDialogFrame';
@@ -12,6 +13,8 @@ const snapshot=(s:Supplier):SupplierContact=>({name:s.name??'',companyName:s.com
 export function SupplierContactEditor({supplier,shopId,onSave,onClose}:{supplier:Supplier;shopId:string;onSave:(id:string,update:SupplierContactUpdate)=>Promise<void>;onClose:()=>void}){
  const [original]=useState(()=>snapshot(supplier)),[details,setDetails]=useState(()=>snapshot(supplier));
  const [busy,setBusy]=useState(false),[confirm,setConfirm]=useState(false),[error,setError]=useState('');
+  useWorkCopy('Supplier contact',true,{details});
+
  const lock=useRef(false);
  const dirty=fields.some(([key])=>details[key]!==original[key]);
  const stale=supplier.shopId!==shopId||fields.some(([key])=>snapshot(supplier)[key]!==original[key]);

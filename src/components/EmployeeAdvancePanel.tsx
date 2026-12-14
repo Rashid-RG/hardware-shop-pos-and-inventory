@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import React,{useEffect,useRef,useState} from 'react';
 import {reportDay} from '../utils/reporting';
 type Props={shopId:string;authToken:string;owner:string;employees:{id:string;name:string;salary:number}[]};
@@ -13,6 +14,8 @@ export default function EmployeeAdvancePanel({shopId,authToken,owner,employees}:
  const [data,setData]=useState<{requests:Advance[];balances:Balance[]}|null>(null),[version,setVersion]=useState(0),[tab,setTab]=useState<'requests'|'balances'>('requests'),[search,setSearch]=useState(''),[filter,setFilter]=useState('all'),[page,setPage]=useState(0);
  const [dialog,setDialog]=useState<'new'|Advance|null>(null),[employeeId,setEmployeeId]=useState(''),[amount,setAmount]=useState(''),[date,setDate]=useState(today),[evidence,setEvidence]=useState(''),[decision,setDecision]=useState<'Approved'|'Rejected'>('Approved');
  const [ready,setReady]=useState(false),[pending,setPending]=useState<Request|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+  useWorkCopy('Employee advance',!!dialog,{employeeId,amount,date,evidence});
+
  const lock=useRef(false),headers={Authorization:'Bearer '+authToken,'X-Shop-Id':shopId,'Content-Type':'application/json'};
  const base='/api/ars/payroll/advances';
  useEffect(()=>{try{if(!owner)throw Error('Identity required.');const raw=localStorage.getItem(key);if(raw){const p=JSON.parse(raw);if(!p?.body||!['prepare','review'].includes(p.kind))throw Error('Invalid saved request.');setPending(p);}setReady(true);}catch{setError('Saved advance request requires administrator assistance.');}},[key]);

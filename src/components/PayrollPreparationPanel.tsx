@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import PayrollAccountingOverview from './PayrollAccountingOverview';
 import StatutoryControlPanel from './StatutoryControlPanel';
 import SalaryPayablePanel from './SalaryPayablePanel';
@@ -51,6 +52,8 @@ function PayrollWorkspace({shopId,authToken,owner,employees}:Props){
  const [advanced,setAdvanced]=useState(false),[amounts,setAmounts]=useState<Record<string,string>>({}),[policy,setPolicy]=useState(''),[preview,setPreview]=useState<{key:string;result:Preview;policyId?:string;eligibilityId?:string}|null>(null);
  const [statutory,setStatutory]=useState(false),[eligibility,setEligibility]=useState('');
  const [advances,setAdvances]=useState<AdvanceBalance[]|null>(null),[recoveries,setRecoveries]=useState<Record<string,string>>({}),[advanceError,setAdvanceError]=useState('');
+  useWorkCopy('Payroll',!!dialog,{period,employeeId,date,evidence,amounts,policy,recoveries});
+
  const lock=useRef(false);
  const headers={Authorization:'Bearer '+authToken,'X-Shop-Id':shopId,'Content-Type':'application/json'};
  useEffect(()=>{try{if(!owner)throw Error('Identity required.');const raw=localStorage.getItem(storageKey);if(raw){const p=JSON.parse(raw);if(!p||!p.body||!['prepare','review'].includes(p.kind))throw Error('Invalid saved request.');setPending(p);}setReady(true);}catch{setError('Saved payroll request requires administrator assistance.');}},[storageKey]);

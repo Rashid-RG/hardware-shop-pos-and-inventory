@@ -1,11 +1,16 @@
 import React,{useState,useRef} from 'react';
 type RecoveryEntry={stem:string;capturedAt:string|null;includesUploads:boolean};
 type Result={id:string;stem:string;archive:string;folder:string;verifiedAt:string;bytes:number;includesUploads:boolean;restored:false};
-export function CloudRecoveryDownloadPanel({authToken,disabled,connected,canRestore,onSelectCopy,onGuidedPrepare}:{authToken:string;disabled:boolean;connected:boolean;canRestore:boolean;onSelectCopy:(copy:{stem:string;id:string})=>void;onGuidedPrepare?:(stem:string)=>void}){
+export function CloudRecoveryDownloadPanel({autoDiscover=false,authToken,disabled,connected,canRestore,onSelectCopy,onGuidedPrepare}:{autoDiscover?:boolean;authToken:string;disabled:boolean;connected:boolean;canRestore:boolean;onSelectCopy:(copy:{stem:string;id:string})=>void;onGuidedPrepare?:(stem:string)=>void}){
  const [copies,setCopies]=useState<{stem:string;id:string;verifiedAt:string;bytes:number}[]>([]);
  const [sets,setSets]=useState<string[]>([]),[selected,setSelected]=useState(''),[result,setResult]=useState<Result|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const [entries,setEntries]=useState<RecoveryEntry[]>([]),[latest,setLatest]=useState<RecoveryEntry|null>(null);
  const locked=useRef(false);
+ const discovered=useRef(false);
+ React.useEffect(()=>{
+  if(!autoDiscover||disabled||!connected||!canRestore||discovered.current||locked.current)return;
+  discovered.current=true;void run(false);
+ },[autoDiscover,disabled,connected,canRestore]);
  async function run(download:boolean,useLatest=false){
   if(locked.current||disabled||!connected||(download&&(useLatest?!latest:!sets.includes(selected))))return;
   locked.current=true;setBusy(true);setError('');

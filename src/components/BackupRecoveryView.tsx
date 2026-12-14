@@ -2,6 +2,8 @@ import { reportDay } from '../utils/reporting';
 import React, { useState } from 'react';
 import { ConfirmationDialog,useConfirmationDialog } from './ConfirmationDialog';
 import {GoogleDriveSetupWizard} from './GoogleDriveSetupWizard';
+import {driveLabel,dailyLabel as cloudDailyLabel} from '../utils/driveStatus.mjs';
+import {activateDaily} from '../utils/driveActivation.mjs';
 import {CloudRecoveryDownloadPanel} from './CloudRecoveryDownloadPanel';
 import {CloudAccountPanel} from './CloudAccountPanel';
 import { Copy, DatabaseBackup, ShieldCheck, Cloud, HardDrive, RefreshCw, History, Settings, Search } from 'lucide-react';
@@ -29,7 +31,7 @@ function Command({ command }: { command: string }) {
   </div>;
 }
 
-export default function BackupRecoveryView({ authToken }: { authToken: string }) {
+export default function BackupRecoveryView({ authToken,startRecovery=false,onStarted }: { authToken: string;startRecovery?:boolean;onStarted?:()=>void }) {
   const confirmation=useConfirmationDialog();
   const [dailyLocal,setDailyLocal]=useState<{enabled:boolean;phase:string;day:string;verifiedAt?:string;archive?:string;includesUploads?:boolean}|null>(null);
   React.useEffect(()=>{
@@ -53,10 +55,31 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
   const [storage,setStorage]=useState<{availableBytes:number;totalBytes:number;databaseArchiveBytes:number;archiveCount:number;warning:boolean;detail?:{totalSetBytes:number;incompleteCount:number;capacity:{allowed:boolean;requiredBytes:number|null};retention:{reviewCount:number;reviewBytes:number;protectedCount:number;held:boolean}}|null}|null>(null);
   React.useEffect(()=>{if(!local?.enabled)return;const c=new AbortController();const load=()=>fetch('/api/backup/storage-health',{headers:{Authorization:'Bearer '+authToken},signal:c.signal,cache:'no-store'}).then(async r=>{if(!r.ok)throw Error('Unavailable');const d=await r.json();if(!c.signal.aborted)setStorage(d);}).catch(()=>{if(!c.signal.aborted)setStorage(null);});void load();const timer=window.setInterval(load,60000);return()=>{c.abort();window.clearInterval(timer);};},[authToken,local?.enabled]);
   const [busy, setBusy] = useState(false);
-  const [cloudReady,setCloudReady] = useState<{ready:boolean;installed:boolean|null;configured:boolean;checked?:boolean;scheduleAvailable?:boolean;scheduled?:boolean|null;firstVerified?:boolean;recoveryOnly?:boolean;schedulePolicy?:'rolling-daily'|'legacy-fixed';frequentEnabled?:boolean}|null>(null);
+  const [cloudReady,setCloudReady] = useState<{ownerEmail?:string|null;setupAllowed?:boolean;ready:boolean;installed:boolean|null;configured:boolean;checked?:boolean;scheduleAvailable?:boolean;scheduled?:boolean|null;firstVerified?:boolean;recoveryOnly?:boolean;schedulePolicy?:'rolling-daily'|'legacy-fixed';frequentEnabled?:boolean}|null>(null);
   const [cloudMessage,setCloudMessage] = useState('');
   const [cloudBusy,setCloudBusy] = useState(false);
   const [driveWizard,setDriveWizard]=useState<'new'|'reconnect'|'recover'|null>(null);
+  const [discover,setDiscover]=useState(false);
+  const [showOptions,setShowOptions]=useState(startRecovery);
+  const recoveryStarted=React.useRef(false);
+  React.useEffect(()=>{
+    if(!startRecovery||recoveryStarted.current||!local?.enabled||local.running||!cloudReady?.checked||!cloudReady.installed||local.mode!=='windows-installed')return;
+    recoveryStarted.current=true;onStarted?.();
+    if(cloudReady.ready)setDiscover(true);
+
+  },[startRecovery,local,cloudReady,onStarted]);
+  const activating=React.useRef(false);
+  async function protectDrive(){
+    if(activating.current||cloudBusy||action||busy||local?.running)return;
+    activating.current=true;
+    try{
+      if(!await confirmation.ask({title:'Set up automatic backup',message:'Upload an encrypted backup now. Enable daily backups only after verification. Keep both recovery keys outside this computer. This does not back up unfinished local drafts.',confirmLabel:'Back up and enable daily'}))return;
+      setCloudBusy(true);setCloudMessage('Checking Drive and uploading an encrypted backup…');
+      await activateDaily(authToken,fetch);
+      setCloudMessage('Encrypted backup verified. Daily backup is enabled.');
+    }catch{setCloudMessage('Setup not confirmed. Check the latest backup and schedule before retrying.');}
+    finally{activating.current=false;setCloudBusy(false);void checkCloud();}
+  }
   const [recoveryArchive,setRecoveryArchive] = useState('');
   const [downloadedCopy,setDownloadedCopy]=useState<{stem:string;id:string}|null>(null);
   const [trustedBackupConfirmed,setTrustedBackupConfirmed]=useState(false);
@@ -167,14 +190,24 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
     }catch(error){setQuotaMessage(error instanceof Error?error.message:'Cloud capacity unavailable.');}
     finally{setQuotaBusy(false);}
   }
-  async function checkCloud() {
-    try {
-      const response = await fetch('/api/backup/cloud-readiness',{headers:{Authorization:'Bearer '+authToken}});
-      if (!response.ok) throw new Error();
-      setCloudReady(await response.json());
-    } catch { setCloudReady(null); }
+  const latestCheck=React.useRef(0);
+  async function checkCloud(){
+    const id=++latestCheck.current;
+    try{
+      const response=await fetch('/api/backup/cloud-readiness',{cache:'no-store',headers:{Authorization:'Bearer '+authToken}});
+      if(!response.ok)throw Error();
+      const data=await response.json();
+      if(id===latestCheck.current)setCloudReady(data);
+    }catch{if(id===latestCheck.current)setCloudReady(null);}
   }
-  React.useEffect(()=>{void checkCloud();},[authToken,local?.enabled]);
+  React.useEffect(()=>{
+    const refresh=()=>{if(!document.hidden)void checkCloud();};
+    void checkCloud();
+    window.addEventListener('online',refresh);
+    document.addEventListener('visibilitychange',refresh);
+    const timer=window.setInterval(refresh,300000);
+    return ()=>{latestCheck.current++;clearInterval(timer);window.removeEventListener('online',refresh);document.removeEventListener('visibilitychange',refresh);};
+  },[authToken]);
   async function cloudAction(schedule:boolean,disable=false) {
     if (cloudBusy||busy||action||inspectionBusy||!local?.enabled||local.running) return;
     if (schedule && !await confirmation.ask({title:disable?'Disable daily cloud backup':'Enable encrypted daily backup',message:disable?'Local backups remain enabled. Existing cloud copies are retained.':cloudReady?.schedulePolicy==='rolling-daily'?'Enable automatic encrypted backups when the latest data copy is 24 hours old? Missed backups run when the POS server is next available.':'Enable encrypted backup at 8 PM Sri Lanka time while the POS server is running?',confirmLabel:disable?'Disable schedule':'Enable schedule'})) return;
@@ -318,7 +351,7 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
     'local-failed':'Local archive creation failed','upload-failed':'Encrypted upload or verification failed',
     'recording-failed':'Backup status recording failed'
   };
-  const [status, setStatus] = useState<{phase: string; verifiedAt: string | null; attemptedAt: string | null} | null>(null);
+  const [status, setStatus] = useState<{nextDailyAt?:string|null;phase: string; verifiedAt: string | null; attemptedAt: string | null} | null>(null);
   React.useEffect(() => {
     const controller = new AbortController();
     async function refresh() {
@@ -334,7 +367,7 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
     void refresh();
     const timer = window.setInterval(refresh, 60000);
     return () => { controller.abort(); clearInterval(timer); };
-  }, [authToken]);
+  }, [authToken,cloudBusy]);
   const labels: Record<string, string> = {
     never: 'No daily run recorded', verified: 'Upload verified', local: 'Creating local backup',
     upload: 'Uploading and checking files', 'local-failed': 'Local backup failed',
@@ -359,6 +392,12 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
       <div className="rounded-xl border border-slate-200 bg-white p-3"><p className="text-xs font-semibold text-slate-500">Automatic local backup</p><p role="status" className={dailyVerified?"mt-1 font-bold text-emerald-800":"mt-1 font-bold text-slate-800"}>{dailyLabel}</p><p className="mt-1 text-xs text-slate-600">{dailyLocal?.verifiedAt?"Last recorded verification: "+new Date(dailyLocal.verifiedAt).toLocaleString():"No current verification time confirmed."}</p></div>
       <div className="rounded-xl border border-slate-200 bg-white p-3"><p className="text-xs font-semibold text-slate-500">Encrypted cloud backup</p><p role="status" className={cloudVerified?"mt-1 font-bold text-emerald-800":"mt-1 font-bold text-slate-800"}>{health?.lockPresent?"Backup running or interrupted":health?.verificationOverdue?"Cloud verification overdue":cloudLabel}</p><p className="mt-1 text-xs text-slate-600">{cloudReady?.scheduled?"Daily schedule enabled":"Daily schedule not confirmed"} · {health?.lastVerifiedAt?"Last verified: "+new Date(health.lastVerifiedAt).toLocaleString():"No verified cloud copy recorded."}</p></div>
     </section>
+    {showOptions&&<section className="space-y-2 rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm">
+      <h3 className="font-bold">Recover an existing business</h3>
+      <p>With a recovery code, verify your registered email and open Business account &amp; device authorization below. With two recovery keys, use the original Google account. Only previously uploaded data can be recovered.</p>
+      {cloudReady?.ready?<p>Review the dated copies in the Recovery Center below. Check that uploads are included before choosing a backup.</p>:local?.mode==='windows-installed'&&local.enabled&&cloudReady?.setupAllowed===true&&cloudReady.checked?<button type="button" className="mr-4 rounded bg-blue-900 p-2 text-white" disabled={local.running||cloudBusy||busy||!!action||!!driveWizard} onClick={()=>setDriveWizard('recover')}>Use two recovery keys</button>:<p>Drive recovery needs the installed Windows database host and backup tools.</p>}
+      <button type="button" className="underline" onClick={()=>setShowOptions(false)}>Dismiss</button>
+    </section>}
     <CloudAccountPanel authToken={authToken} onRecoveryConnected={()=>void checkCloud()}/>
     {confirmation.request&&<ConfirmationDialog request={confirmation.request} onDecision={confirmation.settle}/>}
     {workspace!=='backup'&&workspace!=='advanced'&&!local?.enabled&&<p className="rounded border bg-white p-3 text-xs">Managed local backup is not available. Check the backup setup before using history or recovery.</p>}
@@ -400,11 +439,17 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
         {error && <p role="alert" className="mt-2 text-sm text-rose-700">{error}</p>}
         {result && <div role="status" className="mt-3 rounded-lg bg-emerald-50 p-3 text-xs text-emerald-900"><strong className="flex items-center gap-2"><ShieldCheck size={16}/> Backup created and checksums verified</strong><p className="mt-1 break-all">{result.archive}</p><p>{new Date(result.verifiedAt).toLocaleString()} · Saved on database computer</p><p className="mt-1">A separate recovery test is still recommended.</p></div>}
       </section>
-      <section className="rounded-xl border border-slate-200 bg-white p-4"><Cloud className="h-6 w-6 text-slate-600"/><h3 className="mt-2 font-bold text-slate-900">Google Drive backup</h3><p className="mt-1 text-xs">{status ? labels[status.phase] || 'Unknown status' : 'Checking status…'}</p><p className="mt-2 text-xs text-slate-500">{cloudReady?.checked===false?'Local backup binding is unavailable; rclone has not been checked.':!cloudReady?'Check Google Drive connection setup.':cloudReady.ready?'Drive and crypt remotes detected. Upload verification is still required.':cloudReady.installed?'Connect your Google account using the setup wizard.':'The encrypted backup utility is unavailable or failed verification. For a packaged Windows installation, repair using verified ARS installation media; local billing and local backups remain available.'}</p>
-      <div className="mt-3 flex flex-wrap gap-2">{local?.enabled&&cloudReady?.installed&&!cloudReady.ready&&<button type="button" disabled={cloudBusy||busy||!!action||local.running} onClick={()=>setDriveWizard('new')} className="rounded bg-slate-900 px-3 py-2 text-xs font-semibold text-white">Connect Google Drive</button>}{local?.mode==='windows-installed'&&cloudReady?.installed&&!cloudReady.ready&&<button type="button" disabled={cloudBusy||busy||!!action||local.running} onClick={()=>setDriveWizard('recover')} className="rounded border px-3 py-2 text-xs font-semibold">Recover existing cloud backups</button>}{local?.mode==='windows-installed'&&!cloudReady?.recoveryOnly&&<button type="button" disabled={cloudBusy||busy||!!action||local.running} onClick={()=>setDriveWizard('reconnect')} className="rounded border px-2 py-1.5 text-xs font-semibold">Reconnect Google account</button>}<button type="button" onClick={checkCloud} className="rounded border px-2 py-1.5 text-xs">Check connection setup</button><button type="button" disabled={!local?.enabled||!cloudReady?.ready||cloudReady?.recoveryOnly||!health||health.lockPresent||cloudBusy||busy||!!action||local.running} onClick={()=>cloudAction(false)} className="rounded bg-amber-400 px-3 py-2 text-xs font-bold disabled:opacity-40">{cloudBusy?'Working…':'Encrypted backup now'}</button><button type="button" disabled={!local?.enabled||(!cloudReady?.scheduled&&(!cloudReady?.ready||!cloudReady?.firstVerified))||!cloudReady?.scheduleAvailable||cloudBusy||busy||!!action||local.running} onClick={()=>cloudAction(true,cloudReady?.scheduled===true)} className="rounded border px-3 py-2 text-xs font-semibold disabled:opacity-40">{cloudReady?.scheduled?'Disable daily cloud backup':'Enable automatic daily backup'}</button></div>{cloudReady?.recoveryOnly&&<p role="status" className="mt-2 text-xs font-semibold text-amber-800">Recovery-only connection. Download and verify your backup in the Recovery Center. Cloud uploads and new daily schedules are disabled until a separately authorized recovery cutover.</p>}{cloudReady?.ready&&!cloudReady?.recoveryOnly&&!cloudReady?.firstVerified&&!cloudReady?.scheduled&&<p className="mt-2 text-xs text-amber-800">Complete the first verified encrypted backup to unlock the daily schedule.</p>}{cloudReady?.scheduled&&<p className="mt-2 text-xs text-emerald-800">Daily cloud backup enabled · {cloudReady.schedulePolicy==='rolling-daily'?'when the latest data copy is 24 hours old, including missed backups':'8 PM Sri Lanka time'} · retries after failure while POS is running.</p>}{cloudReady?.ready&&!cloudReady?.recoveryOnly&&cloudReady.scheduleAvailable===false&&<p className="mt-2 text-xs text-amber-800">Automatic cloud scheduling requires stable runtime launcher integration. Manual encrypted backup remains available.</p>}
+      <section className="rounded-xl border border-slate-200 bg-white p-4"><Cloud className="h-6 w-6 text-slate-600"/><h3 className="mt-2 font-bold text-slate-900">Google Drive backup</h3><p className="mt-1 text-xs">{status ? labels[status.phase] || 'Unknown status' : 'Checking status…'}</p><div className="mt-3 space-y-1 rounded-xl bg-slate-50 p-3 text-sm">
+        <p role="status" className="font-semibold">{driveLabel(cloudReady)}</p>
+        {cloudReady?.ready&&cloudReady.ownerEmail&&!cloudReady.recoveryOnly&&<p className="break-all">Saved Google account: {cloudReady.ownerEmail}</p>}
+        {cloudReady?.ready&&local?.mode?.endsWith('-installed')&&<p className="text-xs">Use “Check available space” to test live Drive access.</p>}
+        {cloudReady?.ready&&!cloudReady.recoveryOnly&&<p>{cloudDailyLabel(cloudReady,status)}</p>}
+      </div>
+      {local?.enabled&&local.mode==='windows-installed'&&cloudReady?.ready&&cloudReady.scheduleAvailable&&cloudReady.scheduled===false&&cloudReady.recoveryOnly===false&&<button type="button" className="mt-3 rounded bg-blue-800 px-3 py-2 text-sm font-semibold text-white disabled:opacity-40" disabled={busy||cloudBusy||!!action||local.running||inspectionBusy} onClick={()=>void protectDrive()}>Back up now and enable daily backups</button>}
+      <div className="mt-3 flex flex-wrap gap-2">{local?.enabled&&cloudReady?.setupAllowed===true&&!cloudReady.ready&&<button type="button" disabled={cloudBusy||busy||!!action||local.running} onClick={()=>setDriveWizard('new')} className="rounded bg-slate-900 px-3 py-2 text-xs font-semibold text-white">Connect Google Drive</button>}{local?.mode==='windows-installed'&&cloudReady?.setupAllowed===true&&!cloudReady.ready&&<button type="button" disabled={cloudBusy||busy||!!action||local.running} onClick={()=>setDriveWizard('recover')} className="rounded border px-3 py-2 text-xs font-semibold">Recover existing cloud backups</button>}{local?.mode==='windows-installed'&&cloudReady?.ready&&!cloudReady.recoveryOnly&&<details><summary className="cursor-pointer p-2 text-xs">Connection options</summary><button type="button" disabled={cloudBusy||busy||!!action||local.running} onClick={()=>setDriveWizard('reconnect')} className="rounded border px-2 py-1.5 text-xs font-semibold">Reconnect Google account</button></details>}<button type="button" onClick={checkCloud} className="rounded border px-2 py-1.5 text-xs">Refresh connection status</button><button type="button" disabled={!local?.enabled||!cloudReady?.ready||cloudReady?.recoveryOnly||!health||health.lockPresent||cloudBusy||busy||!!action||local.running} onClick={()=>cloudAction(false)} className="rounded bg-amber-400 px-3 py-2 text-xs font-bold disabled:opacity-40">{cloudBusy?'Working…':'Encrypted backup now'}</button><button type="button" disabled={!local?.enabled||(!cloudReady?.scheduled&&(!cloudReady?.ready||!cloudReady?.firstVerified))||!cloudReady?.scheduleAvailable||cloudBusy||busy||!!action||local.running} onClick={()=>cloudAction(true,cloudReady?.scheduled===true)} className="rounded border px-3 py-2 text-xs font-semibold disabled:opacity-40">{cloudReady?.scheduled?'Disable daily cloud backup':'Enable automatic daily backup'}</button></div>{cloudReady?.recoveryOnly&&<p role="status" className="mt-2 text-xs font-semibold text-amber-800">Recovery-only connection. Download and verify your backup in the Recovery Center. Cloud uploads and new daily schedules are disabled until a separately authorized recovery cutover.</p>}{cloudReady?.ready&&!cloudReady?.recoveryOnly&&!cloudReady?.firstVerified&&!cloudReady?.scheduled&&<p className="mt-2 text-xs text-amber-800">Complete the first verified encrypted backup to unlock the daily schedule.</p>}{cloudReady?.scheduled&&<p className="mt-2 text-xs text-emerald-800">Daily cloud backup enabled · {cloudReady.schedulePolicy==='rolling-daily'?'when the latest data copy is 24 hours old, including missed backups':'8 PM Sri Lanka time'} · retries after failure while POS is running.</p>}{cloudReady?.ready&&!cloudReady?.recoveryOnly&&cloudReady.scheduleAvailable===false&&<p className="mt-2 text-xs text-amber-800">Automatic cloud scheduling requires stable runtime launcher integration. Manual encrypted backup remains available.</p>}
       {cloudReady?.ready&&local?.mode?.endsWith('-installed')&&<div className="mt-3 rounded-lg border border-slate-200 p-3 text-xs space-y-2"><div className="flex flex-wrap items-center justify-between gap-2"><strong>Google storage capacity</strong><button type="button" disabled={quotaBusy||cloudBusy||busy||!!action||local.running} onClick={()=>void checkQuota()} className="rounded border px-2 py-1.5 disabled:opacity-40">{quotaBusy?'Checking…':'Check available space'}</button></div>{quota&&<><p>{(quota.freeBytes/1073741824).toFixed(2)} GB free of {(quota.totalBytes/1073741824).toFixed(2)} GB · shared Google account storage</p><p role="status" className={quota.capacity.allowed?'text-emerald-800':'text-amber-800'}>{quota.capacity.allowed?'Estimated capacity for another full backup is available.':'Insufficient estimated cloud storage for another full backup. Existing backups are retained.'}</p><p>Checked {new Date(quota.checkedAt).toLocaleString()}. Quota can change after this check.</p></>}{quotaMessage&&<p role="status">{quotaMessage}</p>}</div>}
       {cloudReady?.ready&&local?.mode?.endsWith('-installed')&&<div className="mt-3 rounded-lg border p-3 text-xs space-y-2"><strong>Business data changes</strong><p>{cloudReady.frequentEnabled?'Additional checks every 15 minutes · up to four cloud attempts in a rolling 24-hour window before optional uploads pause. Daily backups and failed-upload retries remain separate.':'Advisory check of tracked business tables. Optional additional uploads are disabled.'}</p>{local.mode==='windows-installed'&&cloudReady.scheduled&&!cloudReady.recoveryOnly&&<button type="button" disabled={cloudBusy||busy||!!action||local.running||!cloudReady.firstVerified} onClick={()=>void changeFrequency(!cloudReady.frequentEnabled)} className="rounded border px-2 py-1.5 font-semibold">{cloudReady.frequentEnabled?'Disable additional backups':'Enable additional backups'}</button>}<button type="button" disabled={changeBusy||cloudBusy||local.running} onClick={()=>void checkBusinessChanges()} className="rounded border px-2 py-1.5">{changeBusy?'Checking…':'Check business changes'}</button>{changeState&&<p role="status">{changeState}</p>}</div>}
-      {cloudMessage&&<p role="status" className="mt-2 text-xs">{cloudMessage}</p>}{driveWizard&&<GoogleDriveSetupWizard authToken={authToken} reconnect={driveWizard==='reconnect'} recover={driveWizard==='recover'} onClose={()=>setDriveWizard(null)} onConnected={()=>{void checkCloud();setDriveWizard(null);setCloudMessage(driveWizard==='recover'?'Recovery-only connection prepared. Select, download and verify an existing backup in the Recovery Center.':'Google Drive connection confirmed. Run an encrypted backup now and verify it before enabling the daily schedule.');}}/>}</section>
+      {cloudMessage&&<p role="status" className="mt-2 text-xs">{cloudMessage}</p>}{driveWizard&&<GoogleDriveSetupWizard authToken={authToken} reconnect={driveWizard==='reconnect'} recover={driveWizard==='recover'} onClose={()=>setDriveWizard(null)} onConnected={()=>{if(driveWizard==='recover')setDiscover(true);void checkCloud();setDriveWizard(null);setCloudMessage(driveWizard==='recover'?'Recovery-only connection prepared. Select, download and verify an existing backup in the Recovery Center.':'Google Drive connection confirmed. Run an encrypted backup now and verify it before enabling the daily schedule.');}}/>}</section>
     </div>
     {local?.enabled && <section hidden={workspace!=='history'} className="rounded-xl border border-slate-200 bg-white p-3 space-y-3">
       <div className="flex items-center justify-between gap-2"><div><h3 className="font-bold text-slate-900">Local backup history</h3><p className="text-xs text-slate-500">Backup sets retained on this database computer.</p></div><button type="button" disabled={historyLoading} onClick={refreshHistory} className="rounded-lg border px-3 py-2 text-xs font-semibold disabled:opacity-50">{historyLoading?'Refreshing…':'Refresh'}</button></div>
@@ -422,7 +467,7 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
     </section>}
     {local?.enabled && <section hidden={workspace!=='recovery'} className="rounded-xl border border-slate-200 bg-white p-3 space-y-3">
       <h3 className="font-bold text-slate-900">Recovery test wizard</h3>
-      <CloudRecoveryDownloadPanel authToken={authToken} disabled={busy||cloudBusy||!!action||local.running} connected={!!cloudReady?.ready} canRestore={local.mode==='windows-installed'} onGuidedPrepare={prepareGuidedRecovery} onSelectCopy={copy=>{setDownloadedCopy(copy);setRecoveryArchive('');setTrustedBackupConfirmed(false);setRecoveryConfirmation('');setRecoveryResult(null);setRecoveryPreflight(null);setRollbackCandidate(null);}}/>
+      <CloudRecoveryDownloadPanel autoDiscover={discover} authToken={authToken} disabled={busy||cloudBusy||!!action||local.running} connected={!!cloudReady?.ready} canRestore={local.mode==='windows-installed'} onGuidedPrepare={prepareGuidedRecovery} onSelectCopy={copy=>{setDownloadedCopy(copy);setRecoveryArchive('');setTrustedBackupConfirmed(false);setRecoveryConfirmation('');setRecoveryResult(null);setRecoveryPreflight(null);setRollbackCandidate(null);}}/>
       {action==='guided-recovery'&&<p role="status" className="rounded-lg bg-slate-100 p-3 text-xs">Preparing the selected backup: download, isolated restoration and recovery review. Keep the application open. Your working database is not being replaced.</p>}
       <p className="text-xs text-slate-600">Restore a verified backup into a new isolated database. This does not replace the working database. Local archive tests retain their test database for inspection. Downloaded cloud copies use a disposable separate PostgreSQL instance without network access or live database volumes.</p>
       <label className="block text-xs font-semibold">1. Choose a complete backup<select className="mt-1 block w-full rounded border p-2" value={recoveryArchive} disabled={!!action||busy||cloudBusy} onChange={e=>{setDownloadedCopy(null);setTrustedBackupConfirmed(false);setRecoveryArchive(e.target.value);setRecoveryConfirmation('');setRecoveryResult(null);}}><option value="">Select a backup</option>{history.filter(row=>row.complete).map(row=><option key={row.name} value={row.name}>{new Date(row.createdAt).toLocaleString()} · {row.name}</option>)}</select></label>
@@ -449,7 +494,7 @@ export default function BackupRecoveryView({ authToken }: { authToken: string })
         <ol className="my-3 list-decimal space-y-1 pl-5">
           <li>Install rclone and run <code>rclone config</code>. Create a Google Drive remote named <code>ars-drive</code> using the ARS business account.</li>
           <li>Create a crypt remote named <code>ars-encrypted</code> pointing to <code>ars-drive:ARS-Backups</code>. Save the encryption password and salt offline for recovery.</li>
-          <li>Return to Backup now, select Check connection setup, run an encrypted backup, then enable the daily schedule. Keep the POS server and Docker available. Installed daily backups catch up when the latest data copy is 24 hours old; legacy schedules still run at 8 PM.</li>
+          <li>Return to Backup now, select Refresh connection status, run an encrypted backup, then enable the daily schedule. Keep the POS server and Docker available. Installed daily backups catch up when the latest data copy is 24 hours old; legacy schedules still run at 8 PM.</li>
         </ol>
         <Command command={mint ? 'bash scripts/mint/install-drive-backup.sh' : 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-drive-backup.ps1 -At 20:00'}/>
         <p className="my-2">Installed automated backups preserve local archives. Monitor available disk space and keep verified off-device copies. Drive keeps each uploaded set until the owner removes it.</p>

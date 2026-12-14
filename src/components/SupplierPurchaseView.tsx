@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import {useEntryDraft} from '../utils/useEntryDraft';
 import { WizardProgress, WizardNavigation } from './WizardNavigation';
 import {purchaseOrderDocument} from '../utils/purchaseOrderDocument';
@@ -341,6 +342,12 @@ export default function SupplierPurchaseView({
   const [orderTo,setOrderTo]=useState('');
   const [visiblePurchaseCount, setVisiblePurchaseCount] = useState(12);
   const [visibleSupplierCount, setVisibleSupplierCount] = useState(12);
+  useWorkCopy('Supplier',isSupOpen,{supName,supCompany,supPhone,supEmail,supAddress,supTax});
+  useWorkCopy('Purchase order',isPOOpen,{poSupplierId,poItems,selectedAddProductId,variantId,sellingUnitId,addQty,addCost});
+  useWorkCopy('Supplier payment',!!paymentDraft,{paymentDraft,paymentAmount,paymentMethod,paymentDate,paymentNote,sourceId});
+  useWorkCopy('Purchase return',!!returnOrder,{returnDate,returnReason,returnEvidence,returnDraft});
+  useWorkCopy('Supplier refund',!!refundReturnId,{refundReturnId,refundAmount,refundAccount,refundDate,refundEvidence});
+
   useEffect(()=>setVisiblePurchaseCount(12),[orderSupplier,orderStatus,orderFrom,orderTo,purchaseSearch]);
   useEffect(()=>{setOrderSupplier('');setOrderStatus('');setOrderFrom('');setOrderTo('');setPurchaseSearch('');setSearchTerm('');setVisiblePurchaseCount(12);setVisibleSupplierCount(12);},[financialShopId,financialAuthToken]);
 

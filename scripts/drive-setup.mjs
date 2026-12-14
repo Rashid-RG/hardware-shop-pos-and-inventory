@@ -276,3 +276,13 @@ export async function withVerifiedManagedRecoveryKeys({project,backupRoot,expect
   }finally{await rm(stage,{recursive:true,force:true}).catch(()=>{});}
  });
 }
+
+// Display the account verified at setup, not a claim of live OAuth access.
+// Never expose configuration, token, crypt keys or provider identifiers.
+export async function savedDriveOwner(project,email){
+ if(!validOwnerEmail(email))return null;
+ try{
+  const {binding}=await reconnectContext(project);
+  return binding.verifiedOwnerEmail?.toLowerCase()===email.toLowerCase()?email:null;
+ }catch{return null;}
+}

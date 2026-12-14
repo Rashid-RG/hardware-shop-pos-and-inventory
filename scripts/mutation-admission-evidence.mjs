@@ -100,6 +100,7 @@ export function bindAdmittedDesktopResponse(response,tracker,beginActivity){
 import {AsyncLocalStorage} from 'node:async_hooks';
 
 export const desktopReadOnlyRoutes=Object.freeze([
+ "/work-recovery/key",
  "/auth/setup-status",
  "/desktop-update/status",
  "/desktop-update/details",
@@ -120,6 +121,7 @@ export const desktopReadOnlyRoutes=Object.freeze([
  "/backup/local-history",
  "/backup/storage-health",
  "/backup/drive-status",
+ "/backup/cloud-readiness",
  "/shop-qr",
  "/manual-expenses",
  "/manual-expenses/unassigned",

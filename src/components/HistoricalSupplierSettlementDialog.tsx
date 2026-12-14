@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import React,{useEffect,useRef,useState} from 'react';
 import {AccountingEditorModal} from './AccountingEditorModal';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
@@ -12,6 +13,8 @@ export default function HistoricalSupplierSettlementDialog({bill,authToken,shopI
  const [accounts,setAccounts]=useState<Account[]>([]),[history,setHistory]=useState<Payment[]>([]),[ready,setReady]=useState(false),[error,setError]=useState(''),[busy,setBusy]=useState(false),[revision,setRevision]=useState(0),[receipt,setReceipt]=useState('');
  const [amount,setAmount]=useState(''),[date,setDate]=useState(today),[method,setMethod]=useState<Draft['method']>('Cash'),[accountId,setAccountId]=useState(''),[note,setNote]=useState('');
  const [remaining,setRemaining]=useState(bill.outstanding),[pending,setPending]=useState<Draft|null>(null);
+  useWorkCopy('Supplier settlement',true,{amount,date,method,accountId,note});
+
  const lock=useRef(false),initialDate=useRef(date);
  const dirty=!!(amount||accountId||note)||method!=='Cash'||date!==initialDate.current;
  useWorkspaceBlocker(()=>lock.current||busy||!!pending||dirty);

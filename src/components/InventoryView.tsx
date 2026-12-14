@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import { SidePanelFrame } from './SidePanelFrame';
 import { EditorDialogFrame } from './EditorDialogFrame';
 import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog';
@@ -70,6 +71,8 @@ export default function InventoryView({
   const discard=useConfirmationDialog();
   const [reviewRequired,setReviewRequired]=useState(false);
   const [originalStock,setOriginalStock]=useState<{id:string;shopId:string|undefined;quantity:number;packaging:string}|null>(null);
+  useWorkCopy('Stock adjustment',isAdjustOpen,{selectedProductId,qtyDifference,adjustUnitId,adjustType,reason});
+
   const packagingSignature=(p:Product)=>JSON.stringify({shared:p.sharedStockUnits??null,variants:(p.variants||[]).map(v=>({id:v.id,quantity:v.quantity}))});
   const selectAdjustmentProduct=(id:string)=>{
     const p=products.find(item=>item.id===id);

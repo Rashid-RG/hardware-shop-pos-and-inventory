@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import {useEntryDraft} from '../utils/useEntryDraft';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Database, RefreshCcw, Table2, ShieldAlert, Users, UserPlus, PencilLine, Trash2, KeyRound } from 'lucide-react';
@@ -43,6 +44,8 @@ export default function DBAdminView({ draftOwner, authToken, shopId, shopName, o
 
   const [addingSamples, setAddingSamples] = useState(false);
   const [adminWorkspace,setAdminWorkspace]=useState<'accounts'|'editor'|'samples'>('accounts');
+  useWorkCopy('Account contact',adminWorkspace==='editor',{name:userForm.name,email:userForm.email});
+
   async function addSamples() {
     if (!window.confirm('Add 8 labeled test records to ' + shopName + '? Sample stock will count toward this branch’s inventory.')) return;
     setAddingSamples(true);

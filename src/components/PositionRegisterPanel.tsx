@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import React,{useEffect,useRef,useState} from 'react';
 import {AccountingEditorModal} from './AccountingEditorModal';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
@@ -14,6 +15,8 @@ const field='block w-full rounded border p-2 text-sm';
 export default function PositionRegisterPanel({authToken,shopId,owner,canApprove,settings}:{authToken:string;shopId:string;owner?:string;canApprove:boolean;settings:StoreSettings}){
  const today=reportDay(new Date());
  const [loaded,setLoaded]=useState<{scope:string;rows:Entry[]}|null>(null),[revision,setRevision]=useState(0),[error,setError]=useState(''),[search,setSearch]=useState(''),[filter,setFilter]=useState(''),[page,setPage]=useState(0),[open,setOpen]=useState(false),[kind,setKind]=useState<Kind>('Fixed asset'),[reference,setReference]=useState(''),[label,setLabel]=useState(''),[amount,setAmount]=useState(''),[date,setDate]=useState(today),[evidence,setEvidence]=useState(''),[pending,setPending]=useState<Request|null>(null),[ready,setReady]=useState(false),[busy,setBusy]=useState(false);
+  useWorkCopy('Position register',!!open,{kind,reference,label,amount,date,evidence});
+
  const key='ars:position-register:'+JSON.stringify([owner||'',shopId]),scope=JSON.stringify([key,authToken,revision]),live=useRef(key),lock=useRef(false);live.current=key;
  const initial=useRef({kind:'Fixed asset',reference:'',label:'',amount:'',date:today,evidence:''});
  const draftDirty=kind!==initial.current.kind||reference!==initial.current.reference||label!==initial.current.label||amount!==initial.current.amount||date!==initial.current.date||evidence!==initial.current.evidence;

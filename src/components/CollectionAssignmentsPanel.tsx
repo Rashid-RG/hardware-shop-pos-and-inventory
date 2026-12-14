@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import React,{useEffect,useRef,useState} from 'react';
 import type {Customer} from '../types';
 type Assignment={customer_id:string;employee_id:string;employee_name:string};
@@ -7,6 +8,8 @@ type Draft={requestId:string;customerId:string;employeeId:string|null;reason:str
 const field='rounded-lg border px-3 py-2 text-sm';
 export default function CollectionAssignmentsPanel({authToken,shopId,owner,customers=[],representative=false}:{authToken:string;shopId:string;owner?:string;customers?:Customer[];representative?:boolean}){
  const [data,setData]=useState<Data|null>(null),[error,setError]=useState(''),[revision,setRevision]=useState(0),[customer,setCustomer]=useState(''),[employee,setEmployee]=useState(''),[reason,setReason]=useState(''),[pending,setPending]=useState<Draft|null>(null),[ready,setReady]=useState(false),[busy,setBusy]=useState(false);
+  useWorkCopy('Collection assignment',true,{customer,employee,reason});
+
  const lock=useRef(false),key='ars:collection-assignment:'+JSON.stringify([owner,shopId]),headers={Authorization:'Bearer '+authToken,'X-Shop-Id':shopId};
  useEffect(()=>{setReady(false);setPending(null);if(representative||!owner)return;try{setPending(JSON.parse(localStorage.getItem(key)||'null'));setReady(true);}catch{setError('Saved request unavailable. Assignment changes disabled.');}},[key,owner,representative]);
  useEffect(()=>{const c=new AbortController();setData(null);fetch(representative?'/api/representative/collection-tasks':'/api/collection-assignments',{headers,cache:'no-store',signal:c.signal}).then(async r=>{const d=await r.json();if(!r.ok)throw Error(d.error||'Unable to load tasks.');if(!c.signal.aborted)setData(d);}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[authToken,shopId,revision,representative]);

@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import { WizardProgress, WizardNavigation } from './WizardNavigation';
 import { EditorDialogFrame } from './EditorDialogFrame';
@@ -36,6 +37,8 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
  const [etaTo,setEtaTo]=useState('');
  const [form,setForm]=useState({purchaseOrderId:'',shipmentReference:'',containerNumber:'',etaDate:'',
    currency:'CNY',exchangeRateLkr:'',freightLkr:'0',customsLkr:'0',clearanceLkr:'0',notes:''});
+  useWorkCopy('Shipment',registerOpen,{form});
+
  const shipmentDirty=!!(form.purchaseOrderId||form.shipmentReference||form.containerNumber||form.etaDate||form.currency!=='CNY'||form.exchangeRateLkr||form.freightLkr!=='0'||form.customsLkr!=='0'||form.clearanceLkr!=='0'||form.notes);
  useWorkspaceBlocker(()=>registrationLock.current||saving||registerOpen);
  const closeRegistration=()=>{

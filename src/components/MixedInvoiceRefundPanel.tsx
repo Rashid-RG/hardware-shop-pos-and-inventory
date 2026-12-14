@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import {refundRecoveryState,preserveRefundRecovery,retireRefundRecovery,type RefundRecoveryMarker} from '../utils/refundRecovery';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import React,{useEffect,useId,useRef,useState} from 'react';
@@ -12,6 +13,8 @@ export function MixedInvoiceRefundPanel({invoice,token,shopId,onRefresh,recovery
  const [recordedStatus,setRecordedStatus]=useState('');
  const lock=useRef(false);
  const [reviewOpen,setReviewOpen]=useState(false);
+  useWorkCopy('Invoice refund',true,{reason});
+
  useWorkspaceBlocker(()=>lock.current||busy||reviewOpen);
  const dialogRef=useRef<HTMLDialogElement>(null);
  const dialogLabel=useId();

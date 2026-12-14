@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import React,{useEffect,useRef,useState} from 'react';
 import {AccountingEditorModal} from './AccountingEditorModal';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
@@ -30,6 +31,8 @@ export default function SupplierPayablePanel({authToken,shopId,owner,canApprove,
  const q=search.toLowerCase().trim(),size=40;
  const orders=(data?.orders||[]).filter(o=>(!bucket||o.bucket===bucket)&&[o.supplier_name,o.po_number].some(v=>String(v||'').toLowerCase().includes(q)));
  const [statementSupplier,setStatementSupplier]=useState<{scope:string;id:string}|null>(null);
+  useWorkCopy('Payable follow-up',!!selected,{dueDate,evidence});
+
  const supplierOptions=(data?.supplierAccounts||[]).map(a=>[a.id,a.name]);
  const statementId=statementSupplier?.scope===scope?statementSupplier.id:'';
  const statementOrders=(data?.allOrders||[]).filter(o=>o.supplier_id===statementId);

@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import React, { useMemo, useState } from 'react';
 import { Calculator, Container, Plus, Trash2, ShieldCheck } from 'lucide-react';
 import { estimateImportLandedCost, type ImportLine } from '../utils/importLandedCost';
@@ -14,6 +15,8 @@ export default function ImportCostPlanner() {
   const [otherLkr, setOtherLkr] = useState(0);
   const [lines, setLines] = useState<ImportLine[]>([newLine()]);
   const [workspace, setWorkspace] = useState<'input'|'estimate'>('input');
+  useWorkCopy('Import estimate',true,{currency,exchangeRateLkr,freightLkr,dutiesLkr,clearanceLkr,otherLkr,lines});
+
   const result = useMemo(() => {
     try {
       return { estimate: estimateImportLandedCost({ currency, exchangeRateLkr, freightLkr, dutiesLkr, clearanceLkr, otherLkr, lines }), error: '' };

@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import React,{useEffect,useRef,useState} from 'react';
 import {AccountingEditorModal} from './AccountingEditorModal';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
@@ -15,6 +16,8 @@ function Accounts({authToken,shopId,canManage}:{authToken:string;shopId:string;c
  const [search,setSearch]=useState(''),[kind,setKind]=useState(''),[status,setStatus]=useState(''),[page,setPage]=useState(0);
  const [draft,setDraft]=useState<Account|null>(null),[editing,setEditing]=useState(false),[seed,setSeed]=useState(false),[busy,setBusy]=useState(false);
  const [history,setHistory]=useState<{account:Account;rows:Audit[]|null;error:string}|null>(null);
+  useWorkCopy('Ledger account',!!draft,{draft});
+
  const lock=useRef(false),live=useRef(true);
  const baseline=useRef<Account>(empty);
  const draftDirty=!!draft&&(draft.code!==baseline.current.code||draft.name!==baseline.current.name||draft.kind!==baseline.current.kind||draft.active!==baseline.current.active);

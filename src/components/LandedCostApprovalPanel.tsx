@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import React,{useEffect,useRef,useState} from 'react';
 import {ReportExportMenu} from './ReportExportMenu';
@@ -20,6 +21,8 @@ export default function LandedCostApprovalPanel({shipmentId,reference,authToken,
  const submit=(e:React.FormEvent)=>{e.preventDefault();if(!data||data.approved||pending||!ready||!canApprove||lock.current||!evidence.trim()||!['Pending','Ordered'].includes(data.snapshot.status))return;if(!window.confirm('Permanently approve the landed cost snapshot for '+reference+'? Confirm that supporting documents and all charges have been verified.'))return;const p={requestId:crypto.randomUUID(),evidence:evidence.trim(),expectedSnapshot:data.snapshot};try{localStorage.setItem(key,JSON.stringify(p));}catch{setError('Cannot safely persist approval request.');return;}setPending(p);void send(p);};
  const s=data?.snapshot;
  const [itemSearch,setItemSearch]=useState('');
+  useWorkCopy('Landed cost',true,{evidence});
+
  const visibleItems=(s?.items||[]).filter(i=>[i.productName,i.itemId,i.sellingUnitLabel].some(v=>String(v||'').toLowerCase().includes(itemSearch.trim().toLowerCase())));
  const chargeRatio=s&&s.goodsTotal>0?s.chargesTotal/s.goodsTotal*100:null;
  const report=():BusinessReport=>{if(!s||!data)throw Error('Load cost review first.');return {title:'Shipment landed cost — '+(data.approved?'Approved':'Preview only'),filename:'ars-landed-cost-'+s.poNumber,period:reference+' | '+s.poNumber+' | LKR purchase-order basis',headers:['Product','Purchase unit','Ordered qty','Base factor','Base qty','Goods (LKR)','Charges (LKR)','Landed (LKR)','Cost / purchase unit (LKR)','Cost / base unit (LKR)'],moneyColumns:[5,6,7,8,9],rows:s.items.map(i=>[i.productName,i.sellingUnitLabel||'Original unit',i.quantity,i.factor,i.baseQuantity,i.goodsCost,i.allocatedCharges,i.landedTotal,i.landedTotal/i.quantity,i.landedBaseUnitCost]),summary:[{label:'Goods',value:s.goodsTotal},{label:'Charges',value:s.chargesTotal},{label:'Landed total',value:s.landedTotal}],csvPreamble:[['Status',data.approved?'Approved':'Preview only'],['Evidence',data.approval?.evidence||'Not approved'],['Approved by',data.approval?.approved_by||'Not approved'],['Goods',s.goodsTotal],['Charges',s.chargesTotal],['Landed total',s.landedTotal]]};};

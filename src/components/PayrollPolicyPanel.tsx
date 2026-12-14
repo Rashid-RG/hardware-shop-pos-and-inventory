@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import React,{useEffect,useRef,useState} from 'react';
 import {reportDay} from '../utils/reporting';
 type Props={shopId:string;authToken:string;owner:string;key?:string};
@@ -13,6 +14,8 @@ export default function PayrollPolicyPanel({shopId,authToken,owner}:Props){
  const [month,setMonth]=useState(period),[employee,setEmployee]=useState(''),[employer,setEmployer]=useState(''),[etf,setEtf]=useState(''),[rules,setRules]=useState(''),[authority,setAuthority]=useState(''),[evidence,setEvidence]=useState(''),[decision,setDecision]=useState<'Approved'|'Rejected'>('Approved');
  const [pending,setPending]=useState<Request|null>(null),[ready,setReady]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const [executable,setExecutable]=useState(false),[epfKinds,setEpfKinds]=useState<string[]>(['Base']),[etfKinds,setEtfKinds]=useState<string[]>(['Base']),[epfLeave,setEpfLeave]=useState(''),[etfLeave,setEtfLeave]=useState(''),[confirmed,setConfirmed]=useState(false);
+  useWorkCopy('Payroll policy',!!dialog,{month,employee,employer,etf,rules,authority,evidence,epfKinds,etfKinds,epfLeave,etfLeave});
+
  const lock=useRef(false);
  useEffect(()=>{try{if(!owner)throw Error('Identity required.');const raw=localStorage.getItem(key);if(raw){const saved=JSON.parse(raw);if(!saved||!saved.body||!['prepare','review'].includes(saved.kind))throw Error('Invalid saved request.');setPending(saved);}setReady(true);}catch{setError('Saved policy request requires administrator assistance.');}},[key]);
  useEffect(()=>{const c=new AbortController();setRows(null);setPage(0);fetch('/api/ars/payroll/policies',{headers,cache:'no-store',signal:c.signal}).then(async r=>{const d=await r.json();if(!r.ok||!Array.isArray(d))throw Error(d.error||'Policy register unavailable.');if(!c.signal.aborted)setRows(d);}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[shopId,authToken,refresh]);

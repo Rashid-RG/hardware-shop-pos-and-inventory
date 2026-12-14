@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import React,{useEffect,useRef,useState} from 'react';
 import type {Customer,Role,StoreSettings} from '../types';
 import HistoricalCollectionDialog from './HistoricalCollectionDialog';
@@ -16,6 +17,8 @@ export default function HistoricalOutstandingPanel({authToken,shopId,customers,r
  const [activation,setActivation]=useState<Bill|null>(null),[activationEvidence,setActivationEvidence]=useState(''),[confirmed,setConfirmed]=useState(false),[activationBusy,setActivationBusy]=useState(false),[activationError,setActivationError]=useState('');
  const activationLock=useRef(false);
  const [collection,setCollection]=useState<{bill:Bill;scope:string}|null>(null);
+  useWorkCopy('Historical outstanding',!!open,{form});
+
  const scopeKey=JSON.stringify([shopId,authToken,role]);
  const headers={Authorization:'Bearer '+authToken,'X-Shop-Id':shopId};
  useEffect(()=>{const c=new AbortController();setLoaded(false);setRows([]);setError('');fetch('/api/historical-receivables',{headers:{Authorization:'Bearer '+authToken,'X-Shop-Id':shopId},cache:'no-store',signal:c.signal}).then(async r=>{const data=await r.json();if(!r.ok||!Array.isArray(data))throw Error(data.error||'Unable to load historical bills.');if(!c.signal.aborted){setRows(data);setLoaded(true);}}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[authToken,shopId,revision]);

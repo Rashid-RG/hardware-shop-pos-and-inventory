@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import {printQuotation} from '../utils/quotationDocument';
 import { arsDisplayName } from '../utils/arsPrintLogo';
 import { reportDay } from '../utils/reporting';
@@ -110,6 +111,8 @@ export default function QuotationView({
   const [creditEvidence,setCreditEvidence]=useState('');
   const [accountError,setAccountError]=useState('');
   const [accountsLoading,setAccountsLoading]=useState(false);
+  useWorkCopy('Quotation',isComposing,{quoteItems,quoteDiscount,quoteNotes,validUntil,selectedSalesRepId,customerId:selectedCustomer?.id,paymentMethod,accountId,dueDate,creditEvidence});
+
   React.useEffect(()=>{
     setAccounts([]);setAccountId('');setSelectedSalesRepId('');setDueDate('');setCreditEvidence('');setAccountError('');
     if(!canSelectPriceTier||!taxConfig.activeShopId){setAccountsLoading(false);return;}

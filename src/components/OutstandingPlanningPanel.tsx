@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import React,{useState} from 'react';
 import type {Customer,StoreSettings} from '../types';
 import type {BusinessReport} from '../utils/businessReport';
@@ -10,6 +11,8 @@ const field='rounded-lg border border-slate-300 px-3 py-2 text-sm';
 const money=(n:number)=>'Rs. '+n.toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2});
 export default function OutstandingPlanningPanel({asOf,bills,accounts,customers,settings,shopId,onCollect,onHistorical,forecastOnly=false,authToken,owner,onPosted}:{authToken?:string;owner?:string;onPosted?:()=>void;asOf:string;bills:Bill[];accounts:Account[];customers:Customer[];settings:StoreSettings;shopId:string;onCollect:(customerId:string,invoiceId:string)=>void;onHistorical:()=>void;forecastOnly?:boolean}){
  const [customerId,setCustomerId]=useState(''),[amount,setAmount]=useState(''),[consent,setConsent]=useState(false),[copyMessage,setCopyMessage]=useState('');
+  useWorkCopy('Collection plan',true,{customerId,amount});
+
  const account=accounts.find(a=>a.id===customerId),customer=customers.find(c=>c.id===customerId),valid=!!account&&!account.requires_review&&account.difference===0&&account.unallocated_payments===0;
  const rows=valid?bills.filter(b=>b.customer_id===customerId&&b.outstanding>0&&b.bucket!=='Review'):[],total=Math.round(rows.reduce((n,b)=>n+b.outstanding,0)*100)/100;
  let plan:ReturnType<typeof previewOldestFirst<Bill>>|null=null,issue='';if(amount&&customerId)try{plan=previewOldestFirst(bills,customerId,Number(amount),accounts);}catch(e){issue=e instanceof Error?e.message:'Unable to calculate allocation.';}

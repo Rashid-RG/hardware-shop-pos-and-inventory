@@ -1,3 +1,4 @@
+# Validate encrypted cross-module working copies on TEST only.
 # Validate shared close interlock, invoice autosave and contact draft recovery; TEST only.
 # Run unchanged full acceptance CI for the exact v1.0.29 to v1.0.30 TEST transition and receipt binding.
 # Re-run all acceptance-only checks after fixing the return-history SQL subquery and asserting its healthy baseline.

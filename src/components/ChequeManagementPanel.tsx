@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import { EditorDialogFrame } from './EditorDialogFrame';
 import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog';
@@ -40,6 +41,8 @@ export default function ChequeManagementPanel({authToken,shopId,owner,customers,
   const [note,setNote]=useState('');
   const [pending,setPending]=useState<Saved|null>(null);
   const [ready,setReady]=useState(false);
+  useWorkCopy('Customer cheque',!!mode,{customerId,invoiceId,number,bank,drawer,amount,received,due,date,deposit,note});
+
   const storageKey='ars:pending-cheque:'+JSON.stringify([owner||'',shopId]);
   const today=reportDay(new Date());
  const discard=useConfirmationDialog();

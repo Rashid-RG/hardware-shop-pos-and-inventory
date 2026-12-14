@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import { EditorDialogFrame } from './EditorDialogFrame';
 import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog';
@@ -76,6 +77,8 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
  const editOwnership=(partner:Partner,value:string)=>setOwnershipDrafts(previous=>{const next={...previous};const baseline=previous[partner.id]?previous[partner.id].baseline:partner.ownership_percent;if(value===String(baseline??''))delete next[partner.id];else next[partner.id]={value,baseline};return next;});
  const discardOwnership=(id:string)=>{if(ownershipBusy.current||busy||!window.confirm('Discard this unrecorded ownership percentage? No ownership will change.'))return;setOwnershipDrafts(previous=>{const next={...previous};delete next[id];return next;});};
  const [agreementEdited,setAgreementEdited]=useState(false),[profitEdited,setProfitEdited]=useState(false);
+  useWorkCopy('Partner and capital',true,{name,ownership,partnerId,type,amount,reference,note,date,accountId,agreementMonth,agreementReference,agreementShares,profitPeriod,profitNote,ownershipDrafts});
+
  const partnerOperationBlocked=()=>busy||permanentLock.current||registrationLock.current||capitalLock.current||reviewLock.current||reviewBusy||partnerFormOpen||(capitalFormOpen&&!pending)||!!capitalDetail||!!discard.request||agreementEdited||profitEdited||ownershipDirty||ownershipBusy.current;
  useWorkspaceBlocker(partnerOperationBlocked);
  const discardAgreement=()=>{if(busy||permanentLock.current||!window.confirm('Discard unrecorded ownership agreement details? No ownership will change.'))return;setAgreementMonth(new Date().toISOString().slice(0,7));setAgreementReference('');setAgreementShares(Object.fromEntries(partners.filter(p=>p.is_active).map(p=>[p.id,String(p.ownership_percent??'')])));setAgreementEdited(false);};

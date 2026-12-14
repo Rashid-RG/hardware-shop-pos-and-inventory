@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import React,{useEffect,useState,useRef} from 'react';
 import {AccountingEditorModal} from './AccountingEditorModal';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
@@ -17,6 +18,8 @@ function Wizard({authToken,shopId,canManage}:Props){
  const [step,setStep]=useState(0),[date,setDate]=useState(''),[evidence,setEvidence]=useState(''),[lines,setLines]=useState<Line[]>([]),[pending,setPending]=useState<Proposal|null>(null),[selected,setSelected]=useState<Saved|null>(null);
  const [error,setError]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false);
  const [decision,setDecision]=useState<'Approved'|'Rejected'>('Approved'),[reviewEvidence,setReviewEvidence]=useState(''),[reviewError,setReviewError]=useState('');
+  useWorkCopy('Opening balance',true,{date,evidence,lines,reviewEvidence});
+
  const lock=useRef(false),live=useRef(true);
  const documentGuard=useRef<()=>boolean>(()=>false);
  const proposalDirty=!!(date||evidence||lines.length);
@@ -75,6 +78,8 @@ function DocumentaryReview({authToken,shopId,data,canManage,documentGuard,parent
  const [history,setHistory]=useState<DocumentRecord[]>([]),[revision,setRevision]=useState(0),[error,setError]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false),[open,setOpen]=useState(false);
  const [draft,setDraft]=useState<Evidence[]>(()=>data.rows.map(r=>({kind:r.kind,source:r.source,reference:'',explanation:''})));
  const [pending,setPending]=useState<DocumentSubmission|null>(null);
+  useWorkCopy('Opening evidence',!!open,{draft});
+
  const lock=useRef(false),live=useRef(true);
  const documentDirty=draft.some(e=>!!(e.reference||e.explanation));
  const blocksParent=()=>lock.current||busy||open||!!pending;

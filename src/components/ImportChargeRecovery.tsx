@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import DisbursementVoucherActions from './DisbursementVoucherActions';
 import React,{useEffect,useRef,useState} from 'react';
 import {reportDay} from '../utils/reporting';
@@ -9,6 +10,8 @@ export default function ImportChargeRecovery({returnId,authToken,shopId,owner,ca
  const [saved,setSaved]=useState<Request|null>(null),[ready,setReady]=useState(false),[error,setError]=useState(''),[previewError,setPreviewError]=useState(''),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[version,setVersion]=useState(0);
  const [availability,setAvailability]=useState<Availability|null>(null),[history,setHistory]=useState<History[]>([]);
  const [kind,setKind]=useState('Freight'),[payer,setPayer]=useState(''),[reference,setReference]=useState(''),[account,setAccount]=useState(''),[amount,setAmount]=useState(''),[date,setDate]=useState(reportDay(new Date())),[evidence,setEvidence]=useState('');
+  useWorkCopy('Import charge recovery',true,{kind,payer,reference,account,amount,date,evidence});
+
  const lock=useRef(false);
  useEffect(()=>{setReady(false);setSaved(null);if(!canPost)return;try{const stored=JSON.parse(localStorage.getItem(key)||'null');if(stored&&(!stored.requestId||!stored.returnId))throw Error('Invalid saved request');setSaved(stored);setReady(true);}catch{setError('Cannot read saved recovery request. Check browser storage.');}},[key,canPost]);
  const activeId=saved?.returnId||returnId;

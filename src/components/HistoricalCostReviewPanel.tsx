@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import React,{useEffect,useRef,useState} from 'react';
 import {AccountingEditorModal} from './AccountingEditorModal';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
@@ -6,6 +7,8 @@ type History={id:string;previous_cost:number;corrected_cost:number;evidence:stri
 type Pending={transactionId:string;itemId:string;requestId:string;expectedCost:number;correctedCost:number;evidence:string;reason:string};
 export default function HistoricalCostReviewPanel({authToken,shopId,owner,onChanged}:{authToken:string;shopId:string;owner:string;onChanged:()=>void}){
  const [search,setSearch]=useState(''),[missing,setMissing]=useState(true),[offset,setOffset]=useState(0),[rev,setRev]=useState(0),[loaded,setLoaded]=useState<{key:string;rows:Item[];hasMore:boolean}|null>(null),[selected,setSelected]=useState<Item|null>(null),[history,setHistory]=useState<History[]|null>(null),[cost,setCost]=useState(''),[reason,setReason]=useState(''),[evidence,setEvidence]=useState(''),[error,setError]=useState(''),[historyError,setHistoryError]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false),[pending,setPending]=useState<Pending|null>(null),[ready,setReady]=useState(false);
+  useWorkCopy('Cost review',!!selected,{cost,reason,evidence});
+
  const lock=useRef(false),storageKey='ars:historical-cost:'+JSON.stringify([owner,shopId]),scope=useRef(storageKey);scope.current=storageKey;
  const dirty=!!(cost||reason||evidence);
  useWorkspaceBlocker(()=>lock.current||busy||!!selected&&!pending);

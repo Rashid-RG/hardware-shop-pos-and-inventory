@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import React,{useEffect,useState} from 'react';
 type Fund='EPF'|'ETF';
 type Allocation={accrualId:string;employeeName:string;fund:Fund;outstanding:string|null;reconciliationRequired:boolean};
@@ -8,6 +9,8 @@ const field='w-full rounded-lg border border-slate-300 p-2 text-sm';
 const button='rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold disabled:opacity-50';
 export default function StatutoryRemittanceDraft({shopId,authToken,period,allocations,onClose}:{shopId:string;authToken:string;period:string;allocations:Allocation[];onClose:()=>void;key?:string}){
  const [fund,setFund]=useState<Fund>('EPF'),[bankId,setBankId]=useState(''),[banks,setBanks]=useState<Bank[]|null>(null),[day,setDay]=useState(''),[error,setError]=useState(''),[receipt,setReceipt]=useState(''),[evidence,setEvidence]=useState(''),[amounts,setAmounts]=useState<Record<string,string>>({}),[page,setPage]=useState(0);
+  useWorkCopy('Statutory remittance',true,{fund,bankId,day,receipt,evidence,amounts});
+
  useEffect(()=>{const c=new AbortController();fetch('/api/ars/payroll/statutory-settlements/banks',{headers:{Authorization:'Bearer '+authToken,'X-Shop-Id':shopId},cache:'no-store',signal:c.signal}).then(async r=>{const d=await r.json();if(!r.ok||d.postingEnabled!==false||typeof d.day!=='string'||!Array.isArray(d.accounts)||d.accounts.some((b:Bank)=>!b||typeof b.id!=='string'||typeof b.name!=='string'||typeof b.future_movements!=='boolean'||![b.balance,b.commitments,b.available].every(v=>typeof v==='string'&&cents(v)!==null)))throw Error(d.error||'Bank availability could not be confirmed.');if(!c.signal.aborted){setBanks(d.accounts);setDay(d.day);}}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[shopId,authToken]);
  const rows=allocations.filter(a=>a.fund===fund&&!a.reconciliationRequired&&a.outstanding!==null&&(cents(a.outstanding)??0n)>0n);
  const blocked=allocations.some(a=>a.fund===fund&&a.reconciliationRequired);

@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import React,{useEffect,useRef,useState} from 'react';
 import {AccountingEditorModal} from './AccountingEditorModal';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
@@ -13,6 +14,8 @@ const money=(n:number)=>Number(n).toLocaleString('en-LK',{minimumFractionDigits:
 export default function ImportExpenseReviewPanel({authToken,shopId,owner,canApprove,onChanged}:{authToken:string;shopId:string;owner?:string;canApprove:boolean;onChanged:()=>void}){
  const [loaded,setLoaded]=useState<{scope:string;data:{approvals:Approval[];expenses:Expense[]}}|null>(null),[revision,setRevision]=useState(0),[error,setError]=useState(''),[approvalId,setApprovalId]=useState(''),[kind,setKind]=useState<Kind>('Freight'),[expenseId,setExpenseId]=useState(''),[evidence,setEvidence]=useState(''),[search,setSearch]=useState(''),[pending,setPending]=useState<Pending|null>(null),[ready,setReady]=useState(false),[busy,setBusy]=useState(false);
  const [editorOpen,setEditorOpen]=useState(false);
+  useWorkCopy('Import expense',true,{approvalId,kind,expenseId,evidence});
+
  const key='ars:import-expense:'+JSON.stringify([owner||'',shopId]),scope=JSON.stringify([key,authToken,revision]),live=useRef(key),lock=useRef(false);live.current=key;
  const closeEditor=()=>{if(lock.current||busy||pending)return;if((kind!=='Freight'||expenseId||evidence||search)&&!window.confirm('Discard unrecorded import expense reconciliation? No payment will be linked.'))return;setEditorOpen(false);setKind('Freight');setExpenseId('');setEvidence('');setSearch('');setError('');};
  useWorkspaceBlocker(()=>lock.current||busy||editorOpen&&!pending);
@@ -46,6 +49,8 @@ function ImportObligations({authToken,shopId,approvalId,owner,canApprove,onChang
  const [pending,setPending]=useState<{path:string;body:Record<string,string>}|null>(null),[ready,setReady]=useState(false);
  const [payment,setPayment]=useState<Obligation|null>(null);
  const [obligationOpen,setObligationOpen]=useState(false);
+  useWorkCopy('Import obligation',!!obligationOpen,{kind,creditor,reference,amount,due,evidence});
+
  const obligationDirty=!!(creditor||reference||amount||due||evidence)||kind!=='Freight';
  const storage='ars:import-obligation:'+JSON.stringify([owner||'',shopId,approvalId]),lock=useRef(false),live=useRef(true);
  useWorkspaceBlocker(()=>lock.current||busy||!!payment||(!pending&&(obligationOpen||obligationDirty||!!review)));
@@ -82,6 +87,8 @@ function CreditorPayments({obligation,authToken,shopId,owner,canApprove,onClose,
  type Request={requestId:string;accountId:string;amount:string;date:string;evidence:string};
  const [accounts,setAccounts]=useState<Account[]>([]),[history,setHistory]=useState<Payment[]|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[revision,refresh]=useState(0);
  const [accountId,setAccountId]=useState(''),[amount,setAmount]=useState(''),[date,setDate]=useState(''),[evidence,setEvidence]=useState(''),[pending,setPending]=useState<Request|null>(null),[ready,setReady]=useState(false);
+  useWorkCopy('Creditor payment',true,{accountId,amount,date,evidence});
+
  const key='ars:import-settlement:'+JSON.stringify([owner||'',shopId,obligation.id]),lock=useRef(false),live=useRef(true);
  const paymentDirty=!!(accountId||amount||date||evidence);
  useWorkspaceBlocker(()=>lock.current||busy||!pending&&paymentDirty);

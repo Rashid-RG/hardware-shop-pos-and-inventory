@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import { EditorDialogFrame } from './EditorDialogFrame';
 import {AccountingReportHeader} from './AccountingReportLayout';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
@@ -202,6 +203,9 @@ export default function AccountingSettingsView({
   const [settingsSource,setSettingsSource]=useState<{scope:string;signature:string}|null>(null);
   const [settingsBusy,setSettingsBusy]=useState(false);
   const [logoBusy,setLogoBusy]=useState(false);
+  useWorkCopy('Expense',isExpOpen,{expDesc,expAmt,expCat,expenseSource,expenseMethod});
+  useWorkCopy('Company settings',true,{storeName,taxRate,currency,invoicePrefix,shopAddress,shopPhone,printFormat,companyLegalName,companyTagline,businessRegistrationNo,vatRegistrationNo,tinNo,supportPhone,supportEmail,websiteUrl,socialLinks});
+
   const settingsLock=useRef(false),logoLock=useRef(false);
   const settingsDiscard=useConfirmationDialog();
   const settingsScope=JSON.stringify([authToken,financialOwner,financialShopId,currentRole,canManageGlobalSettings]);

@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import {AccountingEditorModal} from './AccountingEditorModal';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import React,{useEffect,useState,useRef} from 'react';
@@ -15,6 +16,8 @@ export default function RepresentativeAccountsPanel({authToken,shopId}:{authToke
   const [error,setError]=useState('');
   const [message,setMessage]=useState('');
   const [revision,setRevision]=useState(0);
+  useWorkCopy('Representative account',!!open,{employeeId,accountId});
+
   const lock=useRef(false);
   const dirty=!!(employeeId||accountId);
   useWorkspaceBlocker(()=>lock.current||busy||open);

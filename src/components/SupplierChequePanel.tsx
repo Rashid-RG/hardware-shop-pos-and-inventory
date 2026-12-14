@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import {AccountingEditorModal} from './AccountingEditorModal';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import { EditorDialogFrame } from './EditorDialogFrame';
@@ -20,6 +21,8 @@ export default function SupplierChequePanel({authToken,shopId,owner,purchaseOrde
  const [historical,setHistorical]=useState<HistoricalBill[]>([]);
  const historicalOptions=historical.filter(h=>h.status==='Active'&&h.outstanding>0),historicalBill=historicalOptions.find(h=>'historical:'+h.id===poId);
  const [historyId,setHistoryId]=useState(''),[history,setHistory]=useState<History|null>(null),[historyError,setHistoryError]=useState('');
+  useWorkCopy('Supplier cheque',!!mode,{poId,bankId,number,amount,issued,due,date,note});
+
  useEffect(()=>{setHistoryId('');setHistory(null);setHistoryError('');},[shopId,authToken]);
  useEffect(()=>{if(!historyId)return;const c=new AbortController();setHistory(null);setHistoryError('');fetch('/api/supplier-cheques/'+encodeURIComponent(historyId)+'/history',{headers:{Authorization:'Bearer '+authToken,'X-Shop-Id':shopId},cache:'no-store',signal:c.signal}).then(async r=>{const d=await r.json();if(!r.ok||!Array.isArray(d.events))throw Error(d.error||'Unable to load history.');if(!c.signal.aborted)setHistory(d);}).catch(e=>{if(!c.signal.aborted)setHistoryError(e.message);});return()=>c.abort();},[historyId,shopId,authToken]);
  const lock=useRef(false),today=reportDay(new Date()),storageKey='ars:pending-supplier-cheque:'+JSON.stringify([owner||'',shopId]);

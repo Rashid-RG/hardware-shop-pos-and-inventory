@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import {useEntryDraft} from '../utils/useEntryDraft';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import { SidePanelFrame } from './SidePanelFrame';
@@ -84,6 +85,7 @@ export default function CustomerEmployeeView({
 }: CustomerEmployeeViewProps) {
   const activeTab = viewMode;
   const returnHistoryState=useCustomerReturnHistory(viewMode==='customers'&&['Super Admin','Store Manager'].includes(currentRole)?collectionAuthToken:undefined,collectionShopId,transactions,customerCreditPayments);
+  const [customerSort,setCustomerSort]=useState('default');
   const [searchTerm, setSearchTerm] = useState('');
   const [visibleCount, setVisibleCount] = useState(12);
   const [staffFileId,setStaffFileId]=useState<string|null>(null);
@@ -178,6 +180,12 @@ export default function CustomerEmployeeView({
   const [isEmpSubmitting, setIsEmpSubmitting] = useState(false);
   const employeeSaveLock=useRef(false);
   const [employeeExit,setEmployeeExit]=useState(false);
+  useWorkCopy('Customer',isCustOpen,{custName,custPhone,custEmail,custAddress,custBalance});
+  useWorkCopy('Customer profile',!!editingCustomer,{editDetails});
+  useWorkCopy('Credit limits',true,{creditEdit});
+  useWorkCopy('Staff',isEmpOpen,{empName,empPhone,empEmail,empSalary,empAttendance});
+  useWorkCopy('Customer payment',!!paymentDraft,{paymentInvoiceId,paymentAmount,paymentMethod,paymentDate,paymentNote,destinationAccountId,customerId:paymentDraft?.id});
+
 
   const beginCustomerEdit = (customer: Customer) => {
     if(isCustOpen||editingCustomer||customerSaveLock.current||customerExit||!['Super Admin','Store Manager'].includes(currentRole)||customer.id==='cust-walkin')return;
@@ -360,7 +368,9 @@ export default function CustomerEmployeeView({
   });
   const owingCustomers = customers.filter(c=>Number(c.creditBalance || 0)>0);
   const outstandingTotal = owingCustomers.reduce((sum,c)=>sum+Number(c.creditBalance || 0),0);
-  if (balanceFilter === 'owing') filteredCustomers.sort((a,b)=>Number(b.creditBalance || 0)-Number(a.creditBalance || 0)||a.name.localeCompare(b.name));
+  if(customerSort==='name')filteredCustomers.sort((a,b)=>a.name.localeCompare(b.name));
+  else if(customerSort==='orders')filteredCustomers.sort((a,b)=>Number(b.purchaseCount||0)-Number(a.purchaseCount||0)||a.name.localeCompare(b.name));
+  else if (customerSort==='balance'||balanceFilter === 'owing') filteredCustomers.sort((a,b)=>Number(b.creditBalance || 0)-Number(a.creditBalance || 0)||a.name.localeCompare(b.name));
 
   const selectedCustomer = customers.find((customer) => customer.id === selectedCustomerId);
   const matchesShop = (recordShopId?: string) =>
@@ -586,21 +596,22 @@ export default function CustomerEmployeeView({
         <button type="button" disabled={isPaymentSubmitting} onClick={()=>void submitPreservedCollection(pendingCollection)} className="mt-2 rounded bg-amber-400 px-4 py-2 font-semibold disabled:opacity-40">Retry saved payment request</button>
       </section>}
       {activeTab === 'customers' && <section aria-label="Customer account overview" className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-        <button type="button" aria-pressed={balanceFilter==='all'} onClick={()=>{setBalanceFilter('all');setSearchTerm('');setVisibleCount(12);}} className="rounded-xl border border-slate-200 bg-white p-3 text-left hover:border-indigo-400"><span className="block text-xs text-slate-500">Customer accounts</span><strong className="block text-lg text-slate-900">{customers.length}</strong></button>
-        <button type="button" aria-pressed={balanceFilter==='owing'} onClick={()=>{setBalanceFilter('owing');setSearchTerm('');setVisibleCount(12);}} className="rounded-xl border border-rose-200 bg-white p-3 text-left hover:border-rose-400"><span className="block text-xs text-slate-500">Total positive outstanding</span><strong className="block text-lg text-rose-700 break-words">{formatMoney(outstandingTotal)}</strong><span className="text-xs text-slate-500">{owingCustomers.length} accounts owing · View accounts</span></button>
-        <button type="button" aria-pressed={balanceFilter==='clear'} onClick={()=>{setBalanceFilter('clear');setSearchTerm('');setVisibleCount(12);}} className="rounded-xl border border-slate-200 bg-white p-3 text-left hover:border-emerald-400"><span className="block text-xs text-slate-500">No outstanding balance</span><strong className="block text-lg text-emerald-700">{customers.length-owingCustomers.length}</strong></button>
+        <button type="button" aria-pressed={balanceFilter==='all'} onClick={()=>{setBalanceFilter('all');setVisibleCount(12);}} className="rounded-xl border border-slate-200 bg-white p-3 text-left transition aria-pressed:ring-2 aria-pressed:ring-inset aria-pressed:ring-[#182a45] focus-visible:outline-amber-500 hover:border-indigo-400"><span className="block text-xs text-slate-500">Customer accounts</span><strong className="block text-lg text-slate-900">{customers.length}</strong></button>
+        <button type="button" aria-pressed={balanceFilter==='owing'} onClick={()=>{setBalanceFilter('owing');setVisibleCount(12);}} className="rounded-xl border border-rose-200 bg-white p-3 text-left transition aria-pressed:ring-2 aria-pressed:ring-inset aria-pressed:ring-[#182a45] focus-visible:outline-amber-500 hover:border-rose-400"><span className="block text-xs text-slate-500">Total positive outstanding</span><strong className="block text-lg text-rose-700 break-words">{formatMoney(outstandingTotal)}</strong><span className="text-xs text-slate-500">{owingCustomers.length} accounts owing · View accounts</span></button>
+        <button type="button" aria-pressed={balanceFilter==='clear'} onClick={()=>{setBalanceFilter('clear');setVisibleCount(12);}} className="rounded-xl border border-slate-200 bg-white p-3 text-left transition aria-pressed:ring-2 aria-pressed:ring-inset aria-pressed:ring-[#182a45] focus-visible:outline-amber-500 hover:border-emerald-400"><span className="block text-xs text-slate-500">No outstanding balance</span><strong className="block text-lg text-emerald-700">{customers.length-owingCustomers.length}</strong></button>
       </section>}
       {/* FILTER SEARCH AREA */}
-      <div className="bg-white px-3 py-2.5 rounded-xl border border-slate-200/80 shadow-sm flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
-        <div className="relative w-full sm:w-85">
+      <div className="bg-white px-3 py-2.5 rounded-xl border border-slate-200/80 shadow-sm flex flex-col lg:flex-row flex-wrap gap-3 items-stretch lg:items-center justify-between">
+        <div className="relative w-full lg:flex-1 lg:min-w-64">
           <Search className="absolute left-3 top-2.5 w-4 h-4 text-slate-400" />
           <input
             id="relationship-search-input"
-            type="text"
-            placeholder={activeTab === 'customers' ? 'Search customers by Name, Phone, Email...' : 'Search staff members...'}
+            type="search"
+            aria-label={activeTab==='customers'?'Search customers':'Search staff'}
+            placeholder={activeTab === 'customers' ? 'Name, phone, ID, email or address' : 'Search staff members...'}
             value={searchTerm}
             onChange={(e) => { setSearchTerm(e.target.value); setVisibleCount(12); }}
-            className="w-full pl-9 pr-4 py-1.5 bg-slate-50 text-slate-800 text-xs rounded-lg border border-slate-250 focus:outline-none focus:border-amber-500"
+            className="w-full pl-9 pr-4 py-2 bg-slate-50 text-slate-800 text-sm rounded-lg border border-slate-250 focus:outline-none focus:border-amber-500"
           />
         </div>
 
@@ -614,9 +625,9 @@ export default function CustomerEmployeeView({
               <option value="owing">Outstanding</option>
               <option value="clear">No outstanding</option>
             </select>
-            <span className="text-xs text-slate-500">{filteredCustomers.length} matching customer(s)</span>
+
             <button type="button" id="ars-open-customer-reports" onClick={() => setIsReportsOpen(true)}
-              className="rounded-lg bg-indigo-700 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-800">
+              className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold text-slate-800 hover:bg-slate-50">
               Open customer reports
             </button>
             <ReportExportMenu report={customerDirectoryReport} settings={taxConfig}/>
@@ -628,7 +639,7 @@ export default function CustomerEmployeeView({
             <button
               id="btn-register-customer"
               onClick={() => {if(!editingCustomer&&!customerSaveLock.current&&!customerExit)setIsCustOpen(true);}}
-              className="bg-[#182a45] hover:bg-[#294264] text-white text-xs font-bold px-3 py-2 rounded-lg flex items-center justify-center gap-1.5 transition"
+              className="bg-amber-400 hover:bg-amber-300 text-slate-950 text-sm font-bold px-4 py-2.5 rounded-lg flex items-center justify-center gap-1.5 transition"
             >
               <Plus className="w-4 h-4" /> Add Customer Shop
             </button>
@@ -646,20 +657,30 @@ export default function CustomerEmployeeView({
         </div>
       </div>
 
+
+      {activeTab==='customers'&&<div className="flex flex-wrap items-center justify-between gap-2 px-1 text-sm text-slate-600">
+        <div className="flex items-center gap-3"><span role="status"><strong className="text-slate-900">{filteredCustomers.length}</strong> of {customers.length} customers</span>
+          {(searchTerm||balanceFilter!=='all')&&<button type="button" className="font-semibold underline underline-offset-4" onClick={()=>{setBalanceFilter('all');setSearchTerm('');setVisibleCount(12);}}>Clear filters</button>}
+        </div>
+        <label>Sort by <select value={customerSort} onChange={e=>{setCustomerSort(e.target.value);setVisibleCount(12);}} className="rounded-lg border border-slate-200 bg-white px-3 py-2">
+          <option value="default">Default order</option><option value="name">Shop name A–Z</option><option value="balance">Highest outstanding</option><option value="orders">Most purchases</option>
+        </select></label>
+      </div>}
       {/* TAB 1 CONTENT: CUSTOMER DIRECTORY */}
       {activeTab === 'customers' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2 max-h-[72dvh] overflow-y-auto overscroll-contain">
+        <div className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-4 max-h-[72dvh] overflow-y-auto overscroll-contain">
           {filteredCustomers.slice(0, visibleCount).map((c) => (
             <div
               key={c.id}
               id={`customer-card-${c.id}`}
-              className="bg-white p-3 rounded-xl border border-slate-100 shadow-2xs flex flex-col justify-between hover:shadow-xs transition"
+              className="min-w-0 bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-col hover:border-slate-400 focus-within:border-amber-500 transition"
             >
               <div>
-                <div className="flex items-start justify-between">
-                  <div>
-                    <h4 className="font-sans font-bold text-slate-900 text-sm">{c.name}</h4>
-                    <span className="text-[9px] font-mono font-bold text-slate-400 block tracking-wider uppercase mt-0.5">
+                <div className="flex items-start gap-3">
+                  <span aria-hidden="true" className="grid size-10 shrink-0 place-items-center rounded-xl bg-[#182a45] font-bold text-amber-300">{c.name.trim().split(/\s+/).slice(0,2).map(word=>word[0]).join('').toUpperCase()}</span>
+                  <div className="min-w-0 flex-1 break-words">
+                    <h4 className="font-sans font-bold text-slate-900 text-base">{c.name}</h4>
+                    <span className="text-[11px] font-mono text-slate-500 block tracking-wider uppercase mt-0.5">
                       Customer ID: {c.id}
                     </span>
                   </div>
@@ -669,35 +690,35 @@ export default function CustomerEmployeeView({
                   </span>
                 </div>
 
-                <div className="mt-2 pt-2 border-t border-slate-50 space-y-1 text-xs text-slate-600 font-mono">
+                <div className="my-3 pt-3 border-t border-slate-100 space-y-1.5 text-sm text-slate-600 break-words">
                   <p className="flex items-center gap-2">
                     <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                     <span>{c.phone}</span>
                   </p>
                   <p className="flex items-center gap-2">
                     <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    <span className="truncate">{c.email}</span>
+                    <span className="truncate" title={c.email}>{c.email || "No email"}</span>
                   </p>
                   <p className="flex items-center gap-2 font-sans text-slate-500 text-[11px]">
                     <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    <span className="truncate">{c.address}</span>
+                    <span className="truncate" title={c.address}>{c.address || "No address"}</span>
                   </p>
                 </div>
 
-                <div className="mt-2 grid grid-cols-2 gap-2 text-[10px]">
-                  <div className="rounded-lg border border-amber-100 bg-amber-50 p-2">
-                    <p className="uppercase font-semibold text-amber-700">Credit Limit</p>
+                <div className="mt-3 grid grid-cols-2 gap-2 text-xs [overflow-wrap:anywhere]">
+                  <div className="rounded-lg border border-slate-100 bg-slate-50 p-2">
+                    <p className="font-semibold text-slate-600">Credit Limit</p>
                     <p className="font-mono font-bold text-slate-900 mt-1">{formatMoney(Number(c.creditLimit || 0))}</p>
                   </div>
                   <div className={`rounded-lg border p-2 ${Number(c.creditBalance || 0) > 0 ? 'border-rose-100 bg-rose-50' : 'border-emerald-100 bg-emerald-50'}`}>
-                    <p className={`uppercase font-semibold ${Number(c.creditBalance || 0) > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>Outstanding balance</p>
-                    <p className={`font-mono font-bold mt-1 ${Number(c.creditBalance || 0) > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>{formatMoney(Number(c.creditBalance || 0))}</p>
+                    <p className={`font-semibold ${Number(c.creditBalance || 0) > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>Outstanding balance</p>
+                    <p className={`text-sm tabular-nums font-bold mt-1 ${Number(c.creditBalance || 0) > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>{formatMoney(Number(c.creditBalance || 0))}</p>
                   </div>
                 </div>
 
                 {c.id !== 'cust-walkin' && (
                   <details className="mt-2 rounded-lg border border-slate-100 bg-slate-50/80 p-2 space-y-2">
-                    <summary className="cursor-pointer rounded-lg px-2 py-2 text-sm font-semibold text-indigo-800 hover:bg-indigo-50 focus-visible:outline-2">Credit actions &amp; recent payments</summary>
+                    <summary className="cursor-pointer rounded-lg px-2 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100 focus-visible:outline-2">Credit actions &amp; recent payments</summary>
                     <div className="mt-2 space-y-2">
                     <p className="text-xs text-slate-600">Credit limit is the approved borrowing limit for this shop. Outstanding balance is the amount currently owed.</p>
                     {canOnboard&&<div className="flex items-center gap-2">
@@ -741,12 +762,12 @@ export default function CustomerEmployeeView({
                 )}
               </div>
 
+              <div className="mt-auto flex items-center justify-between gap-2 pt-4">
+              <span className="text-xs text-slate-600">{c.purchaseCount} purchases</span>
               <button type="button" onClick={() => openCustomerFile(c.id)}
-                className="mt-2 w-full rounded-lg bg-indigo-700 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700">
+                className="rounded-lg bg-[#182a45] px-3 py-2.5 text-sm font-semibold text-white hover:bg-[#294264] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700">
                 Open customer file
               </button>
-              <div className="mt-2 pt-2 border-t border-slate-100 flex items-center justify-between text-[10px] font-mono text-slate-400">
-                <span>Invoiced Checkouts: <strong className="text-slate-800">{c.purchaseCount}</strong></span>
               </div>
             </div>
           ))}

@@ -25,7 +25,7 @@ import {observedSystemEvents} from './backend/services/systemNotificationEvents.
 import {createEmailDeliveryBinding,openEmailDeliveryGuard,replaceEmailDeliveryBinding} from './backend/services/businessEmailReplayGuard.mjs';
 import {queueDailyBusinessDigests} from './backend/services/businessEmailDigest.mjs';
 import {inspectDriveBackupHealth} from './scripts/drive-backup-health.mjs';
-import {installedCloudBackupDecision} from './scripts/installed-cloud-backup-policy.mjs';
+import {installedCloudBackupDecision,nextDailyCapture} from './scripts/installed-cloud-backup-policy.mjs';
 import {inspectInstalledBackupStorage} from './scripts/installed-backup-storage.mjs';
 import {inspectInstalledCloudQuota,cloudBackupCapacity} from './scripts/installed-cloud-quota.mjs';
 import {observeBusinessBackupChanges,retainBusinessBackupBaseline,inspectBusinessBackupChanges} from './scripts/installed-backup-change-tracking.mjs';
@@ -43,7 +43,7 @@ import {readOverdueCreditPolicy,setOverdueCreditPolicy} from './backend/receivab
 import { homedir } from 'node:os';
 import {createDesktopDownload} from './scripts/desktop-update-download.mjs';
 import {resolveBackupRcloneArgs,recoveryOnlyConnection,assertCloudUploadAllowed} from './scripts/backup-rclone.mjs';
-import {freshDriveSetupStatus,configureFreshDrive,managedReconnectStatus,reconnectManagedDrive,withVerifiedManagedRecoveryKeys} from './scripts/drive-setup.mjs';
+import {savedDriveOwner,freshDriveSetupStatus,configureFreshDrive,managedReconnectStatus,reconnectManagedDrive,withVerifiedManagedRecoveryKeys} from './scripts/drive-setup.mjs';
 import {createAccountBrokerClient} from './scripts/account-broker-client.mjs';
 import {createWindowsAccountCredentialStore,accountIdValid} from './scripts/windows-account-credentials.mjs';
 import {createManagedMailClient} from './scripts/managed-mail-client.mjs';
@@ -3674,6 +3674,26 @@ app.post('/api/auth/offline-recovery/complete', recoveryLimiter, async (req,res)
 
 app.use('/api', requireAuth);
 
+// Read-only, account-incarnation-scoped key for encrypted working copies.
+// No draft data enters this endpoint; no caller-selected account or role.
+app.get('/api/work-recovery/key',async(req,res)=>{
+ res.setHeader('Cache-Control','private, no-store');
+ const auth=(req as AppRequest).authUser,session=(req as AppRequest).authSessionId;
+ const shop=req.headers['x-shop-id'];
+ const account=db.users.find(u=>u.email.toLowerCase()===auth?.email.toLowerCase());
+ if(!auth||!account||!session||typeof shop!=='string'||!shop||!db.settings.shopProfiles?.some(s=>s.id===shop)
+    ||(auth.scopedShopId&&auth.scopedShopId!==shop)||(auth.fixedShopId&&auth.fixedShopId!==shop)
+    ||(auth.allowedShopIds&&!auth.allowedShopIds.includes(shop))||(getUserAllowedShops(account)&&!getUserAllowedShops(account)!.includes(shop))
+    ||(getUserFixedShop(account.email)&&getUserFixedShop(account.email)!==shop))return res.sendStatus(403);
+ try{
+  const result=await pool.query("SELECT u.id,u.created_at FROM users u JOIN auth_sessions s ON s.user_id=u.id WHERE u.id=$1 AND lower(u.email)=$2 AND u.role=$3 AND u.password_hash=$4 AND s.id=$5 AND s.revoked_at IS NULL AND s.expires_at>NOW()",[account.id,auth.email.toLowerCase(),auth.role,account.passwordHash,session]);
+  const row=result.rows[0];
+  if(result.rowCount!==1||!(row.created_at instanceof Date))return res.sendStatus(403);
+  const identity=JSON.stringify(['ARS device work v1',row.id,row.created_at.toISOString(),auth.role,shop]);
+  return res.json({key:createHmac('sha256',JWT_SECRET).update(identity).digest('hex')});
+ }catch{return res.sendStatus(503);}
+});
+
 // Editable drafts have no invoice number or business posting authority.
 // Explicit shop required: never fall back to a different shop on bad input.
 const invoiceDraftAccess: express.RequestHandler = (req,res,next)=>{
@@ -4989,14 +5009,20 @@ app.get('/api/backup/cloud-quota',requireRole(['Super Admin']),async(req,res)=>{
  }catch{return res.status(503).json({error:'Google Drive capacity unavailable. Check the connection and try again.'});}
  finally{manualBackupRunning=false;}
 });
-app.get('/api/backup/cloud-readiness', requireRole(['Super Admin']), async (_req, res) => {
+app.get('/api/backup/cloud-readiness', requireRole(['Super Admin']), async (req, res) => {
   res.set('Cache-Control', 'no-store');
   if (!manualBackupAvailable()) return res.json({ ready: false, installed: null, configured: false, checked:false, scheduleAvailable:false });
   try {
     const types = await readCloudRemoteTypes();
     const configured = /^ars-drive:\s+drive\s*$/m.test(types) && /^ars-encrypted:\s+crypt\s*$/m.test(types);
     const recoveryOnly=await recoveryOnlyConnection();
-    res.json({ installed: true, configured, ready: configured, recoveryOnly, checked:true, scheduleAvailable:!recoveryOnly&&backupScheduleAvailable(),schedulePolicy:installedBackupMode()?'rolling-daily':'legacy-fixed',scheduled:installedBackupMode()?await readInstalledCloudSchedule():null,frequentEnabled:installedBackupMode()&&!recoveryOnly?await readFrequentCloudSchedule():false,firstVerified:!recoveryOnly&&configured&&await firstCloudBackupVerified(backupRoot) });
+    const managed=cloudWizardAvailable(req);
+    const owner=managed&&configured&&!recoveryOnly?await verifiedCloudOwner(req).catch(()=>null):null;
+    const ownerEmail=owner?await savedDriveOwner(process.cwd(),owner.email):null;
+    // A partial or interrupted connection is never a fresh setup.
+    const setupAllowed=managed&&!configured&&!recoveryOnly&&!/ars-(drive|encrypted):/i.test(types)
+      &&!await readInstalledCloudSchedule()&&(await freshDriveSetupStatus(process.cwd(),backupRoot).catch(()=>null))?.available===true;
+    res.json({ ownerEmail, setupAllowed, installed: true, configured, ready: configured, recoveryOnly, checked:true, scheduleAvailable:!recoveryOnly&&backupScheduleAvailable(),schedulePolicy:installedBackupMode()?'rolling-daily':'legacy-fixed',scheduled:installedBackupMode()?await readInstalledCloudSchedule():null,frequentEnabled:installedBackupMode()&&!recoveryOnly?await readFrequentCloudSchedule():false,firstVerified:!recoveryOnly&&configured&&await firstCloudBackupVerified(backupRoot) });
   } catch { res.json({ installed: false, configured: false, ready: false, checked:true, scheduleAvailable:backupScheduleAvailable() }); }
 });
 app.post('/api/backup/cloud-run', requireRole(['Super Admin']), async (_req, res) => {
@@ -5228,12 +5254,13 @@ app.get('/api/backup/drive-status', requireRole(['Super Admin']), async (_req, r
   res.set('Cache-Control', 'no-store');
   try {
     const raw = await fs.promises.readFile(path.join(backupRoot, 'drive-status.json'), 'utf8');
-    const { phase, attemptedAt, verifiedAt } = JSON.parse(raw);
+    const record=JSON.parse(raw);
+    const { phase, attemptedAt, verifiedAt } = record;
     if (!['local', 'upload', 'verified', 'local-failed', 'upload-failed'].includes(phase) ||
         !Number.isFinite(Date.parse(attemptedAt)) || (verifiedAt !== null && !Number.isFinite(Date.parse(verifiedAt)))) {
       throw new Error('Invalid status');
     }
-    res.json({ phase, attemptedAt, verifiedAt });
+    res.json({ phase, attemptedAt, verifiedAt, nextDailyAt:nextDailyCapture(record) });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return res.json({ phase: 'never', attemptedAt: null, verifiedAt: null });

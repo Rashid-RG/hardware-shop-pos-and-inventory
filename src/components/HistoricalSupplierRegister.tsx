@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import HistoricalSupplierSettlementDialog from './HistoricalSupplierSettlementDialog';
 import React,{useEffect,useRef,useState} from 'react';
 import {AccountingEditorModal} from './AccountingEditorModal';
@@ -12,6 +13,8 @@ export default function HistoricalSupplierRegister({authToken,shopId,owner,canAp
  const [pending,setPending]=useState<{id:string;payload:ReturnType<typeof empty>}|null>(null),[storageReady,setStorageReady]=useState(false);
  const [settlement,setSettlement]=useState<Bill|null>(null);
  const [activation,setActivation]=useState<Bill|null>(null),[activationEvidence,setActivationEvidence]=useState(''),[confirmed,setConfirmed]=useState(false);
+  useWorkCopy('Historical supplier',!!open,{form});
+
  const lock=useRef(false),key='ars:historical-supplier-draft:'+JSON.stringify([shopId,owner||'']);
  const activeEditor=()=>lock.current||busy||open&&!pending||!!review||!!activation||!!settlement;
  useWorkspaceBlocker(activeEditor);

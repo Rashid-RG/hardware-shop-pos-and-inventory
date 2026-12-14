@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import React, { useEffect, useState, useRef } from 'react';
 import { reportDay } from '../utils/reporting';
 import {AccountingEditorModal} from './AccountingEditorModal';
@@ -28,6 +29,8 @@ export default function FinancialAccountsPanel({authToken,shopId,owner}:{authTok
   const transferKey='ars:pending-transfer:'+JSON.stringify([owner||'',shopId]);
   const [pendingTransfer,setPendingTransfer]=useState<TransferRequest|null>(null);
   const [storageReady,setStorageReady]=useState(false);
+  useWorkCopy('Financial account',!!mode,{name,kind,accountId,amount,date,note,toAccountId});
+
   const transferLock=useRef(false),accountLock=useRef(false);
   const openingAccount=useRef(''),openingDate=useRef('');
   const formDirty=!!mode&&(mode==='create'?!!name||kind!=='Office Cash':accountId!==openingAccount.current||!!toAccountId||!!amount||!!note||date!==openingDate.current);

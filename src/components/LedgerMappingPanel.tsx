@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import React,{useEffect,useRef,useState} from 'react';
 import {AccountingEditorModal} from './AccountingEditorModal';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
@@ -20,6 +21,8 @@ function Mappings({authToken,shopId,canManage}:Props){
  const [data,setData]=useState<{accounts:Account[];financial:Financial[];mappings:Mapping[];partners:Partner[]}|null>(null);
  const [revision,setRevision]=useState(0),[error,setError]=useState(''),[message,setMessage]=useState(''),[search,setSearch]=useState(''),[filter,setFilter]=useState('all'),[page,setPage]=useState(0);
  const [selected,setSelected]=useState<Source|null>(null),[code,setCode]=useState(''),[evidence,setEvidence]=useState(''),[busy,setBusy]=useState(false);
+  useWorkCopy('Ledger mapping',!!selected,{code,evidence});
+
  const live=useRef(true),lock=useRef(false);
  useWorkspaceBlocker(()=>lock.current||busy||!!selected);
  const closeMapping=()=>{if(lock.current||busy)return;if((code||evidence)&&!window.confirm('Discard unrecorded account mapping details? No mapping will be saved.'))return;setSelected(null);setCode('');setEvidence('');setError('');};

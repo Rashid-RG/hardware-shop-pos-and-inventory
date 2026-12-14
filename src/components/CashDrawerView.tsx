@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import { reportTime } from '../utils/reporting';
 import { ReportExportMenu } from './ReportExportMenu';
 import type { BusinessReport } from '../utils/businessReport';
@@ -58,6 +59,8 @@ export default function CashDrawerView({ taxConfig, cashShifts, transactions, au
   const shiftLock=useRef(false);
   const [uncertain,setUncertain]=useState(false);
   const [closingShiftId,setClosingShiftId]=useState('');
+  useWorkCopy('Cash drawer',true,{floatAmount,actualCash,closingNote,closingShiftId});
+
   const shiftDraftDirty=!!(floatAmount||actualCash||closingNote);
   useWorkspaceBlocker(()=>shiftLock.current||isBusy||shiftDraftDirty||uncertain);
   const switchWorkspace=(id:'current'|'close'|'history')=>{if(shiftLock.current||isBusy)return;setWorkspace(id);};

@@ -27,3 +27,10 @@ export function installedCloudBackupDecision(status,now=Date.now()){
  if(captured>verified||captured>now)return {run:false,reason:'review-required'};
  return now-captured>=24*60*60*1000?{run:true,reason:'daily-due'}:{run:false,reason:'current'};
 }
+
+export function nextDailyCapture(status,now=Date.now()){
+ const decision=installedCloudBackupDecision(status,now);
+ if(!['current','daily-due'].includes(decision.reason))return null;
+ const captured=managedArchiveCaptureTime(status.archive);
+ return captured===null?null:new Date(captured+86400000).toISOString();
+}

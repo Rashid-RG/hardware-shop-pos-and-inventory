@@ -1,3 +1,4 @@
+import {useWorkCopy} from './WorkRecovery';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import {buildGrnHtml} from '../utils/grnDocument';
 import React, { useEffect, useMemo, useState, useRef } from 'react';
@@ -38,6 +39,8 @@ export default function PartialReceiptPanel({ poId, poNumber, authToken, shopId,
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [balancesVerified,setBalancesVerified]=useState(false);
+  useWorkCopy('Stock receipt',true,{quantities,note});
+
   const draftDirty=!!note||Object.values(quantities).some(value=>typeof value!=='string'||(value.trim()!==''&&value!=='0'));
   useWorkspaceBlocker(()=>posting.current||saving||(!pendingReceipt&&draftDirty));
   const closeReceiving=()=>{

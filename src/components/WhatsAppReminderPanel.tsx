@@ -1,9 +1,12 @@
+import {useWorkCopy} from './WorkRecovery';
 import React,{useEffect,useState} from 'react';
 import type {Customer} from '../types';
 type Queue={consent:{customer_id:string;enabled:boolean;phone:string}[];rows:{customer_id:string;customer_name:string;day:string;status:string}[];autoSend:boolean};
 const field='rounded border p-2 text-sm';
 export default function WhatsAppReminderPanel({authToken,shopId,customers,canManage}:{authToken:string;shopId:string;customers:Customer[];canManage:boolean}){
  const [data,setData]=useState<Queue|null>(null),[customerId,setCustomerId]=useState(''),[enabled,setEnabled]=useState(false),[reason,setReason]=useState(''),[revision,setRevision]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  useWorkCopy('Reminder',true,{customerId,reason});
+
  const headers={Authorization:'Bearer '+authToken,'X-Shop-Id':shopId};
  useEffect(()=>{const c=new AbortController();fetch('/api/whatsapp-reminders',{headers,signal:c.signal,cache:'no-store'}).then(async r=>{const d=await r.json();if(!r.ok)throw Error(d.error);if(!c.signal.aborted)setData(d);}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[authToken,shopId,revision]);
  async function save(){if(busy||!canManage||!customerId||!reason.trim())return;setBusy(true);setError('');try{const r=await fetch('/api/whatsapp-reminders/consent',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({customerId,enabled,evidence:reason})});const d=await r.json();if(!r.ok)throw Error(d.error);setReason('');setRevision(n=>n+1);}catch(e){setError(e instanceof Error?e.message:'Consent not confirmed.');}finally{setBusy(false);}}
