@@ -28,6 +28,7 @@ const PartnerCapitalView = lazy(() => import('./components/PartnerCapitalView'))
 const PayrollPreparationPanel = lazy(() => import('./components/PayrollPreparationPanel'));
 const BackupRecoveryView = lazy(() => import('./components/BackupRecoveryView'));
 const SoftwareUpdateView = lazy(() => import('./components/SoftwareUpdateView'));
+const CustomerBalances = lazy(() => import('./components/CustomerBalances'));
 const OutstandingsView = lazy(() => import('./components/OutstandingWorkspace'));
 const CustomerEmployeeView = lazy(() => import('./components/CustomerEmployeeView'));
 const AccountingSettingsView = lazy(() => import('./components/AccountingSettingsView'));
@@ -40,11 +41,11 @@ const CalculatorsView = lazy(() => import('./components/CalculatorsView'));
 
 import { Product, Supplier, Customer, Employee, SalesTransaction, PurchaseOrder, StockLog, ActivityLog, Role, StoreSettings, ManualExpense, AuthUser, SupplierPayment, Quotation, CashShift, CustomerCreditPayment } from './types';
 
-type AppTab = 'dashboard' | 'pos' | 'products' | 'inventory' | 'purchases' | 'imports' | 'shipments' | 'warehouse-receiving' | 'partners' | 'customers' | 'staff' | 'payroll' | 'reports' | 'quotations' | 'shifts' | 'accounting' | 'company-profile' | 'backup-recovery' | 'software-update' | 'db-admin' | 'calculators' | 'my-collections' | 'outstandings';
+type AppTab = 'dashboard' | 'pos' | 'products' | 'inventory' | 'purchases' | 'imports' | 'shipments' | 'warehouse-receiving' | 'partners' | 'customers' | 'staff' | 'payroll' | 'reports' | 'quotations' | 'shifts' | 'accounting' | 'company-profile' | 'backup-recovery' | 'software-update' | 'db-admin' | 'calculators' | 'my-collections' | 'outstandings' | 'customer-outstandings';
 const workspaceNames: Record<AppTab,string> = {
   dashboard: 'Dashboard', pos: 'Wholesale Billing', products: 'Product Catalog',
   inventory: 'Stock Management', purchases: 'Suppliers & Purchasing', imports: 'Import Landed Costs', shipments: 'Import Shipments', 'warehouse-receiving': 'Warehouse Receiving', partners: 'Partner Capital',
-  'my-collections': 'My Collections', outstandings:'Outstanding balances', customers: 'Customers', staff: 'Staff', payroll: 'Payroll', reports: 'Reports & Analytics',
+  'my-collections': 'My Collections', outstandings:'Outstanding balances', 'customer-outstandings':'Customer Outstandings', customers: 'Customers', staff: 'Staff', payroll: 'Payroll', reports: 'Reports & Analytics',
   quotations: 'Quotations', shifts: 'Cash Shifts',
   accounting: 'Accounting', 'company-profile': 'Company Profile', 'backup-recovery': 'Backup & Recovery', 'software-update': 'Software Update', 'db-admin': 'System Administration', calculators: 'Calculators',
 };
@@ -55,7 +56,7 @@ const permittedTabs = (role: Role): AppTab[] => {
   const tabs: AppTab[] = ['dashboard', 'calculators'];
   if (['Super Admin', 'Store Manager', 'Cashier'].includes(role)) tabs.push('pos', 'quotations', 'shifts', 'customers', 'reports');
   if (['Super Admin', 'Store Manager', 'Inventory Staff'].includes(role)) tabs.push('products', 'inventory', 'purchases', 'warehouse-receiving');
-  if (['Super Admin', 'Store Manager'].includes(role)) tabs.push('imports', 'shipments', 'staff', 'accounting', 'company-profile', 'outstandings');
+  if (['Super Admin', 'Store Manager'].includes(role)) tabs.push('imports', 'shipments', 'staff', 'accounting', 'company-profile', 'outstandings', 'customer-outstandings');
   if (role === 'Cashier') tabs.push('my-collections');
   if (role === 'Super Admin') tabs.push('partners', 'payroll', 'backup-recovery', 'software-update', 'db-admin');
   return tabs;
@@ -1740,6 +1741,7 @@ export default function App() {
               {activeTab === 'my-collections' && currentRole === 'Cashier' && <MyCollectionsView owner={authUser.email} authToken={sessionToken} shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} onOpenCustomers={()=>navigateToTab('customers')} />}
               {activeTab === 'payroll' && currentRole === 'Super Admin' && <PayrollPreparationPanel authToken={sessionToken} owner={authUser.email} shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} employees={employees}/>}
               {activeTab==='outstandings' && ['Super Admin','Store Manager'].includes(currentRole) && <OutstandingsView key={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} authToken={sessionToken} shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} settings={taxConfig} role={currentRole} customers={customers} owner={authUser.email} transactions={transactions} purchaseOrders={purchaseOrders} payments={customerCreditPayments} onRefresh={handleRefreshDb} onCollect={(customerId,invoiceId)=>{requestNavigation(()=>{setOutstandingCollection({customerId,invoiceId});setActiveTab('customers');});}}/>}
+              {activeTab==='customer-outstandings' && ['Super Admin','Store Manager'].includes(currentRole) && <CustomerBalances key={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} authToken={sessionToken} shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'} settings={taxConfig} role={currentRole} customers={customers} transactions={transactions} payments={customerCreditPayments} onRefresh={handleRefreshDb} onCollect={(customerId,invoiceId)=>{requestNavigation(()=>{setOutstandingCollection({customerId,invoiceId});setActiveTab('customers');});}}/>}
               {(activeTab === 'customers' || activeTab === 'staff') && (
                 <CustomerEmployeeView
                   taxConfig={taxConfig}

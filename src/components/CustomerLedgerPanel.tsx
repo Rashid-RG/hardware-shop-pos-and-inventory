@@ -8,6 +8,8 @@ import type { CustomerLedgerEntry, HistoricalOpening } from '../utils/customerLe
 import type {CustomerReturnHistory} from '../utils/customerReturnHistory';
 
 interface Props {
+  allowShare?:boolean;
+  repaymentsOnly?:boolean;
   settings: StoreSettings;
   customer: Customer;
   invoices: SalesTransaction[];
@@ -19,11 +21,11 @@ interface Props {
 }
 
 const money = (amount: number) => 'Rs. ' + amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-export function CustomerLedgerPanel({ settings, customer, invoices, payments, authToken, shopId, returnHistory, returnHistoryError }: Props) {
+export function CustomerLedgerPanel({ allowShare=false, repaymentsOnly, settings, customer, invoices, payments, authToken, shopId, returnHistory, returnHistoryError }: Props) {
   const [search, setSearch] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
-  const [kind, setKind] = useState<'all' | CustomerLedgerEntry['kind']>('all');
+  const [kind, setKind] = useState<'all' | CustomerLedgerEntry['kind']>(repaymentsOnly?'Credit repayment':'all');
   const [historical,setHistorical]=useState<{scope:string;openings:HistoricalOpening[];error:string}|null>(null);
   const [revision,setRevision]=useState(0);
   const scope=JSON.stringify([authToken,shopId,customer.id,revision]);
@@ -95,7 +97,7 @@ export function CustomerLedgerPanel({ settings, customer, invoices, payments, au
         <h3 className="text-lg font-bold text-slate-900">Customer credit account statement</h3>
         <p className="mt-1 text-xs text-slate-600">Credit invoices and activated historical openings increase debt. Repayments, sales returns and invoice cancellations reduce debt. Returned collections reverse their original debt reduction before cancellation. Paid cash/bank invoices are not customer debt.</p>
       </div>
-      <div id="ars-credit-statement-export">{canLoad&&<button type="button" onClick={()=>setRevision(v=>v+1)} className="mb-2 rounded border px-3 py-2 text-xs">Refresh statement</button>}{period?<ReportExportMenu report={report} settings={settings}/>:<p role="alert" className="text-xs text-rose-700">{periodError}</p>}</div>
+      <div id="ars-credit-statement-export">{canLoad&&<button type="button" onClick={()=>setRevision(v=>v+1)} className="mb-2 rounded border px-3 py-2 text-xs">Refresh statement</button>}{period?<ReportExportMenu report={report} settings={settings} shareStatement={allowShare && !ledger.hasOpeningDifference && !search.trim() && kind==='all'}/>:<p role="alert" className="text-xs text-rose-700">{periodError}</p>}</div>
     </div>
     {ledger.hasOpeningDifference && <div role="status" className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
       <strong>Historical difference: {money(ledger.openingBalance)}.</strong>

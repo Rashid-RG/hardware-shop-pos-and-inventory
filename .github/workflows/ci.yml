@@ -1,4 +1,4 @@
-# Require zero viewport overflow and check visible control names, including on phones.
+# Verify dedicated customer balances and existing Windows and web application checks on TEST.
 # Validate encrypted cross-module working copies on TEST only.
 # Validate shared close interlock, invoice autosave and contact draft recovery; TEST only.
 # Run unchanged full acceptance CI for the exact v1.0.29 to v1.0.30 TEST transition and receipt binding.

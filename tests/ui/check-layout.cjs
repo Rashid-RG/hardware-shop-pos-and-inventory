@@ -22,6 +22,7 @@ let src=fs.readFileSync('src/App.tsx','utf8').replace(/lazy\(\(\) => import\(('.
 await es.build({plugins:[{name:'fixtures',setup(build){
  build.onLoad({filter:/components\/.*\.tsx$/},({path})=>{
  const contents=fs.readFileSync(path,'utf8')
+ .replace('const [data,setData]=useState<Snapshot|null>(null);','const [data,setData]=useState<Snapshot|null>(globalThis.page==="customer-outstandings"?globalThis.aging:null);')
  .replace(/const \[(isCustOpen|isEmpOpen|isFormOpen|isCategoryModalOpen|isAdjustOpen|isSupOpen|isPOOpen|isReviewOpen|registerOpen|isExpOpen|isLedgerFocused),([^\]]+)\]\s*=\s*useState\(false\)/g,(_,state,setter)=>'const ['+state+','+setter+']=useState(globalThis.scenario==="'+state+'")')
  .replace('const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null)',"const [selectedCustomerId, setSelectedCustomerId]=useState(globalThis.scenario==='file'?'DEMO-001':null)");
  return {contents,loader:'tsx'};
@@ -31,6 +32,9 @@ global.localStorage=global.sessionStorage={getItem:()=>null};
 require('react-dom').createPortal=child=>child;global.document={body:{}};const app=require(bundle);
 global.window={location:{hostname:'localhost',origin:'http://localhost'},innerWidth:1366,matchMedia:()=>({matches:false})};
 global.sample=['Hilltop Hardware','Metro Tools','Harbour Supplies','North Road Traders'].map((name,i)=>({id:'DEMO-00'+i,name,phone:'000 000 0000',email:'demo'+i+'@example.invalid',address:'Sample street',loyaltyBalance:i*5,purchaseCount:i*4,creditLimit:50000,creditBalance:i*4400,shopId:'shop-main'}));
+const customers=global.sample.slice(1).map((c,i)=>({id:c.id,name:c.name,recorded_balance:c.creditBalance,pending_cheques:i===1?500:0,requires_review:false,difference:0,unallocated_payments:0}));
+const invoices=customers.map((a,i)=>({customer_id:a.id,invoice_number:'DEMO-'+i,id:'bill-'+i,overdue_days:12+i*30,bucket:['1–30','31–60','61–90'][i],outstanding:a.recorded_balance,source:'Sale',pending_cheques:a.pending_cheques}));
+global.aging={asOf:'2026-12-15',customers,invoices,pendingCheques:500,recordedReceivable:26400,buckets:['Not overdue','1–30','31–60','61–90','90+','No due date','Review'].map(bucket=>({bucket}))};
 const screens={};
 const extra=[
  ['login','recovery','Account recovery'],['login','invalid','Login error'],['pos','offline','Offline billing'],
@@ -46,6 +50,7 @@ for(const [page,scenario,name] of [...Object.entries({...app.workspaceNames,logi
  screens[scenario]={name,html};
  }catch(e){throw new Error(scenario+': '+e.message);}
 }
+ if(!screens['customer-outstandings']?.html.includes('Receive payment'))throw Error('Missing customer balances sample');
  const pages=Object.fromEntries(Object.entries(screens).map(([k,v])=>[k,v.html]));
  if(!pages.recovery.includes('forgot-password-title')||!pages.offline.includes('Connection temporarily unavailable'))throw Error('Missing recovery or offline state');
  const assets='dist/assets';

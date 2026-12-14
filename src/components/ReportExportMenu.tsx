@@ -3,7 +3,7 @@ import React,{useState} from 'react';
 import {Download} from 'lucide-react';
 import type {StoreSettings} from '../types';
 import {BusinessReport,saveReportCsv,printBusinessReport,downloadReport} from '../utils/businessReport';
-export function ReportExportMenu({report,settings}:{report:()=>BusinessReport | Promise<BusinessReport>;settings:StoreSettings}){
+export function ReportExportMenu({report,settings,shareStatement=false}:{shareStatement?:boolean;report:()=>BusinessReport | Promise<BusinessReport>;settings:StoreSettings}){
  const [busy,setBusy]=useState(false),[error,setError]=useState('');
  async function run(format:string) {
    setError('');
@@ -18,7 +18,7 @@ export function ReportExportMenu({report,settings}:{report:()=>BusinessReport | 
      const data = await report();
      if (format === 'csv') saveReportCsv(data, settings);
      else if (preview) printBusinessReport(data, settings, preview);
-     else if (format === 'pdf') {
+     else if (format === 'pdf' || format === 'share') {
        const session = JSON.parse(sessionStorage.getItem('hardware_shop_session') || 'null');
        if (!session?.token) throw new Error('Sign in again to download the PDF.');
        const headers = new Headers({Authorization:'Bearer '+session.token,'Content-Type':'application/json'});
@@ -29,7 +29,13 @@ export function ReportExportMenu({report,settings}:{report:()=>BusinessReport | 
          throw new Error(result.error || 'PDF export failed.');
        }
        if (!response.headers.get('Content-Type')?.includes('application/pdf')) throw new Error('Unexpected PDF response.');
-       downloadReport(await readArsPdf(response),data.filename+'.pdf');
+       const pdf=await readArsPdf(response);
+       if(format==='share'){
+         const files=[new File([pdf],data.filename+'.pdf',{type:'application/pdf'})];
+         if(!navigator.share||!navigator.canShare?.({files}))throw Error('Download the PDF and attach it in WhatsApp on this device.');
+         try{await navigator.share({files,title:data.title});}
+         catch(e){if((e as Error).name!=='AbortError')throw Error('Sharing unavailable. Download the PDF and attach it in WhatsApp.');}
+       }else downloadReport(pdf,data.filename+'.pdf');
      } else {
        const {exportBusinessWorkbook} = await import('../utils/reportWorkbook');
        await exportBusinessWorkbook(data,settings);
@@ -41,5 +47,5 @@ export function ReportExportMenu({report,settings}:{report:()=>BusinessReport | 
      setBusy(false);
    }
  }
- return <div className="flex flex-wrap items-center gap-2"><Download className="h-4 w-4 text-slate-500"/><button type="button" disabled={busy} onClick={()=>run('xlsx')} className="rounded-lg bg-amber-400 px-3 py-2 text-xs font-bold text-slate-900 disabled:opacity-50">{busy?'Preparing…':'Advanced Excel'}</button><button type="button" disabled={busy} onClick={()=>run('pdf')} className="rounded-lg bg-slate-900 text-white px-3 py-2 text-xs font-semibold disabled:opacity-50">Download PDF</button><button type="button" disabled={busy} onClick={()=>run('print')} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold">Print preview</button><button type="button" disabled={busy} onClick={()=>run('csv')} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold">CSV</button>{error&&<span role="alert" className="text-xs text-rose-700">{error}</span>}</div>;
+ return <div className="flex flex-wrap items-center gap-2"> {shareStatement&&<button type="button" disabled={busy} onClick={()=>run('share')} className="rounded-lg bg-emerald-800 px-3 py-2 text-xs font-bold text-white">Share statement PDF</button>}<Download className="h-4 w-4 text-slate-500"/><button type="button" disabled={busy} onClick={()=>run('xlsx')} className="rounded-lg bg-amber-400 px-3 py-2 text-xs font-bold text-slate-900 disabled:opacity-50">{busy?'Preparing…':'Advanced Excel'}</button><button type="button" disabled={busy} onClick={()=>run('pdf')} className="rounded-lg bg-slate-900 text-white px-3 py-2 text-xs font-semibold disabled:opacity-50">Download PDF</button><button type="button" disabled={busy} onClick={()=>run('print')} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold">Print preview</button><button type="button" disabled={busy} onClick={()=>run('csv')} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold">CSV</button>{error&&<span role="alert" className="text-xs text-rose-700">{error}</span>}</div>;
 }
