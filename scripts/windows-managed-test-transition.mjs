@@ -52,8 +52,8 @@ async function execute(){
   const windowsImages=await native.prepareCompatibilityImages(previous,candidate,true);
   report('preflight-reviewed');
   const rl=createInterface({input:process.stdin,output:process.stdout});
-  let answer;try{answer=await rl.question('TEST PC ONLY. Type INSTALL VERIFIED TEST UPDATE 1.0.27 or press Enter to cancel: ');}finally{rl.close();}
-  if(answer!=='INSTALL VERIFIED TEST UPDATE 1.0.27'){console.log('Cancelled before shutdown or update hold.');return;}
+  let answer;try{answer=await rl.question('TEST PC ONLY. Type INSTALL VERIFIED TEST UPDATE 1.0.29 or press Enter to cancel: ');}finally{rl.close();}
+  if(answer!=='INSTALL VERIFIED TEST UPDATE 1.0.29'){console.log('Cancelled before shutdown or update hold.');return;}
   await assertScope();
   const latest=await resolveCurrentInstalledRelease(loc,toolProject,native.assertMutex);
   exact(same(latest.project,previousProject)&&latest.version===previous.version&&await database.verifyDatabase()===true,'Current selection or database changed.');

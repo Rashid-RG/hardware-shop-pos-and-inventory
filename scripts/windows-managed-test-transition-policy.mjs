@@ -5,10 +5,10 @@ import {join} from 'node:path';
 import {inspectWindowsPermanentRegistration} from './windows-repair-runtime-binding.mjs';
 import {installedStartupLocations} from './installed-startup-evidence.mjs';
 import {readDesktopEvidence,parseDesktopEvidence} from './windows-desktop-session-checkpoint.mjs';
-export const managedTestVersion='1.0.27';
-export const managedTestPrevious=Object.freeze({version:'1.0.25',digest:'4e093e28cbfc10d847d91912b900d65a35ee606c83e008e7d6d769b6405b21a1'});
-export const managedTestPreviousReceiptDigest='bc29bb2eff7d52f7035153bcfc148e34684b9a53d1e3952104fa25c1b2d23c53';
-export const managedTestPreviousServerDigest='d13d733c06614d905ab40a795abb7115357351969a0c74c40d8aa66bdb8fcd77';
+export const managedTestVersion='1.0.29';
+export const managedTestPrevious=Object.freeze({version:'1.0.27',digest:'12bb965ae9c63ae341aa6df6197dc5bd15d1f9de0661f3ab99a3246cf1831136'});
+export const managedTestPreviousReceiptDigest='18ba572e5d5370a728ac2e482716da42b23a5d57827f076de1aa35c93ed23a8f';
+export const managedTestPreviousServerDigest='dbf41c8bed3c9dd088377b251ea438348fbe79962422db757abb1f1df5e887e8';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 export function matchesManagedTest(version,registration,database){
  return version===managedTestVersion&&[registration,database].every(v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v))&&hash(registration+':'+database)==='f4247412b67bdee7abe6114c8dec473dd3d6c1df73f3c1cf7915dc64562fbf88';
@@ -23,7 +23,7 @@ export function assertManagedTest({loc,toolProject,version}={}){
  return true;
 }
 
-// Read the server hash only from the exact owner-verified v1.0.25 receipt.
+// Read the server hash only from the exact owner-verified v1.0.27 receipt.
 // No caller-supplied executable hash or mutable release pointer is trusted.
 export function readManagedTestPreviousReceipt(loc){
  const saved=readDesktopEvidence(join(loc.control,'installed-operational-release.json'));

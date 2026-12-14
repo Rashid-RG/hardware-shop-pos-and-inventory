@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {managedTestVersion,managedTestPrevious,managedTestPreviousReceiptDigest,managedTestPreviousServerDigest,matchesManagedTest,assertManagedTest} from '../scripts/windows-managed-test-transition-policy.mjs';
 import {assertMigrationExecutionRequest} from '../scripts/windows-coordinator-migration-host-policy.mjs';
 const read=n=>readFileSync(new URL('../scripts/'+n,import.meta.url),'utf8');
-const previous={...managedTestPrevious,serverDigest:'e'.repeat(64),project:'C:\\managed\\1.0.25'},candidate={version:managedTestVersion,digest:'a'.repeat(64),serverDigest:'b'.repeat(64),project:'C:\\managed\\1.0.27'};
+const previous={...managedTestPrevious,serverDigest:'e'.repeat(64),project:'C:\\managed\\1.0.27'},candidate={version:managedTestVersion,digest:'a'.repeat(64),serverDigest:'b'.repeat(64),project:'C:\\managed\\1.0.29'};
 const id='c'.repeat(32);
 test('managed transition fingerprint is limited to version and exact test identity',()=>{
  const reg='18ee81b1ffac3cf2c6aae928e0c1d9411573378fda1e8afd469357001541ac84',db='695081188a854dc364b51e971ebd219e5076ebfab7c87904c5bd558aebf011a6';
