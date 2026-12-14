@@ -1,3 +1,4 @@
+import {useEntryDraft} from '../utils/useEntryDraft';
 import { WizardProgress, WizardNavigation } from './WizardNavigation';
 import {purchaseOrderDocument} from '../utils/purchaseOrderDocument';
 import ImportChargeRecovery from './ImportChargeRecovery';
@@ -346,9 +347,11 @@ export default function SupplierPurchaseView({
   // Suppliers validation
   const canModify = ['Super Admin', 'Store Manager', 'Inventory Staff'].includes(currentRole);
 
+  const supplierCopy=useEntryDraft('supplier',financialOwner,financialShopId,currentRole,isSupOpen,
+    {supName,supCompany,supPhone,supEmail,supAddress},v=>{setSupName(v.supName);setSupCompany(v.supCompany);setSupPhone(v.supPhone);setSupEmail(v.supEmail);setSupAddress(v.supAddress);});
   const supplierDirty=!!(supName||supCompany||supPhone||supEmail||supAddress||supTax);
   const discardSupplierEditor=()=>{
-    setIsSupOpen(false);setSupName('');setSupCompany('');setSupPhone('');setSupEmail('');setSupAddress('');setSupTax('');
+    supplierCopy.clear();setIsSupOpen(false);setSupName('');setSupCompany('');setSupPhone('');setSupEmail('');setSupAddress('');setSupTax('');
   };
   const requestSupplierClose=()=>{
     if(isSupSubmitting||supplierSaveLock.current||supplierExit)return;
@@ -395,7 +398,7 @@ export default function SupplierPurchaseView({
       });
       notify.success('Supplier registered successfully. Showing matching suppliers.');
       setSearchTerm(supCompany.trim());setVisibleSupplierCount(12);
-      setIsSupOpen(false);
+      supplierCopy.clear();setIsSupOpen(false);
       setSupName('');
       setSupCompany('');
       setSupPhone('');
@@ -1067,7 +1070,7 @@ export default function SupplierPurchaseView({
 
               </fieldset>
               <div className="shrink-0 border-t border-slate-200 bg-white p-4 flex flex-wrap gap-3">
-                <p role="status" className="w-full text-xs text-slate-600">{supplierDirty?'Unsaved changes':'No unsaved changes'}</p>
+                <p role="status" className="w-full text-xs text-slate-600">{supplierCopy.status||(supplierDirty?'Unsaved changes':'No unsaved changes')}</p>
                 <button
                   type="button"
                   disabled={isSupSubmitting}

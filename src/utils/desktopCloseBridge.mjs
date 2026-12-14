@@ -1,3 +1,4 @@
+import {watchApiWrites} from './pendingWrites.mjs';
 // No host objects, credentials, invoice contents or database authority cross this interface.
 const prefix='ars:invoice-draft:v1:';
 export function createDesktopCloseBridge(storage,hasOpenEditor=()=>false){
@@ -62,9 +63,10 @@ export function desktopCloseBridge(){
 }
 export function installDesktopCloseBridge(target){
  const value=desktopCloseBridge();
- const api=Object.freeze({inspect:()=>value.inspect(),begin:(choice,id)=>value.begin(choice,id),poll:id=>value.poll(id)});
+ const writes=watchApiWrites(target);
+ const api=Object.freeze({inspect:()=>writes.busy()?'busy':value.inspect(),begin:(choice,id)=>writes.busy()?'rejected':value.begin(choice,id),poll:id=>writes.busy()?'busy':value.poll(id)});
  Object.defineProperty(target,'__arsDesktopClose',{value:api,configurable:true});
- return ()=>{if(target.__arsDesktopClose===api)delete target.__arsDesktopClose;};
+ return ()=>{writes.dispose();if(target.__arsDesktopClose===api)delete target.__arsDesktopClose;};
 }
 
 // PostgreSQL JSONB can reorder keys. Compare JSON content, not insertion order.

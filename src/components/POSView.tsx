@@ -332,13 +332,13 @@ export default function POSView({
   // Session storage is a temporary editing aid, not a confirmed database save.
   const durableDraftMatches=!!savedAttached&&!!savedInvoice&&sameEditableDraft(makeEditableDraft(),savedInvoice.draft);
   const draftHasWork=invoiceDraftHasWork(makeEditableDraft());
-  useEffect(() => {
+  React.useLayoutEffect(() => {
     setDraftSaved(persistDraft());
   }, [draftKey, cart, selectedCustomer, selectedSalesRepId, billingCustomerName,billingCustomerPhone,billingCustomerAddress,discountMode, discountInput, paymentMethod, invoiceAccountId, wholesaleMetaDraft, creditDueDate,creditEvidence,chequeSelected,chequeRows,multipleChequeAmounts,mixedSelected,mixedCash,mixedBank,mixedCashAccount,mixedBankAccount,checkoutUncertain,pendingCheckoutBody,pendingPrint]);
   const draftStatusText=checkoutUncertain?'Checkout needs review':savedBusy?'Checking draft…':savedError?'Save status needs review':savedInvoice&&!savedAttached?'Saved draft to restore':durableDraftMatches?'Saved to database':!draftHasWork?'No draft yet':draftSaved?'Session copy only · Save draft':'Unsaved changes';
-  const saveEditableDraft=async()=>{
+  const saveEditableDraft=async(automatic=false)=>{
     if(!draftCanCheckout||checkoutUncertain||checkoutLock.current||isSubmitting||savedAction.current||!draftHasWork)return false;
-    savedAction.current=true;setSavedBusy(true);
+    savedAction.current=true;autoSaving.current=automatic;setSavedBusy(true);
     const generation=++savedGeneration.current;
     try{
       const snapshot=makeEditableDraft();
@@ -347,11 +347,29 @@ export default function POSView({
       const value=await r.json();
       if(value.state!=='saved')throw Error('Save could not be confirmed.');
       const verified=validateSavedInvoiceDraft(value);
+      if(!sameEditableDraft(verified.draft,snapshot))throw Error('Saved draft differs. Reload the saved copy before continuing.');
       if(generation!==savedGeneration.current)return false;
-      setSavedInvoice(verified);setSavedAttached(true);setSavedError('');notify.success('Invoice draft saved. No sale or stock change was posted.');return true;
+      setSavedInvoice(verified);setSavedAttached(true);setSavedError('');if(!automatic)notify.success('Invoice draft saved. No sale or stock change was posted.');return true;
     }catch(e){if(generation===savedGeneration.current){setSavedError(e instanceof Error?e.message:'Unable to confirm draft save.');notify.warning('Your current work is still open. Check saved draft status before retrying.');}return false;}
-    finally{savedAction.current=false;if(generation===savedGeneration.current)setSavedBusy(false);}
+    finally{autoSaving.current=false;savedAction.current=false;if(generation===savedGeneration.current)setSavedBusy(false);}
   };
+  // Coalesce edits into a single revision-checked PUT. Never replace an
+  // unattached saved draft, resend a checkout, or retry an uncertain save.
+  const pausedSnapshot=React.useRef<string|null>(null);
+  const autoSaving=React.useRef(false);
+  const editableSnapshot=JSON.stringify(makeEditableDraft());
+  React.useLayoutEffect(()=>{
+    if(pausedSnapshot.current!==editableSnapshot)pausedSnapshot.current=null;
+    if(!draftKey||!draftHasWork||durableDraftMatches||!draftCanCheckout||
+       savedBusy||savedError||savedAction.current||checkoutUncertain||pendingCheckoutBody||
+       checkoutLock.current||isSubmitting||pausedSnapshot.current===editableSnapshot)return;
+    const timer=window.setTimeout(()=>{
+      if(savedAction.current||checkoutLock.current||confirmation.request)return;
+      void saveEditableDraft(true);
+    },350);
+    return ()=>window.clearTimeout(timer);
+  },[draftKey,editableSnapshot,draftHasWork,durableDraftMatches,draftCanCheckout,savedBusy,savedError,
+     checkoutUncertain,pendingCheckoutBody,isSubmitting,savedInvoice,savedAttached,confirmation.request]);
   // Native close checks the live editor, not only the asynchronously persisted cart.
   // Explicit discard clears the editable workspace, never the saved database copy.
   React.useLayoutEffect(()=>{
@@ -424,7 +442,7 @@ export default function POSView({
     try{
       const r=await authFetch('/api/invoice-draft',{method:'DELETE',body:JSON.stringify({expectedRevision:revision})});
       if(!r.ok||(await r.json()).state!=='discarded')throw Error('Deletion could not be confirmed. Reload saved drafts.');
-      if(operation===savedGeneration.current){setSavedInvoice(null);setSavedAttached(false);setSavedError('');notify.success('Saved copy deleted. Current editing work is unchanged.');}
+      if(operation===savedGeneration.current){pausedSnapshot.current=editableSnapshot;setSavedInvoice(null);setSavedAttached(false);setSavedError('');notify.success('Saved copy deleted. Current editing work is unchanged.');}
     }catch(e){if(operation===savedGeneration.current)setSavedError(e instanceof Error?e.message:'Unable to confirm draft deletion.');}
     finally{savedAction.current=false;if(operation===savedGeneration.current)setSavedBusy(false);}
   };
@@ -1951,7 +1969,7 @@ export default function POSView({
           </div>}
           <div className="shrink-0 mb-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-semibold">{savedBusy?'Checking saved invoice…':savedError?'Saved draft needs attention':savedInvoice?(savedAttached?(durableDraftMatches?'Database copy up to date':'Saved copy exists · current changes not saved'):'Unfinished saved invoice found'):'No saved invoice copy'}</span>
+              <span className="font-semibold">{savedBusy?(autoSaving.current?'Saving draft…':'Checking saved invoice…'):savedError?'Saved draft needs attention':savedInvoice?(savedAttached?(durableDraftMatches?'Database copy up to date':'Saved copy exists · current changes not saved'):'Unfinished saved invoice found'):'No saved invoice copy'}</span>
               <div className="flex flex-wrap gap-2">
                 {savedError?<button type="button" className="underline font-semibold" disabled={savedBusy||isSubmitting||checkoutUncertain} onClick={()=>void refreshSavedInvoice()}>Reload saved drafts</button>:<>
                   {savedInvoice&&!savedAttached&&<button type="button" className="rounded border px-2 py-1 font-semibold" disabled={savedBusy||isSubmitting||checkoutUncertain} onClick={()=>void restoreEditableDraft()}>Continue saved draft</button>}
@@ -1962,7 +1980,7 @@ export default function POSView({
             </div>
             {savedError&&<p role="alert" className="mt-1 text-amber-800">{savedError}</p>}
             {savedInvoice&&!savedAttached&&!savedError&&<p className="mt-1 text-slate-600">Recover or explicitly delete the saved copy before posting another invoice.</p>}
-            {!savedBusy&&!savedError&&draftHasWork&&!durableDraftMatches&&(!savedInvoice||savedAttached)&&<p className="mt-1 text-slate-600">Save draft stores the current invoice in the database without posting a sale or changing stock.</p>}
+            {!savedBusy&&!savedError&&draftHasWork&&!durableDraftMatches&&(!savedInvoice||savedAttached)&&<p className="mt-1 text-slate-600">{pausedSnapshot.current===editableSnapshot?'Automatic saving paused until your next edit.':'Saving draft automatically…'} Save draft stores the current invoice in the database without posting a sale or changing stock.</p>}
           </div>
           {/* Cart Header */}
           <div className={`shrink-0 grid gap-2 text-xs font-semibold text-slate-600 border-b border-slate-200 pb-2 mb-2 ${wideInvoice ? (wholesaleLayout ? "2xl:grid-cols-[minmax(0,1fr)_75px_80px_75px_55px_65px_95px]" : "lg:grid-cols-[minmax(0,1fr)_110px_105px_100px_75px_90px_115px]") : "grid-cols-1"}`}>

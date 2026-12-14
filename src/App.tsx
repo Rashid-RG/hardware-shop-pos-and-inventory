@@ -423,6 +423,13 @@ export default function App() {
     sessionStorage.removeItem(SESSION_KEY);
     sessionStorage.removeItem(SHOP_SESSION_KEY);
     sessionStorage.removeItem(ACTIVE_TAB_SESSION_KEY);
+    // Never leave contact drafts for a later sign-in on a shared terminal.
+    try{
+      for(let i=sessionStorage.length-1;i>=0;i--){
+        const k=sessionStorage.key(i);
+        if(k?.startsWith('["ars-entry-v1",'))sessionStorage.removeItem(k);
+      }
+    }catch{/* Storage unavailable; do not obstruct sign-out. */}
     setSessionToken('');
     setSelectedShopId('');
     setAuthUser(null);
@@ -1632,7 +1639,7 @@ export default function App() {
               )}
 
               {activeTab === 'purchases' && (
-                <SupplierPurchaseView
+                <SupplierPurchaseView key={JSON.stringify([authUser.email,currentRole,authUser.scopedShopId,selectedShopId,taxConfig.activeShopId])}
                   financialAuthToken={sessionToken}
                   financialShopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || 'shop-main'}
                   financialOwner={authUser.email}
@@ -1680,7 +1687,7 @@ export default function App() {
               {(activeTab === 'customers' || activeTab === 'staff') && (
                 <CustomerEmployeeView
                   taxConfig={taxConfig}
-                  key={activeTab}
+                  key={JSON.stringify([activeTab,authUser.email,currentRole,authUser.scopedShopId,selectedShopId,taxConfig.activeShopId])}
                   initialCollection={activeTab==='customers'?outstandingCollection:undefined}
                   viewMode={activeTab === 'customers' ? 'customers' : 'employees'}
                   customers={customers}
@@ -1775,7 +1782,7 @@ export default function App() {
               )}
 
               {activeTab === 'db-admin' && (
-                <DBAdminView
+                <DBAdminView key={JSON.stringify([authUser.email,selectedShopId,authUser.scopedShopId,taxConfig.activeShopId])} draftOwner={authUser.email}
                   shopId={authUser.scopedShopId || selectedShopId || taxConfig.activeShopId || ''}
                   shopName={arsDisplayName(taxConfig.shopProfiles?.find(shop => shop.id === (authUser.scopedShopId || selectedShopId || taxConfig.activeShopId))?.name || taxConfig.storeName)}
                   onSamplesAdded={handleRefreshDb}

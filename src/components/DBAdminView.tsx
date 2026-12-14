@@ -1,14 +1,16 @@
+import {useEntryDraft} from '../utils/useEntryDraft';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Database, RefreshCcw, Table2, ShieldAlert, Users, UserPlus, PencilLine, Trash2, KeyRound } from 'lucide-react';
 
 interface DBAdminViewProps {
+  draftOwner?: string;
   shopId: string;
   shopName: string;
   onSamplesAdded: () => Promise<void>;
   authToken: string;
 }
 
-export default function DBAdminView({ authToken, shopId, shopName, onSamplesAdded }: DBAdminViewProps) {
+export default function DBAdminView({ draftOwner, authToken, shopId, shopName, onSamplesAdded }: DBAdminViewProps) {
   const [tables, setTables] = useState<string[]>([]);
   const [tableSearch, setTableSearch] = useState('');
   const [selectedTable, setSelectedTable] = useState<string>('');
@@ -173,7 +175,10 @@ export default function DBAdminView({ authToken, shopId, shopName, onSamplesAdde
     }
   };
 
+  const accountCopy=useEntryDraft('account',draftOwner,shopId,'Super Admin',adminWorkspace==='editor'&&!editingUserId,
+    {name:userForm.name,email:userForm.email},v=>setUserForm({name:v.name,email:v.email,password:'',role:'Cashier'}));
   const resetUserForm = () => {
+    if(!editingUserId)accountCopy.clear();
     setEditingUserId('');
     setUserForm({ email: '', name: '', role: 'Cashier', password: '' });
   };
@@ -427,7 +432,7 @@ export default function DBAdminView({ authToken, shopId, shopName, onSamplesAdde
           </div>
         )}
 
-        <div hidden={adminWorkspace!=='editor'}><form onSubmit={handleUserSubmit} className="grid grid-cols-1 md:grid-cols-2 gap-3 items-end">
+        <div hidden={adminWorkspace!=='editor'}>{!editingUserId&&accountCopy.status&&<p role="status" className="text-xs text-slate-600">{accountCopy.status}. Password and role are not saved.</p>}<form onSubmit={handleUserSubmit} className="grid grid-cols-1 md:grid-cols-2 gap-3 items-end">
           <div className="md:col-span-1 space-y-1">
             <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Email</label>
             <input

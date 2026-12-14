@@ -1,3 +1,4 @@
+import {useEntryDraft} from '../utils/useEntryDraft';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import { SidePanelFrame } from './SidePanelFrame';
 import { reportDay, savedSaleUnit } from '../utils/reporting';
@@ -214,6 +215,10 @@ export default function CustomerEmployeeView({
   const hidesSalaries = ['Cashier', 'Inventory Staff'].includes(currentRole);
   const canOnboard = ['Super Admin', 'Store Manager'].includes(currentRole);
 
+  const customerCopy=useEntryDraft('customer',paymentDraftOwner,collectionShopId,currentRole,isCustOpen,
+    {custName,custPhone,custEmail,custAddress},v=>{setCustName(v.custName);setCustPhone(v.custPhone);setCustEmail(v.custEmail);setCustAddress(v.custAddress);});
+  const staffCopy=useEntryDraft('staff',paymentDraftOwner,collectionShopId,currentRole,isEmpOpen&&canOnboard,
+    {empName,empPhone,empEmail},v=>{setEmpName(v.empName);setEmpPhone(v.empPhone);setEmpEmail(v.empEmail);});
   const handleSubmitCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
     if(customerSaveLock.current||isCustSubmitting||customerExit)return;
@@ -233,7 +238,7 @@ export default function CustomerEmployeeView({
       });
       notify.success('Customer shop registered successfully. Showing matching records in the customer directory.');
       setSearchTerm(custName.trim());setBalanceFilter('all');setVisibleCount(12);
-      setIsCustOpen(false);
+      customerCopy.clear();setIsCustOpen(false);
       setCustName('');
       setCustPhone('');
       setCustEmail('');
@@ -254,7 +259,7 @@ export default function CustomerEmployeeView({
   const customerEditorBusy=isCustSubmitting||isEditingCustomer||customerSaveLock.current;
   const discardCustomerEditor=(kind:'add'|'edit')=>{
     if(kind==='add'){
-      setIsCustOpen(false);setCustName('');setCustPhone('');setCustEmail('');setCustAddress('');setCustBalance(0);
+      customerCopy.clear();setIsCustOpen(false);setCustName('');setCustPhone('');setCustEmail('');setCustAddress('');setCustBalance(0);
     }else setEditingCustomer(null);
   };
   const requestCustomerClose=(kind:'add'|'edit')=>{
@@ -287,7 +292,7 @@ export default function CustomerEmployeeView({
   const employeeBusy=isEmpSubmitting||employeeSaveLock.current;
   const staffRoleLabel=(role:Role)=>role==='Cashier'?'Sales Representative':role;
   const discardEmployeeEditor=()=>{
-    setIsEmpOpen(false);setEmpName('');setEmpRole('Cashier');setEmpPhone('');setEmpEmail('');setEmpSalary(3000);setEmpAttendance('Present');
+    staffCopy.clear();setIsEmpOpen(false);setEmpName('');setEmpRole('Cashier');setEmpPhone('');setEmpEmail('');setEmpSalary(3000);setEmpAttendance('Present');
   };
   const requestEmployeeClose=()=>{
     if(employeeBusy||employeeExit)return;
@@ -1160,7 +1165,7 @@ export default function CustomerEmployeeView({
 
               </fieldset>
               <div className="shrink-0 border-t border-slate-200 bg-white p-4 flex flex-wrap items-center gap-3">
-                <p role="status" className="w-full text-xs text-slate-600">{addCustomerDirty?'Unsaved changes':'No unsaved changes'}</p>
+                <p role="status" className="w-full text-xs text-slate-600">{customerCopy.status||(addCustomerDirty?'Unsaved changes':'No unsaved changes')}</p>
                 <button
                   type="button"
                   disabled={isCustSubmitting}
@@ -1273,7 +1278,7 @@ export default function CustomerEmployeeView({
 
               </fieldset>
               <div className="shrink-0 border-t border-slate-200 bg-white p-4 flex flex-wrap gap-3">
-                <p role="status" className="w-full text-xs text-slate-600">{employeeDirty?'Unsaved changes':'No unsaved changes'}</p>
+                <p role="status" className="w-full text-xs text-slate-600">{staffCopy.status||(employeeDirty?'Unsaved changes':'No unsaved changes')}</p>
                 <button
                   type="button"
                   disabled={isEmpSubmitting}
