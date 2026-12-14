@@ -728,10 +728,10 @@ export default function CustomerEmployeeView({
                         min="0"
                         value={creditEdit[c.id] ?? String(Number(c.creditLimit || 0))}
                         onChange={(e) => setCreditEdit((prev) => ({ ...prev, [c.id]: e.target.value }))}
-                        className="flex-1 bg-white border border-slate-200 p-2 rounded text-xs font-mono focus:outline-none focus:border-amber-500"
+                        className="min-w-0 flex-1 bg-white border border-slate-200 p-2 rounded text-xs font-mono focus:outline-none focus:border-amber-500"
                         aria-label={`Credit limit for ${c.name}`} step="0.01" placeholder="Set credit limit"
                       />
-                      <button onClick={() => handleSaveCreditLimit(c.id)} className="px-3 py-2 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold">
+                      <button type="button" aria-label={`Save Limit for ${c.name}`} onClick={() => handleSaveCreditLimit(c.id)} className="px-3 py-2 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold">
                         Save Limit
                       </button>
                     </div>}
@@ -739,7 +739,7 @@ export default function CustomerEmployeeView({
                     {(canOnboard||representativeCollection)&&<div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] text-slate-500">Record repayment against outstanding balance.</span>
                       <button
-                        onClick={()=>openCustomerPayment(c)}
+                        type="button" aria-label={`Record Payment for ${c.name}`} onClick={()=>openCustomerPayment(c)}
                         className="px-3 py-2 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold flex items-center gap-1"
                       >
                         <Wallet className="w-3.5 h-3.5" /> Record Payment

@@ -47,8 +47,12 @@ try {
     const fr=document.createElement('iframe');fr.width=${w};fr.height=${h};fr.style.border='none';document.body.append(fr);
     const d=fr.contentDocument;d.open();d.write('<!doctype html><style>'+css+' *{animation:none!important;transition:none!important}</style><body>'+html);d.close();
     const main=d.querySelector('main')||d.documentElement;
+    if(d.querySelector('#sidebar-container')&&fr.contentWindow.getComputedStyle(d.querySelector('#sidebar-container')).display!=='flex')problems.push(id+': stylesheet missing');
     if(!d.body.innerText.trim()||main.clientWidth<1)problems.push(id+': blank');
-    if(d.documentElement.scrollWidth>d.documentElement.clientWidth+2||main.scrollWidth>main.clientWidth+2)report.push(id+': horizontal scroll '+(main.scrollWidth-main.clientWidth));
+    if(d.documentElement.scrollWidth>d.documentElement.clientWidth+2||main.scrollWidth>main.clientWidth+2){
+     const offenders=[...main.querySelectorAll('*')].filter(el=>el.getBoundingClientRect().right>${w}+2&&!el.closest('.overflow-auto,.overflow-x-auto,.overflow-hidden')).slice(0,3);
+     report.push(id+': horizontal scroll '+(main.scrollWidth-main.clientWidth)+' '+offenders.map(el=>el.tagName+' '+String(el.className).slice(0,50)).join(';'));
+    }
     for(const b of d.querySelectorAll('button')){
      if(!b.getClientRects().length)continue;
      if(!b.innerText.trim()&&!b.title&&!b.getAttribute('aria-label')&&!b.getAttribute('aria-labelledby'))problems.push(id+': missing button name');
@@ -64,12 +68,16 @@ try {
   // Only synthetic, static markup is photographed. No server or sign-in.
   const columns=w<600?5:3, cell=w<600?240:480;
   const ratio=cell/w, row=Math.ceil(h*ratio)+30;
-  const items=Object.entries(pages).map(([id,html])=>{
-    const source=('<!doctype html><style>'+css+' *{animation:none!important}</style><body>'+html).replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;');
-    return '<section><b>'+id+'</b><iframe sandbox srcdoc="'+source+'"></iframe></section>';
-  });
-  fs.writeFileSync(file,`<!doctype html><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none';frame-src 'self' about:;img-src data:;style-src 'unsafe-inline';form-action 'none'"><style>body{margin:0;display:grid;grid-template-columns:repeat(${columns},${cell}px);background:#162944;color:white;font:14px system-ui}section{overflow:hidden;height:${row}px}b{display:block;line-height:30px;padding-left:10px}iframe{border:0;display:block;transform-origin:top left;transform:scale(${ratio});width:${w}px;height:${h}px}</style>${items.join('')}`);
+  fs.writeFileSync(file,`<!doctype html><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none';frame-src 'self' about:;img-src data:;style-src 'unsafe-inline';script-src 'unsafe-inline';form-action 'none'">
+   <style>body{margin:0;display:grid;grid-template-columns:repeat(${columns},${cell}px);background:#162944;color:white;font:14px system-ui}section{overflow:hidden;height:${row}px}b{display:block;line-height:30px;padding-left:10px}iframe{border:0;display:block;transform-origin:top left;transform:scale(${ratio});width:${w}px;height:${h}px;background:white}</style><body><script>
+   const {pages,css}=${json};
+   for(const [id,html] of Object.entries(pages)){
+    const section=document.createElement('section'),title=document.createElement('b'),fr=document.createElement('iframe');
+    title.textContent=id;document.body.append(section);section.append(title,fr);
+    const d=fr.contentDocument;d.open();d.write('<!doctype html><style>'+css+' *{animation:none!important;transition:none!important}</style><body>'+html);d.close();
+   }
+  </script>`);
   fs.mkdirSync('ui-review',{recursive:true});
-  execFileSync('google-chrome',['--headless','--disable-gpu','--no-first-run','--hide-scrollbars','--user-data-dir='+path.join(dir,'profile'),'--virtual-time-budget=4000','--window-size='+columns*cell+','+row*Math.ceil(items.length/columns),'--screenshot='+path.resolve('ui-review',w+'x'+h+'.png'),require('node:url').pathToFileURL(file).href],{timeout:60000,stdio:'ignore'});
+  execFileSync('google-chrome',['--headless','--disable-gpu','--no-first-run','--hide-scrollbars','--user-data-dir='+path.join(dir,'profile'),'--virtual-time-budget=4000','--window-size='+columns*cell+','+row*Math.ceil(Object.keys(pages).length/columns),'--screenshot='+path.resolve('ui-review',w+'x'+h+'.png'),require('node:url').pathToFileURL(file).href],{timeout:60000,stdio:'ignore'});
  }
 }finally{fs.rmSync(dir,{recursive:true,force:true});}

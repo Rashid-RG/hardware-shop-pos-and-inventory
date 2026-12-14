@@ -875,9 +875,9 @@ export default function ProductManagementView({
   }, [catalogModalOpen]);
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3 min-w-0 max-w-full">
       {/* Control Filters Toolbar */}
-      <div className="bg-white p-3 rounded-xl border border-slate-200 space-y-3">
+      <div className="bg-white p-3 rounded-xl border border-slate-200 space-y-3 [&_select]:max-w-full [&_button]:whitespace-normal">
         <div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="text-sm font-semibold text-slate-900">Product catalogue</h3><p className="text-xs text-slate-600">{filtered.length} matching products</p></div><div className="flex flex-wrap items-center gap-2">
           {canModify && <button id="btn-add-product" type="button" onClick={handleOpenAdd} className="flex items-center gap-1.5 rounded-lg bg-[#182a45] px-3 py-2 text-xs font-bold text-white"><Plus className="h-4 w-4"/> Add Product</button>}
           {canModify && canManageCategories && (
@@ -889,7 +889,7 @@ export default function ProductManagementView({
               Add Category
             </button>
           )}
-        </div></div><div className="flex flex-wrap items-end gap-2"><div className="relative min-w-[200px] flex-1">
+        </div></div><div className="flex flex-wrap items-end gap-2"><div className="relative w-full min-w-0 sm:min-w-[200px] sm:flex-1">
           <Search className="absolute left-3 top-2.5 w-4 h-4 text-slate-400" />
           <input
             aria-label="Search product catalog" id="catalog-search"
@@ -901,7 +901,7 @@ export default function ProductManagementView({
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           <Filter className="w-4 h-4 text-slate-400 shrink-0" />
           <select
             aria-label="Filter products by category" id="catalog-category-filter"
@@ -1067,7 +1067,7 @@ export default function ProductManagementView({
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
           <span>{filtered.length ? (currentPage-1)*pageSize+1 : 0}–{Math.min(currentPage*pageSize,filtered.length)} of {filtered.length} products</span>
-          <div className="flex items-center gap-2"><label>Rows <select value={pageSize} onChange={e=>setPageSize(Number(e.target.value))} className="rounded border p-1">{[10,25,50,100].map(n=><option key={n}>{n}</option>)}</select></label>
+          <div className="flex flex-wrap items-center gap-2"><label>Rows <select value={pageSize} onChange={e=>setPageSize(Number(e.target.value))} className="rounded border p-1">{[10,25,50,100].map(n=><option key={n}>{n}</option>)}</select></label>
           <button type="button" disabled={currentPage<=1} onClick={()=>setCatalogPage(currentPage-1)} className="rounded border px-2 py-1 disabled:opacity-40">Previous</button><span>{currentPage} / {pageCount}</span><button type="button" disabled={currentPage>=pageCount} onClick={()=>setCatalogPage(currentPage+1)} className="rounded border px-2 py-1 disabled:opacity-40">Next</button></div>
         </div>
       </div>
@@ -1227,7 +1227,7 @@ export default function ProductManagementView({
                 <section id="ars-product-tab-details" data-product-tab="details" hidden={productTab!=='details'}><div className="grid grid-cols-2 gap-3">
                   <p className="col-span-2 text-[11px] font-semibold uppercase tracking-wide text-slate-600">Optional product details</p>
                     <div>
-                      <label className="block text-slate-500 font-semibold mb-1">Manufacturer Brand</label>
+                      <label htmlFor="input-prod-brand" className="block text-slate-500 font-semibold mb-1">Manufacturer Brand</label>
                       <input
                         id="input-prod-brand"
                         type="text"
@@ -1245,7 +1245,7 @@ export default function ProductManagementView({
                     </div>
 
                     <div>
-                      <label className="block text-slate-500 font-semibold mb-1">Internal Code (Admin Only)</label>
+                      <label htmlFor="input-prod-internal-code" className="block text-slate-500 font-semibold mb-1">Internal Code (Admin Only)</label>
                       <input
                         id="input-prod-internal-code"
                         type="text"
@@ -1269,7 +1269,7 @@ export default function ProductManagementView({
                     </div>
 
                     <div>
-                      <label className="block text-slate-500 font-semibold mb-1">Store Floor location</label>
+                      <label htmlFor="input-prod-loc" className="block text-slate-500 font-semibold mb-1">Store Floor location</label>
                       <input
                         id="input-prod-loc"
                         type="text"
@@ -1281,8 +1281,8 @@ export default function ProductManagementView({
                     </div>
 
                     <div>
-                      <label className="block text-slate-500 font-semibold mb-1">Status</label>
-                      <select
+                      <label htmlFor="input-prod-status" className="block text-slate-500 font-semibold mb-1">Status</label>
+                      <select id="input-prod-status"
                         value={status}
                         onChange={(e) => setStatus(e.target.value as 'Active' | 'Inactive')}
                         className="w-full bg-slate-50 border border-slate-200 p-2 rounded focus:outline-none focus:border-amber-500"
@@ -1294,7 +1294,7 @@ export default function ProductManagementView({
 
                     {showWarranty && (
                       <div className="col-span-2">
-                        <label className="block text-slate-500 font-semibold mb-1">Warranty Details</label>
+                        <label htmlFor="input-prod-warranty" className="block text-slate-500 font-semibold mb-1">Warranty Details</label>
                         <input
                           id="input-prod-warranty"
                           type="text"
@@ -1307,7 +1307,7 @@ export default function ProductManagementView({
                     )}
 
                     <div className="col-span-2">
-                      <label className="block text-slate-500 font-semibold mb-1">Technological Description</label>
+                      <label htmlFor="input-prod-desc" className="block text-slate-500 font-semibold mb-1">Technological Description</label>
                       <textarea
                         id="input-prod-desc"
                         rows={2}
@@ -1319,8 +1319,8 @@ export default function ProductManagementView({
                     </div>
 
                     <div className="col-span-2">
-                      <label className="block text-slate-500 font-semibold mb-1">Long Description</label>
-                      <textarea
+                      <label htmlFor="input-prod-long-desc" className="block text-slate-500 font-semibold mb-1">Long Description</label>
+                      <textarea id="input-prod-long-desc"
                         rows={2}
                         value={longDescription}
                         onChange={(e) => setLongDescription(e.target.value)}
@@ -1650,8 +1650,8 @@ export default function ProductManagementView({
 
       {isCategoryModalOpen && canManageCategories && createPortal(
         <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 z-40 animate-fade-in">
-          <div className="bg-white rounded-xl shadow-2xl p-6 w-full max-w-sm border border-slate-200 font-sans relative">
-            <button
+          <div role="dialog" aria-modal="true" aria-label="Add product category" className="bg-white rounded-xl shadow-2xl p-6 w-full max-w-sm max-h-[92dvh] overflow-y-auto border border-slate-200 font-sans relative">
+            <button type="button" aria-label="Close product category"
               onClick={() => setIsCategoryModalOpen(false)}
               className="absolute top-4 right-4 text-slate-400 hover:text-slate-600"
             >
@@ -1662,8 +1662,8 @@ export default function ProductManagementView({
 
             <form onSubmit={handleCreateCategory} className="space-y-4 text-xs font-sans">
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Category Name</label>
-                <input
+                <label htmlFor="input-category-name" className="block text-slate-500 font-semibold mb-1">Category Name</label>
+                <input id="input-category-name"
                   type="text"
                   value={newCategoryName}
                   onChange={(e) => setNewCategoryName(e.target.value)}

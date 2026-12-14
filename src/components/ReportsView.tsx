@@ -134,7 +134,7 @@ export default function ReportsView({ customerCreditPayments, transactions, prod
   };
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3 min-w-0 max-w-full [overflow-wrap:anywhere]">
       {/* Header */}
       <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-xs space-y-3">
         <div className="flex items-center justify-between gap-3"><span className="text-sm font-semibold text-slate-900">Report filters</span><button type="button" onClick={()=>{setCustomerId('');setPreset(30);}} className="text-xs text-slate-600 underline underline-offset-2">Reset filters</button></div>
@@ -144,13 +144,13 @@ export default function ReportsView({ customerCreditPayments, transactions, prod
               Last {d}d
             </button>
           ))}
-          <div className="flex items-center gap-1.5 border border-slate-200 rounded-lg px-2 py-1.5 bg-white">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 border border-slate-200 rounded-lg px-2 py-1.5 bg-white">
             <Calendar className="w-3.5 h-3.5 text-slate-400" />
             <input aria-label="Report start date" type="date" value={fromDate} onChange={(e) => {setFromDate(e.target.value);setVisibleRows(20);}} className="text-xs text-slate-700 outline-none bg-transparent" />
             <span className="text-slate-400 text-xs">–</span>
             <input aria-label="Report end date" type="date" value={toDate} onChange={(e) => {setToDate(e.target.value);setVisibleRows(20);}} className="text-xs text-slate-700 outline-none bg-transparent" />
           </div>
-          {activeTab!=='expenses'&&<label className="flex items-center gap-2 text-xs font-semibold text-slate-600">Customer<select aria-label="Filter reports by customer" value={customerId} onChange={e=>{setCustomerId(e.target.value);setVisibleRows(20);}} className="max-w-[240px] rounded-lg border border-slate-300 bg-white px-2 py-2"><option value="">All customers</option>{customerOptions.map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>}
+          {activeTab!=='expenses'&&<label className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-xs font-semibold text-slate-600">Customer<select aria-label="Filter reports by customer" value={customerId} onChange={e=>{setCustomerId(e.target.value);setVisibleRows(20);}} className="min-w-0 max-w-[min(100%,240px)] rounded-lg border border-slate-300 bg-white px-2 py-2"><option value="">All customers</option>{customerOptions.map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>}
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3"><span className="text-xs text-slate-600">Export current report and filters</span><ReportExportMenu report={buildReport} settings={taxConfig}/></div>
       </div>
@@ -159,7 +159,7 @@ export default function ReportsView({ customerCreditPayments, transactions, prod
       <p role="note" className="text-xs text-slate-600">Recorded billing includes tax. Profit indicators exclude fully refunded invoices, do not deduct partial returns and may use catalogue estimates for missing historical costs. The operating estimate subtracts recorded manual expenses only; use Accounting reports for reconciled figures.</p>
       {/* KPI summary row */}
       <button type="button" aria-expanded={summaryOpen} onClick={()=>setSummaryOpen(v=>!v)} className="text-xs font-semibold text-indigo-700">{summaryOpen?"Hide financial summary":"Show financial summary"}</button>
-      <div className={summaryOpen?(selectedCustomer?"grid grid-cols-1 sm:grid-cols-3 gap-3":"grid grid-cols-2 md:grid-cols-5 gap-3"):"hidden"}>
+      <div className={summaryOpen?(selectedCustomer?"grid grid-cols-1 sm:grid-cols-3 gap-3":"grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3"):"hidden"}>
         {[
           { label: 'Recorded billing', value: `${currencySymbol}${totalRevenue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, color: 'text-indigo-600', bg: 'bg-indigo-50' },
           { label: 'Estimated gross profit', value: `${totalProfit >= 0 ? '+' : ''}${currencySymbol}${totalProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, color: totalProfit >= 0 ? 'text-emerald-600' : 'text-rose-600', bg: 'bg-emerald-50' },

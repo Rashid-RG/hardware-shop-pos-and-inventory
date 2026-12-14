@@ -1108,7 +1108,7 @@ export default function SupplierPurchaseView({
             <WizardProgress steps={["Supplier","Order items","Review & create"]} step={poStep}/>
             <fieldset disabled={isPOSubmitting||poCloseBusy} className="min-h-0 flex-1 overflow-y-auto px-4 py-3 space-y-3 text-xs font-sans">
               <section hidden={poStep!==0}>
-                <label className="block text-slate-500 font-semibold mb-1">Designated Wholesale Vendor *</label>
+                <label htmlFor="po-vendor-select" className="block text-slate-500 font-semibold mb-1">Designated Wholesale Vendor *</label>
                 <select
                   id="po-vendor-select"
                   value={poSupplierId}
@@ -1133,7 +1133,7 @@ export default function SupplierPurchaseView({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-slate-400 text-[10px] uppercase font-mono mb-1">Catalog Product</label>
+                    <label htmlFor="po-additem-select" className="block text-slate-600 text-xs font-semibold mb-1">Catalog Product</label>
                     <select
                       id="po-additem-select"
                       value={selectedAddProductId}
@@ -1184,7 +1184,7 @@ export default function SupplierPurchaseView({
                   )}
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <label className="block text-slate-400 text-[10px] uppercase font-mono mb-1">Buy Quantity</label>
+                      <label htmlFor="po-additem-qty" className="block text-slate-600 text-xs font-semibold mb-1">Buy Quantity</label>
                       <input
                         id="po-additem-qty"
                         type="number"
@@ -1196,7 +1196,7 @@ export default function SupplierPurchaseView({
                     </div>
 
                     <div>
-                      <label className="block text-slate-400 text-[10px] uppercase font-mono mb-1">Unit Cost ({currencySymbol})</label>
+                      <label htmlFor="po-additem-cost" className="block text-slate-600 text-xs font-semibold mb-1">Unit Cost ({currencySymbol})</label>
                       <input
                         id="po-additem-cost"
                         type="number"

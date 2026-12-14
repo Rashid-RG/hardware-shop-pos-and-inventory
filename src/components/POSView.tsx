@@ -2331,74 +2331,83 @@ export default function POSView({
                 Delivery, transport and warranty details (optional)
               </summary>
               <div className="mt-3 space-y-2">
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <label className="min-w-0 space-y-1 text-xs font-semibold text-slate-700"><span>Transport Charges</span>
                 <input
                   type="number"
                   min="0"
                   step="0.01"
                   value={wholesaleMetaDraft.transportCharges}
                   onChange={(e) => setWholesaleMetaDraft((prev) => ({ ...prev, transportCharges: e.target.value }))}
-                  placeholder="Transport Charges"
-                  className="w-full rounded border border-amber-200 bg-white px-2 py-1.5 text-[11px]"
-                />
+                  aria-label="Transport Charges"
+                  className="w-full rounded border border-amber-200 bg-white px-2 py-2 text-sm text-slate-900 font-normal"
+                /></label>
+                <label className="min-w-0 space-y-1 text-xs font-semibold text-slate-700"><span>Delivery Charges</span>
                 <input
                   type="number"
                   min="0"
                   step="0.01"
                   value={wholesaleMetaDraft.deliveryCharges}
                   onChange={(e) => setWholesaleMetaDraft((prev) => ({ ...prev, deliveryCharges: e.target.value }))}
-                  placeholder="Delivery Charges"
-                  className="w-full rounded border border-amber-200 bg-white px-2 py-1.5 text-[11px]"
-                />
+                  aria-label="Delivery Charges"
+                  className="w-full rounded border border-amber-200 bg-white px-2 py-2 text-sm text-slate-900 font-normal"
+                /></label>
+                <label className="min-w-0 space-y-1 text-xs font-semibold text-slate-700"><span>Warranty Information</span>
                 <input
                   type="text"
                   value={wholesaleMetaDraft.warrantyInformation}
                   onChange={(e) => setWholesaleMetaDraft((prev) => ({ ...prev, warrantyInformation: e.target.value }))}
-                  placeholder="Warranty Information"
-                  className="w-full rounded border border-amber-200 bg-white px-2 py-1.5 text-[11px]"
-                />
+                  aria-label="Warranty Information"
+                  className="w-full rounded border border-amber-200 bg-white px-2 py-2 text-sm text-slate-900 font-normal"
+                /></label>
+                <label className="min-w-0 space-y-1 text-xs font-semibold text-slate-700"><span>Dispatch Method</span>
                 <input
                   type="text"
                   value={wholesaleMetaDraft.dispatchMethod}
                   onChange={(e) => setWholesaleMetaDraft((prev) => ({ ...prev, dispatchMethod: e.target.value }))}
-                  placeholder="Dispatch Method"
-                  className="w-full rounded border border-amber-200 bg-white px-2 py-1.5 text-[11px]"
-                />
+                  aria-label="Dispatch Method"
+                  className="w-full rounded border border-amber-200 bg-white px-2 py-2 text-sm text-slate-900 font-normal"
+                /></label>
+                <label className="min-w-0 space-y-1 text-xs font-semibold text-slate-700"><span>Vehicle Number</span>
                 <input
                   type="text"
                   value={wholesaleMetaDraft.vehicleNumber}
                   onChange={(e) => setWholesaleMetaDraft((prev) => ({ ...prev, vehicleNumber: e.target.value }))}
-                  placeholder="Vehicle Number"
-                  className="w-full rounded border border-amber-200 bg-white px-2 py-1.5 text-[11px]"
-                />
+                  aria-label="Vehicle Number"
+                  className="w-full rounded border border-amber-200 bg-white px-2 py-2 text-sm text-slate-900 font-normal"
+                /></label>
+                <label className="min-w-0 space-y-1 text-xs font-semibold text-slate-700"><span>Delivery Note Number</span>
                 <input
                   type="text"
                   value={wholesaleMetaDraft.deliveryNoteNumber}
                   onChange={(e) => setWholesaleMetaDraft((prev) => ({ ...prev, deliveryNoteNumber: e.target.value }))}
-                  placeholder="Delivery Note Number"
-                  className="w-full rounded border border-amber-200 bg-white px-2 py-1.5 text-[11px]"
-                />
+                  aria-label="Delivery Note Number"
+                  className="w-full rounded border border-amber-200 bg-white px-2 py-2 text-sm text-slate-900 font-normal"
+                /></label>
+                <label className="min-w-0 space-y-1 text-xs font-semibold text-slate-700"><span>Batch Number</span>
                 <input
                   type="text"
                   value={wholesaleMetaDraft.batchNumber}
                   onChange={(e) => setWholesaleMetaDraft((prev) => ({ ...prev, batchNumber: e.target.value }))}
-                  placeholder="Batch Number"
-                  className="w-full rounded border border-amber-200 bg-white px-2 py-1.5 text-[11px]"
-                />
+                  aria-label="Batch Number"
+                  className="w-full rounded border border-amber-200 bg-white px-2 py-2 text-sm text-slate-900 font-normal"
+                /></label>
+                <label className="min-w-0 space-y-1 text-xs font-semibold text-slate-700"><span>Supplier Reference</span>
                 <input
                   type="text"
                   value={wholesaleMetaDraft.supplierReference}
                   onChange={(e) => setWholesaleMetaDraft((prev) => ({ ...prev, supplierReference: e.target.value }))}
-                  placeholder="Supplier Reference"
-                  className="w-full rounded border border-amber-200 bg-white px-2 py-1.5 text-[11px]"
-                />
+                  aria-label="Supplier Reference"
+                  className="w-full rounded border border-amber-200 bg-white px-2 py-2 text-sm text-slate-900 font-normal"
+                /></label>
+                <label className="sm:col-span-2 min-w-0 space-y-1 text-xs font-semibold text-slate-700"><span>Delivery Status</span>
                 <input
                   type="text"
                   value={wholesaleMetaDraft.deliveryStatus}
                   onChange={(e) => setWholesaleMetaDraft((prev) => ({ ...prev, deliveryStatus: e.target.value }))}
-                  placeholder="Delivery Status"
-                  className="col-span-2 w-full rounded border border-amber-200 bg-white px-2 py-1.5 text-[11px]"
-                />
+                  aria-label="Delivery Status"
+                  className="w-full rounded border border-amber-200 bg-white px-2 py-2 text-sm text-slate-900 font-normal"
+                /></label>
               </div>
               </div>
             </details>

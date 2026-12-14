@@ -297,7 +297,7 @@ export default function InventoryView({
             <div className="relative flex-1">
               <Search className="absolute left-3 top-2.5 w-4 h-4 text-slate-400" />
               <input
-                id="ledger-search-input"
+                id="ledger-search-input" aria-label="Search stock history by keyword or operator"
                 type="text"
                 placeholder="Search ledger by keyword or operator..."
                 value={searchTerm}
@@ -309,7 +309,7 @@ export default function InventoryView({
             <div className="flex items-center gap-2 shrink-0">
               <Sliders className="w-3.5 h-3.5 text-slate-400" />
               <select
-                id="ledger-type-filter"
+                id="ledger-type-filter" aria-label="Filter stock movements by type"
                 value={logTypeFilter}
                 onChange={(e) => {setLogTypeFilter(e.target.value);setLogLimit(25);}}
                 className="bg-slate-50 border border-slate-200 p-1.5 rounded-lg text-xs font-sans text-slate-700 focus:outline-none"
