@@ -212,3 +212,21 @@ test('only the post-commit owner OTP SMTP failure marks the response; commit err
  assert.match(route,/res.status\(502\);\s*mutationAdmission.confirmOwnerOtpDeliveryFailure\(res\);\s*return res.json/);
  assert.equal(s.split('mutationAdmission.confirmOwnerOtpDeliveryFailure(res)').length-1,1);
 });
+
+test('failed Brevo setup test settles only the completed explicit pre-persistence 502',()=>{
+ for(const route of ['/api/admin/email-recovery','/api/admin/business-email/request','/api/transactions']){
+  const t=createMutationAdmissionTracker(),r={statusCode:502,req:{method:'POST',route:{path:route}}};
+  t.queued(r);t.admitted(r);
+  assert.equal(t.confirmEmailSetupTestFailure(r),route==='/api/admin/email-recovery');
+  assert.equal(t.responseSettled(r,true),route==='/api/admin/email-recovery');
+  assert.equal(t.responseSettled(r,false),false);
+  t.uncertain(r);assert.equal(t.responseSettled(r,true),false);
+ }
+ const s=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const route=s.slice(s.indexOf("app.post('/api/admin/email-recovery'"),s.indexOf("app.get('/api/admin/business-email'"));
+ const verified=route.indexOf('await transport.verify()');
+ const mark=route.indexOf('mutationAdmission.confirmEmailSetupTestFailure(res)');
+ const persist=route.indexOf('fs.writeFileSync(localRecoveryFile');
+ assert.ok(verified>0&&mark>verified&&persist>mark);
+ assert.equal(s.split('mutationAdmission.confirmEmailSetupTestFailure(res)').length-1,1);
+});

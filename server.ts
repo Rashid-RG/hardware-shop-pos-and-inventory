@@ -3793,7 +3793,13 @@ app.post('/api/admin/email-recovery', requireLocalRecoveryOwner, recoveryLimiter
       const businessTest=await transport.sendMail({from:senderIdentity(config,'business'),to:account.email,...recoveryConnectionTestEmail()});
       if(!businessTest.accepted.some(value=>String(value).toLowerCase()===account.email.toLowerCase()))throw Error('Business sender not accepted.');
     }
-  } catch { return res.status(502).json({error:'Brevo connection or test delivery failed. Check your SMTP key and verified sender.'}); }
+   } catch {
+     // Neither new nor replacement settings have been saved. Mail test
+     // acceptance is uncertain, but no settings mutation is pending.
+     res.status(502);
+     mutationAdmission.confirmEmailSetupTestFailure(res);
+     return res.json({error:'Brevo connection or test delivery failed. Check your SMTP key and verified sender.'});
+   }
   finally { transport.close(); }
   if (req.aborted || res.destroyed) return;
   if(!localRecoverySupported())return res.status(503).json({error:'Installed recovery protection changed during the connection test. No settings saved.'});

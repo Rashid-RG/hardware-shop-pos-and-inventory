@@ -1,3 +1,4 @@
+# Re-run isolated acceptance checks for failed Brevo sender setup as well as owner OTP verification.
 # Revalidate the unchanged recovery background gates through the new fresh-registered automatic preparation predicate.
 # Validate continued signed automatic preparation after a fresh registered Windows update (v1.0.28 candidate); no production publication.
 # Exercise automatic signed Windows preparation through the actual download verifier, native staging and build, with a disposable fixture only.

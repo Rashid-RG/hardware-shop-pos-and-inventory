@@ -42,12 +42,22 @@ export function createMutationAdmissionTracker(){
    const state=states.get(response);
    return state==='queued'||state==='refused';
   },
+  // The initial/rotated SMTP configuration is not persisted unless BOTH
+  // sender tests succeed. This explicit handled test failure precedes any
+  // settings write and must still have a fully completed response.
+  confirmEmailSetupTestFailure(response){
+   if(states.get(response)!=='admitted'||response.destroyed||response.writableEnded||
+      response.req?.method!=='POST'||response.req?.route?.path!=='/api/admin/email-recovery'||
+      response.statusCode!==502)return false;
+   states.set(response,'email-setup-test-failed');
+   return true;
+  },
   // Only explicitly refused requests can settle a failed HTTP response.
   // A dropped queued request is safe because no handler has run.
   responseSettled(response,finished){
    const state=states.get(response);
    if(state==='uncertain')return false;
-   if(state==='owner-otp-delivery-failed')return finished&&response.statusCode===502;
+   if(state==='owner-otp-delivery-failed'||state==='email-setup-test-failed')return finished&&response.statusCode===502;
    if(finished)return state==='refused'||response.statusCode<500;
    return state==='queued'||state==='refused';
   }

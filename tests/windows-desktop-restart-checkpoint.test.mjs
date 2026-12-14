@@ -424,3 +424,17 @@ test('owner verification exception cannot waive dropped responses or retained da
   if(mode==='retained')assert.equal(fs.readFileSync(path.join(f.loc.control,'commit-intent-retained.json'),'utf8'),'synthetic');
  }
 });
+
+test('failed SMTP setup test can close normally only after a complete explicitly handled response',t=>{
+ for(const dropped of [false,true]){
+  const f=fixture(t),c=f.create();c.startupFinished();
+  const tracker=createMutationAdmissionTracker();
+  const response=Object.assign(new EventEmitter(),{statusCode:502,writableFinished:!dropped,req:{method:'POST',route:{path:'/api/admin/email-recovery'}}});
+  tracker.queued(response);bindAdmittedDesktopResponse(response,tracker,category=>c.enter(category));tracker.admitted(response);
+  assert.equal(tracker.confirmEmailSetupTestFailure(response),true);
+  response.emit(dropped?'close':'finish');
+  assert.equal(c.finishShutdown(true),!dropped);
+  if(dropped)assert.throws(f.inspect,{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
+  else assert.equal(f.inspect().phase,'drained');
+ }
+});
