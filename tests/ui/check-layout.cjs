@@ -68,6 +68,11 @@ for(const [page,scenario,name] of [...Object.entries({...app.workspaceNames,logi
     const fr=document.createElement('iframe');fr.width=${w};fr.height=${h};fr.style.border='none';document.body.append(fr);
     const d=fr.contentDocument;d.open();d.write('<!doctype html><style>'+css+' *{animation:none!important;transition:none!important}</style><body>'+html);d.close();
     const main=d.querySelector('main')||d.documentElement;
+    if(id==='customer-outstandings'){
+     const amounts=[...d.querySelectorAll('[data-customer-balance]')];
+     const edges=amounts.map(el=>el.getBoundingClientRect().right);
+     if(edges.length!==3||Math.max(...edges)-Math.min(...edges)>1)problems.push(id+': balances misaligned '+edges.join(','));
+    }
     if(d.querySelector('#sidebar-container')&&fr.contentWindow.getComputedStyle(d.querySelector('#sidebar-container')).display!=='flex')problems.push(id+': stylesheet missing');
     if(!d.body.innerText.trim()||main.clientWidth<1)problems.push(id+': blank');
     if(d.documentElement.scrollWidth>d.documentElement.clientWidth+2||main.scrollWidth>main.clientWidth+2){
