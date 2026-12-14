@@ -1,0 +1,75 @@
+// Isolated presentation fixtures. No server, OAuth, saved session or real data.
+// Only the ephemeral in-memory test bundle has injected component state.
+const fs=require('node:fs'), path=require('node:path');
+const {execFileSync}=require('node:child_process');
+const es=require('esbuild');
+const React=require('react'),{renderToStaticMarkup}=require('react-dom/server');
+const dir=fs.mkdtempSync(path.resolve('.ars-layout-'));
+const bundle=path.join(dir,'fixture.cjs');
+try {
+ const src=fs.readFileSync('src/App.tsx','utf8')
+ .replace(/lazy\(\(\) => import\(('.*?')\)\)/g,'require($1).default')
+ .replace("useState<AppTab>('dashboard')","useState<AppTab>(globalThis.page)")
+ .replace("useState<AuthUser | null>(null)","useState<AuthUser | null>(globalThis.viewer)")
+ .replace('const workspaceReady = !!hydrationScope && hydratedScope === hydrationScope;','const workspaceReady = true;')
+ .replace('const [setupRequired, setSetupRequired] = useState(false)',"const [setupRequired,setSetupRequired]=useState(globalThis.page==='registration')")
+ .replace('const [isForgotModalOpen, setIsForgotModalOpen] = useState(false)',"const [isForgotModalOpen,setIsForgotModalOpen]=useState(globalThis.page==='recovery')")
+ .replace('useState<Customer[]>([])','useState<Customer[]>(globalThis.sample)')
+ .replace("useState('unknown');","useState(globalThis.offline?'offline':'ready');")
+ .replace("useState<string>('');","useState<string>('fixture');")
+ .replace('const workspaceNames:', 'export const workspaceNames:');
+ es.buildSync({stdin:{contents:src,resolveDir:path.resolve('src'),loader:'tsx'},bundle:true,platform:'node',format:'cjs',jsx:'automatic',loader:{'.svg':'dataurl'},external:['react','react-dom','react-dom/*'],outfile:bundle,logLevel:'error'});
+ const app=require(bundle);
+ global.localStorage=global.sessionStorage={getItem:()=>null};
+ global.window={location:{hostname:'localhost'},innerWidth:1366,matchMedia:()=>({matches:false})};
+ global.sample=['Hilltop Hardware','Metro Tools','Harbour Supplies','North Road Traders'].map((name,i)=>({id:'DEMO-00'+i,name,phone:'000 000 0000',email:'sample@example.invalid',address:'Sample street',loyaltyBalance:i*5,purchaseCount:i*4,creditLimit:50000,creditBalance:i*4400,shopId:'shop-main'}));
+ const pages={};
+ for(const page of [...Object.keys(app.workspaceNames),'login','registration','recovery','offline']){
+  global.offline=page==="offline";global.page=page==='offline'?'pos':page;
+  global.viewer=['login','registration','recovery'].includes(page)?null:{name:'Demo Owner',role:page==='my-collections'?'Cashier':'Super Admin',email:'sample@example.invalid'};
+  const html=renderToStaticMarkup(React.createElement(app.default));
+  if((global.viewer&&!html.includes('ars-workspace-title'))||html.includes('template data-msg')||html.includes('<script'))throw Error('Invalid render: '+page);
+  if(page==='recovery'&&!html.includes('forgot-password-title'))throw Error('Missing recovery dialog');
+  if(page==='offline'&&!html.includes('Connection temporarily unavailable'))throw Error('Missing offline state');
+  pages[page]=html;
+ }
+ const assets='dist/assets';
+ const css=fs.readFileSync(path.join(assets,fs.readdirSync(assets).find(s=>/^index-.*css$/.test(s))),'utf8').replace(/@import[^;]+;/g,'');
+ console.log('Synthetic screens:',Object.keys(pages).length);
+ if(process.argv.includes('--render-only'))process.exitCode=0;
+ else for(const [w,h] of [[1366,768],[1920,1080],[1024,768],[390,844]]){
+  const file=path.join(dir,'audit.html');
+  const json=JSON.stringify({pages,css}).replaceAll('<','\\u003c');
+  fs.writeFileSync(file,`<!doctype html><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none';frame-src 'self' about:;img-src data:;style-src 'unsafe-inline';script-src 'unsafe-inline';form-action 'none'"><body><script>
+   const {pages,css}=${json};
+   const problems=[],report=[];
+   for(const [id,html] of Object.entries(pages)){
+    const fr=document.createElement('iframe');fr.width=${w};fr.height=${h};fr.style.border='none';document.body.append(fr);
+    const d=fr.contentDocument;d.open();d.write('<!doctype html><style>'+css+' *{animation:none!important;transition:none!important}</style><body>'+html);d.close();
+    const main=d.querySelector('main')||d.documentElement;
+    if(!d.body.innerText.trim()||main.clientWidth<1)problems.push(id+': blank');
+    if(d.documentElement.scrollWidth>d.documentElement.clientWidth+2||main.scrollWidth>main.clientWidth+2)report.push(id+': horizontal scroll '+(main.scrollWidth-main.clientWidth));
+    for(const b of d.querySelectorAll('button')){
+     if(!b.getClientRects().length)continue;
+     if(!b.innerText.trim()&&!b.title&&!b.getAttribute('aria-label')&&!b.getAttribute('aria-labelledby'))problems.push(id+': missing button name');
+    }
+    fr.remove();
+   }
+   document.body.textContent='ARS-AUDIT:'+JSON.stringify({problems,report});
+  </script>`);
+  const out=execFileSync('google-chrome',['--headless','--disable-gpu','--no-first-run','--user-data-dir='+path.join(dir,'profile'),'--dump-dom',require('node:url').pathToFileURL(file).href],{timeout:60000,maxBuffer:8000000,encoding:'utf8',stdio:['ignore','pipe','pipe']});
+  const result=JSON.parse(out.split('<body>ARS-AUDIT:')[1].split('</body>')[0]);
+  console.log(w,h,result);
+  if(result.problems.length)process.exitCode=1;
+  // Only synthetic, static markup is photographed. No server or sign-in.
+  const columns=w<600?5:3, cell=w<600?240:480;
+  const ratio=cell/w, row=Math.ceil(h*ratio)+30;
+  const items=Object.entries(pages).map(([id,html])=>{
+    const source=('<!doctype html><style>'+css+' *{animation:none!important}</style><body>'+html).replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;');
+    return '<section><b>'+id+'</b><iframe sandbox srcdoc="'+source+'"></iframe></section>';
+  });
+  fs.writeFileSync(file,`<!doctype html><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src 'none';frame-src 'self' about:;img-src data:;style-src 'unsafe-inline';form-action 'none'"><style>body{margin:0;display:grid;grid-template-columns:repeat(${columns},${cell}px);background:#162944;color:white;font:14px system-ui}section{overflow:hidden;height:${row}px}b{display:block;line-height:30px;padding-left:10px}iframe{border:0;display:block;transform-origin:top left;transform:scale(${ratio});width:${w}px;height:${h}px}</style>${items.join('')}`);
+  fs.mkdirSync('ui-review',{recursive:true});
+  execFileSync('google-chrome',['--headless','--disable-gpu','--no-first-run','--hide-scrollbars','--user-data-dir='+path.join(dir,'profile'),'--virtual-time-budget=4000','--window-size='+columns*cell+','+row*Math.ceil(items.length/columns),'--screenshot='+path.resolve('ui-review',w+'x'+h+'.png'),require('node:url').pathToFileURL(file).href],{timeout:60000,stdio:'ignore'});
+ }
+}finally{fs.rmSync(dir,{recursive:true,force:true});}

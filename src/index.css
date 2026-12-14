@@ -26,3 +26,17 @@
     transform: translateY(0);
   }
 }
+
+/* Keyboard users must be able to find actions even inside scrollable panels. */
+@media screen {
+  :where(main, [role="dialog"], nav) :is(button, a, summary, select, input, textarea):focus-visible {
+    outline: 2px solid #2563eb;
+    outline-offset: 2px;
+    box-shadow: 0 0 0 2px white;
+  }
+  main[aria-labelledby="ars-workspace-title"] { scroll-padding-top: 8rem; }
+  [role="dialog"] :where(input, select, textarea) { scroll-margin-block: 1rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-in { animation: none; }
+}

@@ -1,3 +1,4 @@
+import {ReturnLabel} from './WorkspaceNavigation';
 import {useWorkCopy} from './WorkRecovery';
 import {useEntryDraft} from '../utils/useEntryDraft';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
@@ -809,7 +810,7 @@ export default function CustomerEmployeeView({
             </div>
             <button type="button" onClick={() => setSelectedCustomerId(null)}
               className="rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-700 hover:bg-slate-100">
-              <X className="mr-1 inline-block h-4 w-4" /> Close customer file
+              <ReturnLabel destination="customers"/>
             </button>
           </header>
           <nav aria-label="Customer file sections" className="flex shrink-0 gap-2 overflow-x-auto border-b bg-white px-3 py-2">{([["overview","Overview"],["ledger","Account ledger"],["activity","Invoices & payments"]] as const).map(([id,label])=><button key={id} type="button" aria-pressed={customerFileTab===id} onClick={()=>setCustomerFileTab(id)} className={customerFileTab===id?"rounded-lg bg-[#182a45] px-3 py-2 text-xs font-bold text-white":"rounded-lg px-3 py-2 text-xs font-semibold text-slate-600"}>{label}</button>)}</nav>

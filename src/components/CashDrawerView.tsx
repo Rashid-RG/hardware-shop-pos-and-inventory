@@ -168,8 +168,8 @@ export default function CashDrawerView({ taxConfig, cashShifts, transactions, au
               {/* Close shift form */}
               {workspace==='current' && <button type="button" onClick={()=>switchWorkspace('close')} className="w-full rounded-lg bg-[#182a45] py-2 text-xs font-bold text-white">Start closing reconciliation</button>}
               <div hidden={workspace!=='close'} className="border-t border-emerald-200 pt-3 space-y-2">
-                <label className="block text-xs font-semibold text-slate-700">Actual Cash in Drawer</label>
-                <input
+                <label htmlFor="ars-shift-actual-cash-in-drawer" className="block text-xs font-semibold text-slate-700">Actual Cash in Drawer</label>
+                <input id="ars-shift-actual-cash-in-drawer"
                   type="number" min="0" step="0.01"
                   value={actualCash}
                   onChange={(e) => {if(!actualCash&&!closingNote)setClosingShiftId(openShift?.id||'');setActualCash(e.target.value);}}
@@ -204,8 +204,8 @@ export default function CashDrawerView({ taxConfig, cashShifts, transactions, au
           ) : (
             <div className="space-y-3">
               <p className="text-xs text-slate-500">Open a new shift to start accepting cash payments.</p>
-              <label className="block text-xs font-semibold text-slate-700">Opening Float (Rs.)</label>
-              <input
+              <label htmlFor="ars-shift-opening-float-rs" className="block text-xs font-semibold text-slate-700">Opening Float (Rs.)</label>
+              <input id="ars-shift-opening-float-rs"
                 type="number" min="0" step="0.01"
                 value={floatAmount}
                 onChange={(e) => setFloatAmount(e.target.value)}

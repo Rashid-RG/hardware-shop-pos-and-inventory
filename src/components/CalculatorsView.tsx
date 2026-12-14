@@ -286,8 +286,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
               )}
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="text-xs text-slate-300">Room Length (ft)</label>
-                  <input
+                  <label htmlFor="ars-calc-room-length-ft" className="text-xs text-slate-300">Room Length (ft)</label>
+                  <input id="ars-calc-room-length-ft"
                     type="number"
                     value={roomLength}
                     onChange={(e) => setRoomLength(Math.max(1, Number(e.target.value)))}
@@ -295,8 +295,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-xs text-slate-300">Room Width (ft)</label>
-                  <input
+                  <label htmlFor="ars-calc-room-width-ft" className="text-xs text-slate-300">Room Width (ft)</label>
+                  <input id="ars-calc-room-width-ft"
                     type="number"
                     value={roomWidth}
                     onChange={(e) => setRoomWidth(Math.max(1, Number(e.target.value)))}
@@ -306,8 +306,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs text-slate-300">Tile Size Presets</label>
-                <select
+                <label htmlFor="ars-calc-tile-size-presets" className="text-xs text-slate-300">Tile Size Presets</label>
+                <select id="ars-calc-tile-size-presets"
                   value={tileSizePreset}
                   onChange={(e) => setTileSizePreset(e.target.value)}
                   className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 focus:border-indigo-500 focus:outline-none"
@@ -325,8 +325,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
               {tileSizePreset === 'custom' && (
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1">
-                    <label className="text-xs text-slate-300">Tile Length (ft)</label>
-                    <input
+                    <label htmlFor="ars-calc-tile-length-ft" className="text-xs text-slate-300">Tile Length (ft)</label>
+                    <input id="ars-calc-tile-length-ft"
                       type="number"
                       step="0.1"
                       value={customTileLength}
@@ -335,8 +335,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-xs text-slate-300">Tile Width (ft)</label>
-                    <input
+                    <label htmlFor="ars-calc-tile-width-ft" className="text-xs text-slate-300">Tile Width (ft)</label>
+                    <input id="ars-calc-tile-width-ft"
                       type="number"
                       step="0.1"
                       value={customTileWidth}
@@ -349,8 +349,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="text-xs text-slate-300">Tiles Per Box</label>
-                  <input
+                  <label htmlFor="ars-calc-tiles-per-box" className="text-xs text-slate-300">Tiles Per Box</label>
+                  <input id="ars-calc-tiles-per-box"
                     type="number"
                     value={tilesPerBox}
                     onChange={(e) => setTilesPerBox(Math.max(1, Math.floor(Number(e.target.value))))}
@@ -358,8 +358,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-xs text-slate-300">Waste Factor (%)</label>
-                  <input
+                  <label htmlFor="ars-calc-waste-factor" className="text-xs text-slate-300">Waste Factor (%)</label>
+                  <input id="ars-calc-waste-factor"
                     type="number"
                     value={tileWaste}
                     onChange={(e) => setTileWaste(Math.max(0, Number(e.target.value)))}
@@ -370,8 +370,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="text-xs text-slate-300">Price Per Box ({taxConfig.currency})</label>
-                  <input
+                  <label htmlFor="ars-calc-price-per-box" className="text-xs text-slate-300">Price Per Box ({taxConfig.currency})</label>
+                  <input id="ars-calc-price-per-box"
                     type="number"
                     value={priceReady ? pricePerBox : ''}
                     readOnly={!!product}
@@ -380,8 +380,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-xs text-slate-300">Deduction (Doors/Pillars) (sq.ft)</label>
-                  <input
+                  <label htmlFor="ars-calc-deduction-doors-pillars-sq-ft" className="text-xs text-slate-300">Deduction (Doors/Pillars) (sq.ft)</label>
+                  <input id="ars-calc-deduction-doors-pillars-sq-ft"
                     type="number"
                     value={tileDeductions}
                     onChange={(e) => setTileDeductions(Math.max(0, Number(e.target.value)))}
@@ -398,8 +398,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
             <>
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="text-xs text-slate-300">Slab Length (ft)</label>
-                  <input
+                  <label htmlFor="ars-calc-slab-length-ft" className="text-xs text-slate-300">Slab Length (ft)</label>
+                  <input id="ars-calc-slab-length-ft"
                     type="number"
                     value={slabLength}
                     onChange={(e) => setSlabLength(Math.max(1, Number(e.target.value)))}
@@ -407,8 +407,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-xs text-slate-300">Slab Width (ft)</label>
-                  <input
+                  <label htmlFor="ars-calc-slab-width-ft" className="text-xs text-slate-300">Slab Width (ft)</label>
+                  <input id="ars-calc-slab-width-ft"
                     type="number"
                     value={slabWidth}
                     onChange={(e) => setSlabWidth(Math.max(1, Number(e.target.value)))}
@@ -418,8 +418,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs text-slate-300">Slab Thickness (inches)</label>
-                <input
+                <label htmlFor="ars-calc-slab-thickness-inches" className="text-xs text-slate-300">Slab Thickness (inches)</label>
+                <input id="ars-calc-slab-thickness-inches"
                   type="number"
                   value={slabThickness}
                   onChange={(e) => setSlabThickness(Math.max(1, Number(e.target.value)))}
@@ -428,8 +428,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs text-slate-300">Concrete Proportions Mix</label>
-                <select
+                <label htmlFor="ars-calc-concrete-proportions-mix" className="text-xs text-slate-300">Concrete Proportions Mix</label>
+                <select id="ars-calc-concrete-proportions-mix"
                   value={concreteRatio}
                   onChange={(e) => setConcreteRatio(e.target.value)}
                   className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 focus:border-indigo-500 focus:outline-none"
@@ -447,8 +447,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
             <>
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="text-xs text-slate-300">Wall Perimeter (total length in ft)</label>
-                  <input
+                  <label htmlFor="ars-calc-wall-perimeter-total-length-in-ft" className="text-xs text-slate-300">Wall Perimeter (total length in ft)</label>
+                  <input id="ars-calc-wall-perimeter-total-length-in-ft"
                     type="number"
                     value={wallPerimeter}
                     onChange={(e) => setWallPerimeter(Math.max(1, Number(e.target.value)))}
@@ -456,8 +456,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-xs text-slate-300">Wall Height (ft)</label>
-                  <input
+                  <label htmlFor="ars-calc-wall-height-ft" className="text-xs text-slate-300">Wall Height (ft)</label>
+                  <input id="ars-calc-wall-height-ft"
                     type="number"
                     value={wallHeight}
                     onChange={(e) => setWallHeight(Math.max(1, Number(e.target.value)))}
@@ -468,8 +468,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="text-xs text-slate-300">Number of Doors</label>
-                  <input
+                  <label htmlFor="ars-calc-number-of-doors" className="text-xs text-slate-300">Number of Doors</label>
+                  <input id="ars-calc-number-of-doors"
                     type="number"
                     value={doorsCount}
                     onChange={(e) => setDoorsCount(Math.max(0, Number(e.target.value)))}
@@ -477,8 +477,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-xs text-slate-300">Number of Windows</label>
-                  <input
+                  <label htmlFor="ars-calc-number-of-windows" className="text-xs text-slate-300">Number of Windows</label>
+                  <input id="ars-calc-number-of-windows"
                     type="number"
                     value={windowsCount}
                     onChange={(e) => setWindowsCount(Math.max(0, Number(e.target.value)))}
@@ -489,8 +489,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="text-xs text-slate-300">Number of Coats</label>
-                  <input
+                  <label htmlFor="ars-calc-number-of-coats" className="text-xs text-slate-300">Number of Coats</label>
+                  <input id="ars-calc-number-of-coats"
                     type="number"
                     value={paintCoats}
                     onChange={(e) => setPaintCoats(Math.max(1, Number(e.target.value)))}
@@ -498,8 +498,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-xs text-slate-300">Coverage (sq.ft/gal)</label>
-                  <input
+                  <label htmlFor="ars-calc-coverage-sq-ft-gal" className="text-xs text-slate-300">Coverage (sq.ft/gal)</label>
+                  <input id="ars-calc-coverage-sq-ft-gal"
                     type="number"
                     value={paintCoverage}
                     onChange={(e) => setPaintCoverage(Math.max(1, Number(e.target.value)))}
@@ -518,8 +518,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                 <h3 className="text-xs font-bold text-indigo-400 uppercase tracking-wide">Wall & Brick Dimensions</h3>
                 <div className="grid grid-cols-3 gap-2">
                   <div className="space-y-1">
-                    <label className="text-[10px] text-slate-400">Wall Length (ft)</label>
-                    <input
+                    <label htmlFor="ars-calc-wall-length-ft" className="text-xs text-slate-300">Wall Length (ft)</label>
+                    <input id="ars-calc-wall-length-ft"
                       type="number"
                       value={wallL}
                       onChange={(e) => setWallL(Math.max(1, Number(e.target.value)))}
@@ -527,8 +527,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[10px] text-slate-400">Wall Height (ft)</label>
-                    <input
+                    <label htmlFor="ars-calc-wall-height-ft-alt" className="text-xs text-slate-300">Wall Height (ft)</label>
+                    <input id="ars-calc-wall-height-ft-alt"
                       type="number"
                       value={wallH}
                       onChange={(e) => setWallH(Math.max(1, Number(e.target.value)))}
@@ -536,8 +536,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[10px] text-slate-400">Thickness (in)</label>
-                    <select
+                    <label htmlFor="ars-calc-thickness-in" className="text-xs text-slate-300">Thickness (in)</label>
+                    <select id="ars-calc-thickness-in"
                       value={wallT}
                       onChange={(e) => setWallT(Number(e.target.value))}
                       className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
@@ -554,8 +554,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                 <h3 className="text-xs font-bold text-indigo-400 uppercase tracking-wide">Steel Bar Specification</h3>
                 <div className="grid grid-cols-2 gap-2">
                   <div className="space-y-1">
-                    <label className="text-[10px] text-slate-400">Diameter (mm)</label>
-                    <input
+                    <label htmlFor="ars-calc-diameter-mm" className="text-xs text-slate-300">Diameter (mm)</label>
+                    <input id="ars-calc-diameter-mm"
                       type="number"
                       value={steelDiameter}
                       onChange={(e) => setSteelDiameter(Math.max(1, Number(e.target.value)))}
@@ -563,8 +563,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[10px] text-slate-400">Total Length (ft)</label>
-                    <input
+                    <label htmlFor="ars-calc-total-length-ft" className="text-xs text-slate-300">Total Length (ft)</label>
+                    <input id="ars-calc-total-length-ft"
                       type="number"
                       value={steelLength}
                       onChange={(e) => setSteelLength(Math.max(1, Number(e.target.value)))}
@@ -579,8 +579,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                 <h3 className="text-xs font-bold text-indigo-400 uppercase tracking-wide">Timber / Planks Estimation</h3>
                 <div className="grid grid-cols-3 gap-2">
                   <div className="space-y-1">
-                    <label className="text-[10px] text-slate-400">Length (ft)</label>
-                    <input
+                    <label htmlFor="ars-calc-length-ft" className="text-xs text-slate-300">Length (ft)</label>
+                    <input id="ars-calc-length-ft"
                       type="number"
                       value={timberL}
                       onChange={(e) => setTimberL(Math.max(1, Number(e.target.value)))}
@@ -588,8 +588,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[10px] text-slate-400">Width (in)</label>
-                    <input
+                    <label htmlFor="ars-calc-width-in" className="text-xs text-slate-300">Width (in)</label>
+                    <input id="ars-calc-width-in"
                       type="number"
                       value={timberW}
                       onChange={(e) => setTimberW(Math.max(1, Number(e.target.value)))}
@@ -597,8 +597,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[10px] text-slate-400">Thickness (in)</label>
-                    <input
+                    <label htmlFor="ars-calc-thickness-in-alt" className="text-xs text-slate-300">Thickness (in)</label>
+                    <input id="ars-calc-thickness-in-alt"
                       type="number"
                       value={timberH}
                       onChange={(e) => setTimberH(Math.max(1, Number(e.target.value)))}
@@ -608,8 +608,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                 </div>
                 <div className="grid grid-cols-2 gap-2 mt-2">
                   <div className="space-y-1">
-                    <label className="text-[10px] text-slate-400">Quantity</label>
-                    <input
+                    <label htmlFor="ars-calc-quantity" className="text-xs text-slate-300">Quantity</label>
+                    <input id="ars-calc-quantity"
                       type="number"
                       value={timberQty}
                       onChange={(e) => setTimberQty(Math.max(1, Number(e.target.value)))}
@@ -617,8 +617,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[10px] text-slate-400">Price / CFT</label>
-                    <input
+                    <label htmlFor="ars-calc-price-cft" className="text-xs text-slate-300">Price / CFT</label>
+                    <input id="ars-calc-price-cft"
                       type="number"
                       value={timberPriceCft}
                       onChange={(e) => setTimberPriceCft(Math.max(1, Number(e.target.value)))}
@@ -638,8 +638,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                 <h3 className="text-xs font-bold text-indigo-400 uppercase tracking-wide">Retail Price, Discount & Tax</h3>
                 <div className="grid grid-cols-3 gap-2">
                   <div className="space-y-1">
-                    <label className="text-[10px] text-slate-400">Base Price</label>
-                    <input
+                    <label htmlFor="ars-calc-base-price" className="text-xs text-slate-300">Base Price</label>
+                    <input id="ars-calc-base-price"
                       type="number"
                       value={basePrice}
                       onChange={(e) => setBasePrice(Math.max(0, Number(e.target.value)))}
@@ -647,8 +647,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[10px] text-slate-400">Discount (%)</label>
-                    <input
+                    <label htmlFor="ars-calc-discount" className="text-xs text-slate-300">Discount (%)</label>
+                    <input id="ars-calc-discount"
                       type="number"
                       value={discountPct}
                       onChange={(e) => setDiscountPct(Math.max(0, Number(e.target.value)))}
@@ -656,8 +656,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[10px] text-slate-400">VAT (%)</label>
-                    <input
+                    <label htmlFor="ars-calc-vat" className="text-xs text-slate-300">VAT (%)</label>
+                    <input id="ars-calc-vat"
                       type="number"
                       value={vatPct}
                       onChange={(e) => setVatPct(Math.max(0, Number(e.target.value)))}
@@ -672,8 +672,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                 <h3 className="text-xs font-bold text-indigo-400 uppercase tracking-wide">Margins & Markup</h3>
                 <div className="grid grid-cols-3 gap-2">
                   <div className="space-y-1">
-                    <label className="text-[10px] text-slate-400">Cost Price</label>
-                    <input
+                    <label htmlFor="ars-calc-cost-price" className="text-xs text-slate-300">Cost Price</label>
+                    <input id="ars-calc-cost-price"
                       type="number"
                       value={costPrice}
                       onChange={(e) => setCostPrice(Math.max(0, Number(e.target.value)))}
@@ -681,8 +681,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[10px] text-slate-400">Margin (%)</label>
-                    <input
+                    <label htmlFor="ars-calc-margin" className="text-xs text-slate-300">Margin (%)</label>
+                    <input id="ars-calc-margin"
                       type="number"
                       value={marginPct}
                       onChange={(e) => setMarginPct(Math.max(0, Number(e.target.value)))}
@@ -690,8 +690,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[10px] text-slate-400">Markup (%)</label>
-                    <input
+                    <label htmlFor="ars-calc-markup" className="text-xs text-slate-300">Markup (%)</label>
+                    <input id="ars-calc-markup"
                       type="number"
                       value={markupPct}
                       onChange={(e) => setMarkupPct(Math.max(0, Number(e.target.value)))}
@@ -706,8 +706,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                 <h3 className="text-xs font-bold text-indigo-400 uppercase tracking-wide">EOQ & Safety Stock Metrics</h3>
                 <div className="grid grid-cols-2 gap-2">
                   <div className="space-y-1">
-                    <label className="text-[10px] text-slate-400">Annual Demand (units)</label>
-                    <input
+                    <label htmlFor="ars-calc-annual-demand-units" className="text-xs text-slate-300">Annual Demand (units)</label>
+                    <input id="ars-calc-annual-demand-units"
                       type="number"
                       value={annualDemand}
                       onChange={(e) => setAnnualDemand(Math.max(1, Number(e.target.value)))}
@@ -715,8 +715,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[10px] text-slate-400">Ordering Cost (per order)</label>
-                    <input
+                    <label htmlFor="ars-calc-ordering-cost-per-order" className="text-xs text-slate-300">Ordering Cost (per order)</label>
+                    <input id="ars-calc-ordering-cost-per-order"
                       type="number"
                       value={orderingCost}
                       onChange={(e) => setOrderingCost(Math.max(1, Number(e.target.value)))}
@@ -726,8 +726,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                 </div>
                 <div className="grid grid-cols-2 gap-2 mt-2">
                   <div className="space-y-1">
-                    <label className="text-[10px] text-slate-400">Holding Cost (unit/yr)</label>
-                    <input
+                    <label htmlFor="ars-calc-holding-cost-unit-yr" className="text-xs text-slate-300">Holding Cost (unit/yr)</label>
+                    <input id="ars-calc-holding-cost-unit-yr"
                       type="number"
                       value={holdingCost}
                       onChange={(e) => setHoldingCost(Math.max(0.1, Number(e.target.value)))}
@@ -735,8 +735,8 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[10px] text-slate-400">Lead Time (days)</label>
-                    <input
+                    <label htmlFor="ars-calc-lead-time-days" className="text-xs text-slate-300">Lead Time (days)</label>
+                    <input id="ars-calc-lead-time-days"
                       type="number"
                       value={leadTimeDays}
                       onChange={(e) => setLeadTimeDays(Math.max(1, Number(e.target.value)))}

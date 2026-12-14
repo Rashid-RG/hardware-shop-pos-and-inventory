@@ -707,7 +707,7 @@ export default function AccountingSettingsView({
               <div className="space-y-3">
             <div className="grid grid-cols-1 md:grid-cols-[1fr_auto] gap-3 items-end">
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Active Shop / Branch</label>
+                <label htmlFor="settings-active-shop" className="block text-slate-500 font-semibold mb-1">Active Shop / Branch</label>
                 <select
                   id="settings-active-shop"
                   value={activeShopId}
@@ -732,7 +732,7 @@ export default function AccountingSettingsView({
             </div>
 
             <div>
-              <label className="block text-slate-500 font-semibold mb-1">Company / Branch Name *</label>
+              <label htmlFor="settings-store-name" className="block text-slate-500 font-semibold mb-1">Company / Branch Name *</label>
               <input
                 id="settings-store-name"
                 type="text"
@@ -744,7 +744,7 @@ export default function AccountingSettingsView({
             </div>
 
             <div>
-              <label className="block text-slate-500 font-semibold mb-1">Logo URL or Uploaded Path (per shop)</label>
+              <label htmlFor="settings-logo-url" className="block text-slate-500 font-semibold mb-1">Logo URL or Uploaded Path (per shop)</label>
               <input
                 id="settings-logo-url"
                 type="text"
@@ -754,7 +754,7 @@ export default function AccountingSettingsView({
                 className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded focus:outline-none focus:border-amber-500"
               />
               <div className="mt-2">
-                <label className="block text-slate-500 font-semibold mb-1">Upload Logo File</label>
+                <label htmlFor="settings-logo-upload" className="block text-slate-500 font-semibold mb-1">Upload Logo File</label>
                 <input
                   id="settings-logo-upload"
                   type="file"
@@ -785,7 +785,7 @@ export default function AccountingSettingsView({
               <div className="space-y-3">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Registered / Trading Address</label>
+                <label htmlFor="settings-shop-address" className="block text-slate-500 font-semibold mb-1">Registered / Trading Address</label>
                 <textarea
                   id="settings-shop-address"
                   value={shopAddress}
@@ -797,7 +797,7 @@ export default function AccountingSettingsView({
               </div>
 
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Shop Phone</label>
+                <label htmlFor="settings-shop-phone" className="block text-slate-500 font-semibold mb-1">Shop Phone</label>
                 <input
                   id="settings-shop-phone"
                   type="text"
@@ -811,7 +811,7 @@ export default function AccountingSettingsView({
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="text-slate-500 font-semibold mb-1 flex items-center gap-1">
+                <label htmlFor="settings-tax-rate" className="text-slate-500 font-semibold mb-1 flex items-center gap-1">
                   <Percent className="w-4 h-4 text-slate-400" /> State VAT/GST Tax Rate (%)
                 </label>
                 <input
@@ -828,7 +828,7 @@ export default function AccountingSettingsView({
               </div>
 
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">POS Currency ISO</label>
+                <label htmlFor="settings-currency" className="block text-slate-500 font-semibold mb-1">POS Currency ISO</label>
                 <select
                   id="settings-currency"
                   value={currency}
@@ -841,7 +841,7 @@ export default function AccountingSettingsView({
             </div>
 
             <div>
-              <label className="text-slate-500 font-semibold mb-1 flex items-center gap-1">
+              <label htmlFor="settings-invoice-prefix" className="text-slate-500 font-semibold mb-1 flex items-center gap-1">
                 <Receipt className="w-4 h-4 text-slate-400" /> Invoice Series Prefix
               </label>
               <input
@@ -855,7 +855,7 @@ export default function AccountingSettingsView({
             </div>
 
             <div>
-              <label className="block text-slate-500 font-semibold mb-1">Bill Print Format (per shop)</label>
+              <label htmlFor="settings-print-format" className="block text-slate-500 font-semibold mb-1">Bill Print Format (per shop)</label>
               <select
                 id="settings-print-format"
                 value={printFormat}
@@ -878,8 +878,8 @@ export default function AccountingSettingsView({
               <h4 className="text-sm font-semibold text-slate-800">Legal registration, support contacts and additional invoice details</h4>
             <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Company Legal Name</label>
-                <input
+                <label htmlFor="ars-company-company-legal-name" className="block text-slate-500 font-semibold mb-1">Company Legal Name</label>
+                <input id="ars-company-company-legal-name"
                   type="text"
                   value={companyLegalName}
                   onChange={(e) => setCompanyLegalName(e.target.value)}
@@ -887,8 +887,8 @@ export default function AccountingSettingsView({
                 />
               </div>
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Company Tagline</label>
-                <input
+                <label htmlFor="ars-company-company-tagline" className="block text-slate-500 font-semibold mb-1">Company Tagline</label>
+                <input id="ars-company-company-tagline"
                   type="text"
                   value={companyTagline}
                   onChange={(e) => setCompanyTagline(e.target.value)}
@@ -896,8 +896,8 @@ export default function AccountingSettingsView({
                 />
               </div>
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Business Registration No.</label>
-                <input
+                <label htmlFor="ars-company-business-registration-no" className="block text-slate-500 font-semibold mb-1">Business Registration No.</label>
+                <input id="ars-company-business-registration-no"
                   type="text"
                   value={businessRegistrationNo}
                   onChange={(e) => setBusinessRegistrationNo(e.target.value)}
@@ -906,8 +906,8 @@ export default function AccountingSettingsView({
                 />
               </div>
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">VAT Registration No.</label>
-                <input
+                <label htmlFor="ars-company-vat-registration-no" className="block text-slate-500 font-semibold mb-1">VAT Registration No.</label>
+                <input id="ars-company-vat-registration-no"
                   type="text"
                   value={vatRegistrationNo}
                   onChange={(e) => setVatRegistrationNo(e.target.value)}
@@ -915,8 +915,8 @@ export default function AccountingSettingsView({
                 />
               </div>
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">TIN No.</label>
-                <input
+                <label htmlFor="ars-company-tin-no" className="block text-slate-500 font-semibold mb-1">TIN No.</label>
+                <input id="ars-company-tin-no"
                   type="text"
                   value={tinNo}
                   onChange={(e) => setTinNo(e.target.value)}
@@ -924,8 +924,8 @@ export default function AccountingSettingsView({
                 />
               </div>
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Customer Support Contact</label>
-                <input
+                <label htmlFor="ars-company-customer-support-contact" className="block text-slate-500 font-semibold mb-1">Customer Support Contact</label>
+                <input id="ars-company-customer-support-contact"
                   type="text"
                   value={supportPhone}
                   onChange={(e) => setSupportPhone(e.target.value)}
@@ -933,8 +933,8 @@ export default function AccountingSettingsView({
                 />
               </div>
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Support Email</label>
-                <input
+                <label htmlFor="ars-company-support-email" className="block text-slate-500 font-semibold mb-1">Support Email</label>
+                <input id="ars-company-support-email"
                   type="email"
                   value={supportEmail}
                   onChange={(e) => setSupportEmail(e.target.value)}
@@ -942,8 +942,8 @@ export default function AccountingSettingsView({
                 />
               </div>
               <div>
-                <label className="block text-slate-500 font-semibold mb-1">Website URL</label>
-                <input
+                <label htmlFor="ars-company-website-url" className="block text-slate-500 font-semibold mb-1">Website URL</label>
+                <input id="ars-company-website-url"
                   type="text"
                   value={websiteUrl}
                   onChange={(e) => setWebsiteUrl(e.target.value)}
@@ -951,8 +951,8 @@ export default function AccountingSettingsView({
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className="block text-slate-500 font-semibold mb-1">Social Media Links</label>
-                <input
+                <label htmlFor="ars-company-social-media-links" className="block text-slate-500 font-semibold mb-1">Social Media Links</label>
+                <input id="ars-company-social-media-links"
                   type="text"
                   value={socialLinks}
                   onChange={(e) => setSocialLinks(e.target.value)}

@@ -1,3 +1,4 @@
+import {ReturnLabel} from './WorkspaceNavigation';
 import {useWorkCopy} from './WorkRecovery';
 import { SidePanelFrame } from './SidePanelFrame';
 import { EditorDialogFrame } from './EditorDialogFrame';
@@ -282,9 +283,9 @@ export default function InventoryView({
               <h2 className="text-base font-heading font-medium tracking-tight text-slate-900">
                 Stock Ledger & Movement History
               </h2>
-              <button type="button" id="ars-stock-ledger-focus-toggle" onClick={() => setIsLedgerFocused(false)}
+              <button type="button" title="Close stock history" id="ars-stock-ledger-focus-toggle" onClick={() => setIsLedgerFocused(false)}
                 className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-800 hover:bg-indigo-100">
-                Close stock history
+                <ReturnLabel destination="inventory"/>
               </button>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">

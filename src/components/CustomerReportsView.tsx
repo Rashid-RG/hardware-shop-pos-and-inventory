@@ -1,3 +1,4 @@
+import {ReturnLabel} from './WorkspaceNavigation';
 import { ReportExportMenu } from './ReportExportMenu';
 import type { BusinessReport } from '../utils/businessReport';
 import { inReportPeriod, reportDay } from '../utils/reporting';
@@ -124,16 +125,16 @@ export function CustomerReportsView({ settings, customers, invoices, payments, o
     ],
   });
 
-  if(!returnHistory)return <div role="dialog" className="fixed inset-0 z-40 bg-white p-6"><p role="status">{returnHistoryError||'Verified customer return history unavailable or loading.'}</p><button type="button" onClick={onClose} className="mt-3 rounded border p-2">Close reports</button></div>;
+  if(!returnHistory)return <div role="dialog" className="fixed inset-0 z-40 bg-white p-6"><p role="status">{returnHistoryError||'Verified customer return history unavailable or loading.'}</p><button type="button" onClick={onClose} className="mt-3 rounded border p-2"><ReturnLabel destination="customers"/></button></div>;
   return <div role="dialog" aria-modal="true" aria-label="Customer reporting workspace"
     id="ars-customer-reports" className="fixed inset-0 z-40 flex flex-col bg-slate-50">
     <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white p-4 sm:px-8">
       <div><p className="text-xs font-bold uppercase tracking-wide text-indigo-700">ARS Wholesale</p>
         <h2 className="text-xl font-bold text-slate-900">Customer reports</h2>
-        <p className="text-xs text-slate-500">See every matching customer in the active branch and export all results. No preview-only limit.</p>
+        <p className="text-xs text-slate-500">Export all matching customers in this branch.</p>
       </div>
       <button type="button" onClick={onClose} className="rounded-lg border border-slate-300 px-4 py-3 text-sm font-bold">
-        Close reports
+        <ReturnLabel destination="customers"/>
       </button>
     </header>
     <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-8">

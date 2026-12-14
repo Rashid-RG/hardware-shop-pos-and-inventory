@@ -1,3 +1,5 @@
+import {WorkspaceNavigation} from './components/WorkspaceNavigation';
+import {advanceTrail,backDestination} from './utils/workspaceTrail.mjs';
 import {DriveSummary} from './components/DriveSummary';
 import {WorkRecovery} from './components/WorkRecovery';
 import { AccountServiceStatus, type AccountEmailStatus } from './components/AccountServiceStatus';
@@ -38,6 +40,13 @@ const CalculatorsView = lazy(() => import('./components/CalculatorsView'));
 import { Product, Supplier, Customer, Employee, SalesTransaction, PurchaseOrder, StockLog, ActivityLog, Role, StoreSettings, ManualExpense, AuthUser, SupplierPayment, Quotation, CashShift, CustomerCreditPayment } from './types';
 
 type AppTab = 'dashboard' | 'pos' | 'products' | 'inventory' | 'purchases' | 'imports' | 'shipments' | 'warehouse-receiving' | 'partners' | 'customers' | 'staff' | 'payroll' | 'reports' | 'quotations' | 'shifts' | 'accounting' | 'company-profile' | 'backup-recovery' | 'software-update' | 'db-admin' | 'calculators' | 'my-collections' | 'outstandings';
+const workspaceNames: Record<AppTab,string> = {
+  dashboard: 'Dashboard', pos: 'Wholesale Billing', products: 'Product Catalog',
+  inventory: 'Stock Management', purchases: 'Suppliers & Purchasing', imports: 'Import Landed Costs', shipments: 'Import Shipments', 'warehouse-receiving': 'Warehouse Receiving', partners: 'Partner Capital',
+  'my-collections': 'My Collections', outstandings:'Outstanding balances', customers: 'Customers', staff: 'Staff', payroll: 'Payroll', reports: 'Reports & Analytics',
+  quotations: 'Quotations', shifts: 'Cash Shifts',
+  accounting: 'Accounting', 'company-profile': 'Company Profile', 'backup-recovery': 'Backup & Recovery', 'software-update': 'Software Update', 'db-admin': 'System Administration', calculators: 'Calculators',
+};
 const SESSION_KEY = 'hardware_shop_session';
 const SHOP_SESSION_KEY = 'hardware_shop_active_shop';
 const ACTIVE_TAB_SESSION_KEY = 'ars_active_workspace';
@@ -57,6 +66,20 @@ export default function App() {
   const [outstandingCollection,setOutstandingCollection]=useState<{customerId:string;invoiceId:string}|undefined>();
   useEffect(()=>{if(activeTab!=='customers'&&activeTab!=='outstandings')setOutstandingCollection(undefined);},[activeTab]);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const menuButton=React.useRef<HTMLButtonElement>(null);
+  const closeMenu=()=>{
+    setIsSidebarOpen(false);
+    if(isSidebarOpen)menuButton.current?.focus();
+  };
+  useEffect(()=>{
+    if(!isSidebarOpen)return;
+    const desktop=window.matchMedia('(min-width: 768px)');
+    const reset=()=>{if(desktop.matches)setIsSidebarOpen(false);};
+    reset();
+    desktop.addEventListener('change',reset);
+    if(!desktop.matches)document.getElementById('ars-module-search')?.focus();
+    return ()=>desktop.removeEventListener('change',reset);
+  },[isSidebarOpen]);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() => localStorage.getItem('ars_sidebar_collapsed') === 'true');
   const [sessionToken, setSessionToken] = useState<string>('');
   const [selectedShopId, setSelectedShopId] = useState<string>('');
@@ -318,6 +341,24 @@ export default function App() {
   const [hydratedScope, setHydratedScope] = useState('');
   const [refreshStatus, setRefreshStatus] = useState<{scope:string;pending:boolean;error:string}>({scope:'',pending:false,error:''});
   const workspaceReady = !!hydrationScope && hydratedScope === hydrationScope;
+  // Only committed navigations affect Back. A cancelled save prompt leaves
+  // the trail alone. Shop, account, session and permission changes reset it.
+  const trailScope=JSON.stringify([hydrationScope,taxConfig.activeShopId]);
+  const [trail,setTrail]=useState<{scope:string;tabs:AppTab[]}>({scope:'',tabs:[]});
+  const allowed=authUser?permittedTabs(authUser.role):[];
+  const backTab=backDestination(trail.scope===trailScope?trail.tabs:[],activeTab,allowed) as AppTab|null;
+  const workspaceScroll=React.useRef<HTMLElement|null>(null);
+  const lastWorkspace=React.useRef(activeTab);
+  React.useLayoutEffect(()=>{
+    setTrail(old=>({scope:trailScope,tabs:advanceTrail(old.scope===trailScope?old.tabs:[],activeTab,authUser?permittedTabs(authUser.role):[])}));
+    if(lastWorkspace.current!==activeTab){
+      const main=workspaceScroll.current;
+      if(main)main.scrollTop=0;
+      if(!document.querySelector('[role="dialog"],dialog[open]'))document.getElementById('ars-workspace-title')?.focus({preventScroll:true});
+    }
+    lastWorkspace.current=activeTab;
+  },[trailScope,activeTab]);
+
   const currentRefresh = refreshStatus.scope === hydrationScope ? refreshStatus : null;
   React.useLayoutEffect(() => {
     if (liveHydration.current.scope !== hydrationScope) {
@@ -1490,6 +1531,7 @@ export default function App() {
       <header className="md:hidden h-16 bg-[#101d32] text-white flex items-center justify-between px-4 border-b border-white/10 shrink-0 z-40 shadow-sm">
         <div className="flex items-center gap-3">
           <button
+            type="button" ref={menuButton} aria-controls="sidebar-container" aria-label="Open module navigation" aria-expanded={isSidebarOpen}
             onClick={() => setIsSidebarOpen(true)}
             className="p-1.5 hover:bg-slate-800 rounded-lg text-slate-200 transition-colors"
           >
@@ -1507,13 +1549,13 @@ export default function App() {
       {/* Mobile Sidebar Drawer Backdrop Overlay */}
       {isSidebarOpen && (
         <div
-          onClick={() => setIsSidebarOpen(false)}
+          onClick={closeMenu}
           className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs z-40 md:hidden"
         />
       )}
 
       {/* Dynamic Siderail Navigation bar container with mobile sliding drawer capability */}
-      <div className={`fixed inset-y-0 left-0 z-50 transform transition-transform duration-300 md:relative md:transform-none md:z-auto ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'} ${isSidebarCollapsed ? 'md:hidden' : ''}`}>
+      <div className={`fixed inset-y-0 left-0 z-50 transform transition-transform duration-300 md:relative md:transform-none md:z-auto ${isSidebarOpen ? 'translate-x-0' : 'invisible md:visible -translate-x-full md:translate-x-0'} ${isSidebarCollapsed ? 'md:hidden' : ''}`}>
         <Sidebar
           activeTab={activeTab}
           setActiveTab={navigateToTab}
@@ -1525,15 +1567,15 @@ export default function App() {
           onOpenProfile={()=>openProfileModal()}
           onSwitchShop={handleShopSwitch}
           onLogout={()=>requestNavigation(handleLogout)}
-          onClose={() => setIsSidebarOpen(false)}
+          onClose={closeMenu}
         />
       </div>
 
       {/* Primary Inner Main Area Scroll view wrapper */}
-      <main className="flex-1 min-w-0 overflow-y-auto bg-[#f3f6fb]">
+      <main inert={isSidebarOpen} ref={workspaceScroll} aria-labelledby="ars-workspace-title" className="flex-1 min-w-0 overflow-y-auto bg-[#f3f6fb]">
         <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/95 backdrop-blur px-3 py-1.5 sm:px-4 lg:px-5">
-          <div className="mx-auto flex max-w-[1800px] items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-3">
+          <div className="mx-auto flex max-w-[1800px] flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-1 basis-44 items-center gap-2">
               <button type="button" aria-label={isSidebarCollapsed ? 'Show sidebar' : 'Hide sidebar'}
                 aria-expanded={!isSidebarCollapsed}
                 title={isSidebarCollapsed ? 'Show navigation sidebar' : 'Hide navigation sidebar'}
@@ -1546,18 +1588,11 @@ export default function App() {
                 className="hidden md:flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-amber-50 hover:border-amber-300 focus-visible:outline-2 focus-visible:outline-amber-400">
                 {isSidebarCollapsed ? <PanelLeftOpen className="h-5 w-5" /> : <PanelLeftClose className="h-5 w-5" />}
               </button>
-              <div className="min-w-0">
-              <p className="hidden sm:block text-[9px] font-bold uppercase tracking-[0.12em] text-amber-700">ARS Distributors · Business workspace</p>
-              <p className="truncate font-heading text-base font-bold leading-tight text-slate-900 sm:text-lg">{({
-                dashboard: 'Business Overview', pos: 'Wholesale Billing', products: 'Product Catalog',
-                inventory: 'Stock Management', purchases: 'Suppliers & Purchasing', imports: 'Import Landed Costs', shipments: 'Import Shipments', 'warehouse-receiving': 'Warehouse Receiving', partners: 'Partner Capital',
-                'my-collections': 'My Collections', outstandings:'Outstanding Management', customers: 'Customer Management', staff: 'Staff Management', payroll: 'Payroll Management', reports: 'Reports & Analytics',
-                quotations: 'Quotations', shifts: 'Cash Shifts', 
-                accounting: 'Accounting', 'company-profile': 'Company Profile', 'backup-recovery': 'Backup & Recovery', 'software-update': 'Software Update', 'db-admin': 'System Administration', calculators: 'Calculators',
-              } as Record<AppTab, string>)[activeTab]}</p>
-              </div>
+              <WorkspaceNavigation title={workspaceNames[activeTab]}
+                destination={backTab?workspaceNames[backTab]:undefined}
+                onBack={()=>{if(backTab)navigateToTab(backTab);}}/>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex max-w-full flex-wrap items-center gap-2">
               {['localhost','127.0.0.1'].includes(window.location.hostname)&&(
                 <span role="status" className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-semibold text-slate-700" title="Local database readiness; does not authorize a transaction">
                   <span aria-hidden="true" className={'h-2 w-2 rounded-full '+(desktopConnection==='ready'?'bg-emerald-500':desktopConnection==='recovery-required'?'bg-red-500':desktopConnection==='unknown'?'bg-slate-400':'bg-amber-500')}/>
@@ -1565,7 +1600,7 @@ export default function App() {
                 </span>
               )}
               {desktopUpdate&&currentRole==='Super Admin'&&<button type="button" onClick={()=>navigateToTab('software-update')} className="rounded-lg bg-blue-50 border border-blue-200 px-2 py-1.5 text-xs font-bold text-blue-900">Update {desktopUpdate} available</button>}
-              <span className="hidden sm:flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs font-semibold text-slate-600"><Store className="h-4 w-4 text-amber-600" /> <span className="max-w-[170px] truncate">{workspaceReady ? taxConfig.storeName : 'ARS Distributors'}</span></span>
+              <span className="hidden xl:flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs font-semibold text-slate-600"><Store className="h-4 w-4 text-amber-600" /> <span className="max-w-[170px] truncate">{workspaceReady ? taxConfig.storeName : 'ARS Distributors'}</span></span>
               {(['Super Admin', 'Store Manager', 'Cashier'] as Role[]).includes(currentRole) && (
                 <button type="button" disabled={!workspaceReady} onClick={() => { if(activeTab==='pos')window.dispatchEvent(new Event('ars:new-invoice'));else navigateToTab('pos'); }} className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-slate-900 hover:bg-amber-300 transition shadow-sm">
                   <Bolt className="h-4 w-4" /> <span className="hidden sm:inline">{activeTab==='pos'?'New Invoice':'Open Billing'}</span><span className="sm:hidden">Invoice</span>

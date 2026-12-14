@@ -1710,7 +1710,7 @@ export default function POSView({
             <input
               id="pos-search-input"
               type="text"
-              placeholder="Find a product, SKU or barcode..."
+              aria-label="Search products by name, SKU or barcode" placeholder="Find a product, SKU or barcode..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               onKeyDown={addSingleSearchResult}

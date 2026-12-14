@@ -437,8 +437,8 @@ export default function DBAdminView({ draftOwner, authToken, shopId, shopName, o
 
         <div hidden={adminWorkspace!=='editor'}>{!editingUserId&&accountCopy.status&&<p role="status" className="text-xs text-slate-600">{accountCopy.status}. Password and role are not saved.</p>}<form onSubmit={handleUserSubmit} className="grid grid-cols-1 md:grid-cols-2 gap-3 items-end">
           <div className="md:col-span-1 space-y-1">
-            <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Email</label>
-            <input
+            <label htmlFor="ars-account-email" className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Email</label>
+            <input id="ars-account-email"
               type="email"
               value={userForm.email}
               readOnly={administratorEmailLocked}
@@ -449,8 +449,8 @@ export default function DBAdminView({ draftOwner, authToken, shopId, shopName, o
             {administratorEmailLocked&&<p className="text-xs text-slate-600">Administrator email is protected because it identifies the login and recovery account. Protected email migration is not available yet.</p>}
           </div>
           <div className="md:col-span-1 space-y-1">
-            <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Name</label>
-            <input
+            <label htmlFor="ars-account-name" className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Name</label>
+            <input id="ars-account-name"
               value={userForm.name}
               onChange={(e) => setUserForm((current) => ({ ...current, name: e.target.value }))}
               className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
@@ -458,8 +458,8 @@ export default function DBAdminView({ draftOwner, authToken, shopId, shopName, o
             />
           </div>
           <div className="md:col-span-1 space-y-1">
-            <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Role</label>
-            <select
+            <label htmlFor="ars-account-role" className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Role</label>
+            <select id="ars-account-role"
               value={userForm.role}
               onChange={(e) => setUserForm((current) => ({ ...current, role: e.target.value }))}
               className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
@@ -471,8 +471,8 @@ export default function DBAdminView({ draftOwner, authToken, shopId, shopName, o
             </select>
           </div>
           <div className="md:col-span-1 space-y-1">
-            <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">{editingUserId ? 'New Password' : 'Password'}</label>
-            <input
+            <label htmlFor="ars-account-password" className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">{editingUserId ? 'New Password' : 'Password'}</label>
+            <input id="ars-account-password"
               type="password"
               value={userForm.password}
               onChange={(e) => setUserForm((current) => ({ ...current, password: e.target.value }))}

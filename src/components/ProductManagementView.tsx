@@ -892,7 +892,7 @@ export default function ProductManagementView({
         </div></div><div className="flex flex-wrap items-end gap-2"><div className="relative min-w-[200px] flex-1">
           <Search className="absolute left-3 top-2.5 w-4 h-4 text-slate-400" />
           <input
-            id="catalog-search"
+            aria-label="Search product catalog" id="catalog-search"
             type="text"
             placeholder="Search name, code, barcode, brand or shelf..."
             value={searchTerm}
@@ -904,7 +904,7 @@ export default function ProductManagementView({
         <div className="flex flex-wrap items-center gap-2">
           <Filter className="w-4 h-4 text-slate-400 shrink-0" />
           <select
-            id="catalog-category-filter"
+            aria-label="Filter products by category" id="catalog-category-filter"
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value)}
             className="w-40 bg-slate-50 border border-slate-200 p-2 rounded-lg text-xs font-sans text-slate-700"

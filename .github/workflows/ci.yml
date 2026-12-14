@@ -343,6 +343,17 @@ jobs:
         run: node --import tsx --test tests/quotation-branding.integration.mjs
       - name: Frontend and server production build
         run: npm run build
+      - name: Check isolated ARS UI fixtures in Chrome
+        if: github.ref == 'refs/heads/codex/windows-owner-otp-shutdown-test'
+        run: node tests/ui/check-layout.cjs
+      - name: Retain TEST screen review
+        if: always() && github.ref == 'refs/heads/codex/windows-owner-otp-shutdown-test'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ars-test-ui-review
+          path: ui-review/*.png
+          if-no-files-found: error
+          retention-days: 7
   database-validation:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
