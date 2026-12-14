@@ -1,3 +1,4 @@
+# Run unchanged full acceptance CI for the exact v1.0.29 to v1.0.30 TEST transition and receipt binding.
 # Re-run all acceptance-only checks after fixing the return-history SQL subquery and asserting its healthy baseline.
 # Run acceptance-only CI for v1.0.30 cross-module shutdown regression; retain every existing gate and publication restriction.
 # Validate exact v1.0.27 TEST receipt to v1.0.29 transition; retain all CI gates and publication restrictions.
