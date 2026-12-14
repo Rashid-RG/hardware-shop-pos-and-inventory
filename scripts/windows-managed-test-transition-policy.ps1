@@ -1,6 +1,6 @@
 # Only the exact registered test installation can use the corrected toolkit.
 function Assert-ArsManagedTestTransition {
- if (-not $ManagedTestTransition -or -not $MigrationReviewOnly -or $version -cne '1.0.29' -or $state -ine (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor')) {throw 'Scoped managed test transition required.'}
+ if (-not $ManagedTestTransition -or -not $MigrationReviewOnly -or $version -cne '1.0.30' -or $state -ine (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor')) {throw 'Scoped managed test transition required.'}
  $reg=Join-Path $state 'runtime-registration.json'
  $db=Join-Path $control 'database-binding.json'
  foreach ($p in @($reg,$db)) {
@@ -17,9 +17,9 @@ function Assert-ArsManagedTestTransition {
 # These pins must match the independently enforced coordinator policy.
 function Get-ArsManagedTestPreviousPolicy {
  return [ordered]@{
-  version='1.0.27'
-  digest='12bb965ae9c63ae341aa6df6197dc5bd15d1f9de0661f3ab99a3246cf1831136'
-  serverDigest='dbf41c8bed3c9dd088377b251ea438348fbe79962422db757abb1f1df5e887e8'
-  receiptDigest='18ba572e5d5370a728ac2e482716da42b23a5d57827f076de1aa35c93ed23a8f'
+  version='1.0.29'
+  digest='69ad1ecaa70a84ac8c48ea94c7d9501cfea784150b3a15f78773a4fd7e555f6e'
+  serverDigest='d563d5240680f2845d687caafca7f1d8ba73969358102d108a800eb3bc503f07'
+  receiptDigest='b019b476c54e8caff3b78aad8510256f5b3242496f3e8eea69508cadb85a8683'
  }
 }

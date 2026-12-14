@@ -1,16 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
-import {managedTestVersion,managedTestPrevious,managedTestPreviousReceiptDigest,managedTestPreviousServerDigest,matchesManagedTest,assertManagedTest} from '../scripts/windows-managed-test-transition-policy.mjs';
+import {readFileSync,mkdtempSync,writeFileSync,rmSync,realpathSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {managedTestVersion,managedTestPrevious,managedTestPreviousReceiptDigest,managedTestPreviousServerDigest,matchesManagedTest,assertManagedTest,readManagedTestPreviousReceipt} from '../scripts/windows-managed-test-transition-policy.mjs';
 import {assertMigrationExecutionRequest} from '../scripts/windows-coordinator-migration-host-policy.mjs';
 const read=n=>readFileSync(new URL('../scripts/'+n,import.meta.url),'utf8');
-const previous={...managedTestPrevious,serverDigest:'e'.repeat(64),project:'C:\\managed\\1.0.27'},candidate={version:managedTestVersion,digest:'a'.repeat(64),serverDigest:'b'.repeat(64),project:'C:\\managed\\1.0.29'};
+const previous={...managedTestPrevious,serverDigest:managedTestPreviousServerDigest,project:'C:\\managed\\1.0.29'},candidate={version:managedTestVersion,digest:'a'.repeat(64),serverDigest:'b'.repeat(64),project:'C:\\managed\\1.0.30'};
 const id='c'.repeat(32);
 test('managed transition fingerprint is limited to version and exact test identity',()=>{
  const reg='18ee81b1ffac3cf2c6aae928e0c1d9411573378fda1e8afd469357001541ac84',db='695081188a854dc364b51e971ebd219e5076ebfab7c87904c5bd558aebf011a6';
+ assert.equal(managedTestVersion,'1.0.30');
+ assert.equal(managedTestPrevious.version,'1.0.29');
  assert.equal(matchesManagedTest(managedTestVersion,reg,db),true);
+ assert.equal(matchesManagedTest('1.0.29',reg,db),false);
+ assert.equal(matchesManagedTest('1.0.31',reg,db),false);
  assert.equal(matchesManagedTest('1.0.20',reg,db),false);
  assert.equal(matchesManagedTest(managedTestVersion,'d'.repeat(64),db),false);
+ assert.equal(matchesManagedTest(managedTestVersion,reg,'d'.repeat(64)),false);
  assert.throws(()=>assertManagedTest({}),/Scoped managed Windows test required/);
 });
 test('managed shutdown and restart permit only exact paired release and transaction',()=>{
@@ -21,6 +28,12 @@ test('managed shutdown and restart permit only exact paired release and transact
  for(const changes of [{recover:true},{project:'C:\\else'},{candidate:'d'.repeat(64)}])assert.throws(()=>assertMigrationExecutionRequest('shutdown',{...args,...changes},scope));
  assert.throws(()=>assertMigrationExecutionRequest('shutdown',args,{previous,candidate}));
  assert.throws(()=>assertMigrationExecutionRequest('shutdown',args,{...scope,candidate:{...candidate,version:'1.0.28'}}));
+ assert.throws(()=>assertMigrationExecutionRequest('shutdown',args,{...scope,candidate:{...candidate,version:'1.0.29'}}));
+ assert.throws(()=>assertMigrationExecutionRequest('shutdown',args,{...scope,previous:{...previous,version:'1.0.27'}}));
+ // Matching fabricated server hashes in both arguments must not override
+ // the exact owner-observed and independently verified previous release.
+ const forged={...previous,serverDigest:'f'.repeat(64)};
+ assert.throws(()=>assertMigrationExecutionRequest('shutdown',args,{...scope,previous:forged,managedPreviousReceipt:forged}));
  assert.throws(()=>assertMigrationExecutionRequest('shutdown',args,{...scope,previous:{...previous,serverDigest:'d'.repeat(64)}}));
  assert.throws(()=>assertMigrationExecutionRequest('restart',{...candidate,updateId:'f'.repeat(32)},{...scope,transactionId:id}));
  assert.throws(()=>assertMigrationExecutionRequest('restart-cloud',{},scope));
@@ -35,6 +48,10 @@ test('signed worker rechecks retained test scope; ordinary update path stays sep
  assert.match(worker,/Managed test compatibility pair differs/);
  assert.match(entry,/correctedToolkit:candidate/);
  assert.ok(entry.indexOf('rl.question')<entry.indexOf('await orchestrateInstalledUpdate'));
+ assert.match(entry,/const confirmation='INSTALL VERIFIED TEST UPDATE '\+managedTestVersion/);
+ assert.match(entry,/if\(answer!==confirmation\)/);
+ assert.match(entry,/await assertFreshCoordinatorPreflight\(loc\)/);
+ assert.match(entry,/ready\.operationalReady===true&&ready\.businessTrafficAllowed===true/);
  assert.doesNotMatch(entry,/Remove-Item|DROP DATABASE|unlink\(/);
 });
 
@@ -55,4 +72,13 @@ test('native worker and coordinator use the same exact managed previous release 
  assert.match(worker,/\$operational\.release\.version -cne \$previousPolicy\.version/);
  assert.doesNotMatch(worker,/'1\.0\.\d+'|'[a-f0-9]{64}'/);
  assert.match(read('windows-managed-test-transition-policy.mjs'),/saved\.digest!==managedTestPreviousReceiptDigest/);
+});
+
+test('owner-observed receipt is not replaceable by a locally manufactured record',()=>{
+ const control=realpathSync(mkdtempSync(join(tmpdir(),'ars-transition-test-')));
+ try {
+  const receipt=join(control,'installed-operational-release.json');
+  writeFileSync(receipt,JSON.stringify({schema:1,kind:'installed-cold-restart-authorization',id,journal:{phase:'completed'},release:{...previous},activationAllowed:false,protectedChildStopped:true,writerReclaimed:true}));
+  assert.throws(()=>readManagedTestPreviousReceipt({control,state:control}),/Exact completed test receipt differs/);
+ } finally {rmSync(control,{recursive:true,force:true});}
 });
