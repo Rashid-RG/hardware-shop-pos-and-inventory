@@ -168,3 +168,47 @@ test('uncertain request diagnostic includes only method, registered template and
  }
  assert.deepEqual(events,[['PUT','/invoice-draft',false],['PUT','/invoice-draft',false],['POST','/transactions',false],['POST','/transactions',false],['GET','/backup/drive-recovery-inspection',false],['GET','/backup/drive-recovery-inspection',false]]);
 });
+
+test('acknowledged owner OTP transaction with failed mail delivery settles only its completed 502 response',()=>{
+ const t=createMutationAdmissionTracker(),events=[];
+ const r=Object.assign(new EventEmitter(),{statusCode:502,writableFinished:true,req:{method:'POST',route:{path:'/api/admin/business-email/request'}}});
+ t.queued(r);bindAdmittedDesktopResponse(r,t,()=>ok=>events.push(ok));t.admitted(r);
+ assert.equal(t.responseSettled(r,true),false);
+ assert.equal(t.confirmOwnerOtpDeliveryFailure(r),true);
+ assert.equal(t.neverAdmitted(r),false);
+ assert.equal(t.responseSettled(r,false),false);
+ r.emit('finish');r.emit('close');
+ assert.deepEqual(events,[true]);
+ r.statusCode=503;assert.equal(t.responseSettled(r,true),false);
+ t.uncertain(r);r.statusCode=502;assert.equal(t.responseSettled(r,true),false);
+});
+test('owner OTP exception cannot settle other routes, pre-admission, unknown or uncertain operations',()=>{
+ for(const [method,route,status,state,destroyed] of [
+  ['POST','/api/transactions',502,'admitted',false],
+  ['POST','/api/admin/business-email/verify',502,'admitted',false],
+  ['POST','/api/admin/business-email/request',503,'admitted',false],
+  ['POST','/api/admin/business-email/request',502,'queued',false],
+  ['POST','/api/admin/business-email/request',502,'uncertain',false],
+  ['POST','/api/admin/business-email/request',502,'unknown',false],
+  ['POST','/api/admin/business-email/request',502,'admitted',true]
+ ]){
+  const t=createMutationAdmissionTracker(),r={statusCode:status,destroyed,req:{method,route:{path:route}}};
+  if(state!=='unknown')t.queued(r);
+  if(state==='admitted')t.admitted(r);
+  if(state==='uncertain')t.uncertain(r);
+  assert.equal(t.confirmOwnerOtpDeliveryFailure(r),false);
+  assert.equal(t.responseSettled(r,true),false);
+ }
+});
+test('only the post-commit owner OTP SMTP failure marks the response; commit errors remain protected',()=>{
+ const s=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const route=s.slice(s.indexOf("app.post('/api/admin/business-email/request'"),s.indexOf("app.post('/api/admin/business-email/verify'"));
+ const commit=route.indexOf("await client.query('COMMIT')");
+ const release=route.indexOf('finally{client?.release();}');
+ const send=route.indexOf('await transport.sendMail(');
+ const handled=route.indexOf('mutationAdmission.confirmOwnerOtpDeliveryFailure(res)');
+ assert.ok(commit>0&&release>commit&&send>release&&handled>send);
+ assert.match(route,/return res.status\(503\).json\(\{error:'Verification could not be prepared.'/);
+ assert.match(route,/res.status\(502\);\s*mutationAdmission.confirmOwnerOtpDeliveryFailure\(res\);\s*return res.json/);
+ assert.equal(s.split('mutationAdmission.confirmOwnerOtpDeliveryFailure(res)').length-1,1);
+});

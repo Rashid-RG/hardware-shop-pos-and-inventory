@@ -3909,7 +3909,15 @@ app.post('/api/admin/business-email/request',requireRole(['Super Admin']),requir
  try{
   await transport.sendMail({from:senderIdentity(config,'system'),to:account.email,...ownerVerificationEmail(code)});
   return res.json({challengeId:challenge,message:'Verification email accepted by mail provider.'});
- }catch{return res.status(502).json({error:'Email could not be confirmed. Retry after two minutes.'});}
+  }catch{
+   // The challenge COMMIT above was acknowledged and the client released.
+   // SMTP could not confirm delivery; verification is still pending. Only
+   // this completed 502 response can settle request activity; database and
+   // transport-disconnect safeguards still apply independently.
+   res.status(502);
+   mutationAdmission.confirmOwnerOtpDeliveryFailure(res);
+   return res.json({error:'Email could not be confirmed. Retry after two minutes.'});
+  }
  finally{transport.close();}
 });
 app.post('/api/admin/business-email/verify',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,async(req,res)=>{

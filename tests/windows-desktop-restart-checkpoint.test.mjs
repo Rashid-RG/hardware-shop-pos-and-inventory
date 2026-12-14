@@ -395,3 +395,32 @@ test('historical first-failure and shutdown diagnostics can hide subsequent muta
   assert.throws(f.inspect,{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
  }
 });
+
+test('handled owner verification email delivery failure permits normal close and restart without clearing evidence',t=>{
+ const f=fixture(t),c=f.create();c.startupFinished();
+ const tracker=createMutationAdmissionTracker();
+ const response=Object.assign(new EventEmitter(),{statusCode:502,writableFinished:true,req:{method:'POST',route:{path:'/api/admin/business-email/request'}}});
+ tracker.queued(response);bindAdmittedDesktopResponse(response,tracker,category=>c.enter(category));tracker.admitted(response);
+ assert.throws(f.inspect,{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
+ const transaction=c.enter('database');transaction(true);
+ assert.equal(tracker.confirmOwnerOtpDeliveryFailure(response),true);
+ response.emit('finish');
+ assert.equal(f.inspect().phase,'idle');
+ assert.equal(c.finishShutdown(true),true);
+ assert.equal(f.inspect().phase,'drained');
+ assert.equal(fs.existsSync(path.join(f.loc.control,'session-diagnostic-'+'a'.repeat(32)+'-activity-failed.json')),false);
+});
+test('owner verification exception cannot waive dropped responses or retained database commit evidence',t=>{
+ for(const mode of ['dropped','retained','unmarked']){
+  const f=fixture(t),c=f.create();c.startupFinished();
+  const tracker=createMutationAdmissionTracker();
+  const response=Object.assign(new EventEmitter(),{statusCode:502,writableFinished:mode!=='dropped',req:{method:'POST',route:{path:'/api/admin/business-email/request'}}});
+  tracker.queued(response);bindAdmittedDesktopResponse(response,tracker,category=>c.enter(category));tracker.admitted(response);
+  if(mode==='retained')fs.writeFileSync(path.join(f.loc.control,'commit-intent-retained.json'),'synthetic');
+  if(mode!=='unmarked')assert.equal(tracker.confirmOwnerOtpDeliveryFailure(response),true);
+  response.emit(mode==='dropped'?'close':'finish');
+  assert.equal(c.finishShutdown(true),false);
+  assert.throws(f.inspect,{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
+  if(mode==='retained')assert.equal(fs.readFileSync(path.join(f.loc.control,'commit-intent-retained.json'),'utf8'),'synthetic');
+ }
+});

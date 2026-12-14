@@ -28,6 +28,16 @@ export function createMutationAdmissionTracker(){
    states.set(response,'refused');
   },
   uncertain(response){states.set(response,'uncertain');},
+  // An exact, server-observed owner OTP delivery failure occurs only after
+  // the challenge transaction has been acknowledged and its client released.
+  // It does not prove email delivery, and never settles a dropped response.
+  confirmOwnerOtpDeliveryFailure(response){
+   if(states.get(response)!=='admitted'||response.destroyed||response.writableEnded||
+      response.req?.method!=='POST'||response.req?.route?.path!=='/api/admin/business-email/request'||
+      response.statusCode!==502)return false;
+   states.set(response,'owner-otp-delivery-failed');
+   return true;
+  },
   neverAdmitted(response){
    const state=states.get(response);
    return state==='queued'||state==='refused';
@@ -37,6 +47,7 @@ export function createMutationAdmissionTracker(){
   responseSettled(response,finished){
    const state=states.get(response);
    if(state==='uncertain')return false;
+   if(state==='owner-otp-delivery-failed')return finished&&response.statusCode===502;
    if(finished)return state==='refused'||response.statusCode<500;
    return state==='queued'||state==='refused';
   }
