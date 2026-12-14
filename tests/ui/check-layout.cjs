@@ -6,35 +6,51 @@ const es=require('esbuild');
 const React=require('react'),{renderToStaticMarkup}=require('react-dom/server');
 const dir=fs.mkdtempSync(path.resolve('.ars-layout-'));
 const bundle=path.join(dir,'fixture.cjs');
-try {
- const src=fs.readFileSync('src/App.tsx','utf8')
- .replace(/lazy\(\(\) => import\(('.*?')\)\)/g,'require($1).default')
- .replace("useState<AppTab>('dashboard')","useState<AppTab>(globalThis.page)")
- .replace("useState<AuthUser | null>(null)","useState<AuthUser | null>(globalThis.viewer)")
- .replace('const workspaceReady = !!hydrationScope && hydratedScope === hydrationScope;','const workspaceReady = true;')
- .replace('const [setupRequired, setSetupRequired] = useState(false)',"const [setupRequired,setSetupRequired]=useState(globalThis.page==='registration')")
- .replace('const [isForgotModalOpen, setIsForgotModalOpen] = useState(false)',"const [isForgotModalOpen,setIsForgotModalOpen]=useState(globalThis.page==='recovery')")
- .replace('useState<Customer[]>([])','useState<Customer[]>(globalThis.sample)')
- .replace("useState('unknown');","useState(globalThis.offline?'offline':'ready');")
- .replace("useState<string>('');","useState<string>('fixture');")
- .replace('const workspaceNames:', 'export const workspaceNames:');
- es.buildSync({stdin:{contents:src,resolveDir:path.resolve('src'),loader:'tsx'},bundle:true,platform:'node',format:'cjs',jsx:'automatic',loader:{'.svg':'dataurl'},external:['react','react-dom','react-dom/*'],outfile:bundle,logLevel:'error'});
- const app=require(bundle);
- global.localStorage=global.sessionStorage={getItem:()=>null};
- global.window={location:{hostname:'localhost'},innerWidth:1366,matchMedia:()=>({matches:false})};
- global.sample=['Hilltop Hardware','Metro Tools','Harbour Supplies','North Road Traders'].map((name,i)=>({id:'DEMO-00'+i,name,phone:'000 000 0000',email:'sample@example.invalid',address:'Sample street',loyaltyBalance:i*5,purchaseCount:i*4,creditLimit:50000,creditBalance:i*4400,shopId:'shop-main'}));
- const pages={};
- for(const page of [...Object.keys(app.workspaceNames),'login','registration','recovery','offline']){
-  global.offline=page==="offline";global.page=page==='offline'?'pos':page;
-  global.viewer=['login','registration','recovery'].includes(page)?null:{name:'Demo Owner',role:page==='my-collections'?'Cashier':'Super Admin',email:'sample@example.invalid'};
-  const html=renderToStaticMarkup(React.createElement(app.default));
-  if((global.viewer&&!html.includes('ars-workspace-title'))||html.includes('template data-msg')||html.includes('<script'))throw Error('Invalid render: '+page);
-  if(page==='recovery'&&!html.includes('forgot-password-title'))throw Error('Missing recovery dialog');
-  if(page==='offline'&&!html.includes('Connection temporarily unavailable'))throw Error('Missing offline state');
-  pages[page]=html;
- }
+(async()=>{try {
+let src=fs.readFileSync('src/App.tsx','utf8').replace(/lazy\(\(\) => import\(('.*?')\)\)/g,'require($1).default')
+.replace("useState<AppTab>('dashboard')","useState<AppTab>(globalThis.page)")
+.replace("useState<AuthUser | null>(null)","useState<AuthUser | null>(globalThis.viewer)")
+.replace("const workspaceReady = !!hydrationScope && hydratedScope === hydrationScope;","const workspaceReady = true;")
+.replace("const [setupRequired, setSetupRequired] = useState(false)","const [setupRequired, setSetupRequired] = useState(globalThis.page==='registration')")
+.replace("useState<Customer[]>([])","useState<Customer[]>(globalThis.sample)")
+.replace("useState('unknown');","useState(globalThis.scenario==='offline'?'offline':'ready');")
+.replace('const [isForgotModalOpen, setIsForgotModalOpen] = useState(false)',"const [isForgotModalOpen,setIsForgotModalOpen]=useState(globalThis.scenario==='recovery')")
+.replace("const [loginError, setLoginError] = useState('');","const [loginError,setLoginError]=useState(globalThis.scenario==='invalid'?'Check your email and password.':'');")
+.replace("useState<string>('');","useState<string>('fixture');")
+.replace('const workspaceNames:', 'export const workspaceNames:')
+.replaceAll('import.meta.env.DEV','false');
+await es.build({plugins:[{name:'fixtures',setup(build){
+ build.onLoad({filter:/components\/.*\.tsx$/},({path})=>{
+ const contents=fs.readFileSync(path,'utf8')
+ .replace(/const \[(isCustOpen|isEmpOpen|isFormOpen|isCategoryModalOpen|isAdjustOpen|isSupOpen|isPOOpen|isReviewOpen|registerOpen|isExpOpen|isLedgerFocused),([^\]]+)\]\s*=\s*useState\(false\)/g,(_,state,setter)=>'const ['+state+','+setter+']=useState(globalThis.scenario==="'+state+'")')
+ .replace('const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null)',"const [selectedCustomerId, setSelectedCustomerId]=useState(globalThis.scenario==='file'?'DEMO-001':null)");
+ return {contents,loader:'tsx'};
+ });
+}}],stdin:{contents:src,resolveDir:process.cwd()+'/src',loader:'tsx'},bundle:true,platform:'node',format:'cjs',packages:'external',jsx:'automatic',loader:{'.svg':'dataurl'},outfile:bundle,logLevel:'error'});
+global.localStorage=global.sessionStorage={getItem:()=>null};
+require('react-dom').createPortal=child=>child;global.document={body:{}};const app=require(bundle);
+global.window={location:{hostname:'localhost',origin:'http://localhost'},innerWidth:1366,matchMedia:()=>({matches:false})};
+global.sample=['Hilltop Hardware','Metro Tools','Harbour Supplies','North Road Traders'].map((name,i)=>({id:'DEMO-00'+i,name,phone:'000 000 0000',email:'demo'+i+'@example.invalid',address:'Sample street',loyaltyBalance:i*5,purchaseCount:i*4,creditLimit:50000,creditBalance:i*4400,shopId:'shop-main'}));
+const screens={};
+const extra=[
+ ['login','recovery','Account recovery'],['login','invalid','Login error'],['pos','offline','Offline billing'],
+ ['pos','isReviewOpen','Invoice review'],['customers','isCustOpen','Add customer'],['customers','file','Customer file'],['staff','isEmpOpen','Add staff'],['products','isFormOpen','Product editor'],['products','isCategoryModalOpen','Categories'],['inventory','isAdjustOpen','Stock adjustment'],['inventory','isLedgerFocused','Stock ledger'],['purchases','isSupOpen','Add supplier'],['purchases','isPOOpen','Purchase order'],['shipments','registerOpen','Incoming shipment'],['accounting','isExpOpen','Expense editor']];
+for(const [page,scenario,name] of [...Object.entries({...app.workspaceNames,login:'Login',registration:'Owner signup'}).map(([page,title])=>[page,page,title]),...extra]){
+ global.scenario=scenario;
+ global.page=page;global.viewer=['login','registration'].includes(page)?null:{name:'Demo Owner',role:page==='my-collections'?'Cashier':'Super Admin',email:'sample@example.invalid'};
+ try{
+ const html=renderToStaticMarkup(React.createElement(app.default));
+ if(!html.includes('ars-workspace-title')&&global.viewer)throw Error('missing header');
+ if(html.includes('template data-msg')||html.includes('<!--$!-->'))throw Error('render error');
+ if(screens[page]?.html===html||html.includes('<script'))throw Error('Invalid fixture: '+scenario);
+ screens[scenario]={name,html};
+ }catch(e){throw new Error(scenario+': '+e.message);}
+}
+ const pages=Object.fromEntries(Object.entries(screens).map(([k,v])=>[k,v.html]));
+ if(!pages.recovery.includes('forgot-password-title')||!pages.offline.includes('Connection temporarily unavailable'))throw Error('Missing recovery or offline state');
  const assets='dist/assets';
- const css=fs.readFileSync(path.join(assets,fs.readdirSync(assets).find(s=>/^index-.*css$/.test(s))),'utf8').replace(/@import[^;]+;/g,'');
+ const css=fs.readFileSync(path.join(assets,fs.readdirSync(assets).find(s=>/^index-.*css$/.test(s))),'utf8').replace(/@import "[^"]*";/g,'');
+ if(css.includes('fonts.googleapis.com')||!css.includes('.flex{display:flex}'))throw Error('Unexpected stylesheet prefix: '+css.slice(0,80));
  console.log('Synthetic screens:',Object.keys(pages).length);
  if(process.argv.includes('--render-only'))process.exitCode=0;
  else for(const [w,h] of [[1366,768],[1920,1080],[1024,768],[390,844]]){
@@ -81,3 +97,4 @@ try {
   execFileSync('google-chrome',['--headless','--disable-gpu','--no-first-run','--hide-scrollbars','--user-data-dir='+path.join(dir,'profile'),'--virtual-time-budget=4000','--window-size='+columns*cell+','+row*Math.ceil(Object.keys(pages).length/columns),'--screenshot='+path.resolve('ui-review',w+'x'+h+'.png'),require('node:url').pathToFileURL(file).href],{timeout:60000,stdio:'ignore'});
  }
 }finally{fs.rmSync(dir,{recursive:true,force:true});}
+})().catch(e=>{console.error(e);process.exitCode=1});
