@@ -375,7 +375,8 @@ if (!fs.existsSync(SHOP_UPLOADS_DIR)) {
 app.use('/uploads', express.static(UPLOADS_ROOT_DIR));
 
 // Never accept the historical example password for a real account.
-const DEFAULT_DEMO_PASSWORD = 'ChangeMe123!';
+// The legacy demo password is rejected, never used for authentication.
+const isRejectedLegacyDemoPassword = (value: string) => createHash('sha256').update(value, 'utf8').digest('hex') === '9a4aabf0e5cf71cae2cea646613ce7e2a5919fa758e56819704be25a3a2c1f0b';
 
 const requireConfiguredSecret = (name: string, value?: string, minimumLength = 32) => {
   const normalized = String(value || '').trim();
@@ -1658,76 +1659,76 @@ const getInitialDbState = () => {
   const initialSuppliers: Supplier[] = [
     {
       id: 'sup-1',
-      name: 'Titan General Tools Inc.',
-      companyName: 'Titan Tools Manufacturing',
-      phone: '+1-555-0192',
-      email: 'sales@titan-tools.com',
-      address: '404 Industrial Parkway, Chicago, IL',
-      taxNumber: 'TX-4493010'
+      name: 'Demo Supplier 1',
+      companyName: 'Demo Supplier Company 1',
+      phone: '',
+      email: 'demo-suppliers-1@example.invalid',
+      address: 'Sample address',
+      taxNumber: 'DEMO-TAX-1'
     },
     {
       id: 'sup-2',
-      name: 'Flowtech PVC Tubings & Valves',
-      companyName: 'Flowtech Pipes Ltd.',
-      phone: '+1-555-0143',
-      email: 'orders@flowtech-pvc.com',
-      address: '22 Flow Plaza, Cleveland, OH',
-      taxNumber: 'TX-1049283'
+      name: 'Demo Supplier 2',
+      companyName: 'Demo Supplier Company 2',
+      phone: '',
+      email: 'demo-suppliers-2@example.invalid',
+      address: 'Sample address',
+      taxNumber: 'DEMO-TAX-2'
     },
     {
       id: 'sup-3',
-      name: 'Apex Paint Distributing Co.',
-      companyName: 'Apex Paint Industries',
-      phone: '+1-555-0111',
-      email: 'partners@apex-paint.com',
-      address: '88 Color Avenue, Dallas, TX',
-      taxNumber: 'TX-9034221'
+      name: 'Demo Supplier 3',
+      companyName: 'Demo Supplier Company 3',
+      phone: '',
+      email: 'demo-suppliers-3@example.invalid',
+      address: 'Sample address',
+      taxNumber: 'DEMO-TAX-3'
     },
     {
       id: 'sup-4',
-      name: 'Supercrete Portland Cement Corp',
-      companyName: 'Supercrete Materials',
-      phone: '+1-555-0185',
-      email: 'orders@supercrete.com',
-      address: '101 Mortar Drive, Houston, TX',
-      taxNumber: 'TX-2394019'
+      name: 'Demo Supplier 4',
+      companyName: 'Demo Supplier Company 4',
+      phone: '',
+      email: 'demo-suppliers-4@example.invalid',
+      address: 'Sample address',
+      taxNumber: 'DEMO-TAX-4'
     }
   ];
 
   const initialCustomers: Customer[] = [
     {
       id: 'cust-1',
-      name: 'Johnathan Davis',
-      phone: '+1-713-555-0122',
-      email: 'jdavis.contracting@gmail.com',
-      address: '459 Oakwood Lane, Houston, TX',
+      name: 'Demo Customer 1',
+      phone: '',
+      email: 'demo-customers-1@example.invalid',
+      address: 'Sample address',
       loyaltyBalance: 120,
       purchaseCount: 14
     },
     {
       id: 'cust-2',
-      name: 'Alice Thompson (DIY Enthusiast)',
-      phone: '+1-832-555-0188',
-      email: 'alice.thompson@me.com',
-      address: '18 Westheimer Rd, Houston, TX',
+      name: 'Demo Customer 2',
+      phone: '',
+      email: 'demo-customers-2@example.invalid',
+      address: 'Sample address',
       loyaltyBalance: 45,
       purchaseCount: 6
     },
     {
       id: 'cust-3',
-      name: 'Robert Fletcher (Master Builder)',
-      phone: '+1-281-555-0165',
-      email: 'fletcher.builders@yahoo.com',
-      address: '882 Industrial Blvd, Austin, TX',
+      name: 'Demo Customer 3',
+      phone: '',
+      email: 'demo-customers-3@example.invalid',
+      address: 'Sample address',
       loyaltyBalance: 310,
       purchaseCount: 32
     },
     {
       id: 'cust-walkin',
       name: 'Walk-in Customer',
-      phone: '-',
-      email: '-',
-      address: '-',
+      phone: '',
+      email: '',
+      address: '',
       loyaltyBalance: 0,
       purchaseCount: 0
     }
@@ -1736,40 +1737,40 @@ const getInitialDbState = () => {
   const initialEmployees: Employee[] = [
     {
       id: 'emp-1',
-      name: 'Sarah Miller',
+      name: 'Demo Employee 1',
       role: 'Super Admin',
-      phone: '+1-832-555-9001',
-      email: 's.miller@hardwarepos.com',
+      phone: '',
+      email: 'demo-employees-1@example.invalid',
       salary: 5800,
       attendanceStatus: 'Present',
       performanceScore: 98
     },
     {
       id: 'emp-2',
-      name: 'Robert Hernandez',
+      name: 'Demo Employee 2',
       role: 'Store Manager',
-      phone: '+1-832-555-9002',
-      email: 'r.hernandez@hardwarepos.com',
+      phone: '',
+      email: 'demo-employees-2@example.invalid',
       salary: 4200,
       attendanceStatus: 'Present',
       performanceScore: 92
     },
     {
       id: 'emp-3',
-      name: 'David Lee',
+      name: 'Demo Employee 3',
       role: 'Cashier',
-      phone: '+1-832-555-9003',
-      email: 'd.lee@hardwarepos.com',
+      phone: '',
+      email: 'demo-employees-3@example.invalid',
       salary: 3100,
       attendanceStatus: 'Present',
       performanceScore: 89
     },
     {
       id: 'emp-4',
-      name: 'Marcus Vance',
+      name: 'Demo Employee 4',
       role: 'Inventory Staff',
-      phone: '+1-832-555-9004',
-      email: 'm.vance@hardwarepos.com',
+      phone: '',
+      email: 'demo-employees-4@example.invalid',
       salary: 3100,
       attendanceStatus: 'On Leave',
       performanceScore: 84
@@ -1782,9 +1783,9 @@ const getInitialDbState = () => {
       id: 'tx-1',
       invoiceNumber: 'INV-2026-0001',
       date: '2026-05-18T10:15:00Z',
-      customerName: 'Robert Fletcher',
+      customerName: 'Demo Historical Customer 1',
       customerId: 'cust-3',
-      cashierName: 'David Lee',
+      cashierName: 'Demo Employee 3',
       items: [
         { productId: 'prod-1', productName: 'Supercrete Portland Cement (50kg)', quantity: 40, sellingPrice: 9.5, discount: 5 },
         { productId: 'prod-3', productName: 'PVC Schedule 40 Pipe 2in x 10ft', quantity: 20, sellingPrice: 7.9, discount: 0 }
@@ -1799,9 +1800,9 @@ const getInitialDbState = () => {
       id: 'tx-2',
       invoiceNumber: 'INV-2026-0002',
       date: '2026-05-19T14:32:00Z',
-      customerName: 'Alice Thompson (DIY Enthusiast)',
+      customerName: 'Demo Customer 2',
       customerId: 'cust-2',
-      cashierName: 'David Lee',
+      cashierName: 'Demo Employee 3',
       items: [
         { productId: 'prod-8', productName: 'Professional Clapping Claw Hammer 16oz', quantity: 1, sellingPrice: 19.9, discount: 0 },
         { productId: 'prod-11', productName: 'Premium Polyester Paint Brush 3in', quantity: 2, sellingPrice: 4.5, discount: 0 },
@@ -1817,9 +1818,9 @@ const getInitialDbState = () => {
       id: 'tx-3',
       invoiceNumber: 'INV-2026-0003',
       date: '2026-05-21T09:12:00Z',
-      customerName: 'Johnathan Davis',
+      customerName: 'Demo Customer 1',
       customerId: 'cust-1',
-      cashierName: 'David Lee',
+      cashierName: 'Demo Employee 3',
       items: [
         { productId: 'prod-10', productName: 'Ultimate Exterior White Weather Shield (5 Gallon)', quantity: 4, sellingPrice: 110.0, discount: 8 },
         { productId: 'prod-11', productName: 'Premium Polyester Paint Brush 3in', quantity: 10, sellingPrice: 4.5, discount: 5 }
@@ -1836,7 +1837,7 @@ const getInitialDbState = () => {
       date: '2026-05-23T11:45:00Z',
       customerName: 'Walk-in Customer',
       customerId: 'cust-walkin',
-      cashierName: 'David Lee',
+      cashierName: 'Demo Employee 3',
       items: [
         { productId: 'prod-6', productName: '10W LED Cool White Light Bulb (4-Pack)', quantity: 3, sellingPrice: 12.9, discount: 0 },
         { productId: 'prod-7', productName: 'Double Socket Wall Power Outlet 15A', quantity: 6, sellingPrice: 4.9, discount: 0 }
@@ -1851,9 +1852,9 @@ const getInitialDbState = () => {
       id: 'tx-5',
       invoiceNumber: 'INV-2026-0005',
       date: '2026-05-25T16:20:00Z',
-      customerName: 'Robert Fletcher',
+      customerName: 'Demo Historical Customer 1',
       customerId: 'cust-3',
-      cashierName: 'David Lee',
+      cashierName: 'Demo Employee 3',
       items: [
         { productId: 'prod-1', productName: 'Supercrete Portland Cement (50kg)', quantity: 30, sellingPrice: 9.5, discount: 5 },
         { productId: 'prod-12', productName: 'Heavy Duty Pro Safety Steel Helmet', quantity: 5, sellingPrice: 22.0, discount: 0 },
@@ -1869,9 +1870,9 @@ const getInitialDbState = () => {
       id: 'tx-6',
       invoiceNumber: 'INV-2026-0006',
       date: '2026-05-27T10:05:00Z',
-      customerName: 'Johnathan Davis',
+      customerName: 'Demo Customer 1',
       customerId: 'cust-1',
-      cashierName: 'David Lee',
+      cashierName: 'Demo Employee 3',
       items: [
         { productId: 'prod-5', productName: 'Copper Wire 12/2 WG (100ft NM-B)', quantity: 5, sellingPrice: 65.0, discount: 0 },
         { productId: 'prod-7', productName: 'Double Socket Wall Power Outlet 15A', quantity: 15, sellingPrice: 4.9, discount: 0 }
@@ -1888,7 +1889,7 @@ const getInitialDbState = () => {
       date: '2026-05-29T13:40:00Z',
       customerName: 'Walk-in Customer',
       customerId: 'cust-walkin',
-      cashierName: 'David Lee',
+      cashierName: 'Demo Employee 3',
       items: [
         { productId: 'prod-8', productName: 'Professional Clapping Claw Hammer 16oz', quantity: 2, sellingPrice: 19.9, discount: 0 },
         { productId: 'prod-3', productName: 'PVC Schedule 40 Pipe 2in x 10ft', quantity: 10, sellingPrice: 7.9, discount: 0 }
@@ -1903,9 +1904,9 @@ const getInitialDbState = () => {
       id: 'tx-8',
       invoiceNumber: 'INV-2026-0008',
       date: '2026-05-30T15:55:00Z',
-      customerName: 'Robert Fletcher',
+      customerName: 'Demo Historical Customer 1',
       customerId: 'cust-3',
-      cashierName: 'David Lee',
+      cashierName: 'Demo Employee 3',
       items: [
         { productId: 'prod-9', productName: '20V Wireless Brushless Drill Set', quantity: 2, sellingPrice: 99.0, discount: 5 },
         { productId: 'prod-12', productName: 'Heavy Duty Pro Safety Steel Helmet', quantity: 6, sellingPrice: 22.0, discount: 0 }
@@ -1920,9 +1921,9 @@ const getInitialDbState = () => {
       id: 'tx-9',
       invoiceNumber: 'INV-2026-0009',
       date: '2026-05-31T07:44:00Z',
-      customerName: 'Alice Thompson (DIY Enthusiast)',
+      customerName: 'Demo Customer 2',
       customerId: 'cust-2',
-      cashierName: 'David Lee',
+      cashierName: 'Demo Employee 3',
       items: [
         { productId: 'prod-3', productName: 'PVC Schedule 40 Pipe 2in x 10ft', quantity: 3, sellingPrice: 7.9, discount: 0 },
         { productId: 'prod-4', productName: 'Brass Quarter-Turn Ball Valve 1/2in', quantity: 2, sellingPrice: 11.2, discount: 0 }
@@ -1941,7 +1942,7 @@ const getInitialDbState = () => {
       poNumber: 'PO-2026-0001',
       date: '2026-05-15T08:00:00Z',
       supplierId: 'sup-4',
-      supplierName: 'Supercrete Portland Cement Corp',
+      supplierName: 'Demo Supplier 4',
       items: [
         { productId: 'prod-1', productName: 'Supercrete Portland Cement (50kg)', quantity: 150, costPrice: 6.5 }
       ],
@@ -1953,7 +1954,7 @@ const getInitialDbState = () => {
       poNumber: 'PO-2026-0002',
       date: '2026-05-24T09:30:00Z',
       supplierId: 'sup-1',
-      supplierName: 'Titan General Tools Inc.',
+      supplierName: 'Demo Supplier 1',
       items: [
         { productId: 'prod-8', productName: 'Professional Clapping Claw Hammer 16oz', quantity: 25, costPrice: 8.5 },
         { productId: 'prod-9', productName: '20V Wireless Brushless Drill Set', quantity: 10, costPrice: 42.0 }
@@ -1972,7 +1973,7 @@ const getInitialDbState = () => {
       type: 'Stock In',
       quantity: 150,
       reason: 'Purchase order receipt PO-0001',
-      user: 'Marcus Vance'
+      user: 'Demo Employee 4'
     },
     {
       id: 'log-2',
@@ -1982,7 +1983,7 @@ const getInitialDbState = () => {
       type: 'Stock Out',
       quantity: 40,
       reason: 'Point of sale billing, Invoice INV-0001',
-      user: 'David Lee'
+      user: 'Demo Employee 3'
     },
     {
       id: 'log-3',
@@ -1992,7 +1993,7 @@ const getInitialDbState = () => {
       type: 'Stock Adjust',
       quantity: -2,
       reason: 'Bi-weekly stock discrepancy adjustment',
-      user: 'Robert Hernandez'
+      user: 'Demo Employee 2'
     }
   ];
 
@@ -2000,7 +2001,7 @@ const getInitialDbState = () => {
     {
       id: 'act-1',
       date: '2026-05-31T06:00:00Z',
-      user: 'Sarah Miller',
+      user: 'Demo Employee 1',
       role: 'Super Admin',
       action: 'Log In',
       details: 'Super Admin logged in from system gateway'
@@ -2008,7 +2009,7 @@ const getInitialDbState = () => {
     {
       id: 'act-2',
       date: '2026-05-31T07:05:00Z',
-      user: 'Marcus Vance',
+      user: 'Demo Employee 4',
       role: 'Inventory Staff',
       action: 'Audited Aisle 4',
       details: 'Conducted manual audit verification of PVC parts'
@@ -3577,7 +3578,7 @@ app.post('/api/auth/recovery/complete', recoveryLimiter, async (req,res) => {
   const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
   const code = typeof req.body?.code === 'string' ? req.body.code : '';
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
-  if (!email || email.length>254 || !/^\d{6}$/.test(code) || password.length<12 || Buffer.byteLength(password,'utf8')>72 || password===DEFAULT_DEMO_PASSWORD || password!==req.body?.confirmPassword)
+  if (!email || email.length>254 || !/^\d{6}$/.test(code) || password.length<12 || Buffer.byteLength(password,'utf8')>72 || isRejectedLegacyDemoPassword(password) || password!==req.body?.confirmPassword)
     return res.status(400).json({error:'Enter a six-digit code and matching new passwords (at least 12 characters, at most 72 UTF-8 bytes).'});
   const invalid = {error:'Invalid or expired verification code.'};
   const account = db.users.find(u=>u.email.toLowerCase()===email);
@@ -3636,7 +3637,7 @@ app.post('/api/auth/offline-recovery/complete', recoveryLimiter, async (req,res)
   const email=typeof req.body?.email==='string'?req.body.email.trim().toLowerCase():'';
   const key=typeof req.body?.key==='string'?req.body.key.trim().toLowerCase():'';
   const password=typeof req.body?.password==='string'?req.body.password:'';
-  if (!email || email.length>254 || !/^[a-f0-9]{64}$/.test(key) || password.length<12 || Buffer.byteLength(password,'utf8')>72 || password===DEFAULT_DEMO_PASSWORD || /(change.?me|password|example)/i.test(password) || password!==req.body?.confirmPassword)
+  if (!email || email.length>254 || !/^[a-f0-9]{64}$/.test(key) || password.length<12 || Buffer.byteLength(password,'utf8')>72 || isRejectedLegacyDemoPassword(password) || /(change.?me|password|example)/i.test(password) || password!==req.body?.confirmPassword)
     return res.status(400).json({error:'Enter your recovery key and matching valid new passwords.'});
   const invalid={error:'Invalid or previously used recovery key.'};
   const account=db.users.find(u=>u.email.toLowerCase()===email && u.role==='Super Admin');
@@ -4194,7 +4195,7 @@ app.put('/api/profile', async (req, res) => {
     if (!currentPassword || !newPassword) {
       return res.status(400).json({ error: 'Current password and new password are required' });
     }
-    if (newPassword.length < 12 || Buffer.byteLength(newPassword,'utf8') > 72 || newPassword === DEFAULT_DEMO_PASSWORD) {
+    if (newPassword.length < 12 || Buffer.byteLength(newPassword,'utf8') > 72 || isRejectedLegacyDemoPassword(newPassword)) {
       return res.status(400).json({ error: 'New password must be at least 12 characters, at most 72 UTF-8 bytes, and not be the default password' });
     }
     const isCurrentValid = await bcrypt.compare(currentPassword, user.passwordHash);
@@ -4278,7 +4279,7 @@ app.post('/api/users', requireRole(['Super Admin']), async (req, res) => {
   if (!['Super Admin', 'Store Manager', 'Cashier', 'Inventory Staff'].includes(role)) {
     return res.status(400).json({ error: 'Invalid role' });
   }
-  if (password.length < 12 || password === DEFAULT_DEMO_PASSWORD) {
+  if (password.length < 12 || isRejectedLegacyDemoPassword(password)) {
     return res.status(400).json({ error: 'Password must be at least 12 characters and not be the default password' });
   }
   if (db.users.some((user) => user.email.toLowerCase() === email)) {
@@ -4341,7 +4342,7 @@ app.put('/api/users/:id', requireRole(['Super Admin']), async (req, res) => {
   if (!['Super Admin', 'Store Manager', 'Cashier', 'Inventory Staff'].includes(nextRole)) {
     return res.status(400).json({ error: 'Invalid role' });
   }
-  if (nextPassword && (nextPassword.length < 12 || nextPassword === DEFAULT_DEMO_PASSWORD)) {
+  if (nextPassword && (nextPassword.length < 12 || isRejectedLegacyDemoPassword(nextPassword))) {
     return res.status(400).json({ error: 'Password must be at least 12 characters and not be the default password' });
   }
   if (db.users.some((user) => user.email.toLowerCase() === nextEmail && user.id !== id)) {
@@ -8559,7 +8560,7 @@ app.get('/api/customer-return-history',requireRole(['Super Admin','Store Manager
  if(!scope)return res.status(403).json({error:'Customer return history access denied.'});
  res.setHeader('Cache-Control','no-store');
  try{
-  const result=await pool.query(`SELECT COALESCE((SELECT jsonb_agg(jsonb_build_object('id',r.id,'shopId',r.shop_id,'customerId',r.customer_id,'invoiceId',r.invoice_id,'date',r.return_date::text,'reason',r.reason,'receivableReduction',r.receivable_reduction,'total',r.net_revenue+r.tax,'customerCredit',r.customer_credit) ORDER BY r.return_date,r.id) FROM ars_gl_sales_returns r JOIN ars_gl_journals j ON j.shop_id=r.shop_id AND j.id=r.journal_id AND j.source_kind='SalesReturn' AND j.source_id=r.id AND j.posting_date=r.return_date JOIN sales_transactions t ON t.shop_id=r.shop_id AND t.id=r.invoice_id AND t.customer_id=r.customer_id AND t.status='Completed' AND t.payment_method='Credit Account' WHERE r.shop_id=$1 AND NOT EXISTS(SELECT 1 FROM ars_gl_journals v WHERE v.shop_id=r.shop_id AND v.source_kind='Reversal' AND v.source_id IN (r.journal_id,r.original_journal_id)),'[]'::jsonb) AS returns,
+  const result=await pool.query(`SELECT COALESCE((SELECT jsonb_agg(jsonb_build_object('id',r.id,'shopId',r.shop_id,'customerId',r.customer_id,'invoiceId',r.invoice_id,'date',r.return_date::text,'reason',r.reason,'receivableReduction',r.receivable_reduction,'total',r.net_revenue+r.tax,'customerCredit',r.customer_credit) ORDER BY r.return_date,r.id) FROM ars_gl_sales_returns r JOIN ars_gl_journals j ON j.shop_id=r.shop_id AND j.id=r.journal_id AND j.source_kind='SalesReturn' AND j.source_id=r.id AND j.posting_date=r.return_date JOIN sales_transactions t ON t.shop_id=r.shop_id AND t.id=r.invoice_id AND t.customer_id=r.customer_id AND t.status='Completed' AND t.payment_method='Credit Account' WHERE r.shop_id=$1 AND NOT EXISTS(SELECT 1 FROM ars_gl_journals v WHERE v.shop_id=r.shop_id AND v.source_kind='Reversal' AND v.source_id IN (r.journal_id,r.original_journal_id))),'[]'::jsonb) AS returns,
   COALESCE((SELECT jsonb_agg(jsonb_build_object('id',m.id,'shopId',p.shop_id,'customerId',p.customer_id,'invoiceId',p.invoice_id,'paymentId',p.id,'date',m.effective_date::text,'amount',-m.amount) ORDER BY m.effective_date,m.id) FROM ars_financial_movements m JOIN customer_credit_payments p ON p.shop_id=m.shop_id AND p.id=m.source_id WHERE m.shop_id=$1 AND m.movement_kind='Invoice Refund'),'[]'::jsonb) AS refunds,
   (SELECT count(*)::int FROM ars_gl_sales_returns WHERE shop_id=$1) AS return_count`,[scope.shopId]);
   const row=result.rows[0];
