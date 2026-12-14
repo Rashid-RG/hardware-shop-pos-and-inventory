@@ -58,6 +58,7 @@ on:
       - codex/windows-compact-runtime-reboot
       - codex/windows-managed-cold-start-fix
       - codex/windows-managed-shortcut-version
+      - codex/windows-owner-otp-shutdown-test
     paths:
       - .github/workflows/ci.yml
   # Pull requests validate the proposed merge; use workflow_dispatch for branches without a PR.
