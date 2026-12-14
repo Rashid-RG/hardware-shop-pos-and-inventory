@@ -70,8 +70,8 @@ for(const [page,scenario,name] of [...Object.entries({...app.workspaceNames,logi
      report.push(id+': horizontal scroll '+(main.scrollWidth-main.clientWidth)+' '+offenders.map(el=>el.tagName+' '+String(el.className).slice(0,50)).join(';'));
     }
     for(const b of d.querySelectorAll('button')){
-     if(!b.getClientRects().length)continue;
-     if(!b.innerText.trim()&&!b.title&&!b.getAttribute('aria-label')&&!b.getAttribute('aria-labelledby'))problems.push(id+': missing button name');
+     if(!b.getClientRects().length||fr.contentWindow.getComputedStyle(b).visibility!=='visible')continue;
+     if(!b.innerText.trim()&&!b.title&&!b.getAttribute('aria-label')&&!b.getAttribute('aria-labelledby'))problems.push(id+': missing button name '+b.outerHTML.slice(0,100));
     }
     fr.remove();
    }
@@ -80,7 +80,7 @@ for(const [page,scenario,name] of [...Object.entries({...app.workspaceNames,logi
   const out=execFileSync('google-chrome',['--headless','--disable-gpu','--no-first-run','--user-data-dir='+path.join(dir,'profile'),'--dump-dom',require('node:url').pathToFileURL(file).href],{timeout:60000,maxBuffer:8000000,encoding:'utf8',stdio:['ignore','pipe','pipe']});
   const result=JSON.parse(out.split('<body>ARS-AUDIT:')[1].split('</body>')[0]);
   console.log(w,h,result);
-  if(result.problems.length)process.exitCode=1;
+  if(result.problems.length||result.report.length)process.exitCode=1;
   // Only synthetic, static markup is photographed. No server or sign-in.
   const columns=w<600?5:3, cell=w<600?240:480;
   const ratio=cell/w, row=Math.ceil(h*ratio)+30;
