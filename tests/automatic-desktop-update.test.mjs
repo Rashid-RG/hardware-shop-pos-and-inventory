@@ -78,3 +78,15 @@ test('managed automatic preparation requires a manifest-bound fresh coordinator 
   assert.equal(supportsManagedAutomaticPreparation(loc),false);
  }finally{rmSync(root,{recursive:true,force:true});}
 });
+
+test('only explicit approval can start work; Later closes normally and result must match the selected release',()=>{
+ const ui=readFileSync(new URL('../scripts/show-windows-installed-update.ps1',import.meta.url),'utf8');
+ assert.match(ui,/\$dialog.CancelButton=\$later/);
+ assert.match(ui,/\$dialog.Add_Shown\(\{\[void\]\$later.Focus\(\)/);
+ assert.match(ui,/if \(-not \(Show-ArsUpdateChoice[^\n]+\{\s*if \(\$ExpectedPreparedVersion\) \{exit 10\}\s*return\s*\}/);
+ assert.ok(ui.indexOf('if (-not (Show-ArsUpdateChoice')<ui.indexOf('$prepared=Invoke-ArsUpdateWorker'));
+ assert.match(ui,/\$success=Test-ArsUpdateOutcome \$completed \$version \$status.installedVersion/);
+ assert.match(ui,/\$r.operationalReady -isnot \[bool\]/);
+ assert.match(ui,/\$r.status -ceq 'completed' -and \$r.version -ceq \$requested/);
+ assert.match(ui,/\$r.status -ceq 'rolled-back' -and \$r.version -ceq \$previous/);
+});

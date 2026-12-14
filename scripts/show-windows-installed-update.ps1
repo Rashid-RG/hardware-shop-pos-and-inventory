@@ -10,6 +10,67 @@ $title='RS Nextward | ARS Distributors Update'
 $installationStarted=$false
 $script:arsUpdateFailure=$null
 if ($ExpectedPreparedVersion -and $ExpectedPreparedVersion -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$') {exit 1}
+function Show-ArsUpdateChoice([string]$version,[bool]$onClose) {
+ $dialog=New-Object Windows.Forms.Form
+ try {
+  $dialog.Text='ARS Distributors | Software update'
+  $dialog.StartPosition='CenterScreen'
+  $dialog.FormBorderStyle='FixedDialog'
+  $dialog.MaximizeBox=$false
+  $dialog.MinimizeBox=$false
+  $dialog.AutoScaleMode='Dpi'
+  $dialog.AutoSize=$true
+  $dialog.AutoSizeMode='GrowAndShrink'
+  $dialog.BackColor=[Drawing.Color]::White
+  $dialog.Font=New-Object Drawing.Font('Segoe UI',10)
+  $panel=New-Object Windows.Forms.FlowLayoutPanel
+  $panel.AutoSize=$true
+  $panel.AutoSizeMode='GrowAndShrink'
+  $panel.FlowDirection='TopDown'
+  $panel.WrapContents=$false
+  $panel.Padding=New-Object Windows.Forms.Padding(18)
+  $dialog.Controls.Add($panel)
+  $heading=New-Object Windows.Forms.Label
+  $heading.AutoSize=$true
+  $heading.ForeColor=[Drawing.Color]::FromArgb(16,33,59)
+  $heading.Font=New-Object Drawing.Font('Segoe UI',13,[Drawing.FontStyle]::Bold)
+  $heading.Text="Install ARS Distributors ${version}?"
+  $panel.Controls.Add($heading)
+  $note=New-Object Windows.Forms.Label
+  $note.AutoSize=$true
+  $note.MaximumSize=New-Object Drawing.Size(470,0)
+  $note.Margin=New-Object Windows.Forms.Padding(3,12,3,14)
+  $laterText=if ($onClose) {'Later closes ARS without installing.'} else {'Later leaves your current version unchanged.'}
+  $note.Text="Finish all invoices and payments first.`n`nBilling will pause while ARS backs up your records, checks the backup and installs the update. ARS will restart and check that billing is ready.`n`nKeep the computer on until the update finishes.`n$laterText"
+  $panel.Controls.Add($note)
+  $buttons=New-Object Windows.Forms.FlowLayoutPanel
+  $buttons.AutoSize=$true
+  $buttons.AutoSizeMode='GrowAndShrink'
+  $buttons.WrapContents=$false
+  $later=New-Object Windows.Forms.Button
+  $later.Text='Later'
+  $later.DialogResult='Cancel'
+  $now=New-Object Windows.Forms.Button
+  $now.Text='Update now'
+  $now.DialogResult='OK'
+  $now.UseVisualStyleBackColor=$false
+  $now.BackColor=[Drawing.Color]::FromArgb(251,191,36)
+  foreach ($button in @($later,$now)) {
+   $button.AutoSize=$true
+   $button.Padding=New-Object Windows.Forms.Padding(18,6,18,6)
+   $buttons.Controls.Add($button)
+  }
+  $panel.Controls.Add($buttons)
+  $dialog.CancelButton=$later
+  $dialog.Add_Shown({[void]$later.Focus()})
+  return ($dialog.ShowDialog() -eq [Windows.Forms.DialogResult]::OK)
+ } finally {$dialog.Dispose()}
+}
+function Test-ArsUpdateOutcome($completed,[string]$requested,[string]$previous) {
+ $r=$completed.result
+ if ($completed.exitCode -ne 0 -or $completed.failure -or $r.schema -ne 1 -or $r.type -cne 'result' -or $r.mode -cne 'install' -or $r.operationalReady -isnot [bool] -or -not $r.operationalReady -or $r.version -isnot [string] -or $r.status -isnot [string]) {return $false}
+ return (($r.status -ceq 'completed' -and $r.version -ceq $requested) -or ($r.status -ceq 'rolled-back' -and $r.version -ceq $previous))
+}
 try {
  . (Join-Path $PSScriptRoot 'windows-setup-destination.ps1')
  if ($RegisteredOriginalProject) {
@@ -59,13 +120,10 @@ try {
  $cap=($raw -join [Environment]::NewLine)|ConvertFrom-Json
  if ($cap.schema -ne 1 -or $cap.type -cne 'capabilities' -or $cap.installationEnabled -ne $true) {throw 'Installed activation remains blocked.'}
  $version=[string]$status.version
- $declineText=if ($ExpectedPreparedVersion) {"`n`nChoose No to close ARS normally without installing."} else {""}
- # One explicit operator confirmation for the complete verified update.
- # Preparation is isolated; the coordinator independently checks all
- # prerequisites again before stopping billing or switching a release.
- if ([Windows.Forms.MessageBox]::Show(
-  "Install ARS Distributors ${version}?`n`nFinish all open invoices first. The update will be downloaded, verified and prepared automatically. Billing will stop temporarily for a protected backup and installation.$declineText",
-  $title,'YesNo','Question') -ne 'Yes') {if ($ExpectedPreparedVersion) {exit 10};return}
+ if (-not (Show-ArsUpdateChoice $version ([bool]$ExpectedPreparedVersion))) {
+  if ($ExpectedPreparedVersion) {exit 10}
+  return
+ }
  function Invoke-ArsUpdateWorker([string]$Arguments,[string]$InitialLabel) {
   $progress=New-Object Windows.Forms.Form;$progress.Text=$title;$progress.Size=New-Object Drawing.Size(560,210);$progress.StartPosition='CenterScreen';$progress.ControlBox=$false
   $stage=New-Object Windows.Forms.Label;$stage.SetBounds(20,20,510,55);$stage.Text=$InitialLabel
@@ -116,9 +174,9 @@ try {
  $installationStarted=$true
  $completed=Invoke-ArsUpdateWorker ('"'+$entry+'" --install '+$version+' --confirmation "INSTALL VERIFIED UPDATE"') 'Checking prerequisites. Do not shut down the computer.'
  $final=$completed.result
- $success=$completed.exitCode -eq 0 -and $final.mode -ceq 'install' -and $final.operationalReady -eq $true -and $final.status -cin @('completed','rolled-back')
+ $success=Test-ArsUpdateOutcome $completed $version $status.installedVersion
  if ($success) {
-  $text=if ($final.status -ceq 'completed') {'Update installed: '+$final.version} else {'Previous version recovered: '+$final.version}
+  $text=if ($final.status -ceq 'completed') {'Update installed: '+$final.version} else {'Update not installed. ARS restored your previous version: '+$final.version}
   [void][Windows.Forms.MessageBox]::Show($text+'. Billing readiness verified.',$title,'OK','Information')
  } else {
   if ($completed.failure) {$script:arsUpdateFailure=$completed.failure}
@@ -126,7 +184,7 @@ try {
  }
 } catch {
  if (Get-Command Write-ArsDesktopFailure -ErrorAction SilentlyContinue) {Write-ArsDesktopFailure 'update' $(if ($installationStarted) {'operation'} else {'review'})}
- $warning=if ($installationStarted) {'Update operation failed. Review retained maintenance evidence before restarting the POS.'} else {'Update status or preparation could not be reviewed. No live installation was requested. Contact RS Nextward if this persists.'}
+ $warning=if ($installationStarted) {'ARS could not confirm the update. Do not repeat a sale or payment. Contact RS Nextward. Review retained maintenance evidence before restarting the POS.'} else {'Update status or preparation could not be reviewed. No live installation was requested. Contact RS Nextward if this persists.'}
  if ($script:arsUpdateFailure) {
   $warning+=[Environment]::NewLine+[Environment]::NewLine+'Support reference: '+$script:arsUpdateFailure.code+[Environment]::NewLine+'Stage: '+$script:arsUpdateFailure.stage
  }

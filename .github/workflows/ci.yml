@@ -105,6 +105,10 @@ jobs:
             [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errorsFound)
             if ($errorsFound) { throw "$($_.Name): $($errorsFound.Message)" }
           }
+      - name: Exercise the isolated Windows update prompt and outcome checks
+        shell: powershell
+        timeout-minutes: 2
+        run: ./tests/windows-update-choice.ps1
       - name: Early Windows installed lifecycle syntax and shutdown evidence checks
         shell: powershell
         run: |
