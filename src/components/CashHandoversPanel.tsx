@@ -1,3 +1,4 @@
+import {readArsPdf} from '../utils/verifiedPdf';
 import {useWorkCopy} from './WorkRecovery';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import { EditorDialogFrame } from './EditorDialogFrame';
@@ -52,11 +53,11 @@ export default function CashHandoversPanel({authToken,shopId,owner,manager=false
   try{
     const response=await fetch('/api/cash-handovers/'+encodeURIComponent(h.id)+'/pdf',{headers:{Authorization:'Bearer '+authToken,'X-Shop-Id':shopId},cache:'no-store'});
     if(!response.ok||!response.headers.get('Content-Type')?.includes('application/pdf'))throw Error('Unable to retrieve confirmed handover voucher.');
-    const blob=await response.blob();
+    const blob=await readArsPdf(response);
     if(scope.current!==storageKey){preview?.close();return;}
     const url=URL.createObjectURL(blob);
     if(preview){preview.location.replace(url);setTimeout(()=>URL.revokeObjectURL(url),300000);}
-    else{const link=document.createElement('a');link.href=url;link.download='handover-'+h.id+'.pdf';document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+    else{const link=document.createElement('a');link.href=url;link.download='handover-'+h.id+'.pdf';document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}
   }catch(e){preview?.close();if(scope.current===storageKey)setError(e instanceof Error?e.message:'Voucher unavailable.');}
   finally{voucherLock.current=false;setVoucherBusy('');}
  };

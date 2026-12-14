@@ -1,3 +1,4 @@
+import {readArsPdf} from '../utils/verifiedPdf';
 import type {StoreSettings} from '../types';
 import type {BusinessReport,ReportCell} from '../utils/businessReport';
 import {downloadReport} from '../utils/businessReport';
@@ -36,7 +37,7 @@ export default function MonthlyPayrollReportPanel({shopId,authToken}:{shopId:str
    const response=await fetch('/api/ars/payroll/monthly-report/pdf?'+new URLSearchParams({period:report.period}),{headers:{Authorization:'Bearer '+authToken,'X-Shop-Id':shopId},cache:'no-store',signal:c.signal});
    if(!response.ok){const d=await response.json().catch(()=>null);throw Error(typeof d?.error==='string'?d.error:'Payroll PDF unavailable.');}
    if(!response.headers.get('content-type')?.startsWith('application/pdf'))throw Error('Invalid PDF response.');
-   const blob=await response.blob();if(await blob.slice(0,5).text()!=='%PDF-')throw Error('Invalid payroll PDF.');
+   const blob=await readArsPdf(response);if(await blob.slice(0,5).text()!=='%PDF-')throw Error('Invalid payroll PDF.');
    if(!c.signal.aborted)downloadReport(blob,'ars-payroll-'+report.period+'.pdf');
   }catch(e){if(!c.signal.aborted)setExportFailure({key,message:e instanceof Error?e.message:'Unable to export PDF.'});}
   finally{exportLock.current=false;setExporting(false);}

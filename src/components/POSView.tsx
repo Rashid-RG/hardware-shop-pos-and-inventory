@@ -1,3 +1,4 @@
+import {readArsPdf} from '../utils/verifiedPdf';
 import {printDeliveryNote} from '../utils/deliveryNote';
 import { ReportExportMenu } from './ReportExportMenu';
 import { reportTime } from '../utils/reporting';
@@ -63,7 +64,7 @@ function A4InvoicePreview({ id, request }: {
       try {
         const response = await request('/api/transactions/' + encodeURIComponent(id) + '/pdf', { signal: controller.signal });
         if (!response.ok || !response.headers.get('Content-Type')?.includes('application/pdf')) throw new Error();
-        const blob = await response.blob();
+        const blob = await readArsPdf(response);
         if (controller.signal.aborted) return;
         objectUrl = URL.createObjectURL(blob);
         setUrl(objectUrl);
@@ -1089,14 +1090,14 @@ export default function POSView({
       throw new Error(payload.error || 'Failed to generate PDF');
     }
 
-    const blob = await response.blob();
+    const blob = await readArsPdf(response);
     const downloadUrl = URL.createObjectURL(blob);
     const fileName = tx.invoiceNumber + '.pdf';
     const link = document.createElement('a');
     link.href = downloadUrl;
     link.download = fileName;
     link.click();
-    URL.revokeObjectURL(downloadUrl);
+    setTimeout(() => URL.revokeObjectURL(downloadUrl), 60000);
   };
 
   const sendInvoiceEmail = async (tx: SalesTransaction, copyType: InvoiceCopyType, printSequence: number) => {
@@ -1471,7 +1472,7 @@ export default function POSView({
     try {
       const response=await authFetch(`/api/transactions/${tx.id}/pdf?${query.toString()}`);
       if(!response.ok || !response.headers.get('Content-Type')?.includes('application/pdf')) throw new Error('Unable to generate invoice PDF');
-      const blob=await response.blob();
+      const blob=await readArsPdf(response);
       const url=URL.createObjectURL(blob);
       if(printWindow.closed){URL.revokeObjectURL(url);notify.warning('Invoice saved. Open its PDF from invoice history.');return;}
       printWindow.location.replace(url);

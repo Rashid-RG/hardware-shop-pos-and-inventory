@@ -1,3 +1,4 @@
+import {readArsPdf} from '../utils/verifiedPdf';
 import React,{useEffect,useRef,useState} from 'react';
 import {reportDay} from '../utils/reporting';
 type Props={shopId:string;authToken:string};
@@ -23,10 +24,10 @@ export default function SalaryPaymentPanel({shopId,authToken}:Props){
    const response=await fetch('/api/ars/payroll/payslips/'+encodeURIComponent(b.id)+'/pdf',{headers,cache:'no-store',signal:c.signal});
    if(!response.ok){const d=await response.json().catch(()=>null);throw Error(typeof d?.error==='string'?d.error:'Unable to download verified payslip.');}
    if(!response.headers.get('content-type')?.toLowerCase().startsWith('application/pdf'))throw Error('Invalid payslip response.');
-   const pdf=await response.blob();if(pdf.size<5||await pdf.slice(0,5).text()!=='%PDF-')throw Error('Invalid payslip document.');
+   const pdf=await readArsPdf(response);if(pdf.size<5||await pdf.slice(0,5).text()!=='%PDF-')throw Error('Invalid payslip document.');
    if(c.signal.aborted)return;
    const url=URL.createObjectURL(pdf);
-   try{const link=document.createElement('a');link.href=url;link.download='payslip-'+b.period_key+'-'+b.employee_id.replace(/[^a-zA-Z0-9_-]/g,'_').slice(0,60)+'.pdf';document.body.appendChild(link);link.click();link.remove();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
+   try{const link=document.createElement('a');link.href=url;link.download='payslip-'+b.period_key+'-'+b.employee_id.replace(/[^a-zA-Z0-9_-]/g,'_').slice(0,60)+'.pdf';document.body.appendChild(link);link.click();link.remove();}finally{setTimeout(()=>URL.revokeObjectURL(url),60000);}
   }catch(e){if(!c.signal.aborted)setExportError(e instanceof Error?e.message:'Unable to download payslip.');}
   finally{exportLock.current=false;if(!c.signal.aborted)setExporting(null);}
  }

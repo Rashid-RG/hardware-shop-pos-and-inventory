@@ -1,3 +1,4 @@
+import {readArsPdf} from '../utils/verifiedPdf';
 import React,{useState} from 'react';
 import {Download} from 'lucide-react';
 import type {StoreSettings} from '../types';
@@ -28,7 +29,7 @@ export function ReportExportMenu({report,settings}:{report:()=>BusinessReport | 
          throw new Error(result.error || 'PDF export failed.');
        }
        if (!response.headers.get('Content-Type')?.includes('application/pdf')) throw new Error('Unexpected PDF response.');
-       downloadReport(await response.blob(),data.filename+'.pdf');
+       downloadReport(await readArsPdf(response),data.filename+'.pdf');
      } else {
        const {exportBusinessWorkbook} = await import('../utils/reportWorkbook');
        await exportBusinessWorkbook(data,settings);

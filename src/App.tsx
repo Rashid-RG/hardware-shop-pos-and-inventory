@@ -1,3 +1,4 @@
+import {readArsPdf} from './utils/verifiedPdf';
 import {WorkspaceNavigation} from './components/WorkspaceNavigation';
 import {advanceTrail,backDestination} from './utils/workspaceTrail.mjs';
 import {DriveSummary} from './components/DriveSummary';
@@ -834,7 +835,7 @@ export default function App() {
   const fetchPaymentReceipt=async(paymentId:string)=>{
     const res=await apiRequest('/api/customer-credit-payments/'+encodeURIComponent(paymentId)+'/pdf');
     if(!res.ok)throw Error('Unable to open payment receipt.');
-    return res.blob();
+    return readArsPdf(res);
   };
 
   const handleOpenShift = async (openingFloat: number) => {

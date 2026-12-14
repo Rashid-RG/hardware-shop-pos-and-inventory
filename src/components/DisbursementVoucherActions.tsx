@@ -1,3 +1,4 @@
+import {readArsPdf} from '../utils/verifiedPdf';
 import React,{useRef,useState} from 'react';
 export default function DisbursementVoucherActions({kind,id,authToken,shopId}:{kind:'supplier'|'expense'|'supplier-refund'|'import-recovery';id:string;authToken:string;shopId:string}){
  const [busy,setBusy]=useState(false),[error,setError]=useState('');
@@ -14,10 +15,10 @@ export default function DisbursementVoucherActions({kind,id,authToken,shopId}:{k
    const r=await fetch('/api/'+endpoint+'/'+encodeURIComponent(id)+'/pdf',{headers:{Authorization:'Bearer '+authToken,'X-Shop-Id':shopId},cache:'no-store'});
    if(!r.ok){const d=await r.json().catch(()=>null);throw Error(d?.error||'Voucher unavailable.');}
    if(!r.headers.get('Content-Type')?.includes('application/pdf'))throw Error('Invalid voucher response.');
-   const blob=await r.blob();if(scope.current!==expected){preview?.close();return;}
+   const blob=await readArsPdf(r);if(scope.current!==expected){preview?.close();return;}
    const url=URL.createObjectURL(blob);
    if(preview){preview.location.replace(url);setTimeout(()=>URL.revokeObjectURL(url),300000);}
-   else{const a=document.createElement('a');a.href=url;a.download=(kind==='import-recovery'?'import-charge-recovery-':kind==='supplier-refund'?'supplier-refund-':'voucher-')+id.replace(/[^a-zA-Z0-9_-]/g,'-')+'.pdf';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+   else{const a=document.createElement('a');a.href=url;a.download=(kind==='import-recovery'?'import-charge-recovery-':kind==='supplier-refund'?'supplier-refund-':'voucher-')+id.replace(/[^a-zA-Z0-9_-]/g,'-')+'.pdf';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}
   }catch(e){preview?.close();if(scope.current===expected)setError(e instanceof Error?e.message:'Unable to open voucher.');}
   finally{lock.current=false;setBusy(false);}
  };
