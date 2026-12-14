@@ -484,6 +484,12 @@ try{
  const savedCustomer=await customerResponse.json();
  assert.equal(savedCustomer.name,newCustomerName);
  const historyUrl='http://127.0.0.1:3000/api/customer-return-history';
+ // A healthy baseline must actually query PostgreSQL before fault injection.
+ const baselineResponse=await fetch(historyUrl,{headers:draftHeaders,signal:AbortSignal.timeout(10000)});
+ assert.equal(baselineResponse.status,200,'Return-history baseline must succeed before PostgreSQL cancellation.');
+ const baselineHistory=await baselineResponse.json();
+ assert.equal(baselineHistory.shopId,'shop-main');
+ assert.ok(Array.isArray(baselineHistory.returns)&&Array.isArray(baselineHistory.refunds));
  const historyLocker=createClient();
  try{
   await historyLocker.connect();
@@ -508,7 +514,8 @@ try{
   try{await historyLocker.query('ROLLBACK');}finally{await historyLocker.end();}
  }
  const historyAfter=await fetch(historyUrl,{headers:draftHeaders,signal:AbortSignal.timeout(10000)});
- assert.equal(historyAfter.status,200);await historyAfter.json();
+ assert.equal(historyAfter.status,200);
+ assert.deepEqual(await historyAfter.json(),baselineHistory,'Cancelled lookup must not change return or refund history.');
  // Repeat the same underlying driver failure on read requests across the
  // application. Cancelling an authenticated lookup before dispatch is not
  // evidence of an interrupted business write. Never retry mutations here.
