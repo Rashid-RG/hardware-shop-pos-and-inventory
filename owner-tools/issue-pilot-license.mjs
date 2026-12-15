@@ -1,6 +1,6 @@
 // Owner workstation only. No production grants, customers, credentials or network access.
 import {createPrivateKey,createPublicKey,generateKeyPairSync,randomBytes,sign} from 'node:crypto';
-import {readFile,writeFile,mkdir,realpath,lstat} from 'node:fs/promises';
+import {readFile,writeFile,mkdir,realpath,lstat,readdir} from 'node:fs/promises';
 import {join,relative,resolve,dirname,isAbsolute,sep} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createInterface} from 'node:readline/promises';
@@ -106,3 +106,47 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)
    console.error(err instanceof SyntaxError?'Invalid request JSON.':err.code?'Could not complete operation. Check the passphrase, folder and file permissions.':err.message);
    process.exitCode=1;
  });
+
+// Inventory is a snapshot of signed files, not a customer account or payment ledger.
+export async function register(dir,folder,now=Date.now()){
+ const root=await realpath(dir);external(root);
+ const pub=createPublicKey({key:Buffer.from((await readSmall(join(root,publicFile),512)).trim(),'base64'),format:'der',type:'spki'});
+ issuerFingerprint(pub);
+ const source=await realpath(folder);external(source);
+ const files=(await readdir(source)).filter(name=>/^RSN-TEST-.*\.json$/i.test(name));
+ if(files.length>1000)throw Error('Split the archive into smaller folders.');
+ const rows=[];
+ let rejected=0;
+ for(const name of files){
+  try{
+   const record=JSON.parse(await readSmall(join(source,name),8192));
+   if(!record||Object.keys(record).sort().join(',')!=='grant,signature')throw Error();
+   const {businessId,issuedAt,expiresAt,serial}=record.grant;
+   // Verify at issuance to authenticate historical grants too. Never use
+   // this historical result for activation or export.
+   verifyBusinessLicense(record,businessId,pub,issuedAt);
+   if(name!=='RSN-TEST-'+serial+'.json')throw Error();
+   const state=issuedAt>now?'Future':expiresAt<=now?'Expired':expiresAt-now<=30*86400000?'Due soon':'Current';
+   rows.push({businessId,serial,state,expires:new Date(expiresAt).toISOString()});
+  }catch{rejected++;}
+ }
+ rows.sort((a,b)=>a.expires.localeCompare(b.expires));
+ return {rows,rejected};
+}
+
+export async function prepareCopy(dir,path,folder,serial,destination){
+ if(typeof serial!=='string'||!/^[0-9a-f]{32}$/.test(serial))throw Error('Invalid selection.');
+ const {pub,businessId,root}=await loadRequest(dir,path);
+ const name='RSN-TEST-'+serial+'.json';
+ const record=JSON.parse(await readSmall(join(folder,name),8192));
+ if(!record||Object.keys(record).sort().join(',')!=='grant,signature')throw Error();
+ if(verifyBusinessLicense(record,businessId,pub).serial!==serial)throw Error();
+ const target=await realpath(destination);external(target);
+ const rel=relative(root,target);
+ if(!(rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel)))throw Error('Choose a folder outside issuer storage.');
+ const delivery=join(target,'RSN-delivery-'+serial);
+ await mkdir(delivery,{mode:0o700});
+ const output=join(delivery,name);
+ await save(output,JSON.stringify(record,null,2)+'\n');
+ return {output};
+}

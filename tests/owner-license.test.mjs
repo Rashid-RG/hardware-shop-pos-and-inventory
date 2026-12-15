@@ -69,6 +69,10 @@ test('Windows fresh TEST activation and offline owner review reject swapped requ
  const {output}=call(issue);
  const check={action:'check',file:output};
  const verified=call(check);
+ const inventory=call({action:'register',folder:root});
+ assert.equal(inventory.rows[0].serial,verified.serial);
+ const delivery=call({action:'copy',folder:root,serial:verified.serial,destination:root});
+ assert.equal(await readFile(output,'utf8'),await readFile(delivery.output,'utf8'));
  assert.equal(verified.businessId,confirmed.businessId);
  assert.equal(Date.parse(verified.expiresUtc),verified.expiresAt);
  const changed=JSON.parse(await readFile(output,'utf8'));
@@ -81,4 +85,35 @@ test('Windows fresh TEST activation and offline owner review reject swapped requ
  await writeFile(path,JSON.stringify(request));
  assert.equal((await pilot.activate(JSON.parse(await readFile(output,'utf8')))).state,'verified');
  assert.equal((await windowsPilotActivation(root,config,url,'win32').status()).state,'verified');
+});
+
+import {register,prepareCopy} from '../owner-tools/issue-pilot-license.mjs';
+test('owner register authenticates history and exports only a current matching grant',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'rsn archive-'));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const dir=join(root,'issuer'),pass=randomBytes(24).toString('hex');
+ const issuerFingerprint=await initialize(dir,pass);
+ const key=createPrivateKey({key:await readFile(join(dir,'rsn-test-private.pem')),passphrase:pass});
+ const request={schema:1,channel:'TEST',product:'RS Nextward ERP',issuerFingerprint,businessId:'rsn_biz_'+'1'.repeat(32)};
+ const path=join(root,'request.json');
+ const record=issueTestLicense(request,key,60);
+ const {serial,issuedAt,expiresAt}=record.grant;
+ const name='RSN-TEST-'+serial+'.json';
+ await writeFile(join(root,name),JSON.stringify(record));
+ await writeFile(join(root,'RSN-TEST-bad.json'),'{}');
+ for(const [time,state] of [[issuedAt-1,'Future'],[issuedAt,'Current'],[expiresAt-30*86400000,'Due soon'],[expiresAt,'Expired']]){
+  const result=await register(dir,root,time);
+  assert.equal(result.rejected,1);
+  assert.deepEqual(result.rows.map(x=>x.state),[state]);
+ }
+ await writeFile(path,JSON.stringify({...request,businessId:'rsn_biz_'+'2'.repeat(32)}));
+ await assert.rejects(prepareCopy(dir,path,root,serial,root));
+ await writeFile(path,JSON.stringify(request));
+ await assert.rejects(prepareCopy(dir,path,root,serial,dir));
+ const {output}=await prepareCopy(dir,path,root,serial,root);
+ assert.deepEqual(JSON.parse(await readFile(output)),record);
+ await assert.rejects(prepareCopy(dir,path,root,serial,root),{code:'EEXIST'});
+ record.grant.expiresAt++;
+ await writeFile(join(root,name),JSON.stringify(record));
+ assert.equal((await register(dir,root)).rows.length,0);
 });

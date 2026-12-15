@@ -27,6 +27,7 @@ function Invoke-LicenseOperation($payload) {
   return $answer
  } finally { $proc.Dispose() }
 }
+. (Join-Path $PSScriptRoot 'License-Register.ps1')
 $form=New-Object Windows.Forms.Form
 $form.Text='RS Nextward ERP | Owner tools'
 $form.StartPosition='CenterScreen'
@@ -91,6 +92,22 @@ $verify.Add_Click({
 $issue=New-Field Button '&Review and issue...' 386 386 226 44
 $issue.BackColor=[Drawing.Color]::FromArgb(255,195,33)
 $issue.FlatStyle='Flat'
+$inventory=New-Field Button 'License &register...' 432 12 180 34
+$inventory.BackColor=[Drawing.Color]::White
+$inventory.BringToFront()
+$inventory.Add_Click({
+ $secret.Clear()
+ if (!$folder.Text) { $status.Text='Choose the issuer folder first. No passphrase needed.'; return }
+ $picker=New-Object Windows.Forms.FolderBrowserDialog
+ $picker.ShowNewFolderButton=$false
+ $picker.Description='Choose a folder of issued RSN-TEST files. Subfolders are not scanned.'
+ try {
+  if($picker.ShowDialog($form) -ne 'OK'){return}
+  $snapshot=Invoke-LicenseOperation @{action='register';dir=$folder.Text;folder=$picker.SelectedPath}
+  Show-LicenseRegister $picker.SelectedPath $snapshot
+ } catch { $status.Text='Cannot open register. Check the public key and choose a folder with at most 1,000 TEST files.' }
+ finally { $picker.Dispose() }
+})
 $browse.Add_Click({
  $picker=New-Object Windows.Forms.FolderBrowserDialog
  $picker.ShowNewFolderButton=$false

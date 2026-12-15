@@ -1,5 +1,5 @@
 // One local operation per process. Never send secrets in arguments or report exceptions.
-import {review,issueFile,checkFile} from './issue-pilot-license.mjs';
+import {review,issueFile,checkFile,register,prepareCopy} from './issue-pilot-license.mjs';
 let stage='input';
 async function run(){
  let input='';
@@ -8,8 +8,10 @@ async function run(){
   input+=chunk;
   if(input.length>16384)throw Error();
  }
- const {action,dir,path,file,days,passphrase,confirmed}=JSON.parse(input.trim());
+ const {action,dir,path,file,days,passphrase,confirmed,folder,serial,destination}=JSON.parse(input.trim());
  stage='fields';
+ if(action==="register"&&dir&&folder)return register(dir,folder);
+ if(action==="copy"&&dir&&path&&folder&&destination)return prepareCopy(dir,path,folder,serial,destination);
  if(!dir||!path)throw Error();
  stage='verification';
  if(action==='check'&&typeof file==='string')return checkFile(dir,path,file);

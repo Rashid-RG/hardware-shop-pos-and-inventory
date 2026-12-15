@@ -66,11 +66,19 @@ try{
    $reviewed=Invoke-LicenseOperation $params
    $out=Invoke-LicenseOperation (@{action='issue';dir=$params.dir;path=$params.path;confirmed=$reviewed;days=7;passphrase=$phrase})
    $check=Invoke-LicenseOperation (@{action='check';dir=$params.dir;path=$params.path;file=$out.output})
+   $inventoryResult=Invoke-LicenseOperation @{action='register';dir=$params.dir;folder=$fixture}
+   if($inventoryResult.rows.Count -ne 1 -or $inventoryResult.rows[0].state -ne 'Due soon'){throw 'Missing renewal reminder.'}
+   Show-LicenseRegister $fixture $inventoryResult -Probe
+   $sent=Invoke-LicenseOperation @{action='copy';dir=$params.dir;folder=$fixture;path=$params.path;serial=$check.serial;destination=$fixture}
+   if(!(Test-Path -LiteralPath $sent.output)){throw 'Missing delivery file.'}
    if(!$check.serial -or $check.businessId -cne $reviewed.businessId){ throw 'Review mismatch.' }
   `,pass);
   const files=(await readdir(base)).filter(name=>/^RSN-TEST-[0-9a-f]{32}\.json$/.test(name));
   assert.equal(files.length,1);
   const record=JSON.parse(await readFile(join(base,files[0]),'utf8'));
+  const delivery=join(base,'RSN-delivery-'+record.grant.serial);
+  assert.deepEqual(await readdir(delivery),files);
+  assert.deepEqual(JSON.parse(await readFile(join(delivery,files[0]),'utf8')),record);
   assert.equal(record.grant.expiresAt-record.grant.issuedAt,7*86400000);
   assert.equal((await open().activate(record)).state,'verified');
   assert.equal((await open().setupStatus()).state,'verified');
