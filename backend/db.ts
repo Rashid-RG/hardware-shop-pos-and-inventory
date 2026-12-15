@@ -1,3 +1,4 @@
+import {allocateInvoiceNumber} from './invoiceSeries.mjs';
 import {initOperationalDatabaseIndexes} from './operationalDatabaseAudit';
 import {assertClearedCustomerChequeEvidence} from './customerChequeEvidence';
 import {postPurchaseReceipt,postSaleRefund} from './purchaseJournal';
@@ -1907,21 +1908,8 @@ export const checkoutTransaction = async (tx: SalesTransaction, cashierRole: str
       );
     }
 
-    // Allocate permanent company-wide numbers inside the checkout transaction.
-    // Recognize both the previous numeric suffix and the new year-prefixed format.
     if (!tx.invoiceNumber) {
-      const allocated = await client.query(`
-        INSERT INTO ars_invoice_counter (id, last_number)
-        SELECT 'sales', GREATEST(10009, COALESCE(MAX(
-          CASE WHEN invoice_number ~ '^ARS-INV-([0-9]{2}-)?[0-9]{5,15}$'
-          THEN substring(invoice_number FROM '[0-9]+$')::bigint END), 10009)) + 1
-        FROM sales_transactions
-        ON CONFLICT (id) DO UPDATE SET last_number =
-          GREATEST(ars_invoice_counter.last_number + 1, EXCLUDED.last_number)
-        RETURNING last_number
-      `);
-      const year = new Intl.DateTimeFormat('en-GB', {timeZone:'Asia/Colombo',year:'2-digit'}).format(new Date(tx.date));
-      tx.invoiceNumber = 'ARS-INV-' + year + '-' + allocated.rows[0].last_number;
+      tx.invoiceNumber = await allocateInvoiceNumber(client,tx.shopId,tx.date);
     }
 
     // The original payment arrangement is derived only from validated transaction inputs.

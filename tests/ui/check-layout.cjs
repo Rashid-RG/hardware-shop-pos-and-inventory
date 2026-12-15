@@ -60,6 +60,7 @@ for(const [page,scenario,name] of [...Object.entries({...app.workspaceNames,logi
   if(!screens[id].html.includes('RS Nextward ERP')||/ARS Distributors|ARS official logo/i.test(screens[id].html))throw Error('Unexpected branding: '+id);
  }
  if(!screens['other-business'].html.includes('Hilltop Hardware')||!screens.dashboard.html.includes('ARS official logo'))throw Error('Active customer brand not rendered');
+ if(!screens.registration.html.includes('Invoice header preview')||screens['restore-business'].html.includes('setup-logo-upload'))throw Error('Incorrect business branding controls');
  if(!screens.registration.html.includes('Business name')||!screens['owner-account'].html.includes('ars-setup-password')||screens['restore-business'].html.includes('Invoice prefix'))throw Error('Wrong setup step');
  const pages=Object.fromEntries(Object.entries(screens).map(([k,v])=>[k,v.html]));
  if(!pages.recovery.includes('forgot-password-title')||!pages.offline.includes('Connection temporarily unavailable'))throw Error('Missing recovery or offline state');
@@ -95,10 +96,15 @@ for(const [page,scenario,name] of [...Object.entries({...app.workspaceNames,logi
     }
     fr.remove();
    }
-   document.body.textContent='ARS-AUDIT:'+JSON.stringify({problems,report});
+   const canvas=document.createElement('canvas');canvas.width=84;canvas.height=42;
+   const pen=canvas.getContext('2d');pen.fillStyle='#182a45';pen.fillRect(2,2,60,24);
+   document.body.textContent='ARS-AUDIT:'+JSON.stringify({problems,report,logo:canvas.toDataURL('image/png')});
   </script>`);
   const out=execFileSync('google-chrome',['--headless','--disable-gpu','--no-first-run','--user-data-dir='+path.join(dir,'profile'),'--dump-dom',require('node:url').pathToFileURL(file).href],{timeout:60000,maxBuffer:8000000,encoding:'utf8',stdio:['ignore','pipe','pipe']});
   const result=JSON.parse(out.split('<body>ARS-AUDIT:')[1].split('</body>')[0]);
+  const {setupLogo}=await import('../../backend/setupLogo.mjs');
+  if(!result.logo||setupLogo(result.logo)!==result.logo)throw Error('Setup rejected browser artwork');
+  delete result.logo;
   console.log(w,h,result);
   if(result.problems.length||result.report.length)process.exitCode=1;
   // Only synthetic, static markup is photographed. No server or sign-in.

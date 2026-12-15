@@ -44,6 +44,7 @@ export const normalizeState = (state: DBState): DBState => ({
       address: String(shop.address || ''),
       phone: String(shop.phone || ''),
       taxRate: Number(shop.taxRate || state.settings?.taxRate || 0),
+      ...('profileInvoiceSeries' in shop && shop.profileInvoiceSeries===true?{profileInvoiceSeries:true}:{}),
       invoicePrefix: String(shop.invoicePrefix || state.settings?.invoicePrefix || 'SL-INV'),
       printFormat: (shop.printFormat === 'thermal' ? 'thermal' : 'a4') as 'a4' | 'thermal',
       invoiceCompanyMeta: {

@@ -28,13 +28,15 @@ test('checkout keeps customer records within their shop', () => {
 test('invoice identifiers are allocated atomically by PostgreSQL, not the browser or clock', () => {
   assert.match(checkout, /tx-\$\{randomUUID\(\)\}/);
   assert.match(checkout, /invoiceNumber:\s*''/);
-  assert.match(atomicCheckout, /INSERT INTO ars_invoice_counter/);
-  assert.match(atomicCheckout, /GREATEST\(10009/);
-  assert.match(atomicCheckout, /ON CONFLICT \(id\) DO UPDATE SET last_number/);
-  assert.match(atomicCheckout, /ars_invoice_counter\.last_number \+ 1/);
-  assert.match(atomicCheckout, /timeZone:'Asia\/Colombo',year:'2-digit'/);
-  assert.match(atomicCheckout, /tx\.invoiceNumber = 'ARS-INV-' \+ year/);
-  assert.ok(atomicCheckout.indexOf('INSERT INTO ars_invoice_counter') < atomicCheckout.indexOf('INSERT INTO sales_transactions'));
+  const series=readFileSync(new URL('../backend/invoiceSeries.mjs',import.meta.url),'utf8');
+  assert.match(atomicCheckout,/tx\.invoiceNumber = await allocateInvoiceNumber\(client,tx.shopId,tx.date\)/);
+  assert.match(series, /INSERT INTO ars_invoice_counter/);
+  assert.match(series, /GREATEST\(10009/);
+  assert.match(series, /ON CONFLICT \(id\) DO UPDATE SET last_number/);
+  assert.match(series, /ars_invoice_counter\.last_number \+ 1/);
+  assert.match(series, /timeZone:'Asia\/Colombo',year:'2-digit'/);
+  assert.match(series, /return prefix\+'-'\+year/);
+  assert.ok(atomicCheckout.indexOf('await allocateInvoiceNumber') < atomicCheckout.indexOf('INSERT INTO sales_transactions'));
   assert.match(dbHelper, /invoice_number TEXT UNIQUE NOT NULL/);
 });
 

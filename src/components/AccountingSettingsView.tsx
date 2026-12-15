@@ -46,7 +46,8 @@ import {
   LayoutDashboard, Wallet, Users, BookOpen, Boxes, ChartNoAxesCombined, ChevronRight,
 } from 'lucide-react';
 import { SalesTransaction, PurchaseOrder, Role, ManualExpense, StoreSettings } from '../types';
-import {prepareBusinessLogo,documentLogo} from '../utils/businessLogo';
+import BusinessLogoEditor from './BusinessLogoEditor';
+import {prepareBusinessLogo} from '../utils/businessLogo';
 import { sanitizeImageSrc } from '../utils/sanitizeImageSrc';
 import SupportHealthPanel from './SupportHealthPanel';
 import FinancialAccountsPanel from './FinancialAccountsPanel';
@@ -728,25 +729,8 @@ export default function AccountingSettingsView({
               />
             </div>
 
-            <div>
-              <label htmlFor="settings-logo-upload" className="block font-semibold text-slate-800">Business logo</label>
-              <p id="logo-help" className="my-1 text-xs text-slate-600">For this branch’s invoices, receipts and reports. PNG, JPG or WebP up to 5 MB.</p>
-              <input id="settings-logo-upload" type="file" accept="image/png,image/jpeg,image/webp" aria-describedby="logo-help"
-                className="w-full rounded-lg border border-slate-300 bg-white p-2 text-xs file:mr-3 file:rounded file:border-0 file:bg-slate-900 file:px-3 file:py-2 file:font-semibold file:text-white"
-                onChange={async e=>{
-                  const file=e.target.files?.[0];e.target.value='';
-                  if(!file)return;
-                  try{await handleUploadShopLogo(file);}catch(err:any){notify.warning(err.message||'Unable to read logo');}
-                }}/>
-              <div className="mt-2 flex items-center gap-3 rounded-lg border border-slate-200 bg-white p-3" aria-live="polite">
-                {documentLogo(storeName,logoUrl)&&<img src={documentLogo(storeName,logoUrl)} alt="Company logo preview" className="h-14 w-20 shrink-0 object-contain"/>}
-                <div className="min-w-0 flex-1 break-words">
-                  <p className="font-bold text-slate-950">{companyLegalName||storeName}</p>
-                  <p className="text-xs text-slate-600">{logoBusy?'Preparing logo…':logoUrl&&!documentLogo('',logoUrl)?'Upload a local image for reliable printing.':logoUrl?'Save Company Profile to apply this logo.':documentLogo(storeName)?'Default ARS logo':'Name only'}</p>
-                </div>
-                {logoUrl&&<button type="button" className="rounded border px-2 py-1 text-xs font-semibold" onClick={()=>setLogoUrl('')}>Remove logo</button>}
-              </div>
-            </div>
+            <BusinessLogoEditor id="settings-logo-upload" name={companyLegalName||storeName} logo={logoUrl} busy={logoBusy}
+              onRemove={()=>setLogoUrl('')} onFile={file=>void handleUploadShopLogo(file).catch(err=>notify.warning(err.message||'Unable to read logo'))}/>
 
               </div>
               <div className="space-y-3">
@@ -816,7 +800,8 @@ export default function AccountingSettingsView({
                 type="text"
                 required
                 value={invoicePrefix}
-                onChange={(e) => setInvoicePrefix(e.target.value)}
+                maxLength={shopProfiles.some(shop=>shop.profileInvoiceSeries)?16:30}
+                onChange={(e) => setInvoicePrefix(e.target.value.toUpperCase())}
                 className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded focus:outline-none focus:border-amber-500 font-mono uppercase"
               />
             </div>

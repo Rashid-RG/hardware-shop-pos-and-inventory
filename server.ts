@@ -91,6 +91,7 @@ import { installTransactionFence } from './backend/transactionFence';
 import { verifyTransactionFenceOwnership, runRecoverySchemaTransaction } from './backend/transactionFenceOwnership.mjs';
 import {normalizedHydrationQueries} from './scripts/normalized-hydration-queries.mjs';
 import {canAccessBackup,visibleSettings} from './src/utils/businessScope';
+import {setupLogo} from './backend/setupLogo.mjs';
 import {firstBusiness,type FirstBusiness} from './src/utils/firstBusiness';
 import {normalizeState,reconstructNormalizedState,reconstructProtectedState,type DBState} from './backend/normalizedState';
 import {payrollAccountingOverview} from './backend/payrollAccountingOverview';
@@ -3308,8 +3309,9 @@ app.post('/api/auth/setup-admin', requireLocalSetup, loginLimiter, async (req, r
 
   // Existing recovery clients create only the local owner. No profile is inferred from an email.
   let business:FirstBusiness|undefined;
+  let businessLogo='';
   if(req.body?.business!==undefined){
-    try{business=firstBusiness(req.body.business);}
+    try{business=firstBusiness(req.body.business);businessLogo=setupLogo(req.body.businessLogo);}
     catch(e){return res.status(400).json({error:(e as Error).message});}
   }
   const client = await pool.connect();
@@ -3326,10 +3328,10 @@ app.post('/api/auth/setup-admin', requireLocalSetup, loginLimiter, async (req, r
     let initialized:DBState['settings']|undefined;
     if(business){
       const seed=normalizeState(getCleanBusinessState()).settings;
-      const profile={...seed.shopProfiles![0],...business};
+      const profile={...seed.shopProfiles![0],...business,logoUrl:businessLogo,profileInvoiceSeries:true};
       const result=await client.query(
         `UPDATE store_settings SET store_name=$1, store_address=$2, store_phone=$3,
-           invoice_prefix=$4, shop_profiles=$5::jsonb, updated_at=NOW()
+           invoice_prefix=$4, shop_profiles=$5::jsonb, logo_url=$10, updated_at=NOW()
          WHERE id='default' AND active_shop_id='shop-main' AND shop_profiles=$6::jsonb
            AND store_name=$7 AND invoice_prefix=$8 AND tax_rate=0 AND currency='LKR'
            AND COALESCE(logo_url,'')='' AND COALESCE(store_address,'')='' AND COALESCE(store_phone,'')=''
@@ -3339,13 +3341,13 @@ app.post('/api/auth/setup-admin', requireLocalSetup, loginLimiter, async (req, r
            AND NOT EXISTS(SELECT 1 FROM employees) AND NOT EXISTS(SELECT 1 FROM products)
            AND NOT EXISTS(SELECT 1 FROM manual_expenses)`,
         [business.name,business.address,business.phone,business.invoicePrefix,JSON.stringify([profile]),
-         JSON.stringify(seed.shopProfiles),seed.storeName,seed.invoicePrefix,JSON.stringify(seed.productCategories)]);
+         JSON.stringify(seed.shopProfiles),seed.storeName,seed.invoicePrefix,JSON.stringify(seed.productCategories),businessLogo]);
       if(result.rowCount!==1){
         await client.query('ROLLBACK');
         return res.status(409).json({error:'Existing business settings or records detected. No changes made. Use account recovery or contact support.'});
       }
       initialized={...seed,storeName:business.name,address:business.address,phone:business.phone,
-        invoicePrefix:business.invoicePrefix,shopProfiles:[profile]};
+        invoicePrefix:business.invoicePrefix,logoUrl:businessLogo,shopProfiles:[profile]};
     }
     const user: UserAccount = {
       id: getUserRecordId(email),
@@ -5633,6 +5635,16 @@ app.put('/api/settings', requireRole(['Super Admin', 'Store Manager']), async (r
       nextSettings.shopProfiles!.some(profile => !profile?.id || !profile?.name)) {
     return res.status(400).json({error:'Invalid ARS company settings.'});
   }
+  // Preserve the installation's numbering policy, including for new branches.
+  // An older client may omit this marker; a browser cannot opt a legacy shop in.
+  const profileSeries=oldProfiles.some(shop=>shop.profileInvoiceSeries===true);
+  for(const profile of nextSettings.shopProfiles!){
+    if(profileSeries&&(typeof profile.invoicePrefix!=='string'||profile.invoicePrefix.length>16||
+       !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(profile.invoicePrefix))){
+      return res.status(400).json({error:'Use up to 16 uppercase letters, numbers and single hyphens for the invoice prefix.'});
+    }
+  }
+  nextSettings.shopProfiles=nextSettings.shopProfiles!.map(shop=>({...shop,profileInvoiceSeries:profileSeries}));
   const normalized = normalizeState({...db,settings:nextSettings}).settings;
   try {
     await pool.query(

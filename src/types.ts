@@ -253,6 +253,7 @@ export interface StoreSettings {
     phone?: string;
     taxRate?: number;
     invoicePrefix?: string;
+    profileInvoiceSeries?: boolean;
     printFormat?: 'a4' | 'thermal';
     invoiceCompanyMeta?: InvoiceCompanyMeta;
   }>;

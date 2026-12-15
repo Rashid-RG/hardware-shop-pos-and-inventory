@@ -14,6 +14,8 @@ import Sidebar from './components/Sidebar';
 import NotificationCenter from './components/NotificationCenter';
 import BusinessEmailPanel,{beginRegistrationEmailVerification,type RegistrationVerificationResult} from './components/BusinessEmailPanel';
 import {canManageInstallation} from './utils/businessScope';
+import BusinessLogoEditor from './components/BusinessLogoEditor';
+import {prepareBusinessLogo} from './utils/businessLogo';
 import {firstBusiness} from './utils/firstBusiness';
 import {ProductBrand,productName} from './components/BusinessBrand';
 import loginBackgroundImage from './assets/login-hardware-bg.svg';
@@ -127,6 +129,16 @@ export default function App() {
   const [recoverOwner,setRecoverOwner]=useState(false);
   const [recoverySession,setRecoverySession]=useState('');
   const [ownerStep,setOwnerStep]=useState(false);
+  const [setupLogo,setSetupLogo]=useState('');
+  const [logoPending,setLogoPending]=useState(false);
+  const logoPendingRef=React.useRef(false);
+  const chooseSetupLogo=async(file:File)=>{
+    if(logoPendingRef.current)return;
+    logoPendingRef.current=true;setLogoPending(true);setSetupError('');
+    try{setSetupLogo(await prepareBusinessLogo(file));}
+    catch(error){setSetupError((error as Error).message);}
+    finally{logoPendingRef.current=false;setLogoPending(false);}
+  };
   const [business,setBusiness]=useState({name:'',address:'',phone:'',invoicePrefix:'INV'});
   const [setupName, setSetupName] = useState('');
   const [setupEmail, setSetupEmail] = useState('');
@@ -391,7 +403,7 @@ export default function App() {
   const handleCreateAdmin = async (event: React.FormEvent) => {
     event.preventDefault();
     setSetupError('');
-    if(isCreatingAdmin)return;
+    if(isCreatingAdmin||logoPendingRef.current)return;
     if(!ownerStep){
       if(!recoverOwner){
         try{setBusiness(firstBusiness(business));}
@@ -410,6 +422,7 @@ export default function App() {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...(!recoverOwner?{business:firstBusiness(business)}:{}),
+          ...(!recoverOwner&&setupLogo?{businessLogo:setupLogo}:{}),
           name: setupName, email: setupEmail, password: setupPassword, confirmPassword: setupConfirmPassword,
         }),
       });
@@ -423,6 +436,7 @@ export default function App() {
       setLoginEmail(setupEmail.trim().toLowerCase());
       setRegistrationEmailPending(setupEmail.trim().toLowerCase());
       setSetupStatus(recoverOwner?'Local administrator created. Sign in to open Drive recovery.':'Administrator account created. Sign in to verify your business email and set up cloud backup.');
+      setSetupLogo('');
       setSetupRequired(false);
     } catch (error: any) {
       setSetupError(error.message || 'Setup failed.');
@@ -1187,8 +1201,8 @@ export default function App() {
               <p className="mt-1.5 max-w-2xl break-words text-xs leading-relaxed text-slate-500 sm:text-sm">
                 {ownerStep?(recoverOwner?'Use the email registered to your existing business.':'Step 2 of 2 · '+business.name):'Step 1 of 2 · Business details'}
               </p>
-              <button type="button" disabled={isCreatingAdmin} className="mt-2 text-sm font-semibold text-blue-800 underline" onClick={()=>{setLoginEmail(setupEmail.trim());setSetupPassword('');setSetupConfirmPassword('');setLoginError('');setShowLogin(true);}}>Already have an account? Log in</button>
-              {!ownerStep&&<><label className="mt-2 flex gap-2 text-sm"><input type="checkbox" disabled={isCreatingAdmin} checked={recoverOwner} onChange={e=>setRecoverOwner(e.target.checked)}/>Recover my business from Google Drive after setup</label>
+              <button type="button" disabled={isCreatingAdmin||logoPending} className="mt-2 text-sm font-semibold text-blue-800 underline" onClick={()=>{setLoginEmail(setupEmail.trim());setSetupPassword('');setSetupConfirmPassword('');setLoginError('');setShowLogin(true);}}>Already have an account? Log in</button>
+              {!ownerStep&&<><label className="mt-2 flex gap-2 text-sm"><input type="checkbox" disabled={isCreatingAdmin||logoPending} checked={recoverOwner} onChange={e=>{setSetupError('');setRecoverOwner(e.target.checked);}}/>Recover my business from Google Drive after setup</label>
               <p className="text-xs text-slate-600">
                 {recoverOwner&&'This database has no accounts. Create a local administrator using your registered email, then sign in. Have your linked recovery code or your original Google account and both recovery keys ready. No data will be replaced automatically.'}
               </p></>}
@@ -1207,7 +1221,10 @@ export default function App() {
              <label className="text-sm font-semibold sm:col-span-2">Business address (optional)
               <input maxLength={250} autoComplete="street-address" className={setupInputClass} value={business.address} onChange={e=>setBusiness({...business,address:e.target.value})}/>
              </label>
-             <p className="text-xs text-slate-600 sm:col-span-2">Add your logo and tax details in Company Profile after signing in.</p>
+             <div className="min-w-0 sm:col-span-2">
+              <BusinessLogoEditor setup id="setup-logo-upload" name={business.name} address={business.address} phone={business.phone}
+                logo={setupLogo} busy={logoPending} onFile={chooseSetupLogo} onRemove={()=>{setSetupLogo('');setSetupError('');}}/>
+             </div>
             </div>}
             {ownerStep&&<div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
               <label htmlFor="ars-setup-name" className="block text-xs font-semibold text-slate-700">Full name
@@ -1244,7 +1261,7 @@ export default function App() {
             <div className="mt-4 flex flex-col-reverse gap-3 border-t border-slate-100 pt-4 sm:flex-row sm:items-center sm:justify-between">
               <p className="flex items-center gap-1.5 text-[11px] text-slate-500"><LockKeyhole className="h-4 w-4 text-emerald-600" /> Setup closes after your first administrator is created.</p>
               {ownerStep&&<button type="button" disabled={isCreatingAdmin} className="rounded-lg border px-4 py-2 font-semibold" onClick={()=>{setSetupError('');setSetupPassword('');setSetupConfirmPassword('');setShowSetupPassword(false);setShowSetupConfirm(false);setOwnerStep(false);}}>Back</button>}
-              <button disabled={isCreatingAdmin || (ownerStep && !setupValid)} type="submit" className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#182a45] px-6 py-2.5 text-sm font-bold text-white transition hover:bg-[#294264] disabled:opacity-50 sm:w-auto">
+              <button disabled={logoPending || isCreatingAdmin || (ownerStep && !setupValid)} type="submit" className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#182a45] px-6 py-2.5 text-sm font-bold text-white transition hover:bg-[#294264] disabled:opacity-50 sm:w-auto">
                 {!ownerStep?'Continue to owner account':isCreatingAdmin ? 'Creating administrator...' : <>Create Administrator <ArrowUpRight className="h-4 w-4" /></>}
               </button>
             </div>
