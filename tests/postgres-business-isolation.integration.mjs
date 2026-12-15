@@ -34,7 +34,7 @@ async function call(b,path,method='GET',body,token=b.token,status=200){
 }
 async function launch(b){
  const child=spawn(process.execPath,['--import','tsx','server.ts'],{env:{
-   PATH:process.env.PATH,HOME:b.root,NODE_ENV:'production',ARS_LISTEN_HOST:'127.0.0.1',PORT:'0',
+   PATH:process.env.PATH,HOME:b.root,NODE_ENV:'production',ARS_LISTEN_HOST:'127.0.0.1',PORT:String(b.port),
    ARS_RUNTIME_ROOT:b.root,DATABASE_URL:b.connection,JWT_SECRET:b.secret
  },stdio:['ignore','pipe','pipe']});
  b.child=child;
@@ -44,7 +44,7 @@ async function launch(b){
  child.stderr.on("data",data=>{const code=String(data).match(/\b(?:42501|28P01|42P01|42703|42601|ECONNREFUSED|EACCES|ENOENT)\b/);if(code)diagnostic=code[0];});
  for(let i=0;i<180&&child.exitCode===null;i++){
    const bound=output.match(/Server fully functional on http:\/\/127\.0\.0\.1:(\d+)/);
-   if(bound){b.origin='http://127.0.0.1:'+bound[1];return;}
+   if(bound){assert.equal(Number(bound[1]),b.port);b.origin='http://127.0.0.1:'+bound[1];return;}
    await delay(250);
  }
  throw Error('Disposable business server did not start. '+diagnostic);
@@ -66,7 +66,7 @@ test('two independent businesses: login, customer, branding, file and encrypted 
    roles.push(id);
    await newDatabase(id,id);
    const link=new URL(url);link.username=id;link.password=password;link.pathname='/'+id;
-   const b={id,root:join(root,id),connection:link.href,secret:hex(32),key:randomBytes(32),label,logoUrl};
+   const b={id,port:36171+instances.length,root:join(root,id),connection:link.href,secret:hex(32),key:randomBytes(32),label,logoUrl};
    instances.push(b);
    await mkdir(b.root,{mode:0o700});
    for(const name of ['uploads','backups'])await mkdir(join(b.root,name),{mode:0o700});
