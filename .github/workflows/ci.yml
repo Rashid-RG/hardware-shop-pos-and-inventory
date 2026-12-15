@@ -297,6 +297,9 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      - name: Check application and lockfile release versions agree
+        run: |
+          node -e "const p=require('./package.json'), l=require('./package-lock.json'); if (!p.version || p.version!==l.version || p.version!==l.packages[''].version) throw Error('Application version mismatch')"
       - name: Install locked dependencies
         run: npm ci
       - name: Dependency security audit (production and development)
