@@ -61,8 +61,10 @@ try{
   await ps(`
    . ./owner-tools/License-Manager.ps1 -CheckUI
    $params=@{action='review';dir=(Join-Path $fixture 'owner');path=(Join-Path $fixture 'request.json')}
+   $phrase=[Console]::ReadLine()
+   if($phrase.Length -ne 64){throw 'No fixture passphrase received.'}
    $reviewed=Invoke-LicenseOperation $params
-   $out=Invoke-LicenseOperation (@{action='issue';dir=$params.dir;path=$params.path;confirmed=$reviewed;days=7;passphrase=[Console]::ReadLine()})
+   $out=Invoke-LicenseOperation (@{action='issue';dir=$params.dir;path=$params.path;confirmed=$reviewed;days=7;passphrase=$phrase})
    $check=Invoke-LicenseOperation (@{action='check';dir=$params.dir;path=$params.path;file=$out.output})
    if(!$check.serial -or $check.businessId -cne $reviewed.businessId){ throw 'Review mismatch.' }
   `,pass);

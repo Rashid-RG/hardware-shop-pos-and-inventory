@@ -18,12 +18,12 @@ function Invoke-LicenseOperation($payload) {
  $start.StandardOutputEncoding=[Text.Encoding]::UTF8
  try {
   [void]$proc.Start()
-  $bytes=[Text.Encoding]::UTF8.GetBytes(($payload | ConvertTo-Json -Compress))
+  $bytes=[Text.Encoding]::UTF8.GetBytes(($payload | ConvertTo-Json -Compress -Depth 5))
   try { $proc.StandardInput.BaseStream.Write($bytes,0,$bytes.Length) }
-  finally { [Array]::Clear($bytes,0,$bytes.Length); $proc.StandardInput.Close() }
+  finally { [Array]::Clear($bytes,0,$bytes.Length); $proc.StandardInput.BaseStream.Close() }
   $answer=$proc.StandardOutput.ReadToEnd() | ConvertFrom-Json
   $proc.WaitForExit()
-  if ($proc.ExitCode -ne 0 -or !$answer -or $answer.error) { throw 'Operation failed.' }
+  if ($proc.ExitCode -ne 0 -or !$answer -or $answer.error) { throw ("Operation failed: "+$payload.action+" / "+$answer.stage) }
   return $answer
  } finally { $proc.Dispose() }
 }

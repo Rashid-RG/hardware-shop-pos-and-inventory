@@ -105,6 +105,9 @@ jobs:
             [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errorsFound)
             if ($errorsFound) { throw "$($_.Name): $($errorsFound.Message)" }
           }
+      - name: Rehearse Windows registration and offline TEST license handoff
+        shell: powershell
+        run: node owner-tools/windows-handoff.integration.mjs
       - name: Exercise Windows setup choices without installing
         shell: powershell
         timeout-minutes: 2
@@ -137,9 +140,6 @@ jobs:
       - name: Construct offline TEST license manager without issuing a grant
         shell: powershell
         run: ./owner-tools/License-Manager.ps1 -CheckUI
-      - name: Rehearse Windows registration and offline TEST license handoff
-        shell: powershell
-        run: node owner-tools/windows-handoff.integration.mjs
       - run: npm ci
       - run: npm run build
       - name: Smart download manager regression tests
