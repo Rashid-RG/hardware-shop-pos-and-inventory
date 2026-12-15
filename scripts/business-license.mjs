@@ -1,7 +1,12 @@
 // TEST-only offline entitlement. The caller supplies an independently trusted
 // Ed25519 public key, never a key from a customer file or a database record.
 // No license state is consulted by billing, read access or disaster recovery.
-import {verify} from 'node:crypto';
+import {verify,createHash} from 'node:crypto';
+
+export function issuerFingerprint(key){
+ if(key?.type!=='public'||key.asymmetricKeyType!=='ed25519')throw Error('Invalid TEST issuer.');
+ return createHash('sha256').update(key.export({type:'spki',format:'der'})).digest('hex');
+}
 
 export function licenseRequest(businessId){
  if(typeof businessId!=='string'||!/^rsn_biz_[0-9a-f]{32}$/.test(businessId))throw Error('Invalid business identity.');

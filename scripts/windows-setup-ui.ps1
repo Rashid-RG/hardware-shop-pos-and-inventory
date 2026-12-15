@@ -52,6 +52,7 @@ function New-ArsSetupForm([string]$heading) {
  $header=New-Object Windows.Forms.Label
  $header.SetBounds(24,86,592,38)
  $header.Font=New-Object Drawing.Font('Segoe UI',19,[Drawing.FontStyle]::Bold)
+ $header.ForeColor=[Drawing.Color]::FromArgb(16,29,50)
  $header.Text=$heading
  $form.Controls.Add($header)
  # Original recovered corporate wordmark; obsolete slogan excluded.
@@ -75,8 +76,9 @@ function Add-ArsSetupButton($form,[string]$label,[int]$x,[string]$result) {
  $button.FlatStyle='Flat'
  $button.FlatAppearance.BorderColor=[Drawing.Color]::FromArgb(190,198,208)
  if ($result -eq 'OK') {
-  $button.BackColor=[Drawing.Color]::FromArgb(24,51,79)
-  $button.ForeColor=[Drawing.Color]::White
+  $button.BackColor=[Drawing.Color]::FromArgb(251,191,36)
+  $button.ForeColor=[Drawing.Color]::FromArgb(16,29,50)
+  $button.Font=New-Object Drawing.Font('Segoe UI',10,[Drawing.FontStyle]::Bold)
  }
  $button.SetBounds($x,362,132,48)
  $button.DialogResult=[Windows.Forms.DialogResult]$result
@@ -86,7 +88,7 @@ function Add-ArsSetupButton($form,[string]$label,[int]$x,[string]$result) {
 function Show-ArsSetupPage([string]$heading,[string]$message,[string]$next='Next',[switch]$Agreement) {
  $form=New-ArsSetupForm $heading
  try {
-  if ($Agreement) {
+  # Recovery details, installation paths and update status must remain readable.
   $body=New-Object Windows.Forms.TextBox
   $body.Multiline=$true
   $body.ReadOnly=$true
@@ -96,17 +98,16 @@ function Show-ArsSetupPage([string]$heading,[string]$message,[string]$next='Next
   $body.BackColor=[Drawing.Color]::White
   $body.SetBounds(26,138,586,190)
   $body.Text=$message
-  $body.TabStop=$false
+  $body.TabStop=$true
+  $body.AccessibleName=$heading
+  $body.ForeColor=[Drawing.Color]::FromArgb(46,60,75)
   $body.SelectionLength=0
-  } else {
-   $body=New-Object Windows.Forms.Label
-   $body.SetBounds(26,138,586,190)
-   $body.Text=$message
-   $body.ForeColor=[Drawing.Color]::FromArgb(46,60,75)
-  }
   $form.Controls.Add($body)
   $ok=Add-ArsSetupButton $form $next 482 'OK'
-  $cancel=Add-ArsSetupButton $form 'Cancel' 338 'Cancel'
+  $cancelLabel=if ($heading -eq 'Installation completed') {'Open later'} else {'Cancel'}
+  $cancel=Add-ArsSetupButton $form $cancelLabel 338 'Cancel'
+  $ok.SetBounds(302,362,312,48)
+  $cancel.SetBounds(158,362,132,48)
   $form.CancelButton=$cancel
   $form.AcceptButton=$ok
   $form.ActiveControl=$cancel
@@ -134,7 +135,7 @@ function Show-ArsSetupPage([string]$heading,[string]$message,[string]$next='Next
 }
 function Open-ArsProgress {
  if ($script:progressForm -and -not $script:progressForm.IsDisposed) { return }
- $script:progressForm=New-ArsSetupForm 'Installing ARS Distributors'
+ $script:progressForm=New-ArsSetupForm 'Installing RS Nextward ERP'
  $script:progressForm.ControlBox=$true
  $script:progressText=New-Object Windows.Forms.Label
  $script:progressText.SetBounds(26,136,586,48)
@@ -148,7 +149,7 @@ function Open-ArsProgress {
  $script:progressBar.Maximum=5
  $script:progressForm.Controls.Add($script:progressBar)
  $activityLabel=New-Object Windows.Forms.Label
- $activityLabel.Text='Current task activity'
+ $activityLabel.Text='Current task'
  $activityLabel.SetBounds(26,260,586,23)
  $script:progressForm.Controls.Add($activityLabel)
  $script:stageActivity=New-Object Windows.Forms.ProgressBar
@@ -161,7 +162,7 @@ function Open-ArsProgress {
  $script:elapsedText.Text='Preparing the current task...'
  $script:progressForm.Controls.Add($script:elapsedText)
  $note=New-Object Windows.Forms.Label
- $note.Text='Keep Setup open. Download and installation times depend on your computer and connection.'
+ $note.Text='Keep this window open. Setup will tell you when it is safe to close it.'
  $note.ForeColor=[Drawing.Color]::DimGray
  $note.SetBounds(26,352,586,48)
  $script:progressForm.Controls.Add($note)
@@ -175,14 +176,14 @@ function Set-ArsProgress([int]$completed,[string]$stage) {
  $script:progressText.Text=$stage
  $script:progressBar.Value=$completed
  if ($completed -eq 0) { Set-ArsTaskbar $script:progressForm 0 1 } else { Set-ArsTaskbar $script:progressForm $completed 2 }
- $script:progressSummary.Text=('{0} of 5 installation milestones completed ({1}%)' -f $completed,($completed*20))
+ $script:progressSummary.Text=('Setup progress: {0} of 5 steps complete ({1}%)' -f $completed,($completed*20))
  $script:stageActivity.Style='Marquee'
  $script:stageActivity.MarqueeAnimationSpeed=30
  $script:elapsedText.Text='Preparing the current task...'
  if ($completed -eq 5) {
   $script:stageActivity.Style='Blocks'
   $script:stageActivity.Value=100
-  $script:elapsedText.Text='All setup milestones completed.'
+  $script:elapsedText.Text='All five steps are complete.'
  }
  [Windows.Forms.Application]::DoEvents()
 }
@@ -195,10 +196,11 @@ function Select-ArsSetupDestination {
  try {
   $label=New-Object Windows.Forms.Label
   $label.SetBounds(26,138,586,48)
-  $label.Text='Choose a local folder. Setup creates a separate ARS Distributor subfolder.'
+  $label.Text='Use the recommended folder unless you need another local drive. Setup adds an ARS Distributor subfolder.'
   $form.Controls.Add($label)
   $pathBox=New-Object Windows.Forms.TextBox
   $pathBox.SetBounds(26,200,450,30)
+  $pathBox.AccessibleName='Installation folder'
   $pathBox.Text=$env:LOCALAPPDATA
   $form.Controls.Add($pathBox)
   $browse=New-Object Windows.Forms.Button
@@ -213,7 +215,30 @@ function Select-ArsSetupDestination {
    } finally { $picker.Dispose() }
   }.GetNewClosure())
   $form.Controls.Add($browse)
+  $reset=New-Object Windows.Forms.Button
+  $reset.Text='Use recommended folder'
+  $reset.SetBounds(26,244,226,36)
+  $reset.Add_Click({$pathBox.Text=$env:LOCALAPPDATA}.GetNewClosure())
+  $form.Controls.Add($reset)
+  $warning=New-Object Windows.Forms.Label
+  $warning.SetBounds(26,290,586,62)
+  $warning.ForeColor=[Drawing.Color]::DarkRed
+  $form.Controls.Add($warning)
   $ok=Add-ArsSetupButton $form 'Continue' 482 'OK'
+  $ok.DialogResult=[Windows.Forms.DialogResult]::None
+  $ok.Add_Click({
+   try {
+    $raw=$pathBox.Text.Trim()
+    if ($raw -notmatch '^[A-Za-z]:\\') {throw 'A local folder is required.'}
+    $selected=[IO.Path]::GetFullPath($raw)
+    if (-not (Test-Path -LiteralPath $selected -PathType Container)) {throw 'Folder unavailable.'}
+    $pathBox.Text=$selected
+    $form.DialogResult=[Windows.Forms.DialogResult]::OK
+   } catch {
+    $warning.Text='Choose an existing folder on this PC, or click Use recommended folder.'
+    [void]$pathBox.Focus()
+   }
+  }.GetNewClosure())
   $cancel=Add-ArsSetupButton $form 'Cancel' 338 'Cancel'
   $form.AcceptButton=$ok
   $form.CancelButton=$cancel

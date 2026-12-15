@@ -39,6 +39,8 @@ def allowed(name):
         return False
     if any(part.casefold() in {"cloud-credentials","account-credentials"} for part in p.parts) or p.name.casefold()=="rclone.conf" or p.suffix.lower()==".dpapi":
         return False
+    if 'owner-tools' in {part.casefold() for part in p.parts} or p.name.casefold().startswith(('rsn-request-', 'rsn-test-')):
+        return False
     if name == public_key:
         return True
     if p.suffix.lower() in {".pem", ".key", ".p12", ".pfx", ".dump", ".backup", ".sqlite", ".db"}:
@@ -83,6 +85,7 @@ with zipfile.ZipFile(archive,"a",compression=zipfile.ZIP_DEFLATED) as z:
     z.writestr("ARS-Distributor/PILOT-FILES.json",json.dumps(manifest,sort_keys=True)+"\n")
 with zipfile.ZipFile(archive) as z:
     assert z.testzip() is None
+    assert not any('/owner-tools/' in f.casefold() or pathlib.PurePosixPath(f).name.casefold().startswith(('rsn-request-', 'rsn-test-')) for f in z.namelist()), 'Unexpected owner-only material'
     assert all("ARS-Distributor/" + f in z.namelist() for f in required)
 with archive.open("rb") as stream:
     digest = hashlib.file_digest(stream,"sha256").hexdigest()

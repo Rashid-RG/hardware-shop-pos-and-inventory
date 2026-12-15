@@ -1,0 +1,35 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createPrivateKey,createPublicKey,randomBytes} from 'node:crypto';
+import {mkdtemp,readFile,rm,mkdir} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {initialize,issueTestLicense} from '../owner-tools/issue-pilot-license.mjs';
+import {businessActivation} from '../backend/businessActivation.mjs';
+test('offline issuer: missing grant, minimal request, encrypted key and verified installation',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'rsn-disposable-'));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const keys=join(root,'owner'),pass=randomBytes(24).toString('hex');
+ await assert.rejects(initialize(keys,'short'));
+ const fingerprint=await initialize(keys,pass);
+ await assert.rejects(initialize(keys,pass),{code:'EEXIST'});
+ const privatePem=await readFile(join(keys,'rsn-test-private.pem'),'utf8');
+ assert.match(privatePem,/^-----BEGIN ENCRYPTED PRIVATE KEY-----/);
+ assert.throws(()=>createPrivateKey({key:privatePem,passphrase:'wrong'}));
+ const privateKey=createPrivateKey({key:privatePem,passphrase:pass});
+ const publicKey=(await readFile(join(keys,'rsn-test-public.txt'),'utf8')).trim();
+ assert.equal(publicKey,createPublicKey(privateKey).export({format:'der',type:'spki'}).toString('base64'));
+ const id='rsn_biz_'+randomBytes(16).toString('hex'),runtime=join(root,id);
+ await mkdir(runtime);
+ const pilot=businessActivation(runtime,id,publicKey);
+ const {request,state}=await pilot.setupStatus();
+ assert.equal(state,'missing');
+ assert.deepEqual(request,{schema:1,channel:'TEST',product:'RS Nextward ERP',businessId:id,issuerFingerprint:fingerprint});
+ for(const bad of [{owner:'private'},{channel:'production'},{issuerFingerprint:'0'.repeat(64)},{businessId:'invalid'}])
+   assert.throws(()=>issueTestLicense({...request,...bad},privateKey,5));
+ for(const days of [0,366,1.5])assert.throws(()=>issueTestLicense(request,privateKey,days));
+ const license=issueTestLicense(request,privateKey,7);
+ assert.equal(license.grant.expiresAt-license.grant.issuedAt,7*86400000);
+ assert.equal((await pilot.activate(license)).state,'verified');
+ assert.deepEqual(await pilot.setupStatus(),{state:'verified',expiresAt:license.grant.expiresAt});
+});

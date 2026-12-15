@@ -1208,13 +1208,20 @@ export default function App() {
             <div className="pb-4 pt-4">
               <h1 className="font-heading text-xl font-bold tracking-tight text-slate-950 sm:text-2xl">{ownerStep?'Create your administrator account':recoverOwner?'Recover your business':'Set up your business'}</h1>
               <p className="mt-1.5 max-w-2xl break-words text-xs leading-relaxed text-slate-500 sm:text-sm">
-                {ownerStep?(recoverOwner?'Use the email registered to your existing business.':'Step 2 of 2 · '+business.name):'Step 1 of 2 · Business details'}
+                {ownerStep?(recoverOwner?'Use the email registered to your existing business.':'Step 2 of 2 · '+business.name):recoverOwner?'Step 1 of 2 · Recovery options':'Step 1 of 2 · Business details'}
               </p>
               <button type="button" disabled={isCreatingAdmin||logoPending} className="mt-2 text-sm font-semibold text-blue-800 underline" onClick={()=>{setLoginEmail(setupEmail.trim());setSetupPassword('');setSetupConfirmPassword('');setLoginError('');setShowLogin(true);}}>Already have an account? Log in</button>
-              {!ownerStep&&<><label className="mt-2 flex gap-2 text-sm"><input type="checkbox" disabled={isCreatingAdmin||logoPending} checked={recoverOwner} onChange={e=>{setSetupError('');setRecoverOwner(e.target.checked);}}/>Recover my business from Google Drive after setup</label>
-              <p className="text-xs text-slate-600">
-                {recoverOwner&&'This database has no accounts. Create a local administrator using your registered email, then sign in. Have your linked recovery code or your original Google account and both recovery keys ready. No data will be replaced automatically.'}
-              </p></>}
+              {!ownerStep&&<fieldset disabled={isCreatingAdmin||logoPending} className="mt-3">
+                <legend className="sr-only">Choose how to set up this computer</legend>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {[false,true].map(recover=><label key={String(recover)} className={'flex min-w-0 cursor-pointer items-start gap-2 rounded-xl border p-3 text-sm focus-within:ring-2 focus-within:ring-blue-700 '+(recoverOwner===recover?'border-amber-500 bg-amber-50':'border-slate-300')}>
+                    <input className="mt-1 shrink-0 accent-slate-900" type="radio" name="setup-mode" checked={recoverOwner===recover} onChange={()=>{setSetupError('');setRecoverOwner(recover);}}/>
+                    <span><strong className="block">{recover?'Recover from Google Drive':'Start a new business'}</strong>
+                    <span className="text-xs text-slate-600">{recover?'Review a saved backup after login.':'Create a new, empty workspace.'}</span></span>
+                  </label>)}
+                </div>
+                {recoverOwner&&<p role="status" className="mt-3 rounded-lg bg-slate-50 p-3 text-sm text-slate-700">Use your registered email to create a local administrator, then sign in. Have your linked recovery code or your original Google account and both recovery keys ready. No data will be replaced automatically.</p>}
+              </fieldset>}
             </div>
 
             {!ownerStep&&!recoverOwner&&<div className="grid gap-4 sm:grid-cols-2">

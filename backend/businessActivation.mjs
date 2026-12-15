@@ -1,7 +1,7 @@
 import {createPublicKey,randomUUID} from 'node:crypto';
 import {lstat,open,readFile,rename,unlink} from 'node:fs/promises';
 import {basename,join} from 'node:path';
-import {verifyBusinessLicense,licenseRequest} from '../scripts/business-license.mjs';
+import {verifyBusinessLicense,licenseRequest,issuerFingerprint} from '../scripts/business-license.mjs';
 
 const maxBytes=8192;
 function trustedIssuer(value){
@@ -61,5 +61,10 @@ export function businessActivation(root,id,issuerSpki){
      return await status();
    }finally{await unlink(tmp).catch(()=>{});}
  }
- return {status,activate};
+ async function setupStatus(){
+   const result=await status();
+   if(!issuer||result.state==='verified'||result.state==='unavailable')return result;
+   return {...result,request:{...licenseRequest(id),issuerFingerprint:issuerFingerprint(issuer)}};
+ }
+ return {status,activate,setupStatus};
 }

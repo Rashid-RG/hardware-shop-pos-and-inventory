@@ -3293,7 +3293,7 @@ app.get('/api/auth/setup-status', requireLocalSetup, async (_req, res) => {
     const users = await pool.query('SELECT EXISTS(SELECT 1 FROM users) AS has_users');
     const setupRequired=users.rows[0]?.has_users===false;
     const activation=setupRequired?pilotActivation():null;
-    return res.json({setupRequired,...(activation?{activation:await activation.status()}:{})});
+    return res.json({setupRequired,...(activation?{activation:await activation.setupStatus()}:{})});
   } catch {
     return res.status(503).json({ error: 'Could not verify administrator setup state.' });
   }
@@ -3358,7 +3358,7 @@ app.post('/api/auth/setup-admin', requireLocalSetup, loginLimiter, async (req, r
       await client.query('ROLLBACK');
       return res.status(409).json({ error: 'Setup is closed because user accounts already exist. Sign in with an existing administrator.' });
     }
-    const activation=await pilotActivation()?.status();
+    const activation=await pilotActivation()?.setupStatus();
     if(activation&&activation.state!=='verified'){
       await client.query('ROLLBACK');
       return res.status(403).json({activation,error:'Verify your TEST license before creating the first administrator.'});

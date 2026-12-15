@@ -1,8 +1,8 @@
 import React,{useRef,useState} from 'react';
-import {FileKey2,ShieldCheck} from 'lucide-react';
+import {Download,FileKey2,ShieldCheck} from 'lucide-react';
 import {ProductBrand} from './BusinessBrand';
 
-export type Activation={state:string;expiresAt?:number};
+export type Activation={state:string;expiresAt?:number;request?:{businessId:string;issuerFingerprint:string}};
 const guidance:Record<string,string>={
  missing:'Choose the TEST license file supplied by RS Nextward for this business.',
  invalid:'This file could not be verified. Choose the original license file from RS Nextward.',
@@ -20,6 +20,17 @@ export function BusinessActivation({initial,onVerified,onLogin}:{initial:Activat
  const [message,setMessage]=useState(guidance[initial.state]||guidance.invalid);
  const [busy,setBusy]=useState(false);
  const lock=useRef(false);
+ const request=initial.request;
+ const canRequest=request&&/^rsn_biz_[0-9a-f]{32}$/.test(request.businessId)&&/^[0-9a-f]{64}$/.test(request.issuerFingerprint);
+ function downloadRequest(){
+   if(!request||!canRequest)return;
+   const data={schema:1,product:'RS Nextward ERP',channel:'TEST',businessId:request.businessId,issuerFingerprint:request.issuerFingerprint};
+   const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+   const link=document.createElement('a');
+   link.href=url;link.download='RSN-Request-'+request.businessId.slice(-8)+'.json';
+   document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
+   setMessage('Send the request file to RS Nextward. Choose the signed license when you receive it.');
+ }
  async function check(file:File){
   if(lock.current)return;
   lock.current=true;setBusy(true);
@@ -50,6 +61,11 @@ export function BusinessActivation({initial,onVerified,onLogin}:{initial:Activat
     <input className="absolute inset-0 w-full cursor-pointer opacity-0" type="file" accept=".json,application/json" disabled={busy}
      aria-describedby="license-message" onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void check(f);}}/>
    </label>}
+   {canRequest&&<div className="mt-5 border-t border-slate-200 pt-4">
+     <h2 className="font-semibold">Need a license?</h2>
+     <p className="mt-1 text-sm text-slate-600">Send RS Nextward a request for this installation. It contains identifiers only, not your password or business records.</p>
+     <button type="button" disabled={busy} onClick={downloadRequest} className="mt-2 inline-flex min-h-11 items-center gap-2 rounded text-sm font-bold text-blue-800 underline"><Download className="size-4" aria-hidden="true"/>Download license request</button>
+   </div>}
    <button type="button" disabled={busy} onClick={onLogin} className="mt-3 min-h-11 w-full rounded-xl border border-slate-300 text-sm font-semibold">Back to login</button>
   </section>
  </main>;

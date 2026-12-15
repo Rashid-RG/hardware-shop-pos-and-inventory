@@ -1,3 +1,4 @@
+import {issueTestLicense} from '../owner-tools/issue-pilot-license.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomBytes,generateKeyPairSync,sign} from 'node:crypto';
@@ -67,15 +68,17 @@ test('two independent businesses: login, customer, branding, file and encrypted 
  async function create(label,logoUrl){
    const request=newBusinessRequest();
    const grant={...request,serial:hex(16),issuedAt:Date.now(),expiresAt:Date.now()+600000};
-   const license={grant,signature:sign(null,licensePayload(grant),privateKey).toString('base64url')};
-   const runtime=await provisionTestBusiness({admin,root,id:request.businessId,issuer:publicKey,license,created:{databases,roles}});
+   const missing=instances.length===1;
+   const license=missing?undefined:{grant,signature:sign(null,licensePayload(grant),privateKey).toString('base64url')};
+   const runtime=await provisionTestBusiness({admin,root,id:request.businessId,issuer:publicKey,license,requestOnly:missing,created:{databases,roles}});
    const b={...runtime,port:36171+instances.length,key:randomBytes(32),label,logoUrl};
    instances.push(b);
-   const saved=JSON.parse(await readFile(join(b.root,'license-test.json'),'utf8'));
-   assert.equal(verifyBusinessLicense(saved,b.id,publicKey).serial,grant.serial);
+   if(missing)await assert.rejects(readFile(join(b.root,'license-test.json')),{code:'ENOENT'});
+   else{
+     const saved=JSON.parse(await readFile(join(b.root,'license-test.json'),'utf8'));
+     assert.equal(verifyBusinessLicense(saved,b.id,publicKey).serial,grant.serial);
+   }
    await writeFile(join(b.root,'uploads','sample.txt'),label);
-   const missing=instances.length===2;
-   if(missing)await rm(join(b.root,'license-test.json'));
    await launch(b);
    const account={email,password:'CI-'+hex(20)};
    const business={name:'Sample Trading',address:label,invoicePrefix:'TEST',phone:''};
@@ -88,9 +91,11 @@ test('two independent businesses: login, customer, branding, file and encrypted 
      const other=JSON.parse(await readFile(join(instances[0].root,'license-test.json'),'utf8'));
      await call(b,'auth/setup-license','POST',other,null,422);
      assert.equal((await status()).activation.state,'missing');
-     await call(b,'auth/setup-license','POST',saved,null,200);
+     const replacement=issueTestLicense(initial.activation.request,privateKey,1);
+     await call(b,'auth/setup-license','POST',replacement,null,200);
+     b.renewedUntil=replacement.grant.expiresAt;
    }
-   assert.deepEqual((await status()).activation,{state:'verified',expiresAt:grant.expiresAt});
+   assert.deepEqual((await status()).activation,{state:'verified',expiresAt:b.renewedUntil??grant.expiresAt});
    await call(b,'auth/setup-admin','POST',form,null,201);
    assert.deepEqual(await status(),{setupRequired:false});
    await call(b,'auth/setup-license','POST',saved,null,409);

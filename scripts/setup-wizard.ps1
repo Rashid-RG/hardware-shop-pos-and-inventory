@@ -6,7 +6,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $setupSource=$root
 $nativeStaging=$env:ARS_NATIVE_SETUP_STAGING
 $setupCompleted=$false
-$title = 'RS Nextward | ARS Distributors Setup'
+$title = 'RS Nextward ERP | Windows Setup (TEST)'
 $mutex = New-Object System.Threading.Mutex($false,'Local\ARSDistributorFreshSetup')
 $owned = $false
 function Confirm-Step([string]$message) {
@@ -185,13 +185,13 @@ try {
  if ($hasOfflineNpm -ne $hasOfflinePostgres) {throw 'Incomplete offline installation media. Both signed dependency bundles are required.'}
  $offlineEdition=$hasOfflineNpm -and $hasOfflinePostgres
  $script:arsOfflineOnly=$offlineEdition
- $welcomeMessage='Thank you for choosing RS Nextward.'+"`r`n`r`n"
+ $welcomeMessage='RS Nextward ERP for Windows - TEST only. Do not enter live business data.'+"`r`n`r`n"
  if ($offlineEdition) {
-  $welcomeMessage+='Welcome to ARS Distributors offline setup. Application dependencies and PostgreSQL are included. Setup will not use online package downloads. Missing Windows prerequisites require verified bundled installers or separate preparation. Administrator permission or a restart may be required.'
+  $welcomeMessage+='Offline setup includes the app and PostgreSQL. No packages will be downloaded. If a Windows component is missing, use the verified installer supplied with this kit or ask support. Windows may ask for permission or a restart.'
  } else {
-  $welcomeMessage+='Welcome to ARS Distributors online setup. Setup checks Node.js and Docker Desktop and downloads missing requirements when needed. Keep your internet connection available.'
+  $welcomeMessage+='Stay connected to the internet. Setup checks Node.js and Docker Desktop and downloads missing components. Windows may ask for permission or a restart.'
  }
- if (-not (Show-ArsSetupPage 'Welcome to Setup' $welcomeMessage 'Continue')) { return }
+ if (-not (Show-ArsSetupPage 'Set up RS Nextward ERP' $welcomeMessage 'Continue')) { return }
  [void](Get-ArsReleaseTrustBytes)
  # Invalid or older setup checkpoints must never become fresh installation
  # permission. Route them to diagnostics instead of a generic failure screen.
@@ -344,7 +344,7 @@ try {
   if (-not (Show-ArsSetupPage 'Recover interrupted installation' ("An earlier setup folder already exists. Setup can continue in a new, separate folder without modifying the earlier files or database."+[Environment]::NewLine+[Environment]::NewLine+"New location: "+$recoveryDestination) 'Use new folder')) { return }
   $destination=$recoveryDestination
  }
- if (-not (Show-ArsSetupPage 'Ready to install' ('Install permanently in: '+$destination+[Environment]::NewLine+'Setup copies verified files and prepares a fresh private database.') 'Install')) { return }
+ if (-not (Show-ArsSetupPage 'Ready to install' ('Install in: '+$destination+[Environment]::NewLine+[Environment]::NewLine+'Setup will copy the verified app and create a new private database. If you expected to see an existing business, cancel and contact support before continuing.') 'Install')) { return }
  # Reserve additional build/dependency space on the selected drive.
  # If the destination shares the Windows volume, combine the reserves.
  $sameVolume=[IO.Path]::GetPathRoot($destination) -ieq [IO.Path]::GetPathRoot($env:WINDIR)
@@ -487,7 +487,7 @@ try {
   }
  }
  Set-ArsProgress 5 'Setup steps completed.'
- if (Show-ArsSetupPage 'Installation completed' ('Thank you for choosing RS Nextward.'+"`r`n`r`n"+'Application files, database preparation and desktop shortcuts are ready.'+"`r`n`r`n"+'Installation location: '+$root+"`r`n`r`n"+'Launch ARS to verify application readiness and register the first administrator. The Maintenance Center is available from the Start menu. This remains an acceptance build.'+[Environment]::NewLine+[Environment]::NewLine+$feedSummary) 'Launch ARS') {
+ if (Show-ArsSetupPage 'Installation completed' ('TEST installation ready. Open the app to check startup and create your first administrator or review recovery options.'+"`r`n`r`n"+'To open it later, use the ARS Distributors shortcut. Maintenance Center is in the Start menu.'+"`r`n`r`n"+$feedSummary+"`r`n`r`n"+'Installed in: '+$root) 'Open app') {
   Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList ('"'+(Join-Path $root 'Launch-Hardware-POS.vbs')+'"')
  }
 } catch {
