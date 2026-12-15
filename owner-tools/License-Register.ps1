@@ -20,7 +20,17 @@ function Show-LicenseRegister($archive,$snapshot,[switch]$Probe) {
  $panel.MinimumSize=New-Object Drawing.Size(958,440)
  $heading=New-Object Windows.Forms.Label
  $heading.SetBounds(18,10,904,32)
- $heading.Text="Businesses: $($snapshot.businesses)   |   Follow-up: $($snapshot.followUp)   |   Skipped files: $($snapshot.rejected)   |   Due soon: within 30 days (UTC)."
+ $heading.BackColor=$panel.ForeColor
+ $heading.ForeColor=[Drawing.Color]::White
+ $heading.TextAlign='MiddleLeft'
+ $dashboard={
+  [long]$minorTotal=0
+  foreach($businessNote in $notes.Values){
+   foreach($line in $businessNote.payments){if($line -and !$line.voidedUtc){$minorTotal+=[long]$line.minor}}
+  }
+  $heading.Text="   Businesses: $($snapshot.businesses)   |   Follow-up: $($snapshot.followUp)   |   Skipped files: $($snapshot.rejected)   |   All recorded (LKR): $(([decimal]$minorTotal/100).ToString('N2'))   |   Due soon: 30 days"
+ }
+ & $dashboard
  $filter=New-Object Windows.Forms.TextBox
  $filter.SetBounds(160,46,290,30)
  $label=New-Object Windows.Forms.Label
@@ -126,7 +136,12 @@ function Show-LicenseRegister($archive,$snapshot,[switch]$Probe) {
   $chosen=$list.SelectedItems[0].Tag
   $priorNote=$notes[$chosen.businessId]
   if(!$priorNote.name){[void][Windows.Forms.MessageBox]::Show($panel,'Save the business name in Business details first.');return}
-  $notes[$chosen.businessId]=Show-RenewalHistory $panel $store $snapshot.issuer $chosen $priorNote
+  $notes[$chosen.businessId]=Show-RenewalHistory $panel $store $snapshot.issuer $chosen $priorNote $folder.Text $archive
+  & $dashboard
+  if($panel.Tag){
+   $status.Text='Renewal created. Reopen the register to prepare a verified customer copy: '+$panel.Tag.output
+   $panel.Close()
+  }
  })
  $details.Add_Click({
   $chosen=$list.SelectedItems[0].Tag

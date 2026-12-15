@@ -75,14 +75,30 @@ try{
    if($pending.Count -ne 1 -or $pending[0].'Business ID' -cne $reviewed.businessId){throw 'Reminder report mismatch.'}
    $sent=Invoke-LicenseOperation @{action='copy';dir=$params.dir;folder=$fixture;path=$params.path;serial=$check.serial;destination=$fixture}
    if(!(Test-Path -LiteralPath $sent.output)){throw 'Missing delivery file.'}
+   $store=Join-Path $fixture 'probe-notes'
+   $row=$inventoryResult.rows[0]
+   $issuer=$inventoryResult.issuer
+   $prior=Read-OwnerBusiness $store $issuer $row.businessId
+   $denied=$false
+   try { [void](Invoke-PaidRenewal $store $issuer $row $prior 'RSN-TEST-101' $params.dir $fixture $phrase) } catch { $denied=($_.Exception.Message -eq 'Receipt no longer eligible.') }
+   if(!$denied){throw 'Voided receipt accepted.'}
+   $change=@{kind='record';reference='TEST-EXTEND';amount=[decimal]100;received='2025-01-01';until=[datetime]::UtcNow.AddDays(60).ToString('yyyy-MM-dd')}
+   $paid=Save-OwnerBusiness $store $issuer $row $prior 'Demo Traders' 'Pilot' 'Awaiting reply' $change
+   $renewed=Invoke-PaidRenewal $store $issuer $row $paid 'TEST-EXTEND' $params.dir $fixture $phrase
+   $checkedAgain=Invoke-LicenseOperation @{action='check';dir=$params.dir;path=$params.path;file=$renewed.output}
+   if($checkedAgain.expiresUtc -cne ($change.until+'T18:30:00.000Z')){throw 'Renewal expiry mismatch.'}
    if(!$check.serial -or $check.businessId -cne $reviewed.businessId){ throw 'Review mismatch.' }
   `,pass);
   const files=(await readdir(base)).filter(name=>/^RSN-TEST-[0-9a-f]{32}\.json$/.test(name));
-  assert.equal(files.length,1);
-  const record=JSON.parse(await readFile(join(base,files[0]),'utf8'));
+  assert.equal(files.length,2);
+  const records=await Promise.all(files.map(async f=>JSON.parse(await readFile(join(base,f),'utf8'))));
+  records.sort((a,b)=>a.grant.expiresAt-b.grant.expiresAt);
+  const [record,renewed]=records;
+  assert.ok(!JSON.stringify(renewed).includes('TEST-EXTEND'));
+  const original='RSN-TEST-'+record.grant.serial+'.json';
   const delivery=join(base,'RSN-delivery-'+record.grant.serial);
-  assert.deepEqual(await readdir(delivery),files);
-  assert.deepEqual(JSON.parse(await readFile(join(delivery,files[0]),'utf8')),record);
+  assert.deepEqual(await readdir(delivery),[original]);
+  assert.deepEqual(JSON.parse(await readFile(join(delivery,original),'utf8')),record);
   assert.equal(record.grant.expiresAt-record.grant.issuedAt,7*86400000);
   assert.equal((await open().activate(record)).state,'verified');
   assert.equal((await open().setupStatus()).state,'verified');

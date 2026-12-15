@@ -1,6 +1,6 @@
 // Owner workstation only. No production grants, customers, credentials or network access.
 import {createPrivateKey,createPublicKey,generateKeyPairSync,randomBytes,sign} from 'node:crypto';
-import {readFile,writeFile,mkdir,realpath,lstat,readdir} from 'node:fs/promises';
+import {readFile,writeFile,mkdir,realpath,lstat,readdir,open,unlink} from 'node:fs/promises';
 import {join,relative,resolve,dirname,isAbsolute,sep} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createInterface} from 'node:readline/promises';
@@ -179,4 +179,42 @@ export async function prepareCopy(dir,path,folder,serial,destination){
  const output=join(delivery,name);
  await save(output,JSON.stringify(record,null,2)+'\n');
  return {output};
+}
+
+// Inclusive Sri Lankan civil date; grants use an exclusive UTC instant.
+export function renewalExpiry(until){
+ if(typeof until!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(until))throw Error('Invalid date.');
+ const midnight=Date.parse(until+'T00:00:00Z');
+ if(new Date(midnight).toISOString().slice(0,10)!==until)throw Error('Invalid date.');
+ return midnight+(24*60-330)*60000;
+}
+export async function renewGrant(dir,folder,selection,passphrase){
+ const {businessId,serial,issuer,until}=selection;
+ const fields=licenseRequest(businessId);
+ if(typeof serial!=='string'||!/^[0-9a-f]{32}$/.test(serial))throw Error('Bad serial.');
+ const expiresAt=renewalExpiry(until);
+ const archive=await realpath(folder);external(archive);
+ const root=await realpath(dir);external(root);
+ const lock=join(archive,'.rsn-renew-'+businessId+'.lock');
+ const handle=await open(lock,'wx',0o600);
+ try{
+  const snapshot=await register(root,archive);
+  const prior=snapshot.rows.find(row=>row.businessId===businessId&&row.primary&&row.serial===serial);
+  if(snapshot.issuer!==issuer||snapshot.rejected||!prior||snapshot.rows.length>=1000||
+     snapshot.rows.some(row=>row.businessId===businessId&&row.state==='Future')||
+     expiresAt<=Date.parse(prior.expires))throw Error('Review archive and paid-through date.');
+  const issuedAt=Date.now();
+  if(expiresAt<=issuedAt||expiresAt>issuedAt+365*86400000)throw Error('Outside TEST period.');
+  const pem=await readSmall(join(root,privateFile),4096);
+  if(!pem.startsWith('-----BEGIN ENCRYPTED PRIVATE KEY-----'))throw Error('Encrypted issuer required.');
+  const key=createPrivateKey({key:pem,passphrase});
+  const pub=createPublicKey(key);
+  if(issuerFingerprint(pub)!==issuer)throw Error('Issuer mismatch.');
+  const grant={...fields,serial:randomBytes(16).toString('hex'),issuedAt,expiresAt};
+  const record={grant,signature:sign(null,licensePayload(grant),key).toString('base64url')};
+  verifyBusinessLicense(record,businessId,pub);
+  const output=join(archive,'RSN-TEST-'+grant.serial+'.json');
+  await save(output,JSON.stringify(record,null,2)+'\n');
+  return {output,serial:grant.serial,expiresUtc:new Date(expiresAt).toISOString()};
+ }finally{await handle.close();await unlink(lock);}
 }

@@ -1,4 +1,5 @@
 # TEST records only. This does not process payments or authorize access.
+. (Join-Path $PSScriptRoot 'Confirm-Renewal.ps1')
 function Update-RenewalEntries($entries,$change,$row) {
  $items=@($entries | Where-Object { $null -ne $_ })
  $reference=([string]$change.reference).Trim().ToUpperInvariant()
@@ -21,7 +22,7 @@ function Update-RenewalEntries($entries,$change,$row) {
  } else {throw 'Unknown action.'}
  return $items
 }
-function Show-RenewalHistory($parentWindow,$store,$issuer,$row,$previous,[switch]$Probe){
+function Show-RenewalHistory($parentWindow,$store,$issuer,$row,$previous,$keyDir,$archivePath,[switch]$Probe){
  $win=New-Object Windows.Forms.Form
  $win.Text='Renewal payments | TEST'
  $win.StartPosition='CenterParent'
@@ -68,12 +69,15 @@ function Show-RenewalHistory($parentWindow,$store,$issuer,$row,$previous,[switch
  $backButton.DialogResult='Cancel'
  $win.CancelButton=$backButton
  $voidButton=Add-PaymentControl Button '&Void selected record' 150 415 205 42
+ $renewButton=Add-PaymentControl Button '&Renew TEST...' 366 415 182 42
+ $renewButton.Enabled=$false
  $recordButton=Add-PaymentControl Button '&Record payment' 564 415 206 42
  $recordButton.BackColor=[Drawing.Color]::FromArgb(255,195,33)
  $recordButton.FlatStyle='Flat'
  $refreshPayments={
   $history.Items.Clear()
   $voidButton.Enabled=$false
+  $renewButton.Enabled=$false
   [long]$totalMinor=0
   $lastDate=''
   foreach($payment in ($win.Tag.payments | Sort-Object recordedUtc -Descending)){
@@ -93,7 +97,16 @@ function Show-RenewalHistory($parentWindow,$store,$issuer,$row,$previous,[switch
   if(!$lastDate){$lastDate='None'}
   $summary.Text='Recorded total: LKR '+([decimal]$totalMinor/100).ToString('N2')+'     |     Latest paid-through date: '+$lastDate
  }
- $history.Add_SelectedIndexChanged({$voidButton.Enabled=($history.SelectedItems.Count -eq 1 -and !$history.SelectedItems[0].Tag.voidedUtc)})
+ $history.Add_SelectedIndexChanged({$voidButton.Enabled=($history.SelectedItems.Count -eq 1 -and !$history.SelectedItems[0].Tag.voidedUtc)
+  $renewButton.Enabled=($voidButton.Enabled -and $history.SelectedItems[0].Tag.serial -ceq $row.serial)
+ })
+ $renewButton.Add_Click({
+  $result=Confirm-PaidRenewal $win $store $issuer $row $win.Tag $history.SelectedItems[0].Tag $keyDir $archivePath
+  if($result){
+   $parentWindow.Tag=$result
+   $win.Close()
+  }
+ })
  $persist={
   param($change)
   $prior=$win.Tag
@@ -119,13 +132,13 @@ function Show-RenewalHistory($parentWindow,$store,$issuer,$row,$previous,[switch
  })
  $voidButton.Add_Click({
   $selectedPayment=$history.SelectedItems[0].Tag
-  if([Windows.Forms.MessageBox]::Show($win,"Mark $($selectedPayment.reference) as void? This keeps the history and does not refund money.",'Confirm correction','YesNo','Question','Button2') -eq 'Yes'){
+  if([Windows.Forms.MessageBox]::Show($win,"Mark $($selectedPayment.reference) as void? This keeps the history and does not refund money or revoke issued licenses.",'Confirm correction','YesNo','Question','Button2') -eq 'Yes'){
    & $persist @{kind='void';reference=$selectedPayment.reference}
   }
  })
  try {
   & $refreshPayments
-  if($Probe){if($history.Items.Count -ne 1 -or $history.Items[0].SubItems[4].Text -ne 'Voided'){throw 'History display mismatch.'};return}
+  if($Probe){Confirm-PaidRenewal $win $store $issuer $row $previous $previous.payments[0] $keyDir $archivePath -Probe; if($history.Items.Count -ne 1 -or $history.Items[0].SubItems[4].Text -ne 'Voided'){throw 'History display mismatch.'};return}
   [void]$win.ShowDialog($parentWindow)
   return $win.Tag
  } finally { $win.Dispose() }

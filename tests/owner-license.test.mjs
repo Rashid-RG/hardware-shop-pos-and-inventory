@@ -156,3 +156,37 @@ test('one reminder per business; future grants do not hide expiry and older copi
  await writeFile(join(root,'RSN-TEST-corrupt.json'),'{}');
  await assert.rejects(exportReminders(dir,root),/skipped files/);
 });
+
+import {renewGrant,renewalExpiry} from '../owner-tools/issue-pilot-license.mjs';
+test('renewal extends through Sri Lankan date once, without leaking private receipt fields',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'rsn-renew-'));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const dir=join(root,'issuer'),pass=randomBytes(24).toString('hex');
+ const issuer=await initialize(dir,pass);
+ const key=createPrivateKey({key:await readFile(join(dir,'rsn-test-private.pem')),passphrase:pass});
+ const businessId='rsn_biz_'+'7'.repeat(32);
+ const request={schema:1,channel:'TEST',product:'RS Nextward ERP',issuerFingerprint:issuer,businessId};
+ const prior=issueTestLicense(request,key,7);
+ const serial=prior.grant.serial;
+ const file=join(root,'RSN-TEST-'+serial+'.json');
+ await writeFile(file,JSON.stringify(prior));
+ const date=days=>new Date(Date.now()+days*86400000).toISOString().slice(0,10);
+ const selected={businessId,serial,issuer,until:date(60),reference:'PRIVATE'};
+ assert.throws(()=>renewalExpiry('2025-02-29'));
+ for(const patch of [{issuer:'0'.repeat(64)},{serial:'1'.repeat(32)},{until:date(1)},{until:date(370)}])
+  await assert.rejects(renewGrant(dir,root,{...selected,...patch},pass));
+ await assert.rejects(renewGrant(dir,root,selected,'wrong'));
+ const results=await Promise.allSettled([1,2].map(()=>renewGrant(dir,root,selected,pass)));
+ const done=results.filter(result=>result.status==='fulfilled');
+ assert.equal(done.length,1);
+ const {output,expiresUtc}=done[0].value;
+ assert.equal(expiresUtc,selected.until+'T18:30:00.000Z');
+ const data=await readFile(output,'utf8');
+ assert.ok(!data.includes('PRIVATE'));
+ assert.deepEqual(JSON.parse(await readFile(file,'utf8')),prior);
+ await assert.rejects(renewGrant(dir,root,selected,pass));
+ const rows=await register(dir,root);
+ assert.equal(rows.rows.length,2);
+ assert.equal(rows.followUp,0);
+ assert.equal(rows.rows.find(x=>x.primary).serial,JSON.parse(data).grant.serial);
+});

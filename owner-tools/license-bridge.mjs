@@ -1,5 +1,5 @@
 // One local operation per process. Never send secrets in arguments or report exceptions.
-import {review,issueFile,checkFile,register,prepareCopy,exportReminders} from './issue-pilot-license.mjs';
+import {review,issueFile,checkFile,register,prepareCopy,exportReminders,renewGrant} from './issue-pilot-license.mjs';
 let stage='input';
 async function run(){
  let input='';
@@ -10,6 +10,7 @@ async function run(){
  }
  const {action,dir,path,file,days,passphrase,confirmed,folder,serial,destination}=JSON.parse(input.trim());
  stage='fields';
+ if(action==="renew"&&dir&&folder&&confirmed&&typeof passphrase==="string")return renewGrant(dir,folder,confirmed,passphrase);
  if(action==='reminders'&&dir&&folder)return exportReminders(dir,folder);
  if(action==="register"&&dir&&folder)return register(dir,folder);
  if(action==="copy"&&dir&&path&&folder&&destination)return prepareCopy(dir,path,folder,serial,destination);
