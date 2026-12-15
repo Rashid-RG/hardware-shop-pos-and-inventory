@@ -69,6 +69,9 @@ try{
    $inventoryResult=Invoke-LicenseOperation @{action='register';dir=$params.dir;folder=$fixture}
    if($inventoryResult.rows.Count -ne 1 -or $inventoryResult.rows[0].state -ne 'Due soon'){throw 'Missing renewal reminder.'}
    Show-LicenseRegister $fixture $inventoryResult -Probe
+   $report=Invoke-LicenseOperation @{action='reminders';dir=$params.dir;folder=$fixture}
+   $pending=@(Import-Csv -LiteralPath $report.output)
+   if($pending.Count -ne 1 -or $pending[0].'Business ID' -cne $reviewed.businessId){throw 'Reminder report mismatch.'}
    $sent=Invoke-LicenseOperation @{action='copy';dir=$params.dir;folder=$fixture;path=$params.path;serial=$check.serial;destination=$fixture}
    if(!(Test-Path -LiteralPath $sent.output)){throw 'Missing delivery file.'}
    if(!$check.serial -or $check.businessId -cne $reviewed.businessId){ throw 'Review mismatch.' }

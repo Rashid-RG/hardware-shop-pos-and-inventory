@@ -117,3 +117,42 @@ test('owner register authenticates history and exports only a current matching g
  await writeFile(join(root,name),JSON.stringify(record));
  assert.equal((await register(dir,root)).rows.length,0);
 });
+
+import {exportReminders} from '../owner-tools/issue-pilot-license.mjs';
+test('one reminder per business; future grants do not hide expiry and older copies cannot ship',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'rsn-follow-up-'));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const dir=join(root,'issuer'),pass=randomBytes(24).toString('hex');
+ const issuerFingerprint=await initialize(dir,pass);
+ const key=createPrivateKey({key:await readFile(join(dir,'rsn-test-private.pem')),passphrase:pass});
+ const request={schema:1,channel:'TEST',product:'RS Nextward ERP',issuerFingerprint,businessId:'rsn_biz_'+'1'.repeat(32)};
+ const path=join(root,'request.json');
+ await writeFile(path,JSON.stringify(request));
+ async function add(req,days){
+  const record=issueTestLicense(req,key,days);
+  await writeFile(join(root,'RSN-TEST-'+record.grant.serial+'.json'),JSON.stringify(record));
+  return record.grant;
+ }
+ const old=await add(request,4);
+ await new Promise(resolve=>setTimeout(resolve,10));
+ const longer=await add(request,90);
+ const pending=await add({...request,businessId:'rsn_biz_'+'2'.repeat(32)},14);
+ const before=await register(dir,root,old.issuedAt);
+ assert.equal(before.followUp,1);
+ assert.equal(before.rows.find(x=>x.followUp).serial,old.serial);
+ const now=await register(dir,root);
+ assert.equal(now.businesses,2);
+ assert.equal(now.rows.length,3);
+ assert.equal(now.followUp,1);
+ assert.equal(now.rows.find(x=>x.followUp).serial,pending.serial);
+ assert.equal(now.rows.find(x=>x.serial===longer.serial).primary,true);
+ await assert.rejects(prepareCopy(dir,path,root,old.serial,root),/latest coverage/);
+ const after=await register(dir,root,longer.expiresAt);
+ assert.equal(after.followUp,2);
+ const report=await exportReminders(dir,root);
+ assert.equal(report.count,1);
+ const csv=await readFile(report.output,'utf8');
+ assert.equal(csv,'Business ID,Status,Expiry UTC,TEST serial\r\n'+pending.businessId+',Due soon,'+new Date(pending.expiresAt).toISOString()+','+pending.serial+'\r\n');
+ await writeFile(join(root,'RSN-TEST-corrupt.json'),'{}');
+ await assert.rejects(exportReminders(dir,root),/skipped files/);
+});

@@ -105,7 +105,7 @@ jobs:
             [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errorsFound)
             if ($errorsFound) { throw "$($_.Name): $($errorsFound.Message)" }
           }
-      - name: Rehearse Windows registration, license handoff, register and customer copy
+      - name: Rehearse Windows registration, license handoff, renewal report and customer copy
         shell: powershell
         run: node owner-tools/windows-handoff.integration.mjs
       - name: Exercise Windows setup choices without installing

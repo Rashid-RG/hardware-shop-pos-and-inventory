@@ -130,8 +130,35 @@ export async function register(dir,folder,now=Date.now()){
    rows.push({businessId,serial,state,expires:new Date(expiresAt).toISOString()});
   }catch{rejected++;}
  }
- rows.sort((a,b)=>a.expires.localeCompare(b.expires));
- return {rows,rejected};
+ rows.sort((a,b)=>Date.parse(a.expires)-Date.parse(b.expires)||a.serial.localeCompare(b.serial));
+ // Prefer the longest coverage already started. A future file cannot
+ // suppress an existing reminder. If all are future, show the first expiry.
+ const selected=new Map();
+ for(const row of rows){
+  if(!selected.has(row.businessId)||row.state!=='Future')selected.set(row.businessId,row);
+ }
+ let followUp=0;
+ for(const row of rows){
+  row.primary=selected.get(row.businessId)===row;
+  row.followUp=row.primary&&(row.state==='Due soon'||row.state==='Expired');
+  if(row.followUp)followUp++;
+ }
+ return {rows,rejected,businesses:selected.size,followUp};
+}
+
+export async function exportReminders(dir,folder){
+ const archive=await realpath(folder);
+ const report=await register(dir,archive);
+ if(report.rejected)throw Error('Resolve skipped files before exporting.');
+ const pending=report.rows.filter(row=>row.followUp);
+ if(!pending.length)throw Error('No pending reminders.');
+ // Fields are signature-checked fixed-format IDs, generated UTC dates and
+ // enum labels. No filenames, customer contacts or user-entered CSV cells.
+ const lines=['Business ID,Status,Expiry UTC,TEST serial',
+  ...pending.map(row=>[row.businessId,row.state,row.expires,row.serial].join(','))];
+ const output=join(archive,'RSN-owner-follow-up-'+randomBytes(8).toString('hex')+'.csv');
+ await save(output,lines.join('\r\n')+'\r\n');
+ return {output,count:pending.length};
 }
 
 export async function prepareCopy(dir,path,folder,serial,destination){
@@ -141,6 +168,9 @@ export async function prepareCopy(dir,path,folder,serial,destination){
  const record=JSON.parse(await readSmall(join(folder,name),8192));
  if(!record||Object.keys(record).sort().join(',')!=='grant,signature')throw Error();
  if(verifyBusinessLicense(record,businessId,pub).serial!==serial)throw Error();
+ const snapshot=await register(dir,folder);
+ if(!snapshot.rows.some(row=>row.primary&&row.serial===serial&&row.businessId===businessId))
+  throw Error('Review the latest coverage before preparing a copy.');
  const target=await realpath(destination);external(target);
  const rel=relative(root,target);
  if(!(rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel)))throw Error('Choose a folder outside issuer storage.');
