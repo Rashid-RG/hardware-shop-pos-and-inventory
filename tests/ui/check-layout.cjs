@@ -12,7 +12,9 @@ let src=fs.readFileSync('src/App.tsx','utf8').replace(/lazy\(\(\) => import\(('.
 .replace("useState<AuthUser | null>(null)","useState<AuthUser | null>(globalThis.viewer)")
 .replace("const workspaceReady = !!hydrationScope && hydratedScope === hydrationScope;","const workspaceReady = true;")
 .replace("const [setupRequired, setSetupRequired] = useState(false)","const [setupRequired, setSetupRequired] = useState(globalThis.page==='registration')")
-.replace("useState<Customer[]>([])","useState<Customer[]>(globalThis.sample)")
+.replace("const [ownerStep,setOwnerStep]=useState(false)","const [ownerStep,setOwnerStep]=useState(globalThis.scenario==='owner-account')")
+.replace("const [recoverOwner,setRecoverOwner]=useState(false)","const [recoverOwner,setRecoverOwner]=useState(globalThis.scenario==='restore-business')")
+.replace("useState<Customer[]>([])", "useState<Customer[]>(globalThis.sample)")
 .replace("useState('unknown');","useState(globalThis.scenario==='offline'?'offline':'ready');")
 .replace('const [isForgotModalOpen, setIsForgotModalOpen] = useState(false)',"const [isForgotModalOpen,setIsForgotModalOpen]=useState(globalThis.scenario==='recovery')")
 .replace("const [loginError, setLoginError] = useState('');","const [loginError,setLoginError]=useState(globalThis.scenario==='invalid'?'Check your email and password.':'');")
@@ -38,10 +40,11 @@ const invoices=customers.map((a,i)=>({customer_id:a.id,invoice_number:'DEMO-'+i,
 global.aging={asOf:'2026-12-15',customers,invoices,pendingCheques:500,recordedReceivable:26400,buckets:['Not overdue','1–30','31–60','61–90','90+','No due date','Review'].map(bucket=>({bucket}))};
 const screens={};
 const extra=[
+ ['registration','owner-account','Owner account'],['registration','restore-business','Restore an existing business'],
  ['dashboard','other-business','Hilltop Hardware · Sample business'],
  ['login','recovery','Account recovery'],['login','invalid','Login error'],['pos','offline','Offline billing'],
  ['pos','isReviewOpen','Invoice review'],['customers','isCustOpen','Add customer'],['customers','file','Customer file'],['staff','isEmpOpen','Add staff'],['products','isFormOpen','Product editor'],['products','isCategoryModalOpen','Categories'],['inventory','isAdjustOpen','Stock adjustment'],['inventory','isLedgerFocused','Stock ledger'],['purchases','isSupOpen','Add supplier'],['purchases','isPOOpen','Purchase order'],['shipments','registerOpen','Incoming shipment'],['accounting','isExpOpen','Expense editor']];
-for(const [page,scenario,name] of [...Object.entries({...app.workspaceNames,login:'Login',registration:'Owner signup'}).map(([page,title])=>[page,page,title]),...extra]){
+for(const [page,scenario,name] of [...Object.entries({...app.workspaceNames,login:'Login',registration:'Business setup'}).map(([page,title])=>[page,page,title]),...extra]){
  global.scenario=scenario;
  global.page=page;global.viewer=['login','registration'].includes(page)?null:{name:'Demo Owner',role:page==='my-collections'?'Cashier':'Super Admin',email:'sample@example.invalid'};
  try{
@@ -53,10 +56,11 @@ for(const [page,scenario,name] of [...Object.entries({...app.workspaceNames,logi
  }catch(e){throw new Error(scenario+': '+e.message);}
 }
  if(!screens['customer-outstandings']?.html.includes('Receive payment'))throw Error('Missing customer balances sample');
- for(const id of ['login','registration','recovery','other-business']){
+ for(const id of ['login','registration','owner-account','restore-business','recovery','other-business']){
   if(!screens[id].html.includes('RS Nextward ERP')||/ARS Distributors|ARS official logo/i.test(screens[id].html))throw Error('Unexpected branding: '+id);
  }
  if(!screens['other-business'].html.includes('Hilltop Hardware')||!screens.dashboard.html.includes('ARS official logo'))throw Error('Active customer brand not rendered');
+ if(!screens.registration.html.includes('Business name')||!screens['owner-account'].html.includes('ars-setup-password')||screens['restore-business'].html.includes('Invoice prefix'))throw Error('Wrong setup step');
  const pages=Object.fromEntries(Object.entries(screens).map(([k,v])=>[k,v.html]));
  if(!pages.recovery.includes('forgot-password-title')||!pages.offline.includes('Connection temporarily unavailable'))throw Error('Missing recovery or offline state');
  const assets='dist/assets';

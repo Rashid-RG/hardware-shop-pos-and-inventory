@@ -89,6 +89,7 @@ import buildPackage from './package.json';
 import { installTransactionFence } from './backend/transactionFence';
 import { verifyTransactionFenceOwnership, runRecoverySchemaTransaction } from './backend/transactionFenceOwnership.mjs';
 import {normalizedHydrationQueries} from './scripts/normalized-hydration-queries.mjs';
+import {firstBusiness,type FirstBusiness} from './src/utils/firstBusiness';
 import {normalizeState,reconstructNormalizedState,reconstructProtectedState,type DBState} from './backend/normalizedState';
 import {payrollAccountingOverview} from './backend/payrollAccountingOverview';
 import {reconcileSalaryPayable} from './backend/salaryPayableReconciliation';
@@ -3308,6 +3309,12 @@ app.post('/api/auth/setup-admin', requireLocalSetup, loginLimiter, async (req, r
     return res.status(400).json({ error: 'Choose a unique password without placeholder words.' });
   }
 
+  // Existing recovery clients create only the local owner. No profile is inferred from an email.
+  let business:FirstBusiness|undefined;
+  if(req.body?.business!==undefined){
+    try{business=firstBusiness(req.body.business);}
+    catch(e){return res.status(400).json({error:(e as Error).message});}
+  }
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -3318,6 +3325,30 @@ app.post('/api/auth/setup-admin', requireLocalSetup, loginLimiter, async (req, r
     if (exists.rowCount) {
       await client.query('ROLLBACK');
       return res.status(409).json({ error: 'Setup is closed because user accounts already exist. Sign in with an existing administrator.' });
+    }
+    let initialized:DBState['settings']|undefined;
+    if(business){
+      const seed=normalizeState(getCleanBusinessState()).settings;
+      const profile={...seed.shopProfiles![0],...business};
+      const result=await client.query(
+        `UPDATE store_settings SET store_name=$1, store_address=$2, store_phone=$3,
+           invoice_prefix=$4, shop_profiles=$5::jsonb, updated_at=NOW()
+         WHERE id='default' AND active_shop_id='shop-main' AND shop_profiles=$6::jsonb
+           AND store_name=$7 AND invoice_prefix=$8 AND tax_rate=0 AND currency='LKR'
+           AND COALESCE(logo_url,'')='' AND COALESCE(store_address,'')='' AND COALESCE(store_phone,'')=''
+           AND COALESCE(shop_qr_data,'')='' AND product_categories=$9::jsonb
+           AND NOT EXISTS(SELECT 1 FROM sales_transactions) AND NOT EXISTS(SELECT 1 FROM purchase_orders)
+           AND NOT EXISTS(SELECT 1 FROM customers) AND NOT EXISTS(SELECT 1 FROM suppliers)
+           AND NOT EXISTS(SELECT 1 FROM employees) AND NOT EXISTS(SELECT 1 FROM products)
+           AND NOT EXISTS(SELECT 1 FROM manual_expenses)`,
+        [business.name,business.address,business.phone,business.invoicePrefix,JSON.stringify([profile]),
+         JSON.stringify(seed.shopProfiles),seed.storeName,seed.invoicePrefix,JSON.stringify(seed.productCategories)]);
+      if(result.rowCount!==1){
+        await client.query('ROLLBACK');
+        return res.status(409).json({error:'Existing business settings or records detected. No changes made. Use account recovery or contact support.'});
+      }
+      initialized={...seed,storeName:business.name,address:business.address,phone:business.phone,
+        invoicePrefix:business.invoicePrefix,shopProfiles:[profile]};
     }
     const user: UserAccount = {
       id: getUserRecordId(email),
@@ -3334,6 +3365,7 @@ app.post('/api/auth/setup-admin', requireLocalSetup, loginLimiter, async (req, r
     user.updatedAt=created.rows[0].updated_at.toISOString();
     await assertWriterBeforeCommit();
     await client.query('COMMIT');
+    if(initialized)db.settings=initialized;
     db.users = [user];
     return res.status(201).json({ success: true, message: 'Administrator account created. Please sign in.' });
   } catch (error) {

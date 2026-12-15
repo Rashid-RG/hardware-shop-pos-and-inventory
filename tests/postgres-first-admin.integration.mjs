@@ -84,14 +84,27 @@ test('first owner setup creates only one PostgreSQL admin and becomes permanentl
     });
     assert.equal(bad.status, 400);
 
+    const business={name:'Hilltop Hardware',phone:'+94 11 000 0000',address:'Sample Road',invoicePrefix:'HILL'};
     const request = () => fetch(origin + '/api/auth/setup-admin', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'First Owner', email, password, confirmPassword: password }),
+      body: JSON.stringify({ name: 'First Owner', email, password, confirmPassword: password, business }),
     });
     const created = await request();
     assert.equal(created.status, 201, 'Setup should succeed: ' + output.slice(-1200));
     assert.equal((await created.json()).success, true);
 
+    const verifyShop=new Client({connectionString:scratchUrl.href});
+    try{
+      await verifyShop.connect();
+      const {rows:[shop]}=await verifyShop.query("SELECT * FROM store_settings WHERE id='default'");
+      assert.equal(shop.store_name,business.name);
+      assert.equal(shop.store_address,business.address);
+      assert.equal(shop.store_phone,business.phone);
+      assert.equal(shop.invoice_prefix,business.invoicePrefix);
+      assert.equal(shop.shop_profiles.length,1);
+      assert.equal(shop.shop_profiles[0].id,'shop-main');
+      for(const [k,v] of Object.entries(business))assert.equal(shop.shop_profiles[0][k],v);
+    }finally{await verifyShop.end();}
     const statusAfter = await fetch(origin + '/api/auth/setup-status');
     assert.equal((await statusAfter.json()).setupRequired, false);
     const retry = await request();

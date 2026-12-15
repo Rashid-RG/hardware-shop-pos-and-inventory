@@ -1,4 +1,5 @@
 import React,{useState} from 'react';
+import {rsNextwardLogoDataUrl} from '../utils/rsNextwardPrintLogo';
 import ARSBrand from './ARSBrand';
 import {sanitizeImageSrc} from '../utils/sanitizeImageSrc';
 
@@ -6,10 +7,9 @@ export const productName='RS Nextward ERP';
 
 export function ProductBrand({dark=false,featured=false}:{dark?:boolean;featured?:boolean}){
  return <div aria-label={productName} className="flex min-w-0 items-center gap-3">
-  <span aria-hidden="true" className={'grid shrink-0 place-items-center rounded-xl bg-amber-400 font-heading font-black italic tracking-tighter text-[#10213b] '+(featured?'size-12 text-2xl sm:size-14 sm:text-3xl':'size-10 text-xl')}>RS</span>
-  <div className={'min-w-0 font-heading font-extrabold tracking-tight '+(featured?'text-xl sm:text-3xl':'text-lg')+(dark?' text-[#10213b]':' text-white')}>
-   Nextward <span className={dark?'text-amber-800':'text-amber-300'}>ERP</span>
-  </div>
+  <img alt="RS Nextward" width={350} height={72} src={rsNextwardLogoDataUrl}
+   className={'min-w-0 object-contain '+(featured?'w-48 sm:w-64':'w-32')+(dark?' mix-blend-multiply':' invert mix-blend-screen')}/>
+  <span className={'rounded-md bg-amber-400 px-2 py-1 font-heading font-extrabold tracking-wide text-[#10213b] '+(featured?'text-base':'text-xs')}>ERP</span>
  </div>;
 }
 

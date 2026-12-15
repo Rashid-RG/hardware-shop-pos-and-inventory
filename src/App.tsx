@@ -13,6 +13,7 @@ import React, { Suspense, lazy, useEffect, useState } from 'react';
 import Sidebar from './components/Sidebar';
 import NotificationCenter from './components/NotificationCenter';
 import BusinessEmailPanel,{beginRegistrationEmailVerification,type RegistrationVerificationResult} from './components/BusinessEmailPanel';
+import {firstBusiness} from './utils/firstBusiness';
 import {ProductBrand,productName} from './components/BusinessBrand';
 import loginBackgroundImage from './assets/login-hardware-bg.svg';
 import { Menu, PanelLeftClose, PanelLeftOpen, ShieldCheck, Store, ArrowUpRight, LockKeyhole, Bolt, Eye, EyeOff } from 'lucide-react';
@@ -124,6 +125,8 @@ export default function App() {
   const [showLogin,setShowLogin]=useState(false);
   const [recoverOwner,setRecoverOwner]=useState(false);
   const [recoverySession,setRecoverySession]=useState('');
+  const [ownerStep,setOwnerStep]=useState(false);
+  const [business,setBusiness]=useState({name:'',address:'',phone:'',invoicePrefix:'INV'});
   const [setupName, setSetupName] = useState('');
   const [setupEmail, setSetupEmail] = useState('');
   const [setupPassword, setSetupPassword] = useState('');
@@ -387,7 +390,16 @@ export default function App() {
   const handleCreateAdmin = async (event: React.FormEvent) => {
     event.preventDefault();
     setSetupError('');
-    if (!setupValid || isCreatingAdmin) {
+    if(isCreatingAdmin)return;
+    if(!ownerStep){
+      if(!recoverOwner){
+        try{setBusiness(firstBusiness(business));}
+        catch(e){setSetupError((e as Error).message);return;}
+      }
+      setOwnerStep(true);
+      return;
+    }
+    if (!setupValid) {
       setSetupError('Enter a valid name, email and matching password of at least 12 characters.');
       return;
     }
@@ -396,6 +408,7 @@ export default function App() {
       const response = await fetch('/api/auth/setup-admin', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          ...(!recoverOwner?{business:firstBusiness(business)}:{}),
           name: setupName, email: setupEmail, password: setupPassword, confirmPassword: setupConfirmPassword,
         }),
       });
@@ -1169,18 +1182,33 @@ export default function App() {
               </span>
             </div>
             <div className="pb-4 pt-4">
-              <h1 className="font-heading text-xl font-bold tracking-tight text-slate-950 sm:text-2xl">Create your administrator account</h1>
-              <p className="mt-1.5 max-w-2xl text-xs leading-relaxed text-slate-500 sm:text-sm">
-                Set up the first business owner account. Use an email address you can access for account recovery.
+              <h1 className="font-heading text-xl font-bold tracking-tight text-slate-950 sm:text-2xl">{ownerStep?'Create your administrator account':recoverOwner?'Recover your business':'Set up your business'}</h1>
+              <p className="mt-1.5 max-w-2xl break-words text-xs leading-relaxed text-slate-500 sm:text-sm">
+                {ownerStep?(recoverOwner?'Use the email registered to your existing business.':'Step 2 of 2 · '+business.name):'Step 1 of 2 · Business details'}
               </p>
               <button type="button" disabled={isCreatingAdmin} className="mt-2 text-sm font-semibold text-blue-800 underline" onClick={()=>{setLoginEmail(setupEmail.trim());setSetupPassword('');setSetupConfirmPassword('');setLoginError('');setShowLogin(true);}}>Already have an account? Log in</button>
-              <label className="mt-2 flex gap-2 text-sm"><input type="checkbox" disabled={isCreatingAdmin} checked={recoverOwner} onChange={e=>setRecoverOwner(e.target.checked)}/>Recover my business from Google Drive after setup</label>
+              {!ownerStep&&<><label className="mt-2 flex gap-2 text-sm"><input type="checkbox" disabled={isCreatingAdmin} checked={recoverOwner} onChange={e=>setRecoverOwner(e.target.checked)}/>Recover my business from Google Drive after setup</label>
               <p className="text-xs text-slate-600">
                 {recoverOwner&&'This database has no accounts. Create a local administrator using your registered email, then sign in. Have your linked recovery code or your original Google account and both recovery keys ready. No data will be replaced automatically.'}
-              </p>
+              </p></>}
             </div>
 
-            <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
+            {!ownerStep&&!recoverOwner&&<div className="grid gap-4 sm:grid-cols-2">
+             <label className="text-sm font-semibold sm:col-span-2">Business name
+              <input required minLength={2} maxLength={150} autoComplete="organization" placeholder="Name shown on bills and reports" className={setupInputClass} value={business.name} onChange={e=>setBusiness({...business,name:e.target.value})}/>
+             </label>
+             <label className="text-sm font-semibold">Invoice prefix
+              <input required maxLength={16} autoComplete="off" className={setupInputClass} value={business.invoicePrefix} onChange={e=>setBusiness({...business,invoicePrefix:e.target.value})}/>
+             </label>
+             <label className="text-sm font-semibold">Business phone (optional)
+              <input type="tel" maxLength={32} autoComplete="tel" className={setupInputClass} value={business.phone} onChange={e=>setBusiness({...business,phone:e.target.value})}/>
+             </label>
+             <label className="text-sm font-semibold sm:col-span-2">Business address (optional)
+              <input maxLength={250} autoComplete="street-address" className={setupInputClass} value={business.address} onChange={e=>setBusiness({...business,address:e.target.value})}/>
+             </label>
+             <p className="text-xs text-slate-600 sm:col-span-2">Add your logo and tax details in Company Profile after signing in.</p>
+            </div>}
+            {ownerStep&&<div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
               <label htmlFor="ars-setup-name" className="block text-xs font-semibold text-slate-700">Full name
                 <input id="ars-setup-name" value={setupName} onChange={(e) => setSetupName(e.target.value)} required minLength={2} maxLength={100} autoComplete="name" placeholder="Owner's full name" className={setupInputClass} />
               </label>
@@ -1208,14 +1236,15 @@ export default function App() {
                 </div>
                 <p id="ars-setup-match-status" aria-live="polite" className={'mt-1 min-h-4 text-[11px] ' + (setupMatches ? 'text-emerald-700' : setupConfirmPassword ? 'text-rose-700' : 'text-slate-500')}>{setupMatches ? 'Passwords match' : setupConfirmPassword ? 'Passwords do not match' : 'Repeat the same password.'}</p>
               </div>
-            </div>
+            </div>}
 
-            {setupCapsLock && <p role="status" className="mt-2 text-xs text-amber-800">Caps Lock is on.</p>}
+            {ownerStep && setupCapsLock && <p role="status" className="mt-2 text-xs text-amber-800">Caps Lock is on.</p>}
             {setupError && <p role="alert" className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{setupError}</p>}
             <div className="mt-4 flex flex-col-reverse gap-3 border-t border-slate-100 pt-4 sm:flex-row sm:items-center sm:justify-between">
               <p className="flex items-center gap-1.5 text-[11px] text-slate-500"><LockKeyhole className="h-4 w-4 text-emerald-600" /> Setup closes after your first administrator is created.</p>
-              <button disabled={isCreatingAdmin || !setupValid} type="submit" className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#182a45] px-6 py-2.5 text-sm font-bold text-white transition hover:bg-[#294264] disabled:opacity-50 sm:w-auto">
-                {isCreatingAdmin ? 'Creating administrator...' : <>Create Administrator <ArrowUpRight className="h-4 w-4" /></>}
+              {ownerStep&&<button type="button" disabled={isCreatingAdmin} className="rounded-lg border px-4 py-2 font-semibold" onClick={()=>{setSetupError('');setSetupPassword('');setSetupConfirmPassword('');setShowSetupPassword(false);setShowSetupConfirm(false);setOwnerStep(false);}}>Back</button>}
+              <button disabled={isCreatingAdmin || (ownerStep && !setupValid)} type="submit" className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#182a45] px-6 py-2.5 text-sm font-bold text-white transition hover:bg-[#294264] disabled:opacity-50 sm:w-auto">
+                {!ownerStep?'Continue to owner account':isCreatingAdmin ? 'Creating administrator...' : <>Create Administrator <ArrowUpRight className="h-4 w-4" /></>}
               </button>
             </div>
             <p className="mt-3 text-center text-[10px] tracking-wide text-slate-400 sm:text-right">Business software by RS Nextward</p>
@@ -1245,7 +1274,7 @@ export default function App() {
                 <p className="mt-4 max-w-md text-sm leading-6 text-slate-300">Manage international purchasing, warehouse inventory, wholesale distribution and financial reporting in one secure workspace.</p>
               </div>
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/15 pt-3 text-sm text-slate-300"><div className="flex items-center gap-3"><ShieldCheck className="h-5 w-5 shrink-0 text-amber-300" /><span>Secure staff access</span></div><div className="text-right"><svg role="img" aria-label="RS Nextward" viewBox="0 0 158 28" className="ml-auto block h-7 w-[122px] text-white"><text x="157" y="17" textAnchor="end" fill="currentColor" fontFamily="Helvetica, Arial, sans-serif" fontSize="16" fontWeight="bold" fontStyle="italic">RS Nextward</text><path d="M91 24 Q121 16 158 20 Q123 18 91 25 Z" fill="currentColor" /></svg></div></div>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/15 pt-3 text-sm text-slate-300"><div className="flex items-center gap-3"><ShieldCheck className="h-5 w-5 shrink-0 text-amber-300" /><span>Secure staff access</span></div></div>
           </section>
           <div className="bg-white p-5 text-slate-900 sm:p-6 xl:p-8 flex flex-col justify-center">
             <div className="mb-4">
@@ -1259,7 +1288,7 @@ export default function App() {
             <form onSubmit={handleLogin} className="space-y-3">
 
           {setupRequired&&<div className="rounded-lg bg-amber-50 p-3 text-sm text-slate-800">No local account was found at setup. Login works if your original database is available. For a new computer, start recovery instead.
-            <div className="mt-2 flex gap-4">{[false,true].map(recover=><button key={String(recover)} type="button" disabled={isLoggingIn} className="font-semibold underline" onClick={()=>{setSetupEmail(loginEmail.trim());setLoginPassword('');setSetupError('');setRecoverOwner(recover);setShowLogin(false);}}>{recover?'Recover from Drive':'Back to signup'}</button>)}</div></div>}
+            <div className="mt-2 flex gap-4">{[false,true].map(recover=><button key={String(recover)} type="button" disabled={isLoggingIn} className="font-semibold underline" onClick={()=>{setSetupEmail(loginEmail.trim());setLoginPassword('');setSetupError('');setRecoverOwner(recover);setOwnerStep(false);setShowLogin(false);}}>{recover?'Recover from Drive':'Back to signup'}</button>)}</div></div>}
           {!setupRequired&&<label className="flex gap-2 text-xs text-slate-700"><input type="checkbox" checked={recoverOwner} disabled={isLoggingIn} onChange={e=>setRecoverOwner(e.target.checked)}/>Open Backup &amp; Recovery after owner login</label>}
           {setupStatus && <p role="status" className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-sm text-emerald-800">{setupStatus}</p>}
 
