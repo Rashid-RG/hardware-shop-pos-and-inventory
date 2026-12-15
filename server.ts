@@ -1,5 +1,6 @@
 // Load the permanent configuration before any dependency snapshots process.env.
 import { runtimePaths } from './backend/runtimeConfiguration';
+import {businessActivation} from './backend/businessActivation.mjs';
 import {businessDatabaseName,verifyBusinessDatabase} from './backend/businessDatabase';
 import {initOperationalDatabaseIndexes} from './backend/operationalDatabaseAudit';
 import {initWhatsAppReminders,listReminderQueue,saveReminderConsent,runWhatsAppReminders} from './backend/whatsappReminders';
@@ -3283,13 +3284,45 @@ const requireLocalSetup: express.RequestHandler = (req, res, next) => {
   next();
 };
 
+const pilotActivation=()=>businessActivation(runtimePaths.root,
+  businessDatabaseName(runtimePaths.root,runtimePaths.external,process.env.DATABASE_URL!),process.env.RSN_TEST_ISSUER_SPKI);
+
 app.get('/api/auth/setup-status', requireLocalSetup, async (_req, res) => {
+  res.set('Cache-Control','private, no-store');
   try {
     const users = await pool.query('SELECT EXISTS(SELECT 1 FROM users) AS has_users');
-    return res.json({ setupRequired: users.rows[0]?.has_users === false });
+    const setupRequired=users.rows[0]?.has_users===false;
+    const activation=setupRequired?pilotActivation():null;
+    return res.json({setupRequired,...(activation?{activation:await activation.status()}:{})});
   } catch {
     return res.status(503).json({ error: 'Could not verify administrator setup state.' });
   }
+});
+
+app.post('/api/auth/setup-license',requireLocalSetup,loginLimiter,async(req,res)=>{
+  res.set('Cache-Control','private, no-store');
+  const activation=pilotActivation();
+  if(!activation)return res.sendStatus(404);
+  if(!req.is('application/json')||Buffer.byteLength(JSON.stringify(req.body??null))>8192)
+    return res.status(400).json({state:'invalid'});
+  const client=await pool.connect();
+  try{
+    await client.query('BEGIN');
+    await acquireTransactionFence(client);
+    await client.query('SELECT pg_advisory_xact_lock($1)',[5412927]);
+    if((await client.query('SELECT 1 FROM users LIMIT 1')).rowCount){
+      await client.query('ROLLBACK');
+      return res.status(409).json({state:'closed'});
+    }
+    await assertWriterBeforeCommit();
+    const result=await activation.activate(req.body,assertWriterBeforeCommit);
+    await assertWriterBeforeCommit();
+    await client.query('COMMIT');
+    return res.status(result.state==='verified'?200:422).json(result);
+  }catch{
+    await client.query('ROLLBACK').catch(()=>{});
+    return res.status(503).json({state:'unavailable'});
+  }finally{client.release();}
 });
 
 app.post('/api/auth/setup-admin', requireLocalSetup, loginLimiter, async (req, res) => {
@@ -3324,6 +3357,11 @@ app.post('/api/auth/setup-admin', requireLocalSetup, loginLimiter, async (req, r
     if (exists.rowCount) {
       await client.query('ROLLBACK');
       return res.status(409).json({ error: 'Setup is closed because user accounts already exist. Sign in with an existing administrator.' });
+    }
+    const activation=await pilotActivation()?.status();
+    if(activation&&activation.state!=='verified'){
+      await client.query('ROLLBACK');
+      return res.status(403).json({activation,error:'Verify your TEST license before creating the first administrator.'});
     }
     let initialized:DBState['settings']|undefined;
     if(business){

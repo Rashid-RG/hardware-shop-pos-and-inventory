@@ -7,7 +7,9 @@ const React=require('react'),{renderToStaticMarkup}=require('react-dom/server');
 const dir=fs.mkdtempSync(path.resolve('.ars-layout-'));
 const bundle=path.join(dir,'fixture.cjs');
 (async()=>{try {
-let src=fs.readFileSync('src/App.tsx','utf8').replace(/lazy\(\(\) => import\(('.*?')\)\)/g,'require($1).default')
+let src=fs.readFileSync('src/App.tsx','utf8')
+.replace('const [activation,setActivation]=useState<Activation|null>(null)',"const [activation,setActivation]=useState<Activation|null>(globalThis.scenario==='license' ? {state:'missing'} : globalThis.scenario==='license-ready'?{state:'verified',expiresAt:1893456000000}:null)")
+.replace(/lazy\(\(\) => import\(('.*?')\)\)/g,'require($1).default')
 .replace("useState<AppTab>('dashboard')","useState<AppTab>(globalThis.page)")
 .replace("useState<AuthUser | null>(null)","useState<AuthUser | null>(globalThis.viewer)")
 .replace("const workspaceReady = !!hydrationScope && hydratedScope === hydrationScope;","const workspaceReady = true;")
@@ -40,6 +42,7 @@ const invoices=customers.map((a,i)=>({customer_id:a.id,invoice_number:'DEMO-'+i,
 global.aging={asOf:'2026-12-15',customers,invoices,pendingCheques:500,recordedReceivable:26400,buckets:['Not overdue','1–30','31–60','61–90','90+','No due date','Review'].map(bucket=>({bucket}))};
 const screens={};
 const extra=[
+ ['registration','license','Activate TEST license'],['registration','license-ready','Verified license'],
  ['registration','owner-account','Owner account'],['registration','restore-business','Restore an existing business'],
  ['dashboard','other-business','Hilltop Hardware · Sample business'],
  ['login','recovery','Account recovery'],['login','invalid','Login error'],['pos','offline','Offline billing'],
@@ -60,6 +63,7 @@ for(const [page,scenario,name] of [...Object.entries({...app.workspaceNames,logi
   if(!screens[id].html.includes('RS Nextward ERP')||/ARS Distributors|ARS official logo/i.test(screens[id].html))throw Error('Unexpected branding: '+id);
  }
  if(!screens['other-business'].html.includes('Hilltop Hardware')||!screens.dashboard.html.includes('ARS official logo'))throw Error('Active customer brand not rendered');
+ if(!screens.license.html.includes('Choose license file')||screens.license.html.includes('ars-setup-password')||!screens['license-ready'].html.includes('TEST license verified'))throw Error('Activation screens are missing');
  if(!screens.registration.html.includes('Invoice header preview')||screens['restore-business'].html.includes('setup-logo-upload'))throw Error('Incorrect business branding controls');
  if(!screens.registration.html.includes('Business name')||!screens['owner-account'].html.includes('ars-setup-password')||screens['restore-business'].html.includes('Invoice prefix'))throw Error('Wrong setup step');
  const pages=Object.fromEntries(Object.entries(screens).map(([k,v])=>[k,v.html]));

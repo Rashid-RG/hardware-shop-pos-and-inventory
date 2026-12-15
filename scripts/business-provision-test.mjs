@@ -30,7 +30,7 @@ export async function provisionTestBusiness({admin,root,id,issuer,license,create
  await admin.query('REVOKE ALL ON DATABASE '+id+' FROM PUBLIC');
  const link='postgresql://'+id+':'+password+'@127.0.0.1:5432/'+id;
  const save=(name,data)=>writeFile(join(folder,name),data,{mode:0o600,flag:'wx'});
- await save('.env.local','DATABASE_URL='+link+'\nJWT_SECRET='+secret+'\n');
+ await save('.env.local','DATABASE_URL='+link+'\nJWT_SECRET='+secret+'\nRSN_TEST_ISSUER_SPKI='+issuer.export({format:'der',type:'spki'}).toString('base64')+'\n');
  await save('license-test.json',JSON.stringify({grant:license.grant,signature:license.signature}));
  await admin.query('ALTER DATABASE '+id+' ALLOW_CONNECTIONS true');
  await admin.query("ALTER ROLE "+id+" LOGIN PASSWORD '"+password+"'");

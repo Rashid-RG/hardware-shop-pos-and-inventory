@@ -74,10 +74,26 @@ test('two independent businesses: login, customer, branding, file and encrypted 
    const saved=JSON.parse(await readFile(join(b.root,'license-test.json'),'utf8'));
    assert.equal(verifyBusinessLicense(saved,b.id,publicKey).serial,grant.serial);
    await writeFile(join(b.root,'uploads','sample.txt'),label);
+   const missing=instances.length===2;
+   if(missing)await rm(join(b.root,'license-test.json'));
    await launch(b);
    const account={email,password:'CI-'+hex(20)};
    const business={name:'Sample Trading',address:label,invoicePrefix:'TEST',phone:''};
-   await call(b,'auth/setup-admin','POST',{...account,confirmPassword:account.password,name:'Sample Owner',business},null,201);
+   const form={...account,confirmPassword:account.password,name:'Sample Owner',business};
+   const status=()=>call(b,'auth/setup-status','GET',null,null);
+   const initial=await status();
+   assert.equal(initial.activation.state,missing?'missing':'verified');
+   if(missing){
+     await call(b,'auth/setup-admin','POST',form,null,403);
+     const other=JSON.parse(await readFile(join(instances[0].root,'license-test.json'),'utf8'));
+     await call(b,'auth/setup-license','POST',other,null,422);
+     assert.equal((await status()).activation.state,'missing');
+     await call(b,'auth/setup-license','POST',saved,null,200);
+   }
+   assert.deepEqual((await status()).activation,{state:'verified',expiresAt:grant.expiresAt});
+   await call(b,'auth/setup-admin','POST',form,null,201);
+   assert.deepEqual(await status(),{setupRequired:false});
+   await call(b,'auth/setup-license','POST',saved,null,409);
    b.token=(await call(b,'auth/login','POST',account)).token;
    assert.ok(b.token);
    const settings=await call(b,'settings');

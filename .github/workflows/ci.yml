@@ -1,4 +1,4 @@
-# Validate new business logo and invoice series without changing installed numbering.
+# Verify first-run TEST activation on dedicated business runtimes, including expired and mismatched grants.
 # Validate encrypted cross-module working copies on TEST only.
 # Validate shared close interlock, invoice autosave and contact draft recovery; TEST only.
 # Run unchanged full acceptance CI for the exact v1.0.29 to v1.0.30 TEST transition and receipt binding.

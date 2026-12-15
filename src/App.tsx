@@ -14,6 +14,7 @@ import Sidebar from './components/Sidebar';
 import NotificationCenter from './components/NotificationCenter';
 import BusinessEmailPanel,{beginRegistrationEmailVerification,type RegistrationVerificationResult} from './components/BusinessEmailPanel';
 import {canManageInstallation} from './utils/businessScope';
+import {BusinessActivation,LicenseConfirmation,type Activation} from './components/BusinessActivation';
 import BusinessLogoEditor from './components/BusinessLogoEditor';
 import {prepareBusinessLogo} from './utils/businessLogo';
 import {firstBusiness} from './utils/firstBusiness';
@@ -125,6 +126,7 @@ export default function App() {
   },[sessionToken]);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [setupRequired, setSetupRequired] = useState(false);
+  const [activation,setActivation]=useState<Activation|null>(null);
   const [showLogin,setShowLogin]=useState(false);
   const [recoverOwner,setRecoverOwner]=useState(false);
   const [recoverySession,setRecoverySession]=useState('');
@@ -395,7 +397,7 @@ export default function App() {
         if (!response.ok) return { setupRequired: false };
         return response.json();
       })
-      .then((result) => { if (!cancelled) setSetupRequired(result.setupRequired === true); })
+      .then((result) => { if (!cancelled){setActivation(result.activation??null);setSetupRequired(result.setupRequired === true);} })
       .catch(() => { if (!cancelled) setSetupRequired(false); });
     return () => { cancelled = true; };
   }, []);
@@ -427,6 +429,10 @@ export default function App() {
         }),
       });
       const data = await response.json();
+      if(!response.ok&&data.activation){
+        setSetupPassword('');setSetupConfirmPassword('');setShowSetupPassword(false);setShowSetupConfirm(false);
+        setActivation(data.activation);return;
+      }
       if (!response.ok) throw new Error(data.error || 'Unable to create administrator');
       setSetupPassword('');
       setSetupConfirmPassword('');
@@ -1183,6 +1189,8 @@ export default function App() {
   };
 
   if (!authUser && setupRequired && !showLogin) {
+    if(activation&&activation.state!=='verified')return <BusinessActivation initial={activation}
+      onVerified={setActivation} onLogin={()=>{setShowLogin(true);setSetupPassword('');setSetupConfirmPassword('');}}/>;
     const setupInputClass = 'mt-1.5 block w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-amber-500 focus:ring-2 focus:ring-amber-400/30';
     return (
       <div className="relative min-h-[100dvh] w-full overflow-y-auto bg-[#101d32] px-3 py-4 text-slate-900 sm:px-6 sm:py-6">
@@ -1196,6 +1204,7 @@ export default function App() {
                 <ShieldCheck className="h-3.5 w-3.5" /> Owner registration
               </span>
             </div>
+            {activation?.state==='verified'&&<LicenseConfirmation expiresAt={activation.expiresAt}/>}
             <div className="pb-4 pt-4">
               <h1 className="font-heading text-xl font-bold tracking-tight text-slate-950 sm:text-2xl">{ownerStep?'Create your administrator account':recoverOwner?'Recover your business':'Set up your business'}</h1>
               <p className="mt-1.5 max-w-2xl break-words text-xs leading-relaxed text-slate-500 sm:text-sm">

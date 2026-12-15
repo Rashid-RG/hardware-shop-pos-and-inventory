@@ -9,6 +9,12 @@
 - Tests reject cross-business connections and bearer tokens and verify independent customer rows, logo and upload paths. A custom PostgreSQL dump is encrypted using AES-256-GCM with an authenticated business identity. A simulated shared store returns the downloaded copy, which is checked before restore into an empty third database. The other business is checked again.
 - The managed Windows adapter requires the original encrypted Drive configuration, matching owner and stable Google account identity. It uses the separate ars-encrypted:rsn-test/v1 namespace, immutable copies and verified downloads. It does not automatically run from the desktop or inspect the installed daily folder. Neither CI nor local tests connect to a live Google account.
 
+## First-run activation
+
+Dedicated TEST workspaces check the saved grant before first administrator registration. A verified grant goes straight to business setup. If it is missing or expired, choose the original signed JSON file (up to 8 KB). The server checks its signature, business, dates and TEST channel using only the public key supplied by the disposable provisioner. Do not upload a private key. If the installation cannot verify licenses, contact the installer rather than changing configuration.
+
+The local setup endpoint closes when the first account exists. Existing installations without a dedicated pilot identity do not see this flow. No grant is required for subsequent sign-in, billing or recovery of an established database. The license file is separate from the database; if setup is interrupted, reopen the app to recheck its saved state.
+
 ## Reproduce without customer data
 
 Run the following in a disposable checkout with locked dependencies installed:

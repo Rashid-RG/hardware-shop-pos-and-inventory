@@ -77,7 +77,9 @@ test('first owner setup creates only one PostgreSQL admin and becomes permanentl
 
     const status = await fetch(origin + '/api/auth/setup-status');
     assert.equal(status.status, 200);
-    assert.equal((await status.json()).setupRequired, true);
+    assert.deepEqual(await status.json(),{setupRequired:true});
+    const legacy=await fetch(origin+'/api/auth/setup-license',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    assert.equal(legacy.status,404);
 
     const bad = await fetch(origin + '/api/auth/setup-admin', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
