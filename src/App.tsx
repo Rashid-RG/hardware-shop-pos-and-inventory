@@ -13,6 +13,7 @@ import React, { Suspense, lazy, useEffect, useState } from 'react';
 import Sidebar from './components/Sidebar';
 import NotificationCenter from './components/NotificationCenter';
 import BusinessEmailPanel,{beginRegistrationEmailVerification,type RegistrationVerificationResult} from './components/BusinessEmailPanel';
+import {canManageInstallation} from './utils/businessScope';
 import {firstBusiness} from './utils/firstBusiness';
 import {ProductBrand,productName} from './components/BusinessBrand';
 import loginBackgroundImage from './assets/login-hardware-bg.svg';
@@ -53,14 +54,14 @@ const workspaceNames: Record<AppTab,string> = {
 const SESSION_KEY = 'hardware_shop_session';
 const SHOP_SESSION_KEY = 'hardware_shop_active_shop';
 const ACTIVE_TAB_SESSION_KEY = 'ars_active_workspace';
-const permittedTabs = (role: Role): AppTab[] => {
+const permittedTabs = (role: Role, user?:AuthUser): AppTab[] => {
   const tabs: AppTab[] = ['dashboard', 'calculators'];
   if (['Super Admin', 'Store Manager', 'Cashier'].includes(role)) tabs.push('pos', 'quotations', 'shifts', 'customers', 'reports');
   if (['Super Admin', 'Store Manager', 'Inventory Staff'].includes(role)) tabs.push('products', 'inventory', 'purchases', 'warehouse-receiving');
   if (['Super Admin', 'Store Manager'].includes(role)) tabs.push('imports', 'shipments', 'staff', 'accounting', 'company-profile', 'outstandings', 'customer-outstandings');
   if (role === 'Cashier') tabs.push('my-collections');
   if (role === 'Super Admin') tabs.push('partners', 'payroll', 'backup-recovery', 'software-update', 'db-admin');
-  return tabs;
+  return canManageInstallation(user)?tabs:tabs.filter(tab=>tab!=='backup-recovery');
 };
 
 export default function App() {
@@ -336,7 +337,7 @@ export default function App() {
     })();});
   };
   const navigateToTab=(tab:AppTab)=>{
-    if(!authUser||tab===activeTab||!permittedTabs(authUser.role).includes(tab))return;
+    if(!authUser||tab===activeTab||!permittedTabs(authUser.role,authUser).includes(tab))return;
     requestNavigation(()=>setActiveTab(tab));
   };
   // Only a verified snapshot of the current authenticated shop may render a
@@ -350,12 +351,12 @@ export default function App() {
   // the trail alone. Shop, account, session and permission changes reset it.
   const trailScope=JSON.stringify([hydrationScope,taxConfig.activeShopId]);
   const [trail,setTrail]=useState<{scope:string;tabs:AppTab[]}>({scope:'',tabs:[]});
-  const allowed=authUser?permittedTabs(authUser.role):[];
+  const allowed=authUser?permittedTabs(authUser.role,authUser):[];
   const backTab=backDestination(trail.scope===trailScope?trail.tabs:[],activeTab,allowed) as AppTab|null;
   const workspaceScroll=React.useRef<HTMLElement|null>(null);
   const lastWorkspace=React.useRef(activeTab);
   React.useLayoutEffect(()=>{
-    setTrail(old=>({scope:trailScope,tabs:advanceTrail(old.scope===trailScope?old.tabs:[],activeTab,authUser?permittedTabs(authUser.role):[])}));
+    setTrail(old=>({scope:trailScope,tabs:advanceTrail(old.scope===trailScope?old.tabs:[],activeTab,authUser?permittedTabs(authUser.role,authUser):[])}));
     if(lastWorkspace.current!==activeTab){
       const main=workspaceScroll.current;
       if(main)main.scrollTop=0;
@@ -443,7 +444,7 @@ export default function App() {
         setAuthUser(parsed.user);
         try {
           const saved = JSON.parse(sessionStorage.getItem(ACTIVE_TAB_SESSION_KEY) || 'null');
-          if (saved?.owner === parsed.user.email && permittedTabs(parsed.user.role).includes(saved.tab)) setActiveTab(saved.tab);
+          if (saved?.owner === parsed.user.email && permittedTabs(parsed.user.role,parsed.user).includes(saved.tab)) setActiveTab(saved.tab);
         } catch { /* Invalid workspace preference falls back to dashboard. */ }
         setSelectedShopId(parsed.user.scopedShopId || parsed.user.allowedShopIds?.[0] || sessionStorage.getItem(SHOP_SESSION_KEY) || '');
       }
@@ -458,7 +459,7 @@ export default function App() {
 
   useEffect(() => {
     if (!authUser || !sessionToken) return;
-    if (!permittedTabs(authUser.role).includes(activeTab)) {
+    if (!permittedTabs(authUser.role,authUser).includes(activeTab)) {
       setActiveTab('dashboard');
       return;
     }
@@ -1595,6 +1596,7 @@ export default function App() {
           currentRole={currentRole}
           currentUser={currentUser}
           activeShopId={authUser.scopedShopId || selectedShopId || (workspaceReady ? taxConfig.activeShopId : '') || ''}
+          canBackup={canManageInstallation(authUser)}
           shopProfiles={visibleShopProfiles}
           isShopLocked={Boolean(authUser.scopedShopId)}
           onOpenProfile={()=>openProfileModal()}
@@ -1681,8 +1683,8 @@ export default function App() {
                   employees={employees}
                   activityLogs={activityLogs}
                   taxConfig={taxConfig}
-                  allowedTabs={permittedTabs(currentRole)}
-                  onNavigateToTab={(tab) => {if(permittedTabs(currentRole).includes(tab as AppTab))navigateToTab(tab as AppTab);}}
+                  allowedTabs={permittedTabs(currentRole,authUser)}
+                  onNavigateToTab={(tab) => {if(permittedTabs(currentRole,authUser).includes(tab as AppTab))navigateToTab(tab as AppTab);}}
                 />
               )}
 
@@ -1856,7 +1858,7 @@ export default function App() {
               )}
 
               {activeTab === 'software-update' && currentRole === 'Super Admin' && <SoftwareUpdateView authToken={sessionToken}/>}
-              {activeTab === 'backup-recovery' && currentRole === 'Super Admin' && (
+              {activeTab === 'backup-recovery' && canManageInstallation(authUser) && (
                 <BackupRecoveryView authToken={sessionToken} startRecovery={!!sessionToken&&recoverySession===sessionToken} onStarted={()=>setRecoverySession('')} />
               )}
 

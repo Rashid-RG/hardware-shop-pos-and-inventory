@@ -200,6 +200,19 @@ test('real login, logout and password rotation revoke previous session tokens', 
     assert.equal(otherLogin.status,200);
     const otherSession=await otherLogin.json();assert.equal(otherSession.user.scopedShopId,secondShop);
     const otherHeaders={...withToken(otherSession.token),'X-Shop-Id':secondShop};
+    for(const path of ['/api/settings','/api/db']){
+      const response=await fetch(origin+path,{headers:otherHeaders});
+      assert.equal(response.status,200);
+      assert.match(response.headers.get('cache-control'),/no-store/);
+      const data=await response.json();
+      const visible=path==='/api/db'?data.settings:data;
+      assert.deepEqual(visible.shopProfiles.map(p=>p.id),[secondShop]);
+      assert.equal(visible.storeName,'CI Second Shop');
+    }
+    for(const path of ['/api/backup/local-status','/api/backup/local-history']){
+      assert.equal((await fetch(origin+path,{headers:otherHeaders})).status,403);
+    }
+    assert.equal((await fetch(origin+'/api/backup/local-status',{headers:globalHeaders})).status,200);
     assert.equal((await fetch(endpoint,{headers:otherHeaders})).status,404,'Registered second shop cannot read first shop GRN');
     assert.equal((await fetch(endpoint,{headers:{...otherHeaders,'X-Shop-Id':'shop-main'}})).status,403);
     assert.equal((await fetch(endpoint,{headers:{...adminHeaders,'X-Shop-Id':secondShop}})).status,403);
@@ -209,6 +222,11 @@ test('real login, logout and password rotation revoke previous session tokens', 
     assert.equal((await saveSettings(adminHeaders,{shopProfiles:currentSettings.shopProfiles,storeName:'Unauthorized global rename'})).status,403);
     const ownUpdate=currentSettings.shopProfiles.map(p=>p.id==='shop-main'?{...p,phone:'0700000001'}:p);
     assert.equal((await saveSettings(adminHeaders,{shopProfiles:ownUpdate})).status,200);
+    const filteredSave=await saveSettings(adminHeaders,{shopProfiles:ownUpdate.filter(p=>p.id==='shop-main')});
+    assert.equal(filteredSave.status,200);
+    assert.deepEqual((await filteredSave.json()).shopProfiles.map(p=>p.id),['shop-main']);
+    const afterSave=await (await fetch(origin+'/api/settings',{headers:globalHeaders})).json();
+    assert.deepEqual(afterSave.shopProfiles.find(p=>p.id===secondShop),currentSettings.shopProfiles.find(p=>p.id===secondShop));
     const adminLogout=await fetch(origin+'/api/auth/logout',{method:'POST',headers:adminHeaders});assert.equal(adminLogout.status,200);
     const revoked=await fetch(origin+'/api/ars/payroll/accounting-overview',{headers:adminHeaders});assert.equal(revoked.status,401);await revoked.text();
     const logout = await fetch(origin + '/api/auth/logout', {

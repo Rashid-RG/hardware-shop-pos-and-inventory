@@ -89,6 +89,7 @@ import buildPackage from './package.json';
 import { installTransactionFence } from './backend/transactionFence';
 import { verifyTransactionFenceOwnership, runRecoverySchemaTransaction } from './backend/transactionFenceOwnership.mjs';
 import {normalizedHydrationQueries} from './scripts/normalized-hydration-queries.mjs';
+import {canAccessBackup,visibleSettings} from './src/utils/businessScope';
 import {firstBusiness,type FirstBusiness} from './src/utils/firstBusiness';
 import {normalizeState,reconstructNormalizedState,reconstructProtectedState,type DBState} from './backend/normalizedState';
 import {payrollAccountingOverview} from './backend/payrollAccountingOverview';
@@ -1284,7 +1285,11 @@ const resolveUserShopAccess = (user: AuthRecord, requestedShopIdRaw?: string) =>
     return { error: 'Assigned fixed shop is not available in system settings', status: 400 as const };
   }
 
-  const roleAllowedShopIds = getUserAllowedShops(user)?.filter((id) => availableShopIds.includes(id));
+  const configuredShopIds=getUserAllowedShops(user);
+  const roleAllowedShopIds = configuredShopIds?.filter((id) => availableShopIds.includes(id));
+  if(configuredShopIds?.length&&!roleAllowedShopIds?.length){
+    return {error:'Assigned shops are unavailable. Contact your administrator.',status:403 as const};
+  }
   let allowedShopIds = roleAllowedShopIds && roleAllowedShopIds.length > 0 ? roleAllowedShopIds : undefined;
   if (fixedShopId) {
     if (allowedShopIds && !allowedShopIds.includes(fixedShopId)) {
@@ -3180,6 +3185,7 @@ app.post('/api/desktop-update/prepare-build',requireAuth,requireRole(['Super Adm
 });
 app.post('/api/desktop-update/preflight-backup',requireAuth,requireRole(['Super Admin']),(req,res)=>{
  if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
+ if(!canAccessBackup((req as AppRequest).authUser,req.socket.remoteAddress))return res.sendStatus(403);
  if(shutdownRequested||!desktopUpdateDownload||!databaseWriteHealthy||!installedBackupMode())return res.status(503).json({error:'Verified installed database required.'});
  if(manualBackupRunning)return res.status(409).json({error:'Another backup operation is running.'});
  if(req.body?.confirmation!=='CREATE PREFLIGHT BACKUP'||typeof req.body?.version!=='string')return res.status(400).json({error:'Explicit preflight backup approval required.'});
@@ -3705,6 +3711,15 @@ app.post('/api/auth/offline-recovery/complete', recoveryLimiter, async (req,res)
 });
 
 app.use('/api', requireAuth);
+
+// All current and future backup endpoints share this gate, including archive downloads.
+app.use('/api/backup',(req,res,next)=>{
+  res.set('Cache-Control','private, no-store');
+  if(!canAccessBackup((req as AppRequest).authUser,req.socket.remoteAddress)){
+    return res.status(403).json({error:'Backup and recovery require an unrestricted administrator on the database computer.'});
+  }
+  next();
+});
 
 // Read-only, account-incarnation-scoped key for encrypted working copies.
 // No draft data enters this endpoint; no caller-selected account or role.
@@ -5411,6 +5426,7 @@ app.post('/api/reports/render-pdf', requireRole(['Super Admin','Store Manager','
 });
 
 app.get('/api/db', (req, res) => {
+  res.set('Cache-Control','private, no-store');
   const { activeShopId } = getActiveShopContext(db, req);
   const byActiveShop = <T extends { shopId?: string }>(items: T[]) => items.filter((item) => item.shopId === activeShopId);
 
@@ -5419,6 +5435,7 @@ app.get('/api/db', (req, res) => {
   const { users: _privateUsers, ...publicState } = db;
   res.json({
     ...publicState,
+    settings:visibleSettings(db.settings,activeShopId,(req as AppRequest).authUser!),
     products: byActiveShop(db.products),
     suppliers: byActiveShop(db.suppliers),
     customers: byActiveShop(db.customers),
@@ -5564,10 +5581,8 @@ app.get('/api/shop-qr', (req, res) => {
 
 app.get('/api/settings', (_req, res) => {
   const { activeShopId } = getActiveShopContext(db, _req);
-  res.json({
-    ...db.settings,
-    activeShopId,
-  });
+  res.set('Cache-Control','private, no-store');
+  res.json(visibleSettings(db.settings,activeShopId,(_req as AppRequest).authUser!));
 });
 
 app.put('/api/settings', requireRole(['Super Admin', 'Store Manager']), async (req, res) => {
@@ -5584,10 +5599,13 @@ app.put('/api/settings', requireRole(['Super Admin', 'Store Manager']), async (r
     // A branch manager may update only their own existing branch, never create
     // another branch or silently alter another branch's company profile.
     const incoming = payload.shopProfiles;
-    if (!Array.isArray(incoming) || incoming.length !== oldProfiles.length ||
+    // Support both a filtered profile list and an unchanged legacy full list.
+    const editable=visibleSettings(db.settings,activeShopId,auth!).shopProfiles!;
+    const expected=Array.isArray(incoming)&&incoming.length===oldProfiles.length?oldProfiles:editable;
+    if (!Array.isArray(incoming) || incoming.length !== expected.length ||
         incoming.some((profile:any) => !profile || typeof profile.id !== 'string') ||
-        new Set(incoming.map((profile:any)=>profile.id)).size!==oldProfiles.length ||
-        oldProfiles.some(profile=>!incoming.some((candidate:any)=>candidate.id===profile.id)) ||
+        new Set(incoming.map((profile:any)=>profile.id)).size!==expected.length ||
+        expected.some(profile=>!incoming.some((candidate:any)=>candidate.id===profile.id)) ||
         incoming.some((profile:any) => profile.id !== activeShopId &&
           JSON.stringify(profile) !== JSON.stringify(oldProfiles.find(old => old.id === profile.id)))) {
       return res.status(403).json({error:'Shop-scoped administrators and managers may only modify their assigned company profile.'});
@@ -5646,7 +5664,8 @@ app.put('/api/settings', requireRole(['Super Admin', 'Store Manager']), async (r
     const refreshed=await loadStateFromNormalized();
     if (!refreshed) throw new Error('Settings could not be reloaded.');
     db=refreshed;
-    res.json(db.settings);
+    res.set('Cache-Control','private, no-store');
+    res.json(visibleSettings(db.settings,isAdmin?(db.settings.activeShopId||activeShopId):activeShopId,auth!));
   } catch(error) {
     databaseWriteHealthy=false;
     console.error('Settings committed but reload failed; writes disabled.',error);

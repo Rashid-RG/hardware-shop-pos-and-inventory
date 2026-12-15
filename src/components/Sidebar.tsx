@@ -10,6 +10,7 @@ import {BusinessBrand} from './BusinessBrand';
 
 type Tab = 'dashboard' | 'pos' | 'products' | 'inventory' | 'purchases' | 'imports' | 'shipments' | 'warehouse-receiving' | 'partners' | 'customers' | 'staff' | 'payroll' | 'reports' | 'quotations' | 'shifts' | 'accounting' | 'company-profile' | 'backup-recovery' | 'software-update' | 'db-admin' | 'calculators' | 'my-collections' | 'outstandings' | 'customer-outstandings';
 interface SidebarProps {
+  canBackup?:boolean;
   activeTab: Tab;
   setActiveTab: (tab: Tab) => void;
   currentRole: Role;
@@ -78,7 +79,7 @@ const getGroupForTab = (tab: Tab): string | null =>
 
 export default function Sidebar({
   activeTab, setActiveTab, currentRole, currentUser, activeShopId, shopProfiles,
-  isShopLocked = false, onOpenProfile, onSwitchShop, onLogout, onClose,
+  canBackup=false, isShopLocked = false, onOpenProfile, onSwitchShop, onLogout, onClose,
 }: SidebarProps) {
   const currentShop = shopProfiles.find((shop) => shop.id === activeShopId);
   const initials = currentUser.trim().split(/\s+/).slice(0, 2).map((part) => part[0] || '').join('').toUpperCase() || 'AR';
@@ -94,7 +95,7 @@ export default function Sidebar({
   const [moduleSearch,setModuleSearch]=useState('');
   useEffect(()=>setModuleSearch(''),[currentRole,activeShopId]);
   const query=moduleSearch.trim().toLowerCase();
-  const availableItems=[...pinnedItems,...groups.flatMap(group=>group.items)].filter(item=>item.roles.includes(currentRole));
+  const availableItems=[...pinnedItems,...groups.flatMap(group=>group.items)].filter(item=>item.roles.includes(currentRole)).filter(item=>item.id!=='backup-recovery'||canBackup);
   const matchingItems=availableItems.filter(item=>item.label.toLowerCase().includes(query)||groups.some(group=>group.items.some(member=>member.id===item.id)&&group.title.toLowerCase().includes(query)));
   const navigate = (tab: Tab) => { if(!availableItems.some(item=>item.id===tab))return;setModuleSearch('');setActiveTab(tab);onClose?.(); };
   const renderItem = (item: NavItem) => {
@@ -134,7 +135,7 @@ export default function Sidebar({
         </div>
         <div className="space-y-0.5 pt-1">
           {groups.map((group) => {
-            const items = group.items.filter((item) => item.roles.includes(currentRole));
+            const items = group.items.filter((item) => availableItems.includes(item));
             if (!items.length) return null;
             const expanded = expandedGroups.includes(group.id);
             const hasActive = items.some((item) => item.id === activeTab);
