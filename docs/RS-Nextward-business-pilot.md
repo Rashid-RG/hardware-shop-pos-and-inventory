@@ -38,3 +38,32 @@ The second command requires rclone on Linux. It creates and removes a private lo
 2. Provision OS-level isolation, durable credential protection and separately recoverable backup keys before enabling customer installation. TEST keys are destroyed after rehearsal. The test envelope is for small database dumps only (64 MiB); it is not a complete installed file backup.
 3. Validate authorized Google Drive upload, offline recovery, key recovery and complete restore including attachments against disposable accounts. Email alone is never proof of ownership. Do not overwrite a live database.
 4. Run clean install, restart, printing, update, rollback and restore acceptance on the intended Windows versions. Preserve existing data and do not sign, install or distribute the TEST pilot.
+
+## Optional fresh Windows registration rehearsal
+
+On a trusted owner workstation with Node, initialize a disposable TEST issuer
+once with `node owner-tools/issue-pilot-license.mjs init <new-private-folder>`.
+Use a private, offline location outside the checkout. Back up the passphrase
+separately. Never copy the private PEM or passphrase to the package builder.
+
+For a controlled TEST build only, append
+`--test-issuer-file <path-to-rsn-test-public.txt>` to the existing
+scripts/package-shop-pilot.py command. Only the public SPKI goes into the
+manifest. Verify the package checksum independently. Ordinary CI packages
+omit this option. Fresh Windows setup creates a random installation ID and
+pins the public issuer in the protected configuration. This is one business
+per installation, not multiple isolated databases on one PC. Existing setups
+and recovery paths do not enroll. Keep the original configuration for recovery.
+
+1. At first registration, download the request. Confirm the business ID and
+   customer independently; the request itself is not proof of ownership.
+2. On the owner PC open `./owner-tools/License-Manager.ps1` in Windows
+   PowerShell. Select the issuer folder and request outside the checkout.
+   Enter 1-365 days and the passphrase. Review the business and issuer before
+   confirming. Cancel if either differs.
+3. Send only the newly generated RSN-TEST JSON next to the request. Import
+   it on the setup screen, then complete first registration.
+
+The validity period gates initial registration only. No ongoing subscription
+checks, automatic renewals, production activation, or protection against a
+local administrator changing the installation are provided.

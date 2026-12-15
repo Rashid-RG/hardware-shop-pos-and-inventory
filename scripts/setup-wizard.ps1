@@ -371,6 +371,19 @@ try {
  Write-ArsSetupCheckpoint 'before-credentials'
  # Create configuration exclusively. Never replace credentials or use legacy defaults.
  $password=New-Secret
+ $issuerName='rsn-pilot-issuer.txt'
+ $issuerPath=Join-Path $root $issuerName
+ $issuerEntry=(Get-Content -LiteralPath (Join-Path $root 'PILOT-FILES.json') -Raw | ConvertFrom-Json).PSObject.Properties[$issuerName]
+ $issuer=$null
+ if ($issuerEntry -or (Test-Path -LiteralPath $issuerPath)) {
+  Assert-ArsPlainPath $issuerPath
+  if (-not $issuerEntry -or (Get-Item -LiteralPath $issuerPath).Length -ne 60) { throw 'Invalid TEST issuer file.' }
+  $bytes=[IO.File]::ReadAllBytes($issuerPath)
+  $hash=[Security.Cryptography.SHA256]::Create()
+  try { $digest=[BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-','') } finally { $hash.Dispose() }
+  $issuer=[Text.Encoding]::ASCII.GetString($bytes)
+  if ($digest -ine $issuerEntry.Value.sha256 -or $issuer -cnotmatch '^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=$' -or [Convert]::ToBase64String([Convert]::FromBase64String($issuer)) -cne $issuer) { throw 'Invalid TEST public issuer.' }
+ }
  $jwt=New-Secret
  $config=Join-Path $root '.env.local'
  $identity=[Security.Principal.WindowsIdentity]::GetCurrent().User
@@ -383,6 +396,10 @@ try {
  $stream=[IO.FileStream]::new($config,[IO.FileMode]::CreateNew,[Security.AccessControl.FileSystemRights]::Write,[IO.FileShare]::None,4096,[IO.FileOptions]::None,$acl)
  try {
   $lines=@('ARS_WINDOWS_PILOT=1',"ARS_WINDOWS_DB_PASSWORD=$password","DATABASE_URL=postgresql://ars:$password@127.0.0.1:5433/hardware_pos_ars","JWT_SECRET=$jwt")
+  if ($issuer) {
+   $lines+="RSN_WINDOWS_TEST_ID=rsn_biz_$([Guid]::NewGuid().ToString('N'))"
+   $lines+="RSN_WINDOWS_TEST_ISSUER=$issuer"
+  }
   $data=[Text.Encoding]::UTF8.GetBytes(($lines -join [Environment]::NewLine)+[Environment]::NewLine)
   $stream.Write($data,0,$data.Length)
  } finally { $stream.Dispose() }

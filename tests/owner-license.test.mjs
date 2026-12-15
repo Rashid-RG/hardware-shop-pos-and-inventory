@@ -33,3 +33,40 @@ test('offline issuer: missing grant, minimal request, encrypted key and verified
  assert.equal((await pilot.activate(license)).state,'verified');
  assert.deepEqual(await pilot.setupStatus(),{state:'verified',expiresAt:license.grant.expiresAt});
 });
+
+import {windowsPilotActivation} from '../backend/businessActivation.mjs';
+import {writeFile} from 'node:fs/promises';
+import {spawnSync} from 'node:child_process';
+test('Windows fresh TEST activation and offline owner review reject swapped requests',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'rsn fresh-'));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const dir=join(root,'keys'),path=join(root,'request.json'),passphrase=randomBytes(32).toString('hex');
+ await initialize(dir,passphrase);
+ const key=(await readFile(join(dir,'rsn-test-public.txt'),'utf8')).trim();
+ const password='a'.repeat(96),url='postgresql://ars:'+password+'@127.0.0.1:5433/hardware_pos_ars';
+ const config={ARS_WINDOWS_PILOT:'1',ARS_WINDOWS_DB_PASSWORD:password,DATABASE_URL:url,RSN_WINDOWS_TEST_ID:'rsn_biz_'+'a'.repeat(32),RSN_WINDOWS_TEST_ISSUER:key};
+ assert.equal(windowsPilotActivation(root,{},url,'win32'),null);
+ for(const overrides of [{RSN_WINDOWS_TEST_ID:undefined},{RSN_WINDOWS_TEST_ISSUER:''},{ARS_WINDOWS_PILOT:'0'},{DATABASE_URL:url+'2'}])
+  assert.throws(()=>windowsPilotActivation(root,{...config,...overrides},url,'win32'));
+ assert.throws(()=>windowsPilotActivation(root,config,url,'linux'));
+ const pilot=windowsPilotActivation(root,config,url,'win32');
+ const {request}=await pilot.setupStatus();
+ await writeFile(path,JSON.stringify(request));
+ function call(options,success=true){
+  const result=spawnSync(process.execPath,['owner-tools/license-bridge.mjs'],{input:JSON.stringify({dir,path,...options}),encoding:'utf8',timeout:10000});
+  assert.equal(result.status,success?0:1);
+  assert.ok(!(result.stdout+result.stderr).includes(passphrase));
+  return JSON.parse(result.stdout);
+ }
+ const confirmed=call({action:'review'});
+ assert.equal(confirmed.businessId,config.RSN_WINDOWS_TEST_ID);
+ const issue={action:'issue',passphrase,days:30,confirmed};
+ call({...issue,days:0},false);
+ call({...issue,passphrase:'wrong'},false);
+ await writeFile(path,JSON.stringify({...request,businessId:'rsn_biz_'+'b'.repeat(32)}));
+ call(issue,false);
+ await writeFile(path,JSON.stringify(request));
+ const {output}=call(issue);
+ assert.equal((await pilot.activate(JSON.parse(await readFile(output,'utf8')))).state,'verified');
+ assert.equal((await windowsPilotActivation(root,config,url,'win32').status()).state,'verified');
+});

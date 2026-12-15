@@ -8,7 +8,16 @@ parser.add_argument("target")
 parser.add_argument("runtime", nargs="?", type=pathlib.Path)
 parser.add_argument("--offline-payload", type=pathlib.Path)
 parser.add_argument("--platform", choices=("win32","linux"))
+parser.add_argument("--test-issuer-file",type=pathlib.Path,help="Public Ed25519 SPKI for fresh Windows TEST registration only")
 args=parser.parse_args()
+issuer=None
+if args.test_issuer_file:
+    if args.platform=="linux" or args.test_issuer_file.stat().st_size>128:
+        parser.error("Expected a Windows TEST public key")
+    issuer=args.test_issuer_file.read_text(encoding="ascii").strip()
+    der=base64.b64decode(issuer,validate=True)
+    if len(der)!=44 or not der.startswith(bytes.fromhex("302a300506032b6570032100")) or base64.b64encode(der).decode()!=issuer:
+        parser.error("Expected canonical Ed25519 public SPKI")
 commit,target,runtime=args.commit,args.target,args.runtime
 if bool(args.offline_payload)!=bool(args.platform):
     parser.error("Offline payload and target platform must be supplied together")
@@ -41,6 +50,8 @@ def allowed(name):
         return False
     if 'owner-tools' in {part.casefold() for part in p.parts} or p.name.casefold().startswith(('rsn-request-', 'rsn-test-')):
         return False
+    if name.casefold()=="rsn-pilot-issuer.txt":
+        return False
     if name == public_key:
         return True
     if p.suffix.lower() in {".pem", ".key", ".p12", ".pfx", ".dump", ".backup", ".sqlite", ".db"}:
@@ -65,6 +76,8 @@ with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as z:
         item.create_system = 3
         item.external_attr = (int(mode, 8) & 0xffff) << 16
         z.writestr(item, data)
+    if issuer:
+        z.writestr("ARS-Distributor/rsn-pilot-issuer.txt",issuer)
     if runtime:
         payload = runtime.read_bytes()
         z.writestr("ARS-Distributor/installer-runtime/node-linux-x64.tar.gz", payload)

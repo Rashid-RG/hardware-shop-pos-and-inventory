@@ -55,6 +55,28 @@ async function prompt(label,secret=false){
  const rl=createInterface({input:process.stdin,output:secret?sink:process.stdout,terminal:true,historySize:0});
  try{return await rl.question('');}finally{rl.close();if(secret)process.stdout.write('\n');}
 }
+export async function review(dir,requestPath){
+ const root=await realpath(dir);external(root);
+ const pub=createPublicKey({key:Buffer.from((await readSmall(join(root,publicFile),512)).trim(),'base64'),format:'der',type:'spki'});
+ const request=JSON.parse(await readSmall(requestPath,2048));
+ const {businessId}=validateRequest(request,pub);
+ return {businessId,issuerFingerprint:request.issuerFingerprint};
+}
+export async function issueFile(dir,requestPath,days,passphrase,confirmed){
+ const root=await realpath(dir);external(root);
+ const pub=createPublicKey({key:Buffer.from((await readSmall(join(root,publicFile),512)).trim(),'base64'),format:'der',type:'spki'});
+ const request=JSON.parse(await readSmall(requestPath,2048));
+ const {businessId}=validateRequest(request,pub);
+ if(confirmed?.businessId!==businessId||confirmed?.issuerFingerprint!==request.issuerFingerprint)throw Error('Request changed. Review again.');
+ const pem=await readSmall(join(root,privateFile),4096);
+ if(!pem.startsWith('-----BEGIN ENCRYPTED PRIVATE KEY-----'))throw Error('An encrypted issuer is required.');
+ const key=createPrivateKey({key:pem,passphrase});
+ const record=issueTestLicense(request,key,Number(days));
+ const output=join(dirname(resolve(requestPath)),'RSN-TEST-'+record.grant.serial+'.json');
+ external(await realpath(dirname(output)));
+ await save(output,JSON.stringify(record,null,2)+'\n');
+ return output;
+}
 async function main([action,dir,requestPath,days,...extra]){
  if(action==='init'&&dir&&!requestPath&&!days&&!extra.length){
   const pass=await prompt('New TEST key passphrase (16+ characters): ',true);
@@ -64,19 +86,11 @@ async function main([action,dir,requestPath,days,...extra]){
  }
  if(action!=='issue'||!dir||!requestPath||!daysPattern.test(days)||Number(days)>365||extra.length)
   throw Error('Usage: init <new-private-folder> OR issue <private-folder> <request.json> <days:1-365>');
- const root=await realpath(dir);external(root);
- const pub=createPublicKey({key:Buffer.from((await readSmall(join(root,publicFile),512)).trim(),'base64'),format:'der',type:'spki'});
- const request=JSON.parse(await readSmall(requestPath,2048));
- const {businessId}=validateRequest(request,pub);
+ const confirmed=await review(dir,requestPath);
+ const {businessId}=confirmed;
  console.log('Business:',businessId,'| TEST only | Days:',Number(days));
  if(await prompt('Confirm the customer independently, then type ISSUE: ')!=='ISSUE')throw Error('Cancelled.');
- const pem=await readSmall(join(root,privateFile),4096);
- if(!pem.startsWith('-----BEGIN ENCRYPTED PRIVATE KEY-----'))throw Error('An encrypted issuer is required.');
- const key=createPrivateKey({key:pem,passphrase:await prompt('TEST key passphrase: ',true)});
- const record=issueTestLicense(request,key,Number(days));
- const output=join(dirname(resolve(requestPath)),'RSN-TEST-'+record.grant.serial+'.json');
- external(await realpath(dirname(output)));
- await save(output,JSON.stringify(record,null,2)+'\n');
+ const output=await issueFile(dir,requestPath,days,await prompt('TEST key passphrase: ',true),confirmed);
  console.log('Send only this license file to the customer:',output);
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)

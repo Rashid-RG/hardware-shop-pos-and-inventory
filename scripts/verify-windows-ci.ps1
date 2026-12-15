@@ -13,6 +13,7 @@ Get-ChildItem -Path scripts -Recurse -Filter '*.ps1' | ForEach-Object {
   [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$parseErrors)
   if ($parseErrors) { throw "$($_.Name): $($parseErrors.Message)" }
 }
+& (Join-Path $PSScriptRoot "../owner-tools/License-Manager.ps1") -CheckUI
 # Exercise the exact credential creation block under Windows PowerShell 5.1,
 # the same CLR and file API used by the graphical installer.
 $credentialFixture=Join-Path $env:RUNNER_TEMP ('ars-credential-'+[guid]::NewGuid().ToString('N'))
@@ -26,9 +27,14 @@ try {
  $prefix=@'
 $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
+function Assert-ArsPlainPath($path) { if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'Missing test file' } }
+$fixtureKey=Join-Path $root 'rsn-pilot-issuer.txt'
+[IO.File]::WriteAllText($fixtureKey,('MCowBQYDK2VwAyEA'+('A'*43)+'='))
+@{'rsn-pilot-issuer.txt'=@{sha256=(Get-FileHash -LiteralPath $fixtureKey -Algorithm SHA256).Hash}} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'PILOT-FILES.json')
 function New-Secret { return ('a'*96) }
 '@
  $suffix=@'
+if ([IO.File]::ReadAllText($config) -cnotmatch 'RSN_WINDOWS_TEST_ID=rsn_biz_[a-f0-9]{32}\r?\nRSN_WINDOWS_TEST_ISSUER=MCowBQYDK2VwAyEA') { throw 'Missing TEST binding.' }
 $actual=Get-Acl -LiteralPath $config
 if (-not $actual.AreAccessRulesProtected) { throw 'Credential ACL inheritance enabled.' }
 $rules=@($actual.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))

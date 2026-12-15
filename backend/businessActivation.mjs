@@ -18,6 +18,20 @@ export function businessActivation(root,id,issuerSpki){
  if(id===null)return null;
  licenseRequest(id);
  if(basename(root)!==id)throw Error('Business runtime mismatch.');
+ return activation(root,id,issuerSpki);
+}
+
+export function windowsPilotActivation(root,config,databaseUrl,platform){
+ const id=config?.RSN_WINDOWS_TEST_ID, key=config?.RSN_WINDOWS_TEST_ISSUER;
+ if(id===undefined&&key===undefined)return null;
+ const password=config.ARS_WINDOWS_DB_PASSWORD;
+ if(platform!=='win32'||config.ARS_WINDOWS_PILOT!=='1'||!/^([a-f0-9]{96})$/.test(password)||
+    config.DATABASE_URL!==databaseUrl||databaseUrl!=='postgresql://ars:'+password+'@127.0.0.1:5433/hardware_pos_ars'||
+    !trustedIssuer(key))throw Error('Invalid Windows TEST binding.');
+ licenseRequest(id);
+ return activation(root,id,key);
+}
+function activation(root,id,issuerSpki){
  const issuer=trustedIssuer(issuerSpki);
  const file=join(root,'license-test.json');
  function inspect(record){

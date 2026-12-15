@@ -1,6 +1,6 @@
 // Load the permanent configuration before any dependency snapshots process.env.
 import { runtimePaths } from './backend/runtimeConfiguration';
-import {businessActivation} from './backend/businessActivation.mjs';
+import {businessActivation,windowsPilotActivation} from './backend/businessActivation.mjs';
 import {businessDatabaseName,verifyBusinessDatabase} from './backend/businessDatabase';
 import {initOperationalDatabaseIndexes} from './backend/operationalDatabaseAudit';
 import {initWhatsAppReminders,listReminderQueue,saveReminderConsent,runWhatsAppReminders} from './backend/whatsappReminders';
@@ -3285,7 +3285,9 @@ const requireLocalSetup: express.RequestHandler = (req, res, next) => {
 };
 
 const pilotActivation=()=>businessActivation(runtimePaths.root,
-  businessDatabaseName(runtimePaths.root,runtimePaths.external,process.env.DATABASE_URL!),process.env.RSN_TEST_ISSUER_SPKI);
+  businessDatabaseName(runtimePaths.root,runtimePaths.external,process.env.DATABASE_URL!),process.env.RSN_TEST_ISSUER_SPKI)
+  ?? (process.platform==='win32'&&fs.existsSync(runtimePaths.config)
+    ?windowsPilotActivation(runtimePaths.root,dotenv.parse(fs.readFileSync(runtimePaths.config)),process.env.DATABASE_URL,process.platform):null);
 
 app.get('/api/auth/setup-status', requireLocalSetup, async (_req, res) => {
   res.set('Cache-Control','private, no-store');
