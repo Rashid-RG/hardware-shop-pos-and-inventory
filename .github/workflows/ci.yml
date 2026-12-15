@@ -435,7 +435,7 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci
           RSN_CI_CONTAINER: ${{ job.services.postgres.id }}
-        # Includes unrestricted-owner renewal preview, application and replay rejection.
+        # Includes unrestricted-owner renewal preview, writer-fenced application and replay rejection.
         run: node --import tsx --test tests/postgres-business-isolation.integration.mjs
       - name: Real authenticated PostgreSQL login and session integration
         env:

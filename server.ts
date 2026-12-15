@@ -3971,6 +3971,7 @@ app.post('/api/admin/test-subscription/:operation',requireRole(['Super Admin']),
    await client.query('SELECT pg_advisory_xact_lock($1)',[5412927]);
    await assertWriterBeforeCommit();
    const result=await pilot.renewal(record,expectedSerial,assertWriterBeforeCommit);
+   await assertWriterBeforeCommit();
    await client.query('COMMIT');
    return res.status(result.state==='verified'?200:422).json(result);
   }catch(err){
