@@ -1,0 +1,26 @@
+# RS Nextward ERP – independent business rehearsal
+
+**TEST only. Do not use with a customer database or real signing credentials.** The pilot does not change the installed Windows or Mint database, existing backup schedule, login or license status.
+
+## What is exercised
+
+- The disposable PostgreSQL CI job creates two businesses using the same name, owner email and branch ID. Each gets a random identifier, database, restricted database owner, private runtime directories, session secret and backup key. The database name, login and runtime must agree. A business is not a shop profile.
+- A short-lived Ed25519 issuer exists only in test memory. Each offline grant binds the TEST product, business ID, serial and validity period. Verification precedes provisioning, and is repeated against the saved grant. Issuer keys are never accepted from a license file. This is not a production activation or subscription check.
+- Tests reject cross-business connections and bearer tokens and verify independent customer rows, logo and upload paths. A custom PostgreSQL dump is encrypted using AES-256-GCM with an authenticated business identity. A simulated shared store returns the downloaded copy, which is checked before restore into an empty third database. The other business is checked again.
+- The managed Windows adapter requires the original encrypted Drive configuration, matching owner and stable Google account identity. It uses the separate ars-encrypted:rsn-test/v1 namespace, immutable copies and verified downloads. It does not automatically run from the desktop or inspect the installed daily folder. Neither CI nor local tests connect to a live Google account.
+
+## Reproduce without customer data
+
+Run the following in a disposable checkout with locked dependencies installed:
+
+    node --test tests/business-database.test.mjs tests/business-commercial.test.mjs
+    node --test tests/business-rclone.integration.mjs
+
+The second command requires rclone on Linux. It creates and removes a private local crypt backend; no Google credentials are needed. For PostgreSQL use the **Two businesses and isolated encrypted restore** step in GitHub Actions. The provisioning fixture is deliberately limited to the local disposable Linux CI service. Do not point it at an installation.
+
+## Release gates still open
+
+1. Select a production licensing policy and independently pin a production public verification key. Keep signing authority offline, outside the public repository. Do not use a TEST grant for a customer.
+2. Provision OS-level isolation, durable credential protection and separately recoverable backup keys before enabling customer installation. TEST keys are destroyed after rehearsal. The test envelope is for small database dumps only (64 MiB); it is not a complete installed file backup.
+3. Validate authorized Google Drive upload, offline recovery, key recovery and complete restore including attachments against disposable accounts. Email alone is never proof of ownership. Do not overwrite a live database.
+4. Run clean install, restart, printing, update, rollback and restore acceptance on the intended Windows versions. Preserve existing data and do not sign, install or distribute the TEST pilot.

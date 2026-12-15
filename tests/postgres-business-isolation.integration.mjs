@@ -1,13 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {randomBytes} from 'node:crypto';
+import {randomBytes,generateKeyPairSync,sign} from 'node:crypto';
 import {execFileSync,spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
-import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';
+import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import pg from 'pg';
+import {newBusinessRequest,provisionTestBusiness} from '../scripts/business-provision-test.mjs';
+import {licensePayload,verifyBusinessLicense} from '../scripts/business-license.mjs';
+import {fetchBusinessCopy,publishBusinessCopy} from '../scripts/business-drive-test.mjs';
 import {sealBusinessDump,openBusinessDump} from '../scripts/business-backup-envelope.mjs';
 
 const url=new URL(process.env.DATABASE_URL||'postgres://invalid/invalid');
@@ -60,17 +63,16 @@ test('two independent businesses: login, customer, branding, file and encrypted 
    await admin.query('REVOKE ALL ON DATABASE '+id+' FROM PUBLIC');
    await admin.query('ALTER DATABASE '+id+' ALLOW_CONNECTIONS true');
  };
+ const {publicKey,privateKey}=generateKeyPairSync('ed25519');
  async function create(label,logoUrl){
-   const id='rsn_biz_'+hex(16),password=hex(32);
-   await admin.query("CREATE ROLE "+id+" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '"+password+"'");
-   roles.push(id);
-   await newDatabase(id,id);
-   const link=new URL(url);link.username=id;link.password=password;link.pathname='/'+id;
-   const b={id,port:36171+instances.length,root:join(root,id),connection:link.href,secret:hex(32),key:randomBytes(32),label,logoUrl};
+   const request=newBusinessRequest();
+   const grant={...request,serial:hex(16),issuedAt:Date.now(),expiresAt:Date.now()+600000};
+   const license={grant,signature:sign(null,licensePayload(grant),privateKey).toString('base64url')};
+   const runtime=await provisionTestBusiness({admin,root,id:request.businessId,issuer:publicKey,license,created:{databases,roles}});
+   const b={...runtime,port:36171+instances.length,key:randomBytes(32),label,logoUrl};
    instances.push(b);
-   await mkdir(b.root,{mode:0o700});
-   for(const name of ['uploads','backups'])await mkdir(join(b.root,name),{mode:0o700});
-   await writeFile(join(b.root,'.env.local'),'DATABASE_URL='+b.connection+'\nJWT_SECRET='+b.secret+'\n',{mode:0o600,flag:'wx'});
+   const saved=JSON.parse(await readFile(join(b.root,'license-test.json'),'utf8'));
+   assert.equal(verifyBusinessLicense(saved,b.id,publicKey).serial,grant.serial);
    await writeFile(join(b.root,'uploads','sample.txt'),label);
    await launch(b);
    const account={email,password:'CI-'+hex(20)};
@@ -107,7 +109,14 @@ test('two independent businesses: login, customer, branding, file and encrypted 
    const archive=await readFile(file);
    await assert.rejects(readFile(join(b.root,'backups','sample.enc')),{code:'ENOENT'});
    assert.throws(()=>openBusinessDump(b.id,b.key,archive));
-   docker(['pg_restore','-U','postgres','--single-transaction','--no-owner','--no-acl','-d',target],openBusinessDump(a.id,a.key,archive));
+   // A shared storage test double, not a live Drive account. Restore only
+   // from the authenticated, downloaded bytes rather than the original dump.
+   const objects=new Map();
+   const transport={verifyOwner:async()=>true,write:async(k,data)=>objects.set(k,Buffer.from(data)),read:async k=>objects.get(k)};
+   const {digest}=await publishBusinessCopy({id:a.id,key:a.key,archive,transport});
+   await assert.rejects(fetchBusinessCopy({id:b.id,key:b.key,digest,transport}));
+   const downloaded=await fetchBusinessCopy({id:a.id,key:a.key,digest,transport});
+   docker(['pg_restore','-U','postgres','--single-transaction','--no-owner','--no-acl','-d',target],downloaded);
    for(const [db,expected] of [[target,a],[b.id,b]]){
      const link=new URL(url);link.pathname='/'+db;
      const probe=sqlClient(link.href);

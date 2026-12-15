@@ -286,3 +286,15 @@ export async function savedDriveOwner(project,email){
   return binding.verifiedOwnerEmail?.toLowerCase()===email.toLowerCase()?email:null;
  }catch{return null;}
 }
+
+// Unlike the saved connection label, this is a live owner check. Do not
+// expose OAuth credentials, the configuration or the account ID to the UI.
+export async function verifyBusinessDriveConnection(project,ownerEmail,accountId){
+ if(!validOwnerEmail(ownerEmail)||typeof accountId!=='string'||!idPattern.test(accountId))throw Error('Verified business owner required.');
+ const ctx=await reconnectContext(project);
+ if(!ctx.passwordArgs.length||!encryptedConfigHeader(ctx.original)||
+    ctx.binding.verifiedOwnerEmail?.toLowerCase()!==ownerEmail.toLowerCase()||ctx.binding.accountId!==accountId)
+   throw Error('Original protected Drive connection required.');
+ assertRecoveredDriveAccount(await googleAccountId(ctx.settings,ownerEmail),accountId);
+ return ctx.binding.settingsHash;
+}
