@@ -13,7 +13,6 @@ Get-ChildItem -Path scripts -Recurse -Filter '*.ps1' | ForEach-Object {
   [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$parseErrors)
   if ($parseErrors) { throw "$($_.Name): $($parseErrors.Message)" }
 }
-& (Join-Path $PSScriptRoot "../owner-tools/License-Manager.ps1") -CheckUI
 # Exercise the exact credential creation block under Windows PowerShell 5.1,
 # the same CLR and file API used by the graphical installer.
 $credentialFixture=Join-Path $env:RUNNER_TEMP ('ars-credential-'+[guid]::NewGuid().ToString('N'))

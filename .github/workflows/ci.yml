@@ -134,6 +134,9 @@ jobs:
         # PowerShell 7 module discovery paths in the child process.
         shell: powershell
         run: node tests/windows-managed-preparation.integration.mjs
+      - name: Construct offline TEST license manager without issuing a grant
+        shell: powershell
+        run: ./owner-tools/License-Manager.ps1 -CheckUI
       - run: npm ci
       - run: npm run build
       - name: Smart download manager regression tests
