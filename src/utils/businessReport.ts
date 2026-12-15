@@ -1,5 +1,6 @@
 import {rsNextwardLogoDataUrl,rsNextwardHtmlWidth} from './rsNextwardPrintLogo';
-import { arsPrintLogoUrl, isArsPrintBrand, arsDisplayName } from './arsPrintLogo';
+import {documentLogo} from './businessLogo';
+import { arsPrintLogoUrl, arsDisplayName } from './arsPrintLogo';
 import type { StoreSettings } from '../types';
 import { invoiceFooter } from './invoiceFooter';
 import {reportMetricColumns,reportColumnWeights,reportGrandTotal} from './businessReportLayout';
@@ -18,9 +19,9 @@ export interface BusinessReport {
 export function reportBrand(settings:StoreSettings) {
   const shop=settings.shopProfiles?.find(s=>s.id===settings.activeShopId);
   const name=arsDisplayName(shop?.name?.trim() || (settings.shopProfiles?.length ? '' : settings.storeName?.trim()) || 'Business');
-  const fallback=!settings.shopProfiles?.length || !!shop && settings.activeShopId===shop.id && name===arsDisplayName(settings.storeName?.trim()||'');
+  const fallback=!settings.shopProfiles?.length;
   return {name,address:shop?.address || (fallback?settings.address:'') || '',phone:shop?.phone || (fallback?settings.phone:'') || '',
-    logo:isArsPrintBrand(name)?arsPrintLogoUrl:shop?.logoUrl || (fallback?settings.logoUrl:'') || ''};
+    logo:documentLogo(name, fallback?settings.logoUrl:shop?.logoUrl)};
 }
 const escapeHtml=(value:unknown)=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 export function buildReportCsv(report:BusinessReport, settings?:StoreSettings) {
@@ -34,7 +35,7 @@ export function downloadReport(blob:Blob,filename:string) {
   const url=URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url;a.download=filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
 }
 export function safeReportLogo(value:string) {
-  if(value===arsPrintLogoUrl)return value;
+  if(value===arsPrintLogoUrl||/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value))return value;
   if(!value)return '';
   try { const url=new URL(value,window.location.origin); return url.origin===window.location.origin&&/^https?:$/.test(url.protocol)?url.href:/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value)?value:''; } catch{return '';}
 }

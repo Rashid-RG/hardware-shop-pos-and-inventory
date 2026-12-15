@@ -3,7 +3,8 @@ import {printDeliveryNote} from '../utils/deliveryNote';
 import { ReportExportMenu } from './ReportExportMenu';
 import { reportTime } from '../utils/reporting';
 import type { BusinessReport } from '../utils/businessReport';
-import { arsPrintLogoUrl, isArsPrintBrand, arsDisplayName } from '../utils/arsPrintLogo';
+import {documentLogo} from '../utils/businessLogo';
+import { isArsPrintBrand, arsDisplayName } from '../utils/arsPrintLogo';
 import { invoiceFooter } from '../utils/invoiceFooter';
 import { notify } from '../utils/notifications';
 import { ConfirmationDialog, useConfirmationDialog } from './ConfirmationDialog';
@@ -126,8 +127,8 @@ export default function POSView({
 
   const currencySymbol = 'Rs.';
   const formatMoney = (amount: number) => `${currencySymbol}${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  const activeShopProfile = (taxConfig.shopProfiles || []).find((shop) => shop.id === taxConfig.activeShopId) || taxConfig.shopProfiles?.[0];
-  const activeShopName = (activeShopProfile?.name || taxConfig.storeName).replace(/^ARS (?:Hardware|Distribution|Distributor)$/i, 'ARS Distributors');
+  const activeShopProfile = (taxConfig.shopProfiles || []).find((shop) => shop.id === taxConfig.activeShopId);
+  const activeShopName = (activeShopProfile?.name || (taxConfig.shopProfiles?.length?'Business':taxConfig.storeName)).replace(/^ARS (?:Hardware|Distribution|Distributor)$/i, 'ARS Distributors');
   const shopAddress = (activeShopProfile ? activeShopProfile.address : taxConfig.address) || '';
   const shopPhone = (activeShopProfile ? activeShopProfile.phone : taxConfig.phone) || '';
   const invoiceCompanyMeta = {
@@ -141,7 +142,7 @@ export default function POSView({
     websiteUrl: activeShopProfile?.invoiceCompanyMeta?.websiteUrl || '',
     socialLinks: activeShopProfile?.invoiceCompanyMeta?.socialLinks || '',
   };
-  const shopLogoUrl = activeShopProfile?.logoUrl || taxConfig.logoUrl || '';
+  const shopLogoUrl = documentLogo(activeShopName,taxConfig.shopProfiles?.length?activeShopProfile?.logoUrl:taxConfig.logoUrl);
   const isAdminSeller = currentRole === 'Super Admin' || currentRole === 'Store Manager';
   const printFormat = activeShopProfile?.printFormat || 'a4';
   const normalizedShopName = String(activeShopName || '').toLowerCase();
@@ -149,7 +150,7 @@ export default function POSView({
     || normalizedShopName.includes('wholesale')
     || normalizedShopName.includes('ars pvt') || isArsPrintBrand(activeShopName);
   const effectivePrintFormat: 'a4' | 'thermal' = isWholesaleShop ? 'a4' : (printFormat === 'thermal' ? 'thermal' : 'a4');
-  const printableShopLogoUrl = isArsPrintBrand(activeShopName) ? arsPrintLogoUrl : shopLogoUrl
+  const printableShopLogoUrl = shopLogoUrl
     ? (() => {
         try {
           return new URL(shopLogoUrl, window.location.origin).href;

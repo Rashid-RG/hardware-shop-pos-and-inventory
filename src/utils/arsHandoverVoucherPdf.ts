@@ -8,7 +8,7 @@ export function renderArsHandoverVoucherPdf(v:HandoverVoucher,shopName:string,lo
   const chunks:Buffer[]=[];doc.on('data',(c:Buffer)=>chunks.push(c));doc.on('error',reject);doc.on('end',()=>resolve(Buffer.concat(chunks)));
   const w=doc.page.width-80;
   doc.fillColor('#000000').strokeColor('#000000');
-  if(isArsPrintBrand(shopName)){doc.save().translate(40,40).scale(48/615).translate(-245,-320).path(arsPrintLogoPath).fill('#000000','even-odd').restore();}
+  if(!logo&&isArsPrintBrand(shopName)){doc.save().translate(40,40).scale(48/615).translate(-245,-320).path(arsPrintLogoPath).fill('#000000','even-odd').restore();}
   else if(logo){try{doc.image(logo,40,40,{fit:[60,48]});}catch{/* retain text header */}}
   doc.font('Helvetica-Bold').fontSize(19).text(arsDisplayName(shopName),110,40,{width:w-70});
   doc.font('Helvetica').fontSize(9).text([contact?.address,contact?.phone,contact?.email].filter(Boolean).join(' | '),110,66,{width:w-70});

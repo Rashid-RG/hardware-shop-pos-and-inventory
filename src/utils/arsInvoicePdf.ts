@@ -143,7 +143,7 @@ export const renderArsInvoicePdf = async (
       line(left,65+headerOffset,right,65+headerOffset);
       return 76+headerOffset;
     }
-    if(isArsPrintBrand(shopName)){
+    if(!logo&&isArsPrintBrand(shopName)){
       doc.save().translate(px(left),18+headerOffset).scale(39/615).translate(-245,-320)
         .path(arsPrintLogoPath).fill(ink,'even-odd').restore();
     }else if(logo){try{doc.image(logo,px(left),16+headerOffset,{fit:[48,48]});}catch{/* name remains */}}

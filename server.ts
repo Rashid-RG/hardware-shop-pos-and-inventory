@@ -1066,25 +1066,14 @@ const resolvePrintableLogoBuffer = (logoUrl?: string): Buffer | null => {
     return null;
   }
 
-  if (normalized.startsWith('data:image/')) {
-    const match = normalized.match(/^data:image\/[a-z0-9.+-]+;base64,(.+)$/i);
-    if (!match) {
-      return null;
-    }
-
-    return Buffer.from(match[1], 'base64');
-  }
-
-  if (normalized.startsWith('/')) {
-    // Only managed uploaded logos can be read from external runtime storage.
-    if (runtimePaths.external && !/^\/uploads\/shops\/[a-zA-Z0-9_.-]+$/.test(normalized)) return null;
-    const filePath = runtimePaths.external ? path.join(runtimePaths.uploads, 'shops', path.basename(normalized)) : path.join(process.cwd(), normalized.replace(/^\/+/, ''));
-    if (runtimePaths.external && (!fs.existsSync(filePath) || !fs.lstatSync(filePath).isFile() || fs.lstatSync(filePath).isSymbolicLink())) return null;
-    if (fs.existsSync(filePath)) {
-      return fs.readFileSync(filePath);
-    }
-  }
-
+  const embedded=normalized.match(/^data:image\/(?:png|jpe?g);base64,([a-z0-9+/=]+)$/i);
+  if(embedded && normalized.length<2000000)return Buffer.from(embedded[1],'base64');
+  if(!/^\/uploads\/shops\/[a-zA-Z0-9_.-]+$/.test(normalized))return null;
+  try {
+    const file=path.join(SHOP_UPLOADS_DIR,path.basename(normalized));
+    const info=fs.lstatSync(file);
+    if(info.isFile()&&!info.isSymbolicLink()&&info.size<=5*1024*1024&&path.dirname(fs.realpathSync(file))===fs.realpathSync(SHOP_UPLOADS_DIR))return fs.readFileSync(file);
+  }catch{/* A missing legacy file must not stop invoice printing. */}
   return null;
 };
 
@@ -5699,7 +5688,7 @@ app.get('/api/manual-expenses/:id/pdf',requireRole(['Super Admin','Store Manager
     if(!p.method||!Number.isFinite(Number(p.amount))||Number(p.amount)<=0)return res.status(409).json({error:'Payment ledger requires reconciliation.'});
     const {activeShopName}=getActiveShopContext(db,req);
     const profile=(db.settings.shopProfiles||[]).find(s=>s.id===scope.shopId);
-    const pdf=await renderArsDisbursementVoucherPdf({id:p.id,kind:'Expense',date:p.day,amount:Number(p.amount),payee:p.payee,reference:p.reference,method:p.method,account:p.account,recordedBy:p.recorded_by,note:p.note||undefined},activeShopName,resolvePrintableLogoBuffer(profile?.logoUrl||db.settings.logoUrl||''),profile||db.settings);
+    const pdf=await renderArsDisbursementVoucherPdf({id:p.id,kind:'Expense',date:p.day,amount:Number(p.amount),payee:p.payee,reference:p.reference,method:p.method,account:p.account,recordedBy:p.recorded_by,note:p.note||undefined},activeShopName,resolvePrintableLogoBuffer(profile?.logoUrl||''),profile||db.settings);
     res.setHeader('Cache-Control','no-store');res.setHeader('Content-Type','application/pdf');res.setHeader('Content-Disposition','attachment; filename="voucher-'+p.id.replace(/[^a-zA-Z0-9_-]/g,'-')+'.pdf"');return res.send(pdf);
   }catch(error){console.error('Disbursement voucher generation failed',error);return res.status(500).json({error:'Unable to generate payment voucher.'});}
 });
@@ -6731,7 +6720,7 @@ app.get('/api/transactions/:id/pdf', requireRole(['Super Admin', 'Store Manager'
     secondaryWatermarkText,
     printedBy,
     printedAt,
-  }, activeShopProfile?.logoUrl || db.settings.logoUrl || '', activeShopProfile?.invoiceCompanyMeta, activeShopProfile || db.settings).then((pdfBuffer) => {
+  }, activeShopProfile?.logoUrl || '', activeShopProfile?.invoiceCompanyMeta, activeShopProfile || db.settings).then((pdfBuffer) => {
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
     res.send(pdfBuffer);
@@ -6793,7 +6782,7 @@ app.post('/api/transactions/:id/share/email', requireRole(['Super Admin', 'Store
       printSequence: Math.max(1, Number(req.body?.printSequence) || 1),
       watermarkText: copyType === 'Reprinted Invoice' ? 'REPRINTED' : copyType.toUpperCase(),
       secondaryWatermarkText: copyType === 'Reprinted Invoice' ? 'DUPLICATE COPY' : '',
-    }, (activeShopProfile?.logoUrl || db.settings.logoUrl || ''), activeShopProfile?.invoiceCompanyMeta, activeShopProfile || db.settings);
+    }, (activeShopProfile?.logoUrl || ''), activeShopProfile?.invoiceCompanyMeta, activeShopProfile || db.settings);
 
     const transporter = nodemailer.createTransport({
       host:smtpHost,port:smtpPort,secure:smtpSecure,requireTLS:!smtpSecure,
@@ -6864,7 +6853,7 @@ app.post('/api/transactions/:id/share/whatsapp', requireRole(['Super Admin', 'St
       printSequence,
       watermarkText,
       secondaryWatermarkText: copyType === 'Reprinted Invoice' ? 'DUPLICATE COPY' : '',
-    }, activeShopProfile?.logoUrl || db.settings.logoUrl || '', activeShopProfile?.invoiceCompanyMeta, activeShopProfile || db.settings);
+    }, activeShopProfile?.logoUrl || '', activeShopProfile?.invoiceCompanyMeta, activeShopProfile || db.settings);
 
     const formData = new FormData();
     formData.append('messaging_product', 'whatsapp');
@@ -7689,7 +7678,7 @@ app.get('/api/supplier-payments/:id/pdf',requireRole(['Super Admin','Store Manag
     if(!p.method||!Number.isFinite(Number(p.amount))||Number(p.amount)<=0)return res.status(409).json({error:'Payment ledger requires reconciliation.'});
     const {activeShopName}=getActiveShopContext(db,req);
     const profile=(db.settings.shopProfiles||[]).find(s=>s.id===scope.shopId);
-    const pdf=await renderArsDisbursementVoucherPdf({id:p.id,kind:'Supplier Payment',date:p.day,amount:Number(p.amount),payee:p.payee,reference:p.reference,method:p.method,account:p.account,recordedBy:p.recorded_by,note:p.note||undefined},activeShopName,resolvePrintableLogoBuffer(profile?.logoUrl||db.settings.logoUrl||''),profile||db.settings);
+    const pdf=await renderArsDisbursementVoucherPdf({id:p.id,kind:'Supplier Payment',date:p.day,amount:Number(p.amount),payee:p.payee,reference:p.reference,method:p.method,account:p.account,recordedBy:p.recorded_by,note:p.note||undefined},activeShopName,resolvePrintableLogoBuffer(profile?.logoUrl||''),profile||db.settings);
     res.setHeader('Cache-Control','no-store');res.setHeader('Content-Type','application/pdf');res.setHeader('Content-Disposition','attachment; filename="voucher-'+p.id.replace(/[^a-zA-Z0-9_-]/g,'-')+'.pdf"');return res.send(pdf);
   }catch(error){console.error('Disbursement voucher generation failed',error);return res.status(500).json({error:'Unable to generate payment voucher.'});}
 });
@@ -7865,7 +7854,7 @@ app.get('/api/customer-credit-payments/:id/pdf', requireRole(['Super Admin','Sto
       const owned=await pool.query("SELECT 1 FROM ars_financial_movements WHERE shop_id=$1 AND account_id=$2 AND movement_kind='Customer Collection' AND source_id=$3 AND recorded_by=$4",[scope.shopId,identity.accountId,payment.id,user.id]);
       if(!owned.rowCount)return res.status(403).json({error:'Only your own recorded collection receipts are available.'});
     }
-    const pdf=await renderArsPaymentReceiptPdf(payment,activeShopName,resolvePrintableLogoBuffer(profile?.logoUrl||db.settings.logoUrl||''),profile||db.settings);
+    const pdf=await renderArsPaymentReceiptPdf(payment,activeShopName,resolvePrintableLogoBuffer(profile?.logoUrl||''),profile||db.settings);
     res.setHeader('Cache-Control','no-store');
     res.setHeader('Content-Type','application/pdf');
     res.setHeader('Content-Disposition','attachment; filename="payment-'+payment.id.replace(/[^a-zA-Z0-9_-]/g,'-')+'.pdf"');
@@ -8079,7 +8068,7 @@ app.get('/api/cash-handovers/:id/pdf',requireRole(['Super Admin','Store Manager'
     const {activeShopName}=getActiveShopContext(db,req);
     const profile=(db.settings.shopProfiles||[]).find(s=>s.id===scope.shopId);
     const stamp=(value:Date|string)=>new Date(value).toLocaleString('en-GB',{timeZone:'Asia/Colombo'})+' (Sri Lanka)';
-    const pdf=await renderArsHandoverVoucherPdf({id:h.id,amount:Number(h.amount),employeeName:h.employee_name||h.employee_id,fromAccount:h.from_name,toAccount:h.to_name,requestedAt:stamp(h.requested_at),confirmedAt:stamp(h.decided_at),effectiveDate:h.business_day,confirmedBy:h.decided_by,requestNote:h.request_note||undefined,decisionNote:h.decision_note||undefined},activeShopName,resolvePrintableLogoBuffer(profile?.logoUrl||db.settings.logoUrl||''),profile||db.settings);
+    const pdf=await renderArsHandoverVoucherPdf({id:h.id,amount:Number(h.amount),employeeName:h.employee_name||h.employee_id,fromAccount:h.from_name,toAccount:h.to_name,requestedAt:stamp(h.requested_at),confirmedAt:stamp(h.decided_at),effectiveDate:h.business_day,confirmedBy:h.decided_by,requestNote:h.request_note||undefined,decisionNote:h.decision_note||undefined},activeShopName,resolvePrintableLogoBuffer(profile?.logoUrl||''),profile||db.settings);
     res.setHeader('Cache-Control','no-store');res.setHeader('Content-Type','application/pdf');res.setHeader('Content-Disposition','attachment; filename="handover-'+h.id+'.pdf"');return res.send(pdf);
   }catch(error){console.error('Handover voucher generation failed',error);return res.status(500).json({error:'Unable to generate handover voucher.'});}
 });
@@ -8369,7 +8358,7 @@ app.get('/api/ledger/import-charge-recovery-receipts/:id/pdf',requireRole(['Supe
  if(!Number.isFinite(amount)||amount<=0||!['Office Cash','Bank'].includes(f.kind))return res.status(409).json({error:'Recovery requires reconciliation.'});
  const {activeShopName}=getActiveShopContext(db,req);
  const profile=(db.settings.shopProfiles||[]).find(s=>s.id===scope.shopId);
- const pdf=await renderArsDisbursementVoucherPdf({id:f.id,kind:'Import Charge Recovery',date:f.day,amount,payee:f.payer,reference:f.po_id+' / '+f.return_id+' / '+f.charge_kind+' / '+f.document_reference,method:f.kind==='Bank'?'Bank Transfer':'Cash',account:f.account,recordedBy:f.recorded_by,note:f.evidence},activeShopName,resolvePrintableLogoBuffer(profile?.logoUrl||db.settings.logoUrl||''),profile||db.settings);
+ const pdf=await renderArsDisbursementVoucherPdf({id:f.id,kind:'Import Charge Recovery',date:f.day,amount,payee:f.payer,reference:f.po_id+' / '+f.return_id+' / '+f.charge_kind+' / '+f.document_reference,method:f.kind==='Bank'?'Bank Transfer':'Cash',account:f.account,recordedBy:f.recorded_by,note:f.evidence},activeShopName,resolvePrintableLogoBuffer(profile?.logoUrl||''),profile||db.settings);
  res.setHeader('Cache-Control','no-store');res.setHeader('Content-Type','application/pdf');res.setHeader('Content-Disposition','attachment; filename="import-charge-recovery-'+f.id.replace(/[^a-zA-Z0-9_-]/g,'-')+'.pdf"');return res.send(pdf);
  }catch(error){console.error('Import recovery receipt failed',error);return res.status(500).json({error:'Unable to generate import recovery receipt.'});}
 });
@@ -8388,7 +8377,7 @@ app.get('/api/ledger/supplier-refund-receipts/:id/pdf',requireRole(['Super Admin
  if(!Number.isFinite(amount)||amount<=0||!['Office Cash','Bank'].includes(f.kind))return res.status(409).json({error:'Refund requires reconciliation.'});
  const {activeShopName}=getActiveShopContext(db,req);
  const profile=(db.settings.shopProfiles||[]).find(s=>s.id===scope.shopId);
- const pdf=await renderArsDisbursementVoucherPdf({id:f.id,kind:'Supplier Refund',date:f.day,amount,payee:f.supplier_name,reference:f.po_id+' / '+f.return_id,method:f.kind==='Bank'?'Bank Transfer':'Cash',account:f.account,recordedBy:f.recorded_by,note:f.evidence},activeShopName,resolvePrintableLogoBuffer(profile?.logoUrl||db.settings.logoUrl||''),profile||db.settings);
+ const pdf=await renderArsDisbursementVoucherPdf({id:f.id,kind:'Supplier Refund',date:f.day,amount,payee:f.supplier_name,reference:f.po_id+' / '+f.return_id,method:f.kind==='Bank'?'Bank Transfer':'Cash',account:f.account,recordedBy:f.recorded_by,note:f.evidence},activeShopName,resolvePrintableLogoBuffer(profile?.logoUrl||''),profile||db.settings);
  res.setHeader('Cache-Control','no-store');res.setHeader('Content-Type','application/pdf');res.setHeader('Content-Disposition','attachment; filename="supplier-refund-'+f.id.replace(/[^a-zA-Z0-9_-]/g,'-')+'.pdf"');return res.send(pdf);
  }catch(error){console.error('Supplier refund receipt failed',error);return res.status(500).json({error:'Unable to generate supplier refund receipt.'});}
 });
@@ -9475,7 +9464,7 @@ app.get('/api/ars/purchases/:id/receipts/:batchId/document',requireRole(['Super 
  const batch=result.rows[0];if(!batch)return res.status(404).json({error:'Receiving batch not found.'});
  if(!batch.items.length||batch.items.length!==batch.recorded_count)return res.status(409).json({error:'Receiving batch requires reconciliation.'});
  const profile=db.settings.shopProfiles?.find(p=>p.id===scope.shopId);
- return res.json({...batch,shopId:scope.shopId,company:{name:profile?.name||'',address:profile?.address||'',phone:profile?.phone||''}});
+ return res.json({...batch,shopId:scope.shopId,company:{name:profile?.name||'',logoUrl:profile?.logoUrl||'',address:profile?.address||'',phone:profile?.phone||''}});
  }catch(e){console.error('GRN document read failed',e);return res.status(503).json({error:'Unable to load receiving document.'});}
 });
 app.post('/api/ars/purchases/:id/receipts',requireRole(['Super Admin','Store Manager','Inventory Staff']),async(req,res)=>{
@@ -9909,7 +9898,7 @@ app.get('/api/ars/payroll/payslips/:id/pdf',requireRole(['Super Admin']),async(r
   if(!slip)return res.status(404).json({error:'Posted payroll not found.'});
   const {activeShopId,activeShopName}=getActiveShopContext(db,req);
   if(activeShopId!==scope.shopId)return res.status(403).json({error:'Accounting access denied.'});
-  const pdf=await renderPostedPayslip(slip,activeShopName);
+  const pdf=await renderPostedPayslip(slip,activeShopName,resolvePrintableLogoBuffer(db.settings.shopProfiles?.find(shop=>shop.id===activeShopId)?.logoUrl));
   res.setHeader('Content-Type','application/pdf');res.setHeader('Content-Disposition','attachment; filename="payslip-'+slip.period+'.pdf"');return res.send(pdf);
  }catch(error){if(error instanceof Error&&error.message==='Payroll requires reconciliation before payslip export.')return res.status(409).json({error:error.message});console.error('Payslip export failed',error);return res.status(503).json({error:'Unable to verify posted payroll for payslip.'});}
 });
@@ -10434,7 +10423,7 @@ async function startServer() {
     const render=async(invoice:SalesTransaction,shopName:string)=>{
       const shop=(db.settings.shopProfiles||[]).find(item=>item.id===invoice.shopId);
       if(!shop)throw Error('Invoice branch unavailable.');
-      return buildInvoicePdfBuffer(invoice,shopName,{copyType:'Duplicate Copy',printSequence:1,watermarkText:'DUPLICATE COPY'},shop.logoUrl||db.settings.logoUrl||'',shop.invoiceCompanyMeta,shop);
+      return buildInvoicePdfBuffer(invoice,shopName,{copyType:'Duplicate Copy',printSequence:1,watermarkText:'DUPLICATE COPY'},shop.logoUrl||'',shop.invoiceCompanyMeta,shop);
     };
     const row=(await pool.query("SELECT o.transport,o.revision,o.user_id,o.user_created_at,o.email FROM ars_business_email_owner o JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin' WHERE o.id='owner' AND o.enabled")).rows[0];
     if(!row||!backgroundAllowed())return;
@@ -10524,7 +10513,7 @@ async function startServer() {
     if(!profile||!allowed())return 'paused';
     const snapshot=JSON.stringify(profile),profileCurrent=()=>allowed()&&JSON.stringify((db.settings.shopProfiles||[]).find(s=>s.id===shop.id))===snapshot;
     const adapter=createCustomerFinancialAdapter({client:context.client,binding:context.binding,shop:profile});
-    return runCustomerEmailWorker({db:pool,shop:profile,allowed:profileCurrent,guard,prepare:(job:any)=>prepareCustomerInvoiceOrReceipt(pool,job.id,profile,resolvePrintableLogoBuffer(profile.logoUrl||db.settings.logoUrl||'')),inspect:adapter.inspect,submit:adapter.submit});
+    return runCustomerEmailWorker({db:pool,shop:profile,allowed:profileCurrent,guard,prepare:(job:any)=>prepareCustomerInvoiceOrReceipt(pool,job.id,profile,resolvePrintableLogoBuffer(profile.logoUrl||'')),inspect:adapter.inspect,submit:adapter.submit});
    }
   });
   let lastDigestAttempt=0;

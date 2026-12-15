@@ -46,6 +46,7 @@ import {
   LayoutDashboard, Wallet, Users, BookOpen, Boxes, ChartNoAxesCombined, ChevronRight,
 } from 'lucide-react';
 import { SalesTransaction, PurchaseOrder, Role, ManualExpense, StoreSettings } from '../types';
+import {prepareBusinessLogo,documentLogo} from '../utils/businessLogo';
 import { sanitizeImageSrc } from '../utils/sanitizeImageSrc';
 import SupportHealthPanel from './SupportHealthPanel';
 import FinancialAccountsPanel from './FinancialAccountsPanel';
@@ -243,29 +244,13 @@ export default function AccountingSettingsView({
     return String(shop.id || '') === 'shop-2' || normalizedName.includes('wholesale') || normalizedName.includes('ars pvt');
   };
 
-  const authFetch = (url: string, init?: RequestInit) => {
-    const headers = new Headers(init?.headers || {});
-    headers.set('Authorization', `Bearer ${authToken}`);
-    return fetch(url, { ...init, headers });
-  };
 
   const handleUploadShopLogo = async (file: File) => {
     if(logoLock.current||settingsLock.current||settingsConflict||!settingsBaseline)return;
     logoLock.current=true;setLogoBusy(true);const scope=settingsScope;
     try{
-    const formData = new FormData();
-    formData.append('image', file);
-
-    const res = await authFetch('/api/uploads/shop-logo', {
-      method: 'POST',
-      body: formData,
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Failed to upload shop logo');
-    }
-
-    if(settingsScopeRef.current===scope)setLogoUrl(sanitizeImageSrc(data.imageUrl) || '');
+      const prepared=await prepareBusinessLogo(file);
+      if(settingsScopeRef.current===scope)setLogoUrl(prepared);
     }finally{logoLock.current=false;setLogoBusy(false);}
   };
 
@@ -277,7 +262,7 @@ export default function AccountingSettingsView({
     const next={
       storeName:arsDisplayName(activeShop.name||config.storeName),taxRate:activeShop.taxRate??config.taxRate,
       currency:config.currency,invoicePrefix:activeShop.invoicePrefix??config.invoicePrefix,
-      logoUrl:sanitizeImageSrc(activeShop.logoUrl||config.logoUrl||'')||'',shopAddress:activeShop.address||'',shopPhone:activeShop.phone||'',
+      logoUrl:sanitizeImageSrc(activeShop.logoUrl||'')||'',shopAddress:activeShop.address||'',shopPhone:activeShop.phone||'',
       printFormat:(activeShop.printFormat==='thermal'?'thermal':'a4') as 'a4'|'thermal',
       shopProfiles:profiles,activeShopId:activeShop.id,
       companyLegalName:meta.companyLegalName||defaultInvoiceCompanyMeta.companyLegalName,companyTagline:meta.companyTagline||defaultInvoiceCompanyMeta.companyTagline,
@@ -744,41 +729,23 @@ export default function AccountingSettingsView({
             </div>
 
             <div>
-              <label htmlFor="settings-logo-url" className="block text-slate-500 font-semibold mb-1">Logo URL or Uploaded Path (per shop)</label>
-              <input
-                id="settings-logo-url"
-                type="text"
-                value={logoUrl}
-                onChange={(e) => setLogoUrl(e.target.value)}
-                placeholder="https://example.com/logo.png or /uploads/shops/logo.png"
-                className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded focus:outline-none focus:border-amber-500"
-              />
-              <div className="mt-2">
-                <label htmlFor="settings-logo-upload" className="block text-slate-500 font-semibold mb-1">Upload Logo File</label>
-                <input
-                  id="settings-logo-upload"
-                  type="file"
-                  accept="image/*"
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    if (!file) {
-                      return;
-                    }
-                    try {
-                      await handleUploadShopLogo(file);
-                    } catch (err: any) {
-                      notify.warning(err.message || 'Failed to upload logo');
-                    }
-                  }}
-                  className="w-full bg-slate-50 border border-slate-200 p-2 rounded text-xs"
-                />
-              </div>
-              {logoUrl && (
-                <div className="mt-2 p-2 bg-slate-50 border border-slate-200 rounded flex items-center gap-2">
-                  <img src={sanitizeImageSrc(logoUrl) || ''} alt="Company logo preview" className="h-14 w-20 rounded-lg border border-slate-200 bg-slate-900 p-1 object-contain" />
-                  <span className="text-[11px] text-slate-500">Logo ready. Save Company Profile to apply it to invoices.</span>
+              <label htmlFor="settings-logo-upload" className="block font-semibold text-slate-800">Business logo</label>
+              <p id="logo-help" className="my-1 text-xs text-slate-600">For this branch’s invoices, receipts and reports. PNG, JPG or WebP up to 5 MB.</p>
+              <input id="settings-logo-upload" type="file" accept="image/png,image/jpeg,image/webp" aria-describedby="logo-help"
+                className="w-full rounded-lg border border-slate-300 bg-white p-2 text-xs file:mr-3 file:rounded file:border-0 file:bg-slate-900 file:px-3 file:py-2 file:font-semibold file:text-white"
+                onChange={async e=>{
+                  const file=e.target.files?.[0];e.target.value='';
+                  if(!file)return;
+                  try{await handleUploadShopLogo(file);}catch(err:any){notify.warning(err.message||'Unable to read logo');}
+                }}/>
+              <div className="mt-2 flex items-center gap-3 rounded-lg border border-slate-200 bg-white p-3" aria-live="polite">
+                {documentLogo(storeName,logoUrl)&&<img src={documentLogo(storeName,logoUrl)} alt="Company logo preview" className="h-14 w-20 shrink-0 object-contain"/>}
+                <div className="min-w-0 flex-1 break-words">
+                  <p className="font-bold text-slate-950">{companyLegalName||storeName}</p>
+                  <p className="text-xs text-slate-600">{logoBusy?'Preparing logo…':logoUrl&&!documentLogo('',logoUrl)?'Upload a local image for reliable printing.':logoUrl?'Save Company Profile to apply this logo.':documentLogo(storeName)?'Default ARS logo':'Name only'}</p>
                 </div>
-              )}
+                {logoUrl&&<button type="button" className="rounded border px-2 py-1 text-xs font-semibold" onClick={()=>setLogoUrl('')}>Remove logo</button>}
+              </div>
             </div>
 
               </div>

@@ -28,12 +28,12 @@ export async function readPostedPayslip(db:Pool,shopId:string,id:string){
  return {id:r.id as string,employeeId:r.employee_id as string,employeeName:r.employee_name as string,period:r.period_key as string,day:r.day as string,journalId:r.journal_id as string,inputs,calculated,statutoryBound:!!r.statutory_bound,paid:decimal(paid),outstanding:decimal(net-paid)};
 }
 
-export function renderPostedPayslip(p:NonNullable<Awaited<ReturnType<typeof readPostedPayslip>>>,shopName:string):Promise<Buffer>{
+export function renderPostedPayslip(p:NonNullable<Awaited<ReturnType<typeof readPostedPayslip>>>,shopName:string,logo:Buffer|null=null):Promise<Buffer>{
  return new Promise((resolve,reject)=>{
  const doc=new PDFDocument({size:'A4',margins:{top:40,left:40,right:40,bottom:85},bufferPages:true,info:{Title:'Confidential employee payslip',Author:arsDisplayName(shopName)}});
  const chunks:Buffer[]=[];doc.on('data',(b:Buffer)=>chunks.push(b));doc.on('error',reject);doc.on('end',()=>resolve(Buffer.concat(chunks)));
  const w=doc.page.width-80;
- const header=()=>{doc.fillColor('#000000').strokeColor('#000000');if(isArsPrintBrand(shopName))doc.save().translate(40,40).scale(42/615).translate(-245,-320).path(arsPrintLogoPath).fill('#000000','even-odd').restore();doc.font('Helvetica-Bold').fontSize(18).text(arsDisplayName(shopName),105,40,{width:w-65});doc.fontSize(11).text('CONFIDENTIAL EMPLOYEE PAYSLIP',105,doc.y+3,{width:w-65});doc.y=Math.max(doc.y+12,100);};
+ const header=()=>{doc.fillColor('#000000').strokeColor('#000000');if(logo){try{doc.image(logo,40,40,{fit:[56,48]});}catch{/* retain name */}}else if(isArsPrintBrand(shopName))doc.save().translate(40,40).scale(42/615).translate(-245,-320).path(arsPrintLogoPath).fill('#000000','even-odd').restore();doc.font('Helvetica-Bold').fontSize(18).text(arsDisplayName(shopName),105,40,{width:w-65});doc.fontSize(11).text('CONFIDENTIAL EMPLOYEE PAYSLIP',105,doc.y+3,{width:w-65});doc.y=Math.max(doc.y+12,100);};
  header();
  const space=()=>{if(doc.y>715){doc.addPage();header();}};
  const field=(label:string,value:string,bold=false)=>{space();const y=doc.y;doc.font(bold?'Helvetica-Bold':'Helvetica').fontSize(10).text(label,40,y,{width:290});const left=doc.y;doc.text(value,335,y,{width:w-295,align:'right'});doc.y=Math.max(left,doc.y)+5;};

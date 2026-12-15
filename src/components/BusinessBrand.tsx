@@ -18,8 +18,8 @@ export function BusinessBrand({shop}:{shop?:Profile}){
  const [failed,setFailed]=useState('');
  const name=shop?.name?.trim();
  if(!name)return <ProductBrand/>;
- if(name==='ARS Distributors')return <ARSBrand subtitle={productName}/>;
  const logo=sanitizeImageSrc(shop?.logoUrl);
+ if(name==='ARS Distributors'&&!logo)return <ARSBrand subtitle={productName}/>;
  const initials=name.split(/\s+/).slice(0,2).map(word=>Array.from(word)[0]).join('').toUpperCase();
  return <div className="flex min-w-0 items-center gap-2.5">
   {logo&&logo!==failed?<img className="size-10 shrink-0 rounded-lg bg-white object-contain p-1" src={logo} alt="" referrerPolicy="no-referrer" onError={()=>setFailed(logo)}/>:

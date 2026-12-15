@@ -21,9 +21,9 @@ export function renderBusinessReportPdf(report:BusinessReport, brand:{name:strin
    let y=0,tablePageTop=0;
    const wrapped=(s:string,x:number,y:number,w:number,size=9,bold=false)=>{doc.font(bold?'Helvetica-Bold':'Helvetica').fontSize(size).fillColor(ink);const h=doc.heightOfString(s,{width:w,lineGap:1});if(!Number.isFinite(h)||y+h>bottom)throw Error('Report text exceeds printable area. Export Excel for the complete record.');doc.text(s,x,y,{width:w,lineGap:1});return doc.y;};
    const header=()=>{
-    if(isArsPrintBrand(brand.name)){doc.save().translate(left,22).scale(45/615).translate(-245,-320).path(arsPrintLogoPath).fill('#000000','even-odd').restore();}
-    else if(logo){try{doc.image(logo,left,22,{fit:[54,40]});}catch{text('ARS',left,28,54,20,true,navy);}}
-    else text('ARS',left,28,54,20,true,navy);
+    if(!logo&&isArsPrintBrand(brand.name)){doc.save().translate(left,22).scale(45/615).translate(-245,-320).path(arsPrintLogoPath).fill('#000000','even-odd').restore();}
+    else if(logo){try{doc.image(logo,left,22,{fit:[54,40]});}catch{/* retain company name */}}
+
     const nameEnd=wrapped(brand.name,left+63,23,width-68,17,true);
     const contact=[brand.address,brand.phone].filter(Boolean).join(' | ');
     const contactEnd=contact?wrapped(contact,left+63,nameEnd+3,width-68,8.5):nameEnd;

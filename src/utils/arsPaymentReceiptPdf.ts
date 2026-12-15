@@ -13,7 +13,7 @@ export function renderArsPaymentReceiptPdf(payment:CustomerCreditPayment,shopNam
     doc.on('end',()=>resolve(Buffer.concat(chunks)));
     const width=doc.page.width-80;
     doc.fillColor('#000000').strokeColor('#000000');
-    if(isArsPrintBrand(shopName)){
+    if(!logo&&isArsPrintBrand(shopName)){
       doc.save().translate(40,40).scale(48/615).translate(-245,-320).path(arsPrintLogoPath).fill('#000000','even-odd').restore();
     }else if(logo){try{doc.image(logo,40,40,{fit:[60,48]});}catch{/* text header remains */}}
     doc.font('Helvetica-Bold').fontSize(19).text(arsDisplayName(shopName),110,40,{width:width-70});

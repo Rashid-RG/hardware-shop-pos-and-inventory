@@ -190,7 +190,8 @@ test('real login, logout and password rotation revoke previous session tokens', 
     assert.equal(settingsResponse.status,200);
     const settings=await settingsResponse.json();
     const secondShop='ci-second-shop-'+suffix;
-    const secondProfile={id:secondShop,name:'CI Second Shop',taxRate:0,invoicePrefix:'CI-SECOND',address:'',phone:'',logoUrl:'',printFormat:'a4'};
+    const secondLogo='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const secondProfile={id:secondShop,name:'CI Second Shop',taxRate:0,invoicePrefix:'CI-SECOND',address:'',phone:'',logoUrl:secondLogo,printFormat:'a4'};
     const profiles=[...settings.shopProfiles,secondProfile];
     const saveSettings=(headers,payload)=>fetch(origin+'/api/settings',{method:'PUT',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(payload)});
     assert.equal((await saveSettings(adminHeaders,{shopProfiles:profiles})).status,403,'Scoped admin cannot create a shop');
@@ -208,6 +209,8 @@ test('real login, logout and password rotation revoke previous session tokens', 
       const visible=path==='/api/db'?data.settings:data;
       assert.deepEqual(visible.shopProfiles.map(p=>p.id),[secondShop]);
       assert.equal(visible.storeName,'CI Second Shop');
+      assert.equal(visible.logoUrl,secondLogo);
+      assert.equal(visible.shopProfiles[0].logoUrl,secondLogo);
     }
     for(const path of ['/api/backup/local-status','/api/backup/local-history']){
       assert.equal((await fetch(origin+path,{headers:otherHeaders})).status,403);
@@ -227,6 +230,9 @@ test('real login, logout and password rotation revoke previous session tokens', 
     assert.deepEqual((await filteredSave.json()).shopProfiles.map(p=>p.id),['shop-main']);
     const afterSave=await (await fetch(origin+'/api/settings',{headers:globalHeaders})).json();
     assert.deepEqual(afterSave.shopProfiles.find(p=>p.id===secondShop),currentSettings.shopProfiles.find(p=>p.id===secondShop));
+    const mainProfile=await (await fetch(origin+'/api/settings',{headers:adminHeaders})).json();
+    assert.notEqual(mainProfile.logoUrl,secondLogo);
+    assert.equal(afterSave.shopProfiles.find(p=>p.id===secondShop).logoUrl,secondLogo);
     const adminLogout=await fetch(origin+'/api/auth/logout',{method:'POST',headers:adminHeaders});assert.equal(adminLogout.status,200);
     const revoked=await fetch(origin+'/api/ars/payroll/accounting-overview',{headers:adminHeaders});assert.equal(revoked.status,401);await revoked.text();
     const logout = await fetch(origin + '/api/auth/logout', {

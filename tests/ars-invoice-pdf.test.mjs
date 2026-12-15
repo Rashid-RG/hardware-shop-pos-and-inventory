@@ -48,3 +48,16 @@ test('long ARS sales continue on multiple A4 pages without crashing', async () =
   const source = buffer.toString('latin1');
   assert.ok((source.match(/\/Type \/Page\b/g) || []).length > 1);
 });
+
+test('custom shop artwork is embedded even for an ARS name; missing images still print',async()=>{
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
+ const render=async (name,logo)=>(await renderArsInvoicePdf(invoice(),name,meta,logo,{},{})).toString('latin1');
+ const images=pdf=>(pdf.match(/\/Subtype \/Image\b/g)||[]).length;
+ for(const name of ['ARS Distributors','Hill Trading']){
+   const plain=await render(name,null);
+   const branded=await render(name,png);
+   assert.ok(images(branded)>images(plain));
+   assert.equal((branded.match(/\/Type \/Page\b/g)||[]).length,1);
+   assert.match(await render(name,Buffer.from('unreadable')),/^%PDF/);
+ }
+});
