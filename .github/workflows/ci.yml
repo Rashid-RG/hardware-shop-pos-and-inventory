@@ -105,6 +105,10 @@ jobs:
             [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errorsFound)
             if ($errorsFound) { throw "$($_.Name): $($errorsFound.Message)" }
           }
+      - name: Exercise Windows setup choices without installing
+        shell: powershell
+        timeout-minutes: 2
+        run: node --test --test-name-pattern="Windows setup retains" tests/windows-maintenance-menu-ui.test.mjs
       - name: Exercise the isolated Windows update prompt and outcome checks
         shell: powershell
         timeout-minutes: 2

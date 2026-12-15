@@ -98,7 +98,9 @@ test('two independent businesses: login, customer, branding, file and encrypted 
    assert.deepEqual((await status()).activation,{state:'verified',expiresAt:b.renewedUntil??grant.expiresAt});
    await call(b,'auth/setup-admin','POST',form,null,201);
    assert.deepEqual(await status(),{setupRequired:false});
-   await call(b,'auth/setup-license','POST',saved,null,409);
+   const installed=JSON.parse(await readFile(join(b.root,'license-test.json'),'utf8'));
+   assert.equal(verifyBusinessLicense(installed,b.id,publicKey).expiresAt,b.renewedUntil??grant.expiresAt);
+   await call(b,'auth/setup-license','POST',installed,null,409);
    b.token=(await call(b,'auth/login','POST',account)).token;
    assert.ok(b.token);
    const settings=await call(b,'settings');
