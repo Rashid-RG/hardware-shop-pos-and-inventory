@@ -103,6 +103,18 @@ test('two independent businesses: login, customer, branding, file and encrypted 
    await call(b,'auth/setup-license','POST',installed,null,409);
    b.token=(await call(b,'auth/login','POST',account)).token;
    assert.ok(b.token);
+   const subscription='admin/test-subscription';
+   const prior=await call(b,subscription);
+   assert.equal(prior.serial,installed.grant.serial);
+   const extended={...grant,serial:hex(16),expiresAt:Date.now()+7*86400000};
+   const record={grant:extended,signature:sign(null,licensePayload(extended),privateKey).toString('base64url')};
+   const payload={record,expectedSerial:prior.serial};
+   await call(b,subscription+'/apply','POST',payload,null,401);
+   assert.equal((await call(b,subscription+'/preview','POST',payload)).state,'preview');
+   assert.deepEqual(await call(b,subscription),prior);
+   assert.equal((await call(b,subscription+'/apply','POST',payload)).serial,extended.serial);
+   await call(b,subscription+'/apply','POST',payload,b.token,422);
+   assert.equal((await call(b,subscription)).expiresAt,extended.expiresAt);
    const settings=await call(b,'settings');
    await call(b,'settings','PUT',{shopProfiles:settings.shopProfiles.map(p=>({...p,logoUrl})),logoUrl});
    await call(b,'customers','POST',{name:label});

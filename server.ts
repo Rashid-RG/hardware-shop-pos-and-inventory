@@ -3944,6 +3944,41 @@ const requireBusinessEmailOwner:express.RequestHandler=(req,res,next)=>{
  if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')||!auth||auth.role!=='Super Admin'||auth.scopedShopId||auth.fixedShopId||(auth.allowedShopIds||[]).length)return res.status(403).json({error:'Local unrestricted administrator required.'});
  res.setHeader('Cache-Control','no-store');next();
 };
+// This TEST entitlement is informational. Never gate billing, login or recovery.
+app.get('/api/admin/test-subscription',requireRole(['Super Admin']),requireBusinessEmailOwner,requireLocalSetup,async(_req,res)=>{
+ try{
+  const pilot=pilotActivation();
+  return res.json(pilot?await pilot.subscription():{state:'not-enrolled'});
+ }catch{return res.status(503).json({state:'unavailable'});}
+});
+app.post('/api/admin/test-subscription/:operation',requireRole(['Super Admin']),requireBusinessEmailOwner,requireLocalSetup,async(req,res)=>{
+ const action=req.params.operation;
+ if(!['preview','apply'].includes(action)||!req.is('application/json')||Buffer.byteLength(JSON.stringify(req.body??null))>8704)
+  return res.status(400).json({state:'invalid'});
+ const {record,expectedSerial}=req.body??{};
+ if(typeof expectedSerial!=='string'||!/^[a-f0-9]{32}$/.test(expectedSerial))return res.status(400).json({state:'invalid'});
+ try{
+  const pilot=pilotActivation();
+  if(!pilot)return res.status(409).json({state:'not-enrolled'});
+  if(action==='preview'){
+   const preview=await pilot.renewal(record,expectedSerial);
+   return res.status(preview.state==='preview'?200:422).json(preview);
+  }
+  const client=await pool.connect();
+  try{
+   await client.query('BEGIN');
+   await acquireTransactionFence(client);
+   await client.query('SELECT pg_advisory_xact_lock($1)',[5412927]);
+   await assertWriterBeforeCommit();
+   const result=await pilot.renewal(record,expectedSerial,assertWriterBeforeCommit);
+   await client.query('COMMIT');
+   return res.status(result.state==='verified'?200:422).json(result);
+  }catch(err){
+   await client.query('ROLLBACK').catch(()=>{});
+   throw err;
+  }finally{client.release();}
+ }catch{return res.status(503).json({state:'unavailable'});}
+});
 // Staging is explicitly configured by the installed host, not the browser.
 const managedMailStagingSelected=()=>process.env.ARS_MANAGED_MAIL_STAGING==='true';
 const managedMailActivationAllowed=()=>managedMailStagingSelected()&&process.env.ARS_MANAGED_MAIL_STAGING_ACTIVATION==='true';

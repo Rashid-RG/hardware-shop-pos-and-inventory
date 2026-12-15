@@ -47,12 +47,18 @@ function activation(root,id,issuerSpki){
      return {state:'invalid'};
    }
  }
- async function status(){
+ async function status(details=false){
    if(!issuer)return {state:'unavailable'};
    try{
      const stat=await lstat(file);
      if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1||stat.size>maxBytes)return {state:'unavailable'};
-     return inspect(JSON.parse(await readFile(file,'utf8')));
+     const record=JSON.parse(await readFile(file,'utf8'));
+     const result=inspect(record);
+     if(details&&(result.state==='verified'||result.state==='expired')){
+       if(record.grant.expiresAt>8640000000000000)return {state:'invalid'};
+       return {...result,businessId:id,serial:record.grant.serial,expiresAt:record.grant.expiresAt};
+     }
+     return result;
    }catch(err){
      if(err.code==='ENOENT')return {state:'missing'};
      return {state:err instanceof SyntaxError?'invalid':'unavailable'};
@@ -64,6 +70,9 @@ function activation(root,id,issuerSpki){
    if(result.state!=='verified')return result;
    const current=await status();
    if(current.state==='verified'||current.state==='unavailable')return current;
+   return publish(record,beforePublish);
+ }
+ async function publish(record,beforePublish){
    const data=JSON.stringify(record);
    if(Buffer.byteLength(data)>maxBytes)return {state:'invalid'};
    const tmp=join(root,'.license-'+randomUUID()+'.tmp');
@@ -80,5 +89,24 @@ function activation(root,id,issuerSpki){
    if(!issuer||result.state==='verified'||result.state==='unavailable')return result;
    return {...result,request:{...licenseRequest(id),issuerFingerprint:issuerFingerprint(issuer)}};
  }
- return {status,activate,setupStatus};
+ // Only local authenticated owners can review. Publication is serialized
+ // with first-account setup by the caller's database advisory lock.
+ async function renewal(record,expectedSerial,beforePublish=null){
+   const prior=await status(true);
+   if(!prior.serial||prior.serial!==expectedSerial)return {state:'changed'};
+   const candidate=inspect(record);
+   if(candidate.state!=='verified')return candidate;
+   if(record.grant.serial===prior.serial||candidate.expiresAt<=prior.expiresAt)return {state:'not-longer'};
+   if(!beforePublish)return {state:'preview',businessId:id,serial:record.grant.serial,expiresAt:candidate.expiresAt};
+   await publish(record,async()=>{
+    const latest=await status(true);
+    if(latest.serial!==prior.serial||latest.expiresAt!==prior.expiresAt||inspect(record).state!=='verified')
+     throw Error('License changed before publication.');
+    await beforePublish();
+   });
+   const saved=await status(true);
+   if(saved.serial!==record.grant.serial||saved.state!=='verified')throw Error('Check installed license.');
+   return saved;
+ }
+ return {status,activate,setupStatus,subscription:()=>status(true),renewal};
 }

@@ -143,6 +143,9 @@ test('first owner setup creates only one PostgreSQL admin and becomes permanentl
         ...(body ? { 'Content-Type': 'application/json' } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
+    assert.equal((await fetch(origin + '/api/admin/test-subscription')).status,401);
+    const enrollment=await fetch(origin + '/api/admin/test-subscription',authorized());
+    assert.deepEqual(await enrollment.json(),{state:'not-enrolled'});
     const anonymousPartners = await fetch(origin + '/api/ars/partners');
     assert.equal(anonymousPartners.status, 401, 'Partner financial data must require authentication');
     const firstPartner = await fetch(origin + '/api/ars/partners', authorized('POST', {

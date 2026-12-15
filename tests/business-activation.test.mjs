@@ -58,3 +58,38 @@ test('activation screens describe errors, keep login available and never display
   assert.doesNotMatch(html,/sensitive-value|type="password"/);
  }
 });
+
+test('renewal previews without writes, rejects replay and preserves the original on writer loss',async t=>{
+ const parent=await mkdtemp(join(tmpdir(),'rsn-renew-'));
+ t.after(()=>rm(parent,{recursive:true,force:true}));
+ const root=join(parent,id);
+ await mkdir(root);
+ const pilot=businessActivation(root,id,issuer);
+ const first=issue(),next=issue({serial:'7'.repeat(32),expiresAt:Date.now()+900000});
+ await pilot.activate(first);
+ const expected=first.grant.serial;
+ const before=await pilot.subscription();
+ assert.equal(before.serial,expected);
+ assert.equal((await pilot.renewal(next,expected)).state,'preview');
+ assert.deepEqual(await pilot.subscription(),before);
+ for(const [bad,state] of [[first,'not-longer'],[issue({serial:'a'.repeat(32),expiresAt:Date.now()+10000}),'not-longer'],
+  [issue({businessId:'rsn_biz_'+'2'.repeat(32)}),'mismatch'],[{...next,signature:'bad'},'invalid']])
+  assert.equal((await pilot.renewal(bad,expected,async()=>assert.fail())).state,state);
+ await assert.rejects(pilot.renewal(next,expected,async()=>{throw Error('writer lost');}),/writer lost/);
+ assert.deepEqual(await pilot.subscription(),before);
+ const saved=await pilot.renewal(next,expected,async()=>{});
+ assert.equal(saved.serial,next.grant.serial);
+ assert.deepEqual(await businessActivation(root,id,issuer).subscription(),saved);
+ assert.equal((await pilot.renewal(next,expected,async()=>assert.fail())).state,'changed');
+ await writeFile(join(root,'license-test.json'),JSON.stringify(issue({expiresAt:Date.now()-100})));
+ assert.equal((await pilot.subscription()).state,'expired');
+ assert.equal((await pilot.renewal(next,expected,async()=>{})).state,'verified');
+});
+
+test('customer renewal notifications cover warning and expiry boundaries',async()=>{
+ const {tsImport}=await import('tsx/esm/api');
+ const {subscriptionLabel}=await tsImport('../src/components/TestSubscription.tsx',import.meta.url);
+ const now=Date.now();
+ for(const [days,label] of [[31,'Active'],[30,'Expires in 30 days'],[1,'Expires within 24 hours'],[0,'Expired']])
+  assert.equal(subscriptionLabel({state:'verified',expiresAt:now+days*86400000},now),label);
+});
