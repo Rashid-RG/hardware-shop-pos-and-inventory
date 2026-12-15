@@ -1,5 +1,6 @@
 // Load the permanent configuration before any dependency snapshots process.env.
 import { runtimePaths } from './backend/runtimeConfiguration';
+import {businessDatabaseName,verifyBusinessDatabase} from './backend/businessDatabase';
 import {initOperationalDatabaseIndexes} from './backend/operationalDatabaseAudit';
 import {initWhatsAppReminders,listReminderQueue,saveReminderConsent,runWhatsAppReminders} from './backend/whatsappReminders';
 import {readCustomerEmailPreferences,saveCustomerEmailPreferences} from './backend/services/customerEmailPreferences.mjs';
@@ -860,6 +861,7 @@ const acquireSingleWriterLease = async () => {
   client.on('end',()=>{connectionLost=true;flagWriterLeaseLoss(client,Error('Dedicated writer session ended.'),'transport');});
   try {
     await client.connect();
+    await verifyBusinessDatabase(client,businessDatabaseName(runtimePaths.root,runtimePaths.external,process.env.DATABASE_URL!));
     if(nativeHandoffRequested()){
       nativeCoordinator=await receiveNativeStartupHandoff(client,buildPackage.version);
       // The test child may not continue if its private coordinator disappears.
