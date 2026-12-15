@@ -16,7 +16,7 @@ export function businessEmail(value:string){
 }
 
 function formattedNumber(value:string){
-  const digits=value.replace(/[ ()-]/g,'');
+  const digits=value; // Keep existing business-specific spacing and punctuation.
   if(/^0\d{9}$/.test(digits))return digits.replace(/^(\d{3})(\d{3})(\d{4})$/,'$1 $2 $3');
   if(/^\+94\d{9}$/.test(digits))return digits.replace(/^(\+94)(\d{2})(\d{3})(\d{4})$/,'$1 $2 $3 $4');
   return value;

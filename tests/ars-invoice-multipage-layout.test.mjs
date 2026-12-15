@@ -218,3 +218,12 @@ test('oversized invoice header is rejected instead of emitting unintended blank 
  const tx={invoiceNumber:'OVERLONG',date:'2026-12-02',customerName:'Trade customer',customerAddress:'Long address '.repeat(1500),paymentMethod:'Cash',subtotal:100,total:100,items:[{productId:'a',variantSku:'A',productName:'Steel bolts',quantity:1,sellingPrice:100}]};
  await assert.rejects(renderArsInvoicePdf(tx,'ARS Distributors',{},null,undefined,undefined,'ARS-240x270'),/printable area/);
 });
+
+test('printed bill includes public email, address and three complete formatted phones',async()=>{
+ const tx={items:[{productId:'sample',variantSku:'HW-100',productName:'Hardware',quantity:1,sellingPrice:100}],invoiceNumber:'TEST-100',date:'2026-11-25T08:00:00Z',customerName:'Counter sale',paymentMethod:'Cash',subtotal:100,total:100};
+ for(const form of [undefined,'ARS-240x270']){
+  const pages=pageTexts(await renderArsInvoicePdf(tx,'Sample Shop',{},null,{supportEmail:'sales@example.invalid'},{address:'Sample Road',phone:'0110000000, 0770000000, +94710000000'},form));
+  for(const value of ['sales@example.invalid','Sample Road','011 000 0000','077 000 0000','+94 71 000 0000'])
+    assert.ok(pages[0].replace(/\s+/g,' ').includes(value),value);
+ }
+});

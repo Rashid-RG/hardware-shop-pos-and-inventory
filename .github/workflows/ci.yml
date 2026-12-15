@@ -1,3 +1,4 @@
+# Recheck saved phone formatting alongside automatic grouping for unformatted numbers.
 # Verify three business numbers, public billing email and invoice headers on TEST.
 # Exercise offline TEST license request and owner issuance plus simplified Windows and first-run setup.
 # Validate encrypted cross-module working copies on TEST only.
