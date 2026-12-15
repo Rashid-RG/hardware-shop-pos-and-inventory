@@ -13,7 +13,7 @@ import React, { Suspense, lazy, useEffect, useState } from 'react';
 import Sidebar from './components/Sidebar';
 import NotificationCenter from './components/NotificationCenter';
 import BusinessEmailPanel,{beginRegistrationEmailVerification,type RegistrationVerificationResult} from './components/BusinessEmailPanel';
-import ARSBrand from './components/ARSBrand';
+import {ProductBrand,productName} from './components/BusinessBrand';
 import loginBackgroundImage from './assets/login-hardware-bg.svg';
 import { Menu, PanelLeftClose, PanelLeftOpen, ShieldCheck, Store, ArrowUpRight, LockKeyhole, Bolt, Eye, EyeOff } from 'lucide-react';
 const DashboardView = lazy(() => import('./components/DashboardView'));
@@ -1163,7 +1163,7 @@ export default function App() {
         <div className="relative mx-auto flex min-h-[calc(100dvh-2rem)] max-w-3xl items-center justify-center sm:min-h-[calc(100dvh-3rem)]">
           <form onSubmit={handleCreateAdmin} className="w-full rounded-[24px] border border-white/15 bg-white px-5 py-5 shadow-[0_24px_90px_rgba(0,0,0,0.25)] sm:px-8 sm:py-7">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
-              <ARSBrand dark subtitle="Secure first-time setup" />
+              <ProductBrand dark />
               <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-1.5 text-[11px] font-semibold text-amber-800">
                 <ShieldCheck className="h-3.5 w-3.5" /> Owner registration
               </span>
@@ -1171,7 +1171,7 @@ export default function App() {
             <div className="pb-4 pt-4">
               <h1 className="font-heading text-xl font-bold tracking-tight text-slate-950 sm:text-2xl">Create your administrator account</h1>
               <p className="mt-1.5 max-w-2xl text-xs leading-relaxed text-slate-500 sm:text-sm">
-                Set up the first business owner account. Your credentials are securely stored in PostgreSQL.
+                Set up the first business owner account. Use an email address you can access for account recovery.
               </p>
               <button type="button" disabled={isCreatingAdmin} className="mt-2 text-sm font-semibold text-blue-800 underline" onClick={()=>{setLoginEmail(setupEmail.trim());setSetupPassword('');setSetupConfirmPassword('');setLoginError('');setShowLogin(true);}}>Already have an account? Log in</button>
               <label className="mt-2 flex gap-2 text-sm"><input type="checkbox" disabled={isCreatingAdmin} checked={recoverOwner} onChange={e=>setRecoverOwner(e.target.checked)}/>Recover my business from Google Drive after setup</label>
@@ -1237,7 +1237,7 @@ export default function App() {
           <section className="hidden lg:flex flex-col justify-between gap-6 border-r border-white/10 p-7 xl:p-8 bg-gradient-to-br from-[#0b192e]/30 via-[#182e4d]/70 to-[#233854]/75">
             <div>
               <div className="inline-flex items-center gap-3">
-                <ARSBrand featured subtitle="Imports • Wholesale • Distribution" className="ars-login-brand" />
+                <ProductBrand featured />
               </div>
               <div className="mt-7 max-w-xl">
                 <p className="mb-3 inline-flex items-center gap-2 rounded-full border border-amber-300/25 bg-amber-400/10 px-4 py-2 text-[11px] font-bold uppercase tracking-[0.19em] text-amber-300"><Store className="h-3.5 w-3.5" /> Built for import and distribution</p>
@@ -1245,13 +1245,13 @@ export default function App() {
                 <p className="mt-4 max-w-md text-sm leading-6 text-slate-300">Manage international purchasing, warehouse inventory, wholesale distribution and financial reporting in one secure workspace.</p>
               </div>
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/15 pt-3 text-sm text-slate-300"><div className="flex items-center gap-3"><ShieldCheck className="h-5 w-5 shrink-0 text-amber-300" /><span>Secure staff access · PostgreSQL-backed</span></div><div className="text-right"><svg role="img" aria-label="RS Nextward" viewBox="0 0 158 28" className="ml-auto block h-7 w-[122px] text-white"><text x="157" y="17" textAnchor="end" fill="currentColor" fontFamily="Helvetica, Arial, sans-serif" fontSize="16" fontWeight="bold" fontStyle="italic">RS Nextward</text><path d="M91 24 Q121 16 158 20 Q123 18 91 25 Z" fill="currentColor" /></svg></div></div>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/15 pt-3 text-sm text-slate-300"><div className="flex items-center gap-3"><ShieldCheck className="h-5 w-5 shrink-0 text-amber-300" /><span>Secure staff access</span></div><div className="text-right"><svg role="img" aria-label="RS Nextward" viewBox="0 0 158 28" className="ml-auto block h-7 w-[122px] text-white"><text x="157" y="17" textAnchor="end" fill="currentColor" fontFamily="Helvetica, Arial, sans-serif" fontSize="16" fontWeight="bold" fontStyle="italic">RS Nextward</text><path d="M91 24 Q121 16 158 20 Q123 18 91 25 Z" fill="currentColor" /></svg></div></div>
           </section>
           <div className="bg-white p-5 text-slate-900 sm:p-6 xl:p-8 flex flex-col justify-center">
             <div className="mb-4">
-              <div className="mb-4 lg:hidden"><ARSBrand dark featured subtitle="Imports • Wholesale • Distribution" /></div>
-              <h2 className="font-heading text-2xl font-bold tracking-tight">Welcome to ARS Distributors</h2>
-              <p className="mt-2 text-sm text-slate-500">Sign in to your branch workspace.</p>
+              <div className="mb-4 lg:hidden"><ProductBrand dark featured /></div>
+              <h2 className="font-heading text-2xl font-bold tracking-tight">Sign in to your business</h2>
+              <p className="mt-2 text-sm text-slate-500">Use your business email and password.</p>
               {desktopUpdate && <p role="status" className="mt-3 rounded-lg bg-blue-50 px-3 py-2 text-sm text-blue-900">
                 Signed update {desktopUpdate} available. Open the desktop Update Center to review it.
               </p>}
@@ -1343,7 +1343,7 @@ export default function App() {
             <section role="dialog" aria-modal="true" aria-labelledby="forgot-password-title" className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-3xl bg-white text-slate-800 shadow-2xl">
               <div className="bg-[#182a45] px-6 py-5 text-white sm:px-8">
                 <div className="flex items-center justify-between gap-3">
-                  <span className="text-xs font-bold tracking-widest text-amber-300">ARS DISTRIBUTORS · SECURITY</span>
+                  <span className="text-xs font-bold tracking-widest text-amber-300">{productName} · Security</span>
                   <button type="button" aria-label="Close recovery" disabled={recoveryBusy} onClick={closeForgotPassword} className="rounded-lg px-3 py-1 text-xl text-white hover:bg-white/10 disabled:opacity-50">×</button>
                 </div>
                 <div className="mt-4 flex items-center gap-3">
@@ -1525,13 +1525,15 @@ export default function App() {
     return authUser.allowedShopIds.includes(shop.id);
   });
 
+  const businessName=visibleShopProfiles.find(shop=>shop.id===recoveryShop)?.name?.trim()||productName;
+
   return (
     <div className="h-screen w-screen flex flex-col md:flex-row bg-[#f3f6fb] text-slate-800 antialiased font-sans overflow-hidden relative">
       <NotificationCenter />
       {navigationRequest&&navigationRequest.scope===navigationScope&&<UnsavedEditorDialog title="Save your invoice draft?" description="Save the current work as an editable draft before leaving, discard only the unrecorded changes, or keep editing. Saving a draft does not issue an invoice or post stock or money." saveLabel="Save draft and continue" onDecision={settleNavigation}/>}
       {/* Mobile Header Bar */}
       <header className="md:hidden h-16 bg-[#101d32] text-white flex items-center justify-between px-4 border-b border-white/10 shrink-0 z-40 shadow-sm">
-        <div className="flex items-center gap-3">
+        <div className="flex min-w-0 items-center gap-3">
           <button
             type="button" ref={menuButton} aria-controls="sidebar-container" aria-label="Open module navigation" aria-expanded={isSidebarOpen}
             onClick={() => setIsSidebarOpen(true)}
@@ -1539,8 +1541,8 @@ export default function App() {
           >
             <Menu className="w-5 h-5" />
           </button>
-          <span className="font-heading font-medium text-sm tracking-tight text-slate-100">
-            {workspaceReady ? taxConfig.storeName : 'ARS Distributors'}
+          <span className="truncate font-heading font-medium text-sm tracking-tight text-slate-100">
+            {businessName}
           </span>
         </div>
         <div className="text-[9px] uppercase font-mono tracking-wider text-indigo-400 bg-slate-950 px-2 py-0.5 rounded border border-slate-800">
@@ -1602,7 +1604,7 @@ export default function App() {
                 </span>
               )}
               {desktopUpdate&&currentRole==='Super Admin'&&<button type="button" onClick={()=>navigateToTab('software-update')} className="rounded-lg bg-blue-50 border border-blue-200 px-2 py-1.5 text-xs font-bold text-blue-900">Update {desktopUpdate} available</button>}
-              <span className="hidden xl:flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs font-semibold text-slate-600"><Store className="h-4 w-4 text-amber-600" /> <span className="max-w-[170px] truncate">{workspaceReady ? taxConfig.storeName : 'ARS Distributors'}</span></span>
+              <span className="hidden xl:flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs font-semibold text-slate-600"><Store className="h-4 w-4 text-amber-600" /> <span className="max-w-[170px] truncate">{businessName}</span></span>
               {(['Super Admin', 'Store Manager', 'Cashier'] as Role[]).includes(currentRole) && (
                 <button type="button" disabled={!workspaceReady} onClick={() => { if(activeTab==='pos')window.dispatchEvent(new Event('ars:new-invoice'));else navigateToTab('pos'); }} className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-slate-900 hover:bg-amber-300 transition shadow-sm">
                   <Bolt className="h-4 w-4" /> <span className="hidden sm:inline">{activeTab==='pos'?'New Invoice':'Open Billing'}</span><span className="sm:hidden">Invoice</span>
@@ -1857,7 +1859,7 @@ export default function App() {
       {registrationGuide && authUser?.role==='Super Admin' && !authUser.scopedShopId && !authUser.fixedShopId && !(authUser.allowedShopIds||[]).length && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4">
           <section key={sessionToken} role="dialog" aria-modal="true" aria-label="Complete business account setup" className="flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl">
-            <header className="shrink-0 border-b border-slate-700 bg-[#182a45] px-5 py-4"><p className="text-xs font-bold uppercase tracking-wide text-amber-300">ARS Distributors · Account setup</p><h3 className="mt-1 text-xl font-semibold text-slate-100">Complete your business account</h3></header>
+            <header className="shrink-0 border-b border-slate-700 bg-[#182a45] px-5 py-4"><p className="text-xs font-bold uppercase tracking-wide text-amber-300">{productName} · Account setup</p><h3 className="mt-1 text-xl font-semibold text-slate-100">Complete your business account</h3></header>
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4 space-y-3">
             <p className="mt-2 text-sm text-slate-300">Verify the registered email to receive business notifications and invoice emails. Then connect Google Drive for encrypted backups. You can finish later without interrupting offline billing.</p>
             <BusinessEmailPanel authToken={sessionToken} initiallyOpen registrationVerification={registrationVerification} onConfigureTransport={()=>{setRegistrationGuide(false);setRegistrationVerification(null);openProfileModal('email');}}/>
@@ -1874,7 +1876,7 @@ export default function App() {
           <section role="dialog" aria-modal="true" aria-labelledby="account-settings-title" className="flex max-h-[calc(100dvh-1rem)] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 text-slate-100 shadow-2xl sm:max-h-[calc(100dvh-2rem)]">
             <header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-700 bg-slate-800/70 px-4 py-4 sm:px-6">
               <div className="min-w-0">
-                <p className="text-[10px] font-bold uppercase tracking-widest text-amber-300">ARS Distributors · Account</p>
+                <p className="text-[10px] font-bold uppercase tracking-widest text-amber-300">{productName} · Account</p>
                 <h3 id="account-settings-title" className="text-lg font-bold">My account</h3>
                 <p className="truncate text-xs text-slate-300">{authUser?.name} · {authUser?.role==='Cashier'?'Sales Representative':authUser?.role}</p>
               </div>
@@ -1976,7 +1978,7 @@ export default function App() {
                     {recoveryLocalConfigured ? <button type="button" disabled={smtpConfigBusy} onClick={()=>{setRecoveryRotate(true);setSmtpConfigMessage('');setRecoveryForm({username:'',smtpKey:'',sender:'',businessSender:configuredBusinessSender,currentPassword:''});}} className="rounded-lg border border-slate-500 px-3 py-2 text-xs font-semibold text-slate-100">Manage sender identities / replace SMTP credentials</button> : <p className="text-xs text-slate-300">Email recovery is managed by your system administrator.</p>}
                   </div> : <>
                     {recoveryRotate && <p className="text-xs text-amber-300">Your previous settings remain active until the replacement passes the email test. Existing recovery codes will no longer work after replacement.</p>}
-                    {([{key:'username',label:'SMTP username',type:'text'},{key:'smtpKey',label:'SMTP key',type:'password'},{key:'sender',label:'RS Nextward system sender email',type:'email'},{key:'businessSender',label:'ARS Distributors business sender email (optional)',type:'email'},{key:'currentPassword',label:'Current administrator password',type:'password'}] as const).map(field => <label key={field.key} className="block text-xs text-slate-300">{field.label}<input type={field.type} autoComplete="off" value={recoveryForm[field.key]} onChange={e=>setRecoveryForm(v=>({...v,[field.key]:e.target.value}))} className="mt-1 block w-full rounded-lg border border-slate-600 bg-slate-900 p-2 text-white" /></label>)}
+                    {([{key:'username',label:'SMTP username',type:'text'},{key:'smtpKey',label:'SMTP key',type:'password'},{key:'sender',label:'RS Nextward system sender email',type:'email'},{key:'businessSender',label:'Business sender email (optional)',type:'email'},{key:'currentPassword',label:'Current administrator password',type:'password'}] as const).map(field => <label key={field.key} className="block text-xs text-slate-300">{field.label}<input type={field.type} autoComplete="off" value={recoveryForm[field.key]} onChange={e=>setRecoveryForm(v=>({...v,[field.key]:e.target.value}))} className="mt-1 block w-full rounded-lg border border-slate-600 bg-slate-900 p-2 text-white" /></label>)}
                     <button type="button" disabled={smtpConfigBusy || recoveryRequiredMissing()} onClick={saveRecoveryConfig} className="rounded-lg bg-amber-400 px-3 py-2 text-xs font-bold text-slate-900 disabled:opacity-50">{smtpConfigBusy?'Testing connection…':recoveryRotate?'Test email and replace credentials':'Test email and enable recovery'}</button>
                     {recoveryRotate && <button type="button" disabled={smtpConfigBusy} onClick={()=>{setRecoveryRotate(false);setSmtpConfigMessage('');setRecoveryForm({username:'',smtpKey:'',sender:'',businessSender:'',currentPassword:''});}} className="block text-xs text-slate-300">Cancel replacement</button>}
                   </>}

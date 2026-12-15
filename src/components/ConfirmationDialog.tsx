@@ -41,7 +41,7 @@ export function ConfirmationDialog({request,onDecision}:{request:ConfirmationReq
   className="m-auto w-[min(92vw,480px)] max-h-[90dvh] overflow-auto rounded-2xl border border-slate-200 bg-white p-0 shadow-2xl backdrop:bg-slate-950/65">
   <header className="flex items-center gap-3 bg-[#182a45] p-4 text-white">
    <AlertTriangle className="h-6 w-6 shrink-0 text-amber-300" aria-hidden="true"/>
-   <div><p className="text-xs font-semibold text-amber-300">ARS DISTRIBUTORS · RS NEXTWARD</p><h2 id={titleId} className="text-lg font-bold">{request.title}</h2></div>
+   <div><p className="text-xs font-semibold text-amber-300">RS Nextward ERP</p><h2 id={titleId} className="text-lg font-bold">{request.title}</h2></div>
   </header>
   <div className="space-y-3 p-4"><p id={descriptionId} className="text-sm leading-relaxed text-slate-700">{request.message}</p>
    {request.facts?.length?<dl className="rounded-xl bg-slate-50 p-3 text-sm">{request.facts.map(fact=><div key={fact.label} className="flex justify-between gap-3 py-1"><dt className="text-slate-600">{fact.label}</dt><dd className="text-right font-semibold text-slate-900">{fact.value}</dd></div>)}</dl>:null}

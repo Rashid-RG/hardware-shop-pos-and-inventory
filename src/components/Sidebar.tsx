@@ -6,7 +6,7 @@ import {
   UserRoundCog, Ship, Building2, Landmark, ClipboardCheck, DatabaseBackup, RefreshCw, Search,
 } from 'lucide-react';
 import { Role } from '../types';
-import ARSBrand from './ARSBrand';
+import {BusinessBrand} from './BusinessBrand';
 
 type Tab = 'dashboard' | 'pos' | 'products' | 'inventory' | 'purchases' | 'imports' | 'shipments' | 'warehouse-receiving' | 'partners' | 'customers' | 'staff' | 'payroll' | 'reports' | 'quotations' | 'shifts' | 'accounting' | 'company-profile' | 'backup-recovery' | 'software-update' | 'db-admin' | 'calculators' | 'my-collections' | 'outstandings' | 'customer-outstandings';
 interface SidebarProps {
@@ -15,7 +15,7 @@ interface SidebarProps {
   currentRole: Role;
   currentUser: string;
   activeShopId: string;
-  shopProfiles: Array<{ id: string; name: string }>;
+  shopProfiles: Array<{ id: string; name: string; logoUrl?: string }>;
   isShopLocked?: boolean;
   onOpenProfile: () => void;
   onSwitchShop: (shopId: string) => void;
@@ -115,7 +115,7 @@ export default function Sidebar({
     <aside onKeyDown={e=>{if(e.key==='Escape'&&!e.defaultPrevented&&!e.nativeEvent.isComposing&&window.matchMedia('(max-width: 767px)').matches)onClose?.();}} id="sidebar-container" aria-label="Main navigation" className="flex h-full min-h-0 w-[238px] shrink-0 flex-col border-r border-white/10 bg-[#101d32] text-white shadow-xl shadow-slate-950/10">
       <div className="shrink-0 border-b border-white/10 px-3 py-2">
         <div className="flex items-center justify-between gap-1">
-          <ARSBrand subtitle="Wholesale Distribution" />
+          <BusinessBrand shop={currentShop} />
           {onClose && (
             <button type="button" aria-label="Close navigation" onClick={onClose} className="rounded-lg p-1.5 text-slate-300 hover:bg-white/10 md:hidden">
               <X className="h-5 w-5" />

@@ -17,7 +17,10 @@ export interface BusinessReport {
 }
 export function reportBrand(settings:StoreSettings) {
   const shop=settings.shopProfiles?.find(s=>s.id===settings.activeShopId);
-  return {name:arsDisplayName(shop?.name || settings.storeName || 'ARS Distributor'), address:shop?.address || settings.address || '', phone:shop?.phone || settings.phone || '', logo:isArsPrintBrand(shop?.name || settings.storeName || 'ARS Distributor') ? arsPrintLogoUrl : shop?.logoUrl || settings.logoUrl || ''};
+  const name=arsDisplayName(shop?.name?.trim() || (settings.shopProfiles?.length ? '' : settings.storeName?.trim()) || 'Business');
+  const fallback=!settings.shopProfiles?.length || !!shop && settings.activeShopId===shop.id && name===arsDisplayName(settings.storeName?.trim()||'');
+  return {name,address:shop?.address || (fallback?settings.address:'') || '',phone:shop?.phone || (fallback?settings.phone:'') || '',
+    logo:isArsPrintBrand(name)?arsPrintLogoUrl:shop?.logoUrl || (fallback?settings.logoUrl:'') || ''};
 }
 const escapeHtml=(value:unknown)=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 export function buildReportCsv(report:BusinessReport, settings?:StoreSettings) {

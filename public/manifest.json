@@ -1,9 +1,9 @@
 {
-  "short_name": "ARS POS",
-  "name": "ARS Distributors | Business Workspace",
+  "short_name": "RS ERP",
+  "name": "RS Nextward ERP",
   "icons": [
     {
-      "src": "/ars-official.svg",
+      "src": "/rs-nextward.svg",
       "type": "image/svg+xml",
       "sizes": "any",
       "purpose": "any"
@@ -11,7 +11,7 @@
   ],
   "start_url": "/",
   "background_color": "#0f172a",
-  "theme_color": "#4f46e5",
+  "theme_color": "#10213b",
   "display": "standalone",
   "orientation": "portrait"
 }

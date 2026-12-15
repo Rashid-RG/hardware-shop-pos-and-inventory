@@ -20,9 +20,10 @@ test('login never fetches or lists registered shops before authentication', () =
   assert.match(app, /Only branches assigned to your account are available/);
 });
 
-test('ARS company mark is distinct and visible in the login and sidebar', () => {
-  assert.match(sidebar, /<ARSBrand/);
-  assert.match(app, /<ARSBrand featured/);
+test('login uses the publisher brand; authenticated sidebar selects the current business only', () => {
+  assert.match(sidebar, /<BusinessBrand shop=\{currentShop\}/);
+  assert.match(app, /<ProductBrand featured/);
+  assert.doesNotMatch(app, /<ARSBrand|Welcome to ARS Distributors/);
   assert.match(brand, /ARS Distributor/);
   assert.match(brand, /ARS <span/);
   assert.match(sidebar, /RS Nextward/);
@@ -45,4 +46,27 @@ test('sidebar groups stay compact and customer and staff modules are distinct', 
   assert.doesNotMatch(sidebar, /Customers & Staff', icon/);
   assert.match(app, /viewMode=\{activeTab === 'customers' \? 'customers' : 'employees'\}/);
   assert.match(customerView, /viewMode: 'customers' \| 'employees'/);
+});
+
+test('signed-out, ARS and other business identities stay separate',async()=>{
+ const {tsImport}=await import('tsx/esm/api');
+ const {createElement}=await import('react');
+ const {renderToStaticMarkup}=await import('react-dom/server');
+ const {BusinessBrand}=await tsImport('../src/components/BusinessBrand.tsx',import.meta.url);
+ const render=shop=>renderToStaticMarkup(createElement(BusinessBrand,{shop}));
+ assert.match(render(undefined),/RS Nextward ERP/);
+ assert.doesNotMatch(render(undefined),/ARS official|ARS Distributors/);
+ assert.match(render({id:'one',name:'ARS Distributors'}),/ARS official logo/);
+ const other=render({id:'two',name:'Hill & Co',logoUrl:'/uploads/hill.png'});
+ assert.match(other,/Hill &amp; Co/);
+ assert.match(other,/uploads\/hill.png/);
+ assert.doesNotMatch(other,/ARS official|ARS Distributors/);
+ assert.doesNotMatch(render({id:'three',name:'ARS Bakery',logoUrl:'javascript:alert(1)'}),/javascript:|ARS official/);
+});
+test('report exports do not inherit another shop logo or contact details',async()=>{
+ const {tsImport}=await import('tsx/esm/api');
+ const {reportBrand}=await tsImport('../src/utils/businessReport.ts',import.meta.url);
+ const settings={activeShopId:'new',storeName:'ARS Distributors',address:'Original',phone:'111',logoUrl:'/uploads/original.png',shopProfiles:[{id:'new',name:'ARS Bakery'}]};
+ assert.deepEqual(reportBrand(settings),{name:'ARS Bakery',address:'',phone:'',logo:''});
+ assert.deepEqual(reportBrand({...settings,activeShopId:'unknown'}),{name:'Business',address:'',phone:'',logo:''});
 });

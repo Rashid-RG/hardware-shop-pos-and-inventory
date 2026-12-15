@@ -17,6 +17,7 @@ let src=fs.readFileSync('src/App.tsx','utf8').replace(/lazy\(\(\) => import\(('.
 .replace('const [isForgotModalOpen, setIsForgotModalOpen] = useState(false)',"const [isForgotModalOpen,setIsForgotModalOpen]=useState(globalThis.scenario==='recovery')")
 .replace("const [loginError, setLoginError] = useState('');","const [loginError,setLoginError]=useState(globalThis.scenario==='invalid'?'Check your email and password.':'');")
 .replace("useState<string>('');","useState<string>('fixture');")
+.replaceAll("'ARS Distributors'", "(globalThis.scenario==='other-business'?'Hilltop Hardware':'ARS Distributors')")
 .replace('const workspaceNames:', 'export const workspaceNames:')
 .replaceAll('import.meta.env.DEV','false');
 await es.build({plugins:[{name:'fixtures',setup(build){
@@ -37,6 +38,7 @@ const invoices=customers.map((a,i)=>({customer_id:a.id,invoice_number:'DEMO-'+i,
 global.aging={asOf:'2026-12-15',customers,invoices,pendingCheques:500,recordedReceivable:26400,buckets:['Not overdue','1–30','31–60','61–90','90+','No due date','Review'].map(bucket=>({bucket}))};
 const screens={};
 const extra=[
+ ['dashboard','other-business','Hilltop Hardware · Sample business'],
  ['login','recovery','Account recovery'],['login','invalid','Login error'],['pos','offline','Offline billing'],
  ['pos','isReviewOpen','Invoice review'],['customers','isCustOpen','Add customer'],['customers','file','Customer file'],['staff','isEmpOpen','Add staff'],['products','isFormOpen','Product editor'],['products','isCategoryModalOpen','Categories'],['inventory','isAdjustOpen','Stock adjustment'],['inventory','isLedgerFocused','Stock ledger'],['purchases','isSupOpen','Add supplier'],['purchases','isPOOpen','Purchase order'],['shipments','registerOpen','Incoming shipment'],['accounting','isExpOpen','Expense editor']];
 for(const [page,scenario,name] of [...Object.entries({...app.workspaceNames,login:'Login',registration:'Owner signup'}).map(([page,title])=>[page,page,title]),...extra]){
@@ -51,6 +53,10 @@ for(const [page,scenario,name] of [...Object.entries({...app.workspaceNames,logi
  }catch(e){throw new Error(scenario+': '+e.message);}
 }
  if(!screens['customer-outstandings']?.html.includes('Receive payment'))throw Error('Missing customer balances sample');
+ for(const id of ['login','registration','recovery','other-business']){
+  if(!screens[id].html.includes('RS Nextward ERP')||/ARS Distributors|ARS official logo/i.test(screens[id].html))throw Error('Unexpected branding: '+id);
+ }
+ if(!screens['other-business'].html.includes('Hilltop Hardware')||!screens.dashboard.html.includes('ARS official logo'))throw Error('Active customer brand not rendered');
  const pages=Object.fromEntries(Object.entries(screens).map(([k,v])=>[k,v.html]));
  if(!pages.recovery.includes('forgot-password-title')||!pages.offline.includes('Connection temporarily unavailable'))throw Error('Missing recovery or offline state');
  const assets='dist/assets';
