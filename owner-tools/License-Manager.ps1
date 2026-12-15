@@ -74,6 +74,20 @@ $status.Height=88
 $close=New-Field Button '&Close' 24 386 114 44
 $close.DialogResult='Cancel'
 $form.CancelButton=$close
+$verify=New-Field Button '&Verify license...' 150 386 210 44
+$verify.Add_Click({
+ $secret.Clear()
+ if (!$folder.Text -or !$request.Text) { $status.Text='Choose the issuer folder and the original customer request first. No passphrase needed.'; return }
+ $picker=New-Object Windows.Forms.OpenFileDialog
+ $picker.Filter='Issued TEST license (*.json)|*.json'
+ try {
+  if ($picker.ShowDialog($form) -ne 'OK') { return }
+  $status.Text='Checking license...'
+  $verified=Invoke-LicenseOperation @{action='check';dir=$folder.Text;path=$request.Text;file=$picker.FileName}
+  $status.Text="Valid for $($verified.businessId)`r`nSerial: $($verified.serial)`r`nExpires (UTC): $($verified.expiresUtc)"
+ } catch { $status.Text='Could not verify a current TEST license. Check the issuer, original request, license file and expiry.' }
+ finally { $picker.Dispose() }
+})
 $issue=New-Field Button '&Review and issue...' 386 386 226 44
 $issue.BackColor=[Drawing.Color]::FromArgb(255,195,33)
 $issue.FlatStyle='Flat'
@@ -86,7 +100,7 @@ $browse.Add_Click({
 $choose.Add_Click({
  $picker=New-Object Windows.Forms.OpenFileDialog
  $picker.Filter='License request (*.json)|*.json'
- try { if ($picker.ShowDialog($form) -eq 'OK') { $request.Text=$picker.FileName; $status.Clear() } }
+ try { if ($picker.ShowDialog($form) -eq 'OK') { $request.Text=$picker.FileName; $secret.Clear(); $status.Clear() } }
  finally { $picker.Dispose() }
 })
 $issue.Add_Click({

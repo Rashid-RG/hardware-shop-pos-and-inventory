@@ -67,6 +67,18 @@ test('Windows fresh TEST activation and offline owner review reject swapped requ
  call(issue,false);
  await writeFile(path,JSON.stringify(request));
  const {output}=call(issue);
+ const check={action:'check',file:output};
+ const verified=call(check);
+ assert.equal(verified.businessId,confirmed.businessId);
+ assert.equal(Date.parse(verified.expiresUtc),verified.expiresAt);
+ const changed=JSON.parse(await readFile(output,'utf8'));
+ changed.grant.expiresAt+=86400000;
+ const tampered=join(root,'changed.json');
+ await writeFile(tampered,JSON.stringify(changed));
+ call({...check,file:tampered},false);
+ await writeFile(path,JSON.stringify({...request,businessId:'rsn_biz_'+'c'.repeat(32)}));
+ call(check,false);
+ await writeFile(path,JSON.stringify(request));
  assert.equal((await pilot.activate(JSON.parse(await readFile(output,'utf8')))).state,'verified');
  assert.equal((await windowsPilotActivation(root,config,url,'win32').status()).state,'verified');
 });

@@ -55,18 +55,26 @@ async function prompt(label,secret=false){
  const rl=createInterface({input:process.stdin,output:secret?sink:process.stdout,terminal:true,historySize:0});
  try{return await rl.question('');}finally{rl.close();if(secret)process.stdout.write('\n');}
 }
-export async function review(dir,requestPath){
+async function loadRequest(dir,requestPath){
  const root=await realpath(dir);external(root);
  const pub=createPublicKey({key:Buffer.from((await readSmall(join(root,publicFile),512)).trim(),'base64'),format:'der',type:'spki'});
  const request=JSON.parse(await readSmall(requestPath,2048));
  const {businessId}=validateRequest(request,pub);
+ return {root,pub,request,businessId};
+}
+export async function review(dir,requestPath){
+ const {request,businessId}=await loadRequest(dir,requestPath);
  return {businessId,issuerFingerprint:request.issuerFingerprint};
 }
+export async function checkFile(dir,requestPath,file){
+ const {pub,businessId}=await loadRequest(dir,requestPath);
+ const record=JSON.parse(await readSmall(file,8192));
+ if(!record||Object.keys(record).sort().join(',')!=='grant,signature')throw Error('Invalid license file.');
+ const result=verifyBusinessLicense(record,businessId,pub);
+ return {...result,expiresUtc:new Date(result.expiresAt).toISOString()};
+}
 export async function issueFile(dir,requestPath,days,passphrase,confirmed){
- const root=await realpath(dir);external(root);
- const pub=createPublicKey({key:Buffer.from((await readSmall(join(root,publicFile),512)).trim(),'base64'),format:'der',type:'spki'});
- const request=JSON.parse(await readSmall(requestPath,2048));
- const {businessId}=validateRequest(request,pub);
+ const {root,request,businessId}=await loadRequest(dir,requestPath);
  if(confirmed?.businessId!==businessId||confirmed?.issuerFingerprint!==request.issuerFingerprint)throw Error('Request changed. Review again.');
  const pem=await readSmall(join(root,privateFile),4096);
  if(!pem.startsWith('-----BEGIN ENCRYPTED PRIVATE KEY-----'))throw Error('An encrypted issuer is required.');
