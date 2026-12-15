@@ -144,7 +144,13 @@ test('first owner setup creates only one PostgreSQL admin and becomes permanentl
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
     assert.equal((await fetch(origin + '/api/admin/test-subscription')).status,401);
-    const enrollment=await fetch(origin + '/api/admin/test-subscription',authorized());
+    const subscriptionUrl=origin+'/api/admin/test-subscription';
+    assert.equal((await fetch(subscriptionUrl,authorized())).status,403,'Scoped administrator cannot access global licensing');
+    const ownerLogin=await fetch(origin+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})});
+    assert.equal(ownerLogin.status,200);
+    const ownerToken=(await ownerLogin.json()).token;
+    const enrollment=await fetch(subscriptionUrl,{headers:{Authorization:'Bearer '+ownerToken}});
+    assert.equal(enrollment.status,200);
     assert.deepEqual(await enrollment.json(),{state:'not-enrolled'});
     const anonymousPartners = await fetch(origin + '/api/ars/partners');
     assert.equal(anonymousPartners.status, 401, 'Partner financial data must require authentication');

@@ -22,7 +22,7 @@ export function subscriptionLabel(status:Status,now=Date.now()){
  return 'Active';
 }
 
-export default function TestSubscription({authToken}:{authToken:string}){
+export default function TestSubscription({authToken}:{authToken:string;key?:string}){
  const [current,setCurrent]=useState<Status|null>(null);
  const [preview,setPreview]=useState<{record:unknown;details:Status}|null>(null);
  const [message,setMessage]=useState('');
