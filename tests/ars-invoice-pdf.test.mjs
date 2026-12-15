@@ -34,7 +34,7 @@ const company = { companyLegalName: 'ARS Hardware Supplies & Trading', supportEm
 
 test('approved ARS A4 renderer outputs a nonempty valid PDF with a single page for short sales', async () => {
   const buffer = await renderArsInvoicePdf(invoice(), 'ARS Hardware', meta, null, company, {
-    address: 'Example address', phone: '0770000000',
+    address: 'Example address', phone: '0770000000, 0110000000, +94 71 000 0000',
   });
   assert.equal(buffer.subarray(0, 5).toString('ascii'), '%PDF-');
   assert.ok(buffer.length > 2500, 'PDF must contain content');

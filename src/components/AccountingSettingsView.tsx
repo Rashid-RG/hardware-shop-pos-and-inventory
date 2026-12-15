@@ -1,3 +1,5 @@
+import {PhoneFields} from './BusinessContacts';
+import {businessPhones,businessEmail} from '../utils/billContacts';
 import {useWorkCopy} from './WorkRecovery';
 import { EditorDialogFrame } from './EditorDialogFrame';
 import {AccountingReportHeader} from './AccountingReportLayout';
@@ -400,6 +402,12 @@ export default function AccountingSettingsView({
 
     if(!canManageGlobalSettings&&(!financialShopId||activeShopId!==financialShopId)){notify.warning('Select your authorized branch.');return;}
     const sourceProfiles=canManageGlobalSettings?shopProfiles:(taxConfig.shopProfiles||[]);
+    const original=sourceProfiles.find(shop=>shop.id===activeShopId);
+    let phones=shopPhone, email=supportEmail;
+    try{
+      if(phones!==original?.phone)phones=businessPhones(phones);
+      if(email!==original?.invoiceCompanyMeta?.supportEmail)email=businessEmail(email);
+    }catch(error){notify.warning((error as Error).message);return;}
     const nextProfiles = sourceProfiles.map((shop) => {
       if (shop.id !== activeShopId) {
         return shop;
@@ -411,7 +419,7 @@ export default function AccountingSettingsView({
         invoicePrefix,
         logoUrl,
         address: shopAddress,
-        phone: shopPhone,
+        phone: phones,
         printFormat: 'a4' as const,
         invoiceCompanyMeta: {
           companyLegalName,
@@ -420,7 +428,7 @@ export default function AccountingSettingsView({
           vatRegistrationNo,
           tinNo,
           supportPhone,
-          supportEmail,
+          supportEmail:email,
           websiteUrl,
           socialLinks,
         },
@@ -440,7 +448,7 @@ export default function AccountingSettingsView({
         invoicePrefix: String(activeShop?.invoicePrefix ?? invoicePrefix),
         logoUrl: String(activeShop?.logoUrl || logoUrl || ''),
         address: String(activeShop?.address || shopAddress || ''),
-        phone: String(activeShop?.phone || shopPhone || ''),
+        phone: String(activeShop?.phone || phones || ''),
         activeShopId: activeShop?.id,
         shopProfiles: nextProfiles,
       }:{...taxConfig,shopProfiles:nextProfiles});
@@ -729,7 +737,7 @@ export default function AccountingSettingsView({
               />
             </div>
 
-            <BusinessLogoEditor id="settings-logo-upload" name={companyLegalName||storeName} logo={logoUrl} busy={logoBusy}
+            <BusinessLogoEditor id="settings-logo-upload" address={shopAddress} phone={shopPhone} email={supportEmail} name={companyLegalName||storeName} logo={logoUrl} busy={logoBusy}
               onRemove={()=>setLogoUrl('')} onFile={file=>void handleUploadShopLogo(file).catch(err=>notify.warning(err.message||'Unable to read logo'))}/>
 
               </div>
@@ -747,17 +755,8 @@ export default function AccountingSettingsView({
                 />
               </div>
 
-              <div>
-                <label htmlFor="settings-shop-phone" className="block text-slate-500 font-semibold mb-1">Shop Phone</label>
-                <input
-                  id="settings-shop-phone"
-                  type="text"
-                  value={shopPhone}
-                  onChange={(e) => setShopPhone(e.target.value)}
-                  placeholder="+94..."
-                  className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded focus:outline-none focus:border-amber-500"
-                />
-              </div>
+              <PhoneFields id="settings-shop-phone" value={shopPhone} onChange={setShopPhone}
+                className="block w-full mt-1 bg-slate-50 border border-slate-200 p-2.5 rounded text-sm focus:border-amber-500"/>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -885,7 +884,7 @@ export default function AccountingSettingsView({
                 />
               </div>
               <div>
-                <label htmlFor="ars-company-support-email" className="block text-slate-500 font-semibold mb-1">Support Email</label>
+                <label htmlFor="ars-company-support-email" className="block text-slate-500 font-semibold mb-1">Business email (printed on bills)</label>
                 <input id="ars-company-support-email"
                   type="email"
                   value={supportEmail}

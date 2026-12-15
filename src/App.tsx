@@ -19,7 +19,7 @@ import BusinessLogoEditor from './components/BusinessLogoEditor';
 import {prepareBusinessLogo} from './utils/businessLogo';
 import {firstBusiness} from './utils/firstBusiness';
 import {ProductBrand,productName} from './components/BusinessBrand';
-import loginBackgroundImage from './assets/login-hardware-bg.svg';
+import {PhoneFields} from './components/BusinessContacts';
 import { Menu, PanelLeftClose, PanelLeftOpen, ShieldCheck, Store, ArrowUpRight, LockKeyhole, Bolt, Eye, EyeOff } from 'lucide-react';
 const DashboardView = lazy(() => import('./components/DashboardView'));
 const MyCollectionsView = lazy(() => import('./components/MyCollectionsView'));
@@ -141,7 +141,7 @@ export default function App() {
     catch(error){setSetupError((error as Error).message);}
     finally{logoPendingRef.current=false;setLogoPending(false);}
   };
-  const [business,setBusiness]=useState({name:'',address:'',phone:'',invoicePrefix:'INV'});
+  const [business,setBusiness]=useState<ReturnType<typeof firstBusiness>>({name:'',address:'',phone:'',invoicePrefix:'INV'});
   const [setupName, setSetupName] = useState('');
   const [setupEmail, setSetupEmail] = useState('');
   const [setupPassword, setSetupPassword] = useState('');
@@ -1193,11 +1193,10 @@ export default function App() {
       onVerified={setActivation} onLogin={()=>{setShowLogin(true);setSetupPassword('');setSetupConfirmPassword('');}}/>;
     const setupInputClass = 'mt-1.5 block w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-amber-500 focus:ring-2 focus:ring-amber-400/30';
     return (
-      <div className="relative min-h-[100dvh] w-full overflow-y-auto bg-[#101d32] px-3 py-4 text-slate-900 sm:px-6 sm:py-6">
+      <div className="relative min-h-[100dvh] w-full overflow-y-auto bg-slate-50 px-3 py-4 text-slate-900 sm:px-6 sm:py-6">
       <NotificationCenter />
-        <div className="pointer-events-none fixed inset-0 bg-cover bg-center opacity-15" style={{ backgroundImage: `url(${loginBackgroundImage})` }} />
-        <div className="relative mx-auto flex min-h-[calc(100dvh-2rem)] max-w-3xl items-center justify-center sm:min-h-[calc(100dvh-3rem)]">
-          <form onSubmit={handleCreateAdmin} className="w-full rounded-[24px] border border-white/15 bg-white px-5 py-5 shadow-[0_24px_90px_rgba(0,0,0,0.25)] sm:px-8 sm:py-7">
+        <div className="relative mx-auto flex min-h-[calc(100dvh-2rem)] max-w-4xl items-center justify-center sm:min-h-[calc(100dvh-3rem)]">
+          <form onSubmit={handleCreateAdmin} className="w-full rounded-[24px] border border-slate-200 bg-white px-5 py-5 shadow-sm sm:px-8 sm:py-7">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
               <ProductBrand dark />
               <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-1.5 text-[11px] font-semibold text-amber-800">
@@ -1231,14 +1230,15 @@ export default function App() {
              <label className="text-sm font-semibold">Invoice prefix
               <input required maxLength={16} autoComplete="off" className={setupInputClass} value={business.invoicePrefix} onChange={e=>setBusiness({...business,invoicePrefix:e.target.value})}/>
              </label>
-             <label className="text-sm font-semibold">Business phone (optional)
-              <input type="tel" maxLength={32} autoComplete="tel" className={setupInputClass} value={business.phone} onChange={e=>setBusiness({...business,phone:e.target.value})}/>
+             <label className="text-sm font-semibold">Business email (optional, printed on bills)
+              <input type="email" maxLength={254} autoComplete="email" className={setupInputClass} value={business.email||''} onChange={e=>setBusiness({...business,email:e.target.value})}/>
              </label>
+             <PhoneFields id="setup-phone" className={setupInputClass} value={business.phone} onChange={phone=>setBusiness({...business,phone})}/>
              <label className="text-sm font-semibold sm:col-span-2">Business address (optional)
               <input maxLength={250} autoComplete="street-address" className={setupInputClass} value={business.address} onChange={e=>setBusiness({...business,address:e.target.value})}/>
              </label>
              <div className="min-w-0 sm:col-span-2">
-              <BusinessLogoEditor setup id="setup-logo-upload" name={business.name} address={business.address} phone={business.phone}
+              <BusinessLogoEditor setup id="setup-logo-upload" name={business.name} address={business.address} phone={business.phone} email={business.email}
                 logo={setupLogo} busy={logoPending} onFile={chooseSetupLogo} onRemove={()=>{setSetupLogo('');setSetupError('');}}/>
              </div>
             </div>}
@@ -1291,24 +1291,22 @@ export default function App() {
   if (!authUser) {
     return (
       <div
-        className="relative min-h-[100dvh] w-full overflow-y-auto bg-[#101d32] text-white flex items-center justify-center p-3 sm:p-4"
+        className="relative min-h-[100dvh] w-full overflow-y-auto bg-slate-50 text-slate-900 flex items-center justify-center p-3 sm:p-4"
       >
         <NotificationCenter />
-        <div className="pointer-events-none absolute inset-0 opacity-30 bg-cover bg-center" style={{ backgroundImage: `url(${loginBackgroundImage})` }} />
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-br from-[#101d32]/95 via-[#101d32]/85 to-[#243b5c]/90" />
-        <div className="relative z-10 w-full max-w-6xl overflow-hidden rounded-[30px] border border-white/15 bg-white/5 shadow-[0_25px_100px_rgba(0,0,0,0.38)] lg:grid lg:grid-cols-[1.12fr_0.88fr]">
-          <section className="hidden lg:flex flex-col justify-between gap-6 border-r border-white/10 p-7 xl:p-8 bg-gradient-to-br from-[#0b192e]/30 via-[#182e4d]/70 to-[#233854]/75">
+        <div className="relative z-10 w-full max-w-6xl overflow-hidden rounded-[30px] border border-slate-200 bg-white shadow-sm lg:grid lg:grid-cols-[1.12fr_0.88fr]">
+          <section className="hidden lg:flex flex-col justify-between gap-6 border-r border-slate-200 p-7 xl:p-8 bg-white">
             <div>
               <div className="inline-flex items-center gap-3">
-                <ProductBrand featured />
+                <ProductBrand featured dark />
               </div>
               <div className="mt-7 max-w-xl">
-                <p className="mb-3 inline-flex items-center gap-2 rounded-full border border-amber-300/25 bg-amber-400/10 px-4 py-2 text-[11px] font-bold uppercase tracking-[0.19em] text-amber-300"><Store className="h-3.5 w-3.5" /> Built for import and distribution</p>
-                <h1 className="font-heading text-4xl font-bold tracking-tight leading-[1.12] xl:text-[44px]">Your business.<br/><span className="text-amber-300">One powerful</span><br/>workspace.</h1>
-                <p className="mt-4 max-w-md text-sm leading-6 text-slate-300">Manage international purchasing, warehouse inventory, wholesale distribution and financial reporting in one secure workspace.</p>
+                <p className="mb-3 inline-flex items-center gap-2 rounded-full border border-amber-300/25 bg-amber-400/10 px-4 py-2 text-[11px] font-bold uppercase tracking-[0.19em] text-amber-700"><Store className="h-3.5 w-3.5" /> Built for import and distribution</p>
+                <h1 className="font-heading text-4xl font-bold tracking-tight leading-[1.12] xl:text-[44px]">Your business.<br/><span className="text-amber-700">One powerful</span><br/>workspace.</h1>
+                <p className="mt-4 max-w-md text-sm leading-6 text-slate-600">Manage international purchasing, warehouse inventory, wholesale distribution and financial reporting in one secure workspace.</p>
               </div>
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/15 pt-3 text-sm text-slate-300"><div className="flex items-center gap-3"><ShieldCheck className="h-5 w-5 shrink-0 text-amber-300" /><span>Secure staff access</span></div></div>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-3 text-sm text-slate-600"><div className="flex items-center gap-3"><ShieldCheck className="h-5 w-5 shrink-0 text-amber-700" /><span>Secure staff access</span></div></div>
           </section>
           <div className="bg-white p-5 text-slate-900 sm:p-6 xl:p-8 flex flex-col justify-center">
             <div className="mb-4">

@@ -1,3 +1,5 @@
+import {BusinessContacts} from './BusinessContacts';
+import {contactHtml} from '../utils/billContacts';
 import {readArsPdf} from '../utils/verifiedPdf';
 import {printDeliveryNote} from '../utils/deliveryNote';
 import { ReportExportMenu } from './ReportExportMenu';
@@ -1404,8 +1406,7 @@ export default function POSView({
               ${thermalShopLogoMarkup}
               <div class="head center">
                 <div class="shop">${escapeHtml(activeShopName)}</div>
-                <div class="meta">${escapeHtml(shopAddress)}</div>
-                <div class="meta">${escapeHtml(shopPhone)}</div>
+                ${contactHtml(shopAddress,shopPhone,invoiceCompanyMeta.supportEmail,escapeHtml)}
                 <div class="badge">${escapeHtml(tx.paymentMethod)} • ${escapeHtml(copyLabel)}</div>
               </div>
 
@@ -2622,8 +2623,7 @@ export default function POSView({
                         )}
                         <h3 className="font-heading font-black text-slate-900 text-sm uppercase tracking-wider">{invoiceCompanyMeta.companyLegalName}</h3>
                         <p className="text-[10px] text-slate-500">{invoiceCompanyMeta.companyTagline}</p>
-                        <p className="text-[10px] text-slate-500 mt-1">{shopAddress}</p>
-                        {shopPhone && <p className="text-[10px] text-slate-500">Phone: {shopPhone}</p>}
+                        <div className="mt-1 text-[10px]"><BusinessContacts address={shopAddress} phone={shopPhone} email={invoiceCompanyMeta.supportEmail}/></div>
                         <p className="text-[10px] text-slate-500">BR: {invoiceCompanyMeta.businessRegistrationNo || '-'} | VAT: {invoiceCompanyMeta.vatRegistrationNo || '-'} | TIN: {invoiceCompanyMeta.tinNo || '-'}</p>
                       </div>
                       <div className="rounded-lg border border-slate-200 bg-white p-3">
@@ -2799,7 +2799,7 @@ export default function POSView({
                   <p>{invoiceFooter.goods}</p>
                   <p className="font-semibold">{invoiceFooter.thanks}</p>
                   <p className="mt-1">{invoiceFooter.credit}</p>
-                  <p className="mt-1">Support: {invoiceCompanyMeta.supportPhone || '-'} | {invoiceCompanyMeta.supportEmail || '-'}</p>
+                  {invoiceCompanyMeta.supportPhone&&<p className="mt-1">Support: {invoiceCompanyMeta.supportPhone}</p>}
                   <p>{invoiceCompanyMeta.websiteUrl || '-'}{invoiceCompanyMeta.socialLinks ? ` | ${invoiceCompanyMeta.socialLinks}` : ''}</p>
                 </div>
 

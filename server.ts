@@ -93,6 +93,7 @@ import { verifyTransactionFenceOwnership, runRecoverySchemaTransaction } from '.
 import {normalizedHydrationQueries} from './scripts/normalized-hydration-queries.mjs';
 import {canAccessBackup,visibleSettings} from './src/utils/businessScope';
 import {setupLogo} from './backend/setupLogo.mjs';
+import {businessPhones,businessEmail} from './src/utils/billContacts';
 import {firstBusiness,type FirstBusiness} from './src/utils/firstBusiness';
 import {normalizeState,reconstructNormalizedState,reconstructProtectedState,type DBState} from './backend/normalizedState';
 import {payrollAccountingOverview} from './backend/payrollAccountingOverview';
@@ -3368,7 +3369,8 @@ app.post('/api/auth/setup-admin', requireLocalSetup, loginLimiter, async (req, r
     let initialized:DBState['settings']|undefined;
     if(business){
       const seed=normalizeState(getCleanBusinessState()).settings;
-      const profile={...seed.shopProfiles![0],...business,logoUrl:businessLogo,profileInvoiceSeries:true};
+      const {email:billEmail,...details}=business;
+      const profile={...seed.shopProfiles![0],...details,...(billEmail?{invoiceCompanyMeta:{supportEmail:billEmail}}:{}),logoUrl:businessLogo,profileInvoiceSeries:true};
       const result=await client.query(
         `UPDATE store_settings SET store_name=$1, store_address=$2, store_phone=$3,
            invoice_prefix=$4, shop_profiles=$5::jsonb, logo_url=$10, updated_at=NOW()
@@ -5711,6 +5713,16 @@ app.put('/api/settings', requireRole(['Super Admin', 'Store Manager']), async (r
       nextSettings.shopProfiles!.some(profile => !profile?.id || !profile?.name)) {
     return res.status(400).json({error:'Invalid ARS company settings.'});
   }
+  try{
+    if(nextSettings.phone!==db.settings.phone)nextSettings.phone=businessPhones(nextSettings.phone||'');
+    for(const shop of nextSettings.shopProfiles!){
+      const prior=oldProfiles.find(old=>old.id===shop.id);
+      if(shop.phone!==prior?.phone)shop.phone=businessPhones(shop.phone??'');
+      const meta=shop.invoiceCompanyMeta;
+      if(meta&&meta.supportEmail!==prior?.invoiceCompanyMeta?.supportEmail)
+        meta.supportEmail=businessEmail(meta.supportEmail??'');
+    }
+  }catch{return res.status(400).json({error:'Check the business email and up to three phone numbers.'});}
   // Preserve the installation's numbering policy, including for new branches.
   // An older client may omit this marker; a browser cannot opt a legacy shop in.
   const profileSeries=oldProfiles.some(shop=>shop.profileInvoiceSeries===true);

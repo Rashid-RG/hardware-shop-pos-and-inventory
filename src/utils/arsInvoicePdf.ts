@@ -1,3 +1,4 @@
+import {billContacts} from './billContacts.ts';
 import {savedSaleUnit} from './reporting.ts';
 import {savedInvoiceLinePricing} from './invoiceTotals.ts';
 import {rsNextwardLogoBuffer,rsNextwardPrintWidth} from './rsNextwardPrintLogo.ts';
@@ -148,9 +149,20 @@ export const renderArsInvoicePdf = async (
         .path(arsPrintLogoPath).fill(ink,'even-odd').restore();
     }else if(logo){try{doc.image(logo,px(left),16+headerOffset,{fit:[48,48]});}catch{/* name remains */}}
     let leftY=wrap(arsDisplayName(safe(company?.companyLegalName,shopName)),83,16+headerOffset,225,15,true)+3;
-    leftY=wrap(contact?.address||'',83,leftY,225,9)+3;
-    leftY=wrap(contact?.phone?'Tel: '+contact.phone.replace(/,\s*/g,' / '):'',83,leftY,225,10,true)+2;
-    if(company?.supportEmail||contact?.email)leftY=wrap(company?.supportEmail||contact?.email||'',83,leftY,225,8)+2;
+    for(const row of billContacts(contact?.address,contact?.phone,company?.supportEmail||contact?.email)){
+      doc.save().translate(px(83),leftY).scale(0.4).path(row.path).lineWidth(2).stroke(ink).restore();
+      const bold=row.label==='Phone';
+      doc.font(bold?'Helvetica-Bold':'Helvetica').fontSize(9);
+      let lineText='';
+      for(const value of row.values){
+        const proposed=lineText?lineText+' / '+value:value;
+        if(lineText&&doc.widthOfString(proposed)>pw(212)){
+          leftY=wrap(lineText,96,leftY,212,9,bold)+1;
+          lineText=value;
+        }else lineText=proposed;
+      }
+      leftY=wrap(lineText,96,leftY,212,9,bold)+3;
+    }
     outline(322,16+headerOffset,247,19);
     text(title,322,19+headerOffset,247,11,true,'center');
     field('Invoice No',tx.invoiceNumber,326,41+headerOffset,57,243);

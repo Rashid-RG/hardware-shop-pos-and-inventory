@@ -38,3 +38,19 @@ test('recovery does not submit new business settings and profile updates are wit
   assert.ok(server.indexOf(token)>last,token);last=server.indexOf(token);
  }
 });
+
+import {billContacts,contactHtml} from '../src/utils/billContacts.ts';
+test('business contacts validate individually and print without empty rows',()=>{
+ const shop=firstBusiness({...input,phone:'0110000000,0770000000,+94710000000',email:' sales@example.invalid '});
+ assert.equal(shop.phone,'0110000000, 0770000000, +94710000000');
+ assert.equal(shop.email,'sales@example.invalid');
+ assert.equal(firstBusiness({...input,phone:',,0110000000'}).phone,'0110000000');
+ for(const phone of ['0110000000,invalid','0110000000,0770000000,0770000001,0770000002','0123456789012345'])
+   assert.throws(()=>firstBusiness({...input,phone}));
+ assert.throws(()=>firstBusiness({...input,email:'no-at-sign'}));
+ assert.deepEqual(billContacts(),[]);
+ assert.deepEqual(billContacts('',shop.phone)[0].values,['011 000 0000','077 000 0000','+94 71 000 0000']);
+ const html=contactHtml('<test>',shop.phone,shop.email,s=>s.replaceAll('<','&lt;'));
+ assert.ok(!html.includes('<test>')&&html.includes('&lt;test>')&&html.includes(shop.email));
+ assert.equal(html.split('<svg').length,4);
+});

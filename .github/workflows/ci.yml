@@ -1,3 +1,4 @@
+# Verify three business numbers, public billing email and invoice headers on TEST.
 # Exercise offline TEST license request and owner issuance plus simplified Windows and first-run setup.
 # Validate encrypted cross-module working copies on TEST only.
 # Validate shared close interlock, invoice autosave and contact draft recovery; TEST only.

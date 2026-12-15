@@ -87,11 +87,11 @@ test('first owner setup creates only one PostgreSQL admin and becomes permanentl
     });
     assert.equal(bad.status, 400);
 
-    const business={name:'Hilltop Hardware',phone:'+94 11 000 0000',address:'Sample Road',invoicePrefix:'HILL'};
+    const business={name:'Hilltop Hardware',phone:'+94 11 000 0000, 0770000000, 0110000001',address:'Sample Road',invoicePrefix:'HILL'};
     const logo='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR4AWMU0bD5n7IgigEADFEC18ZkeFYAAAAASUVORK5CYII=';
     const request = (businessLogo=logo) => fetch(origin + '/api/auth/setup-admin', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'First Owner', email, password, confirmPassword: password, business, businessLogo }),
+      body: JSON.stringify({ name: 'First Owner', email, password, confirmPassword: password, business:{...business,email:"billing@example.invalid"}, businessLogo }),
     });
     assert.equal((await request('https://example.invalid/logo.png')).status,400);
     const created = await request();
@@ -105,6 +105,7 @@ test('first owner setup creates only one PostgreSQL admin and becomes permanentl
       assert.equal(shop.store_name,business.name);
       assert.equal(shop.store_address,business.address);
       assert.equal(shop.store_phone,business.phone);
+      assert.equal(shop.shop_profiles[0].invoiceCompanyMeta.supportEmail,'billing@example.invalid');
       assert.equal(shop.invoice_prefix,business.invoicePrefix);
       assert.equal(shop.logo_url,logo);
       assert.equal(shop.shop_profiles[0].logoUrl,logo);

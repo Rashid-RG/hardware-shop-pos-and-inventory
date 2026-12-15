@@ -1,10 +1,11 @@
+import {billContacts} from './billContacts.ts';
 import {finishArsDocumentPages} from './arsDocumentPageFooter.ts';
 import PDFDocument from 'pdfkit';
 import { arsPrintLogoPath, isArsPrintBrand, arsDisplayName } from './arsPrintLogo.ts';
 import type { CustomerCreditPayment } from '../types';
 
 const money=(n:number)=>'Rs. '+n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
-export function renderArsPaymentReceiptPdf(payment:CustomerCreditPayment,shopName:string,logo:Buffer|null,contact?:{address?:string;phone?:string;email?:string}):Promise<Buffer>{
+export function renderArsPaymentReceiptPdf(payment:CustomerCreditPayment,shopName:string,logo:Buffer|null,contact?:{address?:string;phone?:string;email?:string;invoiceCompanyMeta?:{supportEmail?:string}}):Promise<Buffer>{
   return new Promise((resolve,reject)=>{
     const doc=new PDFDocument({size:'A4',margins:{top:40,left:40,right:40,bottom:85},bufferPages:true,info:{Title:'Payment receipt '+payment.id,Author:arsDisplayName(shopName)}});
     const chunks:Buffer[]=[];
@@ -17,7 +18,12 @@ export function renderArsPaymentReceiptPdf(payment:CustomerCreditPayment,shopNam
       doc.save().translate(40,40).scale(48/615).translate(-245,-320).path(arsPrintLogoPath).fill('#000000','even-odd').restore();
     }else if(logo){try{doc.image(logo,40,40,{fit:[60,48]});}catch{/* text header remains */}}
     doc.font('Helvetica-Bold').fontSize(19).text(arsDisplayName(shopName),110,40,{width:width-70});
-    doc.font('Helvetica').fontSize(9).text([contact?.address,contact?.phone,contact?.email].filter(Boolean).join(' | '),110,66,{width:width-70});
+    doc.y=Math.max(doc.y+3,66);
+    for(const row of billContacts(contact?.address,contact?.phone,contact?.invoiceCompanyMeta?.supportEmail||contact?.email)){
+      doc.save().translate(110,doc.y).scale(0.4).path(row.path).lineWidth(2).stroke('#000000').restore();
+      doc.font(row.label==='Phone'?'Helvetica-Bold':'Helvetica').fontSize(9).text(row.values.join(' / '),124,doc.y,{width:width-84});
+      doc.y+=3;
+    }
     doc.y=Math.max(doc.y+12,110);
     const rule=()=>{const y=doc.y;doc.moveTo(40,y).lineTo(40+width,y).lineWidth(0.7).stroke();doc.y=y+12;};
     const field=(label:string,value:string,bold=false)=>{doc.font(bold?'Helvetica-Bold':'Helvetica').fontSize(bold?12:10);const labelWidth=width*.44,valueWidth=width-labelWidth-10;const h=Math.max(doc.heightOfString(label+':',{width:labelWidth}),doc.heightOfString(value,{width:valueWidth}));if(doc.y+h+7>doc.page.height-85)doc.addPage();const y=doc.y;doc.text(label+':',40,y,{width:labelWidth});doc.text(value,50+labelWidth,y,{width:valueWidth,align:'right'});doc.y=y+h+7;};
