@@ -111,7 +111,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)
 export async function register(dir,folder,now=Date.now()){
  const root=await realpath(dir);external(root);
  const pub=createPublicKey({key:Buffer.from((await readSmall(join(root,publicFile),512)).trim(),'base64'),format:'der',type:'spki'});
- issuerFingerprint(pub);
+ const issuer=issuerFingerprint(pub);
  const source=await realpath(folder);external(source);
  const files=(await readdir(source)).filter(name=>/^RSN-TEST-.*\.json$/i.test(name));
  if(files.length>1000)throw Error('Split the archive into smaller folders.');
@@ -143,7 +143,7 @@ export async function register(dir,folder,now=Date.now()){
   row.followUp=row.primary&&(row.state==='Due soon'||row.state==='Expired');
   if(row.followUp)followUp++;
  }
- return {rows,rejected,businesses:selected.size,followUp};
+ return {issuer,rows,rejected,businesses:selected.size,followUp};
 }
 
 export async function exportReminders(dir,folder){

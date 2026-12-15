@@ -1,5 +1,15 @@
 # Loaded by License-Manager.ps1. No customer database or private key access.
+. (Join-Path $PSScriptRoot 'Business-Profile.ps1')
 function Show-LicenseRegister($archive,$snapshot,[switch]$Probe) {
+ if($Probe -and ($env:GITHUB_ACTIONS -ne "true" -or $env:RUNNER_ENVIRONMENT -ne "github-hosted")){throw "Disposable hosted runner required."}
+ $store=if($Probe){Join-Path $archive 'probe-notes'}else{Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\Owner TEST\Businesses'}
+ $notes=@{}
+ foreach($itemRow in $snapshot.rows){
+  if(!$notes.ContainsKey($itemRow.businessId)){
+   try { $notes[$itemRow.businessId]=Read-OwnerBusiness $store $snapshot.issuer $itemRow.businessId }
+   catch { $notes[$itemRow.businessId]=[pscustomobject]@{name='Cannot read notes';plan='';serial='';unavailable=$true} }
+  }
+ }
  $panel=New-Object Windows.Forms.Form
  $panel.Text='RS Nextward ERP | TEST licenses'
  $panel.StartPosition='CenterParent'
@@ -33,8 +43,11 @@ function Show-LicenseRegister($archive,$snapshot,[switch]$Probe) {
  $list.FullRowSelect=$true
  $list.MultiSelect=$false
  $list.HideSelection=$false
- [void]$list.Columns.Add('Status',100)
+ [void]$list.Columns.Add('Business',200)
+ [void]$list.Columns.Add('Status',90)
  [void]$list.Columns.Add('Expiry (UTC)',144)
+ [void]$list.Columns.Add('Follow-up',140)
+ [void]$list.Columns.Add('Plan',118)
  [void]$list.Columns.Add('Business ID',350)
  [void]$list.Columns.Add('Serial',285)
  $back=New-Object Windows.Forms.Button
@@ -63,20 +76,32 @@ function Show-LicenseRegister($archive,$snapshot,[switch]$Probe) {
    $panel.Close()
   } catch { [void][Windows.Forms.MessageBox]::Show($panel,'No report confirmed. Reopen the register and check skipped files and write access.','Export failed') }
  })
- $panel.Controls.AddRange([Windows.Forms.Control[]]@($heading,$label,$filter,$view,$states,$list,$back,$export,$copy))
+ $details=New-Object Windows.Forms.Button
+ $details.SetBounds(400,398,190,40)
+ $details.Anchor='Bottom, Left'
+ $details.Text='Business &details...'
+ $details.Enabled=$false
+ $panel.Controls.AddRange([Windows.Forms.Control[]]@($heading,$label,$filter,$view,$states,$list,$back,$export,$details,$copy))
  $refreshRows={
   $list.BeginUpdate()
   try {
    $copy.Enabled=$false
+   $details.Enabled=$false
    $list.Items.Clear()
    $query=$filter.Text.Trim().ToLowerInvariant()
    foreach($row in $snapshot.rows){
     if($view.SelectedIndex -eq 0 -and !$row.primary){continue}
     if($view.SelectedIndex -eq 1 -and !$row.followUp){continue}
     if($states.SelectedIndex -gt 0 -and $row.state -ne $states.Text){continue}
-    if(!$row.businessId.Contains($query) -and !$row.serial.Contains($query)){continue}
-    $entry=$list.Items.Add($row.state)
+    $note=$notes[$row.businessId]
+    if(!(($row.businessId+' '+$row.serial+' '+$note.name+' '+$note.plan).ToLowerInvariant().Contains($query))){continue}
+    $displayName=if($note.name){$note.name}else{$row.businessId}
+    $entry=$list.Items.Add([string]$displayName)
+    [void]$entry.SubItems.Add($row.state)
     [void]$entry.SubItems.Add($row.expires.Substring(0,16).Replace('T',' '))
+    $stageText=if(!$row.primary -or $note.unavailable){'-'}elseif($note.serial -ceq $row.serial){$note.stage}else{'New'}
+    [void]$entry.SubItems.Add($stageText)
+    [void]$entry.SubItems.Add([string]$note.plan)
     [void]$entry.SubItems.Add($row.businessId)
     [void]$entry.SubItems.Add($row.serial)
     $entry.Tag=$row
@@ -87,7 +112,13 @@ function Show-LicenseRegister($archive,$snapshot,[switch]$Probe) {
  $filter.Add_TextChanged($refreshRows)
  $states.Add_SelectedIndexChanged($refreshRows)
  $list.Add_SelectedIndexChanged({
+  $details.Enabled=($list.SelectedItems.Count -eq 1 -and $list.SelectedItems[0].Tag.primary -and !$notes[$list.SelectedItems[0].Tag.businessId].unavailable)
   $copy.Enabled=($list.SelectedItems.Count -eq 1 -and $list.SelectedItems[0].Tag.primary -and $list.SelectedItems[0].Tag.state -in @('Current','Due soon'))
+ })
+ $details.Add_Click({
+  $chosen=$list.SelectedItems[0].Tag
+  $updated=Edit-OwnerBusiness $panel $store $snapshot.issuer $chosen $notes[$chosen.businessId]
+  if($updated){$notes[$chosen.businessId]=$updated; & $refreshRows}
  })
  $copy.Add_Click({
   $selected=$list.SelectedItems[0].Tag
@@ -114,6 +145,17 @@ function Show-LicenseRegister($archive,$snapshot,[switch]$Probe) {
    if($list.Items.Count -ne $snapshot.followUp){throw 'Follow-up filter failed.'}
    $view.SelectedIndex=2
    if($list.Items.Count -ne @($snapshot.rows).Count){throw 'Register rendering mismatch.'}
+   $sample=$snapshot.rows[0]
+   $initial=$notes[$sample.businessId]
+   Edit-OwnerBusiness $panel $store $snapshot.issuer $sample $initial -Probe
+   $first=Save-OwnerBusiness $store $snapshot.issuer $sample $initial 'Demo Traders' 'Pilot' 'Contacted'
+   $second=Save-OwnerBusiness $store $snapshot.issuer $sample $first 'Demo Traders' 'Pilot' 'Awaiting reply'
+   $staleRejected=$false
+   try { [void](Save-OwnerBusiness $store $snapshot.issuer $sample $first 'Stale' '' 'New') } catch { $staleRejected=$true }
+   if(!$staleRejected){throw 'Stale edit accepted.'}
+   $notes[$sample.businessId]=Read-OwnerBusiness $store $snapshot.issuer $sample.businessId
+   $filter.Text='demo traders'
+   if($list.Items.Count -ne 1 -or $list.Items[0].SubItems[3].Text -ne 'Awaiting reply'){throw 'Business details did not persist.'}
    $filter.Text='not-a-business'
    if($list.Items.Count){throw 'Search filter failed.'}
   } else { [void]$panel.ShowDialog($form) }
