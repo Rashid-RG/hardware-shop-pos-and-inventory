@@ -1,4 +1,5 @@
-# Owner-only notes. Never consulted for license validity or payment status.
+# Private TEST records. Never consulted for license validity.
+. (Join-Path $PSScriptRoot 'Renewal-History.ps1')
 Add-Type -AssemblyName System.Security
 function Get-ProfilePath($store,$issuer,$business){
  if($issuer -cnotmatch '^[0-9a-f]{64}$' -or $business -cnotmatch '^rsn_biz_[0-9a-f]{32}$'){throw 'Invalid identity.'}
@@ -10,7 +11,7 @@ function Read-OwnerBusiness($store,$issuer,$business){
   return [pscustomobject]@{name='';plan='';stage='New';serial='';revision=''}
  }
  $item=Get-Item -LiteralPath $file -Force
- if($item.Length -gt 16384 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Invalid profile file.'}
+ if($item.Length -gt 1048576 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Invalid profile file.'}
  $entropy=[Text.Encoding]::UTF8.GetBytes($issuer+':'+$business)
  $plain=[Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($file),$entropy,'CurrentUser')
  try {
@@ -19,7 +20,7 @@ function Read-OwnerBusiness($store,$issuer,$business){
   return $record
  } finally { [Array]::Clear($plain,0,$plain.Length) }
 }
-function Save-OwnerBusiness($store,$issuer,$row,$previous,[string]$company,[string]$planLabel,[string]$stage){
+function Save-OwnerBusiness($store,$issuer,$row,$previous,[string]$company,[string]$planLabel,[string]$stage,$paymentChange=$null){
  $company=$company.Trim()
  $planLabel=$planLabel.Trim()
  if(!$company -or $company.Length -gt 90 -or $planLabel.Length -gt 45 -or ($company+$planLabel) -match '[\p{Cc}\p{Cf}]'){throw 'Invalid business details.'}
@@ -31,11 +32,14 @@ function Save-OwnerBusiness($store,$issuer,$row,$previous,[string]$company,[stri
   $current=Read-OwnerBusiness $store $issuer $row.businessId
   if($current.revision -cne $previous.revision){throw 'Profile changed. Reopen register.'}
   $version=[guid]::NewGuid().ToString('N')
-  $record=[pscustomobject]@{schema=1;revision=$version;name=$company;plan=$planLabel;serial=$row.serial;stage=$stage}
+  $payments=@($current.payments | Where-Object { $null -ne $_ })
+  if($paymentChange){ $payments=@(Update-RenewalEntries $payments $paymentChange $row) }
+  $record=[pscustomobject]@{schema=1;payments=$payments;revision=$version;name=$company;plan=$planLabel;serial=$row.serial;stage=$stage}
   $entropy=[Text.Encoding]::UTF8.GetBytes($issuer+':'+$row.businessId)
-  $plain=[Text.Encoding]::UTF8.GetBytes(($record | ConvertTo-Json -Compress))
+  $plain=[Text.Encoding]::UTF8.GetBytes(($record | ConvertTo-Json -Compress -Depth 5))
   try { $cipher=[Security.Cryptography.ProtectedData]::Protect($plain,$entropy,'CurrentUser') }
   finally { [Array]::Clear($plain,0,$plain.Length) }
+  if($cipher.Length -gt 1048576){throw 'Profile capacity reached.'}
   $temp=$file+'.'+$version+'.tmp'
   try {
    $stream=[IO.File]::Open($temp,'CreateNew','Write','None')

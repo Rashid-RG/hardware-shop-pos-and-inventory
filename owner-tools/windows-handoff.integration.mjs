@@ -70,7 +70,7 @@ try{
    if($inventoryResult.rows.Count -ne 1 -or $inventoryResult.rows[0].state -ne 'Due soon'){throw 'Missing renewal reminder.'}
    Show-LicenseRegister $fixture $inventoryResult -Probe
    $report=Invoke-LicenseOperation @{action='reminders';dir=$params.dir;folder=$fixture}
-   if((Get-Content -LiteralPath $report.output -Raw) -match "Demo Traders|Awaiting reply"){throw "Private fields in report."}
+   if((Get-Content -LiteralPath $report.output -Raw) -match "Demo Traders|Awaiting reply|RSN-TEST-101|120005"){throw "Private fields in report."}
    $pending=@(Import-Csv -LiteralPath $report.output)
    if($pending.Count -ne 1 -or $pending[0].'Business ID' -cne $reviewed.businessId){throw 'Reminder report mismatch.'}
    $sent=Invoke-LicenseOperation @{action='copy';dir=$params.dir;folder=$fixture;path=$params.path;serial=$check.serial;destination=$fixture}

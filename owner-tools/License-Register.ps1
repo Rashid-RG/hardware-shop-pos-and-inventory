@@ -17,7 +17,7 @@ function Show-LicenseRegister($archive,$snapshot,[switch]$Probe) {
  $panel.BackColor=[Drawing.Color]::White
  $panel.ForeColor=[Drawing.Color]::FromArgb(16,34,58)
  $panel.ClientSize=New-Object Drawing.Size(944,460)
- $panel.MinimumSize=New-Object Drawing.Size(900,440)
+ $panel.MinimumSize=New-Object Drawing.Size(958,440)
  $heading=New-Object Windows.Forms.Label
  $heading.SetBounds(18,10,904,32)
  $heading.Text="Businesses: $($snapshot.businesses)   |   Follow-up: $($snapshot.followUp)   |   Skipped files: $($snapshot.rejected)   |   Due soon: within 30 days (UTC)."
@@ -57,16 +57,16 @@ function Show-LicenseRegister($archive,$snapshot,[switch]$Probe) {
  $back.DialogResult='Cancel'
  $panel.CancelButton=$back
  $copy=New-Object Windows.Forms.Button
- $copy.SetBounds(650,398,276,40)
+ $copy.SetBounds(692,398,234,40)
  $copy.Anchor='Bottom, Right'
  $copy.Text='Prepare &customer copy...'
  $copy.BackColor=[Drawing.Color]::FromArgb(255,195,33)
  $copy.FlatStyle='Flat'
  $copy.Enabled=$false
  $export=New-Object Windows.Forms.Button
- $export.SetBounds(132,398,255,40)
+ $export.SetBounds(130,398,190,40)
  $export.Anchor='Bottom, Left'
- $export.Text='Export all &follow-ups (CSV)'
+ $export.Text='All &follow-ups (CSV)'
  $export.Enabled=($snapshot.followUp -gt 0 -and $snapshot.rejected -eq 0)
  $export.Add_Click({
   if([Windows.Forms.MessageBox]::Show($panel,'Save all expired and due-soon business IDs and serials in the scanned folder? Keep this CSV private.','Export owner report','YesNo','Question','Button2') -ne 'Yes'){return}
@@ -77,16 +77,22 @@ function Show-LicenseRegister($archive,$snapshot,[switch]$Probe) {
   } catch { [void][Windows.Forms.MessageBox]::Show($panel,'No report confirmed. Reopen the register and check skipped files and write access.','Export failed') }
  })
  $details=New-Object Windows.Forms.Button
- $details.SetBounds(400,398,190,40)
+ $details.SetBounds(332,398,165,40)
  $details.Anchor='Bottom, Left'
  $details.Text='Business &details...'
  $details.Enabled=$false
- $panel.Controls.AddRange([Windows.Forms.Control[]]@($heading,$label,$filter,$view,$states,$list,$back,$export,$details,$copy))
+ $paymentsButton=New-Object Windows.Forms.Button
+ $paymentsButton.SetBounds(509,398,171,40)
+ $paymentsButton.Anchor='Bottom, Left'
+ $paymentsButton.Text='&Payments...'
+ $paymentsButton.Enabled=$false
+ $panel.Controls.AddRange([Windows.Forms.Control[]]@($heading,$label,$filter,$view,$states,$list,$back,$export,$details,$paymentsButton,$copy))
  $refreshRows={
   $list.BeginUpdate()
   try {
    $copy.Enabled=$false
    $details.Enabled=$false
+   $paymentsButton.Enabled=$false
    $list.Items.Clear()
    $query=$filter.Text.Trim().ToLowerInvariant()
    foreach($row in $snapshot.rows){
@@ -113,7 +119,14 @@ function Show-LicenseRegister($archive,$snapshot,[switch]$Probe) {
  $states.Add_SelectedIndexChanged($refreshRows)
  $list.Add_SelectedIndexChanged({
   $details.Enabled=($list.SelectedItems.Count -eq 1 -and $list.SelectedItems[0].Tag.primary -and !$notes[$list.SelectedItems[0].Tag.businessId].unavailable)
+  $paymentsButton.Enabled=$details.Enabled
   $copy.Enabled=($list.SelectedItems.Count -eq 1 -and $list.SelectedItems[0].Tag.primary -and $list.SelectedItems[0].Tag.state -in @('Current','Due soon'))
+ })
+ $paymentsButton.Add_Click({
+  $chosen=$list.SelectedItems[0].Tag
+  $priorNote=$notes[$chosen.businessId]
+  if(!$priorNote.name){[void][Windows.Forms.MessageBox]::Show($panel,'Save the business name in Business details first.');return}
+  $notes[$chosen.businessId]=Show-RenewalHistory $panel $store $snapshot.issuer $chosen $priorNote
  })
  $details.Add_Click({
   $chosen=$list.SelectedItems[0].Tag
@@ -154,6 +167,17 @@ function Show-LicenseRegister($archive,$snapshot,[switch]$Probe) {
    try { [void](Save-OwnerBusiness $store $snapshot.issuer $sample $first 'Stale' '' 'New') } catch { $staleRejected=$true }
    if(!$staleRejected){throw 'Stale edit accepted.'}
    $notes[$sample.businessId]=Read-OwnerBusiness $store $snapshot.issuer $sample.businessId
+   $change=@{kind='record';reference='RSN-TEST-101';amount=[decimal]1200.05;received='2025-01-01';until='2025-12-31'}
+   $paid=Save-OwnerBusiness $store $snapshot.issuer $sample $second 'Demo Traders' 'Pilot' 'Awaiting reply' $change
+   $duplicateRejected=$false
+   try { [void](Save-OwnerBusiness $store $snapshot.issuer $sample $paid 'Demo Traders' 'Pilot' 'Awaiting reply' $change) } catch { $duplicateRejected=($_.Exception.Message -eq 'Duplicate receipt.') }
+   if(!$duplicateRejected){throw 'Receipt uniqueness failed.'}
+   $edited=Save-OwnerBusiness $store $snapshot.issuer $sample $paid 'Demo Traders' 'Pilot' 'Awaiting reply'
+   if($edited.payments.Count -ne 1 -or $edited.payments[0].minor -ne 120005){throw 'Payment lost after edit.'}
+   [void](Save-OwnerBusiness $store $snapshot.issuer $sample $edited 'Demo Traders' 'Pilot' 'Awaiting reply' @{kind='void';reference='RSN-TEST-101'})
+   $persisted=Read-OwnerBusiness $store $snapshot.issuer $sample.businessId
+   if(!$persisted.payments[0].voidedUtc){throw 'Correction lost.'}
+   Show-RenewalHistory $panel $store $snapshot.issuer $sample $persisted -Probe
    $filter.Text='demo traders'
    if($list.Items.Count -ne 1 -or $list.Items[0].SubItems[3].Text -ne 'Awaiting reply'){throw 'Business details did not persist.'}
    $filter.Text='not-a-business'
