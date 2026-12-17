@@ -91,7 +91,11 @@ function Complete-ArsVerifiedDesktopRestart([string]$Project,[string]$State,[str
  if ($env:ARS_RUNTIME_ROOT -ine $runtime) {throw 'Desktop restart runtime mapping changed.'}
  $name='session-checkpoint-'+$record.pipe.Substring(8)+'.json'
  $checkpoint=Join-Path $control $name
- if (-not (Test-Path -LiteralPath $checkpoint -PathType Leaf)) {throw 'Previous session has no durable shutdown checkpoint. Retain its control record for support review.'}
+ if (-not (Test-Path -LiteralPath $checkpoint -PathType Leaf)) {
+   $failure=[InvalidOperationException]::new('Previous session has no durable shutdown checkpoint. Retain its control record for support review. Reference ARS-DESKTOP-CHECKPOINT-MISSING.')
+   $failure.Data['ArsDesktopRestartBlockedCode']='ARS-DESKTOP-CHECKPOINT-MISSING'
+   throw $failure
+ }
  Assert-ArsPlainPath $checkpoint
  $checkpointDigest=(Get-FileHash -LiteralPath $checkpoint -Algorithm SHA256).Hash.ToLowerInvariant()
  $savedPreference=$ErrorActionPreference

@@ -34,6 +34,17 @@ export async function resolveWindowsLaunchSelection(loc,{maintenance=false,coldA
  if(!r)return maintenance?{schema:1,kind:'maintenance-release-observation',managed:false,executionAllowed:false}:{managed:false};
  const {project,version,digest,serverDigest}=r.release;
  if(!versionOk(version)||!path.isAbsolute(project)||!same(path.resolve(project),project)||!same(fs.realpathSync(project),project)||!fs.lstatSync(project).isDirectory())throw Error('Invalid selected release directory.');
+ // Compare the same bytes as the managed desktop binding before launching.
+ // Cloud and repair runtimes have separate binding policies.
+ const verifyConfiguration=()=>{
+  if(r.cloudRecoveryId||fs.existsSync(path.join(loc.control,'repair-operational-authorization.json')))return;
+  const config=path.join(loc.runtime,'.env.local');
+  try{
+   if(!same(loc.runtime,r.runtime)||!(/^[a-f0-9]{64}$/).test(r.runtimeConfigDigest)||fs.lstatSync(config).nlink!==1||
+      createHash('sha256').update(readBoundFile(config,65536)).digest('hex')!==r.runtimeConfigDigest)throw Error();
+  }catch{throw Object.assign(Error('Managed configuration does not match the installed release.'),{code:'ARS_CONFIG_REVIEW'});}
+ };
+ verifyConfiguration();
  const pkg=path.join(project,'package.json'),server=path.join(project,'dist','server.cjs');
  const metadata=readBoundFile(pkg,65536);
  if(JSON.parse(metadata.toString('utf8')).version!==version)throw Error('Selected package version differs.');
@@ -41,6 +52,7 @@ export async function resolveWindowsLaunchSelection(loc,{maintenance=false,coldA
  if(hash()!==serverDigest)throw Error('Selected executable digest differs.');
  if(!isDeepStrictEqual(await inspect(),r)||!readBoundFile(pkg,65536).equals(metadata)||hash()!==serverDigest)throw Error('Selected release changed during review.');
  await check();
+ verifyConfiguration();
  return maintenance?{schema:1,kind:'maintenance-release-observation',managed:true,project,runtime:r.runtime,version,digest,serverDigest,executionAllowed:false}:{managed:true,project,runtime:r.runtime,version,serverDigest};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
@@ -48,5 +60,8 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   if(process.platform!=='win32'||process.argv.length>3)throw Error('Windows launcher required.');
   const maintenance=process.argv[2]==='--maintenance-review';
   console.log(JSON.stringify(await resolveWindowsLaunchSelection(installedStartupLocations(),{maintenance,coldAuthorizationDigest:maintenance?undefined:process.argv[2]})));
- }catch{console.error('Installed release selection blocked. Contact RS Nextward support.');process.exitCode=1;}
+ }catch(error){
+  if(error?.code==='ARS_CONFIG_REVIEW'){console.error('ARS_CONFIG_REVIEW');process.exitCode=23;}
+  else{console.error('Installed release selection blocked. Contact RS Nextward support.');process.exitCode=1;}
+ }
 }

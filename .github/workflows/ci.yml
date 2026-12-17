@@ -69,6 +69,7 @@ on:
       - codex/windows-managed-cold-start-fix
       - codex/windows-managed-shortcut-version
       - codex/windows-owner-otp-shutdown-test
+      - codex/windows-v1.0.32-test-handover
     paths:
       - .github/workflows/ci.yml
   # Pull requests validate the proposed merge; use workflow_dispatch for branches without a PR.
@@ -143,6 +144,11 @@ jobs:
         shell: powershell
         run: ./owner-tools/License-Manager.ps1 -CheckUI
       - run: npm ci
+      - name: Check managed startup and owner mail enrollment in isolated fixtures
+        shell: powershell
+        run: |
+          node --import tsx --test tests/installed-operational-restart.test.mjs tests/managed-config-preflight.test.mjs tests/managed-email-enrollment.test.mjs tests/managed-mail-enrollment-ui.test.mjs tests/managed-email-verification.test.mjs tests/managed-mail-activation.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Startup or managed mail regression failed.' }
       - run: npm run build
       - name: Smart download manager regression tests
         run: node --test tests/smart-download-manager.test.mjs tests/smart-npm-packages.test.mjs tests/smart-offline-bundle.test.mjs tests/prepare-offline-postgres.test.mjs tests/offline-release-payload.test.mjs
@@ -364,10 +370,10 @@ jobs:
       - name: Frontend and server production build
         run: npm run build
       - name: Check isolated ARS UI fixtures in Chrome
-        if: github.ref == 'refs/heads/codex/windows-owner-otp-shutdown-test'
+        if: (github.ref == 'refs/heads/codex/windows-owner-otp-shutdown-test' || github.ref == 'refs/heads/codex/windows-v1.0.32-test-handover')
         run: node tests/ui/check-layout.cjs
       - name: Retain TEST screen review
-        if: always() && github.ref == 'refs/heads/codex/windows-owner-otp-shutdown-test'
+        if: always() && (github.ref == 'refs/heads/codex/windows-owner-otp-shutdown-test' || github.ref == 'refs/heads/codex/windows-v1.0.32-test-handover')
         uses: actions/upload-artifact@v4
         with:
           name: ars-test-ui-review

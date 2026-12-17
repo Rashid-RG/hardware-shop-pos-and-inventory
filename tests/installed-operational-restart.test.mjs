@@ -228,3 +228,27 @@ test('launcher, maintenance status and coordinator agree on the authorized curre
  assert.equal(result.state,'unavailable');
  assert.equal(fs.readFileSync(server,'utf8'),'altered during feed check');
 });
+test('managed receipt refuses Step 31C drift before launch and preserves prior session evidence',async t=>{
+ const {resolveWindowsLaunchSelection}=await import('../scripts/resolve-installed-operational-release.mjs');
+ const f=await fixture(t);
+ await f.receipt();
+ await f.finalize();
+ const selected=await resolveWindowsLaunchSelection(f.loc);
+ const config=path.join(f.loc.runtime,'.env.local');
+ const original=fs.readFileSync(config);
+ const record=path.join(f.loc.control,'instance.json');
+ fs.writeFileSync(record,'retained fixture',{flag:'wx'});
+ const evidence=()=>fs.readdirSync(f.loc.control).sort().map(name=>{
+  const p=path.join(f.loc.control,name);
+  return [name,fs.lstatSync(p).isFile()?createHash('sha256').update(fs.readFileSync(p)).digest('hex'):null];
+ });
+ const before=evidence();
+ fs.appendFileSync(config,'\r\nARS_MANAGED_MAIL_STAGING=true\r\nARS_MANAGED_MAIL_STAGING_ENROLLMENT=true\r\n');
+ for(const maintenance of [false,true]){
+  await assert.rejects(resolveWindowsLaunchSelection(f.loc,{maintenance}),{code:'ARS_CONFIG_REVIEW'});
+  assert.deepEqual(evidence(),before);
+ }
+ fs.writeFileSync(config,original);
+ assert.deepEqual(await resolveWindowsLaunchSelection(f.loc),selected);
+ assert.deepEqual(evidence(),before);
+});

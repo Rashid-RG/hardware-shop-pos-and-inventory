@@ -128,7 +128,11 @@ function Resolve-ArsPlainNodeExecutable {
 # Do not create or modify installation/recovery state; logging is best effort.
 function Write-ArsDesktopFailure([string]$component,[string]$stage) {
  try {
-  if ($component -cnotin @('maintenance','update','desktop-start') -or $stage -cnotin @('startup','review','operation')) {return}
+  $allowedStages=@('startup','review','operation')
+  if ($component -ceq 'desktop-start') {
+    $allowedStages+=@('config-review','config-mismatch','server-start','awaiting-ready','exit-no-checkpoint','exit-before-ready','desktop-window','missing-checkpoint')
+  }
+  if ($component -cnotin @('maintenance','update','desktop-start') -or $stage -cnotin $allowedStages) {return}
   $state=Join-Path $env:LOCALAPPDATA 'RS Nextward\ARS Distributor'
   Assert-ArsPlainPath $state
   $name='diagnostic-'+$component+'-'+[guid]::NewGuid().ToString('N')+'.log'

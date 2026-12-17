@@ -2,6 +2,8 @@ param([switch]$DesktopLaunch,[string]$RecoveryAuthorizationDigest,[string]$Inter
 $coordinated=$PSBoundParameters.ContainsKey('CoordinatorRestartId')
 if ($coordinated -and (-not $DesktopLaunch -or $RecoveryAuthorizationDigest -or $InterruptedReadinessPreparationDigest -or $CoordinatorRestartId -cnotmatch '^[a-f0-9]{32}$')) {throw 'Exact coordinated restart required.'}
 $ErrorActionPreference = 'Stop'
+$arsConfigGuard = $null
+$arsFailureStage = 'startup'
 $launchMutex = $null
 $ownsLaunch = $false
 $startupClock=[Diagnostics.Stopwatch]::StartNew()
@@ -79,7 +81,23 @@ if ($RecoveryAuthorizationDigest) {
 if ($DesktopLaunch) {
   $resolver=Join-Path $scriptDir 'resolve-installed-operational-release.mjs'
   if ((Test-Path -LiteralPath (Join-Path $controlPath 'installed-selected-release.json')) -or (Test-Path -LiteralPath (Join-Path $controlPath 'cloud-operational-restart.json'))) {
+    # Hold the selected runtime file read-only through the ready handshake.
+    # Never modify the receipt, existing record or server-side checks.
+    $guardedLaunch = -not $RecoveryAuthorizationDigest -and
+      (Test-Path -LiteralPath (Join-Path $controlPath 'installed-selected-release.json')) -and
+      -not (Test-Path -LiteralPath (Join-Path $controlPath 'cloud-operational-restart.json')) -and
+      -not (Test-Path -LiteralPath (Join-Path $controlPath 'repair-operational-authorization.json'))
+    if ($guardedLaunch) {
+      $arsFailureStage='config-review'
+      $guardPath=Join-Path $permanentRuntime '.env.local'
+      $arsConfigGuard=[IO.File]::Open($guardPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    }
     $raw=if ($RecoveryAuthorizationDigest) {@(& $arsNode $resolver $RecoveryAuthorizationDigest)} else {@(& $arsNode $resolver)}
+    if ($LASTEXITCODE -eq 23) {
+      $arsFailureStage='config-mismatch'
+      throw 'ARS_CONFIG_REVIEW: Cannot verify the registered configuration. No new server was started. Contact RS Nextward support.'
+    }
+    $arsFailureStage='startup'
     if ($LASTEXITCODE -ne 0) {throw 'Selected installed release could not be verified.'}
     $selected=($raw -join "`n") | ConvertFrom-Json
     if ($selected.managed -ne $true -or $selected.project -isnot [string] -or $selected.runtime -isnot [string]) {throw 'Invalid installed release selection.'}
@@ -587,6 +605,10 @@ if ($DesktopLaunch) {
       # Release the launcher mutex before opening the read-only maintenance UI;
       # the review acquires its own mutex and must reverify all evidence.
       $blockedCode=$_.Exception.Data['ArsDesktopRestartBlockedCode']
+      if ($blockedCode -ceq 'ARS-DESKTOP-CHECKPOINT-MISSING') {
+        $arsFailureStage='missing-checkpoint'
+        throw
+      }
       if ($blockedCode -cnotin @('ARS-DESKTOP-CHECKPOINT-BUSY','ARS-DESKTOP-COMMIT-INTENT')) {throw}
       if ($ownsLaunch) {$launchMutex.ReleaseMutex();$ownsLaunch=$false}
       & (Join-Path $scriptDir 'windows-maintenance-center.ps1')
@@ -594,6 +616,17 @@ if ($DesktopLaunch) {
     }
     if (Test-Path -LiteralPath $recordPath) {throw 'Previous desktop control record remains; startup blocked.'}
   }
+  if ($arsConfigGuard) {
+    # Check again at the last boundary even with an older resolver.
+    $arsFailureStage='config-mismatch'
+    $currentReceipt=Get-Content -LiteralPath (Join-Path $controlDir 'installed-operational-release.json') -Raw | ConvertFrom-Json
+    $arsConfigGuard.Position=0
+    $configHash=(Get-FileHash -InputStream $arsConfigGuard -Algorithm SHA256).Hash
+    if ($configPath -ine $guardPath -or $currentReceipt.runtimeConfigDigest -cnotmatch '^[a-f0-9]{64}$' -or $currentReceipt.runtimeConfigDigest -ine $configHash) {
+      throw 'ARS_CONFIG_REVIEW: Configuration changed before launch. No new server was started. Contact RS Nextward support.'
+    }
+  }
+  $arsFailureStage='server-start'
   Publish-ArsStartupStage 'server'
   $pipeName='ars-pos-'+[guid]::NewGuid().ToString('N')
   $bytes=New-Object byte[] 32
@@ -623,11 +656,20 @@ if ($DesktopLaunch) {
     $stream.Flush($true)
   } finally { $stream.Dispose() }
 
+  $arsFailureStage='awaiting-ready'
   $recordDigest=(Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash
   $deadline = [Diagnostics.Stopwatch]::StartNew()
   while ($deadline.Elapsed.TotalSeconds -lt 150) {
     $process.Refresh()
-    if ($process.HasExited) { throw 'ARS application exited before it became ready. Contact RS Nextward support.' }
+    if ($process.HasExited) {
+      $firstCheckpoint=Join-Path $controlDir ('session-checkpoint-'+$pipeName.Substring(8)+'.json')
+      if (-not (Test-Path -LiteralPath $firstCheckpoint -PathType Leaf)) {
+        $arsFailureStage='exit-no-checkpoint'
+        throw 'ARS stopped before readiness. No matching checkpoint was found. Keep the session record for support review.'
+      }
+      $arsFailureStage='exit-before-ready'
+      throw 'ARS application exited before it became ready. Contact RS Nextward support.'
+    }
     # Only a temporary unavailable/503 response may be retried. A wrong
     # release, wrong PID or malformed response is an immediate failure.
     # Windows PowerShell 5.1 promotes native stderr to terminating errors
@@ -646,6 +688,8 @@ if ($DesktopLaunch) {
       if ($process.HasExited -or $listeners.Count -ne 1 -or $listeners[0].OwningProcess -ne $process.Id -or $currentRecord.PSIsContainer -or ($currentRecord.Attributes -band [IO.FileAttributes]::ReparsePoint) -or (Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash -cne $recordDigest -or $process.StartTime.ToUniversalTime().Ticks.ToString() -cne $record.startedUtc) {
         throw 'Managed POS identity changed during startup. No process was stopped.'
       }
+      $arsFailureStage='desktop-window'
+      if ($arsConfigGuard) {$arsConfigGuard.Dispose();$arsConfigGuard=$null}
       Publish-ArsStartupStage 'window'
       if (-not $RecoveryAuthorizationDigest) {Open-ArsDesktopWindow $process.Id $record.startedUtc -RequireNewWindow}
       return
@@ -670,12 +714,13 @@ if ($DesktopLaunch) {
   if ($DesktopLaunch) {
     Add-Type -AssemblyName System.Windows.Forms
     Publish-ArsStartupStage 'failed'
-    if (Get-Command Write-ArsDesktopFailure -ErrorAction SilentlyContinue) {Write-ArsDesktopFailure 'desktop-start' 'startup'}
+    if (Get-Command Write-ArsDesktopFailure -ErrorAction SilentlyContinue) {Write-ArsDesktopFailure 'desktop-start' $arsFailureStage}
     [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'ARS Distributor POS', 'OK', 'Error')
     exit 1
   }
   throw
 } finally {
+  if ($arsConfigGuard) {$arsConfigGuard.Dispose()}
   if ($ownsLaunch -and $launchMutex) { $launchMutex.ReleaseMutex() }
   if ($launchMutex) { $launchMutex.Dispose() }
 }
