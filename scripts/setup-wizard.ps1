@@ -6,9 +6,31 @@ $root = Split-Path -Parent $PSScriptRoot
 $setupSource=$root
 $nativeStaging=$env:ARS_NATIVE_SETUP_STAGING
 $setupCompleted=$false
+$mailSummary=''
 $title = 'RS Nextward ERP | Windows Setup (TEST)'
 $mutex = New-Object System.Threading.Mutex($false,'Local\ARSDistributorFreshSetup')
 $owned = $false
+# Optional installer-owned TEST origin. Never import invitations or operator credentials.
+function Get-ArsFreshTestMail([string]$Project) {
+ $name='rsn-pilot-mail.txt'
+ $file=Join-Path $Project $name
+ $entry=(Get-Content -LiteralPath (Join-Path $Project 'PILOT-FILES.json') -Raw | ConvertFrom-Json).PSObject.Properties[$name]
+ if (-not $entry -and -not (Test-Path -LiteralPath $file)) { return }
+ if (-not $entry -or -not (Test-Path -LiteralPath $file -PathType Leaf)) { throw 'Incomplete TEST mail package.' }
+ Assert-ArsPlainPath $file
+ if ((Get-Item -LiteralPath $file).Length -gt 128) { throw 'Invalid TEST mail profile.' }
+ $bytes=[IO.File]::ReadAllBytes($file)
+ $sha=[Security.Cryptography.SHA256]::Create()
+ try { $actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant() } finally { $sha.Dispose() }
+ if ($actual -cne '3a7a8e4e3d64e787daabfbc335d55f53919f82f47691e826cbcec8b876d028ed' -or $actual -cne $entry.Value.sha256) { throw 'Unexpected TEST relay.' }
+ $origin=[Text.Encoding]::ASCII.GetString($bytes)
+ $installation=[guid]::NewGuid().ToString('D')
+ return @("ARS_MANAGED_MAIL_ORIGIN=$origin","ARS_MANAGED_MAIL_BOOTSTRAP_ID=$installation",
+  'ARS_MANAGED_MAIL_STAGING=true','ARS_MANAGED_MAIL_STAGING_ENROLLMENT=true',
+  'ARS_MANAGED_MAIL_STAGING_ACTIVATION=false','ARS_MANAGED_MAIL_STAGING_DELIVERY=false',
+  'ARS_MANAGED_MAIL_STAGING_RECOVERY=false','ARS_MANAGED_MAIL_STAGING_RENEWAL=false',
+  'ARS_MANAGED_MAIL_STAGING_CUSTOMER_VERIFICATION=false')
+}
 function Confirm-Step([string]$message) {
  return (Show-ArsSetupPage 'Protect existing business data' $message 'Confirm')
 }
@@ -384,6 +406,11 @@ try {
   $issuer=[Text.Encoding]::ASCII.GetString($bytes)
   if ($digest -ine $issuerEntry.Value.sha256 -or $issuer -cnotmatch '^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=$' -or [Convert]::ToBase64String([Convert]::FromBase64String($issuer)) -cne $issuer) { throw 'Invalid TEST public issuer.' }
  }
+ $freshMail=@(Get-ArsFreshTestMail $root)
+ if ($freshMail.Count) {
+  $publicId=($freshMail[1] -split '=',2)[1]
+  $mailSummary="`r`n`r`nTEST mail installation ID: $publicId`r`nGive this ID to your TEST administrator for the invitation. Automatic delivery is off."
+ }
  $jwt=New-Secret
  $config=Join-Path $root '.env.local'
  $identity=[Security.Principal.WindowsIdentity]::GetCurrent().User
@@ -396,6 +423,7 @@ try {
  $stream=[IO.FileStream]::new($config,[IO.FileMode]::CreateNew,[Security.AccessControl.FileSystemRights]::Write,[IO.FileShare]::None,4096,[IO.FileOptions]::None,$acl)
  try {
   $lines=@('ARS_WINDOWS_PILOT=1',"ARS_WINDOWS_DB_PASSWORD=$password","DATABASE_URL=postgresql://ars:$password@127.0.0.1:5433/hardware_pos_ars","JWT_SECRET=$jwt")
+  $lines+=$freshMail
   if ($issuer) {
    $lines+="RSN_WINDOWS_TEST_ID=rsn_biz_$([Guid]::NewGuid().ToString('N'))"
    $lines+="RSN_WINDOWS_TEST_ISSUER=$issuer"
@@ -504,7 +532,7 @@ try {
   }
  }
  Set-ArsProgress 5 'Setup steps completed.'
- if (Show-ArsSetupPage 'Installation completed' ('TEST installation ready. Open the app to check startup and create your first administrator or review recovery options.'+"`r`n`r`n"+'To open it later, use the ARS Distributors shortcut. Maintenance Center is in the Start menu.'+"`r`n`r`n"+$feedSummary+"`r`n`r`n"+'Installed in: '+$root) 'Open app') {
+ if (Show-ArsSetupPage 'Installation completed' ('TEST installation ready. Open the app to check startup and create your first administrator or review recovery options.'+"`r`n`r`n"+'To open it later, use the ARS Distributors shortcut. Maintenance Center is in the Start menu.'+"`r`n`r`n"+$feedSummary+$mailSummary+"`r`n`r`n"+'Installed in: '+$root) 'Open app') {
   Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList ('"'+(Join-Path $root 'Launch-Hardware-POS.vbs')+'"')
  }
 } catch {

@@ -9,7 +9,15 @@ parser.add_argument("runtime", nargs="?", type=pathlib.Path)
 parser.add_argument("--offline-payload", type=pathlib.Path)
 parser.add_argument("--platform", choices=("win32","linux"))
 parser.add_argument("--test-issuer-file",type=pathlib.Path,help="Public Ed25519 SPKI for fresh Windows TEST registration only")
+parser.add_argument("--test-mail-origin-file",type=pathlib.Path,help="Opt in to the pinned Windows TEST relay. Public HTTPS origin only.")
 args=parser.parse_args()
+mail_origin=None
+if args.test_mail_origin_file:
+    if args.platform=="linux" or args.runtime or args.test_mail_origin_file.stat().st_size>128:
+        parser.error("Expected a Windows-only TEST origin")
+    mail_origin=args.test_mail_origin_file.read_bytes().rstrip(b"\r\n")
+    if hashlib.sha256(mail_origin).hexdigest()!="3a7a8e4e3d64e787daabfbc335d55f53919f82f47691e826cbcec8b876d028ed":
+        parser.error("Unknown TEST relay origin")
 issuer=None
 if args.test_issuer_file:
     if args.platform=="linux" or args.test_issuer_file.stat().st_size>128:
@@ -50,7 +58,7 @@ def allowed(name):
         return False
     if 'owner-tools' in {part.casefold() for part in p.parts} or p.name.casefold().startswith(('rsn-request-', 'rsn-test-')):
         return False
-    if name.casefold()=="rsn-pilot-issuer.txt":
+    if name.casefold() in {"rsn-pilot-issuer.txt","rsn-pilot-mail.txt"}:
         return False
     if name == public_key:
         return True
@@ -76,6 +84,8 @@ with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as z:
         item.create_system = 3
         item.external_attr = (int(mode, 8) & 0xffff) << 16
         z.writestr(item, data)
+    if mail_origin:
+        z.writestr("ARS-Distributor/rsn-pilot-mail.txt",mail_origin)
     if issuer:
         z.writestr("ARS-Distributor/rsn-pilot-issuer.txt",issuer)
     if runtime:

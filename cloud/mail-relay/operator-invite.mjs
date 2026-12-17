@@ -58,16 +58,19 @@ async function requireAbsent(filename){
 // One pending package is durably retained before the D1 write. Explicit
 // resume reuses it; a lost response cannot cause a replacement invitation.
 // Only the ready file is approved for confidential delivery to the owner.
-export async function runTrustedInvitation({db,action,ownerId,email,directory,previousInstallationId}={}){
+export async function runTrustedInvitation({db,action,ownerId,email,directory,previousInstallationId,setupId}={}){
  if(!db||!['issue','resume','replace','resume-replacement'].includes(action)||typeof ownerId!=='string'||!ownerPattern.test(ownerId))throw Error('Trusted invitation operation required.');
  const replacement=action==='replace'||action==='resume-replacement';
  if(replacement?(typeof previousInstallationId!=='string'||!installationPattern.test(previousInstallationId)):previousInstallationId!==undefined)throw Error('Exact reviewed previous installation UUID required for replacement only.');
+ if(setupId!==undefined&&(typeof setupId!=='string'||!installationPattern.test(setupId)||setupId===previousInstallationId||!['issue','replace'].includes(action)))throw Error('Fresh setup identity required.');
  const stem=replacement?ownerId+'.replacement-'+previousInstallationId:ownerId;
  const dir=await privateDirectory(directory),pending=path.join(dir,stem+'.pending.json'),ready=path.join(dir,stem+'.ready.json');
  await requireAbsent(ready);
  let prepared;
  if(action==='issue'||action==='replace'){
   prepared=prepareMailEnrollmentInvite({ownerId,expectedEmail:email});
+  // Only the trusted operator can bind an independently reviewed fresh installer ID.
+  if(setupId!==undefined)prepared=Object.freeze({...prepared,installationId:setupId});
   const handle=await open(pending,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);
   try{await handle.writeFile(JSON.stringify(prepared)+'\n','utf8');await handle.sync();}finally{await handle.close();}
   await syncDirectory(dir);
@@ -89,7 +92,15 @@ export async function runTrustedInvitation({db,action,ownerId,email,directory,pr
 export async function runTrustedOperatorCommand({db,args}={}){
  if(!Array.isArray(args)||args.some(x=>typeof x!=='string'))throw Error('Invalid operator arguments.');
  const [action,ownerId,email,fourth,fifth,sixth,...extra]=args;
- if(extra.length||!ownerId||!email)throw Error('Invalid operator arguments.');
+ if(!ownerId||!email)throw Error('Invalid operator arguments.');
+ if(action==='issue-for-setup'||action==='replace-for-setup'){
+  const replacement=action==='replace-for-setup';
+  const [,,,setupId,directory]=args;
+  const previousInstallationId=replacement?sixth:undefined;
+  if(args.length!==(replacement?7:6)||args.at(-1)!=='--reviewed'||!directory||!installationPattern.test(setupId))throw Error('Reviewed setup identity required.');
+  return runTrustedInvitation({db,action:replacement?'replace':'issue',ownerId,email,setupId,directory,previousInstallationId});
+ }
+ if(extra.length)throw Error('Invalid operator arguments.');
  if(action==='approve'){
   if(sixth!=='--reviewed'||typeof fifth!=='string'||!/^[1-9]\d{0,3}$/.test(fifth))throw Error('Reviewed approval and explicit daily quota required.');
   return approveStagingOwner(db,{ownerId,email,evidenceRef:fourth,dailyLimit:Number(fifth)});

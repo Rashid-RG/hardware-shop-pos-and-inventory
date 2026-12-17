@@ -1,0 +1,31 @@
+# Fresh Windows TEST mail setup
+
+Use a separate, clean Windows TEST installation. Preserve existing data and session evidence. This does not repair or replace an installed configuration. Ordinary CI packages omit the profile.
+
+## Release operator
+
+In a clean checkout of the reviewed TEST commit, supply a file outside the checkout containing only the approved public staging HTTPS origin. The packager and setup wizard both pin the exact origin. A trailing newline in the source file is optional. Keep credentials, email addresses and invitations out of the release.
+
+```powershell
+$commit = git rev-parse HEAD
+python scripts/package-shop-pilot.py $commit .\mail-test-output --test-mail-origin-file $originFile
+```
+
+Use a fresh output directory. Continue with the standard Windows supervisor, native packaging, review and signing process. Do not distribute the source ZIP as an installer. The generated profile is part of PILOT-FILES.json. Each new installation creates its own ID before the first exclusive runtime write. Record the public mail installation ID on the completion screen. If unavailable, retain the installation for support review.
+
+## Trusted TEST operator
+
+Independently verify the owner, registered email, fresh installation ID and staging database. Use the existing POSIX private operator environment and an owner-only output directory. The reviewed commands below are alternatives. Replacement requires the exact expired, unredeemed predecessor and a different fresh installation ID. Never replace a live grant. Stop on uncertain output and use the existing operator review process.
+
+```sh
+node cloud/mail-relay/operator-invite.mjs issue-for-setup "$owner" "$email" "$setupId" "$directory" --reviewed
+node cloud/mail-relay/operator-invite.mjs replace-for-setup "$owner" "$email" "$setupId" "$directory" "$previousId" --reviewed
+```
+
+Issue only when the approved local administrator is ready. Transfer the private one-time invitation directly through the approved channel. Never put it in a ticket, chat, command line or release. Do not run the Step 31C runtime editor.
+
+## Local administrator
+
+Open My account → Business email. Confirm the registered address and use the installation invitation. Requesting an OTP is a separate action that can send a real test email. Use only an approved TEST inbox. This profile leaves activation, automatic delivery, customer verification, recovery and renewal off.
+
+Google Drive requires a separately enabled, verified owner for new backup setup. After separate authorization, verify Google account ownership, save both recovery keys securely, test an encrypted backup, and test restoration in isolation before handover. Never use recovery mode to bypass owner verification.

@@ -126,3 +126,28 @@ test('fresh TEST owner invitation to verified registration sends one simulated o
  assert.deepEqual(await reopened.request({...local,consent:true}),{state:'verified-staging'});
  assert.equal(out.length,1);
 });
+
+test('reviewed fresh setup ID binds issuance and expired predecessor replacement without editing runtime', {skip:process.platform==='win32'},async()=>{
+ const {runTrustedOperatorCommand}=await import('../cloud/mail-relay/operator-invite.mjs');
+ const {mkdtempSync,rmSync,realpathSync}=await import('node:fs');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const directory=mkdtempSync(join(realpathSync(tmpdir()),'ars-operator-'));
+ const f=fixture(),id=crypto.randomUUID(),next=crypto.randomUUID();
+ f.sql.exec(readFileSync(new URL("../cloud/mail-relay/migrations/0005_enrollment_lifecycle.sql",import.meta.url),"utf8"));
+ const run=(action,...args)=>runTrustedOperatorCommand({db:f.DB,args:[action,owner.ownerId,owner.expectedEmail,...args]});
+ try{
+  await assert.rejects(run('issue-for-setup',id,directory));
+  await assert.rejects(run('issue-for-setup','invalid',directory,'--reviewed'));
+  const first=await run('issue-for-setup',id,directory,'--reviewed');
+  assert.equal(first.installationId,id);
+  await assert.rejects(run('replace-for-setup',next,directory,id));
+  f.sql.prepare('UPDATE mail_enrollment_invites SET issued_at=issued_at-901, expires_at=expires_at-901').run();
+  const replacement=await run('replace-for-setup',next,directory,id,'--reviewed');
+  assert.equal(replacement.installationId,next);
+  const packet=readFileSync(join(directory,owner.ownerId+'.replacement-'+id+'.ready.json'),'utf8');
+  const {parseManagedInvitation}=await import('../scripts/managed-mail-enrollment.mjs');
+  assert.throws(()=>parseManagedInvitation(packet,{bootstrapId:id,expectedEmail:owner.expectedEmail}));
+  assert.equal(parseManagedInvitation(packet,{bootstrapId:next,expectedEmail:owner.expectedEmail}).installationId,next);
+ }finally{f.sql.close();rmSync(directory,{recursive:true,force:true});}
+});

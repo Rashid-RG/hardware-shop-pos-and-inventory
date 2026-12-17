@@ -2029,7 +2029,7 @@ export default function App() {
                   <button type="submit" disabled={isSavingProfile||smtpConfigBusy||ownerKeyBusy||ownerKeyPanel} className="rounded-xl bg-amber-400 px-4 py-2.5 text-sm font-bold text-slate-900 hover:bg-amber-300 disabled:opacity-50">{isSavingProfile?'Saving…':profileSection==='recovery'?'Change password':'Save profile'}</button>
                 </form>}
                 {authUser?.role==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!(authUser.allowedShopIds||[]).length && profileSection==='email' && <div className="space-y-4">
-                  <div><h4 className="text-base font-bold">Business email</h4><p className="mt-1 text-sm text-slate-400">Use your registered address for business notifications. Offline billing stays available.</p></div>
+                  <div><h4 className="text-base font-bold">Business email</h4><p className="mt-1 text-sm text-slate-400">Use your registered address for business notifications. Secure address changes are not available in this release.</p></div>
                   <div key={emailPanelRevision}><BusinessEmailPanel authToken={sessionToken} initiallyOpen onStatusChange={setProfileEmailStatus} onBusyChange={setProfileEmailBusy}/></div>
               {profileEmailStatus && !profileEmailStatus.managedStaging && !profileEmailStatus.managedActivated && <details className="border-t border-slate-700 pt-3">
                 <summary className="cursor-pointer text-xs font-semibold text-slate-300">Advanced · Administrator settings</summary>
