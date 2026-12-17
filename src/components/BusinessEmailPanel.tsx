@@ -79,7 +79,7 @@ export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConf
     if(result.state!=='activated-staging')throw Error('Activation could not be confirmed.');
     setStatus(await request(''));setActivationConsent(false);setMessage('Staging owner activated. Delivery is subject to the protected scheduler and service authorization.');return;
    }
-   if(status?.managedStaging&&action!=='status'){
+   if(status?.managedStaging){
     const result=await request(action==='request'?'/request':action==='verify'?'/confirm':'/inspect',{currentPassword:password,...(action==='request'?{consent}:action==='verify'?{challengeId:challenge,code}:{})},true);
     if(result.state==='verified-staging'){setStaged(true);setChallenge('');setCode('');setMessage('Managed email verified in staging. Automatic delivery is not activated.');}
     else if(['accepted','uncertain'].includes(result.state)&&typeof result.challengeId==='string'){setChallenge(result.challengeId);setCode('');setMessage(result.state==='accepted'?'Verification email accepted by provider. Check your inbox.':'Delivery could not be confirmed. Check your inbox before requesting another code.');}
