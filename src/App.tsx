@@ -2029,9 +2029,11 @@ export default function App() {
                   <button type="submit" disabled={isSavingProfile||smtpConfigBusy||ownerKeyBusy||ownerKeyPanel} className="rounded-xl bg-amber-400 px-4 py-2.5 text-sm font-bold text-slate-900 hover:bg-amber-300 disabled:opacity-50">{isSavingProfile?'Saving…':profileSection==='recovery'?'Change password':'Save profile'}</button>
                 </form>}
                 {authUser?.role==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!(authUser.allowedShopIds||[]).length && profileSection==='email' && <div className="space-y-4">
-                  <div><h4 className="text-base font-bold">Business email</h4><p className="mt-1 text-sm text-slate-400">Verify your registered address for business notifications. Secure address changes are not available in this release.</p></div>
-              {authUser?.role === 'Super Admin' && !authUser.scopedShopId && !authUser.fixedShopId && !(authUser.allowedShopIds || []).length && <div className="border-t border-slate-700 pt-3">
-                <button type="button" disabled={profileEmailBusy||smtpConfigBusy} onClick={openRecoveryPanel} className="text-sm font-semibold text-amber-300">Advanced email connection settings</button>
+                  <div><h4 className="text-base font-bold">Business email</h4><p className="mt-1 text-sm text-slate-400">Use your registered address for business notifications. Offline billing stays available.</p></div>
+                  <div key={emailPanelRevision}><BusinessEmailPanel authToken={sessionToken} initiallyOpen onStatusChange={setProfileEmailStatus} onBusyChange={setProfileEmailBusy}/></div>
+              {profileEmailStatus && !profileEmailStatus.managedStaging && !profileEmailStatus.managedActivated && <details className="border-t border-slate-700 pt-3">
+                <summary className="cursor-pointer text-xs font-semibold text-slate-300">Advanced · Administrator settings</summary>
+                <button type="button" disabled={profileEmailBusy||smtpConfigBusy} onClick={openRecoveryPanel} className="text-sm font-semibold text-amber-300">Manage manual SMTP connection</button>
                 {recoveryPanel && <div className="mt-2 space-y-2 rounded-xl bg-slate-800 p-3">
                   <p className="text-xs text-slate-300">Brevo SMTP · STARTTLS · Port 587</p>
                   {recoveryConfigured && !recoveryRotate ? <div className="space-y-2">
@@ -2048,9 +2050,8 @@ export default function App() {
                   {smtpConfigMessage && <p role="status" className="text-xs text-slate-200">{smtpConfigMessage}</p>}
                   <button type="button" disabled={smtpConfigBusy} onClick={()=>{setRecoveryPanel(false);setRecoveryForm({username:'',smtpKey:'',sender:'',businessSender:'',currentPassword:''});}} className="block text-xs text-slate-300">Close recovery settings</button>
                 </div>}
-              </div>}
+              </details>}
 
-                  <div key={emailPanelRevision}><BusinessEmailPanel authToken={sessionToken} initiallyOpen onStatusChange={setProfileEmailStatus} onBusyChange={setProfileEmailBusy} onConfigureTransport={()=>void openRecoveryPanel()}/></div>
                 </div>}
                 {authUser?.role==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!(authUser.allowedShopIds||[]).length && (profileSection==='notifications'||profileSection==='cloud')&&<div className="space-y-3"><h4 className="text-base font-bold">{profileSection==='notifications'?'Notifications':'Cloud backup'}</h4><React.Fragment key={profileSection}><AccountServiceStatus kind={profileSection} status={profileEmailStatus} onOpenEmail={()=>navigateProfile('email')}/></React.Fragment></div>}
                 {authUser?.role==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!(authUser.allowedShopIds||[]).length && profileSection==='recovery' && <div className="space-y-4">

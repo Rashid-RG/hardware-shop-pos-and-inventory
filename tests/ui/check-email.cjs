@@ -1,0 +1,75 @@
+// Exercise the real panel in Chrome with in-memory responses only.
+const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
+const {execFileSync}=require('node:child_process');
+const dir=fs.mkdtempSync(path.resolve('.ars-email-'));
+async function fixture(){
+ const React=require('react'),{createRoot}=require('react-dom/client');
+ const {default:Panel,beginRegistrationEmailVerification}=require('./src/components/BusinessEmailPanel.tsx');
+ const root=createRoot(document.querySelector('main'));
+ const calls=[];
+ const base={email:'owner@example.invalid',verified:false,enabled:false,transportConfigured:false};
+ let status=base;
+ window.fetch=async(url,opts)=>{
+  if(url==='/api/admin/business-email'&&(!opts.method||opts.method==='GET'))return Response.json(status);
+  const action=url.split('/').pop();
+  if(!url.startsWith('/api/admin/managed-mail-staging/')){calls.push('unexpected');throw Error('Unexpected route')}
+  calls.push(action);
+  const data=JSON.parse(opts.body);
+  if(data.currentPassword!=='example')throw Error('Missing password');
+  if(action==='enroll'&&data.consent&&data.invitation==='fixture')return Response.json({state:'enrolled-staging'});
+  if(action==='request'&&data.consent)return Response.json({state:'accepted',challengeId:'sample'});
+  if(action==='confirm'&&data.challengeId==='sample')return Response.json({state:data.code==='123456'?'verified-staging':'not-confirmed'});
+  throw Error('Invalid request');
+ };
+ const wait=()=>new Promise(resolve=>setTimeout(resolve,30));
+ const check=(condition,msg)=>{if(!condition)throw Error(msg)};
+ const has=s=>document.querySelector('main').textContent.includes(s);
+ const button=s=>[...document.querySelectorAll('button')].find(b=>b.textContent===s);
+ const fill=(selector,value)=>{
+  const el=document.querySelector(selector);
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,value);
+  el.dispatchEvent(new Event('input',{bubbles:true}));
+ };
+ async function mount(key){
+  root.render(React.createElement(Panel,{key,authToken:'fixture',initiallyOpen:true}));
+  for(let i=0;i<40&&!has(base.email);i++)await wait();
+  await wait();
+ }
+ async function submit(label){
+  fill('[autocomplete=current-password]','example');await wait();
+  check(button(label)&&!button(label).disabled,label);
+  button(label).click();await wait();
+ }
+ await mount('off');
+ check(has('Disconnected')&&!has('SMTP')&&!document.querySelector('input'),'unconfigured');
+ status={...base,managedStaging:true,managedEnrollmentAvailable:true};
+ await beginRegistrationEmailVerification('fixture',base.email,'example');
+ await mount('managed');
+ check(has('Invitation required')&&!has('SMTP')&&!calls.length,'managed setup');
+ fill('[autocomplete=off]','fixture');
+ fill('[autocomplete=current-password]','example');await wait();
+ check(button('Connect business email').disabled,'consent required');
+ document.querySelector('[type=checkbox]').click();await wait();
+ await submit('Connect business email');
+ check(calls.join()==='enroll'&&has('Pending verification')&&!document.querySelector('[autocomplete=off]'),'enrollment only');
+ check(!document.querySelector('[type=checkbox]').checked&&!document.querySelector('[autocomplete=current-password]').value,'fresh consent');
+ document.querySelector('[type=checkbox]').click();await wait();
+ await submit('Send verification code (OTP)');
+ fill('[autocomplete=one-time-code]','111111');await submit('Verify email');
+ check(has('Verification not confirmed'),'incorrect code');
+ fill('[autocomplete=one-time-code]','123456');await submit('Verify email');
+ check(has('Verified in TEST')&&has('Automatic delivery remains disabled')&&calls.join()==='enroll,request,confirm,confirm','no activation');
+ status={...base,transportConfigured:true,verified:true,deliveryProtected:true};
+ await mount('local');
+ check(has('Connected')&&has('Email verified'),'existing connection');
+ document.body.dataset.result='passed';
+}
+try{
+ const code=require('esbuild').buildSync({stdin:{contents:'('+fixture.toString()+')().catch(e=>document.body.dataset.error=e.message)',resolveDir:process.cwd()},bundle:true,write:false,define:{'process.env.NODE_ENV':'"production"'}}).outputFiles[0].text;
+ const file=path.join(dir,'index.html');
+ fs.writeFileSync(path.join(dir,'app.js'),code);
+ fs.writeFileSync(file,'<meta charset="utf-8"><main></main><script src="app.js"></script>');
+ const html=execFileSync('google-chrome',['--headless','--disable-gpu','--no-first-run','--user-data-dir='+path.join(dir,'profile'),'--virtual-time-budget=6000','--dump-dom',require('node:url').pathToFileURL(file).href],{timeout:60000,encoding:'utf8',stdio:['ignore','pipe','pipe']});
+ assert.match(html,/data-result="passed"/);
+ console.log('Business email browser checks passed');
+}finally{fs.rmSync(dir,{recursive:true,force:true})}

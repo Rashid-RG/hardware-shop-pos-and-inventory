@@ -375,7 +375,9 @@ jobs:
         run: npm run build
       - name: Check isolated ARS UI fixtures in Chrome
         if: (github.ref == 'refs/heads/codex/windows-owner-otp-shutdown-test' || github.ref == 'refs/heads/codex/windows-v1.0.32-test-handover')
-        run: node tests/ui/check-layout.cjs
+        run: |
+          node tests/ui/check-layout.cjs
+          node tests/ui/check-email.cjs
       - name: Retain TEST screen review
         if: always() && (github.ref == 'refs/heads/codex/windows-owner-otp-shutdown-test' || github.ref == 'refs/heads/codex/windows-v1.0.32-test-handover')
         uses: actions/upload-artifact@v4
