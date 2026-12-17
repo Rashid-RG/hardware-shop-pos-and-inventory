@@ -108,6 +108,9 @@ jobs:
             [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errorsFound)
             if ($errorsFound) { throw "$($_.Name): $($errorsFound.Message)" }
           }
+      - name: Verify fresh Windows TEST mail settings in isolation
+        shell: powershell
+        run: ./tests/windows-fresh-test-mail.ps1
       - name: Rehearse Windows registration, license handoff, business profiles and receipt-backed TEST renewals
         shell: powershell
         run: node owner-tools/windows-handoff.integration.mjs
@@ -150,7 +153,6 @@ jobs:
           # Use the runner workspace volume instead of an abbreviated user temp path.
           $env:TEMP = $env:RUNNER_TEMP
           $env:TMP = $env:RUNNER_TEMP
-          & ./tests/windows-fresh-test-mail.ps1
           node --test tests/installed-operational-restart.test.mjs tests/managed-config-preflight.test.mjs tests/managed-email-enrollment.test.mjs tests/managed-mail-enrollment-ui.test.mjs tests/managed-email-verification.test.mjs tests/managed-mail-activation.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'Startup or managed mail regression failed.' }
       - run: npm run build
