@@ -7,6 +7,8 @@ import {issueMailEnrollmentInvite,redeemMailEnrollmentInvite} from '../cloud/mai
 import {authorizeMailInstallation,hashInstallationCredential} from '../cloud/mail-relay/delivery-ledger.mjs';
 import {handleManagedMail} from '../cloud/mail-relay/worker.mjs';
 import {createManagedMailClient} from '../scripts/managed-mail-client.mjs';
+import {enrollManagedInstallation} from "../scripts/managed-mail-enrollment.mjs";
+import {createManagedRegistration} from "../scripts/managed-registration.mjs";
 const token=()=>randomBytes(32).toString('base64url');
 const owner={ownerId:'owner-1',expectedEmail:'owner@example.com'};
 function fixture(){
@@ -92,4 +94,35 @@ test('relay rejects arbitrary recipient overrides and refuses enrollment when di
   assert.equal((await handleManagedMail(request({bootstrapToken:token()}),{...f.env,MAIL_RELAY_MODE:'production'})).status,503);
   assert.equal(f.sql.prepare('SELECT count(*) n FROM mail_installations').get().n,0);
  }finally{f.sql.close();}
+});
+test('fresh TEST owner invitation to verified registration sends one simulated owner OTP and no customer messages',async t=>{
+ const f=fixture();t.after(()=>f.sql.close());
+ const invite=await issueMailEnrollmentInvite(f.DB,owner);
+ const origin='https://mail.example.com',bootstrapId=invite.installationId,records=new Map(),out=[];
+ const store={async read(n){if(!records.has(n))throw Error('Missing');return structuredClone(records.get(n))},
+ async write(n,v){if(records.has(n))assert.deepEqual(records.get(n),v);records.set(n,structuredClone(v))},
+ async listMailNext(){return [...records.values()].filter(r=>r.kind==='mailnext')}};
+ const env={...f.env,MAIL_VERIFICATION_SECRET:token()};
+ const fetcher=(url,opts)=>{
+  assert.equal(new URL(url).origin,origin);
+  const headers=new Headers(opts.headers);headers.set('CF-Connecting-IP','192.0.2.1');
+  return handleManagedMail(new Request(url,{...opts,headers}),env,{fetchImpl:async(_,o)=>{
+   out.push(JSON.parse(o.body)); return {status:201,json:async()=>({messageId:'in-memory'})};
+  }});
+ };
+ const client=createManagedMailClient({origin,store,fetcher});
+ const cfg={origin,bootstrapId,store,client,stillCurrent:async()=>true};
+ const local={owner:{role:'Super Admin',userId:'usr-owner',userCreatedAt:'2026-12-01T00:00:00.000Z',email:owner.expectedEmail},database:{database:'hardware_pos_ars',system_identifier:'12345',database_oid:'54321'}};
+ const enrolled=await enrollManagedInstallation({...cfg,...local,consent:true,invitation:JSON.stringify(invite)});
+ assert.deepEqual(enrolled,{state:'enrolled-staging'});assert.equal(out.length,0);
+ const reg=createManagedRegistration(cfg);
+ await assert.rejects(reg.request({...local,consent:false}));assert.equal(out.length,0);
+ const result=await reg.request({...local,consent:true});assert.equal(result.state,'accepted');
+ assert.equal(out.length,1);assert.deepEqual(out[0].to,[{email:owner.expectedEmail}]);
+ const code=out[0].textContent.match(/Verification code: (\d{6})/)[1];
+ assert.deepEqual(await reg.confirm({...local,challengeId:result.challengeId,code}),{state:'verified-staging'});
+ const reopened=createManagedRegistration({...cfg,client:createManagedMailClient({origin,store,fetcher})});
+ assert.deepEqual(await reopened.inspect(local),{state:'verified-staging'});
+ assert.deepEqual(await reopened.request({...local,consent:true}),{state:'verified-staging'});
+ assert.equal(out.length,1);
 });
