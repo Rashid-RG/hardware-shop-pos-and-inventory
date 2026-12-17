@@ -10,27 +10,6 @@ $mailSummary=''
 $title = 'RS Nextward ERP | Windows Setup (TEST)'
 $mutex = New-Object System.Threading.Mutex($false,'Local\ARSDistributorFreshSetup')
 $owned = $false
-# Optional installer-owned TEST origin. Never import invitations or operator credentials.
-function Get-ArsFreshTestMail([string]$Project) {
- $name='rsn-pilot-mail.txt'
- $file=Join-Path $Project $name
- $entry=(Get-Content -LiteralPath (Join-Path $Project 'PILOT-FILES.json') -Raw | ConvertFrom-Json).PSObject.Properties[$name]
- if (-not $entry -and -not (Test-Path -LiteralPath $file)) { return }
- if (-not $entry -or -not (Test-Path -LiteralPath $file -PathType Leaf)) { throw 'Incomplete TEST mail package.' }
- Assert-ArsPlainPath $file
- if ((Get-Item -LiteralPath $file).Length -gt 128) { throw 'Invalid TEST mail profile.' }
- $bytes=[IO.File]::ReadAllBytes($file)
- $sha=[Security.Cryptography.SHA256]::Create()
- try { $actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant() } finally { $sha.Dispose() }
- if ($actual -cne '3a7a8e4e3d64e787daabfbc335d55f53919f82f47691e826cbcec8b876d028ed' -or $actual -cne $entry.Value.sha256) { throw 'Unexpected TEST relay.' }
- $origin=[Text.Encoding]::ASCII.GetString($bytes)
- $installation=[guid]::NewGuid().ToString('D')
- return @("ARS_MANAGED_MAIL_ORIGIN=$origin","ARS_MANAGED_MAIL_BOOTSTRAP_ID=$installation",
-  'ARS_MANAGED_MAIL_STAGING=true','ARS_MANAGED_MAIL_STAGING_ENROLLMENT=true',
-  'ARS_MANAGED_MAIL_STAGING_ACTIVATION=false','ARS_MANAGED_MAIL_STAGING_DELIVERY=false',
-  'ARS_MANAGED_MAIL_STAGING_RECOVERY=false','ARS_MANAGED_MAIL_STAGING_RENEWAL=false',
-  'ARS_MANAGED_MAIL_STAGING_CUSTOMER_VERIFICATION=false')
-}
 function Confirm-Step([string]$message) {
  return (Show-ArsSetupPage 'Protect existing business data' $message 'Confirm')
 }
@@ -393,6 +372,28 @@ try {
  Write-ArsSetupCheckpoint 'before-credentials'
  # Create configuration exclusively. Never replace credentials or use legacy defaults.
  $password=New-Secret
+ # Both Windows probes extract this block. Keep the mail reader with its caller.
+ # Optional installer-owned TEST origin. Never import invitations or operator credentials.
+ function Get-ArsFreshTestMail([string]$Project) {
+  $name='rsn-pilot-mail.txt'
+  $file=Join-Path $Project $name
+  $entry=(Get-Content -LiteralPath (Join-Path $Project 'PILOT-FILES.json') -Raw | ConvertFrom-Json).PSObject.Properties[$name]
+  if (-not $entry -and -not (Test-Path -LiteralPath $file)) { return }
+  if (-not $entry -or -not (Test-Path -LiteralPath $file -PathType Leaf)) { throw 'Incomplete TEST mail package.' }
+  Assert-ArsPlainPath $file
+  if ((Get-Item -LiteralPath $file).Length -gt 128) { throw 'Invalid TEST mail profile.' }
+  $bytes=[IO.File]::ReadAllBytes($file)
+  $sha=[Security.Cryptography.SHA256]::Create()
+  try { $actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant() } finally { $sha.Dispose() }
+  if ($actual -cne '3a7a8e4e3d64e787daabfbc335d55f53919f82f47691e826cbcec8b876d028ed' -or $actual -cne $entry.Value.sha256) { throw 'Unexpected TEST relay.' }
+  $origin=[Text.Encoding]::ASCII.GetString($bytes)
+  $installation=[guid]::NewGuid().ToString('D')
+  return @("ARS_MANAGED_MAIL_ORIGIN=$origin","ARS_MANAGED_MAIL_BOOTSTRAP_ID=$installation",
+   'ARS_MANAGED_MAIL_STAGING=true','ARS_MANAGED_MAIL_STAGING_ENROLLMENT=true',
+   'ARS_MANAGED_MAIL_STAGING_ACTIVATION=false','ARS_MANAGED_MAIL_STAGING_DELIVERY=false',
+   'ARS_MANAGED_MAIL_STAGING_RECOVERY=false','ARS_MANAGED_MAIL_STAGING_RENEWAL=false',
+   'ARS_MANAGED_MAIL_STAGING_CUSTOMER_VERIFICATION=false')
+ }
  $issuerName='rsn-pilot-issuer.txt'
  $issuerPath=Join-Path $root $issuerName
  $issuerEntry=(Get-Content -LiteralPath (Join-Path $root 'PILOT-FILES.json') -Raw | ConvertFrom-Json).PSObject.Properties[$issuerName]
