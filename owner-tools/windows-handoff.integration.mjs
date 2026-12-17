@@ -28,6 +28,7 @@ try{
  const end=wizard.indexOf(" Write-ArsSetupCheckpoint 'credentials-created'",start);
  assert.ok(start>=0&&end>start);
  const credentials=wizard.slice(start,end);
+ assert.match(credentials,/function Get-ArsFreshTestMail\b[\s\S]*Get-ArsFreshTestMail \$root/,'Windows credential probes must include the actual mail reader before its call');
  for(const variant of ['ordinary','licensed','altered']){
   const root=join(base,variant);
   await mkdir(root);
@@ -35,14 +36,6 @@ try{
   await ps(`
    $root=Join-Path $fixture '${variant}'
    . ./scripts/windows-setup-destination.ps1
-   # Load only the real helper used by the credential block, without running setup.
-   $tokens=$null
-   $errors=$null
-   $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path './scripts/setup-wizard.ps1').Path,[ref]$tokens,[ref]$errors)
-   if ($errors.Count) { throw 'Setup wizard parse failure.' }
-   $helper=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-ArsFreshTestMail'},$true)
-   if (!$helper) { throw 'Fresh TEST mail helper missing from wizard.' }
-   . ([scriptblock]::Create($helper.Extent.Text))
    function New-Secret { return ('a'*96) }
    $manifest=@{}
    $pub=Join-Path $root 'rsn-pilot-issuer.txt'
