@@ -35,6 +35,14 @@ try{
   await ps(`
    $root=Join-Path $fixture '${variant}'
    . ./scripts/windows-setup-destination.ps1
+   # Load only the real helper used by the credential block, without running setup.
+   $tokens=$null
+   $errors=$null
+   $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path './scripts/setup-wizard.ps1').Path,[ref]$tokens,[ref]$errors)
+   if ($errors.Count) { throw 'Setup wizard parse failure.' }
+   $helper=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-ArsFreshTestMail'},$true)
+   if (!$helper) { throw 'Fresh TEST mail helper missing from wizard.' }
+   . ([scriptblock]::Create($helper.Extent.Text))
    function New-Secret { return ('a'*96) }
    $manifest=@{}
    $pub=Join-Path $root 'rsn-pilot-issuer.txt'
@@ -54,6 +62,7 @@ try{
    continue;
   }
   const cfg=parseEnv(await readFile(join(root,'.env.local'),'utf8'));
+  assert.equal(Object.keys(cfg).some(k=>k.startsWith('ARS_MANAGED_MAIL_')),false,'No mail profile supplied');
   const open=()=>windowsPilotActivation(root,cfg,cfg.DATABASE_URL,process.platform);
   if(variant==='ordinary'){assert.equal(open(),null);continue;}
   const {request}=await open().setupStatus();
