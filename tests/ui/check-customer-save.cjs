@@ -43,6 +43,11 @@ async function fixture(){
  fill(document.querySelector('#relationship-search-input'),'unmatched');
  await new Promise(r=>setTimeout(r,60));
  if(document.querySelector('#employee-card-staff1')||!document.querySelector('#relationship-search-input'))throw Error('Staff search failed');
+ for(const query of ['Sales Representative','Cashier']){
+  fill(document.querySelector('#relationship-search-input'),query);
+  await new Promise(r=>setTimeout(r,60));
+  if(!document.querySelector('#employee-card-staff1')?.textContent.includes('Sales Representative'))throw Error('Staff role search failed');
+ }
  document.body.dataset.result='passed';
 }
 try{

@@ -433,9 +433,10 @@ export default function CustomerEmployeeView({
   // Saving a customer populates the search box. Only search staff on their own tab.
   const staffQuery = searchTerm.toLowerCase();
   const filteredEmployees = activeTab === 'employees' ? employees.filter(e =>
-    [e.name, e.role, staffRoleLabel(e.role), e.email].some(value =>
-      String(value ?? '').toLowerCase().includes(staffQuery)
-    )
+    String(e.name ?? '').toLowerCase().includes(staffQuery) ||
+    (typeof e.role === 'string' && (e.role.toLowerCase().includes(staffQuery) ||
+      staffRoleLabel(e.role).toLowerCase().includes(staffQuery))) ||
+    String(e.email ?? '').toLowerCase().includes(staffQuery)
   ) : [];
 
   const customerDirectoryReport = ():BusinessReport => ({
