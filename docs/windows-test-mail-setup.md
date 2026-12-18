@@ -2,6 +2,10 @@
 
 Use a separate, clean Windows TEST installation. Preserve existing data and session evidence. This does not repair or replace an installed configuration. Ordinary CI packages omit the profile.
 
+## Fresh Windows setup with a local profile
+
+On the installation location screen, select **Use a TEST email setup file** and continue. Choose the original ARS-Dell-TEST-Mail.txt from a local fixed drive. Setup checks the exact file before copying the app and checks the same bytes again before creating credentials. Cancelling stops setup. A packaged profile takes precedence and cannot be replaced. Leave the box clear to omit optional mail settings on ordinary media. Record the mail installation ID at completion. This step sends no email.
+
 ## Release operator
 
 In a clean checkout of the reviewed TEST commit, supply a file outside the checkout containing only the approved public staging HTTPS origin. The packager and setup wizard both pin the exact origin. A trailing newline in the source file is optional. Keep credentials, email addresses and invitations out of the release.
