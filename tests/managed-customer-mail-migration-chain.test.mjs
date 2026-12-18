@@ -5,7 +5,8 @@ import {readFileSync,readdirSync} from 'node:fs';
 test('full relay migration chain preserves historical reservations, grants and revocation tombstones',()=>{
  const db=new DatabaseSync(':memory:');try{
   const dir=new URL('../cloud/mail-relay/migrations/',import.meta.url),names=readdirSync(dir).filter(n=>n.endsWith('.sql')).sort();
-  assert.equal(names.length,19);
+  assert.equal(names.length,20);
+  assert.ok(names.includes('20261218_same_setup_reissue.sql'));
   for(const name of names){
    db.exec(readFileSync(new URL(name,dir),'utf8'));
    if(name.startsWith('0008_')){
@@ -18,6 +19,12 @@ test('full relay migration chain preserves historical reservations, grants and r
    if(name.startsWith('0009_'))db.prepare('INSERT INTO mail_customer_revocations VALUES(?,?,?)').run('owner','f'.repeat(64),1000);
    if(name.startsWith('0013_'))db.prepare('INSERT INTO mail_customer_reminder_policy(owner_id,shop_id,customer_id,overdue_days) VALUES(?,?,?,?)').run('owner','shop','customer',7);
   }
+  const trigger=db.prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name=?");
+  for(const name of ['mail_reissue_no_update','mail_reissue_no_delete','mail_reissue_no_insert_replay','mail_invite_replace_or_reissue']){
+   assert.ok(trigger.get(name),'Missing invitation safeguard '+name);
+  }
+  assert.equal(trigger.get('mail_invite_replace_expired'),undefined);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM mail_invite_reissues').get().n,0);
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
   assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
   assert.deepEqual(db.prepare('SELECT state FROM mail_delivery_ledger ORDER BY attempt_id').all().map(x=>x.state),['reserved','accepted','uncertain']);
