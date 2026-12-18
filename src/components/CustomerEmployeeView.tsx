@@ -589,7 +589,7 @@ export default function CustomerEmployeeView({
   };
 
   return (
-    <div className="space-y-3 motion-safe:animate-fade-in font-sans selection:bg-amber-100">
+    <div className="ars-directory space-y-2 motion-safe:animate-fade-in font-sans selection:bg-amber-100">
       {pendingCollection&&<section role="alert" className="rounded-xl border border-amber-400 bg-amber-50 p-4 text-sm">
         <strong>Unconfirmed payment request</strong>
         <p>Rs. {pendingCollection.amount.toFixed(2)} · {pendingCollection.paymentMethod} · {pendingCollection.date}</p>
@@ -602,7 +602,7 @@ export default function CustomerEmployeeView({
         <button type="button" aria-pressed={balanceFilter==='clear'} onClick={()=>{setBalanceFilter('clear');setVisibleCount(12);}} className="rounded-xl border border-slate-200 bg-white p-3 text-left transition aria-pressed:ring-2 aria-pressed:ring-inset aria-pressed:ring-[#182a45] focus-visible:outline-amber-500 hover:border-emerald-400"><span className="block text-xs text-slate-500">No outstanding balance</span><strong className="block text-lg text-emerald-700">{customers.length-owingCustomers.length}</strong></button>
       </section>}
       {/* FILTER SEARCH AREA */}
-      <div className="bg-white px-3 py-2.5 rounded-xl border border-slate-200/80 shadow-sm flex flex-col lg:flex-row flex-wrap gap-3 items-stretch lg:items-center justify-between">
+      <div className="ars-search-tools bg-white p-2 rounded-xl border border-slate-200/80 shadow-sm flex flex-col lg:flex-row flex-wrap gap-2 items-stretch lg:items-center justify-between">
         <div className="relative w-full lg:flex-1 lg:min-w-64">
           <Search className="absolute left-3 top-2.5 w-4 h-4 text-slate-400" />
           <input
@@ -669,12 +669,12 @@ export default function CustomerEmployeeView({
       </div>}
       {/* TAB 1 CONTENT: CUSTOMER DIRECTORY */}
       {activeTab === 'customers' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-4 max-h-[72dvh] overflow-y-auto overscroll-contain">
+        <div className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-2">
           {filteredCustomers.slice(0, visibleCount).map((c) => (
             <div
               key={c.id}
               id={`customer-card-${c.id}`}
-              className="min-w-0 bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-col hover:border-slate-400 focus-within:border-amber-500 transition"
+              className="min-w-0 bg-white p-3 rounded-xl border border-slate-200 shadow-sm flex flex-col hover:border-slate-400 focus-within:border-amber-500 transition"
             >
               <div>
                 <div className="flex items-start gap-3">
@@ -691,7 +691,7 @@ export default function CustomerEmployeeView({
                   </span>
                 </div>
 
-                <div className="my-3 pt-3 border-t border-slate-100 space-y-1.5 text-sm text-slate-600 break-words">
+                <div className="my-2 pt-2 border-t border-slate-100 space-y-1.5 text-sm text-slate-600 break-words">
                   <p className="flex items-center gap-2">
                     <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                     <span>{c.phone}</span>
@@ -706,7 +706,7 @@ export default function CustomerEmployeeView({
                   </p>
                 </div>
 
-                <div className="mt-3 grid grid-cols-2 gap-2 text-xs [overflow-wrap:anywhere]">
+                <div className="mt-1 grid grid-cols-2 gap-2 text-xs [overflow-wrap:anywhere]">
                   <div className="rounded-lg border border-slate-100 bg-slate-50 p-2">
                     <p className="font-semibold text-slate-600">Credit Limit</p>
                     <p className="font-mono font-bold text-slate-900 mt-1">{formatMoney(Number(c.creditLimit || 0))}</p>
@@ -797,19 +797,19 @@ export default function CustomerEmployeeView({
       {activeTab === 'customers' && selectedCustomer && createPortal(
         <SidePanelFrame id="ars-customer-workspace" aria-label="Customer details and full history">
           <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 sm:px-4">
-            <div>
+            <div className="min-w-0 flex-1 basis-48 [overflow-wrap:anywhere]">
               <p className="text-xs font-bold uppercase tracking-wide text-indigo-700">Customer file</p>
               <h2 className="text-lg font-bold text-slate-900">{selectedCustomer.name}</h2>
               <p className="text-xs text-slate-500">Customer ID: {selectedCustomer.id}</p>
+            </div>
               {canOnboard && selectedCustomer.id !== 'cust-walkin' && (
                 <button type="button" onClick={() => beginCustomerEdit(selectedCustomer)}
-                  className="mt-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm font-bold text-indigo-800">
+                  className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm font-bold text-indigo-800">
                   Edit shop details
                 </button>
               )}
-            </div>
             <button type="button" onClick={() => setSelectedCustomerId(null)}
-              className="rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-700 hover:bg-slate-100">
+              className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-slate-700 hover:bg-slate-100">
               <ReturnLabel destination="customers"/>
             </button>
           </header>
@@ -1056,7 +1056,7 @@ export default function CustomerEmployeeView({
 
       {/* TAB 2 CONTENT: EMPLOYEE ROSTER */}
       {activeTab === 'employees' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2 max-h-[70dvh] overflow-y-auto overscroll-contain auto-rows-min">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2 auto-rows-min">
           {filteredEmployees.slice(0, visibleCount).map((emp) => {
             const isPresent = emp.attendanceStatus === 'Present';
             const isOnLeave = emp.attendanceStatus === 'On Leave';

@@ -27,7 +27,7 @@ function ReadValues({data}:{data:unknown}):React.ReactElement{
  if(typeof data!=='object')return <span className="whitespace-pre-wrap break-words">{String(data)}</span>;
  return <dl className="space-y-1">{Object.entries(data).map(([k,v])=><div key={k} className="border-l pl-3"><dt className="text-xs text-slate-500">{Array.isArray(data)?'Line '+(Number(k)+1):k.replace(/([A-Z])/g,' $1')}</dt><dd><ReadValues data={v}/></dd></div>)}</dl>;
 }
-export function WorkRecovery({token,shop,children}:{token:string;shop:string;children:React.ReactNode;key?:string}){
+export function WorkRecovery({token,shop,children,drive}:{drive?:React.ReactNode;token:string;shop:string;children:React.ReactNode;key?:string}){
  const [status,setStatus]=useState(''),[items,setItems]=useState<Item[]|null>(null);
  const vault=useRef<Vault|null>(null),pending=useRef(new Map<string,{title:string;fields:Record<string,unknown>}>()),running=useRef(0),live=useRef(true);
  const [count,setCount]=useState(0);
@@ -75,7 +75,8 @@ export function WorkRecovery({token,shop,children}:{token:string;shop:string;chi
  },[attempt,shop,token]);
  const review=async()=>{try{if(!vault.current)return;const list=await vault.current.list(true);if(live.current){setItems(list);slots.current=new Set(list.map(x=>x.slot));setCount(list.length);}}catch{fail();}};
  return <Context.Provider value={save}>
-  <div className="mb-2 flex flex-wrap items-center justify-end gap-3 text-xs">
+  <div className="ars-status-row mb-1 flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs">
+   {drive}
    <span role="status" className={failed?'text-red-800':'text-slate-600'}>{failed?'Recovery copy unavailable. Check storage and connection.':status}</span>
    {failed&&<button type="button" className="underline" onClick={()=>setAttempt(n=>n+1)}>Retry</button>}
    {failed&&pending.current.size>0&&<button type="button" className="underline" onClick={()=>{if(!running.current&&window.confirm('Abandon unsaved recovery copies? This will not submit or delete business records.')){pending.current.clear();setStatus('Not saved');setFailed(false);}}}>Abandon unsaved copies</button>}

@@ -145,3 +145,77 @@
   .ars-quick > .bill-head > .bill-keys { display: none; }
   .ars-quick > .bill-head > .bill-toolbar { grid-column: 1 / -1; }
 }
+
+/* Workspace density. Leave report printing, zoom and the body font unchanged. */
+@media screen {
+  .ars-status-row { min-height: 1.5rem; }
+  .ars-status-row > button { padding-block: .25rem; }
+  .ars-status-row + :is(.space-y-3,.space-y-4,.space-y-6) > :not([hidden]) ~ :not([hidden]) {
+    margin-top: .5rem;
+  }
+  .ars-status-row + :is(section,div) > :is(nav,header) { gap: .375rem; padding-block: .375rem; }
+  .ars-status-row + :is(section,div) > nav > button,
+  nav[aria-label="Outstanding workspace"] > button,
+  nav[aria-label="Payment collection sections"] > button,
+  nav[aria-label="Customer file sections"] > button,
+  .ars-bills > header > button,
+  .ars-bill-list > div > button,
+  .ars-balances > div button,
+  .ars-search-tools :is(button,select),
+  .ars-export summary { padding: .375rem .625rem; min-height: 2rem; }
+  .ars-export[open] { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; }
+  .ars-export[open] > div { margin-block: .25rem; }
+  .ars-export summary::marker { color: #475569; }
+  .ars-key-figures { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .ars-key-figures > div { padding: .45rem .625rem; overflow-wrap: anywhere; border-radius: .5rem; }
+  .ars-key-figures p:last-child { margin: 0; font-size: 1rem; line-height: 1.4; font-variant-numeric: tabular-nums; }
+  .ars-aging > button { padding: .375rem .5rem; min-height: 2rem; font-variant-numeric: tabular-nums; }
+  .ars-bill-list > div:first-child :is(input,select) { padding-block: .375rem; max-width: 100%; }
+  .ars-bill-list label { min-width: 0; max-width: 100%; }
+  .ars-bill-list label:has(> select) { flex: 0 1 14rem; }
+  .ars-bill-list label > select { width: 100%; }
+  .ars-bill-list label:first-child { flex-basis: 12rem; }
+  .ars-bill-list input + svg, .ars-bill-list label svg { top: .625rem; }
+  .ars-register :is(th,td) { padding: .5rem; }
+  .ars-register th { font-weight: 600; }
+  .ars-register tbody tr:hover { background-color: #f8fafc; }
+  .ars-register :is(th,td):nth-child(2) { white-space: nowrap; }
+  .ars-register tbody td:nth-child(3) { min-width: 8rem; overflow-wrap: anywhere; }
+  .ars-register :is(thead,tbody) tr > :is(:nth-child(n+5):nth-child(-n+9)),
+  .ars-register tfoot td:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
+  .ars-register tr > .sticky { box-shadow: -1px 0 #e2e8f0; }
+  .ars-directory [aria-label="Customer account overview"] > button {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 .5rem; padding: .5rem .75rem;
+  }
+  .ars-directory [aria-label="Customer account overview"] > button > span:last-child { flex-basis: 100%; }
+  .ars-directory [id^="customer-card-"] { overflow-wrap: anywhere; }
+  .ars-directory [id^="customer-card-"] details:not([open]) { padding-block: 0; }
+  #ars-customer-workspace > header { overflow-y:auto; max-height: 30dvh; }
+  #ars-customer-workspace > nav { padding-block: .25rem; }
+  #ars-customer-workspace > nav + div { padding: .625rem; overflow-wrap: anywhere; }
+  #ars-customer-workspace > nav + div section > div { min-width: 0; }
+  nav[aria-label="Payroll sections"] { align-items:center; gap:.375rem; }
+  [aria-label="Payroll preparation and approvals"] { padding: .625rem; }
+  [aria-label="Payroll preparation and approvals"] > :not([hidden]) ~ :not([hidden]) { margin-top:.5rem; }
+  [aria-label="Payroll preparation and approvals"] > .grid > :is(div,label) :is(input,select) { padding-block:.375rem; }
+  [aria-label="Payroll preparation and approvals"] > .grid > div { padding-block: .375rem; }
+  @media (min-width: 960px) {
+    .ars-key-figures { grid-template-columns: repeat(5,minmax(0,1fr)); }
+  }
+  @media (max-width: 1160px) {
+    nav[aria-label="Payroll sections"] .ars-pay-shortcut { display:none; }
+    nav[aria-label="Payroll sections"] label { width:100%; }
+    nav[aria-label="Payroll sections"] select { flex:1; }
+  }
+  @media (max-width: 639px) {
+    .ars-bill-list > div:first-child > label { flex:1 1 100%; }
+    .ars-bill-list input { width:100%; min-width:0; }
+    .ars-key-figures > div:last-child { grid-column:1/-1; }
+    .ars-register tr > .sticky { position:static; }
+    main[aria-labelledby="ars-workspace-title"] > header { position:static; }
+  }
+}
+
+/* Keep visible columns aligned with the matching footer spans in print too. */
+.ars-register.ars-key-columns :is(thead,tbody) tr > :is(:nth-child(10),:nth-child(12),:nth-child(13)),
+.ars-register.ars-key-columns.ars-one-customer :is(thead,tbody) tr > :nth-child(3) { display:none; }

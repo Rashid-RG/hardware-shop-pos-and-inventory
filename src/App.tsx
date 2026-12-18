@@ -1679,7 +1679,7 @@ export default function App() {
             <span className="ml-2">{desktopConnection==='recovery-checking'?'Billing is paused while the system checks the database. Keep this window open; if checks continue for a long time, open Maintenance Center.':desktopConnection==='recovery-required'?'Billing is paused to protect your records. Open Maintenance Center for recovery; do not reinstall.':desktopConnection==='protected'?'Billing is paused until maintenance completes.':desktopConnection==='checking'?'The system is checking the database automatically. No restart is needed while checking.':'The system will check the connection again automatically.'} Your workspace remains open. Do not repeat an unconfirmed sale or payment.</span>
           </div>}
         </header>
-        <div className="p-2 sm:p-3 lg:p-4">
+        <div className="p-2 sm:px-3">
         {!workspaceReady ? (
           <div className="flex flex-col items-center justify-center min-h-[18rem] space-y-4">
             {currentRefresh?.error ? <>
@@ -1694,8 +1694,8 @@ export default function App() {
           <div className="max-w-[1800px] mx-auto">
             {currentRefresh?.pending && <p role="status" className="mb-2 text-xs text-slate-500">Refreshing records — your workspace stays open.</p>}
             {currentRefresh?.error && <div role="alert" className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-slate-800"><span>{currentRefresh.error}</span><button type="button" onClick={()=>void handleRefreshDb()} className="font-semibold underline">Retry refresh</button></div>}
-            {currentRole==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!authUser.allowedShopIds?.length&&activeTab!=='backup-recovery'&&sessionToken&&<DriveSummary token={sessionToken} open={()=>navigateToTab('backup-recovery')}/>}
-            <WorkRecovery key={JSON.stringify([authUser.email,currentRole,recoveryShop])} shop={recoveryShop} token={sessionToken}>
+            <WorkRecovery key={JSON.stringify([authUser.email,currentRole,recoveryShop])} shop={recoveryShop} token={sessionToken}
+              drive={currentRole==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!authUser.allowedShopIds?.length&&activeTab!=='backup-recovery'&&sessionToken&&<DriveSummary token={sessionToken} open={()=>navigateToTab('backup-recovery')}/>}>
             <Suspense
               fallback={
                 <div className="flex min-h-[24rem] flex-col items-center justify-center space-y-4 rounded-3xl border border-slate-200 bg-white/70">

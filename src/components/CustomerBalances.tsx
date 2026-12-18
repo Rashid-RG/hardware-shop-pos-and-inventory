@@ -70,12 +70,13 @@ export default function CustomerBalances(props:Props){
  const scoped={...settings,activeShopId:shopId};
  const account=data?.customers.find(a=>a.id===selected);
  const contact=customers.find(c=>c.id===selected&&c.shopId===shopId);
- if(selected)return <section className="space-y-3">
+ if(selected)return <section className="space-y-2">
+  <div className="flex flex-wrap items-center gap-2">
   <button className={button} type="button" onClick={()=>setSelected('')}><ArrowLeft className="mr-2 inline h-4 w-4"/>Back to customer list</button>
-  <h2 className="break-words text-xl font-bold">{account?.name} <span className="text-sm font-normal">{contact?.phone}</span></h2>
+  <h2 className="min-w-0 flex-1 basis-48 break-words text-lg font-bold">{account?.name} <span className="text-sm font-normal">{contact?.phone}</span></h2>
   <nav aria-label="Customer balance actions" className="flex flex-wrap gap-2">
    {(['Bills','Payment history','Ledger & statement','Reminders'] as const).map(s=><button key={s} type="button" aria-pressed={section===s} className={section===s?'rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white':button} onClick={()=>setSection(s)}>{s}</button>)}
-  </nav>
+  </nav></div>
   {section==='Bills'?<OutstandingsView {...props} onlyCustomer={selected} showHistorical={false}/>:
    !contact||!account?<p role="alert">Customer record unavailable. Return to the list and refresh.</p>:
    section==='Reminders'?<WhatsAppReminderPanel authToken={authToken} shopId={shopId} customers={[contact]} onlyCustomer={selected} canManage={role==='Super Admin'}/>:
@@ -90,19 +91,19 @@ export default function CustomerBalances(props:Props){
  const rows=customerRows(data,customers,shopId,query,bucket);
  const open=(id:string,s:Section)=>{setSelected(id);setSection(s);};
  const overdue=sumMoney(data.invoices.filter(b=>b.bucket!=='Review'&&(b.overdue_days??0)>0).map(b=>b.outstanding));
- return <section className="space-y-4">
+ return <section className="ars-balances space-y-2">
   <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-sm text-slate-600">Branch totals · {data.asOf}</p>{reload}</div>
-  <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-5">
+  <div className="ars-key-figures grid gap-2">
    {[['Total outstanding',money(data.recordedReceivable)],['Overdue excl. review',money(overdue)],['Collected today',!returns.history?'Unverified':today.reviewCount?'Review':money(today.received)],['Pending cheques',money(data.pendingCheques)],['Customers owing',String(data.customers.filter(a=>a.recorded_balance>0).length)]].map(([label,value],i)=>
     <div key={label} className={'min-w-0 rounded-xl border p-3 '+(i===0?'border-slate-900 bg-slate-900 text-white':'bg-white text-slate-900')}><p className="text-xs font-medium">{label}</p><p className={'mt-1 break-words text-lg font-bold tabular-nums '+(i===0?'text-amber-400':i===1?'text-rose-700':'')}>{value}</p></div>)}
   </div>
   <p className="text-xs text-slate-600">Collected today excludes refunded receipts and advance allocations. Pending cheques are not cleared payments.</p>
-  <div className="space-y-3 rounded-xl border bg-white p-3">
+  <div className="space-y-2 rounded-xl border bg-white p-2">
    <div className="flex flex-wrap items-center justify-between gap-2"><label className="relative min-w-0 flex-1 basis-64"><Search className="absolute left-3 top-3 h-4 w-4 text-slate-500"/><input type="search" aria-label="Search customers, phones or bills" placeholder="Customer, phone or bill number" value={query} onChange={e=>{setQuery(e.target.value);setLimit(30);}} className="w-full rounded-lg border py-2 pl-9 pr-2 text-sm"/></label>
    <ReportExportMenu settings={scoped} report={()=>({title:'Customer outstanding balances',filename:'customer-balances-'+data.asOf,period:data.asOf+' | '+(bucket||'All ages')+' | Matching accounts, full balances',headers:['Customer','Customer ID','Outstanding (LKR)','Pending cheques (LKR)','Oldest overdue (days)','Status'],rows:rows.map(({account:a,days,review})=>[a.name,a.id,a.recorded_balance,a.pending_cheques,days,review?'Review':'Recorded']),moneyColumns:[2,3]})}/></div>
    <div className="flex flex-wrap gap-2">{['',...data.buckets.map(b=>b.bucket)].map(b=><button key={b} type="button" aria-pressed={b===bucket} onClick={()=>{setBucket(b);setLimit(30);}} className={'rounded-lg px-3 py-2 text-xs font-bold '+(colors[b]||'bg-slate-100 text-slate-800')+(b===bucket?' ring-2 ring-slate-800':'')}>{b||'All customers'}{colors[b]&&b!=='Review'?' days':''}</button>)}</div>
    <p className="text-xs text-slate-600">{rows.length} matching accounts · Full balances, sorted by oldest overdue bill</p>
-   {rows.slice(0,limit).map(({account:a,contact,days,review,available})=><article key={a.id} className="grid grid-cols-2 items-start gap-3 border-t py-3 xl:grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,1.5fr)]">
+   {rows.slice(0,limit).map(({account:a,contact,days,review,available})=><article key={a.id} className="grid grid-cols-2 items-start gap-2 border-t py-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,1.5fr)]">
     <div className="min-w-0 [overflow-wrap:anywhere]"><button type="button" className="text-left font-bold text-slate-900 hover:underline" onClick={()=>open(a.id,'Bills')}>{a.name}</button><p className="text-xs text-slate-500">{contact?.phone||a.id}</p></div>
     <div className="min-w-0 text-right tabular-nums [overflow-wrap:anywhere]"><strong data-customer-balance="" className="inline-block max-w-full">{money(a.recorded_balance)}</strong><p className="text-xs text-slate-600">{review?'Needs reconciliation':days?days+' days overdue':'No known overdue bills'}</p>{a.pending_cheques>0&&<p className="text-xs text-amber-800">Pending: {money(a.pending_cheques)}</p>}</div>
     <div className="col-span-2 flex flex-wrap gap-2 xl:col-span-1 xl:justify-end">

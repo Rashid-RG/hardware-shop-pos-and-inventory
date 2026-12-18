@@ -26,5 +26,5 @@ export function DriveSummary({token,open}:{token:string;open:()=>void}){
   document.addEventListener('visibilitychange',check);
   return ()=>{controller.abort();clearInterval(timer);window.removeEventListener('online',check);document.removeEventListener('visibilitychange',check);};
  },[token]);
- return <button type="button" className="mb-2 text-xs text-slate-600 hover:underline" onClick={open}>Google Drive: {label}</button>;
+ return <button type="button" className="mr-auto text-xs text-slate-600 hover:underline" onClick={open}>Google Drive: {label}</button>;
 }

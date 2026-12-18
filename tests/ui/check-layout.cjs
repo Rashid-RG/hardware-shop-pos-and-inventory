@@ -28,6 +28,8 @@ await es.build({plugins:[{name:'fixtures',setup(build){
  build.onLoad({filter:/components\/.*\.tsx$/},({path})=>{
  const contents=fs.readFileSync(path,'utf8')
  .replace('const [data,setData]=useState<Snapshot|null>(null);','const [data,setData]=useState<Snapshot|null>(globalThis.page==="customer-outstandings"?globalThis.aging:null);')
+ .replace("[selected,setSelected]=useState(''),[section,setSection]", "[selected,setSelected]=useState(globalThis.scenario==='bill-register'?globalThis.billSample.customers[0].id:''),[section,setSection]")
+ .replace("useState<Snapshot|null>(null),[error,setError]=useState(''),[loading,setLoading]=useState(true)","useState(globalThis.scenario==='bill-register'?globalThis.billSample:null),[error,setError]=useState(''),[loading,setLoading]=useState(globalThis.scenario!=='bill-register')")
  .replace(/const \[(isCustOpen|isEmpOpen|isFormOpen|isCategoryModalOpen|isAdjustOpen|isSupOpen|isPOOpen|isReviewOpen|registerOpen|isExpOpen|isLedgerFocused),([^\]]+)\]\s*=\s*useState\(false\)/g,(_,state,setter)=>'const ['+state+','+setter+']=useState(globalThis.scenario==="'+state+'")')
  .replace('const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null)',"const [selectedCustomerId, setSelectedCustomerId]=useState(globalThis.scenario==='file'?'DEMO-001':null)");
  return {contents,loader:'tsx'};
@@ -40,8 +42,13 @@ global.sample=['Hilltop Hardware','Metro Tools','Harbour Supplies','North Road T
 const customers=global.sample.slice(1).map((c,i)=>({id:c.id,name:c.name,recorded_balance:c.creditBalance,pending_cheques:i===1?500:0,requires_review:false,difference:0,unallocated_payments:0}));
 const invoices=customers.map((a,i)=>({customer_id:a.id,invoice_number:'DEMO-'+i,id:'bill-'+i,overdue_days:12+i*30,bucket:['1–30','31–60','61–90'][i],outstanding:a.recorded_balance,source:'Sale',pending_cheques:a.pending_cheques}));
 global.aging={asOf:'2026-12-15',customers,invoices,pendingCheques:500,recordedReceivable:26400,buckets:['Not overdue','1–30','31–60','61–90','90+','No due date','Review'].map(bucket=>({bucket}))};
+const first=customers[0],amount=first.recorded_balance;
+global.billSample={...global.aging,customers:[first],pendingCheques:0,needsReview:0,recordedReceivable:amount,invoiceOutstanding:amount,
+ buckets:global.aging.buckets.map(b=>({...b,amount:b.bucket===invoices[0].bucket?amount:0})),
+ invoices:[{...invoices[0],customer_name:first.name,invoice_day:'2026-11-30',due_date:'2026-12-03',paid:0,return_reduction:0,total:amount}]};
 const screens={};
 const extra=[
+ ['customer-outstandings','bill-register','Customer bills'],
  ['registration','license','Activate TEST license'],['registration','license-ready','Verified license'],
  ['registration','owner-account','Owner account'],['registration','restore-business','Restore an existing business'],
  ['dashboard','other-business','Hilltop Hardware · Sample business'],
@@ -83,6 +90,12 @@ for(const [page,scenario,name] of [...Object.entries({...app.workspaceNames,logi
     const fr=document.createElement('iframe');fr.width=${w};fr.height=${h};fr.style.border='none';document.body.append(fr);
     const d=fr.contentDocument;d.open();d.write('<!doctype html><style>'+css+' *{animation:none!important;transition:none!important}</style><body>'+html);d.close();
     const main=d.querySelector('main')||d.documentElement;
+    if(id==='bill-register'){
+     const row=d.querySelector('.ars-register tbody tr');
+     if(!row?.innerText.includes('DEMO-0'))problems.push('Sample bill missing');
+     else if(${w}>=1024&&row.getBoundingClientRect().bottom>${h}-48)problems.push('First bill too low');
+     if(!d.querySelector('.ars-export:not([open]) summary'))problems.push('Expected compact exports');
+    }
     if(id==='customer-outstandings'){
      const amounts=[...d.querySelectorAll('[data-customer-balance]')];
      const edges=amounts.map(el=>el.getBoundingClientRect().right);

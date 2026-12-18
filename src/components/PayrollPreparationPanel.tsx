@@ -29,17 +29,26 @@ function PayrollSections(props:Props){
  const [section,setSection]=useState<'monthly'|'policies'|'eligibility'|'advances'|'payments'|'statutory'|'reports'|'reconciliation'|'advanceReconciliation'|'salaryPayable'|'accountingOverview'|'statutoryControls'>('monthly');
  return <div className="space-y-3">
   <nav aria-label="Payroll sections" className="flex flex-wrap gap-2 rounded-xl border bg-white p-2">
-   <button type="button" aria-pressed={section==='monthly'} className={button+' '+(section==='monthly'?'bg-slate-900 text-white':'bg-white text-slate-700')} onClick={()=>setSection('monthly')}>Monthly payroll</button>
-   <button type="button" aria-pressed={section==='policies'} className={button+' '+(section==='policies'?'bg-slate-900 text-white':'bg-white text-slate-700')} onClick={()=>setSection('policies')}>Statutory policies</button>
-   <button type="button" aria-pressed={section==='eligibility'} className={button+' '+(section==='eligibility'?'bg-slate-900 text-white':'bg-white text-slate-700')} onClick={()=>setSection('eligibility')}>Employee eligibility</button>
-   <button type="button" aria-pressed={section==='advances'} className={button+' '+(section==='advances'?'bg-slate-900 text-white':'bg-white text-slate-700')} onClick={()=>setSection('advances')}>Salary advances</button>
-   <button type="button" aria-pressed={section==='payments'} className={button+' '+(section==='payments'?'bg-slate-900 text-white':'bg-white text-slate-700')} onClick={()=>setSection('payments')}>Salary payments</button>
-   <button type="button" aria-pressed={section==='statutory'} className={button+' '+(section==='statutory'?'bg-slate-900 text-white':'bg-white text-slate-700')} onClick={()=>setSection('statutory')}>EPF / ETF settlements</button>
-   <button type="button" aria-pressed={section==='reports'} className={button+' '+(section==='reports'?'bg-slate-900 text-white':'bg-white text-slate-700')} onClick={()=>setSection('reports')}>Payroll reports</button>
-   <button type="button" aria-pressed={section==='reconciliation'} className={button+' '+(section==='reconciliation'?'bg-slate-900 text-white':'bg-white text-slate-700')} onClick={()=>setSection('reconciliation')}>Reconciliation</button>
-   <button type="button" aria-pressed={section==='advanceReconciliation'} className={button+' '+(section==='advanceReconciliation'?'bg-slate-900 text-white':'bg-white text-slate-700')} onClick={()=>setSection('advanceReconciliation')}>Advance reconciliation</button>
-   <button type="button" aria-pressed={section==='salaryPayable'} className={button+' '+(section==='salaryPayable'?'bg-slate-900 text-white':'bg-white text-slate-700')} onClick={()=>setSection('salaryPayable')}>Salary payable control</button>
-   <button type="button" aria-pressed={section==='accountingOverview'||section==='statutoryControls'} className={button+' '+(section==='accountingOverview'||section==='statutoryControls'?'bg-slate-900 text-white':'bg-white text-slate-700')} onClick={()=>setSection('accountingOverview')}>Accounting overview</button>
+   <button type="button" aria-pressed={section==='monthly'} className={'ars-pay-shortcut '+button+' '+(section==='monthly'?'bg-slate-900 text-white':'bg-white text-slate-700')} onClick={()=>setSection('monthly')}>Monthly payroll</button>
+   <button type="button" aria-pressed={section==='advances'} className={'ars-pay-shortcut '+button+' '+(section==='advances'?'bg-slate-900 text-white':'bg-white text-slate-700')} onClick={()=>setSection('advances')}>Salary advances</button>
+   <button type="button" aria-pressed={section==='payments'} className={'ars-pay-shortcut '+button+' '+(section==='payments'?'bg-slate-900 text-white':'bg-white text-slate-700')} onClick={()=>setSection('payments')}>Salary payments</button>
+   <button type="button" aria-pressed={section==='reports'} className={'ars-pay-shortcut '+button+' '+(section==='reports'?'bg-slate-900 text-white':'bg-white text-slate-700')} onClick={()=>setSection('reports')}>Payroll reports</button>
+   <label className="ml-auto flex min-w-0 items-center gap-2 text-xs font-semibold">All sections
+    <select className="min-w-0 rounded-lg border border-slate-300 bg-white p-2 text-sm" value={section} onChange={event=>setSection(event.target.value as typeof section)}>
+     <option value="monthly">Monthly payroll</option>
+     <option value="policies">Statutory policies</option>
+     <option value="eligibility">Employee eligibility</option>
+     <option value="advances">Salary advances</option>
+     <option value="payments">Salary payments</option>
+     <option value="statutory">EPF / ETF settlements</option>
+     <option value="reports">Payroll reports</option>
+     <option value="reconciliation">Reconciliation</option>
+     <option value="advanceReconciliation">Advance reconciliation</option>
+     <option value="salaryPayable">Salary payable control</option>
+     <option value="accountingOverview">Accounting overview</option>
+     {section==='statutoryControls'&&<option value="statutoryControls">Statutory controls</option>}
+    </select>
+   </label>
   </nav>
   {section==='accountingOverview'?<PayrollAccountingOverview shopId={props.shopId} authToken={props.authToken} onOpen={id=>setSection(id==='salary'?'salaryPayable':id==='advances'?'advanceReconciliation':'statutoryControls')}/>:section==='statutoryControls'?<StatutoryControlPanel shopId={props.shopId} authToken={props.authToken}/>:section==='salaryPayable'?<SalaryPayablePanel shopId={props.shopId} authToken={props.authToken}/>:section==='advanceReconciliation'?<EmployeeAdvanceReconciliationPanel shopId={props.shopId} authToken={props.authToken}/>:section==='reconciliation'?<PayrollReconciliationPanel shopId={props.shopId} authToken={props.authToken}/>:section==='reports'?<MonthlyPayrollReportPanel shopId={props.shopId} authToken={props.authToken}/>:section==='monthly'?<PayrollWorkspace {...props}/>:section==='policies'?<PayrollPolicyPanel shopId={props.shopId} authToken={props.authToken} owner={props.owner}/>:section==='eligibility'?<PayrollEligibilityPanel {...props}/>:section==='advances'?<EmployeeAdvancePanel {...props}/>:section==='payments'?<SalaryPaymentPanel shopId={props.shopId} authToken={props.authToken}/>:<StatutorySettlementPanel shopId={props.shopId} authToken={props.authToken}/>}
  </div>;
