@@ -220,6 +220,12 @@ function Select-ArsSetupDestination {
   $reset.SetBounds(26,244,226,36)
   $reset.Add_Click({$pathBox.Text=$env:LOCALAPPDATA}.GetNewClosure())
   $form.Controls.Add($reset)
+  $mailOption=New-Object Windows.Forms.CheckBox
+  $mailOption.Text='Use a TEST email setup file'
+  $mailOption.SetBounds(268,244,340,36)
+  $mailOption.Checked=$false
+  $mailOption.Enabled=-not (Test-Path -LiteralPath (Join-Path $root 'rsn-pilot-mail.txt'))
+  $form.Controls.Add($mailOption)
   $warning=New-Object Windows.Forms.Label
   $warning.SetBounds(26,290,586,62)
   $warning.ForeColor=[Drawing.Color]::DarkRed
@@ -248,6 +254,7 @@ function Select-ArsSetupDestination {
    $result=$form.ShowDialog($script:progressForm)
   } else { $result=$form.ShowDialog() }
   if ($result -ne [Windows.Forms.DialogResult]::OK) { return $null }
+  $script:arsSelectMailProfile=$mailOption.Checked
   $parent=[IO.Path]::GetFullPath($pathBox.Text.Trim())
   if ($parent -notmatch '^[A-Za-z]:\\' -or -not (Test-Path -LiteralPath $parent -PathType Container)) { throw 'Choose an existing local installation folder.' }
   return (Join-Path $parent 'ARS Distributor')
