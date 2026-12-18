@@ -39,7 +39,7 @@ test('fixed HTTPS provider endpoint and accepted response; repeat reservation ca
  const fetchImpl=async(url,options)=>{
   events.push('send');
   assert.equal(url,'https://api.brevo.com/v3/smtp/email');
-  assert.equal(options.redirect,'error');
+  assert.equal(options.redirect,'manual');
   assert.equal(options.headers['api-key'],'test-secret');
   assert.equal(JSON.parse(options.body).to[0].email,common.authorizedRecipient);
   return {status:201,json:async()=>({messageId:'provider-id'})};
@@ -48,6 +48,18 @@ test('fixed HTTPS provider endpoint and accepted response; repeat reservation ca
  assert.deepEqual(await submitManagedProviderMail(args),{state:'accepted'});
  assert.deepEqual(await submitManagedProviderMail(args),{state:'uncertain'});
  assert.deepEqual(events,['reserve','send','reserve']);
+});
+test('owner verification never follows a Brevo redirect or retries it',async()=>{
+ for(const status of [301,302,303,307,308]){
+  const calls=[];
+  const fetchImpl=async(url,options)=>{
+   calls.push([url,options.redirect]);
+   return new Response(null,{status,headers:{Location:'https://redirect.invalid/'}});
+  };
+  const result=await submitManagedProviderMail({...common,kind:'owner-verification',apiKey:'test-secret',reserve:async()=>true,fetchImpl});
+  assert.deepEqual(calls,[['https://api.brevo.com/v3/smtp/email','manual']]);
+  assert.deepEqual(result,{state:'uncertain'});
+ }
 });
 test('ambiguous outcomes do not trigger provider retries or return raw errors',async()=>{
  for(const result of [new Error('sensitive network error'),{status:429},{status:503},{status:201,json:async()=>({})},{status:201,json:async()=>{throw Error('bad response');}}]){

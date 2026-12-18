@@ -60,7 +60,8 @@ export async function submitManagedProviderMail({apiKey,sender,authorizedRecipie
  try{payload=prepareManagedProviderRequest({authorizedRecipient,sender,kind,rendered});}catch{return {state:'not-submitted'};}
  try{if(await reserve()!==true)return {state:'uncertain'};}catch{return {state:'uncertain'};}
  try{
-  const response=await fetchImpl(endpoint,{method:'POST',redirect:'error',headers:{'api-key':apiKey,'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(20000)});
+  // Older Workers reject 'error' before dispatch. Never follow a redirect with the API key.
+  const response=await fetchImpl(endpoint,{method:'POST',redirect:'manual',headers:{'api-key':apiKey,'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(20000)});
   if(response.status!==201)return {state:'uncertain'};
   const data=await response.json();
   if(typeof data?.messageId!=='string'||!data.messageId.trim()||data.messageId.length>512)return {state:'uncertain'};
