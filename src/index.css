@@ -40,3 +40,108 @@
 @media (prefers-reduced-motion: reduce) {
   .animate-fade-in { animation: none; }
 }
+
+/* Quick billing only. Keep the surrounding workspace scrollable on short displays. */
+@media screen and (min-width: 1024px) {
+  main:has(#pos-invoice-product-search) > header {
+    padding-block: 3px;
+  }
+  main:has(#pos-invoice-product-search) > header div:has(> #ars-workspace-title) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 12px;
+  }
+  main:has(#pos-invoice-product-search) > header + div { padding-block: 4px; }
+
+  .ars-quick {
+    height: calc(100dvh - 84px);
+    min-height: 460px;
+    padding: 5px 10px;
+    overflow-y: auto;
+  }
+  /* One toolbar with operator, shortcuts and layout switch. New invoice stays in the app header. */
+  .ars-quick > .bill-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 5px 10px;
+    margin-bottom: 5px;
+  }
+  .ars-quick > .bill-head > * {
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+  .ars-quick > .bill-head > .bill-keys {
+    grid-column: 2;
+    grid-row: 1;
+    padding: 0;
+    font-size: 11px;
+  }
+  .ars-quick > .bill-head > .bill-toolbar {
+    grid-column: 1;
+    grid-row: 1;
+    padding: 0;
+    border: 0;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .ars-quick #pos-new-invoice { display: none; }
+  .ars-quick .bill-layout { padding: 2px; }
+  .ars-quick .bill-toolbar > div:first-child {
+    display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 10px;
+  }
+  .ars-quick .bill-assignment {
+    grid-template-columns: 1.25fr 1fr;
+  }
+  .ars-quick .bill-assignment > button {
+    display: flex; flex-wrap: wrap; gap: 0 10px; align-items: center;
+    padding: 4px 9px; border-radius: 6px; min-height: 34px;
+  }
+  .ars-quick .bill-assignment span {
+    margin: 0; overflow-wrap: anywhere;
+  }
+  .ars-quick .bill-search > :is(input,button) { padding-block: 5px; min-height: 34px; }
+  /* Keep the saved-copy warning and every draft action visible. */
+  .ars-quick > .bill-draft {
+    display: flex; align-items: center; flex-wrap: wrap;
+    gap: 2px 12px; margin-bottom: 0; padding: 3px 8px;
+  }
+  .ars-quick > .bill-draft > div { display: contents; }
+  .ars-quick > .bill-draft > div > div { order: 1; margin-left: auto; }
+  .ars-quick > .bill-draft p { margin: 0; font-size: 11px; }
+  .ars-quick > .bill-columns {
+    margin: 0; padding: 5px 4px; background: #f8fafc;
+  }
+  .ars-quick > #pos-cart-scroller {
+    min-height: 120px; scrollbar-gutter: stable;
+  }
+  .ars-quick #pos-cart-scroller > .grid {
+    margin: 0; padding-block: 3px; min-height: 38px;
+  }
+  .ars-quick #pos-cart-scroller > .grid > div:first-child > :is(p,button) {
+    display: inline; margin: 0 8px 0 0; vertical-align: baseline; overflow-wrap: anywhere;
+  }
+  .ars-quick #pos-cart-scroller .font-mono.pt-2 { padding-top: 0; }
+  .ars-quick #pos-cart-scroller .text-right:has(> button[aria-label^="Remove "]) {
+    display: flex; justify-content: flex-end; align-items: center; gap: 4px; flex-wrap: wrap;
+  }
+  .ars-quick #pos-cart-scroller button[aria-label^="Remove "] { margin: 0; padding: 5px; }
+  .ars-quick > .bill-total { padding-top: 4px; }
+  .ars-quick div:has(> #pos-total-price) {
+    display: flex; flex-wrap: wrap; gap: 0 10px; align-items: center;
+  }
+  .ars-quick #pos-review-trigger { padding-block: 7px; }
+}
+
+@media screen and (min-width: 640px) and (min-height: 600px) {
+  #receipt-modal-backdrop .ars-receipt-preview {
+    max-height: calc(100dvh - 22rem);
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+  }
+}
+@media screen and (min-width: 1024px) and (max-width: 1199px) {
+  .ars-quick > .bill-head > .bill-keys { display: none; }
+  .ars-quick > .bill-head > .bill-toolbar { grid-column: 1 / -1; }
+}
