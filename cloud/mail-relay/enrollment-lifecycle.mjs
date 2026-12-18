@@ -28,3 +28,34 @@ export async function replaceExpiredInvitation(db,{previousInstallationId,prepar
  if(!row||Number(row.expires_at)!==expiresAt||expiresAt<=seconds())throw Error('Invitation replacement unavailable.');
  return Object.freeze({invite,ownerId,email,installationId,expiresAt});
 }
+
+// Same setup only. The reviewed issue time identifies the predecessor even
+// after multiple expirations. Never retry a write with a different package.
+export async function reissueExpiredSetup(db,{setupId,previousIssuedAt,prepared}={}){
+ const now=seconds();
+ if(!uuid(setupId)||!Number.isSafeInteger(previousIssuedAt)||previousIssuedAt<=0||previousIssuedAt+900>now||
+    !prepared||Object.keys(prepared).sort().join(',')!=='email,expiresAt,installationId,invite,ownerId'||
+    prepared.installationId!==setupId||!identity(prepared.ownerId)||!emailValid(prepared.email)||
+    !tokenValid(prepared.invite)||!Number.isSafeInteger(prepared.expiresAt)||prepared.expiresAt<=now||prepared.expiresAt>now+900)
+  throw Error('Expired predecessor and matching retained setup invitation required.');
+ const {ownerId,email,expiresAt,invite}=prepared;
+ const hash=await inviteHash(invite);
+ const eligible=`e.owner_id=? AND e.email=? COLLATE BINARY AND e.installation_id=?
+  AND e.revoked=0 AND e.redeemed_at IS NULL AND e.credential_hash IS NULL
+  AND EXISTS(SELECT 1 FROM mail_owners o JOIN mail_owner_approvals a ON a.owner_id=o.owner_id
+   AND a.email=o.email COLLATE BINARY AND a.daily_limit=o.daily_limit
+   WHERE o.owner_id=e.owner_id AND o.email=e.email COLLATE BINARY AND o.revision=e.owner_revision
+   AND o.enabled=1 AND o.verified=0)
+  AND NOT EXISTS(SELECT 1 FROM mail_installations i WHERE i.owner_id=e.owner_id OR i.installation_id=e.installation_id)`;
+ await db.prepare(`UPDATE mail_enrollment_invites AS e SET invite_hash=?,issued_at=?,expires_at=?
+  WHERE ${eligible} AND e.issued_at=? AND e.expires_at=? AND e.expires_at<=unixepoch()
+  AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='mail_invite_replace_or_reissue')
+  RETURNING owner_id`).bind(hash,expiresAt-900,expiresAt,ownerId,email,setupId,previousIssuedAt,previousIssuedAt+900).first();
+ const row=await db.prepare(`SELECT e.owner_id FROM mail_enrollment_invites e
+  JOIN mail_invite_reissues r ON r.successor_hash=e.invite_hash AND r.owner_id=e.owner_id
+   AND r.installation_id=e.installation_id AND r.owner_revision=e.owner_revision AND r.email=e.email COLLATE BINARY
+  WHERE ${eligible} AND r.issued_at=? AND e.invite_hash=? AND e.expires_at=? AND e.expires_at>unixepoch()`)
+  .bind(ownerId,email,setupId,previousIssuedAt,hash,expiresAt).first();
+ if(row?.owner_id!==ownerId)throw Error('Same-setup reissue not confirmed.');
+ return Object.freeze({...prepared});
+}

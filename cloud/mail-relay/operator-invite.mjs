@@ -1,7 +1,7 @@
 // Trusted staging operator only; never installed as a public worker route.
 // Cloudflare credentials are read by the operator CLI, not by the POS.
 import {prepareMailEnrollmentInvite,publishPreparedMailEnrollmentInvite} from './enrollment.mjs';
-import {approveStagingOwner,replaceExpiredInvitation} from './enrollment-lifecycle.mjs';
+import {approveStagingOwner,replaceExpiredInvitation,reissueExpiredSetup} from './enrollment-lifecycle.mjs';
 import {open,lstat,realpath,link,unlink} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import path from 'node:path';
@@ -58,16 +58,18 @@ async function requireAbsent(filename){
 // One pending package is durably retained before the D1 write. Explicit
 // resume reuses it; a lost response cannot cause a replacement invitation.
 // Only the ready file is approved for confidential delivery to the owner.
-export async function runTrustedInvitation({db,action,ownerId,email,directory,previousInstallationId,setupId}={}){
- if(!db||!['issue','resume','replace','resume-replacement'].includes(action)||typeof ownerId!=='string'||!ownerPattern.test(ownerId))throw Error('Trusted invitation operation required.');
+export async function runTrustedInvitation({db,action,ownerId,email,directory,previousInstallationId,setupId,previousIssuedAt}={}){
+ if(!db||!['issue','resume','replace','resume-replacement','reissue','resume-reissue'].includes(action)||typeof ownerId!=='string'||!ownerPattern.test(ownerId))throw Error('Trusted invitation operation required.');
+ const reissue=action==='reissue'||action==='resume-reissue';
+ if(reissue?(!installationPattern.test(setupId)||!Number.isSafeInteger(previousIssuedAt)||previousIssuedAt<=0||previousIssuedAt+900>Math.floor(Date.now()/1000)):previousIssuedAt!==undefined)throw Error('Reviewed expired issue time required.');
  const replacement=action==='replace'||action==='resume-replacement';
  if(replacement?(typeof previousInstallationId!=='string'||!installationPattern.test(previousInstallationId)):previousInstallationId!==undefined)throw Error('Exact reviewed previous installation UUID required for replacement only.');
- if(setupId!==undefined&&(typeof setupId!=='string'||!installationPattern.test(setupId)||setupId===previousInstallationId||!['issue','replace'].includes(action)))throw Error('Fresh setup identity required.');
- const stem=replacement?ownerId+'.replacement-'+previousInstallationId:ownerId;
+ if(setupId!==undefined&&(typeof setupId!=='string'||!installationPattern.test(setupId)||setupId===previousInstallationId||!reissue&&!['issue','replace'].includes(action)))throw Error('Fresh setup identity required.');
+ const stem=reissue?ownerId+'.reissue-'+setupId+'-'+previousIssuedAt:replacement?ownerId+'.replacement-'+previousInstallationId:ownerId;
  const dir=await privateDirectory(directory),pending=path.join(dir,stem+'.pending.json'),ready=path.join(dir,stem+'.ready.json');
  await requireAbsent(ready);
  let prepared;
- if(action==='issue'||action==='replace'){
+ if(action==='issue'||action==='replace'||action==='reissue'){
   prepared=prepareMailEnrollmentInvite({ownerId,expectedEmail:email});
   // Only the trusted operator can bind an independently reviewed fresh installer ID.
   if(setupId!==undefined)prepared=Object.freeze({...prepared,installationId:setupId});
@@ -78,7 +80,7 @@ export async function runTrustedInvitation({db,action,ownerId,email,directory,pr
   prepared=await readPrepared(pending);
   if(prepared?.ownerId!==ownerId||prepared?.email!==email)throw Error('Pending owner differs.');
  }
- const confirmed=replacement?await replaceExpiredInvitation(db,{previousInstallationId,prepared}):await publishPreparedMailEnrollmentInvite(db,prepared);
+ const confirmed=reissue?await reissueExpiredSetup(db,{setupId,previousIssuedAt,prepared}):replacement?await replaceExpiredInvitation(db,{previousInstallationId,prepared}):await publishPreparedMailEnrollmentInvite(db,prepared);
  // Atomic publication in the same private directory; never clobber output.
  // A crash before publication leaves only the exact pending package.
  await link(pending,ready);
@@ -93,6 +95,10 @@ export async function runTrustedOperatorCommand({db,args}={}){
  if(!Array.isArray(args)||args.some(x=>typeof x!=='string'))throw Error('Invalid operator arguments.');
  const [action,ownerId,email,fourth,fifth,sixth,...extra]=args;
  if(!ownerId||!email)throw Error('Invalid operator arguments.');
+ if(action==='reissue-for-setup'||action==='resume-reissue'){
+  if(args.length!==7||args[6]!=='--reviewed'||!installationPattern.test(fourth)||!fifth||!(/^[1-9][0-9]{0,10}$/).test(sixth))throw Error('Review the exact setup and expired issue time.');
+  return runTrustedInvitation({db,action:action==='resume-reissue'?action:'reissue',ownerId,email,setupId:fourth,directory:fifth,previousIssuedAt:Number(sixth)});
+ }
  if(action==='issue-for-setup'||action==='replace-for-setup'){
   const replacement=action==='replace-for-setup';
   const [,,,setupId,directory]=args;

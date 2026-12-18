@@ -33,3 +33,23 @@ Issue only when the approved local administrator is ready. Transfer the private 
 Open My account → Business email. Confirm the registered address and use the installation invitation. Requesting an OTP is a separate action that can send a real test email. Use only an approved TEST inbox. This profile leaves activation, automatic delivery, customer verification, recovery and renewal off.
 
 Google Drive requires a separately enabled, verified owner for new backup setup. After separate authorization, verify Google account ownership, save both recovery keys securely, test an encrypted backup, and test restoration in isolation before handover. Never use recovery mode to bypass owner verification.
+
+## Expired invitation on the same TEST installation
+
+Use this procedure only when the original setup ID still matches the installed ERP. A change of PC or installation still uses the separate replacement procedure above.
+
+1. Confirm the staging database identity, take a backup, and verify that migration 0005 and its original replacement trigger are present. Test the upgrade on a disposable copy. Apply `cloud/mail-relay/migrations/20261218_same_setup_reissue.sql` once as an atomic migration. Verify that the new trigger is present, the old replacement trigger is absent, and the invitation and retirement rows are unchanged. Stop on schema drift or incomplete migration. Keep the history tables intact.
+2. Independently review the registered owner, approval, installed setup UUID and exact expired invitation. Record its `issued_at` as Unix seconds in `issued`. Require an unrevoked, unredeemed invitation and no installation. Keep the existing ERP runtime configuration unchanged.
+3. On the trusted POSIX operator host, use an owner-only directory and run the following command once.
+
+```sh
+node cloud/mail-relay/operator-invite.mjs reissue-for-setup "$owner" "$email" "$setupId" "$directory" "$issued" --reviewed
+```
+
+If the response is lost, check for a ready file first. If only the protected pending file exists, resume with the same arguments while that package remains valid.
+
+```sh
+node cloud/mail-relay/operator-invite.mjs resume-reissue "$owner" "$email" "$setupId" "$directory" "$issued" --reviewed
+```
+
+Only transfer the confirmed ready package privately. Each reissue records the previous hash and its successor in `mail_invite_reissues`. Only a change of installation retires the setup ID in `mail_enrollment_retired`. The relay grants verification scope only. Reissuing does not enable automatic delivery or recovery.
