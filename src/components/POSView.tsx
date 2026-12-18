@@ -1891,18 +1891,18 @@ export default function POSView({
       </div>
 
       {/* Compact order summary: 4 of 12 desktop columns */}
-      <div className={`${expandedInvoice ? 'lg:col-span-12' : wholesaleLayout ? 'lg:col-span-8' : 'lg:col-span-5'} min-w-0 bg-white rounded-xl border border-slate-200 shadow-sm p-3 flex-col min-h-[400px] lg:h-[calc(100dvh-115px)] lg:min-h-[440px] lg:overflow-hidden ${expandedInvoice || activeMobileView === 'cart' ? 'flex' : 'hidden lg:flex'}`}>
-        <div className="shrink-0">
-          <div className="hidden lg:flex flex-wrap gap-x-3 gap-y-1 pb-2 text-[10px] text-slate-500" aria-label="Billing keyboard shortcuts"><span>F2 Search</span><span>F3 Customer</span><span>F4 Representative</span><span>F8 Review</span><span>Ctrl+N New draft</span></div>
+      <div className={`${expandedInvoice ? 'lg:col-span-12 ars-quick' : wholesaleLayout ? 'lg:col-span-8' : 'lg:col-span-5'} min-w-0 bg-white rounded-xl border border-slate-200 shadow-sm p-3 flex-col min-h-[400px] lg:h-[calc(100dvh-115px)] lg:min-h-[440px] lg:overflow-hidden ${expandedInvoice || activeMobileView === 'cart' ? 'flex' : 'hidden lg:flex'}`}>
+        <div className="bill-head shrink-0">
+          <div className="bill-keys hidden lg:flex flex-wrap gap-x-3 gap-y-1 pb-2 text-[10px] text-slate-500" aria-label="Billing keyboard shortcuts"><span>F2 Search</span><span>F3 Customer</span><span>F4 Representative</span><span>F8 Review</span><span>Ctrl+N New draft</span></div>
           {/* Active Operator Banner */}
-          <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 mb-2 text-xs font-sans">
+          <div className="bill-toolbar flex items-center justify-between pb-1.5 border-b border-slate-100 mb-2 text-xs font-sans">
             <div>
               <p className="text-sm font-bold text-slate-900">Current invoice</p>
               <p className="font-medium text-slate-800">Operator: <span className="text-indigo-600 font-semibold">{cashierName}</span></p>
             </div>
             <div className="flex flex-wrap items-center justify-end gap-2">
               <button type="button" id="pos-new-invoice" disabled={isSubmitting||checkoutUncertain||savedBusy} onClick={()=>window.dispatchEvent(new Event('ars:new-invoice'))} className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-50 disabled:opacity-40"><Plus className="h-4 w-4" aria-hidden="true"/>New invoice</button>
-            <div className="p-1 px-2.5 bg-slate-50 rounded-md border border-slate-150 text-slate-600 text-[11px] font-mono">
+            <div className="bill-layout p-1 px-2.5 bg-slate-50 rounded-md border border-slate-150 text-slate-600 text-[11px] font-mono">
               <div role="group" aria-label="Billing layout" className="hidden lg:flex gap-1">{(['wholesale','grid','quick'] as const).map(mode=><button key={mode} type="button" aria-pressed={billingLayout===mode} onClick={()=>{setBillingLayout(mode);setActiveMobileView('cart');setShowInvoiceProducts(false);}} className={'rounded px-2 py-1 font-semibold '+(billingLayout===mode?'bg-[#182a45] text-white':'text-slate-600 hover:bg-slate-200')}>{({wholesale:'Wholesale',grid:'Product grid',quick:'Quick billing'})[mode]}</button>)}</div>
               <span className="lg:hidden">Invoice</span>
             </div>
@@ -1917,7 +1917,7 @@ export default function POSView({
           )}
 
           {/* Required bill assignment is shown in summary, edited in focused dialogs. */}
-          <div className="mb-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2" aria-label="Invoice assignment">
+          <div className="bill-assignment mb-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2" aria-label="Invoice assignment">
             <button type="button" id="pos-open-customer" onClick={() => {setCustomerSearch('');setDraftCustomerId(selectedCustomer.id === 'cust-walkin' ? '' : selectedCustomer.id);setSetupDialog('customer');}}
               className="min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5 text-left transition hover:border-indigo-300 hover:bg-indigo-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500">
               <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">1 · Customer shop *</span>
@@ -1933,7 +1933,7 @@ export default function POSView({
             </button>
           </div>
           {expandedInvoice && (
-            <div className="relative mb-2 flex gap-2">
+            <div className="bill-search relative mb-2 flex gap-2">
               <input id="pos-invoice-product-search" aria-label="Find product for invoice" placeholder="Search product, SKU or barcode..." value={searchTerm}
                 onFocus={() => { setSelectedCategory('All'); setShowInvoiceProducts(true); }}
                 onChange={event => { setSearchTerm(event.target.value); setShowInvoiceProducts(true); }}
@@ -1970,7 +1970,7 @@ export default function POSView({
               <button type="button" className="underline font-semibold" onClick={async() => { if (await confirmation.ask({title:'Discard reconciled draft',message:'Confirm the sale was already saved before discarding this draft. No new sale is posted.',confirmLabel:'Discard draft',destructive:true})) { setPendingCheckoutBody(null); setCart([]); setCheckoutUncertain(false); } }}>Already saved — discard draft</button>
             </div>
           </div>}
-          <div className="shrink-0 mb-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+          <div className="bill-draft shrink-0 mb-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold">{savedBusy?(autoSaving.current?'Saving draft…':'Checking saved invoice…'):savedError?'Saved draft needs attention':savedInvoice?(savedAttached?(durableDraftMatches?'Database copy up to date':'Saved copy exists · current changes not saved'):'Unfinished saved invoice found'):'No saved invoice copy'}</span>
               <div className="flex flex-wrap gap-2">
@@ -1986,7 +1986,7 @@ export default function POSView({
             {!savedBusy&&!savedError&&draftHasWork&&!durableDraftMatches&&(!savedInvoice||savedAttached)&&<p className="mt-1 text-slate-600">{pausedSnapshot.current===editableSnapshot?'Automatic saving paused until your next edit.':'Saving draft automatically…'} Save draft stores the current invoice in the database without posting a sale or changing stock.</p>}
           </div>
           {/* Cart Header */}
-          <div className={`shrink-0 grid gap-2 text-xs font-semibold text-slate-600 border-b border-slate-200 pb-2 mb-2 ${wideInvoice ? (wholesaleLayout ? "2xl:grid-cols-[minmax(0,1fr)_75px_80px_75px_55px_65px_95px]" : "lg:grid-cols-[minmax(0,1fr)_110px_105px_100px_75px_90px_115px]") : "grid-cols-1"}`}>
+          <div className={`bill-columns shrink-0 grid gap-2 text-xs font-semibold text-slate-600 border-b border-slate-200 pb-2 mb-2 ${wideInvoice ? (wholesaleLayout ? "2xl:grid-cols-[minmax(0,1fr)_75px_80px_75px_55px_65px_95px]" : "lg:grid-cols-[minmax(0,1fr)_110px_105px_100px_75px_90px_115px]") : "grid-cols-1"}`}>
             <span>Invoice items · {cart.length} lines</span>
             {wideInvoice && <><span className={wholesaleLayout?'hidden 2xl:block text-center':'hidden lg:block text-center'}>U/M</span><span className={wholesaleLayout?"hidden 2xl:block text-right":"hidden lg:block text-right"}>Unit price</span><span className={wholesaleLayout?"hidden 2xl:block text-center":"hidden lg:block text-center"}>Quantity</span><span className={wholesaleLayout?"hidden 2xl:block text-center":"hidden lg:block text-center"}>Disc %</span><span className={wholesaleLayout?"hidden 2xl:block text-center":"hidden lg:block text-center"}>Disc Rs.</span><span className={wholesaleLayout?"hidden 2xl:block text-right":"hidden lg:block text-right"}>Line total</span></>}
           </div>
@@ -2104,7 +2104,7 @@ export default function POSView({
           </div>
 
         {currentStockIssue && <div role="alert" className="shrink-0 mb-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"><strong>Stock correction required:</strong> {currentStockIssue}</div>}
-        <div className="shrink-0 border-t border-slate-200 bg-white pt-2 lg:flex lg:items-center lg:gap-4">
+        <div className="bill-total shrink-0 border-t border-slate-200 bg-white pt-2 lg:flex lg:items-center lg:gap-4">
           <div className="flex flex-1 items-center justify-between gap-3 pb-2 lg:pb-0">
             <div><p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Draft invoice · {cart.length} {cart.length === 1 ? "line" : "lines"}</p>
               <strong id="pos-total-price" className="text-xl font-bold text-slate-900">{formatMoney(total)}</strong></div>
@@ -2597,18 +2597,21 @@ export default function POSView({
       )}
 
       {/* RECEIPT DIALOG MODAL ON CHECKOUT SUCCESS */}
-        {receiptModel && (
-          <div id="receipt-modal-backdrop" role="dialog" aria-modal="true" aria-label="Saved invoice preview" className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-fade-in">
-            <div className="bg-white rounded-xl shadow-2xl p-6 w-full max-w-2xl border border-slate-100 font-sans relative flex flex-col justify-between max-h-[95vh]">
+        {receiptModel && createPortal(
+          <div id="receipt-modal-backdrop" role="dialog" aria-modal="true" aria-label="Saved invoice preview" className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 z-[80] overscroll-contain">
+            <div className="flex w-full max-w-3xl max-h-[calc(100dvh-2rem)] flex-col overflow-hidden rounded-xl bg-white font-sans shadow-2xl">
+              <header className="flex shrink-0 items-center justify-between gap-3 bg-[#182a45] px-4 py-2 text-white">
+                <h2 className="min-w-0 truncate text-sm font-bold">Saved invoice · {receiptModel.invoiceNumber}</h2>
               {/* Dismiss button */}
-              <button
+              <button type="button" aria-label="Close receipt preview" autoFocus
                 onClick={() => setReceiptModel(null)}
-                className="absolute top-4 right-4 text-slate-400 hover:text-slate-600"
+                className="shrink-0 rounded-lg p-2 text-white hover:bg-white/10"
               >
                 <X className="w-5 h-5" />
               </button>
-
-              <div className="overflow-y-auto">
+              </header>
+              <div className="min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-5">
+              <div className="ars-receipt-preview py-2">
                 {effectivePrintFormat === 'a4' && (
                   <div key={taxConfig.activeShopId + ':' + receiptModel.id}><A4InvoicePreview id={receiptModel.id} request={authFetch} /></div>
                 )}
@@ -2804,8 +2807,8 @@ export default function POSView({
                 </div>
 
                 </details>
-                <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
-                  <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-600">Invoice Copy History</h4>
+                <details key={'history-'+receiptModel.id} className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-2">
+                  <summary className="cursor-pointer text-xs font-semibold text-slate-700">Invoice Copy History</summary>
                   {isLoadingPrintHistory ? (
                     <p className="mt-2 text-[11px] text-slate-500">Loading print history...</p>
                   ) : invoicePrintHistory.length === 0 ? (
@@ -2821,12 +2824,13 @@ export default function POSView({
                       ))}
                     </div>
                   )}
-                </div>
+                </details>
 
-                <div className="mt-4 rounded-lg border border-indigo-100 bg-indigo-50/60 p-3">
+                <details key={'audit-'+receiptModel.id} className="mt-2 rounded-lg border border-indigo-100 bg-indigo-50/60 p-2">
+                  <summary className="cursor-pointer text-xs font-semibold text-indigo-700">Invoice Print Audit Report</summary>
                   <div className="flex items-center justify-between gap-2">
                     <h4 className="text-[11px] font-bold uppercase tracking-wider text-indigo-700 flex items-center gap-1.5">
-                      <Filter className="w-3.5 h-3.5" /> Invoice Print Audit Report
+                      <Filter className="w-3.5 h-3.5" /> Report filters
                     </h4>
                     <button
                       type="button"
@@ -2955,15 +2959,15 @@ export default function POSView({
                       </table>
                     )}
                   </div>
-                </div>
+                </details>
               </div>
-
-              {receiptModel.shopId===taxConfig.activeShopId&&receiptModel.status==='Completed'&&<button type="button" className="mt-3 w-full rounded-lg border border-slate-300 py-2 text-xs font-bold" onClick={()=>{try{printDeliveryNote(receiptModel,taxConfig);}catch(e){notify.warning(e instanceof Error?e.message:'Unable to print delivery note');}}}>Print delivery note (no prices)</button>}
+              <div className="ars-receipt-actions border-t border-slate-200 bg-white pb-3">
+              {receiptModel.shopId===taxConfig.activeShopId&&receiptModel.status==='Completed'&&<button type="button" className="mt-2 w-full rounded-lg border border-slate-300 py-2 text-xs font-bold" onClick={()=>{try{printDeliveryNote(receiptModel,taxConfig);}catch(e){notify.warning(e instanceof Error?e.message:'Unable to print delivery note');}}}>Print delivery note (no prices)</button>}
               {/* Action options */}
-              <div className="mt-6 space-y-3">
+              <div className="mt-2 space-y-2">
                 <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2 items-center">
-                  <label className="text-[11px] font-semibold text-slate-600 uppercase tracking-wide">Invoice Copy Type</label>
-                  <select
+                  <label htmlFor="receipt-copy-type" className="text-[11px] font-semibold text-slate-600 uppercase tracking-wide">Invoice Copy Type</label>
+                  <select id="receipt-copy-type"
                     value={selectedCopyType}
                     onChange={(event) => setSelectedCopyType(event.target.value as InvoiceCopyType)}
                     className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 focus:outline-none focus:border-indigo-500"
@@ -3099,8 +3103,10 @@ export default function POSView({
                   </button>
                 </div>
               </div>
+              </div>
+              </div>
             </div>
-          </div>
+          </div>, document.body
         )}
 
         {/* QR Feature Modal */}
