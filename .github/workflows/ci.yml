@@ -379,7 +379,7 @@ jobs:
         run: node --import tsx --test tests/quotation-branding.integration.mjs
       - name: Frontend and server production build
         run: npm run build
-      - name: Check ERP workspace density, billing and email layouts
+      - name: Check ERP workspace density, export accessibility, billing and email layouts
         if: (github.ref == 'refs/heads/codex/windows-owner-otp-shutdown-test' || github.ref == 'refs/heads/codex/windows-v1.0.32-test-handover')
         run: |
           node tests/ui/check-layout.cjs

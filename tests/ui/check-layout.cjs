@@ -111,6 +111,14 @@ for(const [page,scenario,name] of [...Object.entries({...app.workspaceNames,logi
      if(!b.getClientRects().length||fr.contentWindow.getComputedStyle(b).visibility!=='visible')continue;
      if(!b.innerText.trim()&&!b.title&&!b.getAttribute('aria-label')&&!b.getAttribute('aria-labelledby'))problems.push(id+': missing button name '+b.outerHTML.slice(0,100));
     }
+    for(const menu of d.querySelectorAll('details.ars-export')){
+     const actions=[...menu.querySelectorAll('button')];
+     const names=actions.map(b=>b.getAttribute('aria-label'));
+     if(menu.open||names.join('|')!=='Advanced Excel|Download PDF|Print preview|CSV')problems.push(id+': export names missing');
+     menu.open=true;
+     if(actions.some((b,i)=>b.textContent.trim()!==names[i]))problems.push(id+': export label mismatch');
+     menu.open=false;
+    }
     fr.remove();
    }
    const canvas=document.createElement('canvas');canvas.width=84;canvas.height=42;
