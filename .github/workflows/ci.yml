@@ -376,7 +376,7 @@ jobs:
         run: node --import tsx --test tests/quotation-branding.integration.mjs
       - name: Frontend and server production build
         run: npm run build
-      - name: Check isolated ARS UI and email fixtures in Chrome
+      - name: Check ARS layout and email fixtures after Quick Billing and receipt updates
         if: (github.ref == 'refs/heads/codex/windows-owner-otp-shutdown-test' || github.ref == 'refs/heads/codex/windows-v1.0.32-test-handover')
         run: |
           node tests/ui/check-layout.cjs
