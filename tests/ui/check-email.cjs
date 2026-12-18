@@ -19,6 +19,11 @@ async function fixture(){
   if(action==='enroll'&&data.consent&&data.invitation==='fixture')return Response.json({state:'enrolled-staging'});
   if(action==='request'&&data.consent)return Response.json({state:'accepted',challengeId:'sample'});
   if(action==='confirm'&&data.challengeId==='sample')return Response.json({state:data.code==='123456'?'verified-staging':'not-confirmed'});
+  if(action==='inspect')return Response.json({state:'verified-staging'});
+  if(action==='activate'&&data.ownerTestDelivery===true&&data.confirmation==='ACTIVATE NEW MANAGED NOTIFICATIONS'){
+   status={...status,managedActivated:true,managedDeliverySelected:true,verified:true,enabled:true};
+   return Response.json({state:'activated-staging'});
+  }
   throw Error('Invalid request');
  };
  const wait=()=>new Promise(resolve=>setTimeout(resolve,30));
@@ -39,6 +44,7 @@ async function fixture(){
   fill('[autocomplete=current-password]','example');await wait();
   check(button(label)&&!button(label).disabled,label);
   button(label).click();await wait();
+  for(let i=0;i<30&&document.querySelector('button[aria-expanded]')?.disabled;i++)await wait();
  }
  await mount('off');
  check(has('Disconnected')&&!has('SMTP')&&!document.querySelector('input'),'unconfigured');
@@ -59,6 +65,20 @@ async function fixture(){
  check(has('Verification not confirmed'),'incorrect code');
  fill('[autocomplete=one-time-code]','123456');await submit('Verify email');
  check(has('Verified in TEST')&&has('Automatic delivery remains disabled')&&calls.join()==='enroll,request,confirm,confirm','no activation');
+ check(!button('Activate staging notifications'),'default stays disabled');
+ status={...status,ownerTestAvailable:true,managedActivationAvailable:true};
+ await mount('upgraded');
+ check(has('Already verified on this PC?')&&!document.querySelector('[autocomplete=off]')&&!button('Send verification code (OTP)'),'returning verified owner');
+ await submit('Check previously completed verification');
+ const activate='Activate staging notifications';
+ check(button(activate).disabled&&calls.at(-1)==='inspect','inspect only');
+ fill('[autocomplete=current-password]','example');await wait();
+ check(button(activate).disabled,'password alone');
+ document.querySelector('[type=checkbox]').click();await wait();
+ check(!button(activate).disabled,'fresh authorization');
+ button(activate).click();
+ for(let i=0;i<30&&!has('Connected in TEST');i++)await wait();
+ check(has('Connected in TEST')&&calls.join()==='enroll,request,confirm,confirm,inspect,activate','single activation without another OTP');
  status={...base,transportConfigured:true,verified:true,deliveryProtected:true};
  await mount('local');
  check(has('Connected')&&has('Email verified'),'existing connection');
