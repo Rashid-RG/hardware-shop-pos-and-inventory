@@ -7,6 +7,8 @@ $setupSource=$root
 $nativeStaging=$env:ARS_NATIVE_SETUP_STAGING
 $setupCompleted=$false
 $mailSummary=''
+$script:arsSelectMailProfile=$false
+$script:arsLocalMailBytes=$null
 $title = 'RS Nextward ERP | Windows Setup (TEST)'
 $mutex = New-Object System.Threading.Mutex($false,'Local\ARSDistributorFreshSetup')
 $owned = $false
@@ -340,6 +342,23 @@ try {
  Assert-ArsRegistrationVacant ([Environment]::GetFolderPath('DesktopDirectory')) ([Environment]::GetFolderPath('Programs'))
  $destination=Select-ArsSetupDestination
  if (-not $destination) { return }
+ if ($script:arsSelectMailProfile) {
+  $picker=New-Object Windows.Forms.OpenFileDialog
+  try {
+   $picker.Title='Select the RS Nextward TEST email setup file'
+   $picker.Filter='TEST email setup (*.txt)|*.txt'
+   $picker.RestoreDirectory=$true
+   if ($picker.ShowDialog($script:progressForm) -ne [Windows.Forms.DialogResult]::OK) { return }
+   $path=$picker.FileName
+   if ($path -notmatch '^[A-Za-z]:\\' -or ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($path))).DriveType -ne [IO.DriveType]::Fixed) { throw 'Select a file on a local fixed disk.' }
+   Assert-ArsPlainPath $path
+   if ((Get-Item -LiteralPath $path).Length -ne 51) { throw 'Invalid TEST email setup file.' }
+   $script:arsLocalMailBytes=[IO.File]::ReadAllBytes($path)
+   $profileHash=[Security.Cryptography.SHA256]::Create()
+   try { $pin=[BitConverter]::ToString($profileHash.ComputeHash($script:arsLocalMailBytes)).Replace('-','').ToLowerInvariant() } finally { $profileHash.Dispose() }
+   if ($pin -cne '3a7a8e4e3d64e787daabfbc335d55f53919f82f47691e826cbcec8b876d028ed') { throw 'This file is not the approved TEST relay profile.' }
+  } finally { $picker.Dispose() }
+ }
  $recoveryDestination=Get-ArsRecoveryDestination $destination
  if ($recoveryDestination -ne $destination) {
   if (-not (Show-ArsSetupPage 'Recover interrupted installation' ("An earlier setup folder already exists. Setup can continue in a new, separate folder without modifying the earlier files or database."+[Environment]::NewLine+[Environment]::NewLine+"New location: "+$recoveryDestination) 'Use new folder')) { return }
@@ -374,18 +393,23 @@ try {
  $password=New-Secret
  # Both Windows probes extract this block. Keep the mail reader with its caller.
  # Optional installer-owned TEST origin. Never import invitations or operator credentials.
- function Get-ArsFreshTestMail([string]$Project) {
+ function Get-ArsFreshTestMail([string]$Project,[byte[]]$LocalProfile) {
   $name='rsn-pilot-mail.txt'
   $file=Join-Path $Project $name
   $entry=(Get-Content -LiteralPath (Join-Path $Project 'PILOT-FILES.json') -Raw | ConvertFrom-Json).PSObject.Properties[$name]
+  if ($null -ne $LocalProfile) {
+   if ($entry -or (Test-Path -LiteralPath $file)) { throw 'Cannot override packaged TEST mail settings.' }
+   $bytes=$LocalProfile
+  } else {
   if (-not $entry -and -not (Test-Path -LiteralPath $file)) { return }
   if (-not $entry -or -not (Test-Path -LiteralPath $file -PathType Leaf)) { throw 'Incomplete TEST mail package.' }
   Assert-ArsPlainPath $file
   if ((Get-Item -LiteralPath $file).Length -gt 128) { throw 'Invalid TEST mail profile.' }
   $bytes=[IO.File]::ReadAllBytes($file)
+  }
   $sha=[Security.Cryptography.SHA256]::Create()
   try { $actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant() } finally { $sha.Dispose() }
-  if ($actual -cne '3a7a8e4e3d64e787daabfbc335d55f53919f82f47691e826cbcec8b876d028ed' -or $actual -cne $entry.Value.sha256) { throw 'Unexpected TEST relay.' }
+  if ($actual -cne '3a7a8e4e3d64e787daabfbc335d55f53919f82f47691e826cbcec8b876d028ed' -or ($entry -and $actual -cne $entry.Value.sha256)) { throw 'Unexpected TEST relay.' }
   $origin=[Text.Encoding]::ASCII.GetString($bytes)
   $installation=[guid]::NewGuid().ToString('D')
   return @("ARS_MANAGED_MAIL_ORIGIN=$origin","ARS_MANAGED_MAIL_BOOTSTRAP_ID=$installation",
@@ -407,7 +431,7 @@ try {
   $issuer=[Text.Encoding]::ASCII.GetString($bytes)
   if ($digest -ine $issuerEntry.Value.sha256 -or $issuer -cnotmatch '^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=$' -or [Convert]::ToBase64String([Convert]::FromBase64String($issuer)) -cne $issuer) { throw 'Invalid TEST public issuer.' }
  }
- $freshMail=@(Get-ArsFreshTestMail $root)
+ $freshMail=@(Get-ArsFreshTestMail $root -LocalProfile $script:arsLocalMailBytes)
  if ($freshMail.Count) {
   $publicId=($freshMail[1] -split '=',2)[1]
   $mailSummary="`r`n`r`nTEST mail installation ID: $publicId`r`nGive this ID to your TEST administrator for the invitation. Automatic delivery is off."
