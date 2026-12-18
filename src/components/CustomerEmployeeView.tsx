@@ -430,13 +430,13 @@ export default function CustomerEmployeeView({
     setCustomerHistoryType('all');
   };
 
-  const filteredEmployees = employees.filter(
-    (e) =>
-      e.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      e.role.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      staffRoleLabel(e.role).toLowerCase().includes(searchTerm.toLowerCase()) ||
-      e.email.toLowerCase().includes(searchTerm.toLowerCase())
-  );
+  // Saving a customer populates the search box. Only search staff on their own tab.
+  const staffQuery = searchTerm.toLowerCase();
+  const filteredEmployees = activeTab === 'employees' ? employees.filter(e =>
+    [e.name, e.role, staffRoleLabel(e.role), e.email].some(value =>
+      String(value ?? '').toLowerCase().includes(staffQuery)
+    )
+  ) : [];
 
   const customerDirectoryReport = ():BusinessReport => ({
     title:'Customer directory',filename:'ars-customer-directory',period:'Current matching customers',
