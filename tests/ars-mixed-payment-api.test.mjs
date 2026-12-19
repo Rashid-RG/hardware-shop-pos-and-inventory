@@ -13,7 +13,7 @@ test('API verifies protected mixed payment and persists only server-derived orig
  const server=read('server.ts'),db=read('backend/db.ts');
  assert.match(server,/req.body.immediatePaymentConfirmed!==true/);
  assert.match(server,/normalizeImmediateCheckoutPayments\(req.body.immediatePayments\)/);
- assert.match(server,/checkoutTransaction\(tx,[^\n]*checkoutCheque,checkoutCheques,immediatePayments,retireDraft,\(client,invoice\)=>enqueueInvoiceOwnerEmail\(client,invoice,activeShopName\)\)/);
+ assert.match(server,/checkoutTransaction\(tx,[^\n]*checkoutCheque,checkoutCheques,immediatePayments,retireDraft,saleNotifications\(\(client,invoice\)=>enqueueInvoiceOwnerEmail\(client,invoice,activeShopName\)\)\)/);
  assert.match(db,/if\(retireDraft\)await retireDraft\(client\);[\s\S]*?if\(queueOwnerEmail\)await queueOwnerEmail\(client,[^\n]+\);\s+await client\.query\('COMMIT'\)/);
  assert.match(server,/Checkout payment summary is server-generated/);
  assert.match(db,/savedWholesaleMeta=\{\.\.\.tx.wholesaleMeta,checkoutPaymentSummary:checkoutPaymentSummary/);

@@ -44,3 +44,9 @@ test('both ordinary and quote conversion checkouts enqueue within their transact
  const server=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
  assert.equal((server.match(/\(client,invoice\)=>enqueueInvoiceOwnerEmail\(client,invoice,activeShopName\)/g)||[]).length,2);
 });
+test('checkout notification wrapper preserves owner ordering and restricts independent customer queuing',()=>{
+ const source=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const block=source.split('function saleNotifications(')[1].split('const managedMailStagingSelected')[0];
+ assert.match(block,/await queueOwner\(client,invoice\);\s*if\(invoiceTest\(\)&&!customerEmailHeldStaging\(\)\)await queueTestInvoiceAtSale\(client,invoice\);/);
+ assert.equal((source.match(/saleNotifications\(\(client,invoice\)=>enqueueInvoiceOwnerEmail\(client,invoice,activeShopName\)\)/g)||[]).length,2);
+});
