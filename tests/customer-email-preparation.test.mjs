@@ -14,8 +14,9 @@ function fixture({held=job,sale=invoice,payment=receipt,changed=false}={}){
  const db={connect:async()=>c,query:async(sql,args)=>{calls.push({sql,args});return {rows:changed?[]:held?[held]:[]};}};
  return {db,calls,changeSale:v=>{savedSale=v;},changeItem:v=>{savedItem=v;},changePayment:v=>{savedPayment=v;},reverse:()=>{evidence=false;}};
 }
-test('invoice preparation reads scoped committed records and attaches a duplicate PDF only to the verified recipient',async()=>{
+test('invoice preparation reads scoped committed records and attaches an original PDF only to the verified recipient',async()=>{
  const f=fixture();const result=await prepareHeldCustomerEmail({db:f.db,jobId:job.id,shop,renderInvoice:async(tx,profile)=>{assert.equal(tx.shopId,shop.id);assert.equal(tx.customerId,'c-1');assert.equal(tx.salesRepName,'Rep');assert.equal(tx.items[0].productName,'Hammer');assert.equal(profile.id,shop.id);return pdf;}});
+ assert.match(result.message.subject,/Original Copy/);
  assert.equal(result.recipient,job.recipient);assert.equal(result.deliveryAvailable,false);
  assert.equal(result.message.attachments[0].filename,'Invoice-10010.pdf');assert.equal(result.message.attachments[0].content,pdf);
  assert.match(result.message.text,/Please do not reply/);

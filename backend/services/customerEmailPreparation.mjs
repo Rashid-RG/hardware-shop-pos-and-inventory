@@ -90,7 +90,7 @@ export async function prepareHeldCustomerEmail({db,jobId,shop,renderInvoice,rend
   const pdf=await renderInvoice(source,shop);
   if(!Buffer.isBuffer(pdf)||pdf.length<10||pdf.length>5*1024*1024||pdf.subarray(0,5).toString()!=='%PDF-'||!pdf.subarray(-1024).toString().trimEnd().endsWith('%%EOF'))throw Error('Invalid invoice PDF.');
   transportSnapshot={invoice:Object.fromEntries(['id','invoiceNumber','customerName','date','paymentMethod','total'].map(k=>[k,source[k]])),attachment:{content:pdf.toString('base64')}};
-  message={...invoiceEmail({invoice:source,shopName:shop.name,copyType:'Duplicate Copy'}),attachments:[{filename:'Invoice-'+source.invoiceNumber.replace(/[^a-zA-Z0-9_-]/g,'_').slice(0,100)+'.pdf',contentType:'application/pdf',content:pdf}]};
+  message={...invoiceEmail({invoice:source,shopName:shop.name,copyType:'Original Copy'}),attachments:[{filename:'Invoice-'+source.invoiceNumber.replace(/[^a-zA-Z0-9_-]/g,'_').slice(0,100)+'.pdf',contentType:'application/pdf',content:pdf}]};
  }else if(job.kind==='quotation'){
   if(typeof renderQuotation!=='function')throw Error('Approved quotation renderer required.');
   const report=buildCustomerQuotationReport(source);

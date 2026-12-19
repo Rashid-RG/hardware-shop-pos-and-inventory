@@ -525,6 +525,7 @@ export default function POSView({
     uniquePrintedByCount: 0,
   });
   const [auditUserOptions, setAuditUserOptions] = useState<string[]>([]);
+  const [emailMode,setEmailMode]=useState<{id:string;managed:boolean}|null>(null);
   const [shareEmailTo, setShareEmailTo] = useState('');
   const [shareWhatsAppTo, setShareWhatsAppTo] = useState('');
   const [isSharingEmail, setIsSharingEmail] = useState(false);
@@ -1060,6 +1061,7 @@ export default function POSView({
         throw new Error(data.error || 'Failed to load print history');
       }
       const logs = Array.isArray(data.logs) ? data.logs : [];
+      setEmailMode({id:tx.id,managed:data.customerInvoiceTest===true});
       setInvoicePrintHistory(logs);
     } catch {
       setInvoicePrintHistory([]);
@@ -1103,11 +1105,12 @@ export default function POSView({
     setTimeout(() => URL.revokeObjectURL(downloadUrl), 60000);
   };
 
-  const sendInvoiceEmail = async (tx: SalesTransaction, copyType: InvoiceCopyType, printSequence: number) => {
-    const response = await authFetch(`/api/transactions/${tx.id}/share/email`, {
+  const sendInvoiceEmail = async (tx: SalesTransaction, copyType: InvoiceCopyType, printSequence: number, customerInvoiceTest=false) => {
+    const response = await authFetch(`/api/transactions/${encodeURIComponent(tx.id)}/share/email`, {
       method: 'POST',
       body: JSON.stringify({
         to: shareEmailTo,
+        ...(customerInvoiceTest?{customerInvoiceTest:true}:{}),
         copyType,
         printSequence,
       }),
@@ -1189,7 +1192,8 @@ export default function POSView({
       setShareWhatsAppTo('');
       return;
     }
-    const selectedCustomerRecord = customers.find((customer) => customer.id === receiptModel.customerId);
+    setEmailMode(null);
+    const selectedCustomerRecord = customers.find((customer) => customer.id === receiptModel.customerId && (!customer.shopId||customer.shopId===receiptModel.shopId));
     setShareEmailTo(selectedCustomerRecord?.email && selectedCustomerRecord.email !== '-' ? selectedCustomerRecord.email : '');
     setShareWhatsAppTo((receiptModel.customerPhone && receiptModel.customerPhone !== '-') ? receiptModel.customerPhone : '');
     loadInvoicePrintHistory(receiptModel);
@@ -2982,6 +2986,8 @@ export default function POSView({
                   <input
                     type="email"
                     value={shareEmailTo}
+                    readOnly={emailMode?.managed===true}
+                    aria-label="Invoice email recipient"
                     onChange={(event) => setShareEmailTo(event.target.value)}
                     placeholder="Recipient email"
                     className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 focus:outline-none focus:border-indigo-500"
@@ -3074,11 +3080,18 @@ export default function POSView({
                     <MessageCircle className="w-3.5 h-3.5" /> {isSharingWhatsApp ? 'Sending PDF...' : 'Share PDF on WhatsApp'}
                   </button>
 
+                  {emailMode?.managed&&<p className="text-xs text-slate-600">{shareEmailTo?'TEST sends one original to the verified customer. Print copy selection does not change email.':'Select a named customer with a saved email and verified Invoice PDF permission.'}</p>}
                   <button
-                    disabled={isLoggingPrint || isDownloadingPdf || isSharingEmail || isSharingWhatsApp || !shareEmailTo.trim()}
+                    disabled={isLoggingPrint || isDownloadingPdf || isSharingEmail || isSharingWhatsApp || emailMode?.id!==receiptModel.id || !shareEmailTo.trim()}
                     onClick={async () => {
                       try {
+                        if(emailMode?.id!==receiptModel.id)return;
                         setIsSharingEmail(true);
+                        if(emailMode.managed){
+                          const result=await sendInvoiceEmail(receiptModel,'Original Copy',1,true);
+                          notify.warning(result.state==='accepted'?'Provider already accepted this invoice. No second copy sent.':result.state==='pending'?'Already queued. Check customer email history.':'Original invoice queued for permission checks. Delivery is pending.');
+                          return;
+                        }
                         const printAudit = await logInvoicePrint(receiptModel, selectedCopyType);
                         await loadInvoicePrintHistory(receiptModel);
                         await loadInvoicePrintAudit();
@@ -3092,7 +3105,7 @@ export default function POSView({
                     }}
                     className="py-2 text-xs font-bold text-sky-700 bg-sky-50 hover:bg-sky-100 rounded-lg flex items-center justify-center gap-1.5 border border-sky-200 disabled:opacity-60"
                   >
-                    <Mail className="w-3.5 h-3.5" /> {isSharingEmail ? 'Sending Email...' : 'Share by Email'}
+                    <Mail className="w-3.5 h-3.5" /> {isSharingEmail ? 'Checking email…' : emailMode?.managed?'Send by Email · Original Copy':'Share by Email'}
                   </button>
 
                   <button

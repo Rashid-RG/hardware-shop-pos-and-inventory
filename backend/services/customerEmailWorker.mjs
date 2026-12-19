@@ -18,11 +18,11 @@ async function finish(db,j,attemptId,state){
 export async function recoverInterruptedCustomerDelivery(db,shopId){
  return (await db.query("UPDATE ars_customer_email_attempts SET state='uncertain',finished_at=NOW() WHERE shop_id=$1 AND state='submitting'",[shopId])).rowCount;
 }
-export async function runCustomerEmailWorker({db,shop,allowed,prepare,inspect,submit,guard}){
+export async function runCustomerEmailWorker({db,shop,allowed,prepare,inspect,submit,guard,invoiceOnly=false}){
  if(!shop?.id||typeof allowed!=='function'||typeof prepare!=='function'||typeof inspect!=='function'||typeof submit!=='function'||typeof guard?.reserve!=='function'||typeof guard?.authorizeConsent!=='function'||!allowed())return 'paused';
- const rows=(await db.query(currentSql+" AND o.shop_id=$1 AND NOT EXISTS(SELECT 1 FROM ars_customer_email_attempts a WHERE a.job_id=o.id) AND NOT EXISTS(SELECT 1 FROM ars_customer_email_preflight f WHERE f.job_id=o.id AND f.next_attempt_at>NOW()) ORDER BY o.created_at,o.id LIMIT 1",[shop.id])).rows;
+ const rows=(await db.query(currentSql+(invoiceOnly?" AND o.kind='invoice'":'')+" AND o.shop_id=$1 AND NOT EXISTS(SELECT 1 FROM ars_customer_email_attempts a WHERE a.job_id=o.id) AND NOT EXISTS(SELECT 1 FROM ars_customer_email_preflight f WHERE f.job_id=o.id AND f.next_attempt_at>NOW()) ORDER BY o.created_at,o.id LIMIT 1",[shop.id])).rows;
  const j=rows[0];if(!j)return 'idle';
- if(j.shopId!==shop.id||typeof j.incarnation!=='string'||!j.incarnation||!supported.includes(j.kind))return 'paused';
+ if((invoiceOnly&&j.kind!=='invoice')||j.shopId!==shop.id||typeof j.incarnation!=='string'||!j.incarnation||!supported.includes(j.kind))return 'paused';
  let p;
  const stillCurrent=async()=>{
   if(!allowed())return false;

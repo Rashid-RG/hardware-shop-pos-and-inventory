@@ -51,6 +51,7 @@ import {createWindowsAccountCredentialStore,accountIdValid} from './scripts/wind
 import {createManagedMailClient} from './scripts/managed-mail-client.mjs';
 import {createManagedRegistration} from './scripts/managed-registration.mjs';
 import {enrollManagedInstallation} from './scripts/managed-mail-enrollment.mjs';
+import {queueTestInvoiceAtSale,requestTestInvoice} from './backend/services/testCustomerInvoice.mjs';
 import {testOwnerProfile} from './scripts/test-owner-notifications.mjs';
 import {activateManagedMail} from './scripts/managed-mail-activation.mjs';
 import {createManagedMailBindingStore} from './scripts/managed-mail-binding.mjs';
@@ -1050,6 +1051,7 @@ const normalizePaymentStatus = (value?: string) => {
 };
 
 type InvoicePdfMeta = {
+  emailCopy?: boolean;
   copyType: InvoiceCopyType;
   printSequence: number;
   watermarkText: string;
@@ -3984,11 +3986,18 @@ app.post('/api/admin/test-subscription/:operation',requireRole(['Super Admin']),
  }catch{return res.status(503).json({state:'unavailable'});}
 });
 // Staging is explicitly configured by the installed host, not the browser.
-// This signed TEST candidate exposes a separate, owner-only consent path.
+// Owner consent is independent of each customer verification and hosted grant.
 // Never broaden the general activation, recovery or customer feature flags.
 function installedTestOwnerProfile(){
  if(!IS_PRODUCTION||process.platform!=='win32'||!runtimePaths.external||!managedMailStagingSelected())return null;
  return testOwnerProfile({env:process.env,version:buildPackage.version,installed:manualBackupMode()==='windows-installed'});
+}
+const invoiceTest=()=>!!installedTestOwnerProfile()&&process.env.ARS_LISTEN_HOST==='127.0.0.1'&&!recoveryColdStart;
+function saleNotifications(queueOwner:(client:PoolClient,invoice:SalesTransaction)=>Promise<unknown>){
+ return async(client:PoolClient,invoice:SalesTransaction)=>{
+  await queueOwner(client,invoice);
+  if(invoiceTest()&&!customerEmailHeldStaging())await queueTestInvoiceAtSale(client,invoice);
+ };
 }
 const managedMailStagingSelected=()=>process.env.ARS_MANAGED_MAIL_STAGING==='true';
 const managedMailActivationAllowed=()=>managedMailStagingSelected()&&process.env.ARS_MANAGED_MAIL_STAGING_ACTIVATION==='true';
@@ -6709,7 +6718,7 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
       const retired=await discardInvoiceDraft(client,scope,draftRevision);
       if(retired.state!=='discarded')throw Error('Saved invoice draft changed or access denied.');
     };
-    const result=await checkoutTransaction(tx, (req as AppRequest).authUser?.role || 'Cashier', activeShopName, undefined, financialPayment,request,creditTerms,checkoutCheque,checkoutCheques,immediatePayments,retireDraft,(client,invoice)=>enqueueInvoiceOwnerEmail(client,invoice,activeShopName));
+    const result=await checkoutTransaction(tx, (req as AppRequest).authUser?.role || 'Cashier', activeShopName, undefined, financialPayment,request,creditTerms,checkoutCheque,checkoutCheques,immediatePayments,retireDraft,saleNotifications((client,invoice)=>enqueueInvoiceOwnerEmail(client,invoice,activeShopName)));
     if(result.replayed){
       const saved=await loadStateFromNormalized();
       const existing=saved?.transactions.find(t=>t.id===txId&&t.shopId===activeShopId);
@@ -6814,7 +6823,7 @@ app.get('/api/transactions/:id/print-logs', requireRole(['Super Admin', 'Store M
   const logs = db.invoicePrintLogs
     .filter((log) => log.transactionId === tx.id)
     .sort((a, b) => b.printSequence - a.printSequence);
-  res.json({ invoiceNumber: tx.invoiceNumber, printCount: logs.length, logs });
+  res.json({ invoiceNumber: tx.invoiceNumber, printCount: logs.length, logs, customerInvoiceTest: invoiceTest() });
 });
 
 app.get('/api/transactions/:id/pdf', requireRole(['Super Admin', 'Store Manager', 'Cashier']), (req, res) => {
@@ -6880,6 +6889,15 @@ app.post('/api/transactions/:id/share/email', requireRole(['Super Admin', 'Store
     return res.status(400).json({ error: 'Valid recipient email is required' });
   }
 
+  if(installedTestOwnerProfile()||req.body?.customerInvoiceTest===true){
+    if(!invoiceTest()||req.body?.customerInvoiceTest!==true)return res.status(409).json({error:'Reopen this invoice in the TEST app to check customer email availability.'});
+    try{
+      const state=await requestTestInvoice(pool,{shopId:activeShopId,invoiceId:tx.id,customerId:tx.customerId,to});
+      if(state==='ineligible')return res.status(409).json({error:'Check the saved customer address, Invoice PDF permission, mailbox verification and completed sale. Walk-in sales are excluded.'});
+      if(state==='review')return res.status(409).json({error:'A delivery attempt already exists. Check customer email history before taking further action.'});
+      return res.status(state==='accepted'?200:202).json({state});
+    }catch{return res.status(503).json({error:'Could not confirm the queue status. Check customer email history.'});}
+  }
   const copyType = normalizeInvoiceCopyType(String(req.body?.copyType || '')) || 'Duplicate Copy';
   const subject = String(req.body?.subject || '').trim() || `Invoice ${tx.invoiceNumber} - ${copyType}`;
   const customMessage = String(req.body?.message || '').trim();
@@ -8004,7 +8022,7 @@ app.get('/api/representative/me',requireRole(['Cashier']),async(req,res)=>{
     res.setHeader('Cache-Control','no-store');return res.json({...identity,balance:account.balance});
   }catch(error){console.error('Representative identity read failed',error);return res.status(500).json({error:'Unable to load your cash account.'});}
 });
-const customerVerificationAvailable=(req:express.Request)=>managedMailActivationAllowed()&&process.env.ARS_MANAGED_MAIL_STAGING_CUSTOMER_VERIFICATION==='true'&&cloudWizardAvailable(req)&&backupChangeObservationAllowed()&&!recoveryColdStart;
+const customerVerificationAvailable=(req:express.Request)=> (invoiceTest()||(managedMailActivationAllowed()&&process.env.ARS_MANAGED_MAIL_STAGING_CUSTOMER_VERIFICATION==='true'))&&cloudWizardAvailable(req)&&backupChangeObservationAllowed()&&!recoveryColdStart;
 app.post('/api/customers/:id/email-verification/:operation',requireRole(['Super Admin']),requireBusinessEmailOwner,async(req,res)=>{
  const scope=chequeShopAccess(req),operation=String(req.params.operation),customerId=String(req.params.id);
  if(!scope||!customerVerificationAvailable(req))return res.status(403).json({state:'unavailable'});
@@ -8020,6 +8038,8 @@ app.post('/api/customers/:id/email-verification/:operation',requireRole(['Super 
   const database=await activeBackupIdentity();
   const selected=await createManagedMailBindingStore({root:runtimePaths.root,origin,store,client}).open({owner:{revision:String(row.revision),userId:String(row.user_id),userCreatedAt:new Date(row.user_created_at).toISOString(),email:String(row.email),role:'Super Admin',enabled:true,verified:true},database});
   const guard=await openCustomerDeliveryGuard(runtimePaths.root,String(row.revision),database);
+  const testProfile=installedTestOwnerProfile();
+  if(testProfile&&(!testProfile.selected({...row,transport:'managed'})||!testProfile.bound(selected?.binding)))return res.status(403).json({state:'unavailable'});
   if(!selected||!guard||!allowed())return res.status(403).json({state:'unavailable'});
   if(operation==='status'){
    res.setHeader('Cache-Control','no-store');
@@ -8032,7 +8052,7 @@ app.post('/api/customers/:id/email-verification/:operation',requireRole(['Super 
 });
 app.get('/api/customers/:id/email-preferences',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
  const scope=chequeShopAccess(req);if(!scope)return res.status(403).json({error:'Customer email preferences access denied.'});
- try{res.setHeader('Cache-Control','no-store');return res.json({...await readCustomerEmailPreferences(pool,scope.shopId,req.params.id),verificationAvailable:customerVerificationAvailable(req)});}
+ try{res.setHeader('Cache-Control','no-store');return res.json({...await readCustomerEmailPreferences(pool,scope.shopId,req.params.id),invoiceTest:invoiceTest(),verificationAvailable:customerVerificationAvailable(req)});}
  catch(e){const message=e instanceof Error?e.message:'';if(['Select a named customer.','Customer not found.'].includes(message))return res.status(404).json({error:message});return res.status(503).json({error:'Customer email preferences unavailable.'});}
 });
 app.get('/api/customers/:id/email-delivery-history',requireRole(['Super Admin','Store Manager']),async(req,res)=>{
@@ -9381,7 +9401,7 @@ app.post('/api/quotations/:id/convert',requireRole(['Super Admin','Store Manager
     status:'Completed'
   };
   try{
-    await checkoutTransaction(tx,auth.role,activeShopName,q.id,financialPayment,request,creditTerms,undefined,undefined,undefined,undefined,(client,invoice)=>enqueueInvoiceOwnerEmail(client,invoice,activeShopName));
+    await checkoutTransaction(tx,auth.role,activeShopName,q.id,financialPayment,request,creditTerms,undefined,undefined,undefined,undefined,saleNotifications((client,invoice)=>enqueueInvoiceOwnerEmail(client,invoice,activeShopName)));
   }catch(error){
     return res.status(409).json({error:(error as Error).message||'Quotation conversion failed.'});
   }
@@ -10546,7 +10566,7 @@ async function startServer() {
     const render=async(invoice:SalesTransaction,shopName:string)=>{
       const shop=(db.settings.shopProfiles||[]).find(item=>item.id===invoice.shopId);
       if(!shop)throw Error('Invoice branch unavailable.');
-      return buildInvoicePdfBuffer(invoice,shopName,{copyType:'Duplicate Copy',printSequence:1,watermarkText:'DUPLICATE COPY'},shop.logoUrl||'',shop.invoiceCompanyMeta,shop);
+      return buildInvoicePdfBuffer(invoice,shopName,{emailCopy:true,copyType:'Duplicate Copy',printSequence:1,watermarkText:'DUPLICATE COPY'},shop.logoUrl||'',shop.invoiceCompanyMeta,shop);
     };
     const row=(await pool.query("SELECT o.transport,o.revision,o.user_id,o.user_created_at,o.email FROM ars_business_email_owner o JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin' WHERE o.id='owner' AND o.enabled")).rows[0];
     if(!row||!backgroundAllowed())return;
@@ -10573,7 +10593,7 @@ async function startServer() {
   };
   // Independent startup recovery; the opt-in customer runtime also requires
   // identity-bound recovery before the first submission for each shop.
-  const customerRecoveryAllowed=()=>IS_PRODUCTION&&listenHost==='127.0.0.1'&&process.platform==='win32'&&installedBackupMode()&&managedMailActivationAllowed()&&process.env.ARS_CUSTOMER_EMAIL_HELD_STAGING==='true'&&process.env.ARS_CUSTOMER_EMAIL_STAGING_RECOVERY==='true'&&!recoveryColdStart&&backgroundAllowed();
+  const customerRecoveryAllowed=()=>IS_PRODUCTION&&listenHost==='127.0.0.1'&&process.platform==='win32'&&installedBackupMode()&&(invoiceTest()||(managedMailActivationAllowed()&&process.env.ARS_CUSTOMER_EMAIL_HELD_STAGING==='true'&&process.env.ARS_CUSTOMER_EMAIL_STAGING_RECOVERY==='true'))&&!recoveryColdStart&&backgroundAllowed();
   const recoverCustomerEmail=createCustomerRecoveryStage({
    allowed:customerRecoveryAllowed,
    shops:async()=>(db.settings.shopProfiles||[]).map(s=>s.id),
@@ -10611,7 +10631,7 @@ async function startServer() {
   });
   // Staging delivery remains explicitly disabled by default. Reuse the
   // operational writer lifecycle and protected native credential binding.
-  const customerDeliveryAllowed=()=>customerRecoveryAllowed()&&managedMailDeliveryAllowed()&&process.env.ARS_CUSTOMER_EMAIL_STAGING_DELIVERY==='true'&&pendingMutationRequests===0&&!manualBackupRunning;
+  const customerDeliveryAllowed=()=>customerRecoveryAllowed()&&(invoiceTest()||(managedMailDeliveryAllowed()&&process.env.ARS_CUSTOMER_EMAIL_STAGING_DELIVERY==='true'))&&pendingMutationRequests===0&&!manualBackupRunning;
   const customerOwnerRow=async()=>(await pool.query("SELECT o.revision,o.user_id,o.user_created_at,o.email FROM ars_business_email_owner o JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin' WHERE o.id='owner' AND o.enabled AND o.transport='managed'")).rows[0];
   const customerOwnerFingerprint=(r:any)=>r?JSON.stringify([String(r.revision),String(r.user_id),new Date(r.user_created_at).toISOString(),String(r.email)]):null;
   const deliverCustomerEmail=createCustomerEmailRuntimeStage({
@@ -10627,6 +10647,8 @@ async function startServer() {
     const origin=String(process.env.ARS_MANAGED_MAIL_ORIGIN||''),store=createWindowsAccountCredentialStore(process.cwd()),client=createManagedMailClient({origin,store,renewalAllowed:customerDeliveryAllowed});
     const selected=await createManagedMailBindingStore({root:runtimePaths.root,origin,store,client}).open({owner:{revision:String(row.revision),userId:String(row.user_id),userCreatedAt:new Date(row.user_created_at).toISOString(),email:String(row.email),role:'Super Admin',enabled:true,verified:true},database});
     if(!selected||!customerDeliveryAllowed())return null;
+    const testProfile=installedTestOwnerProfile();
+    if(testProfile&&(!testProfile.selected({...row,transport:'managed'})||!testProfile.bound(selected.binding)))return null;
     const current=async()=>customerDeliveryAllowed()&&customerOwnerFingerprint(await customerOwnerRow())===owner&&JSON.stringify(await activeBackupIdentity())===databaseKey&&customerDeliveryAllowed();
     if(!await current())return null;
     return {identity:JSON.stringify([owner,databaseKey,selected.binding.ownerId,selected.binding.installationId]),current,guard,client,binding:selected.binding};
@@ -10638,7 +10660,7 @@ async function startServer() {
     if(!profile||!allowed())return 'paused';
     const snapshot=JSON.stringify(profile),profileCurrent=()=>allowed()&&JSON.stringify((db.settings.shopProfiles||[]).find(s=>s.id===shop.id))===snapshot;
     const adapter=createCustomerFinancialAdapter({client:context.client,binding:context.binding,shop:profile});
-    return runCustomerEmailWorker({db:pool,shop:profile,allowed:profileCurrent,guard,prepare:(job:any)=>prepareCustomerInvoiceOrReceipt(pool,job.id,profile,resolvePrintableLogoBuffer(profile.logoUrl||'')),inspect:adapter.inspect,submit:adapter.submit});
+    return runCustomerEmailWorker({invoiceOnly:invoiceTest(),db:pool,shop:profile,allowed:profileCurrent,guard,prepare:(job:any)=>prepareCustomerInvoiceOrReceipt(pool,job.id,profile,resolvePrintableLogoBuffer(profile.logoUrl||'')),inspect:adapter.inspect,submit:adapter.submit});
    }
   });
   let lastDigestAttempt=0;

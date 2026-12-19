@@ -9,6 +9,7 @@ import {readCheckoutPaymentSummary} from './mixedCheckout.ts';
 import type { SalesTransaction, InvoiceCompanyMeta } from '../types';
 
 type InvoiceMeta = {
+  emailCopy?: boolean;
   copyType: string;
   printSequence: number;
   watermarkText: string;
@@ -114,7 +115,7 @@ export const renderArsInvoicePdf = async (
   const signatureY = footerY - 44;
   const summaryHeight = 9 + summaryBoxHeight + 72;
   const issued = new Date(tx.date).toLocaleString('en-GB', {timeZone:'Asia/Colombo',day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',hour12:true});
-  const title = Number(tx.tax || 0) > 0 && company?.vatRegistrationNo ? 'TAX INVOICE' : 'CUSTOMER INVOICE';
+  const title = (Number(tx.tax || 0) > 0 && company?.vatRegistrationNo ? 'TAX INVOICE' : 'CUSTOMER INVOICE') + (meta.emailCopy ? ' - '+meta.copyType.toUpperCase() : '');
   const wrap = (value:string,x:number,y:number,w:number,size=9,bold=false) => {
     doc.font(bold?'Helvetica-Bold':'Helvetica').fontSize(size).fillColor(ink);
     const h=doc.heightOfString(value,{width:pw(w)});

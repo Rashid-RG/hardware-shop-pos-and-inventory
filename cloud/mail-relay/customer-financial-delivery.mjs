@@ -63,7 +63,7 @@ export function renderCustomerFinancialNotification(kind,body){
  }
  if(kind==='customer-invoice'){
   if(!only(s,['invoice','attachment'])||!only(s.invoice,['id','invoiceNumber','customerName','date','paymentMethod','total'])||s.invoice.id!==body.sourceId||!short(s.invoice.invoiceNumber,90)||!short(s.invoice.customerName)||!short(s.invoice.date,35)||!/^\d{4}-\d{2}-\d{2}(?:T.*)?$/.test(s.invoice.date)||!Number.isFinite(Date.parse(s.invoice.date))||!['Cash','Credit Account','Bank Transfer','Credit Card','Debit Card','QR Code','Mobile Wallet'].includes(s.invoice.paymentMethod)||!money(s.invoice.total)||!only(s.attachment,['content'])||typeof s.attachment.content!=='string')invalid();
-  const rendered=invoiceEmail({invoice:s.invoice,shopName:body.shopName,copyType:'Duplicate Copy'});
+  const rendered=invoiceEmail({invoice:s.invoice,shopName:body.shopName,copyType:'Original Copy'});
   return {...rendered,attachment:{name:'Invoice-'+s.invoice.invoiceNumber.replace(/[^A-Za-z0-9_-]/g,'_')+'.pdf',content:s.attachment.content}};
  }
  const fields=['reference','customerName','date','amount','method','balanceAfter','balanceScope','invoiceNumber'];

@@ -153,7 +153,7 @@ jobs:
           # Use the runner workspace volume instead of an abbreviated user temp path.
           $env:TEMP = $env:RUNNER_TEMP
           $env:TMP = $env:RUNNER_TEMP
-          node --test tests/installed-operational-restart.test.mjs tests/managed-config-preflight.test.mjs tests/managed-email-enrollment.test.mjs tests/managed-mail-enrollment-ui.test.mjs tests/managed-email-verification.test.mjs tests/managed-mail-activation.test.mjs tests/test-owner-notifications.test.mjs tests/managed-mail-binding.test.mjs tests/business-email-owner.test.mjs
+          node --test tests/installed-operational-restart.test.mjs tests/managed-config-preflight.test.mjs tests/managed-email-enrollment.test.mjs tests/managed-mail-enrollment-ui.test.mjs tests/managed-email-verification.test.mjs tests/managed-mail-activation.test.mjs tests/test-owner-notifications.test.mjs tests/test-customer-invoice.test.mjs tests/managed-mail-binding.test.mjs tests/business-email-owner.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'Startup or managed mail regression failed.' }
       - run: npm run build
       - name: Smart download manager regression tests
@@ -440,7 +440,7 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci
           JWT_SECRET: ci-secret-not-for-production-long-random-placeholder
-        run: node --import tsx --test tests/postgres-customer-profile.integration.mjs
+        run: node --import tsx --test tests/postgres-customer-profile.integration.mjs tests/postgres-test-customer-invoice.integration.mjs
       - name: ARS full purchasing-to-customer-account lifecycle (isolated PostgreSQL)
         env:
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci

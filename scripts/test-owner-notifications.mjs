@@ -13,7 +13,7 @@ const matches=(s,pin)=>typeof s==='string'&&s.length>0&&createHash('sha256').upd
 // A separate revision prevents reuse of any earlier activation or pending jobs.
 const revision='400fbd0f-599b-4d44-8876-e6c2596c442b';
 export function testOwnerProfile({env,version,installed},expected=pins){
- if(version!=='1.0.33'||installed!==true||env.ARS_MANAGED_MAIL_STAGING!=='true'||
+ if(version!=='1.0.34'||installed!==true||env.ARS_MANAGED_MAIL_STAGING!=='true'||
     env.ARS_MANAGED_MAIL_STAGING_ENROLLMENT!=='true'||
     !['ACTIVATION','DELIVERY','RENEWAL','RECOVERY','CUSTOMER_VERIFICATION'].every(
       key=>env['ARS_MANAGED_MAIL_STAGING_'+key]==='false')||
