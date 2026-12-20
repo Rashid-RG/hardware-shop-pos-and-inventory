@@ -1,3 +1,4 @@
+import {useResumeForm} from './WorkspaceResume';
 import React, { useState } from 'react';
 import { Paintbrush, Hammer, Layers, ShieldAlert, BadgePercent, Coins, ClipboardList } from 'lucide-react';
 
@@ -77,6 +78,32 @@ export default function CalculatorsView({ products = [], onQuote, taxConfig = { 
   const [orderingCost, setOrderingCost] = useState<number>(150);
   const [holdingCost, setHoldingCost] = useState<number>(12); // per unit per year
   const [leadTimeDays, setLeadTimeDays] = useState<number>(7);
+  useResumeForm({
+    subTab,roomLength,roomWidth,tileSizePreset,customTileLength,customTileWidth,
+    tilesPerBox,productId,stockUnit,manualPrice,tileWaste,tileDeductions,
+    slabLength,slabWidth,slabThickness,concreteRatio,wallHeight,wallPerimeter,
+    doorsCount,windowsCount,paintCoats,paintCoverage,wallL,wallH,
+    wallT,brickL,brickW,brickH,steelDiameter,steelLength,
+    timberL,timberW,timberH,timberQty,timberPriceCft,basePrice,
+    discountPct,vatPct,costPrice,marginPct,markupPct,annualDemand,
+    orderingCost,holdingCost,leadTimeDays
+  },s=>{
+    setSubTab(s.subTab);setRoomLength(s.roomLength);setRoomWidth(s.roomWidth);
+    setTileSizePreset(s.tileSizePreset);setCustomTileLength(s.customTileLength);setCustomTileWidth(s.customTileWidth);
+    setTilesPerBox(s.tilesPerBox);setProductId(s.productId);setStockUnit(s.stockUnit);
+    setPricePerBox(s.manualPrice);setTileWaste(s.tileWaste);setTileDeductions(s.tileDeductions);
+    setSlabLength(s.slabLength);setSlabWidth(s.slabWidth);setSlabThickness(s.slabThickness);
+    setConcreteRatio(s.concreteRatio);setWallHeight(s.wallHeight);setWallPerimeter(s.wallPerimeter);
+    setDoorsCount(s.doorsCount);setWindowsCount(s.windowsCount);setPaintCoats(s.paintCoats);
+    setPaintCoverage(s.paintCoverage);setWallL(s.wallL);setWallH(s.wallH);
+    setWallT(s.wallT);setBrickL(s.brickL);setBrickW(s.brickW);
+    setBrickH(s.brickH);setSteelDiameter(s.steelDiameter);setSteelLength(s.steelLength);
+    setTimberL(s.timberL);setTimberW(s.timberW);setTimberH(s.timberH);
+    setTimberQty(s.timberQty);setTimberPriceCft(s.timberPriceCft);setBasePrice(s.basePrice);
+    setDiscountPct(s.discountPct);setVatPct(s.vatPct);setCostPrice(s.costPrice);
+    setMarginPct(s.marginPct);setMarkupPct(s.markupPct);setAnnualDemand(s.annualDemand);
+    setOrderingCost(s.orderingCost);setHoldingCost(s.holdingCost);setLeadTimeDays(s.leadTimeDays);
+  });
 
   // ==========================================
   // CALCULATIONS

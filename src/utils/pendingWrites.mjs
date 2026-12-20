@@ -11,6 +11,10 @@ export function watchApiWrites(target) {
    write=url.origin===target.location.origin&&url.pathname.startsWith('/api/');
   }
   if(!write)return original.call(target,input,init);
+  // Before any business submission, retire the editable bookmark. A lost
+  // response must never turn a submitted form back into fresh input.
+  const path=new URL(input?.url??input,target.location.href).pathname;
+  if(path!=='/api/invoice-draft'||method!=='PUT')target.dispatchEvent?.(new Event('ars:before-write'));
   pending++;
   try{return original.call(target,input,init).finally(()=>{pending--;});}
   catch(error){pending--;throw error;}

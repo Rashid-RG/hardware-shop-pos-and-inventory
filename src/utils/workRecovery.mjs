@@ -13,10 +13,10 @@ export function workSnapshot(fields){
  if(!raw||bytes.encode(raw).length>262144)throw Error('Working copy too large');
  return raw;
 }
-export async function openVault(secret,storage){
+export async function openVault(secret,storage,resume=false){
  if(!/^[a-f0-9]{64}$/.test(secret))throw Error('Draft identity unavailable');
  const raw=Uint8Array.from(secret.match(/../g),h=>parseInt(h,16));
- const id=prefix+encode(new Uint8Array(await crypto.subtle.digest('SHA-256',raw)))+':';
+ const id=(resume?'ars-resume-1:':prefix)+encode(new Uint8Array(await crypto.subtle.digest('SHA-256',raw)))+':';
  const key=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['encrypt','decrypt']);
  const params=(name,iv)=>({name:'AES-GCM',iv,additionalData:bytes.encode(name)});
  const versions=new Map();

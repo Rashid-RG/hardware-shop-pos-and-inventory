@@ -1,3 +1,4 @@
+import {useResumeForm} from './WorkspaceResume';
 import {useWorkCopy} from './WorkRecovery';
 import {printQuotation} from '../utils/quotationDocument';
 import { arsDisplayName } from '../utils/arsPrintLogo';
@@ -121,6 +122,16 @@ export default function QuotationView({
     authFetch('/api/financial-accounts',{signal:controller.signal,cache:'no-store'}).then(r=>r.json()).then(rows=>{if(!Array.isArray(rows))throw Error('Invalid account list.');if(!controller.signal.aborted)setAccounts(rows);}).catch(error=>{if(!controller.signal.aborted)setAccountError(error.message);}).finally(()=>{if(!controller.signal.aborted)setAccountsLoading(false);});
     return()=>controller.abort();
   },[authToken,taxConfig.activeShopId,canSelectPriceTier]);
+  useResumeForm(isComposing?{quoteItems,quoteDiscount,quoteNotes,validUntil,customerId:selectedCustomer?.id}:null,saved=>{
+    if(initialDraft)return;
+    const customer=customers.find(c=>c.id===saved.customerId&&c.shopId===taxConfig.activeShopId);
+    if((saved.customerId&&!customer)||!saved.quoteItems.every(line=>products.some(p=>p.id===line.productId&&
+      (!line.sellingUnitId||p.sharedStockUnits?.units.some(u=>u.id===line.sellingUnitId&&u.baseUnits===line.baseUnitsPerSaleUnit))))){
+      notify.warning('Quotation references changed. Check recent entries before continuing.');return;
+    }
+    setSelectedCustomer(customer||null);setQuoteItems(saved.quoteItems);setQuoteDiscount(saved.quoteDiscount);
+    setQuoteNotes(saved.quoteNotes);setValidUntil(saved.validUntil);setIsComposing(true);
+  },isSaving);
   const quotationDirty=!!selectedCustomer||quoteItems.length>0||quoteDiscount!==0||!!quoteNotes||!!validUntil||!!unitProduct||Object.values(unitQuantities).some(Boolean);
   const resetQuotationComposer=()=>{
     setIsComposing(false);setQuoteItems([]);setUnitProduct(null);setUnitQuantities({});setSelectedCustomer(null);

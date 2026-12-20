@@ -1,3 +1,4 @@
+import {useResumeForm} from './WorkspaceResume';
 import {ReturnLabel} from './WorkspaceNavigation';
 import {useWorkCopy} from './WorkRecovery';
 import { SidePanelFrame } from './SidePanelFrame';
@@ -163,6 +164,17 @@ export default function InventoryView({
     setIsAdjustOpen(true);
   };
 
+  useResumeForm(isAdjustOpen?{selectedProductId,qtyDifference,adjustUnitId,adjustType,reason,originalStock}:null,saved=>{
+    if(!canAdjust)return;
+    const p=products.find(item=>item.id===saved.selectedProductId);
+    if(saved.selectedProductId&&(!p||saved.originalStock?.shopId!==taxConfig.activeShopId||
+      saved.originalStock?.quantity!==p.quantity||saved.originalStock?.packaging!==packagingSignature(p))){
+      notify.warning('Stock changed. Review recent entries and current quantities before adjusting.');return;
+    }
+    setOriginalStock(saved.originalStock);setSelectedProductId(saved.selectedProductId);
+    setQtyDifference(saved.qtyDifference);setAdjustUnitId(saved.adjustUnitId);setAdjustType(saved.adjustType);
+    setReason(saved.reason);setIsAdjustOpen(true);
+  },isSubmitting||reviewRequired);
   // Filter Stock Ledger Logs
   const filteredLogs = stockLogs.filter((log) => {
     const normalizedSearch = searchTerm.trim().toLowerCase();

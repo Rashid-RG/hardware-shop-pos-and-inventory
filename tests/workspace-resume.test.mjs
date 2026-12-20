@@ -1,0 +1,82 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {openVault} from '../src/utils/workRecovery.mjs';
+import {watchApiWrites} from '../src/utils/pendingWrites.mjs';
+import {createResumeJournal,resumeTarget,isWorkspaceRefresh,canResumeInvoice} from '../src/utils/workspaceResume.mjs';
+const disk=()=>{
+ const items=new Map();
+ return {items,get length(){return items.size;},key:i=>[...items.keys()][i],
+   setItem:(key,value)=>items.set(key,value),getItem:key=>items.get(key)??null,removeItem:key=>items.delete(key)};
+};
+const key='af'.repeat(32);
+async function open(storage,secret=key){
+ return createResumeJournal(await openVault(secret,storage,true),()=>assert.fail('Unexpected storage error'));
+}
+test('fresh window recovers encrypted foreground form for the same authenticated scope only',async()=>{
+ const storage=disk(),first=await open(storage);
+ await first.save('customers',{customer:{custName:'Example Shop',password:'secret',credential:'private'}});
+ assert.doesNotMatch(JSON.stringify([...storage.items]),/Example Shop|secret|private|customers/);
+ assert.deepEqual(await (await open(storage)).read(['customers']),{tab:'customers',form:{customer:{custName:'Example Shop'}}});
+ assert.equal(await (await open(storage,'ab'.repeat(32))).read(['customers']),null);
+ assert.equal(await first.read(['dashboard']),null);
+ assert.deepEqual(await (await openVault(key,storage)).list(),[]);
+});
+test('manual copies remain after sign-out, never become the current form',async()=>{
+ const storage=disk(),journal=await open(storage),history=await openVault(key,storage);
+ await history.put('a','Customer',{name:'Already submitted'});
+ await journal.save('customers',{name:'New input'});
+ journal.stop();await journal.save('customers',{name:'late edit'});
+ assert.equal(await (await open(storage)).read(['customers']),null);
+ assert.equal((await history.list()).length,1);
+});
+test('latest edit wins and a late save cannot bring back a discarded or submitted form',async()=>{
+ const storage=disk(),journal=await open(storage);
+ const a=journal.save('products',{name:'old'}),b=journal.save('products',{name:'new'});
+ assert.equal(journal.busy(),true);await Promise.all([a,b]);
+ assert.deepEqual(await journal.read(['products']),{tab:'products',form:{name:'new'}});
+ const late=journal.save('products',{name:'last keystroke'});journal.invalidate();await late;
+ assert.equal(await journal.read(['products']),null);
+ await journal.save('products',{name:'a'});await journal.save('products',null);
+ assert.deepEqual(await journal.read(['products']),{tab:'products',form:null});
+ assert.equal(journal.busy(),false);
+});
+test('checkout invalidates the form before dispatch even if the response is lost',async()=>{
+ const storage=disk(),journal=await open(storage),target=new EventTarget();
+ target.location=new URL('http://localhost:3000/');let sent=0;
+ target.fetch=async()=>{sent++;assert.equal(storage.length,0);throw Error('disconnected');};
+ target.addEventListener('ars:before-write',()=>journal.invalidate());
+ const guard=watchApiWrites(target);
+ await journal.save('pos',{revision:'current'});
+ await assert.rejects(target.fetch('/api/transactions',{method:'POST'}),/disconnected/);
+ assert.equal(sent,1);assert.equal(await journal.read(['pos']),null);guard.dispose();
+});
+test('same revision, clean editor, no pending checkout required for automatic invoice resume',()=>{
+ const saved={revision:'r1'};
+ assert.equal(canResumeInvoice(saved,saved,{}),true);
+ for(const flag of ['pending','busy','conflict','touched'])assert.equal(canResumeInvoice(saved,saved,{[flag]:true}),false);
+ assert.equal(canResumeInvoice(saved,{revision:'r2'},{}),false);
+ assert.equal(canResumeInvoice(null,saved,{}),false);
+ assert.equal(canResumeInvoice(saved,null,{}),false);
+});
+test('normal refresh keeps the form mounted, deliberate hard refresh and other shortcuts remain available',()=>{
+ assert.ok(isWorkspaceRefresh({key:'F5'}));assert.ok(isWorkspaceRefresh({key:'r',ctrlKey:true}));
+ for(const evt of [{key:'r'},{key:'F5',shiftKey:true},{key:'p',ctrlKey:true},{key:'F5',defaultPrevented:true}])assert.equal(isWorkspaceRefresh(evt),false);
+});
+test('reject stale, privileged, malformed and damaged bookmarks',async()=>{
+ for(const tab of ['backup-recovery','software-update','db-admin']){
+   assert.equal(resumeTarget({at:Date.now(),fields:{schema:1,tab}},[tab]),null);
+ }
+ assert.equal(resumeTarget({at:Date.now(),fields:{schema:2,tab:'pos'}},['pos']),null);
+ const storage=disk(),journal=await open(storage);
+ await journal.save('reports',{section:'sales'});storage.setItem(storage.key(0),'damaged');
+ await assert.rejects(journal.read(['reports']));assert.equal(storage.length,1);
+});
+test('normal shortcut only signals the live main window and leaves startup and shutdown checks intact',()=>{
+ const host=readFileSync('scripts/windows-desktop-host.cs','utf8');
+ assert.match(host,/if \(ArsWindow.RequestForeground\(\)\) return 0;/);
+ const foreground=host.slice(host.indexOf('private void CheckForeground'),host.indexOf('private readonly WebView2'));
+ for(const key of ['boundServer.HasExited','closing','windowsSessionEnding','Activate()','FormWindowState.Minimized'])assert.ok(foreground.includes(key));
+ assert.doesNotMatch(foreground,/Navigate|Reload|Process.Start|ExecuteScript/);
+ assert.ok(host.includes('Application.Run(new ArsStartupWindow(project))'));
+});

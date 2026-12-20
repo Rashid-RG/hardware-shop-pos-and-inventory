@@ -35,6 +35,9 @@ internal static class ArsDesktop {
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 string project=Directory.GetParent(Directory.GetParent(AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).FullName).FullName;
+                // An existing window already owns the authenticated WebView.
+                // No navigation, session copy or second server is needed.
+                if (ArsWindow.RequestForeground()) return 0;
                 using(var mutex=new Mutex(false,@"Local\ARSDistributorPOSStartupWindow")) {
                     bool owns;
                     try{owns=mutex.WaitOne(0);}catch(AbandonedMutexException){owns=true;}
@@ -73,6 +76,25 @@ internal static class ArsDesktop {
     }
 }
 internal sealed class ArsWindow : Form {
+    private const string ForegroundSignal = @"Local\ARSDistributorPOSForegroundV1";
+    private EventWaitHandle foreground;
+    internal static bool RequestForeground() {
+        try {
+            using (EventWaitHandle signal = EventWaitHandle.OpenExisting(ForegroundSignal)) {
+                return signal.Set();
+            }
+        } catch (WaitHandleCannotBeOpenedException) { return false; }
+          catch (UnauthorizedAccessException) { return false; }
+          catch (IOException) { return false; }
+    }
+    private void CheckForeground() {
+        if (foreground == null || !foreground.WaitOne(0) || closing || windowsSessionEnding ||
+            boundServerExited || shutdownComplete || updateOnCloseInProgress || IsDisposed ||
+            !Visible || !Enabled || boundServer == null || boundServer.HasExited) return;
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Maximized;
+        BringToFront();
+        Activate();
+    }
     private readonly WebView2 view = new WebView2();
     private readonly string profile;
     private readonly bool popup;
@@ -122,7 +144,7 @@ internal sealed class ArsWindow : Form {
                 // preserve the existing verified shutdown/reboot fallback.
                 SetProcessShutdownParameters(0x380, 0);
                 serverMonitor=new System.Windows.Forms.Timer {Interval=250};
-                serverMonitor.Tick+=delegate {ObserveBoundServer();RefreshAutomaticSleepPolicy();};
+                serverMonitor.Tick+=delegate {ObserveBoundServer();RefreshAutomaticSleepPolicy();CheckForeground();};
                 serverMonitor.Start();
             } catch {boundServer.Dispose();boundServer=null;throw;}
         }
@@ -159,6 +181,12 @@ internal sealed class ArsWindow : Form {
             try {
                 await InitializeView();
                 if(!IsDisposed&&!boundServerExited) view.CoreWebView2.Navigate(ArsDesktop.Origin);
+                if(!IsDisposed&&!boundServerExited&&!closing) {
+                    try { foreground = new EventWaitHandle(false, EventResetMode.AutoReset, ForegroundSignal); }
+                    catch (UnauthorizedAccessException) { }
+                    catch (IOException) { }
+                    catch (WaitHandleCannotBeOpenedException) { }
+                }
             } catch (Exception ex) {
                 if(IsDisposed||boundServerExited)return;
                 MessageBox.Show(this, "The ARS desktop window could not start. Verify Microsoft Edge WebView2 Runtime is installed.\n\n" + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -203,6 +231,7 @@ internal sealed class ArsWindow : Form {
         Close();
     }
     protected override void OnFormClosed(FormClosedEventArgs e) {
+        if(foreground!=null){foreground.Dispose();foreground=null;}
         if(!popup)ReleaseAutomaticSleepPolicy();
         if(serverMonitor!=null){serverMonitor.Stop();serverMonitor.Dispose();serverMonitor=null;}
         if(boundServer!=null){boundServer.Dispose();boundServer=null;}

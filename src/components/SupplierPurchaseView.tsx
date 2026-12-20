@@ -1,3 +1,4 @@
+import {useResumeForm} from './WorkspaceResume';
 import {useWorkCopy} from './WorkRecovery';
 import {useEntryDraft} from '../utils/useEntryDraft';
 import { WizardProgress, WizardNavigation } from './WizardNavigation';
@@ -356,6 +357,27 @@ export default function SupplierPurchaseView({
 
   const supplierCopy=useEntryDraft('supplier',financialOwner,financialShopId,currentRole,isSupOpen,
     {supName,supCompany,supPhone,supEmail,supAddress},v=>{setSupName(v.supName);setSupCompany(v.supCompany);setSupPhone(v.supPhone);setSupEmail(v.supEmail);setSupAddress(v.supAddress);});
+  useResumeForm({section:activeTab,supplier:isSupOpen?{supName,supCompany,supPhone,supEmail,supAddress,supTax}:null,
+    order:isPOOpen?{poSupplierId,poItems,selectedAddProductId,variantId,sellingUnitId,addQty,addCost,poStep}:null},saved=>{
+    if(!canModify||pendingPayment)return;
+    if(saved.section==='suppliers')setActiveTab('suppliers');
+    const s=saved.supplier,p=saved.order;
+    if(s&&saved.section==='suppliers'){
+      setSupName(s.supName);setSupCompany(s.supCompany);setSupPhone(s.supPhone);setSupEmail(s.supEmail);
+      setSupAddress(s.supAddress);setSupTax(s.supTax);setIsSupOpen(true);
+    }else if(p&&saved.section==='purchases'){
+      if((p.poSupplierId&&!suppliers.some(s=>s.id===p.poSupplierId))||
+         (p.selectedAddProductId&&!products.some(v=>v.id===p.selectedAddProductId))||
+         !p.poItems.every(line=>products.some(v=>v.id===line.productId&&
+           (!line.variantId||v.variants?.some(a=>a.id===line.variantId))&&
+           (!line.sellingUnitId||v.sharedStockUnits?.units.some(u=>u.id===line.sellingUnitId&&u.baseUnits===line.baseUnitsPerPurchaseUnit))))){
+        notify.warning('The purchase catalog changed. Check recent entries before continuing.');return;
+      }
+      setPoSupplierId(p.poSupplierId);setPoItems(p.poItems);setSelectedAddProductId(p.selectedAddProductId);
+      setVariantId(p.variantId);setSellingUnitId(p.sellingUnitId);setAddQty(p.addQty);setAddCost(p.addCost);
+      setPOStep(p.poStep);setIsPOOpen(true);
+    }
+  },isSupSubmitting||isPOSubmitting||!!pendingPayment);
   const supplierDirty=!!(supName||supCompany||supPhone||supEmail||supAddress||supTax);
   const discardSupplierEditor=()=>{
     supplierCopy.clear();setIsSupOpen(false);setSupName('');setSupCompany('');setSupPhone('');setSupEmail('');setSupAddress('');setSupTax('');

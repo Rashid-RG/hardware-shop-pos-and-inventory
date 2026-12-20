@@ -1,3 +1,4 @@
+import {useResumeForm} from './WorkspaceResume';
 import {ReturnLabel} from './WorkspaceNavigation';
 import {sumMoney} from '../utils/invoiceTotals';
 import { SidePanelFrame } from './SidePanelFrame';
@@ -38,6 +39,11 @@ export default function ReportsView({ customerCreditPayments, transactions, prod
   const [summaryOpen,setSummaryOpen]=useState(true);
   const [visibleRows, setVisibleRows] = useState(20);
   const [customerId,setCustomerId]=useState('');
+  useResumeForm({activeTab,fromDate,toDate,customerId,summaryOpen},saved=>{
+    if(!['sales','products','expenses','collections'].includes(saved.activeTab))return;
+    setActiveTab(saved.activeTab);setFromDate(saved.fromDate);setToDate(saved.toDate);
+    setCustomerId(saved.customerId);setSummaryOpen(saved.summaryOpen);
+  });
   const [invoiceSelection,setInvoiceSelection]=useState<{id:string;shopId:string}|null>(null);
   React.useEffect(()=>setInvoiceSelection(null),[taxConfig.activeShopId]);
   const customerOptions=useMemo(()=>{

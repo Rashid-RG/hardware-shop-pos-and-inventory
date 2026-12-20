@@ -2,6 +2,7 @@ import {readArsPdf} from './utils/verifiedPdf';
 import {WorkspaceNavigation} from './components/WorkspaceNavigation';
 import {advanceTrail,backDestination} from './utils/workspaceTrail.mjs';
 import {DriveSummary} from './components/DriveSummary';
+import {isWorkspaceRefresh} from './utils/workspaceResume.mjs';
 import {WorkRecovery} from './components/WorkRecovery';
 import { AccountServiceStatus, type AccountEmailStatus } from './components/AccountServiceStatus';
 import { arsDisplayName } from './utils/arsPrintLogo';
@@ -488,10 +489,22 @@ export default function App() {
     } catch { /* Navigation still works when browser storage is unavailable. */ }
   }, [authUser, sessionToken, activeTab]);
 
+  // Normal refresh must keep the editor mounted, including in WebView2.
+  useEffect(()=>{
+    if(!workspaceReady)return;
+    const refresh=(event:KeyboardEvent)=>{
+      if(!isWorkspaceRefresh(event))return;
+      event.preventDefault();
+      if(!event.repeat&&!currentRefresh?.pending)void handleRefreshDb();
+    };
+    window.addEventListener('keydown',refresh,true);
+    return ()=>window.removeEventListener('keydown',refresh,true);
+  });
   const handleLogout = () => {
     if (liveHydration.current.token !== sessionToken) return;
     liveHydration.current = {scope:'',sequence:liveHydration.current.sequence+1,token:''};
     setHydratedScope('');
+    window.dispatchEvent(new Event('ars:logout'));
     // Revoke this exact session on the server before clearing its browser copy.
     // The server keeps the revocation in PostgreSQL across restarts.
     if (sessionToken) {
@@ -1695,6 +1708,8 @@ export default function App() {
             {currentRefresh?.pending && <p role="status" className="mb-2 text-xs text-slate-500">Refreshing records — your workspace stays open.</p>}
             {currentRefresh?.error && <div role="alert" className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-slate-800"><span>{currentRefresh.error}</span><button type="button" onClick={()=>void handleRefreshDb()} className="font-semibold underline">Retry refresh</button></div>}
             <WorkRecovery key={JSON.stringify([authUser.email,currentRole,recoveryShop])} shop={recoveryShop} token={sessionToken}
+              navigation={{tab:activeTab,allowed,enabled:sessionToken!==recoverySession&&!registrationGuide,
+                select:tab=>{if(allowed.includes(tab as AppTab))setActiveTab(tab as AppTab);}}}
               drive={currentRole==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!authUser.allowedShopIds?.length&&activeTab!=='backup-recovery'&&sessionToken&&<DriveSummary token={sessionToken} open={()=>navigateToTab('backup-recovery')}/>}>
             <Suspense
               fallback={

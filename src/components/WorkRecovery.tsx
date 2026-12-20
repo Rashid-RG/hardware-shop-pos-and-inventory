@@ -1,5 +1,7 @@
 import React,{createContext,useContext,useLayoutEffect,useRef,useState} from 'react';
 import {openVault,workSnapshot} from '../utils/workRecovery.mjs';
+import {createResumeJournal} from '../utils/workspaceResume.mjs';
+import {ResumeContext} from './WorkspaceResume';
 import {desktopCloseBridge} from '../utils/desktopCloseBridge.mjs';
 
 type Vault=Awaited<ReturnType<typeof openVault>>;
@@ -27,10 +29,26 @@ function ReadValues({data}:{data:unknown}):React.ReactElement{
  if(typeof data!=='object')return <span className="whitespace-pre-wrap break-words">{String(data)}</span>;
  return <dl className="space-y-1">{Object.entries(data).map(([k,v])=><div key={k} className="border-l pl-3"><dt className="text-xs text-slate-500">{Array.isArray(data)?'Line '+(Number(k)+1):k.replace(/([A-Z])/g,' $1')}</dt><dd><ReadValues data={v}/></dd></div>)}</dl>;
 }
-export function WorkRecovery({token,shop,children,drive}:{drive?:React.ReactNode;token:string;shop:string;children:React.ReactNode;key?:string}){
+type Navigation={tab:string;allowed:string[];enabled:boolean;select:(tab:string)=>void};
+export function WorkRecovery({token,shop,children,drive,navigation}:{navigation:Navigation;drive?:React.ReactNode;token:string;shop:string;children:React.ReactNode;key?:string}){
  const [status,setStatus]=useState(''),[items,setItems]=useState<Item[]|null>(null);
  const vault=useRef<Vault|null>(null),pending=useRef(new Map<string,{title:string;fields:Record<string,unknown>}>()),running=useRef(0),live=useRef(true);
  const [count,setCount]=useState(0);
+ const journal=useRef<ReturnType<typeof createResumeJournal>|null>(null);
+ const [ready,setReady]=useState(false);
+ const initial=useRef<{tab:string;form:Record<string,unknown>|null}|null>(null);
+ const opened=useRef(false),current=useRef(navigation);
+ const originalTab=useRef(navigation.tab);
+ const lastTab=useRef('');
+ useLayoutEffect(()=>{
+  current.current=navigation;
+  if(!ready||!journal.current)return;
+  if(lastTab.current!==navigation.tab){
+   initial.current=null;
+   lastTab.current=navigation.tab;
+   journal.current.enter(navigation.tab);
+  }
+ },[navigation,ready]);
  const slots=useRef(new Set<string>());
  const [failed,setFailed]=useState(false);
  const fail=()=>{if(live.current){setFailed(true);setStatus('Recovery copy unavailable. Keep this form open.');}};
@@ -56,22 +74,47 @@ export function WorkRecovery({token,shop,children,drive}:{drive?:React.ReactNode
  useLayoutEffect(()=>{
   live.current=true;
   const controller=new AbortController();
+  // Do not trap the operator on a loading screen if device storage is slow.
+  const finish=()=>{opened.current=true;setReady(true);};
+  const timer=window.setTimeout(finish,1800);
+  const forget=()=>{opened.current=true;journal.current?.stop();};
+  const invalidate=()=>journal.current?.invalidate();
+  window.addEventListener('ars:logout',forget);
+  window.addEventListener('ars:before-write',invalidate);
   let off=()=>{};
-  try{off=desktopCloseBridge().registerBlocker(()=>pending.current.size>0||running.current>0);}catch{fail();}
+  try{off=desktopCloseBridge().registerBlocker(()=>pending.current.size>0||running.current>0||!!journal.current?.busy());}catch{fail();}
   async function unlock(){
    try{
     if(!shop||!token)throw Error();
     const r=await fetch('/api/work-recovery/key',{cache:'no-store',signal:controller.signal,headers:{Authorization:'Bearer '+token,'X-Shop-Id':shop}});
     if(!r.ok)throw Error();
-    const v=await openVault((await r.json()).key,localStorage);
+    const secret=(await r.json()).key;
+    const v=await openVault(secret,localStorage);
     if(controller.signal.aborted)return;
     vault.current=v;setFailed(false);setStatus('Recovery ready');
+    if(current.current.enabled&&!journal.current){
+     try{
+      const next=createResumeJournal(await openVault(secret,localStorage,true),fail);
+      const saved=opened.current?null:await next.read(current.current.allowed);
+      if(controller.signal.aborted)return;
+      journal.current=next;
+      const nav=current.current;
+      if(!opened.current&&nav.enabled&&saved&&nav.tab===originalTab.current&&nav.allowed.includes(saved.tab)){
+       initial.current=saved;lastTab.current=saved.tab;nav.select(saved.tab);
+      }
+     }catch{if(!controller.signal.aborted)fail();}
+    }
+    if(controller.signal.aborted)return;
+    window.clearTimeout(timer);finish();
     if(pending.current.size)void flush();
     const list=await v.list(true);if(!controller.signal.aborted){for(const item of list)slots.current.add(item.slot);setCount(slots.current.size);}
-   }catch{if(!controller.signal.aborted)fail();}
+   }catch{if(!controller.signal.aborted){window.clearTimeout(timer);finish();fail();}}
   }
   void unlock();
-  return ()=>{controller.abort();off();live.current=false;vault.current=null;};
+  return ()=>{controller.abort();window.clearTimeout(timer);
+   window.removeEventListener('ars:logout',forget);
+   window.removeEventListener('ars:before-write',invalidate);
+   off();live.current=false;vault.current=null;};
  },[attempt,shop,token]);
  const review=async()=>{try{if(!vault.current)return;const list=await vault.current.list(true);if(live.current){setItems(list);slots.current=new Set(list.map(x=>x.slot));setCount(list.length);}}catch{fail();}};
  return <Context.Provider value={save}>
@@ -82,7 +125,10 @@ export function WorkRecovery({token,shop,children,drive}:{drive?:React.ReactNode
    {failed&&pending.current.size>0&&<button type="button" className="underline" onClick={()=>{if(!running.current&&window.confirm('Abandon unsaved recovery copies? This will not submit or delete business records.')){pending.current.clear();setStatus('Not saved');setFailed(false);}}}>Abandon unsaved copies</button>}
    <button type="button" className="font-semibold underline" disabled={!vault.current} onClick={()=>void review()}>Review recent entries{count?' ('+count+')':''}</button>
   </div>
-  {children}
+  {!ready?<p role="status" className="p-3 text-sm text-slate-600">Opening workspace…</p>:
+   <ResumeContext.Provider key={navigation.tab} value={{tab:navigation.tab,journal:journal.current,initial:initial.current?.tab===navigation.tab?initial.current.form:null}}>
+    {children}
+   </ResumeContext.Provider>}
   {items&&<div className="fixed inset-0 z-[9999] grid place-items-center bg-slate-950/50 p-4" onKeyDown={e=>{if(e.key==='Escape')setItems(null);}}>
    <section role="dialog" aria-modal="true" aria-label="Recent entries" className="w-full max-w-xl max-h-[85vh] overflow-auto rounded-xl bg-white p-5 text-slate-900 shadow-xl">
     <header className="flex justify-between"><h2 className="font-bold">Recent entries</h2><button autoFocus type="button" onClick={()=>setItems(null)}>Close</button></header>

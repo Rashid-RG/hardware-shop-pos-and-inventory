@@ -1,3 +1,4 @@
+import {useResumeForm} from './WorkspaceResume';
 import {useWorkCopy} from './WorkRecovery';
 import React, { useMemo, useState } from 'react';
 import { Calculator, Container, Plus, Trash2, ShieldCheck } from 'lucide-react';
@@ -15,6 +16,11 @@ export default function ImportCostPlanner() {
   const [otherLkr, setOtherLkr] = useState(0);
   const [lines, setLines] = useState<ImportLine[]>([newLine()]);
   const [workspace, setWorkspace] = useState<'input'|'estimate'>('input');
+  useResumeForm({currency,exchangeRateLkr,freightLkr,dutiesLkr,clearanceLkr,otherLkr,lines,workspace},s=>{
+    setCurrency(s.currency);setExchangeRateLkr(s.exchangeRateLkr);setFreightLkr(s.freightLkr);
+    setDutiesLkr(s.dutiesLkr);setClearanceLkr(s.clearanceLkr);setOtherLkr(s.otherLkr);
+    setLines(s.lines);setWorkspace(s.workspace);
+  });
   useWorkCopy('Import estimate',true,{currency,exchangeRateLkr,freightLkr,dutiesLkr,clearanceLkr,otherLkr,lines});
 
   const result = useMemo(() => {

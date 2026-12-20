@@ -1,3 +1,4 @@
+import {useResumeForm} from './WorkspaceResume';
 import {useWorkCopy} from './WorkRecovery';
 import React, { useState, useMemo, useEffect, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
@@ -861,6 +862,23 @@ export default function ProductManagementView({
   // Access flags
   const canModify = ['Super Admin', 'Store Manager', 'Inventory Staff'].includes(currentRole);
 
+  // A new product can resume without trusting an old stock baseline. Never
+  // turn an existing product edit into a new product or restore local files.
+  useResumeForm(isFormOpen&&!editingProduct&&!imageUrl?{name,sku,barcode,internalCode,brand,category,costPrice,sellingPrice,quantity,reorderLevel,warranty,description,longDescription,status,location,variants,simpleProductAttributes,newProductMultipleUnits,newBoxFactor,newBoxPrice,newTierPrices,newBoxCount,productTab}:null,saved=>{
+    if(!canModify)return;
+    if(products.some(p=>p.sku&&p.sku===saved.sku)){
+      notify.warning('This product code already exists. Check the catalog before continuing.');return;
+    }
+    handleOpenAdd();
+    setName(saved.name);setSku(saved.sku);setBarcode(saved.barcode);
+    setInternalCode(saved.internalCode);setBrand(saved.brand);setCategory(saved.category);
+    setCostPrice(saved.costPrice);setSellingPrice(saved.sellingPrice);setQuantity(saved.quantity);
+    setReorderLevel(saved.reorderLevel);setWarranty(saved.warranty);setDescription(saved.description);
+    setLongDescription(saved.longDescription);setStatus(saved.status);setLocation(saved.location);
+    setVariants(saved.variants);setSimpleProductAttributes(saved.simpleProductAttributes);setNewProductMultipleUnits(saved.newProductMultipleUnits);
+    setNewBoxFactor(saved.newBoxFactor);setNewBoxPrice(saved.newBoxPrice);setNewTierPrices(saved.newTierPrices);
+    setNewBoxCount(saved.newBoxCount);setProductTab(saved.productTab);
+  },isSubmitting||isUploadingImage);
   const catalogModalOpen = isFormOpen || !!packagingProduct || !!confirmation.request || (isCategoryModalOpen && canManageCategories);
   useEffect(() => {
     if (!catalogModalOpen) return;

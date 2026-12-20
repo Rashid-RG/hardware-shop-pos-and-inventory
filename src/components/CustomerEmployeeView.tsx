@@ -1,3 +1,4 @@
+import {useResumeForm} from './WorkspaceResume';
 import {ReturnLabel} from './WorkspaceNavigation';
 import {useWorkCopy} from './WorkRecovery';
 import {useEntryDraft} from '../utils/useEntryDraft';
@@ -228,6 +229,19 @@ export default function CustomerEmployeeView({
     {custName,custPhone,custEmail,custAddress},v=>{setCustName(v.custName);setCustPhone(v.custPhone);setCustEmail(v.custEmail);setCustAddress(v.custAddress);});
   const staffCopy=useEntryDraft('staff',paymentDraftOwner,collectionShopId,currentRole,isEmpOpen&&canOnboard,
     {empName,empPhone,empEmail},v=>{setEmpName(v.empName);setEmpPhone(v.empPhone);setEmpEmail(v.empEmail);});
+  useResumeForm(isCustOpen?{customer:{custName,custPhone,custEmail,custAddress,custBalance}}:
+    isEmpOpen?{staff:{empName,empPhone,empEmail,empSalary,empAttendance,empRole}}:null,saved=>{
+    if(pendingCollection||initialCollection)return;
+    if(saved.customer&&viewMode==='customers'){
+      const c=saved.customer;
+      setCustName(c.custName);setCustPhone(c.custPhone);setCustEmail(c.custEmail);
+      setCustAddress(c.custAddress);setCustBalance(c.custBalance);setIsCustOpen(true);
+    }else if(saved.staff&&viewMode==='employees'&&canOnboard){
+      const e=saved.staff;
+      setEmpName(e.empName);setEmpPhone(e.empPhone);setEmpEmail(e.empEmail);
+      setEmpSalary(e.empSalary);setEmpAttendance(e.empAttendance);setEmpRole(e.empRole);setIsEmpOpen(true);
+    }
+  },isCustSubmitting||isEmpSubmitting||!!pendingCollection);
   const handleSubmitCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
     if(customerSaveLock.current||isCustSubmitting||customerExit)return;

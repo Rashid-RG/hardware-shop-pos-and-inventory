@@ -1,3 +1,4 @@
+import {useResumeSection} from './WorkspaceResume';
 import {useWorkCopy} from './WorkRecovery';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import { EditorDialogFrame } from './EditorDialogFrame';
@@ -37,6 +38,7 @@ function PartnerCapitalWorkspace({taxConfig,authToken,shopId,owner}:Props){
  const [registrationUnconfirmed,setRegistrationUnconfirmed]=useState(false);
  const registrationLock=useRef(false);
  const discard=useConfirmationDialog();
+ useResumeSection(workspace,partnerGroups.flatMap(group=>group.sections.map(item=>item.id)),setWorkspace);
  const group=partnerGroups.find(g=>g.sections.some(item=>item.id===workspace))||partnerGroups[0];
  const navigate=(id:PartnerWorkspace)=>{if(id===workspace)return;if(partnerOperationBlocked()){setError('Finish the active partner editor or discard the unrecorded form before switching.');return;}setWorkspace(id);setError('');setNotice('');};
 

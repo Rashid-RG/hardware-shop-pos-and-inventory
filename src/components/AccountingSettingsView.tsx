@@ -1,3 +1,4 @@
+import {useResumeSection} from './WorkspaceResume';
 import {PhoneFields} from './BusinessContacts';
 import {businessPhones,businessEmail} from '../utils/billContacts';
 import {useWorkCopy} from './WorkRecovery';
@@ -116,6 +117,7 @@ export default function AccountingSettingsView({
   const [settingsWorkspace,setSettingsWorkspace]=useState<'profile'|'legal'|'support'>('profile');
 
   // Expense Logger form states
+  useResumeSection(financeWorkspace,financeGroups.flatMap(group=>group.items.map(item=>item.id)),setFinanceWorkspace);
   const [isExpOpen, setIsExpOpen] = useState(false);
   const [expDesc, setExpDesc] = useState('');
   const [expAmt, setExpAmt] = useState(0);

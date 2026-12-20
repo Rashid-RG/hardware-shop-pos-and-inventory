@@ -1,3 +1,4 @@
+import {useResumeForm} from './WorkspaceResume';
 import {useWorkCopy} from './WorkRecovery';
 import {useWorkspaceBlocker} from '../utils/useWorkspaceBlocker';
 import { WizardProgress, WizardNavigation } from './WizardNavigation';
@@ -37,6 +38,11 @@ export default function ImportShipmentView({taxConfig,authToken,shopId,currentRo
  const [etaTo,setEtaTo]=useState('');
  const [form,setForm]=useState({purchaseOrderId:'',shipmentReference:'',containerNumber:'',etaDate:'',
    currency:'CNY',exchangeRateLkr:'',freightLkr:'0',customsLkr:'0',clearanceLkr:'0',notes:''});
+ useResumeForm(registerOpen?{form,shipmentStep}:null,saved=>{
+   if(mode!=='shipments'||!['Super Admin','Store Manager'].includes(currentRole))return;
+   if(saved.form.purchaseOrderId&&!purchaseOrders.some(p=>p.shopId===shopId&&p.id===saved.form.purchaseOrderId&&['Pending','Ordered'].includes(p.status)))return;
+   setForm(saved.form);setShipmentStep(saved.shipmentStep);setRegisterOpen(true);
+ },saving);
   useWorkCopy('Shipment',registerOpen,{form});
 
  const shipmentDirty=!!(form.purchaseOrderId||form.shipmentReference||form.containerNumber||form.etaDate||form.currency!=='CNY'||form.exchangeRateLkr||form.freightLkr!=='0'||form.customsLkr!=='0'||form.clearanceLkr!=='0'||form.notes);

@@ -1,3 +1,4 @@
+import {useResumeSection} from './WorkspaceResume';
 import {useWorkCopy} from './WorkRecovery';
 import { reportTime } from '../utils/reporting';
 import { ReportExportMenu } from './ReportExportMenu';
@@ -59,6 +60,7 @@ export default function CashDrawerView({ taxConfig, cashShifts, transactions, au
   const shiftLock=useRef(false);
   const [uncertain,setUncertain]=useState(false);
   const [closingShiftId,setClosingShiftId]=useState('');
+  useResumeSection(workspace,['current','close','history'] as const,setWorkspace);
   useWorkCopy('Cash drawer',true,{floatAmount,actualCash,closingNote,closingShiftId});
 
   const shiftDraftDirty=!!(floatAmount||actualCash||closingNote);

@@ -1,3 +1,4 @@
+import {useResumeSection} from './WorkspaceResume';
 import {useWorkCopy} from './WorkRecovery';
 import PayrollAccountingOverview from './PayrollAccountingOverview';
 import StatutoryControlPanel from './StatutoryControlPanel';
@@ -27,6 +28,7 @@ export default function PayrollPreparationPanel(props:Props){
 }
 function PayrollSections(props:Props){
  const [section,setSection]=useState<'monthly'|'policies'|'eligibility'|'advances'|'payments'|'statutory'|'reports'|'reconciliation'|'advanceReconciliation'|'salaryPayable'|'accountingOverview'|'statutoryControls'>('monthly');
+ useResumeSection(section,['monthly','policies','eligibility','advances','payments','statutory','reports','reconciliation','advanceReconciliation','salaryPayable','accountingOverview','statutoryControls'] as const,setSection);
  return <div className="space-y-3">
   <nav aria-label="Payroll sections" className="flex flex-wrap gap-2 rounded-xl border bg-white p-2">
    <button type="button" aria-pressed={section==='monthly'} className={'ars-pay-shortcut '+button+' '+(section==='monthly'?'bg-slate-900 text-white':'bg-white text-slate-700')} onClick={()=>setSection('monthly')}>Monthly payroll</button>

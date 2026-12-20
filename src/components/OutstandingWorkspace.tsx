@@ -1,3 +1,4 @@
+import {useResumeForm} from './WorkspaceResume';
 import {readArsPdf} from '../utils/verifiedPdf';
 import React,{useEffect,useState} from 'react';
 import {inReportPeriod} from '../utils/reporting';
@@ -43,6 +44,11 @@ export default function OutstandingWorkspace(props:Props){
  const [tab,setTab]=useState<Tab>('overview'),[snapshot,setSnapshot]=useState<Snapshot|null>(null),[revision,setRevision]=useState(0),[error,setError]=useState(''),[search,setSearch]=useState(''),[chequeTab,setChequeTab]=useState('incoming'),[historyTab,setHistoryTab]=useState('customer'),[reportTab,setReportTab]=useState('customer'),[receiptError,setReceiptError]=useState(''),[receiptBusy,setReceiptBusy]=useState(false);
  const [paymentCustomer,setPaymentCustomer]=useState(''),[paymentFrom,setPaymentFrom]=useState(''),[paymentTo,setPaymentTo]=useState(''),[paymentLimit,setPaymentLimit]=useState(50);
  const [paymentSection,setPaymentSection]=useState<'history'|'planning'|'reminders'>('history');
+ useResumeForm({tab,paymentSection,chequeTab,historyTab,reportTab},saved=>{
+   if(!tabs.some(([id])=>id===saved.tab))return;
+   setTab(saved.tab);setPaymentSection(saved.paymentSection);
+   setChequeTab(saved.chequeTab);setHistoryTab(saved.historyTab);setReportTab(saved.reportTab);
+ });
  const activeGroup=groups.find(g=>g.sections.includes(tab))||groups[0];
  const scoped=customers.filter(c=>c.shopId===shopId);
  useEffect(()=>{setPaymentCustomer('');setPaymentFrom('');setPaymentTo('');setSearch('');},[shopId,authToken]);

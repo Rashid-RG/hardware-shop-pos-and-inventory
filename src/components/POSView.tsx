@@ -1,3 +1,5 @@
+import {ResumeContext} from './WorkspaceResume';
+import {canResumeInvoice} from '../utils/workspaceResume.mjs';
 import {BusinessContacts} from './BusinessContacts';
 import {contactHtml} from '../utils/billContacts';
 import {readArsPdf} from '../utils/verifiedPdf';
@@ -412,7 +414,7 @@ export default function POSView({
       }
     });}catch{/* Native host refuses an unverifiable close. */}
   });
-  const restoreEditableDraft=async()=>{
+  const restoreEditableDraft=async(automatic=false)=>{
     if(!savedInvoice||savedBusy||savedError||checkoutUncertain||checkoutLock.current||isSubmitting||savedAction.current)return;
     const generation=savedGeneration.current, draft=savedInvoice.draft;
     try{
@@ -423,7 +425,8 @@ export default function POSView({
       if(!managerFinancialPosting&&(draft.chequeSelected||draft.mixedSelected||draft.creditDueDate||draft.creditEvidence||draft.invoiceAccountId))throw Error('Saved payment arrangement requires manager authorization. Draft retained.');
       const issue=stockIssue(restored.cart);
       const notes=[...restored.warnings,...(issue?[issue]:[])];
-      if(!await confirmation.ask({title:'Recover saved invoice draft',message:'Open this saved copy for editing? Current editor values will be replaced. '+ 'No invoice will be posted. Review current stock, prices and payment details before checkout.'+(notes.length?' '+notes.slice(0,4).join(' '):''),confirmLabel:'Continue editing',facts:[{label:'Saved lines',value:String(restored.cart.length)}]}))return;
+      if(automatic&&notes.length){notify.warning('Stock or prices changed. Review the saved invoice before continuing.');return;}
+      if(!automatic&&!await confirmation.ask({title:'Recover saved invoice draft',message:'Open this saved copy for editing? Current editor values will be replaced. '+ 'No invoice will be posted. Review current stock, prices and payment details before checkout.'+(notes.length?' '+notes.slice(0,4).join(' '):''),confirmLabel:'Continue editing',facts:[{label:'Saved lines',value:String(restored.cart.length)}]}))return;
       if(generation!==savedGeneration.current||checkoutLock.current||savedAction.current)return;
       setCart(restored.cart);setSelectedCustomer(customer||{id:'',name:'',phone:'',email:'',address:'',loyaltyBalance:0,purchaseCount:0});
       setSelectedSalesRepId(draft.salesRepId||'');setDiscountMode(draft.discountMode);setDiscountInput(draft.discountInput);
@@ -685,6 +688,32 @@ export default function POSView({
       }
     }
   };
+  // Remember only the server revision, never checkout payloads or payment
+  // credentials. An unconfirmed checkout stays on its existing review path.
+  const resume=React.useContext(ResumeContext);
+  const bookmark=React.useRef(resume?.initial);
+  const userWorked=React.useRef(false);
+  React.useLayoutEffect(()=>{
+    const pending=!!(checkoutUncertain||pendingCheckoutBody||checkoutLock.current||isSubmitting);
+    const sameLocal=!!savedInvoice&&sameEditableDraft(makeEditableDraft(),savedInvoice.draft);
+    if(pending||savedError||setupDialog||isReviewOpen||confirmation.request)bookmark.current=null;
+    if(!restoredDraft&&draftHasWork&&!savedAttached)userWorked.current=true;
+    if(savedBusy)return;
+    if(bookmark.current){
+      const target=bookmark.current;
+      bookmark.current=null;
+      if(canResumeInvoice(target,savedInvoice,{
+        pending,touched:userWorked.current||!!customerSearch||!!descriptionDraft,
+        conflict:!!restoredDraft&&!sameLocal,busy:savedAction.current||!!savedError
+      })){
+        void restoreEditableDraft(true);
+        return;
+      }
+    }
+    if(resume?.journal)void resume.journal.save('pos',!pending&&durableDraftMatches&&savedInvoice?
+      {revision:savedInvoice.revision}:null);
+  },[savedInvoice,savedBusy,savedError,durableDraftMatches,savedAttached,checkoutUncertain,pendingCheckoutBody,
+    isSubmitting,editableSnapshot,setupDialog,isReviewOpen,confirmation.request,customerSearch,descriptionDraft]);
   const currentStockIssue = stockIssue(cart);
   const maxLineQuantity = (line: CartItem) => {
     const product = products.find(p => p.id === line.product.id);
