@@ -1309,7 +1309,7 @@ export default function App() {
   if (!authUser) {
     return (
       <div
-        className="relative min-h-[100dvh] w-full overflow-y-auto bg-slate-50 text-slate-900 flex items-center justify-center p-3 sm:p-4"
+        className="ars-login-page relative min-h-[100dvh] w-full overflow-y-auto bg-slate-50 text-slate-900 flex items-center justify-center p-3 sm:p-4"
       >
         <NotificationCenter />
         <div className="relative z-10 w-full max-w-6xl overflow-hidden rounded-[30px] border border-slate-200 bg-white shadow-sm lg:grid lg:grid-cols-[1.12fr_0.88fr]">
@@ -1326,8 +1326,8 @@ export default function App() {
             </div>
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-3 text-sm text-slate-600"><div className="flex items-center gap-3"><ShieldCheck className="h-5 w-5 shrink-0 text-amber-700" /><span>Secure staff access</span></div></div>
           </section>
-          <div className="bg-white p-5 text-slate-900 sm:p-6 xl:p-8 flex flex-col justify-center">
-            <div className="mb-4">
+          <div className="bg-white p-5 text-slate-900 sm:px-6 xl:px-8 flex flex-col justify-center">
+            <div className="mb-3">
               <div className="mb-4 lg:hidden"><ProductBrand dark featured /></div>
               <h2 className="font-heading text-2xl font-bold tracking-tight">Sign in to your business</h2>
               <p className="mt-2 text-sm text-slate-500">Use your business email and password.</p>
@@ -1335,7 +1335,7 @@ export default function App() {
                 Signed update {desktopUpdate} available. Open the desktop Update Center to review it.
               </p>}
             </div>
-            <form onSubmit={handleLogin} className="space-y-3">
+            <form onSubmit={handleLogin} className="space-y-2">
 
           {setupRequired&&<div className="rounded-lg bg-amber-50 p-3 text-sm text-slate-800">No local account was found at setup. Login works if your original database is available. For a new computer, start recovery instead.
             <div className="mt-2 flex gap-4">{[false,true].map(recover=><button key={String(recover)} type="button" disabled={isLoggingIn} className="font-semibold underline" onClick={()=>{setSetupEmail(loginEmail.trim());setLoginPassword('');setSetupError('');setRecoverOwner(recover);setOwnerStep(false);setShowLogin(false);}}>{recover?'Recover from Drive':'Back to signup'}</button>)}</div></div>}
@@ -1607,7 +1607,7 @@ export default function App() {
   const businessName=visibleShopProfiles.find(shop=>shop.id===recoveryShop)?.name?.trim()||productName;
 
   return (
-    <div className="h-screen w-screen flex flex-col md:flex-row bg-[#f3f6fb] text-slate-800 antialiased font-sans overflow-hidden relative">
+    <div className="ars-workspace-shell h-screen w-full flex flex-col md:flex-row bg-[#f3f6fb] text-slate-800 antialiased font-sans overflow-hidden relative">
       <NotificationCenter />
       {navigationRequest&&navigationRequest.scope===navigationScope&&<UnsavedEditorDialog title="Save your invoice draft?" description="Save the current work as an editable draft before leaving, discard only the unrecorded changes, or keep editing. Saving a draft does not issue an invoice or post stock or money." saveLabel="Save draft and continue" onDecision={settleNavigation}/>}
       {/* Mobile Header Bar */}

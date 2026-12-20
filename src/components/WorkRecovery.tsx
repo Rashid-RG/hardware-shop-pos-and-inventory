@@ -39,17 +39,22 @@ export function WorkRecovery({token,shop,children,drive,navigation}:{navigation:
  const [ready,setReady]=useState(()=>!globalThis.window?.document);
  const initial=useRef<{tab:string;form:Record<string,unknown>|null}|null>(null);
  const opened=useRef(false),current=useRef(navigation);
+ // The first-login guide and an explicit recovery login must stay in front.
+ // Suppress automatic navigation on those launches, but still prepare the
+ // encrypted journal for the moment the user enters normal work.
+ const restoreOnLaunch=useRef(navigation.enabled);
+ const [journalReady,setJournalReady]=useState(false);
  const originalTab=useRef(navigation.tab);
  const lastTab=useRef('');
  useLayoutEffect(()=>{
   current.current=navigation;
-  if(!ready||!journal.current)return;
+  if(!navigation.enabled||!ready||!journalReady||!journal.current)return;
   if(lastTab.current!==navigation.tab){
    initial.current=null;
    lastTab.current=navigation.tab;
    journal.current.enter(navigation.tab);
   }
- },[navigation,ready]);
+ },[navigation,ready,journalReady]);
  const slots=useRef(new Set<string>());
  const [failed,setFailed]=useState(false);
  const fail=()=>{if(live.current){setFailed(true);setStatus('Recovery copy unavailable. Keep this form open.');}};
@@ -97,12 +102,16 @@ export function WorkRecovery({token,shop,children,drive,navigation}:{navigation:
     const v=await openVault(secret,localStorage);
     if(controller.signal.aborted)return;
     vault.current=v;setFailed(false);setStatus('Recovery ready');
-    if(current.current.enabled&&!journal.current){
+    if(!journal.current){
      try{
       const next=createResumeJournal(await openVault(secret,localStorage,true),fail);
-      const saved=opened.current?null:await next.read(current.current.allowed);
+      const saved=restoreOnLaunch.current&&!opened.current&&current.current.enabled
+        ?await next.read(current.current.allowed):null;
       if(controller.signal.aborted)return;
       journal.current=next;
+      // Even if the loading timer has already exposed an editor, publish
+      // the journal and capture its current values without late navigation.
+      setJournalReady(true);
       const nav=current.current;
       if(!opened.current&&nav.enabled&&saved&&nav.tab===originalTab.current&&nav.allowed.includes(saved.tab)){
        initial.current=saved;lastTab.current=saved.tab;nav.select(saved.tab);
@@ -131,7 +140,7 @@ export function WorkRecovery({token,shop,children,drive,navigation}:{navigation:
    <button type="button" className="font-semibold underline" disabled={!vault.current} onClick={()=>void review()}>Review recent entries{count?' ('+count+')':''}</button>
   </div>
   {!ready?<p role="status" className="p-3 text-sm text-slate-600">Opening workspace…</p>:
-   <ResumeContext.Provider key={navigation.tab} value={{tab:navigation.tab,journal:journal.current,initial:initial.current?.tab===navigation.tab?initial.current.form:null}}>
+   <ResumeContext.Provider key={navigation.tab} value={{tab:navigation.tab,journal:navigation.enabled&&journalReady?journal.current:null,initial:navigation.enabled&&initial.current?.tab===navigation.tab?initial.current.form:null}}>
     {children}
    </ResumeContext.Provider>}
   {items&&<div className="fixed inset-0 z-[9999] grid place-items-center bg-slate-950/50 p-4" onKeyDown={e=>{if(e.key==='Escape')setItems(null);}}>

@@ -388,6 +388,7 @@ jobs:
           node tests/ui/check-email.cjs
           node tests/ui/check-customer-save.cjs
           node tests/ui/check-workspace-resume.cjs
+          node tests/ui/check-first-login-resume.cjs
           node tests/ui/check-practice.cjs
       - name: Retain TEST screen review
         if: always() && (github.ref == 'refs/heads/codex/windows-owner-otp-shutdown-test' || (github.ref == 'refs/heads/codex/windows-v1.0.32-test-handover' || github.ref == 'refs/heads/codex/windows-erp-resume-test'))
