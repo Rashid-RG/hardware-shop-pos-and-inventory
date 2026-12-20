@@ -1,3 +1,4 @@
+# Verify incident shutdown evidence across original and selected Windows projects. TEST only.
 # Exercise owner-bound Windows fixtures and file-scoped recovery checks on v1.0.40 TEST.
 # Validate v1.0.40 TEST file-scoped Google Drive setup, reconnect and recovery upload guards.
 # Recheck saved phone formatting alongside automatic grouping for unformatted numbers.

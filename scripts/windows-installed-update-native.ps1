@@ -55,7 +55,9 @@ function Assert-NativeStopped {
 function Assert-NativeIncidentStopped($request) {
   if ($request.incidentDigest -cnotmatch '^[a-f0-9]{64}$' -or $request.pid -isnot [long] -and $request.pid -isnot [int] -or $request.pid -lt 1 -or $request.pid -gt [int]::MaxValue) {throw 'Invalid incident identity.'}
   . (Join-Path $lifecycleScripts 'windows-fresh-permanent-runtime.ps1')
-  $runtime=Get-ArsRegisteredPermanentRuntime $toolProject $state
+  $boundInstance=Read-NativeRecord (Join-Path $control 'instance.json')
+  if ($boundInstance.project -isnot [string]) {throw 'Missing incident project.'}
+  $runtime=Get-ArsIncidentRuntime $toolProject $boundInstance.project $state
   $marker=Join-Path $runtime '.ars-writer-loss.json'
   $drainPath=Join-Path $runtime '.ars-writer-drain.json'
   if (-not (Test-Path -LiteralPath $marker) -or -not (Test-Path -LiteralPath $drainPath)) {
@@ -78,7 +80,7 @@ function Assert-NativeIncidentStopped($request) {
   $incident=Read-NativeRecord $marker
   $drain=Read-NativeRecord $drainPath
   $instance=Read-NativeRecord (Join-Path $control 'instance.json')
-  if ((Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash.ToLowerInvariant() -cne $request.incidentDigest -or $incident.schema -ne 1 -or $incident.reconciliationRequired -ne $true -or $incident.pid -ne $request.pid -or $drain.kind -cne 'incident-session-drained' -or $drain.incidentDigest -cne $request.incidentDigest -or $drain.pid -ne $request.pid -or $drain.poolDrained -ne $true -or $drain.writerSessionClosed -ne $true -or $drain.startupAllowed -ne $false -or $drain.recoveryAllowed -ne $false -or $instance.schema -ne 1 -or $instance.project -ine $toolProject -or $instance.pid -ne $request.pid) {throw 'Incident and managed process evidence mismatch.'}
+  if ((Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash.ToLowerInvariant() -cne $request.incidentDigest -or $incident.schema -ne 1 -or $incident.reconciliationRequired -ne $true -or $incident.pid -ne $request.pid -or $drain.kind -cne 'incident-session-drained' -or $drain.incidentDigest -cne $request.incidentDigest -or $drain.pid -ne $request.pid -or $drain.poolDrained -ne $true -or $drain.writerSessionClosed -ne $true -or $drain.startupAllowed -ne $false -or $drain.recoveryAllowed -ne $false -or $instance.schema -ne 1 -or $instance.project -ine $boundInstance.project -or $instance.pid -ne $request.pid) {throw 'Incident and managed process evidence mismatch.'}
   # Never infer shutdown or kill reused PID.
   if (Get-Process -Id ([int]$request.pid) -ErrorAction SilentlyContinue) {throw 'Original process identifier is still in use.'}
   if (@(Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue).Count) {throw 'POS listener remains.'}

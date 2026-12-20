@@ -65,3 +65,21 @@ function Get-ArsWindowsBackupRuntimeRoot([string]$ProjectRoot,[switch]$Protected
   # runtime. It cannot implicitly select it for scheduled backup.
   return (Get-ArsWindowsRuntimeRoot $project)
 }
+
+# A managed update changes the running project, never the original registration.
+function Get-ArsIncidentRuntime([string]$ToolRoot,[string]$InstanceRoot,[string]$StateRoot) {
+  $reg=Join-Path $StateRoot 'runtime-registration.json'
+  Assert-ArsPlainPath $reg
+  $registration=Get-Content -Raw -LiteralPath $reg | ConvertFrom-Json
+  if ($registration.project -isnot [string] -or $ToolRoot -inotmatch '^[A-Za-z]:[\\/]' -or $InstanceRoot -inotmatch '^[A-Za-z]:[\\/]') {throw 'Invalid incident project.'}
+  if ($ToolRoot -ine $registration.project -and $ToolRoot -ine $InstanceRoot) {throw 'Unrelated incident verifier.'}
+  Assert-ArsPlainPath $InstanceRoot
+  $permanent=Get-ArsRegisteredPermanentRuntime $registration.project $StateRoot
+  $controlRoot=Join-Path $StateRoot 'desktop-control'
+  $selected=Test-Path -LiteralPath (Join-Path $controlRoot 'installed-selected-release.json')
+  $ready=Test-Path -LiteralPath (Join-Path $controlRoot 'installed-operational-release.json')
+  if ($selected -ne $ready -or ($selected -and $InstanceRoot -ieq $registration.project)) {throw 'Inconsistent incident selection.'}
+  $resolved=Get-ArsWindowsBackupRuntimeRoot $InstanceRoot
+  if ($resolved -ine $permanent) {throw 'Incident runtime differs.'}
+  return $resolved
+}

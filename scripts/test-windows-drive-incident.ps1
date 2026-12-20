@@ -28,8 +28,19 @@ try {
   catch {if ($_.Exception.Message -cne $expected) {throw}}
  }
  Check-IncidentStop 'reached isolated process check'
+ . (Join-Path $PSScriptRoot 'windows-fresh-permanent-runtime.ps1')
+ foreach ($tool in @($project,$new)) {
+  if ((Get-ArsIncidentRuntime $tool $new $s) -ine $r) {throw 'Unexpected incident runtime.'}
+ }
+ function Assert-RejectedMapping($tool,$running,$reason) {
+  try {$null=Get-ArsIncidentRuntime $tool $running $s;throw 'Unexpected mapping accepted.'}
+  catch {if ($_.Exception.Message -cne $reason) {throw}}
+ }
+ Assert-RejectedMapping $temp $new 'Unrelated incident verifier.'
+ Assert-RejectedMapping $project $project 'Inconsistent incident selection.'
  Set-Content -LiteralPath "$new\dist\server.cjs" -Value 'changed'
  Check-IncidentStop 'Backup release selection differs.'
+ Assert-RejectedMapping $new $new 'Backup release selection differs.'
 } finally {
  $env:LOCALAPPDATA=$before
  $env:ARS_RUNTIME_ROOT=$priorRoot
