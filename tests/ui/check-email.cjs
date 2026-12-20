@@ -12,9 +12,20 @@ async function fixture(){
  window.fetch=async(url,opts)=>{
   if(url==='/api/admin/business-email'&&(!opts.method||opts.method==='GET'))return Response.json(status);
   const action=url.split('/').pop();
+  if(url==='/api/admin/business-email/prepare-test'){
+   const data=JSON.parse(opts.body);
+   if(!data.signup||!data.consent||data.currentPassword!=='example')throw Error('Missing initial password or consent');
+   calls.push('prepare');
+   status={...status,managedStaging:true,managedActivationAvailable:true,managedSetupId:'fixture'};
+   return Response.json({prepared:true});
+  }
   if(!url.startsWith('/api/admin/managed-mail-staging/')){calls.push('unexpected');throw Error('Unexpected route')}
   calls.push(action);
   const data=JSON.parse(opts.body);
+  if(status.managedSignup&&action==='confirm'){
+   if('currentPassword' in data||data.code!=='123456'||data.challengeId!=='sample')throw Error('Unexpected confirmation');
+   return Response.json({state:'verified-staging'});
+  }
   if(data.currentPassword!=='example')throw Error('Missing password');
   if(action==='enroll'&&data.consent&&data.invitation==='fixture')return Response.json({state:'enrolled-staging'});
   if(action==='request'&&data.consent)return Response.json({state:'accepted',challengeId:'sample'});
@@ -87,6 +98,17 @@ async function fixture(){
  check(calls.join()==='enroll,request,confirm,confirm,inspect,activate,request','resume requests only one code without replaying invitation');
  button('Request another code').click();await wait();
  check(!document.querySelector('[type=checkbox]').checked&&!document.querySelector('[autocomplete=current-password]').value,'resend requires fresh consent and password');
+ calls.length=0;
+ status={...base,managedSignup:true};
+ await mount('signup');
+ check(has('Ready to verify')&&!has('invitation')&&!has('SMTP')&&!calls.length,'no setup file or invitation');
+ check(button('Send verification code').disabled,'signup requires consent');
+ document.querySelector('[type=checkbox]').click();await wait();
+ await submit('Send verification code');
+ check(calls.join()==='prepare,request'&&!document.querySelector('[autocomplete=current-password]'),'single signup request');
+ fill('[autocomplete=one-time-code]','123456');await wait();
+ button('Verify email').click();await wait();
+ check(calls.join()==='prepare,request,confirm'&&has('Verified in TEST')&&button('Enable verified owner').disabled,'verify with OTP alone, activation requires consent');
  status={...base,transportConfigured:true,verified:true,deliveryProtected:true};
  await mount('local');
  check(has('Connected')&&has('Email verified'),'existing connection');

@@ -34,7 +34,19 @@ export function createManagedRegistration({origin,bootstrapId,store,client,still
   return active.length===1?{state:'verified-staging',...(internal?{credentialId:active[0],ownerId:expected.ownerId,installationId:expected.installationId}: {})}:active.length>1?{state:'held-for-review'}:{state:'not-confirmed'};
  }
  return Object.freeze({
-  async request({owner,database,consent}){
+  async request({owner,database,consent,signup=false}){
+   if(signup){
+    if(consent!==true||owner?.role!=='Super Admin')throw Error('Explicit signup consent required.');
+    await check();
+    const stage=validateAccountCredential(stageName,{schema:1,kind:'mailstage',id:bootstrapId,
+     origin,ownerId:'self_'+bootstrapId,installationId:bootstrapId,email:owner.email,userId:owner.userId,
+     userCreatedAt:new Date(owner.userCreatedAt).toISOString(),database:database.database,
+     systemIdentifier:database.system_identifier,databaseOid:database.database_oid});
+    await store.write(stageName,stage);
+    await requireStage(stage);
+    await check();
+    await client.prepareSignup(bootstrapId,owner.email);
+   }
    if(consent!==true)throw Error('Explicit consent required.');
    await check();
    const expected=await expectedStage(owner,database);

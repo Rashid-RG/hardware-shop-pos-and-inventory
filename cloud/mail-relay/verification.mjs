@@ -7,7 +7,7 @@ import {ownerVerificationEmail} from '../../backend/services/businessEmail.mjs';
 const nowSeconds=()=>Math.floor(Date.now()/1000);
 const uuid=v=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(v);
 const tokenValid=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{43}$/.test(v);
-function code6(){
+export function code6(){
  const bytes=new Uint32Array(1);
  do{crypto.getRandomValues(bytes);}while(bytes[0]>=4294000000);
  return String(bytes[0]%1000000).padStart(6,'0');

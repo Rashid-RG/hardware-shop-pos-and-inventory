@@ -2051,7 +2051,7 @@ export default function App() {
                 {authUser?.role==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!(authUser.allowedShopIds||[]).length && profileSection==='email' && <div className="space-y-4">
                   <div><h4 className="text-base font-bold">Business email</h4><p className="mt-1 text-sm text-slate-400">Use your registered address for business notifications. Secure address changes are not available in this release.</p></div>
                   <div key={emailPanelRevision}><BusinessEmailPanel authToken={sessionToken} initiallyOpen onStatusChange={setProfileEmailStatus} onBusyChange={setProfileEmailBusy}/></div>
-              {profileEmailStatus && !profileEmailStatus.managedStaging && !profileEmailStatus.managedActivated && <details className="border-t border-slate-700 pt-3">
+              {profileEmailStatus && !profileEmailStatus.managedSignup && !profileEmailStatus.managedStaging && !profileEmailStatus.managedActivated && <details className="border-t border-slate-700 pt-3">
                 <summary className="cursor-pointer text-xs font-semibold text-slate-300">Advanced · Administrator settings</summary>
                 <button type="button" disabled={profileEmailBusy||smtpConfigBusy} onClick={openRecoveryPanel} className="text-sm font-semibold text-amber-300">Manage manual SMTP connection</button>
                 {recoveryPanel && <div className="mt-2 space-y-2 rounded-xl bg-slate-800 p-3">

@@ -4056,13 +4056,15 @@ const emailReactivationRevision=(authRevision:string,context:{ownerRevision:stri
 const ownerEmailTransport=(config:LocalRecoveryConfig)=>nodemailer.createTransport({host:config.host,port:config.port,secure:config.secure,requireTLS:!config.secure,auth:{user:config.user,pass:config.pass},connectionTimeout:10000,greetingTimeout:10000,socketTimeout:15000});
 // The operator profile only selects the pinned staging service. Neither the
 // browser nor this route can issue an invitation or approve the business.
-const testMailSetup=IS_PRODUCTION&&process.platform==='win32'&&runtimePaths.external&&buildPackage.version==='1.0.41'
+const testMailSetup=IS_PRODUCTION&&process.platform==='win32'&&runtimePaths.external&&buildPackage.version==='1.0.42'
  ?installedTestMail(runtimePaths.root,mailOwnerHome(),process.env):null;
 let testMailHeld=false;
-function canPrepareTestMail(req:express.Request){
+// A password check is good for just the matching OTP in this login.
+let signupPrompt:{session:string;revision:string;installation:string;challenge:string;expires:number}|null=null;
+function canPrepareTestMail(req:express.Request,signup=false){
  return !!testMailSetup&&!testMailHeld&&!managedMailStagingSelected()&&!recoveryConfig()&&
   cloudWizardAvailable(req)&&backupChangeObservationAllowed()&&!recoveryColdStart&&
-  runtimePaths.root.toLowerCase()===installedStartupLocations().runtime.toLowerCase()&&testMailSetup.available();
+  runtimePaths.root.toLowerCase()===installedStartupLocations().runtime.toLowerCase()&&(signup?testMailSetup.signupAvailable():testMailSetup.available());
 }
 app.post('/api/admin/business-email/prepare-test',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,requireLocalSetup,async(req,res)=>{
  if(!testMailSetup||managedRegistrationBusy||req.body?.consent!==true)return res.status(409).json({error:'Managed setup unavailable.'});
@@ -4072,10 +4074,11 @@ app.post('/api/admin/business-email/prepare-test',requireRole(['Super Admin']),r
   if(!account||typeof password!=='string'||!password||password.length>128||!await bcrypt.compare(password,account.passwordHash))
    return res.status(401).json({error:'Check the administrator password.'});
   const result=await pool.query("SELECT 1 FROM users WHERE id=$1 AND email=$2 AND password_hash=$3 AND role='Super Admin' AND NOT EXISTS(SELECT 1 FROM ars_business_email_owner) AND NOT EXISTS(SELECT 1 FROM ars_business_email_outbox) AND NOT EXISTS(SELECT 1 FROM ars_business_email_verification)",[account.id,account.email,account.passwordHash]);
-  if(result.rowCount!==1||!canPrepareTestMail(req))return res.status(409).json({error:'Review existing mail settings or history before setup.'});
-  testMailSetup.prepare();
+  const signup=req.body?.signup===true;
+  if(result.rowCount!==1||(signup?!canPrepareTestMail(req,true):!canPrepareTestMail(req)))return res.status(409).json({error:'Review existing mail settings or history before setup.'});
+  if(signup)testMailSetup.prepare(true);else testMailSetup.prepare();
   return res.json({prepared:true});
- }catch{return res.status(409).json({error:'Check the approved TEST mail file and refresh status. Existing settings are retained.'});}
+ }catch{return res.status(409).json({error:'Refresh email status and check the installation. Existing settings are retained.'});}
  finally{managedRegistrationBusy=false;}
 });
 app.get('/api/admin/business-email',requireRole(['Super Admin']),requireBusinessEmailOwner,async(req,res)=>{
@@ -4091,7 +4094,9 @@ app.get('/api/admin/business-email',requireRole(['Super Admin']),requireBusiness
   const precisionCandidate=!result.rowCount&&!managedMailStagingSelected()&&installedBackupMode()&&!recoveryColdStart&&backupChangeObservationAllowed()?await precisionRepairOwner(pool,account):null;
   const precisionRepairRequired=!!precisionCandidate&&!!await currentEmailDeliveryGuard(precisionCandidate.revision);
   const precisionRepairBlocked=!!precisionCandidate&&!precisionRepairRequired;
-  return res.json({managedPrepareAvailable:!result.rowCount&&canPrepareTestMail(req),managedSetupId:testMailSetup?.id(),email:account.email,verified:result.rowCount===1,precisionRepairRequired,precisionRepairBlocked,enabled:result.rows[0]?.enabled===true,deliveryProtected:!!deliveryGuard,transportConfigured:!managedMailStagingSelected()&&result.rows[0]?.transport!=='managed'&&!!recoveryConfig(),managedStaging:managedMailStagingSelected()||result.rows[0]?.transport==='managed',managedActivated:result.rows[0]?.transport==='managed',managedEnrollmentAvailable:managedMailStagingSelected()&&process.env.ARS_MANAGED_MAIL_STAGING_ENROLLMENT==='true'&&!result.rowCount,ownerTestAvailable,managedActivationAvailable:managedMailActivationAllowed()||ownerTestAvailable,managedDeliverySelected:managedMailDeliveryAllowed()||ownerTestSelected,counts:Object.fromEntries((counts?.rows||[]).map(row=>[row.state,row.count]))});
+  const managedSignup=!result.rowCount&&!precisionRepairRequired&&!precisionRepairBlocked&&
+   (testMailSetup?.signup()===true||canPrepareTestMail(req,true));
+  return res.json({managedSignup,managedPrepareAvailable:!managedSignup&&!result.rowCount&&canPrepareTestMail(req),managedSetupId:testMailSetup?.id(),email:account.email,verified:result.rowCount===1,precisionRepairRequired,precisionRepairBlocked,enabled:result.rows[0]?.enabled===true,deliveryProtected:!!deliveryGuard,transportConfigured:!managedMailStagingSelected()&&result.rows[0]?.transport!=='managed'&&!!recoveryConfig(),managedStaging:managedMailStagingSelected()||result.rows[0]?.transport==='managed',managedActivated:result.rows[0]?.transport==='managed',managedEnrollmentAvailable:!managedSignup&&managedMailStagingSelected()&&process.env.ARS_MANAGED_MAIL_STAGING_ENROLLMENT==='true'&&!result.rowCount,ownerTestAvailable,managedActivationAvailable:managedMailActivationAllowed()||ownerTestAvailable,managedDeliverySelected:managedMailDeliveryAllowed()||ownerTestSelected,counts:Object.fromEntries((counts?.rows||[]).map(row=>[row.state,row.count]))});
  }catch{return res.status(503).json({error:'Business email status unavailable.'});}
 });
 app.post('/api/admin/business-email/request',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,async(req,res)=>{
@@ -4270,7 +4275,16 @@ app.post('/api/admin/managed-mail-staging/:action',requireRole(['Super Admin']),
  managedRegistrationBusy=true;
  try{
   const account=ownerEmailAccount(req),password=req.body?.currentPassword;
-  if(!account||typeof password!=='string'||!password||password.length>128||!await bcrypt.compare(password,account.passwordHash))return res.status(401).json({error:'Current administrator password is incorrect.'});
+  const session=(req as AppRequest).authSessionId;
+  const signup=testMailSetup?.signup()===true;
+  if(!account||!session)return res.status(403).json({error:'Administrator sign-in required.'});
+  if(signup&&action==='enroll')return res.status(409).json({error:'Use the registered email on this installation.'});
+  if(signup&&action==='confirm'){
+   if(!signupPrompt||signupPrompt.session!==session||signupPrompt.revision!==getAuthRevision(account)||
+      signupPrompt.challenge!==req.body?.challengeId||signupPrompt.installation!==testMailSetup?.id()||signupPrompt.expires<=Date.now())
+    return res.status(403).json({error:'Verification expired. Request a new code in this session.'});
+  }else if(typeof password!=='string'||!password||password.length>128||!await bcrypt.compare(password,account.passwordHash))
+   return res.status(401).json({error:'Current administrator password is incorrect.'});
   if((action==='request'||action==='enroll')&&req.body?.consent!==true)return res.status(400).json({error:'Confirm managed email processing before enrollment or requesting a code.'});
   const authRevision=getAuthRevision(account);
   const readOwner=async()=>{
@@ -4300,8 +4314,12 @@ app.post('/api/admin/managed-mail-staging/:action',requireRole(['Super Admin']),
    return res.json(result);
   }
   const registration=createManagedRegistration({origin,bootstrapId,store,client,stillCurrent});
-  const result=action==='request'?await registration.request({owner,database,consent:true}):action==='confirm'?await registration.confirm({owner,database,challengeId:req.body?.challengeId,code:req.body?.code}):await registration.inspect({owner,database});
+  const result=action==='request'?await registration.request({owner,database,consent:true,signup}):action==='confirm'?await registration.confirm({owner,database,challengeId:req.body?.challengeId,code:req.body?.code}):await registration.inspect({owner,database});
   if(!await stillCurrent())throw Error('Local identity changed.');
+  if(signup&&action==='request'&&'challengeId' in result&&typeof result.challengeId==='string'){
+   signupPrompt={session,revision:authRevision,installation:bootstrapId,challenge:result.challengeId,expires:Date.now()+600000};
+  }
+  if(signup&&result.state==='verified-staging')signupPrompt=null;
   return res.json(result);
  }catch{return res.status(409).json({error:'Managed registration could not be confirmed. No local notification owner was activated. Check the protected installation and try status review.'});}
  finally{managedRegistrationBusy=false;}

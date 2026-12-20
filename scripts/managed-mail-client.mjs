@@ -5,6 +5,7 @@ import {accountIdValid,validateAccountCredential} from './windows-account-creden
 import {resolveManagedCredential} from './managed-mail-renewal-client.mjs';
 
 const kinds=new Set(['registration-welcome','invoice','customer-payment','invoice-refund','partial-sales-return','supplier-payment','purchase-order-created','daily-summary']);
+const selfService=r=>r.ownerId==='self_'+r.installationId&&accountIdValid(r.installationId);
 const bound=(a,b)=>a.origin===b.origin&&a.ownerId===b.ownerId&&a.installationId===b.installationId&&a.email===b.email;
 export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,renewalEnabled=false,renewalAllowed=()=>true}){
  const url=new URL(origin);
@@ -28,13 +29,16 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
   }catch{return {status:0,data:null};}
  }
  async function probe(record,scope){
-  const r=await post('/v1/installation/status',record,{});
+  const signup=selfService(record);
+  if(signup&&scope!=='owner-proof')return {authorized:false,httpStatus:0};
+  const r=await post(signup?'/v1/owner-signup/status':'/v1/installation/status',record,{});
   const d=r.data;
   const authorized=r.status===200&&d?.state==='authorized'&&d.scope===scope&&d.ownerId===record.ownerId&&d.installationId===record.installationId&&d.email===record.email&&Number.isSafeInteger(d.revision)&&d.revision>0;
   return {authorized,httpStatus:r.status===401&&d?.state!=='unauthorized'?0:r.status,revision:authorized?d.revision:null,expiresAt:authorized?d.expiresAt:null};
  }
  async function status(record,scope){return (await probe(record,scope)).authorized;}
  async function resolve(root,renew){
+  if(selfService(root))return null;
   return resolveManagedCredential({root,store,read,probe:record=>probe(record,'notifications'),rotate:(old,next)=>post('/v1/installation/renew',old,{nextToken:next.token}),renew,allowed:renewalAllowed});
  }
  const locks=new Set();
@@ -72,9 +76,25 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
    await store.write('mailbootstrap-'+r.id,r);
    return {state:'retained',recordId:r.id};
   },
+  async prepareSignup(id,email){
+   if(!accountIdValid(id))throw Error('Invalid setup identity.');
+   const name='mailbootstrap-'+id;
+   const expected={schema:1,kind:'mailbootstrap',id,origin,ownerId:'self_'+id,installationId:id,email};
+   let record;
+   try{record=await read('mailbootstrap',id);}catch{
+    await store.write(name,validateAccountCredential(name,{...expected,token:randomBytes(32).toString('base64url')}));
+    record=await read('mailbootstrap',id);
+   }
+   if(!bound(expected,record))throw Error('Existing mail identity differs.');
+  },
   async requestVerification(recordId){
    return exclusively(recordId,async()=>{
     const record=await read('mailbootstrap',recordId);
+    if(selfService(record)){
+     const r=await post('/v1/owner-signup/request',record,{email:record.email,installationId:record.installationId});
+     return r.status===200&&r.data?.state==='pending'&&accountIdValid(r.data.challengeId)
+      ?{state:'uncertain',challengeId:r.data.challengeId}:{state:'held-for-review'};
+    }
     if(!await status(record,'verification'))return {state:'unavailable'};
     const r=await post('/v1/verification/request',record,{});
     if((r.status===200&&r.data?.state==='accepted'||r.status===202&&r.data?.state==='uncertain')&&accountIdValid(r.data.challengeId))return {state:r.data.state,challengeId:r.data.challengeId};
@@ -84,28 +104,34 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
   async confirmVerification({recordId,challengeId,code}){
    if(!accountIdValid(challengeId)||typeof code!=='string'||!/^\d{6}$/.test(code))throw Error('Invalid verification input.');
    return exclusively(recordId,async()=>{
-    const bootstrap=await read('mailbootstrap',recordId),name='mailnext-'+challengeId;
+    const bootstrap=await read('mailbootstrap',recordId),signup=selfService(bootstrap);
+    // One pending replacement per signup installation, even after resends.
+    // The relay binds the OTP to each new challenge independently.
+    const credentialId=signup?recordId:challengeId,name='mailnext-'+credentialId;
+    const scope=signup?'owner-proof':'notifications';
     let next;
-    try{next=await read('mailnext',challengeId);}catch{
+    try{next=await read('mailnext',credentialId);}catch{
      // CreateNew storage refuses replacement or damaged existing records.
      // A response must never be sent before the new token is durably retained.
-     next={schema:1,kind:'mailnext',id:challengeId,origin,ownerId:bootstrap.ownerId,email:bootstrap.email,installationId:bootstrap.installationId,token:randomBytes(32).toString('base64url'),challengeId};
+     next={schema:1,kind:'mailnext',id:credentialId,origin,ownerId:bootstrap.ownerId,email:bootstrap.email,installationId:bootstrap.installationId,token:randomBytes(32).toString('base64url'),challengeId};
      await store.write(name,next);
-     next=await read('mailnext',challengeId);
+     next=await read('mailnext',credentialId);
     }
-    if(!bound(bootstrap,next)||next.challengeId!==challengeId||next.token===bootstrap.token)throw Error('Protected mail identity differs.');
-    if(await status(next,'notifications'))return {state:'verified',credentialId:challengeId};
-    if(!await status(bootstrap,'verification'))return {state:'held-for-review'};
-    const r=await post('/v1/verification/confirm',bootstrap,{challengeId,code,nextToken:next.token});
+    if(!bound(bootstrap,next)||(!signup&&next.challengeId!==challengeId)||next.token===bootstrap.token)throw Error('Protected mail identity differs.');
+    if(await status(next,scope))return {state:'verified',credentialId};
+    if(!signup&&!await status(bootstrap,'verification'))return {state:'held-for-review'};
+    const r=await post(signup?'/v1/owner-signup/confirm':'/v1/verification/confirm',bootstrap,{
+     challengeId,code,nextToken:next.token,...(signup?{email:bootstrap.email,installationId:bootstrap.installationId}:{})
+    });
     // Never trust a confirmation response alone. Reconcile using the
     // replacement credential, even if the response was lost.
-    if(await status(next,'notifications'))return {state:'verified',credentialId:challengeId};
+    if(await status(next,scope))return {state:'verified',credentialId};
     return {state:r.status===409&&r.data?.state==='not-confirmed'?'not-confirmed':'held-for-review'};
    });
   },
   async inspectCredential(credentialId,expectedEmail){
    const record=await read('mailnext',credentialId);
-   if(record.email!==expectedEmail||!await resolve(record,renewalEnabled))return {state:'unavailable'};
+   if(record.email!==expectedEmail||!(selfService(record)?await status(record,'owner-proof'):await resolve(record,renewalEnabled)))return {state:'unavailable'};
    return {state:'authorized',ownerId:record.ownerId,installationId:record.installationId};
   },
   // Customer OTP is managed independently by the relay. An address digest is

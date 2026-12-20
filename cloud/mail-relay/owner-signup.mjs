@@ -1,0 +1,100 @@
+// A random bootstrap identifies a request. It grants no mail privileges.
+// Keep unconfirmed destinations and network addresses out of D1.
+import {hashInstallationCredential} from './delivery-ledger.mjs';
+import {submitManagedProviderMail} from './brevo-provider.mjs';
+import {code6} from './verification.mjs';
+import {ownerVerificationEmail} from '../../backend/services/businessEmail.mjs';
+
+const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
+const credential=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(x);
+const encoder=new TextEncoder();
+async function mac(key,...values){
+ const data=encoder.encode(JSON.stringify(['ARS owner signup v1',...values]));
+ const bytes=await crypto.subtle.sign('HMAC',key,data);
+ return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+}
+function mailbox(address){
+ if(typeof address!=='string'||address.length>254||address!==address.toLowerCase()||
+    !/^[a-z0-9_%+'-]+(?:\.[a-z0-9_%+'-]+)*@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(address))return null;
+ const [local,domain]=address.split('@');
+ if(local.length>64||domain.split('.').some(s=>s.length>63||s.startsWith('-')||s.endsWith('-')))return null;
+ // Group aliases for rate limits only. Send to the exact registered address.
+ const base=local.split('+')[0];
+ return ['gmail.com','googlemail.com'].includes(domain)?base.replaceAll('.','')+'@gmail.com':base+'@'+domain;
+}
+export async function ownerSignup({operation,body,token,ip,env,sender,fetchImpl}){
+ const db=env.DB,now=Math.floor(Date.now()/1000),day=Math.floor(now/86400);
+ const denied={state:'not-confirmed'};
+ if(!credential(token)||!body||typeof body!=='object'||Array.isArray(body))return denied;
+ const bootstrap=await hashInstallationCredential(token);
+ if(operation==='status'){
+  if(Object.keys(body).length)return denied;
+  const row=await db.prepare(`SELECT i.owner_id ownerId,i.installation_id installationId,o.email,o.revision,i.expires_at expiresAt
+   FROM mail_installations i JOIN mail_owners o ON o.owner_id=i.owner_id AND o.revision=i.owner_revision
+   JOIN mail_signup s ON s.installation_id=i.installation_id AND s.credential_hash=i.credential_hash AND s.email=o.email COLLATE BINARY
+   WHERE i.credential_hash=? AND i.scope='verification' AND i.revoked=0 AND i.expires_at>?
+    AND o.enabled=1 AND o.verified=1 AND o.owner_id='self_'||i.installation_id`).bind(bootstrap,now).first();
+  return row?{state:'authorized',scope:'owner-proof',...row}:denied;
+ }
+ const {email,installationId:id}=body,recipient=mailbox(email);
+ if(!recipient||!uuid(id))return denied;
+ const key=await crypto.subtle.importKey('raw',encoder.encode(env.MAIL_VERIFICATION_SECRET),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+ const proofFor=(challenge,code)=>mac(key,'code',id,bootstrap,email,challenge,code);
+ if(operation==='request'){
+  if(Object.keys(body).length!==2)return denied;
+  const challengeId=crypto.randomUUID(),code=code6();
+  const destination=await mac(key,'recipient',recipient),network=await mac(key,'ip',ip);
+  const proof=await proofFor(challengeId,code),limit=Number(env.MAIL_GLOBAL_DAILY_LIMIT);
+  let checked=false,reply=challengeId;
+  await submitManagedProviderMail({
+   sender,apiKey:env.BREVO_API_KEY,authorizedRecipient:email,kind:'owner-verification',
+   rendered:ownerVerificationEmail(code),fetchImpl,
+   reserve:async()=>{
+    const row=await db.prepare(`INSERT INTO mail_signup
+     (challenge_id,installation_id,bootstrap_hash,mailbox_key,network_key,proof,requested_at,quota_day,global_limit)
+     SELECT ?,?,?,?,?,?,?,?,?
+     WHERE NOT EXISTS(SELECT 1 FROM mail_owners WHERE email=?)
+      AND NOT EXISTS(SELECT 1 FROM mail_installations WHERE installation_id=? OR credential_hash=?)
+      AND NOT EXISTS(SELECT 1 FROM mail_enrollment_invites WHERE installation_id=?)
+      AND NOT EXISTS(SELECT 1 FROM mail_enrollment_retired WHERE installation_id=?)
+      AND NOT EXISTS(SELECT 1 FROM mail_signup WHERE mailbox_key=? AND requested_at>?)
+      AND (SELECT count(*) FROM mail_signup WHERE mailbox_key=? AND requested_at>?)<5
+      AND (SELECT count(*) FROM mail_signup WHERE installation_id=? AND requested_at>?)<5
+      AND (SELECT count(*) FROM mail_signup WHERE network_key=? AND requested_at>?)<10
+      AND (SELECT count(*) FROM mail_signup WHERE quota_day=?)<50
+      AND (SELECT count(*) FROM mail_signup WHERE quota_day=?)
+        +(SELECT count(*) FROM mail_delivery_ledger WHERE quota_day=?)<?
+     RETURNING challenge_id`).bind(challengeId,id,bootstrap,destination,network,proof,now,day,limit,
+      email,id,bootstrap,id,id,destination,now-60,destination,now-86400,id,now-86400,network,now-86400,day,day,day,limit).first();
+    if(!row){
+     // Keep a still-current challenge usable on double clicks and reconnects.
+     const previous=await db.prepare(`SELECT challenge_id FROM mail_signup
+      WHERE installation_id=? AND bootstrap_hash=? AND mailbox_key=? AND requested_at>?
+       AND confirmed_at IS NULL AND attempts<5 ORDER BY requested_at DESC LIMIT 1`)
+      .bind(id,bootstrap,destination,now-60).first();
+     if(previous)reply=previous.challenge_id;
+    }
+    checked=true;
+    return row?.challenge_id===challengeId;
+   }
+  });
+  // Avoid disclosing which addresses are already registered. Never retry
+  // uncertain submissions. A received code remains usable for ten minutes.
+  return checked?{state:'pending',challengeId:reply}:denied;
+ }
+ const {challengeId,code,nextToken}=body;
+ if(operation!=='confirm'||Object.keys(body).length!==5||!uuid(challengeId)||
+    typeof code!=='string'||!/^\d{6}$/.test(code)||!credential(nextToken)||nextToken===token)return denied;
+ const proof=await proofFor(challengeId,code),next=await hashInstallationCredential(nextToken);
+ const row=await db.prepare(`UPDATE mail_signup SET attempts=attempts+1,
+    confirmed_at=CASE WHEN proof=? THEN ? END,
+    email=CASE WHEN proof=? THEN ? END,
+    credential_hash=CASE WHEN proof=? THEN ? END
+   WHERE challenge_id=? AND installation_id=? AND bootstrap_hash=? AND confirmed_at IS NULL
+    AND requested_at>? AND attempts<5
+    AND NOT EXISTS(SELECT 1 FROM mail_signup newer WHERE newer.installation_id=mail_signup.installation_id
+      AND newer.bootstrap_hash=mail_signup.bootstrap_hash AND newer.requested_at>mail_signup.requested_at)
+    AND NOT EXISTS(SELECT 1 FROM mail_installations WHERE credential_hash=?)
+   RETURNING confirmed_at`).bind(proof,now,proof,email,proof,next,challengeId,id,bootstrap,now-600,bootstrap).first();
+ return row?.confirmed_at===now?{state:'verified'}:denied;
+}

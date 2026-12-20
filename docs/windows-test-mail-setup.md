@@ -1,5 +1,19 @@
 # Fresh Windows TEST mail setup
 
+## Direct verification in 1.0.42 TEST
+
+For an eligible local Windows installation with no existing mail setup or history, sign in as the unrestricted Super Admin and open **My account → Business email**. Check the address entered during registration, accept email processing, enter the administrator password and choose **Send verification code**. Enter the six digits and choose **Verify email**. The code expires after ten minutes. Wait at least a minute before requesting a new code. Never send a code to support.
+
+Choose **Enable verified owner** with separate consent and password for Google Drive setup. Notification delivery, recovery and renewal remain off. If verification was interrupted, check the saved verification on this PC before requesting another code. A registered address on another device requires a separate recovery review. The new path never replaces it.
+
+### TEST service rollout
+
+1. Review the staging Worker and D1 bindings, back up staging D1 and rehearse on an isolated copy. Check for the existing mail ledger, owners, installations, invitation and retirement tables. Apply the additive migration `cloud/mail-relay/migrations/20261221_owner_signup.sql` once after the earlier migrations. Verify both signup triggers, foreign keys and unchanged legacy counts.
+2. Deploy the updated `cloud/mail-relay/worker.mjs` with its imports to the existing pinned staging origin. Retain the trusted network limiter, sender settings, global quota, verification secret and provider key. Keep the daily limit fixed across all instances during a UTC day. Enable `MAIL_OWNER_SIGNUP_ENABLED=true` only on the isolated TEST service after validation. The public request endpoint accepts a fixed OTP template only. It has no application attestation. Monitor mail use and disable the flag to stop signup if abused.
+3. Test a new controlled inbox on a signed 1.0.42 TEST build. Check the old installation independently. A verification-only installation can prove owner status for 30 days. It cannot deliver invoices. Disabling signup also pauses online status checks. Preserve the tables and evidence on rollback.
+
+The following invitation procedures remain for older or separately provisioned installations.
+
 Use a separate, clean Windows TEST installation. Preserve existing data and session evidence. This does not repair or replace an installed configuration. Ordinary CI packages omit the profile.
 
 ## Fresh Windows setup with a local profile

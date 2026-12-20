@@ -80,3 +80,15 @@ for(const variant of ['approved','uncertain','no-consent','held','cancelled','er
  await Promise.all([operate('enroll'),operate('enroll')]);
  assert.deepEqual(calls,variant==='no-consent'?[]:['held','cancelled'].includes(variant)?['/enroll']:['/enroll','/request']);
 });
+test('pinned signup works without a Downloads file and survives a restart',t=>{
+ const f=fixture(t);rmSync(f.profile);
+ const env={},mail=installedTestMail(f.root,f.home,env);
+ assert.equal(mail.signupAvailable(),true);
+ mail.prepare(true);
+ assert.ok(mail.signup());
+ assert.equal(env.ARS_MANAGED_MAIL_STAGING_DELIVERY,'false');
+ assert.equal(env.ARS_MANAGED_MAIL_STAGING_RECOVERY,'false');
+ const again=installedTestMail(f.root,f.home,{});
+ again.load();assert.equal(again.id(),mail.id());assert.ok(again.signup());
+ assert.throws(()=>again.prepare(true));
+});

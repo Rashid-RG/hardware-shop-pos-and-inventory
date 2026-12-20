@@ -6,6 +6,9 @@ import {lstatSync,writeFileSync} from 'node:fs';
 import {readDesktopEvidence} from './windows-desktop-session-checkpoint.mjs';
 
 const approved='3a7a8e4e3d64e787daabfbc335d55f53919f82f47691e826cbcec8b876d028ed';
+// Public TEST service location only. Recheck the existing pin even for
+// the packaged default. No provider or registration secrets ship with ERP.
+const signupOrigin='https://ars-mail-relay-staging.e2145286.workers.dev';
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const digest=value=>createHash('sha256').update(value).digest('hex');
 function check(value){if(!value)throw Error('Review the protected TEST mail profile.');}
@@ -21,7 +24,7 @@ function registration(root){
  return digest;
 }
 function reviewProfile(record,binding){
- check(record?.schema===1&&typeof record.id==='string'&&uuid.test(record.id)&&record.binding===binding);
+ check((record?.schema===1||record?.schema===2)&&typeof record.id==='string'&&uuid.test(record.id)&&record.binding===binding);
  check(typeof record.origin==='string'&&digest(record.origin)===approved&&new URL(record.origin).origin===record.origin&&record.origin.startsWith('https://'));
  return {ARS_MANAGED_MAIL_ORIGIN:record.origin,ARS_MANAGED_MAIL_BOOTSTRAP_ID:record.id,
   ARS_MANAGED_MAIL_STAGING:'true',ARS_MANAGED_MAIL_STAGING_ENROLLMENT:'true',
@@ -36,7 +39,9 @@ export function installedTestMail(root,home,env){
  const read=()=>{
   check(clean());
   const record=JSON.parse(readDesktopEvidence(file,1024).raw.toString('utf8'));
-  return reviewProfile(record,registration(root));
+  const settings=reviewProfile(record,registration(root));
+  signup=record.schema===2;
+  return settings;
  };
  const input=()=>{
   check(clean()&&!present(file));
@@ -44,7 +49,11 @@ export function installedTestMail(root,home,env){
   check(digest===approved);
   return {schema:1,binding:registration(root),origin:raw.toString('ascii')};
  };
- let id;
+ const signupInput=()=>{
+  check(clean()&&!present(file)&&digest(signupOrigin)===approved);
+  return {schema:2,binding:registration(root),origin:signupOrigin};
+ };
+ let id,signup=false;
  function load(){
   if(!present(file))return;
   const settings=read();
@@ -55,8 +64,10 @@ export function installedTestMail(root,home,env){
   load,
   id:()=>id,
   available(){try{input();return true;}catch{return false;}},
-  prepare(){
-   const data=input(),record={...data,id:randomUUID()};
+  signupAvailable(){try{signupInput();return true;}catch{return false;}},
+  signup:()=>signup&&!!id,
+  prepare(selfService=false){
+   const data=selfService?signupInput():input(),record={...data,id:randomUUID()};
    reviewProfile(record,data.binding);
    writeFileSync(file,JSON.stringify(record),{flag:'wx',mode:0o600,flush:true});
    load();

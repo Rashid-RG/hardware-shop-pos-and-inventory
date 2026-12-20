@@ -1,4 +1,4 @@
-// Staging-only notification and pre-provisioned verification handler. No public self-enrollment or password-reset endpoint.
+import {ownerSignup} from './owner-signup.mjs';
 // The server derives the recipient, renders approved templates and reserves
 // the event before invoking the provider. Never log request bodies or tokens.
 import {authorizeMailInstallation,reserveMailDelivery,settleMailDelivery} from './delivery-ledger.mjs';
@@ -90,12 +90,13 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
  const customerGrant=customerRoute?.operation==='inspect'?customerRoute.kind:null;
  const customerRevocation=url.pathname==='/v1/customer-consent/revoke';
  const statusOnly=url.pathname==='/v1/installation/status';
+ const signup=env.MAIL_OWNER_SIGNUP_ENABLED==='true'&&/^\/v1\/owner-signup\/(request|confirm|status)$/.exec(url.pathname)?.[1];
  const enrollment=url.pathname==='/v1/enrollment/redeem';
  const renewal=url.pathname==='/v1/installation/renew';
  const recoveryDelivery=url.pathname==='/v1/recovery/deliver';
- if(url.protocol!=='https:'||url.search||(!customerRevocation&&!customerGrant&&!customerFinancial&&!customerVerification&&!recoveryDelivery&&!renewal&&!enrollment&&!statusOnly&&!verification&&(!match||!kinds.has(match[1]))))return response(404,'unavailable');
+ if(url.protocol!=='https:'||url.search||(!signup&&!customerRevocation&&!customerGrant&&!customerFinancial&&!customerVerification&&!recoveryDelivery&&!renewal&&!enrollment&&!statusOnly&&!verification&&(!match||!kinds.has(match[1]))))return response(404,'unavailable');
  if(request.method!=='POST')return response(405,'unavailable');
- const kind=enrollment?'enrollment':verification?'owner-verification':(customerRevocation||customerGrant||customerFinancial||customerVerification||statusOnly||renewal||recoveryDelivery)?'invoice':match[1],token=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.get('authorization')||'')?.[1];
+ const kind=signup?'signup':enrollment?'enrollment':verification?'owner-verification':(customerRevocation||customerGrant||customerFinancial||customerVerification||statusOnly||renewal||recoveryDelivery)?'invoice':match[1],token=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.get('authorization')||'')?.[1];
  if(!token)return response(401,'unauthorized');
  // First rate limit per network identity, then per authenticated owner.
  // CF-Connecting-IP must be supplied by the trusted hosting platform.
@@ -103,6 +104,15 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
   const ip=request.headers.get('cf-connecting-ip');
   if(!ip||ip.length>64||!(await env.MAIL_RATE_LIMIT.limit({key:'ip:'+ip})).success)return response(429,'unavailable');
  }catch{return response(503,'unavailable');}
+ if(signup){
+  if(typeof env.MAIL_VERIFICATION_SECRET!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(env.MAIL_VERIFICATION_SECRET))return response(503,'unavailable');
+  let body;
+  try{body=await readBoundedJson(request,1024);}catch{return response(400,'not-confirmed');}
+  try{
+   const result=await ownerSignup({operation:signup,body,token,ip:request.headers.get('cf-connecting-ip'),env,sender,fetchImpl});
+   return Response.json(result,{status:result.state==='not-confirmed'?409:200,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+  }catch{return response(409,'not-confirmed');}
+ }
  if(enrollment){
   let body;
   try{body=await readBoundedJson(request,4096);}catch{return response(400,'not-confirmed');}

@@ -5,7 +5,7 @@ import {readFileSync,readdirSync} from 'node:fs';
 test('full relay migration chain preserves historical reservations, grants and revocation tombstones',()=>{
  const db=new DatabaseSync(':memory:');try{
   const dir=new URL('../cloud/mail-relay/migrations/',import.meta.url),names=readdirSync(dir).filter(n=>n.endsWith('.sql')).sort();
-  assert.equal(names.length,20);
+  assert.equal(names.length,21);
   assert.ok(names.includes('20261218_same_setup_reissue.sql'));
   for(const name of names){
    db.exec(readFileSync(new URL(name,dir),'utf8'));
