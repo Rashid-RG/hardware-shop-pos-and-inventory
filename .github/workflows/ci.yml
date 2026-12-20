@@ -322,9 +322,9 @@ jobs:
           node -e "const p=require('./package.json'), l=require('./package-lock.json'); if (!p.version || p.version!==l.version || p.version!==l.packages[''].version) throw Error('Application version mismatch')"
       - name: Install locked dependencies
         run: npm ci
-      - name: Check TEST mail provider, verification, invitation reissue and migration history
+      - name: Check direct owner signup, provider, verification, invitation reissue and migration history
         if: (github.ref == 'refs/heads/codex/windows-v1.0.32-test-handover' || github.ref == 'refs/heads/codex/windows-erp-resume-test')
-        run: node --test tests/managed-email-provider.test.mjs tests/managed-email-verification.test.mjs tests/mail-setup-reissue.test.mjs tests/managed-email-enrollment.test.mjs tests/managed-customer-mail-migration-chain.test.mjs
+        run: node --test tests/owner-signup.test.mjs tests/managed-email-provider.test.mjs tests/managed-email-verification.test.mjs tests/mail-setup-reissue.test.mjs tests/managed-email-enrollment.test.mjs tests/managed-customer-mail-migration-chain.test.mjs
       # v1.0.32 TEST refreshes the transitive semver lock. Keep both audit scopes mandatory.
       - name: Dependency security audit (production and development)
         run: |
