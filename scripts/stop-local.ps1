@@ -41,6 +41,30 @@ try {
     $instanceDigest=(Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash
     $record=Get-Content -LiteralPath $recordPath -Raw | ConvertFrom-Json
     if ((Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash -cne $instanceDigest) {throw 'Desktop session evidence changed.'}
+    if ($IncidentReview) {
+      # A selected update runs from a different folder than its registration.
+      # Resolve both using the same checked mapping as Recovery Center. Never
+      # choose executable code or a runtime from the live instance record.
+      . (Join-Path $PSScriptRoot 'windows-fresh-permanent-runtime.ps1')
+      $state=Split-Path -Parent (Split-Path -Parent $recordPath)
+      $selection=Join-Path $state 'desktop-control\installed-selected-release.json'
+      $authorization=Join-Path $state 'desktop-control\installed-operational-release.json'
+      $registration=Join-Path $state 'runtime-registration.json'
+      foreach ($entry in @($recordPath,$registration)) {Assert-ArsPlainPath $entry}
+      if ((Test-Path -LiteralPath $selection) -ne (Test-Path -LiteralPath $authorization)) {throw 'Incomplete operational release selection.'}
+      $registered=Get-Content -LiteralPath $registration -Raw|ConvertFrom-Json
+      $permanent=Get-ArsRegisteredPermanentRuntime $registered.project $state
+      if (Test-Path -LiteralPath $selection) {
+        Assert-ArsPlainPath $selection
+        $chosen=Get-Content -LiteralPath $selection -Raw|ConvertFrom-Json
+        if ($chosen.project -isnot [string] -or $chosen.project -ieq $registered.project -or [IO.Path]::GetFullPath($chosen.project) -ine $chosen.project) {throw 'Invalid selected recovery release.'}
+        if ($root -ine $registered.project -and $root -ine $chosen.project) {throw 'Recovery tool is outside the registered release pair.'}
+        $root=$chosen.project
+      } elseif ($root -ine $registered.project) {throw 'Unregistered incident review tool.'}
+      Assert-ArsPlainPath $root
+      $runtime=Get-ArsWindowsBackupRuntimeRoot $root
+      if ($runtime -ine $permanent) {throw 'Incident storage mismatch.'}
+    }
     if ($record.schema -ne 1 -or $record.project -ine $root -or $record.pipe -cnotmatch '^ars-pos-[a-f0-9]{32}$') { throw 'Desktop control identity mismatch.' }
     if ($WindowClose -and ($record.pid -ne $ExpectedPid -or $record.startedUtc -cne $ExpectedStartedUtc)) {throw 'Desktop window belongs to a different session.'}
     $process=Get-Process -Id ([int]$record.pid) -ErrorAction Stop
@@ -50,9 +74,6 @@ try {
     if ($process.Handle -eq [IntPtr]::Zero -or $process.HasExited) {throw 'Cannot retain the live managed POS process handle.'}
     if ($process.StartTime.ToUniversalTime().Ticks.ToString() -cne $record.startedUtc -or $process.ProcessName -ine 'node' -or $listeners.Count -ne 1 -or $listeners[0].OwningProcess -ne $process.Id) { throw 'Desktop process identity mismatch; no shutdown requested.' }
     if ($IncidentReview) {
-      . (Join-Path $PSScriptRoot 'windows-fresh-permanent-runtime.ps1')
-      $state=Split-Path -Parent (Split-Path -Parent $recordPath)
-      $runtime=Get-ArsRegisteredPermanentRuntime $root $state
       $marker=Join-Path $runtime '.ars-writer-loss.json'
       Assert-ArsPlainPath $marker
       $incidentFile=Get-Item -LiteralPath $marker -Force
@@ -60,9 +81,10 @@ try {
       $incident=Get-Content -LiteralPath $marker -Raw|ConvertFrom-Json
       if ($incident.schema -ne 1 -or $incident.reason -cnotin @('writer-lease-lost','interrupted-write') -or $incident.reconciliationRequired -ne $true -or $incident.pid -ne $process.Id) {throw 'Incident does not match the running POS.'}
       $incidentDigest=(Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash.ToLowerInvariant()
-      $instanceDigest=(Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash
+      if ((Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash -cne $instanceDigest) {throw 'Session changed before review.'}
       Add-Type -AssemblyName System.Windows.Forms
       if ([Windows.Forms.MessageBox]::Show('Stop this protected POS session for recovery review? Existing records and incident evidence will remain. PostgreSQL will stay running. Normal startup is not authorized.','ARS incident review','YesNo','Question') -ne 'Yes') {return}
+      if ((Get-ArsWindowsBackupRuntimeRoot $root) -ine $runtime) {throw 'Incident release changed during review.'}
       if ($process.HasExited -or (Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash.ToLowerInvariant() -cne $incidentDigest -or (Get-FileHash -LiteralPath $recordPath -Algorithm SHA256).Hash -cne $instanceDigest) {throw 'Incident or process identity changed.'}
     } elseif ($UninstallPreparation) {
       . (Join-Path $PSScriptRoot 'windows-installation-identity.ps1')

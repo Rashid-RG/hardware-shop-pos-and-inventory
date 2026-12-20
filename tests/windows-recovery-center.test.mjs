@@ -120,3 +120,12 @@ test('incident review uses one scrollable form with all five actual findings and
  assert.match(action,/result\.startupAllowed -ne \$false/);
  assert.match(action,/result\.recoveryAllowed -ne \$false/);
 });
+
+test('incident stop verifies selected updates against original storage before contacting the process',()=>{
+ const stop=readFileSync(new URL('../scripts/stop-local.ps1',import.meta.url),'utf8');
+ const review=stop.slice(stop.indexOf('if ($IncidentReview) {'),stop.indexOf('$secure=ConvertTo-SecureString'));
+ for(const check of ['Get-ArsRegisteredPermanentRuntime $registered.project $state','$root=$chosen.project','$runtime=Get-ArsWindowsBackupRuntimeRoot $root','$runtime -ine $permanent','$record.project -ine $root','$incident.pid -ne $process.Id','Incident release changed during review.'])
+  assert.ok(review.includes(check),check);
+ assert.ok(review.indexOf('$root=$chosen.project')<review.indexOf('$record.project -ine $root'));
+ assert.doesNotMatch(review,/\$root=\$record\.project|Remove-Item|Stop-Process/);
+});

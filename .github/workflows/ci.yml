@@ -126,6 +126,7 @@ jobs:
         shell: powershell
         run: |
           ./scripts/test-windows-installed-lifecycle.ps1
+          ./scripts/test-windows-drive-incident.ps1
           ./scripts/test-windows-managed-restart-shortcut.ps1
           node --test tests/windows-managed-desktop-session-binding.test.mjs tests/windows-managed-test-transition.test.mjs tests/windows-integrity-scan-performance.test.mjs tests/windows-managed-cold-start-writer.test.mjs tests/windows-recovery-center.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'Managed reboot regression failed.' }
