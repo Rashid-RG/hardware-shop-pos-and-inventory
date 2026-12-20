@@ -26,7 +26,29 @@ export async function ownerSignup({operation,body,token,ip,env,sender,fetchImpl}
  const db=env.DB,now=Math.floor(Date.now()/1000),day=Math.floor(now/86400);
  const denied={state:'not-confirmed'};
  if(!credential(token)||!body||typeof body!=='object'||Array.isArray(body))return denied;
+ const moves=env.MAIL_REVIEWED_MOVE_ENABLED==='true';
+ // A local installation alias is used for Windows credential binding only.
+ // The relay keeps its original owner identity and all previous receipts.
+ const replacement=moves?` OR EXISTS(SELECT 1 FROM mail_owner_move m WHERE m.target_id=i.installation_id
+   AND m.owner_id=i.owner_id AND m.owner_revision=i.owner_revision AND m.consumed_at IS NOT NULL)`:'';
  const bootstrap=await hashInstallationCredential(token);
+ if(operation==='invoice-review'){
+  const {deviceId,nextToken}=body;
+  if(env.MAIL_INVOICE_REVIEW_ENABLED!=='true'||Object.keys(body).length!==2||
+    !uuid(deviceId)||!credential(nextToken)||nextToken===token)return denied;
+  const hash=await hashInstallationCredential(nextToken);
+  if(!await db.prepare("SELECT 1 AS ready FROM sqlite_schema WHERE type='trigger' AND name='mail_invoice_authorize'").bind().first())return denied;
+  const row=await db.prepare(`INSERT INTO mail_invoice_review(source_id,device_id,secret_hash,owner_revision,requested_at)
+   SELECT i.installation_id,?,?,o.revision,? FROM mail_installations i
+   JOIN mail_owners o ON o.owner_id=i.owner_id AND o.revision=i.owner_revision
+   JOIN mail_signup s ON s.installation_id=i.installation_id AND s.credential_hash=i.credential_hash
+    AND s.email=o.email COLLATE BINARY
+   WHERE i.credential_hash=? AND i.scope='verification' AND i.revoked=0 AND i.expires_at>?
+    AND o.enabled=1 AND o.verified=1 AND o.owner_id='self_'||i.installation_id
+    AND NOT EXISTS(SELECT 1 FROM mail_installations WHERE installation_id=? OR credential_hash=?)
+   ON CONFLICT(source_id) DO NOTHING RETURNING source_id`).bind(deviceId,hash,now,bootstrap,now,deviceId,hash).first();
+  return row?{state:'pending'}:denied;
+ }
  if(operation==='renew'){
   if(env.MAIL_OWNER_PROOF_RENEWAL_ENABLED!=='true'||Object.keys(body).length!==1||
      !credential(body.nextToken)||body.nextToken===token)return denied;
@@ -37,7 +59,9 @@ export async function ownerSignup({operation,body,token,ip,env,sender,fetchImpl}
     AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='mail_signup_rotate_proof')
     AND EXISTS(SELECT 1 FROM mail_owners o JOIN mail_signup s ON s.email=o.email COLLATE BINARY
       WHERE o.owner_id=mail_installations.owner_id AND o.revision=mail_installations.owner_revision
-       AND o.enabled=1 AND o.verified=1 AND o.owner_id='self_'||mail_installations.installation_id
+       AND o.enabled=1 AND o.verified=1 AND (o.owner_id='self_'||mail_installations.installation_id${moves?` OR EXISTS(SELECT 1 FROM mail_owner_move m WHERE m.target_id=mail_installations.installation_id
+         AND m.owner_id=o.owner_id AND m.owner_revision=o.revision AND m.consumed_at IS NOT NULL)
+         AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='mail_moved_proof_rotation')`:''})
        AND s.installation_id=mail_installations.installation_id AND s.confirmed_at IS NOT NULL
        AND s.credential_hash=mail_installations.credential_hash AND s.bootstrap_hash<>?)
     AND NOT EXISTS(SELECT 1 FROM mail_enrollment_retired WHERE installation_id=mail_installations.installation_id)
@@ -46,11 +70,11 @@ export async function ownerSignup({operation,body,token,ip,env,sender,fetchImpl}
  }
  if(operation==='status'){
   if(Object.keys(body).length)return denied;
-  const row=await db.prepare(`SELECT i.owner_id ownerId,i.installation_id installationId,o.email,o.revision,i.expires_at expiresAt
+  const row=await db.prepare(`SELECT 'self_'||i.installation_id ownerId,i.installation_id installationId,o.email,o.revision,i.expires_at expiresAt
    FROM mail_installations i JOIN mail_owners o ON o.owner_id=i.owner_id AND o.revision=i.owner_revision
    JOIN mail_signup s ON s.installation_id=i.installation_id AND s.credential_hash=i.credential_hash AND s.email=o.email COLLATE BINARY
    WHERE i.credential_hash=? AND i.scope='verification' AND i.revoked=0 AND i.expires_at>?
-    AND o.enabled=1 AND o.verified=1 AND o.owner_id='self_'||i.installation_id`).bind(bootstrap,now).first();
+    AND o.enabled=1 AND o.verified=1 AND (o.owner_id='self_'||i.installation_id${replacement})`).bind(bootstrap,now).first();
   return row?{state:'authorized',scope:'owner-proof',...row}:denied;
  }
  const {email,installationId:id}=body,recipient=mailbox(email);
@@ -70,7 +94,9 @@ export async function ownerSignup({operation,body,token,ip,env,sender,fetchImpl}
     const row=await db.prepare(`INSERT INTO mail_signup
      (challenge_id,installation_id,bootstrap_hash,mailbox_key,network_key,proof,requested_at,quota_day,global_limit)
      SELECT ?,?,?,?,?,?,?,?,?
-     WHERE NOT EXISTS(SELECT 1 FROM mail_owners WHERE email=?)
+     WHERE (NOT EXISTS(SELECT 1 FROM mail_owners WHERE email=?)${moves?`
+       OR EXISTS(SELECT 1 FROM mail_owner_move_ready WHERE target_id=? AND email=? COLLATE BINARY
+        AND approved_at<=? AND expires_at>?)`:''})
       AND NOT EXISTS(SELECT 1 FROM mail_installations WHERE installation_id=? OR credential_hash=?)
       AND NOT EXISTS(SELECT 1 FROM mail_enrollment_invites WHERE installation_id=?)
       AND NOT EXISTS(SELECT 1 FROM mail_enrollment_retired WHERE installation_id=?)
@@ -82,7 +108,7 @@ export async function ownerSignup({operation,body,token,ip,env,sender,fetchImpl}
       AND (SELECT count(*) FROM mail_signup WHERE quota_day=?)
         +(SELECT count(*) FROM mail_delivery_ledger WHERE quota_day=?)<?
      RETURNING challenge_id`).bind(challengeId,id,bootstrap,destination,network,proof,now,day,limit,
-      email,id,bootstrap,id,id,destination,now-60,destination,now-86400,id,now-86400,network,now-86400,day,day,day,limit).first();
+      email,...(moves?[id,email,now,now]:[]),id,bootstrap,id,id,destination,now-60,destination,now-86400,id,now-86400,network,now-86400,day,day,day,limit).first();
     if(!row){
      // Keep a still-current challenge usable on double clicks and reconnects.
      const previous=await db.prepare(`SELECT challenge_id FROM mail_signup
@@ -112,6 +138,7 @@ export async function ownerSignup({operation,body,token,ip,env,sender,fetchImpl}
     AND NOT EXISTS(SELECT 1 FROM mail_signup newer WHERE newer.installation_id=mail_signup.installation_id
       AND newer.bootstrap_hash=mail_signup.bootstrap_hash AND newer.requested_at>mail_signup.requested_at)
     AND NOT EXISTS(SELECT 1 FROM mail_installations WHERE credential_hash=?)
-   RETURNING confirmed_at`).bind(proof,now,proof,email,proof,next,challengeId,id,bootstrap,now-600,bootstrap).first();
+    ${moves?'':'AND NOT EXISTS(SELECT 1 FROM mail_owners WHERE email=?)'}
+   RETURNING confirmed_at`).bind(proof,now,proof,email,proof,next,challengeId,id,bootstrap,now-600,bootstrap,...(moves?[]:[email])).first();
  return row?.confirmed_at===now?{state:'verified'}:denied;
 }

@@ -90,7 +90,7 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
  const customerGrant=customerRoute?.operation==='inspect'?customerRoute.kind:null;
  const customerRevocation=url.pathname==='/v1/customer-consent/revoke';
  const statusOnly=url.pathname==='/v1/installation/status';
- const signup=env.MAIL_OWNER_SIGNUP_ENABLED==='true'&&/^\/v1\/owner-signup\/(request|confirm|status|renew)$/.exec(url.pathname)?.[1];
+ const signup=env.MAIL_OWNER_SIGNUP_ENABLED==='true'&&/^\/v1\/owner-signup\/(request|confirm|status|renew|invoice-review)$/.exec(url.pathname)?.[1];
  const enrollment=url.pathname==='/v1/enrollment/redeem';
  const renewal=url.pathname==='/v1/installation/renew';
  const recoveryDelivery=url.pathname==='/v1/recovery/deliver';
@@ -123,6 +123,22 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
  }
  const authorization=await authorizeMailInstallation(env.DB,token,kind)||(statusOnly?await authorizeMailInstallation(env.DB,token,'owner-verification'):null);
  if(!authorization)return response(401,'unauthorized');
+ // A separately approved invoice device never receives owner outbox, password
+ // recovery, other financial kinds or general notification authority.
+ const invoiceDevice=/^self_[a-f0-9-]{36}$/.test(authorization.ownerId)&&authorization.ownerId!=='self_'+authorization.installationId;
+ if(invoiceDevice){
+  if(!(customerRevocation||statusOnly||customerVerification||customerGrant==='customer-invoice'||customerFinancial==='customer-invoice'||renewal))return response(403,'unavailable');
+  if(!customerRevocation&&env.MAIL_INVOICE_REVIEW_ENABLED!=='true')return response(503,'unavailable');
+  try{
+   const live=await env.DB.prepare(`SELECT 1 AS allowed FROM mail_invoice_review r
+    JOIN mail_installations i ON i.installation_id=r.source_id
+    WHERE r.device_id=? AND i.owner_id=? AND i.owner_id='self_'||i.installation_id
+    AND r.approved_at IS NOT NULL AND r.approved_at<=? AND r.revoked=0 AND r.owner_revision=? AND i.owner_revision=r.owner_revision
+    AND i.scope='verification' AND i.revoked=0 AND i.expires_at>?`)
+    .bind(authorization.installationId,authorization.ownerId,Math.floor(Date.now()/1000),authorization.revision,Math.floor(Date.now()/1000)).first();
+   if(!live)return response(403,'unavailable');
+  }catch{return response(503,'unavailable');}
+ }
  try{if(!(await env.MAIL_RATE_LIMIT.limit({key:'owner:'+authorization.ownerId})).success)return response(429,'unavailable');}catch{return response(503,'unavailable');}
  // Withdrawals remain available even when customer sending is disabled.
  if(customerRevocation){

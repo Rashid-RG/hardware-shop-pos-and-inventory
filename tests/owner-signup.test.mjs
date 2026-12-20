@@ -46,7 +46,7 @@ function fixture(t){
  const client=createManagedMailClient({origin,store,fetcher});
  const registration=createManagedRegistration({origin,bootstrapId,client,store,stillCurrent:async()=>state.live});
  const args={owner,database,consent:true,signup:true};
- return {sql,DB,env,bootstrapId,client,registration,sends,records,call,state,args,
+ return {sql,DB,env,bootstrapId,fetcher,origin,client,registration,sends,records,call,state,args,
   code:()=>sends.at(-1).textContent.match(/Verification code: (\d{6})/)[1],
   request:()=>registration.request(args),confirm:(challengeId,code)=>registration.confirm({...args,challengeId,code})};
 }
@@ -191,3 +191,86 @@ for(const statement of ['UPDATE mail_installations SET revoked=1','UPDATE mail_i
   assert.equal(f.sql.prepare('SELECT credential_hash FROM mail_installations').get().credential_hash,await hashInstallationCredential(f.bearer));
  });
 }
+
+test('independent invoice review is required, device stays separate and revocation wins',async t=>{
+ const f=await registeredProof(t);
+ assert.equal((await f.client.invoiceReview(f.binding)).state,'off');
+ f.env.MAIL_INVOICE_REVIEW_ENABLED='true';
+ assert.equal((await f.client.invoiceReview(f.binding,true)).state,'pending');
+ assert.equal((await f.client.invoiceReview(f.binding)).state,'unconfirmed');
+ assert.equal(f.sql.prepare('SELECT count(*) n FROM mail_installations').get().n,1);
+ f.sql.exec("UPDATE mail_invoice_review SET approval_ref='review-123',approved_at=unixepoch()");
+ assert.equal((await f.client.invoiceReview(f.binding)).state,'approved');
+ assert.equal(await authorizeMailInstallation(f.DB,f.bearer,'invoice'),null);
+ const invoice=[...f.records.values()].find(r=>r.kind==='mailnext'&&r.id!==f.bootstrapId);
+ const invoke=async path=>f.fetcher(f.origin+path,{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+invoice.token,'Content-Type':'application/json'},body:'{}'});
+ assert.equal((await invoke('/v1/recovery/deliver')).status,403);
+ assert.equal((await invoke('/v1/customer-notifications/customer-payment-receipt')).status,403);
+ f.sql.exec('UPDATE mail_invoice_review SET revoked=1');
+ assert.notEqual((await f.client.invoiceReview(f.binding)).state,'approved');
+ assert.equal((await f.registration.inspect(f.args)).state,'verified-staging');
+ assert.equal(f.sends.length,1);
+});
+
+async function replacement(t){
+ const f=await registeredProof(t);
+ const target=randomUUID(),bootstrap=token(),nextToken=token(),email=f.args.owner.email;
+ f.env.MAIL_REVIEWED_MOVE_ENABLED='true';
+ const now=Math.floor(Date.now()/1000);
+ f.sql.prepare("INSERT INTO mail_owner_move(target_id,source_id,owner_id,owner_revision,approved_at,expires_at,evidence_ref) VALUES(?,?,?,1,?,?,?)")
+  .run(target,f.bootstrapId,f.binding.ownerId,now-2,now+600,'independent-review');
+ f.sql.exec("UPDATE mail_signup SET requested_at=requested_at-70");
+ const request={installationId:target,email};
+ const {challengeId}=await f.call('request',request,bootstrap);
+ assert.equal(f.sends.length,2);
+ return {...f,nextToken,target,finish:()=>f.call('confirm',{...request,challengeId,code:f.code(),nextToken},bootstrap)};
+}
+test('approved replacement needs an OTP, retains the owner and rotates only the new proof',async t=>{
+ const f=await replacement(t);
+ assert.equal((await f.call('status',{},f.bearer)).status,200);
+ assert.equal((await f.finish()).state,'verified');
+ assert.equal((await f.finish()).status,409);
+ assert.equal((await f.call('status',{},f.bearer)).status,409);
+ assert.equal((await f.call('status',{},f.nextToken)).installationId,f.target);
+ assert.equal(f.sql.prepare('SELECT count(*) n FROM mail_owners').get().n,1);
+ assert.equal(f.sql.prepare('SELECT owner_id FROM mail_installations WHERE revoked=0').get().owner_id,f.binding.ownerId);
+ assert.equal(await authorizeMailInstallation(f.DB,f.nextToken,'invoice'),null);
+ f.due();
+ const successor=token();
+ assert.equal((await f.call('renew',{nextToken:successor},f.nextToken)).state,'rotated');
+ assert.equal((await f.call('status',{},successor)).status,200);
+});
+for(const action of ['cancel','expired','disabled','owner-revised','revoked']){
+ test('replacement cannot complete after '+action,async t=>{
+  const f=await replacement(t);
+  if(action==='cancel')f.sql.exec('UPDATE mail_owner_move SET cancelled=1');
+  if(action==='expired')f.sql.exec('UPDATE mail_owner_move SET approved_at=approved_at-1000,expires_at=expires_at-1000');
+  if(action==='disabled')f.env.MAIL_REVIEWED_MOVE_ENABLED='false';
+  if(action==='owner-revised')f.sql.exec('UPDATE mail_owners SET revision=revision+1');
+  if(action==='revoked')f.sql.exec('UPDATE mail_installations SET revoked=1');
+  assert.equal((await f.finish()).status,409);
+  assert.equal(f.sql.prepare('SELECT count(*) n FROM mail_installations').get().n,1);
+  assert.equal(f.sql.prepare('SELECT consumed_at FROM mail_owner_move').get().consumed_at,null);
+ });
+}
+
+test('a reviewed move retires the previous invoice authorization without creating another one',async t=>{
+ const f=await replacement(t);
+ f.env.MAIL_INVOICE_REVIEW_ENABLED='true';
+ assert.equal((await f.client.invoiceReview(f.binding,true)).state,'pending');
+ f.sql.exec("UPDATE mail_invoice_review SET approval_ref='operator-123',approved_at=unixepoch()");
+ assert.equal((await f.client.invoiceReview(f.binding)).state,'approved');
+ assert.equal((await f.finish()).state,'verified');
+ assert.equal(f.sql.prepare("SELECT count(*) n FROM mail_installations WHERE scope='notifications' AND revoked=0").get().n,0);
+ assert.equal((await f.client.invoiceReview(f.binding)).state,'unavailable');
+ assert.equal((await f.call('invoice-review',{deviceId:randomUUID(),nextToken:token()},f.nextToken)).status,409);
+});
+test('unreviewed replacement requests stay generic even with the replacement service enabled',async t=>{
+ const f=await registeredProof(t);
+ f.env.MAIL_REVIEWED_MOVE_ENABLED='true';
+ f.sql.exec('UPDATE mail_signup SET requested_at=requested_at-80');
+ const reply=await f.call('request',{installationId:randomUUID(),email:f.args.owner.email});
+ assert.equal(reply.state,'pending');
+ assert.equal(f.sends.length,1);
+ assert.equal((await f.call('status',{},f.bearer)).status,200);
+});

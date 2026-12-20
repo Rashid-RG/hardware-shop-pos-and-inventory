@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
-type Status={ownerProof?:{state:string;expiresAt?:number;checkedAt?:number};managedSignup?:boolean;managedPrepareAvailable?:boolean;managedSetupId?:string;email:string;verified:boolean;enabled:boolean;transportConfigured:boolean;deliveryProtected?:boolean;precisionRepairRequired?:boolean;precisionRepairBlocked?:boolean;managedStaging?:boolean;managedActivated?:boolean;managedEnrollmentAvailable?:boolean;ownerTestAvailable?:boolean;managedActivationAvailable?:boolean;managedDeliverySelected?:boolean;counts?:Record<string,number>};
+type Status={invoiceReview?:string;ownerProof?:{state:string;expiresAt?:number;checkedAt?:number};managedSignup?:boolean;managedPrepareAvailable?:boolean;managedSetupId?:string;email:string;verified:boolean;enabled:boolean;transportConfigured:boolean;deliveryProtected?:boolean;precisionRepairRequired?:boolean;precisionRepairBlocked?:boolean;managedStaging?:boolean;managedActivated?:boolean;managedEnrollmentAvailable?:boolean;ownerTestAvailable?:boolean;managedActivationAvailable?:boolean;managedDeliverySelected?:boolean;counts?:Record<string,number>};
 export type RegistrationVerificationResult={status?:Status;challengeId?:string;message?:string};
 // A single promise is created by the successful first login, not by a React
 // effect. No password is retained in component state or browser storage.
@@ -53,10 +53,19 @@ export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConf
   if(!response.ok)throw Error(typeof result.error==='string'?result.error:'Email operation failed.');
   return result;
  }
- async function operate(action:'prepare'|'status'|'request'|'verify'|'inspect'|'activate'|'enroll'){
+ async function operate(action:'invoice-review'|'prepare'|'status'|'request'|'verify'|'inspect'|'activate'|'enroll'){
   if(running.current||busy)return;
   running.current=true;setBusy(true);setMessage('');
   try{
+   if(action==='invoice-review'){
+    if(!status?.ownerProof||!activationConsent||!password)return;
+    const reply=await request('/invoice-review',{currentPassword:password,consent:true,confirmation:'REQUEST CUSTOMER INVOICES ONLY'},true);
+    setActivationConsent(false);
+    setStatus(await request(''));
+    setMessage(reply.state==='approved'?'Invoice service approved. Each customer still needs verification, consent and a delivery grant.':
+     reply.state==='pending'?'Invoice request recorded. Independent approval is pending.':'Approval is unconfirmed. Check with the TEST operator before sending.');
+    return;
+   }
    if(action==='status'){
     const next=await request('');
     if(next.email!==status?.email||next.managedStaging!==status?.managedStaging||next.managedActivated!==status?.managedActivated){
@@ -145,10 +154,23 @@ export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConf
       status.ownerProof.state==='pending'?'Waiting for the next background check.':'Could not confirm authorization. Check your connection. The ERP will retry automatically.'}</p>
      {status.ownerProof.expiresAt&&<p>Valid until {new Date(status.ownerProof.expiresAt*1000).toLocaleString()}</p>}
      {status.ownerProof.checkedAt&&<p>Last checked {new Date(status.ownerProof.checkedAt).toLocaleString()}</p>}
-     <p>Customer invoices require separate delivery approval and customer consent.</p>
-    </div><p role="status">{status.managedDeliverySelected?'Staging delivery selected; current service authorization and actual delivery are not confirmed.':'Automatic delivery remains disabled.'}</p><p>No SMTP fallback. Existing notifications stay in the protected queue.</p><div className="grid grid-cols-2 gap-2">{[['queued','Pending'],['accepted','Accepted by provider'],['uncertain','Needs review'],['blocked','Blocked']].map(([key,label])=><div key={key} className="rounded bg-slate-900 p-2">{label}<strong className="block text-lg">{status.counts?.[key]||0}</strong></div>)}</div></div>:status.managedStaging||status.managedSignup?<form onSubmit={event=>{event.preventDefault();if(returningOwner){if(!busy&&password)void operate('inspect');return;}if(!busy&&(password||(status.managedSignup&&challenge))&&!staged&&(challenge?code.length===6:consent))void operate(challenge?'verify':showInvitation?'enroll':'request');}} className="space-y-3 rounded-xl border border-slate-600 bg-slate-900/60 p-4">
+     <p className="mt-3 font-semibold">Customer invoice PDFs</p>
+     {status.invoiceReview==='approved'?<p>Approved at last check. Only verified customers with current consent and a delivery grant are eligible.</p>:
+      <details className="mt-2"><summary className="cursor-pointer text-amber-300">{status.invoiceReview?'Check invoice approval':'Request invoice delivery'}</summary>
+       <p>Complete this before adding customer email preferences. This requests separate approval for the TEST computer. No invoice is sent by this request.</p>
+       <label className="my-2 flex items-start gap-2"><input type="checkbox" checked={activationConsent} disabled={busy} onChange={e=>setActivationConsent(e.target.checked)}/>I authorize automatic invoice PDFs for verified customers who consent, once the service approves this computer.</label>
+       <label>Administrator password<input className="my-2 block w-full rounded bg-slate-800 p-2" type="password" autoComplete="current-password" value={password} disabled={busy} onChange={e=>setPassword(e.target.value)}/></label>
+       <button type="button" disabled={!activationConsent||!password||busy} onClick={()=>void operate('invoice-review')} className="rounded bg-amber-400 p-2 font-bold text-slate-950 disabled:opacity-50">Request or check approval</button>
+      </details>}
+
+    </div><p role="status">{status.managedDeliverySelected?'Staging delivery selected; current service authorization and actual delivery are not confirmed.':'Owner notifications remain disabled.'}</p><p>No SMTP fallback. Existing notifications stay in the protected queue.</p><div className="grid grid-cols-2 gap-2">{[['queued','Pending'],['accepted','Accepted by provider'],['uncertain','Needs review'],['blocked','Blocked']].map(([key,label])=><div key={key} className="rounded bg-slate-900 p-2">{label}<strong className="block text-lg">{status.counts?.[key]||0}</strong></div>)}</div></div>:status.managedStaging||status.managedSignup?<form onSubmit={event=>{event.preventDefault();if(returningOwner){if(!busy&&password)void operate('inspect');return;}if(!busy&&(password||(status.managedSignup&&challenge))&&!staged&&(challenge?code.length===6:consent))void operate(challenge?'verify':showInvitation?'enroll':'request');}} className="space-y-3 rounded-xl border border-slate-600 bg-slate-900/60 p-4">
     <p className="text-xs font-bold uppercase tracking-wide text-amber-300">RS Nextward · TEST</p>
     <h4 className="text-base font-bold text-white">{staged?'Email verified':returningOwner?'Confirm your saved verification':challenge?'Check your inbox':showInvitation?'Connect business email':'Verify your business email'}</h4>
+    {status.managedSignup&&!staged&&<details className="rounded border border-slate-500 p-3">
+     <summary className="cursor-pointer text-amber-300">Already registered on another computer?</summary>
+     <p>Moving a TEST account requires a reviewed replacement and a new email code. Keep the old computer and both backup keys until recovery is verified.</p>
+     {status.managedSetupId?<p className="break-all">Give support only this new setup ID for review <code>{status.managedSetupId}</code>. After approval request a fresh code with the original email. Confirming it retires the old email authorization and pauses invoice delivery. Disconnect the old PC from Google separately.</p>:<p>Use the original address and request a code once to create a setup ID. Reopen Business email to see it. Never share your password, code or backup keys.</p>}
+    </details>}
     {showInvitation&&status.managedSetupId&&<p className="break-all">TEST installation ID <code>{status.managedSetupId}</code></p>}
     {returningOwner&&<p className="text-amber-200">Already verified on this PC? Enter your administrator password to check the saved connection. This check sends no email.</p>}
     {!staged&&!returningOwner&&<p className="leading-relaxed">{challenge?'Enter the six-digit code sent to the address above. It expires in 10 minutes.':status.managedSignup?'We will send one code to your registered business email.':showInvitation?'Confirm the address above and paste the one-time invitation for this installation.':'Confirm the address above. Only an authorized installation can request a code.'} Verification does not enable invoice delivery or password recovery.</p>}

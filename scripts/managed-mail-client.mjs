@@ -1,6 +1,6 @@
 // Server-side Windows client foundation. No browser or renderer access to
 // credentials. No production activation or outbox scheduling in this module.
-import {randomBytes,createHash} from 'node:crypto';
+import {randomBytes,createHash,randomUUID} from 'node:crypto';
 import {accountIdValid,validateAccountCredential} from './windows-account-credentials.mjs';
 import {resolveManagedCredential} from './managed-mail-renewal-client.mjs';
 
@@ -46,6 +46,20 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
  async function resolve(root,renew){
   if(selfService(root))return null;
   return resolveManagedCredential({root,store,read,probe:record=>probe(record,'notifications'),rotate:(old,next)=>post('/v1/installation/renew',old,{nextToken:next.token}),renew,allowed:renewalAllowed});
+ }
+ async function invoiceRecord(root){
+  const matches=(await store.listMailNext()).filter(r=>r.ownerId===root.ownerId&&r.installationId!==root.installationId&&r.origin===origin&&r.email===root.email);
+  if(matches.length>1)throw Error('Ambiguous invoice device.');
+  if(!matches.length)return null;
+  const record=await read('mailnext',matches[0].id);
+  if(!bound(matches[0],record)||record.installationId!==record.id||record.challengeId!==root.id||record.token===root.token)throw Error('Invoice device differs.');
+  return record;
+ }
+ async function customerAccess(record){
+  if(!selfService(record))return resolve(record,false);
+  if(!await ownerProof(record))return null;
+  const invoice=await invoiceRecord(record);
+  return invoice?resolve(invoice,false):null;
  }
  const locks=new Set();
  async function exclusively(id,operation){
@@ -135,6 +149,26 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
     return {state:r.status===409&&r.data?.state==='not-confirmed'?'not-confirmed':'held-for-review'};
    });
   },
+  async invoiceReview(binding,request=false){
+   return exclusively(binding.credentialId,async()=>{
+    const root=await read('mailnext',binding.credentialId);
+    if(!selfService(root)||root.ownerId!==binding.ownerId||root.email!==binding.email||root.installationId!==binding.installationId||!renewalAllowed())return {state:'unavailable'};
+    let invoice=await invoiceRecord(root);
+    if(!invoice&&!request)return {state:'off'};
+    const proof=await ownerProof(root);
+    if(!proof||!renewalAllowed())return {state:'unavailable'};
+    if(!invoice){
+     const id=randomUUID(),name='mailnext-'+id;
+     await store.write(name,validateAccountCredential(name,{...root,id,installationId:id,challengeId:root.id,token:randomBytes(32).toString('base64url')}));
+     invoice=await invoiceRecord(root);
+    }
+    if(!invoice||!renewalAllowed())return {state:'unavailable'};
+    if(await resolve(invoice,true))return {state:'approved'};
+    if(!request||!renewalAllowed())return {state:'unconfirmed'};
+    const result=await post('/v1/owner-signup/invoice-review',proof,{deviceId:invoice.id,nextToken:invoice.token});
+    return {state:result.status===200&&result.data?.state==='pending'?'pending':'unconfirmed'};
+   });
+  },
   async renewOwnerProof(binding){
    const {credentialId,email,installationId,ownerId}=binding;
    return exclusively(credentialId,async()=>{
@@ -160,7 +194,7 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
     try{
      const record=await read('mailnext',credentialId);
      if(record.email!==expectedEmail||record.ownerId!==expectedOwnerId||record.installationId!==expectedInstallationId||!await stillCurrent())return {state:'held-for-review'};
-     const active=await resolve(record,false);
+     const active=await customerAccess(record);
      if(!active||!renewalAllowed()||!await stillCurrent())return {state:'held-for-review'};
      const body={shopId,customerId,preferenceRevision,addressProof:createHash('sha256').update(JSON.stringify(['ARS customer address v1',customerEmail])).digest('hex')};
      const inspect=async()=>{
@@ -191,7 +225,7 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
     try{
      const record=await read('mailnext',credentialId);
      if(record.email!==expectedEmail||record.ownerId!==expectedOwnerId||record.installationId!==expectedInstallationId||!await stillCurrent())return {state:'held-for-review'};
-     const active=await resolve(record,false);
+     const active=await customerAccess(record);
      if(!active||!renewalAllowed()||!await stillCurrent())return {state:'held-for-review'};
      const r=await post('/v1/customer-consent/revoke',active,{consentKey});
      return {state:r.status===200&&r.data?.state==='revoked'?'revoked':'held-for-review'};
@@ -205,8 +239,9 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
     try{
      const record=await read('mailnext',credentialId);
      if(record.email!==expectedEmail||record.ownerId!==expectedOwnerId||record.installationId!==expectedInstallationId||!await stillCurrent())return {state:'held-for-review'};
-     const active=await resolve(record,false);
+     const active=await customerAccess(record);
      if(!active||!renewalAllowed()||!await stillCurrent())return {state:'held-for-review'};
+     if(selfService(record)&&kind!=='customer-invoice')return {state:'held-for-review'};
      const binding={...body.binding,addressProof:createHash('sha256').update(JSON.stringify(['ARS customer address v1',customerEmail])).digest('hex')};
      const path='/v1/customer-notifications/'+kind;
      const pre=await post(path+'/status',active,binding);

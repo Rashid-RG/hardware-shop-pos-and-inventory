@@ -9,7 +9,7 @@ import {initCustomerEmailPreferences,readCustomerEmailPreferences,saveCustomerEm
 import {runManagedCustomerVerification} from './backend/services/managedCustomerVerification.mjs';
 import {inspectCustomerConsentReview,validConsentReviewKind} from './backend/services/customerConsentReview.mjs';
 import {readCustomerDeliveryHistory,createCustomerRecoveryStage} from './backend/services/customerEmailStatus.mjs';
-import {openCustomerDeliveryGuard,retainCustomerConsentRevocation} from './backend/services/customerEmailReplayGuard.mjs';
+import {createCustomerDeliveryBinding,openCustomerDeliveryGuard,retainCustomerConsentRevocation} from './backend/services/customerEmailReplayGuard.mjs';
 import {recoverInterruptedCustomerDelivery} from './backend/services/customerEmailWorker.mjs';
 import {syncCustomerRevocations} from './backend/services/customerConsentSync.mjs';
 import {createCustomerEmailRuntimeStage} from './backend/services/customerEmailRuntimeStage.mjs';
@@ -4007,7 +4007,9 @@ function installedTestOwnerProfile(){
  if(!IS_PRODUCTION||process.platform!=='win32'||!runtimePaths.external||!managedMailStagingSelected())return null;
  return testOwnerProfile({env:process.env,version:buildPackage.version,installed:manualBackupMode()==='windows-installed'});
 }
-const invoiceTest=()=>!!installedTestOwnerProfile()&&process.env.ARS_LISTEN_HOST==='127.0.0.1'&&!recoveryColdStart;
+let reviewedInvoices:{revision:string;state:string;checkedAt:number}|null=null;
+const signupInvoiceApproved=()=>reviewedInvoices?.state==='approved'&&performance.now()-reviewedInvoices.checkedAt<26*3600000&&testMailSetup?.signup()===true&&reviewedInvoices.revision===testMailSetup.id();
+const invoiceTest=()=>(!!installedTestOwnerProfile()||signupInvoiceApproved())&&process.env.ARS_LISTEN_HOST==='127.0.0.1'&&!recoveryColdStart;
 function saleNotifications(queueOwner:(client:PoolClient,invoice:SalesTransaction)=>Promise<unknown>){
  return async(client:PoolClient,invoice:SalesTransaction)=>{
   await queueOwner(client,invoice);
@@ -4097,9 +4099,10 @@ app.get('/api/admin/business-email',requireRole(['Super Admin']),requireBusiness
   const precisionRepairBlocked=!!precisionCandidate&&!precisionRepairRequired;
   const managedSignup=!result.rowCount&&!precisionRepairRequired&&!precisionRepairBlocked&&
    (testMailSetup?.signup()===true||canPrepareTestMail(req,true));
-  const ownerProof=testMailSetup?.signup()&&result.rows[0]?.enabled&&result.rows[0]?.revision===testMailSetup.id()
+  const ownerProof=testMailSetup?.signup()&&result.rows[0]?.enabled&&result.rows[0]?.revision===testMailSetup?.id()
    ? (proofHealth?.revision===testMailSetup.id()?proofHealth:{state:'pending'}):undefined;
-  return res.json({ownerProof,managedSignup,managedPrepareAvailable:!managedSignup&&!result.rowCount&&canPrepareTestMail(req),managedSetupId:testMailSetup?.id(),email:account.email,verified:result.rowCount===1,precisionRepairRequired,precisionRepairBlocked,enabled:result.rows[0]?.enabled===true,deliveryProtected:!!deliveryGuard,transportConfigured:!managedMailStagingSelected()&&result.rows[0]?.transport!=='managed'&&!!recoveryConfig(),managedStaging:managedMailStagingSelected()||result.rows[0]?.transport==='managed',managedActivated:result.rows[0]?.transport==='managed',managedEnrollmentAvailable:!managedSignup&&managedMailStagingSelected()&&process.env.ARS_MANAGED_MAIL_STAGING_ENROLLMENT==='true'&&!result.rowCount,ownerTestAvailable,managedActivationAvailable:managedMailActivationAllowed()||ownerTestAvailable,managedDeliverySelected:managedMailDeliveryAllowed()||ownerTestSelected,counts:Object.fromEntries((counts?.rows||[]).map(row=>[row.state,row.count]))});
+  const invoiceReview=ownerProof&&reviewedInvoices?.revision===testMailSetup?.id()?(reviewedInvoices?.state==='approved'&&!signupInvoiceApproved()?'unconfirmed':reviewedInvoices?.state):undefined;
+  return res.json({invoiceReview,ownerProof,managedSignup,managedPrepareAvailable:!managedSignup&&!result.rowCount&&canPrepareTestMail(req),managedSetupId:testMailSetup?.id(),email:account.email,verified:result.rowCount===1,precisionRepairRequired,precisionRepairBlocked,enabled:result.rows[0]?.enabled===true,deliveryProtected:!!deliveryGuard,transportConfigured:!managedMailStagingSelected()&&result.rows[0]?.transport!=='managed'&&!!recoveryConfig(),managedStaging:managedMailStagingSelected()||result.rows[0]?.transport==='managed',managedActivated:result.rows[0]?.transport==='managed',managedEnrollmentAvailable:!managedSignup&&managedMailStagingSelected()&&process.env.ARS_MANAGED_MAIL_STAGING_ENROLLMENT==='true'&&!result.rowCount,ownerTestAvailable,managedActivationAvailable:managedMailActivationAllowed()||ownerTestAvailable,managedDeliverySelected:managedMailDeliveryAllowed()||ownerTestSelected,counts:Object.fromEntries((counts?.rows||[]).map(row=>[row.state,row.count]))});
  }catch{return res.status(503).json({error:'Business email status unavailable.'});}
 });
 app.post('/api/admin/business-email/request',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,async(req,res)=>{
@@ -4270,6 +4273,51 @@ app.post('/api/admin/managed-mail-staging/activate',requireRole(['Super Admin'])
 
 // Staging-only registration. No owner row, delivery binding or outbox is
 // activated. Restored or existing SMTP owners require a separate cutover.
+app.post('/api/admin/managed-mail-staging/invoice-review',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,async(req,res)=>{
+ const revision=testMailSetup?.id(),account=ownerEmailAccount(req),password=req.body?.currentPassword;
+ if(!revision||!account||managedRegistrationBusy||!testMailSetup?.signup()||req.body?.consent!==true||
+    req.body?.confirmation!=='REQUEST CUSTOMER INVOICES ONLY'||!cloudWizardAvailable(req)||recoveryColdStart||
+    !backupChangeObservationAllowed()||typeof password!=='string'||!password||password.length>128)
+  return res.status(403).json({error:'A verified TEST owner and explicit invoice consent are required.'});
+ managedRegistrationBusy=true;
+ try{
+  const auth=getAuthRevision(account);
+  const allowed=()=>{
+   const user=ownerEmailAccount(req);
+   return !!user&&getAuthRevision(user)===auth&&testMailSetup?.id()===revision&&testMailSetup?.signup()===true&&
+    cloudWizardAvailable(req)&&!recoveryColdStart&&backupChangeObservationAllowed();
+  };
+  if(!await bcrypt.compare(password,account.passwordHash)||!allowed())throw Error();
+  const row=(await pool.query(`SELECT o.user_id,o.user_created_at,o.email FROM ars_business_email_owner o
+    JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin'
+    WHERE o.id='owner' AND o.enabled AND o.transport='managed' AND o.revision=$1 AND u.id=$2 AND u.email=$3 AND u.password_hash=$4`,
+    [revision,account.id,account.email,account.passwordHash])).rows[0];
+  if(!row||!allowed())throw Error();
+  const origin=String(process.env.ARS_MANAGED_MAIL_ORIGIN||''),store=createWindowsAccountCredentialStore(process.cwd());
+  const client=createManagedMailClient({origin,store,renewalAllowed:allowed});
+  const database=await activeBackupIdentity();
+  const selected=await createManagedMailBindingStore({root:runtimePaths.root,origin,store,client}).open({
+   owner:{revision,userId:String(row.user_id),userCreatedAt:new Date(row.user_created_at).toISOString(),email:row.email,role:'Super Admin',enabled:true,verified:true},database});
+  if(!selected||selected.binding.installationId!==revision||selected.binding.ownerId!=='self_'+revision||!allowed())throw Error();
+  if(!await openCustomerDeliveryGuard(runtimePaths.root,revision,database)){
+   // Never reconstruct lost evidence from restored transactions or prior consent.
+   const history=await pool.query(`SELECT EXISTS(SELECT 1 FROM ars_customer_email_outbox) OR
+     EXISTS(SELECT 1 FROM ars_customer_email_attempts) OR EXISTS(SELECT 1 FROM ars_customer_email_verification)
+     OR EXISTS(SELECT 1 FROM ars_customer_email_preferences) AS present`);
+   const dir=path.join(runtimePaths.root,'customer-email-delivery-evidence');
+   const missing=await fs.promises.lstat(dir).then(()=>false,(e:NodeJS.ErrnoException)=>e.code==='ENOENT');
+   if(!missing||history.rows[0]?.present!==false||!allowed()||(await client.invoiceReview(selected.binding)).state!=='off')throw Error();
+   if(!allowed())throw Error();
+   await createCustomerDeliveryBinding(runtimePaths.root,revision,database);
+  }
+  if(!await openCustomerDeliveryGuard(runtimePaths.root,revision,database)||!allowed())throw Error();
+  const result=await client.invoiceReview(selected.binding,true);
+  if(!allowed())throw Error();
+  reviewedInvoices={revision,state:result.state,checkedAt:performance.now()};
+  return res.json({state:result.state});
+ }catch{return res.status(409).json({error:'Could not confirm invoice authorization. Check the administrator password, existing customer history and email setup.'});}
+ finally{managedRegistrationBusy=false;}
+});
 app.post('/api/admin/managed-mail-staging/:action',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,async(req,res)=>{
  if(!managedMailStagingSelected()||!cloudWizardAvailable(req)||!backupChangeObservationAllowed()||recoveryColdStart)return res.status(403).json({error:'Managed registration staging is unavailable.'});
  const action=req.params.action;
@@ -6966,7 +7014,7 @@ app.post('/api/transactions/:id/share/email', requireRole(['Super Admin', 'Store
     return res.status(400).json({ error: 'Valid recipient email is required' });
   }
 
-  if(installedTestOwnerProfile()||req.body?.customerInvoiceTest===true){
+  if(installedTestOwnerProfile()||testMailSetup?.signup()||req.body?.customerInvoiceTest===true){
     if(!invoiceTest()||req.body?.customerInvoiceTest!==true)return res.status(409).json({error:'Reopen this invoice in the TEST app to check customer email availability.'});
     try{
       const state=await requestTestInvoice(pool,{shopId:activeShopId,invoiceId:tx.id,customerId:tx.customerId,to});
@@ -10768,7 +10816,7 @@ async function startServer() {
   let nextProofCheck=0;
   const refreshOwnerProof=async()=>{
     const revision=testMailSetup?.id();
-    const allowed=()=>!!revision&&testMailSetup?.signup()===true&&testMailSetup.id()===revision&&
+    const allowed=()=>!!revision&&testMailSetup?.signup()===true&&testMailSetup?.id()===revision&&
       !managedRegistrationBusy&&!recoveryColdStart&&installedBackupMode()&&backgroundAllowed()&&backupChangeObservationAllowed();
     if(!revision||!allowed()||performance.now()<nextProofCheck)return;
     nextProofCheck=performance.now()+60000;
@@ -10776,7 +10824,8 @@ async function startServer() {
       const row=(await pool.query(`SELECT o.user_id,o.user_created_at,o.email FROM ars_business_email_owner o
         JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin'
         WHERE o.id='owner' AND o.enabled AND o.transport='managed' AND o.revision=$1`,[revision])).rows[0];
-      if(!row||!allowed())return;
+      if(!row){reviewedInvoices=null;return;}
+      if(!allowed())return;
       const origin=String(process.env.ARS_MANAGED_MAIL_ORIGIN||''),store=createWindowsAccountCredentialStore(process.cwd());
       const client=createManagedMailClient({origin,store,renewalAllowed:allowed});
       const bindings=createManagedMailBindingStore({root:runtimePaths.root,origin,store,client});
@@ -10789,9 +10838,16 @@ async function startServer() {
       if(!('expiresAt' in result)||typeof result.expiresAt!=='number')throw Error('Owner status unavailable.');
       proofHealth={revision,state:result.state,expiresAt:result.expiresAt,checkedAt:Date.now()};
       nextProofCheck=performance.now()+(result.state==='current'?24:1)*3600000;
+      if(await openCustomerDeliveryGuard(runtimePaths.root,revision,await activeBackupIdentity())&&allowed()){
+        const invoice=await client.invoiceReview(selected.binding);
+        if(!allowed())return;
+        reviewedInvoices={revision,state:invoice.state,checkedAt:performance.now()};
+        if(invoice.state!=='approved')nextProofCheck=performance.now()+15*60000;
+      }else if(allowed())reviewedInvoices=null;
     }catch{
       // A relay interruption must never turn into a failed database activity.
       nextProofCheck=performance.now()+15*60000;
+      reviewedInvoices=null;
       proofHealth={revision,state:'unavailable',checkedAt:Date.now()};
     }
   };
