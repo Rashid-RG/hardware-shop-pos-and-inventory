@@ -16,6 +16,13 @@ test('backup and recovery commands select protected config rather than leaking s
  assert.match(acl,/S-1-5-18/);
  assert.match(acl,/ReparsePoint/);
  const setup=read('scripts/drive-setup.mjs');
- assert.ok(setup.indexOf("protectManagedCredentials(project,'Create')")<setup.indexOf("'config','create','ars-drive'"));
+ const stage=setup.indexOf('await checkClient(run,project,stage,signal)');
+ const authorize=setup.indexOf('await authorizeClient(run,ctx.exe,config,scope,signal)');
+ for(const mode of ['Create','Verify']){
+  const protect=setup.indexOf("await protectManagedCredentials(project,'"+mode+"')");
+  assert.ok(protect>=0&&protect<stage&&stage<authorize);
+ }
+ const oauth=read('scripts/drive-oauth.mjs');
+ assert.ok(oauth.includes("'config','update','ars-drive','scope',scope"));
  assert.match(setup,/await link\(config,resolve\(parent,'rclone.conf'\)\)/);
 });
