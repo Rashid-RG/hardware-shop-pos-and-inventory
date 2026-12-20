@@ -34,9 +34,15 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
   const r=await post(signup?'/v1/owner-signup/status':'/v1/installation/status',record,{});
   const d=r.data;
   const authorized=r.status===200&&d?.state==='authorized'&&d.scope===scope&&d.ownerId===record.ownerId&&d.installationId===record.installationId&&d.email===record.email&&Number.isSafeInteger(d.revision)&&d.revision>0;
-  return {authorized,httpStatus:r.status===401&&d?.state!=='unauthorized'?0:r.status,revision:authorized?d.revision:null,expiresAt:authorized?d.expiresAt:null};
+  return {authorized,httpStatus:signup&&r.status===409&&d?.state==='not-confirmed'?401:r.status===401&&d?.state!=='unauthorized'?0:r.status,revision:authorized?d.revision:null,expiresAt:authorized?d.expiresAt:null};
  }
  async function status(record,scope){return (await probe(record,scope)).authorized;}
+ async function ownerProof(root,renew=false){
+  if(!selfService(root))return null;
+  return resolveManagedCredential({root,store,read,renew,allowed:renewalAllowed,
+   probe:record=>probe(record,'owner-proof'),
+   rotate:(old,next)=>post('/v1/owner-signup/renew',old,{nextToken:next.token})});
+ }
  async function resolve(root,renew){
   if(selfService(root))return null;
   return resolveManagedCredential({root,store,read,probe:record=>probe(record,'notifications'),rotate:(old,next)=>post('/v1/installation/renew',old,{nextToken:next.token}),renew,allowed:renewalAllowed});
@@ -129,9 +135,21 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
     return {state:r.status===409&&r.data?.state==='not-confirmed'?'not-confirmed':'held-for-review'};
    });
   },
+  async renewOwnerProof(binding){
+   const {credentialId,email,installationId,ownerId}=binding;
+   return exclusively(credentialId,async()=>{
+    const root=await read('mailnext',credentialId);
+    if(!selfService(root)||root.email!==email||root.ownerId!==ownerId||root.installationId!==installationId||!renewalAllowed())return {state:'unavailable'};
+    const active=await ownerProof(root,true);
+    if(!active||!renewalAllowed())return {state:'unavailable'};
+    const check=await probe(active,'owner-proof');
+    if(!check.authorized||!Number.isSafeInteger(check.expiresAt)||!renewalAllowed())return {state:'unavailable'};
+    return {state:check.expiresAt<=Math.floor(Date.now()/1000)+604800?'due':'current',expiresAt:check.expiresAt};
+   });
+  },
   async inspectCredential(credentialId,expectedEmail){
    const record=await read('mailnext',credentialId);
-   if(record.email!==expectedEmail||!(selfService(record)?await status(record,'owner-proof'):await resolve(record,renewalEnabled)))return {state:'unavailable'};
+   if(record.email!==expectedEmail||!(selfService(record)?await ownerProof(record):await resolve(record,renewalEnabled)))return {state:'unavailable'};
    return {state:'authorized',ownerId:record.ownerId,installationId:record.installationId};
   },
   // Customer OTP is managed independently by the relay. An address digest is

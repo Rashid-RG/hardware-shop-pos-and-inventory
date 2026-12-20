@@ -4056,10 +4056,11 @@ const emailReactivationRevision=(authRevision:string,context:{ownerRevision:stri
 const ownerEmailTransport=(config:LocalRecoveryConfig)=>nodemailer.createTransport({host:config.host,port:config.port,secure:config.secure,requireTLS:!config.secure,auth:{user:config.user,pass:config.pass},connectionTimeout:10000,greetingTimeout:10000,socketTimeout:15000});
 // The operator profile only selects the pinned staging service. Neither the
 // browser nor this route can issue an invitation or approve the business.
-const testMailSetup=IS_PRODUCTION&&process.platform==='win32'&&runtimePaths.external&&buildPackage.version==='1.0.42'
+const testMailSetup=IS_PRODUCTION&&process.platform==='win32'&&runtimePaths.external&&buildPackage.version==='1.0.43'
  ?installedTestMail(runtimePaths.root,mailOwnerHome(),process.env):null;
 let testMailHeld=false;
 // A password check is good for just the matching OTP in this login.
+let proofHealth:{revision:string;state:string;expiresAt?:number;checkedAt:number}|null=null;
 let signupPrompt:{session:string;revision:string;installation:string;challenge:string;expires:number}|null=null;
 function canPrepareTestMail(req:express.Request,signup=false){
  return !!testMailSetup&&!testMailHeld&&!managedMailStagingSelected()&&!recoveryConfig()&&
@@ -4096,7 +4097,9 @@ app.get('/api/admin/business-email',requireRole(['Super Admin']),requireBusiness
   const precisionRepairBlocked=!!precisionCandidate&&!precisionRepairRequired;
   const managedSignup=!result.rowCount&&!precisionRepairRequired&&!precisionRepairBlocked&&
    (testMailSetup?.signup()===true||canPrepareTestMail(req,true));
-  return res.json({managedSignup,managedPrepareAvailable:!managedSignup&&!result.rowCount&&canPrepareTestMail(req),managedSetupId:testMailSetup?.id(),email:account.email,verified:result.rowCount===1,precisionRepairRequired,precisionRepairBlocked,enabled:result.rows[0]?.enabled===true,deliveryProtected:!!deliveryGuard,transportConfigured:!managedMailStagingSelected()&&result.rows[0]?.transport!=='managed'&&!!recoveryConfig(),managedStaging:managedMailStagingSelected()||result.rows[0]?.transport==='managed',managedActivated:result.rows[0]?.transport==='managed',managedEnrollmentAvailable:!managedSignup&&managedMailStagingSelected()&&process.env.ARS_MANAGED_MAIL_STAGING_ENROLLMENT==='true'&&!result.rowCount,ownerTestAvailable,managedActivationAvailable:managedMailActivationAllowed()||ownerTestAvailable,managedDeliverySelected:managedMailDeliveryAllowed()||ownerTestSelected,counts:Object.fromEntries((counts?.rows||[]).map(row=>[row.state,row.count]))});
+  const ownerProof=testMailSetup?.signup()&&result.rows[0]?.enabled&&result.rows[0]?.revision===testMailSetup.id()
+   ? (proofHealth?.revision===testMailSetup.id()?proofHealth:{state:'pending'}):undefined;
+  return res.json({ownerProof,managedSignup,managedPrepareAvailable:!managedSignup&&!result.rowCount&&canPrepareTestMail(req),managedSetupId:testMailSetup?.id(),email:account.email,verified:result.rowCount===1,precisionRepairRequired,precisionRepairBlocked,enabled:result.rows[0]?.enabled===true,deliveryProtected:!!deliveryGuard,transportConfigured:!managedMailStagingSelected()&&result.rows[0]?.transport!=='managed'&&!!recoveryConfig(),managedStaging:managedMailStagingSelected()||result.rows[0]?.transport==='managed',managedActivated:result.rows[0]?.transport==='managed',managedEnrollmentAvailable:!managedSignup&&managedMailStagingSelected()&&process.env.ARS_MANAGED_MAIL_STAGING_ENROLLMENT==='true'&&!result.rowCount,ownerTestAvailable,managedActivationAvailable:managedMailActivationAllowed()||ownerTestAvailable,managedDeliverySelected:managedMailDeliveryAllowed()||ownerTestSelected,counts:Object.fromEntries((counts?.rows||[]).map(row=>[row.state,row.count]))});
  }catch{return res.status(503).json({error:'Business email status unavailable.'});}
 });
 app.post('/api/admin/business-email/request',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,async(req,res)=>{
@@ -10762,6 +10765,36 @@ async function startServer() {
    if(recovered?.present===true)events.push({kind:'password-recovery-completed',day});
    for(const event of events){if(!backgroundAllowed())return;await enqueueSystemNotification(pool,event);}
   };
+  let nextProofCheck=0;
+  const refreshOwnerProof=async()=>{
+    const revision=testMailSetup?.id();
+    const allowed=()=>!!revision&&testMailSetup?.signup()===true&&testMailSetup.id()===revision&&
+      !managedRegistrationBusy&&!recoveryColdStart&&installedBackupMode()&&backgroundAllowed()&&backupChangeObservationAllowed();
+    if(!revision||!allowed()||performance.now()<nextProofCheck)return;
+    nextProofCheck=performance.now()+60000;
+    try{
+      const row=(await pool.query(`SELECT o.user_id,o.user_created_at,o.email FROM ars_business_email_owner o
+        JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin'
+        WHERE o.id='owner' AND o.enabled AND o.transport='managed' AND o.revision=$1`,[revision])).rows[0];
+      if(!row||!allowed())return;
+      const origin=String(process.env.ARS_MANAGED_MAIL_ORIGIN||''),store=createWindowsAccountCredentialStore(process.cwd());
+      const client=createManagedMailClient({origin,store,renewalAllowed:allowed});
+      const bindings=createManagedMailBindingStore({root:runtimePaths.root,origin,store,client});
+      const selected=await bindings.open({owner:{revision,userId:String(row.user_id),userCreatedAt:new Date(row.user_created_at).toISOString(),
+        email:String(row.email),role:'Super Admin',enabled:true,verified:true},database:await activeBackupIdentity()});
+      if(!allowed())return;
+      if(!selected||selected.binding.installationId!==revision||selected.binding.ownerId!=='self_'+revision)throw Error('Owner binding unavailable.');
+      const result=await client.renewOwnerProof(selected.binding);
+      if(!allowed())return;
+      if(!('expiresAt' in result)||typeof result.expiresAt!=='number')throw Error('Owner status unavailable.');
+      proofHealth={revision,state:result.state,expiresAt:result.expiresAt,checkedAt:Date.now()};
+      nextProofCheck=performance.now()+(result.state==='current'?24:1)*3600000;
+    }catch{
+      // A relay interruption must never turn into a failed database activity.
+      nextProofCheck=performance.now()+15*60000;
+      proofHealth={revision,state:'unavailable',checkedAt:Date.now()};
+    }
+  };
   const observedBackgroundStage=(name:string,work:()=>Promise<unknown>)=>async()=>{
     desktopCheckpoint?.setBackgroundStage(name);
     try{return await work();}
@@ -10769,7 +10802,16 @@ async function startServer() {
     finally{desktopCheckpoint?.setBackgroundStage(null);}
   };
   let reportWork:Promise<void>|null=null;
+  let deferredReport=false;
   const reportTick=()=>{
+    // Avoid starting a scheduled write during an outstanding writer probe.
+    if(desktopCheckpoint&&singleWriterLease&&singleFlightWriterRead.pending(singleWriterLease)){
+      if(!deferredReport&&!shutdownRequested){
+        deferredReport=true;
+        setTimeout(()=>{try{if(!shutdownRequested)reportTick();}finally{deferredReport=false;}},750).unref();
+      }
+      return;
+    }
     if(nativeCoordinator||!recoveryBusinessAllowed()||!backgroundAllowed()||reportWork)return;
     if(!desktopBackgroundCycleAllowed({registeredDesktop:!!desktopCheckpoint,pendingMutationRequests,manualBackupRunning,poolTotalCount:pool.totalCount,poolIdleCount:pool.idleCount,poolWaitingCount:pool.waitingCount}))return;
     startOperationalDesktopServices();
@@ -10777,7 +10819,7 @@ async function startServer() {
     try{finish=beginDesktopActivity('background');}catch{return;}
     let settled=true;
     writerActivityEpoch++;backgroundMutationActive=true;
-    reportWork=runOperationalStages(backgroundAllowed,[observedBackgroundStage('outstanding-schedules',()=>runOutstandingSchedules(pool)),observedBackgroundStage('local-backup',()=>dailyInstalledLocalBackup()),observedBackgroundStage('cloud-backup',()=>dailyInstalledCloudBackup()),observedBackgroundStage('whatsapp-reminders',()=>runWhatsAppReminders(pool,backgroundAllowed)),observedBackgroundStage('owner-digest',queueOwnerDigest),observedBackgroundStage('system-notifications',queueSystemNotifications),observedBackgroundStage('invoice-email',deliverInvoiceEmail),observedBackgroundStage('customer-email-recovery',recoverCustomerEmail),observedBackgroundStage('customer-consent-revocation',syncHostedCustomerRevocations),observedBackgroundStage('customer-email-planning',planCustomerEmail),observedBackgroundStage('customer-email-delivery',deliverCustomerEmail)]).then(()=>undefined).catch(e=>{settled=false;console.error('Outstanding schedule failed',e);}).finally(()=>{reportWork=null;backgroundMutationActive=false;finish?.(settled);});
+    reportWork=runOperationalStages(backgroundAllowed,[observedBackgroundStage('outstanding-schedules',()=>runOutstandingSchedules(pool)),observedBackgroundStage('local-backup',()=>dailyInstalledLocalBackup()),observedBackgroundStage('cloud-backup',()=>dailyInstalledCloudBackup()),observedBackgroundStage('whatsapp-reminders',()=>runWhatsAppReminders(pool,backgroundAllowed)),observedBackgroundStage('owner-digest',queueOwnerDigest),observedBackgroundStage('system-notifications',queueSystemNotifications),observedBackgroundStage('invoice-email',deliverInvoiceEmail),observedBackgroundStage('customer-email-recovery',recoverCustomerEmail),observedBackgroundStage('customer-consent-revocation',syncHostedCustomerRevocations),observedBackgroundStage('customer-email-planning',planCustomerEmail),observedBackgroundStage('customer-email-delivery',deliverCustomerEmail),observedBackgroundStage('owner-proof',refreshOwnerProof)]).then(()=>undefined).catch(e=>{settled=false;console.error('Outstanding schedule failed',e);}).finally(()=>{reportWork=null;backgroundMutationActive=false;finish?.(settled);});
   };
   const outstandingReportTimer=setInterval(reportTick,60000);
   outstandingReportTimer.unref();

@@ -90,7 +90,7 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
  const customerGrant=customerRoute?.operation==='inspect'?customerRoute.kind:null;
  const customerRevocation=url.pathname==='/v1/customer-consent/revoke';
  const statusOnly=url.pathname==='/v1/installation/status';
- const signup=env.MAIL_OWNER_SIGNUP_ENABLED==='true'&&/^\/v1\/owner-signup\/(request|confirm|status)$/.exec(url.pathname)?.[1];
+ const signup=env.MAIL_OWNER_SIGNUP_ENABLED==='true'&&/^\/v1\/owner-signup\/(request|confirm|status|renew)$/.exec(url.pathname)?.[1];
  const enrollment=url.pathname==='/v1/enrollment/redeem';
  const renewal=url.pathname==='/v1/installation/renew';
  const recoveryDelivery=url.pathname==='/v1/recovery/deliver';

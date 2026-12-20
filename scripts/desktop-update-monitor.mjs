@@ -54,9 +54,14 @@ export async function checkDesktopFeed(state, project, platform, version, signal
  return {state: 'available', version: result.version};
 }
 
+// Only recheck metadata on a temporary outage. Never retry an install.
+export function nextFeedCheckDelay(interval,state,failures){
+ return state==='unavailable'?Math.min(interval,900000*2**Math.min(5,Math.max(0,failures-1))):interval;
+}
 export function startDesktopUpdateMonitor(check, intervalMs = 6 * 60 * 60 * 1000) {
  const controller = new AbortController();
  let status = {state: 'checking'};
+ let failures=0;
  let checkedAt = null, lastStarted = 0, inFlight = null;
  async function perform() {
   try {
@@ -76,7 +81,8 @@ export function startDesktopUpdateMonitor(check, intervalMs = 6 * 60 * 60 * 1000
   inFlight = perform().finally(() => {
    inFlight = null;
    if (!controller.signal.aborted) {
-    timer = setTimeout(refresh, intervalMs);
+    failures=status?.state==='unavailable'?failures+1:0;
+    timer = setTimeout(refresh, nextFeedCheckDelay(intervalMs,status?.state,failures));
     timer.unref();
    }
   }).then(() => status);

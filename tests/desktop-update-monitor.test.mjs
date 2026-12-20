@@ -59,3 +59,13 @@ test('missing feed and trust are distinguished without network requests',async()
   assert.equal((await inspectDesktopFeedConfig(dir)).issue,'invalid-trust');
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+
+test('temporary feed outage retries early, then restores normal check interval',async()=>{
+ const {nextFeedCheckDelay}=await import('../scripts/desktop-update-monitor.mjs');
+ const normal=6*3600000;
+ assert.equal(nextFeedCheckDelay(normal,'unavailable',1),900000);
+ assert.equal(nextFeedCheckDelay(normal,'unavailable',2),1800000);
+ assert.equal(nextFeedCheckDelay(normal,'unavailable',20),normal);
+ for(const s of ['current','available','unconfigured'])assert.equal(nextFeedCheckDelay(normal,s,0),normal);
+ assert.equal(nextFeedCheckDelay(50,'unavailable',1),50);
+});

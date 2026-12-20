@@ -324,7 +324,7 @@ jobs:
         run: npm ci
       - name: Check direct owner signup, provider, verification, invitation reissue and migration history
         if: (github.ref == 'refs/heads/codex/windows-v1.0.32-test-handover' || github.ref == 'refs/heads/codex/windows-erp-resume-test')
-        run: node --test tests/local-recovery-runtime-policy.test.mjs tests/owner-signup.test.mjs tests/managed-email-provider.test.mjs tests/managed-email-verification.test.mjs tests/mail-setup-reissue.test.mjs tests/managed-email-enrollment.test.mjs tests/managed-customer-mail-migration-chain.test.mjs
+        run: node --test tests/writer-heartbeat-recheck.test.mjs tests/desktop-update-monitor.test.mjs tests/installed-cloud-backup-policy.test.mjs tests/local-recovery-runtime-policy.test.mjs tests/owner-signup.test.mjs tests/managed-email-provider.test.mjs tests/managed-email-verification.test.mjs tests/mail-setup-reissue.test.mjs tests/managed-email-enrollment.test.mjs tests/managed-customer-mail-migration-chain.test.mjs
       # v1.0.32 TEST refreshes the transitive semver lock. Keep both audit scopes mandatory.
       - name: Dependency security audit (production and development)
         run: |

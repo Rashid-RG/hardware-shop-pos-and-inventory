@@ -26,7 +26,7 @@ export function desktopWriterCheckDue(lastVerified, now=Date.now(), maxGap=8000)
 // a result across clients; transaction fencing still uses its own strict probe.
 export function createWriterReadSingleFlight(){
  let active=null;
- return (client,check)=>{
+ const run=(client,check)=>{
   if(active?.client===client)return active.promise;
   const entry={client,promise:null};
   entry.promise=Promise.resolve().then(check).finally(()=>{
@@ -35,6 +35,8 @@ export function createWriterReadSingleFlight(){
   active=entry;
   return entry.promise;
  };
+ run.pending=client=>!!active&&active.client===client;
+ return run;
 }
 
 // Ordinary registered Windows idle sessions may need longer for a VM to wake.

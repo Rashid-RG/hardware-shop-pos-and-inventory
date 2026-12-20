@@ -24,6 +24,7 @@ function fixture(t){
  const store={
   async read(k){if(!records.has(k))throw Error('missing');return records.get(k);},
   async write(k,v){if(records.has(k))assert.deepEqual(records.get(k),v);records.set(k,structuredClone(v));},
+  async listMailRenewalIds(){return [...records.values()].filter(v=>v.kind==='mailrenew').map(v=>v.id);},
   async listMailNext(){return [...records.values()].filter(v=>v.kind==='mailnext');}
  };
  const fetchImpl=async(_,options)=>{
@@ -145,3 +146,48 @@ test('cooldown keeps the real code usable and a later resend invalidates it',asy
  assert.equal((await f.confirm(next.challengeId,f.code())).state,'verified-staging');
  assert.equal([...f.records.values()].filter(r=>r.kind==='mailnext').length,1);
 });
+
+async function registeredProof(t){
+ const f=fixture(t);
+ const {challengeId}=await f.request();
+ await f.confirm(challengeId,f.code());
+ const binding={...await f.registration.activationProof(f.args),email:f.args.owner.email};
+ const bearer=f.records.get('mailnext-'+binding.credentialId).token;
+ f.env.MAIL_OWNER_PROOF_RENEWAL_ENABLED='true';
+ const due=()=>f.sql.prepare('UPDATE mail_installations SET expires_at=?').run(Math.floor(Date.now()/1000)+7200);
+ return {...f,binding,bearer,due};
+}
+test('renewal rotates an active owner proof only in its final week and cannot unlock delivery',async t=>{
+ const f=await registeredProof(t);
+ assert.equal((await f.call('renew',{nextToken:token()},f.bearer)).status,409);
+ f.due();
+ assert.equal((await f.client.renewOwnerProof({...f.binding,email:'other@example.com'})).state,'unavailable');
+ const result=await f.client.renewOwnerProof(f.binding);
+ assert.equal(result.state,'current');
+ assert.ok(result.expiresAt>Math.floor(Date.now()/1000)+29*86400);
+ assert.equal((await f.call('status',{},f.bearer)).status,409);
+ assert.equal((await f.registration.inspect(f.args)).state,'verified-staging');
+ const next=[...f.records.values()].find(v=>v.kind==='mailrenew');
+ assert.equal(await authorizeMailInstallation(f.DB,next.token,'invoice'),null);
+ assert.equal((await f.call('renew',{nextToken:token()},f.bearer)).status,409);
+ f.due();
+ assert.equal((await f.client.renewOwnerProof(f.binding)).state,'current');
+ assert.equal(f.sends.length,1);
+});
+test('disabled renewal retains a valid proof and retries the saved successor',async t=>{
+ const f=await registeredProof(t);f.due();
+ f.env.MAIL_OWNER_PROOF_RENEWAL_ENABLED='false';
+ assert.equal((await f.client.renewOwnerProof(f.binding)).state,'due');
+ assert.equal((await f.registration.inspect(f.args)).state,'verified-staging');
+ f.env.MAIL_OWNER_PROOF_RENEWAL_ENABLED='true';
+ assert.equal((await f.client.renewOwnerProof(f.binding)).state,'current');
+ assert.equal([...f.records.values()].filter(v=>v.kind==='mailrenew').length,1);
+});
+for(const statement of ['UPDATE mail_installations SET revoked=1','UPDATE mail_installations SET expires_at=1',
+ 'UPDATE mail_owners SET enabled=0','UPDATE mail_owners SET revision=2','DROP TRIGGER mail_signup_rotate_proof']){
+ test('renewal refuses '+statement,async t=>{
+  const f=await registeredProof(t);f.due();f.sql.exec(statement);
+  assert.equal((await f.call('renew',{nextToken:token()},f.bearer)).status,409);
+  assert.equal(f.sql.prepare('SELECT credential_hash FROM mail_installations').get().credential_hash,await hashInstallationCredential(f.bearer));
+ });
+}

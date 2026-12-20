@@ -37,3 +37,15 @@ test('activity during the retry itself cannot authorize a healthy result',async(
  let epoch=0n,calls=0;
  assert.equal(await confirmIdleWriterHeartbeat(async()=>{if(++calls===1)throw timeout();epoch++;return true;},{eligible:()=>true,activityEpoch:()=>epoch,onRetry:()=>{}}),false);
 });
+
+test('scheduled work can defer during a live writer check, including failed checks',async()=>{
+ const {createWriterReadSingleFlight}=await import('../scripts/writer-heartbeat-recheck.mjs');
+ const check=createWriterReadSingleFlight(),client={};
+ for(const ok of [true,false]){
+  const task=check(client,async()=>{if(!ok)throw Error('lost');return true;});
+  assert.equal(check.pending(client),true);
+  assert.equal(check.pending({}),false);
+  if(ok)await task;else await assert.rejects(task,/lost/);
+  assert.equal(check.pending(client),false);
+ }
+});

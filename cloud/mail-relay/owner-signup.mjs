@@ -27,6 +27,23 @@ export async function ownerSignup({operation,body,token,ip,env,sender,fetchImpl}
  const denied={state:'not-confirmed'};
  if(!credential(token)||!body||typeof body!=='object'||Array.isArray(body))return denied;
  const bootstrap=await hashInstallationCredential(token);
+ if(operation==='renew'){
+  if(env.MAIL_OWNER_PROOF_RENEWAL_ENABLED!=='true'||Object.keys(body).length!==1||
+     !credential(body.nextToken)||body.nextToken===token)return denied;
+  const next=await hashInstallationCredential(body.nextToken);
+  // Refuse to rotate on an older database without the atomic proof trigger.
+  const rotated=await db.prepare(`UPDATE mail_installations SET credential_hash=?,expires_at=?
+   WHERE credential_hash=? AND revoked=0 AND scope='verification' AND expires_at>? AND expires_at<=?
+    AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='mail_signup_rotate_proof')
+    AND EXISTS(SELECT 1 FROM mail_owners o JOIN mail_signup s ON s.email=o.email COLLATE BINARY
+      WHERE o.owner_id=mail_installations.owner_id AND o.revision=mail_installations.owner_revision
+       AND o.enabled=1 AND o.verified=1 AND o.owner_id='self_'||mail_installations.installation_id
+       AND s.installation_id=mail_installations.installation_id AND s.confirmed_at IS NOT NULL
+       AND s.credential_hash=mail_installations.credential_hash AND s.bootstrap_hash<>?)
+    AND NOT EXISTS(SELECT 1 FROM mail_enrollment_retired WHERE installation_id=mail_installations.installation_id)
+   RETURNING installation_id`).bind(next,now+2592000,bootstrap,now,now+604800,next).first();
+  return rotated?{state:'rotated'}:denied;
+ }
  if(operation==='status'){
   if(Object.keys(body).length)return denied;
   const row=await db.prepare(`SELECT i.owner_id ownerId,i.installation_id installationId,o.email,o.revision,i.expires_at expiresAt
