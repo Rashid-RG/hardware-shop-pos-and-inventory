@@ -114,21 +114,21 @@ function practice(){
  }
  async function verify(){
   const form=await wait('setup',()=>document.querySelector('.setup-sheet'));
-  const fit=()=>{
+  const fit=label=>{
    const button=document.querySelector('.setup-next');
    if(document.documentElement.scrollWidth>innerWidth+1)throw Error('horizontal overflow');
    if(innerWidth>=800&&(button.getBoundingClientRect().bottom>innerHeight+1||
-     document.documentElement.scrollHeight>innerHeight+1))throw Error('scroll '+document.documentElement.scrollHeight+' / '+innerHeight);
+     document.documentElement.scrollHeight>innerHeight+1))throw Error(label+' scroll '+document.documentElement.scrollHeight+' / '+innerHeight+' toolbar '+el('tools').offsetHeight+' form '+form.offsetHeight);
   };
-  fit();el('example').click();
+  fit('empty');el('example').click();
   await wait('preview',()=>document.querySelector('.setup-letterhead')?.textContent.includes('Hilltop Hardware'));
-  fit();
+  fit('filled');
   form.querySelector('.setup-next').click();
-  await wait('owner',()=>el('ars-setup-password')?.disabled);fit();
+  await wait('owner',()=>el('ars-setup-password')?.disabled);fit('owner');
   form.querySelector('.setup-back').click();
   await wait('business retained',()=>form.querySelector('input[autocomplete="organization"]')?.value==='Hilltop Hardware');
   form.querySelectorAll('[name=setup-mode]')[1].click();
-  await wait('recovery',()=>!el('setup-logo-upload'));fit();
+  await wait('recovery',()=>!el('setup-logo-upload'));fit('recovery');
   el('customers').click();
   (await wait('open customers',()=>el('btn-register-customer'))).click();
   fill(await wait('draft',()=>el('input-cust-name')),'Practice shop');
@@ -148,6 +148,7 @@ function practice(){
   document.body.dataset.result='passed';
  }
  show('setup');
+ if(location.hash==='#sample')wait('setup',()=>document.querySelector('.setup-sheet')).then(()=>el('example').click());
  if(location.hash==='#verify')verify().catch(e=>document.body.dataset.problem=e.message);
 }
 const dir=fs.mkdtempSync(path.resolve('.ars-practice-'));
@@ -156,8 +157,8 @@ try{
   loader:{'.svg':'dataurl'},jsx:'automatic',bundle:true,minify:true,write:false,define:{'process.env.NODE_ENV':'"production"'}}).outputFiles[0].text;
  const assets='dist/assets',file=path.resolve('ui-review/ARS-Practice.html');
  fs.mkdirSync('ui-review',{recursive:true});
- const css=fs.readFileSync(path.join(assets,fs.readdirSync(assets).find(f=>/^index-.*css$/.test(f))),'utf8').replace(/@import [^;]+;/g,'');
- assert(!css.includes('fonts.googleapis.com'));
+ const css=fs.readFileSync(path.join(assets,fs.readdirSync(assets).find(f=>/^index-.*css$/.test(f))),'utf8').replace(/@import "[^"]*";/g,'');
+ assert(!css.includes('fonts.googleapis.com')&&!css.includes('@import')&&css.includes('.setup-sheet{'));
  const page=`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
  <meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline';img-src data: blob:;connect-src 'none';form-action 'none';base-uri 'none';object-src 'none'">
  <title>RS Nextward ERP | Offline practice</title><style>${css}
@@ -170,6 +171,21 @@ try{
  #tools:has(+ #workspace.customers){position:sticky;top:0}
  #workspace{min-width:0}body:has(#customer-modal-backdrop) #customer-modal-backdrop{top:var(--tools-height,48px)}
  #tools [hidden]{display:none}#workspace .setup-login{opacity:.85}
+ @media(min-width:800px) and (max-height:740px){
+   #workspace .ars-onboarding{--space:12px;--field:36px;padding:9px}
+   #workspace .setup-paper-lines{display:none}
+   #workspace .setup-branding{gap:8px;padding:12px}
+   #workspace .setup-paper{padding:10px}
+ }
+ @media(min-width:800px) and (max-height:625px){
+   #workspace .ars-onboarding{--space:9px;--field:34px;padding:6px}
+   #workspace .setup-options small{display:none}
+   #workspace .setup-fields{row-gap:6px}
+   #workspace .setup-options label{min-height:40px}
+   #workspace .setup-actions{padding-top:8px}
+   #workspace .setup-artwork p{font-size:11px}
+   #tools{padding-block:4px}
+ }
  @media(max-width:960px){#tools #info{flex-basis:100%;order:4}#tools{padding:5px 8px;gap:4px}#tools button{padding:4px 6px;font-size:12px}}
  @media(max-width:520px){#tools{position:relative!important}}
  </style><body><div id="tools"><strong>OFFLINE TEST</strong><button id="setup">Setup</button><button id="customers">Customers</button>
@@ -180,9 +196,17 @@ try{
  fs.writeFileSync(file,page);
  const url=pathToFileURL(file).href;
  const chrome=(w,h,...opts)=>execFileSync('google-chrome',['--headless','--disable-gpu','--no-first-run','--hide-scrollbars','--user-data-dir='+path.join(dir,'profile'),'--virtual-time-budget=24000','--window-size='+w+','+h,...opts],{timeout:60000,maxBuffer:16000000,encoding:'utf8',stdio:['ignore','pipe','pipe']});
+ chrome(1280,650,'--screenshot='+path.resolve('ui-review/practice-sample.png'),url+'#sample');
  const tests=[[1280,650],[1024,576],[1366,710],[390,844]];
  for(const [w,h] of tests){
-  const html=chrome(w,h,'--dump-dom',url+'#verify');
+  // --window-size includes the browser frame on some Linux runners.
+  // Measure it first so the actual ERP viewport is the requested height.
+  const probe=path.join(dir,'bounds.html');
+  fs.writeFileSync(probe,'<!doctype html><body><script>document.body.dataset.height=innerHeight</script>');
+  const measured=chrome(w,h,'--dump-dom',pathToFileURL(probe).href);
+  const frame=h-Number(measured.match(/data-height="(\d+)"/)?.[1]);
+  assert(Number.isInteger(frame)&&frame>=0&&frame<180);
+  const html=chrome(w,h+frame,'--dump-dom',url+'#verify');
   assert.match(html,/data-result="passed"/,w+'x'+h+' '+(html.match(/data-problem="[^"]+"/)?.[0]||'Practice did not finish'));
   console.log(w,h,'Setup, recovery, preview, draft reopen, registration and practice cleanup passed.');
  }
