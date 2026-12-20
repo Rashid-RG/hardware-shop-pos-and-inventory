@@ -46,7 +46,7 @@ import {readOverdueCreditPolicy,setOverdueCreditPolicy} from './backend/receivab
 import { homedir } from 'node:os';
 import {createDesktopDownload} from './scripts/desktop-update-download.mjs';
 import {resolveBackupRcloneArgs,recoveryOnlyConnection,assertCloudUploadAllowed} from './scripts/backup-rclone.mjs';
-import {savedDriveOwner,freshDriveSetupStatus,configureFreshDrive,managedReconnectStatus,reconnectManagedDrive,withVerifiedManagedRecoveryKeys} from './scripts/drive-setup.mjs';
+import {driveWizardRequest,runDriveAuthorization,savedDriveOwner,freshDriveSetupStatus,configureFreshDrive,managedReconnectStatus,reconnectManagedDrive,withVerifiedManagedRecoveryKeys} from './scripts/drive-setup.mjs';
 import {createAccountBrokerClient} from './scripts/account-broker-client.mjs';
 import {createWindowsAccountCredentialStore,accountIdValid} from './scripts/windows-account-credentials.mjs';
 import {createManagedMailClient} from './scripts/managed-mail-client.mjs';
@@ -3030,6 +3030,13 @@ app.use('/api', (req, res, next) => {
   if(registeredDesktopNeedsWriterCheck()&&singleWriterLease)void verifyWriterRead(singleWriterLease,true);
   if (interruptedWriteRequiresReview) return res.status(503).json({error:'Database recovery required. No new operation was accepted.',code:'DATABASE_RECOVERY_REQUIRED'});
   if (writerHeartbeatRetrying) return res.status(503).set('Retry-After','5').json({error:'Checking database connection. No new operation was accepted.',code:'DATABASE_CONNECTION_CHECKING'});
+  // Browser authorization is isolated from the sale queue. These exact
+  // routes only read the database. Protected configuration work has its own
+  // lifecycle and Drive lock. All authentication and backup gates still run.
+  if(driveWizardRequest(req.method,req.path)){
+    if(!databaseWriteHealthy)return res.status(503).json({error:'Database recovery required.'});
+    return next();
+  }
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
     // Only explicitly audited routes have no business side effects beyond
     // their independently fenced database reads. A disconnected HTTP client
@@ -5058,7 +5065,8 @@ app.post('/api/backup/cloud-reconnect',requireRole(['Super Admin']),async(req,re
  if(manualBackupRunning)return res.status(409).json({error:'Another backup operation is running.'});
  writerActivityEpoch++;manualBackupRunning=true;
  try{
-  await reconnectManagedDrive({project:process.cwd(),backupRoot,stillAllowed:()=>cloudWizardAvailable(req)});
+  await runDriveAuthorization(res,beginDesktopActivity,(signal:AbortSignal)=>
+   reconnectManagedDrive({project:process.cwd(),backupRoot,signal,stillAllowed:()=>cloudWizardAvailable(req)}));
   return res.json({success:true});
  }catch{return res.status(409).json({error:'Reconnection not confirmed. Use the original Google account and retain the last verified local backup. Existing settings were not replaced.'});}
  finally{manualBackupRunning=false;}
@@ -5080,9 +5088,10 @@ app.post('/api/backup/cloud-setup',requireRole(['Super Admin']),async(req,res)=>
   if(await readInstalledCloudSchedule())return res.status(409).json({error:'Existing schedule requires review before a fresh connection.'});
   const owner=recoveryOnly?null:await verifiedCloudOwner(req);
   if(!recoveryOnly&&!owner)return res.status(409).json({error:'Verify your registered business email in Business email & notifications before connecting a new Google Drive backup.'});
-  await configureFreshDrive({project:process.cwd(),backupRoot,password:req.body.password,salt:req.body.salt,recoveryOnly,expectedOwnerEmail:owner?.email,verifyOwnerStillCurrent:async()=>{const current=await verifiedCloudOwner(req);return !!owner&&current?.email===owner.email&&current?.revision===owner.revision;},stillAllowed:()=>cloudWizardAvailable(req)});
+  await runDriveAuthorization(res,beginDesktopActivity,(signal:AbortSignal)=>
+   configureFreshDrive({project:process.cwd(),backupRoot,signal,password:req.body.password,salt:req.body.salt,recoveryOnly,expectedOwnerEmail:owner?.email,verifyOwnerStillCurrent:async()=>{const current=await verifiedCloudOwner(req);return !!owner&&current?.email===owner.email&&current?.revision===owner.revision;},stillAllowed:()=>cloudWizardAvailable(req)}));
   return res.json({success:true});
- }catch{return res.status(409).json({error:'Connection not completed. Check the Google browser authorization, existing backup folder or configuration. No existing settings were overwritten.'});}
+ }catch{return res.status(409).json({error:'Connection not confirmed. If Google blocked sign-in, close setup and try later. Refresh connection status before retrying.'});}
  finally{manualBackupRunning=false;}
 });
 function localCloudRecoveryAllowed(req:express.Request){
@@ -5175,7 +5184,17 @@ app.get('/api/backup/cloud-readiness', requireRole(['Super Admin']), async (req,
     const setupAllowed=managed&&!configured&&!recoveryOnly&&!/ars-(drive|encrypted):/i.test(types)
       &&!await readInstalledCloudSchedule()&&(await freshDriveSetupStatus(process.cwd(),backupRoot).catch(()=>null))?.available===true;
     res.json({ ownerEmail, setupAllowed, installed: true, configured, ready: configured, recoveryOnly, checked:true, scheduleAvailable:!recoveryOnly&&backupScheduleAvailable(),schedulePolicy:installedBackupMode()?'rolling-daily':'legacy-fixed',scheduled:installedBackupMode()?await readInstalledCloudSchedule():null,frequentEnabled:installedBackupMode()&&!recoveryOnly?await readFrequentCloudSchedule():false,firstVerified:!recoveryOnly&&configured&&await firstCloudBackupVerified(backupRoot) });
-  } catch { res.json({ installed: false, configured: false, ready: false, checked:true, scheduleAvailable:backupScheduleAvailable() }); }
+  } catch {
+    // A cancelled sign-in can leave an empty ACL-protected directory. Never
+    // fall back to legacy credentials when a managed config cannot be read.
+    if(cloudWizardAvailable(req)&&!manualBackupRunning){
+      try{
+        if(!await readInstalledCloudSchedule()&&(await freshDriveSetupStatus(process.cwd(),backupRoot)).available)
+          return res.json({installed:true,configured:false,ready:false,checked:true,setupAllowed:true,scheduleAvailable:false});
+      }catch{/* Keep setup unavailable when evidence cannot be inspected. */}
+    }
+    res.json({ installed:false,configured:false,ready:false,checked:true,scheduleAvailable:backupScheduleAvailable() });
+  }
 });
 app.post('/api/backup/cloud-run', requireRole(['Super Admin']), async (_req, res) => {
   res.set('Cache-Control', 'no-store');
