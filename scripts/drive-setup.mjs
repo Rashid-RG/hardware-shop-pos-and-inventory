@@ -1,3 +1,4 @@
+import {checkClient,authorizeClient,clientFields} from './drive-oauth.mjs';
 import {execFile} from 'node:child_process';
 import {lstat,mkdir,mkdtemp,link,rm,appendFile,realpath,readFile,writeFile,rename,readdir} from 'node:fs/promises';
 import {resolve,dirname,relative,isAbsolute,sep,join} from 'node:path';
@@ -77,6 +78,8 @@ async function freshContext(project,backupRoot){
  }
  if(!await absent(target))return {available:false,message:'Existing backup configuration detected. Its credentials are protected. Use the existing connection or contact support; this wizard never replaces it.'};
  if(!await absent(resolve(backupRoot,'drive-status.json'))||!await absent(resolve(backupRoot,'drive-history')))return {available:false,message:'Existing cloud backup history requires recovery review before changing encryption.'};
+ try{await checkClient(run,project);}
+ catch{return {available:false,message:'Ask the administrator to register the Google Desktop client on this Windows account. Local backups remain available.'};}
  return {available:true,exe,target,reuseEmpty};
 }
 export async function freshDriveSetupStatus(project,backupRoot){
@@ -109,7 +112,8 @@ export async function configureFreshDrive({project,backupRoot,password,salt,stil
   // rclone uses a loopback callback in the system browser. Full Drive
   // scope is needed to detect an existing backup folder from an older client.
   const scope=recoveryOnly?'drive.readonly':'drive';
-  await run(ctx.exe,['--config',config,'config','create','ars-drive','drive','scope',scope,'config_is_local','true','config_change_team_drive','false','--no-output'],undefined,300000,signal);
+  await checkClient(run,project,stage,signal);
+  const authorized=await authorizeClient(run,ctx.exe,config,scope,signal);
   const dirs=await run(ctx.exe,['--config',config,'lsf','ars-drive:','--dirs-only','--max-depth','1']);
   const matchingFolders=dirs.split(/\r?\n/).filter(n=>n.trim().replace(/\/$/,'').toLowerCase()==='ars-backups');
   if(recoveryOnly?matchingFolders.length!==1:matchingFolders.length!==0)throw Error('Existing backup folder requires the original account and keys.');
@@ -126,6 +130,7 @@ export async function configureFreshDrive({project,backupRoot,password,salt,stil
   // renamed, truncated, merged or removed even in a concurrent setup race.
   const stat=await lstat(config);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>1024*1024)throw Error('Invalid generated configuration.');
   const settings=await readConfiguration(ctx.exe,config,[],scope);
+  if(clientFields(authorized['ars-drive'])!==clientFields(settings['ars-drive']))throw Error('Drive client changed.');
   const accountId=await googleAccountId(settings,recoveryOnly?undefined:expectedOwnerEmail);
   assertRecoveredDriveAccount(accountId,expectedRecoveryAccountId);
   signal?.throwIfAborted();
@@ -215,8 +220,11 @@ async function reconnectContext(project){
  return {exe,parent,config,binding,original,settings,passwordArgs};
 }
 export async function managedReconnectStatus(project){
- try{await reconnectContext(project);return {available:true,message:'Reconnect the same Google account without changing encryption keys.'};}
- catch{return {available:false,message:'Original account binding is unavailable or inconsistent. Existing settings are retained; contact support.'};}
+ try{
+  const ctx=await reconnectContext(project);
+  clientFields(ctx.settings['ars-drive']);
+  return {available:true,message:'Reconnect the same Google account without changing encryption keys.'};}
+ catch{return {available:false,message:'This connection needs administrator review. Older shared-client connections require migration. Existing backups and settings are retained.'};}
 }
 async function verifyPriorCloudCopy(exe,config,root,stage,passwordArgs=[],signal=undefined){
  const statusFile=join(root,'drive-status.json'),history=join(root,'drive-history');
@@ -248,8 +256,7 @@ export async function reconnectManagedDrive({project,backupRoot,stillAllowed,sig
   const ctx=await reconnectContext(project),stage=await mkdtemp(join(ctx.parent,'.ars-reconnect-'));
   try{
    const fresh=join(stage,'fresh.conf'),candidate=join(stage,'candidate.conf');
-   await run(ctx.exe,['--config',fresh,'config','create','ars-drive','drive','scope','drive','config_is_local','true','config_change_team_drive','false','--no-output'],undefined,300000,signal);
-   const data=JSON.parse(await run(ctx.exe,['--config',fresh,'config','dump']));
+   const data=await authorizeClient(run,ctx.exe,fresh,'drive',signal,ctx.settings['ars-drive']);
    if(await googleAccountId(data,ctx.binding.verifiedOwnerEmail)!==ctx.binding.accountId)throw Error('A different Google account was authorized.');
    const source=ctx.passwordArgs.length?serializeManagedSettings(ctx.settings):ctx.original;
    await writeFile(candidate,replaceManagedDriveToken(source,data['ars-drive'].token),{flag:'wx',mode:0o600});
