@@ -90,6 +90,8 @@ import {createMutationAdmissionTracker, bindAdmittedDesktopResponse, isAuditedDe
 import {observeRecoveryWriter} from './scripts/recovery-writer-identity.mjs';
 import { drainIncidentSession, INCIDENT_DRAIN_EXIT } from './scripts/writer-loss-drain.mjs';
 import { inspectIncidentDrainRequest } from './scripts/writer-loss-drain-request.mjs';
+import {installedTestMail} from './scripts/installed-test-mail.mjs';
+import {homedir as mailOwnerHome} from 'node:os';
 import buildPackage from './package.json';
 import { installTransactionFence } from './backend/transactionFence';
 import { verifyTransactionFenceOwnership, runRecoverySchemaTransaction } from './backend/transactionFenceOwnership.mjs';
@@ -4052,6 +4054,30 @@ async function emailReactivationContext(client:PoolClient,account:{id:string;ema
 }
 const emailReactivationRevision=(authRevision:string,context:{ownerRevision:string;identity:unknown;repair?:{storedCreatedAt:string;exactCreatedAt:string}|null})=>createHash('sha256').update(JSON.stringify(context.repair?['email-precision-repair-v1',authRevision,context.ownerRevision,context.identity,context.repair]:['email-reactivation-v1',authRevision,context.ownerRevision,context.identity])).digest('hex');
 const ownerEmailTransport=(config:LocalRecoveryConfig)=>nodemailer.createTransport({host:config.host,port:config.port,secure:config.secure,requireTLS:!config.secure,auth:{user:config.user,pass:config.pass},connectionTimeout:10000,greetingTimeout:10000,socketTimeout:15000});
+// The operator profile only selects the pinned staging service. Neither the
+// browser nor this route can issue an invitation or approve the business.
+const testMailSetup=IS_PRODUCTION&&process.platform==='win32'&&runtimePaths.external&&buildPackage.version==='1.0.41'
+ ?installedTestMail(runtimePaths.root,mailOwnerHome(),process.env):null;
+let testMailHeld=false;
+function canPrepareTestMail(req:express.Request){
+ return !!testMailSetup&&!testMailHeld&&!managedMailStagingSelected()&&!recoveryConfig()&&
+  cloudWizardAvailable(req)&&backupChangeObservationAllowed()&&!recoveryColdStart&&
+  runtimePaths.root.toLowerCase()===installedStartupLocations().runtime.toLowerCase()&&testMailSetup.available();
+}
+app.post('/api/admin/business-email/prepare-test',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,requireLocalSetup,async(req,res)=>{
+ if(!testMailSetup||managedRegistrationBusy||req.body?.consent!==true)return res.status(409).json({error:'Managed setup unavailable.'});
+ managedRegistrationBusy=true;
+ try{
+  const account=ownerEmailAccount(req),password=req.body?.currentPassword;
+  if(!account||typeof password!=='string'||!password||password.length>128||!await bcrypt.compare(password,account.passwordHash))
+   return res.status(401).json({error:'Check the administrator password.'});
+  const result=await pool.query("SELECT 1 FROM users WHERE id=$1 AND email=$2 AND password_hash=$3 AND role='Super Admin' AND NOT EXISTS(SELECT 1 FROM ars_business_email_owner) AND NOT EXISTS(SELECT 1 FROM ars_business_email_outbox) AND NOT EXISTS(SELECT 1 FROM ars_business_email_verification)",[account.id,account.email,account.passwordHash]);
+  if(result.rowCount!==1||!canPrepareTestMail(req))return res.status(409).json({error:'Review existing mail settings or history before setup.'});
+  testMailSetup.prepare();
+  return res.json({prepared:true});
+ }catch{return res.status(409).json({error:'Check the approved TEST mail file and refresh status. Existing settings are retained.'});}
+ finally{managedRegistrationBusy=false;}
+});
 app.get('/api/admin/business-email',requireRole(['Super Admin']),requireBusinessEmailOwner,async(req,res)=>{
  const account=ownerEmailAccount(req);
  if(!account)return res.status(403).json({error:'Account unavailable.'});
@@ -4065,7 +4091,7 @@ app.get('/api/admin/business-email',requireRole(['Super Admin']),requireBusiness
   const precisionCandidate=!result.rowCount&&!managedMailStagingSelected()&&installedBackupMode()&&!recoveryColdStart&&backupChangeObservationAllowed()?await precisionRepairOwner(pool,account):null;
   const precisionRepairRequired=!!precisionCandidate&&!!await currentEmailDeliveryGuard(precisionCandidate.revision);
   const precisionRepairBlocked=!!precisionCandidate&&!precisionRepairRequired;
-  return res.json({email:account.email,verified:result.rowCount===1,precisionRepairRequired,precisionRepairBlocked,enabled:result.rows[0]?.enabled===true,deliveryProtected:!!deliveryGuard,transportConfigured:!managedMailStagingSelected()&&result.rows[0]?.transport!=='managed'&&!!recoveryConfig(),managedStaging:managedMailStagingSelected()||result.rows[0]?.transport==='managed',managedActivated:result.rows[0]?.transport==='managed',managedEnrollmentAvailable:managedMailStagingSelected()&&process.env.ARS_MANAGED_MAIL_STAGING_ENROLLMENT==='true'&&!result.rowCount,ownerTestAvailable,managedActivationAvailable:managedMailActivationAllowed()||ownerTestAvailable,managedDeliverySelected:managedMailDeliveryAllowed()||ownerTestSelected,counts:Object.fromEntries((counts?.rows||[]).map(row=>[row.state,row.count]))});
+  return res.json({managedPrepareAvailable:!result.rowCount&&canPrepareTestMail(req),managedSetupId:testMailSetup?.id(),email:account.email,verified:result.rowCount===1,precisionRepairRequired,precisionRepairBlocked,enabled:result.rows[0]?.enabled===true,deliveryProtected:!!deliveryGuard,transportConfigured:!managedMailStagingSelected()&&result.rows[0]?.transport!=='managed'&&!!recoveryConfig(),managedStaging:managedMailStagingSelected()||result.rows[0]?.transport==='managed',managedActivated:result.rows[0]?.transport==='managed',managedEnrollmentAvailable:managedMailStagingSelected()&&process.env.ARS_MANAGED_MAIL_STAGING_ENROLLMENT==='true'&&!result.rowCount,ownerTestAvailable,managedActivationAvailable:managedMailActivationAllowed()||ownerTestAvailable,managedDeliverySelected:managedMailDeliveryAllowed()||ownerTestSelected,counts:Object.fromEntries((counts?.rows||[]).map(row=>[row.state,row.count]))});
  }catch{return res.status(503).json({error:'Business email status unavailable.'});}
 });
 app.post('/api/admin/business-email/request',requireRole(['Super Admin']),requireBusinessEmailOwner,recoveryLimiter,async(req,res)=>{
@@ -4669,6 +4695,11 @@ const manualBackupMode = (): 'windows-installed'|'mint-installed'|'legacy'|null 
     return null;
   } catch { return null; }
 };
+if(testMailSetup&&manualBackupMode()==='windows-installed'){
+ try{
+  if(runtimePaths.root.toLowerCase()===installedStartupLocations().runtime.toLowerCase())testMailSetup.load();
+ }catch{testMailHeld=true;console.warn('Retained TEST mail settings require review.');}
+}
 const manualBackupAvailable=()=>manualBackupMode()!==null;
 const installedBackupMode=()=>['windows-installed','mint-installed'].includes(manualBackupMode()||'');
 const backupScheduleAvailable=()=>installedBackupMode()||(manualBackupAvailable()&&!runtimePaths.external);

@@ -1,3 +1,4 @@
+# Verify installed Windows TEST owner enrollment and consented OTP.
 # Verify incident shutdown evidence across original and selected Windows projects. TEST only.
 # Exercise owner-bound Windows fixtures and file-scoped recovery checks on v1.0.40 TEST.
 # Validate v1.0.40 TEST file-scoped Google Drive setup, reconnect and recovery upload guards.
@@ -159,7 +160,7 @@ jobs:
           # Use the runner workspace volume instead of an abbreviated user temp path.
           $env:TEMP = $env:RUNNER_TEMP
           $env:TMP = $env:RUNNER_TEMP
-          node --test tests/drive-oauth.test.mjs tests/drive-owner-setup.test.mjs tests/drive-wizard-cancellation.test.mjs tests/installed-operational-restart.test.mjs tests/managed-config-preflight.test.mjs tests/managed-email-enrollment.test.mjs tests/managed-mail-enrollment-ui.test.mjs tests/managed-email-verification.test.mjs tests/managed-mail-activation.test.mjs tests/test-owner-notifications.test.mjs tests/test-customer-invoice.test.mjs tests/managed-mail-binding.test.mjs tests/business-email-owner.test.mjs
+          node --test tests/drive-oauth.test.mjs tests/drive-owner-setup.test.mjs tests/drive-wizard-cancellation.test.mjs tests/installed-operational-restart.test.mjs tests/managed-config-preflight.test.mjs tests/managed-email-enrollment.test.mjs tests/managed-mail-enrollment-ui.test.mjs tests/installed-test-mail.test.mjs tests/managed-email-verification.test.mjs tests/managed-mail-activation.test.mjs tests/test-owner-notifications.test.mjs tests/test-customer-invoice.test.mjs tests/managed-mail-binding.test.mjs tests/business-email-owner.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'Startup or managed mail regression failed.' }
       - run: npm run build
       - name: Smart download manager regression tests
