@@ -79,7 +79,7 @@ export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConf
     const result=await request('/enroll',{currentPassword:password,consent:true,invitation},true);
     if(active.current?.signal.aborted)return;
     if(result.state!=='enrolled-staging'){setMessage('Check the invitation with support. No code was requested.');return;}
-    setResume(true);
+    setResume(true);setConsent(false);
     // One explicit click authorizes enrollment and a single OTP request.
     // Never retry an uncertain response or send from a component effect.
     action='request';
@@ -138,7 +138,7 @@ export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConf
      {challenge&&<label className="block">Verification code<input ref={codeInput} type="text" inputMode="numeric" autoComplete="one-time-code" required maxLength={6} value={code} disabled={busy} onChange={e=>setCode(e.target.value.replace(/\D/g,''))} className="mt-2 block w-full rounded-lg border border-slate-500 bg-slate-950 p-3 text-center tracking-widest"/></label>}
      <label className="block">Current administrator password<input type="password" required autoComplete="current-password" value={password} disabled={busy} onChange={e=>setPassword(e.target.value)} className="mt-2 block w-full rounded-lg border border-slate-500 bg-slate-950 p-3"/></label>
      <button type="submit" disabled={busy||!password||(challenge?code.length!==6:!consent)} className="w-full rounded-lg bg-amber-400 p-3 font-bold text-slate-900 disabled:opacity-50">{busy?'Checking…':challenge?'Verify email':showInvitation?'Connect and send verification code':'Send verification code (OTP)'}</button>
-     {challenge&&<button type="button" disabled={busy} onClick={()=>{setChallenge('');setCode('');setMessage('Request a new code only after the cooldown.');}} className="underline">Request another code</button>}
+     {challenge&&<button type="button" disabled={busy} onClick={()=>{setChallenge('');setCode('');setConsent(false);setMessage('Request a new code only after the cooldown.');}} className="underline">Request another code</button>}
      {!challenge&&status.managedEnrollmentAvailable&&<button type="button" disabled={busy} onClick={()=>{setResume(!resume);setConsent(false);setPassword('');setMessage('');}} className="block underline">{showInvitation?'Already connected? Continue verification':'Use an installation invitation'}</button>}
      <button type="button" disabled={busy||!password} onClick={()=>void operate('inspect')} className="block underline disabled:opacity-50">Check previously completed verification</button>
     </>}

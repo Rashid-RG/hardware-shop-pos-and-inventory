@@ -65,7 +65,7 @@ const handler=panel.slice(panel.indexOf('async function operate('),panel.indexOf
 for(const variant of ['approved','uncertain','no-consent','held','cancelled','error'])test('one-click enrollment '+variant,async()=>{
  const calls=[],noop=()=>{},active={current:new AbortController()},running={current:false};
  const args={busy:false,consent:variant!=='no-consent',password:'fixture',active,running,invitationInput:{current:{value:'fixture'}},
-  status:{managedStaging:true,managedEnrollmentAvailable:true},setBusy:noop,setPassword:noop,setMessage:noop,setResume:noop,setChallenge:noop,setCode:noop,
+  status:{managedStaging:true,managedEnrollmentAvailable:true},setBusy:noop,setConsent:noop,setPassword:noop,setMessage:noop,setResume:noop,setChallenge:noop,setCode:noop,
   async request(route,body,managed){
    calls.push(route);
    assert.equal(body.consent,true);assert.equal(managed,true);
