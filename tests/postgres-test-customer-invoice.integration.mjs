@@ -45,3 +45,63 @@ test('TEST customer invoice queue shares a single PostgreSQL record across check
   assert.equal(await requestTestInvoice(pool,req),'ineligible');
  }finally{await pool.end();}
 });
+
+import {initCustomerEmailPreferences} from '../backend/services/customerEmailPreferences.mjs';
+import {initCustomerEmailDelivery} from '../backend/services/customerEmailDelivery.mjs';
+import {initCustomerEmailReminders} from '../backend/services/customerEmailReminders.mjs';
+import {initCustomerEmailStatements} from '../backend/services/customerEmailStatements.mjs';
+import {prepareHeldCustomerEmail} from '../backend/services/customerEmailPreparation.mjs';
+
+test('installed TEST mail schema survives restart and rechecks ledger, sale and consent before submission',async()=>{
+ const url=new URL(process.env.DATABASE_URL);
+ assert.equal(url.hostname,'127.0.0.1');
+ assert.equal(url.pathname,'/hardware_pos_ci');
+ const schema='mail_test_'+randomUUID().replaceAll('-','');
+ const pool=new pg.Pool({connectionString:url.href,max:1,options:'-c search_path='+schema});
+ const initialize=async()=>{
+  await initCustomerEmailPreferences(pool);
+  await initCustomerEmailDelivery(pool);
+  await initCustomerEmailReminders(pool);
+  await initCustomerEmailStatements(pool);
+ };
+ try{
+  await pool.query('CREATE SCHEMA '+schema);
+  await initialize();
+  await pool.query(`CREATE TABLE customers(id text,shop_id text,email text,created_at timestamptz);
+   CREATE TABLE sales_transactions(id text,shop_id text,customer_id text,status text,date timestamptz,
+    invoice_number text,customer_name text,subtotal numeric,tax numeric,discount_amount numeric,total numeric,payment_method text,wholesale_meta jsonb);
+   CREATE TABLE sales_transaction_items(id text,transaction_id text,product_id text,product_name text,quantity numeric,selling_price numeric,discount numeric,discount_amount numeric);
+   CREATE TABLE ars_invoice_due_dates(shop_id text,invoice_id text,due_date date);
+   CREATE TABLE ars_gl_sales_returns(shop_id text,invoice_id text);
+   CREATE TABLE ars_gl_cutover(shop_id text,posting_enabled boolean);
+   CREATE TABLE ars_gl_journals(id text,shop_id text,source_kind text,source_id text);
+   INSERT INTO customers VALUES('c','s','buyer@example.com',now()-interval '1 day');
+   INSERT INTO sales_transactions VALUES('i','s','c','Completed',now(),'10010','Test Buyer',100,0,0,100,'Cash','{"lineMathVersion":1}');
+   INSERT INTO sales_transaction_items VALUES('1','i','p','Hammer',1,100,0,0);
+   INSERT INTO ars_customer_email_preferences SELECT shop_id,id,created_at,email,true,'["invoice"]',7,gen_random_uuid(),'test','tester',now() FROM customers;
+   INSERT INTO ars_customer_email_verification(shop_id,customer_id,customer_created_at,email,preference_revision,challenge_id,expires_at,verified_at)
+    SELECT shop_id,customer_id,customer_created_at,email,revision,gen_random_uuid(),now()+interval '10 minutes',now() FROM ars_customer_email_preferences;`);
+  assert.equal(await requestTestInvoice(pool,{shopId:'s',customerId:'c',invoiceId:'i',to:'buyer@example.com'}),'queued');
+  await initialize();
+  const {rows:[{id}]}=await pool.query('SELECT id FROM ars_customer_email_outbox');
+  const opts={db:pool,jobId:id,shop:{id:'s',name:'Test Shop'},renderInvoice:async()=>Buffer.from('%PDF-1.4\n%%EOF\n')};
+  assert.equal(await (await prepareHeldCustomerEmail(opts)).validateSource(),false);
+  const message=await prepareHeldCustomerEmail({...opts,allowUnpostedTestInvoice:true});
+  assert.equal(await message.validateSource(),true);
+  const check=async(sql,expected)=>{
+   await pool.query(sql);
+   assert.equal(await message.validateSource(),expected,sql);
+  };
+  await check("INSERT INTO ars_gl_cutover VALUES('s',false)",true);
+  await check("INSERT INTO ars_gl_sales_returns VALUES('s','i')",false);
+  await check('DELETE FROM ars_gl_sales_returns',true);
+  await check('UPDATE ars_gl_cutover SET posting_enabled=true',false);
+  await check("INSERT INTO ars_gl_journals VALUES('j','s','Sale','i')",true);
+  await check("INSERT INTO ars_gl_journals VALUES('r','s','Reversal','j')",false);
+  await check('UPDATE ars_gl_cutover SET posting_enabled=false',false);
+  await check('DELETE FROM ars_gl_journals',true);
+  await check('UPDATE ars_customer_email_preferences SET enabled=false',false);
+ }finally{
+  try{await pool.query('DROP SCHEMA IF EXISTS '+schema+' CASCADE');}finally{await pool.end();}
+ }
+});

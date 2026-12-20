@@ -8,14 +8,14 @@ function fixture(){
  const expected=Object.fromEntries(Object.entries({installation,origin,owner,email}).map(([k,v])=>[k,createHash('sha256').update(v).digest('hex')]));
  const env={ARS_MANAGED_MAIL_BOOTSTRAP_ID:installation,ARS_MANAGED_MAIL_ORIGIN:origin,ARS_MANAGED_MAIL_STAGING:'true',ARS_MANAGED_MAIL_STAGING_ENROLLMENT:'true'};
  for(const key of ['ACTIVATION','DELIVERY','RECOVERY','RENEWAL','CUSTOMER_VERIFICATION'])env['ARS_MANAGED_MAIL_STAGING_'+key]='false';
- const input={env,version:'1.0.34',installed:true};
+ const input={env,version:'1.0.35',installed:true};
  return {expected,input,profile:testOwnerProfile(input,expected),identity:{installationId:installation,ownerId:owner,email}};
 }
 test('owner preview requires this installed release and the entire isolated enrollment profile',()=>{
  const {expected,input,profile}=fixture();
  assert.ok(profile);
  assert.equal(testOwnerProfile(input),null);
- for(const change of [{version:'1.0.32'},{installed:false},{version:'1.0.35'}])
+ for(const change of [{version:'1.0.32'},{installed:false},{version:'1.0.34'}])
   assert.equal(testOwnerProfile({...input,...change},expected),null);
  for(const [key,value] of Object.entries(input.env)){
   for(const changed of [undefined,value==='false'?'true':'false'])

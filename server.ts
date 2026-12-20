@@ -4,7 +4,8 @@ import {businessActivation,windowsPilotActivation} from './backend/businessActiv
 import {businessDatabaseName,verifyBusinessDatabase} from './backend/businessDatabase';
 import {initOperationalDatabaseIndexes} from './backend/operationalDatabaseAudit';
 import {initWhatsAppReminders,listReminderQueue,saveReminderConsent,runWhatsAppReminders} from './backend/whatsappReminders';
-import {readCustomerEmailPreferences,saveCustomerEmailPreferences} from './backend/services/customerEmailPreferences.mjs';
+import {initCustomerEmailStatements} from './backend/services/customerEmailStatements.mjs';
+import {initCustomerEmailPreferences,readCustomerEmailPreferences,saveCustomerEmailPreferences} from './backend/services/customerEmailPreferences.mjs';
 import {runManagedCustomerVerification} from './backend/services/managedCustomerVerification.mjs';
 import {inspectCustomerConsentReview,validConsentReviewKind} from './backend/services/customerConsentReview.mjs';
 import {readCustomerDeliveryHistory,createCustomerRecoveryStage} from './backend/services/customerEmailStatus.mjs';
@@ -16,9 +17,9 @@ import {runCustomerEmailWorker} from './backend/services/customerEmailWorker.mjs
 import {createCustomerFinancialAdapter} from './backend/services/managedCustomerFinancialAdapter.mjs';
 import {prepareCustomerInvoiceOrReceipt} from './backend/customerEmailPreparation';
 import {createCustomerEmailPlanningStage,nextHeldStatementCustomer} from './backend/services/customerEmailPlanningStage.mjs';
-import {prepareHeldCustomerReminders} from './backend/services/customerEmailReminders.mjs';
+import {initCustomerEmailReminders,prepareHeldCustomerReminders} from './backend/services/customerEmailReminders.mjs';
 import {prepareHeldMonthlyCustomerStatement} from './backend/customerEmailStatements';
-import {customerEmailHeldStaging,holdCustomerQuotationEmail} from './backend/services/customerEmailDelivery.mjs';
+import {initCustomerEmailDelivery,customerEmailHeldStaging,holdCustomerQuotationEmail} from './backend/services/customerEmailDelivery.mjs';
 import {invoiceEmail,passwordRecoveryEmail,validNotificationEmail,ownerVerificationEmail,registrationEmail,recoveryConnectionTestEmail} from './backend/services/businessEmail.mjs';
 import {initBusinessEmailOutbox,enqueueInvoiceOwnerEmail,enqueueBusinessOwnerEvent,quarantinePreviousOwnerJobs,enqueueManagedWelcome,enqueueSystemNotification} from './backend/services/businessEmailOutbox.mjs';
 import {runInvoiceEmailWorker} from './backend/services/businessEmailWorker.mjs';
@@ -2158,6 +2159,11 @@ const getActiveShopContext = (state: DBState, req?: express.Request) => {
 const initPostgres = async (database:Pool|PoolClient=pool) => {
   await initInvoiceDraftStore(database);
   await initBusinessEmailOutbox(database);
+  // Installed startup and recovery use this connection, separate from backend/db.ts.
+  await initCustomerEmailPreferences(database);
+  await initCustomerEmailDelivery(database);
+  await initCustomerEmailReminders(database);
+  await initCustomerEmailStatements(database);
   await database.query(`
     CREATE TABLE IF NOT EXISTS app_state (
       id TEXT PRIMARY KEY,
@@ -10660,7 +10666,7 @@ async function startServer() {
     if(!profile||!allowed())return 'paused';
     const snapshot=JSON.stringify(profile),profileCurrent=()=>allowed()&&JSON.stringify((db.settings.shopProfiles||[]).find(s=>s.id===shop.id))===snapshot;
     const adapter=createCustomerFinancialAdapter({client:context.client,binding:context.binding,shop:profile});
-    return runCustomerEmailWorker({invoiceOnly:invoiceTest(),db:pool,shop:profile,allowed:profileCurrent,guard,prepare:(job:any)=>prepareCustomerInvoiceOrReceipt(pool,job.id,profile,resolvePrintableLogoBuffer(profile.logoUrl||'')),inspect:adapter.inspect,submit:adapter.submit});
+    return runCustomerEmailWorker({invoiceOnly:invoiceTest(),db:pool,shop:profile,allowed:profileCurrent,guard,prepare:(job:any)=>prepareCustomerInvoiceOrReceipt(pool,job.id,profile,resolvePrintableLogoBuffer(profile.logoUrl||''),invoiceTest()),inspect:adapter.inspect,submit:adapter.submit});
    }
   });
   let lastDigestAttempt=0;

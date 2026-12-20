@@ -46,11 +46,25 @@ function invoiceLinesReconcile(source){
  try{reconcileCustomerDocumentTotals(source,'invoice');return true;}catch{return false;}
 }
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
-async function currentFinancialEvidence(c,j,source){
+// TEST checkout can complete before ledger activation. Only the installed TEST
+// caller opts in. Recheck on every validation in the same snapshot as the
+// completed sale, named customer, line amounts and absence of sales returns.
+async function currentFinancialEvidence(c,j,source,allowUnpostedTestInvoice){
  if(j.kind==='invoice'){
   if(!invoiceLinesReconcile(source))return false;
   const rows=(await c.query("SELECT 1 FROM ars_gl_journals g WHERE g.shop_id=$1 AND g.source_kind='Sale' AND g.source_id=$2 AND NOT EXISTS(SELECT 1 FROM ars_gl_journals v WHERE v.shop_id=g.shop_id AND v.source_kind='Reversal' AND v.source_id=g.id)",[j.shop_id,j.source_id])).rows;
-  return rows.length===1;
+  if(rows.length || allowUnpostedTestInvoice!==true)return rows.length===1;
+  // A reversed journal must never be treated as an unposted sale. Even a
+  // disabled shop with historical sale postings needs accounting review.
+  const eligible=await c.query(`SELECT TRUE AS eligible
+    WHERE NOT EXISTS (SELECT 1 FROM ars_gl_cutover WHERE shop_id=$1 AND posting_enabled IS DISTINCT FROM FALSE)
+      AND NOT EXISTS (SELECT 1 FROM ars_gl_journals WHERE shop_id=$1 AND source_kind='Sale')
+      AND EXISTS (SELECT 1 FROM sales_transactions t
+        WHERE t.shop_id=$1 AND t.id=$2 AND t.customer_id=$3 AND t.status='Completed'
+          AND t.date >= $4::timestamptz
+          AND NOT EXISTS (SELECT 1 FROM ars_gl_sales_returns r WHERE r.shop_id=t.shop_id AND r.invoice_id=t.id))`,
+    [j.shop_id,j.source_id,j.customer_id,j.incarnation]);
+  return eligible.rows.length===1 && eligible.rows[0].eligible===true;
  }
  if(j.kind==='payment-receipt'){
   if(source.balanceScope!=='invoice'||!source.invoiceNumber)return false;
@@ -72,7 +86,7 @@ async function quotationSource(c,j){
  reconcileCustomerDocumentTotals(source,'quotation');
  return source;
 }
-export async function prepareHeldCustomerEmail({db,jobId,shop,renderInvoice,renderQuotation,readAging,readStatement,renderStatement}){
+export async function prepareHeldCustomerEmail({db,jobId,shop,allowUnpostedTestInvoice=false,renderInvoice,renderQuotation,readAging,readStatement,renderStatement}){
  if(typeof jobId!=='string'||!jobId||typeof shop?.id!=='string'||!shop.id||typeof shop.name!=='string'||!shop.name.trim())throw Error('Trusted shop scope required.');
  const c=await db.connect();let job,source;
  try{
@@ -135,7 +149,7 @@ export async function prepareHeldCustomerEmail({db,jobId,shop,renderInvoice,rend
    let valid=false;
    if(same(job,live)&&kinds.includes(live.kind)){
     const saved=live.kind==='invoice'?await invoiceSource(current,live):live.kind==='fifo-receipt'?await readCustomerFifoEmailSource(current,live):live.kind==='refund-payment'?await readCustomerRefundEmailSource(current,live):live.kind==='registration'?await registrationSource(current,live):live.kind==='quotation'?await quotationSource(current,live):live.kind==='cheque-status'?await readCustomerChequeEmailSource(current,live):reminderKinds.includes(live.kind)?await readCustomerReminderEmailSource(current,live,readAging):live.kind==='monthly-statement'?await readCustomerStatementEmailSource(current,live,readStatement):live.kind==='settled-account'?await readCustomerSettlementEmailSource(current,live,readAging):returnEmailKinds.includes(live.kind)?await readCustomerReturnEmailSource(current,live):await receiptSource(current,live);
-    valid=digest(saved)===sourceDigest&&(['registration','quotation','cheque-status','monthly-statement','settled-account','fifo-receipt','refund-payment',...reminderKinds,...returnEmailKinds].includes(live.kind)||await currentFinancialEvidence(current,live,saved));
+    valid=digest(saved)===sourceDigest&&(['registration','quotation','cheque-status','monthly-statement','settled-account','fifo-receipt','refund-payment',...reminderKinds,...returnEmailKinds].includes(live.kind)||await currentFinancialEvidence(current,live,saved,allowUnpostedTestInvoice));
    }
    await current.query('COMMIT');
    return valid&&digest(transportSnapshot)===transportDigest&&digest(candidate)===transportDigest;

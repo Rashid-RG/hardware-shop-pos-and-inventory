@@ -67,3 +67,30 @@ test('legacy math, wrong line subtotal or missing collection evidence cannot aut
  f.changePayment({...receipt,receipt_snapshot:{...receipt.receipt_snapshot,balanceAfter:61}});assert.equal(await p.validateSource(),false);
  f.changePayment(receipt);f.reverse();assert.equal(await p.validateSource(),false);
 });
+
+test('only TEST can revalidate a reconciled unposted invoice before accounting activation',async()=>{
+ const f=fixture();
+ f.reverse();
+ const c=await f.db.connect(),original=c.query.bind(c);
+ let eligible=true,checks=0;
+ c.query=async(sql,args)=>{
+  if(!sql.startsWith('SELECT TRUE AS eligible'))return original(sql,args);
+  checks++;
+  assert.deepEqual(args,[shop.id,job.source_id,job.customer_id,job.incarnation]);
+  return {rows:eligible?[{eligible:true}]:[]};
+ };
+ const opts={db:f.db,jobId:job.id,shop,renderInvoice:async()=>pdf};
+ for(const flag of [undefined,false,'true']){
+  const prepared=await prepareHeldCustomerEmail({...opts,allowUnpostedTestInvoice:flag});
+  assert.equal(await prepared.validateSource(),false);
+ }
+ assert.equal(checks,0);
+ const prepared=await prepareHeldCustomerEmail({...opts,allowUnpostedTestInvoice:true});
+ assert.equal(await prepared.validateSource(),true);
+ eligible=false;
+ assert.equal(await prepared.validateSource(),false);
+ assert.equal(checks,2);
+ eligible=true;
+ f.changeItem({...item,selling_price:99});
+ assert.equal(await prepared.validateSource(),false);
+});

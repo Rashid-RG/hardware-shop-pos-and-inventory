@@ -436,7 +436,7 @@ jobs:
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci
           JWT_SECRET: ci-secret-not-for-production-long-random-placeholder
         run: node --import tsx --test tests/postgres-shared-stock.integration.mjs
-      - name: Customer profile edit and financial preservation (isolated PostgreSQL)
+      - name: Customer profiles, invoice readiness and restart migrations (isolated PostgreSQL)
         env:
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci
           JWT_SECRET: ci-secret-not-for-production-long-random-placeholder

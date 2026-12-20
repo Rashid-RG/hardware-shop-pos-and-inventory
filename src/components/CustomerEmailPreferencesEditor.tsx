@@ -14,6 +14,10 @@ type HistoryFilter=typeof historyFilters[number][0];
 const historyMatches=(entry:DeliveryEntry,filter:HistoryFilter)=>filter==='all'||(filter==='held'?['held','retry','submitting'].includes(entry.status):filter==='review'?['uncertain','review-required'].includes(entry.status):entry.status===filter);
 const deliveryLabels:Record<string,string>={held:'Held (not sent)',retry:'Deferred before submission',submitting:'Submission in progress',accepted:'Provider accepted',uncertain:'Uncertain - review required',cancelled:'Cancelled','review-required':'Permission review required'};
 type Draft={enabled:boolean;kinds:string[];overdueDays:number;reviewed:boolean;evidence:string};
+function displayTime(value:string){
+ const instant=new Date(value);
+ return Number.isFinite(instant.getTime())?instant.toLocaleString('en-GB',{timeZone:'Asia/Colombo'})+' Sri Lanka time':value;
+}
 const draftFrom=(s:Status):Draft=>({enabled:s.enabled,kinds:s.kinds,overdueDays:s.overdueDays,reviewed:false,evidence:''});
 const valid=(s:unknown):s is Status=>{
  if(!s||typeof s!=='object')return false;
@@ -81,13 +85,17 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
    const data=await response.json();
    if(controller.signal.aborted)return;
    if(operation==='request'&&(data.state==='accepted'||data.state==='uncertain')&&typeof data.challengeId==='string'){setChallenge(data.challengeId);setCode('');setVerificationMessage(data.state==='accepted'?'Code accepted by mail provider. Ask the customer to check their inbox.':'Delivery uncertain. If the customer receives a code, it can still be confirmed.');}
-   else if(operation==='confirm'&&response.ok&&data.state==='verified'){setChallenge('');setCode('');setVerificationMessage('Mailbox verified. Check hosted Invoice PDF permission before testing a sale.');}
+   else if(operation==='confirm'&&response.ok&&data.state==='verified'){setChallenge('');setCode('');setVerificationMessage('Mailbox verified. Choose Refresh approval status to check Invoice PDF permission.');}
    else setVerificationMessage(data.state==='not-confirmed'?'Code not confirmed. Check the code and expiration.':'Verification unavailable or awaiting reviewed recipient approval. Do not repeatedly request codes.');
   }catch{if(!controller.signal.aborted)setVerificationMessage('Verification result unavailable. Do not assume the code was sent.');}
   finally{setCode('');lock.current=false;if(!controller.signal.aborted)setBusy(false);}
  }
  async function refreshConsentReview(kind:string|null){
   if(!canEdit||!status?.enabled||!status.verificationAvailable||!status.revision||dirty||stale||lock.current||busy)return;
+  if(status.invoiceTest&&status.kinds.includes('invoice')){
+   kind='customer-invoice';
+   setReviewKind(kind);
+  }
   lock.current=true;setBusy(true);setReviewMessage('');setReview(null);
   const controller=new AbortController();active.current=controller;
   try{
@@ -112,6 +120,21 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
      {saved&&<p role="status" className="rounded-lg bg-emerald-50 p-3 text-emerald-800">Preferences saved. Delivery remains unavailable until independently authorized.</p>}
      {status&&draft&&<><section className="rounded-xl border border-slate-200 bg-slate-50 p-4">
       <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Saved customer address</p>
+      {canEdit&&status.invoiceTest&&<div className="mb-3 rounded-lg border border-blue-200 bg-blue-50 p-3" role="status">
+       <h3 className="font-semibold">Invoice PDF setup</h3>
+       <p className="mt-1 text-sm">{stale?'Reopen this customer to review the updated address.':
+        !status.email?'Add the customer’s email address in their customer file first.':
+        dirty?'Review your changes below. Saving replaces the current consent and requires a new verification.':
+        !status.enabled||!status.kinds.includes('invoice')?'With the customer’s permission, select automatic emails and Invoice PDF below. Record the evidence and save once.':
+        !status.verificationAvailable?'Verification is temporarily unavailable. Leave the saved preferences unchanged.':
+        challenge?'Enter the six digits in the code field below and confirm within 10 minutes of the request.':
+        !review?'Choose Refresh approval status below to check the address and invoice permission together.':
+        review.mailbox==='not-confirmed'?'Address approval could not be confirmed. Check the connection and refresh once. If still unavailable, give the private handoff to the independent reviewer.':
+        review.mailbox==='awaiting-verification'?'Address approved. Request one verification code from the button below.':
+        !review.localVerified?'The mailbox is verified but this PC has no matching confirmation. Ask the administrator to review it before requesting another code.':
+        review.permission!=='authorized'?'Mailbox verified. Ask the independent reviewer to check Invoice PDF permission using the private handoff, then refresh.':
+        'Invoice permission confirmed. The app checks each completed sale before sending. See delivery history below.'}</p>
+      </div>}
       <p className="mt-1 break-all text-base font-bold">{status.email||'No email address saved'}</p>
       <p className="mt-2 text-xs text-slate-600">{status.reviewStatus==='administrator-reviewed'?'Administrator-reviewed consent recorded':'Customer consent review required'} · {status.invoiceTest?'Check mailbox and invoice permission below.':'Mailbox ownership not independently verified.'}</p>
       <p role="status" className="mt-2 font-semibold text-amber-800">{status.invoiceTest?'TEST sends one original PDF per completed sale after consent, verification and hosted approval. The admin keeps a duplicate.':'Automatic delivery unavailable — settings only.'}</p>
@@ -119,7 +142,7 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
       {canEdit&&status.enabled&&status.verificationAvailable&&<div className="mt-3 space-y-2 border-t pt-3">
        <p className="font-semibold">Managed mailbox verification (staging)</p>
        <p className="text-xs text-slate-600">Save permission first. A reviewed hosted recipient approval is required.</p>
-       <button type="button" disabled={busy||dirty||stale} onClick={()=>void verifyMailbox('request')} className="rounded-lg border px-3 py-2 disabled:opacity-40">Send verification code</button>
+       <button type="button" disabled={busy||dirty||stale||review?.mailbox==='verified'} onClick={()=>void verifyMailbox('request')} className="rounded-lg border px-3 py-2 disabled:opacity-40">Send verification code</button>
        {challenge&&<div className="flex flex-wrap gap-2"><input aria-label="Customer verification code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} disabled={busy||dirty||stale} onChange={e=>setCode(e.target.value.replace(/[^0-9]/g,''))} className="rounded-lg border p-2" placeholder="6-digit code"/><button type="button" disabled={busy||dirty||stale||code.length!==6} onClick={()=>void verifyMailbox('confirm')} className="rounded-lg border px-3 py-2 disabled:opacity-40">Confirm code</button></div>}
        {verificationMessage&&<p role="status" className="text-xs text-slate-700">{verificationMessage}</p>}
       </div>}
@@ -143,16 +166,16 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
       <p className="mt-1 text-xs text-slate-600">Most recent 50 event notifications. Provider acceptance does not confirm inbox delivery. {status.invoiceTest?'TEST supports invoice PDFs only.':'Automatic sending is unavailable.'}</p>
       {history!==null&&!historyError&&<div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Filter recent email delivery history">{historyFilters.map(([id,label])=><button key={id} type="button" aria-pressed={historyFilter===id} onClick={()=>setHistoryFilter(id)} className={'rounded-lg border px-3 py-2 text-xs font-semibold '+(historyFilter===id?'bg-slate-800 text-white border-slate-800':'bg-white text-slate-700')}>{label} ({history.filter(entry=>historyMatches(entry,id)).length})</button>)}</div>}
       {history!==null&&!historyError&&<p className="mt-2 text-xs text-slate-500">Showing {visibleHistory.length} of {history.length} recent events. Uncertain deliveries must be reviewed, not automatically resent.</p>}
-      {historyError?<p role="status" className="mt-2 text-amber-800">History unavailable. Refresh to retry.</p>:history===null?<p role="status" className="mt-2 text-slate-600">Loading history…</p>:history.length===0?<p className="mt-2 text-slate-600">No event notifications recorded.</p>:visibleHistory.length===0?<p className="mt-2 text-slate-600">No recent events match this filter.</p>:<div className="mt-2 max-h-64 overflow-auto divide-y">{visibleHistory.map((entry,i)=><div key={entry.createdAt+'-'+i} className="py-3 flex flex-wrap justify-between gap-2"><div><p className="font-medium">{entry.kind.replace(/-/g,' ')}</p><p className="text-xs text-slate-500">Recorded: {entry.createdAt}</p>{entry.finishedAt&&<p className="text-xs text-slate-500">Finished: {entry.finishedAt}</p>}{entry.status==='retry'&&entry.nextAttemptAt&&<p className="text-xs text-slate-500">Earliest eligible retry: {entry.nextAttemptAt}</p>}</div><span className={'h-fit rounded-full px-2 py-1 text-xs font-semibold '+(entry.status==='accepted'?'bg-emerald-50 text-emerald-800':['uncertain','review-required'].includes(entry.status)?'bg-amber-50 text-amber-800':'bg-slate-100 text-slate-700')}>{deliveryLabels[entry.status]}</span></div>)}</div>}
+      {historyError?<p role="status" className="mt-2 text-amber-800">History unavailable. Refresh to retry.</p>:history===null?<p role="status" className="mt-2 text-slate-600">Loading history…</p>:history.length===0?<p className="mt-2 text-slate-600">No event notifications recorded.</p>:visibleHistory.length===0?<p className="mt-2 text-slate-600">No recent events match this filter.</p>:<div className="mt-2 max-h-64 overflow-auto divide-y">{visibleHistory.map((entry,i)=><div key={entry.createdAt+'-'+i} className="py-3 flex flex-wrap justify-between gap-2"><div><p className="font-medium">{entry.kind.replace(/-/g,' ')}</p><p className="text-xs text-slate-500">Recorded: {displayTime(entry.createdAt)}</p>{entry.finishedAt&&<p className="text-xs text-slate-500">Finished: {displayTime(entry.finishedAt)}</p>}{entry.status==='retry'&&entry.nextAttemptAt&&<p className="text-xs text-slate-500">Next automatic check from {displayTime(entry.nextAttemptAt)}. Leave the app running. No manual resend needed.</p>}</div><span className={'h-fit rounded-full px-2 py-1 text-xs font-semibold '+(entry.status==='accepted'?'bg-emerald-50 text-emerald-800':['uncertain','review-required'].includes(entry.status)?'bg-amber-50 text-amber-800':'bg-slate-100 text-slate-700')}>{deliveryLabels[entry.status]}</span></div>)}</div>}
      </section>
      <fieldset disabled={!canEdit||busy||stale} className="space-y-4">
       {!canEdit&&<p className="text-slate-600">Read only. A Super Admin must review and save consent.</p>}
       <label className="flex items-center gap-3 rounded-xl border p-3 font-bold"><input type="checkbox" checked={draft.enabled} onChange={e=>setDraft({...draft,enabled:e.target.checked,reviewed:false})}/>Record permission for automatic customer emails</label>
       <fieldset disabled={!draft.enabled} className="grid gap-2 sm:grid-cols-2">
        <legend className="mb-2 font-semibold">Notification preferences</legend>
-       {options.map(([id,label])=><label key={id} className="flex items-center gap-2 rounded-lg border p-3"><input type="checkbox" checked={draft.kinds.includes(id)} onChange={e=>setDraft({...draft,kinds:e.target.checked?[...draft.kinds,id]:draft.kinds.filter(k=>k!==id),reviewed:false})}/>{label}</label>)}
+       {options.filter(([id])=>!status.invoiceTest||id==='invoice'||draft.kinds.includes(id)).map(([id,label])=><label key={id} className="flex items-center gap-2 rounded-lg border p-3"><input type="checkbox" disabled={!!status.invoiceTest&&id!=='invoice'&&!draft.kinds.includes(id)} checked={draft.kinds.includes(id)} onChange={e=>setDraft({...draft,kinds:e.target.checked?[...draft.kinds,id]:draft.kinds.filter(k=>k!==id),reviewed:false})}/>{label}</label>)}
       </fieldset>
-      <label className="block font-semibold">Overdue reminder frequency<select disabled={!draft.enabled} value={draft.overdueDays} onChange={e=>setDraft({...draft,overdueDays:Number(e.target.value),reviewed:false})} className="mt-1 block w-full rounded-lg border p-2">{[3,7,14,30].map(d=><option key={d} value={d}>Every {d} days</option>)}</select></label>
+      {!status.invoiceTest&&<label className="block font-semibold">Overdue reminder frequency<select disabled={!draft.enabled} value={draft.overdueDays} onChange={e=>setDraft({...draft,overdueDays:Number(e.target.value),reviewed:false})} className="mt-1 block w-full rounded-lg border p-2">{[3,7,14,30].map(d=><option key={d} value={d}>Every {d} days</option>)}</select></label>}
       {draft.enabled&&<label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3"><input type="checkbox" checked={draft.reviewed} onChange={e=>setDraft({...draft,reviewed:e.target.checked})}/><span>I reviewed this exact address and confirmed the customer's permission for the selected communications. This does not verify mailbox ownership.</span></label>}
       <label className="block font-semibold">Consent or withdrawal evidence<textarea maxLength={500} rows={3} value={draft.evidence} onChange={e=>setDraft({...draft,evidence:e.target.value})} placeholder="Record how and when the customer confirmed or withdrew permission. Do not enter passwords or codes." className="mt-1 block w-full rounded-lg border p-3 font-normal"/><span className="text-xs font-normal text-slate-500">{draft.evidence.length}/500</span></label>
      </fieldset></>}
