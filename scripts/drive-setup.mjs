@@ -1,4 +1,4 @@
-import {checkClient,authorizeClient,clientFields} from './drive-oauth.mjs';
+import {driveScope,checkBackupFolders,checkClient,authorizeClient,clientFields} from './drive-oauth.mjs';
 import {execFile} from 'node:child_process';
 import {lstat,mkdir,mkdtemp,link,rm,appendFile,realpath,readFile,writeFile,rename,readdir} from 'node:fs/promises';
 import {resolve,dirname,relative,isAbsolute,sep,join} from 'node:path';
@@ -6,7 +6,7 @@ import {homedir} from 'node:os';
 import {createHash,createDecipheriv} from 'node:crypto';
 import {verifyBackup} from './verify-backup.mjs';
 import {recoveryMembers,parseEncryptedSets,firstCloudBackupVerified} from './cloud-recovery-download.mjs';
-import {resolveBackupRclone,managedCredentialDirectory,protectManagedCredentials,prepareManagedConfigEncryption,managedPasswordCommand,managedConfigPasswordArgs,encryptedConfigHeader} from './backup-rclone.mjs';
+import {assertCloudUploadAllowed,resolveBackupRclone,managedCredentialDirectory,protectManagedCredentials,prepareManagedConfigEncryption,managedPasswordCommand,managedConfigPasswordArgs,encryptedConfigHeader} from './backup-rclone.mjs';
 import {withDriveBackupLock} from './drive-backup-lock.mjs';
 
 const run=runDriveCommand;
@@ -109,14 +109,12 @@ export async function configureFreshDrive({project,backupRoot,password,salt,stil
  const stage=await mkdtemp(resolve(parent,'.ars-drive-setup-'));
  const config=resolve(stage,'rclone.conf');
  try{
-  // rclone uses a loopback callback in the system browser. Full Drive
-  // scope is needed to detect an existing backup folder from an older client.
-  const scope=recoveryOnly?'drive.readonly':'drive';
+  // Only folders visible to this Google app can be detected.
+  const scope=driveScope;
   await checkClient(run,project,stage,signal);
   const authorized=await authorizeClient(run,ctx.exe,config,scope,signal);
   const dirs=await run(ctx.exe,['--config',config,'lsf','ars-drive:','--dirs-only','--max-depth','1']);
-  const matchingFolders=dirs.split(/\r?\n/).filter(n=>n.trim().replace(/\/$/,'').toLowerCase()==='ars-backups');
-  if(recoveryOnly?matchingFolders.length!==1:matchingFolders.length!==0)throw Error('Existing backup folder requires the original account and keys.');
+  checkBackupFolders(dirs,recoveryOnly);
   const obscured=(await run(ctx.exe,['--config',config,'obscure','-'],password)).trim();
   const obscuredSalt=(await run(ctx.exe,['--config',config,'obscure','-'],salt)).trim();
   if(!/^[A-Za-z0-9_-]{30,200}$/.test(obscured)||!/^[A-Za-z0-9_-]{30,200}$/.test(obscuredSalt))throw Error('Encryption preparation failed.');
@@ -139,14 +137,14 @@ export async function configureFreshDrive({project,backupRoot,password,salt,stil
    const sets=parseEncryptedSets(await run(ctx.exe,['--config',config,'lsf','ars-encrypted:daily','--dirs-only','--max-depth','1','--crypt-remote','ars-drive:ARS-Backups']));
    if(!sets.length)throw Error('No readable managed backup sets found with the supplied keys.');
    // Record recovery-only intent BEFORE publishing the configuration. The
-   // readonly OAuth scope and the independent upload guard both prevent writes.
+   // ERP blocks uploads locally because drive.file permits writing app files.
    await checkRecovery();
    signal?.throwIfAborted();
    await writeFile(resolve(parent,'recovery-only.json'),JSON.stringify({schema:1,mode:'recovery-only'}),{flag:'wx',mode:0o600});
   }
   if(!recoveryOnly&&(!stillAllowed()||!await verifyOwnerStillCurrent()))throw Error('Verified business owner changed during authorization.');
   if(!recoveryOnly)signal?.throwIfAborted();
-  await writeFile(resolve(parent,'connection-binding.json'),JSON.stringify({schema:1,accountId,settingsHash:configurationHash(settings),...(!recoveryOnly?{verifiedOwnerEmail:expectedOwnerEmail}:{} )}),{flag:'wx',mode:0o600});
+  await writeFile(resolve(parent,'connection-binding.json'),JSON.stringify({schema:1,accountId,settingsHash:configurationHash(settings),...(recoveryOnly?{mode:'recovery-only'}:{verifiedOwnerEmail:expectedOwnerEmail})}),{flag:'wx',mode:0o600});
   await prepareManagedConfigEncryption(project);
   await encryptStagedConfig(project,ctx.exe,config,settings);
   if(!stillAllowed()||(!recoveryOnly&&!await verifyOwnerStillCurrent()))throw Error('Business owner or host protection changed before publication.');
@@ -172,10 +170,10 @@ async function readSmall(file,max=1024*1024){
  if(!s.isFile()||s.isSymbolicLink()||s.size<1||s.size>max)throw Error('Invalid managed connection evidence.');
  return readFile(file,'utf8');
 }
-async function readConfiguration(exe,config,passwordArgs=[],scope='drive'){
+async function readConfiguration(exe,config,passwordArgs=[],scope=driveScope,allowLegacy=false){
  // Output contains credentials; never log or return it to the HTTP client.
  const data=JSON.parse(await run(exe,['--config',config,...passwordArgs,'config','dump']));
- if(!data||Object.keys(data).sort().join(',')!=='ars-drive,ars-encrypted'||data['ars-drive']?.type!=='drive'||data['ars-drive']?.scope!==scope||data['ars-encrypted']?.type!=='crypt'||data['ars-encrypted']?.remote!=='ars-drive:ARS-Backups'||typeof data['ars-encrypted']?.password!=='string'||typeof data['ars-encrypted']?.password2!=='string')throw Error('Managed connection settings require review.');
+ if(!data||Object.keys(data).sort().join(',')!=='ars-drive,ars-encrypted'||data['ars-drive']?.type!=='drive'||(data['ars-drive']?.scope!==scope&&!(allowLegacy&&data['ars-drive']?.scope==='drive'))||data['ars-encrypted']?.type!=='crypt'||data['ars-encrypted']?.remote!=='ars-drive:ARS-Backups'||typeof data['ars-encrypted']?.password!=='string'||typeof data['ars-encrypted']?.password2!=='string')throw Error('Managed connection settings require review.');
  return data;
 }
 export function configurationHash(settings){
@@ -213,18 +211,24 @@ async function reconnectContext(project){
  await protectManagedCredentials(project,'Verify');
  const config=join(parent,'rclone.conf');
  const binding=JSON.parse(await readSmall(join(parent,'connection-binding.json'),65536));
+ await assertCloudUploadAllowed();
  const original=await readSmall(config);
  const passwordArgs=await managedConfigPasswordArgs(project,config);
- const settings=await readConfiguration(exe,config,passwordArgs);
+ // Keep existing owner key access available for legacy connections.
+ const settings=await readConfiguration(exe,config,passwordArgs,driveScope,true);
  if(binding.schema!==1||!idPattern.test(binding.accountId||'')||binding.settingsHash!==configurationHash(settings))throw Error('Original account or encryption binding requires review.');
  return {exe,parent,config,binding,original,settings,passwordArgs};
+}
+function requireFileScopeOwner(ctx){
+ if(ctx.settings['ars-drive'].scope!==driveScope||!validOwnerEmail(ctx.binding.verifiedOwnerEmail))throw Error('Original file-scoped owner connection required.');
+ clientFields(ctx.settings['ars-drive']);
 }
 export async function managedReconnectStatus(project){
  try{
   const ctx=await reconnectContext(project);
-  clientFields(ctx.settings['ars-drive']);
+  requireFileScopeOwner(ctx);
   return {available:true,message:'Reconnect the same Google account without changing encryption keys.'};}
- catch{return {available:false,message:'This connection needs administrator review. Older shared-client connections require migration. Existing backups and settings are retained.'};}
+ catch{return {available:false,message:'This connection needs administrator review. Older full-access connections require migration. Existing backups and settings are retained.'};}
 }
 async function verifyPriorCloudCopy(exe,config,root,stage,passwordArgs=[],signal=undefined){
  const statusFile=join(root,'drive-status.json'),history=join(root,'drive-history');
@@ -256,7 +260,8 @@ export async function reconnectManagedDrive({project,backupRoot,stillAllowed,sig
   const ctx=await reconnectContext(project),stage=await mkdtemp(join(ctx.parent,'.ars-reconnect-'));
   try{
    const fresh=join(stage,'fresh.conf'),candidate=join(stage,'candidate.conf');
-   const data=await authorizeClient(run,ctx.exe,fresh,'drive',signal,ctx.settings['ars-drive']);
+   requireFileScopeOwner(ctx);
+   const data=await authorizeClient(run,ctx.exe,fresh,driveScope,signal,ctx.settings['ars-drive']);
    if(await googleAccountId(data,ctx.binding.verifiedOwnerEmail)!==ctx.binding.accountId)throw Error('A different Google account was authorized.');
    const source=ctx.passwordArgs.length?serializeManagedSettings(ctx.settings):ctx.original;
    await writeFile(candidate,replaceManagedDriveToken(source,data['ars-drive'].token),{flag:'wx',mode:0o600});

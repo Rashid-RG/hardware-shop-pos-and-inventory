@@ -89,11 +89,22 @@ export async function prepareManagedConfigEncryption(project){
 
 export async function recoveryOnlyConnection(){
  if(process.platform!=='win32')return false;
- const folder=managedCredentialDirectory();
+ return checkRecoveryMode(managedCredentialDirectory());
+}
+export async function checkRecoveryMode(folder){
  try{await plain(folder,true);}catch(e){if(e.code==='ENOENT')return false;throw e;}
  const marker=join(folder,'recovery-only.json');
  let stat;
- try{stat=await plain(marker,false);}catch(e){if(e.code==='ENOENT')return false;throw e;}
+ try{stat=await plain(marker,false);}catch(e){
+  if(e.code!=='ENOENT')throw e;
+  // Preserve the upload block if the separate recovery marker goes missing.
+  const file=join(folder,'connection-binding.json');
+  try{stat=await plain(file,false);}catch(err){if(err.code==='ENOENT')return false;throw err;}
+  if(stat.size<1||stat.size>65536)throw Error('Invalid connection binding.');
+  const binding=JSON.parse(await readFile(file,'utf8'));
+  if(binding.schema!==1||(binding.mode!==undefined&&binding.mode!=='recovery-only'))throw Error('Invalid connection binding.');
+  return binding.mode==='recovery-only';
+ }
  if(stat.size<1||stat.size>4096)throw Error('Invalid recovery-only connection evidence.');
  const data=JSON.parse(await readFile(marker,'utf8'));
  if(data.schema!==1||data.mode!=='recovery-only')throw Error('Invalid recovery-only connection evidence.');

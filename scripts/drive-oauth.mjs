@@ -1,6 +1,11 @@
 import {join,basename} from 'node:path';
 import {readFile,writeFile} from 'node:fs/promises';
 
+export const driveScope='drive.file';
+export function checkBackupFolders(dirs,recoveryOnly){
+ const matches=dirs.split(/\r?\n/).filter(n=>n.trim().replace(/\/$/,'').toLowerCase()==='ars-backups');
+ if(matches.length!==(recoveryOnly?1:0))throw Error('Existing backup folder requires the original account, Google client and keys.');
+}
 export function clientFields(drive){
  const id=drive?.client_id, secret=drive?.client_secret;
  if(typeof id!=='string'||!/^\d{1,24}-[A-Za-z0-9_-]{8,150}\.apps\.googleusercontent\.com$/.test(id)||
@@ -14,7 +19,7 @@ export async function checkClient(run,project,stage,signal){
 }
 // Work only inside the protected temporary directory. Never pass OAuth credentials on the command line.
 export async function authorizeClient(run,exe,file,scope,signal,original){
- if(!['drive','drive.readonly'].includes(scope))throw Error('Invalid access scope.');
+ if(scope!==driveScope)throw Error('Invalid access scope.');
  const header='[ars-drive]\ntype = drive\n';
  if(original)await writeFile(file,header+clientFields(original),{flag:'wx',mode:0o600});
  const seed=await readFile(file,'utf8');
