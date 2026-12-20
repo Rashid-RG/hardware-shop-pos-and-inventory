@@ -1,7 +1,7 @@
 {
   "name": "hardware-shop-pos-and-inventory",
   "private": true,
-  "version": "1.0.36",
+  "version": "1.0.37",
   "arsWindowsAutomaticUpdateProtocol": "fresh-registered-v1",
   "type": "module",
   "scripts": {

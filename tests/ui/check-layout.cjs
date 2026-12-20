@@ -79,6 +79,14 @@ for(const [page,scenario,name] of [...Object.entries({...app.workspaceNames,logi
  const css=fs.readFileSync(path.join(assets,fs.readdirSync(assets).find(s=>/^index-.*css$/.test(s))),'utf8').replace(/@import "[^"]*";/g,'');
  if(css.includes('fonts.googleapis.com')||!css.includes('.flex{display:flex}'))throw Error('Unexpected stylesheet prefix: '+css.slice(0,80));
  console.log('Synthetic screens:',Object.keys(pages).length);
+ if(!process.argv.includes('--render-only')){
+  fs.mkdirSync('ui-review',{recursive:true});
+  for(const [id,w,h] of [['registration',1280,650],['registration',1024,530],['owner-account',1024,576]]){
+   const preview=path.join(dir,'setup.html');
+   fs.writeFileSync(preview,`<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';img-src data:;style-src 'unsafe-inline'"><style>${css}</style><body>${pages[id]}`);
+   execFileSync('google-chrome',['--headless','--disable-gpu','--no-first-run','--user-data-dir='+path.join(dir,'profile'),'--virtual-time-budget=1000','--window-size='+w+','+h,'--screenshot='+path.resolve('ui-review',id+'-'+w+'x'+h+'.png'),require('node:url').pathToFileURL(preview).href],{timeout:60000,stdio:'ignore'});
+  }
+ }
  if(process.argv.includes('--render-only'))process.exitCode=0;
  else for(const [w,h] of [[1366,768],[1920,1080],[1024,768],[390,844]]){
   const file=path.join(dir,'audit.html');
@@ -90,6 +98,10 @@ for(const [page,scenario,name] of [...Object.entries({...app.workspaceNames,logi
     const fr=document.createElement('iframe');fr.width=${w};fr.height=${h};fr.style.border='none';document.body.append(fr);
     const d=fr.contentDocument;d.open();d.write('<!doctype html><style>'+css+' *{animation:none!important;transition:none!important}</style><body>'+html);d.close();
     const main=d.querySelector('main')||d.documentElement;
+    if(['registration','owner-account','restore-business'].includes(id)&&${w}>=1024){
+     const submit=d.querySelector('.setup-next');
+     if(!submit||submit.getBoundingClientRect().bottom>${h}||d.documentElement.scrollHeight>${h}+1)problems.push(id+': setup must fit the laptop viewport');
+    }
     if(id==='bill-register'){
      const row=d.querySelector('.ars-register tbody tr');
      if(!row?.innerText.includes('DEMO-0'))problems.push('Sample bill missing');

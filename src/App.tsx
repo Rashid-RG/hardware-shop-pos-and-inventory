@@ -21,7 +21,7 @@ import {prepareBusinessLogo} from './utils/businessLogo';
 import {firstBusiness} from './utils/firstBusiness';
 import {ProductBrand,productName} from './components/BusinessBrand';
 import {PhoneFields} from './components/BusinessContacts';
-import { Menu, PanelLeftClose, PanelLeftOpen, ShieldCheck, Store, ArrowUpRight, LockKeyhole, Bolt, Eye, EyeOff } from 'lucide-react';
+import { Menu, PanelLeftClose, PanelLeftOpen, ShieldCheck, Store, ArrowUpRight, LockKeyhole, Bolt, Eye, EyeOff, Building2, CloudDownload, ArrowRight } from 'lucide-react';
 const DashboardView = lazy(() => import('./components/DashboardView'));
 const MyCollectionsView = lazy(() => import('./components/MyCollectionsView'));
 const POSView = lazy(() => import('./components/POSView'));
@@ -1204,56 +1204,59 @@ export default function App() {
   if (!authUser && setupRequired && !showLogin) {
     if(activation&&activation.state!=='verified')return <BusinessActivation initial={activation}
       onVerified={setActivation} onLogin={()=>{setShowLogin(true);setSetupPassword('');setSetupConfirmPassword('');}}/>;
-    const setupInputClass = 'mt-1.5 block w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-amber-500 focus:ring-2 focus:ring-amber-400/30';
+    const setupInputClass = 'setup-input';
     return (
-      <div className="relative min-h-[100dvh] w-full overflow-y-auto bg-slate-50 px-3 py-4 text-slate-900 sm:px-6 sm:py-6">
-      <NotificationCenter />
-        <div className="relative mx-auto flex min-h-[calc(100dvh-2rem)] max-w-4xl items-center justify-center sm:min-h-[calc(100dvh-3rem)]">
-          <form onSubmit={handleCreateAdmin} className="w-full rounded-[24px] border border-slate-200 bg-white px-5 py-5 shadow-sm sm:px-8 sm:py-7">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
-              <ProductBrand dark />
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-1.5 text-[11px] font-semibold text-amber-800">
-                <ShieldCheck className="h-3.5 w-3.5" /> Owner registration
-              </span>
+      <div className="ars-onboarding">
+        <NotificationCenter />
+        <form onSubmit={handleCreateAdmin} className="setup-sheet" aria-labelledby="setup-heading">
+          <header className="setup-bar">
+            <ProductBrand />
+            <button type="button" disabled={isCreatingAdmin||logoPending} className="setup-login" onClick={()=>{setLoginEmail(setupEmail.trim());setSetupPassword('');setSetupConfirmPassword('');setLoginError('');setShowLogin(true);}}>Already have an account? <span>Log in</span></button>
+          </header>
+          <div className="setup-body">
+            <div className="setup-title">
+              <h1 id="setup-heading" className="font-heading">{ownerStep?'Create your administrator account':recoverOwner?'Recover your business':'Set up your business'}</h1>
+              <ol aria-label="Setup progress">
+                <li aria-current={!ownerStep?'step':undefined}><b>1</b>{recoverOwner?'Recovery':'Business details'}</li>
+                <li aria-current={ownerStep?'step':undefined}><b>2</b>Owner account</li>
+              </ol>
             </div>
             {activation?.state==='verified'&&<LicenseConfirmation expiresAt={activation.expiresAt}/>}
-            <div className="pb-4 pt-4">
-              <h1 className="font-heading text-xl font-bold tracking-tight text-slate-950 sm:text-2xl">{ownerStep?'Create your administrator account':recoverOwner?'Recover your business':'Set up your business'}</h1>
-              <p className="mt-1.5 max-w-2xl break-words text-xs leading-relaxed text-slate-500 sm:text-sm">
-                {ownerStep?(recoverOwner?'Use the email registered to your existing business.':'Step 2 of 2 · '+business.name):recoverOwner?'Step 1 of 2 · Recovery options':'Step 1 of 2 · Business details'}
-              </p>
-              <button type="button" disabled={isCreatingAdmin||logoPending} className="mt-2 text-sm font-semibold text-blue-800 underline" onClick={()=>{setLoginEmail(setupEmail.trim());setSetupPassword('');setSetupConfirmPassword('');setLoginError('');setShowLogin(true);}}>Already have an account? Log in</button>
-              {!ownerStep&&<fieldset disabled={isCreatingAdmin||logoPending} className="mt-3">
-                <legend className="sr-only">Choose how to set up this computer</legend>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  {[false,true].map(recover=><label key={String(recover)} className={'flex min-w-0 cursor-pointer items-start gap-2 rounded-xl border p-3 text-sm focus-within:ring-2 focus-within:ring-blue-700 '+(recoverOwner===recover?'border-amber-500 bg-amber-50':'border-slate-300')}>
-                    <input className="mt-1 shrink-0 accent-slate-900" type="radio" name="setup-mode" checked={recoverOwner===recover} onChange={()=>{setSetupError('');setRecoverOwner(recover);}}/>
-                    <span><strong className="block">{recover?'Recover from Google Drive':'Start a new business'}</strong>
-                    <span className="text-xs text-slate-600">{recover?'Review a saved backup after login.':'Create a new, empty workspace.'}</span></span>
-                  </label>)}
-                </div>
-                {recoverOwner&&<p role="status" className="mt-3 rounded-lg bg-slate-50 p-3 text-sm text-slate-700">Use your registered email to create a local administrator, then sign in. Have your linked recovery code or your original Google account and both recovery keys ready. No data will be replaced automatically.</p>}
-              </fieldset>}
-            </div>
-
-            {!ownerStep&&!recoverOwner&&<div className="grid gap-4 sm:grid-cols-2">
-             <label className="text-sm font-semibold sm:col-span-2">Business name
-              <input required minLength={2} maxLength={150} autoComplete="organization" placeholder="Name shown on bills and reports" className={setupInputClass} value={business.name} onChange={e=>setBusiness({...business,name:e.target.value})}/>
-             </label>
-             <label className="text-sm font-semibold">Invoice prefix
-              <input required maxLength={16} autoComplete="off" className={setupInputClass} value={business.invoicePrefix} onChange={e=>setBusiness({...business,invoicePrefix:e.target.value})}/>
-             </label>
-             <label className="text-sm font-semibold">Business email (optional, printed on bills)
-              <input type="email" maxLength={254} autoComplete="email" className={setupInputClass} value={business.email||''} onChange={e=>setBusiness({...business,email:e.target.value})}/>
-             </label>
-             <PhoneFields id="setup-phone" className={setupInputClass} value={business.phone} onChange={phone=>setBusiness({...business,phone})}/>
-             <label className="text-sm font-semibold sm:col-span-2">Business address (optional)
-              <input maxLength={250} autoComplete="street-address" className={setupInputClass} value={business.address} onChange={e=>setBusiness({...business,address:e.target.value})}/>
-             </label>
-             <div className="min-w-0 sm:col-span-2">
+            {ownerStep&&<p className="setup-owner-name">{recoverOwner?'Use the email registered to your existing business.':business.name}</p>}
+            {!ownerStep&&<fieldset disabled={isCreatingAdmin||logoPending} className="setup-options">
+              <legend className="sr-only">Choose how to set up this computer</legend>
+              <div>
+                {[false,true].map(recover=>{
+                  const Icon=recover?CloudDownload:Building2;
+                  return <label key={String(recover)} data-selected={recoverOwner===recover}>
+                    <Icon size={20} aria-hidden="true"/>
+                    <span><strong>{recover?'Recover from Google Drive':'Start a new business'}</strong>
+                      <small>{recover?'Review a saved backup after login.':'Create a new, empty workspace.'}</small>
+                    </span>
+                    <input type="radio" name="setup-mode" checked={recoverOwner===recover} onChange={()=>{setSetupError('');setRecoverOwner(recover);}}/>
+                  </label>;
+                })}
+              </div>
+              {recoverOwner&&<p role="status" className="mt-3 rounded-lg bg-slate-50 p-3 text-sm text-slate-700">Use your registered email to create a local administrator, then sign in. Have your linked recovery code or your original Google account and both recovery keys ready. No data will be replaced automatically.</p>}
+            </fieldset>}
+            {!ownerStep&&!recoverOwner&&<div className="setup-business">
+              <div className="setup-fields">
+                <label>Business name
+                  <input required minLength={2} maxLength={150} autoComplete="organization" placeholder="Name shown on bills and reports" className={setupInputClass} value={business.name} onChange={e=>setBusiness({...business,name:e.target.value})}/>
+                </label>
+                <label>Invoice prefix
+                  <input required maxLength={16} autoComplete="off" className={setupInputClass} value={business.invoicePrefix} onChange={e=>setBusiness({...business,invoicePrefix:e.target.value})}/>
+                </label>
+                <label className="col-span-full">Business email <span>(optional, printed on bills)</span>
+                  <input type="email" maxLength={254} autoComplete="email" className={setupInputClass} value={business.email||''} onChange={e=>setBusiness({...business,email:e.target.value})}/>
+                </label>
+                <PhoneFields id="setup-phone" className={setupInputClass} value={business.phone} onChange={phone=>setBusiness({...business,phone})}/>
+                <label className="col-span-full">Business address <span>(optional)</span>
+                  <input maxLength={250} autoComplete="street-address" className={setupInputClass} value={business.address} onChange={e=>setBusiness({...business,address:e.target.value})}/>
+                </label>
+              </div>
               <BusinessLogoEditor setup id="setup-logo-upload" name={business.name} address={business.address} phone={business.phone} email={business.email}
                 logo={setupLogo} busy={logoPending} onFile={chooseSetupLogo} onRemove={()=>{setSetupLogo('');setSetupError('');}}/>
-             </div>
             </div>}
             {ownerStep&&<div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
               <label htmlFor="ars-setup-name" className="block text-xs font-semibold text-slate-700">Full name
@@ -1266,7 +1269,7 @@ export default function App() {
               <div className="text-xs font-semibold text-slate-700">
                 <label htmlFor="ars-setup-password">Password</label>
                 <div className="relative">
-                  <input id="ars-setup-password" type={showSetupPassword ? 'text' : 'password'} value={setupPassword} onChange={(e) => setSetupPassword(e.target.value)} onKeyDown={(e) => setSetupCapsLock(e.getModifierState('CapsLock'))} onKeyUp={(e) => setSetupCapsLock(e.getModifierState('CapsLock'))} onBlur={() => setSetupCapsLock(false)} minLength={12} maxLength={128} required autoComplete="new-password" placeholder="At least 12 characters" className={setupInputClass + ' pr-12'} aria-describedby="ars-setup-password-status" />
+                  <input id="ars-setup-password" type={showSetupPassword ? 'text' : 'password'} value={setupPassword} onChange={(e) => setSetupPassword(e.target.value)} onKeyDown={(e) => setSetupCapsLock(e.getModifierState('CapsLock'))} onKeyUp={(e) => setSetupCapsLock(e.getModifierState('CapsLock'))} onBlur={() => setSetupCapsLock(false)} minLength={12} maxLength={128} required autoComplete="new-password" placeholder="At least 12 characters" className={setupInputClass + ' setup-secret'} aria-describedby="ars-setup-password-status" />
                   <button type="button" aria-label={showSetupPassword ? 'Hide password' : 'Show password'} aria-pressed={showSetupPassword} onClick={() => setShowSetupPassword(v => !v)} className="absolute inset-y-0 right-0 flex w-11 items-center justify-center rounded-r-xl text-slate-500 hover:text-slate-900 focus-visible:outline focus-visible:outline-2">{showSetupPassword ? <EyeOff size={18} /> : <Eye size={18} />}</button>
                 </div>
                 <p id="ars-setup-password-status" aria-live="polite" className={'mt-1 min-h-4 text-[11px] ' + (setupPasswordValid ? 'text-emerald-700' : 'text-slate-500')}>{setupPasswordValid ? 'Password length is valid' : 'Use at least 12 characters (maximum 72 UTF-8 bytes).'}</p>
@@ -1278,7 +1281,7 @@ export default function App() {
               <div className="text-xs font-semibold text-slate-700">
                 <label htmlFor="ars-setup-confirm">Confirm password</label>
                 <div className="relative">
-                  <input id="ars-setup-confirm" type={showSetupConfirm ? 'text' : 'password'} value={setupConfirmPassword} onChange={(e) => setSetupConfirmPassword(e.target.value)} onKeyDown={(e) => setSetupCapsLock(e.getModifierState('CapsLock'))} onKeyUp={(e) => setSetupCapsLock(e.getModifierState('CapsLock'))} onBlur={() => setSetupCapsLock(false)} minLength={12} maxLength={128} required autoComplete="new-password" placeholder="Repeat your password" className={setupInputClass + ' pr-12'} aria-describedby="ars-setup-match-status" aria-invalid={setupConfirmPassword.length > 0 && !setupMatches} />
+                  <input id="ars-setup-confirm" type={showSetupConfirm ? 'text' : 'password'} value={setupConfirmPassword} onChange={(e) => setSetupConfirmPassword(e.target.value)} onKeyDown={(e) => setSetupCapsLock(e.getModifierState('CapsLock'))} onKeyUp={(e) => setSetupCapsLock(e.getModifierState('CapsLock'))} onBlur={() => setSetupCapsLock(false)} minLength={12} maxLength={128} required autoComplete="new-password" placeholder="Repeat your password" className={setupInputClass + ' setup-secret'} aria-describedby="ars-setup-match-status" aria-invalid={setupConfirmPassword.length > 0 && !setupMatches} />
                   <button type="button" aria-label={showSetupConfirm ? 'Hide confirmation password' : 'Show confirmation password'} aria-pressed={showSetupConfirm} onClick={() => setShowSetupConfirm(v => !v)} className="absolute inset-y-0 right-0 flex w-11 items-center justify-center rounded-r-xl text-slate-500 hover:text-slate-900 focus-visible:outline focus-visible:outline-2">{showSetupConfirm ? <EyeOff size={18} /> : <Eye size={18} />}</button>
                 </div>
                 <p id="ars-setup-match-status" aria-live="polite" className={'mt-1 min-h-4 text-[11px] ' + (setupMatches ? 'text-emerald-700' : setupConfirmPassword ? 'text-rose-700' : 'text-slate-500')}>{setupMatches ? 'Passwords match' : setupConfirmPassword ? 'Passwords do not match' : 'Repeat the same password.'}</p>
@@ -1287,16 +1290,18 @@ export default function App() {
 
             {ownerStep && setupCapsLock && <p role="status" className="mt-2 text-xs text-amber-800">Caps Lock is on.</p>}
             {setupError && <p role="alert" className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{setupError}</p>}
-            <div className="mt-4 flex flex-col-reverse gap-3 border-t border-slate-100 pt-4 sm:flex-row sm:items-center sm:justify-between">
-              <p className="flex items-center gap-1.5 text-[11px] text-slate-500"><LockKeyhole className="h-4 w-4 text-emerald-600" /> Setup closes after your first administrator is created.</p>
-              {ownerStep&&<button type="button" disabled={isCreatingAdmin} className="rounded-lg border px-4 py-2 font-semibold" onClick={()=>{setSetupError('');setSetupPassword('');setSetupConfirmPassword('');setShowSetupPassword(false);setShowSetupConfirm(false);setOwnerStep(false);}}>Back</button>}
-              <button disabled={logoPending || isCreatingAdmin || (ownerStep && !setupValid)} type="submit" className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#182a45] px-6 py-2.5 text-sm font-bold text-white transition hover:bg-[#294264] disabled:opacity-50 sm:w-auto">
-                {!ownerStep?'Continue to owner account':isCreatingAdmin ? 'Creating administrator...' : <>Create Administrator <ArrowUpRight className="h-4 w-4" /></>}
-              </button>
-            </div>
-            <p className="mt-3 text-center text-[10px] tracking-wide text-slate-400 sm:text-right">Business software by RS Nextward</p>
-          </form>
-        </div>
+            <footer className="setup-actions">
+              <p><LockKeyhole size={15} aria-hidden="true"/>Setup closes after your first administrator is created.</p>
+              <div>
+                {ownerStep&&<button type="button" disabled={isCreatingAdmin} className="setup-back" onClick={()=>{setSetupError('');setSetupPassword('');setSetupConfirmPassword('');setShowSetupPassword(false);setShowSetupConfirm(false);setOwnerStep(false);}}>Back</button>}
+                <button disabled={logoPending || isCreatingAdmin || (ownerStep && !setupValid)} type="submit" className="setup-next">
+                  {!ownerStep?'Continue to owner account':isCreatingAdmin?'Creating administrator...':'Create Administrator'}
+                  <ArrowRight size={17} aria-hidden="true"/>
+                </button>
+              </div>
+            </footer>
+          </div>
+        </form>
       </div>
     );
   }

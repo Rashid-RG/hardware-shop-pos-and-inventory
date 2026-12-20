@@ -388,12 +388,15 @@ jobs:
           node tests/ui/check-email.cjs
           node tests/ui/check-customer-save.cjs
           node tests/ui/check-workspace-resume.cjs
+          node tests/ui/check-practice.cjs
       - name: Retain TEST screen review
         if: always() && (github.ref == 'refs/heads/codex/windows-owner-otp-shutdown-test' || (github.ref == 'refs/heads/codex/windows-v1.0.32-test-handover' || github.ref == 'refs/heads/codex/windows-erp-resume-test'))
         uses: actions/upload-artifact@v4
         with:
           name: ars-test-ui-review
-          path: ui-review/*.png
+          path: |
+            ui-review/*.png
+            ui-review/ARS-Practice.html
           if-no-files-found: error
           retention-days: 7
   database-validation:
