@@ -8,10 +8,10 @@ export function resumeTarget(item,allowed){
  return {tab,form:item.fields.form??null};
 }
 export function createResumeJournal(vault,failed){
- let pending=0,closed=false,last,currentTab;
+ let pending=0,closed=false,last,currentTab,editing=false;
  const slot='foreground';
  function clear(){
-  last=undefined;
+  last=undefined;editing=false;
   try{vault.remove(slot);return true;}catch{failed();return false;}
  }
  return {
@@ -22,14 +22,17 @@ export function createResumeJournal(vault,failed){
   invalidate:clear,
   async save(tab,form=null){
    if(closed)return;
-   currentTab=tab;
+   const switching=tab!==currentTab;currentTab=tab;
    if(excluded.has(tab)){clear();return;}
    const data={schema:1,tab,form};
    let raw;
    try{raw=workSnapshot(data);}catch{clear();failed();return;}
    if(last===raw)return;
    // A closed form or a checkout must never be replaced by a late encryption.
-   if(!clear())return;
+   // Keep the previous encrypted revision until the next edit is durable.
+   // Leaving the editor, switching screens and submissions invalidate now.
+   if((switching||!editing||!form)&&!clear())return;
+   editing=!!form;
    last=raw;pending++;
    try{await vault.put(slot,'Workspace',JSON.parse(raw));}
    catch{if(last===raw){last=undefined;failed();}}
@@ -39,7 +42,7 @@ export function createResumeJournal(vault,failed){
 }
 export function isWorkspaceRefresh(event){
  return !event.defaultPrevented&&!event.altKey&&!event.shiftKey&&!event.isComposing&&
-   (event.key==='F5'||(!!(event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='r'));
+   ((event.key==='F5'&&!event.ctrlKey&&!event.metaKey)||(!!(event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='r'));
 }
 export function canResumeInvoice(bookmark,invoice,options){
  return !!invoice && !!bookmark && typeof bookmark.revision==='string' && !!bookmark.revision && bookmark.revision===invoice.revision &&

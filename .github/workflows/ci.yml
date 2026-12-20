@@ -317,7 +317,7 @@ jobs:
       - name: Install locked dependencies
         run: npm ci
       - name: Check TEST mail provider, verification, invitation reissue and migration history
-        if: github.ref == 'refs/heads/codex/windows-v1.0.32-test-handover'
+        if: (github.ref == 'refs/heads/codex/windows-v1.0.32-test-handover' || github.ref == 'refs/heads/codex/windows-erp-resume-test')
         run: node --test tests/managed-email-provider.test.mjs tests/managed-email-verification.test.mjs tests/mail-setup-reissue.test.mjs tests/managed-email-enrollment.test.mjs tests/managed-customer-mail-migration-chain.test.mjs
       # v1.0.32 TEST refreshes the transitive semver lock. Keep both audit scopes mandatory.
       - name: Dependency security audit (production and development)
@@ -382,13 +382,14 @@ jobs:
       - name: Frontend and server production build
         run: npm run build
       - name: Check ERP layouts, email, customer registration and staff search
-        if: (github.ref == 'refs/heads/codex/windows-owner-otp-shutdown-test' || github.ref == 'refs/heads/codex/windows-v1.0.32-test-handover')
+        if: (github.ref == 'refs/heads/codex/windows-owner-otp-shutdown-test' || (github.ref == 'refs/heads/codex/windows-v1.0.32-test-handover' || github.ref == 'refs/heads/codex/windows-erp-resume-test'))
         run: |
           node tests/ui/check-layout.cjs
           node tests/ui/check-email.cjs
           node tests/ui/check-customer-save.cjs
+          node tests/ui/check-workspace-resume.cjs
       - name: Retain TEST screen review
-        if: always() && (github.ref == 'refs/heads/codex/windows-owner-otp-shutdown-test' || github.ref == 'refs/heads/codex/windows-v1.0.32-test-handover')
+        if: always() && (github.ref == 'refs/heads/codex/windows-owner-otp-shutdown-test' || (github.ref == 'refs/heads/codex/windows-v1.0.32-test-handover' || github.ref == 'refs/heads/codex/windows-erp-resume-test'))
         uses: actions/upload-artifact@v4
         with:
           name: ars-test-ui-review

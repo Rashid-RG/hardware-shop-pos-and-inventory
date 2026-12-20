@@ -35,7 +35,8 @@ export function WorkRecovery({token,shop,children,drive,navigation}:{navigation:
  const vault=useRef<Vault|null>(null),pending=useRef(new Map<string,{title:string;fields:Record<string,unknown>}>()),running=useRef(0),live=useRef(true);
  const [count,setCount]=useState(0);
  const journal=useRef<ReturnType<typeof createResumeJournal>|null>(null);
- const [ready,setReady]=useState(false);
+ // Static rendering has no browser vault or asynchronous effects.
+ const [ready,setReady]=useState(()=>!globalThis.window?.document);
  const initial=useRef<{tab:string;form:Record<string,unknown>|null}|null>(null);
  const opened=useRef(false),current=useRef(navigation);
  const originalTab=useRef(navigation.tab);
@@ -78,7 +79,11 @@ export function WorkRecovery({token,shop,children,drive,navigation}:{navigation:
   const finish=()=>{opened.current=true;setReady(true);};
   const timer=window.setTimeout(finish,1800);
   const forget=()=>{opened.current=true;journal.current?.stop();};
-  const invalidate=()=>journal.current?.invalidate();
+  const invalidate=()=>{
+   initial.current=null;
+   const active=journal.current;
+   if(active){active.invalidate();void active.save(current.current.tab);}
+  };
   window.addEventListener('ars:logout',forget);
   window.addEventListener('ars:before-write',invalidate);
   let off=()=>{};

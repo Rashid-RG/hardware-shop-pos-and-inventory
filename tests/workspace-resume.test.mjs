@@ -61,7 +61,7 @@ test('same revision, clean editor, no pending checkout required for automatic in
 });
 test('normal refresh keeps the form mounted, deliberate hard refresh and other shortcuts remain available',()=>{
  assert.ok(isWorkspaceRefresh({key:'F5'}));assert.ok(isWorkspaceRefresh({key:'r',ctrlKey:true}));
- for(const evt of [{key:'r'},{key:'F5',shiftKey:true},{key:'p',ctrlKey:true},{key:'F5',defaultPrevented:true}])assert.equal(isWorkspaceRefresh(evt),false);
+ for(const evt of [{key:'r'},{key:'F5',ctrlKey:true},{key:'F5',shiftKey:true},{key:'p',ctrlKey:true},{key:'F5',defaultPrevented:true}])assert.equal(isWorkspaceRefresh(evt),false);
 });
 test('reject stale, privileged, malformed and damaged bookmarks',async()=>{
  for(const tab of ['backup-recovery','software-update','db-admin']){
