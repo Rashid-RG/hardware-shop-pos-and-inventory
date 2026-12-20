@@ -51,7 +51,7 @@ test('account workspace is height-bounded, sectioned and routes first setup dire
  assert.match(ui,/const navigateProfile=[^\n]*\n\s*if\(ownerKeyBusy\|\|smtpConfigBusy\|\|isSavingProfile\|\|profileEmailBusy\|\|!!ownerKeyValue\)return;/);
  assert.match(ui,/if\(!discard&&dirty\)\{setProfileDiscardTarget\(target\);return;\}/);
  assert.doesNotMatch(panel,/<BusinessEmailPanel[^>]*onConfigureTransport/);
- assert.match(panel,/profileEmailStatus && !profileEmailStatus\.managedStaging && !profileEmailStatus\.managedActivated && <details /);
+ assert.match(panel,/profileEmailStatus && !profileEmailStatus\.managedSignup && !profileEmailStatus\.managedStaging && !profileEmailStatus\.managedActivated && <details /);
  assert.match(panel,/<summary[^>]*>Advanced · Administrator settings<\/summary>\s*<button[^>]*onClick=\{openRecoveryPanel\}[^>]*>Manage manual SMTP connection<\/button>/);
  assert.match(ui,/openProfileModal\('email'\)/);
  assert.match(ui,/setEmailPanelRevision\(value=>value\+1\)/);
