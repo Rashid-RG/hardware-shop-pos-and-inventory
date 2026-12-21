@@ -147,6 +147,7 @@ export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConf
     <button type="submit" className="rounded bg-amber-400 p-3 font-bold text-slate-900 disabled:opacity-50" disabled={busy||!consent||!password}>Set up managed email</button>
    </form>}
    {status.managedActivated?<div className="space-y-2 rounded-xl border border-slate-600 bg-slate-900/60 p-4"><p className="font-bold text-amber-300">Managed email · Staging owner retained</p>
+    {!status.ownerProof&&<p role="status" className="text-amber-200">Invoice approval is unavailable. This PC could not confirm an eligible TEST owner profile. Refresh status or request a setup review.</p>}
     {status.ownerProof&&<div role="status" className="rounded-lg bg-slate-950 p-3 text-sm">
      <strong>Business email authorization</strong>
      <p>{status.ownerProof.state==='current'?'Verified at last check. This PC will try to renew automatically during the final week.':

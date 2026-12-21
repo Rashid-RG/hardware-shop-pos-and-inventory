@@ -92,3 +92,47 @@ test('pinned signup works without a Downloads file and survives a restart',t=>{
  again.load();assert.equal(again.id(),mail.id());assert.ok(again.signup());
  assert.throws(()=>again.prepare(true));
 });
+
+const serverSource=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+const packaged=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
+// Exercise the real startup selector and API projection, with an isolated profile and no network.
+const selectMail=Function('IS_PRODUCTION','process','runtimePaths','buildPackage','installedTestMail','mailOwnerHome',
+ serverSource.slice(serverSource.indexOf('const testMailSetup='),serverSource.indexOf('let testMailHeld='))+';return testMailSetup;');
+const projectProof=Function('testMailSetup','result','proofHealth',
+ serverSource.slice(serverSource.indexOf('const ownerProof=testMailSetup'),serverSource.indexOf('const invoiceReview=ownerProof'))+';return ownerProof;');
+test('installed TEST owner keeps invoice review after patch upgrades without granting delivery',t=>{
+ const f=fixture(t),original=installedTestMail(f.root,f.home,{});
+ original.prepare(true);
+ const saved=readFileSync(f.file);
+ for(const build of [packaged,{...packaged,version:'1.0.999'}]){
+  const env={};
+  const setup=selectMail(true,{platform:'win32',env},{external:true,root:f.root},build,installedTestMail,()=>f.home);
+  setup.load();
+  assert.equal(setup.id(),original.id());
+  const owner={enabled:true,revision:original.id()};
+  assert.deepEqual(projectProof(setup,{rows:[owner]},null),{state:'pending'});
+  for(const row of [{...owner,enabled:false},{...owner,revision:'different'}])
+   assert.equal(projectProof(setup,{rows:[row]},null),undefined);
+  assert.equal(env.ARS_MANAGED_MAIL_STAGING_DELIVERY,'false');
+  assert.equal(env.ARS_MANAGED_MAIL_STAGING_CUSTOMER_VERIFICATION,'false');
+  assert.deepEqual(readFileSync(f.file),saved);
+ }
+ assert.match(panel,/status\.ownerProof&&<div[\s\S]*?Request invoice delivery/);
+});
+test('unsupported package or runtime cannot initialize installed TEST mail',()=>{
+ for(const [production,platform,external,build] of [
+  [false,'win32',true,packaged],[true,'linux',true,packaged],[true,'win32',false,packaged],
+  [true,'win32',true,{version:'1.0.43'}],[true,'win32',true,{...packaged,arsWindowsTestMailProtocol:'unknown'}]
+ ])assert.equal(selectMail(production,{platform},{external},build,assert.fail,assert.fail),null);
+});
+test('invoice request stops before creating evidence when customer preferences already exist',async()=>{
+ const code=serverSource.slice(serverSource.indexOf('if(!await openCustomerDeliveryGuard(runtimePaths.root,revision,database)){'),
+  serverSource.indexOf('const result=await client.invoiceReview(selected.binding,true)'));
+ assert.match(code,/EXISTS\(SELECT 1 FROM ars_customer_email_preferences\)/);
+ const review=Function('openCustomerDeliveryGuard','runtimePaths','revision','database','pool','path','fs','allowed','res','client','selected','createCustomerDeliveryBinding',
+  'return (async()=>{'+code.replace('(e:NodeJS.ErrnoException)','(e)')+'})()');
+ const res={status(n){assert.equal(n,409);return this},json(body){return body}};
+ const reply=await review(async()=>null,{root:'test'},'rev',{}, {query:async()=>({rows:[{present:true}]})},{join},
+  {promises:{lstat:async()=>{throw Object.assign(Error(),{code:'ENOENT'})}}},()=>true,res,{invoiceReview:assert.fail},{},assert.fail);
+ assert.match(reply.error,/setup review/);
+});

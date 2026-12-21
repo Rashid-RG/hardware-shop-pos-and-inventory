@@ -4065,7 +4065,8 @@ const emailReactivationRevision=(authRevision:string,context:{ownerRevision:stri
 const ownerEmailTransport=(config:LocalRecoveryConfig)=>nodemailer.createTransport({host:config.host,port:config.port,secure:config.secure,requireTLS:!config.secure,auth:{user:config.user,pass:config.pass},connectionTimeout:10000,greetingTimeout:10000,socketTimeout:15000});
 // The operator profile only selects the pinned staging service. Neither the
 // browser nor this route can issue an invitation or approve the business.
-const testMailSetup=IS_PRODUCTION&&process.platform==='win32'&&runtimePaths.external&&buildPackage.version==='1.0.43'
+// Opt in only in TEST packages. Patch versions must not strand an existing owner.
+const testMailSetup=IS_PRODUCTION&&process.platform==='win32'&&runtimePaths.external&&buildPackage.arsWindowsTestMailProtocol==='staging-owner-v1'
  ?installedTestMail(runtimePaths.root,mailOwnerHome(),process.env):null;
 let testMailHeld=false;
 // A password check is good for just the matching OTP in this login.
@@ -4313,7 +4314,11 @@ app.post('/api/admin/managed-mail-staging/invoice-review',requireRole(['Super Ad
      OR EXISTS(SELECT 1 FROM ars_customer_email_preferences) AS present`);
    const dir=path.join(runtimePaths.root,'customer-email-delivery-evidence');
    const missing=await fs.promises.lstat(dir).then(()=>false,(e:NodeJS.ErrnoException)=>e.code==='ENOENT');
-   if(!missing||history.rows[0]?.present!==false||!allowed()||(await client.invoiceReview(selected.binding)).state!=='off')throw Error();
+   if(!allowed())throw Error();
+   if(!missing||history.rows[0]?.present!==false){
+    return res.status(409).json({error:'This PC has customer preferences or email history without a matching delivery record. Keep the records and request a TEST setup review. No invoice request was sent.'});
+   }
+   if((await client.invoiceReview(selected.binding)).state!=='off')throw Error();
    if(!allowed())throw Error();
    await createCustomerDeliveryBinding(runtimePaths.root,revision,database);
   }
