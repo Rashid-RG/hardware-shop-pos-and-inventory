@@ -116,7 +116,8 @@ export const renderArsInvoicePdf = async (
   const noticeHeight = meta.emailCopy ? 56 : 0;
   const summaryHeight = 9 + summaryBoxHeight + 72 + noticeHeight;
   const issued = new Date(tx.date).toLocaleString('en-GB', {timeZone:'Asia/Colombo',day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',hour12:true});
-  const title = (Number(tx.tax || 0) > 0 && company?.vatRegistrationNo ? 'TAX INVOICE' : 'CUSTOMER INVOICE') + (meta.emailCopy ? ' - '+meta.copyType.toUpperCase() : '');
+  const emailLabel = meta.emailCopy ? meta.copyType.toUpperCase().replace(/^ORIGINAL COPY$/, 'DIGITAL COPY') : '';
+  const title = (Number(tx.tax || 0) > 0 && company?.vatRegistrationNo ? 'TAX INVOICE' : 'CUSTOMER INVOICE') + (meta.emailCopy ? ' - '+emailLabel : '');
   const wrap = (value:string,x:number,y:number,w:number,size=9,bold=false) => {
     doc.font(bold?'Helvetica-Bold':'Helvetica').fontSize(size).fillColor(ink);
     const h=doc.heightOfString(value,{width:pw(w)});
@@ -294,6 +295,20 @@ export const renderArsInvoicePdf = async (
   const range = doc.bufferedPageRange();
   for (let page = 0; page < range.count; page++) {
     doc.switchToPage(range.start + page);
+    if (meta.emailCopy) {
+      // Center on the printable area, including on offset tractor-feed forms.
+      const cx = physicalLeft + physicalWidth / 2;
+      const cy = pageHeight / 2;
+      doc.save().rotate(-43, {origin: [cx, cy]});
+      doc.font('Helvetica-Bold').fillColor('#14263E');
+      const stamp = (label: string, size: number, offset: number, opacity: number) => {
+        doc.fontSize(size).fillOpacity(opacity);
+        doc.text(label, cx - doc.widthOfString(label) / 2, cy + offset, {lineBreak: false});
+      };
+      stamp('DIGITAL COPY', 84, -56, 0.14);
+      stamp('VERIFY BEFORE PAYMENT', 31, 25, 0.21);
+      doc.restore();
+    }
     line(left, footerY, right, footerY);
     text('Printed by ' + shopName + '.', left, footerY+6, 363, 10, true);
     // Fixed footer regions do not depend on the number or height of rows.
