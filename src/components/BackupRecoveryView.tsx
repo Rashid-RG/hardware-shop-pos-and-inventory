@@ -55,6 +55,7 @@ export default function BackupRecoveryView({ authToken,startRecovery=false,onSta
   const [local, setLocal] = useState<{enabled: boolean; running: boolean; platform: string; mode?:string|null; scheduleAvailable?:boolean} | null>(null);
   const [storage,setStorage]=useState<{availableBytes:number;totalBytes:number;databaseArchiveBytes:number;archiveCount:number;warning:boolean;detail?:{totalSetBytes:number;incompleteCount:number;capacity:{allowed:boolean;requiredBytes:number|null};retention:{reviewCount:number;reviewBytes:number;protectedCount:number;held:boolean}}|null}|null>(null);
   React.useEffect(()=>{if(!local?.enabled)return;const c=new AbortController();const load=()=>fetch('/api/backup/storage-health',{headers:{Authorization:'Bearer '+authToken},signal:c.signal,cache:'no-store'}).then(async r=>{if(!r.ok)throw Error('Unavailable');const d=await r.json();if(!c.signal.aborted)setStorage(d);}).catch(()=>{if(!c.signal.aborted)setStorage(null);});void load();const timer=window.setInterval(load,60000);return()=>{c.abort();window.clearInterval(timer);};},[authToken,local?.enabled]);
+  const [action, setAction] = useState('');
   const [busy, setBusy] = useState(false);
   const [cloudReady,setCloudReady] = useState<{ownerEmail?:string|null;setupAllowed?:boolean;ready:boolean;installed:boolean|null;configured:boolean;checked?:boolean;scheduleAvailable?:boolean;scheduled?:boolean|null;firstVerified?:boolean;recoveryOnly?:boolean;schedulePolicy?:'rolling-daily'|'legacy-fixed';frequentEnabled?:boolean}|null>(null);
   const [cloudMessage,setCloudMessage] = useState('');
@@ -243,7 +244,6 @@ export default function BackupRecoveryView({ authToken,startRecovery=false,onSta
   }
   const [history, setHistory] = useState<Array<{name:string; bytes:number; createdAt:string; complete:boolean; includesUploads:boolean;members?:string[]}>>([]);
   const [historyError, setHistoryError] = useState('');
-  const [action, setAction] = useState('');
   const [verified, setVerified] = useState<Record<string,string>>({});
   const [historyMessage, setHistoryMessage] = useState('');
   const [historySearch,setHistorySearch]=useState('');

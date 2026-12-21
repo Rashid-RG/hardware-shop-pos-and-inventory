@@ -323,7 +323,7 @@ jobs:
       - name: Install locked dependencies
         run: npm ci
       - name: Check cross-module desktop refusals, interrupted writes and restart evidence
-        run: node --test tests/installed-cloud-quota.test.mjs tests/windows-desktop-restart-checkpoint.test.mjs tests/mutation-admission-evidence.test.mjs tests/workspace-resume.test.mjs tests/operational-background-guard.test.mjs tests/windows-desktop-commit-evidence.test.mjs
+        run: node --test tests/installed-cloud-quota.test.mjs tests/windows-desktop-restart-checkpoint.test.mjs tests/backup-health-ui.test.mjs tests/mutation-admission-evidence.test.mjs tests/workspace-resume.test.mjs tests/operational-background-guard.test.mjs tests/windows-desktop-commit-evidence.test.mjs
       - name: Check owner signup, proof renewal, reviewed moves, invoice authorization and all 24 staging migrations
         if: (github.ref == 'refs/heads/codex/windows-v1.0.32-test-handover' || github.ref == 'refs/heads/codex/windows-erp-resume-test')
         run: node --test tests/writer-heartbeat-recheck.test.mjs tests/desktop-update-monitor.test.mjs tests/installed-cloud-backup-policy.test.mjs tests/local-recovery-runtime-policy.test.mjs tests/owner-signup.test.mjs tests/managed-email-provider.test.mjs tests/managed-email-verification.test.mjs tests/mail-setup-reissue.test.mjs tests/managed-email-enrollment.test.mjs tests/managed-customer-mail-migration-chain.test.mjs
