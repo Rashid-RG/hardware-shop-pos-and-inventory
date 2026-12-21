@@ -155,7 +155,7 @@ jobs:
         shell: powershell
         run: ./owner-tools/License-Manager.ps1 -CheckUI
       - run: npm ci
-      - name: Check managed startup, owner enrollment and customer invoice routing in isolated fixtures
+      - name: Check managed startup, TEST mail upgrades, owner enrollment and invoice routing in isolated fixtures
         shell: powershell
         run: |
           # Use the runner workspace volume instead of an abbreviated user temp path.
