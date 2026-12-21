@@ -14,7 +14,29 @@ test('quota admission reserves capacity and fails closed on unknown limits',()=>
  assert.equal(cloudBackupCapacity({totalBytes:15*GiB,freeBytes:2*GiB},NaN).allowed,false);
 });
 test('fresh full backup checks quota but existing failed upload retains retry path',()=>{
- const src=readFileSync(new URL('../server.ts',import.meta.url),'utf8').split('async function installedCloudRun(){')[1].split('let lastCloudAttempt')[0];
- assert.ok(src.indexOf('inspectInstalledCloudQuota')<src.indexOf('createVerifiedLocalBackup()'));
+ const src=readFileSync(new URL('../server.ts',import.meta.url),'utf8').split('async function freshCloudCapacity(){')[1].split('let lastCloudAttempt')[0];
+ assert.match(src,/await inspectInstalledCloudQuota[\s\S]*?await freshCloudCapacity\(\);\s*if\(refusal\)return refusal;[\s\S]*?createVerifiedLocalBackup\(\)/);
  assert.match(src,/if\(previous\?\.phase==='upload-failed'\)\{\s*archive=previous.archive;await verifyManagedBackup\(archive\);\s*\}else\{/);
+});
+
+import {inspectInstalledCloudQuota} from '../scripts/installed-cloud-quota.mjs';
+import {mkdtempSync,rmSync,existsSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+test('missing quota tool releases only its own lock and cannot override lost authorization',{skip:process.platform!=='linux'},async t=>{
+ const root=mkdtempSync(join(tmpdir(),'ars-quota-test-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const lock=join(root,'.ars-drive-backup.lock');
+ const original=process.env.PATH;
+ try{
+  process.env.PATH=root;
+  assert.equal(await inspectInstalledCloudQuota(root,root,()=>true),null);
+  assert.equal(existsSync(lock),false);
+  let allowed=true;
+  await assert.rejects(inspectInstalledCloudQuota(root,root,()=>{const ok=allowed;allowed=false;return ok;}),/unavailable/);
+  assert.equal(existsSync(lock),false);
+  writeFileSync(lock,'retained');
+  await assert.rejects(inspectInstalledCloudQuota(root,root,()=>true),/interrupted/);
+  assert.equal(readFileSync(lock,'utf8'),'retained');
+ }finally{process.env.PATH=original;}
 });

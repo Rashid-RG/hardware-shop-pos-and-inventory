@@ -438,3 +438,78 @@ test('failed SMTP setup test can close normally only after a complete explicitly
   else assert.equal(f.inspect().phase,'drained');
  }
 });
+
+// Run the real cloud handler against disposable checkpoints. Replace only
+// external dependencies; keep the admission, finish/close and restart rules.
+import {stripTypeScriptTypes} from 'node:module';
+function cloudSession(t){
+ const f=fixture(t),checkpoint=f.create(),tracker=createMutationAdmissionTracker();
+ checkpoint.startupFinished();
+ const src=fs.readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const section=(a,b)=>src.slice(src.indexOf(a),src.indexOf(b,src.indexOf(a)));
+ const run=section('async function freshCloudCapacity(){','let lastCloudAttempt');
+ const post=section("app.post('/api/backup/cloud-run'", "app.post('/api/backup/frequent-schedule'");
+ const calls=[];
+ let state,handle;
+ const deps={
+  app:{post:(_,auth,fn)=>{handle=fn;}},requireRole:()=>true,manualBackupAvailable:()=>true,
+  installedBackupMode:()=>true,assertCloudUploadAllowed:async()=>{},backupRoot:f.loc.runtime,
+  backupChangeObservationAllowed:()=>true,path,fs:{promises:{readFile:async()=>JSON.stringify(state.previous||null)}},
+  inspectInstalledBackupStorage:async()=>({capacity:{allowed:!state.localLow},largestSetBytes:0}),
+  inspectInstalledCloudQuota:async()=>{if(state.lockError)throw Error('lock changed');return state.offline?null:{free:!state.driveLow};},
+  cloudBackupCapacity:q=>({allowed:q.free}),verifyManagedBackup:async()=>calls.push('verify'),
+  observeBusinessBackupChanges:async()=>null,pool:{},
+  createVerifiedLocalBackup:async()=>{calls.push('create');if(state.dumpError)throw Error('disk full during dump');return {archive:'test.dump'};},
+  runBackupTool:async()=>{calls.push('upload');if(state.uploadError)throw Error('network failed during transfer');}
+ };
+ Function(...Object.keys(deps),stripTypeScriptTypes('let manualBackupRunning=false,writerActivityEpoch=0;\n'+run+post))(...Object.values(deps));
+ async function request(options={}){
+  state=options;
+  const res=Object.assign(new EventEmitter(),{
+   req:{route:{path:'/api/backup/cloud-run'},method:'POST'},statusCode:200,set(){},
+   status(n){this.statusCode=n;return this;},json(body){this.body=body;}
+  });
+  tracker.queued(res);tracker.admitted(res);
+  bindAdmittedDesktopResponse(res,tracker,k=>checkpoint.enter(k));
+  await handle(res.req,res);
+  res.writableFinished=!options.drop;
+  res.emit(options.drop?'close':'finish');
+  return res;
+ }
+ return {f,checkpoint,request,calls};
+}
+for(const [flag,code] of [['localLow','LOCAL_CAPACITY'],['driveLow','DRIVE_CAPACITY'],['offline','QUOTA_UNAVAILABLE']]){
+ test('completed '+flag+' refusal allows clean close with or without retry',async t=>{
+  for(const retry of [false,true]){
+   const {f,request,checkpoint,calls}=cloudSession(t);
+   for(let n=0;n<4;n++){
+    const res=await request({[flag]:true});
+    assert.equal(res.statusCode,409);assert.equal(res.body.code,code);assert.equal(res.body.success,false);
+    assert.deepEqual(calls,[]);assert.equal(f.inspect().phase,'idle');
+   }
+   if(retry){assert.equal((await request()).body.success,true);assert.deepEqual(calls,['create','upload']);}
+   assert.equal(checkpoint.finishShutdown(true),true);
+   assert.equal(f.inspect().phase,'drained');
+  }
+ });
+}
+test('an existing failed upload reuses its archive without requesting new space',async t=>{
+ const {request,calls,checkpoint}=cloudSession(t);
+ assert.equal((await request({previous:{phase:'upload-failed',archive:'old.dump'},localLow:true})).body.success,true);
+ assert.deepEqual(calls,['verify','upload']);assert.equal(checkpoint.finishShutdown(true),true);
+});
+test('ambiguous failures remain blocked even after a successful backup',async t=>{
+ for(const options of [{localLow:true,drop:true},{dumpError:true},{uploadError:true},{lockError:true},{previous:{phase:'unknown'}}]){
+  const {request,checkpoint,f}=cloudSession(t);
+  assert.equal((await request(options)).statusCode,options.drop?409:500);
+  assert.equal((await request()).body.success,true);
+  assert.equal(checkpoint.finishShutdown(true),false);
+  assert.throws(f.inspect,{code:'ARS-DESKTOP-CHECKPOINT-BUSY'});
+ }
+});
+test('backup refusal cannot clear a concurrent database fault',async t=>{
+ const {checkpoint,request,f}=cloudSession(t);
+ const finish=checkpoint.enter('database');
+ await request({driveLow:true});assert.throws(f.inspect,/not proven settled/);
+ finish(false);assert.equal(checkpoint.finishShutdown(true),false);assert.throws(f.inspect,/not proven settled/);
+});

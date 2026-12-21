@@ -4947,6 +4947,17 @@ async function readFrequentCloudSchedule(){
  return row?.enabled===true&&row?.frequent_enabled===true;
 }
 const backupChangeObservationAllowed=()=>databaseWriteHealthy&&!shutdownRequested&&!interruptedWriteRequiresReview&&!writerHeartbeatRetrying&&!!singleWriterLease&&recoveryBusinessAllowed();
+// Explicit decisions only before starting a fresh archive or upload.
+// A rejected promise from a tool, lock or writer guard remains a failure.
+async function freshCloudCapacity(){
+ const storage=await inspectInstalledBackupStorage(backupRoot);
+ if(!storage.capacity.allowed)return {code:'LOCAL_CAPACITY',error:'Backup not started. Check free space on this computer and try again.'};
+ const quota=await inspectInstalledCloudQuota(process.cwd(),backupRoot,backupChangeObservationAllowed);
+ if(!quota)return {code:'QUOTA_UNAVAILABLE',error:'Backup not started. Check your Google Drive connection and try again.'};
+ if(!cloudBackupCapacity(quota,Math.max(64*1024**2,storage.largestSetBytes)).allowed)
+  return {code:'DRIVE_CAPACITY',error:'Backup not started. Check available Google Drive storage and try again.'};
+ return null;
+}
 async function installedCloudRun(){
  await assertCloudUploadAllowed();
  // Retry a retained failed upload first. Otherwise create a fresh protected local set.
@@ -4961,10 +4972,8 @@ async function installedCloudRun(){
   if(previous&&!['verified','local-failed'].includes(previous.phase))throw Error('Previous cloud operation requires review.');
   // Check the account's actual remaining quota before creating a fresh copy.
   // Failed uploads retain their existing archive and do not create another.
-  const storage=await inspectInstalledBackupStorage(backupRoot);
-  if(!storage.capacity.allowed)throw Error('Insufficient estimated local backup space.');
-  const quota=await inspectInstalledCloudQuota(process.cwd(),backupRoot,()=>databaseWriteHealthy&&!shutdownRequested&&!interruptedWriteRequiresReview&&recoveryBusinessAllowed());
-  if(!cloudBackupCapacity(quota,Math.max(64*1024**2,storage.largestSetBytes)).allowed)throw Error('Insufficient estimated Google Drive capacity.');
+  const refusal=await freshCloudCapacity();
+  if(refusal)return refusal;
   // Observation precedes the archive, so writes after it cannot be
   // incorrectly marked as included. Failure never suppresses daily backup.
   observation=await observeBusinessBackupChanges(pool,backupChangeObservationAllowed);
@@ -5007,7 +5016,10 @@ async function dailyInstalledCloudBackup(){
  if(!normal.run&&!await readFrequentCloudSchedule())return;
  if(manualBackupRunning||!backupChangeObservationAllowed()||registeredDesktopNeedsWriterCheck())return;
  lastCloudAttempt=Date.now();writerActivityEpoch++;manualBackupRunning=true;
- try{await installedCloudRun();}catch(e){console.error('Installed cloud backup failed; retained archive or recovery evidence available.',e);}
+ try{
+  const refusal=await installedCloudRun();
+  if(refusal)console.warn('Scheduled cloud backup deferred:',refusal.code);
+ }catch(e){console.error('Installed cloud backup failed; retained archive or recovery evidence available.',e);}
  finally{manualBackupRunning=false;}
 }
 // Fresh connection only: local operator, verified installed host, no replacement.
@@ -5266,6 +5278,7 @@ app.get('/api/backup/cloud-quota',requireRole(['Super Admin']),async(req,res)=>{
  try{
   const quota=await inspectInstalledCloudQuota(process.cwd(),backupRoot,()=>databaseWriteHealthy&&!shutdownRequested&&!interruptedWriteRequiresReview&&recoveryBusinessAllowed());
   const storage=await inspectInstalledBackupStorage(backupRoot);
+  if(!quota)return res.status(409).json({error:'Google Drive capacity unavailable. Check the connection and try again.'});
   return res.json({...quota,capacity:cloudBackupCapacity(quota,Math.max(64*1024**2,storage.largestSetBytes))});
  }catch{return res.status(503).json({error:'Google Drive capacity unavailable. Check the connection and try again.'});}
  finally{manualBackupRunning=false;}
@@ -5302,9 +5315,13 @@ app.post('/api/backup/cloud-run', requireRole(['Super Admin']), async (_req, res
   if (manualBackupRunning) return res.status(409).json({ error: 'Another backup operation is running.' });
   writerActivityEpoch++;manualBackupRunning=true;
   try {
-    await assertCloudUploadAllowed();
-    if(installedBackupMode())await installedCloudRun();
-    else await runBackupTool(process.execPath, [path.resolve('scripts/drive-backup.mjs')]);
+    if(installedBackupMode()){
+      const refusal=await installedCloudRun();
+      if(refusal)return res.status(409).json({success:false,...refusal});
+    }else{
+      await assertCloudUploadAllowed();
+      await runBackupTool(process.execPath, [path.resolve('scripts/drive-backup.mjs')]);
+    }
     res.json({ success: true });
   } catch { res.status(500).json({ error: 'Encrypted cloud backup failed. Check the Google Drive setup and backup status.' }); }
   finally { manualBackupRunning = false; }
@@ -5319,10 +5336,8 @@ app.post('/api/backup/frequent-schedule',requireRole(['Super Admin']),async(req,
   if(enabled){
    if(!await verifiedCloudOwner(req)||!await readInstalledCloudSchedule()||!await firstCloudBackupVerified(backupRoot))return res.status(409).json({error:'Verify your business email and enable daily encrypted backup first.'});
    await assertCloudUploadAllowed();
-   const storage=await inspectInstalledBackupStorage(backupRoot);
-   if(!storage.capacity.allowed)return res.status(409).json({error:'Insufficient estimated local backup capacity.'});
-   const quota=await inspectInstalledCloudQuota(process.cwd(),backupRoot,backupChangeObservationAllowed);
-   if(!cloudBackupCapacity(quota,Math.max(64*1024**2,storage.largestSetBytes)).allowed)return res.status(409).json({error:'Insufficient estimated Google storage.'});
+   const refusal=await freshCloudCapacity();
+   if(refusal)return res.status(409).json({success:false,...refusal});
   }
   if(!backupChangeObservationAllowed()||!cloudWizardAvailable(req))return res.status(409).json({error:'Backup protection changed.'});
   const result=await pool.query("UPDATE ars_installed_cloud_schedule SET frequent_enabled=$1,changed_at=NOW() WHERE id='local' AND ($1=false OR enabled=true) RETURNING id",[enabled]);

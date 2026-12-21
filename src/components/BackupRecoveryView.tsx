@@ -3,7 +3,7 @@ import React, { useState } from 'react';
 import { ConfirmationDialog,useConfirmationDialog } from './ConfirmationDialog';
 import {GoogleDriveSetupWizard} from './GoogleDriveSetupWizard';
 import {driveLabel,dailyLabel as cloudDailyLabel} from '../utils/driveStatus.mjs';
-import {activateDaily} from '../utils/driveActivation.mjs';
+import {activateDaily,DriveCapacityRefusal} from '../utils/driveActivation.mjs';
 import {CloudRecoveryDownloadPanel} from './CloudRecoveryDownloadPanel';
 import {CloudAccountPanel} from './CloudAccountPanel';
 import { Copy, DatabaseBackup, ShieldCheck, Cloud, HardDrive, RefreshCw, History, Settings, Search } from 'lucide-react';
@@ -77,7 +77,7 @@ export default function BackupRecoveryView({ authToken,startRecovery=false,onSta
       setCloudBusy(true);setCloudMessage('Checking Drive and uploading an encrypted backup…');
       await activateDaily(authToken,fetch);
       setCloudMessage('Encrypted backup verified. Daily backup is enabled.');
-    }catch{setCloudMessage('Setup not confirmed. Check the latest backup and schedule before retrying.');}
+    }catch(error){setCloudMessage(error instanceof DriveCapacityRefusal?error.message:'Setup not confirmed. Check the latest backup and schedule before retrying.');}
     finally{activating.current=false;setCloudBusy(false);void checkCloud();}
   }
   const [recoveryArchive,setRecoveryArchive] = useState('');

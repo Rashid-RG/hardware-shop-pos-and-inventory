@@ -31,3 +31,14 @@ test('do not retry or claim a schedule on ambiguous response',async()=>{
  await assert.rejects(activateDaily('example',send));
  assert.equal(calls.length,5);
 });
+test('first backup explains capacity refusals and never proceeds to scheduling',async()=>{
+ for(const [code,message] of [['LOCAL_CAPACITY',/this computer/],['DRIVE_CAPACITY',/Drive storage/],['QUOTA_UNAVAILABLE',/connection/],['OTHER',/Drive request failed/]]){
+  const paths=[];
+  await assert.rejects(activateDaily('example',async path=>{
+   paths.push(path);
+   if(paths.length===1)return {ok:true,json:async()=>ready};
+   return {ok:false,status:409,json:async()=>({success:false,code,error:'untrusted provider details'})};
+  }),message);
+  assert.deepEqual(paths,['/api/backup/cloud-readiness','/api/backup/cloud-run']);
+ }
+});

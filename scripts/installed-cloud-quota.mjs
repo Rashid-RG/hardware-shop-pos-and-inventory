@@ -24,8 +24,15 @@ export async function inspectInstalledCloudQuota(project,backupRoot,stillAllowed
  return withDriveBackupLock(backupRoot,async()=>{
   if(!stillAllowed())throw Error('Backup operation unavailable.');
   const {exe,args}=await resolveBackupRcloneArgs(project);
-  const {stdout}=await exec(exe,[...args,'about','ars-drive:','--json','--contimeout','10s','--timeout','15s','--retries','1','--low-level-retries','1'],{cwd:project,windowsHide:true,timeout:30000,maxBuffer:65536});
+  // A failed read-only "about" probe (offline, timeout, unknown quota)
+  // refuses new work. Lock acquisition, cleanup and safety checks must
+  // still succeed independently before this result can reach a caller.
+  let quota=null;
+  try{
+   const {stdout}=await exec(exe,[...args,'about','ars-drive:','--json','--contimeout','10s','--timeout','15s','--retries','1','--low-level-retries','1'],{cwd:project,windowsHide:true,timeout:30000,maxBuffer:65536});
+   quota=parseDriveQuota(stdout);
+  }catch{/* no confirmed quota */}
   if(!stillAllowed())throw Error('Backup operation unavailable.');
-  return {...parseDriveQuota(stdout),checkedAt:new Date().toISOString()};
+  return quota?{...quota,checkedAt:new Date().toISOString()}:null;
  });
 }
