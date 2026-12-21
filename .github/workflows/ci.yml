@@ -156,6 +156,8 @@ jobs:
         shell: powershell
         run: ./owner-tools/License-Manager.ps1 -CheckUI
       - run: npm ci
+      - name: Verify v1.0.50 TEST email-only invoice notice and original print layout
+        run: node --import tsx --test tests/invoice-email-notice.test.mjs
       - name: Check managed startup, TEST mail upgrades, owner enrollment and invoice routing in isolated fixtures
         shell: powershell
         run: |

@@ -113,7 +113,8 @@ export const renderArsInvoicePdf = async (
   const summaryBoxHeight = Math.max(70, 8 + 22 + 16 * (1 + Number(showDiscount) + Number(showTax) + (paymentArrangement?5:tx.paymentMethod === 'Cash' ? 0 : 2)));
   // Reserve the final-page signature area and handwriting space above it.
   const signatureY = footerY - 44;
-  const summaryHeight = 9 + summaryBoxHeight + 72;
+  const noticeHeight = meta.emailCopy ? 56 : 0;
+  const summaryHeight = 9 + summaryBoxHeight + 72 + noticeHeight;
   const issued = new Date(tx.date).toLocaleString('en-GB', {timeZone:'Asia/Colombo',day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',hour12:true});
   const title = (Number(tx.tax || 0) > 0 && company?.vatRegistrationNo ? 'TAX INVOICE' : 'CUSTOMER INVOICE') + (meta.emailCopy ? ' - '+meta.copyType.toUpperCase() : '');
   const wrap = (value:string,x:number,y:number,w:number,size=9,bold=false) => {
@@ -270,6 +271,20 @@ export const renderArsInvoicePdf = async (
     text(amount, 439, yy, 120, size, true, 'right', ink);
     summaryY += rowHeight;
   });
+  if (meta.emailCopy) {
+    // Leave the existing handwriting space intact on the final sheet.
+    const noticeY = footerY - 72 - noticeHeight + 6;
+    const navy = '#14263E';
+    doc.save();
+    doc.rect(px(left), noticeY, pw(width), 46).lineWidth(1).stroke(navy);
+    doc.rect(px(left), noticeY, pw(width), 18).fill(navy);
+    doc.rect(px(left), noticeY, pw(5), 18).fill('#F6BE32');
+    text('SYSTEM-GENERATED ELECTRONIC COPY', left+11, noticeY+4, 315, 10, true, 'left', '#FFFFFF');
+    text('FOR YOUR RECORDS', left+332, noticeY+5, width-342, 8.5, true, 'right', '#FFFFFF');
+    text('This invoice was automatically generated and sent by email.', left+11, noticeY+21, width-22, 10, true);
+    text('This copy does not contain a handwritten signature. Please retain the original printed invoice for your records.', left+11, noticeY+33, width-22, 9);
+    doc.restore();
+  }
   ['Prepared By', 'Received By', 'Authorized By'].forEach((title, i) => {
     const x = left + i * width / 3;
     doc.moveTo(px(x+18), signatureY).lineTo(px(x+width/3-18), signatureY).lineWidth(0.9).strokeColor(ink).stroke();
