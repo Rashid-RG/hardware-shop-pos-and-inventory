@@ -78,6 +78,7 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
  }
  async function verifyMailbox(operation:'request'|'confirm'){
   if(!canEdit||!status?.enabled||!status.verificationAvailable||!status.revision||dirty||stale||lock.current||busy||(operation==='confirm'&&(!challenge||!/^\d{6}$/.test(code))))return;
+  let checkInvoice=false;
   lock.current=true;setBusy(true);setVerificationMessage('');setReview(null);setReviewKind('');setReviewMessage('');
   const controller=new AbortController();active.current=controller;
   try{
@@ -85,10 +86,14 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
    const data=await response.json();
    if(controller.signal.aborted)return;
    if(operation==='request'&&(data.state==='accepted'||data.state==='uncertain')&&typeof data.challengeId==='string'){setChallenge(data.challengeId);setCode('');setVerificationMessage(data.state==='accepted'?'Code accepted by mail provider. Ask the customer to check their inbox.':'Delivery uncertain. If the customer receives a code, it can still be confirmed.');}
-   else if(operation==='confirm'&&response.ok&&data.state==='verified'){setChallenge('');setCode('');setVerificationMessage('Mailbox verified. Choose Refresh approval status to check Invoice PDF permission.');}
-   else setVerificationMessage(data.state==='not-confirmed'?'Code not confirmed. Check the code and expiration.':'Verification unavailable or awaiting reviewed recipient approval. Do not repeatedly request codes.');
+   else if(operation==='confirm'&&response.ok&&data.state==='verified'){setChallenge('');setCode('');checkInvoice=!!status.invoiceTest&&status.kinds.includes('invoice');setVerificationMessage(checkInvoice?'Mailbox verified. Checking invoice permission…':'Mailbox verified.');}
+   else setVerificationMessage(data.state==='not-confirmed'?'Code not confirmed. Check the code and expiration.':'Verification unavailable. Check the address, business authorization and email service. Do not repeatedly request codes.');
   }catch{if(!controller.signal.aborted)setVerificationMessage('Verification result unavailable. Do not assume the code was sent.');}
   finally{setCode('');lock.current=false;if(!controller.signal.aborted)setBusy(false);}
+  if(checkInvoice&&!controller.signal.aborted){
+   await refreshConsentReview('customer-invoice');
+   if(!controller.signal.aborted)setVerificationMessage('Mailbox verified. Check the invoice permission result.');
+  }
  }
  async function refreshConsentReview(kind:string|null){
   if(!canEdit||!status?.enabled||!status.verificationAvailable||!status.revision||dirty||stale||lock.current||busy)return;
@@ -127,36 +132,36 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
         dirty?'Review your changes below. Saving replaces the current consent and requires a new verification.':
         !status.enabled||!status.kinds.includes('invoice')?'With the customer’s permission, select automatic emails and Invoice PDF below. Record the evidence and save once.':
         !status.verificationAvailable?'Verification is temporarily unavailable. Leave the saved preferences unchanged.':
-        challenge?'Enter the six digits in the code field below and confirm within 10 minutes of the request.':
-        !review?'Choose Refresh approval status below to check the address and invoice permission together.':
-        review.mailbox==='not-confirmed'?'Address approval could not be confirmed. Check the connection and refresh once. If still unavailable, give the private handoff to the independent reviewer.':
+        challenge?'Enter the six digits below within 10 minutes. If expired, reopen this panel and request a new code.':
+        !review?'Choose Send verification code with the customer’s permission. For an existing setup, choose Refresh approval status.':
+        review.mailbox==='not-confirmed'?'For a new address, choose Send verification code once. If setup is blocked, check business approval.':
         review.mailbox==='awaiting-verification'?'Address approved. Request one verification code from the button below.':
         !review.localVerified?'The mailbox is verified but this PC has no matching confirmation. Ask the administrator to review it before requesting another code.':
-        review.permission!=='authorized'?'Mailbox verified. Ask the independent reviewer to check Invoice PDF permission using the private handoff, then refresh.':
+        review.permission!=='authorized'?'Mailbox verified. Invoice permission is still unconfirmed. Refresh status before requesting support.':
         'Invoice permission confirmed. The app checks each completed sale before sending. See delivery history below.'}</p>
       </div>}
       <p className="mt-1 break-all text-base font-bold">{status.email||'No email address saved'}</p>
       <p className="mt-2 text-xs text-slate-600">{status.reviewStatus==='administrator-reviewed'?'Administrator-reviewed consent recorded':'Customer consent review required'} · {status.invoiceTest?'Check mailbox and invoice permission below.':'Mailbox ownership not independently verified.'}</p>
-      <p role="status" className="mt-2 font-semibold text-amber-800">{status.invoiceTest?'TEST sends one original PDF per completed sale after consent, verification and hosted approval. The admin keeps a duplicate.':'Automatic delivery unavailable — settings only.'}</p>
+      <p role="status" className="mt-2 font-semibold text-amber-800">{status.invoiceTest?'TEST checks consent and permission before sending an invoice PDF for a new completed sale.':'Automatic delivery unavailable — settings only.'}</p>
       {stale&&<p role="alert" className="mt-2 text-rose-800">Customer address changed. Close and reopen the customer file before saving.</p>}
       {canEdit&&status.enabled&&status.verificationAvailable&&<div className="mt-3 space-y-2 border-t pt-3">
        <p className="font-semibold">Managed mailbox verification (staging)</p>
-       <p className="text-xs text-slate-600">Save permission first. A reviewed hosted recipient approval is required.</p>
-       <button type="button" disabled={busy||dirty||stale||review?.mailbox==='verified'} onClick={()=>void verifyMailbox('request')} className="rounded-lg border px-3 py-2 disabled:opacity-40">Send verification code</button>
+       <p className="text-xs text-slate-600">{status.invoiceTest?'Confirm the customer agrees to invoice PDFs. The six-digit code is valid for 10 minutes.':'Save permission first. A reviewed hosted recipient approval is required.'}</p>
+       <button type="button" disabled={busy||dirty||stale||!!challenge||(!!status.invoiceTest&&!status.kinds.includes('invoice'))||review?.mailbox==='verified'} onClick={()=>void verifyMailbox('request')} className="rounded-lg border px-3 py-2 disabled:opacity-40">Send verification code</button>
        {challenge&&<div className="flex flex-wrap gap-2"><input aria-label="Customer verification code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} disabled={busy||dirty||stale} onChange={e=>setCode(e.target.value.replace(/[^0-9]/g,''))} className="rounded-lg border p-2" placeholder="6-digit code"/><button type="button" disabled={busy||dirty||stale||code.length!==6} onClick={()=>void verifyMailbox('confirm')} className="rounded-lg border px-3 py-2 disabled:opacity-40">Confirm code</button></div>}
        {verificationMessage&&<p role="status" className="text-xs text-slate-700">{verificationMessage}</p>}
       </div>}
       {canEdit&&status.enabled&&status.verificationAvailable&&<div className="mt-3 space-y-3 border-t pt-3">
        <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">Hosted consent and permissions</h3><button type="button" disabled={busy||dirty||stale} onClick={()=>{setReviewKind('');void refreshConsentReview(null);}} className="rounded-lg border px-3 py-2 disabled:opacity-40">Refresh approval status</button></div>
-       <p className="text-xs text-slate-600">Local preferences are not hosted approval. Status checks never send email or change permission. Independent operator review remains required.</p>
+       <p className="text-xs text-slate-600">{status.invoiceTest?'The service checks invoice permission automatically after code confirmation. Refreshing status sends no email.':'Local preferences are not hosted approval. Status checks never send email or change permission. Independent operator review remains required.'}</p>
        {review&&!dirty&&!stale&&review.revision===status.revision&&<div className="space-y-2 rounded-lg border bg-white p-3">
         <p>Mailbox: <strong>{review.mailbox==='verified'?'Hosted verified':review.mailbox==='awaiting-verification'?'Approved address — code verification required':'Not confirmed'}</strong></p>
         <p>Independent local evidence: <strong>{review.localVerified?'Retained':'Not confirmed'}</strong></p>
-        <label className="block">Notification to check<select value={reviewKind} disabled={busy} onChange={e=>setReviewKind(e.target.value)} className="mt-1 block w-full rounded-lg border p-2"><option value="">Select notification</option>{review.reviewRequest.requestedKinds.map(k=><option key={k} value={k}>{hostedLabels[k]}</option>)}</select></label>
-        <button type="button" disabled={busy||!reviewKind} onClick={()=>void refreshConsentReview(reviewKind)} className="rounded-lg border px-3 py-2 disabled:opacity-40">Check permission</button>
+        {!status.invoiceTest&&<><label className="block">Notification to check<select value={reviewKind} disabled={busy} onChange={e=>setReviewKind(e.target.value)} className="mt-1 block w-full rounded-lg border p-2"><option value="">Select notification</option>{review.reviewRequest.requestedKinds.map(k=><option key={k} value={k}>{hostedLabels[k]}</option>)}</select></label>
+        <button type="button" disabled={busy||!reviewKind} onClick={()=>void refreshConsentReview(reviewKind)} className="rounded-lg border px-3 py-2 disabled:opacity-40">Check permission</button></>}
         {review.kind===reviewKind&&review.permission!=='not-checked'&&<p role="status" className="text-xs font-semibold">{review.permission==='authorized'?'Hosted permission confirmed at last check. Sending still requires runtime admission.':'Permission not confirmed — review required or service unavailable.'}</p>}
-        <button type="button" disabled={busy} onClick={()=>void copyReviewRequest()} className="block rounded-lg border px-3 py-2">Copy private review handoff</button>
-        <p className="text-xs text-slate-500">Contains customer email and requested permissions, not credentials or verification codes. This is not an approval command.</p>
+        {!status.invoiceTest&&<><button type="button" disabled={busy} onClick={()=>void copyReviewRequest()} className="block rounded-lg border px-3 py-2">Copy private review handoff</button>
+        <p className="text-xs text-slate-500">Contains customer email and requested permissions, not credentials or verification codes. This is not an approval command.</p></>}
        </div>}
        {reviewMessage&&<p role="status" className="text-xs text-slate-700">{reviewMessage}</p>}
       </div>}

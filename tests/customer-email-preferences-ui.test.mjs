@@ -37,3 +37,12 @@ test('delivery history filters existing records without granting send, retry or 
  assert.ok(ui.includes("entry.status==='retry'&&entry.nextAttemptAt"));
  assert.ok(ui.includes('Automatic delivery unavailable'));
 });
+
+test('TEST checks invoice approval automatically after verification and keeps code requests explicit',()=>{
+ const ui=read('src/components/CustomerEmailPreferencesEditor.tsx');
+ assert.ok(ui.includes("await refreshConsentReview('customer-invoice')"));
+ assert.ok(ui.includes("onClick={()=>void verifyMailbox('request')}"));
+ assert.ok(ui.includes("status.invoiceTest&&status.kinds.includes('invoice')"));
+ assert.ok(ui.includes('!status.invoiceTest&&<><button'));
+ assert.ok(read('src/components/BusinessEmailPanel.tsx').includes('confirmNewMailboxChecks:true'));
+});

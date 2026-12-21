@@ -274,3 +274,98 @@ test('unreviewed replacement requests stay generic even with the replacement ser
  assert.equal(f.sends.length,1);
  assert.equal((await f.call('status',{},f.bearer)).status,200);
 });
+
+async function invoiceFixture(t){
+ const f=await registeredProof(t);
+ Object.assign(f.env,{MAIL_INVOICE_REVIEW_ENABLED:'true',MAIL_CUSTOMER_VERIFICATION_ENABLED:'true',
+  MAIL_CUSTOMER_VERIFICATION_SECRET:token(),MAIL_INVOICE_MAILBOX_ENABLED:'true',MAIL_CUSTOMER_FINANCIAL_ENABLED:'true'});
+ assert.equal((await f.client.invoiceReview(f.binding,true)).state,'pending');
+ f.sql.exec("UPDATE mail_invoice_review SET approval_ref='review-123',approved_at=unixepoch()");
+ assert.equal((await f.client.invoiceReview(f.binding)).state,'approved');
+ const common={credentialId:f.binding.credentialId,expectedOwnerId:f.binding.ownerId,expectedInstallationId:f.binding.installationId,
+  expectedEmail:f.binding.email,customerEmail:'customer@example.com',stillCurrent:async()=>true};
+ const scope={shopId:'shop',customerId:'buyer',preferenceRevision:randomUUID()};
+ const verify=(operation,extra={})=>f.client.customerVerification({...common,...scope,invoiceConsent:true,operation,...extra});
+ const inspect=()=>f.client.customerFinancial({...common,operation:'inspect',kind:'customer-invoice',body:{binding:scope}});
+ const grants=()=>f.sql.prepare('SELECT kind FROM mail_customer_financial_grants WHERE enabled=1').all().map(r=>r.kind);
+ return {...f,common,scope,verify,inspect,grants};
+}
+test('reviewed invoice device grants only invoice after customer OTP and respects later withdrawal',async t=>{
+ const f=await invoiceFixture(t);
+ const {state,challengeId}=await f.verify('request');
+ assert.equal(state,'accepted');
+ assert.deepEqual(f.sends.at(-1).to,[{email:f.common.customerEmail}]);
+ assert.match(f.sends.at(-1).textContent,/invoice PDFs/);
+ const code=f.code();
+ assert.deepEqual(f.grants(),[]);
+ assert.notEqual((await f.verify('confirm',{challengeId,code:code==='111111'?'222222':'111111'})).state,'verified');
+ assert.deepEqual(f.grants(),[]);
+ assert.equal((await f.verify('confirm',{challengeId,code})).state,'verified');
+ assert.deepEqual(f.grants(),['customer-invoice']);
+ assert.equal((await f.inspect()).state,'authorized');
+ assert.notEqual((await f.verify('request',{customerEmail:'changed@example.com'})).state,'accepted');
+ const {customerConsentKey}=await import('../cloud/mail-relay/customer-revocation.mjs');
+ await f.client.revokeCustomerConsent({...f.common,consentKey:await customerConsentKey(f.scope)});
+ assert.notEqual((await f.inspect()).state,'authorized');
+ assert.notEqual((await f.verify('request')).state,'accepted');
+});
+for(const reason of ['disabled','owner revoked','withdrawn','expired','attempts','address changed','stale','unavailable'])test('no invoice permission on '+reason,async t=>{
+ const f=await invoiceFixture(t);
+ if(reason==='disabled')f.env.MAIL_INVOICE_MAILBOX_ENABLED='false';
+ const {state,challengeId}=await f.verify('request');
+ if(reason==='disabled'){assert.notEqual(state,'accepted');assert.equal(f.sends.length,1);return;}
+ assert.equal(state,'accepted');
+ const input={challengeId,code:f.code()};
+ if(reason==='owner revoked')f.sql.exec('UPDATE mail_invoice_review SET revoked=1');
+ if(reason==='withdrawn')f.sql.exec('INSERT INTO mail_customer_revocations SELECT owner_id,consent_key,unixepoch() FROM mail_invoice_mailbox_requests');
+ if(reason==='expired')f.sql.exec('UPDATE mail_customer_approvals SET expires_at=1');
+ if(reason==='attempts')f.sql.exec('UPDATE mail_customer_approvals SET attempts=5');
+ if(reason==='address changed')input.customerEmail='other@example.com';
+ if(reason==='stale')input.stillCurrent=async()=>false;
+ if(reason==='unavailable')f.env.MAIL_CUSTOMER_FINANCIAL_ENABLED='false';
+ assert.notEqual((await f.verify('confirm',input)).state,'verified');
+ assert.deepEqual(f.grants(),[]);
+});
+
+test('invoice OTP cooldown cannot strand another customer or replace a manual approval',async t=>{
+ const f=await invoiceFixture(t);
+ const first=await f.verify('request');
+ assert.equal(first.state,'accepted');
+ assert.notEqual((await f.verify('request',{customerId:'another'})).state,'accepted');
+ assert.equal(f.sql.prepare("SELECT count(*) AS n FROM mail_customer_approvals WHERE customer_id='another'").get().n,0);
+ f.sql.exec('UPDATE mail_invoice_mailbox_requests SET requested_at=requested_at-301; UPDATE mail_customer_approvals SET requested_at=requested_at-301');
+ const retry=await f.verify('request');
+ assert.equal(retry.state,'accepted');
+ assert.notEqual(retry.challengeId,first.challengeId);
+ assert.equal((await f.verify('confirm',{challengeId:retry.challengeId,code:f.code()})).state,'verified');
+ assert.deepEqual(f.grants(),['customer-invoice']);
+ f.sql.exec("INSERT INTO mail_customer_approvals(owner_id,owner_revision,shop_id,customer_id,preference_revision,email,enabled) SELECT owner_id,owner_revision,shop_id,'manual',preference_revision,'manual@example.com',1 FROM mail_customer_approvals");
+ assert.notEqual((await f.verify('request',{customerId:'manual',customerEmail:'manual@example.com'})).state,'accepted');
+});
+
+test('desktop insists on saved invoice evidence and retains a verified challenge before local admission',async t=>{
+ const {runManagedCustomerVerification}=await import('../backend/services/managedCustomerVerification.mjs');
+ const f=await invoiceFixture(t);
+ const row={revision:f.scope.preferenceRevision,email:f.common.customerEmail,incarnation:'2026-12-01',kinds:['invoice'],consent:false};
+ let retained,verified=false,inserted=false;
+ const db={connect:async()=>db,release(){},query:async sql=>{
+  if(sql.startsWith('INSERT INTO ars_customer_email_verification'))inserted=true;
+  return {rows:[row]};
+ }};
+ const guard={retainChallenge:async(s,c)=>{retained=c;return true;},authorizeChallenge:async(s,c)=>c===retained,
+  attestVerifiedChallenge:async(s,c)=>{verified=c===retained;return verified;},authorizeConsent:async()=>verified};
+ const run=(operation,extra={})=>runManagedCustomerVerification({db,...f.scope,revision:row.revision,operation,client:f.client,binding:f.binding,allowed:()=>true,guard,invoiceOnly:true,...extra});
+ assert.equal((await run('request')).state,'held-for-review');
+ row.consent=true;row.kinds=['quotation'];
+ assert.equal((await run('request')).state,'held-for-review');
+ assert.equal(f.sends.length,1);
+ row.kinds=['invoice'];
+ const result=await run('request');
+ assert.equal(result.state,'accepted');
+ assert.equal(retained,result.challengeId);
+ assert.equal((await run('confirm',{challengeId:randomUUID(),code:f.code()})).state,'held-for-review');
+ assert.equal(inserted,false);
+ assert.equal((await run('confirm',{challengeId:retained,code:f.code()})).state,'verified');
+ assert.ok(verified&&inserted);
+ assert.deepEqual(f.grants(),['customer-invoice']);
+});

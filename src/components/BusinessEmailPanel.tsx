@@ -59,10 +59,10 @@ export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConf
   try{
    if(action==='invoice-review'){
     if(!status?.ownerProof||!activationConsent||!password)return;
-    const reply=await request('/invoice-review',{currentPassword:password,consent:true,confirmation:'REQUEST CUSTOMER INVOICES ONLY'},true);
+    const reply=await request('/invoice-review',{currentPassword:password,consent:true,confirmation:'REQUEST CUSTOMER INVOICES ONLY',confirmNewMailboxChecks:true},true);
     setActivationConsent(false);
     setStatus(await request(''));
-    setMessage(reply.state==='approved'?'Invoice service approved. Each customer still needs verification, consent and a delivery grant.':
+    setMessage(reply.state==='approved'?'Invoice service approved. Save customer consent and confirm the code sent to their email.':
      reply.state==='pending'?'Invoice request recorded. Independent approval is pending.':'Approval is unconfirmed. Check with the TEST operator before sending.');
     return;
    }
@@ -156,10 +156,10 @@ export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConf
      {status.ownerProof.expiresAt&&<p>Valid until {new Date(status.ownerProof.expiresAt*1000).toLocaleString()}</p>}
      {status.ownerProof.checkedAt&&<p>Last checked {new Date(status.ownerProof.checkedAt).toLocaleString()}</p>}
      <p className="mt-3 font-semibold">Customer invoice PDFs</p>
-     {status.invoiceReview==='approved'?<p>Approved at last check. Only verified customers with current consent and a delivery grant are eligible.</p>:
+     {status.invoiceReview==='approved'?<p>Computer approved. Save consent and confirm the customer’s email code to enable invoice PDFs.</p>:
       <details className="mt-2"><summary className="cursor-pointer text-amber-300">{status.invoiceReview?'Check invoice approval':'Request invoice delivery'}</summary>
-       <p>Complete this before adding customer email preferences. This requests separate approval for the TEST computer. No invoice is sent by this request.</p>
-       <label className="my-2 flex items-start gap-2"><input type="checkbox" checked={activationConsent} disabled={busy} onChange={e=>setActivationConsent(e.target.checked)}/>I authorize automatic invoice PDFs for verified customers who consent, once the service approves this computer.</label>
+       <p>Request approval once for this TEST computer. Saved preferences alone cannot enable delivery. Each new customer must confirm invoice emails with a code.</p>
+       <label className="my-2 flex items-start gap-2"><input type="checkbox" checked={activationConsent} disabled={busy} onChange={e=>setActivationConsent(e.target.checked)}/>I authorize new mailbox checks and automatic invoice PDFs for consenting, verified customers once this computer is approved.</label>
        <label>Administrator password<input className="my-2 block w-full rounded bg-slate-800 p-2" type="password" autoComplete="current-password" value={password} disabled={busy} onChange={e=>setPassword(e.target.value)}/></label>
        <button type="button" disabled={!activationConsent||!password||busy} onClick={()=>void operate('invoice-review')} className="rounded bg-amber-400 p-2 font-bold text-slate-950 disabled:opacity-50">Request or check approval</button>
       </details>}

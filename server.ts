@@ -4308,15 +4308,18 @@ app.post('/api/admin/managed-mail-staging/invoice-review',requireRole(['Super Ad
    owner:{revision,userId:String(row.user_id),userCreatedAt:new Date(row.user_created_at).toISOString(),email:row.email,role:'Super Admin',enabled:true,verified:true},database});
   if(!selected||selected.binding.installationId!==revision||selected.binding.ownerId!=='self_'+revision||!allowed())throw Error();
   if(!await openCustomerDeliveryGuard(runtimePaths.root,revision,database)){
-   // Never reconstruct lost evidence from restored transactions or prior consent.
+   // Initial settings may predate the invoice device. Never import a
+   // verified recipient, consent proof or delivery attempt from the database.
    const history=await pool.query(`SELECT EXISTS(SELECT 1 FROM ars_customer_email_outbox) OR
      EXISTS(SELECT 1 FROM ars_customer_email_attempts) OR EXISTS(SELECT 1 FROM ars_customer_email_verification)
-     OR EXISTS(SELECT 1 FROM ars_customer_email_preferences) AS present`);
+     OR EXISTS(SELECT 1 FROM ars_customer_email_preflight) AS present,
+     EXISTS(SELECT 1 FROM ars_customer_email_preferences) AS preferences`);
    const dir=path.join(runtimePaths.root,'customer-email-delivery-evidence');
    const missing=await fs.promises.lstat(dir).then(()=>false,(e:NodeJS.ErrnoException)=>e.code==='ENOENT');
    if(!allowed())throw Error();
-   if(!missing||history.rows[0]?.present!==false){
-    return res.status(409).json({error:'This PC has customer preferences or email history without a matching delivery record. Keep the records and request a TEST setup review. No invoice request was sent.'});
+   if(!missing||history.rows[0]?.present!==false||
+      (history.rows[0]?.preferences!==false&&req.body?.confirmNewMailboxChecks!==true)){
+    return res.status(409).json({error:'This PC needs a review of existing customer email records before setup. Keep the records and request a TEST setup review. No invoice request was sent.'});
    }
    if((await client.invoiceReview(selected.binding)).state!=='off')throw Error();
    if(!allowed())throw Error();
@@ -8238,7 +8241,7 @@ app.post('/api/customers/:id/email-verification/:operation',requireRole(['Super 
    const review=await inspectCustomerConsentReview({db:pool,shopId:scope.shopId,customerId,revision:body.revision,kind:body.kind,client,binding:selected.binding,allowed,guard});
    return res.status(review.state==='review'?200:409).json(review);
   }
-  const result=await runManagedCustomerVerification({db:pool,shopId:scope.shopId,customerId,revision:body.revision,operation,challengeId:body.challengeId,code:body.code,client,binding:selected.binding,allowed,guard});
+  const result=await runManagedCustomerVerification({db:pool,shopId:scope.shopId,customerId,revision:body.revision,operation,challengeId:body.challengeId,code:body.code,client,binding:selected.binding,allowed,guard,invoiceOnly:signupInvoiceApproved()});
   return res.status(['accepted','verified'].includes(result.state)?200:result.state==='uncertain'?202:409).json(result);
  }catch{return res.status(503).json({state:'held-for-review'});}
 });

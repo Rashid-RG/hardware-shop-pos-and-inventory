@@ -125,7 +125,7 @@ test('unsupported package or runtime cannot initialize installed TEST mail',()=>
   [true,'win32',true,{version:'1.0.43'}],[true,'win32',true,{...packaged,arsWindowsTestMailProtocol:'unknown'}]
  ])assert.equal(selectMail(production,{platform},{external},build,assert.fail,assert.fail),null);
 });
-test('invoice request stops before creating evidence when customer preferences already exist',async()=>{
+test('invoice request stops before creating evidence when customer email history already exists',async()=>{
  const code=serverSource.slice(serverSource.indexOf('if(!await openCustomerDeliveryGuard(runtimePaths.root,revision,database)){'),
   serverSource.indexOf('const result=await client.invoiceReview(selected.binding,true)'));
  assert.match(code,/EXISTS\(SELECT 1 FROM ars_customer_email_preferences\)/);
@@ -135,4 +135,20 @@ test('invoice request stops before creating evidence when customer preferences a
  const reply=await review(async()=>null,{root:'test'},'rev',{}, {query:async()=>({rows:[{present:true}]})},{join},
   {promises:{lstat:async()=>{throw Object.assign(Error(),{code:'ENOENT'})}}},()=>true,res,{invoiceReview:assert.fail},{},assert.fail);
  assert.match(reply.error,/setup review/);
+});
+
+test('preferences alone require explicit consent for fresh mailbox checks and never recreate a previous binding',async()=>{
+ const code=serverSource.slice(serverSource.indexOf('if(!await openCustomerDeliveryGuard(runtimePaths.root,revision,database)){'),
+  serverSource.indexOf('const result=await client.invoiceReview(selected.binding,true)'));
+ const review=Function('openCustomerDeliveryGuard','runtimePaths','revision','database','pool','path','fs','allowed','res','client','selected','createCustomerDeliveryBinding','req',
+  'return (async()=>{'+code.replace('(e:NodeJS.ErrnoException)','(e)')+'})()');
+ for(const [confirm,history,remote,expected] of [[false,false,'off',false],[true,true,'off',false],[true,false,'pending',false],[true,false,'off',true]]){
+  let created=false;
+  const run=()=>review(async()=>created,{root:'test'},'rev',{}, {query:async()=>({rows:[{present:history,preferences:true}]})},{join},
+   {promises:{lstat:async()=>{throw Object.assign(Error(),{code:'ENOENT'})}}},()=>true,{status(){return this},json(data){return data}},
+   {invoiceReview:async()=>({state:remote})},{binding:{}},async()=>{created=true},{body:{confirmNewMailboxChecks:confirm}});
+  if(remote==='pending')await assert.rejects(run);
+  else await run();
+  assert.equal(created,expected);
+ }
 });

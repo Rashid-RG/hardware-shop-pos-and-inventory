@@ -4,10 +4,11 @@
 import {customerEmailHeldStaging,holdCustomerRegistrationEmail} from './customerEmailDelivery.mjs';
 const uuid=v=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(v);
 const held=()=>({state:'held-for-review'});
-export async function runManagedCustomerVerification({db,shopId,customerId,revision,operation,challengeId,code,client,binding,allowed,guard}){
+export async function runManagedCustomerVerification({db,shopId,customerId,revision,operation,challengeId,code,client,binding,allowed,guard,invoiceOnly=false}){
  if(!['request','confirm'].includes(operation)||!uuid(revision)||typeof allowed!=='function'||!allowed()||!guard||['retainChallenge','authorizeChallenge','attestVerifiedChallenge','authorizeConsent'].some(k=>typeof guard[k]!=='function'))return held();
  const read=async(c=db,lock=false)=>{
-  const row=(await c.query("SELECT p.revision,p.email,c.created_at::text AS incarnation FROM customers c JOIN ars_customer_email_preferences p ON p.shop_id=c.shop_id AND p.customer_id=c.id AND p.customer_created_at=c.created_at AND p.email=c.email WHERE c.shop_id=$1 AND c.id=$2 AND p.revision=$3 AND p.enabled"+(lock?" FOR UPDATE OF c,p":""),[shopId,customerId,revision])).rows[0];
+  const row=(await c.query("SELECT p.revision,p.email,c.created_at::text AS incarnation,p.kinds,(length(btrim(p.evidence))>0) AS consent FROM customers c JOIN ars_customer_email_preferences p ON p.shop_id=c.shop_id AND p.customer_id=c.id AND p.customer_created_at=c.created_at AND p.email=c.email WHERE c.shop_id=$1 AND c.id=$2 AND p.revision=$3 AND p.enabled"+(lock?" FOR UPDATE OF c,p":""),[shopId,customerId,revision])).rows[0];
+  if(invoiceOnly&&(!row?.consent||!Array.isArray(row.kinds)||!row.kinds.includes('invoice')))return null;
   return row||null;
  };
  const current=await read();
@@ -16,7 +17,7 @@ export async function runManagedCustomerVerification({db,shopId,customerId,revis
  const matches=row=>!!row&&row.revision===current.revision&&row.email===current.email&&row.incarnation===current.incarnation;
  const stillCurrent=async()=>allowed()&&matches(await read())&&allowed()&&(operation!=='confirm'||await guard.authorizeChallenge(scope,challengeId)===true);
  if(operation==='confirm'&&(!uuid(challengeId)||!await stillCurrent()))return held();
- const result=await client.customerVerification({credentialId:binding.credentialId,expectedEmail:binding.email,expectedOwnerId:binding.ownerId,expectedInstallationId:binding.installationId,shopId,customerId,preferenceRevision:revision,customerEmail:current.email,operation,challengeId,code,stillCurrent});
+ const result=await client.customerVerification({credentialId:binding.credentialId,expectedEmail:binding.email,expectedOwnerId:binding.ownerId,expectedInstallationId:binding.installationId,shopId,customerId,preferenceRevision:revision,customerEmail:current.email,invoiceConsent:invoiceOnly,operation,challengeId,code,stillCurrent});
  if(!await stillCurrent())return held();
  if(operation==='request'&&['accepted','uncertain'].includes(result?.state)&&uuid(result.challengeId)){
   if(!await guard.retainChallenge(scope,result.challengeId)||!await stillCurrent())return held();

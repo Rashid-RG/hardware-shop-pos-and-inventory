@@ -84,7 +84,8 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
  const url=new URL(request.url);
  const match=/^\/v1\/notifications\/([a-z-]+)$/.exec(url.pathname);
  const verification=url.pathname==='/v1/verification/request'?'request':url.pathname==='/v1/verification/confirm'?'confirm':null;
- const customerVerification=url.pathname==='/v1/customer-verification/request'?'request':url.pathname==='/v1/customer-verification/confirm'?'confirm':url.pathname==='/v1/customer-verification/status'?'status':null;
+ const invoiceOtp=/^\/v1\/invoice-mailbox\/(request|confirm)$/.exec(url.pathname)?.[1];
+ const customerVerification=invoiceOtp?invoiceOtp:url.pathname==='/v1/customer-verification/request'?'request':url.pathname==='/v1/customer-verification/confirm'?'confirm':url.pathname==='/v1/customer-verification/status'?'status':null;
  const customerRoute=customerNotificationRoute(url.pathname);
  const customerFinancial=customerRoute?.operation==='submit'?customerRoute.kind:null;
  const customerGrant=customerRoute?.operation==='inspect'?customerRoute.kind:null;
@@ -162,8 +163,19 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
  if(customerVerification){
   if(env.MAIL_CUSTOMER_VERIFICATION_ENABLED!=='true')return response(503,'unavailable');
   let body;try{body=await readBoundedJson(request,4096);}catch{return response(400,'not-submitted');}
+  let invoiceEmail;
+  if(invoiceOtp){
+   if(!invoiceDevice||env.MAIL_INVOICE_MAILBOX_ENABLED!=='true'||!customerNotificationEnabled(env,'customer-invoice'))return response(403,'unavailable');
+   if(!body||body.purpose!=='customer-invoice')return response(400,'not-submitted');
+   delete body.purpose;
+   if(invoiceOtp==='request'){
+    invoiceEmail=body.email;
+    if(typeof invoiceEmail!=='string')return response(400,'not-submitted');
+    delete body.email;
+   }
+  }
   if(!validCustomerVerificationInput(body,customerVerification==='confirm')||typeof body.addressProof!=='string')return response(400,'not-submitted');
-  const args={db:env.DB,token,body,secret:env.MAIL_CUSTOMER_VERIFICATION_SECRET,apiKey:env.BREVO_API_KEY,sender,globalDailyLimit:Number(env.MAIL_GLOBAL_DAILY_LIMIT),fetchImpl};
+  const args={db:env.DB,token,body,invoiceEmail,invoice:!!invoiceOtp,secret:env.MAIL_CUSTOMER_VERIFICATION_SECRET,apiKey:env.BREVO_API_KEY,sender,globalDailyLimit:Number(env.MAIL_GLOBAL_DAILY_LIMIT),fetchImpl};
   const result=customerVerification==='status'?await inspectCustomerVerification(args):customerVerification==='request'?await requestCustomerVerification(args):await confirmCustomerVerification(args);
   return new Response(JSON.stringify(result),{status:['accepted','verified','authorized'].includes(result.state)?200:result.state==='uncertain'?202:409,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
  }

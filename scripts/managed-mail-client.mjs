@@ -186,9 +186,9 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
    if(record.email!==expectedEmail||!(selfService(record)?await ownerProof(record):await resolve(record,renewalEnabled)))return {state:'unavailable'};
    return {state:'authorized',ownerId:record.ownerId,installationId:record.installationId};
   },
-  // Customer OTP is managed independently by the relay. An address digest is
-  // an equality assertion, never a destination override.
-  async customerVerification({credentialId,expectedEmail,expectedOwnerId,expectedInstallationId,shopId,customerId,preferenceRevision,customerEmail,operation,challengeId,code,stillCurrent}){
+  // Only the reviewed invoice device may submit a saved customer address
+  // for OTP enrollment. Existing notification paths accept address proofs only.
+  async customerVerification({credentialId,expectedEmail,expectedOwnerId,expectedInstallationId,shopId,customerId,preferenceRevision,customerEmail,operation,challengeId,code,stillCurrent,invoiceConsent=false}){
    if(!['request','confirm','inspect'].includes(operation)||!accountIdValid(preferenceRevision)||!['shopId','customerId'].every(k=>typeof ({shopId,customerId})[k]==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(({shopId,customerId})[k]))||customerId==='cust-walkin'||typeof customerEmail!=='string'||!customerEmail||typeof stillCurrent!=='function'||(operation==='confirm'&&(!accountIdValid(challengeId)||typeof code!=='string'||!/^[0-9]{6}$/.test(code))))return {state:'held-for-review'};
    return exclusively(credentialId,async()=>{
     try{
@@ -201,6 +201,20 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
       const r=await post('/v1/customer-verification/status',active,body),d=r.data;
       return r.status===200&&d?.state==='authorized'&&Object.keys(body).every(k=>d[k]===body[k])&&typeof d.verified==='boolean'?d:null;
      };
+     if(invoiceConsent&&selfService(record)&&operation!=='inspect'){
+      if(!await stillCurrent()||!renewalAllowed())return {state:'held-for-review'};
+      const data={...body,purpose:'customer-invoice',...(operation==='request'?{email:customerEmail}:{challengeId,code})};
+      const result=await post('/v1/invoice-mailbox/'+operation,active,data);
+      if(!await stillCurrent()||!renewalAllowed())return {state:'held-for-review'};
+      if(operation==='request'){
+       if(((result.status===200&&result.data?.state==='accepted')||(result.status===202&&result.data?.state==='uncertain'))&&accountIdValid(result.data.challengeId))
+        return {state:result.data.state,challengeId:result.data.challengeId};
+       return {state:'held-for-review'};
+      }
+      const confirmed=await inspect();
+      return confirmed?.verified&&confirmed.challengeId===challengeId&&await stillCurrent()&&renewalAllowed()
+       ?{state:'verified',challengeId}:result.status===409&&result.data?.state==='not-confirmed'?{state:'not-confirmed'}:{state:'held-for-review'};
+     }
      const prior=await inspect();
      if(!prior||!await stillCurrent()||!renewalAllowed())return {state:'held-for-review'};
      if(operation==='inspect')return {state:'authorized',verified:prior.verified};
