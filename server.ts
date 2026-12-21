@@ -3148,6 +3148,13 @@ app.get('/api/desktop-update/status', (req, res) => {
   res.set('Cache-Control', 'no-store').json({...offer,preparedUpdateOnClose:automaticDesktopUpdate?.readyVersion(offer)??null});
 });
 
+// Use exclusively for completed precondition checks, before dispatch.
+// Do not call from an exception handler or after starting an operation.
+function serviceUnavailableBeforeWork(res:express.Response,error:string){
+ res.status(503);
+ mutationAdmission.confirmUnavailableBeforeWork(res);
+ return res.json({error});
+}
 const desktopUpdateDetails=()=>({
  installedVersion:buildPackage.version,
  platform:process.platform==='win32'?'Windows':process.platform==='linux'?'Linux Mint':process.platform,
@@ -3163,13 +3170,13 @@ app.get('/api/desktop-update/details',requireAuth,requireRole(['Super Admin']),(
 });
 app.post('/api/desktop-update/check',requireAuth,requireRole(['Super Admin']),async(req,res)=>{
  if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
- if(shutdownRequested)return res.status(503).json({error:'Maintenance in progress.'});
+ if(shutdownRequested)return serviceUnavailableBeforeWork(res,'Maintenance in progress.');
  await desktopUpdateMonitor?.checkNow();
  res.set('Cache-Control','no-store').json(desktopUpdateDetails());
 });
 app.post('/api/desktop-update/download',requireAuth,requireRole(['Super Admin']),(req,res)=>{
  if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
- if(shutdownRequested||!desktopUpdateDownload||!desktopUpdateMonitor)return res.status(503).json({error:'Desktop update service unavailable.'});
+ if(shutdownRequested||!desktopUpdateDownload||!desktopUpdateMonitor)return serviceUnavailableBeforeWork(res,'Desktop update service unavailable.');
  const offer=desktopUpdateMonitor.status() as {state:string;version?:string};
  if(offer.state!=='available'||typeof offer.version!=='string'||req.body?.version!==offer.version)return res.status(409).json({error:'Check for updates and review the offered version first.'});
  if(!desktopUpdateDownload.start(offer.version))return res.status(409).json({error:'A download is already running or verified.'});
@@ -3177,7 +3184,7 @@ app.post('/api/desktop-update/download',requireAuth,requireRole(['Super Admin'])
 });
 app.post('/api/desktop-update/prepare-one-click',requireAuth,requireRole(['Super Admin']),(req,res)=>{
  if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
- if(!['win32','linux'].includes(process.platform)||shutdownRequested||!desktopUpdateDownload||!desktopUpdateMonitor)return res.status(503).json({error:'Desktop update preparation unavailable.'});
+ if(!['win32','linux'].includes(process.platform)||shutdownRequested||!desktopUpdateDownload||!desktopUpdateMonitor)return serviceUnavailableBeforeWork(res,'Desktop update preparation unavailable.');
  const offer=desktopUpdateMonitor.status() as {state:string;version?:string};
  if(offer.state!=='available'||typeof offer.version!=='string'||req.body?.version!==offer.version)return res.status(409).json({error:'Check for updates and review the offered version first.'});
  if(!desktopUpdateDownload.prepareOneClick(offer.version))return res.status(409).json({error:'Update preparation is already running or completed.'});
@@ -3185,20 +3192,20 @@ app.post('/api/desktop-update/prepare-one-click',requireAuth,requireRole(['Super
 });
 app.post('/api/desktop-update/prepare',requireAuth,requireRole(['Super Admin']),(req,res)=>{
  if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
- if(shutdownRequested||!desktopUpdateDownload)return res.status(503).json({error:'Desktop update service unavailable.'});
+ if(shutdownRequested||!desktopUpdateDownload)return serviceUnavailableBeforeWork(res,'Desktop update service unavailable.');
  if(typeof req.body?.version!=='string'||!desktopUpdateDownload.prepare(req.body.version))return res.status(409).json({error:'A verified download is required, or preparation is already running.'});
  res.set('Cache-Control','no-store').status(202).json(desktopUpdateDetails());
 });
 app.post('/api/desktop-update/prepare-build',requireAuth,requireRole(['Super Admin']),(req,res)=>{
  if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
- if(shutdownRequested||!desktopUpdateDownload)return res.status(503).json({error:'Desktop update service unavailable.'});
+ if(shutdownRequested||!desktopUpdateDownload)return serviceUnavailableBeforeWork(res,'Desktop update service unavailable.');
  if(typeof req.body?.version!=='string'||!desktopUpdateDownload.prepareBuild(req.body.version))return res.status(409).json({error:'Verified Windows source staging is required.'});
  res.set('Cache-Control','no-store').status(202).json(desktopUpdateDetails());
 });
 app.post('/api/desktop-update/preflight-backup',requireAuth,requireRole(['Super Admin']),(req,res)=>{
  if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||''))return res.status(404).end();
  if(!canAccessBackup((req as AppRequest).authUser,req.socket.remoteAddress))return res.sendStatus(403);
- if(shutdownRequested||!desktopUpdateDownload||!databaseWriteHealthy||!installedBackupMode())return res.status(503).json({error:'Verified installed database required.'});
+ if(shutdownRequested||!desktopUpdateDownload||!databaseWriteHealthy||!installedBackupMode())return serviceUnavailableBeforeWork(res,'Verified installed database required.');
  if(manualBackupRunning)return res.status(409).json({error:'Another backup operation is running.'});
  if(req.body?.confirmation!=='CREATE PREFLIGHT BACKUP'||typeof req.body?.version!=='string')return res.status(400).json({error:'Explicit preflight backup approval required.'});
  writerActivityEpoch++;manualBackupRunning=true;
@@ -3629,7 +3636,7 @@ app.get('/api/auth/recovery-status', (req, res) => {
 app.post('/api/auth/recovery/request', recoveryLimiter, async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const config = recoveryConfig();
-  if (!config && !managedRecoveryAllowed(req)) return res.status(503).json({ error: 'Email recovery is unavailable.' });
+  if (!config && !managedRecoveryAllowed(req)) return serviceUnavailableBeforeWork(res,'Email recovery is unavailable.');
   const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
   if (!email || email.length > 254) return res.status(400).json({error:'Enter a valid email address.'});
   const message = { message: 'If this account is eligible, a verification code will be sent.' };
@@ -3665,7 +3672,7 @@ app.post('/api/auth/recovery/request', recoveryLimiter, async (req, res) => {
 app.post('/api/auth/recovery/complete', recoveryLimiter, async (req,res) => {
   res.setHeader('Cache-Control','no-store');
   const config = recoveryConfig();
-  if (!config && !managedRecoveryAllowed(req)) return res.status(503).json({error:'Email recovery is unavailable.'});
+  if (!config && !managedRecoveryAllowed(req)) return serviceUnavailableBeforeWork(res,'Email recovery is unavailable.');
   const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
   const code = typeof req.body?.code === 'string' ? req.body.code : '';
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
@@ -4110,7 +4117,7 @@ app.post('/api/admin/business-email/request',requireRole(['Super Admin']),requir
  const account=ownerEmailAccount(req),config=recoveryConfig();
  const password=typeof req.body?.currentPassword==='string'?req.body.currentPassword:'';
  if(!account||!validNotificationEmail(account.email)||!password||password.length>128||!await bcrypt.compare(password,account.passwordHash))return res.status(401).json({error:'Current administrator password is incorrect.'});
- if(!config)return res.status(503).json({error:'Configure the protected email connection first.'});
+ if(!config)return serviceUnavailableBeforeWork(res,'Configure the protected email connection first.');
  const reactivate=req.body?.reactivate===true;
  const code=String(randomInt(0,1000000)).padStart(6,'0'),challenge=randomUUID();let revision=getAuthRevision(account);
  let client:PoolClient|undefined;
@@ -4809,10 +4816,32 @@ app.post('/api/backup/local-run', requireRole(['Super Admin']), async (_req, res
   if (!manualBackupAvailable()) return res.status(403).json({ error: 'Local backup button is not enabled on this database host.' });
   if (manualBackupRunning) return res.status(409).json({ error: 'A manual backup is already running.' });
   writerActivityEpoch++;manualBackupRunning=true;
-  try{res.json(await createVerifiedLocalBackup());}
+  try{
+    // Refuse only before launching the backup process. The native tool
+    // still owns its atomic lock check, including races after this check.
+    if(installedBackupMode()){
+      const refusal=await localBackupRefusal();
+      if(refusal)return res.status(409).json({success:false,...refusal});
+    }
+    res.json(await createVerifiedLocalBackup());
+  }
   catch{res.status(500).json({error:'Backup or verification failed. Check Docker and the database host configuration.'});}
   finally{manualBackupRunning=false;}
 });
+
+async function localBackupRefusal(){
+ try{
+  const names=await fs.promises.readdir(backupRoot);
+  if(names.some(name=>['.ars-local-backup.lock','.ars-drive-recovery.lock'].includes(name.toLowerCase())))
+   return {code:'BACKUP_HELD',error:'Backup not started. A backup or recovery lock exists. Keep the lock and check backup status.'};
+  const disk=await fs.promises.statfs(backupRoot);
+  if(disk.bavail<=0)return {code:'LOCAL_CAPACITY',error:'Backup not started. No free space on the database computer.'};
+ }catch(error){
+  // A fresh installation may rely on the native tool to create backups/.
+  if((error as NodeJS.ErrnoException).code!=='ENOENT')return {code:'STORAGE_UNAVAILABLE',error:'Backup not started. Check access to the backup folder.'};
+ }
+ return null;
+}
 
 // Only managed archives and their exact companions can be accessed.
 const managedBackupName = /^ars-[a-z0-9_-]+-(?:with-uploads|database-only)\.dump$/i;
@@ -4950,9 +4979,12 @@ const backupChangeObservationAllowed=()=>databaseWriteHealthy&&!shutdownRequeste
 // Explicit decisions only before starting a fresh archive or upload.
 // A rejected promise from a tool, lock or writer guard remains a failure.
 async function freshCloudCapacity(){
- const storage=await inspectInstalledBackupStorage(backupRoot);
+ const storage=await inspectInstalledBackupStorage(backupRoot).catch(()=>null);
+ if(!storage)return {code:'STORAGE_UNAVAILABLE',error:'Backup not started. Check access to the backup folder.'};
+ if(storage.retention?.held)return {code:'BACKUP_HELD',error:'Backup not started. A backup or recovery lock exists. Check backup status and keep the lock.'};
  if(!storage.capacity.allowed)return {code:'LOCAL_CAPACITY',error:'Backup not started. Check free space on this computer and try again.'};
- const quota=await inspectInstalledCloudQuota(process.cwd(),backupRoot,backupChangeObservationAllowed);
+ const quota=await inspectInstalledCloudQuota(process.cwd(),backupRoot,backupChangeObservationAllowed,()=>shutdownRequested);
+ if(shutdownRequested)return {code:'STOPPING',error:'Backup not started. The application is closing.'};
  if(!quota)return {code:'QUOTA_UNAVAILABLE',error:'Backup not started. Check your Google Drive connection and try again.'};
  if(!cloudBackupCapacity(quota,Math.max(64*1024**2,storage.largestSetBytes)).allowed)
   return {code:'DRIVE_CAPACITY',error:'Backup not started. Check available Google Drive storage and try again.'};
@@ -4977,15 +5009,27 @@ async function installedCloudRun(){
   // Observation precedes the archive, so writes after it cannot be
   // incorrectly marked as included. Failure never suppresses daily backup.
   observation=await observeBusinessBackupChanges(pool,backupChangeObservationAllowed);
+  if(shutdownRequested)return {code:'STOPPING',error:'Backup not started. The application is closing.'};
+  if(!backupChangeObservationAllowed())throw Error('Backup protection changed.');
   archive=(await createVerifiedLocalBackup()).archive;
  }
  await runBackupTool(process.execPath,[path.resolve('scripts/drive-backup.mjs'),'--upload-existing',archive]);
  if(observation)try{await retainBusinessBackupBaseline(backupRoot,archive,observation,backupChangeObservationAllowed);}catch{/* optional baseline only */}
 }
 let lastCloudAttempt=0,lastFrequentCheck=0;
+// Only the scheduler's SELECTs use this deferral. Never infer that an
+// unavailable schedule is disabled for account setup or recovery. Pool
+// release, commit evidence and writer health are tracked independently.
+async function scheduledBackupEnabled(frequent=false){
+ try{return frequent?await readFrequentCloudSchedule():await readInstalledCloudSchedule();}
+ catch{
+  console.warn('Scheduled backup deferred. Schedule could not be read.');
+  return false;
+ }
+}
 async function dailyInstalledCloudBackup(){
  if(!installedBackupMode()||manualBackupRunning||shutdownRequested||!databaseWriteHealthy||Date.now()-lastCloudAttempt<frequentIntervalMs)return;
- if(!await readInstalledCloudSchedule())return;
+ if(!await scheduledBackupEnabled())return;
  let status:any=null;
  try{
   const file=path.join(backupRoot,'drive-status.json');
@@ -4996,7 +5040,7 @@ async function dailyInstalledCloudBackup(){
  }catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')return;}
  const normal=installedCloudBackupDecision(status);
  if(!normal.run){
-  if(normal.reason!=='current'||recoveryColdStart||Date.now()-lastFrequentCheck<frequentIntervalMs||!await readFrequentCloudSchedule())return;
+  if(normal.reason!=='current'||recoveryColdStart||Date.now()-lastFrequentCheck<frequentIntervalMs||!await scheduledBackupEnabled(true))return;
   lastFrequentCheck=Date.now();
   const attemptCount=await recentCloudAttemptCount(backupRoot);
   if(attemptCount===null||attemptCount>=4)return;
@@ -5013,7 +5057,7 @@ async function dailyInstalledCloudBackup(){
  // Schedule and status reads above yield to the event loop. Recheck all
  // admission conditions after those reads before starting an actual backup.
  if(manualBackupRunning||interruptedWriteRequiresReview||shutdownRequested||!databaseWriteHealthy||writerHeartbeatRetrying||registeredDesktopNeedsWriterCheck()||!recoveryBusinessAllowed())return;
- if(!normal.run&&!await readFrequentCloudSchedule())return;
+ if(!normal.run&&!await scheduledBackupEnabled(true))return;
  if(manualBackupRunning||!backupChangeObservationAllowed()||registeredDesktopNeedsWriterCheck())return;
  lastCloudAttempt=Date.now();writerActivityEpoch++;manualBackupRunning=true;
  try{
@@ -5276,7 +5320,7 @@ app.get('/api/backup/cloud-quota',requireRole(['Super Admin']),async(req,res)=>{
  if(manualBackupRunning)return res.status(409).json({error:'Another backup operation is running.'});
  writerActivityEpoch++;manualBackupRunning=true;
  try{
-  const quota=await inspectInstalledCloudQuota(process.cwd(),backupRoot,()=>databaseWriteHealthy&&!shutdownRequested&&!interruptedWriteRequiresReview&&recoveryBusinessAllowed());
+  const quota=await inspectInstalledCloudQuota(process.cwd(),backupRoot,()=>databaseWriteHealthy&&!shutdownRequested&&!interruptedWriteRequiresReview&&recoveryBusinessAllowed(),()=>shutdownRequested);
   const storage=await inspectInstalledBackupStorage(backupRoot);
   if(!quota)return res.status(409).json({error:'Google Drive capacity unavailable. Check the connection and try again.'});
   return res.json({...quota,capacity:cloudBackupCapacity(quota,Math.max(64*1024**2,storage.largestSetBytes))});
@@ -5316,6 +5360,7 @@ app.post('/api/backup/cloud-run', requireRole(['Super Admin']), async (_req, res
   writerActivityEpoch++;manualBackupRunning=true;
   try {
     if(installedBackupMode()){
+      if(await recoveryOnlyConnection())return res.status(409).json({error:'Backup not started. This connection is for recovery only.'});
       const refusal=await installedCloudRun();
       if(refusal)return res.status(409).json({success:false,...refusal});
     }else{
@@ -5335,6 +5380,7 @@ app.post('/api/backup/frequent-schedule',requireRole(['Super Admin']),async(req,
  try{
   if(enabled){
    if(!await verifiedCloudOwner(req)||!await readInstalledCloudSchedule()||!await firstCloudBackupVerified(backupRoot))return res.status(409).json({error:'Verify your business email and enable daily encrypted backup first.'});
+   if(await recoveryOnlyConnection())return res.status(409).json({error:'Schedule unchanged. This connection is for recovery only.'});
    await assertCloudUploadAllowed();
    const refusal=await freshCloudCapacity();
    if(refusal)return res.status(409).json({success:false,...refusal});
@@ -5359,8 +5405,9 @@ app.post('/api/backup/cloud-schedule', requireRole(['Super Admin']), async (req,
   if (manualBackupRunning) return res.status(409).json({ error: 'Another backup operation is running.' });
   writerActivityEpoch++;manualBackupRunning=true;
   try {
-    const types = await readCloudRemoteTypes();
-    if (!/^ars-drive:\s+drive\s*$/m.test(types) || !/^ars-encrypted:\s+crypt\s*$/m.test(types)) throw new Error('Configure remotes');
+    const types = await readCloudRemoteTypes().catch(()=>null);
+    if (!types || !/^ars-drive:\s+drive\s*$/m.test(types) || !/^ars-encrypted:\s+crypt\s*$/m.test(types)) return res.status(409).json({error:'Schedule unchanged. Check the Google Drive connection.'});
+    if(await recoveryOnlyConnection())return res.status(409).json({error:'Schedule unchanged. This connection is for recovery only.'});
     await assertCloudUploadAllowed();
     if(!await firstCloudBackupVerified(backupRoot))return res.status(409).json({error:'Verify the first encrypted backup before enabling automatic cloud backups.'});
     if(installedBackupMode()){

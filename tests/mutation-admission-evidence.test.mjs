@@ -159,14 +159,14 @@ test('uncertain request diagnostic includes only method, registered template and
 
  test('backup health response cancellation or failure does not fault business settlement',()=>{
  const tracker=createMutationAdmissionTracker(),events=[];
- for(const [method,route] of [['GET','/backup/drive-health'],['PUT','/invoice-draft'],['POST','/transactions'],['GET','/backup/drive-recovery-inspection']]){
+ for(const [method,route] of [['GET','/backup/drive-health'],['PUT','/invoice-draft'],['POST','/transactions'],['GET','/backup/drive-recovery-inspection'],['GET','/backup/cloud-quota']]){
   for(const finished of [false,true]){
    const response=Object.assign(new EventEmitter(),{statusCode:503,writableFinished:finished});
    if(!isAuditedDesktopReadRequest(method,route))bindAdmittedDesktopResponse(response,tracker,()=>ok=>events.push([method,route,ok]));
    response.emit(finished?'finish':'close');
   }
  }
- assert.deepEqual(events,[['PUT','/invoice-draft',false],['PUT','/invoice-draft',false],['POST','/transactions',false],['POST','/transactions',false],['GET','/backup/drive-recovery-inspection',false],['GET','/backup/drive-recovery-inspection',false]]);
+ assert.deepEqual(events,[['PUT','/invoice-draft',false],['PUT','/invoice-draft',false],['POST','/transactions',false],['POST','/transactions',false],['GET','/backup/cloud-quota',false],['GET','/backup/cloud-quota',false]]);
 });
 
 test('acknowledged owner OTP transaction with failed mail delivery settles only its completed 502 response',()=>{
@@ -287,4 +287,62 @@ test('completed authentication lookup refusal settles an otherwise unexecuted mu
  const auth=s.slice(s.indexOf('const requireAuth:'),s.indexOf('const requireRole'));
  assert.match(auth,/res.status\(503\);\s*mutationAdmission.confirmAuthenticationLookupRefusal\(res\);\s*return res.json/);
  assert.equal(s.split('mutationAdmission.confirmAuthenticationLookupRefusal(res)').length-1,1);
+});
+
+test('only an explicit early service refusal with a complete response settles a 503',()=>{
+ const source=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const routes=['desktop-update/check','desktop-update/download','desktop-update/prepare-one-click','desktop-update/prepare','desktop-update/prepare-build','desktop-update/preflight-backup','auth/recovery/request','auth/recovery/complete','admin/business-email/request'];
+ assert.equal(source.split('return serviceUnavailableBeforeWork(res,').length-1,routes.length);
+ for(const path of routes){
+  const handler=source.split("app.post('/api/"+path+"'")[1].split('\napp.')[0];
+  const pre=handler.split('return serviceUnavailableBeforeWork(res,');
+  assert.equal(pre.length,2,path);
+  assert.doesNotMatch(pre[0],/pool\.|desktopUpdateDownload\.|\.query\(|sendMail\(|requestManagedRecovery\(/);
+  const tracker=createMutationAdmissionTracker(),r={req:{method:'POST',route:{path:'/api/'+path}},statusCode:503};
+  assert.equal(tracker.confirmUnavailableBeforeWork(r),false);
+  tracker.queued(r);tracker.admitted(r);
+  assert.equal(tracker.responseSettled(r,true),false);
+  assert.equal(tracker.confirmUnavailableBeforeWork(r),true);
+  assert.equal(tracker.responseSettled(r,false),false);
+  assert.equal(tracker.responseSettled(r,true),true);
+  r.statusCode=500;assert.equal(tracker.responseSettled(r,true),false);
+  r.statusCode=503;tracker.uncertain(r);assert.equal(tracker.responseSettled(r,true),false);
+ }
+ for(const path of ['/api/transactions','/api/payments','/api/customers/:id/credit-payment','/api/backup/cloud-run','/api/desktop-update/other']){
+  const tracker=createMutationAdmissionTracker(),r={req:{method:'POST',route:{path}},statusCode:503};
+  tracker.queued(r);tracker.admitted(r);
+  assert.equal(tracker.confirmUnavailableBeforeWork(r),false);
+  assert.equal(tracker.responseSettled(r,true),false);
+ }
+});
+
+test('additional lookups are GET-only and lock-owning or mutating variants stay tracked',()=>{
+ for(const path of ['/backup/drive-recovery-inspection','/backup/business-changes','/backup/downloaded-recovery-copies','/backup/local-download','/admin/test-subscription','/admin/cloud-account','/db-admin/tables','/db-admin/table/example','/ledger/opening-proposals/id/readiness','/ledger/opening-proposals/id/reconciliation','/ars/import-shipments/id/landed-cost']){
+  assert.equal(isAuditedDesktopReadRequest('GET',path),true,path);
+  for(const method of ['POST','PUT','DELETE','PATCH'])assert.equal(isAuditedDesktopReadRequest(method,path),false);
+  for(const suffix of ['/','/more'])assert.equal(isAuditedDesktopReadRequest('GET',path+suffix),false);
+ }
+ for(const path of ['/backup/cloud-quota','/backup/cloud-retention-review','/backup/cloud-recovery-sets','/backup/local-package','/backup/cloud-recovery-download','/backup/local-run','/backup/recovery-test','/admin/cloud-account/approve'])
+  assert.equal(isAuditedDesktopReadRequest('GET',path),false,path);
+});
+
+import {watchApiWrites} from '../src/utils/pendingWrites.mjs';
+test('close guard covers lock-owning requests without erasing drafts, polling interference or replay',async()=>{
+ const jobs=[];let retired=0;
+ const target={location:{href:'http://localhost:3000/',origin:'http://localhost:3000'},dispatchEvent:()=>retired++,
+  fetch:()=>new Promise((resolve,reject)=>jobs.push({resolve,reject}))};
+ const guard=watchApiWrites(target);
+ for(const route of ['backup/cloud-quota','backup/local-package?archive=test','backup/cloud-recovery-sets','backup/cloud-retention-review','transactions/123/mixed-refund-preview','ledger/import-charge-recoveries/id/availability','ledger/supplier-refunds/id/availability']){
+  const p=target.fetch('/api/'+route);
+  assert.equal(guard.busy(),true,route);
+  jobs.shift().resolve({status:409});await p;
+  assert.equal(guard.busy(),false);
+ }
+ const a=target.fetch('/api/backup/cloud-quota'),b=target.fetch('/api/backup/cloud-recovery-sets');
+ jobs.shift().reject(Error('offline'));await assert.rejects(a);
+ assert.equal(guard.busy(),true);jobs.shift().resolve({});await b;
+ for(const route of ['/api/backup/drive-status','/api/backup/cloud-readiness','https://example.invalid/api/backup/cloud-quota']){
+  const p=target.fetch(route);assert.equal(guard.busy(),false);jobs.shift().resolve({});await p;
+ }
+ assert.equal(retired,0);assert.equal(jobs.length,0);guard.dispose();
 });

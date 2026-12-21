@@ -453,16 +453,16 @@ function cloudSession(t){
  let state,handle;
  const deps={
   app:{post:(_,auth,fn)=>{handle=fn;}},requireRole:()=>true,manualBackupAvailable:()=>true,
-  installedBackupMode:()=>true,assertCloudUploadAllowed:async()=>{},backupRoot:f.loc.runtime,
+  installedBackupMode:()=>true,assertCloudUploadAllowed:async()=>{},recoveryOnlyConnection:async()=>!!state.recoveryOnly,backupRoot:f.loc.runtime,
   backupChangeObservationAllowed:()=>true,path,fs:{promises:{readFile:async()=>JSON.stringify(state.previous||null)}},
-  inspectInstalledBackupStorage:async()=>({capacity:{allowed:!state.localLow},largestSetBytes:0}),
+  inspectInstalledBackupStorage:async()=>{if(state.noFolder)throw Error('storage unavailable');return {capacity:{allowed:!state.localLow},retention:{held:state.held},largestSetBytes:0};},
   inspectInstalledCloudQuota:async()=>{if(state.lockError)throw Error('lock changed');return state.offline?null:{free:!state.driveLow};},
   cloudBackupCapacity:q=>({allowed:q.free}),verifyManagedBackup:async()=>calls.push('verify'),
   observeBusinessBackupChanges:async()=>null,pool:{},
   createVerifiedLocalBackup:async()=>{calls.push('create');if(state.dumpError)throw Error('disk full during dump');return {archive:'test.dump'};},
   runBackupTool:async()=>{calls.push('upload');if(state.uploadError)throw Error('network failed during transfer');}
  };
- Function(...Object.keys(deps),stripTypeScriptTypes('let manualBackupRunning=false,writerActivityEpoch=0;\n'+run+post))(...Object.values(deps));
+ Function(...Object.keys(deps),stripTypeScriptTypes('let manualBackupRunning=false,writerActivityEpoch=0,shutdownRequested=false;\n'+run+post))(...Object.values(deps));
  async function request(options={}){
   state=options;
   const res=Object.assign(new EventEmitter(),{
@@ -478,7 +478,7 @@ function cloudSession(t){
  }
  return {f,checkpoint,request,calls};
 }
-for(const [flag,code] of [['localLow','LOCAL_CAPACITY'],['driveLow','DRIVE_CAPACITY'],['offline','QUOTA_UNAVAILABLE']]){
+for(const [flag,code] of [['localLow','LOCAL_CAPACITY'],['driveLow','DRIVE_CAPACITY'],['offline','QUOTA_UNAVAILABLE'],['noFolder','STORAGE_UNAVAILABLE'],['held','BACKUP_HELD']]){
  test('completed '+flag+' refusal allows clean close with or without retry',async t=>{
   for(const retry of [false,true]){
    const {f,request,checkpoint,calls}=cloudSession(t);
@@ -512,4 +512,81 @@ test('backup refusal cannot clear a concurrent database fault',async t=>{
  const finish=checkpoint.enter('database');
  await request({driveLow:true});assert.throws(f.inspect,/not proven settled/);
  finish(false);assert.equal(checkpoint.finishShutdown(true),false);assert.throws(f.inspect,/not proven settled/);
+});
+
+test('recovery-only Drive account cannot upload and a clean refusal does not block restart',async t=>{
+ const {request,calls,checkpoint,f}=cloudSession(t);
+ const res=await request({recoveryOnly:true});
+ assert.equal(res.statusCode,409);
+ assert.deepEqual(calls,[]);
+ assert.equal(checkpoint.finishShutdown(true),true);
+ assert.equal(f.inspect().phase,'drained');
+});
+
+test('local backup checks disk and existing locks before launching tools; failures after launch remain uncertain',async t=>{
+ const source=fs.readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const handler=source.slice(source.indexOf("app.post('/api/backup/local-run'"),source.indexOf('// Only managed archives'));
+ for(const state of ['held','recovery','full','denied','fresh','toolError']){
+  const f=fixture(t),c=f.create(),tracker=createMutationAdmissionTracker();c.startupFinished();
+  let route,starts=0;
+  const deps={app:{post:(_,auth,fn)=>{route=fn;}},requireRole:()=>true,backupRoot:f.loc.runtime,
+   manualBackupAvailable:()=>true,installedBackupMode:()=>true,
+   fs:{promises:{readdir:async()=>{
+    if(state==='denied'||state==='fresh')throw Object.assign(Error(),{code:state==='fresh'?'ENOENT':'EPERM'});
+    return state==='held'?['.ars-local-backup.lock']:state==='recovery'?['.ars-drive-recovery.lock']:[];
+   },statfs:async()=>({bavail:state==='full'?0:1000})}},
+   createVerifiedLocalBackup:async()=>{starts++;if(state==='toolError')throw Error('tool interrupted');return {success:true};}};
+  Function(...Object.keys(deps),stripTypeScriptTypes('let manualBackupRunning=false,writerActivityEpoch=0;\n'+handler))(...Object.values(deps));
+  const res=Object.assign(new EventEmitter(),{req:{method:'POST',route:{path:'/api/backup/local-run'}},statusCode:200,set(){},status(n){this.statusCode=n;return this;},json(b){this.body=b;}});
+  tracker.queued(res);tracker.admitted(res);bindAdmittedDesktopResponse(res,tracker,k=>c.enter(k));
+  await route(res.req,res);res.emit('finish');
+  assert.equal(starts,['fresh','toolError'].includes(state)?1:0);
+  assert.equal(res.statusCode,state==='fresh'?200:state==='toolError'?500:409);
+  assert.equal(c.finishShutdown(true),state!=='toolError');
+ }
+});
+
+test('schedule setup refuses configuration problems before SQL and keeps an uncertain SQL error blocked',async t=>{
+ const source=fs.readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const route=source.slice(source.indexOf("app.post('/api/backup/cloud-schedule'"),source.indexOf("app.get('/api/backup/local-package'"));
+ for(const state of ['missing','offline','recovery','sql','ok']){
+  const f=fixture(t),c=f.create(),tracker=createMutationAdmissionTracker();c.startupFinished();
+  let run,writes=0;
+  const deps={app:{post:(_,auth,fn)=>{run=fn;}},requireRole:()=>true,backupRoot:f.loc.runtime,
+   manualBackupAvailable:()=>true,installedBackupMode:()=>true,backupScheduleAvailable:()=>true,
+   readCloudRemoteTypes:async()=>{if(state==='offline')throw Error();return state==='missing'?'':'ars-drive: drive\nars-encrypted: crypt';},
+   recoveryOnlyConnection:async()=>state==='recovery',assertCloudUploadAllowed:async()=>{},firstCloudBackupVerified:async()=>true,
+   databaseWriteHealthy:true,pool:{query:async()=>{writes++;if(state==='sql')throw Error('unconfirmed');}}};
+  Function(...Object.keys(deps),stripTypeScriptTypes('let manualBackupRunning=false,writerActivityEpoch=0;\n'+route))(...Object.values(deps));
+  const res=Object.assign(new EventEmitter(),{req:{body:{confirmation:'ENABLE DAILY BACKUP'},method:'POST',route:{path:'/api/backup/cloud-schedule'}},statusCode:200,set(){},status(n){this.statusCode=n;return this;},json(b){this.body=b;}});
+  tracker.queued(res);tracker.admitted(res);bindAdmittedDesktopResponse(res,tracker,k=>c.enter(k));
+  await run(res.req,res);res.emit('finish');
+  assert.equal(writes,['sql','ok'].includes(state)?1:0);
+  assert.equal(res.statusCode,state==='ok'?200:state==='sql'?500:409);
+  assert.equal(c.finishShutdown(true),state!=='sql');
+ }
+});
+
+test('failed schedule lookup defers one cycle, with independent database uncertainty still blocking shutdown',async t=>{
+ const source=fs.readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const stage=source.slice(source.indexOf('let lastCloudAttempt=0'),source.indexOf('// Fresh connection only:'));
+ for(const fail of ['daily','frequent','recheck','database']){
+  const f=fixture(t),c=f.create();c.startupFinished();
+  let runs=0,checks=0,paused=true;
+  const deps={installedBackupMode:()=>true,shutdownRequested:false,databaseWriteHealthy:true,
+   readInstalledCloudSchedule:async()=>{
+    if(paused&&fail==='database'){c.enter('database')(false);throw Error('uncertain');}
+    if(paused&&fail==='daily')throw Error('unavailable');return true;},
+   fs:{promises:{lstat:async()=>{throw Object.assign(Error(),{code:'ENOENT'});}}},path,backupRoot:f.loc.runtime,
+   installedCloudBackupDecision:()=>({run:!paused,reason:'current'}),recoveryColdStart:false,frequentIntervalMs:1000,
+   readFrequentCloudSchedule:async()=>{if(++checks===(fail==='recheck'?2:1))throw Error('schedule unavailable');return true;},
+   recentCloudAttemptCount:async()=>0,inspectBusinessBackupChanges:async()=>true,pool:{},frequentBackupDecision:()=>true,
+   inspectInstalledBackupStorage:async()=>({capacity:{allowed:true}}),interruptedWriteRequiresReview:false,
+   registeredDesktopNeedsWriterCheck:()=>false,writerHeartbeatRetrying:false,recoveryBusinessAllowed:()=>true,
+   backupChangeObservationAllowed:()=>true,installedCloudRun:async()=>{runs++;}};
+  const run=Function(...Object.keys(deps),stripTypeScriptTypes('let manualBackupRunning=false,writerActivityEpoch=0;\n'+stage)+'\nreturn dailyInstalledCloudBackup;')(...Object.values(deps));
+  const finish=c.enter('background');await run();finish(true);assert.equal(runs,0);
+  if(fail!=='database'){paused=false;const next=c.enter('background');await run();next(true);assert.equal(runs,1);}
+  assert.equal(c.finishShutdown(true),fail!=='database');
+ }
 });

@@ -40,3 +40,14 @@ test('missing quota tool releases only its own lock and cannot override lost aut
   assert.equal(readFileSync(lock,'utf8'),'retained');
  }finally{process.env.PATH=original;}
 });
+
+test('shutdown before quota check refuses new work without stranding a lock',async t=>{
+ const root=mkdtempSync(join(tmpdir(),'ars-stop-quota-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ assert.equal(await inspectInstalledCloudQuota(root,root,()=>false,()=>true),null);
+ const lock=join(root,'.ars-drive-backup.lock');
+ assert.equal(existsSync(lock),false);
+ writeFileSync(lock,'existing');
+ await assert.rejects(inspectInstalledCloudQuota(root,root,()=>false,()=>true),/interrupted/);
+ assert.equal(readFileSync(lock,'utf8'),'existing');
+});

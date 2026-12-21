@@ -12,6 +12,15 @@ export function desktopRequestFailureEvidence(response,finished){
 }
 // Server-owned request admission evidence. Never infer safety from HTTP
 // status codes, client claims or a missing response after route admission.
+// Only the exact service-availability checks in these handlers can attest
+// that the operation was refused before work. A generic 503 never suffices.
+const serviceChecks=new Set([
+ '/api/desktop-update/check','/api/desktop-update/download',
+ '/api/desktop-update/prepare-one-click','/api/desktop-update/prepare',
+ '/api/desktop-update/prepare-build','/api/desktop-update/preflight-backup',
+ '/api/auth/recovery/request','/api/auth/recovery/complete',
+ '/api/admin/business-email/request'
+]);
 export function createMutationAdmissionTracker(){
  const states=new WeakMap();
  return Object.freeze({
@@ -48,6 +57,13 @@ export function createMutationAdmissionTracker(){
    states.set(response,'auth-lookup-refused');
    return true;
   },
+  confirmUnavailableBeforeWork(response){
+   if(states.get(response)!=='admitted'||response.destroyed||response.writableEnded||
+      response.statusCode!==503||response.req?.method!=='POST'||
+      !serviceChecks.has(response.req?.route?.path))return false;
+   states.set(response,'service-unavailable-before-work');
+   return true;
+  },
   neverAdmitted(response){
    const state=states.get(response);
    return state==='queued'||state==='refused';
@@ -67,6 +83,7 @@ export function createMutationAdmissionTracker(){
   responseSettled(response,finished){
    const state=states.get(response);
    if(state==='uncertain')return false;
+   if(state==='service-unavailable-before-work')return finished&&response.statusCode===503&&response.req?.method==='POST'&&serviceChecks.has(response.req?.route?.path);
    if(state==='auth-lookup-refused')return finished&&response.statusCode===503;
    if(state==='owner-otp-delivery-failed'||state==='email-setup-test-failed')return finished&&response.statusCode===502;
    if(finished)return state==='refused'||response.statusCode<500;
@@ -112,6 +129,19 @@ export const desktopReadOnlyRoutes=Object.freeze([
  "/admin/offline-recovery",
  "/backup/daily-local-status",
  "/backup/drive-health",
+ // These handlers inspect existing files, account state or SELECT results.
+ // No Drive lock, remote download, package creation or repair is admitted.
+ "/backup/drive-recovery-inspection",
+ "/backup/business-changes",
+ "/backup/downloaded-recovery-copies",
+ "/backup/local-download",
+ "/admin/test-subscription",
+ "/admin/cloud-account",
+ "/db-admin/tables",
+ "/db-admin/table/:tableName",
+ "/ledger/opening-proposals/:id/readiness",
+ "/ledger/opening-proposals/:id/reconciliation",
+ "/ars/import-shipments/:id/landed-cost",
  "/public/shops",
  "/admin/business-email",
  "/support/diagnostics",

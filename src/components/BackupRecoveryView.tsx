@@ -1,3 +1,4 @@
+import {desktopCloseBridge} from '../utils/desktopCloseBridge.mjs';
 import { reportDay } from '../utils/reporting';
 import React, { useState } from 'react';
 import { ConfirmationDialog,useConfirmationDialog } from './ConfirmationDialog';
@@ -223,6 +224,11 @@ export default function BackupRecoveryView({ authToken,startRecovery=false,onSta
     } catch(err) { setCloudMessage(err instanceof Error?err.message:'Backup operation failed.'); }
     finally {setCloudBusy(false);}
   }
+  // fetch resolves at headers. A package may still be streaming its body.
+  React.useLayoutEffect(()=>{
+    if(!action)return;
+    return desktopCloseBridge().registerBlocker(()=>true);
+  },[action]);
   async function downloadPackage(name:string) {
     setAction(name); setHistoryMessage('');
     try {
