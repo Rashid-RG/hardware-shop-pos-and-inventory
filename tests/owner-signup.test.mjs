@@ -46,7 +46,7 @@ function fixture(t){
  const client=createManagedMailClient({origin,store,fetcher});
  const registration=createManagedRegistration({origin,bootstrapId,client,store,stillCurrent:async()=>state.live});
  const args={owner,database,consent:true,signup:true};
- return {sql,DB,env,bootstrapId,fetcher,origin,client,registration,sends,records,call,state,args,
+ return {sql,DB,env,bootstrapId,fetcher,origin,client,registration,sends,records,call,state,args,store,
   code:()=>sends.at(-1).textContent.match(/Verification code: (\d{6})/)[1],
   request:()=>registration.request(args),confirm:(challengeId,code)=>registration.confirm({...args,challengeId,code})};
 }
@@ -275,12 +275,17 @@ test('unreviewed replacement requests stay generic even with the replacement ser
  assert.equal((await f.call('status',{},f.bearer)).status,200);
 });
 
-async function invoiceFixture(t){
+async function invoiceFixture(t,trusted=false){
  const f=await registeredProof(t);
  Object.assign(f.env,{MAIL_INVOICE_REVIEW_ENABLED:'true',MAIL_CUSTOMER_VERIFICATION_ENABLED:'true',
   MAIL_CUSTOMER_VERIFICATION_SECRET:token(),MAIL_INVOICE_MAILBOX_ENABLED:'true',MAIL_CUSTOMER_FINANCIAL_ENABLED:'true'});
+ if(trusted){
+  f.env.MAIL_TRUSTED_INVOICE_OWNER=f.binding.email;
+  assert.equal((await f.client.invoiceReview(f.binding,true)).state,'approved');
+ }else{
  assert.equal((await f.client.invoiceReview(f.binding,true)).state,'pending');
  f.sql.exec("UPDATE mail_invoice_review SET approval_ref='review-123',approved_at=unixepoch()");
+ }
  assert.equal((await f.client.invoiceReview(f.binding)).state,'approved');
  const common={credentialId:f.binding.credentialId,expectedOwnerId:f.binding.ownerId,expectedInstallationId:f.binding.installationId,
   expectedEmail:f.binding.email,customerEmail:'customer@example.com',stillCurrent:async()=>true};
@@ -368,4 +373,64 @@ test('desktop insists on saved invoice evidence and retains a verified challenge
  assert.equal((await run('confirm',{challengeId:retained,code:f.code()})).state,'verified');
  assert.ok(verified&&inserted);
  assert.deepEqual(f.grants(),['customer-invoice']);
+});
+
+test('trusted business setup survives restart and renews both credentials without another invoice approval',async t=>{
+ const f=await registeredProof(t);
+ Object.assign(f.env,{MAIL_TRUSTED_INVOICE_OWNER:f.binding.email,MAIL_INVOICE_REVIEW_ENABLED:'true',MAIL_RENEWAL_ENABLED:'true'});
+ assert.equal((await f.client.invoiceReview(f.binding)).state,'off');
+ assert.equal((await f.client.invoiceReview(f.binding,true)).state,'approved');
+ const device=()=>f.sql.prepare('SELECT device_id,approved_at,approval_ref FROM mail_invoice_review').get();
+ const before=device();
+ assert.match(before.approval_ref,/^trusted-owner-v1:/);
+ assert.equal(f.sql.prepare('SELECT count(*) n FROM mail_customer_financial_grants').get().n,0);
+ const restarted=createManagedMailClient({origin:f.origin,store:f.store,fetcher:f.fetcher});
+ f.due();
+ await restarted.renewOwnerProof(f.binding);
+ assert.equal((await restarted.invoiceReview(f.binding)).state,'approved');
+ assert.deepEqual(device(),before);
+ assert.equal(f.sql.prepare('SELECT count(*) n FROM mail_installations WHERE expires_at>unixepoch()+604800').get().n,2);
+ assert.equal(f.sends.length,1);
+ f.sql.exec('UPDATE mail_invoice_review SET revoked=1');
+ assert.notEqual((await restarted.invoiceReview(f.binding,true)).state,'approved');
+ assert.equal(f.sql.prepare("SELECT revoked FROM mail_installations WHERE scope='notifications'").get().revoked,1);
+});
+for(const variant of ['wrong owner','expired confirmation','no configuration','wildcard'])test('trusted setup refuses '+variant+' and repeated checks stay pending',async t=>{
+ const f=await registeredProof(t);
+ f.env.MAIL_INVOICE_REVIEW_ENABLED='true';
+ if(variant==='wrong owner')f.env.MAIL_TRUSTED_INVOICE_OWNER='another@example.com';
+ if(variant==='wildcard')f.env.MAIL_TRUSTED_INVOICE_OWNER='*';
+ if(variant==='expired confirmation'){
+  f.env.MAIL_TRUSTED_INVOICE_OWNER=f.binding.email;
+  f.sql.exec('UPDATE mail_signup SET confirmed_at=unixepoch()-601');
+ }
+ assert.equal((await f.client.invoiceReview(f.binding,true)).state,'pending');
+ f.env.MAIL_TRUSTED_INVOICE_OWNER=f.binding.email;
+ assert.equal((await f.client.invoiceReview(f.binding,true)).state,'pending');
+ assert.equal(f.sql.prepare('SELECT count(*) n FROM mail_invoice_review WHERE approved_at IS NULL').get().n,1);
+ assert.equal((await f.call('invoice-review',{deviceId:randomUUID(),nextToken:token()},f.bearer)).status,409);
+ assert.equal(f.sql.prepare("SELECT count(*) n FROM mail_installations WHERE scope='notifications'").get().n,0);
+});
+test('trusted device still requires customer consent and a matching fresh customer code',async t=>{
+ const f=await invoiceFixture(t,true);
+ assert.notEqual((await f.verify('request',{invoiceConsent:false})).state,'accepted');
+ assert.deepEqual(f.grants(),[]);
+ const {challengeId}=await f.verify('request');
+ const code=f.code();
+ assert.deepEqual(f.grants(),[]);
+ assert.equal((await f.verify('confirm',{challengeId,code})).state,'verified');
+ assert.deepEqual(f.grants(),['customer-invoice']);
+ assert.equal((await f.inspect()).state,'authorized');
+});
+test('lost approval reply is recovered only by a live device check',async t=>{
+ const f=await registeredProof(t);
+ Object.assign(f.env,{MAIL_TRUSTED_INVOICE_OWNER:f.binding.email,MAIL_INVOICE_REVIEW_ENABLED:'true'});
+ const client=createManagedMailClient({origin:f.origin,store:f.store,fetcher:async(url,opts)=>{
+  const response=await f.fetcher(url,opts);
+  if(url.endsWith('/invoice-review'))throw Error('response lost');
+  return response;
+ }});
+ assert.equal((await client.invoiceReview(f.binding,true)).state,'approved');
+ assert.equal(f.sql.prepare('SELECT count(*) n FROM mail_invoice_review').get().n,1);
+ assert.equal(f.sends.length,1);
 });

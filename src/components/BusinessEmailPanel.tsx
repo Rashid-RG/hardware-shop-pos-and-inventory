@@ -21,6 +21,7 @@ export async function beginRegistrationEmailVerification(authToken:string,email:
 export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConfigureTransport,registrationVerification,onStatusChange,onBusyChange}:{authToken:string;initiallyOpen?:boolean;onConfigureTransport?:()=>void;registrationVerification?:Promise<RegistrationVerificationResult>|null;onStatusChange?:(status:Status|null)=>void;onBusyChange?:(busy:boolean)=>void}){
  const [open,setOpen]=useState(initiallyOpen),[status,setStatus]=useState<Status|null>(null),[password,setPassword]=useState(''),[code,setCode]=useState(''),[challenge,setChallenge]=useState(''),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
  const [consent,setConsent]=useState(false),[staged,setStaged]=useState(false),[activationConsent,setActivationConsent]=useState(false);
+ const [includeInvoices,setIncludeInvoices]=useState(false);
  const running=useRef(false),active=useRef<AbortController|null>(null);
  const codeInput=useRef<HTMLInputElement>(null),invitationInput=useRef<HTMLInputElement>(null);
  const [resume,setResume]=useState(false);
@@ -53,23 +54,26 @@ export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConf
   if(!response.ok)throw Error(typeof result.error==='string'?result.error:'Email operation failed.');
   return result;
  }
+ async function connectInvoices(){
+  const reply=await request('/invoice-review',{currentPassword:password,consent:true,confirmation:'REQUEST CUSTOMER INVOICES ONLY',confirmNewMailboxChecks:true},true);
+  setStatus(await request(''));
+  setMessage(reply.state==='approved'?'Computer approved. Each customer must agree and confirm their email code.':
+   reply.state==='pending'?'Invoice request recorded. Independent approval is pending.':'Approval is unconfirmed. Check with the TEST operator before sending.');
+ }
  async function operate(action:'invoice-review'|'prepare'|'status'|'request'|'verify'|'inspect'|'activate'|'enroll'){
   if(running.current||busy)return;
   running.current=true;setBusy(true);setMessage('');
   try{
    if(action==='invoice-review'){
     if(!status?.ownerProof||!activationConsent||!password)return;
-    const reply=await request('/invoice-review',{currentPassword:password,consent:true,confirmation:'REQUEST CUSTOMER INVOICES ONLY',confirmNewMailboxChecks:true},true);
     setActivationConsent(false);
-    setStatus(await request(''));
-    setMessage(reply.state==='approved'?'Invoice service approved. Save customer consent and confirm the code sent to their email.':
-     reply.state==='pending'?'Invoice request recorded. Independent approval is pending.':'Approval is unconfirmed. Check with the TEST operator before sending.');
+    await connectInvoices();
     return;
    }
    if(action==='status'){
     const next=await request('');
     if(next.email!==status?.email||next.managedStaging!==status?.managedStaging||next.managedActivated!==status?.managedActivated){
-     setChallenge('');setCode('');setUseEnrollment(false);setResume(false);setStaged(false);setActivationConsent(false);setConsent(false);
+     setChallenge('');setCode('');setUseEnrollment(false);setResume(false);setStaged(false);setIncludeInvoices(false);setActivationConsent(false);setConsent(false);
      if(invitationInput.current)invitationInput.current.value='';
     }
     setStatus(next);
@@ -110,7 +114,21 @@ export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConf
     if(!activationConsent||!staged||!status.managedActivationAvailable||!password)return;
     const result=await request('/activate',{currentPassword:password,confirmation:'ACTIVATE NEW MANAGED NOTIFICATIONS',ownerTestDelivery:status.ownerTestAvailable===true&&activationConsent},true);
     if(result.state!=='activated-staging')throw Error('Activation could not be confirmed.');
-    setActivationConsent(false);setStatus(await request(''));setMessage('Staging owner activated. Delivery is subject to the protected scheduler and service authorization.');return;
+    if(active.current?.signal.aborted)return;
+    const setupInvoices=status.managedSignup&&includeInvoices;
+    setActivationConsent(false);setIncludeInvoices(false);setStaged(false);
+    const activated=await request('');
+    if(active.current?.signal.aborted)return;
+    setStatus(activated);
+    if(setupInvoices){
+     if(!activated.managedActivated||!activated.ownerProof||activated.email!==status.email||activated.managedSetupId!==status.managedSetupId){
+      setMessage('Owner enabled. Refresh status before connecting invoice email.');return;
+     }
+     try{await connectInvoices();}
+     catch(error){setMessage('Owner enabled. '+(error instanceof Error?error.message:'Check invoice status.'));}
+     return;
+    }
+    setMessage('Owner enabled. Customer invoice email settings are unchanged.');return;
    }
    if(status?.managedStaging||status?.managedSignup){
     const result=await request(action==='request'?'/request':action==='verify'?'/confirm':'/inspect',{...(status.managedSignup&&action==='verify'?{}:{currentPassword:password}),...(action==='request'?{consent}:action==='verify'?{challengeId:challenge,code}:{})},true);
@@ -133,7 +151,7 @@ export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConf
   finally{setPassword('');setBusy(false);running.current=false;active.current=null;}
  }
  return <section className="border-t border-slate-700 pt-3 text-xs text-slate-200">
-  <button aria-expanded={open} type="button" className="text-sm font-semibold text-amber-300" disabled={busy} onClick={()=>{if(open){setOpen(false);setPassword('');setCode('');setChallenge('');setStatus(null);setConsent(false);setStaged(false);setActivationConsent(false);setUseEnrollment(false);setResume(false);setMessage('');}else{setOpen(true);void operate('status');}}}>{open?'Connection and verification':'Show connection and verification'}</button>
+  <button aria-expanded={open} type="button" className="text-sm font-semibold text-amber-300" disabled={busy} onClick={()=>{if(open){setOpen(false);setPassword('');setCode('');setChallenge('');setStatus(null);setConsent(false);setStaged(false);setIncludeInvoices(false);setActivationConsent(false);setUseEnrollment(false);setResume(false);setMessage('');}else{setOpen(true);void operate('status');}}}>{open?'Connection and verification':'Show connection and verification'}</button>
   {open&&<div className="mt-2 space-y-3 rounded-xl bg-slate-800 p-3">
    {status?<><div className="flex flex-wrap items-center justify-between gap-2">
     <div className="min-w-0"><p className="text-slate-400">Registered email</p><strong className="break-all text-sm text-white">{status.email}</strong></div>
@@ -158,7 +176,7 @@ export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConf
      <p className="mt-3 font-semibold">Customer invoice PDFs</p>
      {status.invoiceReview==='approved'?<p>Computer approved. Save consent and confirm the customer’s email code to enable invoice PDFs.</p>:
       <details className="mt-2"><summary className="cursor-pointer text-amber-300">{status.invoiceReview?'Check invoice approval':'Request invoice delivery'}</summary>
-       <p>Request approval once for this TEST computer. Saved preferences alone cannot enable delivery. Each new customer must confirm invoice emails with a code.</p>
+       <p>Connect this TEST computer once. Other businesses may need independent approval. Saved preferences alone cannot enable delivery. Each new customer must confirm invoice emails with a code.</p>
        <label className="my-2 flex items-start gap-2"><input type="checkbox" checked={activationConsent} disabled={busy} onChange={e=>setActivationConsent(e.target.checked)}/>I authorize new mailbox checks and automatic invoice PDFs for consenting, verified customers once this computer is approved.</label>
        <label>Administrator password<input className="my-2 block w-full rounded bg-slate-800 p-2" type="password" autoComplete="current-password" value={password} disabled={busy} onChange={e=>setPassword(e.target.value)}/></label>
        <button type="button" disabled={!activationConsent||!password||busy} onClick={()=>void operate('invoice-review')} className="rounded bg-amber-400 p-2 font-bold text-slate-950 disabled:opacity-50">Request or check approval</button>
@@ -175,7 +193,7 @@ export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConf
     {showInvitation&&status.managedSetupId&&<p className="break-all">TEST installation ID <code>{status.managedSetupId}</code></p>}
     {returningOwner&&<p className="text-amber-200">Already verified on this PC? Enter your administrator password to check the saved connection. This check sends no email.</p>}
     {!staged&&!returningOwner&&<p className="leading-relaxed">{challenge?'Enter the six-digit code sent to the address above. It expires in 10 minutes.':status.managedSignup?'We will send one code to your registered business email.':showInvitation?'Confirm the address above and paste the one-time invitation for this installation.':'Confirm the address above. Only an authorized installation can request a code.'} Verification does not enable invoice delivery or password recovery.</p>}
-    {staged?<><p role="status" className="text-emerald-300">Email verified in staging. Automatic delivery remains disabled.</p>{!status.managedActivationAvailable&&<p>New Google Drive backups require an enabled business email owner. TEST verification alone does not enable backup setup.</p>}{status.managedActivationAvailable&&<div className="space-y-3 border-t border-slate-600 pt-3"><label className="flex items-start gap-2"><input type="checkbox" checked={activationConsent} disabled={busy} onChange={e=>setActivationConsent(e.target.checked)}/>{status.managedSetupId?'Enable this verified owner for Google Drive and allow automatic email authorization renewal on this PC. Mail delivery stays off. New notifications may be queued locally.':'I authorize Cloudflare and Brevo to send a welcome email and new invoice PDFs, customer and supplier payments, refunds, returns, purchase orders and daily summaries to the registered TEST owner.'}</label><label className="block">Current administrator password<input type="password" autoComplete="current-password" value={password} disabled={busy} onChange={e=>setPassword(e.target.value)} className="mt-2 block w-full rounded-lg border border-slate-500 bg-slate-950 p-3"/></label><button type="button" disabled={busy||!password||!activationConsent} onClick={()=>void operate('activate')} className="w-full rounded-lg bg-amber-400 p-3 font-bold text-slate-900 disabled:opacity-50">{status.managedSetupId?'Enable verified owner':'Activate staging notifications'}</button></div>}</>:returningOwner?<><label className="block">Current administrator password<input type="password" autoComplete="current-password" required value={password} disabled={busy} onChange={e=>setPassword(e.target.value)} className="mt-2 block w-full rounded-lg border border-slate-500 bg-slate-950 p-3"/></label>
+    {staged?<><p role="status" className="text-emerald-300">Email verified in staging. Automatic delivery remains disabled.</p>{!status.managedActivationAvailable&&<p>New Google Drive backups require an enabled business email owner. TEST verification alone does not enable backup setup.</p>}{status.managedActivationAvailable&&<div className="space-y-3 border-t border-slate-600 pt-3"><label className="flex items-start gap-2"><input type="checkbox" checked={activationConsent} disabled={busy} onChange={e=>setActivationConsent(e.target.checked)}/>{status.managedSetupId?'Enable this verified owner for Google Drive and allow automatic email authorization renewal on this PC. Owner notifications stay off. New notifications may be queued locally.':'I authorize Cloudflare and Brevo to send a welcome email and new invoice PDFs, customer and supplier payments, refunds, returns, purchase orders and daily summaries to the registered TEST owner.'}</label>{status.managedSignup&&<label className="flex items-start gap-2"><input type="checkbox" checked={includeInvoices} disabled={busy} onChange={e=>setIncludeInvoices(e.target.checked)}/>Also set up automatic invoice PDFs on this PC for customers who give permission and verify their email. Preapproved businesses connect automatically after a fresh owner code.</label>}<label className="block">Current administrator password<input type="password" autoComplete="current-password" value={password} disabled={busy} onChange={e=>setPassword(e.target.value)} className="mt-2 block w-full rounded-lg border border-slate-500 bg-slate-950 p-3"/></label><button type="button" disabled={busy||!password||!activationConsent} onClick={()=>void operate('activate')} className="w-full rounded-lg bg-amber-400 p-3 font-bold text-slate-900 disabled:opacity-50">{status.managedSetupId?'Enable verified owner':'Activate staging notifications'}</button></div>}</>:returningOwner?<><label className="block">Current administrator password<input type="password" autoComplete="current-password" required value={password} disabled={busy} onChange={e=>setPassword(e.target.value)} className="mt-2 block w-full rounded-lg border border-slate-500 bg-slate-950 p-3"/></label>
      <button type="submit" disabled={busy||!password} className="w-full rounded-lg bg-amber-400 p-3 font-bold text-slate-900 disabled:opacity-50">Check previously completed verification</button>
      <button type="button" disabled={busy} onClick={()=>{setUseEnrollment(true);setPassword('');setConsent(false);setMessage('');}} className="underline">Show invitation and verification options</button></>:<>
      {!challenge&&<label className="flex items-start gap-2"><input type="checkbox" checked={consent} disabled={busy} onChange={e=>setConsent(e.target.checked)}/>{showInvitation?'I authorize RS Nextward to connect this installation and send one verification code to the address above through its email provider.':'I agree to RS Nextward and its email provider processing this verification email.'}</label>}

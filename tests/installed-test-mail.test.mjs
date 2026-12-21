@@ -152,3 +152,37 @@ test('preferences alone require explicit consent for fresh mailbox checks and ne
   assert.equal(created,expected);
  }
 });
+
+for(const mode of ['trusted','opt-out','changed-id','changed-address','no-proof','cancelled','pending','offline','activation-failed']){
+ test('owner activation and invoice setup: '+mode,async()=>{
+  const calls=[],messages=[],noop=()=>{},active={current:new AbortController()};
+  const status={managedStaging:true,managedSignup:true,managedActivationAvailable:true,managedSetupId:'a',email:'owner@example.com'};
+  const args={status,busy:false,activationConsent:true,staged:true,password:'fixture',includeInvoices:mode!=='opt-out',
+   active,running:{current:false},setBusy:noop,setActivationConsent:noop,setIncludeInvoices:noop,setStaged:noop,setStatus:noop,
+   setMessage:m=>messages.push(m),setPassword:noop,
+   async request(route,body,managed){
+    calls.push(route);
+    if(route==='/activate')return {state:mode==='activation-failed'?'unavailable':'activated-staging'};
+    if(route===''){
+     if(mode==='cancelled')active.current.abort();
+     return {...status,managedActivated:true,managedSetupId:mode==='changed-id'?'b':'a',
+      email:mode==='changed-address'?'other@example.com':status.email,ownerProof:mode==='no-proof'?undefined:{state:'pending'}};
+    }
+    if(mode==='offline')throw Error('offline');
+    assert.equal(managed,true);
+    assert.equal(body.currentPassword,'fixture');
+    assert.equal(body.consent,true);
+    assert.equal(body.confirmNewMailboxChecks,true);
+    return {state:mode==='pending'?'pending':'approved'};
+   }};
+  const connect=panel.slice(panel.indexOf('async function connectInvoices()'),panel.indexOf('async function operate('));
+  const operate=Function(...Object.keys(args),connect+handler+';return operate;')(...Object.values(args));
+  await Promise.all([operate('activate'),operate('activate')]);
+  const attempted=['trusted','pending','offline'].includes(mode);
+  assert.equal(calls.filter(r=>r==='/activate').length,1);
+  assert.equal(calls.filter(r=>r==='/invoice-review').length,attempted?1:0);
+  assert.equal(messages.some(m=>m.includes('Computer approved')),mode==='trusted');
+  if(mode==='pending')assert.match(messages.at(-1),/pending/);
+  if(mode==='offline')assert.match(messages.at(-1),/Owner enabled/);
+ });
+}

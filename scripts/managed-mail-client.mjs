@@ -166,7 +166,12 @@ export function createManagedMailClient({origin,store,fetcher=globalThis.fetch,r
     if(await resolve(invoice,true))return {state:'approved'};
     if(!request||!renewalAllowed())return {state:'unconfirmed'};
     const result=await post('/v1/owner-signup/invoice-review',proof,{deviceId:invoice.id,nextToken:invoice.token});
-    return {state:result.status===200&&result.data?.state==='pending'?'pending':'unconfirmed'};
+    if(!renewalAllowed())return {state:'unavailable'};
+    if(result.status===200&&result.data?.state==='pending')return {state:'pending'};
+    // A lost response can follow a committed approval. Require an independent
+    // device probe even when the approval endpoint reports success.
+    if(await resolve(invoice,true)&&renewalAllowed())return {state:'approved'};
+    return {state:'unconfirmed'};
    });
   },
   async renewOwnerProof(binding){

@@ -47,7 +47,38 @@ export async function ownerSignup({operation,body,token,ip,env,sender,fetchImpl}
     AND o.enabled=1 AND o.verified=1 AND o.owner_id='self_'||i.installation_id
     AND NOT EXISTS(SELECT 1 FROM mail_installations WHERE installation_id=? OR credential_hash=?)
    ON CONFLICT(source_id) DO NOTHING RETURNING source_id`).bind(deviceId,hash,now,bootstrap,now,deviceId,hash).first();
-  return row?{state:'pending'}:denied;
+  // Only a newly created request can consume the operator's advance
+  // authorization. Never promote a stale, replaced or revoked request.
+  const trusted=env.MAIL_TRUSTED_INVOICE_OWNER;
+  if(row&&env.MAIL_RELAY_MODE==='staging'&&typeof trusted==='string'&&mailbox(trusted)){
+   const granted=await db.prepare(`UPDATE mail_invoice_review
+    SET approved_at=?,approval_ref='trusted-owner-v1:'||device_id
+    WHERE source_id=? AND device_id=? AND secret_hash=? AND requested_at=?
+     AND revoked=0 AND approved_at IS NULL AND approval_ref IS NULL
+     AND EXISTS(SELECT 1 FROM mail_installations i
+      JOIN mail_owners o ON o.owner_id=i.owner_id AND o.revision=i.owner_revision
+      JOIN mail_signup s ON s.installation_id=i.installation_id AND s.credential_hash=i.credential_hash
+      WHERE i.installation_id=mail_invoice_review.source_id AND i.credential_hash=?
+       AND i.owner_revision=mail_invoice_review.owner_revision AND i.owner_id='self_'||i.installation_id
+       AND i.revoked=0 AND i.scope='verification' AND i.expires_at>?
+       AND o.enabled=1 AND o.verified=1 AND o.email=? COLLATE BINARY
+       AND s.email=o.email COLLATE BINARY AND s.confirmed_at BETWEEN ? AND ?)
+     AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='mail_invoice_authorize')
+    RETURNING device_id`).bind(now,row.source_id,deviceId,hash,now,bootstrap,now,trusted,now-600,now).first();
+   if(granted)return {state:'approved'};
+  }
+  if(row)return {state:'pending'};
+  // Repeated checks must describe only the same device and credential.
+  const existing=await db.prepare(`SELECT r.approved_at FROM mail_invoice_review r
+    JOIN mail_installations i ON i.installation_id=r.source_id AND i.owner_revision=r.owner_revision
+    JOIN mail_owners o ON o.owner_id=i.owner_id AND o.revision=i.owner_revision
+    JOIN mail_signup s ON s.installation_id=i.installation_id AND s.credential_hash=i.credential_hash
+    WHERE i.credential_hash=? AND i.scope='verification' AND i.revoked=0 AND i.expires_at>?
+    AND o.enabled=1 AND o.verified=1 AND o.owner_id='self_'||i.installation_id
+    AND s.email=o.email COLLATE BINARY AND s.confirmed_at IS NOT NULL
+    AND r.device_id=? AND r.secret_hash=? AND r.revoked=0 AND r.approved_at IS NULL
+    AND r.requested_at BETWEEN ? AND ?`).bind(bootstrap,now,deviceId,hash,now-604799,now).first();
+  return existing?{state:'pending'}:denied;
  }
  if(operation==='renew'){
   if(env.MAIL_OWNER_PROOF_RENEWAL_ENABLED!=='true'||Object.keys(body).length!==1||
