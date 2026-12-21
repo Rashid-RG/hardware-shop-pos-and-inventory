@@ -60,6 +60,7 @@ export default function BackupRecoveryView({ authToken,startRecovery=false,onSta
   const [cloudBusy,setCloudBusy] = useState(false);
   const [driveWizard,setDriveWizard]=useState<'new'|'reconnect'|'recover'|null>(null);
   const [discover,setDiscover]=useState(false);
+  const [workspace,setWorkspace]=useState<'backup'|'history'|'recovery'|'advanced'>(startRecovery?'recovery':'backup');
   const [showOptions,setShowOptions]=useState(startRecovery);
   const recoveryStarted=React.useRef(false);
   React.useEffect(()=>{
@@ -376,47 +377,155 @@ export default function BackupRecoveryView({ authToken,startRecovery=false,onSta
   const overdue = health?.verificationOverdue;
   const [mint, setMint] = useState(() => /Linux/.test(navigator.platform) && !/Android/.test(navigator.userAgent));
   const [archive, setArchive] = useState('');
-  const [workspace,setWorkspace]=useState<'backup'|'history'|'recovery'|'advanced'>('backup');
   // Accept names produced by both generations of the Windows archive script.
   const valid = /^[a-z0-9_-][a-z0-9_. -]*\.dump$/i.test(archive);
   const path = '"backups/' + archive + '"';
-  const card = 'min-w-0 space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm';
+  const card = 'min-w-0 space-y-2 rounded-lg border border-slate-200 bg-white p-3';
   const dailyCurrent=!!dailyLocal&&dailyLocal.day===reportDay(new Date());
   const dailyVerified=!!dailyLocal?.enabled&&dailyCurrent&&dailyLocal.phase==='verified'&&!!dailyLocal.verifiedAt&&Number.isFinite(Date.parse(dailyLocal.verifiedAt))&&reportDay(dailyLocal.verifiedAt)===dailyLocal.day;
   const dailyLabel=!dailyLocal?'Status unavailable':!dailyLocal.enabled?'Automatic local backup unavailable':dailyVerified?(dailyLocal.includesUploads?'Database and uploads verified today':'Database verified today — uploads not included'):dailyLocal.phase==='verified'?'Today’s backup not confirmed':dailyLocal.phase==='running'?'Backup in progress':dailyCurrent&&dailyLocal.phase==='failed'?'Failed — check database and disk space; retry scheduled':'Awaiting today’s backup check';
   const cloudVerified=health?.health==='verified'&&!health.lockPresent&&!health.verificationOverdue&&!!health.lastVerifiedAt;
   const cloudLabel=cloudVerified?'Cloud backup verified':health&&health.health!=='verified'?healthLabels[health.health]||'Unknown backup health':'Cloud verification not confirmed';
-  return <div className="space-y-3 text-sm text-slate-700">
-    <header className="rounded-xl bg-[#182a45] px-4 py-3 text-white"><p className="text-xs font-semibold uppercase tracking-wide text-amber-300">RS Nextward ERP · Data protection</p><h2 className="mt-1 text-lg font-bold">Backup &amp; recovery</h2><p className="mt-1 text-xs text-slate-200">Check your local and encrypted cloud copies. A verified backup is not permission to replace live data.</p></header>
-    <section aria-label="Backup protection overview" className="grid gap-2 sm:grid-cols-2">
-      <div className="rounded-xl border border-slate-200 bg-white p-3"><p className="text-xs font-semibold text-slate-500">Automatic local backup</p><p role="status" className={dailyVerified?"mt-1 font-bold text-emerald-800":"mt-1 font-bold text-slate-800"}>{dailyLabel}</p><p className="mt-1 text-xs text-slate-600">{dailyLocal?.verifiedAt?"Last recorded verification: "+new Date(dailyLocal.verifiedAt).toLocaleString():"No current verification time confirmed."}</p></div>
-      <div className="rounded-xl border border-slate-200 bg-white p-3"><p className="text-xs font-semibold text-slate-500">Encrypted cloud backup</p><p role="status" className={cloudVerified?"mt-1 font-bold text-emerald-800":"mt-1 font-bold text-slate-800"}>{health?.lockPresent?"Backup running or interrupted":health?.verificationOverdue?"Cloud verification overdue":cloudLabel}</p><p className="mt-1 text-xs text-slate-600">{cloudReady?.scheduled?"Daily schedule enabled":"Daily schedule not confirmed"} · {health?.lastVerifiedAt?"Last verified: "+new Date(health.lastVerifiedAt).toLocaleString():"No verified cloud copy recorded."}</p></div>
+
+  const installedDrive=cloudReady?.ready&&local?.mode?.endsWith('-installed');
+  const canConnect=local?.enabled&&cloudReady?.setupAllowed===true&&!cloudReady.ready;
+  const operationBusy=busy||cloudBusy||action||local?.running;
+  const cloudSummary=health?.lockPresent?'Backup running or interrupted':health?.verificationOverdue?'Cloud verification overdue':cloudLabel;
+  const primary='flex min-h-10 w-full items-center justify-center gap-2 rounded-lg px-3 py-2 font-bold disabled:cursor-not-allowed disabled:opacity-50 ';
+  const secondary='rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold hover:bg-slate-50 disabled:opacity-40';
+  const summary='cursor-pointer py-2 text-xs font-semibold text-slate-700 hover:text-blue-900';
+  const panel='min-w-0 rounded-xl border border-slate-200 bg-white p-3 shadow-sm';
+  return <div className="ars-backup space-y-2 text-sm text-slate-700">
+    <nav aria-label="Backup workspaces" className="ars-backup-nav grid grid-cols-2 gap-1 rounded-xl border border-slate-200 bg-white p-1">
+      {([['backup','Backup now',DatabaseBackup],['history','Backup history',History],['recovery','Recovery test',ShieldCheck],['advanced','Advanced setup',Settings]] as const).map(([id,label,Icon])=>
+        <button key={id} type="button" aria-pressed={workspace===id} onClick={()=>setWorkspace(id)}
+          className={'flex min-h-10 min-w-0 items-center justify-center gap-2 rounded-lg px-2 py-2 font-semibold '+(workspace===id?'bg-[#182a45] text-white':'text-slate-600 hover:bg-slate-100')}>
+          <Icon className={'h-4 w-4 shrink-0 '+(workspace===id?'text-amber-300':'')} aria-hidden="true"/>{label}
+        </button>)}
+    </nav>
+    {operationBusy&&<p role="status" className="flex items-center gap-2 text-xs font-semibold"><RefreshCw className="h-4 w-4 motion-safe:animate-spin"/>Operation in progress</p>}
+    {confirmation.request&&<ConfirmationDialog request={confirmation.request} onDecision={confirmation.settle}/>}
+    {workspace!=='backup'&&workspace!=='advanced'&&!local?.enabled&&<p className="rounded border bg-white p-3 text-xs">Managed local backup is not available. Check the backup setup before using history or recovery.</p>}
+    {workspace!=='backup'&&workspace!=='recovery'&&health?.lockPresent&&<p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">A retained lock may indicate a running or interrupted backup. Do not remove it or force a retry. Open Recovery test to inspect the evidence.</p>}
+      {(workspace==='backup'||workspace==='recovery')&&health?.lockPresent&&<p role="alert" className="rounded-lg bg-amber-50 p-2 text-xs font-semibold text-amber-900">A retained lock may indicate a running or interrupted backup. Do not remove it or force a retry.</p>}
+    {workspace!=='backup'&&error&&<p role="alert" className="rounded bg-rose-50 p-2 text-xs text-rose-700">{error}</p>}
+    {workspace!=='backup'&&cloudMessage&&<p role="status" className="rounded bg-slate-100 p-2 text-xs">{cloudMessage}</p>}
+    {workspace!=='backup'&&result&&<p role="status" className="break-all rounded bg-emerald-50 p-2 text-xs text-emerald-800">Backup verified: {result.archive}</p>}
+
+    <section aria-label="Backup protection overview" className={workspace==='backup'?'ars-backup-grid grid gap-3':'hidden'}>
+      <section className={panel}>
+        <div className="flex items-center gap-2">
+          <HardDrive size={32} className="shrink-0 rounded-lg bg-amber-100 p-1.5 text-amber-800" aria-hidden="true"/>
+          <h3 className="font-bold text-slate-900">Local database backup</h3>
+        </div>
+        <div className="my-2 min-h-10">
+          <p role="status" className={dailyVerified?'font-semibold text-emerald-800':'font-semibold text-slate-800'}>{dailyLabel}</p>
+          <p className="text-xs text-slate-600">{dailyLocal?.verifiedAt?'Last verified '+new Date(dailyLocal.verifiedAt).toLocaleString():'No current verification time confirmed.'}</p>
+        </div>
+        <button type="button" disabled={busy || cloudBusy || inspectionBusy || !!action || !local?.enabled || local.running} onClick={runBackup} className={primary+'bg-amber-400 text-slate-900 hover:bg-amber-300'}>
+          <DatabaseBackup size={18}/>{busy||local?.running?'Backup in progress…':'Back up now'}
+        </button>
+        <p className="mt-2 text-xs text-slate-600">Creates and verifies a copy of the database and available uploads.</p>
+        {!local?.enabled && <p className="mt-2 text-xs text-slate-600">{local ? 'The installed database binding could not be verified, or backups are explicitly disabled. Review installation configuration; do not bypass the safety check.' : 'Checking backup service availability…'}</p>}
+        {busy && <p role="status" className="mt-2 flex items-center gap-2 text-xs"><RefreshCw className="h-4 w-4 animate-spin"/> Creating and verifying the backup. Keep this page open.</p>}
+        {error && <p role="alert" className="mt-2 text-sm text-rose-700">{error}</p>}
+        {result && <div role="status" className="mt-3 rounded-lg bg-emerald-50 p-3 text-xs text-emerald-900"><strong className="flex items-center gap-2"><ShieldCheck size={16}/> Backup created and checksums verified</strong><p className="mt-1 break-all">{result.archive}</p><p>{new Date(result.verifiedAt).toLocaleString()} · Saved on database computer</p><p className="mt-1">A separate recovery test is still recommended.</p></div>}
+
+        {storage&&<div className="mt-3 space-y-1 border-t border-slate-100 pt-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <strong>Backup storage</strong>
+            <span className="tabular-nums">{(storage.availableBytes/1073741824).toFixed(1)} GB free · {storage.archiveCount} {storage.archiveCount===1?'archive':'archives'}</span>
+          </div>
+          {storage.totalBytes>0&&<div className="h-1.5 overflow-hidden rounded-full bg-slate-100" aria-hidden="true">
+            <div className={'h-full rounded-full '+(storage.warning?'bg-amber-500':'bg-slate-500')} style={{width:Math.max(0,Math.min(100,100*(1-storage.availableBytes/storage.totalBytes)))+'%'}}/>
+          </div>}
+          {storage.warning&&<p role="alert" className="rounded-md bg-amber-50 p-2 text-amber-950">Low disk space or insufficient backup capacity. Review storage before the next backup. No archive is automatically deleted.</p>}
+          {storage.detail&&!storage.detail.capacity.allowed&&<p className="font-semibold text-amber-900">New automatic cloud archive creation is paused by the storage safety check.</p>}
+          {!!storage.detail?.incompleteCount&&<p className="font-semibold text-amber-900">Incomplete sets: {storage.detail.incompleteCount}</p>}
+          <details>
+            <summary className={summary}>Storage and retention details</summary>
+            <p>{(storage.databaseArchiveBytes/1073741824).toFixed(2)} GB database dumps (uploads additional)</p>
+            {storage.detail&&<div className="mt-1 space-y-1">
+              <p>Managed backup members: {(storage.detail.totalSetBytes/1073741824).toFixed(2)} GB</p>
+              {storage.detail.capacity.allowed&&<p>Estimated space for another automatic cloud backup is available.</p>}
+              {storage.detail.retention.held?<p>Retention preview paused while a backup or recovery lock exists.</p>:<p>Retention preview: {storage.detail.retention.protectedCount} protected sets · {storage.detail.retention.reviewCount} older sets for review ({(storage.detail.retention.reviewBytes/1073741824).toFixed(2)} GB). Historical upload evidence is not a fresh cloud verification. No files are deleted.</p>}
+            </div>}
+          </details>
+        </div>}
+        {dailyLocal?.enabled&&<p className="text-xs text-slate-600">Automatic local backup runs while the application server is available.</p>}
+        {local?.enabled&&!storage&&<p role="status" className="mt-2 text-xs text-slate-600">Storage details unavailable or loading.</p>}
+      </section>
+      <section className={panel}>
+        <div className="flex items-center gap-2">
+          <Cloud size={32} className="shrink-0 rounded-lg bg-blue-50 p-1.5 text-blue-900" aria-hidden="true"/>
+          <h3 className="font-bold text-slate-900">Google Drive backup</h3>
+          <button type="button" className="ml-auto rounded-lg p-2 hover:bg-slate-100" title="Refresh connection status" aria-label="Refresh connection status" onClick={checkCloud}><RefreshCw size={16}/></button>
+        </div>
+        <div className="my-2 min-h-10">
+          <p role="status" className={cloudVerified?'font-semibold text-emerald-800':'font-semibold text-amber-900'}>{cloudSummary}</p>
+          <p className="text-xs text-slate-600">{health?.lastVerifiedAt?'Last verified '+new Date(health.lastVerifiedAt).toLocaleString():'No verified cloud copy recorded.'}</p>
+        </div>
+        {canConnect?<button type="button" disabled={cloudBusy||busy||!!action||local.running} onClick={()=>setDriveWizard('new')} className={primary+'bg-[#182a45] text-white'}>Connect Google Drive</button>:
+          <button type="button" disabled={!local?.enabled||!cloudReady?.ready||cloudReady?.recoveryOnly||!health||health.lockPresent||cloudBusy||busy||!!action||local.running} onClick={()=>cloudAction(false)} className={primary+'bg-[#182a45] text-white hover:bg-slate-700'}>
+            <Cloud size={18}/>{cloudBusy?'Working…':'Encrypted backup now'}
+          </button>}
+        {cloudMessage&&<p role="status" className="mt-2 rounded-lg bg-slate-100 p-2 text-xs">{cloudMessage}</p>}
+        <div className="mt-2 space-y-1 text-xs">
+        <p role="status" className="font-semibold">{driveLabel(cloudReady)}</p>
+        {cloudReady?.ready&&cloudReady.ownerEmail&&!cloudReady.recoveryOnly&&<p className="break-all">{cloudReady.ownerEmail}</p>}
+        {cloudReady?.ready&&!cloudReady.recoveryOnly&&<p>{cloudDailyLabel(cloudReady,status)}</p>}
+        {cloudReady?.scheduled&&!cloudReady.recoveryOnly&&health&&health.health!=='verified'&&<div role="status" className="rounded-lg bg-amber-50 p-2 text-xs text-amber-950">
+          <strong>{healthLabels[health.health]||'Check cloud backup'}</strong>
+          <p>{health.lockPresent?'A backup may still be running. Check Backup history before taking action.':
+           health.health==='upload-failed'?'Check internet access and Drive space. Leave ERP running for an automatic retry after the 20-minute waiting period.':
+           health.health==='local-failed'?'Check free disk space and Docker. Keep existing backups. ERP will retry when ready.':
+           'Review Backup history and the last verified copy before relying on cloud recovery.'}</p>
+        </div>}
+
+          {!cloudReady?.scheduled&&!cloudReady?.ready&&<p>Daily schedule not confirmed</p>}
+          {cloudReady?.scheduled&&<p className="font-medium">Daily cloud backup enabled{cloudReady.frequentEnabled?' · Additional checks enabled':''}</p>}
+          {status&&['local','upload','local-failed','upload-failed','unavailable'].includes(status.phase)&&<p role="status">{labels[status.phase]}</p>}
+          {health?.verificationOverdue&&<p className="text-amber-800">No recent verified cloud backup (36-hour threshold).</p>}
+        </div>
+        {local?.mode==='windows-installed'&&cloudReady?.setupAllowed===true&&!cloudReady.ready&&<button type="button" disabled={cloudBusy||busy||!!action||local.running} onClick={()=>setDriveWizard('recover')} className={secondary+' mt-2'}>Recover existing cloud backups</button>}
+      {local?.enabled&&local.mode==='windows-installed'&&cloudReady?.ready&&cloudReady.scheduleAvailable&&cloudReady.scheduled===false&&cloudReady.recoveryOnly===false&&<button type="button" className="mt-2 rounded-lg border border-blue-800 px-3 py-2 text-xs font-semibold text-blue-900 disabled:opacity-40" disabled={busy||cloudBusy||!!action||local.running||inspectionBusy} onClick={()=>void protectDrive()}>Back up now and enable daily backups</button>}
+        {cloudReady?.recoveryOnly&&<p role="status" className="mt-2 text-xs font-semibold text-amber-800">Recovery-only connection. Download and verify your backup under Recovery test. Cloud uploads and new daily schedules are disabled until a separately authorized recovery cutover.</p>}{cloudReady?.ready&&!cloudReady?.recoveryOnly&&!cloudReady?.firstVerified&&!cloudReady?.scheduled&&<p className="mt-2 text-xs text-amber-800">Complete the first verified encrypted backup to unlock the daily schedule.</p>}{cloudReady?.ready&&!cloudReady?.recoveryOnly&&cloudReady.scheduleAvailable===false&&<p className="mt-2 text-xs text-amber-800">Automatic cloud scheduling requires stable runtime launcher integration. Manual encrypted backup remains available.</p>}
+
+        {installedDrive&&<div className="mt-2 space-y-1 text-xs">
+          <button type="button" disabled={quotaBusy||cloudBusy||busy||!!action||local.running} onClick={()=>void checkQuota()} className={secondary}>{quotaBusy?'Checking…':'Check available space'}</button>
+          {quota&&<><p>{(quota.freeBytes/1073741824).toFixed(2)} GB free of {(quota.totalBytes/1073741824).toFixed(2)} GB · shared Google account storage</p><p role="status" className={quota.capacity.allowed?'text-emerald-800':'text-amber-800'}>{quota.capacity.allowed?'Estimated capacity for another full backup is available.':'Insufficient estimated cloud storage for another full backup. Existing backups are retained.'}</p><p>Checked {new Date(quota.checkedAt).toLocaleString()}. Quota can change after this check.</p></>}{quotaMessage&&<p role="status">{quotaMessage}</p>}
+        </div>}
+
+        {cloudReady?.ready&&<details className="mt-2 border-t border-slate-100">
+          <summary className={summary}>Schedule and connection settings</summary>
+          <div className="space-y-2 text-xs">
+            <p>{status?labels[status.phase]||'Unknown status':'Checking status…'}</p>
+            {cloudReady?.scheduled&&<p className="mt-2 text-xs text-emerald-800">Daily cloud backup enabled · {cloudReady.schedulePolicy==='rolling-daily'?'when the latest data copy is 24 hours old, including missed backups':'8 PM Sri Lanka time'} · retries after failure while POS is running.</p>}
+            <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={!local?.enabled||(!cloudReady?.scheduled&&(!cloudReady?.ready||!cloudReady?.firstVerified))||!cloudReady?.scheduleAvailable||cloudBusy||busy||!!action||local.running} onClick={()=>cloudAction(true,cloudReady?.scheduled===true)} className="rounded border px-3 py-2 text-xs font-semibold disabled:opacity-40">{cloudReady?.scheduled?'Disable daily cloud backup':'Enable automatic daily backup'}</button>
+            {local?.mode==='windows-installed'&&cloudReady?.ready&&!cloudReady.recoveryOnly&&<button type="button" disabled={cloudBusy||busy||!!action||local.running} onClick={()=>setDriveWizard('reconnect')} className="rounded border px-2 py-1.5 text-xs font-semibold">Reconnect Google account</button>}
+            </div>
+      {cloudReady?.ready&&local?.mode?.endsWith('-installed')&&<div className="space-y-2 text-xs"><strong>Business data changes</strong><p>{cloudReady.frequentEnabled?'Additional checks every 15 minutes · up to four cloud attempts in a rolling 24-hour window before optional uploads pause. Daily backups and failed-upload retries remain separate.':'Advisory check of tracked business tables. Optional additional uploads are disabled.'}</p>{local.mode==='windows-installed'&&cloudReady.scheduled&&!cloudReady.recoveryOnly&&<button type="button" disabled={cloudBusy||busy||!!action||local.running||!cloudReady.firstVerified} onClick={()=>void changeFrequency(!cloudReady.frequentEnabled)} className="rounded border px-2 py-1.5 font-semibold">{cloudReady.frequentEnabled?'Disable additional backups':'Enable additional backups'}</button>} <button type="button" disabled={changeBusy||cloudBusy||local.running} onClick={()=>void checkBusinessChanges()} className="rounded border px-2 py-1.5">{changeBusy?'Checking…':'Check business changes'}</button>{changeState&&<p role="status">{changeState}</p>}</div>}
+          </div>
+        </details>}
+      </section>
     </section>
-    {showOptions&&<section className="space-y-2 rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm">
+    {driveWizard&&<GoogleDriveSetupWizard authToken={authToken} reconnect={driveWizard==='reconnect'} recover={driveWizard==='recover'} onClose={()=>{setDriveWizard(null);setCloudMessage("Setup closed. Refresh connection status before trying again.");void checkCloud();}} onConnected={()=>{if(driveWizard==='recover'){setDiscover(true);setWorkspace('recovery');}void checkCloud();setDriveWizard(null);setCloudMessage(driveWizard==='recover'?'Recovery-only connection prepared. Select, download and verify an existing backup under Recovery test.':'Google Drive connection confirmed. Run an encrypted backup now and verify it before enabling the daily schedule.');}}/>}
+    {showOptions&&<section className="space-y-1 rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs">
       <h3 className="font-bold">Recover an existing business</h3>
       <p>With a recovery code, verify your registered email and open Business account &amp; device authorization below. With two recovery keys, use the original Google account. Only previously uploaded data can be recovered.</p>
-      {cloudReady?.ready?<p>Review the dated copies in the Recovery Center below. Check that uploads are included before choosing a backup.</p>:local?.mode==='windows-installed'&&local.enabled&&cloudReady?.setupAllowed===true&&cloudReady.checked?<button type="button" className="mr-4 rounded bg-blue-900 p-2 text-white" disabled={local.running||cloudBusy||busy||!!action||!!driveWizard} onClick={()=>setDriveWizard('recover')}>Use two recovery keys</button>:<p>Drive recovery needs the installed Windows database host and backup tools.</p>}
+      {cloudReady?.ready?<p>Open Recovery test to review dated copies. Check that uploads are included before choosing a backup.</p>:local?.mode==='windows-installed'&&local.enabled&&cloudReady?.setupAllowed===true&&cloudReady.checked?<button type="button" className="mr-4 rounded bg-blue-900 p-2 text-white" disabled={local.running||cloudBusy||busy||!!action||!!driveWizard} onClick={()=>setDriveWizard('recover')}>Use two recovery keys</button>:<p>Drive recovery needs the installed Windows database host and backup tools.</p>}
       <button type="button" className="underline" onClick={()=>setShowOptions(false)}>Dismiss</button>
     </section>}
     <CloudAccountPanel authToken={authToken} onRecoveryConnected={()=>void checkCloud()}/>
-    {confirmation.request&&<ConfirmationDialog request={confirmation.request} onDecision={confirmation.settle}/>}
-    {workspace!=='backup'&&workspace!=='advanced'&&!local?.enabled&&<p className="rounded border bg-white p-3 text-xs">Managed local backup is not available. Check the backup setup before using history or recovery.</p>}
-    <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-      <nav aria-label="Backup workspaces" className="flex gap-1 overflow-x-auto p-2">
-        {([['backup','Backup now',DatabaseBackup],['history','Backup history',History],['recovery','Recovery test',ShieldCheck],['advanced','Advanced setup',Settings]] as const).map(([id,label,Icon])=><button key={id} type="button" aria-pressed={workspace===id} onClick={()=>setWorkspace(id)} className={'flex min-w-fit flex-1 items-center justify-center gap-2 rounded-lg px-3 py-3 text-sm font-semibold '+(workspace===id?'bg-[#182a45] text-white':'text-slate-600 hover:bg-slate-100')}><Icon className="h-4 w-4 shrink-0" aria-hidden="true"/>{label}</button>)}
-      </nav>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50 px-3 py-2"><span role="status" className="flex items-center gap-2 text-xs font-semibold text-slate-700">{busy||cloudBusy||action||local?.running?<><RefreshCw className="h-4 w-4 motion-safe:animate-spin"/>Operation in progress</>:local===null?'Checking local backup service…':local.enabled?'Local backup enabled':'Local backup unavailable'}</span><span className="text-xs text-slate-600">{health?.lastVerifiedAt?'Cloud last verified: '+new Date(health.lastVerifiedAt).toLocaleString():'Cloud verification not confirmed'}</span></div>
-    </div>
-    {workspace!=='backup'&&workspace!=='recovery'&&health?.lockPresent&&<p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">A retained lock may indicate a running or interrupted backup. Do not remove it or force a retry. Open Recovery test to inspect the evidence.</p>}
     {(workspace==='backup'||workspace==='recovery')&&<section className="rounded-xl border border-slate-200 bg-white p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div><h3 className="font-bold text-slate-900">Encrypted backup health</h3>
-        <p role="status" className={health?.health==='verified'?'text-xs text-emerald-700':'text-xs text-amber-800'}>{health?healthLabels[health.health]||'Unknown backup health':'Diagnostics unavailable or loading'}</p>
-        <p className="text-xs text-slate-500">Last verified: {health?.lastVerifiedAt?new Date(health.lastVerifiedAt).toLocaleString():'Not recorded'}</p></div>
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <h3 className="font-bold text-slate-900">Encrypted backup health</h3>
+          <p className="text-xs text-slate-600">{workspace==='recovery'?cloudSummary:'A verified backup is not permission to replace live data.'}</p>
+        </div>
         <button type="button" disabled={!local?.enabled||inspectionBusy||busy||cloudBusy||!!action||local.running} onClick={inspectRecovery} className="rounded-lg border px-3 py-2 text-xs font-semibold disabled:opacity-40">{inspectionBusy?'Inspecting…':'Inspect recovery evidence'}</button>
       </div>
-      {health?.lockPresent&&<p role="alert" className="mt-2 text-xs text-amber-800">A retained lock may indicate a running or interrupted backup. Do not remove it or force a retry.</p>}
-      {health?.verificationOverdue&&<p className="mt-1 text-xs text-amber-800">No recent verified cloud backup (36-hour threshold).</p>}
       {inspectionError&&<p role="alert" className="mt-2 text-xs text-rose-700">{inspectionError}</p>}
       {inspection&&<div className="mt-2 grid gap-2 rounded-lg bg-slate-50 p-2 text-xs sm:grid-cols-3" role="status">
         <span>Lock record: {inspection.lockRecordValid?'Valid format':'Missing or invalid'}</span>
@@ -425,39 +534,6 @@ export default function BackupRecoveryView({ authToken,startRecovery=false,onSta
         <p className="sm:col-span-3 text-slate-600">Inspection only. No lock removal, retry, upload or restoration authorized.</p>
       </div>}
     </section>}
-    {workspace!=='backup'&&error&&<p role="alert" className="rounded bg-rose-50 p-2 text-xs text-rose-700">{error}</p>}
-    {workspace!=='backup'&&cloudMessage&&<p role="status" className="rounded bg-slate-100 p-2 text-xs">{cloudMessage}</p>}
-    {workspace!=='backup'&&result&&<p role="status" className="rounded bg-emerald-50 p-2 text-xs text-emerald-800">Backup verified: {result.archive}</p>}
-    <div className={workspace==='backup'?'grid gap-3 lg:grid-cols-3':'hidden'}>
-      <section className="rounded-xl border border-slate-200 bg-white p-4 lg:col-span-2">
-        <div className="flex items-start gap-3"><HardDrive className="h-6 w-6 text-amber-700"/><div className="flex-1"><h3 className="font-bold text-slate-900">Local database backup</h3><p className="mt-1 text-xs text-slate-600">Creates the database archive and available uploads, then verifies their checksums.</p></div></div>
-        <button type="button" disabled={busy || cloudBusy || inspectionBusy || !!action || !local?.enabled || local.running} onClick={runBackup} className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg bg-amber-400 px-4 py-3 font-bold text-slate-900 disabled:cursor-not-allowed disabled:opacity-50"><DatabaseBackup size={18}/>{busy || local?.running ? 'Backup in progress…' : 'Back up now'}</button>
-        {storage&&<div className={'mt-3 rounded-lg p-3 text-xs '+(storage.warning?'bg-amber-50 text-amber-900':'bg-slate-50 text-slate-700')}><strong>Backup storage</strong><p>{(storage.availableBytes/1073741824).toFixed(1)} GB free · {storage.archiveCount} database archives · {(storage.databaseArchiveBytes/1073741824).toFixed(2)} GB database dumps (uploads additional)</p>{storage.detail&&<div className="mt-2 space-y-1"><p>Managed backup members: {(storage.detail.totalSetBytes/1073741824).toFixed(2)} GB · incomplete sets: {storage.detail.incompleteCount}</p><p>{storage.detail.capacity.allowed?'Estimated space for another automatic cloud backup is available.':'New automatic cloud archive creation is paused by the storage safety check.'}</p>{storage.detail.retention.held?<p>Retention preview paused while a backup or recovery lock exists.</p>:<p>Retention preview: {storage.detail.retention.protectedCount} protected sets · {storage.detail.retention.reviewCount} older sets for review ({(storage.detail.retention.reviewBytes/1073741824).toFixed(2)} GB). Historical upload evidence is not a fresh cloud verification. No files are deleted.</p>}</div>}{storage.warning&&<p role="alert">Low disk space or insufficient estimated backup capacity. Secure external backup storage or administrator review is recommended. No archive is automatically deleted.</p>}</div>}
-        {dailyLocal?.enabled&&<p className="mt-2 text-xs text-slate-600">Daily local backup: {dailyLabel}. Runs while the application server is available.</p>}
-        {!local?.enabled && <p className="mt-2 text-xs text-slate-600">{local ? 'The installed database binding could not be verified, or backups are explicitly disabled. Review installation configuration; do not bypass the safety check.' : 'Checking backup service availability…'}</p>}
-        {busy && <p role="status" className="mt-2 flex items-center gap-2 text-xs"><RefreshCw className="h-4 w-4 animate-spin"/> Creating and verifying the backup. Keep this page open.</p>}
-        {error && <p role="alert" className="mt-2 text-sm text-rose-700">{error}</p>}
-        {result && <div role="status" className="mt-3 rounded-lg bg-emerald-50 p-3 text-xs text-emerald-900"><strong className="flex items-center gap-2"><ShieldCheck size={16}/> Backup created and checksums verified</strong><p className="mt-1 break-all">{result.archive}</p><p>{new Date(result.verifiedAt).toLocaleString()} · Saved on database computer</p><p className="mt-1">A separate recovery test is still recommended.</p></div>}
-      </section>
-      <section className="rounded-xl border border-slate-200 bg-white p-4"><Cloud className="h-6 w-6 text-slate-600"/><h3 className="mt-2 font-bold text-slate-900">Google Drive backup</h3><p className="mt-1 text-xs">{status ? labels[status.phase] || 'Unknown status' : 'Checking status…'}</p><div className="mt-3 space-y-1 rounded-xl bg-slate-50 p-3 text-sm">
-        <p role="status" className="font-semibold">{driveLabel(cloudReady)}</p>
-        {cloudReady?.ready&&cloudReady.ownerEmail&&!cloudReady.recoveryOnly&&<p className="break-all">Saved Google account: {cloudReady.ownerEmail}</p>}
-        {cloudReady?.ready&&local?.mode?.endsWith('-installed')&&<p className="text-xs">Use “Check available space” to test live Drive access.</p>}
-        {cloudReady?.ready&&!cloudReady.recoveryOnly&&<p>{cloudDailyLabel(cloudReady,status)}</p>}
-        {cloudReady?.scheduled&&!cloudReady.recoveryOnly&&health&&health.health!=='verified'&&<div role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
-          <strong>{healthLabels[health.health]||'Check cloud backup'}</strong>
-          <p>{health.lockPresent?'A backup may still be running. Check Backup history before taking action.':
-           health.health==='upload-failed'?'Check internet access and Drive space. Leave ERP running for an automatic retry after the 20-minute waiting period.':
-           health.health==='local-failed'?'Check free disk space and Docker. Keep existing backups. ERP will retry when ready.':
-           'Review Backup history and the last verified copy before relying on cloud recovery.'}</p>
-        </div>}
-      </div>
-      {local?.enabled&&local.mode==='windows-installed'&&cloudReady?.ready&&cloudReady.scheduleAvailable&&cloudReady.scheduled===false&&cloudReady.recoveryOnly===false&&<button type="button" className="mt-3 rounded bg-blue-800 px-3 py-2 text-sm font-semibold text-white disabled:opacity-40" disabled={busy||cloudBusy||!!action||local.running||inspectionBusy} onClick={()=>void protectDrive()}>Back up now and enable daily backups</button>}
-      <div className="mt-3 flex flex-wrap gap-2">{local?.enabled&&cloudReady?.setupAllowed===true&&!cloudReady.ready&&<button type="button" disabled={cloudBusy||busy||!!action||local.running} onClick={()=>setDriveWizard('new')} className="rounded bg-slate-900 px-3 py-2 text-xs font-semibold text-white">Connect Google Drive</button>}{local?.mode==='windows-installed'&&cloudReady?.setupAllowed===true&&!cloudReady.ready&&<button type="button" disabled={cloudBusy||busy||!!action||local.running} onClick={()=>setDriveWizard('recover')} className="rounded border px-3 py-2 text-xs font-semibold">Recover existing cloud backups</button>}{local?.mode==='windows-installed'&&cloudReady?.ready&&!cloudReady.recoveryOnly&&<details><summary className="cursor-pointer p-2 text-xs">Connection options</summary><button type="button" disabled={cloudBusy||busy||!!action||local.running} onClick={()=>setDriveWizard('reconnect')} className="rounded border px-2 py-1.5 text-xs font-semibold">Reconnect Google account</button></details>}<button type="button" onClick={checkCloud} className="rounded border px-2 py-1.5 text-xs">Refresh connection status</button><button type="button" disabled={!local?.enabled||!cloudReady?.ready||cloudReady?.recoveryOnly||!health||health.lockPresent||cloudBusy||busy||!!action||local.running} onClick={()=>cloudAction(false)} className="rounded bg-amber-400 px-3 py-2 text-xs font-bold disabled:opacity-40">{cloudBusy?'Working…':'Encrypted backup now'}</button><button type="button" disabled={!local?.enabled||(!cloudReady?.scheduled&&(!cloudReady?.ready||!cloudReady?.firstVerified))||!cloudReady?.scheduleAvailable||cloudBusy||busy||!!action||local.running} onClick={()=>cloudAction(true,cloudReady?.scheduled===true)} className="rounded border px-3 py-2 text-xs font-semibold disabled:opacity-40">{cloudReady?.scheduled?'Disable daily cloud backup':'Enable automatic daily backup'}</button></div>{cloudReady?.recoveryOnly&&<p role="status" className="mt-2 text-xs font-semibold text-amber-800">Recovery-only connection. Download and verify your backup in the Recovery Center. Cloud uploads and new daily schedules are disabled until a separately authorized recovery cutover.</p>}{cloudReady?.ready&&!cloudReady?.recoveryOnly&&!cloudReady?.firstVerified&&!cloudReady?.scheduled&&<p className="mt-2 text-xs text-amber-800">Complete the first verified encrypted backup to unlock the daily schedule.</p>}{cloudReady?.scheduled&&<p className="mt-2 text-xs text-emerald-800">Daily cloud backup enabled · {cloudReady.schedulePolicy==='rolling-daily'?'when the latest data copy is 24 hours old, including missed backups':'8 PM Sri Lanka time'} · retries after failure while POS is running.</p>}{cloudReady?.ready&&!cloudReady?.recoveryOnly&&cloudReady.scheduleAvailable===false&&<p className="mt-2 text-xs text-amber-800">Automatic cloud scheduling requires stable runtime launcher integration. Manual encrypted backup remains available.</p>}
-      {cloudReady?.ready&&local?.mode?.endsWith('-installed')&&<div className="mt-3 rounded-lg border border-slate-200 p-3 text-xs space-y-2"><div className="flex flex-wrap items-center justify-between gap-2"><strong>Google storage capacity</strong><button type="button" disabled={quotaBusy||cloudBusy||busy||!!action||local.running} onClick={()=>void checkQuota()} className="rounded border px-2 py-1.5 disabled:opacity-40">{quotaBusy?'Checking…':'Check available space'}</button></div>{quota&&<><p>{(quota.freeBytes/1073741824).toFixed(2)} GB free of {(quota.totalBytes/1073741824).toFixed(2)} GB · shared Google account storage</p><p role="status" className={quota.capacity.allowed?'text-emerald-800':'text-amber-800'}>{quota.capacity.allowed?'Estimated capacity for another full backup is available.':'Insufficient estimated cloud storage for another full backup. Existing backups are retained.'}</p><p>Checked {new Date(quota.checkedAt).toLocaleString()}. Quota can change after this check.</p></>}{quotaMessage&&<p role="status">{quotaMessage}</p>}</div>}
-      {cloudReady?.ready&&local?.mode?.endsWith('-installed')&&<div className="mt-3 rounded-lg border p-3 text-xs space-y-2"><strong>Business data changes</strong><p>{cloudReady.frequentEnabled?'Additional checks every 15 minutes · up to four cloud attempts in a rolling 24-hour window before optional uploads pause. Daily backups and failed-upload retries remain separate.':'Advisory check of tracked business tables. Optional additional uploads are disabled.'}</p>{local.mode==='windows-installed'&&cloudReady.scheduled&&!cloudReady.recoveryOnly&&<button type="button" disabled={cloudBusy||busy||!!action||local.running||!cloudReady.firstVerified} onClick={()=>void changeFrequency(!cloudReady.frequentEnabled)} className="rounded border px-2 py-1.5 font-semibold">{cloudReady.frequentEnabled?'Disable additional backups':'Enable additional backups'}</button>}<button type="button" disabled={changeBusy||cloudBusy||local.running} onClick={()=>void checkBusinessChanges()} className="rounded border px-2 py-1.5">{changeBusy?'Checking…':'Check business changes'}</button>{changeState&&<p role="status">{changeState}</p>}</div>}
-      {cloudMessage&&<p role="status" className="mt-2 text-xs">{cloudMessage}</p>}{driveWizard&&<GoogleDriveSetupWizard authToken={authToken} reconnect={driveWizard==='reconnect'} recover={driveWizard==='recover'} onClose={()=>{setDriveWizard(null);setCloudMessage("Setup closed. Refresh connection status before trying again.");void checkCloud();}} onConnected={()=>{if(driveWizard==='recover')setDiscover(true);void checkCloud();setDriveWizard(null);setCloudMessage(driveWizard==='recover'?'Recovery-only connection prepared. Select, download and verify an existing backup in the Recovery Center.':'Google Drive connection confirmed. Run an encrypted backup now and verify it before enabling the daily schedule.');}}/>}</section>
-    </div>
     {local?.enabled && <section hidden={workspace!=='history'} className="rounded-xl border border-slate-200 bg-white p-3 space-y-3">
       <div className="flex items-center justify-between gap-2"><div><h3 className="font-bold text-slate-900">Local backup history</h3><p className="text-xs text-slate-500">Backup sets retained on this database computer.</p></div><button type="button" disabled={historyLoading} onClick={refreshHistory} className="rounded-lg border px-3 py-2 text-xs font-semibold disabled:opacity-50">{historyLoading?'Refreshing…':'Refresh'}</button></div>
       {historyError && <p role="alert" className="text-rose-700 text-xs">{historyError}</p>}
@@ -465,7 +541,7 @@ export default function BackupRecoveryView({ authToken,startRecovery=false,onSta
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">{[['Retained sets',history.length],['Files present',history.filter(row=>row.complete).length],['Verified this session',history.filter(row=>row.complete&&verified[row.name]).length],['Incomplete sets',history.filter(row=>!row.complete).length]].map(([label,value])=><div key={label} className="rounded-lg border border-slate-200 bg-slate-50 p-3"><p className="text-xs text-slate-600">{label}</p><strong className="text-xl tabular-nums text-slate-900">{value}</strong></div>)}</div>
       <div className="flex flex-wrap items-end gap-2"><label className="min-w-[180px] flex-1 text-xs font-semibold text-slate-600">Search archive<div className="relative"><Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400"/><input type="search" aria-label="Search backup history" value={historySearch} onChange={e=>setHistorySearch(e.target.value)} className="block w-full rounded-lg border border-slate-200 py-2 pl-9 pr-2 text-sm" placeholder="Archive name or date"/></div></label><label className="text-xs font-semibold text-slate-600">Status<select aria-label="Filter backup history" value={historyFilter} onChange={e=>setHistoryFilter(e.target.value)} className="block rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"><option value="all">All sets</option><option value="complete">Files present</option><option value="verified">Verified this session</option><option value="incomplete">Incomplete</option></select></label><button type="button" onClick={()=>{setHistorySearch('');setHistoryFilter('all');setHistoryLimit(12);}} className="rounded-lg border px-3 py-2 text-xs font-semibold">Clear filters</button></div>
       {!filteredHistory.length&&!historyError&&!historyLoading&&<p className="py-6 text-center text-xs text-slate-500">{history.length?'No matching backup sets.':'No managed local backup sets found.'}</p>}
-      <div className="max-h-[65dvh] overflow-y-auto overscroll-contain space-y-2">{filteredHistory.slice(0,historyLimit).map(row => <div key={row.name} className="rounded-lg border p-3">
+      <div className="max-h-[48dvh] overflow-y-auto space-y-2">{filteredHistory.slice(0,historyLimit).map(row => <div key={row.name} className="rounded-lg border p-3">
         <div className="flex flex-wrap justify-between gap-2"><div className="min-w-0"><p className="font-semibold">{new Date(row.createdAt).toLocaleString()}</p><p className="break-all text-xs text-slate-500">{row.name}</p><p className="text-xs text-slate-600">{(row.bytes/1048576).toFixed(2)} MB database · {row.includesUploads?'Includes uploads':'Database only'}</p></div><span className="text-xs font-medium">{!row.complete?'Incomplete set':verified[row.name]?'Checksums verified this session':'Files present · not yet verified'}</span></div>
         <div className="mt-2 flex flex-wrap gap-2"><button type="button" disabled={!row.complete || busy || cloudBusy || !!action || local.running} onClick={()=>downloadPackage(row.name)} className="rounded bg-amber-400 px-3 py-1.5 text-xs font-semibold disabled:opacity-40">Download complete package</button><button type="button" disabled={!row.complete || busy || cloudBusy || !!action || local.running} onClick={()=>verifySet(row.name)} className="rounded border px-3 py-1.5 text-xs font-semibold disabled:opacity-40">Verify set</button>
         </div><details className="mt-2 rounded-lg border border-slate-100 bg-slate-50 p-2"><summary className="cursor-pointer text-xs font-semibold">Individual backup files</summary><div className="mt-2 flex flex-wrap gap-2">{(row.members??[row.name,row.name+'.sha256',...(row.includesUploads?[row.name.slice(0,-5)+'-uploads.zip',row.name.slice(0,-5)+'-uploads.zip.sha256']:[])]).map(member=><button key={member} type="button" disabled={!row.complete || busy || cloudBusy || !!action || local.running} onClick={()=>downloadSetMember(row.name,member)} className="rounded border px-3 py-1.5 text-xs disabled:opacity-40">{member===row.name?'Database':member===row.name+'.sha256'?'Database checksum':member.endsWith('.manifest.json.sha256')?'Manifest checksum':member.endsWith('.manifest.json')?'Integrity manifest':member.endsWith('-uploads.zip.sha256')?'Uploads checksum':member.endsWith('-uploads.zip')?'Uploads ZIP':member}</button>)}</div></details>
@@ -486,7 +562,7 @@ export default function BackupRecoveryView({ authToken,startRecovery=false,onSta
       {recoveryResult&&<div role="status" className={'rounded-lg p-3 text-xs space-y-2 '+(recoveryResult.packaging?.status==='structural-check-passed'?'bg-emerald-50 text-emerald-900':'bg-amber-50 text-amber-900')}><strong>Isolated recovery test passed — operational recovery not authorized</strong>{recoveryResult.isolation==='separate-postgres-instance'&&<p>Separate temporary PostgreSQL instance · no live volume or published port. The test instance is removed after verification.</p>}<p className="break-all">{recoveryResult.target}</p><p>Products: {recoveryResult.counts.products} · Customers: {recoveryResult.counts.customers} · Sales: {recoveryResult.counts.sales}</p><p>Shared-stock integrity: {recoveryResult.packaging?.status==='structural-check-passed'?'Structural checks passed':recoveryResult.packaging?.status==='invalid'?'Invalid configurations or historical selling-unit snapshots detected':'Not fully verified'}</p>{recoveryResult.packaging?.status==='invalid'&&<p role="alert">Do not use this backup for operational recovery until the reported integrity issues have been reviewed.</p>}{recoveryResult.businessIntegrity&&<><p>Journal integrity: {recoveryResult.businessIntegrity.accounting.status==='structural-check-passed'?'Structural checks passed':recoveryResult.businessIntegrity.accounting.status==='invalid'?'Reconciliation required':'Schema incomplete'}</p>{recoveryResult.businessIntegrity.accounting.unbalancedJournals!==undefined&&<p>Unbalanced journals: {recoveryResult.businessIntegrity.accounting.unbalancedJournals} · orphan journal lines: {recoveryResult.businessIntegrity.accounting.orphanLines}</p>}{recoveryResult.businessIntegrity.packaging.negativeStock!==undefined&&<p>Negative stock records: {recoveryResult.businessIntegrity.packaging.negativeStock} · mixed stock modes: {recoveryResult.businessIntegrity.packaging.mixedStockModes}</p>}<p>Structural checks do not establish financial completeness or stock valuation.</p></>}{recoveryResult.sourceEvidence&&<p>Table fingerprints: {recoveryResult.sourceEvidence.tableCount} public tables scanned · {recoveryResult.sourceEvidence.sourceComparison==='all-public-tables-matched'?'All matched the source snapshot manifest':'Original source manifest unavailable; restored fingerprints recorded only'}.</p>}<p>Uploads: {recoveryResult.includesUploads?(recoveryResult.uploadArchiveChecked?'Archive checksum and decompression checked in isolation.':'Included in the selected backup; inspect recovered files separately.'):'Database-only archive; no uploaded-file coverage confirmed.'}</p>{recoveryResult.recordCounts&&<div className="grid grid-cols-2 gap-1">{Object.entries(recoveryResult.recordCounts).filter(([key])=>!['products','customers','sales_transactions'].includes(key)).map(([key,value])=><p key={key}>{key.replaceAll('_',' ')}: {value}</p>)}</div>}<p>Compare restored counts, inventory value and accounting balances with the original records. This is not a production restore.</p>{downloadedCopy&&recoveryResult.drillId&&<button type="button" disabled={!!action||busy||cloudBusy||local.running} onClick={()=>void reviewRecoveryTarget()} className="rounded border bg-white px-3 py-2 text-slate-900 font-semibold">Review recovery readiness</button>}{recoveryPreflight&&<div className="rounded border bg-white p-3 text-slate-900 space-y-2"><strong>{recoveryPreflight.existingCoreRecords?'Existing business records detected — protected':'No records detected in the eight checked tables'}</strong><p>This is an observation, not proof that the local installation is empty.</p><p>Current products: {recoveryPreflight.currentCounts.products} · customers: {recoveryPreflight.currentCounts.customers} · invoices: {recoveryPreflight.currentCounts.sales_transactions}</p>{recoveryPreflight.blockers.map(b=><p key={b}>{b}</p>)}{recoveryPreflight.handoffEvidenceReady&&<div className="rounded border p-3 space-y-2"><strong>Protected recovery request</strong><p>The isolated checks support a maintenance review. Your current data will be retained. This request does not authorize shutdown, switching or reopening.</p><label className="block">Current administrator password<input type="password" autoComplete="current-password" maxLength={128} className="block w-full rounded border p-2" disabled={!!action||busy||cloudBusy} value={handoffPassword} onChange={e=>setHandoffPassword(e.target.value)}/></label><button type="button" disabled={!!action||busy||cloudBusy||local.running||!handoffPassword} onClick={()=>void requestProtectedRecovery()} className="rounded border px-3 py-2 font-semibold disabled:opacity-40">Save protected recovery request</button>{maintenanceRequest&&maintenanceRequest.copyId===downloadedCopy?.id&&maintenanceRequest.drillId===recoveryResult.drillId&&<div role="status" className="rounded bg-slate-100 p-2"><p>Recovery request saved. No business data replaced.</p><p className="select-all break-all">Request ID: {maintenanceRequest.requestId}</p><p>Expires: {new Date(maintenanceRequest.expiresAt).toLocaleString()}</p><p>Native protected maintenance preparation is required. Operational restoration is not enabled from this screen.</p></div>}</div>}<button type="button" disabled={!!action||busy||cloudBusy||local.running} onClick={()=>void prepareRollbackCandidate()} className="rounded border px-3 py-2 font-semibold">Prepare and test local rollback backup</button>{rollbackCandidate&&<div className="rounded border p-2"><strong>Rollback candidate tested</strong><p className="break-all">{rollbackCandidate.archive}</p><p>Final shutdown-protected rollback backup and operational activation are still required.</p></div>}</div>}</div>}
     </section>}
     <section hidden={workspace!=='advanced'} className="rounded-xl border border-slate-200 bg-white p-3"><h3 className="text-sm font-bold text-slate-800">Advanced setup, verification and recovery tools</h3>
-    <div className="mt-4 space-y-4">
+    <div className="mt-2 space-y-2">
     <label className="block text-sm font-semibold">Database computer
       <select value={mint ? 'mint' : 'windows'} onChange={event => setMint(event.target.value === 'mint')} className="ml-2 rounded border px-2 py-1">
         <option value="mint">Linux Mint</option><option value="windows">Windows</option>
@@ -497,7 +573,7 @@ export default function BackupRecoveryView({ authToken,startRecovery=false,onSta
       <p role="status">{status ? labels[status.phase] : 'Loading status…'}{status?.verifiedAt && ' · Last verified ' + new Date(status.verifiedAt).toLocaleString()}</p>
       {overdue && <p className="font-semibold text-amber-800">No verified upload within the 36-hour threshold.</p>}
       <details><summary className="cursor-pointer font-semibold">Legacy connection setup (support only)</summary>
-        <p className="my-2">For installed Windows, use Connect Google Drive above. Managed credentials use a private application directory; these legacy commands do not select that configuration. Never create new keys for an existing encrypted backup.</p>
+        <p className="my-2">For installed Windows, use Connect Google Drive in Backup now. Managed credentials use a private application directory; these legacy commands do not select that configuration. Never create new keys for an existing encrypted backup.</p>
         <ol className="my-3 list-decimal space-y-1 pl-5">
           <li>Install rclone and run <code>rclone config</code>. Create a Google Drive remote named <code>ars-drive</code> using the ARS business account.</li>
           <li>Create a crypt remote named <code>ars-encrypted</code> pointing to <code>ars-drive:ARS-Backups</code>. Save the encryption password and salt offline for recovery.</li>
@@ -514,7 +590,8 @@ export default function BackupRecoveryView({ authToken,startRecovery=false,onSta
         <Command command={'rclone copy "ars-encrypted:daily/SET" backups --immutable'}/>
       </details>
     </section>
-    <div className="grid items-start gap-4 lg:grid-cols-2">
+    <details className="rounded-lg border px-3"><summary className={summary}>Manual backup and recovery commands</summary>
+    <div className="grid items-start gap-2 lg:grid-cols-2">
       <section className={card}>
         <h3 className="text-base font-bold text-slate-900">1. Create a backup</h3>
         <p>Run the command below. Keep the dump, its checksum and any matching uploads ZIP and ZIP checksum together. Copy the set to encrypted external storage.</p>
@@ -542,6 +619,7 @@ export default function BackupRecoveryView({ authToken,startRecovery=false,onSta
       <label className="flex items-center gap-2"><input type="checkbox" /> Restored records and available uploads inspected.</label>
       <p className="text-xs text-slate-500">These reminders apply to this screen session.</p>
     </fieldset>}
+    </details>
     <aside className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-950">
       <strong>Recovering after a failure?</strong> Stop entering transactions, preserve the original database, and review the isolated copy before switching the POS connection. The drill leaves the working database and uploads in place.
     </aside>

@@ -63,8 +63,8 @@ export function CloudAccountPanel({authToken,onRecoveryConnected}:{authToken:str
  }
  const input='mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm';
  const button='rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold disabled:opacity-40';
- return <section className="rounded-xl border bg-white p-4 space-y-3">
-  <button type="button" disabled={busy} className="flex w-full items-center gap-2 text-left font-semibold text-slate-900" onClick={()=>{if(open){setOpen(false);setPassword('');setEnrollment('');setApproval('');setIssued('');setRecoveryCode('');setSaved(false);setRecoveryMode(null);setCandidate(null);setTrusted(false);}else{setOpen(true);void run('load');}}}><ShieldCheck size={20}/> Business account & device authorization <span className="ml-auto text-xs text-slate-500">{open?'Close':'Open'}</span></button>
+ return <section className="rounded-xl border border-slate-200 bg-white px-3 py-2 space-y-3">
+  <button type="button" disabled={busy} aria-expanded={open} className="flex min-h-8 w-full items-center gap-2 text-left font-semibold text-slate-900" onClick={()=>{if(open){setOpen(false);setPassword('');setEnrollment('');setApproval('');setIssued('');setRecoveryCode('');setSaved(false);setRecoveryMode(null);setCandidate(null);setTrusted(false);}else{setOpen(true);void run('load');}}}><ShieldCheck size={20}/> Business account & device authorization <span className="ml-auto text-xs text-slate-500">{open?'Close':'Open'}</span></button>
   {open&&<div className="space-y-3">
    <p className="text-xs text-slate-600">Connect the registered business account for protected recovery. Your normal offline login and billing are unchanged.</p>
    {!state?.available?<p role="status">{busy?'Checking account settings…':state?.reason==='verify-owner'?'Verify your registered business email in Business email & notifications first.':'Account service is not configured on this installation.'}</p>:<>

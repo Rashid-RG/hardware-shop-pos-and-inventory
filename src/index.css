@@ -329,3 +329,19 @@
   .setup-next,.setup-back { padding-inline:10px; }
   .setup-input { font-size:16px; }
 }
+
+/* Size the controls against the room left by the ERP sidebar. */
+.ars-backup { container-type:inline-size; min-width:0; overflow-wrap:anywhere; }
+.ars-backup :is(section,details,label,select,input) { min-width:0; max-width:100%; }
+.ars-backup summary { min-height:34px; }
+@container (min-width: 650px) {
+  .ars-backup-nav { grid-template-columns:repeat(4,minmax(0,1fr)); }
+  .ars-backup-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@container (max-width: 649px) {
+  .ars-backup-nav button { font-size:13px; gap:4px; padding-inline:4px; }
+  .ars-backup-grid { grid-template-columns:minmax(0,1fr); }
+}
+@container (max-width: 360px) {
+  .ars-backup-nav button svg { display:none; }
+}
