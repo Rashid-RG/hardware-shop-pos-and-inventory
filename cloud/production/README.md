@@ -82,6 +82,24 @@ provider credentials or activation commands are generated.
 
 ## Desktop integration boundary
 
+The v1.0.53 TEST package keeps the production protocols disabled. CI uses
+synthetic profiles, temporary directories and simulated providers. No startup
+path calls the enrollment routine.
+
+For a future reviewed build, the invoice and recovery profiles derive separate
+service addresses from the build's Cloudflare account label. The recovery
+client rechecks the profile before each request and after reading the response.
+Changing a service setting requires restarting and reviewing the configuration.
+
+Invoice enrollment requires the original verified owner, an existing protected
+registration for this database, independent device approval and explicit setup
+confirmation. It creates a separate production-invoice-evidence directory once.
+Opening it checks the installation, database, owner revision and activation time.
+Missing or mismatched evidence pauses delivery. Preserve the directory for
+review. Never copy TEST approvals or delete an existing directory to retry.
+Withdrawals are retained locally even while sending is off.
+
+
 The offline checkout module accepts only an explicit production setup with
 TEST dispatch disabled. Call it only from the new-sale transaction after the
 sale is posted. It requires fresh mailbox verification after activation.

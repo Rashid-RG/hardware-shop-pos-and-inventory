@@ -52,6 +52,8 @@ import {createWindowsAccountCredentialStore,accountIdValid} from './scripts/wind
 import {createManagedMailClient} from './scripts/managed-mail-client.mjs';
 import {createManagedRegistration} from './scripts/managed-registration.mjs';
 import {enrollManagedInstallation} from './scripts/managed-mail-enrollment.mjs';
+import {openProductionInvoices,retainProductionWithdrawal} from './backend/services/productionInvoiceEnrollment.mjs';
+import {desktopRecoveryProfile} from './scripts/desktop-recovery-profile.mjs';
 import {desktopInvoiceProfile} from './backend/services/desktopInvoiceProfile.mjs';
 import {queueProductionInvoiceAtSale,productionInvoiceCycle} from './backend/services/productionInvoice.mjs';
 import {queueTestInvoiceAtSale,requestTestInvoice} from './backend/services/testCustomerInvoice.mjs';
@@ -5101,8 +5103,9 @@ async function verifiedCloudOwner(req:express.Request){
 }
 // Cloud identity is optional and never replaces the existing local POS session.
 // The deployment origin is configuration, not caller-provided network input.
-const accountBrokerOrigin=String(process.env.ARS_ACCOUNT_BROKER_ORIGIN||'');
-const accountBrokerEnabled=()=>process.env.ARS_ACCOUNT_BROKER_ENABLED==='true'&&process.platform==='win32'&&/^https:\/\/[a-z0-9.-]+$/i.test(accountBrokerOrigin);
+const recoveryProfile=desktopRecoveryProfile(buildPackage,process.env);
+const accountBrokerOrigin=recoveryProfile?.origin||'';
+const accountBrokerEnabled=()=>process.platform==='win32'&&recoveryProfile?.allowed()===true;
 const accountBrokerLimiter=rateLimit({windowMs:15*60*1000,max:60,standardHeaders:true,legacyHeaders:false});
 let accountOperation=false;
 const accountPending=new Map<string,{email:string;revision:string;authRevision:string;expiresAt:number}>();
@@ -5132,14 +5135,14 @@ app.post('/api/admin/cloud-account/:action',requireRole(['Super Admin']),require
   const authRevision=getAuthRevision(account);
   const stillCurrent=async()=>{
    const current=await verifiedCloudOwner(req),user=ownerEmailAccount(req);
-   return !!current&&!!user&&current.email===owner.email&&current.revision===owner.revision&&getAuthRevision(user)===authRevision&&backupChangeObservationAllowed()&&cloudWizardAvailable(req);
+   return accountBrokerEnabled()&&!!current&&!!user&&current.email===owner.email&&current.revision===owner.revision&&getAuthRevision(user)===authRevision&&backupChangeObservationAllowed()&&cloudWizardAvailable(req);
   };
   if(action!=='status'&&action!=='inspect'){
    const password=req.body?.currentPassword;
    if(typeof password!=='string'||!password||password.length>128||!await bcrypt.compare(password,account.passwordHash))return res.status(401).json({error:'Current administrator password is incorrect.'});
   }
   if(!await stillCurrent())throw Error('Owner changed.');
-  const store=createWindowsAccountCredentialStore(process.cwd()),broker=createAccountBrokerClient({origin:accountBrokerOrigin,store});
+  const store=createWindowsAccountCredentialStore(process.cwd()),broker=createAccountBrokerClient({origin:accountBrokerOrigin,store,allowed:accountBrokerEnabled});
   const now=Math.floor(Date.now()/1000);
   for(const [id,p] of accountPending)if(p.expiresAt<=now)accountPending.delete(id);
   let result:unknown;
@@ -7654,7 +7657,10 @@ app.post('/api/customers', requireRole(['Super Admin', 'Store Manager', 'Cashier
 // Retain consent revocation outside PostgreSQL on installed Windows even
 // when staging mail flags are disabled. Do not require internet access.
 const retainInstalledCustomerConsentRevocation=async(scope:{shopId:string;customerId:string;preferenceRevision:string})=>{
- if(process.platform==='win32'&&manualBackupMode()==='windows-installed')await retainCustomerConsentRevocation(runtimePaths.root,scope);
+ if(process.platform==='win32'&&manualBackupMode()==='windows-installed'){
+  await retainCustomerConsentRevocation(runtimePaths.root,scope);
+  await retainProductionWithdrawal(runtimePaths.root,scope);
+ }
 };
 // Desktop TEST only. The normal write queue serializes this with checkout.
 // Re-read the actor, session and branch inside the same transaction as cleanup.
@@ -8336,10 +8342,14 @@ app.post('/api/customers/:id/email-verification/:operation',requireRole(['Super 
   const allowed=()=>customerVerificationAvailable(req);
   const origin=invoiceProfile?.origin||String(process.env.ARS_MANAGED_MAIL_ORIGIN||''),store=createWindowsAccountCredentialStore(process.cwd()),client=createManagedMailClient({origin,store,renewalAllowed:allowed});
   const database=await activeBackupIdentity();
-  const selected=await createManagedMailBindingStore({root:runtimePaths.root,origin,store,client}).open({owner:{revision:String(row.revision),userId:String(row.user_id),userCreatedAt:new Date(row.user_created_at).toISOString(),email:String(row.email),role:'Super Admin',enabled:true,verified:true},database});
-  const guard=await openCustomerDeliveryGuard(runtimePaths.root,invoiceProfile?.scope.setupId||String(row.revision),database);
-  if(invoiceProfile&&(!selected||!invoiceProfile.matches(selected.binding,guard)||
-     (await client.invoiceReview(selected.binding)).state!=='approved'))return res.status(403).json({state:'unavailable'});
+  const owner={revision:String(row.revision),userId:String(row.user_id),userCreatedAt:new Date(row.user_created_at).toISOString(),
+   email:String(row.email),role:'Super Admin',enabled:true,verified:true};
+  const current=async()=>allowed()&&JSON.stringify(await activeBackupIdentity())===JSON.stringify(database)&&
+   (await verifiedCloudOwner(req))?.revision===owner.revision&&allowed();
+  const selected=invoiceProfile
+   ?await openProductionInvoices({root:runtimePaths.root,profile:invoiceProfile,owner,database,store,client,stillCurrent:current})
+   :await createManagedMailBindingStore({root:runtimePaths.root,origin,store,client}).open({owner,database});
+  const guard=invoiceProfile?selected?.guard:await openCustomerDeliveryGuard(runtimePaths.root,String(row.revision),database);
   const testProfile=installedTestOwnerProfile();
   if(testProfile&&(!testProfile.selected({...row,transport:'managed'})||!testProfile.bound(selected?.binding)))return res.status(403).json({state:'unavailable'});
   if(!selected||!guard||!allowed())return res.status(403).json({state:'unavailable'});
@@ -10949,15 +10959,14 @@ async function startServer() {
     const database=await activeBackupIdentity(),owner=customerOwnerFingerprint(row),databaseKey=JSON.stringify(database);
     const current=async()=>productionAllowed()&&customerOwnerFingerprint(await customerOwnerRow())===owner&&
      JSON.stringify(await activeBackupIdentity())===databaseKey&&productionAllowed();
-    const guard=await openCustomerDeliveryGuard(runtimePaths.root,invoiceProfile.scope.setupId,database);
-    if(!guard||!await current())return null;
-    const origin=invoiceProfile.origin,store=createWindowsAccountCredentialStore(process.cwd());
-    const client=createManagedMailClient({origin,store,renewalAllowed:productionAllowed});
-    const selected=await createManagedMailBindingStore({root:runtimePaths.root,origin,store,client}).open({
+    if(!await current())return null;
+    const store=createWindowsAccountCredentialStore(process.cwd());
+    const client=createManagedMailClient({origin:invoiceProfile.origin,store,renewalAllowed:productionAllowed});
+    const selected=await openProductionInvoices({root:runtimePaths.root,profile:invoiceProfile,store,client,stillCurrent:current,
      owner:{revision:String(row.revision),userId:String(row.user_id),userCreatedAt:new Date(row.user_created_at).toISOString(),
       email:String(row.email),role:'Super Admin',enabled:true,verified:true},database});
-    if(!selected||!invoiceProfile.matches(selected.binding,guard)||!await current()||
-       (await client.invoiceReview(selected.binding)).state!=='approved'||!await current())return null;
+    if(!selected||!await current())return null;
+    const guard=selected.guard;
     return {identity:JSON.stringify([owner,databaseKey,invoiceProfile.scope.setupId]),ownerRevision:String(row.revision),
      current,guard,client,binding:selected.binding};
    }

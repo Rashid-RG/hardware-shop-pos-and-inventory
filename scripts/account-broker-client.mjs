@@ -5,15 +5,17 @@ import {accountIdValid,validateAccountCredential} from './windows-account-creden
 const clock=()=>Math.floor(Date.now()/1000);
 const ownerOk=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
 /**
- * @param {{origin:string,store:{read:(name:string)=>Promise<any>,write:(name:string,value:any)=>Promise<any>},fetcher?:typeof fetch,now?:()=>number}} options
+ * @param {{origin:string,store:{read:(name:string)=>Promise<any>,write:(name:string,value:any)=>Promise<any>},fetcher?:typeof fetch,now?:()=>number,allowed?:()=>boolean}} options
  */
-export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock}){
+export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock,allowed=()=>true}){
  const base=new URL(origin);
  if(base.origin!==origin||base.protocol!=='https:'||typeof store?.read!=='function'||typeof store?.write!=='function'||typeof fetcher!=='function')throw Error('Bound account broker client required.');
  async function post(route,data){
+  if(allowed()!==true)throw Error('Recovery service changed.');
   const r=await fetcher(origin+route,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify(data),signal:AbortSignal.timeout(15000)});
   if(!r.ok)throw Error('Account service request unavailable.');
   const text=await r.text();
+  if(allowed()!==true)throw Error('Recovery service changed.');
   if(text.length>8192)throw Error('Invalid account service response.');
   const out=JSON.parse(text);
   if(!out||typeof out!=='object'||Array.isArray(out)||out.recoveryAuthorized!==false)throw Error('Unexpected account service authorization.');

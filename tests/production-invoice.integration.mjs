@@ -13,7 +13,7 @@ import {firstMigration} from '../cloud/production/prepare.mjs';
 import {dispatchInvoice} from '../cloud/production/invoices.mjs';
 import {createManagedMailClient} from '../scripts/managed-mail-client.mjs';
 import {createManagedRegistration} from '../scripts/managed-registration.mjs';
-import {createCustomerDeliveryBinding,openCustomerDeliveryGuard} from '../backend/services/customerEmailReplayGuard.mjs';
+import {enrollProductionInvoices,openProductionInvoices} from '../backend/services/productionInvoiceEnrollment.mjs';
 import {runManagedCustomerVerification} from '../backend/services/managedCustomerVerification.mjs';
 import {initCustomerEmailDelivery} from '../backend/services/customerEmailDelivery.mjs';
 import {queueTestInvoiceAtSale} from '../backend/services/testCustomerInvoice.mjs';
@@ -52,7 +52,7 @@ async function service(t){
  const database={database:'hardware_pos_ars',system_identifier:'11',database_oid:'22'};
  const args={owner,database,signup:true,consent:true};
  const code=()=>sends.at(-1).textContent.match(/Verification code: (\d{6})/)[1];
- return {sql,env,origin,fetcher,sends,client,bootstrapId,registration,args,code,state};
+ return {sql,env,origin,fetcher,sends,client,store,bootstrapId,registration,args,code,state};
 }
 
 test('invoice service refuses inactive, misdirected, unapproved and out-of-scope requests',async t=>{
@@ -102,19 +102,28 @@ for(const scenario of ['accepted','uncertain','withdrawn'])test('posted sale wit
  f.sql.exec('UPDATE ars_production_binding SET enabled=1');
  const {challengeId}=await f.registration.request(f.args);
  await f.registration.confirm({...f.args,challengeId,code:f.code()});
- const binding={...await f.registration.activationProof(f.args),email:f.args.owner.email};
- assert.equal((await f.client.invoiceReview(binding,true)).state,'pending');
+ const reviewBinding={...await f.registration.activationProof(f.args),email:f.args.owner.email};
+ assert.equal((await f.client.invoiceReview(reviewBinding,true)).state,'pending');
  const review=f.sql.prepare('SELECT device_id,requested_at FROM mail_invoice_review').get();
  const approve=email=>f.sql.prepare(approveInvoiceDevice).get('review-123',f.bootstrapId,review.device_id,
   review.requested_at,email,f.origin,f.env.SERVICE_ID);
  assert.equal(approve('wrong@example.com'),undefined);
- assert.equal(approve(binding.email).device_id,review.device_id);
- assert.equal(approve(binding.email),undefined);
- assert.equal((await f.client.invoiceReview(binding)).state,'approved');
+ assert.equal(approve(reviewBinding.email).device_id,review.device_id);
+ assert.equal(approve(reviewBinding.email),undefined);
+ assert.equal((await f.client.invoiceReview(reviewBinding)).state,'approved');
  const root=await mkdtemp(join(tmpdir(),'ars-isolated-'));
  t.after(()=>rm(root,{recursive:true,force:true}));
- await createCustomerDeliveryBinding(root,f.bootstrapId,f.args.database);
- const guard=await openCustomerDeliveryGuard(root,f.bootstrapId,f.args.database);
+ const config={ARS_PRODUCTION_INVOICES_ENABLED:'true',ARS_LISTEN_HOST:'127.0.0.1',
+  ARS_INVOICE_SETUP_ID:f.bootstrapId,ARS_INVOICE_OWNER_REVISION:randomUUID(),ARS_INVOICE_ACTIVATED_AT:String(Date.now()-20000)};
+ const profile=desktopInvoiceProfile({arsWindowsInvoiceProtocol:'production-invoices-v1',arsProductionWorkersSubdomain:'fixture'},config);
+ assert.equal(profile.origin,f.origin);
+ const scope={...profile.scope};
+ const options={root,profile,owner:{...f.args.owner,revision:scope.originalOwnerRevision,enabled:true,verified:true},
+  database:f.args.database,store:f.store,client:f.client,confirmation:'ENROLL INVOICES '+f.bootstrapId,stillCurrent:async()=>true};
+ assert.equal(await openProductionInvoices(options),null);
+ assert.ok(await enrollProductionInvoices(options));
+ const {guard,binding}=await openProductionInvoices(options);
+ assert.equal(profile.matches(binding,guard),true);
  const shop={id:'shop',name:'Sample Shop'},revision=randomUUID(),allowed=()=>true;
  const verify=(operation,fields={})=>runManagedCustomerVerification({db,guard,allowed,client:f.client,binding,
   invoiceOnly:true,shopId:shop.id,customerId:'buyer',revision,operation,...fields});
@@ -124,12 +133,6 @@ for(const scenario of ['accepted','uncertain','withdrawn'])test('posted sale wit
  assert.notEqual((await verify('request')).state,'accepted');
  assert.equal(f.sends.length,1);
  f.env.MAIL_CUSTOMER_FINANCIAL_ENABLED='true';
- const config={ARS_PRODUCTION_INVOICES_ENABLED:'true',ARS_LISTEN_HOST:'127.0.0.1',
-  ARS_INVOICE_SETUP_ID:f.bootstrapId,ARS_INVOICE_OWNER_REVISION:randomUUID(),ARS_INVOICE_ACTIVATED_AT:String(Date.now()-20000)};
- const profile=desktopInvoiceProfile({arsWindowsInvoiceProtocol:'production-invoices-v1',arsProductionWorkersSubdomain:'fixture'},config);
- assert.equal(profile.origin,f.origin);
- const scope={...profile.scope};
- assert.equal(profile.matches({...binding,ownerRevision:scope.originalOwnerRevision},guard),true);
  const challenge=await verify('request');
  assert.equal(challenge.state,'accepted');
  assert.equal((await verify('confirm',{challengeId:challenge.challengeId,code:f.code()})).state,'verified');

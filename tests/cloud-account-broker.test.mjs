@@ -342,7 +342,10 @@ test('isolated recovery service hands keys to a second approved PC only, without
  const {createAccountBrokerClient}=await import('../scripts/account-broker-client.mjs');
  const {validateAccountCredential}=await import('../scripts/windows-account-credentials.mjs');
  const role='account-recovery',id=crypto.randomUUID(),expectedEmail='owner@example.com';
- const origin='https://ars-account-recovery-production.fixture.workers.dev';
+ const {desktopRecoveryProfile}=await import('../scripts/desktop-recovery-profile.mjs');
+ const desktopEnv={ARS_ACCOUNT_BROKER_ENABLED:'true',ARS_LISTEN_HOST:'127.0.0.1'};
+ const profile=desktopRecoveryProfile({arsWindowsRecoveryProtocol:'production-recovery-v1',arsProductionWorkersSubdomain:'fixture'},desktopEnv);
+ const origin=profile.origin;
  const f=await fixture(t,firstMigration(role,origin,id,'fixture'),origin);
  const limit={limit:async()=>({success:true})};
  const env={...f.env,WORKERS_SUBDOMAIN:'fixture',SERVICE_ID:id,SERVICE_ROLE:role,PRODUCTION_ENABLED:'true',REQUEST_LIMIT:limit,SENSITIVE_LIMIT:limit};
@@ -361,9 +364,13 @@ test('isolated recovery service hands keys to a second approved PC only, without
    validateAccountCredential(name,value);
    assert.ok(!records.has(name));records.set(name,structuredClone(value));return true;
   }};
-  return createAccountBrokerClient({origin,store,fetcher:send});
+  return createAccountBrokerClient({origin,store,fetcher:send,allowed:profile.allowed});
  }
  const first=desktop(),second=desktop();
+ desktopEnv.ARS_ACCOUNT_BROKER_ORIGIN='https://test.example';
+ await assert.rejects(first.start(),/service changed/);
+ assert.equal(requests.length,0);
+ delete desktopEnv.ARS_ACCOUNT_BROKER_ORIGIN;
  await assert.rejects(first.start());
  f.db.exec('UPDATE ars_production_binding SET enabled=1');
  env.SERVICE_ID=crypto.randomUUID();
