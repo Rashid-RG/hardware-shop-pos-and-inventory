@@ -371,7 +371,6 @@ jobs:
                 throw new Error("Dependency security gate failed: " + scope);
               }
             }'
-      # Check the invoice setup panel against the desktop JSX configuration.
       - name: TypeScript checks
         run: npm run lint
       # v1.0.53 TEST checks both invoice routes and owner-first checkout ordering.
