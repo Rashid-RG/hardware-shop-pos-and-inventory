@@ -372,6 +372,7 @@ jobs:
             }'
       - name: TypeScript checks
         run: npm run lint
+      # v1.0.53 TEST checks both invoice routes and owner-first checkout ordering.
       - name: Regression tests
         run: npm test
       - name: Verify publicly accessible approved email logo bytes

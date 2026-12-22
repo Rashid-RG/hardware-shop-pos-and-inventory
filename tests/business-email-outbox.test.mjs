@@ -47,6 +47,15 @@ test('both ordinary and quote conversion checkouts enqueue within their transact
 test('checkout notification wrapper preserves owner ordering and restricts independent customer queuing',()=>{
  const source=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
  const block=source.split('function saleNotifications(')[1].split('const managedMailStagingSelected')[0];
- assert.match(block,/await queueOwner\(client,invoice\);\s*if\(invoiceTest\(\)&&!customerEmailHeldStaging\(\)\)await queueTestInvoiceAtSale\(client,invoice\);/);
+ // Check the complete callback so an unavailable production installation
+ // cannot fall through to TEST or enqueue a second customer notification.
+ const body=block.slice(block.indexOf('=>{')+3,block.lastIndexOf('};'));
+ const compact=code=>code.replace(/\s+/g,'');
+ assert.equal(compact(body),compact(`
+  await queueOwner(client,invoice);
+  if(invoiceProfile){
+   if(productionInvoicesReady())await queueProductionInvoiceAtSale(client,invoice,invoiceProfile.scope);
+  }else if(invoiceTest()&&!customerEmailHeldStaging())await queueTestInvoiceAtSale(client,invoice);
+ `));
  assert.equal((source.match(/saleNotifications\(\(client,invoice\)=>enqueueInvoiceOwnerEmail\(client,invoice,activeShopName\)\)/g)||[]).length,2);
 });
