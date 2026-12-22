@@ -60,3 +60,40 @@ export async function retainProductionWithdrawal(root,scope){
  try{dir=await directory(root);}catch(error){if(error.code==='ENOENT')return false;throw error;}
  return retainCustomerConsentRevocation(dir,scope);
 }
+
+// Called only after local password verification. Return a small public result,
+// never the registration proof, delivery guard, credentials or provider output.
+export async function invoiceSetupStep(options,input){
+ const {profile,owner,database,store,client,stillCurrent}=options;
+ const record=identity(options),id=profile.scope.setupId;
+ const current=async()=>await stillCurrent()===true&&identity(options)===record;
+ if(input?.setupId!==id||!await current())throw Error('Setup changed.');
+ const {action}=input;
+ if(action==='status')return {state:await openProductionInvoices(options)?'active':'unconfirmed'};
+ if(input.consent!==true)throw Error('Explicit owner consent required.');
+ if(action==='enable'){
+  if(input.confirmation!=='ENROLL INVOICES '+id)throw Error('Confirm the selected setup.');
+  const result=await enrollProductionInvoices({...options,confirmation:input.confirmation});
+  return {state:result?'active':'unconfirmed'};
+ }
+ const registration=createManagedRegistration({origin:profile.origin,bootstrapId:id,store,client,stillCurrent:current});
+ if(action==='request'||action==='confirm'){
+  const result=action==='request'
+   ?await registration.request({owner,database,consent:true,signup:true})
+   :await registration.confirm({owner,database,challengeId:input.challengeId,code:input.code});
+  if(!await current())throw Error('Owner changed.');
+  if(result.state==='verified-staging')return {state:'verified'};
+  if(action==='request'&&result.challengeId)return {state:'code',challengeId:result.challengeId};
+  return {state:'unconfirmed'};
+ }
+ if(action==='review'||action==='check'){
+  const proof=await registration.activationProof({owner,database});
+  if(proof.state!=='verified-staging'||proof.credentialId!==id||proof.ownerId!=='self_'+id||
+     proof.installationId!==id||!await current())throw Error('Owner verification required.');
+  const result=await client.invoiceReview({...proof,email:owner.email},action==='review');
+  if(!await current())throw Error('Owner changed.');
+  if(result.state==='approved')return {state:'approved'};
+  return {state:result.state==='pending'?'pending':'unconfirmed'};
+ }
+ throw Error('Unknown setup action.');
+}

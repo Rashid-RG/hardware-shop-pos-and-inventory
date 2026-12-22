@@ -35,7 +35,7 @@ async function fixture(t,initialSql=null,serviceOrigin=origin){
  db.exec(await readFile(new URL('../cloud/account-broker/migrations/0002_device_approval.sql',import.meta.url),'utf8'));
  db.exec(await readFile(new URL('../cloud/account-broker/migrations/0003_recovery_envelope.sql',import.meta.url),'utf8'));
  if(!initialSql)db.prepare('INSERT INTO business_owners(owner_id,google_subject,email) VALUES(?,?,?)').run('owner-1','registered-subject','owner@example.com');
- const env={PUBLIC_ORIGIN:origin,GOOGLE_CLIENT_ID:clientId,GOOGLE_CLIENT_SECRET:'fixture-only-secret',DB:{prepare(sql){return{bind(...args){return{async first(){return db.prepare(sql).get(...args)??null;},async run(){return db.prepare(sql).run(...args);}};}};}}};
+ const env={PUBLIC_ORIGIN:origin,GOOGLE_CLIENT_ID:clientId,GOOGLE_CLIENT_SECRET:'fixture-only-secret',DB:{prepare(sql){return{bind(...args){return{async first(){return db.prepare(sql).get(...args)??null;},async all(){return {results:db.prepare(sql).all(...args)};},async run(){return db.prepare(sql).run(...args);}};}};}}};
  const send=(path,opts={},deps={})=>handleRequest(new Request(origin+path,opts),env,{fetchKeys,...deps});
  const post=(path,value)=>send(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
  async function begin(enrollmentCode){
@@ -123,6 +123,10 @@ test('approval is one-time and device-bound, and revoked issuers cannot authoriz
  assert.equal((await issue()).status,403);
  const second=await redeem(f,b,nextCode);assert.equal(second.status,201);
  const e=await second.json();
+ const auth={deviceId:d.deviceId,deviceVerifier:a.verifier};
+ assert.equal((await f.post('/v1/device/list',{...auth,deviceVerifier:randomSecret()})).status,403);
+ assert.equal((await f.post('/v1/device/revoke',{...auth,targetDeviceId:d.deviceId})).status,400);
+ assert.deepEqual((await (await f.post('/v1/device/list',auth)).json()).devices.map(x=>x.deviceId),[e.deviceId]);
  const c=await f.begin();assert.equal((await googleComplete(f,c)).status,200);
  const third=await f.post('/v1/device/issue-approval',{deviceId:e.deviceId,deviceVerifier:b.verifier,requestId:c.created.requestId});
  assert.equal(third.status,201);const thirdCode=(await third.json()).approvalCode;
@@ -177,6 +181,9 @@ test('encrypted recovery envelope is immutable and isolated by current owner and
  f.db.prepare('INSERT INTO business_owners(owner_id,google_subject,email) VALUES(?,?,?)').run('owner-2','other-subject','other@example.com');
  const c=await f.begin();assert.equal((await googleComplete(f,c,{sub:'other-subject',email:'other@example.com'})).status,200);
  const third=await (await redeem(f,c,await bootstrapApproval(f,c,'owner-2'))).json(),thirdAuth={deviceId:third.deviceId,deviceVerifier:c.verifier};
+ assert.deepEqual((await (await f.post('/v1/device/list',thirdAuth)).json()).devices,[]);
+ assert.deepEqual((await (await f.post('/v1/device/list',auth)).json()).devices.map(x=>x.deviceId),[second.deviceId]);
+ assert.equal((await f.post('/v1/device/revoke',{...thirdAuth,targetDeviceId:second.deviceId})).status,403);
  assert.equal((await f.post('/v1/recovery/read',thirdAuth)).status,403);
  assert.equal((await f.post('/v1/recovery/publish',{...thirdAuth,envelope})).status,403);
  assert.equal((await f.post('/v1/device/revoke',{...auth,targetDeviceId:second.deviceId})).status,200);
@@ -411,6 +418,11 @@ test('isolated recovery service hands keys to a second approved PC only, without
  await assert.rejects(second.recoverKeys({deviceId,expectedEmail,recoveryCode:randomSecret()}));
  assert.deepEqual(await second.recoverKeys({deviceId,expectedEmail,recoveryCode}),keys);
  for(const privateValue of [...Object.values(keys),recoveryCode])assert.ok(!requests.join('').includes(privateValue));
+ const listed=await first.listOtherDevices(credentials);
+ assert.deepEqual(listed.devices.map(d=>d.deviceId),[deviceId]);
+ assert.deepEqual(Object.keys(listed.devices[0]).sort(),['authorizedAt','deviceId','expiresAt']);
+ assert.equal(listed.more,false);
+ await assert.rejects(first.listOtherDevices({...credentials,expectedEmail:'other@example.com'}));
  const revoke={...credentials,targetDeviceId:deviceId,stillCurrent:async()=>true};
  await assert.rejects(first.revokeDevice({...revoke,targetDeviceId:primary.deviceId}));
  await assert.rejects(first.revokeDevice({...revoke,expectedEmail:'other@example.com'}));
@@ -418,6 +430,8 @@ test('isolated recovery service hands keys to a second approved PC only, without
  assert.deepEqual(await second.recoverKeys({deviceId,expectedEmail,recoveryCode}),keys);
  assert.deepEqual(await first.revokeDevice(revoke),{revoked:true,targetDeviceId:deviceId});
  await assert.rejects(second.recoverKeys({deviceId,expectedEmail,recoveryCode}));
+ assert.deepEqual(await first.listOtherDevices(credentials),{devices:[],more:false});
+ await assert.rejects(second.listOtherDevices({deviceId,expectedEmail}));
  await assert.rejects(second.revokeDevice({deviceId,expectedEmail,targetDeviceId:primary.deviceId,stillCurrent:async()=>true}));
  assert.deepEqual(await first.recoverKeys({...credentials,recoveryCode}),keys);
  f.db.exec('UPDATE ars_production_binding SET enabled=0');

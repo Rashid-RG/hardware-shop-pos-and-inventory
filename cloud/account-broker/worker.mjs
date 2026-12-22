@@ -117,9 +117,24 @@ export async function handleRequest(req,env,{fetchToken=(url,options)=>globalThi
    const r=await one(env,"SELECT d.device_id FROM authorized_devices d JOIN business_owners o ON o.owner_id=d.owner_id AND o.revision=d.owner_revision WHERE d.device_id=? AND d.credential_hash=? AND d.revoked_at IS NULL AND d.expires_at>? AND o.enabled=1",b.deviceId,await sha256(b.deviceVerifier),now());
    return r?json({deviceAuthorized:true,recoveryAuthorized:false}):json({deviceAuthorized:false,recoveryAuthorized:false},403);
   }
+  if(req.method==='POST'&&url.pathname==='/v1/device/list'){
+   const b=await body(req),at=now();
+   if(Object.keys(b).length!==2||!idOk(b.deviceId)||!secretValid(b.deviceVerifier))return json({error:'Invalid request'},400);
+   // Authenticate and scope the listing in one statement. No account lookup
+   // by email, and no request identifiers or credentials leave the service.
+   const {results}=await query(env,`SELECT d.device_id AS deviceId,d.authorized_at AS authorizedAt,d.expires_at AS expiresAt
+    FROM authorized_devices a JOIN business_owners o ON o.owner_id=a.owner_id AND o.revision=a.owner_revision
+    JOIN authorized_devices d ON d.owner_id=a.owner_id AND d.owner_revision=a.owner_revision
+    WHERE a.device_id=? AND a.credential_hash=? AND a.revoked_at IS NULL AND a.expires_at>? AND o.enabled=1
+    AND d.revoked_at IS NULL AND d.expires_at>?
+    ORDER BY (d.device_id=a.device_id) DESC,d.authorized_at DESC,d.device_id LIMIT 51`,
+    b.deviceId,await sha256(b.deviceVerifier),at,at).all();
+   if(!results?.length||results[0].deviceId!==b.deviceId)return json({error:'Listing unavailable'},403);
+   return json({devices:results.slice(1,50),more:results.length>50,recoveryAuthorized:false});
+  }
   if(req.method==='POST'&&url.pathname==='/v1/device/revoke'){
    const b=await body(req);
-   if(Object.keys(b).length!==3||!idOk(b.deviceId)||!idOk(b.targetDeviceId)||!secretValid(b.deviceVerifier))return json({error:'Invalid request'},400);
+   if(Object.keys(b).length!==3||!idOk(b.deviceId)||!idOk(b.targetDeviceId)||b.deviceId===b.targetDeviceId||!secretValid(b.deviceVerifier))return json({error:'Invalid request'},400);
    const at=now();
    const r=await one(env,"UPDATE authorized_devices AS target SET revoked_at=? WHERE target.device_id=? AND target.revoked_at IS NULL AND EXISTS(SELECT 1 FROM authorized_devices d JOIN business_owners o ON o.owner_id=d.owner_id AND o.revision=d.owner_revision WHERE d.device_id=? AND d.credential_hash=? AND d.owner_id=target.owner_id AND d.owner_revision=target.owner_revision AND d.revoked_at IS NULL AND d.expires_at>? AND o.enabled=1) RETURNING device_id",at,b.targetDeviceId,b.deviceId,await sha256(b.deviceVerifier),at);
    return r?json({revoked:true,recoveryAuthorized:false}):json({error:'Revocation unavailable'},403);
@@ -174,7 +189,7 @@ export async function handleEdgeRequest(req,env,admit=null){
   if(url.origin!==c.origin)return json({error:'Unavailable'},404);
   const routes=new Map([
    ['POST /v1/device/start','sensitive'],['GET /v1/google/authorize','sensitive'],['GET /v1/google/callback','sensitive'],
-   ['POST /v1/device/issue-approval','sensitive'],['POST /v1/device/approve','sensitive'],['POST /v1/device/revoke','sensitive'],
+   ['POST /v1/device/issue-approval','sensitive'],['POST /v1/device/approve','sensitive'],['POST /v1/device/revoke','sensitive'],['POST /v1/device/list','sensitive'],
    ['POST /v1/recovery/publish','sensitive'],['POST /v1/recovery/context','sensitive'],['POST /v1/recovery/read','sensitive'],['POST /v1/device/check','poll'],['POST /v1/device/status','poll']
   ]);
   const group=routes.get(req.method+' '+url.pathname);

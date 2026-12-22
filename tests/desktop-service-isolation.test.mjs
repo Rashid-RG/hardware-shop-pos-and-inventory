@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {desktopRecoveryProfile} from '../scripts/desktop-recovery-profile.mjs';
 import {desktopInvoiceProfile} from '../backend/services/desktopInvoiceProfile.mjs';
-import {enrollProductionInvoices,openProductionInvoices,retainProductionWithdrawal} from '../backend/services/productionInvoiceEnrollment.mjs';
+import {invoiceSetupStep,enrollProductionInvoices,openProductionInvoices,retainProductionWithdrawal} from '../backend/services/productionInvoiceEnrollment.mjs';
 import {createCustomerDeliveryBinding,openCustomerDeliveryGuard} from '../backend/services/customerEmailReplayGuard.mjs';
 
 test('production recovery pins its own build origin and stops on configuration changes',async()=>{
@@ -58,7 +58,13 @@ test('only an explicitly reviewed installation can create and reopen separate in
  approved=true;
  await assert.rejects(enrollProductionInvoices({...options,confirmation:''}));
  assert.deepEqual(await readdir(root),['customer-email-delivery-evidence']);
- const installed=await enrollProductionInvoices(options);
+ const step=(action,extra={})=>invoiceSetupStep(options,{action,setupId:id,consent:true,...extra});
+ await assert.rejects(step('review',{consent:false}));
+ await assert.rejects(step('enable',{confirmation:'ENROLL INVOICES '+testId}));
+ assert.deepEqual(await step('check'),{state:'approved'});
+ assert.deepEqual(await step('enable',{confirmation:options.confirmation}),{state:'active'});
+ assert.deepEqual(await step('status'),{state:'active'});
+ const installed=await openProductionInvoices(options);
  assert.equal(installed.binding.ownerRevision,revision);
  await assert.rejects(enrollProductionInvoices(options));
  for(const patch of [{owner:{...owner,userId:'other'}},{database:{...database,database_oid:'12'}},

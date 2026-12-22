@@ -86,6 +86,21 @@ export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock,
    const {d,c}=await boundDevice(deviceId,expectedEmail);
    return Object.freeze({deviceId:d.id,ownerId:c.ownerId,email:c.email,expiresAt:d.expiresAt,envelopeExists:c.envelopeExists});
   },
+  async listOtherDevices({deviceId,expectedEmail}){
+   const {auth}=await boundDevice(deviceId,expectedEmail);
+   const r=await post('/v1/device/list',auth);
+   if(!Array.isArray(r.devices)||r.devices.length>49||typeof r.more!=='boolean')throw Error('Invalid device list.');
+   const seen=new Set([deviceId]);
+   const devices=r.devices.map(item=>{
+    const {deviceId:id,authorizedAt,expiresAt}=item;
+    if(!accountIdValid(id)||seen.has(id)||!Number.isSafeInteger(authorizedAt)||authorizedAt<=0||
+       !Number.isSafeInteger(expiresAt)||expiresAt<=authorizedAt||expiresAt<=now()||expiresAt>now()+31*86400)
+     throw Error('Invalid device record.');
+    seen.add(id);
+    return {deviceId:id,authorizedAt,expiresAt};
+   });
+   return {devices,more:r.more};
+  },
   async revokeDevice({deviceId,expectedEmail,targetDeviceId,stillCurrent}){
    if(!accountIdValid(targetDeviceId)||targetDeviceId===deviceId||typeof stillCurrent!=='function')
     throw Error('Choose a different approved device.');

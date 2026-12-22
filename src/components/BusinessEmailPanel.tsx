@@ -1,5 +1,6 @@
 import React,{useEffect,useRef,useState} from 'react';
-type Status={invoiceReview?:string;ownerProof?:{state:string;expiresAt?:number;checkedAt?:number};managedSignup?:boolean;managedPrepareAvailable?:boolean;managedSetupId?:string;email:string;verified:boolean;enabled:boolean;transportConfigured:boolean;deliveryProtected?:boolean;precisionRepairRequired?:boolean;precisionRepairBlocked?:boolean;managedStaging?:boolean;managedActivated?:boolean;managedEnrollmentAvailable?:boolean;ownerTestAvailable?:boolean;managedActivationAvailable?:boolean;managedDeliverySelected?:boolean;counts?:Record<string,number>};
+import InvoiceSetupPanel from './InvoiceSetupPanel';
+type Status={invoiceSetupId?:string;invoiceReview?:string;ownerProof?:{state:string;expiresAt?:number;checkedAt?:number};managedSignup?:boolean;managedPrepareAvailable?:boolean;managedSetupId?:string;email:string;verified:boolean;enabled:boolean;transportConfigured:boolean;deliveryProtected?:boolean;precisionRepairRequired?:boolean;precisionRepairBlocked?:boolean;managedStaging?:boolean;managedActivated?:boolean;managedEnrollmentAvailable?:boolean;ownerTestAvailable?:boolean;managedActivationAvailable?:boolean;managedDeliverySelected?:boolean;counts?:Record<string,number>};
 export type RegistrationVerificationResult={status?:Status;challengeId?:string;message?:string};
 // A single promise is created by the successful first login, not by a React
 // effect. No password is retained in component state or browser storage.
@@ -150,6 +151,7 @@ export default function BusinessEmailPanel({authToken,initiallyOpen=false,onConf
   }catch(error){if(!(error instanceof Error&&error.name==='AbortError'))setMessage(error instanceof Error?error.message:'Email operation unavailable.');}
   finally{setPassword('');setBusy(false);running.current=false;active.current=null;}
  }
+ if(open&&status?.invoiceSetupId)return <InvoiceSetupPanel key={status.invoiceSetupId} setupId={status.invoiceSetupId} authToken={authToken} email={status.email} onBusyChange={onBusyChange}/>;
  return <section className="border-t border-slate-700 pt-3 text-xs text-slate-200">
   <button aria-expanded={open} type="button" className="text-sm font-semibold text-amber-300" disabled={busy} onClick={()=>{if(open){setOpen(false);setPassword('');setCode('');setChallenge('');setStatus(null);setConsent(false);setStaged(false);setIncludeInvoices(false);setActivationConsent(false);setUseEnrollment(false);setResume(false);setMessage('');}else{setOpen(true);void operate('status');}}}>{open?'Connection and verification':'Show connection and verification'}</button>
   {open&&<div className="mt-2 space-y-3 rounded-xl bg-slate-800 p-3">

@@ -13,7 +13,7 @@ import {firstMigration} from '../cloud/production/prepare.mjs';
 import {dispatchInvoice} from '../cloud/production/invoices.mjs';
 import {createManagedMailClient} from '../scripts/managed-mail-client.mjs';
 import {createManagedRegistration} from '../scripts/managed-registration.mjs';
-import {enrollProductionInvoices,openProductionInvoices} from '../backend/services/productionInvoiceEnrollment.mjs';
+import {invoiceSetupStep,openProductionInvoices} from '../backend/services/productionInvoiceEnrollment.mjs';
 import {runManagedCustomerVerification} from '../backend/services/managedCustomerVerification.mjs';
 import {initCustomerEmailDelivery} from '../backend/services/customerEmailDelivery.mjs';
 import {queueTestInvoiceAtSale} from '../backend/services/testCustomerInvoice.mjs';
@@ -100,17 +100,6 @@ for(const scenario of ['accepted','uncertain','withdrawn'])test('posted sale wit
  const lost=scenario==='uncertain';
  const f=await service(t),db=await local(t);
  f.sql.exec('UPDATE ars_production_binding SET enabled=1');
- const {challengeId}=await f.registration.request(f.args);
- await f.registration.confirm({...f.args,challengeId,code:f.code()});
- const reviewBinding={...await f.registration.activationProof(f.args),email:f.args.owner.email};
- assert.equal((await f.client.invoiceReview(reviewBinding,true)).state,'pending');
- const review=f.sql.prepare('SELECT device_id,requested_at FROM mail_invoice_review').get();
- const approve=email=>f.sql.prepare(approveInvoiceDevice).get('review-123',f.bootstrapId,review.device_id,
-  review.requested_at,email,f.origin,f.env.SERVICE_ID);
- assert.equal(approve('wrong@example.com'),undefined);
- assert.equal(approve(reviewBinding.email).device_id,review.device_id);
- assert.equal(approve(reviewBinding.email),undefined);
- assert.equal((await f.client.invoiceReview(reviewBinding)).state,'approved');
  const root=await mkdtemp(join(tmpdir(),'ars-isolated-'));
  t.after(()=>rm(root,{recursive:true,force:true}));
  const config={ARS_PRODUCTION_INVOICES_ENABLED:'true',ARS_LISTEN_HOST:'127.0.0.1',
@@ -120,8 +109,27 @@ for(const scenario of ['accepted','uncertain','withdrawn'])test('posted sale wit
  const scope={...profile.scope};
  const options={root,profile,owner:{...f.args.owner,revision:scope.originalOwnerRevision,enabled:true,verified:true},
   database:f.args.database,store:f.store,client:f.client,confirmation:'ENROLL INVOICES '+f.bootstrapId,stillCurrent:async()=>true};
+ const step=(action,extra={})=>invoiceSetupStep(options,{setupId:f.bootstrapId,action,consent:true,...extra});
+ await assert.rejects(step('request',{consent:false}));
+ await assert.rejects(step('request',{setupId:randomUUID()}));
+ assert.deepEqual(await step('status'),{state:'unconfirmed'});
+ assert.equal(f.sends.length,0);
+ const start=await step('request');
+ assert.equal(start.state,'code');
+ assert.deepEqual(await step('confirm',{challengeId:start.challengeId,code:f.code()}),{state:'verified'});
+ assert.deepEqual(await step('review'),{state:'pending'});
+ const review=f.sql.prepare('SELECT device_id,requested_at FROM mail_invoice_review').get();
+ const approve=email=>f.sql.prepare(approveInvoiceDevice).get('review-123',f.bootstrapId,review.device_id,
+  review.requested_at,email,f.origin,f.env.SERVICE_ID);
+ await assert.rejects(step('enable',{confirmation:options.confirmation}));
+ assert.equal(approve('wrong@example.com'),undefined);
+ assert.equal(approve(f.args.owner.email).device_id,review.device_id);
+ assert.equal(approve(f.args.owner.email),undefined);
+ assert.deepEqual(await step('check'),{state:'approved'});
  assert.equal(await openProductionInvoices(options),null);
- assert.ok(await enrollProductionInvoices(options));
+ await assert.rejects(step('enable',{confirmation:'ENROLL INVOICES '+randomUUID()}));
+ assert.deepEqual(await step('enable',{confirmation:options.confirmation}),{state:'active'});
+ assert.deepEqual(await step('status'),{state:'active'});
  const {guard,binding}=await openProductionInvoices(options);
  assert.equal(profile.matches(binding,guard),true);
  const shop={id:'shop',name:'Sample Shop'},revision=randomUUID(),allowed=()=>true;
