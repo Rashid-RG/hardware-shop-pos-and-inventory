@@ -72,11 +72,18 @@ test('only an explicitly reviewed installation can create and reopen separate in
   {stillCurrent:async()=>false}])assert.equal(await openProductionInvoices({...options,...patch}),null);
  assert.equal(await retainProductionWithdrawal(root,{shopId:'shop',customerId:'buyer',preferenceRevision:randomUUID()}),true);
  assert.equal((await installed.guard.pendingRevocations(base.ownerId)).length,1);
+ assert.deepEqual(await step('enable',{confirmation:options.confirmation}),{state:'active'});
+ const reopened=await openProductionInvoices(options);
+ assert.deepEqual(await reopened.guard.pendingRevocations(base.ownerId),await installed.guard.pendingRevocations(base.ownerId));
+ assert.equal((await reopened.guard.pendingRevocations(base.ownerId)).length,1);
+ await assert.rejects(invoiceSetupStep({...options,database:{...database,database_oid:'12'}},
+  {action:'enable',consent:true,setupId:id,confirmation:options.confirmation}));
  assert.deepEqual(await old.pendingRevocations(base.ownerId),[]);
  approved=false;
  assert.equal(await openProductionInvoices(options),null);
  approved=true;
  await rm(join(root,'production-invoice-evidence','customer-email-delivery-evidence','binding.json'));
+ await assert.rejects(step('enable',{confirmation:options.confirmation}));
  assert.equal(await openProductionInvoices(options),null);
  await assert.rejects(enrollProductionInvoices(options));
 });

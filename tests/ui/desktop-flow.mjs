@@ -35,7 +35,13 @@ export async function desktopFlow(scenario,fixture,handle){
      return body.ok===true?resolve():reject(Error(scenario+' desktop check failed at '+body.step));
     }
     const result=await handle(req.method,req.url,body);
-    if(result.disconnect)return res.destroy();
+    if(result.disconnect){
+     // Cut the reply after headers so the browser observes a partial response
+     // instead of transparently retrying a stale keep-alive connection.
+     res.writeHead(200,{'Content-Type':'application/json','Content-Length':32});
+     res.write('{',()=>res.destroy());
+     return;
+    }
     res.writeHead(result.status||200,{'Content-Type':'application/json'}).end(JSON.stringify(result.data));
    }catch(error){res.destroy();reject(error);}
   });

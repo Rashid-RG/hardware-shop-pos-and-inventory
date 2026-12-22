@@ -446,7 +446,7 @@ jobs:
           cache: npm
       - name: Install locked dependencies
         run: npm ci
-      - name: Desktop Chrome invoice and recovery flows with isolated PostgreSQL and simulated providers
+      - name: Desktop Chrome invoice replay and recovery flows with isolated PostgreSQL and simulated providers
         env:
           ARS_DESKTOP_UI_CI: '1'
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci

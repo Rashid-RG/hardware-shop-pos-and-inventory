@@ -73,6 +73,10 @@ export async function invoiceSetupStep(options,input){
  if(input.consent!==true)throw Error('Explicit owner consent required.');
  if(action==='enable'){
   if(input.confirmation!=='ENROLL INVOICES '+id)throw Error('Confirm the selected setup.');
+  // A lost acknowledgement may cause a transport replay. Only a complete
+  // installation that passes all current owner and device checks can resume.
+  // The exclusive creation path still refuses partial or mismatched records.
+  if(await openProductionInvoices(options))return {state:'active'};
   const result=await enrollProductionInvoices({...options,confirmation:input.confirmation});
   return {state:result?'active':'unconfirmed'};
  }
