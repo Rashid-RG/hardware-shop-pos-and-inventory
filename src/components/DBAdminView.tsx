@@ -1,3 +1,4 @@
+import TestRecordCleanup from './TestRecordCleanup';
 import {useWorkCopy} from './WorkRecovery';
 import {useEntryDraft} from '../utils/useEntryDraft';
 import React, { useEffect, useMemo, useState } from 'react';
@@ -404,6 +405,7 @@ export default function DBAdminView({ draftOwner, authToken, shopId, shopName, o
           className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
           {addingSamples ? 'Adding records…' : 'Add sample records'}
         </button>
+        {adminWorkspace==="samples" && <div key={shopId}><TestRecordCleanup shopId={shopId} shopName={shopName} onChanged={onSamplesAdded} request={authFetch}/></div> }
       </section>
       {error && (
         <div className="bg-rose-50 border border-rose-200 text-rose-700 px-4 py-3 rounded-lg text-xs flex items-center gap-2">

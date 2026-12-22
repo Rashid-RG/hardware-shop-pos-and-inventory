@@ -158,7 +158,8 @@ import { initPositionRegisters, listPositionRegisters, recordPositionBalance, po
 import { listImportExpenseReview, linkImportExpense } from './backend/importExpenseReconciliation';
 import { initFinancialAccounts, listFinancialAccounts, createFinancialAccount, registerFinancialOpeningBalance, recordFinancialTransfer, registerCustomerCheque, listCustomerCheques, transitionCustomerCheque, registerSupplierCheque, listSupplierCheques, transitionSupplierCheque, recordFinancialReconciliation, listFinancialReconciliations, listFinancialMovements, recordPaidExpense, assignRepresentativeAccount, listRepresentativeAccounts, linkRepresentativeLogin, resolveRepresentativeFinancialIdentity, requestCashHandover, decideCashHandover, financialCashFlow, financialProfitReport, correctHistoricalInvoiceCost, type FinancialAccountKind } from './backend/financialAccounts';
 import { initArsProfitLedger, recordArsProfitAllocation, recordArsOwnershipAgreement } from './backend/partnerProfit';
-import { checkoutTransaction, refundTransaction, previewMixedInvoiceRefund, createPurchaseOrder, allocateTradeDocumentNumber, receivePurchaseOrder, updatePurchaseOrderStatus, updateCustomerCreditLimit, updateCustomerContact, addCustomerCreditPayment, insertSupplierPayment, insertSupplier, insertCustomer, createProductWithIntake, updateProductWithAudit, archiveProduct } from './backend/db';
+import {reviewTestRecords,applyTestRecord} from './backend/testRecordCleanup.mjs';
+import { checkoutTransaction, refundInTransaction, refundTransaction, previewMixedInvoiceRefund, createPurchaseOrder, allocateTradeDocumentNumber, receivePurchaseOrder, updatePurchaseOrderStatus, updateCustomerCreditLimit, updateCustomerContact, addCustomerCreditPayment, insertSupplierPayment, insertSupplier, insertCustomer, createProductWithIntake, updateProductWithAudit, archiveProduct } from './backend/db';
 import { invoiceTotals, roundMoney, moneyPercent, appliedInvoiceDiscount, invoiceLinePricing, moneyTimesQuantity, sumMoney, validStoredMoney } from './src/utils/invoiceTotals';
 import {parseSupplierContact,updateSupplierContact} from './backend/supplierContact.mjs';
 import {parseStaffContact,updateStaffContact} from './backend/staffContact.mjs';
@@ -7599,6 +7600,52 @@ app.post('/api/customers', requireRole(['Super Admin', 'Store Manager', 'Cashier
 const retainInstalledCustomerConsentRevocation=async(scope:{shopId:string;customerId:string;preferenceRevision:string})=>{
  if(process.platform==='win32'&&manualBackupMode()==='windows-installed')await retainCustomerConsentRevocation(runtimePaths.root,scope);
 };
+// Desktop TEST only. The normal write queue serializes this with checkout.
+// Re-read the actor, session and branch inside the same transaction as cleanup.
+app.post('/api/admin/test-records/:operation',requireRole(['Super Admin']),requireBusinessEmailOwner,requireLocalSetup,rateLimit({windowMs:60000,max:20}),async(req,res)=>{
+  const apply=req.params.operation==='apply';
+  const account=ownerEmailAccount(req);
+  const allowed=()=>!!testMailSetup&&manualBackupMode()==='windows-installed'&&
+    backupChangeObservationAllowed()&&!manualBackupRunning&&!recoveryColdStart&&cloudWizardAvailable(req);
+  if(!account||!allowed()||(!apply&&req.params.operation!=='review')||!req.is('application/json'))
+    return res.status(403).json({error:'Available only to the local TEST owner while maintenance is idle.'});
+  if(apply){
+    const password=req.body?.password;
+    if(typeof password!=='string'||!password||password.length>128||!await bcrypt.compare(password,account.passwordHash))
+      return res.status(403).json({error:'Current administrator password required.'});
+  }
+  let c:PoolClient|undefined;
+  let committing=false;
+  try{
+    c=await pool.connect();
+    await c.query('BEGIN');
+    await acquireTransactionFence(c);
+    const scope=await invoiceDraftScope(c,req);
+    if(!scope||scope.ownerId!==account.id||ownerEmailAccount(req)?.passwordHash!==account.passwordHash||scope.shopId!==getActiveShopContext(db,req).activeShopId||!allowed())throw Error('Scope changed');
+    if(!apply){
+      const records=await reviewTestRecords(c,scope);
+      await c.query('ROLLBACK');
+      return res.json({records});
+    }
+    await c.query("SET LOCAL lock_timeout='3s'");
+    await c.query('LOCK TABLE customers, products, stock_logs, sales_transactions, sales_transaction_items, quotations, ars_editable_invoice_drafts, ars_customer_email_preferences IN SHARE ROW EXCLUSIVE MODE');
+    await applyTestRecord(c,scope,req.body,account.name,retainInstalledCustomerConsentRevocation,
+      (client:PoolClient,id:string,shop:string,actor:string)=>refundInTransaction(client,id,shop,'TEST cleanup',actor,'Super Admin'));
+    const fresh=await loadStateFromNormalized(c);
+    if(!fresh||!allowed())throw Error('State unavailable');
+    await saveAppStateMirror(c,fresh);
+    await assertWriterBeforeCommit();
+    committing=true;
+    await c.query('COMMIT');
+    db=fresh;
+    return res.json({success:true});
+  }catch{
+    if(c)await c.query('ROLLBACK').catch(()=>{});
+    if(committing)databaseWriteHealthy=false;
+    return res.status(409).json({error:committing?'Commit status uncertain. Stop and review the database before retrying.':
+      'Cleanup blocked. Refresh and review the record, linked history and account access.'});
+  }finally{c?.release();}
+});
 // Customer profile edits are deliberately limited to contact details.
 // Existing invoice snapshots, credit balances and payments are never rewritten.
 app.put('/api/customers/:id/profile', requireRole(['Super Admin', 'Store Manager']), async (req, res) => {

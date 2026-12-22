@@ -2122,6 +2122,18 @@ export const refundTransaction = async (txId: string, shopId: string, reason: st
   try {
     await client.query('BEGIN');
 
+    await refundInTransaction(client,txId,shopId,reason,cashierName,cashierRole,refundFundsConfirmed,refundReviewFingerprint,queueRefundEmail);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+};
+
+// Used by the normal refund route and the fenced TEST cleanup transaction.
+export const refundInTransaction = async (client:PoolClient, txId: string, shopId: string, reason: string, cashierName: string, cashierRole: string, refundFundsConfirmed = false, refundReviewFingerprint?:unknown,queueRefundEmail?:(client:PoolClient,event:{kind:string;id:string;shopId:string;reference:string;customerName:string;date:string;amount:number})=>Promise<unknown>) => {
     // Transaction row lock prevents simultaneous/double refunds.
     const txRes = await client.query(
       'SELECT * FROM sales_transactions WHERE id = $1 AND shop_id = $2 FOR UPDATE',
@@ -2305,13 +2317,6 @@ export const refundTransaction = async (txId: string, shopId: string, reason: st
       await holdCustomerRefundPaymentEmail(client,{shopId,customerId:tx.customer_id,invoiceId:txId});
     }
     if(queueRefundEmail)await queueRefundEmail(client,{kind:'invoice-refund',id:txId,shopId,reference:tx.invoice_number,customerName:tx.customer_name,date:new Date().toISOString(),amount:Number(tx.total)});
-    await client.query('COMMIT');
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
 };
 
 /**
