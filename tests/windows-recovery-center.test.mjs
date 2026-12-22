@@ -129,3 +129,15 @@ test('incident stop verifies selected updates against original storage before co
  assert.ok(review.indexOf('$root=$chosen.project')<review.indexOf('$record.project -ine $root'));
  assert.doesNotMatch(review,/\$root=\$record\.project|Remove-Item|Stop-Process/);
 });
+
+test('cashier check exits before interactive tools, with one guided step and optional toolbox',()=>{
+ const start=source.indexOf('if ($cashierMode) {');
+ const branch=source.slice(start,source.indexOf("if ($closure.state -ceq 'idle-publication-unsettled')",start));
+ assert.match(branch,/writer-loss-offline-diagnostics\.mjs/);
+ assert.match(branch,/Get-ArsCashierSummary \$data\s+return/);
+ assert.doesNotMatch(branch,/MessageBox|ShowDialog|PerformClick|\.Add_Click|Read-ArsIncidentReviewNotes/);
+ assert.match(source,/\$button.Visible=\$advancedRecovery.Checked -and \$allTools.Checked/);
+ assert.match(source,/if \(\$advancedRecovery.Checked -and \$script:recommendedRecoveryAction/);
+ assert.match(source,/if \(-not \$advancedRecovery.Checked\) \{\$refresh.PerformClick\(\)\}/);
+ assert.match(source,/\$picker.FileName=\$script:verifiedReviewArchive/);
+});

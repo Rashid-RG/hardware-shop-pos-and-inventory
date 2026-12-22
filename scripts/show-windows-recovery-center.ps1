@@ -23,7 +23,7 @@ $title.Font=New-Object Drawing.Font('Segoe UI',20,[Drawing.FontStyle]::Bold)
 $title.SetBounds(24,18,590,42)
 $form.Controls.Add($title)
 $sub=New-Object Windows.Forms.Label
-$sub.Text='ARS Distributors  |  RS Nextward  |  Guided incident recovery'
+$sub.Text='ARS Distributors  |  Billing safety check'
 $sub.ForeColor=[Drawing.Color]::DimGray
 $sub.SetBounds(26,64,590,25)
 $form.Controls.Add($sub)
@@ -34,7 +34,7 @@ $status.ScrollBars='Vertical'
 $status.WordWrap=$true
 $status.TabStop=$true
 $status.BackColor=[Drawing.Color]::White
-$status.Text='Select Run diagnostics. ARS will check the installation and show the recommended next action. You do not need to choose a backup or enter review findings before diagnosis. Existing business data and backups are retained.'
+$status.Text='Checking billing. You do not need to fill in a form.'
 $status.SetBounds(26,102,650,300)
 $form.Controls.Add($status)
 $notice=New-Object Windows.Forms.Label
@@ -43,7 +43,7 @@ $notice.ForeColor=[Drawing.Color]::DarkRed
 $notice.SetBounds(26,406,650,40)
 $form.Controls.Add($notice)
 $refresh=New-Object Windows.Forms.Button
-$refresh.Text='Run diagnostics'
+$refresh.Text='Check again'
 $refresh.SetBounds(26,450,145,36)
 $form.Controls.Add($refresh)
 $close=New-Object Windows.Forms.Button
@@ -126,34 +126,57 @@ function Read-ArsIncidentReviewNotes([Windows.Forms.Form]$Owner,[string]$Archive
  $dialog.BackColor=[Drawing.Color]::White
  Enable-ArsMaintenanceViewport $dialog
  $inputs=[ordered]@{}
+ $choices=[ordered]@{}
  try {
   $intro=New-Object Windows.Forms.Label
-  $intro.Text='Record findings from original business records. Automated checks are not independent approval. If a check is incomplete, say so. Do not include passwords or sensitive customer details.'
-  $intro.SetBounds(20,14,645,62);$dialog.Controls.Add($intro)
+  $intro.Text='Compare each item with the original records. Choose only what you can confirm. Leave out passwords and customer details.'
+  $intro.SetBounds(20,14,645,48);$dialog.Controls.Add($intro)
   $backupLabel=New-Object Windows.Forms.Label
-  $backupLabel.Text='Selected backup: '+$ArchiveName
-  $backupLabel.SetBounds(20,79,645,44);$dialog.Controls.Add($backupLabel)
+  $backupLabel.Text='Backup  '+$ArchiveName
+  $backupLabel.SetBounds(20,66,645,48);$dialog.Controls.Add($backupLabel)
+  $referenceLabel=New-Object Windows.Forms.Label
+  $referenceLabel.Text='Record reference for these checks (e.g. day book and page)'
+  $referenceLabel.SetBounds(20,118,645,25);$dialog.Controls.Add($referenceLabel)
+  $reference=New-Object Windows.Forms.TextBox
+  $reference.Name='recordReference'
+  $reference.MaxLength=160
+  $reference.SetBounds(20,146,645,28);$dialog.Controls.Add($reference)
   $prompts=[ordered]@{
-   previousSession='Previous POS session: how was the previous session confirmed settled?'
-   invoices='Invoices: compare the last invoices against printed or original records.'
-   payments='Payments: compare payments and outstanding balances against original records.'
-   inventory='Stock: compare stock changes against original records.'
-   accounting='Accounting: compare accounting entries against original records.'
+   previousSession='Last session settled'
+   invoices='Last invoices'
+   payments='Payments and balances'
+   inventory='Stock changes'
+   accounting='Accounting entries'
+  }
+  foreach ($column in @(@('Item',20),@('Result',212),@('Extra detail (optional)',400))) {
+   $heading=New-Object Windows.Forms.Label
+   $heading.Text=$column[0]
+   $heading.SetBounds($column[1],192,190,26);$dialog.Controls.Add($heading)
   }
   $index=0
   foreach ($key in $prompts.Keys) {
-   $y=126+77*$index
+   $y=225+54*$index
    $label=New-Object Windows.Forms.Label
-   $label.Text=$prompts[$key]+' Enter findings and reference.'
-   $label.SetBounds(20,$y,645,40);$dialog.Controls.Add($label)
+   $label.Text=$prompts[$key]
+   $label.SetBounds(20,$y,190,44);$dialog.Controls.Add($label)
+   $choice=New-Object Windows.Forms.ComboBox
+   $choice.Name=$key
+   $choice.AccessibleName=$prompts[$key]
+   $choice.DropDownStyle='DropDownList'
+   $positive=if ($key -eq 'previousSession') {'Settled'} else {'Matches'}
+   $choice.Items.AddRange([object[]]@($positive,'Difference found','Unable to verify'))
+   $choice.SelectedIndex=-1
+   $choice.SetBounds(212,$y,178,30);$dialog.Controls.Add($choice)
+   $choices[$key]=$choice
    $input=New-Object Windows.Forms.TextBox
+   $input.AccessibleName=$prompts[$key]+' additional detail'
    $input.MaxLength=2000
-   $input.SetBounds(20,($y+40),645,28);$dialog.Controls.Add($input)
+   $input.SetBounds(400,$y,265,28);$dialog.Controls.Add($input)
    $inputs[$key]=$input
    $index++
   }
   $message=New-Object Windows.Forms.Label
-  $message.Text='All five findings are required. Saving does not authorize billing or live restore.'
+  $message.Text='Choose all five results. Saving this review does not unlock billing.'
   $message.ForeColor=[Drawing.Color]::DarkRed
   $message.SetBounds(20,512,645,38);$dialog.Controls.Add($message)
   $save=New-Object Windows.Forms.Button
@@ -164,31 +187,42 @@ function Read-ArsIncidentReviewNotes([Windows.Forms.Form]$Owner,[string]$Archive
   $cancel.SetBounds(545,557,120,36);$dialog.Controls.Add($cancel)
   $dialog.CancelButton=$cancel
   $dialog.AcceptButton=$save
+  $notes=[ordered]@{}
   $save.Add_Click({
+   $record=$reference.Text.Trim()
+   if ([string]::IsNullOrWhiteSpace($record) -or $record.Length -gt 160 -or $record -match '[\x00-\x1f\x7f]') {
+    $message.Text='Enter the reference for the records you reviewed.'
+    [void]$reference.Focus()
+    return
+   }
    foreach ($key in $inputs.Keys) {
-    $value=$inputs[$key].Text.Trim()
-    if ([string]::IsNullOrWhiteSpace($value) -or $value.Length -gt 2000 -or $value -match '[\x00-\x1f\x7f]') {
-     $message.Text='Enter actual findings for every section using plain, single-line text.'
-     $inputs[$key].Focus()
+    if ($choices[$key].SelectedIndex -lt 0) {
+     $message.Text='Choose a result for '+$prompts[$key]+'.'
+     [void]$choices[$key].Focus()
      return
     }
+    $value=$prompts[$key]+' - '+$choices[$key].SelectedItem+' | Record '+$record
+    $detail=$inputs[$key].Text.Trim()
+    if ($detail) {$value+=' | '+$detail}
+    if ([string]::IsNullOrWhiteSpace($value) -or $value.Length -gt 2000 -or $value -match '[\x00-\x1f\x7f]') {
+     $message.Text='Shorten the entry or remove special characters.'
+     [void]$inputs[$key].Focus()
+     return
+    }
+    $notes[$key]=$value
    }
    $dialog.DialogResult=[Windows.Forms.DialogResult]::OK
    $dialog.Close()
   })
   if ($dialog.ShowDialog($Owner) -ne [Windows.Forms.DialogResult]::OK) {return}
-  $notes=[ordered]@{}
-  foreach ($key in $inputs.Keys) {
-   $value=$inputs[$key].Text.Trim()
-   if ([string]::IsNullOrWhiteSpace($value) -or $value.Length -gt 2000 -or $value -match '[\x00-\x1f\x7f]') {throw 'Invalid incident review finding.'}
-   $notes[$key]=$value
-  }
+  if ($notes.Count -ne 5) {throw 'Missing review findings.'}
   return $notes
  } finally {
-  foreach ($input in $inputs.Values) {$input.Clear()}
+  foreach ($field in $inputs.Values) {$field.Clear()}
   $dialog.Dispose()
  }
 }
+$script:verifiedReviewArchive=''
 $review=New-Object Windows.Forms.Button
 $review.Text='Prepare incident review'
 $review.SetBounds(26,578,205,36)
@@ -207,6 +241,9 @@ $review.Add_Click({
   }
   $picker=New-Object Windows.Forms.OpenFileDialog
   try {
+   if ($script:verifiedReviewArchive -cmatch '^ars-[A-Za-z0-9_-]+-(with-uploads|database-only)\.dump$') {
+    $picker.FileName=$script:verifiedReviewArchive
+   }
    $picker.InitialDirectory=Join-Path $context.root 'backups'
    $picker.Filter='ARS backup (*.dump)|*.dump';$picker.CheckFileExists=$true;$picker.Multiselect=$false
    if ($picker.ShowDialog($form) -ne [Windows.Forms.DialogResult]::OK) {return}
@@ -447,13 +484,15 @@ $freshBackup.Add_Click({
  try {
   $context=Get-ArsRecoveryContext;$saved=$context.saved
   if ([Windows.Forms.MessageBox]::Show('Create a fresh protected backup and compare every public database table after an isolated restore? The POS must be stopped for incident review. Existing backups are retained. No live restore or startup will be performed.','ARS incident review','YesNo','Question') -ne 'Yes') {return}
+  $script:verifiedReviewArchive=''
   $status.Text='Creating a protected backup and verifying every database table. Keep this window open.';$status.Refresh()
   $node=(Resolve-ArsPlainNodeExecutable)
   $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-final-backup.mjs') $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 'CREATE VERIFIED INCIDENT BACKUP' 2>$null)
   if ($LASTEXITCODE -ne 0) {throw 'Backup preparation failed.'}
   $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
   if ($result.state -cne 'fresh-incident-backup-verified' -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Unexpected backup verification result.'}
-  $status.Text='Next: Prepare incident review.'+[Environment]::NewLine+"Fresh backup verified: $($result.archive)"+[Environment]::NewLine+"Public tables matched: $($result.tableCount)"+[Environment]::NewLine+'Choose this backup when preparing the incident review. Normal startup remains blocked.'
+  $status.Text='Next: Prepare incident review.'+[Environment]::NewLine+"Fresh backup verified: $($result.archive)"+[Environment]::NewLine+"Public tables matched: $($result.tableCount)"+[Environment]::NewLine+'Confirm the suggested file in Prepare incident review. Billing remains paused.'
+  $script:verifiedReviewArchive=[string]$result.archive
   Set-ArsRecoveryRecommendation 'review'
  } catch {$status.Text='Fresh backup verification unavailable or failed. Existing backups and incident evidence retained. Contact RS Nextward support.'}
  finally {$form.Enabled=$true}
@@ -511,8 +550,13 @@ $continuationImport.Add_Click({
 # Presentation only: the recommended control is an existing protected
 # action, not a new workflow. Showing or moving it never executes it.
 $advancedRecovery=New-Object Windows.Forms.CheckBox
-$advancedRecovery.Text='Show advanced recovery tools (administrator / support)'
-$advancedRecovery.SetBounds(26,492,648,30)
+$advancedRecovery.Text='Guided administrator review'
+$advancedRecovery.SetBounds(26,492,300,30)
+$allTools=New-Object Windows.Forms.CheckBox
+$allTools.Text='Show all support tools'
+$allTools.SetBounds(334,492,330,30)
+$allTools.Visible=$false
+$form.Controls.Add($allTools)
 $form.Controls.Add($advancedRecovery)
 $recoveryActions=[ordered]@{activation=$activation;backupTest=$backupTest;freshBackup=$freshBackup;review=$review;verifyReview=$verifyReview;continuationImport=$continuationImport;approval=$approval;drain=$drain}
 $recoveryActionBounds=@{}
@@ -522,9 +566,9 @@ function Update-ArsRecoveryPresentation {
  foreach ($key in $recoveryActions.Keys) {
   $button=$recoveryActions[$key]
   $button.Bounds=$recoveryActionBounds[$key]
-  $button.Visible=$advancedRecovery.Checked
+  $button.Visible=$advancedRecovery.Checked -and $allTools.Checked
  }
- if (-not $advancedRecovery.Checked -and $script:recommendedRecoveryAction -and $recoveryActions.Contains($script:recommendedRecoveryAction)) {
+ if ($advancedRecovery.Checked -and $script:recommendedRecoveryAction -and $recoveryActions.Contains($script:recommendedRecoveryAction)) {
   $button=$recoveryActions[$script:recommendedRecoveryAction]
   $button.SetBounds(179,450,365,36)
   $button.Visible=$true
@@ -535,7 +579,38 @@ function Set-ArsRecoveryRecommendation([string]$Action='') {
  $script:recommendedRecoveryAction=$Action
  Update-ArsRecoveryPresentation
 }
-$advancedRecovery.Add_CheckedChanged({Update-ArsRecoveryPresentation})
+function Get-ArsCashierSummary($Data) {
+ # Only fixed text is shown. No database identifiers or customer records.
+ $code='CHECK'
+ if ($Data.state -ceq 'no-incident-record') {$code='STATUS'}
+ elseif ($Data.state -cin @('preflight-matched-review-required','preflight-blocked')) {
+  if ($Data.checks.databaseIdentityMatched -ne $true) {$code='IDENTITY'}
+  elseif ($Data.checks.noDatabaseActivityObserved -ne $true) {$code='SESSION'}
+  elseif ($Data.checks.evidenceIntegrityMatched -ne $true -or $Data.checks.restoreReceiptMatched -ne $true) {$code='EVIDENCE'}
+  else {$code='REVIEW'}
+ }
+ return "Billing is paused. Do not repeat a sale or payment.
+
+Show this screen to your administrator or RS Nextward support.
+Support code ARS-$code
+
+Do not reinstall or restore a backup."
+}
+$script:cashierMessage=$status.Text
+$allTools.Add_CheckedChanged({Update-ArsRecoveryPresentation})
+$advancedRecovery.Add_CheckedChanged({
+ $allTools.Checked=$false
+ $allTools.Visible=$advancedRecovery.Checked
+ Set-ArsRecoveryRecommendation
+ if ($advancedRecovery.Checked) {
+  $script:cashierMessage='Select Check again for the current billing status.'
+  $refresh.Text='Run diagnostics'
+  $status.Text='Select Run diagnostics. When a next step is available, its button will appear beside Run diagnostics.'
+ } else {
+  $refresh.Text='Check again'
+  $status.Text=$script:cashierMessage
+ }
+})
 # Never keep recommending a completed or cancelled action. Each success
 # handler may publish its next verified presentation; diagnostics can be rerun.
 foreach ($button in $recoveryActions.Values) {
@@ -545,8 +620,10 @@ Set-ArsRecoveryRecommendation
 $refresh.Add_Click({
  Set-ArsRecoveryRecommendation
  $refresh.Enabled=$false
+ $cashierMode=-not $advancedRecovery.Checked
+ $advancedRecovery.Enabled=$false
  $diagnosticStage='runtime-or-database-binding'
- $status.Text='Inspecting local database binding and incident evidence...'
+ $status.Text='Checking billing. Please wait...'
  $status.Refresh()
  try {
   $context=Get-ArsRecoveryContext
@@ -557,6 +634,18 @@ $refresh.Add_Click({
   if ($LASTEXITCODE -ne 0) {throw 'Recovery closure status unavailable.'}
   $closure=($closureRaw -join [Environment]::NewLine)|ConvertFrom-Json
   if ($closure.startupAllowed -ne $false -or $closure.recoveryAllowed -ne $false) {throw 'Unexpected closure status.'}
+  # Cashier checks stop before any interactive approval, activation or repair.
+  if ($cashierMode) {
+   if ($closure.state -cne 'no-closure-hold') {
+    $status.Text=Get-ArsCashierSummary $null
+    return
+   }
+   $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-offline-diagnostics.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 2>$null)
+   $data=($raw -join [Environment]::NewLine) | ConvertFrom-Json
+   if ($data.startupAllowed -ne $false -or $data.recoveryAllowed -ne $false) {throw 'Unexpected diagnostic output.'}
+   $status.Text=Get-ArsCashierSummary $data
+   return
+  }
   if ($closure.state -cne 'no-closure-hold') {
    if ($closure.state -ceq 'idle-publication-unsettled') {
     $status.Text='Database recovery was interrupted before its final verification. Billing is protected. Keep the existing database and recovery records. Contact RS Nextward support for the retained recovery evidence review. Repeating shutdown, reinstalling or restoring a backup will not complete this verification.'
@@ -783,7 +872,17 @@ $refresh.Add_Click({
   $status.SelectionStart=0;$status.ScrollToCaret()
  } catch {
   Set-ArsRecoveryRecommendation
+  if ($cashierMode) {$status.Text=Get-ArsCashierSummary $null;return}
   $status.Text='Recovery diagnostics unavailable at stage: '+$diagnosticStage+'. Contact RS Nextward support. Existing data and evidence retained; no recovery authorized.'
- } finally { $refresh.Enabled=$true }
+ } finally {
+  if ($cashierMode) {$script:cashierMessage=$status.Text}
+  $advancedRecovery.Enabled=$true
+  $refresh.Enabled=$true
+  $status.SelectionStart=0;$status.SelectionLength=0;$status.ScrollToCaret()
+ }
+})
+$form.Add_Shown({
+ $form.ActiveControl=$refresh
+ if (-not $advancedRecovery.Checked) {$refresh.PerformClick()}
 })
 try { [void]$form.ShowDialog() } finally { $form.Dispose() }

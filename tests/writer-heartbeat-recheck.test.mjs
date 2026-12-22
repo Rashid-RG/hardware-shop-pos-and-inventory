@@ -49,3 +49,45 @@ test('scheduled work can defer during a live writer check, including failed chec
   assert.equal(check.pending(client),false);
  }
 });
+
+import {confirmRegisteredIdleWriterHeartbeat as registered} from '../scripts/writer-heartbeat-recheck.mjs';
+const idle = () => ({eligible:()=>true,onRetry:()=>{},idleCheckpoint:()=>'a'.repeat(64),now:()=>60000,lastVerifiedAt:1000});
+
+test('wake after a long idle gap can survive five delayed reads without changing writer',async()=>{
+ let calls=0,pauses=0;
+ assert.equal(await registered(async()=>{if(++calls<6)throw timeout();return true;},
+  {...idle(),onRetry:()=>pauses++}),true);
+ assert.equal(calls,6);
+ assert.equal(pauses,1);
+});
+test('an ownership response spanning sleep must be confirmed again before reopening',async()=>{
+ let clock=60000,calls=0,paused=false;
+ const ok=await registered(async()=>{
+  if(++calls===1){clock+=3600000;return true;}
+  assert.ok(paused);return false;
+ },{...idle(),lastVerifiedAt:59000,now:()=>clock,onRetry:()=>{paused=true;}});
+ assert.equal(ok,false);
+ assert.equal(calls,2);
+});
+test('timeouts remain bounded and an unproven desktop never gets the wake extension',async()=>{
+ for(const [options,budget] of [[{},6],[{lastVerifiedAt:59000},4],[{idleCheckpoint:()=>undefined},2],[{eligible:()=>false},1]]){
+  let calls=0;
+  await assert.rejects(registered(async()=>{calls++;throw timeout();},{...idle(),...options}),/Query read timeout/);
+  assert.equal(calls,budget);
+ }
+});
+test('wake grace stops on changed checkpoint, completed activity, lost session or lock denial',async()=>{
+ for(const failure of ['checkpoint','activity','transport','denied']){
+  let calls=0,epoch=0n,digest='a'.repeat(64);
+  const result=registered(async()=>{
+   if(++calls<=4)throw timeout();
+   if(failure==='checkpoint')digest='b'.repeat(64);
+   if(failure==='activity')epoch++;
+   if(failure==='transport')throw Error('session ended');
+   return failure!=='denied';
+  },{...idle(),idleCheckpoint:()=>digest,activityEpoch:()=>epoch});
+  if(failure==='transport')await assert.rejects(result,/session ended/);
+  else assert.equal(await result,false);
+  assert.equal(calls,5);
+ }
+});

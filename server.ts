@@ -829,7 +829,7 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
         onRetry:()=>{writerHeartbeatRetrying=true;console.warn('Writer heartbeat delayed; verifying the same session. New requests temporarily paused.');}
       };
       const owned=desktopCheckpoint
-        ? await confirmRegisteredIdleWriterHeartbeat(probe,{...heartbeatOptions,idleCheckpoint:()=>{
+        ? await confirmRegisteredIdleWriterHeartbeat(probe,{...heartbeatOptions,lastVerifiedAt:lastWriterVerificationAt,idleCheckpoint:()=>{
           const observed=desktopCheckpoint?.observeBeforeWriterLoss();
           return observed?.activity==='idle-observed'?observed.checkpointDigest:undefined;
         }})

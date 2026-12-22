@@ -43,21 +43,34 @@ export function createWriterReadSingleFlight(){
 // This is still a SAME-SESSION ownership check, not a replacement writer.
 // A real connection error, false ownership, activity or changed checkpoint
 // terminates the attempt immediately. Existing two-probe policy is unchanged.
-export async function confirmRegisteredIdleWriterHeartbeat(probe,{eligible,onRetry,activityEpoch=()=>0n,idleCheckpoint}){
+export async function confirmRegisteredIdleWriterHeartbeat(probe,{eligible,onRetry,activityEpoch=()=>0n,idleCheckpoint,lastVerifiedAt,now=Date.now}){
  const epoch=activityEpoch(),checkpoint=idleCheckpoint();
  const unchanged=()=>eligible()&&activityEpoch()===epoch&&typeof checkpoint==='string'&&/^[a-f0-9]{64}$/.test(checkpoint)&&idleCheckpoint()===checkpoint;
  if(!unchanged())return confirmIdleWriterHeartbeat(probe,{eligible,onRetry,activityEpoch});
- // Four bounded pg query deadlines (5 seconds each in server.ts).
- // Do not sleep or extend a transaction deadline.
- for(let attempt=0;attempt<4;attempt++){
+ // Keep the ordinary four-read budget. Only an idle desktop with a
+ // measured clock gap gets two extra five-second reads on this same session.
+ // Admission is paused throughout the retry. Never refresh a pre-sleep
+ // result as if it were proof obtained after waking.
+ let wake=Number.isFinite(lastVerifiedAt)&&lastVerifiedAt>0&&desktopWriterCheckDue(lastVerifiedAt,now());
+ for(let attempt=0;attempt<(wake?6:4);attempt++){
+  const started=now();
+  let owned;
   try{
-   const owned=await probe();
-   return owned===true&&(attempt===0||unchanged());
+   owned=await probe();
   }catch(error){
-   if(error?.message!=='Query read timeout'||attempt===3||!unchanged())throw error;
+   if(error?.message!=='Query read timeout'||!unchanged())throw error;
+   if(desktopWriterCheckDue(started,now()))wake=true;
+   if(attempt===(wake?5:3))throw error;
    if(attempt===0)onRetry();
    if(!unchanged())throw error;
+   continue;
   }
+  if(owned!==true)return false;
+  if(!desktopWriterCheckDue(started,now()))return attempt===0||unchanged();
+  if(!unchanged())return false;
+  wake=true;
+  if(attempt===0)onRetry();
+  if(!unchanged())return false;
  }
  return false;
 }

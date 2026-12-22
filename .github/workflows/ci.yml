@@ -139,6 +139,11 @@ jobs:
           ./scripts/test-windows-managed-restart-shortcut.ps1
           node --test tests/windows-managed-desktop-session-binding.test.mjs tests/windows-managed-test-transition.test.mjs tests/windows-integrity-scan-performance.test.mjs tests/windows-managed-cold-start-writer.test.mjs tests/windows-recovery-center.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'Managed reboot regression failed.' }
+      - name: Verify cashier summary and incident review choices with disposable Windows controls
+        if: github.ref == 'refs/heads/codex/windows-erp-resume-test'
+        shell: powershell
+        timeout-minutes: 2
+        run: ./tests/windows-cashier-recovery.ps1
       - name: Exercise Windows backup identity recheck paths
         shell: powershell
         run: ./scripts/test-windows-backup-identity-recheck.ps1
