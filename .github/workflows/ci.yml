@@ -359,6 +359,7 @@ jobs:
           path: security-audit/*.json
           if-no-files-found: warn
           retention-days: 14
+      # Recheck both audit scopes after the es-toolkit 1.53.1 lockfile update.
       - name: Enforce zero reported dependency vulnerabilities
         if: always()
         run: |
