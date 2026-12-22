@@ -31,5 +31,21 @@ test('event worker sends a summary without rendering a PDF',async()=>{
 test('payment and full refund notifications queue before the financial commit',()=>{
  const src=readFileSync(new URL('../backend/db.ts',import.meta.url),'utf8');
  assert.match(src,/await postFinancialJournal\(client,p.shopId,p.id,'CustomerCollection'\);\s+if\(customerEmailHeldStaging\(\)&&destinationAccountId\)await holdCustomerPaymentEmail\([^\n]+\s+if\(customerEmailHeldStaging\(\)&&chequeClearance\)await holdCustomerChequeEmail\([^\n]+\s+if\(customerEmailHeldStaging\(\)&&destinationAccountId[^\n]+await holdSettledCollection\([^\n]+\s+if\(queuePaymentEmail\)[^\n]+\s+await client.query\('COMMIT'\)/);
- assert.match(src,/await postSaleRefund\(client,shopId,txId,cashierName,reason,useWeightedCost\?\{originalCost:refundOriginalCost,rounding:refundRounding\}:undefined\);\s+if\(customerEmailHeldStaging\(\)&&tx\.customer_id\)\{\s+await holdCustomerCancellationEmail\(client,\{shopId,customerId:tx\.customer_id,invoiceId:txId\}\);\s+await holdCustomerRefundPaymentEmail\(client,\{shopId,customerId:tx\.customer_id,invoiceId:txId\}\);\s+\}\s+if\(queueRefundEmail\)[^\n]+\s+await client.query\('COMMIT'\)/);
+ // Both transaction owners must await the same refund and outbox work before committing.
+ const normal=src.slice(src.indexOf('export const refundTransaction ='),src.indexOf('export const refundInTransaction ='));
+ assert.match(normal,/await client.query\('BEGIN'\);\s+await refundInTransaction\(client,txId,shopId,reason,cashierName,cashierRole,refundFundsConfirmed,refundReviewFingerprint,queueRefundEmail\);\s+await client.query\('COMMIT'\)/);
+ const shared=src.split('export const refundInTransaction =')[1].split('\n};')[0];
+ assert.doesNotMatch(shared,/\b(?:COMMIT|ROLLBACK)\b['"]/);
+ assert.match(shared,/await postSaleRefund\(client,shopId,txId,cashierName,reason,useWeightedCost\?\{originalCost:refundOriginalCost,rounding:refundRounding\}:undefined\);\s+if\(customerEmailHeldStaging\(\)&&tx\.customer_id\)\{\s+await holdCustomerCancellationEmail\(client,\{shopId,customerId:tx\.customer_id,invoiceId:txId\}\);\s+await holdCustomerRefundPaymentEmail\(client,\{shopId,customerId:tx\.customer_id,invoiceId:txId\}\);\s+\}\s+if\(queueRefundEmail\)await queueRefundEmail\(client,\{kind:'invoice-refund',id:txId,[^\n]+;\s*$/);
+});
+
+test('TEST cash refunds await the owner event and cleanup audit before committing',()=>{
+ const server=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const cleanup=readFileSync(new URL('../backend/testRecordCleanup.mjs',import.meta.url),'utf8');
+ const route=server.split("app.post('/api/admin/test-records/:operation'")[1].split('\n});')[0];
+ const beforeCommit=route.split("await c.query('COMMIT')")[0];
+ assert.ok(beforeCommit.length<route.length);
+ assert.match(beforeCommit,/await applyTestRecord\(c,scope,req.body,account.name,retainInstalledCustomerConsentRevocation,\s+\([^)]*\)=>refundInTransaction\(client,id,shop,'TEST cleanup',actor,'Super Admin',\s+false,undefined,\(dbClient,event\)=>enqueueBusinessOwnerEvent\(dbClient,event,getActiveShopContext\(db,req\).activeShopName\)\)\);/);
+ assert.match(cleanup,/if\(kind==='invoice'\)\{\s+await refund\(c,id,shopId,actor\);\s+\}[\s\S]*await c.query\(\x60INSERT INTO activity_logs/);
+ assert.doesNotMatch(cleanup,/\bCOMMIT\b/);
 });

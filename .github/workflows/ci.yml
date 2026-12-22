@@ -1,3 +1,4 @@
+# 1.0.51 TEST: check both refund transaction owners and queued notifications.
 # 1.0.49 TEST: verify trusted invoice setup, device renewal and customer consent before Windows acceptance.
 # Exercise the consented one-click and previously enrolled email flows in Chrome.
 # Verify installed Windows TEST owner enrollment and consented OTP.

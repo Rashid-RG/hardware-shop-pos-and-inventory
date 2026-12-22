@@ -83,6 +83,15 @@ test('TEST cleanup in a disposable schema',{skip:!connectionString},async t=>{
       await c.query("DELETE FROM sales_transaction_items WHERE product_id='other'; UPDATE sales_transactions SET payment_method='Credit'");
       assert.ok((await row('bill')).blocked);
       await c.query("UPDATE sales_transactions SET payment_method='Cash'");
+      // A failed outbox write must reach the transaction owner before any success audit.
+      await c.query('SAVEPOINT before_refund');
+      await assert.rejects(apply(await row('bill'),assert.fail,async(db,id)=>{
+        await db.query("UPDATE sales_transactions SET status='Refunded' WHERE id=$1",[id]);
+        throw Error('outbox unavailable');
+      }),/outbox unavailable/);
+      assert.equal((await c.query("SELECT 1 FROM activity_logs WHERE details::jsonb->>'id'='bill'")).rowCount,0);
+      await c.query('ROLLBACK TO SAVEPOINT before_refund');
+      assert.equal((await row('bill')).blocked,'');
       await apply(await row('bill'),assert.fail,async(db,id,shop)=>{
         assert.equal(shop,'main');
         await db.query("UPDATE sales_transactions SET status='Refunded' WHERE id=$1",[id]);

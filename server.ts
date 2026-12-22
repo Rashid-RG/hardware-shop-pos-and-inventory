@@ -7630,7 +7630,8 @@ app.post('/api/admin/test-records/:operation',requireRole(['Super Admin']),requi
     await c.query("SET LOCAL lock_timeout='3s'");
     await c.query('LOCK TABLE customers, products, stock_logs, sales_transactions, sales_transaction_items, quotations, ars_editable_invoice_drafts, ars_customer_email_preferences IN SHARE ROW EXCLUSIVE MODE');
     await applyTestRecord(c,scope,req.body,account.name,retainInstalledCustomerConsentRevocation,
-      (client:PoolClient,id:string,shop:string,actor:string)=>refundInTransaction(client,id,shop,'TEST cleanup',actor,'Super Admin'));
+      (client:PoolClient,id:string,shop:string,actor:string)=>refundInTransaction(client,id,shop,'TEST cleanup',actor,'Super Admin',
+        false,undefined,(dbClient,event)=>enqueueBusinessOwnerEvent(dbClient,event,getActiveShopContext(db,req).activeShopName)));
     const fresh=await loadStateFromNormalized(c);
     if(!fresh||!allowed())throw Error('State unavailable');
     await saveAppStateMirror(c,fresh);
