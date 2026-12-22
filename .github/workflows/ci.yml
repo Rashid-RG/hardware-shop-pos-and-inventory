@@ -519,6 +519,20 @@ jobs:
         run: bash scripts/verify-postgres-backup-ci.sh
       - name: Run installed Mint backup and isolated recovery rehearsal
         run: bash scripts/verify-mint-rehearsal-ci.sh ${{ job.services.postgres.id }}
+      - name: Check out the pinned v1.0.52 TEST source for upgrade testing
+        if: github.ref == 'refs/heads/codex/windows-erp-resume-test'
+        uses: actions/checkout@v4
+        with:
+          ref: 0702c33ac94da2bb69dc61c53e1e221faff67dd1
+          path: .ars-previous-052
+          persist-credentials: false
+      - name: Rehearse v1.0.52 to v1.0.53 rollback, retry and restore on disposable data
+        if: github.ref == 'refs/heads/codex/windows-erp-resume-test'
+        env:
+          DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci
+          JWT_SECRET: ci-secret-not-for-production-long-random-placeholder
+          ARS_UPGRADE_CONTAINER: ${{ job.services.postgres.id }}
+        run: node --import tsx --test tests/upgrade-052-053.integration.mjs
   hosted-validation:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
