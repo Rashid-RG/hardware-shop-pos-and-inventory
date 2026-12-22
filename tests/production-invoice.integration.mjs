@@ -17,20 +17,20 @@ import {createCustomerDeliveryBinding,openCustomerDeliveryGuard} from '../backen
 import {runManagedCustomerVerification} from '../backend/services/managedCustomerVerification.mjs';
 import {initCustomerEmailDelivery} from '../backend/services/customerEmailDelivery.mjs';
 import {queueTestInvoiceAtSale} from '../backend/services/testCustomerInvoice.mjs';
-import {runCustomerEmailWorker} from '../backend/services/customerEmailWorker.mjs';
-import {createCustomerFinancialAdapter} from '../backend/services/managedCustomerFinancialAdapter.mjs';
-import {prepareCustomerInvoiceOrReceipt} from '../backend/customerEmailPreparation.ts';
+import {runCustomerEmailWorker,recoverInterruptedCustomerDelivery} from '../backend/services/customerEmailWorker.mjs';
+
+import {queueProductionInvoiceAtSale,productionInvoiceCycle} from '../backend/services/productionInvoice.mjs';
 
 async function service(t){
- const role='customer-invoices',origin='https://mail.example.invalid',id=randomUUID(),bootstrapId=randomUUID();
+ const role='customer-invoices',origin='https://ars-customer-invoices-production.fixture.workers.dev',id=randomUUID(),bootstrapId=randomUUID();
  const sql=new DatabaseSync(':memory:');
  t.after(()=>sql.close());
- sql.exec(firstMigration(role,origin,id));
+ sql.exec(firstMigration(role,origin,id,'fixture'));
  const dir=new URL('../cloud/mail-relay/migrations/',import.meta.url);
  for(const n of (await readdir(dir)).filter(n=>n.endsWith('.sql')).sort())sql.exec(await readFile(new URL(n,dir),'utf8'));
  const DB={prepare:q=>({bind:(...args)=>({first:async()=>sql.prepare(q).get(...args)})})};
  const owner={userId:'owner',role:'Super Admin',userCreatedAt:new Date().toISOString(),email:'owner@example.com'};
- const env={DB,SERVICE_ROLE:role,SERVICE_ID:id,PUBLIC_ORIGIN:origin,PRODUCTION_ENABLED:'true',
+ const env={DB,SERVICE_ROLE:role,SERVICE_ID:id,PUBLIC_ORIGIN:origin,WORKERS_SUBDOMAIN:'fixture',PRODUCTION_ENABLED:'true',
   MAIL_RATE_LIMIT:{limit:async()=>({success:true})},MAIL_RELAY_MODE:'production-invoices',
   APPROVED_SETUP_ID:bootstrapId,APPROVED_OWNER_EMAIL:owner.email,MAIL_OWNER_SIGNUP_ENABLED:'true',
   MAIL_INVOICE_REVIEW_ENABLED:'true',MAIL_CUSTOMER_VERIFICATION_ENABLED:'true',MAIL_INVOICE_MAILBOX_ENABLED:'true',
@@ -123,6 +123,8 @@ for(const scenario of ['accepted','uncertain','withdrawn'])test('posted sale wit
  assert.notEqual((await verify('request')).state,'accepted');
  assert.equal(f.sends.length,1);
  f.env.MAIL_CUSTOMER_FINANCIAL_ENABLED='true';
+ const scope={mode:'production-invoices',enabled:true,testDeliveryDisabled:true,setupId:f.bootstrapId,
+  originalOwnerRevision:randomUUID(),activatedAt:Date.now()-20000};
  const challenge=await verify('request');
  assert.equal(challenge.state,'accepted');
  assert.equal((await verify('confirm',{challengeId:challenge.challengeId,code:f.code()})).state,'verified');
@@ -130,16 +132,44 @@ for(const scenario of ['accepted','uncertain','withdrawn'])test('posted sale wit
  const sale={id:'i',shopId:shop.id,customerId:'buyer'};
  const c=await db.connect();
  try{
+  // A fully eligible historical TEST row may never enter the production run.
   await c.query('BEGIN');
+  await c.query("INSERT INTO sales_transactions VALUES('old','shop','buyer','Completed',now(),'OLD','Sample',100,0,0,100,'Cash','{}')");
+  assert.equal(await queueTestInvoiceAtSale(c,{...sale,id:'old'}),true);
+  await c.query("INSERT INTO sales_transactions SELECT 'older',shop_id,customer_id,status,date,'OLDER',customer_name,subtotal,tax,discount_amount,total,payment_method,wholesale_meta FROM sales_transactions WHERE id='old'");
+  await c.query('COMMIT');
+  await c.query('BEGIN');
+  assert.equal(await queueProductionInvoiceAtSale(c,{...sale,id:'older'},scope),false);
   await c.query(`INSERT INTO sales_transactions VALUES('i','shop','buyer','Completed',now(),'INV-01','Sample',100,0,0,100,'Cash','{"lineMathVersion":1}');
     INSERT INTO sales_transaction_items VALUES('line','i','Hammer',1,100,0,0);`);
-  assert.equal(await queueTestInvoiceAtSale(c,sale),true);
-  assert.equal(await queueTestInvoiceAtSale(c,sale),false);
+  for(const patch of [{enabled:false},{testDeliveryDisabled:false},{setupId:scope.originalOwnerRevision},{activatedAt:Date.now()+60000}]){
+   assert.equal(await queueProductionInvoiceAtSale(c,sale,{...scope,...patch}),false);
+  }
+  await c.query("SAVEPOINT stale_consent");
+  await c.query("UPDATE ars_customer_email_verification SET verified_at=now()-interval '1 day'");
+  assert.equal(await queueProductionInvoiceAtSale(c,sale,scope),false);
+  await c.query("ROLLBACK TO SAVEPOINT stale_consent");
+  assert.equal(await queueProductionInvoiceAtSale(c,sale,scope),true);
+  assert.equal(await queueProductionInvoiceAtSale(c,sale,scope),false);
   await c.query('COMMIT');
  }finally{c.release();}
- const adapter=createCustomerFinancialAdapter({client:f.client,binding,shop});
- const run=()=>runCustomerEmailWorker({db,guard,allowed,shop,invoiceOnly:true,...adapter,
-  prepare:j=>prepareCustomerInvoiceOrReceipt(db,j.id,shop,null)});
+ const context={guard,client:f.client,binding,ownerRevision:scope.originalOwnerRevision,
+  identity:f.bootstrapId,current:async()=>true};
+ const run=productionInvoiceCycle({db,scope,allowed,shops:async()=>[shop],logo:()=>null,openContext:async()=>context});
+ context.guard={...guard,installationRevision:randomUUID()};
+ assert.equal(await run(),'paused');
+ context.guard=guard;
+ scope.testDeliveryDisabled=false;
+ assert.equal(await run(),'paused');
+ scope.testDeliveryDisabled=true;
+ const fail=()=>assert.fail('No other installation can prepare this invoice');
+ const worker={db,shop,invoiceOnly:true,guard,allowed,prepare:fail,inspect:fail,submit:fail};
+ assert.equal(await runCustomerEmailWorker({...worker,productionSetupId:randomUUID()}),'idle');
+ const selected=[];
+ assert.equal(await runCustomerEmailWorker({...worker,prepare:async j=>{selected.push(j.sourceId);return null;}}),'retry');
+ assert.deepEqual(selected,['old']);
+ assert.equal(await runCustomerEmailWorker(worker),'idle');
+ await db.query('DELETE FROM ars_customer_email_preflight');
  assert.equal(await run(),'retry','no journal must block dispatch');
  assert.equal(f.sends.length,2);
  await db.query("INSERT INTO ars_gl_journals VALUES('journal','shop','i','Sale'); DELETE FROM ars_customer_email_preflight");
@@ -164,4 +194,19 @@ for(const scenario of ['accepted','uncertain','withdrawn'])test('posted sale wit
  assert.match(message.attachment[0].name,/INV-01.*\.pdf$/);
  assert.equal(Buffer.from(message.attachment[0].content,'base64').subarray(0,5).toString(),'%PDF-');
  assert.equal(f.sql.prepare("SELECT state FROM mail_delivery_ledger WHERE kind='customer-invoice'").get().state,lost?'uncertain':'accepted');
+});
+
+test('interrupted submissions are isolated by installation and never requeued',async t=>{
+ const db=await local(t),setup=randomUUID(),other=randomUUID();
+ const job=id=>'production:'+id+':held';
+ for(const id of ['legacy',job(setup),job(other)])
+  await db.query("INSERT INTO ars_customer_email_attempts(job_id,shop_id,attempt_id,state) VALUES($1,'shop',$2,'submitting')",[id,randomUUID()]);
+ const pending=async()=> (await db.query("SELECT job_id FROM ars_customer_email_attempts WHERE state='submitting' ORDER BY job_id")).rows.map(r=>r.job_id);
+ await assert.rejects(recoverInterruptedCustomerDelivery(db,'shop','bad-id'));
+ assert.equal(await recoverInterruptedCustomerDelivery(db,'shop',setup),1);
+ assert.deepEqual(await pending(),['legacy',job(other)]);
+ assert.equal(await recoverInterruptedCustomerDelivery(db,'shop',setup),0);
+ assert.equal(await recoverInterruptedCustomerDelivery(db,'shop'),1);
+ assert.deepEqual(await pending(),[job(other)]);
+ assert.equal((await db.query("SELECT * FROM ars_customer_email_attempts WHERE state='uncertain' AND finished_at IS NOT NULL")).rowCount,2);
 });

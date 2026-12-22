@@ -27,7 +27,8 @@ test('Google identity requires authentic signature, registered audience, verifie
  await assert.rejects(verifyGoogleIdentity(h+'.'+encode(claims(nonce,{sub:'different'}))+'.'+s,args),/signature/);
  await assert.rejects(verifyGoogleIdentity(good,{...args,fetchKeys:async()=>({keys:[jwk,jwk]})}),/signing key/);
 });
-async function fixture(t,initialSql=null){
+async function fixture(t,initialSql=null,serviceOrigin=origin){
+ const origin=serviceOrigin;
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  if(initialSql)db.exec(initialSql);
  db.exec(await readFile(new URL('../cloud/account-broker/migrations/0001_identity.sql',import.meta.url),'utf8'));
@@ -192,10 +193,17 @@ test('desktop client stores credentials before returning approval and retries ex
  const {validateAccountCredential}=await import('../scripts/windows-account-credentials.mjs');
  const f=await fixture(t),records=new Map(),requests=[];
  const store={async read(name){if(!records.has(name))throw Error('Missing record');return records.get(name);},async write(name,value){validateAccountCredential(name,value);if(records.has(name))assert.deepEqual(records.get(name),value);else records.set(name,value);return true;}};
- let losePublication=false;
+ let losePublication=false,readMode='ok';
  const client=createAccountBrokerClient({origin,store,fetcher:async(url,opts)=>{
   const path=new URL(url).pathname;requests.push({path,body:JSON.parse(opts.body)});
   const result=await f.send(path,opts);
+  if(path==='/v1/recovery/read'&&readMode!=='ok'){
+   if(readMode==='unavailable')return Response.json({error:'offline'},{status:503});
+   const payload=await result.json();
+   if(readMode==='wrong-digest')payload.envelopeDigest=randomSecret();
+   else payload.envelope={...payload.envelope,iv:randomSecret().slice(0,16)};
+   return Response.json(payload);
+  }
   if(losePublication&&path==='/v1/recovery/publish'){losePublication=false;throw Error('Lost response');}
   return result;
  }});
@@ -218,7 +226,13 @@ test('desktop client stores credentials before returning approval and retries ex
  await assert.rejects(client.publishEnvelope({...args,recoveryCode,envelope}),/Lost response/);
  const saved=records.get('recovery-'+approved.deviceId);
  assert.deepEqual(saved.envelope,envelope);
- assert.equal((await client.retryEnvelopePublication(args)).stored,true);
+ for(readMode of ['unavailable','wrong-digest','changed-copy']){
+  await assert.rejects(client.retryEnvelopePublication(args));
+  assert.deepEqual(records.get('recovery-'+approved.deviceId).envelope,envelope);
+ }
+ readMode='ok';
+ assert.equal((await client.retryEnvelopePublication(args)).readBackVerified,true);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM owner_recovery_envelopes').get().n,1);
  assert.deepEqual(await client.recoverKeys({...args,recoveryCode}),keys);
  assert.ok(!JSON.stringify(requests).includes(recoveryCode));
  assert.ok(!JSON.stringify(requests).includes(keys.password));
@@ -328,9 +342,10 @@ test('isolated recovery service hands keys to a second approved PC only, without
  const {createAccountBrokerClient}=await import('../scripts/account-broker-client.mjs');
  const {validateAccountCredential}=await import('../scripts/windows-account-credentials.mjs');
  const role='account-recovery',id=crypto.randomUUID(),expectedEmail='owner@example.com';
- const f=await fixture(t,firstMigration(role,origin,id));
+ const origin='https://ars-account-recovery-production.fixture.workers.dev';
+ const f=await fixture(t,firstMigration(role,origin,id,'fixture'),origin);
  const limit={limit:async()=>({success:true})};
- const env={...f.env,SERVICE_ID:id,SERVICE_ROLE:role,PRODUCTION_ENABLED:'true',REQUEST_LIMIT:limit,SENSITIVE_LIMIT:limit};
+ const env={...f.env,WORKERS_SUBDOMAIN:'fixture',SERVICE_ID:id,SERVICE_ROLE:role,PRODUCTION_ENABLED:'true',REQUEST_LIMIT:limit,SENSITIVE_LIMIT:limit};
  const requests=[];
  const send=async(url,options={})=>{
   const headers=new Headers(options.headers);
@@ -363,6 +378,7 @@ test('isolated recovery service hands keys to a second approved PC only, without
   const browser=await send(start.authorizationUrl);
   assert.equal(browser.status,302);
   const google=new URL(browser.headers.get('Location'));
+  assert.equal(google.searchParams.get('redirect_uri'),origin+'/v1/google/callback');
   // Simulate only Google's network exchange with the signed test identity.
   const result=await googleComplete(f,{google,cookie:browser.headers.get('Set-Cookie').split(';')[0],
    path:'/v1/google/callback?state='+google.searchParams.get('state')+'&code=fixture-code'});
@@ -379,7 +395,7 @@ test('isolated recovery service hands keys to a second approved PC only, without
  const credentials={deviceId:primary.deviceId,expectedEmail},recoveryCode=randomSecret();
  const keys={password:'a'.repeat(64),salt:'b'.repeat(64),driveAccountId:'sample-drive-account'};
  const envelope=await first.prepareEnvelope({...credentials,...keys,recoveryCode});
- assert.equal((await first.publishEnvelope({...credentials,envelope,recoveryCode})).stored,true);
+ assert.equal((await first.publishEnvelope({...credentials,envelope,recoveryCode})).readBackVerified,true);
  const {requestId}=await identify(second);
  assert.equal(review(requestId,expectedEmail),undefined);
  await assert.rejects(second.approve({requestId,expectedEmail}));

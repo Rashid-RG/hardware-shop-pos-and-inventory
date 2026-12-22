@@ -96,7 +96,7 @@ export async function confirmCustomerMailboxChallenge(db,{shopId,customerId,key,
 // Only trusted posting transactions call these functions. Store source
 // references, not financial payloads. Held rows cannot be sent by any worker.
 export const customerEmailHeldStaging=()=>process.env.ARS_CUSTOMER_EMAIL_HELD_STAGING==='true';
-async function holdCustomerSource(client,{shopId,customerId,sourceId,kind}){
+async function holdCustomerSource(client,{shopId,customerId,sourceId,kind},prefix=''){
  if(!shopId||!named(customerId)||typeof sourceId!=='string'||!sourceId||sourceId.length>200)return false;
  const scope=await binding(client,shopId,customerId);
  const preference={invoice:'invoice','payment-receipt':'payment-receipt','fifo-receipt':'payment-receipt','cheque-status':'cheque-status','invoice-cancellation':'sales-return','partial-return':'sales-return','refund-payment':'sales-return',registration:'registration',quotation:'quotation','settled-account':'settled-account'}[kind];
@@ -133,10 +133,16 @@ async function holdCustomerSource(client,{shopId,customerId,sourceId,kind}){
  else if(kind==='settled-account')source=await client.query("SELECT 1 FROM ars_customer_settlement_email_evidence e JOIN customers c ON c.shop_id=e.shop_id AND c.id=e.customer_id WHERE e.shop_id=$1 AND e.customer_id=$2 AND e.source_id=$3 AND c.credit_balance=0",args);
  else return false;
  if(source.rowCount!==1)return false;
- const id=createHash('sha256').update(JSON.stringify(['customer-'+kind,shopId,sourceId])).digest('hex');
+ const id=prefix+createHash('sha256').update(JSON.stringify(['customer-'+kind,shopId,sourceId])).digest('hex');
  const result=await client.query(`INSERT INTO ars_customer_email_outbox(id,shop_id,customer_id,customer_created_at,preference_revision,recipient,kind,source_id)
  VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING id`,[id,shopId,customerId,scope.incarnation,scope.revision,scope.email,kind,sourceId]);
  return result.rowCount===1;
+}
+// Existing TEST intents keep their unprefixed IDs. The original unique
+// shop/kind/source constraint still prevents reclassifying an existing job.
+export function holdProductionInvoice(client,{shopId,customerId,invoiceId},setupId){
+ if(!uuid(setupId))throw Error('Production installation required.');
+ return holdCustomerSource(client,{shopId,customerId,sourceId:invoiceId,kind:'invoice'},'production:'+setupId+':');
 }
 export const holdCustomerInvoiceEmail=(client,{shopId,customerId,invoiceId})=>holdCustomerSource(client,{shopId,customerId,sourceId:invoiceId,kind:'invoice'});
 export const holdCustomerPaymentEmail=(client,{shopId,customerId,paymentId})=>holdCustomerSource(client,{shopId,customerId,sourceId:paymentId,kind:'payment-receipt'});

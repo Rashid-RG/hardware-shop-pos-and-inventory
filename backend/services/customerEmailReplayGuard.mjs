@@ -121,7 +121,7 @@ export async function openCustomerDeliveryGuard(root,installationRevision,databa
    const p=JSON.parse(await readFile(path,'utf8'));return p.schema===1&&p.key===key&&p.ownerId===ownerId;
   }catch{return false;}
  };
- return {async pendingRevocations(ownerId,limit=10){
+ return {get installationRevision(){return installationRevision;},async pendingRevocations(ownerId,limit=10){
   if(!id(ownerId)||!Number.isSafeInteger(limit)||limit<1||limit>100)throw Error('Invalid revocation batch.');
   const dir=await binding(root,installationRevision,database);if(!dir)throw Error('Customer delivery evidence unavailable.');
   const pending=[];

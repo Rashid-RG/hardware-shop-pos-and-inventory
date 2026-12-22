@@ -3,11 +3,11 @@
 import {mkdir,writeFile,copyFile,readdir,readFile} from 'node:fs/promises';
 import {resolve,relative,join} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {configured} from './boundary.mjs';
+import {configured,serviceName,workersOrigin} from './boundary.mjs';
 
 const roles=['account-recovery','customer-invoices'];
-export function firstMigration(role,origin,id){
- if(!roles.includes(role)||!configured({SERVICE_ROLE:role,PUBLIC_ORIGIN:origin,SERVICE_ID:id,PRODUCTION_ENABLED:'true',DB:{prepare:true}},role))
+export function firstMigration(role,origin,id,workersSubdomain){
+ if(!roles.includes(role)||!configured({SERVICE_ROLE:role,PUBLIC_ORIGIN:origin,SERVICE_ID:id,WORKERS_SUBDOMAIN:workersSubdomain,PRODUCTION_ENABLED:'true',DB:{prepare:true}},role))
   throw Error('Invalid service identity');
  // Refuse a database containing either TEST schema, a previous deployment or
  // another application. D1 maintains its own internal migration tables.
@@ -22,6 +22,13 @@ export function firstMigration(role,origin,id){
  `;
 }
 export async function prepare(input,destination){
+ const shared=Object.hasOwn(input,'workersSubdomain');
+ const {workersSubdomain}=input;
+ if(shared){
+  if(Object.hasOwn(input,'accountOrigin')||Object.hasOwn(input,'invoiceOrigin'))throw Error('Choose only one routing mode');
+  input={...input,accountOrigin:workersOrigin(roles[0],workersSubdomain),invoiceOrigin:workersOrigin(roles[1],workersSubdomain)};
+  delete input.workersSubdomain;
+ }
  const {accountOrigin,invoiceOrigin,accountDatabaseId,invoiceDatabaseId,googleWebClientId,namespaceIds}=input;
  const only=['accountOrigin','invoiceOrigin','accountDatabaseId','invoiceDatabaseId','googleWebClientId','namespaceIds'];
  if(Object.keys(input).some(k=>!only.includes(k))||only.slice(0,5).some(k=>typeof input[k]!=='string')||
@@ -31,17 +38,18 @@ export async function prepare(input,destination){
     !namespaceIds.every(x=>typeof x==='string'&&/^[1-9][0-9]{0,14}$/.test(x)))throw Error('Distinct service resources and public configuration required');
  const plans=roles.map((role,i)=>{
   const origin=i?invoiceOrigin:accountOrigin,database_id=i?invoiceDatabaseId:accountDatabaseId;
-  const check=firstMigration(role,origin,database_id);
-  if(/\.(example|invalid|test|localhost)$/.test(new URL(origin).hostname))throw Error('Dedicated custom domain required');
-  const name='ars-'+role+'-production';
+  const check=firstMigration(role,origin,database_id,workersSubdomain);
+  if(/\.(example|invalid|test|localhost)$/.test(new URL(origin).hostname))throw Error('Dedicated service origin required');
+  const name=serviceName(role);
   const vars={SERVICE_ROLE:role,SERVICE_ID:database_id,PUBLIC_ORIGIN:origin,PRODUCTION_ENABLED:'false',
+   ...(shared?{WORKERS_SUBDOMAIN:workersSubdomain}:{}),
    ...(i?{MAIL_RELAY_MODE:'production-invoices',MAIL_OWNER_SIGNUP_ENABLED:'true',
     MAIL_OWNER_PROOF_RENEWAL_ENABLED:'true',MAIL_INVOICE_REVIEW_ENABLED:'true',MAIL_RENEWAL_ENABLED:'true',
     MAIL_CUSTOMER_VERIFICATION_ENABLED:'true',MAIL_INVOICE_MAILBOX_ENABLED:'true',
     MAIL_CUSTOMER_FINANCIAL_ENABLED:'false',MAIL_GLOBAL_DAILY_LIMIT:'20'}:{GOOGLE_CLIENT_ID:googleWebClientId})};
   const limit=(name,index,count)=>({name,namespace_id:namespaceIds[index],simple:{limit:count,period:60}});
   const main=relative(resolve(destination,role),fileURLToPath(new URL(i?'invoices.mjs':'recovery.mjs',import.meta.url))).replaceAll('\\','/');
-  const config={name,main,compatibility_date:'2026-12-01',workers_dev:false,preview_urls:false,observability:{enabled:false},
+  const config={name,main,compatibility_date:'2026-12-01',workers_dev:shared,preview_urls:false,observability:{enabled:false},
    vars,d1_databases:[{binding:'DB',database_name:name,database_id,migrations_dir:'migrations'}],
    ratelimits:i?[limit('MAIL_RATE_LIMIT',2,60)]:[limit('REQUEST_LIMIT',0,120),limit('SENSITIVE_LIMIT',1,20)],
    ...(!i?{triggers:{crons:['17 3 * * *']}}:{})};

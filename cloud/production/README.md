@@ -21,6 +21,20 @@ values in a private JSON file outside the checkout. Replace the example values.
 }
 ```
 
+For the free Cloudflare address option, replace both origin fields with
+`"workersSubdomain": "your-account-label"`. Use the single account label from
+Workers & Pages. Do not include dots, a Worker name or a URL. Keep the database
+IDs, OAuth client and namespace IDs. The generator derives these two hosts.
+
+* `ars-account-recovery-production.your-account-label.workers.dev`
+* `ars-customer-invoices-production.your-account-label.workers.dev`
+
+The free option sets `workers_dev` on both configurations. Deploying them later
+would expose public URLs even while both services refuse requests. Preview URLs
+remain disabled. The service checks its exact host and the separate database
+binding. Changing the account label requires review and new bindings. Never
+point the desktop at TEST or a preview as a fallback.
+
 Use three unused rate limit namespace IDs for account requests, sensitive
 account operations and mail, in that order. From the repository root run
 
@@ -37,6 +51,11 @@ provider credentials or activation commands are generated.
 
 ## Review before any deployment
 
+* Check availability of the exact Worker names and Google callback registration.
+  Cloudflare recommends custom domains for business-critical services. Review
+  free quotas, sender eligibility, delivery limits and Google OAuth requirements
+  before depending on the free addresses. Keep offline keys and local billing
+  available during provider outages. Stop if an upgrade would be required.
 * Verify both database IDs, names, origins and cloud account independently.
   Never attach TEST databases, export TEST grants, or copy POS tables.
   Review the generated migration order, including 0000, against empty D1
@@ -60,6 +79,21 @@ provider credentials or activation commands are generated.
   fresh production credentials and consent evidence, separate local identity and
   an explicit cutover for new posted sales. Do not repoint the TEST client or
   release its pending queue. No production desktop activation is included here.
+
+## Desktop integration boundary
+
+The offline checkout module accepts only an explicit production setup with
+TEST dispatch disabled. Call it only from the new-sale transaction after the
+sale is posted. It requires fresh mailbox verification after activation.
+Use a separate protected evidence directory bound to that setup and database.
+The background worker selects only that setup's invoices. An interrupted
+submission stays uncertain for manual review. No scheduler is installed here.
+
+Recovery publication now reads the encrypted record back, checks its digest
+and contents, and opens it locally before reporting success. If confirmation
+fails, retry the same protected record. Do not generate replacement keys.
+This verifies the encrypted keys only. A separate restore rehearsal still
+needs a disposable environment.
 
 ## Independent operator review
 
