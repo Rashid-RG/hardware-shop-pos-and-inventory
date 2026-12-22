@@ -446,8 +446,9 @@ jobs:
           cache: npm
       - name: Install locked dependencies
         run: npm ci
-      - name: Offline workers.dev routing, invoice owner enrollment, device listing and recovery read-back
+      - name: Desktop Chrome invoice and recovery flows with isolated PostgreSQL and simulated providers
         env:
+          ARS_DESKTOP_UI_CI: '1'
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci
         run: node --import tsx --test tests/cloud-account-integration.test.mjs tests/desktop-service-isolation.test.mjs tests/desktop-invoice-profile.test.mjs tests/production-services.test.mjs tests/production-invoice.integration.mjs tests/cloud-account-broker.test.mjs tests/account-recovery-discovery.test.mjs tests/customer-email-worker.test.mjs tests/test-customer-invoice.test.mjs
       - name: Repair writer exclusion and interrupted coordinator rehearsal

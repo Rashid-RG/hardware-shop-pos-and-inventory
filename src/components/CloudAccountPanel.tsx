@@ -54,11 +54,11 @@ export function CloudAccountPanel({authToken,onRecoveryConnected}:{authToken:str
     if(action==='connect-recovery'){setCandidate(null);setTrusted(false);}
     const data=await call(action,{deviceId:device,currentPassword:password,...(action==='retry-recovery'?{}:{recoveryCode:recoveryCode.trim()}),confirmation:action==='connect-recovery'?'CONNECT ORIGINAL READ ONLY':'SAVED OFFLINE RECOVERY CODE'});
     if(action==='connect-recovery'){
-     if(data.connected!==true||data.recoveryOnly!==true)throw Error('Recovery connection unavailable.');
+     if(data.connected!==true||data.recoveryOnly!==true||data.operationalRecoveryAuthorized!==false)throw Error('Recovery connection unavailable.');
      onRecoveryConnected?.();
      const discovery=data.discovery;
      const candidate=discovery?.candidate;
-     if(discovery?.state==='candidate-found'&&typeof candidate?.stem==='string'&&/^ars-[a-z0-9_-]{1,140}-v2-with-uploads$/i.test(candidate.stem)&&typeof candidate?.capturedAt==='string'&&Number.isFinite(Date.parse(candidate.capturedAt))&&candidate.verification==='not-tested'&&discovery.operationalRecoveryAuthorized===false){
+     if(discovery?.state==='candidate-found'&&typeof candidate?.stem==='string'&&/^ars-[a-z0-9_-]{1,140}-v2-with-uploads$/i.test(candidate.stem)&&typeof candidate?.capturedAt==='string'&&Number.isFinite(Date.parse(candidate.capturedAt))&&candidate.includesUploads===true&&candidate.verification==='not-tested'&&discovery.operationalRecoveryAuthorized===false){
       setCandidate({stem:candidate.stem,capturedAt:candidate.capturedAt,deviceId:device});
       setMessage('Original Drive connected read-only. Review and prepare the discovered backup below. No live data will be replaced.');
      }else if(discovery?.state==='no-backups'){
@@ -68,7 +68,7 @@ export function CloudAccountPanel({authToken,onRecoveryConnected}:{authToken:str
      }else{
       setMessage('Original Drive connected read-only. Automatic discovery was not confirmed. Find and verify encrypted backups below; do not reconnect just to retry discovery.');
      }
-    }else{if(data.stored!==true)throw Error('Encrypted recovery publication unavailable.');setMessage('Encrypted recovery record verified. Keep your recovery code safe offline.');}
+    }else{if(data.stored!==true||data.readBackVerified!==true)throw Error('Encrypted recovery publication unavailable.');setMessage('Encrypted recovery record verified. Keep your recovery code safe offline.');}
     setRecoveryMode(null);setSaved(false);
    }
   }catch(e){if(!(e instanceof Error&&e.name==='AbortError'))setMessage(e instanceof Error?e.message:'Account operation unavailable.');}

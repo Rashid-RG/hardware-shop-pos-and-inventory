@@ -42,11 +42,14 @@ async function service(t){
  const store={async read(k){if(!records.has(k))throw Error('Missing');return records.get(k);},
   async write(k,v){if(records.has(k))assert.deepEqual(records.get(k),v);records.set(k,structuredClone(v));},
   async listMailRenewalIds(){return [];},async listMailNext(){return [...records.values()].filter(v=>v.kind==='mailnext');}};
- const fetcher=(url,options)=>dispatchInvoice(new Request(url,{...options,headers:{...options.headers,'cf-connecting-ip':'192.0.2.4'}}),env,async(_,o)=>{
+ const fetcher=async(url,options)=>{
+  if(state.offline)throw Error('Fixture disconnected before relay inspection');
+  return dispatchInvoice(new Request(url,{...options,headers:{...options.headers,'cf-connecting-ip':'192.0.2.4'}}),env,async(_,o)=>{
   sends.push(JSON.parse(o.body));
   if(state.lost)throw Error('Simulated provider timeout');
   return {status:201,json:async()=>({messageId:'fixture'})};
  });
+ };
  const client=createManagedMailClient({origin,store,fetcher});
  const registration=createManagedRegistration({origin,bootstrapId,client,store,stillCurrent:async()=>true});
  const database={database:'hardware_pos_ars',system_identifier:'11',database_oid:'22'};
@@ -96,7 +99,7 @@ async function local(t){
  return db;
 }
 
-for(const scenario of ['accepted','uncertain','withdrawn'])test('posted sale with invoice consent, outcome '+scenario,async t=>{
+for(const scenario of ['accepted','uncertain','withdrawn','offline',...(process.env.ARS_DESKTOP_UI_CI==='1'?['desktop']:[])])test('posted sale with invoice consent, outcome '+scenario,async t=>{
  const lost=scenario==='uncertain';
  const f=await service(t),db=await local(t);
  f.sql.exec('UPDATE ars_production_binding SET enabled=1');
@@ -114,22 +117,32 @@ for(const scenario of ['accepted','uncertain','withdrawn'])test('posted sale wit
  await assert.rejects(step('request',{setupId:randomUUID()}));
  assert.deepEqual(await step('status'),{state:'unconfirmed'});
  assert.equal(f.sends.length,0);
- const start=await step('request');
- assert.equal(start.state,'code');
- assert.deepEqual(await step('confirm',{challengeId:start.challengeId,code:f.code()}),{state:'verified'});
- assert.deepEqual(await step('review'),{state:'pending'});
- const review=f.sql.prepare('SELECT device_id,requested_at FROM mail_invoice_review').get();
- const approve=email=>f.sql.prepare(approveInvoiceDevice).get('review-123',f.bootstrapId,review.device_id,
-  review.requested_at,email,f.origin,f.env.SERVICE_ID);
- await assert.rejects(step('enable',{confirmation:options.confirmation}));
- assert.equal(approve('wrong@example.com'),undefined);
- assert.equal(approve(f.args.owner.email).device_id,review.device_id);
- assert.equal(approve(f.args.owner.email),undefined);
- assert.deepEqual(await step('check'),{state:'approved'});
- assert.equal(await openProductionInvoices(options),null);
- await assert.rejects(step('enable',{confirmation:'ENROLL INVOICES '+randomUUID()}));
- assert.deepEqual(await step('enable',{confirmation:options.confirmation}),{state:'active'});
- assert.deepEqual(await step('status'),{state:'active'});
+ if(scenario==='desktop'){
+  const {invoiceDesktop}=await import('./ui/desktop-services.mjs');
+  await invoiceDesktop(options,f.code,()=>{
+   const review=f.sql.prepare('SELECT device_id,requested_at FROM mail_invoice_review').get();
+   const row=f.sql.prepare(approveInvoiceDevice).get('desktop-approval',f.bootstrapId,review.device_id,
+    review.requested_at,f.args.owner.email,f.origin,f.env.SERVICE_ID);
+   assert.equal(row.device_id,review.device_id);
+  });
+ }else{
+  const start=await step('request');
+  assert.equal(start.state,'code');
+  assert.deepEqual(await step('confirm',{challengeId:start.challengeId,code:f.code()}),{state:'verified'});
+  assert.deepEqual(await step('review'),{state:'pending'});
+  const review=f.sql.prepare('SELECT device_id,requested_at FROM mail_invoice_review').get();
+  const approve=email=>f.sql.prepare(approveInvoiceDevice).get('review-123',f.bootstrapId,review.device_id,
+   review.requested_at,email,f.origin,f.env.SERVICE_ID);
+  await assert.rejects(step('enable',{confirmation:options.confirmation}));
+  assert.equal(approve('wrong@example.com'),undefined);
+  assert.equal(approve(f.args.owner.email).device_id,review.device_id);
+  assert.equal(approve(f.args.owner.email),undefined);
+  assert.deepEqual(await step('check'),{state:'approved'});
+  assert.equal(await openProductionInvoices(options),null);
+  await assert.rejects(step('enable',{confirmation:'ENROLL INVOICES '+randomUUID()}));
+  assert.deepEqual(await step('enable',{confirmation:options.confirmation}),{state:'active'});
+  assert.deepEqual(await step('status'),{state:'active'});
+ }
  const {guard,binding}=await openProductionInvoices(options);
  assert.equal(profile.matches(binding,guard),true);
  const shop={id:'shop',name:'Sample Shop'},revision=randomUUID(),allowed=()=>true;
@@ -202,9 +215,22 @@ for(const scenario of ['accepted','uncertain','withdrawn'])test('posted sale wit
   assert.equal(f.sends.length,2);
   return;
  }
+ if(scenario==='offline'){
+  f.state.offline=true;
+  assert.equal(await run(),'retry');
+  assert.equal(f.sends.length,2);
+  assert.equal((await db.query("SELECT 1 FROM ars_customer_email_attempts WHERE job_id LIKE 'production:%'")).rowCount,0);
+  assert.equal(await run(),'idle','respect the retry delay');
+  f.state.offline=false;
+  await db.query("UPDATE ars_customer_email_preflight SET next_attempt_at=now()-interval '1 second'");
+ }
  f.state.lost=lost;
- assert.equal(await run(),lost?'uncertain':'accepted');
+ const attempt=run();
+ assert.equal(await run(),'paused','concurrent tick must not submit again');
+ assert.equal(await attempt,lost?'uncertain':'accepted');
  assert.equal(await run(),'idle');
+ const restarted=productionInvoiceCycle({db,scope,allowed:profile.allowed,shops:async()=>[shop],logo:()=>null,openContext:async()=>context});
+ assert.equal(await restarted(),'idle','restart must not replay either accepted or uncertain submissions');
  assert.equal(f.sends.length,3);
  const message=f.sends.at(-1);
  assert.deepEqual(message.to,[{email:'buyer@example.com'}]);

@@ -10,15 +10,16 @@ type Props={email:string;setupId:string;authToken:string;onBusyChange?:(busy:boo
 export default function InvoiceSetupPanel({email,setupId,authToken,onBusyChange}:Props){
  const [step,setStep]=useState<Step>('request'),[challenge,setChallenge]=useState(''),[code,setCode]=useState('');
  const [password,setPassword]=useState(''),[consent,setConsent]=useState(false),[busy,setBusy]=useState(false);
+ const [uncertain,setUncertain]=useState(false);
  const [message,setMessage]=useState(''),[enrolled,setEnrolled]=useState(false);
  const active=useRef<AbortController|null>(null);
  useEffect(()=>{
-  setPassword('');setChallenge('');setConsent(false);setStep('request');setCode('');setMessage('');setEnrolled(false);setBusy(false);
+  setPassword('');setChallenge('');setConsent(false);setStep('request');setCode('');setMessage('');setEnrolled(false);setUncertain(false);setBusy(false);
   return ()=>{active.current?.abort();active.current=null;};
  },[authToken,setupId,email]);
  useEffect(()=>{onBusyChange?.(busy);return ()=>onBusyChange?.(false);},[busy,onBusyChange]);
  async function run(action:Step){
-  if(active.current||!password||(action!=='status'&&!consent))return;
+  if(active.current||!password||(uncertain&&action!=='status')||(action!=='status'&&!consent))return;
   const controller=new AbortController();
   active.current=controller;setBusy(true);setMessage('');
   try{
@@ -32,6 +33,7 @@ export default function InvoiceSetupPanel({email,setupId,authToken,onBusyChange}
    const data=await response.json();
    if(controller.signal.aborted)return;
    if(!response.ok)throw Error(data.error||'Check invoice setup before retrying.');
+   if(action==='status')setUncertain(false);
    setEnrolled(data.state==='active');
    switch(data.state){
     case 'code':setChallenge(data.challengeId);setStep('confirm');setMessage('Enter the six-digit code from your business inbox.');break;
@@ -41,7 +43,13 @@ export default function InvoiceSetupPanel({email,setupId,authToken,onBusyChange}
     case 'active':setMessage('Enrollment confirmed. Each customer must consent and verify their mailbox before receiving invoices.');break;
     default:setMessage('Enrollment unconfirmed. Check the code or approval status. Existing records have been preserved.');
    }
-  }catch(error){if(!controller.signal.aborted)setMessage(error instanceof Error?error.message:'Setup unavailable.');}
+  }catch(error){
+   if(controller.signal.aborted)return;
+   if(action==='enable'){
+    setUncertain(true);
+    setMessage('Enrollment could not be confirmed. Check current enrollment before retrying.');
+   }else setMessage(error instanceof Error?error.message:'Setup unavailable.');
+  }
   finally{
    if(active.current===controller){active.current=null;setPassword('');setConsent(false);setCode('');setBusy(false);}
   }
@@ -53,7 +61,7 @@ export default function InvoiceSetupPanel({email,setupId,authToken,onBusyChange}
   <p className="break-all">Setup ID <code>{setupId}</code></p>
   <p>Only new completed sales qualify. Customers must agree to invoice emails and verify their address. Older invoices stay on hold.</p>
   <label className="block">Current administrator password<input type="password" autoComplete="current-password" maxLength={128} disabled={busy} value={password} onChange={e=>setPassword(e.target.value)} className="mt-1 block w-full rounded bg-slate-800 p-2"/></label>
-  {!enrolled&&<>
+  {!enrolled&&!uncertain&&<>
    {step==='confirm'&&<label className="block">Email code<input inputMode="numeric" autoComplete="one-time-code" value={code} disabled={busy} maxLength={6} onChange={e=>setCode(e.target.value.replace(/\D/g,''))} className="block w-full rounded bg-slate-800 p-2"/></label>}
    <label className="block"><input type="checkbox" checked={consent} disabled={busy} onChange={e=>setConsent(e.target.checked)}/> {step==='enable'?'I approve automatic invoice delivery for this setup ID.':'I authorize this step for the business email shown above.'}</label>
    <button type="button" className={button} disabled={busy||!password||!consent||(step==='confirm'&&code.length!==6)} onClick={()=>void run(step)}>{labels[step]}</button>

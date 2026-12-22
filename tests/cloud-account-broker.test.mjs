@@ -428,7 +428,10 @@ test('isolated recovery service hands keys to a second approved PC only, without
  await assert.rejects(first.revokeDevice({...revoke,expectedEmail:'other@example.com'}));
  await assert.rejects(first.revokeDevice({...revoke,stillCurrent:async()=>false}));
  assert.deepEqual(await second.recoverKeys({deviceId,expectedEmail,recoveryCode}),keys);
- assert.deepEqual(await first.revokeDevice(revoke),{revoked:true,targetDeviceId:deviceId});
+ if(process.env.ARS_DESKTOP_UI_CI==='1'){
+  const {recoveryDesktop}=await import('./ui/desktop-services.mjs');
+  await recoveryDesktop({first,second,credentials,deviceId,expectedEmail,recoveryCode,keys});
+ }else assert.deepEqual(await first.revokeDevice(revoke),{revoked:true,targetDeviceId:deviceId});
  await assert.rejects(second.recoverKeys({deviceId,expectedEmail,recoveryCode}));
  assert.deepEqual(await first.listOtherDevices(credentials),{devices:[],more:false});
  await assert.rejects(second.listOtherDevices({deviceId,expectedEmail}));
