@@ -1,16 +1,38 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
+import {desktopRecoveryProfile} from '../scripts/desktop-recovery-profile.mjs';
 const read=p=>readFile(new URL('../'+p,import.meta.url),'utf8');
+test('recovery requires explicit opt-in at startup and while running in both profiles',()=>{
+ for(const [build,origin] of [
+  [{arsWindowsTestMailProtocol:'staging-owner-v1'},'https://recovery-test.example'],
+  [{arsWindowsRecoveryProtocol:'production-recovery-v1',arsProductionWorkersSubdomain:'fixture'},'https://ars-account-recovery-production.fixture.workers.dev']
+ ]){
+  const env={ARS_LISTEN_HOST:'127.0.0.1',ARS_ACCOUNT_BROKER_ORIGIN:origin};
+  assert.equal(desktopRecoveryProfile(build,env),null);
+  for(const value of ['false','1','TRUE',true]){
+   env.ARS_ACCOUNT_BROKER_ENABLED=value;
+   assert.equal(desktopRecoveryProfile(build,env),null);
+  }
+  env.ARS_ACCOUNT_BROKER_ENABLED='true';
+  const profile=desktopRecoveryProfile(build,env);
+  assert.equal(profile.origin,origin);
+  assert.equal(profile.allowed(),true);
+  delete env.ARS_ACCOUNT_BROKER_ENABLED;
+  assert.equal(profile.allowed(),false);
+ }
+});
 test('account integration is opt-in, local verified owner only, with fresh password for mutations',async()=>{
  const server=await read('server.ts'),section=server.slice(server.indexOf('const accountBrokerOrigin='),server.indexOf("app.get('/api/backup/cloud-reconnect'"));
- assert.match(section,/ARS_ACCOUNT_BROKER_ENABLED==='true'/);
+ assert.match(server,/const recoveryProfile=desktopRecoveryProfile\(buildPackage,process\.env\)/);
+ assert.match(section,/const accountBrokerOrigin=recoveryProfile\?\.origin\|\|''/);
+ assert.match(section,/const accountBrokerEnabled=\(\)=>process\.platform==='win32'&&recoveryProfile\?\.allowed\(\)===true/);
  assert.match(section,/requireRole\(\['Super Admin'\]\),requireBusinessEmailOwner/);
  assert.match(section,/await verifiedCloudOwner\(req\)/);
  assert.match(section,/bcrypt.compare\(password,account.passwordHash\)/);
  assert.match(section,/p.authRevision!==authRevision/);
  assert.match(section,/current.revision===owner.revision/);
- assert.match(section,/createAccountBrokerClient\(\{origin:accountBrokerOrigin,store\}\)/);
+ assert.match(section,/createAccountBrokerClient\(\{origin:accountBrokerOrigin,store,allowed:accountBrokerEnabled\}\)/);
  assert.doesNotMatch(section,/req.body.*deviceVerifier|res.json\(\{.*deviceVerifier/);
  assert.match(section,/backupChangeObservationAllowed\(\)/);
 });

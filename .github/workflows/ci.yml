@@ -448,7 +448,7 @@ jobs:
       - name: Offline workers.dev routing, invoice queue isolation and recovery read-back
         env:
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci
-        run: node --import tsx --test tests/desktop-service-isolation.test.mjs tests/desktop-invoice-profile.test.mjs tests/production-services.test.mjs tests/production-invoice.integration.mjs tests/cloud-account-broker.test.mjs tests/account-recovery-discovery.test.mjs tests/customer-email-worker.test.mjs tests/test-customer-invoice.test.mjs
+        run: node --import tsx --test tests/cloud-account-integration.test.mjs tests/desktop-service-isolation.test.mjs tests/desktop-invoice-profile.test.mjs tests/production-services.test.mjs tests/production-invoice.integration.mjs tests/cloud-account-broker.test.mjs tests/account-recovery-discovery.test.mjs tests/customer-email-worker.test.mjs tests/test-customer-invoice.test.mjs
       - name: Repair writer exclusion and interrupted coordinator rehearsal
         env:
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci
