@@ -52,6 +52,7 @@ $job=$null
 try {
   $data=[Console]::In.ReadToEnd() | ConvertFrom-Json
   $a4=$data.paper -eq 'A4'
+  Add-Type -AssemblyName System.Drawing
   Add-Type -ReferencedAssemblies System.Drawing.dll -TypeDefinition @'
 using System;
 using System.Drawing;
@@ -127,8 +128,18 @@ public sealed class ArsEpsonJob : IDisposable {
       throw new InvalidOperationException("paper");
     } finally { if(mode!=IntPtr.Zero)Marshal.FreeHGlobal(mode); ClosePrinter(h); }
   }
+  // Decode with the same GDI+ API in CI and on the printer. The probe never opens a DC.
+  public static Image DecodePage(System.IO.Stream stream){
+    stream.Position=0;
+    return Image.FromStream(stream,true,true);
+  }
+  public static void CheckPage(System.IO.Stream stream,int width,int height){
+    using(Image image=DecodePage(stream)){
+      if(image.Width!=width || image.Height!=height)throw new InvalidOperationException("Unexpected page dimensions");
+    }
+  }
   public void Page(System.IO.Stream stream){
-    using(Image image=Image.FromStream(stream)){
+    using(Image image=DecodePage(stream)){
       if(!active){
         Doc d=new Doc(); d.size=Marshal.SizeOf(d);d.title="ARS invoice";
         if(StartDoc(dc,ref d)<=0)throw new InvalidOperationException();
@@ -220,8 +231,7 @@ public sealed class ArsEpsonJob : IDisposable {
         $null=$asAction.Invoke($null,@($action)).GetAwaiter().GetResult()
         $buffer.Position=0
         if($data.diagnostic){
-          $image=[Drawing.Image]::FromStream($buffer)
-          $image.Dispose()
+          [ArsEpsonJob]::CheckPage($buffer,$opt.DestinationWidth,$opt.DestinationHeight)
         }else{
           $stage='uncertain'
           $job.Page($buffer)

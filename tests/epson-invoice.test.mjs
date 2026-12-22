@@ -20,6 +20,8 @@ test('local audited invoice only, no web PDF upload, global settings change or i
   assert.match(route,/desktopInvoicePrinting\(req\)/);
   assert.match(route,/t.shopId===activeShopId&&t.id===req.params.id/);
   assert.match(route,/await client.query\('COMMIT'\)[\s\S]*await buildInvoicePdfBuffer\(sale,[\s\S]*await runEpson\(epson.paper,epson.queue,pdf\)/);
+  assert.match(route,/shop\.invoiceCompanyMeta,shop,epson\.paper==='A4'\);/);
+  assert.match(server,/if\(useA4Sheet\)return renderArsInvoicePdf\(invoice,[^\n]+contact, 'A4'\);/);
   assert.doesNotMatch(route,/req.body\??\.pdf/);
   assert.equal(route.match(/await runEpson/g)?.length,1);
   assert.match(view,/if\(!direct\)await printReceiptInvoice\(txWithQr/);

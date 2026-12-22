@@ -1107,17 +1107,19 @@ const buildInvoicePdfBuffer = async (
     socialLinks?: string;
   },
   contact?: { address?: string; phone?: string; email?: string; taxRate?: number },
-  paper: 'ARS-240x270'|'A4' = 'ARS-240x270',
-): Promise<Buffer> => renderArsInvoicePdf(
-  {...tx, items: tx.items.map(item => {
+  useA4Sheet = false,
+): Promise<Buffer> => {
+  const invoice = {...tx, items: tx.items.map(item => {
     if(item.variantSku) return item;
     const product = db.products.find(p => p.id === item.productId && p.shopId === tx.shopId);
     const sku = item.variantId ? product?.variants?.find(v=>v.id===item.variantId)?.sku : product?.sku;
     return {...item, variantSku:sku || undefined};
-  })}, activeShopName, meta,
-  resolvePrintableLogoBuffer(logoUrl),
-  invoiceCompanyMeta, contact, paper,
-);
+  })};
+  const logo=resolvePrintableLogoBuffer(logoUrl);
+  // Only explicit single-sheet Epson jobs override the standard ARS billing form.
+  if(useA4Sheet)return renderArsInvoicePdf(invoice, activeShopName, meta, logo, invoiceCompanyMeta, contact, 'A4');
+  return renderArsInvoicePdf(invoice, activeShopName, meta, logo, invoiceCompanyMeta, contact, 'ARS-240x270');
+};
 
 const buildInvoicePrintAuditRows = (
   state: DBState,
@@ -7031,7 +7033,7 @@ app.post('/api/transactions/:id/print',requireRole(['Super Admin','Store Manager
         const pdf=await buildInvoicePdfBuffer(sale,getActiveShopContext(db,req).activeShopName,{
           copyType:printLog!.copyType,printSequence:printLog!.printSequence,printedAt:printLog!.printedAt,
           printedBy:printLog!.printedBy,watermarkText,secondaryWatermarkText
-        },shop.logoUrl||'',shop.invoiceCompanyMeta,shop,epson.paper);
+        },shop.logoUrl||'',shop.invoiceCompanyMeta,shop,epson.paper==='A4');
         if(res.destroyed)throw Error('Disconnected');
         const outcome:any=await runEpson(epson.paper,epson.queue,pdf);
         epsonResult=outcome.ok&&outcome.sent?{sent:true,message:'Invoice queued on Epson LQ-310.'}:
