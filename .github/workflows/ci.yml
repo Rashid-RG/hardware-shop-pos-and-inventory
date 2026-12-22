@@ -157,6 +157,8 @@ jobs:
         shell: powershell
         run: ./owner-tools/License-Manager.ps1 -CheckUI
       - run: npm ci
+      - name: Verify Epson LQ-310 paper configuration and render both invoice sizes without printing
+        run: node --import tsx --test tests/epson-invoice.test.mjs tests/epson-paper.integration.mjs
       - name: Verify v1.0.50 TEST email-only watermark, payment warning, notice and original print layout
         run: node --import tsx --test tests/invoice-email-notice.test.mjs
       - name: Check managed startup, TEST mail upgrades, owner enrollment and invoice routing in isolated fixtures

@@ -1,3 +1,4 @@
+import {useEpsonPaper} from './useEpsonPaper';
 import {ResumeContext} from './WorkspaceResume';
 import {canResumeInvoice} from '../utils/workspaceResume.mjs';
 import {BusinessContacts} from './BusinessContacts';
@@ -1066,14 +1067,20 @@ export default function POSView({
     return 'Unit';
   };
 
-  const logInvoicePrint = async (tx: SalesTransaction, copyType?: InvoiceCopyType) => {
+  const epson=useEpsonPaper(effectivePrintFormat==='a4'&&taxConfig.activeShopId?
+    encodeURIComponent(taxConfig.activeShopId)+':'+encodeURIComponent(draftOwner||'desktop'):'',authFetch,isSubmitting||isLoggingPrint);
+  const logInvoicePrint = async (tx: SalesTransaction, copyType?: InvoiceCopyType, direct=false) => {
     const response = await authFetch(`/api/transactions/${tx.id}/print`, {
       method: 'POST',
-      body: JSON.stringify({ copyType }),
+      body: JSON.stringify({ copyType,epson:direct?epson.target:undefined }),
     });
     const data = await response.json();
     if (!response.ok) {
       throw new Error(data.error || 'Failed to log invoice print');
+    }
+    if(direct){
+      if(data.epsonResult?.sent===true)notify.success(data.epsonResult.message);
+      else notify.warning(data.epsonResult?.message||'Check the print queue before trying again.');
     }
     return data as {
       printLog: { copyType: InvoiceCopyType; printSequence: number; printedBy: string; printedAt: string };
@@ -1589,7 +1596,8 @@ export default function POSView({
     if(checkoutLock.current)return;
     checkoutLock.current=true;
     setCheckoutUncertain(true);
-    const printWindow = printAfterSave?createPrintWindow():null;
+    const direct=!!epson.target&&printAfterSave;
+    const printWindow = !direct&&printAfterSave?createPrintWindow():null;
     setIsSubmitting(true);
 
     try {
@@ -1640,9 +1648,9 @@ export default function POSView({
         setSelectedCopyType(printAfterSave?'Duplicate Copy':'Original Copy');
         if(printAfterSave){
         try {
-          const printAudit = await logInvoicePrint(txWithQr, 'Original Copy');
+          const printAudit = await logInvoicePrint(txWithQr, 'Original Copy',direct);
           await loadInvoicePrintHistory(txWithQr);
-          await printReceiptInvoice(txWithQr, printWindow, {
+          if(!direct)await printReceiptInvoice(txWithQr, printWindow, {
             copyType: printAudit.printLog.copyType,
             watermarkText: printAudit.printSummary.watermarkText,
             secondaryWatermarkText: printAudit.printSummary.secondaryWatermarkText,
@@ -1652,8 +1660,11 @@ export default function POSView({
             printedAt: printAudit.printLog.printedAt,
           });
         } catch {
-          await printReceiptInvoice(txWithQr, printWindow);
-          notify.warning('Sale saved, but print audit log failed. Printed without tracked copy label.');
+          if(direct)notify.warning('Invoice saved. Check the Epson queue before printing a copy. Do not repeat the sale.');
+          else{
+            await printReceiptInvoice(txWithQr, printWindow);
+            notify.warning('Sale saved, but print audit log failed. Printed without tracked copy label.');
+          }
         }
         }else{void loadInvoicePrintHistory(txWithQr);}
         onRefreshDb(); // Reload stock amounts parent state
@@ -2585,6 +2596,7 @@ export default function POSView({
               <span className="tabular-nums text-amber-300">{formatMoney(total)}</span>
             </div>
 
+            {epson.control}
             <div className="rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-700">
               {mixedCheckout?<><strong>Actual funds received: {formatMoney(immediatePreview)}</strong><p>Pending cheques: {formatMoney(directCheque?chequePendingCents/100:0)}</p><p>Other credit: {formatMoney(directCheque?chequeCreditRemainder:newOutstanding)}</p><p>Outstanding at issue: <strong>{formatMoney(newOutstanding)}</strong></p></>:directCheque?<><strong>Pending cheques: {formatMoney(chequePendingCents/100)}</strong><p>Other credit: {formatMoney(chequeCreditRemainder)}</p><p className="mt-1">The invoice remains fully outstanding until payments clear. Manage deposit and clearance in Outstandings → Cheques.</p></>:paymentMethod==='Credit Account' ? <><strong>Payment due: {formatMoney(total)}</strong><p className="mt-1">Issue the invoice now and record payments later in the customer account. No cash is collected at this step.</p></> : <><strong>Paid in full: {formatMoney(total)}</strong><p className="mt-1">Select this arrangement only if the full amount has already been received.</p></>}
             </div>
@@ -2604,7 +2616,7 @@ export default function POSView({
             className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-900 disabled:opacity-40">Save invoice</button>
           <button
             id="pos-pay-trigger" type="button"
-            disabled={cart.length === 0 || isSubmitting || checkoutUncertain || !!currentStockIssue || !draftCanCheckout || invalidCreditTerms || invalidCheque || invalidMixed || (directCheque&&total<=0) || (paymentMethod === 'Credit Account' && !creditAccountAllowed) || (needsInvoiceAccount&&(!selectedInvoiceAccount||invoiceAccountsLoading||total<=0))}
+            disabled={epson.checking || cart.length === 0 || isSubmitting || checkoutUncertain || !!currentStockIssue || !draftCanCheckout || invalidCreditTerms || invalidCheque || invalidMixed || (directCheque&&total<=0) || (paymentMethod === 'Credit Account' && !creditAccountAllowed) || (needsInvoiceAccount&&(!selectedInvoiceAccount||invoiceAccountsLoading||total<=0))}
             onClick={()=>void handleCheckout(true)}
             className={`w-full sm:w-auto px-5 py-2.5 rounded-lg text-sm font-sans font-bold transition flex items-center justify-center gap-2 shadow-sm ${
               cart.length === 0 || isSubmitting || checkoutUncertain || (paymentMethod === 'Credit Account' && !creditAccountAllowed)
@@ -2996,6 +3008,7 @@ export default function POSView({
               </div>
               <div className="ars-receipt-actions border-t border-slate-200 bg-white pb-3">
               {receiptModel.shopId===taxConfig.activeShopId&&receiptModel.status==='Completed'&&<button type="button" className="mt-2 w-full rounded-lg border border-slate-300 py-2 text-xs font-bold" onClick={()=>{try{printDeliveryNote(receiptModel,taxConfig);}catch(e){notify.warning(e instanceof Error?e.message:'Unable to print delivery note');}}}>Print delivery note (no prices)</button>}
+              {epson.control}
               {/* Action options */}
               <div className="mt-2 space-y-2">
                 <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2 items-center">
@@ -3032,16 +3045,17 @@ export default function POSView({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <button
-                    disabled={isLoggingPrint || isDownloadingPdf || isSharingEmail || isSharingWhatsApp}
+                    disabled={isSubmitting || epson.checking || isLoggingPrint || isDownloadingPdf || isSharingEmail || isSharingWhatsApp}
                     onClick={async () => {
                       try {
                         setIsLoggingPrint(true);
-                        const invoiceWindow = createPrintWindow();
-                        if(!invoiceWindow) return;
-                        const printAudit = await logInvoicePrint(receiptModel, selectedCopyType);
+                        const direct=!!epson.target;
+                        const invoiceWindow = direct?null:createPrintWindow();
+                        if(!direct&&!invoiceWindow) return;
+                        const printAudit = await logInvoicePrint(receiptModel, selectedCopyType,direct);
                         await loadInvoicePrintHistory(receiptModel);
                         await loadInvoicePrintAudit();
-                        await printReceiptInvoice(receiptModel, invoiceWindow, {
+                        if(!direct)await printReceiptInvoice(receiptModel, invoiceWindow, {
                           copyType: printAudit.printLog.copyType,
                           watermarkText: printAudit.printSummary.watermarkText,
                           secondaryWatermarkText: printAudit.printSummary.secondaryWatermarkText,
@@ -3051,7 +3065,7 @@ export default function POSView({
                           printedAt: printAudit.printLog.printedAt,
                         });
                       } catch (error: any) {
-                        notify.warning(error?.message || 'Unable to print invoice copy');
+                        notify.warning(epson.target?'Check the Epson queue before printing another copy.':error?.message || 'Unable to print invoice copy');
                       } finally {
                         setIsLoggingPrint(false);
                       }

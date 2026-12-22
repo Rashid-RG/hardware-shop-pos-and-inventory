@@ -120,6 +120,7 @@ import { renderArsDisbursementVoucherPdf } from './src/utils/arsDisbursementVouc
 import { renderArsHandoverVoucherPdf } from './src/utils/arsHandoverVoucherPdf';
 import { inReportPeriod, reportDay, reportTime, saleProfit } from './src/utils/reporting';
 import { renderBusinessReportPdf } from './src/utils/businessReportPdf';
+import {runEpson,validEpsonPaper,validEpsonQueue,epsonMessage} from './backend/epsonInvoice.mjs';
 import { renderArsInvoicePdf } from './src/utils/arsInvoicePdf';
 import { renderArsPaymentReceiptPdf } from './src/utils/arsPaymentReceiptPdf';
 import { purchaseVariant } from './backend/purchaseVariant';
@@ -1106,6 +1107,7 @@ const buildInvoicePdfBuffer = async (
     socialLinks?: string;
   },
   contact?: { address?: string; phone?: string; email?: string; taxRate?: number },
+  paper: 'ARS-240x270'|'A4' = 'ARS-240x270',
 ): Promise<Buffer> => renderArsInvoicePdf(
   {...tx, items: tx.items.map(item => {
     if(item.variantSku) return item;
@@ -1114,7 +1116,7 @@ const buildInvoicePdfBuffer = async (
     return {...item, variantSku:sku || undefined};
   })}, activeShopName, meta,
   resolvePrintableLogoBuffer(logoUrl),
-  invoiceCompanyMeta, contact, 'ARS-240x270',
+  invoiceCompanyMeta, contact, paper,
 );
 
 const buildInvoicePrintAuditRows = (
@@ -6948,14 +6950,33 @@ app.post('/api/transactions', requireRole(['Super Admin', 'Store Manager', 'Cash
 
 // Printing is authorized before creating its immutable audit record. The DB
 // transaction locks the invoice to sequence concurrent print requests reliably.
+// Paper setup is local to one Windows print job. No renderer paths, printer
+// names, executable arguments or PDF bytes are accepted from the browser.
+const desktopInvoicePrinting=(req:express.Request)=>process.platform==='win32'&&
+  manualBackupMode()==='windows-installed'&&req.is('application/json')&&
+  ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'');
+app.post('/api/epson/check',requireRole(['Super Admin','Store Manager','Cashier']),requireLocalSetup,
+  rateLimit({windowMs:60000,max:12}),async(req,res)=>{
+    if(!desktopInvoicePrinting(req)||!validEpsonPaper(req.body?.paper))return res.status(400).json({error:'Use the installed Windows app to select Epson paper.'});
+    try{
+      const result:any=await runEpson(req.body.paper);
+      if(!result.ok)return res.status(409).json({error:epsonMessage(result.code)});
+      res.json({queue:result.queue,paper:result.paper});
+    }catch{return res.status(503).json({error:'Epson setup unavailable.'});}
+  });
+
 app.post('/api/transactions/:id/print',requireRole(['Super Admin','Store Manager','Cashier']),async(req,res)=>{
+  const epson=req.body?.epson;
+  if(epson!==undefined&&(!desktopInvoicePrinting(req)||!validEpsonPaper(epson?.paper)||
+    !validEpsonQueue(epson?.queue)||req.headers['x-shop-id']!==getActiveShopContext(db,req).activeShopId))
+    return res.status(400).json({error:'Check the local Epson and branch before printing.'});
   if(!databaseWriteHealthy)return res.status(503).json({error:'Database writes are disabled.'});
   const user=(req as AppRequest).authUser;
   const {activeShopId}=getActiveShopContext(db,req);
   const requestedRaw=String(req.body?.copyType||'').trim();
   if(requestedRaw && !INVOICE_COPY_TYPES.includes(requestedRaw as InvoiceCopyType))
     return res.status(400).json({error:'Invalid invoice copy type.'});
-  const reason=String(req.body?.reason||'').trim();
+  const reason=epson?'Epson LQ-310 print request '+epson.paper:String(req.body?.reason||'').trim();
   if(reason.length>1000)return res.status(400).json({error:'Print reason is too long.'});
   const client=await pool.connect();
   let printLog:InvoicePrintLog|undefined;
@@ -6999,7 +7020,25 @@ app.post('/api/transactions/:id/print',requireRole(['Super Admin','Store Manager
     const refreshed=await loadStateFromNormalized();
     if(!refreshed)throw Error('Invoice print history not refreshed');
     db=refreshed;
-    res.json({printLog,printSummary:{invoiceNumber:printLog!.invoiceNumber,
+    // A spooler failure after the audit commit must never be reported as a
+    // failed sale or a database fault. Never retry, print a fallback or change stock.
+    let epsonResult:{sent:boolean;message:string}|undefined;
+    if(epson){
+      try{
+        const sale=db.transactions.find(t=>t.shopId===activeShopId&&t.id===req.params.id);
+        const shop=db.settings.shopProfiles?.find(s=>s.id===activeShopId);
+        if(!sale||!shop||res.destroyed)throw Error('Invoice unavailable');
+        const pdf=await buildInvoicePdfBuffer(sale,getActiveShopContext(db,req).activeShopName,{
+          copyType:printLog!.copyType,printSequence:printLog!.printSequence,printedAt:printLog!.printedAt,
+          printedBy:printLog!.printedBy,watermarkText,secondaryWatermarkText
+        },shop.logoUrl||'',shop.invoiceCompanyMeta,shop,epson.paper);
+        if(res.destroyed)throw Error('Disconnected');
+        const outcome:any=await runEpson(epson.paper,epson.queue,pdf);
+        epsonResult=outcome.ok&&outcome.sent?{sent:true,message:'Invoice queued on Epson LQ-310.'}:
+          {sent:false,message:epsonMessage(outcome.code)};
+      }catch{epsonResult={sent:false,message:epsonMessage('uncertain')};}
+    }
+    res.json({printLog,epsonResult,printSummary:{invoiceNumber:printLog!.invoiceNumber,
       totalPrints:printLog!.printSequence,isReprint:printLog!.printSequence>1,
       watermarkText,secondaryWatermarkText}});
   }catch(error){
