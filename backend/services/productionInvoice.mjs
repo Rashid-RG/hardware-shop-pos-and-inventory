@@ -40,7 +40,7 @@ export async function queueProductionInvoiceAtSale(client,sale,scope){
 // The installed host must pin the separate service and retain production
 // consent evidence separately. Recheck owner, local database and shop before
 // every hosted inspection or submission. Never use the TEST journal exception.
-export function productionInvoiceCycle({scope,db,allowed,openContext,shops,logo}){
+export function productionInvoiceCycle({scope,db,allowed,openContext,shops,logo,currentShop=shop=>shop}){
  if(!admitted(scope)||typeof allowed!=='function'||typeof logo!=='function'||typeof openContext!=='function')
   throw Error('Separate production enrollment required.');
  const {setupId,originalOwnerRevision,activatedAt}=scope;
@@ -58,8 +58,10 @@ export function productionInvoiceCycle({scope,db,allowed,openContext,shops,logo}
   recover:shopId=>recoverInterruptedCustomerDelivery(db,shopId,setupId),
   syncRevocations:(context,allowed)=>syncCustomerRevocations({...context,allowed,limit:1}),
   run:async({context,shop,guard,allowed})=>{
+   const snapshot=JSON.stringify(shop);
+   const profileCurrent=()=>allowed()&&JSON.stringify(currentShop(shop))===snapshot;
    const adapter=createCustomerFinancialAdapter({client:context.client,binding:context.binding,shop});
-   return runCustomerEmailWorker({db,shop,allowed,guard,...adapter,invoiceOnly:true,productionSetupId:setupId,
+   return runCustomerEmailWorker({db,shop,allowed:profileCurrent,guard,...adapter,invoiceOnly:true,productionSetupId:setupId,
     prepare:job=>prepareCustomerInvoiceOrReceipt(db,job.id,shop,logo(shop),false)});
   }
  });

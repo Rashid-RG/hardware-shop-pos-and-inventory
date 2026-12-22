@@ -84,6 +84,15 @@ export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock}
    const {d,c}=await boundDevice(deviceId,expectedEmail);
    return Object.freeze({deviceId:d.id,ownerId:c.ownerId,email:c.email,expiresAt:d.expiresAt,envelopeExists:c.envelopeExists});
   },
+  async revokeDevice({deviceId,expectedEmail,targetDeviceId,stillCurrent}){
+   if(!accountIdValid(targetDeviceId)||targetDeviceId===deviceId||typeof stillCurrent!=='function')
+    throw Error('Choose a different approved device.');
+   const {auth}=await boundDevice(deviceId,expectedEmail);
+   if(await stillCurrent()!==true)throw Error('Owner changed.');
+   const r=await post('/v1/device/revoke',{...auth,targetDeviceId});
+   if(r.revoked!==true)throw Error('Device revocation unconfirmed.');
+   return {revoked:true,targetDeviceId};
+  },
   async issueApproval({deviceId,expectedEmail,requestId}){
    if(!accountIdValid(requestId))throw Error('Invalid pending request.');
    const {auth}=await boundDevice(deviceId,expectedEmail);

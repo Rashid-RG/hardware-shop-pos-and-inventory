@@ -404,8 +404,15 @@ test('isolated recovery service hands keys to a second approved PC only, without
  await assert.rejects(second.recoverKeys({deviceId,expectedEmail,recoveryCode:randomSecret()}));
  assert.deepEqual(await second.recoverKeys({deviceId,expectedEmail,recoveryCode}),keys);
  for(const privateValue of [...Object.values(keys),recoveryCode])assert.ok(!requests.join('').includes(privateValue));
- f.db.prepare('UPDATE authorized_devices SET revoked_at=? WHERE device_id=?').run(current(),deviceId);
+ const revoke={...credentials,targetDeviceId:deviceId,stillCurrent:async()=>true};
+ await assert.rejects(first.revokeDevice({...revoke,targetDeviceId:primary.deviceId}));
+ await assert.rejects(first.revokeDevice({...revoke,expectedEmail:'other@example.com'}));
+ await assert.rejects(first.revokeDevice({...revoke,stillCurrent:async()=>false}));
+ assert.deepEqual(await second.recoverKeys({deviceId,expectedEmail,recoveryCode}),keys);
+ assert.deepEqual(await first.revokeDevice(revoke),{revoked:true,targetDeviceId:deviceId});
  await assert.rejects(second.recoverKeys({deviceId,expectedEmail,recoveryCode}));
+ await assert.rejects(second.revokeDevice({deviceId,expectedEmail,targetDeviceId:primary.deviceId,stillCurrent:async()=>true}));
+ assert.deepEqual(await first.recoverKeys({...credentials,recoveryCode}),keys);
  f.db.exec('UPDATE ars_production_binding SET enabled=0');
  await assert.rejects(first.inspectDevice(credentials));
 });

@@ -6,8 +6,10 @@ export function CloudAccountPanel({authToken,onRecoveryConnected}:{authToken:str
  const [state,setState]=useState<Status|null>(null),[open,setOpen]=useState(false),[password,setPassword]=useState(''),[enrollment,setEnrollment]=useState(''),[approval,setApproval]=useState(''),[pending,setPending]=useState(''),[url,setUrl]=useState(''),[phase,setPhase]=useState(''),[device,setDevice]=useState(''),[target,setTarget]=useState(''),[issued,setIssued]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false);
  const [recoveryCode,setRecoveryCode]=useState(''),[saved,setSaved]=useState(false),[recoveryMode,setRecoveryMode]=useState<'publish'|'connect'|null>(null);
  const [candidate,setCandidate]=useState<{stem:string;capturedAt:string;deviceId:string}|null>(null),[trusted,setTrusted]=useState(false);
+ const [revokeId,setRevokeId]=useState(''),[confirmed,setConfirmed]=useState(false);
+ const resetRevoke=()=>{setRevokeId('');setConfirmed(false);};
  const running=useRef(false),active=useRef<AbortController|null>(null);
- useEffect(()=>{setCandidate(null);setTrusted(false);return ()=>{active.current?.abort();};},[authToken]);
+ useEffect(()=>{resetRevoke();setCandidate(null);setTrusted(false);return ()=>{active.current?.abort();};},[authToken]);
  async function call(action='',body?:object){
   const c=new AbortController();active.current=c;
   const r=await fetch('/api/admin/cloud-account'+(action?'/'+action:''),{method:body?'POST':'GET',headers:{Authorization:'Bearer '+authToken,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store',signal:c.signal});
@@ -26,6 +28,12 @@ export function CloudAccountPanel({authToken,onRecoveryConnected}:{authToken:str
     const data=await call('approve',{requestId:pending,currentPassword:password,...(approval?{approvalCode:approval.trim()}:{})});setDevice(data.deviceId);setPending('');setUrl('');setPhase('');setState(await call());setMessage('This computer is authorized. Backup recovery is still a separate verified operation.');
    }else if(action==='inspect'){
     const data=await call('inspect',{deviceId:device});setMessage(data.envelopeExists?'Device authorized. An encrypted recovery record exists.':'Device authorized. No encrypted recovery record has been published.');
+   }else if(action==='revoke'){
+    const targetDeviceId=revokeId.trim();
+    if(!confirmed||!device||!password||targetDeviceId===device)throw Error('Confirm a different device ID.');
+    const result=await call('revoke',{deviceId:device,targetDeviceId,currentPassword:password,confirmation:'REVOKE '+targetDeviceId});
+    if(result.revoked!==true||result.targetDeviceId!==targetDeviceId)throw Error('Revocation could not be confirmed.');
+    setMessage('Recovery access revoked for '+targetDeviceId+'. Existing local files and backups are unchanged.');
    }else if(action==='issue'){
     const data=await call('issue',{deviceId:device,requestId:target.trim(),currentPassword:password});setIssued(data.approvalCode);setTarget('');setMessage('Give the single-use approval code only to the replacement computer you intend to authorize.');
    }else if(action==='prepare-discovered-recovery'){
@@ -59,12 +67,12 @@ export function CloudAccountPanel({authToken,onRecoveryConnected}:{authToken:str
     setRecoveryMode(null);setSaved(false);
    }
   }catch(e){if(!(e instanceof Error&&e.name==='AbortError'))setMessage(e instanceof Error?e.message:'Account operation unavailable.');}
-  finally{setPassword('');setEnrollment('');setApproval('');setRecoveryCode('');setSaved(false);setBusy(false);running.current=false;active.current=null;}
+  finally{resetRevoke();setPassword('');setEnrollment('');setApproval('');setRecoveryCode('');setSaved(false);setBusy(false);running.current=false;active.current=null;}
  }
  const input='mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm';
  const button='rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold disabled:opacity-40';
  return <section className="rounded-xl border border-slate-200 bg-white px-3 py-2 space-y-3">
-  <button type="button" disabled={busy} aria-expanded={open} className="flex min-h-8 w-full items-center gap-2 text-left font-semibold text-slate-900" onClick={()=>{if(open){setOpen(false);setPassword('');setEnrollment('');setApproval('');setIssued('');setRecoveryCode('');setSaved(false);setRecoveryMode(null);setCandidate(null);setTrusted(false);}else{setOpen(true);void run('load');}}}><ShieldCheck size={20}/> Business account & device authorization <span className="ml-auto text-xs text-slate-500">{open?'Close':'Open'}</span></button>
+  <button type="button" disabled={busy} aria-expanded={open} className="flex min-h-8 w-full items-center gap-2 text-left font-semibold text-slate-900" onClick={()=>{if(open){resetRevoke();setOpen(false);setPassword('');setEnrollment('');setApproval('');setIssued('');setRecoveryCode('');setSaved(false);setRecoveryMode(null);setCandidate(null);setTrusted(false);}else{setOpen(true);void run('load');}}}><ShieldCheck size={20}/> Business account & device authorization <span className="ml-auto text-xs text-slate-500">{open?'Close':'Open'}</span></button>
   {open&&<div className="space-y-3">
    <p className="text-xs text-slate-600">Connect the registered business account for protected recovery. Your normal offline login and billing are unchanged.</p>
    {!state?.available?<p role="status">{busy?'Checking account settings…':state?.reason==='verify-owner'?'Verify your registered business email in Business email & notifications first.':'Account service is not configured on this installation.'}</p>:<>
@@ -79,7 +87,7 @@ export function CloudAccountPanel({authToken,onRecoveryConnected}:{authToken:str
      <button className="ml-2 underline text-xs" disabled={busy} onClick={()=>{setPending('');setPhase('');setUrl('');setApproval('');}}>Start again</button>
     </>}
     {!!state.devices?.length&&<div className="space-y-2 border-t pt-3">
-     <label className="block">Stored device<select className={input} disabled={busy} value={device} onChange={e=>{setDevice(e.target.value);setCandidate(null);setTrusted(false);}}><option value="">Select device</option>{state.devices.map(d=><option key={d.deviceId} value={d.deviceId}>{d.deviceId.slice(0,8)} · expires {new Date(d.expiresAt*1000).toLocaleDateString()}</option>)}</select></label>
+     <label className="block">Stored device<select className={input} disabled={busy} value={device} onChange={e=>{resetRevoke();setDevice(e.target.value);setCandidate(null);setTrusted(false);}}><option value="">Select device</option>{state.devices.map(d=><option key={d.deviceId} value={d.deviceId}>{d.deviceId.slice(0,8)} · expires {new Date(d.expiresAt*1000).toLocaleDateString()}</option>)}</select></label>
      <button className={button} disabled={busy||!device} onClick={()=>void run('inspect')}>Verify device authorization</button>
      <div className="rounded-lg border p-3 space-y-2">
       <h4 className="font-semibold">Encrypted backup recovery</h4>
@@ -108,6 +116,14 @@ export function CloudAccountPanel({authToken,onRecoveryConnected}:{authToken:str
      </div>
      <label className="block">New computer request ID<input className={input} maxLength={36} disabled={busy} value={target} onChange={e=>setTarget(e.target.value)}/></label>
      <button className={button} disabled={busy||!device||!password||target.trim().length!==36} onClick={()=>void run('issue')}>Issue one-time device approval</button>
+     {device&&<div className="rounded-lg border p-3 space-y-2 text-sm">
+      <h4 className="font-semibold">Revoke another computer’s recovery access</h4>
+      <p className="break-all">Selected device ID <code className="select-all">{device}</code></p>
+      <p>Save each computer’s full ID when you approve it. Revoking access blocks future recovery requests. It cannot erase files or keys already copied.</p>
+      <label className="block">Other computer’s full device ID<input className={input} disabled={busy} autoComplete="off" spellCheck={false} maxLength={36} value={revokeId} onChange={e=>{setConfirmed(false);setRevokeId(e.target.value.trim().toLowerCase());}}/></label>
+      {revokeId===device?<p role="alert">Choose a different computer.</p>:revokeId.length===36&&<label className="block break-all"><input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/> Revoke access for {revokeId}</label>}
+      <button type="button" className={button+' text-red-800'} disabled={busy||!password||!confirmed||revokeId===device} onClick={()=>void run('revoke')}>Revoke recovery access</button>
+     </div>}
      {issued&&<div className="rounded-lg border p-3"><p className="text-xs">Private approval code — expires within five minutes.</p><code className="block select-all break-all">{issued}</code><button className="mt-2 underline text-xs" onClick={()=>setIssued('')}>Hide code</button></div>}
     </div>}
    </>}

@@ -19,6 +19,7 @@ import {initCustomerEmailDelivery} from '../backend/services/customerEmailDelive
 import {queueTestInvoiceAtSale} from '../backend/services/testCustomerInvoice.mjs';
 import {runCustomerEmailWorker,recoverInterruptedCustomerDelivery} from '../backend/services/customerEmailWorker.mjs';
 
+import {desktopInvoiceProfile} from '../backend/services/desktopInvoiceProfile.mjs';
 import {queueProductionInvoiceAtSale,productionInvoiceCycle} from '../backend/services/productionInvoice.mjs';
 
 async function service(t){
@@ -123,8 +124,12 @@ for(const scenario of ['accepted','uncertain','withdrawn'])test('posted sale wit
  assert.notEqual((await verify('request')).state,'accepted');
  assert.equal(f.sends.length,1);
  f.env.MAIL_CUSTOMER_FINANCIAL_ENABLED='true';
- const scope={mode:'production-invoices',enabled:true,testDeliveryDisabled:true,setupId:f.bootstrapId,
-  originalOwnerRevision:randomUUID(),activatedAt:Date.now()-20000};
+ const config={ARS_PRODUCTION_INVOICES_ENABLED:'true',ARS_LISTEN_HOST:'127.0.0.1',
+  ARS_INVOICE_SETUP_ID:f.bootstrapId,ARS_INVOICE_OWNER_REVISION:randomUUID(),ARS_INVOICE_ACTIVATED_AT:String(Date.now()-20000)};
+ const profile=desktopInvoiceProfile({arsWindowsInvoiceProtocol:'production-invoices-v1',arsProductionWorkersSubdomain:'fixture'},config);
+ assert.equal(profile.origin,f.origin);
+ const scope={...profile.scope};
+ assert.equal(profile.matches({...binding,ownerRevision:scope.originalOwnerRevision},guard),true);
  const challenge=await verify('request');
  assert.equal(challenge.state,'accepted');
  assert.equal((await verify('confirm',{challengeId:challenge.challengeId,code:f.code()})).state,'verified');
@@ -155,7 +160,10 @@ for(const scenario of ['accepted','uncertain','withdrawn'])test('posted sale wit
  }finally{c.release();}
  const context={guard,client:f.client,binding,ownerRevision:scope.originalOwnerRevision,
   identity:f.bootstrapId,current:async()=>true};
- const run=productionInvoiceCycle({db,scope,allowed,shops:async()=>[shop],logo:()=>null,openContext:async()=>context});
+ const run=productionInvoiceCycle({db,scope,allowed:profile.allowed,shops:async()=>[shop],logo:()=>null,openContext:async()=>context});
+ config.ARS_MANAGED_MAIL_STAGING='true';
+ assert.equal(await run(),'paused');
+ delete config.ARS_MANAGED_MAIL_STAGING;
  context.guard={...guard,installationRevision:randomUUID()};
  assert.equal(await run(),'paused');
  context.guard=guard;
