@@ -1,0 +1,91 @@
+# Offline preparation for invoice delivery and account recovery
+
+These two Worker entry points are for a future, separately approved rollout.
+They are disabled by default. This change does not update a Windows installation,
+contact a customer, deploy a Worker, or change the shared update feed.
+
+## Prepare on a development machine
+
+Use a dedicated HTTPS origin and a new, empty D1 database for each service.
+The account broker needs a dedicated Google Web OAuth client. Supply only public
+values in a private JSON file outside the checkout. Replace the example values.
+
+```json
+{
+  "accountOrigin": "https://accounts.example.org",
+  "invoiceOrigin": "https://invoices.example.org",
+  "accountDatabaseId": "00000000-0000-4000-8000-000000000001",
+  "invoiceDatabaseId": "00000000-0000-4000-8000-000000000002",
+  "googleWebClientId": "replace-me.apps.googleusercontent.com",
+  "namespaceIds": ["8101","8102","8103"]
+}
+```
+
+Use three unused rate limit namespace IDs for account requests, sensitive
+account operations and mail, in that order. From the repository root run
+
+```sh
+node cloud/production/prepare.mjs ../public-settings.json ../offline-services
+```
+
+The command creates two local configurations referring to this checkout and
+copies migrations into separate folders. Use a fresh output directory each time.
+Keep the checkout at the reviewed commit. The initial migration refuses existing
+application tables. Both the Worker flag and database switch start disabled.
+Invoice dispatch also has a separate financial delivery switch. No DNS routes,
+provider credentials or activation commands are generated.
+
+## Review before any deployment
+
+* Verify both database IDs, names, origins and cloud account independently.
+  Never attach TEST databases, export TEST grants, or copy POS tables.
+  Review the generated migration order, including 0000, against empty D1
+  instances. SQLite rehearsals cannot establish hosted D1 compatibility.
+* Account recovery uses the exact callback path `/v1/google/callback` on the
+  account origin. Store `GOOGLE_CLIENT_SECRET` with that service only.
+  Retain original Drive keys offline. Keep the independent recovery code
+  offline as well. Google sign-in alone cannot authorize a device or restore.
+* Invoice mail is restricted to one independently reviewed production setup.
+  Bind `APPROVED_OWNER_EMAIL` and `APPROVED_SETUP_ID` privately. Use new,
+  independent `MAIL_VERIFICATION_SECRET` and `MAIL_CUSTOMER_VERIFICATION_SECRET`
+  values (32 random bytes each, base64url without padding), a dedicated
+  `BREVO_API_KEY` and distinct verified `MAIL_SYSTEM_SENDER` and
+  `MAIL_BUSINESS_SENDER` addresses. Review the sample quota of 20 per day.
+  Do not enable trusted TEST approvals or owner moves.
+* Validate the deployment on segregated infrastructure using approved test
+  inboxes and disposable devices before any live use. A provider acknowledgment
+  does not prove inbox receipt. Verify the rendered attachment and sender.
+  Leave uncertain submissions for review. Never replay a sale.
+* v1.0.52 has TEST-only managed delivery. A future desktop integration must use
+  fresh production credentials and consent evidence, separate local identity and
+  an explicit cutover for new posted sales. Do not repoint the TEST client or
+  release its pending queue. No production desktop activation is included here.
+
+## Independent operator review
+
+`operator.mjs` contains parameterized SQL for a trusted administrative tool.
+It has no network or public endpoint. Each statement must return exactly one
+matching row. Stop and reconcile the actual record on any ambiguous result.
+Keep codes out of terminals, chat, logs and version control. Use independent
+random single-use codes and bind only the broker's `sha256(code)` result.
+
+| Statement | Bind values in order |
+| --- | --- |
+| inviteFirstOwner | Invitation digest, new owner ID, verified email, account origin, account D1 ID |
+| approveFirstDevice | New approval digest, independently confirmed pending request ID, owner ID, verified email, account origin, account D1 ID |
+| approveInvoiceDevice | Unique review reference, approved setup ID, requested device ID, request time in Unix seconds, verified email, invoice origin, invoice D1 ID |
+
+The initial owner invitation lasts ten minutes. The first device code lasts at
+most five minutes. Approve additional devices from an existing authorized PC.
+Lost or expired invitations require operator review. Do not clear history.
+Run a replacement-device rehearsal with a separate Drive account and synthetic
+keys. Verify that revocation blocks further reads. Protected key recovery never
+authorizes replacement of the working database.
+
+## Offline CI coverage
+
+The PostgreSQL job uses a loopback CI database and temporary tables. It checks
+the checkout queue, customer verification, local consent evidence, accounting
+journal requirement, real PDF rendering, delivery ledger, withdrawal and lost
+provider responses. Recovery uses synthetic Google identities, in-memory SQLite
+and separate simulated device stores. No external provider token is required.

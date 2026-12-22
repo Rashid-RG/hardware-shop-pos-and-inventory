@@ -27,12 +27,13 @@ test('Google identity requires authentic signature, registered audience, verifie
  await assert.rejects(verifyGoogleIdentity(h+'.'+encode(claims(nonce,{sub:'different'}))+'.'+s,args),/signature/);
  await assert.rejects(verifyGoogleIdentity(good,{...args,fetchKeys:async()=>({keys:[jwk,jwk]})}),/signing key/);
 });
-async function fixture(t){
+async function fixture(t,initialSql=null){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ if(initialSql)db.exec(initialSql);
  db.exec(await readFile(new URL('../cloud/account-broker/migrations/0001_identity.sql',import.meta.url),'utf8'));
  db.exec(await readFile(new URL('../cloud/account-broker/migrations/0002_device_approval.sql',import.meta.url),'utf8'));
  db.exec(await readFile(new URL('../cloud/account-broker/migrations/0003_recovery_envelope.sql',import.meta.url),'utf8'));
- db.prepare('INSERT INTO business_owners(owner_id,google_subject,email) VALUES(?,?,?)').run('owner-1','registered-subject','owner@example.com');
+ if(!initialSql)db.prepare('INSERT INTO business_owners(owner_id,google_subject,email) VALUES(?,?,?)').run('owner-1','registered-subject','owner@example.com');
  const env={PUBLIC_ORIGIN:origin,GOOGLE_CLIENT_ID:clientId,GOOGLE_CLIENT_SECRET:'fixture-only-secret',DB:{prepare(sql){return{bind(...args){return{async first(){return db.prepare(sql).get(...args)??null;},async run(){return db.prepare(sql).run(...args);}};}};}}};
  const send=(path,opts={},deps={})=>handleRequest(new Request(origin+path,opts),env,{fetchKeys,...deps});
  const post=(path,value)=>send(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
@@ -319,4 +320,76 @@ test('public Worker permits authorized recovery reads and applies sensitive thro
  assert.equal((await post('/v1/recovery/read',{...auth,deviceVerifier:randomSecret()})).status,403);
  assert.equal(sensitiveCalls,4);
  assert.equal((await post('/v1/recovery/read',auth,{...env,SENSITIVE_LIMIT:{async limit(){return {success:false};}}})).status,429);
+});
+
+test('isolated recovery service hands keys to a second approved PC only, without authorizing restore',async t=>{
+ const {default:service}=await import('../cloud/production/recovery.mjs');
+ const {firstMigration}=await import('../cloud/production/prepare.mjs');
+ const {createAccountBrokerClient}=await import('../scripts/account-broker-client.mjs');
+ const {validateAccountCredential}=await import('../scripts/windows-account-credentials.mjs');
+ const role='account-recovery',id=crypto.randomUUID(),expectedEmail='owner@example.com';
+ const f=await fixture(t,firstMigration(role,origin,id));
+ const limit={limit:async()=>({success:true})};
+ const env={...f.env,SERVICE_ID:id,SERVICE_ROLE:role,PRODUCTION_ENABLED:'true',REQUEST_LIMIT:limit,SENSITIVE_LIMIT:limit};
+ const requests=[];
+ const send=async(url,options={})=>{
+  const headers=new Headers(options.headers);
+  headers.set('CF-Connecting-IP','192.0.2.1');
+  if(options.body)requests.push(options.body);
+  const response=await service.fetch(new Request(url,{...options,headers}),env);
+  if(response.ok)assert.equal((await response.clone().json()).recoveryAuthorized,false);
+  return response;
+ };
+ function desktop(){
+  const records=new Map();
+  const store={read:async name=>records.get(name),write:async(name,value)=>{
+   validateAccountCredential(name,value);
+   assert.ok(!records.has(name));records.set(name,structuredClone(value));return true;
+  }};
+  return createAccountBrokerClient({origin,store,fetcher:send});
+ }
+ const first=desktop(),second=desktop();
+ await assert.rejects(first.start());
+ f.db.exec('UPDATE ars_production_binding SET enabled=1');
+ env.SERVICE_ID=crypto.randomUUID();
+ await assert.rejects(first.start());
+ env.SERVICE_ID=id;
+ assert.equal(f.db.prepare('SELECT count(*) n FROM device_signin_requests').get().n,0);
+ const {inviteFirstOwner,approveFirstDevice}=await import('../cloud/production/operator.mjs');
+ const invitation=randomSecret(),ownerId='owner-1';
+ assert.equal(f.db.prepare(inviteFirstOwner).get(await sha256(invitation),ownerId,expectedEmail,origin,id).owner_id,ownerId);
+ async function identify(client,enrollmentCode){
+  const start=await client.start({enrollmentCode});
+  const browser=await send(start.authorizationUrl);
+  assert.equal(browser.status,302);
+  const google=new URL(browser.headers.get('Location'));
+  // Simulate only Google's network exchange with the signed test identity.
+  const result=await googleComplete(f,{google,cookie:browser.headers.get('Set-Cookie').split(';')[0],
+   path:'/v1/google/callback?state='+google.searchParams.get('state')+'&code=fixture-code'});
+  assert.equal(result.status,200);
+  assert.equal((await client.status(start.requestId)).status,'pending-approval');
+  return start;
+ }
+ const a=await identify(first,invitation);
+ const initial=randomSecret(),digest=await sha256(initial);
+ const review=(requestId,email)=>f.db.prepare(approveFirstDevice).get(digest,requestId,ownerId,email,origin,id);
+ assert.equal(review(a.requestId,'wrong@example.com'),undefined);
+ assert.equal(review(a.requestId,expectedEmail).request_id,a.requestId);
+ const primary=await first.approve({requestId:a.requestId,expectedEmail,approvalCode:initial});
+ const credentials={deviceId:primary.deviceId,expectedEmail},recoveryCode=randomSecret();
+ const keys={password:'a'.repeat(64),salt:'b'.repeat(64),driveAccountId:'sample-drive-account'};
+ const envelope=await first.prepareEnvelope({...credentials,...keys,recoveryCode});
+ assert.equal((await first.publishEnvelope({...credentials,envelope,recoveryCode})).stored,true);
+ const {requestId}=await identify(second);
+ assert.equal(review(requestId,expectedEmail),undefined);
+ await assert.rejects(second.approve({requestId,expectedEmail}));
+ const {approvalCode}=await first.issueApproval({...credentials,requestId});
+ const {deviceId}=await second.approve({requestId,expectedEmail,approvalCode});
+ await assert.rejects(second.recoverKeys({deviceId,expectedEmail,recoveryCode:randomSecret()}));
+ assert.deepEqual(await second.recoverKeys({deviceId,expectedEmail,recoveryCode}),keys);
+ for(const privateValue of [...Object.values(keys),recoveryCode])assert.ok(!requests.join('').includes(privateValue));
+ f.db.prepare('UPDATE authorized_devices SET revoked_at=? WHERE device_id=?').run(current(),deviceId);
+ await assert.rejects(second.recoverKeys({deviceId,expectedEmail,recoveryCode}));
+ f.db.exec('UPDATE ars_production_binding SET enabled=0');
+ await assert.rejects(first.inspectDevice(credentials));
 });

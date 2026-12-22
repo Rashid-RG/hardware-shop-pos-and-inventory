@@ -1,7 +1,7 @@
 import {ownerSignup} from './owner-signup.mjs';
 // The server derives the recipient, renders approved templates and reserves
 // the event before invoking the provider. Never log request bodies or tokens.
-import {authorizeMailInstallation,reserveMailDelivery,settleMailDelivery} from './delivery-ledger.mjs';
+import {hashInstallationCredential,authorizeMailInstallation,reserveMailDelivery,settleMailDelivery} from './delivery-ledger.mjs';
 import {requestMailVerification,confirmMailVerification} from './verification.mjs';
 import {requestCustomerVerification,confirmCustomerVerification,validCustomerVerificationInput,inspectCustomerVerification} from './customer-verification.mjs';
 import {submitCustomerFinancialNotification,inspectCustomerFinancialGrant} from './customer-financial-delivery.mjs';
@@ -79,7 +79,17 @@ async function readBoundedJson(request,limit){
 // binding, not a caller-controlled parameter. Provider secrets stay here.
 // Authentication and reservation are local to the relay; no POS DB calls.
 export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}={}){
- if(env?.MAIL_RELAY_MODE!=='staging'||!env.DB||!env.MAIL_RATE_LIMIT||typeof env.BREVO_API_KEY!=='string'||!env.BREVO_API_KEY.trim()||!Number.isSafeInteger(Number(env.MAIL_GLOBAL_DAILY_LIMIT))||Number(env.MAIL_GLOBAL_DAILY_LIMIT)<1||Number(env.MAIL_GLOBAL_DAILY_LIMIT)>100000)return response(503,'unavailable');
+ if(env?.MAIL_RELAY_MODE!=='staging')return response(503,'unavailable');
+ return dispatch(request,env,fetchImpl,null);
+}
+// Called only by the dedicated invoice entry point with its exact route list.
+export async function handleInvoiceService(request,env,fetchImpl,admit){
+ if(env?.MAIL_RELAY_MODE!=='production-invoices'||typeof admit!=='function')return response(503,'unavailable');
+ return dispatch(request,env,fetchImpl,admit);
+}
+async function dispatch(request,env,fetchImpl,admit){
+ const enabled=kind=>admit ? kind==='customer-invoice' && env.MAIL_CUSTOMER_FINANCIAL_ENABLED==='true' : customerNotificationEnabled(env,kind);
+ if(!env.DB||!env.MAIL_RATE_LIMIT||typeof env.BREVO_API_KEY!=='string'||!env.BREVO_API_KEY.trim()||!Number.isSafeInteger(Number(env.MAIL_GLOBAL_DAILY_LIMIT))||Number(env.MAIL_GLOBAL_DAILY_LIMIT)<1||Number(env.MAIL_GLOBAL_DAILY_LIMIT)>100000)return response(503,'unavailable');
  let sender;try{sender=managedSenderConfiguration(env);}catch{return response(503,'unavailable');}
  const url=new URL(request.url);
  const match=/^\/v1\/notifications\/([a-z-]+)$/.exec(url.pathname);
@@ -105,11 +115,22 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
   const ip=request.headers.get('cf-connecting-ip');
   if(!ip||ip.length>64||!(await env.MAIL_RATE_LIMIT.limit({key:'ip:'+ip})).success)return response(429,'unavailable');
  }catch{return response(503,'unavailable');}
+ if(admit && !await admit())return response(503,'unavailable');
  if(signup){
   if(typeof env.MAIL_VERIFICATION_SECRET!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(env.MAIL_VERIFICATION_SECRET))return response(503,'unavailable');
   let body;
   try{body=await readBoundedJson(request,1024);}catch{return response(400,'not-confirmed');}
   try{
+   if(admit && (signup==='request'||signup==='confirm') &&
+     (body?.email!==env.APPROVED_OWNER_EMAIL||body?.installationId!==env.APPROVED_SETUP_ID))return response(409,'not-confirmed');
+   if(admit && signup!=='request' && signup!=='confirm'){
+    const installed=await env.DB.prepare(`SELECT 1 AS ready FROM mail_installations i
+     JOIN mail_owners o ON o.owner_id=i.owner_id AND o.revision=i.owner_revision
+     WHERE i.installation_id=? AND o.email=? COLLATE BINARY AND i.credential_hash=?
+     AND o.enabled=1 AND o.verified=1 AND i.revoked=0 AND i.scope='verification'`)
+     .bind(env.APPROVED_SETUP_ID,env.APPROVED_OWNER_EMAIL,await hashInstallationCredential(token)).first();
+    if(installed?.ready!==1)return response(409,'not-confirmed');
+   }
    const result=await ownerSignup({operation:signup,body,token,ip:request.headers.get('cf-connecting-ip'),env,sender,fetchImpl});
    return Response.json(result,{status:result.state==='not-confirmed'?409:200,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
   }catch{return response(409,'not-confirmed');}
@@ -127,6 +148,8 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
  // A separately approved invoice device never receives owner outbox, password
  // recovery, other financial kinds or general notification authority.
  const invoiceDevice=/^self_[a-f0-9-]{36}$/.test(authorization.ownerId)&&authorization.ownerId!=='self_'+authorization.installationId;
+ if(admit && (!invoiceDevice||authorization.ownerId!=='self_'+env.APPROVED_SETUP_ID||
+    authorization.recipient!==env.APPROVED_OWNER_EMAIL))return response(403,'unavailable');
  if(invoiceDevice){
   if(!(customerRevocation||statusOnly||customerVerification||customerGrant==='customer-invoice'||customerFinancial==='customer-invoice'||renewal))return response(403,'unavailable');
   if(!customerRevocation&&env.MAIL_INVOICE_REVIEW_ENABLED!=='true')return response(503,'unavailable');
@@ -149,13 +172,13 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
   return response(result.state==='revoked'?200:result.state==='unauthorized'?401:409,result.state);
  }
  if(customerGrant){
-  if(!customerNotificationEnabled(env,customerGrant))return response(503,'unavailable');
+  if(!enabled(customerGrant))return response(503,'unavailable');
   let binding;try{binding=await readBoundedJson(request,customerNotificationBodyLimit(customerRoute));}catch{return response(400,'not-submitted');}
   const result=await inspectCustomerFinancialGrant({db:env.DB,token,kind:customerGrant,binding});
   return response(result.state==='authorized'?200:result.state==='unauthorized'?401:409,result.state);
  }
  if(customerFinancial){
-  if(!customerNotificationEnabled(env,customerFinancial))return response(503,'unavailable');
+  if(!enabled(customerFinancial))return response(503,'unavailable');
   let body;try{body=await readBoundedJson(request,customerNotificationBodyLimit(customerRoute));}catch{return response(400,'not-submitted');}
   const result=await submitCustomerFinancialNotification({db:env.DB,token,kind:customerFinancial,body,apiKey:env.BREVO_API_KEY,sender,globalDailyLimit:Number(env.MAIL_GLOBAL_DAILY_LIMIT),fetchImpl});
   return response(result.state==='accepted'?200:result.state==='uncertain'?202:result.state==='not-submitted'?400:result.state==='unauthorized'?401:409,result.state);
@@ -165,7 +188,7 @@ export async function handleManagedMail(request,env,{fetchImpl=globalThis.fetch}
   let body;try{body=await readBoundedJson(request,4096);}catch{return response(400,'not-submitted');}
   let invoiceEmail;
   if(invoiceOtp){
-   if(!invoiceDevice||env.MAIL_INVOICE_MAILBOX_ENABLED!=='true'||!customerNotificationEnabled(env,'customer-invoice'))return response(403,'unavailable');
+   if(!invoiceDevice||env.MAIL_INVOICE_MAILBOX_ENABLED!=='true'||!enabled('customer-invoice'))return response(403,'unavailable');
    if(!body||body.purpose!=='customer-invoice')return response(400,'not-submitted');
    delete body.purpose;
    if(invoiceOtp==='request'){

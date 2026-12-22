@@ -168,7 +168,7 @@ export async function handleRequest(req,env,{fetchToken=(url,options)=>globalThi
 }
 // Production edge gate: no request reaches D1 or Google when the binding
 // is missing, unavailable, or rejects the request. Limits are per edge location.
-export async function handleEdgeRequest(req,env){
+export async function handleEdgeRequest(req,env,admit=null){
  try{
   const c=config(env),url=new URL(req.url);
   if(url.origin!==c.origin)return json({error:'Unavailable'},404);
@@ -188,10 +188,11 @@ export async function handleEdgeRequest(req,env){
    const limited=await env.SENSITIVE_LIMIT.limit({key});
    if(limited?.success!==true)return limited?.success===false?json({error:'Too many requests'},429):json({error:'Account service unavailable'},503);
   }
+  if(admit && !await admit())return json({error:'Account service unavailable'},503);
   return await handleRequest(req,env);
  }catch{return json({error:'Account service unavailable'},503);}
 }
-export default {fetch:handleEdgeRequest,async scheduled(_event,env){
+export default {fetch:(req,env)=>handleEdgeRequest(req,env),async scheduled(_event,env){
  // Retain only short-lived sign-in state. Never delete business owner bindings.
  await env.DB.prepare("DELETE FROM device_signin_requests WHERE expires_at<=?").bind(now()-86400).run();
 }};

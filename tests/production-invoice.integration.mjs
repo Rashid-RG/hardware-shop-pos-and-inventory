@@ -1,0 +1,167 @@
+// Real local queue, retained evidence, PDF renderer and Worker with SQLite.
+// No POS deployment, credentials, remote D1, Google account or provider.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {randomBytes,randomUUID} from 'node:crypto';
+import {mkdtemp,readFile,readdir,rm} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import pg from 'pg';
+import {approveInvoiceDevice} from '../cloud/production/operator.mjs';
+import {firstMigration} from '../cloud/production/prepare.mjs';
+import {dispatchInvoice} from '../cloud/production/invoices.mjs';
+import {createManagedMailClient} from '../scripts/managed-mail-client.mjs';
+import {createManagedRegistration} from '../scripts/managed-registration.mjs';
+import {createCustomerDeliveryBinding,openCustomerDeliveryGuard} from '../backend/services/customerEmailReplayGuard.mjs';
+import {runManagedCustomerVerification} from '../backend/services/managedCustomerVerification.mjs';
+import {initCustomerEmailDelivery} from '../backend/services/customerEmailDelivery.mjs';
+import {queueTestInvoiceAtSale} from '../backend/services/testCustomerInvoice.mjs';
+import {runCustomerEmailWorker} from '../backend/services/customerEmailWorker.mjs';
+import {createCustomerFinancialAdapter} from '../backend/services/managedCustomerFinancialAdapter.mjs';
+import {prepareCustomerInvoiceOrReceipt} from '../backend/customerEmailPreparation.ts';
+
+async function service(t){
+ const role='customer-invoices',origin='https://mail.example.invalid',id=randomUUID(),bootstrapId=randomUUID();
+ const sql=new DatabaseSync(':memory:');
+ t.after(()=>sql.close());
+ sql.exec(firstMigration(role,origin,id));
+ const dir=new URL('../cloud/mail-relay/migrations/',import.meta.url);
+ for(const n of (await readdir(dir)).filter(n=>n.endsWith('.sql')).sort())sql.exec(await readFile(new URL(n,dir),'utf8'));
+ const DB={prepare:q=>({bind:(...args)=>({first:async()=>sql.prepare(q).get(...args)})})};
+ const owner={userId:'owner',role:'Super Admin',userCreatedAt:new Date().toISOString(),email:'owner@example.com'};
+ const env={DB,SERVICE_ROLE:role,SERVICE_ID:id,PUBLIC_ORIGIN:origin,PRODUCTION_ENABLED:'true',
+  MAIL_RATE_LIMIT:{limit:async()=>({success:true})},MAIL_RELAY_MODE:'production-invoices',
+  APPROVED_SETUP_ID:bootstrapId,APPROVED_OWNER_EMAIL:owner.email,MAIL_OWNER_SIGNUP_ENABLED:'true',
+  MAIL_INVOICE_REVIEW_ENABLED:'true',MAIL_CUSTOMER_VERIFICATION_ENABLED:'true',MAIL_INVOICE_MAILBOX_ENABLED:'true',
+  MAIL_CUSTOMER_FINANCIAL_ENABLED:'true',MAIL_GLOBAL_DAILY_LIMIT:'20',BREVO_API_KEY:'fixture',
+  MAIL_SYSTEM_SENDER:'system@example.com',MAIL_BUSINESS_SENDER:'business@example.com',
+  MAIL_VERIFICATION_SECRET:randomBytes(32).toString('base64url'),MAIL_CUSTOMER_VERIFICATION_SECRET:randomBytes(32).toString('base64url')};
+ const sends=[],records=new Map(),state={lost:false};
+ const store={async read(k){if(!records.has(k))throw Error('Missing');return records.get(k);},
+  async write(k,v){if(records.has(k))assert.deepEqual(records.get(k),v);records.set(k,structuredClone(v));},
+  async listMailRenewalIds(){return [];},async listMailNext(){return [...records.values()].filter(v=>v.kind==='mailnext');}};
+ const fetcher=(url,options)=>dispatchInvoice(new Request(url,{...options,headers:{...options.headers,'cf-connecting-ip':'192.0.2.4'}}),env,async(_,o)=>{
+  sends.push(JSON.parse(o.body));
+  if(state.lost)throw Error('Simulated provider timeout');
+  return {status:201,json:async()=>({messageId:'fixture'})};
+ });
+ const client=createManagedMailClient({origin,store,fetcher});
+ const registration=createManagedRegistration({origin,bootstrapId,client,store,stillCurrent:async()=>true});
+ const database={database:'hardware_pos_ars',system_identifier:'11',database_oid:'22'};
+ const args={owner,database,signup:true,consent:true};
+ const code=()=>sends.at(-1).textContent.match(/Verification code: (\d{6})/)[1];
+ return {sql,env,origin,fetcher,sends,client,bootstrapId,registration,args,code,state};
+}
+
+test('invoice service refuses inactive, misdirected, unapproved and out-of-scope requests',async t=>{
+ const f=await service(t);
+ const request=(route='/v1/owner-signup/request',origin=f.origin)=>f.fetcher(origin+route,{method:'POST',
+  headers:{'content-type':'application/json',authorization:'Bearer '+randomBytes(32).toString('base64url')},
+  body:JSON.stringify({installationId:f.bootstrapId,email:f.args.owner.email})});
+ assert.equal((await request()).status,503);
+ f.sql.exec('UPDATE ars_production_binding SET enabled=1');
+ assert.equal((await request(undefined,'https://wrong.invalid')).status,503);
+ for(const path of ['/v1/notifications/invoice','/v1/customer-notifications/customer-payment-receipt','/v1/recovery/deliver','/v1/verification/confirm'])
+  assert.equal((await request(path)).status,503);
+ for(const [key,value] of Object.entries({SERVICE_ID:randomUUID(),SERVICE_ROLE:'account-recovery',PRODUCTION_ENABLED:'false',
+  MAIL_TRUSTED_INVOICE_OWNER:f.args.owner.email,MAIL_RELAY_MODE:'staging',APPROVED_SETUP_ID:randomUUID(),APPROVED_OWNER_EMAIL:'someone@example.com'})){
+  const old=f.env[key];f.env[key]=value;
+  assert.ok((await request()).status>=400,key);
+  f.env[key]=old;
+ }
+ assert.equal(f.sends.length,0);
+});
+
+async function local(t){
+ const url=new URL(process.env.DATABASE_URL);
+ assert.equal(url.hostname,'127.0.0.1');
+ assert.equal(url.pathname,'/hardware_pos_ci');
+ assert.equal(url.search,'');
+ const db=new pg.Pool({connectionString:url.href,max:1,options:'-c search_path=pg_temp'});
+ t.after(()=>db.end());
+ await db.query(`SET search_path=pg_temp;
+ CREATE TEMP TABLE customers(id text,shop_id text,email text,created_at timestamptz);
+ CREATE TEMP TABLE ars_customer_email_preferences(shop_id text,customer_id text,customer_created_at timestamptz,email text,revision uuid,kinds jsonb,enabled boolean,evidence text);
+ CREATE TEMP TABLE sales_transactions(id text,shop_id text,customer_id text,status text,date timestamptz,invoice_number text,customer_name text,subtotal numeric,tax numeric,discount_amount numeric,total numeric,payment_method text,wholesale_meta jsonb);
+ CREATE TEMP TABLE sales_transaction_items(id text,transaction_id text,product_name text,quantity int,selling_price numeric,discount numeric,discount_amount numeric);
+ CREATE TEMP TABLE ars_gl_journals(id text,shop_id text,source_id text,source_kind text);
+ CREATE TEMP TABLE ars_gl_sales_returns(shop_id text,invoice_id text);
+ CREATE TEMP TABLE ars_invoice_due_dates(shop_id text,invoice_id text,due_date date);
+ INSERT INTO customers VALUES ('buyer','shop','buyer@example.com',now()-interval '1 day');`);
+ await initCustomerEmailDelivery(db);
+ await db.query(`CREATE TEMP TABLE ars_customer_email_reminders (LIKE ars_customer_email_outbox,day date);
+ CREATE TEMP TABLE ars_customer_email_statements (LIKE ars_customer_email_outbox,month date);`);
+ return db;
+}
+
+for(const scenario of ['accepted','uncertain','withdrawn'])test('posted sale with invoice consent, outcome '+scenario,async t=>{
+ const lost=scenario==='uncertain';
+ const f=await service(t),db=await local(t);
+ f.sql.exec('UPDATE ars_production_binding SET enabled=1');
+ const {challengeId}=await f.registration.request(f.args);
+ await f.registration.confirm({...f.args,challengeId,code:f.code()});
+ const binding={...await f.registration.activationProof(f.args),email:f.args.owner.email};
+ assert.equal((await f.client.invoiceReview(binding,true)).state,'pending');
+ const review=f.sql.prepare('SELECT device_id,requested_at FROM mail_invoice_review').get();
+ const approve=email=>f.sql.prepare(approveInvoiceDevice).get('review-123',f.bootstrapId,review.device_id,
+  review.requested_at,email,f.origin,f.env.SERVICE_ID);
+ assert.equal(approve('wrong@example.com'),undefined);
+ assert.equal(approve(binding.email).device_id,review.device_id);
+ assert.equal(approve(binding.email),undefined);
+ assert.equal((await f.client.invoiceReview(binding)).state,'approved');
+ const root=await mkdtemp(join(tmpdir(),'ars-isolated-'));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ await createCustomerDeliveryBinding(root,f.bootstrapId,f.args.database);
+ const guard=await openCustomerDeliveryGuard(root,f.bootstrapId,f.args.database);
+ const shop={id:'shop',name:'Sample Shop'},revision=randomUUID(),allowed=()=>true;
+ const verify=(operation,fields={})=>runManagedCustomerVerification({db,guard,allowed,client:f.client,binding,
+  invoiceOnly:true,shopId:shop.id,customerId:'buyer',revision,operation,...fields});
+ assert.equal((await verify('request')).state,'held-for-review');
+ await db.query(`INSERT INTO ars_customer_email_preferences SELECT shop_id,id,created_at,email,$1,'["invoice"]',true,'Fixture consent' FROM customers`,[revision]);
+ f.env.MAIL_CUSTOMER_FINANCIAL_ENABLED='false';
+ assert.notEqual((await verify('request')).state,'accepted');
+ assert.equal(f.sends.length,1);
+ f.env.MAIL_CUSTOMER_FINANCIAL_ENABLED='true';
+ const challenge=await verify('request');
+ assert.equal(challenge.state,'accepted');
+ assert.equal((await verify('confirm',{challengeId:challenge.challengeId,code:f.code()})).state,'verified');
+ assert.equal(f.sends.length,2);
+ const sale={id:'i',shopId:shop.id,customerId:'buyer'};
+ const c=await db.connect();
+ try{
+  await c.query('BEGIN');
+  await c.query(`INSERT INTO sales_transactions VALUES('i','shop','buyer','Completed',now(),'INV-01','Sample',100,0,0,100,'Cash','{"lineMathVersion":1}');
+    INSERT INTO sales_transaction_items VALUES('line','i','Hammer',1,100,0,0);`);
+  assert.equal(await queueTestInvoiceAtSale(c,sale),true);
+  assert.equal(await queueTestInvoiceAtSale(c,sale),false);
+  await c.query('COMMIT');
+ }finally{c.release();}
+ const adapter=createCustomerFinancialAdapter({client:f.client,binding,shop});
+ const run=()=>runCustomerEmailWorker({db,guard,allowed,shop,invoiceOnly:true,...adapter,
+  prepare:j=>prepareCustomerInvoiceOrReceipt(db,j.id,shop,null)});
+ assert.equal(await run(),'retry','no journal must block dispatch');
+ assert.equal(f.sends.length,2);
+ await db.query("INSERT INTO ars_gl_journals VALUES('journal','shop','i','Sale'); DELETE FROM ars_customer_email_preflight");
+ if(scenario==='withdrawn'){
+  const {customerConsentKey}=await import('../cloud/mail-relay/customer-revocation.mjs');
+  const consentKey=await customerConsentKey({shopId:shop.id,customerId:sale.customerId,preferenceRevision:revision});
+  const result=await f.client.revokeCustomerConsent({credentialId:binding.credentialId,expectedOwnerId:binding.ownerId,
+   expectedInstallationId:binding.installationId,expectedEmail:binding.email,stillCurrent:async()=>true,consentKey});
+  assert.equal(result.state,'revoked');
+  assert.equal(await run(),'retry');
+  assert.equal(f.sends.length,2);
+  return;
+ }
+ f.state.lost=lost;
+ assert.equal(await run(),lost?'uncertain':'accepted');
+ assert.equal(await run(),'idle');
+ assert.equal(f.sends.length,3);
+ const message=f.sends.at(-1);
+ assert.deepEqual(message.to,[{email:'buyer@example.com'}]);
+ assert.equal(message.sender.email,'business@example.com');
+ assert.equal(message.attachment.length,1);
+ assert.match(message.attachment[0].name,/INV-01.*\.pdf$/);
+ assert.equal(Buffer.from(message.attachment[0].content,'base64').subarray(0,5).toString(),'%PDF-');
+ assert.equal(f.sql.prepare("SELECT state FROM mail_delivery_ledger WHERE kind='customer-invoice'").get().state,lost?'uncertain':'accepted');
+});
