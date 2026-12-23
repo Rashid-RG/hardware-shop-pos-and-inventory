@@ -10,3 +10,50 @@ export function desktopConnectionStatus(httpOk,body,previous='unknown'){
  if(body?.status==='maintenance'||(httpOk===true&&body?.businessTrafficAllowed===false))return 'protected';
  return 'unavailable';
 }
+
+// Poll only the local readiness endpoint. A response buffered during sleep
+// cannot change the screen back to Ready. The server controls admission.
+export function createDesktopReadinessMonitor({read,show,now=Date.now,onPause=()=>{}}){
+ let previous='unknown',pending=null,disposed=false,lastTick=now(),nextPoll=lastTick;
+ const publish=(ok,body)=>{
+  previous=desktopConnectionStatus(ok,body,previous);
+  // React may batch a fast check and its successful reply into one render.
+  // Invalidate open confirmations even if no paused screen is painted.
+  if(previous!=='ready')onPause();
+  show(previous);
+ };
+ const gap=(from,to)=>to<from||to-from>8000;
+ async function tick(force=false){
+  if(disposed)return;
+  const time=now(),resumed=gap(lastTick,time);
+  lastTick=time;
+  if(resumed){
+   pending?.abort();
+   pending=null;
+   if(previous==='ready'||previous==='unknown'||previous==='unavailable'){
+    publish(false,{database:'connection-checking'});
+   }
+  }
+  if(pending||(!resumed&&!force&&time<nextPoll))return;
+  const request=new AbortController();
+  pending=request;
+  let ok=false,body=null;
+  try{
+   const response=await read(request.signal);
+   body=await response.json();
+   ok=response.ok;
+  }catch{/* A transport failure leaves billing paused. */}
+  if(disposed||pending!==request)return;
+  pending=null;
+  const finished=now();
+  if(gap(lastTick,finished)){
+   // The network callback may run before the first timer after resume.
+   // Preserve explicit incident evidence even if that response is old.
+   if(body?.database==='recovery-required')publish(false,body);
+   return tick(true);
+  }
+  publish(ok,body);
+  nextPoll=finished+(['checking','unavailable','recovery-checking'].includes(previous)?2000:15000);
+ }
+ return {tick,dispose(){disposed=true;pending?.abort();pending=null;}};
+}

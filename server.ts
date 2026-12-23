@@ -852,6 +852,12 @@ const startWriterLeaseWatchdog=(client:Client)=>{
   lastWriterVerificationAt=Date.now();
   writerLeaseWatchdog=setInterval(()=>{
     if(singleWriterLease!==client||interruptedWriteRequiresReview||shutdownRequested)return;
+    // A delayed wake check owns its retries. Do not stack periodic completion
+    // handlers (or subsequent background work) on the same pending read.
+    if(singleFlightWriterRead.pending(client)){
+      if(registeredDesktopNeedsWriterCheck())writerHeartbeatRetrying=true;
+      return;
+    }
     void verifyWriterRead(client,registeredDesktopNeedsWriterCheck()).then(owned=>{
       if(owned&&singleWriterLease===client&&!shutdownRequested&&!interruptedWriteRequiresReview){
         try{desktopCheckpoint?.refreshSettledAfterWriterVerification();}
@@ -3261,7 +3267,10 @@ app.get('/api/ready', async (req, res) => {
       ...(['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&continuityIncident?.outageObserved===true?{returnedDatabaseObservedAfterIdleOutage:true}:{}),
     });
   }
-  if (writerHeartbeatRetrying) return res.status(503).json({ok:false,status:'checking',database:'connection-checking'});
+  // A foreground poll can be the first event after resume. Pause admission
+  // synchronously and report progress without tying up a readiness request.
+  if(!writerHeartbeatRetrying&&singleWriterLease&&registeredDesktopNeedsWriterCheck())void verifyWriterRead(singleWriterLease,true);
+  if (writerHeartbeatRetrying) return res.status(503).set('Cache-Control','no-store').json({ok:false,status:'checking',database:'connection-checking'});
   try {
     // Readiness polling must use the same bounded idle verification as the
     // watchdog. Actual transaction admission and commit remain strictly fenced.

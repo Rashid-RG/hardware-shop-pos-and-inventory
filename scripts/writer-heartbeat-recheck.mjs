@@ -39,38 +39,63 @@ export function createWriterReadSingleFlight(){
  return run;
 }
 
-// Ordinary registered Windows idle sessions may need longer for a VM to wake.
-// This is still a SAME-SESSION ownership check, not a replacement writer.
-// A real connection error, false ownership, activity or changed checkpoint
-// terminates the attempt immediately. Existing two-probe policy is unchanged.
-export async function confirmRegisteredIdleWriterHeartbeat(probe,{eligible,onRetry,activityEpoch=()=>0n,idleCheckpoint,lastVerifiedAt,now=Date.now}){
+// Only a registered, continuously idle desktop gets a wake window.
+// Keep the normal four reads and the five-second pg query deadline. On wake,
+// space six fresh reads so the local VM has time to respond. Never reacquire
+// a lock, reconnect a client, or repeat a business operation here.
+const wakeWaitMs=[1000,2000,4000,8000,12000];
+const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+export async function confirmRegisteredIdleWriterHeartbeat(probe,{
+ eligible,onRetry,activityEpoch=()=>0n,idleCheckpoint,lastVerifiedAt,now=Date.now,wait=delay
+}){
  const epoch=activityEpoch(),checkpoint=idleCheckpoint();
  const unchanged=()=>eligible()&&activityEpoch()===epoch&&typeof checkpoint==='string'&&/^[a-f0-9]{64}$/.test(checkpoint)&&idleCheckpoint()===checkpoint;
- if(!unchanged())return confirmIdleWriterHeartbeat(probe,{eligible,onRetry,activityEpoch});
- // Keep the ordinary four-read budget. Only an idle desktop with a
- // measured clock gap gets two extra five-second reads on this same session.
- // Admission is paused throughout the retry. Never refresh a pre-sleep
- // result as if it were proof obtained after waking.
+ if(!unchanged()){
+  // A successful reply queued before suspension cannot prove post-wake
+  // ownership. Busy or unproven sessions never enter extended idle retries.
+  return confirmIdleWriterHeartbeat(async()=>{
+   const start=now();
+   return (await probe())===true&&!desktopWriterCheckDue(start,now());
+  },{eligible,onRetry,activityEpoch});
+ }
+ let paused=false;
+ const pause=()=>{if(!paused){paused=true;onRetry();}};
  let wake=Number.isFinite(lastVerifiedAt)&&lastVerifiedAt>0&&desktopWriterCheckDue(lastVerifiedAt,now());
- for(let attempt=0;attempt<(wake?6:4);attempt++){
+ if(wake)pause();
+ let attempts=0;
+ // A sleep during the final read must not exhaust the new wake window.
+ // Bound even repeated clock jumps. Never accept an answer across a gap.
+ for(let total=0;total<12;total++){
+  if(paused&&!unchanged())return false;
   const started=now();
-  let owned;
+  let timeout;
   try{
-   owned=await probe();
+   if((await probe())!==true)return false;
   }catch(error){
    if(error?.message!=='Query read timeout'||!unchanged())throw error;
-   if(desktopWriterCheckDue(started,now()))wake=true;
-   if(attempt===(wake?5:3))throw error;
-   if(attempt===0)onRetry();
-   if(!unchanged())throw error;
-   continue;
+   timeout=error;
   }
-  if(owned!==true)return false;
-  if(!desktopWriterCheckDue(started,now()))return attempt===0||unchanged();
+  if(desktopWriterCheckDue(started,now())){
+   if(!unchanged())return false;
+   wake=true;
+   attempts=0;
+  }else{
+   if(!timeout)return !paused||unchanged();
+   attempts++;
+  }
+  if(total===11||attempts>=(wake?wakeWaitMs.length+1:4)){
+   if(timeout)throw timeout;
+   return false;
+  }
+  pause();
   if(!unchanged())return false;
-  wake=true;
-  if(attempt===0)onRetry();
-  if(!unchanged())return false;
+  if(wake&&attempts>0){
+   // A second suspend can interrupt the wait itself. Discount the planned
+   // delay so the longer waits do not reset the retry counter on their own.
+   const ms=wakeWaitMs[attempts-1],from=now();
+   await wait(ms);
+   if(desktopWriterCheckDue(from,now(),ms+8000))attempts=0;
+  }
  }
  return false;
 }

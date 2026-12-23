@@ -90,6 +90,8 @@ function A4InvoicePreview({ id, request }: {
 }
 
 interface POSViewProps {
+  billingPaused?: boolean;
+  pauseGeneration?: {readonly current:number};
   products: Product[];
   customers: Customer[];
   employees: Employee[];
@@ -102,6 +104,8 @@ interface POSViewProps {
 }
 
 export default function POSView({
+  billingPaused=false,
+  pauseGeneration,
   products,
   customers,
   employees,
@@ -329,7 +333,9 @@ export default function POSView({
     finally{if(generation===savedGeneration.current)setSavedBusy(false);}
   },[authFetch]);
   useEffect(()=>{void refreshSavedInvoice();return()=>{savedGeneration.current++;};},[refreshSavedInvoice]);
-  const draftCanCheckout=canCheckoutWithSavedDraft(savedInvoice,savedAttached,savedBusy,savedError);
+  // Keep the cart mounted and locally saved. A confirmation that was open
+  // when billing paused must never submit after the connection returns.
+  const draftCanCheckout=canCheckoutWithSavedDraft(savedInvoice,savedAttached,savedBusy,savedError)&&!billingPaused;
   const makeEditableDraft=():EditableInvoiceDraft=>({
     schema:1,lines:snapshotInvoiceLines(cart),customerId:selectedCustomer.id,salesRepId:selectedSalesRepId,
     customerName:billingCustomerName,customerPhone:billingCustomerPhone,customerAddress:billingCustomerAddress,
@@ -442,10 +448,11 @@ export default function POSView({
     }catch(e){notify.warning(e instanceof Error?e.message:'Unable to restore saved invoice draft.');}
   };
   const deleteEditableDraft=async()=>{
-    if(!savedInvoice||savedBusy||savedError||checkoutUncertain||checkoutLock.current||isSubmitting||savedAction.current)return;
+    if(billingPaused||!savedInvoice||savedBusy||savedError||checkoutUncertain||checkoutLock.current||isSubmitting||savedAction.current)return;
+    const atConfirmation=pauseGeneration?.current;
     const generation=savedGeneration.current,revision=savedInvoice.revision;
     if(!await confirmation.ask({title:'Delete saved invoice copy',message:'Remove this saved unpaid draft from the database? The currently open editing workspace will not be cleared, and no invoice or stock transaction is affected.',confirmLabel:'Delete saved copy',destructive:true}))return;
-    if(generation!==savedGeneration.current||savedAction.current||checkoutLock.current)return;
+    if(atConfirmation!==pauseGeneration?.current||generation!==savedGeneration.current||savedAction.current||checkoutLock.current)return;
     savedAction.current=true;setSavedBusy(true);const operation=++savedGeneration.current;
     try{
       const r=await authFetch('/api/invoice-draft',{method:'DELETE',body:JSON.stringify({expectedRevision:revision})});
@@ -1528,6 +1535,8 @@ export default function POSView({
 
   // Process core checkout
   const handleCheckout = async (printAfterSave=true) => {
+    if(billingPaused)return;
+    const atConfirmation=pauseGeneration?.current;
     if (cart.length === 0 || isSubmitting || checkoutUncertain || checkoutLock.current) return;
     if(!draftCanCheckout||savedAction.current){notify.warning('Resolve the saved invoice draft before checkout.');return;}
     const issue = stockIssue(cart);
@@ -1548,6 +1557,10 @@ export default function POSView({
     if(directCheque&&!mixedCheckout&&!await confirmation.ask({title:'Register pending cheques and invoice',message:'Pending cheques are not cleared funds. All cheques and the invoice are recorded together; the full invoice remains outstanding until payments clear.',confirmLabel:printAfterSave?'Save & print':'Save invoice',facts:[{label:'Number of cheques',value:String(chequeRows.length)},{label:'Pending cheque total',value:formatMoney(chequePendingCents/100)},{label:'Other credit',value:formatMoney(chequeCreditRemainder)},{label:'Total outstanding',value:formatMoney(total)}]}))return;
     if(needsInvoiceAccount&&(!selectedInvoiceAccount||invoiceAccountsLoading||total<=0)){notify.warning('Select an active receiving account for the paid invoice.');return;}
     if (paymentMethod !== 'Credit Account' && !await confirmation.ask({title:'Confirm payment received',message:'Confirm that full payment has already been received. Otherwise choose Pay later.',confirmLabel:printAfterSave?'Confirm & print':'Confirm & save',facts:[{label:'Amount received',value:formatMoney(total)},{label:'Payment method',value:paymentMethod},...(selectedInvoiceAccount?[{label:'Receiving account',value:selectedInvoiceAccount.name}]:[])]})) return;
+    if(atConfirmation!==pauseGeneration?.current){
+      notify.warning('The connection changed. Check any payment already received before confirming this invoice again.');
+      return;
+    }
     if(savedAction.current||!draftCanCheckout||checkoutLock.current)return;
     const requestBody=JSON.stringify({requestId:crypto.randomUUID(),draftRevision:savedInvoice?.revision??null,
           cartItems: cart,
@@ -1593,6 +1606,7 @@ export default function POSView({
     await submitCheckout(requestBody,printAfterSave);
   };
   const submitCheckout=async(requestBody:string,printAfterSave=pendingPrint)=>{
+    if(billingPaused)return;
     if(checkoutLock.current)return;
     checkoutLock.current=true;
     setCheckoutUncertain(true);
@@ -2010,7 +2024,7 @@ export default function POSView({
           {checkoutUncertain && !isSubmitting && <div role="alert" className="mb-2 rounded-lg border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">
             Previous checkout outcome is uncertain. Retry the original protected request, or reconcile it in Sales Reports.
             <div className="mt-1 flex flex-wrap gap-2">
-              {pendingCheckoutBody?<button type="button" className="underline font-semibold" onClick={()=>void submitCheckout(pendingCheckoutBody)}>Retry exact invoice</button>:<button type="button" className="underline font-semibold" onClick={async() => { if (await confirmation.ask({title:'Resume unpaid draft',message:'Confirm you checked Sales Reports and this invoice was NOT saved.',confirmLabel:'Resume draft'})) setCheckoutUncertain(false); }}>Invoice not saved — resume</button>}
+              {pendingCheckoutBody?<button disabled={billingPaused} type="button" className="underline font-semibold" onClick={()=>void submitCheckout(pendingCheckoutBody)}>Retry exact invoice</button>:<button type="button" className="underline font-semibold" onClick={async() => { if (await confirmation.ask({title:'Resume unpaid draft',message:'Confirm you checked Sales Reports and this invoice was NOT saved.',confirmLabel:'Resume draft'})) setCheckoutUncertain(false); }}>Invoice not saved — resume</button>}
               <button type="button" className="underline font-semibold" onClick={async() => { if (await confirmation.ask({title:'Discard reconciled draft',message:'Confirm the sale was already saved before discarding this draft. No new sale is posted.',confirmLabel:'Discard draft',destructive:true})) { setPendingCheckoutBody(null); setCart([]); setCheckoutUncertain(false); } }}>Already saved — discard draft</button>
             </div>
           </div>}
@@ -2020,7 +2034,7 @@ export default function POSView({
               <div className="flex flex-wrap gap-2">
                 {savedError?<button type="button" className="underline font-semibold" disabled={savedBusy||isSubmitting||checkoutUncertain} onClick={()=>void refreshSavedInvoice()}>Reload saved drafts</button>:<>
                   {savedInvoice&&!savedAttached&&<button type="button" className="rounded border px-2 py-1 font-semibold" disabled={savedBusy||isSubmitting||checkoutUncertain} onClick={()=>void restoreEditableDraft()}>Continue saved draft</button>}
-                  {savedInvoice&&<button type="button" className="underline text-slate-600" disabled={savedBusy||isSubmitting||checkoutUncertain} onClick={()=>void deleteEditableDraft()}>Delete saved copy</button>}
+                  {savedInvoice&&<button type="button" className="underline text-slate-600" disabled={billingPaused||savedBusy||isSubmitting||checkoutUncertain} onClick={()=>void deleteEditableDraft()}>Delete saved copy</button>}
                   <button type="button" className="rounded border border-indigo-200 bg-white px-2 py-1 font-semibold text-indigo-800 disabled:opacity-40" disabled={!draftCanCheckout||isSubmitting||checkoutUncertain||!draftHasWork} onClick={()=>void saveEditableDraft()}>Save draft</button>
                 </>}
               </div>
@@ -2607,6 +2621,7 @@ export default function POSView({
             <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-white px-3 py-2 sm:px-5">
               <button type="button" onClick={() => setIsReviewOpen(false)} disabled={isSubmitting}
                 className="rounded-lg border border-slate-200 px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">Back to invoice</button>
+              {billingPaused&&<span role="status" className="text-sm font-semibold text-amber-900">Billing paused. Keep your invoice open and check the connection status.</span>}
                         {/* Checkout Submit Trigger */}
           <div className="flex flex-wrap items-center gap-2">
           <button type="button" disabled={!draftCanCheckout||isSubmitting||checkoutUncertain} onClick={()=>void saveEditableDraft()} className="rounded-lg border border-indigo-200 px-4 py-2.5 text-sm font-semibold text-indigo-800 disabled:opacity-40">Save draft</button>
@@ -2619,7 +2634,7 @@ export default function POSView({
             disabled={epson.checking || cart.length === 0 || isSubmitting || checkoutUncertain || !!currentStockIssue || !draftCanCheckout || invalidCreditTerms || invalidCheque || invalidMixed || (directCheque&&total<=0) || (paymentMethod === 'Credit Account' && !creditAccountAllowed) || (needsInvoiceAccount&&(!selectedInvoiceAccount||invoiceAccountsLoading||total<=0))}
             onClick={()=>void handleCheckout(true)}
             className={`w-full sm:w-auto px-5 py-2.5 rounded-lg text-sm font-sans font-bold transition flex items-center justify-center gap-2 shadow-sm ${
-              cart.length === 0 || isSubmitting || checkoutUncertain || (paymentMethod === 'Credit Account' && !creditAccountAllowed)
+              billingPaused || cart.length === 0 || isSubmitting || checkoutUncertain || (paymentMethod === 'Credit Account' && !creditAccountAllowed)
                 ? 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200'
                 : 'bg-amber-400 border border-amber-400 text-slate-900 hover:bg-amber-500'
             }`}

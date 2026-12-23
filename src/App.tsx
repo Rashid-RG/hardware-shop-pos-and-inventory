@@ -9,7 +9,7 @@ import { arsDisplayName } from './utils/arsPrintLogo';
 import {installDesktopCloseBridge,desktopCloseBridge} from './utils/desktopCloseBridge.mjs';
 import {UnsavedEditorDialog,type UnsavedEditorDecision} from './components/UnsavedEditorDialog';
 import {notify} from './utils/notifications';
-import {desktopConnectionStatus} from '../scripts/desktop-connection-presentation.mjs';
+import {desktopConnectionStatus,createDesktopReadinessMonitor} from '../scripts/desktop-connection-presentation.mjs';
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import Sidebar from './components/Sidebar';
 import NotificationCenter from './components/NotificationCenter';
@@ -100,31 +100,32 @@ export default function App() {
   const [checkingLoginDatabase, setCheckingLoginDatabase] = useState(false);
   const [desktopUpdate, setDesktopUpdate] = useState<string | null>(null);
   const [desktopConnection,setDesktopConnection]=useState('unknown');
+  const pauseGeneration=React.useRef(0);
+  const billingPaused=['checking','recovery-required','recovery-checking','protected','unavailable'].includes(desktopConnection);
   // Local diagnostic only: preserve the open invoice/workspace and never
   // retry a mutation, sign the user out, or reset database protection.
   useEffect(()=>{
     setDesktopConnection('unknown');
     if(!sessionToken||!['localhost','127.0.0.1'].includes(window.location.hostname))return;
-    const controller=new AbortController();
-    let pending=false;
-    const check=async()=>{
-      if(pending||controller.signal.aborted||document.visibilityState==='hidden')return;
-      pending=true;
-      try{
-        const response=await fetch('/api/ready',{cache:'no-store',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(25000)])});
-        const body=await response.json().catch(()=>null);
-        if(!controller.signal.aborted)setDesktopConnection(previous=>desktopConnectionStatus(response.ok,body,previous));
-      }catch{
-        if(!controller.signal.aborted)setDesktopConnection(previous=>desktopConnectionStatus(false,null,previous));
-      }finally{pending=false;}
-    };
-    void check();
-    const timer=window.setInterval(()=>void check(),15000);
-    const wake=()=>void check();
+    const monitor=createDesktopReadinessMonitor({
+      read:(signal:AbortSignal)=>fetch('/api/ready',{cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(8000)])}),
+      onPause:()=>{pauseGeneration.current++;},
+      show:(status:string)=>setDesktopConnection(status)
+    });
+    const check=(force=false)=>{if(document.visibilityState!=='hidden')void monitor.tick(force);};
+    const wake=()=>check(true);
+    wake();
+    const timer=window.setInterval(()=>check(),2000);
     window.addEventListener('focus',wake);
     document.addEventListener('visibilitychange',wake);
-    return ()=>{controller.abort();window.clearInterval(timer);window.removeEventListener('focus',wake);document.removeEventListener('visibilitychange',wake);};
+    return ()=>{monitor.dispose();window.clearInterval(timer);window.removeEventListener('focus',wake);document.removeEventListener('visibilitychange',wake);};
   },[sessionToken]);
+  // Keep a manual close from racing an idle writer recheck. An operating
+  // system shutdown still uses the existing native shutdown and evidence path.
+  useEffect(()=>{
+    if(desktopConnection!=='checking')return;
+    try{return desktopCloseBridge().registerBlocker(()=>true);}catch{/* Native close still verifies unfinished work. */}
+  },[desktopConnection]);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [setupRequired, setSetupRequired] = useState(false);
   const [activation,setActivation]=useState<Activation|null>(null);
@@ -1686,15 +1687,15 @@ export default function App() {
               {desktopUpdate&&currentRole==='Super Admin'&&<button type="button" onClick={()=>navigateToTab('software-update')} className="rounded-lg bg-blue-50 border border-blue-200 px-2 py-1.5 text-xs font-bold text-blue-900">Update {desktopUpdate} available</button>}
               <span className="hidden xl:flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs font-semibold text-slate-600"><Store className="h-4 w-4 text-amber-600" /> <span className="max-w-[170px] truncate">{businessName}</span></span>
               {(['Super Admin', 'Store Manager', 'Cashier'] as Role[]).includes(currentRole) && (
-                <button type="button" disabled={!workspaceReady} onClick={() => { if(activeTab==='pos')window.dispatchEvent(new Event('ars:new-invoice'));else navigateToTab('pos'); }} className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-slate-900 hover:bg-amber-300 transition shadow-sm">
+                <button type="button" disabled={!workspaceReady||billingPaused} onClick={() => { if(activeTab==='pos')window.dispatchEvent(new Event('ars:new-invoice'));else navigateToTab('pos'); }} className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-slate-900 hover:bg-amber-300 transition shadow-sm">
                   <Bolt className="h-4 w-4" /> <span className="hidden sm:inline">{activeTab==='pos'?'New Invoice':'Open Billing'}</span><span className="sm:hidden">Invoice</span>
                 </button>
               )}
             </div>
           </div>
           {desktopConnection!=='unknown'&&desktopConnection!=='ready'&&<div role="status" className="mx-auto mt-2 max-w-[1800px] rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-slate-800">
-            <strong>{desktopConnection==='recovery-checking'?'Automatic recovery checks in progress':desktopConnection==='recovery-required'?'Recovery needs attention':desktopConnection==='checking'?'Restoring connection':desktopConnection==='protected'?'Maintenance in progress':'Connection temporarily unavailable'}</strong>
-            <span className="ml-2">{desktopConnection==='recovery-checking'?'Billing is paused while the system checks the database. Keep this window open; if checks continue for a long time, open Maintenance Center.':desktopConnection==='recovery-required'?'Billing is paused to protect your records. Open Maintenance Center for recovery; do not reinstall.':desktopConnection==='protected'?'Billing is paused until maintenance completes.':desktopConnection==='checking'?'The system is checking the database automatically. No restart is needed while checking.':'The system will check the connection again automatically.'} Your workspace remains open. Do not repeat an unconfirmed sale or payment.</span>
+            <strong>{desktopConnection==='recovery-checking'?'Automatic recovery checks in progress':desktopConnection==='recovery-required'?'Recovery needs attention':desktopConnection==='checking'?'Reconnecting to the database':desktopConnection==='protected'?'Maintenance in progress':'Connection temporarily unavailable'}</strong>
+            <span className="ml-2">{desktopConnection==='recovery-checking'?'Billing is paused while the system checks the database. Keep this window open; if checks continue for a long time, open Maintenance Center.':desktopConnection==='recovery-required'?'Billing is paused to protect your records. Open Maintenance Center for recovery; do not reinstall.':desktopConnection==='protected'?'Billing is paused until maintenance completes.':desktopConnection==='checking'?'Billing is paused. Keep ARS open while it checks the connection automatically.':'The system will check the connection again automatically.'} Your workspace remains open. Do not repeat an unconfirmed sale or payment.</span>
           </div>}
         </header>
         <div className="p-2 sm:px-3">
@@ -1741,6 +1742,8 @@ export default function App() {
 
               {activeTab === 'pos' && (
                 <POSView
+                  billingPaused={billingPaused}
+                  pauseGeneration={pauseGeneration}
                   key={`${authUser.email}:${taxConfig.activeShopId || selectedShopId}`}
                   draftOwner={authUser.email}
                   products={products}

@@ -51,7 +51,7 @@ test('scheduled work can defer during a live writer check, including failed chec
 });
 
 import {confirmRegisteredIdleWriterHeartbeat as registered} from '../scripts/writer-heartbeat-recheck.mjs';
-const idle = () => ({eligible:()=>true,onRetry:()=>{},idleCheckpoint:()=>'a'.repeat(64),now:()=>60000,lastVerifiedAt:1000});
+const idle = () => ({eligible:()=>true,onRetry:()=>{},idleCheckpoint:()=>'a'.repeat(64),now:()=>60000,lastVerifiedAt:1000,wait:async()=>{}});
 
 test('wake after a long idle gap can survive five delayed reads without changing writer',async()=>{
  let calls=0,pauses=0;
@@ -89,5 +89,73 @@ test('wake grace stops on changed checkpoint, completed activity, lost session o
   if(failure==='transport')await assert.rejects(result,/session ended/);
   else assert.equal(await result,false);
   assert.equal(calls,5);
+ }
+});
+
+test('a timeout delivered at resume gets a fresh window even on the last pre-sleep read',async()=>{
+ for(const [limit,wasChecking] of [[4,false],[6,true]]){
+  let clock=60000,calls=0,pauses=0;
+  const waits=[];
+  const result=await registered(async()=>{
+   calls++;
+   if(calls===limit)clock+=3600000;
+   if(calls<limit+6)throw timeout();
+   return true;
+  },{...idle(),lastVerifiedAt:wasChecking?1000:59000,now:()=>clock,onRetry:()=>pauses++,wait:async ms=>{waits.push(ms);clock+=ms;}});
+  assert.equal(result,true);
+  assert.equal(calls,limit+6);
+  assert.deepEqual(waits.slice(-5),[1000,2000,4000,8000,12000]);
+  assert.equal(pauses,1);
+ }
+});
+
+test('wake pause precedes reads and survives only the original idle checkpoint',async()=>{
+ for(const condition of ['activity','shutdown','changed','lost-checkpoint']){
+  let paused=false,active=false,digest='b'.repeat(64),epoch=0n,calls=0;
+  const result=await registered(async()=>{assert.ok(paused);calls++;throw timeout();},{
+   ...idle(),eligible:()=>!active,idleCheckpoint:()=>digest,activityEpoch:()=>epoch,onRetry:()=>{paused=true;},
+   wait:async()=>{
+    if(condition==='shutdown')active=true;
+    if(condition==='activity')epoch++;
+    if(condition==='changed')digest='a'.repeat(64);
+    if(condition==='lost-checkpoint')digest=undefined;
+   }
+  });
+  assert.equal(result,false);
+  assert.equal(calls,1);
+ }
+});
+
+test('a change while the first post-wake query is running invalidates the answer',async()=>{
+ let epoch=0n;
+ assert.equal(await registered(async()=>{epoch++;return true;},{...idle(),activityEpoch:()=>epoch}),false);
+});
+
+test('busy and unverified desktops never accept a pre-sleep answer as current',async()=>{
+ for(const mode of [{eligible:()=>false},{idleCheckpoint:()=>undefined}]){
+  let clock=60000;
+  assert.equal(await registered(async()=>{clock+=120000;return true;},{...idle(),...mode,now:()=>clock}),false);
+ }
+});
+
+test('repeated suspend and clock reversal cannot create an endless recovery loop',async()=>{
+ let clock=60000,calls=0;
+ const ok=await registered(async()=>{calls++;clock+=calls%2?30000:-30000;return true;},{...idle(),now:()=>clock});
+ assert.equal(ok,false);assert.equal(calls,12);
+});
+
+test('sleep during the final backoff restarts the wake window once, ordinary waits do not',async()=>{
+ for(const suspend of [false,true]){
+  let clock=60000,calls=0,waits=0;
+  const result=registered(async()=>{
+   if(++calls<11)throw timeout();
+   return true;
+  },{...idle(),now:()=>clock,wait:async ms=>{
+   clock+=ms;
+   if(++waits===5&&suspend)clock+=3600000;
+  }});
+  if(suspend)assert.equal(await result,true);
+  else await assert.rejects(result,/Query read timeout/);
+  assert.equal(calls,suspend?11:6);
  }
 });
