@@ -433,6 +433,7 @@ jobs:
       - name: Frontend and server production build
         run: npm run build
       - name: Check ERP layouts, email, customer registration, offline practice and cleanup
+        id: screen_review
         if: (github.ref == 'refs/heads/codex/windows-owner-otp-shutdown-test' || (github.ref == 'refs/heads/codex/windows-v1.0.32-test-handover' || github.ref == 'refs/heads/codex/windows-erp-resume-test'))
         run: |
           node tests/ui/check-layout.cjs
@@ -443,7 +444,7 @@ jobs:
           node tests/ui/check-first-login-resume.cjs
           node tests/ui/check-practice.cjs
       - name: Retain TEST screen review
-        if: always() && (github.ref == 'refs/heads/codex/windows-owner-otp-shutdown-test' || (github.ref == 'refs/heads/codex/windows-v1.0.32-test-handover' || github.ref == 'refs/heads/codex/windows-erp-resume-test'))
+        if: always() && (steps.screen_review.outcome == 'success' || steps.screen_review.outcome == 'failure')
         uses: actions/upload-artifact@v4
         with:
           name: ars-test-ui-review

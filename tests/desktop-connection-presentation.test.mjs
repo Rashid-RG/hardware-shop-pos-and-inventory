@@ -203,13 +203,16 @@ test('receipt failures never retry checkout, repeat printing or report a saved i
  const src=readFileSync(new URL('../src/components/POSView.tsx',import.meta.url),'utf8');
  const section=src.slice(src.indexOf('const submitCheckout=async'),src.indexOf('// Shortcuts share the ordinary UI controls'));
  const body=stripTypeScriptTypes(section)+'\nsubmitCheckout';
- for(const scenario of ['blocked','popup-error','print-error','audit-error','epson','qr','refresh','unconfirmed','normal']){
+ for(const scenario of ['blocked','popup-error','print-error','audit-error','epson','qr','refresh','unconfirmed','normal','save-only','retry-save','retry-print']){
+  const pendingPrint=!['save-only','retry-save'].includes(scenario);
+  let previews=0;
   const warnings=[],errors=[],sales=[],checkoutLock={current:false};
   let submitting=false,uncertain=false,receipt,prints=0,audits=0,removed=0;
   const deps={
-   AbortSignal,checkoutLock,billingPaused:false,epson:{target:scenario==='epson'},activeShopName:'TEST',draftKey:'draft',
+   AbortSignal,checkoutLock,pendingPrint,billingPaused:false,epson:{target:scenario==='epson'},activeShopName:'TEST',draftKey:'draft',
    setCheckoutUncertain:v=>{uncertain=v;},setIsSubmitting:v=>{submitting=v;},setReceiptModel:v=>{receipt=v;},
    createPrintWindow:()=>{
+    previews++;
     if(scenario==='popup-error')throw Error('popup denied');
     if(scenario==='blocked')return null;
     return {closed:false,close(){throw Error('window already closed');}};
@@ -234,7 +237,10 @@ test('receipt failures never retry checkout, repeat printing or report a saved i
    onRefreshDb:()=>{if(scenario==='refresh')throw Error('refresh failed');}
   };
   for(const [,key] of section.matchAll(/\b(set[A-Z]\w*)\(/g))deps[key]??=()=>{};
-  await runInNewContext(body,deps)('same request',true);
+  const submit=runInNewContext(body,deps);
+  if(scenario.startsWith('retry-'))await submit('same request');
+  else await submit('same request',pendingPrint);
+  assert.equal(previews,pendingPrint&&scenario!=='epson'?1:0,scenario);
   assert.equal(checkoutLock.current,false,scenario);
   assert.equal(submitting,false,scenario);
   assert.deepEqual(sales,['same request'],scenario);
@@ -242,8 +248,9 @@ test('receipt failures never retry checkout, repeat printing or report a saved i
   assert.equal(removed,uncertain?0:1,scenario);
   assert.equal(receipt?.invoiceNumber,uncertain?undefined:'INV-1',scenario);
   assert.equal(errors.length,uncertain?1:0,scenario);
-  assert.equal(audits,['unconfirmed','blocked','popup-error'].includes(scenario)?0:1,scenario);
-  assert.equal(prints,['normal','qr','refresh','print-error'].includes(scenario)?1:0,scenario);
-  if(!['normal','qr','unconfirmed'].includes(scenario))assert.match(warnings.join(' '),/saved/i,scenario);
+  assert.equal(audits,!pendingPrint||['unconfirmed','blocked','popup-error'].includes(scenario)?0:1,scenario);
+  assert.equal(prints,['normal','qr','refresh','print-error','retry-print'].includes(scenario)?1:0,scenario);
+  if(!pendingPrint||scenario==='retry-print')assert.deepEqual(warnings,[]);
+  else if(!['normal','qr','unconfirmed'].includes(scenario))assert.match(warnings.join(' '),/saved/i,scenario);
  }
 });

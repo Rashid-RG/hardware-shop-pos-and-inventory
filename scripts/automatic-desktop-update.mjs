@@ -35,7 +35,7 @@ export function createAutomaticDesktopUpdate({download,allowed,idle=()=>true}){
  return Object.freeze({
   observe(offer){
    deferred=undefined;
-   if(offer?.state!=='available'||!stable(offer.version)||attempted===offer.version)return false;
+   if(allowed()!==true||offer?.state!=='available'||!stable(offer.version)||attempted===offer.version)return false;
    // Never interfere with an explicit manual operation or resume a cancelled
    // or failed attempt repeatedly while the operator is using the POS.
    const current=download.status();
@@ -60,7 +60,7 @@ export function createAutomaticDesktopUpdate({download,allowed,idle=()=>true}){
    return true;
   },
   readyVersion(offer){
-   if(idle()!==true||allowed()!==true||offer?.state!=='available'||!stable(offer.version))return null;
+   if(allowed()!==true||idle()!==true||offer?.state!=='available'||!stable(offer.version))return null;
    const current=download.status();
    return current.version===offer.version&&['build-staged','backup-ready'].includes(current.phase)?offer.version:null;
   }

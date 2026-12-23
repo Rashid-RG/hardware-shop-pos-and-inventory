@@ -11,6 +11,19 @@ function fixture(){
  return {coordinator,calls,set:next=>state=next,disable:()=>enabled=false};
 }
 const offer={state:'available',version:'1.0.18'};
+test('protected startup cannot inspect, defer or start an update even when the desktop is quiet',()=>{
+ for(const permission of [false,undefined,'true',1]){
+  let allowed=permission;
+  const coordinator=createAutomaticDesktopUpdate({allowed:()=>allowed,idle:()=>true,download:{
+   status:()=>assert.fail('checked download while blocked'),
+   prepareOneClick:()=>assert.fail('prepared download while blocked')
+  }});
+  assert.equal(coordinator.observe(offer),false);
+  assert.equal(coordinator.readyVersion(offer),null);
+  allowed=true;
+  assert.equal(coordinator.takeDeferredCheck({...offer,checking:false,checkedAt:new Date(0).toISOString()}),false);
+ }
+});
 test('signed offer starts background preparation once, never starts installation',()=>{
  const f=fixture();
  for(const value of [{state:'unavailable'},null,{state:'available',version:'1.0.18;bad'}])assert.equal(f.coordinator.observe(value),false);
