@@ -121,3 +121,47 @@ test('a paid invoice confirmation cannot cross a billing pause, even after recon
   if(scenario==='resumed')assert.match(warning,/payment already received/);
  }
 });
+
+test('two stale replies yield to the normal timer without reopening checkout or hiding an incident',async()=>{
+ for(const incident of [false,true]){
+  let now=1000,calls=0;
+  const seen=[];
+  const monitor=createDesktopReadinessMonitor({now:()=>now,show:s=>seen.push(s),read:async()=>{
+   if(++calls<=2){
+    now+=3600000;
+    return reply(incident&&calls===1?{database:'recovery-required'}:ready);
+   }
+   return reply(ready);
+  }});
+  await monitor.tick();
+  assert.equal(calls,2);
+  assert.equal(seen.at(-1),incident?'recovery-required':'checking');
+  assert.ok(!seen.includes('ready'));
+  now+=1999;await monitor.tick();assert.equal(calls,2);
+  now++;await monitor.tick();assert.equal(calls,3);
+  assert.equal(seen.at(-1),'ready');
+  monitor.dispose();
+ }
+});
+
+test('seven simulated idle days retain normal polling, survive nightly gaps and never overlap reads',async()=>{
+ let now=1000,reads=0,pauses=0,active=0,status;
+ const monitor=createDesktopReadinessMonitor({
+  now:()=>now,show:s=>{status=s;},onPause:()=>pauses++,
+  read:async()=>{assert.equal(++active,1);reads++;await Promise.resolve();active--;return reply(ready);}
+ });
+ for(let day=0;day<7;day++){
+  const start=reads;
+  for(let tick=0;tick<21600;tick++){
+   await Promise.all([monitor.tick(),monitor.tick()]);
+   assert.equal(status,'ready');
+   now+=2000;
+  }
+  assert.equal(reads-start,2700);
+  now+=12*3600000;
+ }
+ assert.equal(pauses,6);
+ monitor.dispose();
+ await monitor.tick(true);
+ assert.equal(reads,18900);
+});

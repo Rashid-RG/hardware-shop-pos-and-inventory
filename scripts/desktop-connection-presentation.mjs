@@ -23,7 +23,7 @@ export function createDesktopReadinessMonitor({read,show,now=Date.now,onPause=()
   show(previous);
  };
  const gap=(from,to)=>to<from||to-from>8000;
- async function tick(force=false){
+ async function poll(force,canRefresh){
   if(disposed)return;
   const time=now(),resumed=gap(lastTick,time);
   lastTick=time;
@@ -50,10 +50,18 @@ export function createDesktopReadinessMonitor({read,show,now=Date.now,onPause=()
    // The network callback may run before the first timer after resume.
    // Preserve explicit incident evidence even if that response is old.
    if(body?.database==='recovery-required')publish(false,body);
-   return tick(true);
+   // A delayed read can itself span another sleep. Bound the immediate
+   // refresh so a slow service cannot create an endless promise chain.
+   if(canRefresh)return poll(true,false);
+   lastTick=finished;
+   if(previous==='ready'||previous==='unknown'||previous==='unavailable'){
+    publish(false,{database:'connection-checking'});
+   }
+   nextPoll=finished+2000;
+   return;
   }
   publish(ok,body);
   nextPoll=finished+(['checking','unavailable','recovery-checking'].includes(previous)?2000:15000);
  }
- return {tick,dispose(){disposed=true;pending?.abort();pending=null;}};
+ return {tick:(force=false)=>poll(force,true),dispose(){disposed=true;pending?.abort();pending=null;}};
 }

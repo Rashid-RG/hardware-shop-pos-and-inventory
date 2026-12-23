@@ -418,6 +418,11 @@ test('isolated recovery service hands keys to a second approved PC only, without
  await assert.rejects(second.recoverKeys({deviceId,expectedEmail,recoveryCode:randomSecret()}));
  assert.deepEqual(await second.recoverKeys({deviceId,expectedEmail,recoveryCode}),keys);
  for(const privateValue of [...Object.values(keys),recoveryCode])assert.ok(!requests.join('').includes(privateValue));
+ if(process.env.ARS_ENCRYPTED_REPLACEMENT_CI==='1'){
+  const {encryptedReplacement}=await import('./encrypted-replacement-fixture.mjs');
+  const fixture=Buffer.from('synthetic replacement archive'.repeat(4096));
+  await encryptedReplacement(fixture,keys,()=>second.recoverKeys({deviceId,expectedEmail,recoveryCode}));
+ }
  const listed=await first.listOtherDevices(credentials);
  assert.deepEqual(listed.devices.map(d=>d.deviceId),[deviceId]);
  assert.deepEqual(Object.keys(listed.devices[0]).sort(),['authorizedAt','deviceId','expiresAt']);

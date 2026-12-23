@@ -142,7 +142,7 @@ test('cashier check exits before interactive tools, with one guided step and opt
  assert.match(source,/\$picker.FileName=\$script:verifiedReviewArchive/);
 });
 
-import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,rm,realpath} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {inspectReviewEntry} from '../scripts/writer-loss-inspection.mjs';
@@ -168,4 +168,30 @@ test('review entry check precedes the file picker and fresh backup rechecks diag
  const backup=source.slice(source.indexOf('$freshBackup.Add_Click({'),source.indexOf('$continuationImport=New-Object'));
  assert.match(backup,/fresh-incident-backup-verified[\s\S]*writer-loss-offline-diagnostics[\s\S]*Get-ArsReviewGuidance \$data[\s\S]*Test-ArsReviewSuggestion \$data[\s\S]*if \(-not \$guidance\)[\s\S]*Set-ArsRecoveryRecommendation 'review'/);
  assert.doesNotMatch(backup,/PerformClick|Read-ArsIncidentReviewNotes|PREPARE INCIDENT REVIEW/);
+});
+
+import {inspectWriterLoss,observedHeartbeatTimeout} from '../scripts/writer-loss-inspection.mjs';
+test('only one matching managed incident may explain a wake-time timeout, never authorize billing',async t=>{
+ const state=await realpath(await mkdtemp(join(tmpdir(),'ars-incident-')));
+ t.after(()=>rm(state,{recursive:true,force:true}));
+ const root=join(state,'runtime'),control=join(state,'desktop-control');
+ await mkdir(root);await mkdir(control);
+ const marker=join(root,'.ars-writer-loss.json');
+ await writeFile(marker,JSON.stringify({schema:1,reason:'writer-lease-lost',reconciliationRequired:true,pid:123,recordedAt:'2026-12-22T06:20:19.573Z'}));
+ const incident=await inspectWriterLoss(root);
+ const check=()=>observedHeartbeatTimeout(root,incident,state);
+ const save=(letter,patch={})=>writeFile(join(control,'session-diagnostic-'+letter.repeat(32)+'-writer-cause.json'),
+  JSON.stringify({schema:1,kind:'windows-writer-failure-diagnostic',pid:123,pipe:'ars-pos-'+letter.repeat(32),
+   recordedAt:'2026-12-22T06:20:19.586Z',checkpointDigest:'f'.repeat(64),startupAllowed:false,
+   recoveryAllowed:false,startupGateHeld:false,origin:'heartbeat',classification:'query-read-timeout',...patch}));
+ assert.equal(await check(),false);
+ for(const patch of [{pid:124},{origin:'commit'},{startupGateHeld:true},{classification:'session-ended'},
+    {recoveryAllowed:true},{pipe:'invalid'},{recordedAt:'2026-12-22T10:20:19Z'}]){
+  await save('a',patch);assert.equal(await check(),false);
+ }
+ await save('a');assert.equal(await check(),true);
+ assert.equal(await observedHeartbeatTimeout(root,incident,join(state,'other')),false);
+ assert.deepEqual(await inspectWriterLoss(root),incident);
+ assert.equal(incident.startupAllowed,false);assert.equal(incident.recoveryAllowed,false);
+ await save('b');assert.equal(await check(),false);
 });

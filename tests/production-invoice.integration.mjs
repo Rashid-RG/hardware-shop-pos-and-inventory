@@ -8,6 +8,7 @@ import {mkdtemp,readFile,readdir,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import pg from 'pg';
+import {execFileSync} from 'node:child_process';
 import {approveInvoiceDevice} from '../cloud/production/operator.mjs';
 import {firstMigration} from '../cloud/production/prepare.mjs';
 import {dispatchInvoice} from '../cloud/production/invoices.mjs';
@@ -100,7 +101,7 @@ async function local(t){
  return db;
 }
 
-for(const scenario of ['accepted','uncertain','withdrawn','offline',...(process.env.ARS_DESKTOP_UI_CI==='1'?['desktop']:[])])test('posted sale with invoice consent, outcome '+scenario,async t=>{
+for(const scenario of ['accepted','uncertain','withdrawn','offline','offline-withdrawn','offline-address-change',...(process.env.ARS_DESKTOP_UI_CI==='1'?['desktop']:[])])test('posted sale with invoice consent, outcome '+scenario,async t=>{
  const lost=scenario==='uncertain';
  const f=await service(t),db=await local(t);
  f.sql.exec('UPDATE ars_production_binding SET enabled=1');
@@ -185,7 +186,8 @@ for(const scenario of ['accepted','uncertain','withdrawn','offline',...(process.
  }finally{c.release();}
  const context={guard,client:f.client,binding,ownerRevision:scope.originalOwnerRevision,
   identity:f.bootstrapId,current:async()=>true};
- const run=productionInvoiceCycle({db,scope,allowed:profile.allowed,shops:async()=>[shop],logo:()=>null,openContext:async()=>context});
+ const startWorker=()=>productionInvoiceCycle({db,scope,allowed:profile.allowed,shops:async()=>[shop],logo:()=>null,openContext:async()=>context});
+ let run=startWorker();
  config.ARS_MANAGED_MAIL_STAGING='true';
  assert.equal(await run(),'paused');
  delete config.ARS_MANAGED_MAIL_STAGING;
@@ -216,21 +218,36 @@ for(const scenario of ['accepted','uncertain','withdrawn','offline',...(process.
   assert.equal(f.sends.length,2);
   return;
  }
- if(scenario==='offline'){
+ if(scenario.startsWith('offline')){
   f.state.offline=true;
-  assert.equal(await run(),'retry');
-  assert.equal(f.sends.length,2);
-  assert.equal((await db.query("SELECT 1 FROM ars_customer_email_attempts WHERE job_id LIKE 'production:%'")).rowCount,0);
-  assert.equal(await run(),'idle','respect the retry delay');
+  for(let n=1;n<=3;n++){
+   assert.equal(await run(),'retry');
+   assert.equal(f.sends.length,2);
+   assert.equal((await db.query("SELECT 1 FROM ars_customer_email_attempts WHERE job_id LIKE 'production:%'")).rowCount,0);
+   const delay=await db.query("SELECT failures,next_attempt_at>now() AS waiting FROM ars_customer_email_preflight WHERE job_id LIKE 'production:%'");
+   assert.equal(Number(delay.rows[0].failures),n);
+   assert.equal(delay.rows[0].waiting,true);
+   run=startWorker();
+   assert.equal(await run(),'idle','respect persisted retry delay after restarting the worker');
+   await db.query("UPDATE ars_customer_email_preflight SET next_attempt_at=now()-interval '1 second' WHERE job_id LIKE 'production:%'");
+  }
+  if(scenario==='offline-withdrawn')await db.query("UPDATE ars_customer_email_preferences SET enabled=false WHERE customer_id='buyer'");
+  if(scenario==='offline-address-change')await db.query("UPDATE customers SET email='changed@example.invalid' WHERE id='buyer'");
   f.state.offline=false;
-  await db.query("UPDATE ars_customer_email_preflight SET next_attempt_at=now()-interval '1 second'");
+  if(scenario!=='offline'){
+   assert.equal(await run(),'idle');
+   assert.equal(await startWorker()(),'idle');
+   assert.equal(f.sends.length,2);
+   assert.equal((await db.query("SELECT 1 FROM ars_customer_email_attempts WHERE job_id LIKE 'production:%'")).rowCount,0);
+   return;
+  }
  }
  f.state.lost=lost;
  const attempt=run();
  assert.equal(await run(),'paused','concurrent tick must not submit again');
  assert.equal(await attempt,lost?'uncertain':'accepted');
  assert.equal(await run(),'idle');
- const restarted=productionInvoiceCycle({db,scope,allowed:profile.allowed,shops:async()=>[shop],logo:()=>null,openContext:async()=>context});
+ const restarted=startWorker();
  assert.equal(await restarted(),'idle','restart must not replay either accepted or uncertain submissions');
  assert.equal(f.sends.length,3);
  const message=f.sends.at(-1);
@@ -238,7 +255,20 @@ for(const scenario of ['accepted','uncertain','withdrawn','offline',...(process.
  assert.equal(message.sender.email,'business@example.com');
  assert.equal(message.attachment.length,1);
  assert.match(message.attachment[0].name,/INV-01.*\.pdf$/);
- assert.equal(Buffer.from(message.attachment[0].content,'base64').subarray(0,5).toString(),'%PDF-');
+ const pdf=Buffer.from(message.attachment[0].content,'base64');
+ assert.equal(pdf.subarray(0,5).toString(),'%PDF-');
+ if(process.env.ARS_VERIFY_ATTACHMENT_CI==='1'){
+  // Decode the final simulated provider payload, not a separate rendering.
+  const raw=execFileSync('pdftotext',['-raw','-','-'],{input:pdf,encoding:'utf8',timeout:10000});
+  const content=raw.replace(/\s+/g,'');
+  for(const field of ['INV-01','Customer:Sample','Hammer','Cash','DIGITALCOPY','SYSTEM-GENERATEDELECTRONICCOPY']){
+   assert.ok(content.includes(field),'Missing invoice field '+field);
+  }
+  assert.match(content,/TotalRs\.100\.00/);
+  assert.doesNotMatch(content,/OLDER|buyer@example|owner@example|CIManager|PRIVATEKEY/i);
+  const info=execFileSync('pdfinfo',['-'],{input:pdf,encoding:'utf8',timeout:10000});
+  assert.match(info,/Pages:\s+1\b/);
+ }
  assert.equal(f.sql.prepare("SELECT state FROM mail_delivery_ledger WHERE kind='customer-invoice'").get().state,lost?'uncertain':'accepted');
 });
 

@@ -469,6 +469,21 @@ jobs:
           cache: npm
       - name: Install locked dependencies
         run: npm ci
+      - name: Prepare offline PDF inspection and encrypted replacement fixtures on TEST
+        if: github.ref == 'refs/heads/codex/windows-erp-resume-test'
+        run: |
+          if ! command -v pdftotext || ! command -v pdfinfo || ! command -v rclone; then
+            sources=/etc/apt/sources.list.d/ubuntu.sources
+            test -f "$sources"
+            opts=(-o Dir::Etc::sourcelist="$sources" -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0)
+            sudo apt-get "${opts[@]}" update
+            sudo apt-get "${opts[@]}" install -y --no-install-recommends poppler-utils rclone
+          fi
+          command -v pdftotext
+          command -v pdfinfo
+          command -v rclone
+          echo 'ARS_ENCRYPTED_REPLACEMENT_CI=1' >> "$GITHUB_ENV"
+          echo 'ARS_VERIFY_ATTACHMENT_CI=1' >> "$GITHUB_ENV"
       - name: Desktop Chrome invoice replay and recovery with session-scoped PostgreSQL fixtures and simulated providers
         env:
           ARS_DESKTOP_UI_CI: '1'
@@ -549,7 +564,7 @@ jobs:
           ref: 0702c33ac94da2bb69dc61c53e1e221faff67dd1
           path: .ars-previous-052
           persist-credentials: false
-      - name: Rehearse v1.0.52 to v1.0.53 rollback, retry and restore on disposable data
+      - name: Rehearse v1.0.52 to v1.0.53 rollback, retry and encrypted replacement restore on disposable data
         if: github.ref == 'refs/heads/codex/windows-erp-resume-test'
         env:
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci

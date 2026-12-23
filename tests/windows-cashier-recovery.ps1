@@ -25,6 +25,11 @@ $checks.incidentRetained=$true
 $data.startupAllowed=$false
 $data.recoveryAllowed=$false
 $data.reviewEntry='retained'
+$data.heartbeatTimeoutObserved=$true
+$summary=Get-ArsCashierSummary $data
+if ($summary -notmatch 'took too long' -or $summary -notmatch 'No new form' -or $summary -notmatch 'Billing is paused' -or $summary -notmatch 'ARS-REVIEW') {throw 'Timeout guidance missing'}
+$data.heartbeatTimeoutObserved='private-fixture'
+if ((Get-ArsCashierSummary $data) -match 'took too long|private-fixture') {throw 'Invalid diagnostic displayed'}
 $data.reviewIncident='a'*64
 $script:verifiedReviewIncident=$data.reviewIncident
 $script:verifiedReviewArchive='ars-fixture-with-uploads.dump'

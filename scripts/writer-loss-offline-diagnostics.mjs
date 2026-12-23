@@ -5,7 +5,7 @@ import {pathToFileURL} from 'node:url';
 import dotenv from 'dotenv';
 import pg from 'pg';
 import {inspectRecoveryPreflight} from './writer-loss-recovery-preflight.mjs';
-import {inspectWriterLoss,inspectReviewEntry} from './writer-loss-inspection.mjs';
+import {inspectWriterLoss,inspectReviewEntry,observedHeartbeatTimeout} from './writer-loss-inspection.mjs';
 import {inspectRecoveryReconciliation} from './writer-loss-reconciliation-summary.mjs';
 export function localConnectionConfig(value){
  const u=new URL(value);
@@ -42,9 +42,11 @@ export async function offlineRecoveryDiagnostics(runtimeRoot,expected){
   if(preflight.checks?.databaseIdentityMatched!==true)return preflight;
   const reconciliation=await inspectRecoveryReconciliation(client,expected);
   const reviewEntry=await inspectReviewEntry(root,incident);
+  const timedOut=process.platform==='win32'&&!!process.env.LOCALAPPDATA&&
+   await observedHeartbeatTimeout(root,incident,join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor'));
   const final=await inspectWriterLoss(root);
   if(final.incidentDigest!==incident.incidentDigest)return {state:'incident-invalid',...blocked};
-  return {...preflight,reconciliation,reviewEntry,reviewIncident:incident.incidentDigest};
+  return {...preflight,reconciliation,reviewEntry,reviewIncident:incident.incidentDigest,...(timedOut?{heartbeatTimeoutObserved:true}:{})};
  }catch{return {state:'offline-diagnostics-unavailable',...blocked};}
  finally{if(client)await client.end().catch(()=>{});}
 }

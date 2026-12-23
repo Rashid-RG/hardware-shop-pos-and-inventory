@@ -23,6 +23,8 @@ const date = '2026-06-01T10:00:00Z';
 
 async function seed(db, hash) {
   await db.initDbTables();
+  const {initFinancialAccounts}=await import(previous+'backend/financialAccounts.ts');
+  await initFinancialAccounts(db.pool);
   await db.pool.query("INSERT INTO users(id,email,name,role,password_hash) VALUES ('admin','owner@example.invalid','CI Owner','Super Admin',$1)", [hash]);
   await db.pool.query(`
     INSERT INTO store_settings(id,tax_rate,store_name,currency,invoice_prefix,active_shop_id,shop_profiles)
@@ -41,6 +43,29 @@ async function seed(db, hash) {
   await db.checkoutTransaction(sale,'Super Admin','CI Hardware');
   assert.equal(sale.invoiceNumber,'ARS-INV-26-10010');
   assert.equal(Number((await db.pool.query("SELECT quantity FROM products WHERE id='bolt'")).rows[0].quantity),8);
+  // Receive stock, sell on credit and collect part of the outstanding
+  // balance locally. All these rows must survive both migrations and restore.
+  await db.pool.query("INSERT INTO suppliers(id,shop_id,name,company_name,phone) VALUES ('supplier','shop','CI Supplier','CI Company','0700000000')");
+  await db.createPurchaseOrder({
+    id:'purchase',shopId:'shop',poNumber:'PO-01',date,supplierId:'supplier',supplierName:'CI Supplier',
+    status:'Pending',items:[{productId:'bolt',productName:'Bolt',quantity:5,costPrice:50}],total:250
+  });
+  const quantity=async()=>Number((await db.pool.query("SELECT quantity FROM products WHERE id='bolt'")).rows[0].quantity);
+  assert.equal(await quantity(),8);
+  await db.receivePurchaseOrder('purchase','shop','CI Owner');
+  await assert.rejects(db.receivePurchaseOrder('purchase','shop','CI Owner'),/already received/);
+  assert.equal(await quantity(),13);
+  const credit={id:'credit-sale',shopId:'shop',date,customerId:'buyer',customerName:'Test Buyer',cashierName:'CI Owner',
+    items:[{productId:'bolt',productName:'Bolt',quantity:3,sellingPrice:100,costPrice:50,discount:0,discountAmount:0}],
+    subtotal:300,tax:0,discountAmount:0,total:300,paymentMethod:'Credit Account',paymentStatus:'CREDIT SALE',status:'Completed'};
+  await db.checkoutTransaction(credit,'Super Admin','CI Hardware');
+  assert.equal(credit.invoiceNumber,'ARS-INV-26-10011');
+  assert.equal(await quantity(),10);
+  const debt=async()=>Number((await db.pool.query("SELECT credit_balance FROM customers WHERE id='buyer'")).rows[0].credit_balance);
+  assert.equal(await debt(),300);
+  await db.addCustomerCreditPayment({id:'receipt',shopId:'shop',customerId:'buyer',customerName:'Test Buyer',
+    amount:125,date:'2026-06-01',paymentMethod:'Bank Transfer',note:'CI collection',createdBy:'CI Owner'});
+  assert.equal(await debt(),175);
   // One batch keeps both lines inside the same transaction for deferred balance checks.
   await db.pool.query(`
     BEGIN;
@@ -66,6 +91,7 @@ async function snapshot(db) {
     if (rows.length) result[tablename] = createHash('sha256').update(JSON.stringify(rows)).digest('hex');
   }
   for (const name of ['users','store_settings','products','customers','sales_transactions','sales_transaction_items',
+    'suppliers','purchase_orders','purchase_order_items','customer_credit_payments',
     'stock_logs','activity_logs','ars_invoice_counter','ars_gl_journals','ars_gl_lines']) assert.ok(result[name],name);
   return result;
 }
@@ -93,6 +119,7 @@ async function interruptMigration(db) {
 }
 
 test('v1.0.52 checkout and ledger survive failed migration, retry, restart and independent restore', async t => {
+  const network=t.mock.method(globalThis,'fetch',async()=>{throw Error('Offline TEST shop');});
   const {default:pg} = await import('pg');
   const {default:bcrypt} = await import('bcryptjs');
   const admin = new pg.Client({connectionString:process.env.DATABASE_URL});
@@ -130,15 +157,32 @@ test('v1.0.52 checkout and ledger survive failed migration, retry, restart and i
   const client = await next.pool.connect();
   try {
     await client.query('BEGIN');
-    assert.equal(await allocateInvoiceNumber(client,'shop',date),'ARS-INV-26-10011');
+    assert.equal(await allocateInvoiceNumber(client,'shop',date),'ARS-INV-26-10012');
   } finally {
     await client.query('ROLLBACK');
     client.release();
   }
-  execFileSync('docker',['exec','-i',container,'pg_restore','--exit-on-error','--no-owner','-U','postgres','-d',restored],{input:dump});
+  const {encryptedReplacement}=await import('./encrypted-replacement-fixture.mjs');
+  const legacyKeys=await import(previous+'cloud/account-broker/recovery-envelope.mjs');
+  const currentKeys=await import('../cloud/account-broker/recovery-envelope.mjs');
+  const credentials={ownerId:'upgrade-owner',recoveryCode:legacyKeys.generateRecoveryCode()};
+  const original={password:randomKey(),salt:randomKey(),driveAccountId:'ci-upgrade-drive'};
+  const sealed=await legacyKeys.sealRecoveryKeys({...credentials,...original});
+  const recoveredDump=await encryptedReplacement(dump,original,()=>currentKeys.openRecoveryKeys(sealed,credentials));
+  execFileSync('docker',['exec','-i',container,'pg_restore','--exit-on-error','--no-owner','-U','postgres','-d',restored],{input:recoveredDump});
   const copy = new pg.Client({connectionString:base + restored});
   await copy.connect();
-  try { assert.deepEqual(await snapshot(copy),before); }
+  try {
+    assert.deepEqual(await snapshot(copy),before);
+    assert.equal(network.mock.callCount(),0);
+    assert.equal(Number((await copy.query("SELECT credit_balance FROM customers WHERE id='buyer'")).rows[0].credit_balance),175);
+    assert.equal(Number((await copy.query("SELECT quantity FROM products WHERE id='bolt'")).rows[0].quantity),10);
+    const restoredAdmin=(await copy.query("SELECT role,password_hash FROM users WHERE id='admin'")).rows[0];
+    assert.equal(restoredAdmin.role,'Super Admin');
+    assert.ok(await bcrypt.compare(password,restoredAdmin.password_hash));
+    assert.equal(await bcrypt.compare(randomKey(),restoredAdmin.password_hash),false);
+    assert.equal((await copy.query("SELECT store_name FROM store_settings WHERE id='default'")).rows[0].store_name,'CI Hardware');
+  }
   finally { await copy.end(); }
 });
 

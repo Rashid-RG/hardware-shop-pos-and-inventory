@@ -636,6 +636,12 @@ function Get-ArsCashierSummary($Data) {
   else {$code='REVIEW'}
  }
  $help=if ($code -ceq 'REVIEW') {'The backup check passed. An administrator needs to check the records. You can close this window.'} else {'You can close this window. Your administrator can check the cause.'}
+ if ($code -ceq 'REVIEW' -and $Data.reviewEntry -ceq 'retained') {
+  $help='Your review is on file. Keep the backup. No new form or backup is needed.'
+ }
+ if ($Data.heartbeatTimeoutObserved -is [bool] -and $Data.heartbeatTimeoutObserved) {
+  $help='A database check took too long.'+[Environment]::NewLine+$help
+ }
  return "Billing is paused. Do not repeat a sale or payment.
 $help
 
@@ -871,6 +877,9 @@ $refresh.Add_Click({
   if ($data.state -notin @('preflight-matched-review-required','preflight-blocked')) { throw 'Diagnostics unavailable.' }
   $labels=[ordered]@{incidentRetained='Incident evidence retained';evidenceIntegrityMatched='Evidence integrity';restoreReceiptMatched='Isolated restore receipt';databaseIdentityMatched='Database identity';noDatabaseActivityObserved='Outstanding database activity check'}
   $lines=@()
+  if ($data.heartbeatTimeoutObserved -is [bool] -and $data.heartbeatTimeoutObserved) {
+   $lines+='A database check timed out. Check the last sale and payment against the original records before repeating either.'
+  }
   # This optional observation does not authorize recovery or restart.
   try {
    $observationRaw=@(& $node (Join-Path $PSScriptRoot 'show-writer-loss-activity.mjs') $root 2>$null)

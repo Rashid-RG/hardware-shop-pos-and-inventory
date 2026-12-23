@@ -1,5 +1,5 @@
 // Read-only incident evidence inspection. Never removes the startup marker.
-import {lstat,realpath,open} from 'node:fs/promises';
+import {lstat,realpath,open,readdir} from 'node:fs/promises';
 import {resolve,join} from 'node:path';
 import {createHash} from 'node:crypto';
 const blocked={startupAllowed:false,recoveryAllowed:false,requiresReview:true};
@@ -42,4 +42,44 @@ export async function inspectReviewEntry(root,incident){
   }
   return 'new';
  }catch{return 'unknown';}
+}
+
+// Optional display hint for a managed Windows session. It is never evidence
+// of a settled transaction, permission to restart, or proof of sleep.
+export async function observedHeartbeatTimeout(root,incident,state){
+ try{
+  const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
+  if(!same(root,join(state,'runtime'))||incident?.state!=='reconciliation-required')return false;
+  const control=join(state,'desktop-control');
+  if(!same(await realpath(control),control)||!(await lstat(control)).isDirectory())return false;
+  const read=async path=>{
+   const stat=await lstat(path);
+   if(!stat.isFile()||stat.nlink!==1||stat.size<1||stat.size>8192)throw Error('Invalid diagnostic');
+   const file=await open(path,'r');
+   try{
+    const actual=await file.stat();
+    if(actual.dev!==stat.dev||actual.ino!==stat.ino||actual.size!==stat.size)throw Error('Changed diagnostic');
+    const data=Buffer.alloc(8193);
+    if((await file.read(data,0,data.length,0)).bytesRead!==stat.size)throw Error('Changed diagnostic');
+    return data.subarray(0,stat.size);
+   }finally{await file.close();}
+  };
+  const marker=await read(join(root,'.ars-writer-loss.json'));
+  if(createHash('sha256').update(marker).digest('hex')!==incident.incidentDigest)return false;
+  const current=JSON.parse(marker.toString('utf8'));
+  if(current.reason!=='writer-lease-lost'||current.pid!==incident.pid||current.recordedAt!==incident.recordedAt)return false;
+  const candidates=(await readdir(control)).filter(n=>/^session-diagnostic-[a-f0-9]{32}-writer-cause\.json$/.test(n));
+  if(candidates.length>128)return false;
+  let match=null;
+  for(const name of candidates){
+   const record=JSON.parse((await read(join(control,name))).toString('utf8'));
+   const delta=Date.parse(record.recordedAt)-Date.parse(current.recordedAt);
+   if(record.pid!==current.pid||!Number.isFinite(delta)||Math.abs(delta)>60000)continue;
+   if(match||record.schema!==1||record.kind!=='windows-writer-failure-diagnostic'||
+      record.pipe!=='ars-pos-'+name.slice(19,51)||!/^[a-f0-9]{64}$/.test(record.checkpointDigest)||
+      record.startupAllowed!==false||record.recoveryAllowed!==false)return false;
+   match=record;
+  }
+  return match?.origin==='heartbeat'&&match.classification==='query-read-timeout'&&match.startupGateHeld===false;
+ }catch{return false;}
 }
