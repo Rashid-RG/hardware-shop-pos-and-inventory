@@ -3295,6 +3295,9 @@ app.get('/api/ready', async (req, res) => {
     const localProof=['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'');
     // Protected readiness exposes only the identity of its own writer lease,
     // never connection credentials. The native reviewer independently checks it.
+    // Only the local reviewer can correlate this response with the exact
+    // restart record consumed by this process. Never include the record itself.
+    const restartAcknowledgement=operationalReady&&localProof?recoveryColdStart?.releasedAcknowledgement():undefined;
     const recoveryWriter=recoveryColdStart&&!operationalReady&&localProof?await observeRecoveryWriter(lease,{ownSession:true}):undefined;
     if(singleWriterLease!==lease||!databaseWriteHealthy||interruptedWriteRequiresReview||shutdownRequested)throw Error('Writer readiness unavailable.');
     res.setHeader('Cache-Control','no-store');
@@ -3306,7 +3309,7 @@ app.get('/api/ready', async (req, res) => {
       operationalReady,
       businessTrafficAllowed:operationalReady,
       ...(['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '')
-        ? { buildVersion: buildPackage.version, processId: process.pid, ...(recoveryColdStart&&!operationalReady?{...recoveryColdStart.readinessProof(),recoveryWriter}:{}) }
+        ? { buildVersion: buildPackage.version, processId: process.pid, ...(restartAcknowledgement?{restartAcknowledgement}:{}), ...(recoveryColdStart&&!operationalReady?{...recoveryColdStart.readinessProof(),recoveryWriter}:{}) }
         : {}),
     });
   } catch (error) {

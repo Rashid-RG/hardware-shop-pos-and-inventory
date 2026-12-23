@@ -59,6 +59,17 @@ $activation.Add_Click({
  catch { [void][Windows.Forms.MessageBox]::Show('Activation review unavailable.','ARS Distributor') }
 })
 $close.Add_Click({$form.Close()})
+function Get-ArsRestartMessage($Result) {
+ if ($Result.state -is [string] -and $Result.state -ceq 'incident-restarted' -and
+     ($Result.processId -is [int] -or $Result.processId -is [long]) -and $Result.processId -gt 0 -and
+     $Result.operationalReady -is [bool] -and $Result.operationalReady -and
+     $Result.businessTrafficConfirmed -is [bool] -and $Result.businessTrafficConfirmed -and
+     $Result.restartResultRetained -is [bool] -and $Result.restartResultRetained -and
+     $Result.liveRestorePerformed -is [bool] -and -not $Result.liveRestorePerformed) {
+  return 'Recovery completed. The verified POS is ready for normal billing.'
+ }
+ return 'ARS-RESTART | Billing status is unconfirmed. Leave the current window open. Do not restart or repeat a sale or payment. Contact support.'
+}
 function Get-ArsRecoveryContext {
   $project=Split-Path -Parent $PSScriptRoot
   $state=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RS Nextward\ARS Distributor'
@@ -489,8 +500,7 @@ Choose Yes only if all listed items agree. Enter one shared record reference wit
    if ($LASTEXITCODE -ne 0) {throw 'Support request unavailable.'}
    $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
    if ($action -ceq 'CLOSE SIGNED SUPPORT INCIDENT') {
-    if ($result.state -cne 'incident-restarted' -or $result.operationalReady -ne $true -or $result.restartResultRetained -ne $true -or $result.liveRestorePerformed -ne $false) {throw 'Recovery readiness not verified.'}
-    $status.Text='Recovery completed. The verified POS is ready for normal billing.'
+    $status.Text=Get-ArsRestartMessage $result
     return
    }
    if ($action -ceq 'IMPORT SUPPORT RECOVERY APPROVAL') {
@@ -516,8 +526,7 @@ Choose Yes only if all listed items agree. Enter one shared record reference wit
   if ($LASTEXITCODE -ne 0) {throw 'Review verification failed.'}
   $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
   if ($action -ceq 'CLOSE VERIFIED WRITER INCIDENT') {
-   if ($result.state -cne 'incident-restarted' -or $result.operationalReady -ne $true -or $result.restartResultRetained -ne $true -or $result.liveRestorePerformed -ne $false) {throw 'Recovery readiness not verified.'}
-   $status.Text='Recovery completed. The verified POS is ready for normal billing.'
+   $status.Text=Get-ArsRestartMessage $result
    return
   }
   if ($result.state -cne 'protected-review-observed' -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Protected review unavailable.'}
@@ -919,8 +928,7 @@ $refresh.Add_Click({
      $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'COMPLETE VERIFIED RESTART ACKNOWLEDGEMENT' 2>$null)
      if ($LASTEXITCODE -ne 0) {throw 'Recovery acknowledgement unavailable.'}
      $completed=($raw -join [Environment]::NewLine)|ConvertFrom-Json
-     if ($completed.state -cne 'incident-restarted' -or $completed.operationalReady -ne $true) {throw 'Readiness not verified.'}
-     $status.Text='Recovery completed. The verified POS is ready for normal billing.'
+     $status.Text=Get-ArsRestartMessage $completed
     }
    } elseif ($closure.state -ceq 'interrupted-readiness-launch-prepared') {
     $status.Text='A signed readiness-only launch is prepared. Billing remains locked.'

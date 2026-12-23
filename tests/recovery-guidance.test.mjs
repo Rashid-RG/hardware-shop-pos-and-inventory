@@ -249,3 +249,93 @@ test('protected follow-up compares under the fence without issuing a closure bin
   }
  }
 });
+
+import {verifyRestartReadiness} from '../scripts/verify-installed-release-readiness.mjs';
+import {createServer} from 'node:http';
+import {once} from 'node:events';
+
+test('restart confirmation requires a fresh business response bound to the consumed receipt',async t=>{
+ const version='1.0.53',pid=4312;
+ const receipt={schema:1,kind:'writer-loss-restart-result',incidentDigest:'1'.repeat(64),authorizationDigest:'2'.repeat(64),
+  coldStartDigest:'3'.repeat(64),initializedDigest:'4'.repeat(64),releaseDigest:'5'.repeat(64),version,processId:pid,
+  readinessObserved:true,liveRestorePerformed:false,recordedAt:new Date().toISOString()};
+ const source=readFileSync(new URL('../scripts/writer-loss-cold-start.mjs',import.meta.url),'utf8');
+ const methods=source.slice(source.indexOf('  releasedAcknowledgement()'),source.indexOf('\n });',source.indexOf('  releasedAcknowledgement()')));
+ const ack=source.slice(source.indexOf('export function matchesColdAcknowledgement'),source.indexOf('export function inspectColdStart')).replace('export ','');
+ let held=true,stored={...receipt};
+ const session=runInNewContext(ack+'\nlet releasedDigest; ({'+methods+'})',{
+  marker:'hold',pid,attemptDigest:'attempt',otherMarkers:[],attempt:'attempt',initialized:'init',result:'result',
+  exists:()=>held,read:name=>({digest:name==='init'?receipt.initializedDigest:name,record:()=>name==='result'?stored:{}}),
+  matchesColdInitialization:()=>true,assertCompletedColdStageChain:()=>{},stageBinding:()=>({}),
+  s:{saved:{digest:receipt.coldStartDigest}},c:receipt,hex:s=>/^[a-f0-9]{64}$/.test(s),
+  bytes:r=>Buffer.from(JSON.stringify(r)+'\n'),hash:b=>createHash('sha256').update(b).digest('hex')
+ });
+ const backend=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const slice=(from,to)=>{
+  const i=backend.indexOf(from),j=backend.indexOf(to,i);
+  assert.ok(i>=0&&j>i);
+  return backend.slice(i,j);
+ };
+ let middleware;
+ const lease={};
+ const ready=runInNewContext(
+  slice('let recoveryBusinessReleased=false;', 'const NODE_ENV =')+
+  slice('// Controlled test startup is a readiness-only','// Early admission checks')+
+  '(async(req,res)=>{'+slice('const operationalReady=!nativeHandoffRequested()&&recoveryBusinessAllowed();','  } catch (error) {')+'})',
+  {app:{use:fn=>{middleware=fn;}},recoveryColdStart:{...session,readinessProof:()=>({recoveryColdStartDigest:receipt.coldStartDigest})},
+   nativeHandoffRequested:()=>false,process:{pid},buildPackage:{version},lease,singleWriterLease:lease,
+   databaseWriteHealthy:true,shutdownRequested:false,interruptedWriteRequiresReview:false,observeRecoveryWriter:async()=>({})});
+ const checkout=()=>middleware({method:'POST',path:'/api/checkout'},{setHeader(){},status(n){return {json:()=>n};}},()=>200);
+ const response=async address=>{
+  let body;
+  await ready({socket:{remoteAddress:address}},{setHeader(){},json:v=>{body=v;}});
+  return body;
+ };
+ assert.equal(checkout(),503);
+ assert.equal((await response('127.0.0.1')).operationalReady,false);
+ assert.equal(session.businessReleased(pid),false);
+ held=false;
+ assert.equal(session.businessReleased(pid+1),false);
+ stored={...receipt,incidentDigest:'6'.repeat(64)};
+ assert.equal(session.businessReleased(pid),false);
+ assert.equal(session.releasedAcknowledgement(),undefined);
+ stored=receipt;
+ const healthy=await response('127.0.0.1');
+ assert.equal(healthy.operationalReady,true);
+ assert.equal(checkout(),200);
+ assert.equal((await response('192.0.2.1')).restartAcknowledgement,undefined);
+ let reply=healthy,calls=0,status=200;
+ const server=createServer((req,res)=>{calls++;res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(reply));});
+ server.listen(0,'127.0.0.1');
+ await once(server,'listening');
+ t.after(()=>{server.closeAllConnections();server.close();});
+ const request=globalThis.fetch;
+ t.mock.method(globalThis,'fetch',(url,options)=>{
+  assert.equal(url,'http://127.0.0.1:3000/api/ready');
+  return request('http://127.0.0.1:'+server.address().port+'/api/ready',options);
+ });
+ const verify=(lock=async()=>true)=>verifyRestartReadiness(receipt,lock);
+ const confirmed=await verify();
+ assert.equal(confirmed.state,'incident-restarted');
+ assert.equal(confirmed.businessTrafficConfirmed,true);
+ for(const patch of [{processId:pid+1},{buildVersion:'1.0.52'},{restartAcknowledgement:'c'.repeat(64)},
+  {restartAcknowledgement:undefined},{operationalReady:undefined,businessTrafficAllowed:undefined},
+  {operationalReady:false,businessTrafficAllowed:false},{businessTrafficAllowed:false},
+  {recoveryWriter:{}},{recoveryColdStartDigest:receipt.coldStartDigest},{recoveryReadinessOnly:true}]){
+  reply={...healthy,...patch};
+  const before=calls;
+  const result=await verify();
+  assert.equal(result.state,'restart-readiness-unconfirmed');
+  assert.equal(result.businessTrafficConfirmed,false);
+  assert.equal(calls,before+1);
+ }
+ reply=healthy;
+ let locks=0;
+ assert.equal((await verify(async()=>++locks===1)).operationalReady,false);
+ status=503;
+ const before=calls;
+ assert.equal((await verify()).operationalReady,false);
+ assert.equal(calls,before+1);
+ assert.equal((await verify(async()=>false)).operationalReady,false);
+ assert.equal(calls,before+1);
+});

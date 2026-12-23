@@ -6,10 +6,19 @@ $file=Join-Path $PSScriptRoot '..\scripts\show-windows-recovery-center.ps1'
 $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($file,[ref]$tokens,[ref]$errors)
 if ($errors.Count) {throw ($errors -join ' ')}
-foreach ($name in @('Get-ArsFollowupTopics','Get-ArsRetainedStep','Read-ArsIncidentReviewNotes','Get-ArsCashierSummary','Get-ArsSupportSummary','Get-ArsReviewGuidance','Test-ArsReviewSuggestion')) {
+foreach ($name in @('Get-ArsRestartMessage','Get-ArsFollowupTopics','Get-ArsRetainedStep','Read-ArsIncidentReviewNotes','Get-ArsCashierSummary','Get-ArsSupportSummary','Get-ArsReviewGuidance','Test-ArsReviewSuggestion')) {
  $fn=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
  if (-not $fn) {throw "Missing $name"}
  . ([scriptblock]::Create($fn.Extent.Text))
+}
+$restart=@{state='incident-restarted';processId=123;operationalReady=$true;businessTrafficConfirmed=$true;restartResultRetained=$true;liveRestorePerformed=$false}
+if ((Get-ArsRestartMessage $restart) -notmatch 'ready for normal billing') {throw 'Confirmed restart unavailable'}
+foreach ($key in @('state','processId','operationalReady','businessTrafficConfirmed','restartResultRetained','liveRestorePerformed')) {
+ $badRestart=$restart.Clone()
+ $badRestart[$key]='true'
+ if ((Get-ArsRestartMessage $badRestart) -notmatch 'ARS-RESTART') {throw 'Unverified restart appeared ready'}
+ $badRestart.Remove($key)
+ if ((Get-ArsRestartMessage $badRestart) -notmatch 'Do not restart') {throw 'Incomplete restart result accepted'}
 }
 $savedCheck=@{reviewIncident='a'*64}
 $details=@{reviewIncident='a'*64;startupAllowed=$false;recoveryAllowed=$false;state='approval-preflight-blocked'}

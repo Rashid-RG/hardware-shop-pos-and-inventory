@@ -1,4 +1,5 @@
 // GUI review bridge. No live clearance or application startup.
+import {verifyRestartReadiness} from './verify-installed-release-readiness.mjs';
 import {isAbsolute,resolve,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {realpath} from 'node:fs/promises';
@@ -170,7 +171,7 @@ export async function verifyAdminReview(root,expected,input,confirmation){
   if(prepared.state!=='operational-cold-start-authorized'||await native.assertMutex()!==true)throw Error('Cold-start authorization unavailable.');
   const ready=await native.restartIncidentAndVerify(observation);
   const completed=await completeRecoveryColdStart(loc,observation,ready,()=>native.assertMutex(),()=>native.observeIncidentReady(observation),(expected,binding,baseline,publish,writer)=>observeNativeRecoveryReceipts(loc,native,expected,binding,baseline,publish,writer));
-  return {state:'incident-restarted',privatePreflightVerified:true,writerReclaimed:true,processExited:true,tableCount:prepared.tableCount,processId:completed.processId,version:completed.version,operationalReady:true,liveRestorePerformed:false,restartResultRetained:true};
+  return {...await verifyRestartReadiness(completed,()=>native.assertMutex()),privatePreflightVerified:true,writerReclaimed:true,processExited:true,tableCount:prepared.tableCount};
  }
  if(observation.state!=='protected-review-observed'||observation.fullPublicTablesMatched!==true||observation.observationRetained!==true||observation.nativeMutexObserved!==true||observation.releaseVerified!==true||observation.closureBindingPrepared!==true||!Number.isSafeInteger(observation.tableCount)||observation.tableCount<1||observation.reviewDigest!==auth.reviewDigest||observation.evidenceDigest!==input.evidenceDigest||observation.startupAllowed!==false||observation.recoveryAllowed!==false)throw Error('Protected observation unavailable.');
  return {state:'protected-review-observed',distinctAccountsVerified:true,fullPublicTablesMatched:true,tableCount:observation.tableCount,observationRetained:true,nativeMutexObserved:true,releaseVerified:true,closureBindingPrepared:true,locksReleasedOnExit:true,...blocked};
@@ -232,7 +233,7 @@ export async function importSupportApproval(root,expected,input,confirmation){
    if(prepared.state!=='operational-cold-start-authorized'||await native.assertMutex()!==true)throw Error('Cold-start authorization unavailable.');
    const ready=await native.restartIncidentAndVerify(observation);
    const completed=await completeRecoveryColdStart(loc,observation,ready,()=>native.assertMutex(),()=>native.observeIncidentReady(observation),(expected,binding,baseline,publish,writer)=>observeNativeRecoveryReceipts(loc,native,expected,binding,baseline,publish,writer));
-   return {state:'incident-restarted',operationalReady:true,processId:completed.processId,version:completed.version,tableCount:prepared.tableCount,liveRestorePerformed:false,restartResultRetained:true};
+   return {...await verifyRestartReadiness(completed,()=>native.assertMutex()),tableCount:prepared.tableCount};
   }
   if(observation.state!=='protected-support-review-observed'||observation.supportApprovalRetained!==true||observation.fullPublicTablesMatched!==true||observation.nativeMutexObserved!==true||observation.releaseVerified!==true||observation.evidenceDigest!==input.evidenceDigest||observation.startupAllowed!==false||observation.recoveryAllowed!==false)throw Error('Protected support review unavailable.');
   return {state:observation.state,tableCount:observation.tableCount,supportApprovalRetained:true,liveRecoveryEnabled:false,...blocked};
@@ -245,7 +246,7 @@ export async function resumeRecoveryAcknowledgement(root,confirmation){
  const native=loc.platform==='win32'?createWindowsNativeHost({loc,toolProject}):createMintNativeHost({loc,toolProject,fds:(process.env.ARS_MINT_LOCK_FDS??'').split(',').map(Number)});
  return native.withMutex(async()=>{
   const result=await resumeColdStartAcknowledgement(loc,native,confirmation,(expected,binding,baseline,publish,writer)=>observeNativeRecoveryReceipts(loc,native,expected,binding,baseline,publish,writer));
-  return {state:'incident-restarted',operationalReady:true,processId:result.processId,version:result.version,liveRestorePerformed:false,restartResultRetained:true};
+  return verifyRestartReadiness(result,()=>native.assertMutex());
  });
 }
 // Independent registered database observation while the recovered server is

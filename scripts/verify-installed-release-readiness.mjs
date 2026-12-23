@@ -1,4 +1,5 @@
 // Read-only readiness check for the process started by the local updater.
+import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {performance} from 'node:perf_hooks';
@@ -61,6 +62,27 @@ export async function verifyInstalledRelease(version,pid,port=3000,{signal,timeo
  if(protectedOnly&&(result.businessTrafficAllowed!==false||result.operationalReady!==false))throw Error('Protected POS readiness requires explicit billing lock.');
  if(combined.aborted)throw Error('Startup readiness cancelled or expired.');
  return result;
+}
+
+// The marker has already been retired. A failed read leaves the actual
+// billing state unknown. Never repeat a restart or change evidence here.
+export async function verifyRestartReadiness(receipt,assertMutex){
+ const unknown={state:'restart-readiness-unconfirmed',operationalReady:false,businessTrafficConfirmed:false,liveRestorePerformed:false};
+ try{
+  if(receipt?.schema!==1||receipt.kind!=='writer-loss-restart-result'||receipt.readinessObserved!==true||
+     receipt.liveRestorePerformed!==false||!Number.isFinite(Date.parse(receipt.recordedAt))||
+     !['incidentDigest','authorizationDigest','coldStartDigest','initializedDigest','releaseDigest'].every(k=>
+      typeof receipt[k]==='string'&&/^[a-f0-9]{64}$/.test(receipt[k])))return unknown;
+  const {version,processId}=receipt;
+  const expected=createHash('sha256').update(JSON.stringify(receipt)+'\n').digest('hex');
+  if(await assertMutex()!==true)return unknown;
+  const proof=await verifyInstalledRelease(version,processId,3000,{businessOnly:true});
+  if(proof.operationalReady!==true||proof.businessTrafficAllowed!==true||proof.restartAcknowledgement!==expected||
+     ['recoveryReadinessOnly','recoveryColdStartDigest','recoveryStartupAttemptDigest','recoveryWriter','recoveryPreparationDigest'].some(k=>Object.hasOwn(proof,k))||
+     await assertMutex()!==true)return unknown;
+  return {state:'incident-restarted',processId,version,operationalReady:true,businessTrafficConfirmed:true,
+   restartResultRetained:true,liveRestorePerformed:false};
+ }catch{return unknown;}
 }
 
 // A successful observation is not authorization to switch releases or start

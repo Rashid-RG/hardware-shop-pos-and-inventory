@@ -148,6 +148,7 @@ export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath
  const attempt=path.join(s.folder,'cold-start-attempt.json'),initialized=path.join(s.folder,'cold-start-initialized.json'),result=path.join(s.folder,'restart-result.json');
  if([attempt,initialized,result].some(exists)||stageInventory(s.folder).length||intentInventory(s.folder).length)throw Error('Interrupted cold startup requires independent review.');
  const assertCurrent=()=>{if(snapshot(loc).saved.digest!==s.saved.digest)throw Error('Cold-start binding changed.');return true;};
+ let releasedDigest;
  let attemptDigest,stage=0,previousStageDigest,currentIntentDigest,verifiedSchemaReceiptDigest;
  const stageBinding=()=>({coldDigest:s.saved.digest,attemptDigest,pid,journal:journalVersion,receiptVersion:transactionReceiptVersion});
  return Object.freeze({record:Object.freeze(c),runtime:loc.runtime,rehydrationOnly:false,assertCurrent,
@@ -214,6 +215,7 @@ export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath
    if(read(attempt).digest!==a.digest||read(initialized).digest!==i.digest)throw Error('Cold-start initialization changed.');
    return {recoveryColdStartDigest:s.saved.digest,recoveryStartupAttemptDigest:attemptDigest};
   },
+  releasedAcknowledgement(){return releasedDigest;},
   businessReleased(actualPid){
    try{
     if(exists(marker)||actualPid!==pid||!attemptDigest||otherMarkers.some(n=>exists(path.join(loc.runtime,n))))return false;
@@ -221,7 +223,9 @@ export function captureRecoveryColdStart(loc,{project,runtime,version,serverPath
     if(a.digest!==attemptDigest||!matchesColdInitialization(a.record(),i.record(),s.saved.digest,attemptDigest,pid,c.version,c.releaseDigest))return false;
     assertCompletedColdStageChain(s.folder,a.record(),i.record(),stageBinding());
     const expected={incidentDigest:c.incidentDigest,authorizationDigest:c.authorizationDigest,coldStartDigest:s.saved.digest,initializedDigest:i.digest,releaseDigest:c.releaseDigest,version:c.version,processId:pid};
-    return matchesColdAcknowledgement(v.record(),expected)&&!exists(marker)&&!otherMarkers.some(n=>exists(path.join(loc.runtime,n)))&&read(attempt).digest===a.digest&&read(initialized).digest===i.digest&&read(result).digest===v.digest;
+    const matched=matchesColdAcknowledgement(v.record(),expected)&&!exists(marker)&&!otherMarkers.some(n=>exists(path.join(loc.runtime,n)))&&read(attempt).digest===a.digest&&read(initialized).digest===i.digest&&read(result).digest===v.digest;
+    if(matched)releasedDigest=hash(bytes(v.record()));
+    return matched;
    }catch{return false;}
   }
  });
@@ -532,6 +536,7 @@ function captureReadinessOnlyRestart(loc,s,digest,pid){
    retain(initialized,raw);initializedDigest=hash(raw);assertCurrent();
   },
   readinessProof(){assertCurrent();if(!initializedDigest)throw Error('Readiness-only initialization unavailable.');return {recoveryColdStartDigest:s.saved.digest,recoveryStartupAttemptDigest:attemptDigest,recoveryReadinessOnly:true,recoveryPreparationDigest:digest,recoveryOriginalAttemptDigest:captured.attemptDigest,recoveryReadinessInitializedDigest:initializedDigest,businessTrafficAllowed:false,schemaReplayAllowed:false};},
+  releasedAcknowledgement(){return undefined;},
   businessReleased(actualPid){
    if(!interruptedOperationalReleaseEnabled||!verified||!hydrationVerified||actualPid!==pid||!attemptDigest||!initializedDigest)return false;
    return verifyRetainedInterruptedRelease(loc,s,{pid,attemptDigest,initializedDigest,preparationDigest:digest,originalAttemptDigest:captured.attemptDigest});
