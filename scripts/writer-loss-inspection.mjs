@@ -27,3 +27,19 @@ export async function inspectWriterLoss(runtimeRoot){
   return {state:'reconciliation-required',recordedAt:record.recordedAt,pid:record.pid,incidentDigest:createHash('sha256').update(raw).digest('hex'),...blocked};
  }catch{return {state:'unreadable-or-invalid',...blocked};}
 }
+
+// Presentation hint only. prepareIncidentReview still checks both paths and
+// uses exclusive creation. A partial evidence folder also prevents a retry.
+export async function inspectReviewEntry(root,incident){
+ if(incident?.state!=='reconciliation-required'||!/^[a-f0-9]{64}$/.test(incident.incidentDigest))return 'unknown';
+ const exists=async p=>{try{return await lstat(p);}catch(e){if(e.code!=='ENOENT')throw e;return null;}};
+ try{
+  if(await exists(join(root,'.ars-writer-loss-review.json')))return 'retained';
+  const base=join(root,'writer-loss-evidence'),folder=await exists(base);
+  if(folder){
+   if(!folder.isDirectory())return 'unknown';
+   if(await exists(join(base,incident.incidentDigest)))return 'retained';
+  }
+  return 'new';
+ }catch{return 'unknown';}
+}

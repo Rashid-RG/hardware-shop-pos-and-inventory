@@ -1,4 +1,4 @@
-# Load only the two presentation functions. Never open a real incident or database.
+# Load only the presentation functions. Never open a real incident or database.
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -6,7 +6,7 @@ $file=Join-Path $PSScriptRoot '..\scripts\show-windows-recovery-center.ps1'
 $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($file,[ref]$tokens,[ref]$errors)
 if ($errors.Count) {throw ($errors -join ' ')}
-foreach ($name in @('Read-ArsIncidentReviewNotes','Get-ArsCashierSummary')) {
+foreach ($name in @('Read-ArsIncidentReviewNotes','Get-ArsCashierSummary','Get-ArsReviewGuidance','Test-ArsReviewSuggestion')) {
  $fn=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
  if (-not $fn) {throw "Missing $name"}
  . ([scriptblock]::Create($fn.Extent.Text))
@@ -18,6 +18,32 @@ if ($summary -notmatch 'ARS-REVIEW' -or $summary -match 'private-fixture' -or $s
 $checks.noDatabaseActivityObserved=$false
 if ((Get-ArsCashierSummary $data) -notmatch 'ARS-SESSION') {throw 'Unsettled session not reported'}
 if ((Get-ArsCashierSummary $null) -notmatch 'ARS-CHECK') {throw 'Missing report not handled'}
+
+# A verified backup cannot replace an existing incident review.
+$checks.noDatabaseActivityObserved=$true
+$checks.incidentRetained=$true
+$data.startupAllowed=$false
+$data.recoveryAllowed=$false
+$data.reviewEntry='retained'
+$data.reviewIncident='a'*64
+$script:verifiedReviewIncident=$data.reviewIncident
+$script:verifiedReviewArchive='ars-fixture-with-uploads.dump'
+if (-not (Test-ArsReviewSuggestion $data)) {throw 'Fresh backup was not suggested for its incident'}
+$data.reviewIncident='b'*64
+if (Test-ArsReviewSuggestion $data) {throw 'Backup suggested for another incident'}
+$sections=@{business='selected-checks-match';financial='review-required';stockPayables='estimate-review';partnerPayroll='selected-checks-match';partner='no-coverage';imports='no-coverage';payroll='no-coverage';inventory='review-required'}
+$data.reconciliation=@{consistentAcrossSections=$true;sections=$sections}
+if ((Get-ArsReviewGuidance $data) -notmatch 'ARS-REVIEW') {throw 'Existing unresolved review sent back to form'}
+foreach ($key in @($sections.Keys)) {$sections[$key]='selected-checks-match'}
+if ((Get-ArsReviewGuidance $data) -notmatch 'already on file') {throw 'Duplicate review offered'}
+$checks.evidenceIntegrityMatched=$false
+$checks.restoreReceiptMatched=$false
+$data.state='preflight-blocked'
+if ((Get-ArsReviewGuidance $data) -notmatch 'ARS-EVIDENCE') {throw 'Partial review offered'}
+$data.reviewEntry='new'
+if ((Get-ArsReviewGuidance $data) -cne '') {throw 'First review blocked'}
+$checks.noDatabaseActivityObserved=$false
+if (-not (Get-ArsReviewGuidance $data)) {throw 'Unsettled session offered a review'}
 
 function Enable-ArsMaintenanceViewport($window) {
  $window.Add_Shown({

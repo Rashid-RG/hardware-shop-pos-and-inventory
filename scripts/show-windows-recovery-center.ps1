@@ -222,7 +222,34 @@ function Read-ArsIncidentReviewNotes([Windows.Forms.Form]$Owner,[string]$Archive
   $dialog.Dispose()
  }
 }
+# Never send someone through a second review for the same incident.
+# These are display choices only. No result here releases the billing hold.
+function Get-ArsReviewGuidance($Data) {
+ if ($Data.state -cnotin @('preflight-blocked','preflight-matched-review-required') -or
+     $Data.startupAllowed -ne $false -or $Data.recoveryAllowed -ne $false -or
+     $Data.checks.incidentRetained -ne $true -or $Data.checks.databaseIdentityMatched -ne $true -or
+     $Data.checks.noDatabaseActivityObserved -ne $true -or $Data.reconciliation.consistentAcrossSections -ne $true) {
+  return 'Run diagnostics before continuing. Billing remains paused.'
+ }
+ if ($Data.checks.evidenceIntegrityMatched -eq $true) {
+  foreach ($key in @('business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory')) {
+   if ($Data.reconciliation.sections.$key -cnotin @('selected-checks-match','estimate-review')) {
+    return 'Contact RS Nextward support (ARS-REVIEW). An existing review has unresolved checks. Keep the backup. No new form or backup is needed.'
+   }
+  }
+  return 'A review is already on file. Run diagnostics to check its status. Keep the backup.'
+ }
+ if ($Data.reviewEntry -cne 'new' -or $Data.checks.evidenceIntegrityMatched -ne $false -or $Data.checks.restoreReceiptMatched -ne $false) {
+  return 'Contact RS Nextward support (ARS-EVIDENCE). Existing review files could not be verified. Keep all files.'
+ }
+ return ''
+}
 $script:verifiedReviewArchive=''
+$script:verifiedReviewIncident=''
+function Test-ArsReviewSuggestion($Data) {
+ return ($script:verifiedReviewIncident -cmatch '^[a-f0-9]{64}$' -and $script:verifiedReviewIncident -ceq $Data.reviewIncident -and
+         $script:verifiedReviewArchive -cmatch '^ars-[A-Za-z0-9_-]+-with-uploads\.dump$')
+}
 $review=New-Object Windows.Forms.Button
 $review.Text='Prepare incident review'
 $review.SetBounds(26,578,205,36)
@@ -239,9 +266,15 @@ $review.Add_Click({
    $status.Text='Review preparation requires a verified database and a settled previous POS session. Do not force-stop the database. Contact RS Nextward support.'
    return
   }
+  $guidance=Get-ArsReviewGuidance $diagnostic
+  if ($guidance) {
+   Set-ArsRecoveryRecommendation
+   $status.Text=$guidance
+   return
+  }
   $picker=New-Object Windows.Forms.OpenFileDialog
   try {
-   if ($script:verifiedReviewArchive -cmatch '^ars-[A-Za-z0-9_-]+-(with-uploads|database-only)\.dump$') {
+   if (Test-ArsReviewSuggestion $diagnostic) {
     $picker.FileName=$script:verifiedReviewArchive
    }
    $picker.InitialDirectory=Join-Path $context.root 'backups'
@@ -491,9 +524,22 @@ $freshBackup.Add_Click({
   if ($LASTEXITCODE -ne 0) {throw 'Backup preparation failed.'}
   $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
   if ($result.state -cne 'fresh-incident-backup-verified' -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Unexpected backup verification result.'}
-  $status.Text='Next: Prepare incident review.'+[Environment]::NewLine+"Fresh backup verified: $($result.archive)"+[Environment]::NewLine+"Public tables matched: $($result.tableCount)"+[Environment]::NewLine+'Confirm the suggested file in Prepare incident review. Billing remains paused.'
+  $verifiedSummary="Backup verified. $($result.tableCount) public tables matched. Billing remains paused."
   $script:verifiedReviewArchive=[string]$result.archive
-  Set-ArsRecoveryRecommendation 'review'
+  $script:verifiedReviewIncident=[string]$result.incidentDigest
+  Set-ArsRecoveryRecommendation
+  $status.Text=$verifiedSummary+[Environment]::NewLine+'Checking review status...';$status.Refresh()
+  try {
+   $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-offline-diagnostics.mjs') $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 2>$null)
+   $data=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+   $guidance=Get-ArsReviewGuidance $data
+   if (-not $guidance -and -not (Test-ArsReviewSuggestion $data)) {$guidance='The incident changed. Keep the backup and contact support.'}
+   if (-not $guidance) {
+    $guidance='Prepare incident review using the suggested backup.'
+    Set-ArsRecoveryRecommendation 'review'
+   }
+  } catch {$guidance='Review status unavailable. Keep the backup and run diagnostics.'}
+  $status.Text=$guidance+[Environment]::NewLine+$verifiedSummary
  } catch {$status.Text='Fresh backup verification unavailable or failed. Existing backups and incident evidence retained. Contact RS Nextward support.'}
  finally {$form.Enabled=$true}
 })
@@ -589,7 +635,9 @@ function Get-ArsCashierSummary($Data) {
   elseif ($Data.checks.evidenceIntegrityMatched -ne $true -or $Data.checks.restoreReceiptMatched -ne $true) {$code='EVIDENCE'}
   else {$code='REVIEW'}
  }
+ $help=if ($code -ceq 'REVIEW') {'The backup check passed. An administrator needs to check the records. You can close this window.'} else {'You can close this window. Your administrator can check the cause.'}
  return "Billing is paused. Do not repeat a sale or payment.
+$help
 
 Show this screen to your administrator or RS Nextward support.
 Support code ARS-$code
@@ -850,7 +898,12 @@ $refresh.Add_Click({
   $lines+=''
   if ($data.checks.databaseIdentityMatched -ne $true) {$lines+='Next: Contact RS Nextward support. Database identity is not verified.'}
   elseif ($data.checks.noDatabaseActivityObserved -ne $true) {$lines+='Next: Stop & check recovery, then run diagnostics if needed.';Set-ArsRecoveryRecommendation 'drain'}
-  elseif ($data.checks.evidenceIntegrityMatched -ne $true) {$lines+='Next: Create verified backup, then Prepare incident review.';Set-ArsRecoveryRecommendation 'freshBackup'}
+  elseif ($data.checks.evidenceIntegrityMatched -ne $true) {
+   $guidance=Get-ArsReviewGuidance $data
+   if ($guidance) {$lines+='Next: '+$guidance}
+   elseif (Test-ArsReviewSuggestion $data) {$lines+='Next: Prepare incident review. Confirm the suggested backup.';Set-ArsRecoveryRecommendation 'review'}
+   else {$lines+='Next: Create verified backup.';Set-ArsRecoveryRecommendation 'freshBackup'}
+  }
   else {
    $diagnosticStage='approval-preflight'
    $diagnosticRaw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-approval-workflow.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 'DIAGNOSE REVIEW APPROVAL')

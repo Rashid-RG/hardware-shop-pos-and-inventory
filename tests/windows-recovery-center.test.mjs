@@ -141,3 +141,31 @@ test('cashier check exits before interactive tools, with one guided step and opt
  assert.match(source,/if \(-not \$advancedRecovery.Checked\) \{\$refresh.PerformClick\(\)\}/);
  assert.match(source,/\$picker.FileName=\$script:verifiedReviewArchive/);
 });
+
+import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {inspectReviewEntry} from '../scripts/writer-loss-inspection.mjs';
+
+test('existing or interrupted review never asks for duplicate findings',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'ars-form-'));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const a={state:'reconciliation-required',incidentDigest:'a'.repeat(64)};
+ const b={...a,incidentDigest:'b'.repeat(64)};
+ assert.equal(await inspectReviewEntry(root,{}),'unknown');
+ assert.equal(await inspectReviewEntry(root,a),'new');
+ await mkdir(join(root,'writer-loss-evidence',a.incidentDigest),{recursive:true});
+ assert.equal(await inspectReviewEntry(root,a),'retained');
+ assert.equal(await inspectReviewEntry(root,b),'new');
+ await writeFile(join(root,'.ars-writer-loss-review.json'),'incomplete');
+ assert.equal(await inspectReviewEntry(root,b),'retained');
+});
+
+test('review entry check precedes the file picker and fresh backup rechecks diagnostics',()=>{
+ const action=source.slice(source.indexOf('$review.Add_Click({'),source.indexOf('$verifyReview=New-Object'));
+ assert.match(action,/Get-ArsReviewGuidance \$diagnostic[\s\S]*?if \(\$guidance\)[\s\S]*?return[\s\S]*?Windows.Forms.OpenFileDialog/);
+ assert.match(action,/Test-ArsReviewSuggestion \$diagnostic/);
+ const backup=source.slice(source.indexOf('$freshBackup.Add_Click({'),source.indexOf('$continuationImport=New-Object'));
+ assert.match(backup,/fresh-incident-backup-verified[\s\S]*writer-loss-offline-diagnostics[\s\S]*Get-ArsReviewGuidance \$data[\s\S]*Test-ArsReviewSuggestion \$data[\s\S]*if \(-not \$guidance\)[\s\S]*Set-ArsRecoveryRecommendation 'review'/);
+ assert.doesNotMatch(backup,/PerformClick|Read-ArsIncidentReviewNotes|PREPARE INCIDENT REVIEW/);
+});
