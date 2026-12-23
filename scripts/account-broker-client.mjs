@@ -5,12 +5,18 @@ import {accountIdValid,validateAccountCredential} from './windows-account-creden
 const clock=()=>Math.floor(Date.now()/1000);
 const ownerOk=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
 /**
- * @param {{origin:string,store:{read:(name:string)=>Promise<any>,write:(name:string,value:any)=>Promise<any>},fetcher?:typeof fetch,now?:()=>number,allowed?:()=>boolean}} options
+ * @param {{origin:string,store:{read:(name:string)=>Promise<any>,write:(name:string,value:any)=>Promise<any>},fetcher?:typeof fetch,now?:()=>number,allowed?:()=>boolean,stillCurrent?:()=>Promise<boolean>}} options
  */
-export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock,allowed=()=>true}){
+export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock,allowed=()=>true,stillCurrent=async()=>true}){
  const base=new URL(origin);
  if(base.origin!==origin||base.protocol!=='https:'||typeof store?.read!=='function'||typeof store?.write!=='function'||typeof fetcher!=='function')throw Error('Bound account broker client required.');
+ async function confirmOwner(){
+  if(allowed()!==true)throw Error('Recovery service changed.');
+  if(await stillCurrent()!==true)throw Error('Recovery owner changed.');
+  if(allowed()!==true)throw Error('Recovery service changed.');
+ }
  async function post(route,data){
+  await confirmOwner();
   if(allowed()!==true)throw Error('Recovery service changed.');
   const r=await fetcher(origin+route,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify(data),signal:AbortSignal.timeout(15000)});
   if(!r.ok)throw Error('Account service request unavailable.');
@@ -57,6 +63,7 @@ export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock,
    const deviceVerifier=randomSecret(),r=await post('/v1/device/start',{deviceChallenge:await sha256(deviceVerifier),...(enrollmentCode!==undefined?{enrollmentCode}:{})});
    const url=new URL(r.authorizationUrl);
    if(!accountIdValid(r.requestId)||!Number.isSafeInteger(r.expiresAt)||r.expiresAt<=now()||r.expiresAt>now()+660||url.origin!==origin||url.pathname!=='/v1/google/authorize'||url.hash||url.username||url.password||[...url.searchParams.keys()].join(',')!=='state'||!secretValid(url.searchParams.get('state')))throw Error('Invalid browser authorization.');
+   await confirmOwner();
    await store.write('pending-'+r.requestId,{schema:1,kind:'pending',id:r.requestId,origin,deviceVerifier,expiresAt:r.expiresAt});
    return Object.freeze({requestId:r.requestId,authorizationUrl:url.href,expiresAt:r.expiresAt});
   },
@@ -79,6 +86,7 @@ export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock,
    if(r.deviceAuthorized!==true||!accountIdValid(r.deviceId)||!Number.isSafeInteger(r.expiresAt)||r.expiresAt<=now()||r.expiresAt>now()+31*86400)throw Error('Invalid device approval.');
    const c=await context({deviceId:r.deviceId,deviceVerifier:p.deviceVerifier});
    if(c.email!==email)throw Error('Verified business owner differs.');
+   await confirmOwner();
    await store.write('device-'+r.deviceId,{schema:1,kind:'device',id:r.deviceId,origin,deviceVerifier:p.deviceVerifier,expiresAt:r.expiresAt,ownerId:c.ownerId,email:c.email});
    return Object.freeze({deviceId:r.deviceId,ownerId:c.ownerId,email:c.email,expiresAt:r.expiresAt,envelopeExists:c.envelopeExists});
   },
@@ -121,6 +129,7 @@ export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock,
    const {auth,c}=await boundDevice(deviceId,expectedEmail),e=validateRecoveryEnvelope(envelope);
    // Verify the code locally before publishing any immutable ciphertext.
    await openRecoveryKeys(e,{ownerId:c.ownerId,recoveryCode});
+   await confirmOwner();
    await store.write('recovery-'+deviceId,{schema:1,kind:'recovery',id:deviceId,origin,ownerId:c.ownerId,recoveryCode,envelope:e});
    return publishAndCheck(auth,c.ownerId,e,recoveryCode);
   },
@@ -140,7 +149,9 @@ export function createAccountBrokerClient({origin,store,fetcher=fetch,now=clock,
    const {auth,c}=await boundDevice(deviceId,expectedEmail);
    const r=await post('/v1/recovery/read',auth),e=validateRecoveryEnvelope(r.envelope);
    if(r.envelopeDigest!==await sha256(JSON.stringify(e)))throw Error('Recovery envelope digest differs.');
-   return openRecoveryKeys(e,{ownerId:c.ownerId,recoveryCode});
+   const keys=await openRecoveryKeys(e,{ownerId:c.ownerId,recoveryCode});
+   await confirmOwner();
+   return keys;
   }
  });
 }

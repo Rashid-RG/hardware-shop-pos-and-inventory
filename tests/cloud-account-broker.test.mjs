@@ -445,3 +445,18 @@ test('isolated recovery service hands keys to a second approved PC only, without
  f.db.exec('UPDATE ars_production_binding SET enabled=0');
  await assert.rejects(first.inspectDevice(credentials));
 });
+
+test('a changed local business owner cannot persist a delayed Google sign-in request',async()=>{
+ const {createAccountBrokerClient}=await import('../scripts/account-broker-client.mjs');
+ let current=true,requests=0,writes=0;
+ const store={read:async()=>null,write:async()=>{writes++;}};
+ const client=createAccountBrokerClient({origin,store,stillCurrent:async()=>current,fetcher:async()=>{
+  requests++;current=false;
+  return Response.json({recoveryAuthorized:false,requestId:crypto.randomUUID(),expiresAt:Math.floor(Date.now()/1000)+300,
+   authorizationUrl:origin+'/v1/google/authorize?state='+randomSecret()});
+ }});
+ await assert.rejects(client.start(),/owner changed/);
+ await assert.rejects(client.start(),/owner changed/);
+ assert.equal(requests,1);
+ assert.equal(writes,0);
+});

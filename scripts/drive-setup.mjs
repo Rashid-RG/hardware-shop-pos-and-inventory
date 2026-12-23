@@ -309,6 +309,37 @@ export function revealManagedCryptKey(value){
  try{const result=plain.toString('utf8');if(!validKey(result))throw Error('Managed encryption key format differs.');return result;}
  finally{plain.fill(0);}
 }
+// Resume discovery without writing a configuration or opening a new OAuth
+// session. An upload block alone is insufficient evidence of a complete setup.
+export function matchRecoveryDrive(binding,settings,accountId,keys){
+ if(binding?.schema!==1||binding.mode!=='recovery-only'||!idPattern.test(accountId||'')||
+    binding.accountId!==accountId||settings?.['ars-drive']?.scope!==driveScope||
+    binding.settingsHash!==configurationHash(settings))throw Error('Recovery connection changed.');
+ if(keys!==undefined){
+  if(keys?.driveAccountId!==accountId||!validKey(keys.password)||!validKey(keys.salt)||keys.password===keys.salt||
+     revealManagedCryptKey(settings['ars-encrypted'].password)!==keys.password||
+     revealManagedCryptKey(settings['ars-encrypted'].password2)!==keys.salt)
+   throw Error('Original account or backup keys differ.');
+ }
+ // Internal only. The Google token may refresh while a listing is running.
+ return createHash('sha256').update(JSON.stringify([binding.accountId,binding.settingsHash])).digest('hex');
+}
+export async function verifyRecoveryDrive(project,keys=undefined){
+ if(process.platform!=='win32'||Object.keys(process.env).some(k=>k.toUpperCase().startsWith('RCLONE_')))
+  throw Error('Managed Windows connection required.');
+ const parent=managedCredentialDirectory(),config=join(parent,'rclone.conf');
+ await protectManagedCredentials(project,'Verify');
+ const marker=JSON.parse(await readSmall(join(parent,'recovery-only.json'),4096));
+ const binding=JSON.parse(await readSmall(join(parent,'connection-binding.json'),65536));
+ if(marker.schema!==1||marker.mode!=='recovery-only'||binding.mode!=='recovery-only'||
+    !encryptedConfigHeader(await readSmall(config)))throw Error('Complete protected recovery connection required.');
+ const exe=await resolveBackupRclone(project),args=await managedConfigPasswordArgs(project,config);
+ if(!isAbsolute(exe)||!args.length)throw Error('Protected backup utility required.');
+ const settings=await readConfiguration(exe,config,args);
+ if(binding.settingsHash!==configurationHash(settings))throw Error('Recovery settings changed.');
+ return matchRecoveryDrive(binding,settings,await googleAccountId(settings),keys);
+}
+
 export async function withVerifiedManagedRecoveryKeys({project,backupRoot,expectedOwnerEmail,assertCurrent,work}){
  if(!validOwnerEmail(expectedOwnerEmail)||typeof assertCurrent!=='function'||typeof work!=='function')throw Error('Verified recovery key access required.');
  const check=async()=>{if(await assertCurrent()!==true)throw Error('Recovery owner protection changed.');};
