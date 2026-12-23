@@ -21,7 +21,7 @@ async function plain(path,directory){
  const actual=await realpath(path);
  if(process.platform==='win32'?actual.toLowerCase()!==path.toLowerCase():actual!==path)throw Error('Linked runtime path.');
 }
-export async function offlineRecoveryDiagnostics(runtimeRoot,expected){
+export async function offlineRecoveryDiagnostics(runtimeRoot,expected,includeReviewHints=false){
  const blocked={startupAllowed:false,recoveryAllowed:false};
  let client;
  try{
@@ -40,7 +40,7 @@ export async function offlineRecoveryDiagnostics(runtimeRoot,expected){
   await client.connect();
   const preflight=await inspectRecoveryPreflight(root,client,expected);
   if(preflight.checks?.databaseIdentityMatched!==true)return preflight;
-  const reconciliation=await inspectRecoveryReconciliation(client,expected);
+  const reconciliation=await inspectRecoveryReconciliation(client,expected,includeReviewHints);
   const reviewEntry=await inspectReviewEntry(root,incident);
   const timedOut=process.platform==='win32'&&!!process.env.LOCALAPPDATA&&
    await observedHeartbeatTimeout(root,incident,join(process.env.LOCALAPPDATA,'RS Nextward','ARS Distributor'));
@@ -52,7 +52,7 @@ export async function offlineRecoveryDiagnostics(runtimeRoot,expected){
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
  const [root,database,systemIdentifier,databaseOid]=process.argv.slice(2);
- const result=await offlineRecoveryDiagnostics(root,{database,systemIdentifier,databaseOid});
+ const result=await offlineRecoveryDiagnostics(root,{database,systemIdentifier,databaseOid},true);
  process.stdout.write(JSON.stringify(result)+'\n');
  process.exitCode=result.state==='preflight-matched-review-required'?0:1;
 }

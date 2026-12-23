@@ -6,7 +6,7 @@ $file=Join-Path $PSScriptRoot '..\scripts\show-windows-recovery-center.ps1'
 $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($file,[ref]$tokens,[ref]$errors)
 if ($errors.Count) {throw ($errors -join ' ')}
-foreach ($name in @('Read-ArsIncidentReviewNotes','Get-ArsCashierSummary','Get-ArsReviewGuidance','Test-ArsReviewSuggestion')) {
+foreach ($name in @('Read-ArsIncidentReviewNotes','Get-ArsCashierSummary','Get-ArsSupportSummary','Get-ArsReviewGuidance','Test-ArsReviewSuggestion')) {
  $fn=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
  if (-not $fn) {throw "Missing $name"}
  . ([scriptblock]::Create($fn.Extent.Text))
@@ -39,7 +39,23 @@ if (Test-ArsReviewSuggestion $data) {throw 'Backup suggested for another inciden
 $sections=@{business='selected-checks-match';financial='review-required';stockPayables='estimate-review';partnerPayroll='selected-checks-match';partner='no-coverage';imports='no-coverage';payroll='no-coverage';inventory='review-required'}
 $data.reconciliation=@{consistentAcrossSections=$true;sections=$sections}
 if ((Get-ArsReviewGuidance $data) -notmatch 'ARS-REVIEW') {throw 'Existing unresolved review sent back to form'}
+$data.reconciliation.reviewHints=@{financial=@('posting-off','private-fixture');inventory=@('inventory-setup','product-data')}
+$data.heartbeatTimeoutObserved=$true
+$only=Get-ArsSupportSummary $data
+foreach ($phrase in @('timed out','ledger posting is off','inventory account link','product quantities','Partner accounts, Imports, Payroll','Billing paused')) {
+ if ($only -notmatch $phrase) {throw "Support guidance missing $phrase"}
+}
+if ($only -match 'private-fixture|compare ledger balances|bbbbbbbb') {throw 'Unexpected data in summary'}
+$data.reconciliation.reviewHints.financial=@('balance-difference')
+if ((Get-ArsSupportSummary $data) -notmatch 'compare ledger balances') {throw 'Balance difference missing'}
+$data.checks.restoreReceiptMatched=$false
+if (Get-ArsSupportSummary $data) {throw 'Summary shown without restore verification'}
+$data.checks.restoreReceiptMatched=$true
+$data.reconciliation.consistentAcrossSections=$false
+if (Get-ArsSupportSummary $data) {throw 'Mixed snapshots'}
+$data.reconciliation.consistentAcrossSections=$true
 foreach ($key in @($sections.Keys)) {$sections[$key]='selected-checks-match'}
+if (Get-ArsSupportSummary $data) {throw 'Stale support summary'}
 if ((Get-ArsReviewGuidance $data) -notmatch 'already on file') {throw 'Duplicate review offered'}
 $checks.evidenceIntegrityMatched=$false
 $checks.restoreReceiptMatched=$false

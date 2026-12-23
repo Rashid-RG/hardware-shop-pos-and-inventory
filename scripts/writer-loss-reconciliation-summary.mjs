@@ -19,7 +19,38 @@ export function classifyReconciliation(state,matched){
  if(typeof state==='string'&&(state.endsWith('unavailable')||state.endsWith('failed')))return 'unavailable';
  return 'review-required';
 }
-export async function inspectRecoveryReconciliation(client,expected){
+// Fixed categories only. No raw rows, identifiers, monetary values or
+// exception text leave the snapshot. These never feed the approval decision.
+export function reviewHintsFor(key,result){
+ if(result?.startupAllowed!==false||result.recoveryAllowed!==false||
+    !result.state?.endsWith('-review-required'))return [];
+ const hints=[];
+ const add=(count,code)=>{if(Number.isSafeInteger(count)&&count>0)hints.push(code);};
+ const counts=result.counts;
+ if(key==='financial'){
+  add(counts?.mismatch,'balance-difference');
+  add(counts?.['posting-disabled'],'posting-off');
+  add(counts?.unmapped,'mapping-missing');
+  add(counts?.['mapping-review'],'mapping-invalid');
+ }else if(key==='inventory'){
+  add(result.invalidProducts,'product-data');
+  add(result.shopsWithDifferences,'valuation-difference');
+  add(result.shopsWithoutValidMapping,'inventory-setup');
+ }else if(key==='partner'||key==='imports'){
+  add(counts?.['balance-difference'],'balance-difference');
+  add(counts?.['posting-disabled'],'posting-off');
+  add(counts?.unmapped,'mapping-missing');
+  add(counts?.['mapping-review'],'mapping-invalid');
+  add(counts?.['unknown-partner'],'partner-link');
+  add(counts?.['entry-review'],'journal-entry');
+  add(counts?.['evidence-review'],'import-documents');
+ }else if(key==='payroll'){
+  for(const field of ['salary','advances','epf','etf'])add(result.shopsWithExceptions?.[field],field);
+ }
+ return hints;
+}
+export async function inspectRecoveryReconciliation(client,expected,includeReviewHints=false){
+ const reviewHints={};
  const names=[...checks.map(x=>x[0]),'payroll','inventory'];
  const sections=Object.fromEntries(names.map(key=>[key,'unavailable']));
  const blocked={accountingVerified:false,startupAllowed:false,recoveryAllowed:false};
@@ -41,6 +72,9 @@ export async function inspectRecoveryReconciliation(client,expected){
     const r=await inspect(client,expected,true);
     if(r.startupAllowed===false&&r.recoveryAllowed===false){
      sections[key]=classifyReconciliation(r.state,matched);
+     if(includeReviewHints===true&&sections[key]==='review-required'){
+      reviewHints[key]=reviewHintsFor(key,r);
+     }
      if(key==='inventory'&&sections[key]==='selected-checks-match')sections[key]='estimate-review';
     }
    }catch{
@@ -50,7 +84,7 @@ export async function inspectRecoveryReconciliation(client,expected){
    await client.query('RELEASE SAVEPOINT recovery_section');
   }
   await client.query('ROLLBACK');begun=false;
-  return {sections,consistentAcrossSections:true,allSectionsAvailable:Object.values(sections).every(s=>s!=='unavailable'),...blocked};
+  return {sections,...(includeReviewHints===true?{reviewHints}:{}),consistentAcrossSections:true,allSectionsAvailable:Object.values(sections).every(s=>s!=='unavailable'),...blocked};
  }catch{return {sections:Object.fromEntries(names.map(key=>[key,'unavailable'])),consistentAcrossSections:false,allSectionsAvailable:false,...blocked};}
  finally{if(begun)await client.query('ROLLBACK').catch(()=>{});}
 }

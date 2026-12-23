@@ -625,6 +625,69 @@ function Set-ArsRecoveryRecommendation([string]$Action='') {
  $script:recommendedRecoveryAction=$Action
  Update-ArsRecoveryPresentation
 }
+# This summary is local, read-only and deliberately independent of approval.
+# Only fixed labels are eligible for display or an explicit clipboard copy.
+function Get-ArsSupportSummary($Data) {
+ if ($Data.state -cnotin @('preflight-blocked','preflight-matched-review-required') -or
+     $Data.startupAllowed -isnot [bool] -or $Data.startupAllowed -or
+     $Data.recoveryAllowed -isnot [bool] -or $Data.recoveryAllowed -or
+     $Data.checks.incidentRetained -ne $true -or $Data.checks.databaseIdentityMatched -ne $true -or
+     $Data.checks.noDatabaseActivityObserved -ne $true -or $Data.checks.evidenceIntegrityMatched -ne $true -or
+     $Data.checks.restoreReceiptMatched -ne $true -or $Data.reviewEntry -cne 'retained' -or
+     $Data.reconciliation.consistentAcrossSections -ne $true) {return ''}
+ $names=[ordered]@{business='Invoices and stock';financial='Cash and customer balances';inventory='Stock valuation';stockPayables='Stock and suppliers';partnerPayroll='Partner and payroll links';partner='Partner accounts';imports='Imports';payroll='Payroll'}
+ $labels=@{
+  'balance-difference'='compare ledger balances with original records'
+  'posting-off'='ledger posting is off for a checked shop'
+  'mapping-missing'='a ledger account link is missing'
+  'mapping-invalid'='a ledger account link needs checking'
+  'product-data'='check product quantities, units and costs'
+  'valuation-difference'='compare the stock estimate with the ledger'
+  'inventory-setup'='check the inventory account link and posting setup'
+  'partner-link'='check partner links'
+  'journal-entry'='compare journal entries with original records'
+  'import-documents'='check obligations, allocations and settlements'
+  salary='salary';advances='advances';epf='EPF';etf='ETF'
+ }
+ $rows=@();$empty=@();$missing=@()
+ foreach ($key in $names.Keys) {
+  $state=$Data.reconciliation.sections.$key
+  if ($state -ceq 'no-coverage') {$empty+=$names[$key]}
+  elseif ($state -ceq 'review-required') {
+   $hints=@($Data.reconciliation.reviewHints.$key)
+   $explanation=@(foreach ($code in $labels.Keys | Sort-Object) {
+    if ($hints -ccontains $code) {$labels[$code]}
+   })
+   if (-not $explanation.Count) {$explanation=@('compare with original records')}
+   $rows+=($names[$key]+' - '+($explanation -join ', ')+'.')
+  } elseif ($state -cnotin @('selected-checks-match','estimate-review')) {$missing+=$names[$key]}
+ }
+ if (-not ($rows.Count -or $empty.Count -or $missing.Count)) {return ''}
+ $report=@('ARS-REVIEW | Billing paused. Keep the verified backup and existing review.')
+ if ($Data.heartbeatTimeoutObserved -is [bool] -and $Data.heartbeatTimeoutObserved) {$report+='A database check timed out. Check the last sale and payment before repeating either.'}
+ $report+=$rows
+ if ($empty.Count) {$report+=('No records available for comparison in '+($empty -join ', ')+'. Ask the administrator to confirm which areas were used.')}
+ if ($missing.Count) {$report+=('Checks unavailable for '+($missing -join ', ')+'.')}
+ $report+='Setup gaps alone do not prove a balance difference. Do not change records to pass these checks.'
+ return ($report -join [Environment]::NewLine)
+}
+$script:supportSummary=''
+$copySummary=New-Object Windows.Forms.Button
+$copySummary.SetBounds(179,450,365,36)
+$copySummary.Visible=$false
+$form.Controls.Add($copySummary)
+function Set-ArsSupportSummary([string]$Summary='') {
+ $script:supportSummary=$Summary
+ $copySummary.Text='Copy support summary'
+ $copySummary.Visible=([bool]$Summary -and -not $script:recommendedRecoveryAction -and -not $allTools.Checked)
+}
+$copySummary.Add_Click({
+ if (-not $script:supportSummary) {return}
+ try {
+  [Windows.Forms.Clipboard]::SetText($script:supportSummary)
+  $copySummary.Text='Copied - share with your administrator'
+ } catch {$copySummary.Text='Clipboard busy - click to retry'}
+})
 function Get-ArsCashierSummary($Data) {
  # Only fixed text is shown. No database identifiers or customer records.
  $code='CHECK'
@@ -651,8 +714,9 @@ Support code ARS-$code
 Do not reinstall or restore a backup."
 }
 $script:cashierMessage=$status.Text
-$allTools.Add_CheckedChanged({Update-ArsRecoveryPresentation})
+$allTools.Add_CheckedChanged({Set-ArsSupportSummary;Update-ArsRecoveryPresentation})
 $advancedRecovery.Add_CheckedChanged({
+ Set-ArsSupportSummary
  $allTools.Checked=$false
  $allTools.Visible=$advancedRecovery.Checked
  Set-ArsRecoveryRecommendation
@@ -672,6 +736,7 @@ foreach ($button in $recoveryActions.Values) {
 }
 Set-ArsRecoveryRecommendation
 $refresh.Add_Click({
+ Set-ArsSupportSummary
  Set-ArsRecoveryRecommendation
  $refresh.Enabled=$false
  $cashierMode=-not $advancedRecovery.Checked
@@ -697,6 +762,7 @@ $refresh.Add_Click({
    $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-offline-diagnostics.mjs') $root $saved.database $saved.systemIdentifier $saved.databaseOid 2>$null)
    $data=($raw -join [Environment]::NewLine) | ConvertFrom-Json
    if ($data.startupAllowed -ne $false -or $data.recoveryAllowed -ne $false) {throw 'Unexpected diagnostic output.'}
+   Set-ArsSupportSummary (Get-ArsSupportSummary $data)
    $status.Text=Get-ArsCashierSummary $data
    return
   }
@@ -922,6 +988,11 @@ $refresh.Add_Click({
    if ($details.state -ceq 'approval-preflight-matched') {$lines+='Next: Administrator / support review.';Set-ArsRecoveryRecommendation 'approval'}
    elseif ($details.reasons -ccontains 'retained-evidence-unverified' -or $details.reasons -ccontains 'incident-preflight-unverified') {$lines+='Next: Verify review and backup. Retained evidence must match.';Set-ArsRecoveryRecommendation 'verifyReview'}
    else {
+    $support=Get-ArsSupportSummary $data
+    if ($support) {
+     Set-ArsSupportSummary $support
+     $lines=@($support,'')+$lines
+    }
     $lines+='Next: Recovery review is blocked. Repeating backup or shutdown will not supply missing reconciliation coverage. Contact support.'
     $lines+=('Sections requiring review: '+(@($details.sections | Where-Object {$_ -cin @('business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory')}) -join ', '))
    }
@@ -934,6 +1005,7 @@ $refresh.Add_Click({
   $status.SelectionStart=0;$status.ScrollToCaret()
  } catch {
   Set-ArsRecoveryRecommendation
+  Set-ArsSupportSummary
   if ($cashierMode) {$status.Text=Get-ArsCashierSummary $null;return}
   $status.Text='Recovery diagnostics unavailable at stage: '+$diagnosticStage+'. Contact RS Nextward support. Existing data and evidence retained; no recovery authorized.'
  } finally {
