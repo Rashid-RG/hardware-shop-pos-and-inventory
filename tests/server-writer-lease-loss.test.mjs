@@ -29,7 +29,17 @@ test('idle writer monitoring fails closed and continues through pool drain',()=>
  const start=source.slice(source.indexOf('const verifyWriterRead'),source.indexOf('const acquireSingleWriterLease'));
  assert.match(start,/pg_locks/);assert.match(start,/pid=pg_backend_pid\(\)/);assert.match(start,/confirmIdleWriterHeartbeat/);assert.match(start,/flagWriterLeaseLoss/);assert.match(start,/writerHeartbeatRetrying=true/);
  assert.match(start,/result.rows.length===1&&result.rows\[0\]\?\.owned===true/);
- assert.match(start,/if\(singleWriterLease!==client\|\|interruptedWriteRequiresReview\|\|shutdownRequested\)return;\s*void verifyWriterRead\(client,registeredDesktopNeedsWriterCheck\(\)\)/);
+ // A wake check already in progress must pause admission when overdue,
+ // without another probe or completion handler on each watchdog tick.
+ const watchdog=start.slice(start.indexOf('const startWriterLeaseWatchdog'));
+ const tick=watchdog.replace(/\/\/[^\n]*/g,'').replace(/\s+/g,'');
+ assert.ok(tick.includes([
+  'if(singleWriterLease!==client||interruptedWriteRequiresReview||shutdownRequested)return;',
+  'if(singleFlightWriterRead.pending(client)){',
+  'if(registeredDesktopNeedsWriterCheck())writerHeartbeatRetrying=true;',
+  'return;}',
+  'void verifyWriterRead(client,registeredDesktopNeedsWriterCheck()).then(owned=>{'
+ ].join('').replace(/\s+/g,'')), 'watchdog must guard the lease, defer pending checks and probe when clear');
  assert.match(start,/return singleFlightWriterRead\(client,async\(\)=>/);
  assert.match(source,/const singleFlightWriterRead=createWriterReadSingleFlight\(\)/);
  const singleFlight=readFileSync(new URL('../scripts/writer-heartbeat-recheck.mjs',import.meta.url),'utf8');
