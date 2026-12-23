@@ -52,6 +52,13 @@ export async function openProductionInvoices(options){
   if(!stat.isFile()||stat.isSymbolicLink()||stat.size>2048||await readFile(path,'utf8')!==record)return null;
   const guard=await openCustomerDeliveryGuard(dir,profile.scope.setupId,database);
   if(!guard)return null;
+  // Explicit setup and verification always inspect the protected registration.
+  // Background ticks can skip remote approval checks on an idle installation.
+  if(options.workDue){
+   const pending=await guard.pendingRevocations('self_'+profile.scope.setupId,1);
+   if(!pending.length&&!await options.workDue())return null;
+   if(!await options.stillCurrent()||identity(options)!==record)return null;
+  }
   const binding=await reviewed(options);
   return profile.matches(binding,guard)&&identity(options)===record?{binding,guard}:null;
  }catch{return null;}

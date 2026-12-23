@@ -10,7 +10,7 @@ import {runManagedCustomerVerification} from './backend/services/managedCustomer
 import {inspectCustomerConsentReview,validConsentReviewKind} from './backend/services/customerConsentReview.mjs';
 import {readCustomerDeliveryHistory,createCustomerRecoveryStage} from './backend/services/customerEmailStatus.mjs';
 import {createCustomerDeliveryBinding,openCustomerDeliveryGuard,retainCustomerConsentRevocation} from './backend/services/customerEmailReplayGuard.mjs';
-import {recoverInterruptedCustomerDelivery} from './backend/services/customerEmailWorker.mjs';
+import {recoverInterruptedCustomerDelivery,productionInvoiceWorkDue} from './backend/services/customerEmailWorker.mjs';
 import {syncCustomerRevocations} from './backend/services/customerConsentSync.mjs';
 import {createCustomerEmailRuntimeStage} from './backend/services/customerEmailRuntimeStage.mjs';
 import {runCustomerEmailWorker} from './backend/services/customerEmailWorker.mjs';
@@ -52,6 +52,7 @@ import {createWindowsAccountCredentialStore,accountIdValid} from './scripts/wind
 import {createManagedMailClient} from './scripts/managed-mail-client.mjs';
 import {createManagedRegistration} from './scripts/managed-registration.mjs';
 import {enrollManagedInstallation} from './scripts/managed-mail-enrollment.mjs';
+import {invoiceDeliveryStatus} from './backend/services/invoiceDeliveryStatus.mjs';
 import {readProductionInvoiceOwner} from './backend/services/productionInvoiceOwner.mjs';
 import {invoiceSetupStep,openProductionInvoices,retainProductionWithdrawal} from './backend/services/productionInvoiceEnrollment.mjs';
 import {desktopRecoveryProfile} from './scripts/desktop-recovery-profile.mjs';
@@ -4063,6 +4064,7 @@ function installedTestOwnerProfile(){
 let reviewedInvoices:{revision:string;state:string;checkedAt:number}|null=null;
 const signupInvoiceApproved=()=>reviewedInvoices?.state==='approved'&&performance.now()-reviewedInvoices.checkedAt<26*3600000&&testMailSetup?.signup()===true&&reviewedInvoices.revision===testMailSetup.id();
 const invoiceTest=()=>(!!installedTestOwnerProfile()||signupInvoiceApproved())&&process.env.ARS_LISTEN_HOST==='127.0.0.1'&&!recoveryColdStart;
+const invoiceServiceBuild=Object.hasOwn(buildPackage,'arsWindowsInvoiceProtocol');
 const invoiceProfile=desktopInvoiceProfile(buildPackage,process.env);
 const productionInvoicesReady=()=>!!invoiceProfile&&invoiceProfile.allowed()&&IS_PRODUCTION&&
  process.platform==='win32'&&manualBackupMode()==='windows-installed'&&!recoveryColdStart&&
@@ -7146,6 +7148,15 @@ app.post('/api/transactions/:id/print',requireRole(['Super Admin','Store Manager
   }
 });
 
+app.get('/api/transactions/:id/invoice-delivery',requireRole(['Super Admin','Store Manager','Cashier']),async(req,res)=>{
+  res.setHeader('Cache-Control','no-store');
+  const {activeShopId}=getActiveShopContext(db,req);
+  const tx=db.transactions.find(item=>item.id===req.params.id&&item.shopId===activeShopId);
+  if(!invoiceServiceBuild||!tx)return res.status(404).json({state:'unavailable'});
+  const state=await invoiceDeliveryStatus(pool,activeShopId,tx.id,productionInvoicesReady()?invoiceProfile?.scope.setupId:null);
+  return res.status(state==='unavailable'?503:200).json({state});
+});
+
 app.get('/api/transactions/:id/print-logs', requireRole(['Super Admin', 'Store Manager', 'Cashier']), (req, res) => {
   const { activeShopId } = getActiveShopContext(db, req);
   const tx = db.transactions.find((item) => item.id === req.params.id && item.shopId === activeShopId);
@@ -7156,7 +7167,7 @@ app.get('/api/transactions/:id/print-logs', requireRole(['Super Admin', 'Store M
   const logs = db.invoicePrintLogs
     .filter((log) => log.transactionId === tx.id)
     .sort((a, b) => b.printSequence - a.printSequence);
-  res.json({ invoiceNumber: tx.invoiceNumber, printCount: logs.length, logs, customerInvoiceTest: invoiceTest() });
+  res.json({ invoiceNumber: tx.invoiceNumber, printCount: logs.length, logs, customerInvoiceTest: invoiceTest(), invoiceServiceBuild });
 });
 
 app.get('/api/transactions/:id/pdf', requireRole(['Super Admin', 'Store Manager', 'Cashier']), (req, res) => {
@@ -7222,6 +7233,13 @@ app.post('/api/transactions/:id/share/email', requireRole(['Super Admin', 'Store
     return res.status(400).json({ error: 'Valid recipient email is required' });
   }
 
+  // Recheck even for stale clients and direct requests. A paused or uncertain
+  // automatic job must never fall back to a second SMTP submission.
+  if(invoiceServiceBuild){
+    const state=await invoiceDeliveryStatus(pool,activeShopId,tx.id,null);
+    if(state!=='none')return res.status(state==='unavailable'?503:409).json({
+      error:'Check invoice email status. No additional email was sent.'});
+  }
   if(installedTestOwnerProfile()||testMailSetup?.signup()||req.body?.customerInvoiceTest===true){
     if(!invoiceTest()||req.body?.customerInvoiceTest!==true)return res.status(409).json({error:'Reopen this invoice in the TEST app to check customer email availability.'});
     try{
@@ -11050,6 +11068,7 @@ async function startServer() {
     const store=createWindowsAccountCredentialStore(process.cwd());
     const client=createManagedMailClient({origin:invoiceProfile.origin,store,renewalAllowed:productionAllowed});
     const selected=await openProductionInvoices({root:runtimePaths.root,profile:invoiceProfile,store,client,stillCurrent:current,
+     workDue:()=>productionInvoiceWorkDue(pool,invoiceProfile.scope.setupId),
      owner:{revision:String(row.revision),userId:String(row.user_id),userCreatedAt:new Date(row.user_created_at).toISOString(),
       email:String(row.email),role:'Super Admin',enabled:true,verified:true},database});
     if(!selected||!await current())return null;

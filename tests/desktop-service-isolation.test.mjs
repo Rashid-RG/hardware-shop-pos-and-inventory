@@ -64,6 +64,16 @@ for(const transport of ['managed','smtp'])test('only an explicitly reviewed inst
  assert.deepEqual(await step('check'),{state:'approved'});
  assert.deepEqual(await step('enable',{confirmation:options.confirmation}),{state:'active'});
  assert.deepEqual(await step('status'),{state:'active'});
+ let inspections=0;
+ const background={...options,workDue:async()=>false,client:{...client,inspectCredential:async(...args)=>{
+  inspections++;return client.inspectCredential(...args);
+ }}};
+ assert.equal(await openProductionInvoices(background),null);
+ assert.equal(inspections,0,'idle ticks must stay local');
+ assert.ok(await openProductionInvoices({...background,workDue:async()=>true}));
+ assert.equal(inspections,1);
+ assert.equal(await openProductionInvoices({...background,workDue:async()=>{throw Error('offline');}}),null);
+ assert.equal(inspections,1);
  const installed=await openProductionInvoices(options);
  assert.equal(installed.binding.ownerRevision,revision);
  await assert.rejects(enrollProductionInvoices(options));
@@ -72,6 +82,8 @@ for(const transport of ['managed','smtp'])test('only an explicitly reviewed inst
   {stillCurrent:async()=>false}])assert.equal(await openProductionInvoices({...options,...patch}),null);
  assert.equal(await retainProductionWithdrawal(root,{shopId:'shop',customerId:'buyer',preferenceRevision:randomUUID()}),true);
  assert.equal((await installed.guard.pendingRevocations(base.ownerId)).length,1);
+ assert.ok(await openProductionInvoices(background),'withdrawals must sync even without a due invoice');
+ assert.equal(inspections,2);
  assert.deepEqual(await step('enable',{confirmation:options.confirmation}),{state:'active'});
  const reopened=await openProductionInvoices(options);
  assert.deepEqual(await reopened.guard.pendingRevocations(base.ownerId),await installed.guard.pendingRevocations(base.ownerId));

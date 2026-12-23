@@ -18,7 +18,8 @@ import {invoiceSetupStep,openProductionInvoices} from '../backend/services/produ
 import {runManagedCustomerVerification} from '../backend/services/managedCustomerVerification.mjs';
 import {initCustomerEmailDelivery} from '../backend/services/customerEmailDelivery.mjs';
 import {queueTestInvoiceAtSale} from '../backend/services/testCustomerInvoice.mjs';
-import {runCustomerEmailWorker,recoverInterruptedCustomerDelivery} from '../backend/services/customerEmailWorker.mjs';
+import {invoiceDeliveryStatus} from '../backend/services/invoiceDeliveryStatus.mjs';
+import {runCustomerEmailWorker,recoverInterruptedCustomerDelivery,productionInvoiceWorkDue} from '../backend/services/customerEmailWorker.mjs';
 
 import {desktopInvoiceProfile} from '../backend/services/desktopInvoiceProfile.mjs';
 import {queueProductionInvoiceAtSale,productionInvoiceCycle} from '../backend/services/productionInvoice.mjs';
@@ -198,6 +199,10 @@ for(const scenario of ['accepted','uncertain','withdrawn','offline','offline-wit
   assert.equal(await queueProductionInvoiceAtSale(c,sale,scope),false);
   await c.query('COMMIT');
  }finally{c.release();}
+ const receipt=()=>invoiceDeliveryStatus(db,shop.id,sale.id,scope.setupId);
+ assert.equal(await receipt(),'queued');
+ assert.equal(await productionInvoiceWorkDue(db,scope.setupId),true);
+ assert.equal(await productionInvoiceWorkDue(db,randomUUID()),false);
  const context={guard,client:f.client,binding,ownerRevision:scope.originalOwnerRevision,
   identity:f.bootstrapId,current:async()=>true};
  const startWorker=()=>productionInvoiceCycle({db,scope,allowed:profile.allowed,shops:async()=>[shop],logo:()=>null,openContext:async()=>context});
@@ -241,6 +246,8 @@ for(const scenario of ['accepted','uncertain','withdrawn','offline','offline-wit
    const delay=await db.query("SELECT failures,next_attempt_at>now() AS waiting FROM ars_customer_email_preflight WHERE job_id LIKE 'production:%'");
    assert.equal(Number(delay.rows[0].failures),n);
    assert.equal(delay.rows[0].waiting,true);
+   assert.equal(await receipt(),'deferred');
+   assert.equal(await productionInvoiceWorkDue(db,scope.setupId),false);
    run=startWorker();
    assert.equal(await run(),'idle','respect persisted retry delay after restarting the worker');
    await db.query("UPDATE ars_customer_email_preflight SET next_attempt_at=now()-interval '1 second' WHERE job_id LIKE 'production:%'");
@@ -264,6 +271,8 @@ for(const scenario of ['accepted','uncertain','withdrawn','offline','offline-wit
  const attempt=run();
  assert.equal(await run(),'paused','concurrent tick must not submit again');
  assert.equal(await attempt,lost?'uncertain':'accepted');
+ assert.equal(await receipt(),lost?'review':'accepted');
+ assert.equal(await productionInvoiceWorkDue(db,scope.setupId),false);
  assert.equal(await run(),'idle');
  const restarted=startWorker();
  assert.equal(await restarted(),'idle','restart must not replay either accepted or uncertain submissions');

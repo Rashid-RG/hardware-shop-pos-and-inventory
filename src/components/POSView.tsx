@@ -536,7 +536,32 @@ export default function POSView({
     uniquePrintedByCount: 0,
   });
   const [auditUserOptions, setAuditUserOptions] = useState<string[]>([]);
-  const [emailMode,setEmailMode]=useState<{id:string;managed:boolean}|null>(null);
+  const [emailMode,setEmailMode]=useState<{id:string;managed:boolean;automatic:boolean}|null>(null);
+  const [deliveryRefresh,refreshDelivery]=React.useReducer((n:number)=>n+1,0);
+  const [delivery,setDelivery]=useState<{id:string;shopId:string;state:string}|null>(null);
+  const automaticReceiptId=emailMode?.automatic&&emailMode.id===receiptModel?.id?emailMode.id:null;
+  const deliveryState=automaticReceiptId&&delivery?.id===automaticReceiptId&&delivery.shopId===receiptModel?.shopId?delivery.state:'checking';
+  const showDelivery=!!automaticReceiptId&&deliveryState!=='none';
+  useEffect(()=>{
+    setDelivery(null);
+    const shopId=receiptModel?.shopId;
+    if(!automaticReceiptId||!shopId)return;
+    if(taxConfig.activeShopId&&shopId!==taxConfig.activeShopId){
+      setDelivery({id:automaticReceiptId,shopId,state:'unavailable'});
+      return;
+    }
+    const controller=new AbortController();
+    let active=true;
+    const timer=setTimeout(()=>controller.abort(),8000);
+    const display=(state:string)=>{if(active)setDelivery({id:automaticReceiptId,shopId,state});};
+    void authFetch('/api/transactions/'+encodeURIComponent(automaticReceiptId)+'/invoice-delivery',{signal:controller.signal})
+      .then(async response=>{
+        const result=await response.json();
+        const state=result?.state;
+        display(response.ok&&typeof state==='string'&&(state==='none'||Object.hasOwn(invoiceDeliveryMessages,state))?state:'unavailable');
+      }).catch(()=>display('unavailable')).finally(()=>clearTimeout(timer));
+    return ()=>{active=false;clearTimeout(timer);controller.abort();};
+  },[automaticReceiptId,receiptModel?.shopId,taxConfig.activeShopId,authFetch,deliveryRefresh]);
   const [shareEmailTo, setShareEmailTo] = useState('');
   const [shareWhatsAppTo, setShareWhatsAppTo] = useState('');
   const [isSharingEmail, setIsSharingEmail] = useState(false);
@@ -1104,7 +1129,7 @@ export default function POSView({
         throw new Error(data.error || 'Failed to load print history');
       }
       const logs = Array.isArray(data.logs) ? data.logs : [];
-      setEmailMode({id:tx.id,managed:data.customerInvoiceTest===true});
+      setEmailMode({id:tx.id,managed:data.customerInvoiceTest===true,automatic:data.invoiceServiceBuild===true});
       setInvoicePrintHistory(logs);
     } catch {
       setInvoicePrintHistory([]);
@@ -3049,11 +3074,11 @@ export default function POSView({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <input
                     type="email"
-                    value={shareEmailTo}
-                    readOnly={emailMode?.managed===true}
+                    value={showDelivery?'':shareEmailTo}
+                    readOnly={emailMode?.managed===true||showDelivery}
                     aria-label="Invoice email recipient"
                     onChange={(event) => setShareEmailTo(event.target.value)}
-                    placeholder="Recipient email"
+                    placeholder={showDelivery?'See invoice email status below':'Recipient email'}
                     className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 focus:outline-none focus:border-indigo-500"
                   />
                   <input
@@ -3145,6 +3170,10 @@ export default function POSView({
                     <MessageCircle className="w-3.5 h-3.5" /> {isSharingWhatsApp ? 'Sending PDF...' : 'Share PDF on WhatsApp'}
                   </button>
 
+                  {showDelivery?<div className="rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs text-slate-800">
+                    <p role="status">{invoiceDeliveryMessages[deliveryState]||invoiceDeliveryMessages.unavailable}</p>
+                    <button type="button" disabled={deliveryState==='checking'} className="mt-2 font-bold text-sky-800 underline" onClick={()=>refreshDelivery()}>Refresh email status</button>
+                  </div>:<>
                   {emailMode?.managed&&<p className="text-xs text-slate-600">{shareEmailTo?'TEST sends one original to the verified customer. Print copy selection does not change email.':'Select a named customer with a saved email and verified Invoice PDF permission.'}</p>}
                   <button
                     disabled={isLoggingPrint || isDownloadingPdf || isSharingEmail || isSharingWhatsApp || emailMode?.id!==receiptModel.id || !shareEmailTo.trim()}
@@ -3172,6 +3201,7 @@ export default function POSView({
                   >
                     <Mail className="w-3.5 h-3.5" /> {isSharingEmail ? 'Checking email…' : emailMode?.managed?'Send by Email · Original Copy':'Share by Email'}
                   </button>
+                  </>}
 
                   <button
                     onClick={() => setReceiptModel(null)}
@@ -3201,3 +3231,14 @@ export default function POSView({
     </div>
   );
 }
+
+const invoiceDeliveryMessages:Record<string,string>={
+  checking:'Checking invoice email…',
+  queued:'Invoice PDF queued. Delivery and consent checks are pending.',
+  deferred:'Invoice email is waiting for a retry. You can keep billing.',
+  submitting:'Email submission recorded. Delivery is unconfirmed. Do not resend.',
+  accepted:'The email provider accepted this invoice. Inbox delivery is unconfirmed.',
+  paused:'Invoice email paused. Ask an administrator to check delivery history.',
+  review:'Delivery uncertain. Do not resend. Ask an administrator to check delivery history.',
+  unavailable:'Email status unavailable. You can still print and continue billing.'
+};

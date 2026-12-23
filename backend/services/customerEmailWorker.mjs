@@ -14,8 +14,19 @@ async function defer(db,j){
 async function finish(db,j,attemptId,state){
  await db.query("UPDATE ars_customer_email_attempts SET state=$4,finished_at=NOW() WHERE job_id=$1 AND shop_id=$2 AND attempt_id=$3 AND state='submitting'",[j.id,j.shopId,attemptId,state]);
 }
-// Call once at a proven exclusive worker startup, not on every tick.
 const setupOk=value=>typeof value==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
+const unattemptedDue=" AND NOT EXISTS(SELECT 1 FROM ars_customer_email_attempts a WHERE a.job_id=o.id) AND NOT EXISTS(SELECT 1 FROM ars_customer_email_preflight f WHERE f.job_id=o.id AND f.next_attempt_at>NOW())";
+// Only a scheduling hint. The worker rechecks the live job and consent
+// before rendering, reserving or sending. Never contact the provider here.
+export async function productionInvoiceWorkDue(db,setupId){
+ if(!setupOk(setupId))return false;
+ const result=await db.query("SELECT EXISTS("+currentSql+
+  " AND o.kind='invoice' AND starts_with(o.id,$1)"+unattemptedDue+
+  ") OR EXISTS(SELECT 1 FROM ars_customer_email_attempts WHERE state='submitting' AND starts_with(job_id,$1)) AS due",
+  ['production:'+setupId+':']);
+ return result.rows[0]?.due===true;
+}
+// Call once at a proven exclusive worker startup, not on every tick.
 export async function recoverInterruptedCustomerDelivery(db,shopId,productionSetupId=undefined){
  if(productionSetupId!==undefined){
   if(!setupOk(productionSetupId))throw Error('Invalid production queue.');
@@ -29,7 +40,7 @@ export async function runCustomerEmailWorker({db,shop,allowed,prepare,inspect,su
  const prefix=production?'production:'+productionSetupId+':':'production:';
  const partition=production?' AND starts_with(o.id,$2)':" AND NOT starts_with(o.id,'production:')";
  if(!shop?.id||typeof allowed!=='function'||typeof prepare!=='function'||typeof inspect!=='function'||typeof submit!=='function'||typeof guard?.reserve!=='function'||typeof guard?.authorizeConsent!=='function'||!allowed())return 'paused';
- const rows=(await db.query(currentSql+partition+(invoiceOnly?" AND o.kind='invoice'":'')+" AND o.shop_id=$1 AND NOT EXISTS(SELECT 1 FROM ars_customer_email_attempts a WHERE a.job_id=o.id) AND NOT EXISTS(SELECT 1 FROM ars_customer_email_preflight f WHERE f.job_id=o.id AND f.next_attempt_at>NOW()) ORDER BY o.created_at,o.id LIMIT 1",production?[shop.id,prefix]:[shop.id])).rows;
+ const rows=(await db.query(currentSql+partition+(invoiceOnly?" AND o.kind='invoice'":'')+" AND o.shop_id=$1"+unattemptedDue+" ORDER BY o.created_at,o.id LIMIT 1",production?[shop.id,prefix]:[shop.id])).rows;
  const j=rows[0];if(!j)return 'idle';
  if(production? !j.id?.startsWith(prefix) : j.id?.startsWith(prefix))return 'paused';
  if((invoiceOnly&&j.kind!=='invoice')||j.shopId!==shop.id||typeof j.incarnation!=='string'||!j.incarnation||!supported.includes(j.kind))return 'paused';
