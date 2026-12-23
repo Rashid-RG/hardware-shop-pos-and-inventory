@@ -72,6 +72,32 @@ $data.state='preflight-blocked'
 if ((Get-ArsReviewGuidance $data) -notmatch 'ARS-EVIDENCE') {throw 'Partial review offered'}
 $data.reviewEntry='new'
 if ((Get-ArsReviewGuidance $data) -cne '') {throw 'First review blocked'}
+if (Get-ArsSupportSummary $data) {throw 'Unnecessary escalation on matched checks'}
+$sections.inventory='estimate-review'
+if (Get-ArsSupportSummary $data) {throw 'Estimate alone blocked first review'}
+foreach ($gap in @('no-coverage','review-required','unavailable')) {
+ $sections.financial=$gap
+ $report=Get-ArsSupportSummary $data
+ if ($report -notmatch 'ARS-CHECKS' -or $report -notmatch 'Cash and customer balances' -or
+     $report -match 'verified backup|existing review|private-fixture|bbbbbbbb') {throw 'New incident summary incorrect'}
+ $plain=Get-ArsCashierSummary $data
+ if ($plain -notmatch 'Copy support summary' -or $plain -notmatch 'ARS-CHECKS' -or $plain -notmatch 'Do not repeat') {throw 'Missing cashier handoff'}
+ if ((Get-ArsReviewGuidance $data) -cne '') {throw 'Explicit support review was disabled'}
+}
+foreach ($key in @('restoreReceiptMatched','evidenceIntegrityMatched')) {
+ $checks[$key]=$true
+ if (Get-ArsSupportSummary $data) {throw 'Partial review mistaken for first review'}
+ $checks[$key]=$false
+}
+$checks.databaseIdentityMatched='true'
+if (Get-ArsSupportSummary $data) {throw 'String identity accepted'}
+$checks.databaseIdentityMatched=$true
+$data.reviewEntry='unknown'
+if (Get-ArsSupportSummary $data) {throw 'Unknown review accepted'}
+$data.reviewEntry='new'
+$data.reviewIncident='invalid'
+if (Get-ArsSupportSummary $data) {throw 'Missing incident binding'}
+$data.reviewIncident='b'*64
 $checks.noDatabaseActivityObserved=$false
 if (-not (Get-ArsReviewGuidance $data)) {throw 'Unsettled session offered a review'}
 

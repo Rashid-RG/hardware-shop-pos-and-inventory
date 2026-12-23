@@ -513,6 +513,7 @@ $freshBackup.Text='Create verified backup'
 $freshBackup.SetBounds(462,530,212,36)
 $form.Controls.Add($freshBackup)
 $freshBackup.Add_Click({
+ Set-ArsSupportSummary
  $form.Enabled=$false
  try {
   $context=Get-ArsRecoveryContext;$saved=$context.saved
@@ -534,6 +535,13 @@ $freshBackup.Add_Click({
    $data=($raw -join [Environment]::NewLine)|ConvertFrom-Json
    $guidance=Get-ArsReviewGuidance $data
    if (-not $guidance -and -not (Test-ArsReviewSuggestion $data)) {$guidance='The incident changed. Keep the backup and contact support.'}
+   if (-not $guidance) {
+    $support=Get-ArsSupportSummary $data
+    if ($support) {
+     $guidance=$support
+     Set-ArsSupportSummary $support
+    }
+   }
    if (-not $guidance) {
     $guidance='Prepare incident review using the suggested backup.'
     Set-ArsRecoveryRecommendation 'review'
@@ -628,13 +636,24 @@ function Set-ArsRecoveryRecommendation([string]$Action='') {
 # This summary is local, read-only and deliberately independent of approval.
 # Only fixed labels are eligible for display or an explicit clipboard copy.
 function Get-ArsSupportSummary($Data) {
- if ($Data.state -cnotin @('preflight-blocked','preflight-matched-review-required') -or
+ # A new incident may already have gaps that a backup and form cannot fix.
+ # Distinguish it from a verified review. Never infer either from partial files.
+ if ($Data.state -isnot [string] -or $Data.reviewEntry -isnot [string] -or
      $Data.startupAllowed -isnot [bool] -or $Data.startupAllowed -or
      $Data.recoveryAllowed -isnot [bool] -or $Data.recoveryAllowed -or
-     $Data.checks.incidentRetained -ne $true -or $Data.checks.databaseIdentityMatched -ne $true -or
-     $Data.checks.noDatabaseActivityObserved -ne $true -or $Data.checks.evidenceIntegrityMatched -ne $true -or
-     $Data.checks.restoreReceiptMatched -ne $true -or $Data.reviewEntry -cne 'retained' -or
-     $Data.reconciliation.consistentAcrossSections -ne $true) {return ''}
+     $Data.reconciliation.consistentAcrossSections -isnot [bool] -or
+     -not $Data.reconciliation.consistentAcrossSections) {return ''}
+ foreach ($check in @('incidentRetained','databaseIdentityMatched','noDatabaseActivityObserved')) {
+  if ($Data.checks.$check -isnot [bool] -or -not $Data.checks.$check) {return ''}
+ }
+ $first=$Data.reviewEntry -ceq 'new'
+ if ($first) {
+  if ($Data.state -cne 'preflight-blocked' -or $Data.reviewIncident -isnot [string] -or
+      $Data.reviewIncident -cnotmatch '^[a-f0-9]{64}$') {return ''}
+ } elseif ($Data.reviewEntry -cne 'retained' -or $Data.state -cne 'preflight-matched-review-required') {return ''}
+ foreach ($check in @('evidenceIntegrityMatched','restoreReceiptMatched')) {
+  if ($Data.checks.$check -isnot [bool] -or $Data.checks.$check -eq $first) {return ''}
+ }
  $names=[ordered]@{business='Invoices and stock';financial='Cash and customer balances';inventory='Stock valuation';stockPayables='Stock and suppliers';partnerPayroll='Partner and payroll links';partner='Partner accounts';imports='Imports';payroll='Payroll'}
  $labels=@{
   'balance-difference'='compare ledger balances with original records'
@@ -663,7 +682,11 @@ function Get-ArsSupportSummary($Data) {
   } elseif ($state -cnotin @('selected-checks-match','estimate-review')) {$missing+=$names[$key]}
  }
  if (-not ($rows.Count -or $empty.Count -or $missing.Count)) {return ''}
- $report=@('ARS-REVIEW | Billing paused. Keep the verified backup and existing review.')
+ if ($first) {
+  $report=@('ARS-CHECKS | Billing paused. Ask support to check the items below before filling in a review. Keep all existing backups.')
+ } else {
+  $report=@('ARS-REVIEW | Billing paused. Keep the verified backup and existing review.')
+ }
  if ($Data.heartbeatTimeoutObserved -is [bool] -and $Data.heartbeatTimeoutObserved) {$report+='A database check timed out. Check the last sale and payment before repeating either.'}
  $recent=$Data.reconciliation.reviewHints.recentInvoice
  $invoiceLabels=@{
@@ -714,6 +737,10 @@ function Get-ArsCashierSummary($Data) {
   else {$code='REVIEW'}
  }
  $help=if ($code -ceq 'REVIEW') {'The backup check passed. An administrator needs to check the records. You can close this window.'} else {'You can close this window. Your administrator can check the cause.'}
+ if ($code -ceq 'EVIDENCE' -and $Data.reviewEntry -ceq 'new' -and (Get-ArsSupportSummary $Data)) {
+  $code='CHECKS'
+  $help='Click Copy support summary and share it with your administrator. You can close this window. No form is needed now.'
+ }
  if ($code -ceq 'REVIEW' -and $Data.reviewEntry -ceq 'retained') {
   $help='Your review is on file. Keep the backup. No new form or backup is needed.'
  }
@@ -990,7 +1017,12 @@ $refresh.Add_Click({
   elseif ($data.checks.noDatabaseActivityObserved -ne $true) {$lines+='Next: Stop & check recovery, then run diagnostics if needed.';Set-ArsRecoveryRecommendation 'drain'}
   elseif ($data.checks.evidenceIntegrityMatched -ne $true) {
    $guidance=Get-ArsReviewGuidance $data
+   $support=Get-ArsSupportSummary $data
    if ($guidance) {$lines+='Next: '+$guidance}
+   elseif ($support) {
+    Set-ArsSupportSummary $support
+    $lines=@('Next: Share the support summary. A backup or form alone cannot resolve these checks.','',$support,'')+$lines
+   }
    elseif (Test-ArsReviewSuggestion $data) {$lines+='Next: Prepare incident review. Confirm the suggested backup.';Set-ArsRecoveryRecommendation 'review'}
    else {$lines+='Next: Create verified backup.';Set-ArsRecoveryRecommendation 'freshBackup'}
   }

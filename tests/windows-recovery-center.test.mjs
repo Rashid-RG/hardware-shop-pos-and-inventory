@@ -195,3 +195,10 @@ test('only one matching managed incident may explain a wake-time timeout, never 
  assert.equal(incident.startupAllowed,false);assert.equal(incident.recoveryAllowed,false);
  await save('b');assert.equal(await check(),false);
 });
+
+test('unresolved first review goes to support before suggesting a backup or questionnaire',()=>{
+ const guided=source.slice(source.indexOf("elseif ($data.checks.evidenceIntegrityMatched -ne $true) {",source.indexOf("$refresh.Add_Click({")),source.indexOf("$diagnosticStage='approval-preflight'"));
+ assert.match(guided,/Get-ArsSupportSummary \$data[\s\S]*if \(\$guidance\)[\s\S]*elseif \(\$support\)[\s\S]*Set-ArsSupportSummary \$support[\s\S]*elseif \(Test-ArsReviewSuggestion[\s\S]*'freshBackup'/);
+ const fresh=source.slice(source.indexOf('$freshBackup.Add_Click({'),source.indexOf('$continuationImport=New-Object'));
+ assert.match(fresh,/Test-ArsReviewSuggestion \$data[\s\S]*Get-ArsSupportSummary \$data[\s\S]*\$guidance=\$support[\s\S]*if \(-not \$guidance\)[\s\S]*Set-ArsRecoveryRecommendation 'review'/);
+});
