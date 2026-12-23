@@ -254,3 +254,27 @@ test('receipt failures never retry checkout, repeat printing or report a saved i
   else if(!['normal','qr','unconfirmed'].includes(scenario))assert.match(warnings.join(' '),/saved/i,scenario);
  }
 });
+
+test('a hung response body is replaced while timers run and cannot erase a newer hold',async()=>{
+ let clock=1000,calls=0,finish,signal;
+ const seen=[];
+ const monitor=createDesktopReadinessMonitor({now:()=>clock,show:s=>seen.push(s),read:async current=>{
+  if(++calls===1)return reply(ready);
+  if(calls===2){
+   signal=current;
+   return {ok:true,json:()=>new Promise(resolve=>{finish=resolve;})};
+  }
+  return reply({database:'recovery-required'});
+ }});
+ await monitor.tick();
+ const old=monitor.tick(true);
+ for(let n=0;n<4;n++){clock+=2000;await monitor.tick();}
+ assert.equal(signal.aborted,false);
+ clock+=2000;await monitor.tick();
+ assert.equal(signal.aborted,true);
+ assert.deepEqual(seen,['ready','checking','recovery-required']);
+ finish(ready);await old;
+ assert.equal(calls,3);
+ assert.equal(seen.at(-1),'recovery-required');
+ monitor.dispose();
+});

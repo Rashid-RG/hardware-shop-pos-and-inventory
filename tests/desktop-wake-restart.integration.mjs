@@ -232,3 +232,28 @@ test('private PostgreSQL restart rolls back unfinished payment and cannot revive
  assert.equal(app.stats().reads,30);
  assert.deepEqual((await observer.query('SELECT * FROM payments')).rows,[{id:'settled',amount:100}]);
 });
+
+test('slow resume holds checkout through six idle timeouts then verifies the original writer',async()=>{
+ const {EventEmitter}=await import('node:events');
+ const client=new EventEmitter();
+ let calls=0,release;
+ client.query=async()=>{
+  if(++calls<=6)throw Error('Query read timeout');
+  return {rows:[{owned:true}]};
+ };
+ const app=desktop(client,async()=>{
+  if(calls===6)await new Promise(resolve=>{release=resolve;});
+ });
+ app.wake();
+ assert.equal(app.request(),'DATABASE_CONNECTION_CHECKING');
+ await wait(0);
+ for(let n=0;n<50;n++){
+  app.tick();
+  assert.equal(app.request(),'DATABASE_CONNECTION_CHECKING');
+ }
+ assert.equal(calls,6);
+ release();
+ await wait(0);
+ assert.equal(app.request(),'past-wake-guard');
+ assert.deepEqual(app.stats(),{reads:7,refreshes:0,losses:0});
+});

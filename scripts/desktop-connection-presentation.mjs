@@ -16,7 +16,7 @@ export function desktopConnectionStatus(httpOk,body,previous='unknown'){
 // Poll only the local readiness endpoint. A response buffered during sleep
 // cannot change the screen back to Ready. The server controls admission.
 export function createDesktopReadinessMonitor({read,show,now=Date.now,onPause=()=>{}}){
- let previous='unknown',pending=null,disposed=false,lastTick=now(),nextPoll=lastTick;
+ let previous='unknown',pending=null,pendingSince=0,disposed=false,lastTick=now(),nextPoll=lastTick;
  const publish=(ok,body)=>{
   previous=desktopConnectionStatus(ok,body,previous);
   // React may batch a fast check and its successful reply into one render.
@@ -29,16 +29,20 @@ export function createDesktopReadinessMonitor({read,show,now=Date.now,onPause=()
   if(disposed)return;
   const time=now(),resumed=gap(lastTick,time);
   lastTick=time;
-  if(resumed){
+  // A suspended fetch or response body may never settle, even while
+  // timers keep running. Supersede it and ignore any late completion.
+  const expired=!!pending&&gap(pendingSince,time);
+  if(resumed||expired){
    pending?.abort();
    pending=null;
    if(previous==='ready'||previous==='unknown'||previous==='unavailable'){
     publish(false,{database:'connection-checking'});
    }
   }
-  if(pending||(!resumed&&!force&&time<nextPoll))return;
+  if(pending||(!resumed&&!expired&&!force&&time<nextPoll))return;
   const request=new AbortController();
   pending=request;
+  pendingSince=time;
   let ok=false,body=null;
   try{
    const response=await read(request.signal);

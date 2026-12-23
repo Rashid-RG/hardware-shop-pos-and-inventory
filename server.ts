@@ -850,7 +850,7 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
         onRetry:()=>{writerHeartbeatRetrying=true;console.warn('Writer heartbeat delayed; verifying the same session. New requests temporarily paused.');}
       };
       const owned=desktopCheckpoint
-        ? await confirmRegisteredIdleWriterHeartbeat(probe,{...heartbeatOptions,lastVerifiedAt:lastWriterVerificationAt,idleCheckpoint:()=>{
+        ? await confirmRegisteredIdleWriterHeartbeat(probe,{...heartbeatOptions,lastVerifiedAt:lastWriterVerificationAt,allowSlowWake:()=>!shutdownRequested,idleCheckpoint:()=>{
           if(shutdownRequested)return observedIdle&&desktopCheckpoint?.matchesClosingIdle(observedIdle)?observedIdle:undefined;
           const observed=desktopCheckpoint?.observeBeforeWriterLoss();
           const digest=observed?.activity==='idle-observed'?observed.checkpointDigest:undefined;

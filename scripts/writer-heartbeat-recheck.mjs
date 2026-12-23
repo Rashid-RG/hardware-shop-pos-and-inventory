@@ -45,9 +45,13 @@ export function createWriterReadSingleFlight(){
 // space six fresh reads so the local VM has time to respond. Never reacquire
 // a lock, reconnect a client, or repeat a business operation here.
 const wakeWaitMs=[1000,2000,4000,8000,12000];
+// Only a long forward gap permits three extra reads. Accumulated ordinary
+// timeouts and scheduled backoff are not evidence of suspension.
+const slowWaitMs=[10000,15000,20000];
+const longGap=(from,to,planned=0)=>Number.isFinite(from)&&from>0&&Number.isFinite(to)&&to-from-planned>=30000;
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 export async function confirmRegisteredIdleWriterHeartbeat(probe,{
- eligible,onRetry,activityEpoch=()=>0n,idleCheckpoint,lastVerifiedAt,now=Date.now,wait=delay
+ eligible,onRetry,activityEpoch=()=>0n,idleCheckpoint,lastVerifiedAt,now=Date.now,wait=delay,allowSlowWake=()=>false
 }){
  const epoch=activityEpoch(),checkpoint=idleCheckpoint();
  const unchanged=()=>eligible()&&activityEpoch()===epoch&&typeof checkpoint==='string'&&/^[a-f0-9]{64}$/.test(checkpoint)&&idleCheckpoint()===checkpoint;
@@ -61,7 +65,9 @@ export async function confirmRegisteredIdleWriterHeartbeat(probe,{
  }
  let paused=false;
  const pause=()=>{if(!paused){paused=true;onRetry();}};
- let wake=Number.isFinite(lastVerifiedAt)&&lastVerifiedAt>0&&desktopWriterCheckDue(lastVerifiedAt,now());
+ const initial=now(),verified=Number.isFinite(lastVerifiedAt)&&lastVerifiedAt>0;
+ let slowWake=longGap(lastVerifiedAt,initial);
+ let wake=verified&&desktopWriterCheckDue(lastVerifiedAt,initial);
  if(wake)pause();
  let attempts=0;
  // A sleep during the final read must not exhaust the new wake window.
@@ -77,8 +83,12 @@ export async function confirmRegisteredIdleWriterHeartbeat(probe,{
    timeout=error;
   }
   const finished=now();
-  if(desktopWriterCheckDue(started,finished)){
+  // Even a shorter first probe can cross the freshness deadline when
+  // the last verified read was already several seconds old.
+  if(desktopWriterCheckDue(started,finished)||
+     (!timeout&&!wake&&verified&&desktopWriterCheckDue(lastVerifiedAt,finished))){
    if(!unchanged())return false;
+   slowWake ||= longGap(started,finished);
    wake=true;
    attempts=0;
   }else{
@@ -90,7 +100,9 @@ export async function confirmRegisteredIdleWriterHeartbeat(probe,{
    if(!wake&&Number.isFinite(lastVerifiedAt)&&lastVerifiedAt>0&&
       desktopWriterCheckDue(lastVerifiedAt,finished))wake=true;
   }
-  if(total===11||attempts>=(wake?wakeWaitMs.length+1:4)){
+  const extended=wake&&attempts>wakeWaitMs.length;
+  if(total===11||(!wake&&attempts>=4)||
+     (extended&&(!slowWake||attempts>wakeWaitMs.length+slowWaitMs.length||allowSlowWake()!==true))){
    if(timeout)throw timeout;
    return false;
   }
@@ -99,9 +111,12 @@ export async function confirmRegisteredIdleWriterHeartbeat(probe,{
   if(wake&&attempts>0){
    // A second suspend can interrupt the wait itself. Discount the planned
    // delay so the longer waits do not reset the retry counter on their own.
-   const ms=wakeWaitMs[attempts-1],from=now();
+   const ms=extended?slowWaitMs[attempts-wakeWaitMs.length-1]:wakeWaitMs[attempts-1],from=now();
    await wait(ms);
-   if(desktopWriterCheckDue(from,now(),ms+8000))attempts=0;
+   if(extended&&allowSlowWake()!==true)return false;
+   const until=now();
+   slowWake ||= longGap(from,until,ms);
+   if(desktopWriterCheckDue(from,until,ms+8000))attempts=0;
   }
  }
  return false;

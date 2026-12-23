@@ -183,3 +183,69 @@ test('cumulative idle timeouts use only the remaining wake reads and retain orig
   assert.equal(pauses,1);
  }
 });
+
+test('long idle wake has a bounded extra window only on explicit opt-in',async()=>{
+ for(const successAt of [7,8,9,10]){
+  let calls=0,clock=60000,pauses=0;
+  const waits=[];
+  const check=registered(async()=>{
+   if(++calls===successAt)return true;
+   clock+=5000;throw timeout();
+  },{...idle(),now:()=>clock,allowSlowWake:()=>true,onRetry:()=>pauses++,wait:async ms=>{waits.push(ms);clock+=ms;}});
+  if(successAt===10)await assert.rejects(check,/Query read timeout/);
+  else assert.equal(await check,true);
+  assert.equal(calls,Math.min(9,successAt));
+  assert.equal(pauses,1);
+  assert.deepEqual(waits,[1000,2000,4000,8000,12000,10000,15000,20000].slice(0,calls-1));
+ }
+});
+
+test('ordinary timeouts, planned waits and reversed clocks cannot earn extra reads',async()=>{
+ for(const lastVerifiedAt of [59000,61000,30001]){
+  let calls=0,clock=60000;
+  await assert.rejects(registered(async()=>{calls++;clock+=5000;throw timeout();},{
+   ...idle(),lastVerifiedAt,now:()=>clock,allowSlowWake:()=>true,wait:async ms=>{clock+=ms;}
+  }),/Query read timeout/);
+  assert.equal(calls,6);
+ }
+});
+
+test('long suspension during a read or scheduled wait permits fresh idle retries',async()=>{
+ for(const during of ['read','wait']){
+  let calls=0,clock=60000;
+  assert.equal(await registered(async()=>{
+   if(++calls===1&&during==='read')clock+=3600000;
+   if(calls<8)throw timeout();
+   return true;
+  },{...idle(),lastVerifiedAt:50000,now:()=>clock,allowSlowWake:()=>true,
+   wait:async ms=>{clock+=ms+(calls===1&&during==='wait'?3600000:0);}
+  }),true);
+  assert.equal(calls,8);
+ }
+});
+
+test('extended wake stops on close, activity, changed evidence, denial or transport failure',async()=>{
+ for(const reason of ['close','mutation','checkpoint','denied','disconnect']){
+  let calls=0,changed=false;
+  const result=registered(async()=>{
+   if(++calls<=6)throw timeout();
+   if(reason==='disconnect')throw Error('connection ended');
+   return reason!=='denied';
+  },{...idle(),allowSlowWake:()=>!(changed&&reason==='close'),
+   activityEpoch:()=>changed&&reason==='mutation'?1n:0n,
+   idleCheckpoint:()=>(changed&&reason==='checkpoint'?'b':'a').repeat(64),
+   wait:async()=>{if(calls===6)changed=true;}});
+  if(reason==='disconnect')await assert.rejects(result,/connection ended/);
+  else assert.equal(await result,false);
+  assert.equal(calls,['denied','disconnect'].includes(reason)?7:6);
+ }
+});
+
+test('a first success crossing the previous verification deadline needs a fresh reply',async()=>{
+ let calls=0,clock=60000,paused=false;
+ assert.equal(await registered(async()=>{
+  if(++calls===1){clock+=7500;return true;}
+  assert.equal(paused,true);return false;
+ },{...idle(),lastVerifiedAt:59000,now:()=>clock,onRetry:()=>{paused=true;}}),false);
+ assert.equal(calls,2);
+});
