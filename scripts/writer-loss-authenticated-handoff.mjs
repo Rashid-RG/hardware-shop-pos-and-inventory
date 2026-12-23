@@ -19,6 +19,7 @@ import {assertRecoveryDatabaseIdle} from './recovery-activity-check.mjs';
 import {fingerprintPublicTables,assertFingerprintMatch} from './uninstall-table-fingerprints.mjs';
 import {restoreForFullComparison,compareRestoredTables} from './writer-loss-full-compare.mjs';
 import {verifyIncidentBackup} from './writer-loss-backup.mjs';
+import {verifyWriterLossArtifacts,operatorFindingsBlocked} from './writer-loss-artifacts.mjs';
 import {inspectWriterLoss} from './writer-loss-inspection.mjs';
 import {validDrain} from './writer-loss-final-backup.mjs';
 import {installedStartupLocations} from './installed-startup-evidence.mjs';
@@ -110,6 +111,11 @@ export async function observeAuthenticatedHandoff(runtimeRoot,expected,operator,
   if(backup.state!=='archive-integrity-matched'||backup.incidentDigest!==incident.incidentDigest||!backup.uploadsIncluded)throw Error('Full incident backup required.');
   const inventory=await backupInventory(root,backup);
   const evidence=await inspectReconciliationEvidence(root);
+  const checkFindings=async()=>{
+   const artifacts=await verifyWriterLossArtifacts(root);
+   if(artifacts.state!=='artifact-integrity-matched'||operatorFindingsBlocked(artifacts))throw Error('Operator review unresolved.');
+  };
+  await checkFindings();
   const reviewNow=()=>support?verifyBoundSupportReview(root,{incident,evidence,backup,inventory,release,expected},operator,reviewer):revalidateAuthenticatedReview(root,expected,operator,reviewer);
   const review=await reviewNow();
   if(review.state!==(support?'support-review-matched':'credential-bound-review-matched')||evidence.state!=='evidence-matched')throw Error('Retained approval required.');
@@ -123,6 +129,7 @@ export async function observeAuthenticatedHandoff(runtimeRoot,expected,operator,
     const q=await client.query("SELECT current_database() AS database,system_identifier::text AS \"systemIdentifier\",(SELECT oid::text FROM pg_database WHERE datname=current_database()) AS \"databaseOid\" FROM pg_control_system()");
     if(q.rows.length!==1||dbKeys.some(k=>q.rows[0][k]!==expected[k])||session.owner.databaseOid!==expected.databaseOid)throw Error('Cluster identity changed.');
     if((await inspectWriterLoss(root)).incidentDigest!==incident.incidentDigest||(await evidenceFile(drainPath)).digest!==drain.digest||(await evidenceFile(bindingPath)).digest!==binding.digest||(await readConfig(root)).digest!==config.digest)throw Error('Recovery context changed.');
+    await checkFindings();
     const currentBackup=await verifyIncidentBackup(root);
     if(currentBackup.state!=='archive-integrity-matched'||currentBackup.incidentDigest!==incident.incidentDigest||currentBackup.archive!==backup.archive||currentBackup.archiveSha256!==backup.archiveSha256||!currentBackup.uploadsIncluded||!sameBackupInventory(inventory,await backupInventory(root,backup)))throw Error('Reviewed backup changed.');
     await session.assertActive();

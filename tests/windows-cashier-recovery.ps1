@@ -13,7 +13,7 @@ foreach ($name in @('Get-ArsRetainedStep','Read-ArsIncidentReviewNotes','Get-Ars
 }
 $savedCheck=@{reviewIncident='a'*64}
 $details=@{reviewIncident='a'*64;startupAllowed=$false;recoveryAllowed=$false;state='approval-preflight-blocked'}
-foreach ($code in @('receipt-conflict','request-conflict','snapshot-conflict','snapshot-changed','checks-open','private-fixture')) {
+foreach ($code in @('receipt-conflict','request-conflict','snapshot-conflict','snapshot-changed','checks-open','operator-review','private-fixture')) {
  $details.progress=$code
  $step=Get-ArsRetainedStep $savedCheck $details
  if ($step -cnotlike 'ARS-*' -or $step -match 'private-fixture|aaaaaaaa') {throw 'Unsafe saved incident message'}
@@ -59,6 +59,11 @@ $data.reconciliation=@{consistentAcrossSections=$true;sections=$sections}
 if ((Get-ArsReviewGuidance $data) -notmatch 'ARS-REVIEW') {throw 'Existing unresolved review sent back to form'}
 $data.reconciliation.reviewHints=@{financial=@('posting-off','private-fixture');inventory=@('inventory-setup','product-data')}
 $data.heartbeatTimeoutObserved=$true
+$data.unresolvedFindings=@('payments','previousSession','private-fixture')
+$flagged=Get-ArsSupportSummary $data
+if ($flagged -notmatch 'Previous session, Payments' -or $flagged -match 'private-fixture') {throw 'Unsafe operator findings summary'}
+if ((Get-ArsCashierSummary $data) -notmatch 'ARS-FINDINGS') {throw 'Missing retained findings warning'}
+$data.Remove('unresolvedFindings')
 $only=Get-ArsSupportSummary $data
 foreach ($phrase in @('timed out','ledger posting is off','inventory account link','product quantities','Partner accounts, Imports, Payroll','Billing paused')) {
  if ($only -notmatch $phrase) {throw "Support guidance missing $phrase"}

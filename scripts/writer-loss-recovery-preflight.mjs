@@ -1,6 +1,6 @@
 // Recovery readiness report, not authorization to clear incident evidence.
 import {inspectWriterLoss} from './writer-loss-inspection.mjs';
-import {verifyWriterLossArtifacts} from './writer-loss-artifacts.mjs';
+import {verifyWriterLossArtifacts,operatorFindingsBlocked} from './writer-loss-artifacts.mjs';
 import {inspectIncidentRestoreReceipt} from './writer-loss-restore-receipt.mjs';
 import {inspectRecoveryDatabase} from './writer-loss-database-inspection.mjs';
 const blocked={startupAllowed:false,recoveryAllowed:false,accountingVerified:false,continuousExclusionVerified:false};
@@ -24,6 +24,10 @@ export async function inspectRecoveryPreflight(runtimeRoot,client,expectedIdenti
   const database=await inspectRecoveryDatabase(client,expectedIdentity);
   const final=await inspectWriterLoss(runtimeRoot);
   if(incident.state!=='reconciliation-required'||final.state!==incident.state||final.incidentDigest!==incident.incidentDigest)return {state:'incident-unavailable-or-changed',...blocked};
-  return summarizeRecoveryPreflight({incident,artifacts,restore,database});
+  const report=summarizeRecoveryPreflight({incident,artifacts,restore,database});
+  if(operatorFindingsBlocked(artifacts)){
+   return {...report,unresolvedFindings:artifacts.unresolvedFindings,blockers:[...report.blockers,'operator-findings-unresolved']};
+  }
+  return report;
  }catch{return {state:'preflight-unavailable',...blocked};}
 }

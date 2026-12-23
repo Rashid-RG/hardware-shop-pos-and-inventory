@@ -28,6 +28,14 @@ async function boundedFile(path,limit){
  }finally{await file.close();}
 }
 const digest=data=>createHash('sha256').update(data).digest('hex');
+// The Windows form stores a fixed result before the free-text reference.
+// Recognize negative selections only. A positive or legacy note is never
+// authorization. Do not interpret words in the optional notes as decisions.
+const findings=new Set(['previousSession','invoices','payments','inventory','accounting']);
+export function operatorFindingsBlocked(report){
+ return report?.unresolvedFindings!==undefined&&
+  (!Array.isArray(report.unresolvedFindings)||report.unresolvedFindings.length!==0);
+}
 export async function verifyWriterLossArtifacts(runtimeRoot){
  const root=resolve(runtimeRoot);
  try{
@@ -44,18 +52,24 @@ export async function verifyWriterLossArtifacts(runtimeRoot){
    const actual=await realpath(dir);
    if(process.platform==='win32'?actual.toLowerCase()!==dir.toLowerCase():actual!==dir)throw Error('Linked evidence directory.');
   }
-  const checks=[];
+  const checks=[],unresolvedFindings=[];
   for(const category of categories){
    try{
     const data=await boundedFile(join(folder,category+'.json'),4*1024*1024);
     const matched=digest(data)===record.evidence?.[category];
     // Each artifact must explicitly refer to this incident and category.
     const item=JSON.parse(data.toString('utf8'));
+    if(findings.has(category)&&typeof item.operatorFinding==='string'&&
+       /^[^|\r\n]+ - (Difference found|Unable to verify) \| Record /.test(item.operatorFinding)){
+     unresolvedFindings.push(category);
+    }
     checks.push({category,matched:matched&&item.schema===1&&item.incidentDigest===incident.incidentDigest&&item.category===category});
    }catch{checks.push({category,matched:false});}
   }
   const final=await inspectWriterLoss(root);
   if(final.incidentDigest!==incident.incidentDigest||digest(await boundedFile(reviewPath,8192))!==digest(raw))throw Error('Review changed during inspection.');
-  return {state:checks.every(x=>x.matched)?'artifact-integrity-matched':'artifact-mismatch',checks,accountingVerified:false,...blocked};
+  const intact=checks.every(x=>x.matched);
+  return {state:intact?'artifact-integrity-matched':'artifact-mismatch',checks,
+   ...(intact&&unresolvedFindings.length?{unresolvedFindings}:{}),accountingVerified:false,...blocked};
  }catch{return {state:'unreadable-or-invalid',...blocked};}
 }

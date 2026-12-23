@@ -83,3 +83,23 @@ test('guided reconciliation distinguishes unavailable, disabled, unmapped and di
  await probe("DROP TABLE pg_temp.ars_invoice_requests",'unavailable');
  assert.deepEqual((await client.query('SELECT * FROM customers')).rows,[{shop_id:'fixture',credit_balance:'3000'}]);
 });
+
+test('a matched automated snapshot cannot override an unresolved operator finding',async()=>{
+ const {acceptableEvidence,describeApprovalBlockers,recoveryReviewCapabilities}=await import('../scripts/writer-loss-approval-workflow.mjs');
+ const keys=['business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory'];
+ const sections=Object.fromEntries(keys.map(k=>[k,'selected-checks-match']));
+ const evidence={state:'evidence-matched',evidenceDigest:'a'.repeat(64),allSectionsAvailable:true,sections};
+ const report={startupAllowed:false,recoveryAllowed:false,checks:{incidentRetained:true,databaseIdentityMatched:true,noDatabaseActivityObserved:true,evidenceIntegrityMatched:true,restoreReceiptMatched:true},reconciliation:{consistentAcrossSections:true,sections:{...sections}}};
+ assert.equal(acceptableEvidence(evidence,report),true);
+ for(const category of ['previousSession','invoices','payments','inventory','accounting']){
+  const open={...report,unresolvedFindings:[category]};
+  assert.equal(acceptableEvidence(evidence,open),false);
+  const result=describeApprovalBlockers(evidence,open);
+  assert.equal(result.state,'approval-preflight-blocked');
+  assert.deepEqual(result.reasons,['operator-findings-unresolved']);
+  assert.equal(result.startupAllowed,false);
+  assert.equal(result.recoveryAllowed,false);
+ }
+ assert.equal(recoveryReviewCapabilities().dualAdminActivationAvailable,false);
+ assert.equal(recoveryReviewCapabilities().supportActivationAvailable,false);
+});

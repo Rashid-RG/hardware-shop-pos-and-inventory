@@ -95,3 +95,50 @@ test('Dell-like gaps, changed evidence and disabled closure remain distinct with
  assert.equal(retainedReviewHint({...args,closureEnabled:true}),'review-only');
  assert.deepEqual(decision,{...denied,state:'approval-preflight-matched'});
 });
+
+import {mkdtemp,realpath,mkdir,writeFile,rm,readFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {createHash} from 'node:crypto';
+import {inspectWriterLoss} from '../scripts/writer-loss-inspection.mjs';
+import {recordWriterLossReview} from '../scripts/writer-loss-review.mjs';
+import {verifyWriterLossArtifacts,operatorFindingsBlocked} from '../scripts/writer-loss-artifacts.mjs';
+
+for(const reason of ['writer-lease-lost','interrupted-write']){
+ test('verified incident files preserve negative operator answers without disclosing notes: '+reason,async t=>{
+  const root=await mkdtemp(join(await realpath(tmpdir()),'ars-review-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const marker=join(root,'.ars-writer-loss.json');
+  const original=JSON.stringify({schema:1,reason,reconciliationRequired:true,pid:process.pid,recordedAt:new Date().toISOString()});
+  await writeFile(marker,original);
+  const {incidentDigest}=await inspectWriterLoss(root);
+  const dir=join(root,'writer-loss-evidence',incidentDigest);
+  await mkdir(dir,{recursive:true});
+  const hashes={};
+  const notes={
+   previousSession:'Last session settled - Unable to verify | Record private-fixture',
+   invoices:'Last invoices - Matches | Record private-fixture | Note - Difference found | Record historic',
+   payments:'Payments and balances - Difference found | Record private-fixture',
+   inventory:'Stock changes - Matches | Record private-fixture',
+   accounting:'Accounting entries - Unable to verify | Record private-fixture'
+  };
+  for(const category of ['databaseIdentity','recoverableBackup',...Object.keys(notes)]){
+   const data=JSON.stringify({schema:1,incidentDigest,category,operatorFinding:notes[category]});
+   await writeFile(join(dir,category+'.json'),data);
+   hashes[category]=createHash('sha256').update(data).digest('hex');
+  }
+  await recordWriterLossReview(root,hashes,'RECORD INCIDENT REVIEW');
+  const result=await verifyWriterLossArtifacts(root);
+  assert.equal(result.state,'artifact-integrity-matched');
+  assert.deepEqual(result.unresolvedFindings,['previousSession','payments','accounting']);
+  assert.equal(operatorFindingsBlocked(result),true);
+  assert.equal(result.recoveryAllowed,false);
+  assert.equal(result.startupAllowed,false);
+  assert.doesNotMatch(JSON.stringify(result),/private-fixture|historic/);
+  await writeFile(join(dir,'payments.json'),'{}');
+  const changed=await verifyWriterLossArtifacts(root);
+  assert.equal(changed.state,'artifact-mismatch');
+  assert.equal(changed.unresolvedFindings,undefined);
+  assert.equal(await readFile(marker,'utf8'),original);
+ });
+}

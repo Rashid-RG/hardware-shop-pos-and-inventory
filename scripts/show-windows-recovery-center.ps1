@@ -285,7 +285,11 @@ $review.Add_Click({
   if ((Split-Path -Parent $chosen) -ine (Join-Path $context.root 'backups')) {throw 'Choose a managed backup.'}
   $notes=Read-ArsIncidentReviewNotes $form (Split-Path -Leaf $chosen)
   if ($null -eq $notes) {return}
-  if ([Windows.Forms.MessageBox]::Show('Retain these actual review findings? This does not authorize startup, recovery or a live restore.','ARS incident review','YesNo','Question') -ne 'Yes') {return}
+  $confirm='Retain these actual review findings? This does not authorize startup, recovery or a live restore.'
+  if (@($notes.Values -cmatch '^[^|]+ - (Difference found|Unable to verify) [|] Record ').Count) {
+   $confirm='Save these findings for support? A difference or incomplete check blocks approval. Saved findings cannot be replaced here. Keep the original records.'
+  }
+  if ([Windows.Forms.MessageBox]::Show($confirm,'ARS incident review','YesNo','Question') -ne 'Yes') {return}
   $payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($notes|ConvertTo-Json -Compress)))
   $status.Text='Verifying and retaining incident review evidence...';$status.Refresh()
   $raw=@(& $node (Join-Path $PSScriptRoot 'writer-loss-prepare-review.mjs') $context.root $saved.database $saved.systemIdentifier $saved.databaseOid (Split-Path -Leaf $chosen) $payload 'PREPARE INCIDENT REVIEW' 2>$null)
@@ -393,7 +397,7 @@ $approval.Add_Click({
   $details=($diagnostic -join [Environment]::NewLine)|ConvertFrom-Json
   if ($details.startupAllowed -ne $false -or $details.recoveryAllowed -ne $false -or $details.state -cnotin @('approval-preflight-blocked','approval-preflight-matched')) {throw 'Review unavailable.'}
   if ($details.state -ceq 'approval-preflight-blocked') {
-   $allowed=@('retained-evidence-unverified','incident-preflight-unverified','reconciliation-unavailable','reconciliation-incomplete-or-changed','review-unavailable')
+   $allowed=@('operator-findings-unresolved','retained-evidence-unverified','incident-preflight-unverified','reconciliation-unavailable','reconciliation-incomplete-or-changed','review-unavailable')
    $sections=@('business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory')
    if (@($details.reasons | Where-Object {$_ -cnotin $allowed}).Count -or @($details.sections | Where-Object {$_ -cnotin $sections}).Count) {throw 'Review unavailable.'}
    $status.Text='Approval remains blocked. Checks: '+($details.reasons -join ', ')+[Environment]::NewLine+'Sections requiring review: '+($details.sections -join ', ')+[Environment]::NewLine+'No recovery or startup authorized. Retain evidence; contact support.'
@@ -681,6 +685,11 @@ function Get-ArsSupportSummary($Data) {
    $rows+=($names[$key]+' - '+($explanation -join ', ')+'.')
   } elseif ($state -cnotin @('selected-checks-match','estimate-review')) {$missing+=$names[$key]}
  }
+ if (-not $first -and $Data.unresolvedFindings) {
+  $topics=[ordered]@{previousSession='Previous session';invoices='Invoices';payments='Payments';inventory='Stock';accounting='Accounting'}
+  $open=@(foreach ($key in $topics.Keys) {if (@($Data.unresolvedFindings) -ccontains $key) {$topics[$key]}})
+  if ($open.Count) {$rows=@('ARS-FINDINGS | Compare original records for '+($open -join ', ')+'.')+$rows}
+ }
  if (-not ($rows.Count -or $empty.Count -or $missing.Count)) {return ''}
  if ($first) {
   $report=@('ARS-CHECKS | Billing paused. Ask support to check the items below before filling in a review. Keep all existing backups.')
@@ -746,6 +755,7 @@ function Get-ArsRetainedStep($Data,$Details) {
   'request-conflict' {return 'ARS-REQUEST | The saved request could not be confirmed. Keep the original review and contact support.'}
   'snapshot-conflict' {return 'ARS-SNAPSHOT | The saved comparison could not be verified. Keep the original files and contact support.'}
   'snapshot-changed' {return 'ARS-CHANGED | The saved and current check results differ. Ask support to compare them. Do not repeat the backup or form.'}
+  'operator-review' {return 'ARS-FINDINGS | A saved answer reports a difference or an incomplete check. Ask support to compare the original records. Keep the existing form and backup.'}
   'checks-open' {return 'ARS-REVIEW | Ask support to review the outstanding checks. No new form or backup is needed.'}
   default {return $stop}
  }
@@ -767,6 +777,10 @@ function Get-ArsCashierSummary($Data) {
  }
  if ($code -ceq 'REVIEW' -and $Data.reviewEntry -ceq 'retained') {
   $help='Your review is on file. Keep the backup. No new form or backup is needed.'
+ }
+ if ($code -ceq 'REVIEW' -and $Data.reviewEntry -ceq 'retained' -and $Data.unresolvedFindings) {
+  $code='FINDINGS'
+  $help='Your saved review has an open question. Ask your administrator to check the original records. Keep the existing backup and form.'
  }
  if ($Data.heartbeatTimeoutObserved -is [bool] -and $Data.heartbeatTimeoutObserved) {
   $help='A database check took too long.'+[Environment]::NewLine+$help
@@ -1060,7 +1074,7 @@ $refresh.Add_Click({
    if ($step -ceq 'approval') {$lines+='Next: Administrator / support review.';Set-ArsRecoveryRecommendation 'approval'}
    elseif ($step -clike 'ARS-*') {
     $support=$step
-    if ($details.progress -ceq 'checks-open' -and $step -clike 'ARS-REVIEW*') {
+    if (($details.progress -ceq 'checks-open' -and $step -clike 'ARS-REVIEW*') -or ($details.progress -ceq 'operator-review' -and $step -clike 'ARS-FINDINGS*')) {
      $summary=Get-ArsSupportSummary $data
      if ($summary) {$support=$summary}
     }

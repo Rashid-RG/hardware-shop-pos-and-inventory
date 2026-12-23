@@ -33,6 +33,7 @@ import {observeWindowsArchivedUploads} from './writer-loss-archive-uploads.mjs';
 import {classifyInterruptedContinuation,interruptedPlanDigest} from './interrupted-continuation-plan.mjs';
 import {rehearseNormalizedHydration} from './normalized-hydration-queries.mjs';
 import {makeSupportRequest,supportBackupInventoryDigest,makeInterruptedContinuationRequest,interruptedContinuationRequestDigest,verifyConfiguredInterruptedContinuation,makeInterruptedReviewReceipt,verifyConfiguredInterruptedHydration,verifyConfiguredRestartPreparation} from './writer-loss-support-approval.mjs';
+import {operatorFindingsBlocked} from './writer-loss-artifacts.mjs';
 import {inspectWriterLoss,retainedReviewHint} from './writer-loss-inspection.mjs';
 import {inspectIncidentRestoreReceipt} from './writer-loss-restore-receipt.mjs';
 import {inspectRecoveryRequest} from './writer-loss-recovery-request.mjs';
@@ -45,11 +46,12 @@ const blocked={startupAllowed:false,recoveryAllowed:false,accountingVerified:fal
 const keys=['business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory'];
 const normalize=x=>typeof x==='string'?x.trim().toLowerCase():'';
 export function acceptableEvidence(e,r){
- return e?.state==='evidence-matched'&&/^[a-f0-9]{64}$/.test(e.evidenceDigest??'')&&e.allSectionsAvailable===true&&settledReview(r)&&r.checks.restoreReceiptMatched===true&&keys.every(k=>['selected-checks-match','estimate-review'].includes(e.sections?.[k])&&e.sections[k]===r.reconciliation.sections?.[k]);
+ return !operatorFindingsBlocked(r)&&e?.state==='evidence-matched'&&/^[a-f0-9]{64}$/.test(e.evidenceDigest??'')&&e.allSectionsAvailable===true&&settledReview(r)&&r.checks.restoreReceiptMatched===true&&keys.every(k=>['selected-checks-match','estimate-review'].includes(e.sections?.[k])&&e.sections[k]===r.reconciliation.sections?.[k]);
 }
 // Diagnostic-only result. Never grants an approval or changes retained evidence.
 export function describeApprovalBlockers(e,r){
  const reasons=[];
+ if(operatorFindingsBlocked(r))reasons.push('operator-findings-unresolved');
  if(e?.state!=='evidence-matched'||!/^[a-f0-9]{64}$/.test(e.evidenceDigest??''))reasons.push('retained-evidence-unverified');
  if(!settledReview(r)||r?.checks?.restoreReceiptMatched!==true)reasons.push('incident-preflight-unverified');
  if(e?.allSectionsAvailable!==true)reasons.push('reconciliation-unavailable');
@@ -71,7 +73,7 @@ export async function diagnoseApproval(root,expected,includeProgress=false){
  const after=await inspectWriterLoss(root);
  if(before?.state!=='reconciliation-required'||after.state!==before.state||
     before.incidentDigest!==report.reviewIncident||after.incidentDigest!==before.incidentDigest)throw Error('Incident changed during review.');
- const progress=retainedReviewHint({receipt,request,evidence,report,decision,closureEnabled:writerLossClosureEnabled});
+ const progress=operatorFindingsBlocked(report)?'operator-review':retainedReviewHint({receipt,request,evidence,report,decision,closureEnabled:writerLossClosureEnabled});
  return {...decision,progress,reviewIncident:before.incidentDigest};
 }
 export function validApprovalInput(x){
