@@ -129,7 +129,10 @@ jobs:
       - name: Exercise the isolated Windows update prompt and outcome checks
         shell: powershell
         timeout-minutes: 2
-        run: ./tests/windows-update-choice.ps1
+        run: |
+          ./tests/windows-update-choice.ps1
+          node --test tests/automatic-desktop-update.test.mjs tests/operational-background-guard.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Update or foreground scheduling regression.' }
       - name: Early Windows installed lifecycle syntax and shutdown evidence checks
         shell: powershell
         run: |

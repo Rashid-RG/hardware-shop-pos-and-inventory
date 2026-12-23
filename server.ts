@@ -3182,7 +3182,8 @@ app.get('/api/desktop-update/status', (req, res) => {
     return res.status(404).end();
   }
   const offer=desktopUpdateMonitor.status();
-  res.set('Cache-Control', 'no-store').json({...offer,preparedUpdateOnClose:automaticDesktopUpdate?.readyVersion(offer)??null});
+  const checking=desktopUpdateMonitor.details().checking;
+  res.set('Cache-Control', 'no-store').json({...offer,preparedUpdateOnClose:checking?null:(automaticDesktopUpdate?.readyVersion(offer)??null)});
 });
 
 // Use exclusively for completed precondition checks, before dispatch.
@@ -10918,6 +10919,12 @@ async function startServer() {
     if(registeredDesktopNeedsWriterCheck()&&singleWriterLease){void verifyWriterRead(singleWriterLease,true);return false;}
     return operationalBackgroundAllowed({recoveryBusinessAllowed,nativeCoordinator,shutdownRequested,databaseWriteHealthy,writerHeartbeatRetrying});
   };
+  const quietBetweenStages=()=>!desktopCheckpoint||(
+    !registeredDesktopNeedsWriterCheck()&&!!singleWriterLease&&!singleFlightWriterRead.pending(singleWriterLease)&&
+    desktopBackgroundCycleAllowed({registeredDesktop:true,pendingMutationRequests,manualBackupRunning,
+      poolTotalCount:pool.totalCount,poolIdleCount:pool.idleCount,poolWaitingCount:pool.waitingCount})
+  );
+  const idleForPreparation=()=>!backgroundMutationActive&&!interruptedWriteRequiresReview&&!startupGateHeld&&quietBetweenStages();
   const startOperationalDesktopServices=()=>{
    if (!backgroundAllowed() || desktopUpdateMonitor || desktopUpdateDownload) return;
    if (!nativeCoordinator && IS_PRODUCTION && listenHost === '127.0.0.1') {
@@ -10930,7 +10937,7 @@ async function startServer() {
       // A fresh verified coordinator may continue preparing signed offers
       // after a managed switch. Legacy migrated installations stay guarded.
       const automaticPreparationAllowed=()=>platform==='windows'&&!!desktopCheckpoint&&!shutdownRequested&&backgroundAllowed()&&(!managedDesktopCheckpoint||(verifiedOperationalRelease&&supportsManagedAutomaticPreparation({state,control:path.join(state,'desktop-control'),runtime:path.join(state,'runtime'),platform:'win32'})));
-      if(automaticPreparationAllowed())automaticDesktopUpdate=createAutomaticDesktopUpdate({download,allowed:automaticPreparationAllowed});
+      if(automaticPreparationAllowed())automaticDesktopUpdate=createAutomaticDesktopUpdate({download,allowed:automaticPreparationAllowed,idle:idleForPreparation});
       desktopUpdateMonitor = startDesktopUpdateMonitor(async signal =>{
         if(!backgroundAllowed())return {state:'unavailable'};
         const offer=await checkDesktopFeed(state, process.cwd(), platform, buildPackage.version, signal,{connectOfficial:platform==='windows'&&!!desktopCheckpoint&&!managedDesktopCheckpoint});
@@ -11163,7 +11170,18 @@ async function startServer() {
     try{finish=beginDesktopActivity('background');}catch{return;}
     let settled=true;
     writerActivityEpoch++;backgroundMutationActive=true;
-    reportWork=runOperationalStages(backgroundAllowed,[observedBackgroundStage('outstanding-schedules',()=>runOutstandingSchedules(pool)),observedBackgroundStage('local-backup',()=>dailyInstalledLocalBackup()),observedBackgroundStage('cloud-backup',()=>dailyInstalledCloudBackup()),observedBackgroundStage('whatsapp-reminders',()=>runWhatsAppReminders(pool,backgroundAllowed)),observedBackgroundStage('owner-digest',queueOwnerDigest),observedBackgroundStage('system-notifications',queueSystemNotifications),observedBackgroundStage('invoice-email',deliverInvoiceEmail),observedBackgroundStage('customer-email-recovery',recoverCustomerEmail),observedBackgroundStage('customer-consent-revocation',syncHostedCustomerRevocations),observedBackgroundStage('customer-email-planning',planCustomerEmail),observedBackgroundStage('customer-email-delivery',deliverCustomerEmail),observedBackgroundStage('owner-proof',refreshOwnerProof)]).then(()=>undefined).catch(e=>{settled=false;console.error('Outstanding schedule failed',e);}).finally(()=>{reportWork=null;backgroundMutationActive=false;finish?.(settled);});
+    reportWork=runOperationalStages(backgroundAllowed,[observedBackgroundStage('outstanding-schedules',()=>runOutstandingSchedules(pool)),observedBackgroundStage('local-backup',()=>dailyInstalledLocalBackup()),observedBackgroundStage('cloud-backup',()=>dailyInstalledCloudBackup()),observedBackgroundStage('whatsapp-reminders',()=>runWhatsAppReminders(pool,backgroundAllowed)),observedBackgroundStage('owner-digest',queueOwnerDigest),observedBackgroundStage('system-notifications',queueSystemNotifications),observedBackgroundStage('invoice-email',deliverInvoiceEmail),observedBackgroundStage('customer-email-recovery',recoverCustomerEmail),observedBackgroundStage('customer-consent-revocation',syncHostedCustomerRevocations),observedBackgroundStage('customer-email-planning',planCustomerEmail),observedBackgroundStage('customer-email-delivery',deliverCustomerEmail),observedBackgroundStage('owner-proof',refreshOwnerProof)],quietBetweenStages)
+      .then(()=>undefined).catch(e=>{settled=false;console.error('Outstanding schedule failed',e);})
+      .finally(()=>{
+        reportWork=null;backgroundMutationActive=false;finish?.(settled);
+        // Settle the previous stage before checking a stale writer, so a
+        // completed background task does not masquerade as an active write.
+        if(!settled||shutdownRequested||interruptedWriteRequiresReview)return;
+        if(registeredDesktopNeedsWriterCheck()&&singleWriterLease){void verifyWriterRead(singleWriterLease,true);return;}
+        if(desktopUpdateMonitor&&automaticDesktopUpdate?.takeDeferredCheck(desktopUpdateMonitor.details())){
+          void desktopUpdateMonitor.checkNow();
+        }
+      });
   };
   const outstandingReportTimer=setInterval(reportTick,60000);
   outstandingReportTimer.unref();

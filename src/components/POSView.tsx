@@ -1611,10 +1611,17 @@ export default function POSView({
     checkoutLock.current=true;
     setCheckoutUncertain(true);
     const direct=!!epson.target&&printAfterSave;
-    const printWindow = !direct&&printAfterSave?createPrintWindow():null;
+    let printWindow:Window|null=null;
+    let confirmedInvoice='';
+    const closePreview=()=>{try{printWindow?.close();}catch{/* A closed preview cannot change checkout. */}};
     setIsSubmitting(true);
 
     try {
+      // A popup can throw or be blocked. Neither case should strand the
+      // checkout lock or require another submission of the same sale.
+      if(!direct&&printAfterSave){
+        try{printWindow=createPrintWindow();}catch{/* Show the saved receipt below. */}
+      }
       const response = await authFetch('/api/transactions', {
         method: 'POST',
         body: requestBody,
@@ -1624,6 +1631,7 @@ export default function POSView({
         // The sale is committed; never restore it as an unfinished invoice.
         const completedTx = await response.json();
         if(!completedTx?.id||!completedTx?.invoiceNumber)throw Error('Invalid invoice confirmation.');
+        confirmedInvoice=completedTx.invoiceNumber;
         try { sessionStorage.removeItem(draftKey); } catch { /* exact replay remains safe */ }
         // Retire every active editing field together after the committed sale.
         // Receipt display uses completedTx, not the now-empty next invoice.
@@ -1641,6 +1649,7 @@ export default function POSView({
         try {
           const qrRes = await authFetch('/api/qr/generate-invoice', {
             method: 'POST',
+            signal: AbortSignal.timeout(5000),
             body: JSON.stringify({
               invoiceNumber: completedTx.invoiceNumber,
               total: Number(completedTx.total || 0),
@@ -1660,7 +1669,7 @@ export default function POSView({
         setReceiptModel(txWithQr);
         notify.success(`Invoice ${completedTx.invoiceNumber} saved for ${completedTx.customerName}.`);
         setSelectedCopyType(printAfterSave?'Duplicate Copy':'Original Copy');
-        if(printAfterSave){
+        if(printAfterSave&&(direct||(printWindow&&!printWindow.closed))){
         try {
           const printAudit = await logInvoicePrint(txWithQr, 'Original Copy',direct);
           await loadInvoicePrintHistory(txWithQr);
@@ -1674,27 +1683,25 @@ export default function POSView({
             printedAt: printAudit.printLog.printedAt,
           });
         } catch {
+          closePreview();
           if(direct)notify.warning('Invoice saved. Check the Epson queue before printing a copy. Do not repeat the sale.');
-          else{
-            await printReceiptInvoice(txWithQr, printWindow);
-            notify.warning('Sale saved, but print audit log failed. Printed without tracked copy label.');
-          }
+          else notify.warning('Invoice saved. Printing could not be confirmed. Check the printer before using Print Invoice Copy. Do not repeat the sale.');
         }
-        }else{void loadInvoicePrintHistory(txWithQr);}
-        onRefreshDb(); // Reload stock amounts parent state
+        }else{
+          if(printAfterSave)notify.warning('Invoice saved. The print window was unavailable. Use Print Invoice Copy. Do not repeat the sale.');
+          void loadInvoicePrintHistory(txWithQr);
+        }
+        void Promise.resolve(onRefreshDb()).catch(()=>notify.warning('Invoice saved. Refresh stock before the next sale.'));
       } else {
         // Keep the exact request until confirmed or manually reconciled; a retry must never create a new ID.
-        if (printWindow) {
-          printWindow.close();
-        }
+        closePreview();
         const data = await response.json();
         notify.error('POS Checkout error: ' + data.error);
       }
     } catch (err) {
-      if (printWindow) {
-        printWindow.close();
-      }
-      notify.error('Network failure processing transaction');
+      closePreview();
+      if(confirmedInvoice)notify.warning('Invoice '+confirmedInvoice+' saved. Check invoice history and refresh stock. Do not repeat the sale.');
+      else notify.error('Checkout could not be confirmed. Check invoice history before retrying the exact invoice.');
     } finally {
       checkoutLock.current=false;
       setIsSubmitting(false);

@@ -41,3 +41,31 @@ test('foreground scheduling guard precedes durable activity admission and shutdo
  assert.match(shutdown,/if\(initialDesktopReportTimer\)clearTimeout\(initialDesktopReportTimer\)/);
  assert.match(shutdown,/await reportWork/);
 });
+
+test('the active stage finishes but a new checkout, backup or writer check defers later services',async()=>{
+ for(const interrupt of ['checkout','backup','writer','pool']){
+  let release,quiet=true;
+  const calls=[];
+  const counts={registeredDesktop:true,pendingMutationRequests:0,manualBackupRunning:false,poolTotalCount:2,poolIdleCount:2,poolWaitingCount:0};
+  const tasks=[async()=>{calls.push('started');await new Promise(resolve=>{release=resolve;});calls.push('finished');},
+   async()=>calls.push('drive'),async()=>calls.push('email')];
+  const run=runOperationalStages(()=>true,tasks,()=>quiet&&desktopBackgroundCycleAllowed(counts));
+  assert.deepEqual(calls,['started']);
+  if(interrupt==='checkout')counts.pendingMutationRequests++;
+  if(interrupt==='backup')counts.manualBackupRunning=true;
+  if(interrupt==='writer')quiet=false;
+  if(interrupt==='pool')counts.poolIdleCount--;
+  release();
+  assert.equal(await run,false);
+  assert.deepEqual(calls,['started','finished']);
+ }
+});
+
+test('the server settles background activity before a deferred writer check',()=>{
+ const server=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const cycle=server.slice(server.indexOf('reportWork=runOperationalStages'),server.indexOf('const outstandingReportTimer='));
+ assert.match(cycle,/\],quietBetweenStages\)/);
+ assert.match(cycle,/backgroundMutationActive=false;finish\?\.\(settled\)[\s\S]*registeredDesktopNeedsWriterCheck\(\)[\s\S]*verifyWriterRead\(singleWriterLease,true\)/);
+ assert.match(server,/preparedUpdateOnClose:checking\?null:/);
+ assert.match(cycle,/takeDeferredCheck\(desktopUpdateMonitor.details\(\)\)[\s\S]*desktopUpdateMonitor.checkNow\(\)/);
+});

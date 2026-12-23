@@ -93,7 +93,10 @@ export function startDesktopUpdateMonitor(check, intervalMs = 6 * 60 * 60 * 1000
  return {
   status: () => status,
   details: () => ({ ...status, checkedAt, checking: inFlight !== null, intervalMs }),
-  checkNow: () => inFlight || (lastStarted && Date.now()-lastStarted<10000 ? Promise.resolve(status) : refresh()),
+  checkNow: () => {
+   const elapsed=Date.now()-lastStarted;
+   return inFlight || (lastStarted && elapsed>=0 && elapsed<10000 ? Promise.resolve(status) : refresh());
+  },
   stop: () => { controller.abort(); clearTimeout(timer); }
  };
 }

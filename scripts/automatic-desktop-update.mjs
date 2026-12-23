@@ -30,21 +30,37 @@ export function supportsManagedAutomaticPreparation(loc){
 }
 
 const stable=v=>typeof v==='string'&&/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/.test(v);
-export function createAutomaticDesktopUpdate({download,allowed}){
- let attempted;
+export function createAutomaticDesktopUpdate({download,allowed,idle=()=>true}){
+ let attempted,deferred;
  return Object.freeze({
   observe(offer){
-   if(!allowed()||offer?.state!=='available'||!stable(offer.version)||attempted===offer.version)return false;
+   deferred=undefined;
+   if(offer?.state!=='available'||!stable(offer.version)||attempted===offer.version)return false;
    // Never interfere with an explicit manual operation or resume a cancelled
    // or failed attempt repeatedly while the operator is using the POS.
    const current=download.status();
    if(current.phase!=='idle'&&!(current.version!==offer.version&&['build-staged','backup-ready'].includes(current.phase)))return false;
+   // A sale can start during the signed feed read. Remember only the version
+   // and require another feed check after the foreground work finishes.
+   if(idle()!==true){deferred=offer.version;return false;}
+   if(allowed()!==true)return false;
    if(!download.prepareOneClick(offer.version))return false;
    attempted=offer.version;
    return true;
   },
+  takeDeferredCheck(details,now=Date.now()){
+   if(!deferred||details?.checking!==false)return false;
+   if(details.state!=='available'||details.version!==deferred){deferred=undefined;return false;}
+   // checkNow coalesces calls for ten seconds. Do not consume a deferred
+   // request while that call could still return the previous result.
+   const checked=Date.parse(details.checkedAt);
+   if(!Number.isFinite(checked)||!Number.isFinite(now)||now-checked<10000)return false;
+   if(idle()!==true||allowed()!==true)return false;
+   deferred=undefined;
+   return true;
+  },
   readyVersion(offer){
-   if(!allowed()||offer?.state!=='available'||!stable(offer.version))return null;
+   if(idle()!==true||allowed()!==true||offer?.state!=='available'||!stable(offer.version))return null;
    const current=download.status();
    return current.version===offer.version&&['build-staged','backup-ready'].includes(current.phase)?offer.version:null;
   }

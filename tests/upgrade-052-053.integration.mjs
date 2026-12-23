@@ -174,6 +174,25 @@ test('v1.0.52 checkout and ledger survive failed migration, retry, restart and i
   await copy.connect();
   try {
     assert.deepEqual(await snapshot(copy),before);
+    // The restored database must still work with the original release's
+    // invoice counter. Undo a simulated checkout and verify the next number
+    // again on a fresh connection, without committing any business rows.
+    const legacySeries=await import(previous+'backend/invoiceSeries.mjs');
+    await copy.query('BEGIN');
+    try {
+      assert.equal(await legacySeries.allocateInvoiceNumber(copy,'shop',date),'ARS-INV-26-10012');
+      assert.equal((await copy.query("UPDATE products SET quantity=quantity-1 WHERE id='bolt' RETURNING quantity::int AS stock")).rows[0].stock,9);
+    } finally { await copy.query('ROLLBACK'); }
+    const reopened=new pg.Client({connectionString:base+restored});
+    await reopened.connect();
+    try {
+      assert.deepEqual(await snapshot(reopened),before);
+      await reopened.query('BEGIN');
+      try {
+        assert.equal(await legacySeries.allocateInvoiceNumber(reopened,'shop',date),'ARS-INV-26-10012');
+      } finally { await reopened.query('ROLLBACK'); }
+    } finally { await reopened.end(); }
+    assert.deepEqual(await snapshot(copy),before);
     assert.equal(network.mock.callCount(),0);
     assert.equal(Number((await copy.query("SELECT credit_balance FROM customers WHERE id='buyer'")).rows[0].credit_balance),175);
     assert.equal(Number((await copy.query("SELECT quantity FROM products WHERE id='bolt'")).rows[0].quantity),10);

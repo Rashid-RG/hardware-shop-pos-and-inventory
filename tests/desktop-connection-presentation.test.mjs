@@ -195,3 +195,55 @@ test('ordinary timer ticks cannot make an old ready reply current',async()=>{
  assert.equal(calls,2);
  monitor.dispose();
 });
+
+import {stripTypeScriptTypes} from 'node:module';
+import {runInNewContext} from 'node:vm';
+
+test('receipt failures never retry checkout, repeat printing or report a saved invoice as failed',async()=>{
+ const src=readFileSync(new URL('../src/components/POSView.tsx',import.meta.url),'utf8');
+ const section=src.slice(src.indexOf('const submitCheckout=async'),src.indexOf('// Shortcuts share the ordinary UI controls'));
+ const body=stripTypeScriptTypes(section)+'\nsubmitCheckout';
+ for(const scenario of ['blocked','popup-error','print-error','audit-error','epson','qr','refresh','unconfirmed','normal']){
+  const warnings=[],errors=[],sales=[],checkoutLock={current:false};
+  let submitting=false,uncertain=false,receipt,prints=0,audits=0,removed=0;
+  const deps={
+   AbortSignal,checkoutLock,billingPaused:false,epson:{target:scenario==='epson'},activeShopName:'TEST',draftKey:'draft',
+   setCheckoutUncertain:v=>{uncertain=v;},setIsSubmitting:v=>{submitting=v;},setReceiptModel:v=>{receipt=v;},
+   createPrintWindow:()=>{
+    if(scenario==='popup-error')throw Error('popup denied');
+    if(scenario==='blocked')return null;
+    return {closed:false,close(){throw Error('window already closed');}};
+   },
+   authFetch:async(url,options)=>{
+    if(url==='/api/transactions'){
+     sales.push(options.body);
+     if(scenario==='unconfirmed')throw Error('offline');
+     return {ok:true,json:async()=>({id:'tx-1',invoiceNumber:'INV-1',total:100})};
+    }
+    if(url!=='/api/qr/generate-invoice'||scenario==='qr')throw Error('QR unavailable');
+    return {ok:true,json:async()=>({qrData:'qr'})};
+   },
+   sessionStorage:{removeItem:()=>removed++},blankCheque:()=>({}),resetMixed:()=>{},refreshSavedInvoice:async()=>{},
+   loadInvoicePrintHistory:async()=>{},notify:{warning:m=>warnings.push(m),error:m=>errors.push(m),success:()=>{}},
+   logInvoicePrint:async()=>{
+    audits++;
+    if(['audit-error','epson'].includes(scenario))throw Error('unconfirmed print');
+    return {printLog:{copyType:'Original Copy'},printSummary:{}};
+   },
+   printReceiptInvoice:async()=>{prints++;if(scenario==='print-error')throw Error('preview failed');},
+   onRefreshDb:()=>{if(scenario==='refresh')throw Error('refresh failed');}
+  };
+  for(const [,key] of section.matchAll(/\b(set[A-Z]\w*)\(/g))deps[key]??=()=>{};
+  await runInNewContext(body,deps)('same request',true);
+  assert.equal(checkoutLock.current,false,scenario);
+  assert.equal(submitting,false,scenario);
+  assert.deepEqual(sales,['same request'],scenario);
+  assert.equal(uncertain,scenario==='unconfirmed',scenario);
+  assert.equal(removed,uncertain?0:1,scenario);
+  assert.equal(receipt?.invoiceNumber,uncertain?undefined:'INV-1',scenario);
+  assert.equal(errors.length,uncertain?1:0,scenario);
+  assert.equal(audits,['unconfirmed','blocked','popup-error'].includes(scenario)?0:1,scenario);
+  assert.equal(prints,['normal','qr','refresh','print-error'].includes(scenario)?1:0,scenario);
+  if(!['normal','qr','unconfirmed'].includes(scenario))assert.match(warnings.join(' '),/saved/i,scenario);
+ }
+});

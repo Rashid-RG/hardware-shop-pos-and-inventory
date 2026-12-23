@@ -3,9 +3,11 @@ export function operationalBackgroundAllowed({recoveryBusinessAllowed,nativeCoor
  if(nativeCoordinator||shutdownRequested||databaseWriteHealthy!==true||writerHeartbeatRetrying||typeof recoveryBusinessAllowed!=='function')return false;
  try{return recoveryBusinessAllowed()===true;}catch{return false;}
 }
-export async function runOperationalStages(allowed,stages){
+export async function runOperationalStages(allowed,stages,foregroundQuiet=()=>true){
  for(const stage of stages){
-  if(allowed()!==true)return false;
+  // Finish the admitted stage. Defer the next one to a later cycle if
+  // checkout, backup or a writer check started during the previous await.
+  if(foregroundQuiet()!==true||allowed()!==true)return false;
   await stage();
  }
  return true;

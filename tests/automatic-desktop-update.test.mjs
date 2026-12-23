@@ -44,7 +44,7 @@ test('native close offers only after draft checks and delegates to verified grap
  assert.match(installer,/INSTALL VERIFIED UPDATE/);
  // Only selected releases with verified fresh coordinator provenance opt in.
  assert.match(server,/verifiedOperationalRelease&&supportsManagedAutomaticPreparation/);
- assert.match(server,/if\(automaticPreparationAllowed\(\)\)automaticDesktopUpdate=createAutomaticDesktopUpdate\(\{download,allowed:automaticPreparationAllowed\}\)/);
+ assert.match(server,/if\(automaticPreparationAllowed\(\)\)automaticDesktopUpdate=createAutomaticDesktopUpdate\(\{download,allowed:automaticPreparationAllowed,idle:idleForPreparation\}\)/);
  assert.match(server,/connectOfficial:platform==='windows'&&!!desktopCheckpoint&&!managedDesktopCheckpoint/);
  assert.match(server,/if\(!signal\.aborted\)automaticDesktopUpdate\?\.observe\(offer\)/);
 });
@@ -89,4 +89,49 @@ test('only explicit approval can start work; Later closes normally and result mu
  assert.match(ui,/\$r.operationalReady -isnot \[bool\]/);
  assert.match(ui,/\$r.status -ceq 'completed' -and \$r.version -ceq \$requested/);
  assert.match(ui,/\$r.status -ceq 'rolled-back' -and \$r.version -ceq \$previous/);
+});
+
+test('a busy desktop defers the signed offer and never prepares from cached metadata',()=>{
+ let quiet=false,healthy=true,phase='idle';
+ const calls=[];
+ const coordinator=createAutomaticDesktopUpdate({allowed:()=>healthy,idle:()=>quiet,download:{
+  status:()=>({phase,version:offer.version}),
+  prepareOneClick:v=>{calls.push(v);return true;}
+ }});
+ const now=Date.now(),details={...offer,checking:false,checkedAt:new Date(now).toISOString()};
+ assert.equal(coordinator.observe(offer),false);
+ assert.equal(coordinator.takeDeferredCheck(details,now+60000),false);
+ quiet=true;
+ assert.equal(coordinator.takeDeferredCheck(details,now+9999),false);
+ assert.equal(coordinator.takeDeferredCheck({...details,checking:true},now+60000),false);
+ healthy=false;
+ assert.equal(coordinator.takeDeferredCheck(details,now+60000),false);
+ healthy=true;
+ assert.equal(coordinator.takeDeferredCheck(details,now+60000),true);
+ assert.equal(coordinator.takeDeferredCheck(details,now+60000),false);
+ assert.deepEqual(calls,[]);
+ assert.equal(coordinator.observe({state:'unavailable'}),false);
+ assert.deepEqual(calls,[]);
+ assert.equal(coordinator.observe(offer),true);
+ assert.equal(coordinator.observe(offer),false);
+ assert.deepEqual(calls,[offer.version]);
+ phase='build-staged';
+ quiet=false;
+ assert.equal(coordinator.readyVersion(offer),null);
+ quiet=true;
+ assert.equal(coordinator.readyVersion(offer),offer.version);
+});
+
+test('withdrawn, changed or cancelled updates cannot replay deferred preparation',()=>{
+ for(const replacement of [{state:'current'},{state:'available',version:'1.0.19'},{state:'unavailable'}]){
+  let quiet=false;
+  const c=createAutomaticDesktopUpdate({allowed:()=>true,idle:()=>quiet,download:{
+   status:()=>({phase:'idle'}),prepareOneClick:()=>assert.fail('unexpected preparation')
+  }});
+  const details={checking:false,checkedAt:'2026-01-01T00:00:00Z'};
+  assert.equal(c.observe(offer),false);
+  quiet=true;
+  assert.equal(c.takeDeferredCheck({...details,...replacement},Date.parse('2026-01-02')),false);
+  assert.equal(c.takeDeferredCheck({...details,...offer},Date.parse('2026-01-02')),false);
+ }
 });

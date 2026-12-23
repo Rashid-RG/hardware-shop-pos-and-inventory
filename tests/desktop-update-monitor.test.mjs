@@ -69,3 +69,15 @@ test('temporary feed outage retries early, then restores normal check interval',
  for(const s of ['current','available','unconfigured'])assert.equal(nextFeedCheckDelay(normal,s,0),normal);
  assert.equal(nextFeedCheckDelay(50,'unavailable',1),50);
 });
+
+test('a backwards clock correction cannot suppress a fresh feed check',async t=>{
+ let clock=500000,calls=0;
+ t.mock.method(Date,'now',()=>clock);
+ const monitor=startDesktopUpdateMonitor(async()=>({state:++calls===1?'available':'current'}),60000);
+ try{
+  assert.equal((await monitor.checkNow()).state,'available');
+  clock-=120000;
+  assert.equal((await monitor.checkNow()).state,'current');
+  assert.equal(calls,2);
+ }finally{monitor.stop();}
+});
