@@ -16,7 +16,7 @@ import {withMaintenanceTableFence} from '../scripts/database-maintenance-table-f
 import {withExclusiveDesktopReview} from '../scripts/desktop-exclusive-review.mjs';
 import {fingerprintPublicTables,fingerprintRecoveryCatalog,fingerprintRecoveryUploads} from '../scripts/uninstall-table-fingerprints.mjs';
 import {observeRecoveryWriter,sameRecoveryWriter} from '../scripts/recovery-writer-identity.mjs';
-import {verifyInstalledRelease} from '../scripts/verify-installed-release-readiness.mjs';
+import {verifyInstalledRelease,verifyRestartReadiness} from '../scripts/verify-installed-release-readiness.mjs';
 import * as productionPolicy from '../scripts/writer-loss-closure-policy.mjs';
 import {createWindowsNativeHost} from '../scripts/windows-installed-native-host.mjs';
 import {makeSupportRequest,supportRequestDigest,supportApprovalPayload,verifyConfiguredSupportApproval} from '../scripts/writer-loss-support-approval.mjs';
@@ -228,11 +228,37 @@ try{
  assert.equal(await native.assertMutex(),true);
  // Actual acknowledgement engine under the real launcher mutex, but with a
  // synthetic registration and fixture child-process observation.
+ // Interrupt the second observation after durable acknowledgement but before
+ // marker removal. A saved result alone must never indicate billing is open.
+ const restartPath=path.join(folder,'restart-result.json');
+ const mutexHeld=()=>native.assertMutex();
+ await assert.rejects(recovery.completeRecoveryColdStart(loc,authorization,await observeNativeReady(),check,observeNativeReady,async(...args)=>{
+  const receipts=await observeReceipts(...args);
+  if(fs.existsSync(restartPath))throw Error('CI interruption after acknowledgement');
+  return receipts;
+ }),/CI interruption after acknowledgement/);
+ const savedBytes=fs.readFileSync(restartPath);
+ const savedResult=JSON.parse(savedBytes.toString('utf8'));
+ assert.equal(savedResult.processId,child.pid);
+ assert.deepEqual(fs.readFileSync(marker),retainedMarker);
+ assert.equal((await verifyRestartReadiness(savedResult,mutexHeld)).state,'restart-readiness-unconfirmed');
+ await request('/api/auth/login','POST',credentials,503);
+ await request('/api/transactions','POST',{requestId:randomUUID()},503);
  const result=await recovery.completeRecoveryColdStart(loc,authorization,await observeNativeReady(),check,observeNativeReady,observeReceipts);
+ assert.deepEqual(fs.readFileSync(restartPath),savedBytes);
+ assert.deepEqual(result,savedResult);
  assert.equal(result.processId,child.pid);assert.equal(result.readinessObserved,true);
  assert.equal(fs.existsSync(marker),false);
  const ready=await verifyInstalledRelease(version,child.pid,3000,{businessOnly:true});
  assert.equal(ready.operationalReady,true);assert.equal(ready.businessTrafficAllowed,true);
+ assert.equal(ready.restartAcknowledgement,h(savedBytes));
+ const wrongResult={...result,authorizationDigest:h(Buffer.from('unrelated authorization'))};
+ assert.equal((await verifyRestartReadiness(wrongResult,mutexHeld)).state,'restart-readiness-unconfirmed');
+ assert.equal((await verifyRestartReadiness(result,async()=>false)).state,'restart-readiness-unconfirmed');
+ const confirmed=await verifyRestartReadiness(result,mutexHeld);
+ assert.equal(confirmed.state,'incident-restarted');
+ assert.equal(confirmed.businessTrafficConfirmed,true);
+ assert.equal(confirmed.processId,child.pid);
  token=(await request('/api/auth/login','POST',credentials)).token;assert.ok(token);
  const suffix=randomUUID();
  const product=await request('/api/products','POST',{name:'Recovery CI product '+suffix,sku:'RC-'+suffix,barcode:'RC-'+suffix,category:'Hardware',costPrice:50,sellingPrice:100,quantity:10,reorderLevel:2,description:'Synthetic recovery fixture'});
@@ -248,6 +274,33 @@ try{
   assert.equal(Number((await read.query('SELECT quantity FROM products WHERE id=$1',[product.id])).rows[0].quantity),8);
   assert.equal(Number((await read.query('SELECT credit_balance FROM customers WHERE id=$1',[customer.id])).rows[0].credit_balance),Number(tx.total));
   assert.equal(Number((await read.query('SELECT count(*) FROM sales_transactions WHERE id=$1',[tx.id])).rows[0].count),1);
+  // Retry a paid checkout with the same request, then attempt a conflicting
+  // replay. Verify the persisted financial and inventory effects together.
+  const drawer=await request('/api/financial-accounts','POST',{name:'Recovery cash '+suffix,kind:'Office Cash'},201);
+  const cashSale={...invoice,requestId:randomUUID(),paymentMethod:'Cash',paymentStatus:'PAID',
+   cashReceived:1000,destinationAccountId:drawer.id};
+  const paid=await request('/api/transactions','POST',cashSale);
+  assert.equal(paid.id,'tx-'+cashSale.requestId);
+  assert.equal(paid.paymentStatus,'PAID');
+  assert.equal((await request('/api/transactions','POST',cashSale)).id,paid.id);
+  await request('/api/transactions','POST',{...cashSale,cashReceived:1100},409);
+  const effects=(await read.query(`SELECT
+   (SELECT count(*)::int FROM sales_transactions WHERE id=$1) AS invoices,
+   (SELECT count(*)::int FROM ars_invoice_requests WHERE id=$1) AS requests,
+   (SELECT count(*)::int FROM stock_logs WHERE reference_id=$1 AND product_id=$2) AS stock_events,
+   (SELECT quantity FROM products WHERE id=$2) AS remaining,
+   (SELECT credit_balance FROM customers WHERE id=$3) AS credit,
+   count(*)::int AS payments, sum(amount) AS cash, min(account_id) AS destination
+   FROM ars_financial_movements WHERE movement_kind='Invoice Payment' AND source_id=$1`,
+   [paid.id,product.id,customer.id])).rows[0];
+  assert.equal(effects.invoices,1);
+  assert.equal(effects.requests,1);
+  assert.equal(effects.stock_events,1);
+  assert.equal(Number(effects.remaining),6);
+  assert.equal(Number(effects.credit),Number(tx.total));
+  assert.equal(effects.payments,1);
+  assert.equal(effects.destination,drawer.id);
+  assert.equal(Number(effects.cash),Number(paid.total));
   assert.equal(Number((await read.query("SELECT quantity FROM products WHERE id='writer-loss-ci-product'")).rows[0].quantity),8);
   assert.equal(Number((await read.query("SELECT credit_balance FROM customers WHERE id='writer-loss-ci-customer'")).rows[0].credit_balance),0);
  }finally{await read.end();}
@@ -256,7 +309,7 @@ try{
  assert.equal(digestFile(originalIncident),originalIncidentDigest);
  assert.equal(digestFile(originalDrain),originalDrainDigest);
  assert.equal(await native.assertMutex(),true);
- console.log('Positive disposable recovery engine: real Windows launcher mutex and competing owner exclusion, 21 committed initialization stages, writer-bound acknowledgement, billing unlock, authenticated credit invoice and duplicate prevention passed. Ephemeral RSA signed archived review verified; synthetic prior evidence, not installed native approval.');
+ console.log('Positive disposable recovery engine: real Windows launcher mutex and competing owner exclusion, 21 committed initialization stages, interrupted acknowledgement and retry, restart receipt verification, credit and cash invoice replay and ledger checks passed. Ephemeral RSA signed archived review verified; synthetic prior evidence, not installed native approval.');
  });
  assert.equal(await native.assertMutex(),false);
 }finally{
