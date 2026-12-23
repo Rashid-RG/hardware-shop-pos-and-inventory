@@ -1,5 +1,6 @@
 // Server-only boundaries for a future, explicitly enrolled installation.
 // No browser-supplied origins, background timer or activation on import.
+import {readProductionInvoiceOwner} from './productionInvoiceOwner.mjs';
 import {holdProductionInvoice} from './customerEmailDelivery.mjs';
 import {runCustomerEmailWorker,recoverInterruptedCustomerDelivery} from './customerEmailWorker.mjs';
 import {createCustomerFinancialAdapter} from './managedCustomerFinancialAdapter.mjs';
@@ -21,6 +22,7 @@ export async function queueProductionInvoiceAtSale(client,sale,scope){
  const {setupId,activatedAt}=scope;
  await client.query('SAVEPOINT ars_production_invoice');
  try{
+  if(!await readProductionInvoiceOwner(client,scope))return false;
   const row=await client.query(`SELECT 1 FROM sales_transactions t
    JOIN ars_customer_email_verification v ON v.shop_id=t.shop_id AND v.customer_id=t.customer_id
    WHERE t.shop_id=$1 AND t.customer_id=$2 AND t.id=$3 AND t.status='Completed'

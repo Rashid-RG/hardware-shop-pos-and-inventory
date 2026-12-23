@@ -28,11 +28,11 @@ test('production recovery pins its own build origin and stops on configuration c
  assert.equal(desktopRecoveryProfile(shipped,env).origin,env.ARS_ACCOUNT_BROKER_ORIGIN);
 });
 
-test('only an explicitly reviewed installation can create and reopen separate invoice evidence',async t=>{
+for(const transport of ['managed','smtp'])test('only an explicitly reviewed installation can create and reopen separate invoice evidence for '+transport,async t=>{
  const root=await mkdtemp(join(tmpdir(),'ars-enrollment-'));
  t.after(()=>rm(root,{recursive:true,force:true}));
  const id=randomUUID(),revision=randomUUID(),testId=randomUUID(),database={database:'hardware_pos_ars',database_oid:'11',system_identifier:'22'};
- const env={ARS_LISTEN_HOST:'127.0.0.1',ARS_PRODUCTION_INVOICES_ENABLED:'true',ARS_INVOICE_SETUP_ID:id,
+ const env={ARS_INVOICE_OWNER_TRANSPORT:transport,ARS_LISTEN_HOST:'127.0.0.1',ARS_PRODUCTION_INVOICES_ENABLED:'true',ARS_INVOICE_SETUP_ID:id,
   ARS_INVOICE_OWNER_REVISION:revision,ARS_INVOICE_ACTIVATED_AT:String(Date.now()-10000)};
  const build={arsWindowsInvoiceProtocol:'production-invoices-v1',arsProductionWorkersSubdomain:'fixture'};
  const profile=desktopInvoiceProfile(build,env);
@@ -67,7 +67,7 @@ test('only an explicitly reviewed installation can create and reopen separate in
  const installed=await openProductionInvoices(options);
  assert.equal(installed.binding.ownerRevision,revision);
  await assert.rejects(enrollProductionInvoices(options));
- for(const patch of [{owner:{...owner,userId:'other'}},{database:{...database,database_oid:'12'}},
+ for(const patch of [{profile:desktopInvoiceProfile(build,{...env,ARS_INVOICE_OWNER_TRANSPORT:transport==='managed'?'smtp':'managed'})},{owner:{...owner,userId:'other'}},{database:{...database,database_oid:'12'}},
   {profile:desktopInvoiceProfile(build,{...env,ARS_INVOICE_ACTIVATED_AT:String(Date.now()-5000)})},
   {stillCurrent:async()=>false}])assert.equal(await openProductionInvoices({...options,...patch}),null);
  assert.equal(await retainProductionWithdrawal(root,{shopId:'shop',customerId:'buyer',preferenceRevision:randomUUID()}),true);

@@ -15,7 +15,9 @@ async function directory(root,create=false){
 function identity({profile,owner,database}){
  if(!profile?.allowed()||owner?.verified!==true||owner.enabled!==true||owner.role!=='Super Admin'||
     owner.revision!==profile.scope.originalOwnerRevision)throw Error('Current verified owner required.');
- return JSON.stringify([1,profile.origin,profile.scope.setupId,owner.revision,profile.scope.activatedAt,
+ // Keep the original managed enrollment format. SMTP owners need their own
+ // registration and cannot open evidence from a managed installation.
+ return JSON.stringify([profile.scope.ownerTransport==='smtp'?2:1,profile.origin,profile.scope.setupId,owner.revision,profile.scope.activatedAt,
   database.database,database.system_identifier,database.database_oid]);
 }
 async function reviewed(options){

@@ -87,6 +87,8 @@ async function local(t){
  const db=new pg.Pool({connectionString:url.href,max:1,idleTimeoutMillis:0,options:'-c search_path=pg_temp'});
  t.after(()=>db.end());
  await db.query(`SET search_path=pg_temp;
+ CREATE TEMP TABLE users(id text,created_at timestamptz,email text,role text,password_hash text);
+ CREATE TEMP TABLE ars_business_email_owner(id text,user_id text,user_created_at timestamptz,email text,revision uuid,enabled boolean,verified_at timestamptz,transport text);
  CREATE TEMP TABLE customers(id text,shop_id text,email text,created_at timestamptz);
  CREATE TEMP TABLE ars_customer_email_preferences(shop_id text,customer_id text,customer_created_at timestamptz,email text,revision uuid,kinds jsonb,enabled boolean,evidence text);
  CREATE TEMP TABLE sales_transactions(id text,shop_id text,customer_id text,status text,date timestamptz,invoice_number text,customer_name text,subtotal numeric,tax numeric,discount_amount numeric,total numeric,payment_method text,wholesale_meta jsonb);
@@ -109,9 +111,12 @@ for(const scenario of ['accepted','uncertain','withdrawn','offline','offline-wit
  t.after(()=>rm(root,{recursive:true,force:true}));
  const config={ARS_PRODUCTION_INVOICES_ENABLED:'true',ARS_LISTEN_HOST:'127.0.0.1',
   ARS_INVOICE_SETUP_ID:f.bootstrapId,ARS_INVOICE_OWNER_REVISION:randomUUID(),ARS_INVOICE_ACTIVATED_AT:String(Date.now()-20000)};
+ if(scenario==='offline')config.ARS_INVOICE_OWNER_TRANSPORT='smtp';
  const profile=desktopInvoiceProfile({arsWindowsInvoiceProtocol:'production-invoices-v1',arsProductionWorkersSubdomain:'fixture'},config);
  assert.equal(profile.origin,f.origin);
  const scope={...profile.scope};
+ await db.query("INSERT INTO users VALUES($1,$2,$3,'Super Admin','fixture')",[f.args.owner.userId,f.args.owner.userCreatedAt,f.args.owner.email]);
+ await db.query("INSERT INTO ars_business_email_owner SELECT 'owner',id,created_at,email,$1,true,now(),$2 FROM users",[scope.originalOwnerRevision,scope.ownerTransport]);
  const options={root,profile,owner:{...f.args.owner,revision:scope.originalOwnerRevision,enabled:true,verified:true},
   database:f.args.database,store:f.store,client:f.client,confirmation:'ENROLL INVOICES '+f.bootstrapId,stillCurrent:async()=>true};
  const step=(action,extra={})=>invoiceSetupStep(options,{setupId:f.bootstrapId,action,consent:true,...extra});
@@ -176,6 +181,15 @@ for(const scenario of ['accepted','uncertain','withdrawn','offline','offline-wit
   for(const patch of [{enabled:false},{testDeliveryDisabled:false},{setupId:scope.originalOwnerRevision},{activatedAt:Date.now()+60000}]){
    assert.equal(await queueProductionInvoiceAtSale(c,sale,{...scope,...patch}),false);
   }
+  await c.query('SAVEPOINT changed_owner');
+  await c.query('UPDATE ars_business_email_owner SET enabled=false');
+  assert.equal(await queueProductionInvoiceAtSale(c,sale,scope),false);
+  await c.query('ROLLBACK TO SAVEPOINT changed_owner');
+  assert.equal(await queueProductionInvoiceAtSale(c,sale,{...scope,originalOwnerRevision:randomUUID()}),false);
+  await c.query('DROP TABLE pg_temp.ars_business_email_owner');
+  assert.equal(await queueProductionInvoiceAtSale(c,sale,scope),false);
+  assert.equal((await c.query("SELECT 1 FROM sales_transactions WHERE id='i'")).rowCount,1);
+  await c.query('ROLLBACK TO SAVEPOINT changed_owner');
   await c.query("SAVEPOINT stale_consent");
   await c.query("UPDATE ars_customer_email_verification SET verified_at=now()-interval '1 day'");
   assert.equal(await queueProductionInvoiceAtSale(c,sale,scope),false);

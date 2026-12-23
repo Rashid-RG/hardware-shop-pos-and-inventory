@@ -52,6 +52,7 @@ import {createWindowsAccountCredentialStore,accountIdValid} from './scripts/wind
 import {createManagedMailClient} from './scripts/managed-mail-client.mjs';
 import {createManagedRegistration} from './scripts/managed-registration.mjs';
 import {enrollManagedInstallation} from './scripts/managed-mail-enrollment.mjs';
+import {readProductionInvoiceOwner} from './backend/services/productionInvoiceOwner.mjs';
 import {invoiceSetupStep,openProductionInvoices,retainProductionWithdrawal} from './backend/services/productionInvoiceEnrollment.mjs';
 import {desktopRecoveryProfile} from './scripts/desktop-recovery-profile.mjs';
 import {desktopInvoiceProfile} from './backend/services/desktopInvoiceProfile.mjs';
@@ -4164,7 +4165,7 @@ app.get('/api/admin/business-email',requireRole(['Super Admin']),requireBusiness
    ? (proofHealth?.revision===testMailSetup.id()?proofHealth:{state:'pending'}):undefined;
   const invoiceReview=ownerProof&&reviewedInvoices?.revision===testMailSetup?.id()?(reviewedInvoices?.state==='approved'&&!signupInvoiceApproved()?'unconfirmed':reviewedInvoices?.state):undefined;
   const invoiceSetupId=invoiceProfile&&productionInvoicesReady()&&result.rows[0]?.enabled===true&&
-   result.rows[0]?.transport==='managed'&&result.rows[0].revision===invoiceProfile.scope.originalOwnerRevision
+   result.rows[0]?.verified_at&&result.rows[0].transport===invoiceProfile.scope.ownerTransport&&result.rows[0].revision===invoiceProfile.scope.originalOwnerRevision
    ?invoiceProfile.scope.setupId:undefined;
   return res.json({invoiceSetupId,invoiceReview,ownerProof,managedSignup,managedPrepareAvailable:!managedSignup&&!result.rowCount&&canPrepareTestMail(req),managedSetupId:testMailSetup?.id(),email:account.email,verified:result.rowCount===1,precisionRepairRequired,precisionRepairBlocked,enabled:result.rows[0]?.enabled===true,deliveryProtected:!!deliveryGuard,transportConfigured:!managedMailStagingSelected()&&result.rows[0]?.transport!=='managed'&&!!recoveryConfig(),managedStaging:managedMailStagingSelected()||result.rows[0]?.transport==='managed',managedActivated:result.rows[0]?.transport==='managed',managedEnrollmentAvailable:!managedSignup&&managedMailStagingSelected()&&process.env.ARS_MANAGED_MAIL_STAGING_ENROLLMENT==='true'&&!result.rowCount,ownerTestAvailable,managedActivationAvailable:managedMailActivationAllowed()||ownerTestAvailable,managedDeliverySelected:managedMailDeliveryAllowed()||ownerTestSelected,counts:Object.fromEntries((counts?.rows||[]).map(row=>[row.state,row.count]))});
  }catch{return res.status(503).json({error:'Business email status unavailable.'});}
@@ -4186,10 +4187,7 @@ app.post('/api/admin/business-email/invoice-setup',requireRole(['Super Admin']),
   };
   if(!await bcrypt.compare(password,account.passwordHash)||!allowed())throw Error();
   const revision=profile.scope.originalOwnerRevision;
-  const readOwner=async()=>(await pool.query(`SELECT o.user_id,o.user_created_at,o.email FROM ars_business_email_owner o
-   JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin'
-   WHERE o.id='owner' AND o.enabled AND o.transport='managed' AND o.revision=$1 AND u.id=$2 AND u.email=$3 AND u.password_hash=$4`,
-   [revision,account.id,account.email,account.passwordHash])).rows[0];
+  const readOwner=()=>readProductionInvoiceOwner(pool,profile.scope,account);
   const row=await readOwner();
   if(!row||!allowed())throw Error();
   const database=await activeBackupIdentity(),owner={revision,userId:String(row.user_id),userCreatedAt:new Date(row.user_created_at).toISOString(),
@@ -8416,7 +8414,8 @@ app.post('/api/customers/:id/email-verification/:operation',requireRole(['Super 
  if(!['request','confirm','status'].includes(operation)||(operation==='status'&&!validConsentReviewKind(body.kind))||Object.keys(body).length!==keys.length||Object.keys(body).some(k=>!keys.includes(k))||!uuid(body.revision)||(operation==='confirm'&&(!uuid(body.challengeId)||typeof body.code!=='string'||!/^[0-9]{6}$/.test(body.code)))||customerId==='cust-walkin')return res.status(400).json({state:'not-confirmed'});
  try{
   const account=ownerEmailAccount(req);if(!account)return res.status(403).json({state:'unavailable'});
-  const row=(await pool.query("SELECT o.revision,o.user_id,o.user_created_at,o.email FROM ars_business_email_owner o JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin' WHERE o.id='owner' AND o.enabled AND o.transport='managed' AND u.id=$1 AND u.email=$2",[account.id,account.email])).rows[0];
+  const row=invoiceProfile?await readProductionInvoiceOwner(pool,invoiceProfile.scope,account)
+   :(await pool.query("SELECT o.revision,o.user_id,o.user_created_at,o.email FROM ars_business_email_owner o JOIN users u ON u.id=o.user_id AND u.created_at=o.user_created_at AND u.email=o.email AND u.role='Super Admin' WHERE o.id='owner' AND o.enabled AND o.transport='managed' AND u.id=$1 AND u.email=$2",[account.id,account.email])).rows[0];
   if(!row)return res.status(403).json({state:'unavailable'});
   if(invoiceProfile&&String(row.revision)!==invoiceProfile.scope.originalOwnerRevision)return res.status(403).json({state:'unavailable'});
   const allowed=()=>customerVerificationAvailable(req);
@@ -8425,7 +8424,8 @@ app.post('/api/customers/:id/email-verification/:operation',requireRole(['Super 
   const owner={revision:String(row.revision),userId:String(row.user_id),userCreatedAt:new Date(row.user_created_at).toISOString(),
    email:String(row.email),role:'Super Admin',enabled:true,verified:true};
   const current=async()=>allowed()&&JSON.stringify(await activeBackupIdentity())===JSON.stringify(database)&&
-   (await verifiedCloudOwner(req))?.revision===owner.revision&&allowed();
+   (await verifiedCloudOwner(req))?.revision===owner.revision&&
+   (!invoiceProfile||JSON.stringify(await readProductionInvoiceOwner(pool,invoiceProfile.scope,account))===JSON.stringify(row))&&allowed();
   const selected=invoiceProfile
    ?await openProductionInvoices({root:runtimePaths.root,profile:invoiceProfile,owner,database,store,client,stillCurrent:current})
    :await createManagedMailBindingStore({root:runtimePaths.root,origin,store,client}).open({owner,database});
@@ -11040,10 +11040,11 @@ async function startServer() {
    logo:(shop:any)=>resolvePrintableLogoBuffer(shop.logoUrl||''),
    openContext:async()=>{
     if(!productionAllowed())return null;
-    const row=await customerOwnerRow();
+    const readOwner=()=>readProductionInvoiceOwner(pool,invoiceProfile.scope);
+    const row=await readOwner();
     if(!row||String(row.revision)!==invoiceProfile.scope.originalOwnerRevision)return null;
     const database=await activeBackupIdentity(),owner=customerOwnerFingerprint(row),databaseKey=JSON.stringify(database);
-    const current=async()=>productionAllowed()&&customerOwnerFingerprint(await customerOwnerRow())===owner&&
+    const current=async()=>productionAllowed()&&customerOwnerFingerprint(await readOwner())===owner&&
      JSON.stringify(await activeBackupIdentity())===databaseKey&&productionAllowed();
     if(!await current())return null;
     const store=createWindowsAccountCredentialStore(process.cwd());

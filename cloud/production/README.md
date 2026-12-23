@@ -141,3 +141,19 @@ the checkout queue, customer verification, local consent evidence, accounting
 journal requirement, real PDF rendering, delivery ledger, withdrawal and lost
 provider responses. Recovery uses synthetic Google identities, in-memory SQLite
 and separate simulated device stores. No external provider token is required.
+
+## Keeping the existing business email
+
+The desktop invoice profile defaults to a managed business owner. For an
+independently approved installation with an existing verified SMTP owner,
+the explicit setting ARS_INVOICE_OWNER_TRANSPORT=smtp pins that owner type.
+The desktop checks the original revision, email, administrator and exact user
+creation time. It never switches the owner transport or uses SMTP credentials
+for customer invoices. Switching owner types invalidates enrollment evidence.
+Customer mail still needs separate device approval, customer consent and a
+matching production setup. The review build keeps both services disabled.
+
+During checkout the owner lookup uses the sale connection and the invoice
+savepoint. A missing or mismatched owner skips the invoice job. No hosted
+service is contacted by this lookup. A failed database rollback must still
+stop the transaction for safety.
