@@ -46,6 +46,15 @@ foreach ($phrase in @('timed out','ledger posting is off','inventory account lin
  if ($only -notmatch $phrase) {throw "Support guidance missing $phrase"}
 }
 if ($only -match 'private-fixture|compare ledger balances|bbbbbbbb') {throw 'Unexpected data in summary'}
+$data.reconciliation.reviewHints.recentInvoice='linked'
+$linked=Get-ArsSupportSummary $data
+if ($linked -notmatch 'one matching payment entry' -or $linked -notmatch 'last attempt may be different') {throw 'Missing scope of invoice comparison'}
+$data.reconciliation.reviewHints.recentInvoice='payment-review'
+if ((Get-ArsSupportSummary $data) -notmatch 'duplicate entries') {throw 'Missing payment warning'}
+foreach ($bad in @('private-fixture','LINKED',@('linked','private-fixture'))) {
+ $data.reconciliation.reviewHints.recentInvoice=$bad
+ if ((Get-ArsSupportSummary $data) -cne $only) {throw 'Unexpected invoice hint displayed'}
+}
 $data.reconciliation.reviewHints.financial=@('balance-difference')
 if ((Get-ArsSupportSummary $data) -notmatch 'compare ledger balances') {throw 'Balance difference missing'}
 $data.checks.restoreReceiptMatched=$false

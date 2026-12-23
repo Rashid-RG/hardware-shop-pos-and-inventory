@@ -665,6 +665,21 @@ function Get-ArsSupportSummary($Data) {
  if (-not ($rows.Count -or $empty.Count -or $missing.Count)) {return ''}
  $report=@('ARS-REVIEW | Billing paused. Keep the verified backup and existing review.')
  if ($Data.heartbeatTimeoutObserved -is [bool] -and $Data.heartbeatTimeoutObserved) {$report+='A database check timed out. Check the last sale and payment before repeating either.'}
+ $recent=$Data.reconciliation.reviewHints.recentInvoice
+ $invoiceLabels=@{
+  'empty'='No invoice was found in this snapshot.'
+  'ambiguous'='Check the shop and receipt. The latest invoice cannot be identified reliably.'
+  'manual'='Check the latest invoice manually. Only completed, fully paid cash or bank sales are compared.'
+  'request-missing'='The latest invoice has no confirmed checkout request link.'
+  'payment-missing'='No immediate payment entry was found for the latest invoice.'
+  'payment-review'='Check the latest invoice for duplicate entries or a payment amount or account mismatch.'
+  'linked'='The latest recorded invoice has a checkout link and one matching payment entry.'
+  'unavailable'='The latest invoice could not be checked.'
+ }
+ if ($recent -is [string] -and $invoiceLabels.Keys -ccontains $recent) {
+  $report+=$invoiceLabels[$recent]
+  $report+='The last attempt may be different. Check the receipt and cash or bank record before retrying.'
+ }
  $report+=$rows
  if ($empty.Count) {$report+=('No records available for comparison in '+($empty -join ', ')+'. Ask the administrator to confirm which areas were used.')}
  if ($missing.Count) {$report+=('Checks unavailable for '+($missing -join ', ')+'.')}

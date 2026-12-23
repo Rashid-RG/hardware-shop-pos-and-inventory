@@ -13,13 +13,14 @@ test('guided reconciliation distinguishes unavailable, disabled, unmapped and di
  t.after(()=>client.end());
  const expected=(await client.query(`SELECT current_database() AS database,system_identifier::text AS "systemIdentifier",
    (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS "databaseOid" FROM pg_control_system()`)).rows[0];
- const check=async(state,hints)=>{
+ const check=async(state,hints,invoice="unavailable")=>{
   const ordinary=await inspectRecoveryReconciliation(client,expected);
   const {reviewHints,...guided}=await inspectRecoveryReconciliation(client,expected,true);
   assert.deepEqual(guided,ordinary);
   assert.equal(guided.consistentAcrossSections,true);
   assert.equal(guided.sections.financial,state);
   assert.deepEqual(reviewHints.financial,hints);
+  assert.equal(reviewHints.recentInvoice,invoice);
   assert.equal(guided.accountingVerified,false);
   assert.equal(guided.startupAllowed,false);
   assert.equal(guided.recoveryAllowed,false);
@@ -46,5 +47,39 @@ test('guided reconciliation distinguishes unavailable, disabled, unmapped and di
  await check('review-required',['balance-difference']);
  await client.query("INSERT INTO ars_gl_lines VALUES('fixture','100',3000,0)");
  await check('selected-checks-match',undefined);
+ // Every mutation below is confined to this session's fixtures.
+ await client.query(`
+ ALTER TABLE ars_financial_movements ADD COLUMN id text, ADD COLUMN source_id text, ADD COLUMN movement_kind text;
+ CREATE TEMP TABLE sales_transactions(id text,shop_id text,total numeric,status text,payment_status text,payment_method text,refunded_at timestamptz,created_at timestamptz);
+ CREATE TEMP TABLE ars_invoice_requests(id text,shop_id text,fingerprint text);
+ `);
+ const probe=async(sql,want)=>{
+  await client.query(sql);
+  const ordinary=await inspectRecoveryReconciliation(client,expected);
+  const {reviewHints,...same}=await inspectRecoveryReconciliation(client,expected,true);
+  assert.deepEqual(same,ordinary);
+  assert.equal(same.recoveryAllowed,false);
+  assert.equal(same.startupAllowed,false);
+  assert.equal(reviewHints.recentInvoice,want);
+  assert.doesNotMatch(JSON.stringify(reviewHints),/secret-id|secret-hash/);
+ };
+ await probe("INSERT INTO ars_financial_accounts VALUES ('fixture','drawer','Office Cash')",'empty');
+ await probe("INSERT INTO sales_transactions VALUES ('secret-id','fixture',99.95,'Completed','PAID','Cash',NULL,'2026-12-22')",'request-missing');
+ await probe("INSERT INTO ars_invoice_requests VALUES ('secret-id','other','secret-hash')",'request-missing');
+ await probe("UPDATE ars_invoice_requests SET shop_id='fixture'",'payment-missing');
+ await probe("INSERT INTO ars_financial_movements VALUES ('fixture','drawer',99.94,'invoice-in-secret-id','secret-id','Invoice Payment')",'payment-review');
+ await probe("UPDATE ars_financial_movements SET amount=99.95",'linked');
+ await probe("UPDATE sales_transactions SET payment_method='Bank Transfer'",'payment-review');
+ await probe("UPDATE ars_financial_accounts SET kind='Bank'",'linked');
+ await probe("UPDATE ars_financial_movements SET shop_id='other'",'payment-review');
+ await probe("UPDATE ars_financial_movements SET shop_id='fixture'",'linked');
+ await probe("INSERT INTO ars_financial_movements VALUES ('fixture','drawer',99.95,'duplicate','secret-id','Invoice Payment')",'payment-review');
+ await probe("DELETE FROM ars_financial_movements WHERE id='duplicate'",'linked');
+ await probe("INSERT INTO sales_transactions VALUES ('new','fixture',100,'Completed',NULL,'Credit',NULL,'2026-12-23')",'manual');
+ await probe("UPDATE sales_transactions SET created_at='2026-12-22'",'ambiguous');
+ await probe("UPDATE sales_transactions SET created_at='2026-12-21',shop_id='other' WHERE id='new'",'ambiguous');
+ await probe("UPDATE sales_transactions SET shop_id='fixture'",'linked');
+ await probe("UPDATE sales_transactions SET refunded_at='2026-12-23'",'manual');
+ await probe("DROP TABLE pg_temp.ars_invoice_requests",'unavailable');
  assert.deepEqual((await client.query('SELECT * FROM customers')).rows,[{shop_id:'fixture',credit_balance:'3000'}]);
 });

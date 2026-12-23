@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {inspectRecoveryReconciliation,reviewHintsFor} from '../scripts/writer-loss-reconciliation-summary.mjs';
+import {inspectRecoveryReconciliation,reviewHintsFor,recentInvoiceSql} from '../scripts/writer-loss-reconciliation-summary.mjs';
 import {controlComparisonSql} from '../scripts/writer-loss-financial-reconciliation.mjs';
 
 const expected={database:'hardware_pos_ci',systemIdentifier:'1',databaseOid:'2'};
@@ -27,9 +27,13 @@ test('only the optional diagnostic view includes fixed hints from the same read-
  const original=await inspectRecoveryReconciliation(client,expected);
  assert.equal(original.sections.financial,'review-required');
  assert.equal('reviewHints' in original,false);
+ assert.ok(!calls.includes(recentInvoiceSql));
  calls.length=0;
  const {reviewHints,...same}=await inspectRecoveryReconciliation(client,expected,true);
  assert.deepEqual(same,original);
+ assert.equal(reviewHints.recentInvoice,'unavailable');
+ assert.ok(calls.includes('ROLLBACK TO SAVEPOINT recovery_recent_invoice'));
+ assert.equal(calls.filter(q=>q===recentInvoiceSql).length,1);
  assert.equal(same.recoveryAllowed,false);
  assert.equal(same.startupAllowed,false);
  assert.equal(same.accountingVerified,false);
