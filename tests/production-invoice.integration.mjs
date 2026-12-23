@@ -82,7 +82,8 @@ async function local(t){
  assert.equal(url.hostname,'127.0.0.1');
  assert.equal(url.pathname,'/hardware_pos_ci');
  assert.equal(url.search,'');
- const db=new pg.Pool({connectionString:url.href,max:1,options:'-c search_path=pg_temp'});
+ // These temp tables belong to one session. Keep it until t.after even if Chrome takes over ten seconds.
+ const db=new pg.Pool({connectionString:url.href,max:1,idleTimeoutMillis:0,options:'-c search_path=pg_temp'});
  t.after(()=>db.end());
  await db.query(`SET search_path=pg_temp;
  CREATE TEMP TABLE customers(id text,shop_id text,email text,created_at timestamptz);

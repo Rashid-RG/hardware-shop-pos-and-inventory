@@ -176,7 +176,7 @@ function Read-ArsIncidentReviewNotes([Windows.Forms.Form]$Owner,[string]$Archive
    $index++
   }
   $message=New-Object Windows.Forms.Label
-  $message.Text='Choose all five results. Saving this review does not unlock billing.'
+  $message.Text='All five findings are required. Saving this review does not unlock billing.'
   $message.ForeColor=[Drawing.Color]::DarkRed
   $message.SetBounds(20,512,645,38);$dialog.Controls.Add($message)
   $save=New-Object Windows.Forms.Button
