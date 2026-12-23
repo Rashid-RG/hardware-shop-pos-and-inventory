@@ -314,7 +314,7 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci
         run: node --test tests/server-writer-lease-loss.test.mjs tests/writer-heartbeat-recheck.test.mjs tests/desktop-connection-presentation.test.mjs tests/postgres-wake-heartbeat.integration.mjs
-      - name: Repeated desktop wake checks and payment rollback across private PostgreSQL restart
+      - name: Check shutdown during wake retries and payment rollback across private PostgreSQL restart
         if: github.ref == 'refs/heads/codex/windows-erp-resume-test'
         timeout-minutes: 3
         env:

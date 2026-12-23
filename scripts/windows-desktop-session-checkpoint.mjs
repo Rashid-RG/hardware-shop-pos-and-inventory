@@ -127,8 +127,8 @@ function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
   active--;
   if(active===0&&!fault&&mayIdle()&&phase!=='idle'&&!hasRetainedDesktopCommitIntent(path.dirname(file)))publish('idle');
  };
- const peekSettledCheckpoint=()=>{
-  if(active!==0||fault||phase!=='idle'||!mayIdle())return undefined;
+ const readExistingIdle=()=>{
+  if(active!==0||fault||phase!=='idle')return undefined;
   try{
    if(hasRetainedDesktopCommitIntent(path.dirname(file)))return undefined;
    const saved=readDesktopEvidence(file);
@@ -136,8 +136,14 @@ function createCheckpoint({file,identity,mayIdle},fixtureOnly=false){
    return Object.freeze({checkpointDigest:current,sequence,pid:identity.pid,pipe:identity.pipe});
   }catch{return undefined;}
  };
+ const peekSettledCheckpoint=()=>mayIdle()?readExistingIdle():undefined;
  return Object.freeze({
   peekSettledCheckpoint,
+  // Closing prevents publishing idle. Only compare a previously observed
+  // digest for an in-flight read. Never expose a new checkpoint at shutdown.
+  matchesClosingIdle(expected){
+   return hex(expected)&&readExistingIdle()?.checkpointDigest===expected;
+  },
   recordDiagnostic(reason){return diagnostic(reason,'unspecified');},
   setBackgroundStage(stage){
    if(stage!==null&&!stages.includes(stage))throw Error('Invalid background diagnostic stage.');

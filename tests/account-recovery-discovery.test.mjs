@@ -28,3 +28,22 @@ test('authorization is checked before and after listing and before returning can
   assert.equal(listed,stopAt===1?0:1);
  }
 });
+
+test('a partial backup listing cannot silently choose an older complete copy',async()=>{
+ for(const sets of [[old,,],[,latest],new Array(3),[old,undefined],Array(10001).fill(latest)]){
+  const got=await discoverAccountRecoveryBackups({...args,listSets:async()=>sets});
+  assert.deepEqual(got,{state:'review-required',operationalRecoveryAuthorized:false});
+ }
+});
+
+test('lost account access during a slow directory read exposes no candidate',async()=>{
+ let complete,started;
+ const pending=new Promise(resolve=>{complete=resolve;});
+ const listing=new Promise(resolve=>{started=resolve;});
+ let current=true;
+ const result=discoverAccountRecoveryBackups({now,assertCurrent:async()=>current,listSets:()=>{started();return pending;}});
+ await listing;
+ current=false;
+ complete([latest]);
+ assert.deepEqual(await result,{state:'authorization-changed',operationalRecoveryAuthorized:false});
+});

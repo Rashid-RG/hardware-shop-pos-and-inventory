@@ -823,15 +823,21 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
         const result=await client.query<{owned:boolean}>("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid=$2::oid AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()) AS owned",[SINGLE_WRITER_LOCK_CLASS,SINGLE_WRITER_LOCK_ID]);
         return result.rows.length===1&&result.rows[0]?.owned===true;
       };
+      // Only an already-running read may finish during ordinary close.
+      // Keep admission shut and require its exact original idle evidence.
+      let observedIdle:string|undefined;
       const heartbeatOptions={
-        eligible:()=>singleWriterLease===client&&databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested&&pendingMutationRequests===0&&!backgroundMutationActive&&!manualBackupRunning&&!startupGateHeld,
+        eligible:()=>singleWriterLease===client&&databaseWriteHealthy&&!interruptedWriteRequiresReview&&(!shutdownRequested||!!observedIdle)&&pendingMutationRequests===0&&!backgroundMutationActive&&!manualBackupRunning&&!startupGateHeld,
         activityEpoch:()=>writerActivityEpoch,
         onRetry:()=>{writerHeartbeatRetrying=true;console.warn('Writer heartbeat delayed; verifying the same session. New requests temporarily paused.');}
       };
       const owned=desktopCheckpoint
         ? await confirmRegisteredIdleWriterHeartbeat(probe,{...heartbeatOptions,lastVerifiedAt:lastWriterVerificationAt,idleCheckpoint:()=>{
+          if(shutdownRequested)return observedIdle&&desktopCheckpoint?.matchesClosingIdle(observedIdle)?observedIdle:undefined;
           const observed=desktopCheckpoint?.observeBeforeWriterLoss();
-          return observed?.activity==='idle-observed'?observed.checkpointDigest:undefined;
+          const digest=observed?.activity==='idle-observed'?observed.checkpointDigest:undefined;
+          observedIdle??=digest;
+          return digest;
         }})
         : await confirmIdleWriterHeartbeat(probe,heartbeatOptions);
       if(!owned){flagWriterLeaseLoss(client,Error('Writer heartbeat ownership not verified.'),'heartbeat');return false;}
@@ -11169,6 +11175,11 @@ async function startServer() {
         await writeQueue;
         await reportWork;
         await downloadStopped;
+        // Drain the existing same-session check before releasing its lease.
+        // The quarantine path must remain independent of ordinary close.
+        if(!incidentDigest&&desktopCheckpoint&&singleWriterLease){
+          await singleFlightWriterRead.waitForPending(singleWriterLease);
+        }
         if (incidentDigest) {
           // A distinct quarantine exit is never a successful maintenance handoff.
           await drainIncidentSession(runtimePaths.root,process.pid,incidentDigest,{

@@ -35,6 +35,7 @@ export function createWriterReadSingleFlight(){
   active=entry;
   return entry.promise;
  };
+ run.waitForPending=client=>active&&active.client===client?active.promise:undefined;
  run.pending=client=>!!active&&active.client===client;
  return run;
 }

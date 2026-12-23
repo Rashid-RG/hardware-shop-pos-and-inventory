@@ -101,7 +101,7 @@ async function local(t){
  return db;
 }
 
-for(const scenario of ['accepted','uncertain','withdrawn','offline','offline-withdrawn','offline-address-change',...(process.env.ARS_DESKTOP_UI_CI==='1'?['desktop']:[])])test('posted sale with invoice consent, outcome '+scenario,async t=>{
+for(const scenario of ['accepted','uncertain','withdrawn','offline','offline-withdrawn','offline-address-change','offline-verification-removed','offline-new-consent','offline-replaced-customer',...(process.env.ARS_DESKTOP_UI_CI==='1'?['desktop']:[])])test('posted sale with invoice consent, outcome '+scenario,async t=>{
  const lost=scenario==='uncertain';
  const f=await service(t),db=await local(t);
  f.sql.exec('UPDATE ars_production_binding SET enabled=1');
@@ -233,6 +233,10 @@ for(const scenario of ['accepted','uncertain','withdrawn','offline','offline-wit
   }
   if(scenario==='offline-withdrawn')await db.query("UPDATE ars_customer_email_preferences SET enabled=false WHERE customer_id='buyer'");
   if(scenario==='offline-address-change')await db.query("UPDATE customers SET email='changed@example.invalid' WHERE id='buyer'");
+  // The same address alone cannot carry authorization across a restart.
+  if(scenario==='offline-verification-removed')await db.query("DELETE FROM ars_customer_email_verification WHERE customer_id='buyer'");
+  if(scenario==='offline-new-consent')await db.query("UPDATE ars_customer_email_preferences SET revision=$1 WHERE customer_id='buyer'",[randomUUID()]);
+  if(scenario==='offline-replaced-customer')await db.query("UPDATE customers SET created_at=created_at+interval '1 second' WHERE id='buyer'");
   f.state.offline=false;
   if(scenario!=='offline'){
    assert.equal(await run(),'idle');

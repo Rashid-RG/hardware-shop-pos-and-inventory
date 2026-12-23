@@ -26,10 +26,19 @@ export async function discoverAccountRecoveryBackups({listSets,assertCurrent,now
   if(await assertCurrent()!==true)return result('authorization-changed');
   const sets=await listSets();
   if(await assertCurrent()!==true)return result('authorization-changed');
-  if(!Array.isArray(sets)||sets.length>10000||sets.some(stem=>{try{recoveryMembers(stem);return false;}catch{return true;}}))return result('review-required');
+  if(!Array.isArray(sets)||sets.length>10000)return result('review-required');
+  // Array.some skips missing slots. A partial listing must never silently
+  // nominate an older backup. Use the same validated names for ordering.
+  const names=[];
+  for(let i=0;i<sets.length;i++){
+   if(!Object.hasOwn(sets,i))return result('review-required');
+   const stem=sets[i];
+   try{recoveryMembers(stem);}catch{return result('review-required');}
+   names.push(stem);
+  }
   const observed=now();
   if(!Number.isFinite(observed))return result('review-required');
-  const {entries,latest}=describeRecoverySets(sets,observed);
+  const {entries,latest}=describeRecoverySets(names,observed);
   if(!entries.length)return result('no-backups');
   // Unknown dates and ties cannot be safely ordered. Never silently choose an
   // older full archive when the newest archive lacks uploads or a manifest.

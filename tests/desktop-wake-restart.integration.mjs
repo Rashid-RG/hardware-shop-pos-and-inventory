@@ -21,16 +21,16 @@ const admission=section('// Body parsing may span a suspend/resume interval.', '
 const listeners=section('let connectionLost = false;', 'await client.connect();').split('  try {')[0];
 const keys=[7180353,53152];
 
-function desktop(client){
+function desktop(client,retryWait,checkpoint){
  let clock=Date.now(),tick,refreshes=0,losses=0,reads=0;
  const context={
   client,singleWriterLease:client,SINGLE_WRITER_LOCK_CLASS:keys[0],SINGLE_WRITER_LOCK_ID:keys[1],
   singleFlightWriterRead:createWriterReadSingleFlight(),desktopWriterCheckDue:last=>desktopWriterCheckDue(last,clock),
   confirmIdleWriterHeartbeat,
   confirmRegisteredIdleWriterHeartbeat:(probe,opts)=>confirmRegisteredIdleWriterHeartbeat(
-   ()=>{reads++;return probe();},{...opts,now:()=>clock}),
+   ()=>{reads++;return probe();},{...opts,now:()=>clock,wait:retryWait}),
   Date:{now:()=>clock},setInterval:fn=>{tick=fn;return {unref(){}};},clearInterval(){},
-  desktopCheckpoint:{
+  desktopCheckpoint:checkpoint??{
    observeBeforeWriterLoss:()=>({activity:'idle-observed',checkpointDigest:'a'.repeat(64)}),
    refreshSettledAfterWriterVerification:()=>{refreshes++;}
   },
@@ -50,7 +50,11 @@ function desktop(client){
  const request=()=>context.admit({method:'POST',path:'/checkout'},{
   status(code){assert.equal(code,503);return this;},set(){return this;},json(body){return body.code;}
  });
- return {request,tick,wake(){clock+=12*3600000;},stats:()=>({reads,refreshes,losses})};
+ const close=()=>{
+  context.shutdownRequested=true;
+  return context.singleFlightWriterRead.waitForPending(client);
+ };
+ return {request,tick,close,wake(){clock+=12*3600000;},stats:()=>({reads,refreshes,losses})};
 }
 
 async function cycles(client){
@@ -83,6 +87,101 @@ test('30 overnight clock gaps share one probe each and deny a lost lock',async()
  assert.equal(app.request(),'DATABASE_RECOVERY_REQUIRED');
  assert.equal(app.stats().losses,1);
 });
+
+test('a second sleep during a pending read requires fresh ownership before checkout',async()=>{
+ const {EventEmitter}=await import('node:events');
+ const client=new EventEmitter();
+ const replies=[];
+ client.query=()=>new Promise(resolve=>replies.push(owned=>resolve({rows:[{owned}]})));
+ const app=desktop(client);
+ app.tick();
+ await wait(0);
+ assert.equal(replies.length,1);
+ app.wake();
+ assert.equal(app.request(),'DATABASE_CONNECTION_CHECKING');
+ replies[0](true);
+ await wait(0);
+ assert.equal(replies.length,2);
+ app.wake();
+ replies[1](true);
+ await wait(0);
+ assert.equal(replies.length,3);
+ assert.equal(app.request(),'DATABASE_CONNECTION_CHECKING');
+ assert.equal(app.stats().refreshes,0);
+ replies[2](true);
+ await wait(0);
+ assert.equal(app.request(),'past-wake-guard');
+ assert.deepEqual(app.stats(),{reads:3,refreshes:1,losses:0});
+});
+
+for(const outcome of ['owned','denied','disconnected']){
+ test('checkout during wake timeout stays paused until same-session result: '+outcome,async()=>{
+  const {EventEmitter}=await import('node:events');
+  const client=new EventEmitter();
+  let release,calls=0;
+  client.query=async()=>{
+   if(++calls===1)throw Error('Query read timeout');
+   return {rows:[{owned:outcome!=='denied'}]};
+  };
+  const delays=[];
+  const app=desktop(client,ms=>new Promise(resolve=>{delays.push(ms);release=resolve;}));
+  app.wake();
+  assert.equal(app.request(),'DATABASE_CONNECTION_CHECKING');
+  await wait(0);
+  assert.deepEqual(delays,[1000]);
+  for(let i=0;i<50;i++){
+   app.tick();
+   assert.equal(app.request(),'DATABASE_CONNECTION_CHECKING');
+  }
+  assert.equal(calls,1);
+  if(outcome==='disconnected')client.emit('end');
+  release();
+  await wait(0);
+  assert.equal(app.request(),outcome==='owned'?'past-wake-guard':'DATABASE_RECOVERY_REQUIRED');
+  assert.equal(calls,outcome==='disconnected'?1:2);
+  assert.equal(app.stats().refreshes,0);
+  assert.equal(app.stats().losses>0,outcome!=='owned');
+ });
+}
+
+for(const outcome of ['owned','lost','changed','intent','timeout']){
+ test('close during wake retry checks original idle evidence: '+outcome,async t=>{
+  const {EventEmitter}=await import('node:events');
+  const {mkdtemp,rm,writeFile,realpath}=await import('node:fs/promises');
+  const {join}=await import('node:path');
+  const {tmpdir}=await import('node:os');
+  const {checkpointName,createDisposableIdlePublicationCheckpoint}=await import('../scripts/windows-desktop-session-checkpoint.mjs');
+  const root=await mkdtemp(join(await realpath(tmpdir()),'ars-idle-publication-test-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const identity={pipe:'ars-pos-'+randomUUID().replaceAll('-',''),pid:process.pid};
+  const file=join(root,checkpointName(identity.pipe));
+  let closing=false,release,reads=0;
+  const checkpoint=createDisposableIdlePublicationCheckpoint({file,identity,mayIdle:()=>!closing});
+  checkpoint.startupFinished();
+  const client=new EventEmitter();
+  client.query=async()=>{
+   if(++reads===1||outcome==='timeout')throw Error('Query read timeout');
+   return {rows:[{owned:outcome!=='lost'}]};
+  };
+  const app=desktop(client,()=>reads===1?new Promise(resolve=>{release=resolve;}):Promise.resolve(),checkpoint);
+  app.wake();
+  app.tick();
+  await wait(0);
+  closing=true;
+  const drained=app.close();
+  assert.ok(drained);
+  assert.equal(checkpoint.peekSettledCheckpoint(),undefined);
+  if(outcome==='changed')await writeFile(file,'changed');
+  if(outcome==='intent')await writeFile(join(root,'commit-intent-fixture'),'pending');
+  release();
+  assert.equal(await drained,false,'a closing session never resumes admissions');
+  assert.equal(app.stats().losses,outcome==='owned'?0:1);
+  assert.equal(reads,outcome==='timeout'?6:['changed','intent'].includes(outcome)?1:2);
+  app.tick();
+  assert.equal(app.close(),undefined);
+  if(outcome==='owned')assert.equal(checkpoint.finishShutdown(true),true);
+ });
+}
 
 test('private PostgreSQL restart rolls back unfinished payment and cannot revive the original writer',{timeout:90000},async t=>{
  if(process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REF!=='refs/heads/codex/windows-erp-resume-test'
