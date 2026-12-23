@@ -181,7 +181,7 @@ jobs:
         run: npm run test:installer-offline
       - name: Verify full application dependency installation offline
         run: npm run test:installer-full-offline
-      - name: Check Windows scripts and real PostgreSQL billing
+      - name: Check Windows scripts, interrupted recovery acknowledgement and real PostgreSQL billing
         shell: powershell
         run: ./scripts/verify-windows-ci.ps1
   mint-script-checks:
