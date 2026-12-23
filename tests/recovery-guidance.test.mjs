@@ -56,3 +56,42 @@ test('support copy is an explicit local action with no approval, database access
  assert.match(block,/Clipboard\]::SetText\(\$script:supportSummary\)/);
  assert.doesNotMatch(block,/Start-Process|Invoke-WebRequest|Invoke-RestMethod|WriteAll|Set-Content|\.PerformClick|\.mjs|\.ShowDialog/);
 });
+
+import {retainedReviewHint} from '../scripts/writer-loss-inspection.mjs';
+test('saved incident can resume only an absent step, never replace conflicting evidence',()=>{
+ const denied={startupAllowed:false,recoveryAllowed:false};
+ const report={...denied,reviewEntry:'retained',checks:{incidentRetained:true,databaseIdentityMatched:true,noDatabaseActivityObserved:true,evidenceIntegrityMatched:true,restoreReceiptMatched:true},reconciliation:{consistentAcrossSections:true}};
+ const decision={...denied,state:'approval-preflight-blocked'};
+ const args={report,decision,receipt:'restore-receipt-matched',request:'request-missing',evidence:{state:'evidence-missing'}};
+ const check=(change,want)=>assert.equal(retainedReviewHint({...args,...change}),want);
+ check({},'resume-request');
+ check({request:'request-matched'},'resume-snapshot');
+ check({request:'request-invalid-or-stale'},'request-conflict');
+ check({evidence:{state:'evidence-invalid-or-stale'}},'snapshot-conflict');
+ check({receipt:'restore-receipt-invalid'},'receipt-conflict');
+ check({report:{...report,reviewEntry:'new'}},'check-failed');
+ check({decision:{...decision,recoveryAllowed:true}},'check-failed');
+ report.checks.restoreReceiptMatched=false;
+ check({receipt:'restore-receipt-missing'},'resume-receipt');
+ check({receipt:'restore-receipt-missing',request:'request-matched'},'receipt-conflict');
+ report.checks.noDatabaseActivityObserved=false;
+ check({receipt:'restore-receipt-missing'},'check-failed');
+});
+
+test('Dell-like gaps, changed evidence and disabled closure remain distinct without granting recovery',()=>{
+ const denied={startupAllowed:false,recoveryAllowed:false};
+ const sections={business:'selected-checks-match',financial:'review-required',stockPayables:'estimate-review',partnerPayroll:'selected-checks-match',partner:'no-coverage',imports:'no-coverage',payroll:'no-coverage',inventory:'review-required'};
+ const report={...denied,reviewEntry:'retained',checks:{incidentRetained:true,databaseIdentityMatched:true,noDatabaseActivityObserved:true,evidenceIntegrityMatched:true,restoreReceiptMatched:true},reconciliation:{consistentAcrossSections:true,sections}};
+ const decision={...denied,state:'approval-preflight-blocked'};
+ const evidence={state:'evidence-matched',sections:{...sections}};
+ const args={report,decision,receipt:'restore-receipt-matched',evidence,closureEnabled:false};
+ assert.equal(retainedReviewHint(args),'checks-open');
+ for(const k of Object.keys(sections))sections[k]='selected-checks-match';
+ assert.equal(retainedReviewHint(args),'snapshot-changed');
+ evidence.sections={...sections};
+ decision.state='approval-preflight-matched';
+ assert.equal(retainedReviewHint(args),'closure-disabled');
+ assert.equal(retainedReviewHint({...args,closureEnabled:'true'}),'closure-disabled');
+ assert.equal(retainedReviewHint({...args,closureEnabled:true}),'review-only');
+ assert.deepEqual(decision,{...denied,state:'approval-preflight-matched'});
+});

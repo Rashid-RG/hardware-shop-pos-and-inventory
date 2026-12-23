@@ -33,7 +33,9 @@ import {observeWindowsArchivedUploads} from './writer-loss-archive-uploads.mjs';
 import {classifyInterruptedContinuation,interruptedPlanDigest} from './interrupted-continuation-plan.mjs';
 import {rehearseNormalizedHydration} from './normalized-hydration-queries.mjs';
 import {makeSupportRequest,supportBackupInventoryDigest,makeInterruptedContinuationRequest,interruptedContinuationRequestDigest,verifyConfiguredInterruptedContinuation,makeInterruptedReviewReceipt,verifyConfiguredInterruptedHydration,verifyConfiguredRestartPreparation} from './writer-loss-support-approval.mjs';
-import {inspectWriterLoss} from './writer-loss-inspection.mjs';
+import {inspectWriterLoss,retainedReviewHint} from './writer-loss-inspection.mjs';
+import {inspectIncidentRestoreReceipt} from './writer-loss-restore-receipt.mjs';
+import {inspectRecoveryRequest} from './writer-loss-recovery-request.mjs';
 import {verifyIncidentBackup} from './writer-loss-backup.mjs';
 import {open} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
@@ -57,9 +59,20 @@ export function describeApprovalBlockers(e,r){
  if(!eligible&&!reasons.length)reasons.push('review-unavailable');
  return {state:eligible?'approval-preflight-matched':'approval-preflight-blocked',reasons,sections,...blocked};
 }
-export async function diagnoseApproval(root,expected){
+export async function diagnoseApproval(root,expected,includeProgress=false){
  if(typeof root!=='string'||!isAbsolute(root))throw Error('Absolute runtime required.');
- return describeApprovalBlockers(await inspectReconciliationEvidence(root),await offlineRecoveryDiagnostics(root,expected));
+ const before=includeProgress===true?await inspectWriterLoss(root):undefined;
+ const evidence=await inspectReconciliationEvidence(root);
+ const report=await offlineRecoveryDiagnostics(root,expected);
+ const decision=describeApprovalBlockers(evidence,report);
+ if(includeProgress!==true)return decision;
+ const receipt=report.checks?.restoreReceiptMatched===true?'restore-receipt-matched':(await inspectIncidentRestoreReceipt(root)).state;
+ const request=evidence.state==='evidence-missing'?(await inspectRecoveryRequest(root)).state:undefined;
+ const after=await inspectWriterLoss(root);
+ if(before?.state!=='reconciliation-required'||after.state!==before.state||
+    before.incidentDigest!==report.reviewIncident||after.incidentDigest!==before.incidentDigest)throw Error('Incident changed during review.');
+ const progress=retainedReviewHint({receipt,request,evidence,report,decision,closureEnabled:writerLossClosureEnabled});
+ return {...decision,progress,reviewIncident:before.incidentDigest};
 }
 export function validApprovalInput(x){
  const valid=c=>typeof c?.email==='string'&&normalize(c.email).length>0&&c.email.length<=160&&typeof c.password==='string'&&Buffer.byteLength(c.password,'utf8')>=1&&Buffer.byteLength(c.password,'utf8')<=72;
@@ -486,7 +499,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
   else if(action==='OBSERVE INTERRUPTED READINESS ONLY')console.log(JSON.stringify(await observeRecoveredReadiness(root,action)));
   else if(action==='COMPARE INTERRUPTED INITIALIZATION')console.log(JSON.stringify(await compareInterruptedInitialization(root,expected,action)));
   else if(action==='VERIFY INTERRUPTED CONTINUATION REVIEW')console.log(JSON.stringify(await compareInterruptedInitialization(root,expected,action,(await readInput()).approvalPath)));
-  else if(action==='DIAGNOSE REVIEW APPROVAL')console.log(JSON.stringify(await diagnoseApproval(root,expected)));
+  else if(action==='DIAGNOSE REVIEW APPROVAL')console.log(JSON.stringify(await diagnoseApproval(root,expected,true)));
   else if(action==='INSPECT REVIEW APPROVAL')console.log(JSON.stringify(await inspectApproval(root,expected)));
   else if(['IMPORT SUPPORT RECOVERY APPROVAL','CLOSE SIGNED SUPPORT INCIDENT'].includes(action))console.log(JSON.stringify(await importSupportApproval(root,expected,await readInput(),action)));
   else if(action==='EXPORT SUPPORT RECOVERY REQUEST')console.log(JSON.stringify(await prepareSupportRequest(root,expected,await readInput(),action)));

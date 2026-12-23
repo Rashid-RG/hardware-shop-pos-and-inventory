@@ -83,3 +83,31 @@ export async function observedHeartbeatTimeout(root,incident,state){
   return match?.origin==='heartbeat'&&match.classification==='query-read-timeout'&&match.startupGateHeld===false;
  }catch{return false;}
 }
+
+// Display only. Verification can create absent evidence, never replace a
+// conflicting receipt, request or snapshot. Do not expose any record values.
+export function retainedReviewHint({receipt,request,evidence,report,decision,closureEnabled}){
+ if(report?.startupAllowed!==false||report.recoveryAllowed!==false||
+    decision?.startupAllowed!==false||decision.recoveryAllowed!==false||
+    report.reviewEntry!=='retained'||report.checks?.incidentRetained!==true||
+    report.checks.databaseIdentityMatched!==true||report.checks.noDatabaseActivityObserved!==true||
+    report.checks.evidenceIntegrityMatched!==true||report.reconciliation?.consistentAcrossSections!==true)return 'check-failed';
+ const missing=evidence?.state==='evidence-missing';
+ const blocked=decision.state==='approval-preflight-blocked';
+ if(receipt==='restore-receipt-missing'&&report.checks.restoreReceiptMatched===false){
+  return blocked&&missing&&request==='request-missing'?'resume-receipt':'receipt-conflict';
+ }
+ if(receipt!=='restore-receipt-matched'||report.checks.restoreReceiptMatched!==true)return 'receipt-conflict';
+ if(missing&&blocked){
+  if(request==='request-missing')return 'resume-request';
+  if(request==='request-matched')return 'resume-snapshot';
+  return 'request-conflict';
+ }
+ if(evidence?.state!=='evidence-matched')return 'snapshot-conflict';
+ const keys=['business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory'];
+ if(keys.some(k=>!Object.hasOwn(evidence.sections??{},k)||!Object.hasOwn(report.reconciliation.sections??{},k)))return 'check-failed';
+ if(keys.some(k=>evidence.sections[k]!==report.reconciliation.sections[k]))return 'snapshot-changed';
+ if(blocked)return 'checks-open';
+ if(decision.state!=='approval-preflight-matched')return 'check-failed';
+ return closureEnabled===true?'review-only':'closure-disabled';
+}

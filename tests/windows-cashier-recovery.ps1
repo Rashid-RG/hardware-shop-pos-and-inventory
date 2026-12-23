@@ -6,11 +6,29 @@ $file=Join-Path $PSScriptRoot '..\scripts\show-windows-recovery-center.ps1'
 $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($file,[ref]$tokens,[ref]$errors)
 if ($errors.Count) {throw ($errors -join ' ')}
-foreach ($name in @('Read-ArsIncidentReviewNotes','Get-ArsCashierSummary','Get-ArsSupportSummary','Get-ArsReviewGuidance','Test-ArsReviewSuggestion')) {
+foreach ($name in @('Get-ArsRetainedStep','Read-ArsIncidentReviewNotes','Get-ArsCashierSummary','Get-ArsSupportSummary','Get-ArsReviewGuidance','Test-ArsReviewSuggestion')) {
  $fn=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
  if (-not $fn) {throw "Missing $name"}
  . ([scriptblock]::Create($fn.Extent.Text))
 }
+$savedCheck=@{reviewIncident='a'*64}
+$details=@{reviewIncident='a'*64;startupAllowed=$false;recoveryAllowed=$false;state='approval-preflight-blocked'}
+foreach ($code in @('receipt-conflict','request-conflict','snapshot-conflict','snapshot-changed','checks-open','private-fixture')) {
+ $details.progress=$code
+ $step=Get-ArsRetainedStep $savedCheck $details
+ if ($step -cnotlike 'ARS-*' -or $step -match 'private-fixture|aaaaaaaa') {throw 'Unsafe saved incident message'}
+}
+foreach ($code in @('resume-receipt','resume-request','resume-snapshot')) {
+ $details.progress=$code
+ if ((Get-ArsRetainedStep $savedCheck $details) -notmatch 'existing backup|saved review') {throw 'Missing continuation step'}
+}
+$details.state='approval-preflight-matched'
+$details.progress='closure-disabled'
+if ((Get-ArsRetainedStep $savedCheck $details) -notmatch 'cannot reopen billing') {throw 'Unavailable closure suggested'}
+$details.progress='review-only'
+if ((Get-ArsRetainedStep $savedCheck $details) -cne 'approval') {throw 'Explicit review unavailable'}
+$details.reviewIncident='b'*64
+if ((Get-ArsRetainedStep $savedCheck $details) -cnotlike 'ARS-CHECK*') {throw 'Changed incident accepted'}
 $checks=@{databaseIdentityMatched=$true;noDatabaseActivityObserved=$true;evidenceIntegrityMatched=$true;restoreReceiptMatched=$true}
 $data=@{state='preflight-matched-review-required';checks=$checks;database='private-fixture'}
 $summary=Get-ArsCashierSummary $data

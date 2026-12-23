@@ -726,6 +726,30 @@ $copySummary.Add_Click({
   $copySummary.Text='Copied - share with your administrator'
  } catch {$copySummary.Text='Clipboard busy - click to retry'}
 })
+function Get-ArsRetainedStep($Data,$Details) {
+ $stop='ARS-CHECK | The review could not be confirmed. Keep all files and contact support.'
+ if ($Data.reviewIncident -isnot [string] -or $Data.reviewIncident -cnotmatch '^[a-f0-9]{64}$' -or
+     $Details.reviewIncident -isnot [string] -or $Data.reviewIncident -cne $Details.reviewIncident -or
+     $Details.progress -isnot [string] -or $Details.startupAllowed -isnot [bool] -or $Details.startupAllowed -or
+     $Details.recoveryAllowed -isnot [bool] -or $Details.recoveryAllowed) {return $stop}
+ if ($Details.state -ceq 'approval-preflight-matched') {
+  if ($Details.progress -ceq 'review-only') {return 'approval'}
+  if ($Details.progress -ceq 'closure-disabled') {return 'ARS-HOLD | Checks match. This version cannot reopen billing for a saved incident. Keep the backup and contact support. No new form is needed.'}
+  return $stop
+ }
+ if ($Details.state -cne 'approval-preflight-blocked') {return $stop}
+ switch -CaseSensitive ($Details.progress) {
+  'resume-receipt' {return 'Verify the existing backup in isolation. No new form is needed.'}
+  'resume-request' {return 'Continue the saved review. The backup check passed. The review request is missing.'}
+  'resume-snapshot' {return 'Continue the saved review. The request is on file. The comparison still needs to be saved.'}
+  'receipt-conflict' {return 'ARS-RECEIPT | The restore check could not be confirmed. Keep all backups and contact support.'}
+  'request-conflict' {return 'ARS-REQUEST | The saved request could not be confirmed. Keep the original review and contact support.'}
+  'snapshot-conflict' {return 'ARS-SNAPSHOT | The saved comparison could not be verified. Keep the original files and contact support.'}
+  'snapshot-changed' {return 'ARS-CHANGED | The saved and current check results differ. Ask support to compare them. Do not repeat the backup or form.'}
+  'checks-open' {return 'ARS-REVIEW | Ask support to review the outstanding checks. No new form or backup is needed.'}
+  default {return $stop}
+ }
+}
 function Get-ArsCashierSummary($Data) {
  # Only fixed text is shown. No database identifiers or customer records.
  $code='CHECK'
@@ -1032,16 +1056,23 @@ $refresh.Add_Click({
    if ($LASTEXITCODE -ne 0) {throw 'Approval preflight unavailable.'}
    $details=($diagnosticRaw -join [Environment]::NewLine)|ConvertFrom-Json
    if ($details.startupAllowed -ne $false -or $details.recoveryAllowed -ne $false -or $details.state -cnotin @('approval-preflight-blocked','approval-preflight-matched')) {throw 'Unexpected approval diagnostic.'}
-   if ($details.state -ceq 'approval-preflight-matched') {$lines+='Next: Administrator / support review.';Set-ArsRecoveryRecommendation 'approval'}
-   elseif ($details.reasons -ccontains 'retained-evidence-unverified' -or $details.reasons -ccontains 'incident-preflight-unverified') {$lines+='Next: Verify review and backup. Retained evidence must match.';Set-ArsRecoveryRecommendation 'verifyReview'}
-   else {
-    $support=Get-ArsSupportSummary $data
-    if ($support) {
-     Set-ArsSupportSummary $support
-     $lines=@($support,'')+$lines
+   $step=Get-ArsRetainedStep $data $details
+   if ($step -ceq 'approval') {$lines+='Next: Administrator / support review.';Set-ArsRecoveryRecommendation 'approval'}
+   elseif ($step -clike 'ARS-*') {
+    $support=$step
+    if ($details.progress -ceq 'checks-open' -and $step -clike 'ARS-REVIEW*') {
+     $summary=Get-ArsSupportSummary $data
+     if ($summary) {$support=$summary}
     }
-    $lines+='Next: Recovery review is blocked. Repeating backup or shutdown will not supply missing reconciliation coverage. Contact support.'
-    $lines+=('Sections requiring review: '+(@($details.sections | Where-Object {$_ -cin @('business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory')}) -join ', '))
+    Set-ArsSupportSummary $support
+    $lines+='Next: '+$step
+    if ($support -cne $step) {$lines=@($support,'')+$lines}
+    if ($step -clike 'ARS-REVIEW*' -or $step -clike 'ARS-CHANGED*') {
+     $lines+=('Sections requiring review: '+(@($details.sections | Where-Object {$_ -cin @('business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory')}) -join ', '))
+    }
+   } else {
+    $lines+='Next: Verify review and backup. '+$step
+    Set-ArsRecoveryRecommendation 'verifyReview'
    }
   }
   $lines+='External evidence and operator approval remain required.'
