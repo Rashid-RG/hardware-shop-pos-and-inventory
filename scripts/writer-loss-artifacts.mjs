@@ -94,17 +94,36 @@ export async function findingFollowupStatus(root,scope){
  try{
   try{await lstat(path);}catch(e){if(e.code==='ENOENT')return 'missing';throw e;}
   const r=JSON.parse((await boundedFile(path,8192)).toString('utf8'));
+  return validFollowupRecord(r,scope)?'recorded':'conflict';
+ }catch{return 'conflict';}
+}
+function validFollowupRecord(r,scope){
   return r.schema===1&&r.kind==='operator-followup'&&r.incidentDigest===scope.incidentDigest&&r.evidenceDigest===scope.evidenceDigest&&
    JSON.stringify(r.topics)===JSON.stringify(scope.topics)&&hex(r.referenceDigest)&&hex(r.operatorRevision)&&hex(r.reviewerRevision)&&
    r.operatorRevision!==r.reviewerRevision&&r.observationOnly===true&&r.startupAllowed===false&&r.recoveryAllowed===false&&
-   r.accountingVerified===false&&typeof r.recordedAt==='string'&&Number.isFinite(Date.parse(r.recordedAt))?'recorded':'conflict';
- }catch{return 'conflict';}
+   r.accountingVerified===false&&typeof r.recordedAt==='string'&&Number.isFinite(Date.parse(r.recordedAt));
 }
-export async function retainFindingFollowup(root,scope,pair,reference){
+// Only a fresh pair and original reference can reproduce this observation.
+// This proof is never a credential-bound approval or a restart token.
+export async function verifyFollowupRecord(root,scope,pair,reference){
+ if(!hex(scope?.incidentDigest)||!hex(scope?.evidenceDigest)||!Array.isArray(scope.topics)||!scope.topics.length||
+    !scope.topics.every(k=>findings.has(k))||!validFollowupPair(pair,reference))throw Error('Independent verification required.');
+ const raw=await boundedFile(followupPath(root,scope),8192);
+ const r=JSON.parse(raw.toString('utf8'));
+ if(!validFollowupRecord(r,scope)||r.operatorRevision!==pair.operator.revisionDigest||
+    r.reviewerRevision!==pair.reviewer.revisionDigest||r.referenceDigest!==digest(Buffer.from(reference.trim())))
+  throw Error('Saved follow-up no longer matches.');
+ return {state:'followup-rechecked',reviewDigest:digest(raw),observationOnly:true,...blocked};
+}
+function validFollowupPair(pair,reference){
  if(pair?.state!=='distinct-admin-credentials-verified'||pair.credentialsVerified!==true||pair.distinctAccountsVerified!==true||
     pair.recoveryAllowed!==false||pair.startupAllowed!==false||!['operator','reviewer'].every(k=>typeof pair[k]?.id==='string'&&pair[k].id&&hex(pair[k].revisionDigest))||
     pair.operator.id===pair.reviewer.id||pair.operator.revisionDigest===pair.reviewer.revisionDigest||
-    typeof reference!=='string'||!reference.trim()||reference.length>240||/[\x00-\x1f\x7f]/.test(reference))throw Error('Independent review required.');
+    typeof reference!=='string'||!reference.trim()||reference.length>240||/[\x00-\x1f\x7f]/.test(reference))return false;
+ return true;
+}
+export async function retainFindingFollowup(root,scope,pair,reference){
+ if(!validFollowupPair(pair,reference))throw Error('Independent review required.');
  const verified=await verifyWriterLossArtifacts(root);
  if(verified.state!=='artifact-integrity-matched'||!verified.unresolvedFindings?.length||
     JSON.stringify(verified.unresolvedFindings)!==JSON.stringify(scope?.topics)||
@@ -124,4 +143,21 @@ export async function retainFindingFollowup(root,scope,pair,reference){
  if(final.state!=='artifact-integrity-matched'||JSON.stringify(final.unresolvedFindings)!==JSON.stringify(scope.topics)||
     await findingFollowupStatus(root,scope)!=='recorded'||(await inspectWriterLoss(root)).incidentDigest!==scope.incidentDigest)throw Error('Follow-up requires inspection.');
  return {state:'followup-recorded',observationOnly:true,...blocked};
+}
+
+// Presentation only. Existing comparison files suppress duplicate work.
+// Their presence never replaces credential or database verification.
+export async function followupComparisonStatus(root,scope){
+ if(await findingFollowupStatus(root,scope)!=='recorded')return 'unavailable';
+ try{
+  const raw=await boundedFile(followupPath(root,scope),8192);
+  if(!validFollowupRecord(JSON.parse(raw.toString('utf8')),scope))return 'unavailable';
+  const id=digest(raw);
+  const file=join(root,'writer-loss-evidence',scope.incidentDigest,'protected-followup-'+id+'.json');
+  try{await lstat(file);}catch(e){if(e.code==='ENOENT')return 'pending';throw e;}
+  const r=JSON.parse((await boundedFile(file,65536)).toString('utf8'));
+  return r.schema===1&&r.state==='protected-followup-observed'&&r.reviewDigest===id&&r.closureBinding===null&&
+   r.incidentDigest===scope.incidentDigest&&r.evidenceDigest===scope.evidenceDigest&&r.fullPublicTablesMatched===true&&
+   r.sectionStatusesMatched===true&&r.startupAllowed===false&&r.recoveryAllowed===false?'on-file':'unavailable';
+ }catch{return 'unavailable';}
 }

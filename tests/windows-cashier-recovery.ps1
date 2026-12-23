@@ -29,6 +29,12 @@ if (Get-ArsFollowupTopics $details) {throw 'Wrong incident'}
 $details.followup.incidentDigest=$details.reviewIncident
 $details.followup.status='recorded'
 if ((Get-ArsFollowupTopics $details) -or (Get-ArsRetainedStep $savedCheck $details) -notmatch 'Follow-up on file') {throw 'Duplicate follow-up offered'}
+$details.followup.comparison='pending'
+if ((Get-ArsRetainedStep $savedCheck $details) -notmatch 'compare the isolated backup') {throw 'Comparison guidance missing'}
+$details.followup.comparison='blocked'
+if ((Get-ArsRetainedStep $savedCheck $details) -match 'compare the isolated backup') {throw 'Comparison suggested with open checks'}
+$details.followup.comparison='on-file'
+if ((Get-ArsRetainedStep $savedCheck $details) -notmatch 'Do not repeat') {throw 'Duplicate comparison suggested'}
 $details.Remove('followup')
 foreach ($code in @('resume-receipt','resume-request','resume-snapshot')) {
  $details.progress=$code

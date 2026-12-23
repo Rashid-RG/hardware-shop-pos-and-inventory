@@ -102,7 +102,7 @@ import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {inspectWriterLoss} from '../scripts/writer-loss-inspection.mjs';
 import {recordWriterLossReview} from '../scripts/writer-loss-review.mjs';
-import {verifyWriterLossArtifacts,operatorFindingsBlocked,findingFollowupScope,retainFindingFollowup,findingFollowupStatus} from '../scripts/writer-loss-artifacts.mjs';
+import {verifyFollowupRecord,followupComparisonStatus,verifyWriterLossArtifacts,operatorFindingsBlocked,findingFollowupScope,retainFindingFollowup,findingFollowupStatus} from '../scripts/writer-loss-artifacts.mjs';
 
 for(const reason of ['writer-lease-lost','interrupted-write']){
  test('verified incident files preserve negative operator answers without disclosing notes: '+reason,async t=>{
@@ -161,6 +161,28 @@ for(const reason of ['writer-lease-lost','interrupted-write']){
   await assert.rejects(save());
   assert.equal(await readFile(receipt,'utf8'),saved);
   assert.deepEqual(await verifyWriterLossArtifacts(root),result);
+  const verify=(accounts=pair,ref='private-reference',binding=scope)=>verifyFollowupRecord(root,binding,accounts,ref);
+  const proof=await verify();
+  assert.equal(proof.state,'followup-rechecked');
+  assert.equal(proof.startupAllowed,false);
+  assert.equal(proof.recoveryAllowed,false);
+  assert.doesNotMatch(JSON.stringify(proof),/private-/);
+  await assert.rejects(verify(pair,'wrong-reference'));
+  await assert.rejects(verify({...pair,operator:pair.reviewer,reviewer:pair.operator}));
+  await assert.rejects(verify({...pair,reviewer:{...pair.reviewer,revisionDigest:'c'.repeat(64)}}));
+  await assert.rejects(verify({...pair,credentialsVerified:false}));
+  await assert.rejects(verify(pair,'private-reference',{...scope,topics:['payments']}));
+  await assert.rejects(verify(pair,'private-reference',{...scope,evidenceDigest:'c'.repeat(64)}));
+  assert.equal(await followupComparisonStatus(root,scope),'pending');
+  const observation=join(dir,'protected-followup-'+proof.reviewDigest+'.json');
+  const resultOnFile={schema:1,state:'protected-followup-observed',reviewDigest:proof.reviewDigest,incidentDigest,
+   evidenceDigest:scope.evidenceDigest,closureBinding:null,fullPublicTablesMatched:true,sectionStatusesMatched:true,startupAllowed:false,recoveryAllowed:false};
+  await writeFile(observation,JSON.stringify(resultOnFile),{flag:'wx'});
+  assert.equal(await followupComparisonStatus(root,scope),'on-file');
+  await assert.rejects(writeFile(observation,'duplicate',{flag:'wx'}),{code:'EEXIST'});
+  assert.deepEqual(await verifyWriterLossArtifacts(root),result);
+  await writeFile(observation,JSON.stringify({...resultOnFile,recoveryAllowed:true}));
+  assert.equal(await followupComparisonStatus(root,scope),'unavailable');
   await writeFile(receipt,'{}');
   assert.equal(await findingFollowupStatus(root,scope),'conflict');
   await assert.rejects(save());
@@ -171,3 +193,59 @@ for(const reason of ['writer-lease-lost','interrupted-write']){
   assert.equal(await readFile(marker,'utf8'),original);
  });
 }
+
+// Run the real handoff control flow against simulated Windows and database
+// boundaries. No installed paths, services, credentials or live restore.
+import {runInNewContext} from 'node:vm';
+test('protected follow-up compares under the fence without issuing a closure binding',async()=>{
+ const source=readFileSync(new URL('../scripts/writer-loss-authenticated-handoff.mjs',import.meta.url),'utf8');
+ const code=source.slice(source.indexOf('export async function observeAuthenticatedHandoff')).replace('export ','').replaceAll('import.meta.url',JSON.stringify(import.meta.url));
+ const match=source.slice(source.indexOf('export function matchesProtectedObservation'),source.indexOf('async function readConfig')).replace('export ','');
+ const keys=['business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory'];
+ const sections=Object.fromEntries(keys.map(k=>[k,'selected-checks-match']));
+ const expected={database:'hardware_pos_ars',systemIdentifier:'123',databaseOid:'12'};
+ const root='/fixture',incidentDigest='a'.repeat(64),topics=['payments'],evidenceDigest='b'.repeat(64);
+ const yes=async()=>true;
+ for(const failure of ['none','account','balance','backup','active']){
+  let checks=0,saved,closed=false;
+  const client=class{
+   on(){} async connect(){} async end(){}
+   async query(q){return {rows:[q.includes('pg_control_system')?expected:{others:failure==='active'?1:0,prepared:0,visible:true}]};}
+  };
+  const boundary={keys,hex:v=>/^[a-f0-9]{64}$/.test(v),process:{platform:'win32'},URL,
+   blocked:{startupAllowed:false,recoveryAllowed:false},isAbsolute:()=>true,resolve:v=>v,realpath:async v=>v,
+   samePath:(a,b)=>a===b,lstat:async()=>({isDirectory:()=>true}),fileURLToPath:()=>root,join:(...args)=>args.join('/'),
+   installedStartupLocations:()=>({runtime:root,control:root}),evidenceFile:()=>({record:{version:'1.0.53'},digest:'fixed'}),
+   validateInstalledDatabaseBinding:()=>expected,readConfig:()=>({options:expected,digest:'fixed'}),
+   inspectWriterLoss:()=>({incidentDigest}),validDrain:()=>true,matchingReleaseReview:()=>true,
+   verifyIncidentBackup:()=>({state:'archive-integrity-matched',incidentDigest,uploadsIncluded:true}),
+   backupInventory:()=>({}),sameBackupInventory:()=>true,inspectReconciliationEvidence:()=>({state:'evidence-matched',evidenceDigest,sections,allSectionsAvailable:true}),
+   verifyWriterLossArtifacts:()=>({state:'artifact-integrity-matched',unresolvedFindings:topics}),
+   verifyRecoveryCredentials:async()=>{if(++checks===3&&failure==='account')throw Error('account changed');},
+   verifyFollowupRecord:()=>({state:'followup-rechecked',reviewDigest:'c'.repeat(64),observationOnly:true,recoveryAllowed:false,startupAllowed:false}),
+   restoreForFullComparison:()=>({}),pg:{Client:client},withMaintenanceSession:(c,d,work)=>work({owner:expected,assertActive:yes}),
+   withMaintenanceTableFence:(c,s,work)=>work({assertActive:yes}),fingerprintPublicTables:()=>({}),
+   compareRestoredTables:()=>{if(failure==='backup')throw Error('mismatch');return {tableCount:125};},
+   inspectRecoveryReconciliation:()=>({consistentAcrossSections:true,allSectionsAvailable:true,recoveryAllowed:false,
+    sections:failure==='balance'?{...sections,financial:'review-required'}:sections}),
+   assertFingerprintMatch:()=>{},assertRecoveryDatabaseIdle:yes,createHash,
+   makeClosureBinding:()=>{closed=true;throw Error('unexpected closure');},
+   open:async(path,flag)=>{assert.match(path,/protected-followup-/);assert.equal(flag,'wx');return {writeFile:async raw=>{saved=JSON.parse(raw);},sync:yes,close:yes};}
+  };
+  const handoff=runInNewContext(match+'\n'+code+'\nobserveAuthenticatedHandoff',boundary);
+  const result=await handoff(root,expected,{},{},'OBSERVE FINDING FOLLOWUP',
+   {assertMutex:yes,assertIncidentStopped:yes,assertNativeService:yes,reviewNativeRelease:()=>({})},{incidentDigest,topics,evidenceDigest});
+  assert.equal(closed,false);
+  assert.equal(result.startupAllowed,false);
+  assert.equal(result.recoveryAllowed,false);
+  if(failure==='none'){
+   assert.equal(result.state,'protected-followup-observed');
+   assert.equal(saved.closureBinding,null);
+   assert.equal(result.closureBindingPrepared,false);
+   assert.equal(checks,3);
+  }else{
+   assert.equal(result.state,'protected-review-unavailable',failure);
+   assert.equal(saved,undefined);
+  }
+ }
+});

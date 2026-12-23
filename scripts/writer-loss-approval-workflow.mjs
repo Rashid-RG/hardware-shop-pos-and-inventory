@@ -33,7 +33,7 @@ import {observeWindowsArchivedUploads} from './writer-loss-archive-uploads.mjs';
 import {classifyInterruptedContinuation,interruptedPlanDigest} from './interrupted-continuation-plan.mjs';
 import {rehearseNormalizedHydration} from './normalized-hydration-queries.mjs';
 import {makeSupportRequest,supportBackupInventoryDigest,makeInterruptedContinuationRequest,interruptedContinuationRequestDigest,verifyConfiguredInterruptedContinuation,makeInterruptedReviewReceipt,verifyConfiguredInterruptedHydration,verifyConfiguredRestartPreparation} from './writer-loss-support-approval.mjs';
-import {operatorFindingsBlocked,findingFollowupScope,findingFollowupStatus,retainFindingFollowup} from './writer-loss-artifacts.mjs';
+import {followupComparisonStatus,operatorFindingsBlocked,findingFollowupScope,findingFollowupStatus,retainFindingFollowup} from './writer-loss-artifacts.mjs';
 import {inspectWriterLoss,retainedReviewHint} from './writer-loss-inspection.mjs';
 import {inspectIncidentRestoreReceipt} from './writer-loss-restore-receipt.mjs';
 import {inspectRecoveryRequest} from './writer-loss-recovery-request.mjs';
@@ -77,6 +77,9 @@ export async function diagnoseApproval(root,expected,includeProgress=false){
  const progress=step==='checks-open'&&operatorFindingsBlocked(report)?'operator-review':step;
  const scope=findingFollowupScope(report,evidence);
  const followup=scope?{...scope,status:await findingFollowupStatus(root,scope)}:undefined;
+ if(followup?.status==='recorded'){
+  followup.comparison=canCompareFollowup(decision)?await followupComparisonStatus(root,scope):'blocked';
+ }
  return {...decision,progress,reviewIncident:before.incidentDigest,...(followup?{followup}:{})};
 }
 export function validApprovalInput(x){
@@ -94,8 +97,13 @@ export async function inspectApproval(root,expected){
  return {state:'approval-review-ready',evidenceDigest:e.evidenceDigest,sections:e.sections,...recoveryReviewCapabilities(),...blocked};
 }
 async function exists(path){try{await lstat(path);return true;}catch(e){if(e.code==='ENOENT')return false;throw e;}}
-async function recordWindowsFollowup(root,expected,input){
- if(process.platform!=='win32'||!isAbsolute(root)||!validApprovalInput(input)||input.confirmation!=='RECHECKED ORIGINAL RECORDS')throw Error('Explicit follow-up required.');
+export function canCompareFollowup(decision){
+ return decision?.state==='approval-preflight-blocked'&&decision.startupAllowed===false&&decision.recoveryAllowed===false&&
+  Array.isArray(decision.reasons)&&decision.reasons.length===1&&decision.reasons[0]==='operator-findings-unresolved'&&
+  Array.isArray(decision.sections)&&decision.sections.length===0;
+}
+async function recordWindowsFollowup(root,expected,input,compare=false){
+ if(process.platform!=='win32'||!isAbsolute(root)||!validApprovalInput(input)||input.confirmation!==(compare?'COMPARE SAVED FOLLOWUP':'RECHECKED ORIGINAL RECORDS'))throw Error('Explicit follow-up required.');
  const loc=installedStartupLocations();
  root=resolve(root);
  if(root.toLowerCase()!==loc.runtime.toLowerCase())throw Error('Installed runtime required.');
@@ -106,12 +114,23 @@ async function recordWindowsFollowup(root,expected,input){
    if(incident.state!=='reconciliation-required'||incident.incidentDigest!==input.incidentDigest||
       await native.assertMutex()!==true||await native.assertIncidentStopped(incident)!==true)throw Error('Stopped incident required.');
    const details=await diagnoseApproval(root,expected,true),scope=details.followup;
-   if(details.state!=='approval-preflight-blocked'||details.progress!=='operator-review'||scope?.status!=='missing'||
+   if(details.state!=='approval-preflight-blocked'||details.progress!=='operator-review'||scope?.status!==(compare?'recorded':'missing')||
+      (compare&&(!canCompareFollowup(details)||scope.comparison!=='pending'))||
       scope.incidentDigest!==incident.incidentDigest||scope.evidenceDigest!==input.evidenceDigest||
       JSON.stringify(scope.topics)!==JSON.stringify(input.topics)||await native.assertMutex()!==true)throw Error('Review changed.');
    return scope;
   };
-  await check();
+  const initial=await check();
+  if(compare){
+   const observation=await observeAuthenticatedHandoff(root,expected,input.operator,input.reviewer,'OBSERVE FINDING FOLLOWUP',native,{...initial,reference:input.reference});
+   if(observation.state!=='protected-followup-observed'||observation.closureBinding!==null||observation.closureBindingPrepared!==false||
+      observation.incidentDigest!==initial.incidentDigest||observation.evidenceDigest!==initial.evidenceDigest||
+      observation.startupAllowed!==false||observation.recoveryAllowed!==false||observation.fullPublicTablesMatched!==true||
+      observation.sectionStatusesMatched!==true||observation.observationRetained!==true||observation.nativeMutexObserved!==true||
+      observation.releaseVerified!==true||!Number.isSafeInteger(observation.tableCount)||observation.tableCount<1||
+      await followupComparisonStatus(root,initial)!=='on-file')throw Error('Protected comparison unavailable.');
+   return {state:'protected-followup-observed',tableCount:observation.tableCount,observationOnly:true,...blocked};
+  }
   const pair=await verifyRecoveryCredentials(root,expected,input.operator,input.reviewer);
   if(pair.credentialsVerified!==true||pair.distinctAccountsVerified!==true)throw Error('Independent verification required.');
   const scope=await check();
@@ -528,6 +547,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
   else if(action==='OBSERVE INTERRUPTED READINESS ONLY')console.log(JSON.stringify(await observeRecoveredReadiness(root,action)));
   else if(action==='COMPARE INTERRUPTED INITIALIZATION')console.log(JSON.stringify(await compareInterruptedInitialization(root,expected,action)));
   else if(action==='VERIFY INTERRUPTED CONTINUATION REVIEW')console.log(JSON.stringify(await compareInterruptedInitialization(root,expected,action,(await readInput()).approvalPath)));
+  else if(action==='COMPARE SAVED FOLLOWUP')console.log(JSON.stringify(await recordWindowsFollowup(root,expected,await readInput(),true)));
   else if(action==='RECORD FINDING FOLLOWUP')console.log(JSON.stringify(await recordWindowsFollowup(root,expected,await readInput())));
   else if(action==='DIAGNOSE REVIEW APPROVAL')console.log(JSON.stringify(await diagnoseApproval(root,expected,true)));
   else if(action==='INSPECT REVIEW APPROVAL')console.log(JSON.stringify(await inspectApproval(root,expected)));

@@ -437,6 +437,25 @@ Choose Yes only if all listed items agree. Enter one shared record reference wit
     return
    }
    if ($details.followup.status -ceq 'recorded') {
+    if ($details.followup.comparison -ceq 'pending' -and $details.progress -ceq 'operator-review' -and
+        @($details.sections).Count -eq 0 -and @($details.reasons).Count -eq 1 -and $details.reasons[0] -ceq 'operator-findings-unresolved') {
+     $message='Compare every public table with an isolated restore? Both original administrators must confirm the same record reference. Billing will stay paused.'
+     if ([Windows.Forms.MessageBox]::Show($message,'Verify saved follow-up','YesNo','Question','Button2') -ne 'Yes') {return}
+     $credentials=Read-ArsReviewCredentials
+     if ($null -eq $credentials) {return}
+     $credentials.confirmation='COMPARE SAVED FOLLOWUP'
+     $credentials.incidentDigest=$details.followup.incidentDigest
+     $credentials.evidenceDigest=$details.followup.evidenceDigest
+     $credentials.topics=@($details.followup.topics)
+     $payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($credentials|ConvertTo-Json -Depth 4 -Compress)))
+     $status.Text='Comparing the saved follow-up and isolated backup. Keep this window open.';$status.Refresh()
+     $raw=@($payload | & $node $entry $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 'COMPARE SAVED FOLLOWUP' 2>$null)
+     if ($LASTEXITCODE -ne 0) {throw 'Follow-up comparison unavailable.'}
+     $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+     if ($result.state -cne 'protected-followup-observed' -or $result.observationOnly -ne $true -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Unexpected comparison result.'}
+     $status.Text="Follow-up checked. $($result.tableCount) public tables matched. Keep the comparison for support. Billing stays paused."
+     return
+    }
     $status.Text='Follow-up already on file. Do not repeat the review. Contact support. Billing stays paused.'
     return
    }
@@ -796,6 +815,8 @@ function Get-ArsRetainedStep($Data,$Details) {
   'snapshot-conflict' {return 'ARS-SNAPSHOT | The saved comparison could not be verified. Keep the original files and contact support.'}
   'snapshot-changed' {return 'ARS-CHANGED | The saved and current check results differ. Ask support to compare them. Do not repeat the backup or form.'}
   'operator-review' {
+   if ($Details.followup.status -ceq 'recorded' -and $Details.followup.comparison -ceq 'pending') {return 'ARS-FINDINGS | Follow-up on file. Use Administrator / support review to compare the isolated backup. Billing stays paused.'}
+   if ($Details.followup.status -ceq 'recorded' -and $Details.followup.comparison -ceq 'on-file') {return 'ARS-FINDINGS | Follow-up and comparison on file. Do not repeat them. Contact support. Billing stays paused.'}
    if ($Details.followup.status -ceq 'recorded') {return 'ARS-FINDINGS | Follow-up on file. Keep the original records. Support review is still required.'}
    if (Get-ArsFollowupTopics $Details) {return 'ARS-FINDINGS | Two administrators can record a follow-up under Show all support tools, Administrator / support review. Billing stays paused.'}
    return 'ARS-FINDINGS | A saved answer reports a difference or an incomplete check. Ask support to compare the original records. Keep the existing form and backup.'}

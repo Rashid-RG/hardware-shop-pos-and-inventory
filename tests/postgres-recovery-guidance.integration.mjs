@@ -98,13 +98,18 @@ test('guided reconciliation distinguishes unavailable, disabled, unmapped and di
  assert.equal(pair.startupAllowed,false);
  assert.equal(pair.recoveryAllowed,false);
  assert.equal((await verifyOfflineRecoveryPair(client,expected,{},operator,operator)).credentialsVerified,false);
+ await client.query("UPDATE pg_temp.users SET updated_at=updated_at+interval '1 second' WHERE email=$1",[reviewer.email]);
+ const revised=await verify();
+ assert.equal(revised.credentialsVerified,true);
+ assert.notEqual(pair.reviewer.revisionDigest,revised.reviewer.revisionDigest);
  await client.query("UPDATE pg_temp.users SET role='Cashier' WHERE email=$1",[reviewer.email]);
  assert.equal((await verify()).credentialsVerified,false);
 
 });
 
 test('a matched automated snapshot cannot override an unresolved operator finding',async()=>{
- const {acceptableEvidence,describeApprovalBlockers,recoveryReviewCapabilities}=await import('../scripts/writer-loss-approval-workflow.mjs');
+ const {matchesProtectedObservation}=await import('../scripts/writer-loss-authenticated-handoff.mjs');
+ const {canCompareFollowup,acceptableEvidence,describeApprovalBlockers,recoveryReviewCapabilities}=await import('../scripts/writer-loss-approval-workflow.mjs');
  const keys=['business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory'];
  const sections=Object.fromEntries(keys.map(k=>[k,'selected-checks-match']));
  const evidence={state:'evidence-matched',evidenceDigest:'a'.repeat(64),allSectionsAvailable:true,sections};
@@ -115,6 +120,18 @@ test('a matched automated snapshot cannot override an unresolved operator findin
   assert.equal(acceptableEvidence(evidence,open),false);
   const result=describeApprovalBlockers(evidence,open);
   assert.equal(result.state,'approval-preflight-blocked');
+  assert.equal(canCompareFollowup(result),true);
+  assert.equal(canCompareFollowup({...result,startupAllowed:true}),false);
+  for(const state of ['no-coverage','review-required','unavailable']){
+   const changed={...open,reconciliation:{...open.reconciliation,sections:{...sections,financial:state}}};
+   assert.equal(canCompareFollowup(describeApprovalBlockers(evidence,changed)),false);
+  }
+  const proof={state:'followup-rechecked',observationOnly:true,reviewDigest:'b'.repeat(64),recoveryAllowed:false,startupAllowed:false};
+  const current={...report.reconciliation,allSectionsAvailable:true,recoveryAllowed:false};
+  assert.equal(matchesProtectedObservation(proof,evidence,current,{followup:true}),true);
+  assert.equal(matchesProtectedObservation(proof,evidence,current),false);
+  assert.equal(matchesProtectedObservation(proof,evidence,current,{support:true}),false);
+  assert.equal(matchesProtectedObservation(proof,evidence,{...current,sections:{...sections,inventory:'review-required'}},{followup:true}),false);
   assert.deepEqual(result.reasons,['operator-findings-unresolved']);
   assert.equal(result.startupAllowed,false);
   assert.equal(result.recoveryAllowed,false);
