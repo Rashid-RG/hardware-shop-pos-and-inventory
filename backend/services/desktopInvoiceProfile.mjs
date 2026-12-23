@@ -3,6 +3,7 @@
 import {workersOrigin} from '../../cloud/production/boundary.mjs';
 const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x);
 export function desktopInvoiceProfile(build,env){
+ if(build&&Object.hasOwn(build,"arsWindowsServiceReview"))return null;
  if(build?.arsWindowsTestMailProtocol||build?.arsWindowsInvoiceProtocol!=='production-invoices-v1'||
     env.ARS_PRODUCTION_INVOICES_ENABLED!=='true')return null;
  const setupId=env.ARS_INVOICE_SETUP_ID,originalOwnerRevision=env.ARS_INVOICE_OWNER_REVISION;

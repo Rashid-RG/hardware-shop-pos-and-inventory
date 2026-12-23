@@ -3,6 +3,7 @@ import {workersOrigin} from '../cloud/production/boundary.mjs';
 // The production service is selected by the build, never by a browser request.
 // A configured TEST service may not target either reserved production role.
 export function desktopRecoveryProfile(build,env){
+ if(build&&Object.hasOwn(build,"arsWindowsServiceReview"))return null;
  const production=build?.arsWindowsRecoveryProtocol==='production-recovery-v1';
  const configured=env.ARS_ACCOUNT_BROKER_ORIGIN||'';
  let origin;

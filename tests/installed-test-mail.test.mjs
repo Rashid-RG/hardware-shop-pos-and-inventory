@@ -97,6 +97,7 @@ const serverSource=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
 const packaged=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
 // Exercise the real startup selector and API projection, with an isolated profile and no network.
 const selectMail=Function('IS_PRODUCTION','process','runtimePaths','buildPackage','installedTestMail','mailOwnerHome',
+ serverSource.slice(serverSource.indexOf('const testServiceBuild='),serverSource.indexOf('const managedMailStagingSelected='))+
  serverSource.slice(serverSource.indexOf('const testMailSetup='),serverSource.indexOf('let testMailHeld='))+';return testMailSetup;');
 const projectProof=Function('testMailSetup','result','proofHealth',
  serverSource.slice(serverSource.indexOf('const ownerProof=testMailSetup'),serverSource.indexOf('const invoiceReview=ownerProof'))+';return ownerProof;');

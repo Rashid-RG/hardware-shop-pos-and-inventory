@@ -4074,7 +4074,9 @@ function saleNotifications(queueOwner:(client:PoolClient,invoice:SalesTransactio
   }else if(invoiceTest()&&!customerEmailHeldStaging())await queueTestInvoiceAtSale(client,invoice);
  };
 }
-const managedMailStagingSelected=()=>process.env.ARS_MANAGED_MAIL_STAGING==='true';
+const testServiceBuild=buildPackage.arsWindowsTestMailProtocol==='staging-owner-v1'&&
+ !['arsWindowsInvoiceProtocol','arsWindowsRecoveryProtocol','arsWindowsServiceReview','arsProductionWorkersSubdomain'].some(key=>Object.hasOwn(buildPackage,key));
+const managedMailStagingSelected=()=>testServiceBuild&&process.env.ARS_MANAGED_MAIL_STAGING==='true';
 const managedMailActivationAllowed=()=>managedMailStagingSelected()&&process.env.ARS_MANAGED_MAIL_STAGING_ACTIVATION==='true';
 const managedMailDeliveryAllowed=()=>managedMailActivationAllowed()&&process.env.ARS_MANAGED_MAIL_STAGING_DELIVERY==='true';
 let managedRegistrationBusy=false;
@@ -4117,7 +4119,7 @@ const ownerEmailTransport=(config:LocalRecoveryConfig)=>nodemailer.createTranspo
 // The operator profile only selects the pinned staging service. Neither the
 // browser nor this route can issue an invitation or approve the business.
 // Opt in only in TEST packages. Patch versions must not strand an existing owner.
-const testMailSetup=IS_PRODUCTION&&process.platform==='win32'&&runtimePaths.external&&buildPackage.arsWindowsTestMailProtocol==='staging-owner-v1'
+const testMailSetup=IS_PRODUCTION&&process.platform==='win32'&&runtimePaths.external&&testServiceBuild
  ?installedTestMail(runtimePaths.root,mailOwnerHome(),process.env):null;
 let testMailHeld=false;
 // A password check is good for just the matching OTP in this login.
@@ -9716,7 +9718,7 @@ app.put('/api/quotations/:id/status',requireRole(['Super Admin','Store Manager',
       return res.status(409).json({error:'Invalid quotation state change.'});
     }
     await client.query('UPDATE quotations SET status=$1 WHERE id=$2 AND shop_id=$3',[status,req.params.id,activeShopId]);
-    if(status==='Sent'&&customerEmailHeldStaging()&&row.rows[0].customer_id)await holdCustomerQuotationEmail(client,{shopId:activeShopId,customerId:row.rows[0].customer_id,quotationId:req.params.id});
+    if(status==='Sent'&&testServiceBuild&&customerEmailHeldStaging()&&row.rows[0].customer_id)await holdCustomerQuotationEmail(client,{shopId:activeShopId,customerId:row.rows[0].customer_id,quotationId:req.params.id});
     await assertWriterBeforeCommit();
     await client.query('COMMIT');
   }catch(error){
@@ -11016,7 +11018,7 @@ async function startServer() {
    }catch{/* Revocations remain retained for a later authorized cycle. */}
   };
   // Held scheduling is separate from all transport and recovery flags.
-  const customerPlanningAllowed=()=>IS_PRODUCTION&&listenHost==='127.0.0.1'&&process.platform==='win32'&&installedBackupMode()&&customerEmailHeldStaging()&&process.env.ARS_CUSTOMER_EMAIL_STAGING_PLANNING==='true'&&!recoveryColdStart&&backgroundAllowed();
+  const customerPlanningAllowed=()=>testServiceBuild&&IS_PRODUCTION&&listenHost==='127.0.0.1'&&process.platform==='win32'&&installedBackupMode()&&customerEmailHeldStaging()&&process.env.ARS_CUSTOMER_EMAIL_STAGING_PLANNING==='true'&&!recoveryColdStart&&backgroundAllowed();
   const planCustomerEmail=createCustomerEmailPlanningStage({
    allowed:customerPlanningAllowed,
    shops:async()=>(db.settings.shopProfiles||[]).map(s=>s.id),
