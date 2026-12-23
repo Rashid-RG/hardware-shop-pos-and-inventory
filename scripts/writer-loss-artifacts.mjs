@@ -73,3 +73,55 @@ export async function verifyWriterLossArtifacts(runtimeRoot){
    ...(intact&&unresolvedFindings.length?{unresolvedFindings}:{}),accountingVerified:false,...blocked};
  }catch{return {state:'unreadable-or-invalid',...blocked};}
 }
+
+// A follow-up is a separate attestation, never input to an approval decision.
+const hex=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
+export function findingFollowupScope(report,evidence){
+ const topics=report?.unresolvedFindings;
+ if(!Array.isArray(topics)||!topics.length||new Set(topics).size!==topics.length||
+    !topics.every(key=>findings.has(key))||report.reviewEntry!=='retained'||!hex(report.reviewIncident)||
+    report.startupAllowed!==false||report.recoveryAllowed!==false||
+    !['incidentRetained','databaseIdentityMatched','noDatabaseActivityObserved','evidenceIntegrityMatched','restoreReceiptMatched'].every(k=>report.checks?.[k]===true)||
+    report.reconciliation?.consistentAcrossSections!==true||evidence?.state!=='evidence-matched'||!hex(evidence.evidenceDigest))return null;
+ const sections=['business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory'];
+ if(!sections.every(k=>['selected-checks-match','estimate-review','no-coverage','review-required'].includes(evidence.sections?.[k])&&report.reconciliation.sections?.[k]===evidence.sections[k]))return null;
+ return {incidentDigest:report.reviewIncident,evidenceDigest:evidence.evidenceDigest,topics:[...topics]};
+}
+const followupPath=(root,scope)=>join(root,'writer-loss-evidence',scope.incidentDigest,'operator-followup.json');
+export async function findingFollowupStatus(root,scope){
+ if(!hex(scope?.incidentDigest)||!hex(scope?.evidenceDigest))return 'unavailable';
+ const path=followupPath(root,scope);
+ try{
+  try{await lstat(path);}catch(e){if(e.code==='ENOENT')return 'missing';throw e;}
+  const r=JSON.parse((await boundedFile(path,8192)).toString('utf8'));
+  return r.schema===1&&r.kind==='operator-followup'&&r.incidentDigest===scope.incidentDigest&&r.evidenceDigest===scope.evidenceDigest&&
+   JSON.stringify(r.topics)===JSON.stringify(scope.topics)&&hex(r.referenceDigest)&&hex(r.operatorRevision)&&hex(r.reviewerRevision)&&
+   r.operatorRevision!==r.reviewerRevision&&r.observationOnly===true&&r.startupAllowed===false&&r.recoveryAllowed===false&&
+   r.accountingVerified===false&&typeof r.recordedAt==='string'&&Number.isFinite(Date.parse(r.recordedAt))?'recorded':'conflict';
+ }catch{return 'conflict';}
+}
+export async function retainFindingFollowup(root,scope,pair,reference){
+ if(pair?.state!=='distinct-admin-credentials-verified'||pair.credentialsVerified!==true||pair.distinctAccountsVerified!==true||
+    pair.recoveryAllowed!==false||pair.startupAllowed!==false||!['operator','reviewer'].every(k=>typeof pair[k]?.id==='string'&&pair[k].id&&hex(pair[k].revisionDigest))||
+    pair.operator.id===pair.reviewer.id||pair.operator.revisionDigest===pair.reviewer.revisionDigest||
+    typeof reference!=='string'||!reference.trim()||reference.length>240||/[\x00-\x1f\x7f]/.test(reference))throw Error('Independent review required.');
+ const verified=await verifyWriterLossArtifacts(root);
+ if(verified.state!=='artifact-integrity-matched'||!verified.unresolvedFindings?.length||
+    JSON.stringify(verified.unresolvedFindings)!==JSON.stringify(scope?.topics)||
+    (await inspectWriterLoss(root)).incidentDigest!==scope.incidentDigest||
+    await findingFollowupStatus(root,scope)!=='missing')throw Error('Follow-up unavailable.');
+ const record={schema:1,kind:'operator-followup',incidentDigest:scope.incidentDigest,evidenceDigest:scope.evidenceDigest,
+  topics:verified.unresolvedFindings,operatorRevision:pair.operator.revisionDigest,reviewerRevision:pair.reviewer.revisionDigest,
+  referenceDigest:digest(Buffer.from(reference.trim())),recordedAt:new Date().toISOString(),observationOnly:true,accountingVerified:false,...blocked};
+ const path=followupPath(root,scope);
+ const file=await open(path,'wx',0o600);
+ try{await file.writeFile(JSON.stringify(record)+'\n');await file.sync();}finally{await file.close();}
+ if(process.platform!=='win32'){
+  const dir=await open(join(root,'writer-loss-evidence',scope.incidentDigest),'r');
+  try{await dir.sync();}finally{await dir.close();}
+ }
+ const final=await verifyWriterLossArtifacts(root);
+ if(final.state!=='artifact-integrity-matched'||JSON.stringify(final.unresolvedFindings)!==JSON.stringify(scope.topics)||
+    await findingFollowupStatus(root,scope)!=='recorded'||(await inspectWriterLoss(root)).incidentDigest!==scope.incidentDigest)throw Error('Follow-up requires inspection.');
+ return {state:'followup-recorded',observationOnly:true,...blocked};
+}

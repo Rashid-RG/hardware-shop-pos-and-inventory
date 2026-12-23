@@ -33,7 +33,7 @@ import {observeWindowsArchivedUploads} from './writer-loss-archive-uploads.mjs';
 import {classifyInterruptedContinuation,interruptedPlanDigest} from './interrupted-continuation-plan.mjs';
 import {rehearseNormalizedHydration} from './normalized-hydration-queries.mjs';
 import {makeSupportRequest,supportBackupInventoryDigest,makeInterruptedContinuationRequest,interruptedContinuationRequestDigest,verifyConfiguredInterruptedContinuation,makeInterruptedReviewReceipt,verifyConfiguredInterruptedHydration,verifyConfiguredRestartPreparation} from './writer-loss-support-approval.mjs';
-import {operatorFindingsBlocked} from './writer-loss-artifacts.mjs';
+import {operatorFindingsBlocked,findingFollowupScope,findingFollowupStatus,retainFindingFollowup} from './writer-loss-artifacts.mjs';
 import {inspectWriterLoss,retainedReviewHint} from './writer-loss-inspection.mjs';
 import {inspectIncidentRestoreReceipt} from './writer-loss-restore-receipt.mjs';
 import {inspectRecoveryRequest} from './writer-loss-recovery-request.mjs';
@@ -73,8 +73,11 @@ export async function diagnoseApproval(root,expected,includeProgress=false){
  const after=await inspectWriterLoss(root);
  if(before?.state!=='reconciliation-required'||after.state!==before.state||
     before.incidentDigest!==report.reviewIncident||after.incidentDigest!==before.incidentDigest)throw Error('Incident changed during review.');
- const progress=operatorFindingsBlocked(report)?'operator-review':retainedReviewHint({receipt,request,evidence,report,decision,closureEnabled:writerLossClosureEnabled});
- return {...decision,progress,reviewIncident:before.incidentDigest};
+ const step=retainedReviewHint({receipt,request,evidence,report,decision,closureEnabled:writerLossClosureEnabled});
+ const progress=step==='checks-open'&&operatorFindingsBlocked(report)?'operator-review':step;
+ const scope=findingFollowupScope(report,evidence);
+ const followup=scope?{...scope,status:await findingFollowupStatus(root,scope)}:undefined;
+ return {...decision,progress,reviewIncident:before.incidentDigest,...(followup?{followup}:{})};
 }
 export function validApprovalInput(x){
  const valid=c=>typeof c?.email==='string'&&normalize(c.email).length>0&&c.email.length<=160&&typeof c.password==='string'&&Buffer.byteLength(c.password,'utf8')>=1&&Buffer.byteLength(c.password,'utf8')<=72;
@@ -91,6 +94,30 @@ export async function inspectApproval(root,expected){
  return {state:'approval-review-ready',evidenceDigest:e.evidenceDigest,sections:e.sections,...recoveryReviewCapabilities(),...blocked};
 }
 async function exists(path){try{await lstat(path);return true;}catch(e){if(e.code==='ENOENT')return false;throw e;}}
+async function recordWindowsFollowup(root,expected,input){
+ if(process.platform!=='win32'||!isAbsolute(root)||!validApprovalInput(input)||input.confirmation!=='RECHECKED ORIGINAL RECORDS')throw Error('Explicit follow-up required.');
+ const loc=installedStartupLocations();
+ root=resolve(root);
+ if(root.toLowerCase()!==loc.runtime.toLowerCase())throw Error('Installed runtime required.');
+ const native=createWindowsNativeHost({loc,toolProject:await realpath(fileURLToPath(new URL('../',import.meta.url)))});
+ return native.withMutex(async()=>{
+  const incident=await inspectWriterLoss(root);
+  const check=async()=>{
+   if(incident.state!=='reconciliation-required'||incident.incidentDigest!==input.incidentDigest||
+      await native.assertMutex()!==true||await native.assertIncidentStopped(incident)!==true)throw Error('Stopped incident required.');
+   const details=await diagnoseApproval(root,expected,true),scope=details.followup;
+   if(details.state!=='approval-preflight-blocked'||details.progress!=='operator-review'||scope?.status!=='missing'||
+      scope.incidentDigest!==incident.incidentDigest||scope.evidenceDigest!==input.evidenceDigest||
+      JSON.stringify(scope.topics)!==JSON.stringify(input.topics)||await native.assertMutex()!==true)throw Error('Review changed.');
+   return scope;
+  };
+  await check();
+  const pair=await verifyRecoveryCredentials(root,expected,input.operator,input.reviewer);
+  if(pair.credentialsVerified!==true||pair.distinctAccountsVerified!==true)throw Error('Independent verification required.');
+  const scope=await check();
+  return retainFindingFollowup(root,scope,pair,input.reference);
+ });
+}
 export async function verifyAdminReview(root,expected,input,confirmation){
  const closing=confirmation==='CLOSE VERIFIED WRITER INCIDENT';
  if((!closing&&confirmation!=='VERIFY ADMIN REVIEW')||!validApprovalInput(input)||!isAbsolute(root))throw Error('Explicit valid review required.');
@@ -501,6 +528,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
   else if(action==='OBSERVE INTERRUPTED READINESS ONLY')console.log(JSON.stringify(await observeRecoveredReadiness(root,action)));
   else if(action==='COMPARE INTERRUPTED INITIALIZATION')console.log(JSON.stringify(await compareInterruptedInitialization(root,expected,action)));
   else if(action==='VERIFY INTERRUPTED CONTINUATION REVIEW')console.log(JSON.stringify(await compareInterruptedInitialization(root,expected,action,(await readInput()).approvalPath)));
+  else if(action==='RECORD FINDING FOLLOWUP')console.log(JSON.stringify(await recordWindowsFollowup(root,expected,await readInput())));
   else if(action==='DIAGNOSE REVIEW APPROVAL')console.log(JSON.stringify(await diagnoseApproval(root,expected,true)));
   else if(action==='INSPECT REVIEW APPROVAL')console.log(JSON.stringify(await inspectApproval(root,expected)));
   else if(['IMPORT SUPPORT RECOVERY APPROVAL','CLOSE SIGNED SUPPORT INCIDENT'].includes(action))console.log(JSON.stringify(await importSupportApproval(root,expected,await readInput(),action)));

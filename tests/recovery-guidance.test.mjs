@@ -102,7 +102,7 @@ import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {inspectWriterLoss} from '../scripts/writer-loss-inspection.mjs';
 import {recordWriterLossReview} from '../scripts/writer-loss-review.mjs';
-import {verifyWriterLossArtifacts,operatorFindingsBlocked} from '../scripts/writer-loss-artifacts.mjs';
+import {verifyWriterLossArtifacts,operatorFindingsBlocked,findingFollowupScope,retainFindingFollowup,findingFollowupStatus} from '../scripts/writer-loss-artifacts.mjs';
 
 for(const reason of ['writer-lease-lost','interrupted-write']){
  test('verified incident files preserve negative operator answers without disclosing notes: '+reason,async t=>{
@@ -135,6 +135,35 @@ for(const reason of ['writer-lease-lost','interrupted-write']){
   assert.equal(result.recoveryAllowed,false);
   assert.equal(result.startupAllowed,false);
   assert.doesNotMatch(JSON.stringify(result),/private-fixture|historic/);
+  const sections={business:'selected-checks-match',financial:'review-required',stockPayables:'estimate-review',partnerPayroll:'selected-checks-match',partner:'no-coverage',imports:'no-coverage',payroll:'no-coverage',inventory:'review-required'};
+  const report={...result,reviewEntry:'retained',reviewIncident:incidentDigest,checks:{incidentRetained:true,databaseIdentityMatched:true,noDatabaseActivityObserved:true,evidenceIntegrityMatched:true,restoreReceiptMatched:true},reconciliation:{consistentAcrossSections:true,sections}};
+  const evidence={state:'evidence-matched',evidenceDigest:'e'.repeat(64),sections:{...sections}};
+  const scope=findingFollowupScope(report,evidence);
+  assert.deepEqual(scope.topics,result.unresolvedFindings);
+  assert.equal(findingFollowupScope({...report,reviewEntry:'new'},evidence),null);
+  assert.equal(findingFollowupScope(report,{...evidence,sections:{...sections,financial:'no-coverage'}}),null);
+  assert.equal(findingFollowupScope({...report,checks:{...report.checks,restoreReceiptMatched:false}},evidence),null);
+  const pair={state:'distinct-admin-credentials-verified',credentialsVerified:true,distinctAccountsVerified:true,startupAllowed:false,recoveryAllowed:false,
+   operator:{id:'private-operator',revisionDigest:'a'.repeat(64)},reviewer:{id:'private-reviewer',revisionDigest:'b'.repeat(64)}};
+  const save=(binding=scope,accounts=pair)=>retainFindingFollowup(root,binding,accounts,'private-reference');
+  await assert.rejects(save(scope,{...pair,reviewer:{...pair.reviewer,id:pair.operator.id}}));
+  await assert.rejects(save({...scope,topics:['payments']}));
+  await assert.rejects(save({...scope,incidentDigest:'d'.repeat(64)}));
+  assert.equal(await findingFollowupStatus(root,scope),'missing');
+  const attempts=await Promise.allSettled([save(),save()]);
+  assert.equal(attempts.filter(r=>r.status==='fulfilled').length,1);
+  assert.equal(await findingFollowupStatus(root,scope),'recorded');
+  assert.equal(await findingFollowupStatus(root,{...scope,evidenceDigest:'d'.repeat(64)}),'conflict');
+  const receipt=join(dir,'operator-followup.json');
+  const saved=await readFile(receipt,'utf8');
+  assert.doesNotMatch(saved,/private-|password/);
+  assert.equal(JSON.parse(saved).recoveryAllowed,false);
+  await assert.rejects(save());
+  assert.equal(await readFile(receipt,'utf8'),saved);
+  assert.deepEqual(await verifyWriterLossArtifacts(root),result);
+  await writeFile(receipt,'{}');
+  assert.equal(await findingFollowupStatus(root,scope),'conflict');
+  await assert.rejects(save());
   await writeFile(join(dir,'payments.json'),'{}');
   const changed=await verifyWriterLossArtifacts(root);
   assert.equal(changed.state,'artifact-mismatch');

@@ -6,7 +6,7 @@ $file=Join-Path $PSScriptRoot '..\scripts\show-windows-recovery-center.ps1'
 $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($file,[ref]$tokens,[ref]$errors)
 if ($errors.Count) {throw ($errors -join ' ')}
-foreach ($name in @('Get-ArsRetainedStep','Read-ArsIncidentReviewNotes','Get-ArsCashierSummary','Get-ArsSupportSummary','Get-ArsReviewGuidance','Test-ArsReviewSuggestion')) {
+foreach ($name in @('Get-ArsFollowupTopics','Get-ArsRetainedStep','Read-ArsIncidentReviewNotes','Get-ArsCashierSummary','Get-ArsSupportSummary','Get-ArsReviewGuidance','Test-ArsReviewSuggestion')) {
  $fn=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
  if (-not $fn) {throw "Missing $name"}
  . ([scriptblock]::Create($fn.Extent.Text))
@@ -18,6 +18,18 @@ foreach ($code in @('receipt-conflict','request-conflict','snapshot-conflict','s
  $step=Get-ArsRetainedStep $savedCheck $details
  if ($step -cnotlike 'ARS-*' -or $step -match 'private-fixture|aaaaaaaa') {throw 'Unsafe saved incident message'}
 }
+$details.progress='operator-review'
+$details.followup=@{status='missing';incidentDigest='a'*64;evidenceDigest='c'*64;topics=@('payments','inventory')}
+if ((Get-ArsFollowupTopics $details) -cne 'Payments, Stock') {throw 'Follow-up scope missing'}
+$details.followup.topics=@('payments','private-fixture')
+if (Get-ArsFollowupTopics $details) {throw 'Unknown follow-up topic'}
+$details.followup.topics=@('invoices')
+$details.followup.incidentDigest='b'*64
+if (Get-ArsFollowupTopics $details) {throw 'Wrong incident'}
+$details.followup.incidentDigest=$details.reviewIncident
+$details.followup.status='recorded'
+if ((Get-ArsFollowupTopics $details) -or (Get-ArsRetainedStep $savedCheck $details) -notmatch 'Follow-up on file') {throw 'Duplicate follow-up offered'}
+$details.Remove('followup')
 foreach ($code in @('resume-receipt','resume-request','resume-snapshot')) {
  $details.progress=$code
  if ((Get-ArsRetainedStep $savedCheck $details) -notmatch 'existing backup|saved review') {throw 'Missing continuation step'}

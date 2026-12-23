@@ -384,6 +384,20 @@ function Select-ArsReviewMethod([Windows.Forms.Form]$Owner) {
   return 'cancel'
  } finally {$dialog.Dispose()}
 }
+function Get-ArsFollowupTopics($Details) {
+ $f=$Details.followup
+ if ($Details.state -cne 'approval-preflight-blocked' -or $Details.progress -cne 'operator-review' -or
+     $Details.startupAllowed -isnot [bool] -or $Details.startupAllowed -or $Details.recoveryAllowed -isnot [bool] -or $Details.recoveryAllowed -or
+     $f.status -cne 'missing' -or $f.incidentDigest -isnot [string] -or $f.incidentDigest -cnotmatch '^[a-f0-9]{64}$' -or
+     $f.incidentDigest -cne $Details.reviewIncident -or $f.evidenceDigest -isnot [string] -or $f.evidenceDigest -cnotmatch '^[a-f0-9]{64}$') {return ''}
+ $names=@{previousSession='Previous session';invoices='Invoices';payments='Payments';inventory='Stock';accounting='Accounting'}
+ $topics=@()
+ foreach ($key in @($f.topics)) {
+  if ($key -isnot [string] -or $names.Keys -cnotcontains $key -or $topics -ccontains $names[$key]) {return ''}
+  $topics+=$names[$key]
+ }
+ return ($topics -join ', ')
+}
 $approval.Add_Click({
  $approval.Enabled=$false;$verifyReview.Enabled=$false;$review.Enabled=$false;$backupTest.Enabled=$false;$refresh.Enabled=$false;$activation.Enabled=$false
  $credentials=$null;$payload=$null
@@ -400,6 +414,32 @@ $approval.Add_Click({
    $allowed=@('operator-findings-unresolved','retained-evidence-unverified','incident-preflight-unverified','reconciliation-unavailable','reconciliation-incomplete-or-changed','review-unavailable')
    $sections=@('business','financial','stockPayables','partnerPayroll','partner','imports','payroll','inventory')
    if (@($details.reasons | Where-Object {$_ -cnotin $allowed}).Count -or @($details.sections | Where-Object {$_ -cnotin $sections}).Count) {throw 'Review unavailable.'}
+   $topics=Get-ArsFollowupTopics $details
+   if ($topics) {
+    $message="Have two administrators checked these items against the original records and resolved every difference?
+
+$topics
+
+Choose Yes only if all listed items agree. Enter one shared record reference without customer details. The original review stays on file. Billing stays paused."
+    if ([Windows.Forms.MessageBox]::Show($message,'Record follow-up','YesNo','Question','Button2') -ne 'Yes') {return}
+    $credentials=Read-ArsReviewCredentials
+    if ($null -eq $credentials) {return}
+    $credentials.confirmation='RECHECKED ORIGINAL RECORDS'
+    $credentials.incidentDigest=$details.followup.incidentDigest
+    $credentials.evidenceDigest=$details.followup.evidenceDigest
+    $credentials.topics=@($details.followup.topics)
+    $payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($credentials|ConvertTo-Json -Depth 4 -Compress)))
+    $raw=@($payload | & $node $entry $context.root $saved.database $saved.systemIdentifier $saved.databaseOid 'RECORD FINDING FOLLOWUP' 2>$null)
+    if ($LASTEXITCODE -ne 0) {throw 'Follow-up unavailable.'}
+    $result=($raw -join [Environment]::NewLine)|ConvertFrom-Json
+    if ($result.state -cne 'followup-recorded' -or $result.observationOnly -ne $true -or $result.startupAllowed -ne $false -or $result.recoveryAllowed -ne $false) {throw 'Unexpected follow-up result.'}
+    $status.Text='Follow-up recorded separately. Keep the original records for independent review. Billing stays paused.'
+    return
+   }
+   if ($details.followup.status -ceq 'recorded') {
+    $status.Text='Follow-up already on file. Do not repeat the review. Contact support. Billing stays paused.'
+    return
+   }
    $status.Text='Approval remains blocked. Checks: '+($details.reasons -join ', ')+[Environment]::NewLine+'Sections requiring review: '+($details.sections -join ', ')+[Environment]::NewLine+'No recovery or startup authorized. Retain evidence; contact support.'
    return
   }
@@ -755,7 +795,10 @@ function Get-ArsRetainedStep($Data,$Details) {
   'request-conflict' {return 'ARS-REQUEST | The saved request could not be confirmed. Keep the original review and contact support.'}
   'snapshot-conflict' {return 'ARS-SNAPSHOT | The saved comparison could not be verified. Keep the original files and contact support.'}
   'snapshot-changed' {return 'ARS-CHANGED | The saved and current check results differ. Ask support to compare them. Do not repeat the backup or form.'}
-  'operator-review' {return 'ARS-FINDINGS | A saved answer reports a difference or an incomplete check. Ask support to compare the original records. Keep the existing form and backup.'}
+  'operator-review' {
+   if ($Details.followup.status -ceq 'recorded') {return 'ARS-FINDINGS | Follow-up on file. Keep the original records. Support review is still required.'}
+   if (Get-ArsFollowupTopics $Details) {return 'ARS-FINDINGS | Two administrators can record a follow-up under Show all support tools, Administrator / support review. Billing stays paused.'}
+   return 'ARS-FINDINGS | A saved answer reports a difference or an incomplete check. Ask support to compare the original records. Keep the existing form and backup.'}
   'checks-open' {return 'ARS-REVIEW | Ask support to review the outstanding checks. No new form or backup is needed.'}
   default {return $stop}
  }

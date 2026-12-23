@@ -304,7 +304,7 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci
         run: node --test tests/postgres-installed-update.integration.mjs
-      - name: Check invoice payment links and prevent automated matches overriding open operator findings
+      - name: Verify incident follow-up, independent administrators and retained billing holds on TEST
         if: github.ref == 'refs/heads/codex/windows-erp-resume-test'
         env:
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci

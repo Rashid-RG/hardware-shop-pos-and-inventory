@@ -82,6 +82,25 @@ test('guided reconciliation distinguishes unavailable, disabled, unmapped and di
  await probe("UPDATE sales_transactions SET refunded_at='2026-12-23'",'manual');
  await probe("DROP TABLE pg_temp.ars_invoice_requests",'unavailable');
  assert.deepEqual((await client.query('SELECT * FROM customers')).rows,[{shop_id:'fixture',credit_balance:'3000'}]);
+ // Authenticate only synthetic accounts in this isolated session.
+ const {verifyOfflineRecoveryPair}=await import('../scripts/writer-loss-offline-auth.mjs');
+ const {default:bcrypt}=await import('bcryptjs');
+ const {randomUUID}=await import('node:crypto');
+ const operator={email:'operator@example.invalid',password:randomUUID()};
+ const reviewer={email:'reviewer@example.invalid',password:randomUUID()};
+ await client.query('CREATE TEMP TABLE users(id text,email text,role text,password_hash text,updated_at timestamptz)');
+ for(const account of [operator,reviewer]){
+  await client.query("INSERT INTO pg_temp.users VALUES($1,$2,'Super Admin',$3,now())",[randomUUID(),account.email,await bcrypt.hash(account.password,10)]);
+ }
+ const verify=()=>verifyOfflineRecoveryPair(client,expected,{},operator,reviewer);
+ const pair=await verify();
+ assert.equal(pair.state,'distinct-admin-credentials-verified');
+ assert.equal(pair.startupAllowed,false);
+ assert.equal(pair.recoveryAllowed,false);
+ assert.equal((await verifyOfflineRecoveryPair(client,expected,{},operator,operator)).credentialsVerified,false);
+ await client.query("UPDATE pg_temp.users SET role='Cashier' WHERE email=$1",[reviewer.email]);
+ assert.equal((await verify()).credentialsVerified,false);
+
 });
 
 test('a matched automated snapshot cannot override an unresolved operator finding',async()=>{
