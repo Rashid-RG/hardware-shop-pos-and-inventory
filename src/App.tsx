@@ -101,6 +101,8 @@ export default function App() {
   const [desktopUpdate, setDesktopUpdate] = useState<string | null>(null);
   const [desktopConnection,setDesktopConnection]=useState('unknown');
   const pauseGeneration=React.useRef(0);
+  const checkBillingNow=React.useRef<null|(()=>Promise<void>)>(null);
+  const [checkingBilling,setCheckingBilling]=useState(false);
   const billingPaused=['checking','recovery-required','recovery-checking','protected','unavailable'].includes(desktopConnection);
   // Local diagnostic only: preserve the open invoice/workspace and never
   // retry a mutation, sign the user out, or reset database protection.
@@ -113,12 +115,17 @@ export default function App() {
       show:(status:string)=>setDesktopConnection(status)
     });
     const check=(force=false)=>{if(document.visibilityState!=='hidden')void monitor.tick(force);};
+    checkBillingNow.current=async()=>{
+      setCheckingBilling(true);
+      try{await monitor.tick(true);}
+      finally{setCheckingBilling(false);}
+    };
     const wake=()=>check(true);
     wake();
     const timer=window.setInterval(()=>check(),2000);
     window.addEventListener('focus',wake);
     document.addEventListener('visibilitychange',wake);
-    return ()=>{monitor.dispose();window.clearInterval(timer);window.removeEventListener('focus',wake);document.removeEventListener('visibilitychange',wake);};
+    return ()=>{checkBillingNow.current=null;monitor.dispose();window.clearInterval(timer);window.removeEventListener('focus',wake);document.removeEventListener('visibilitychange',wake);};
   },[sessionToken]);
   // Keep a manual close from racing an idle writer recheck. An operating
   // system shutdown still uses the existing native shutdown and evidence path.
@@ -1695,7 +1702,11 @@ export default function App() {
           </div>
           {desktopConnection!=='unknown'&&desktopConnection!=='ready'&&<div role="status" className="mx-auto mt-2 max-w-[1800px] rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-slate-800">
             <strong>{desktopConnection==='recovery-checking'?'Automatic recovery checks in progress':desktopConnection==='recovery-required'?'Recovery needs attention':desktopConnection==='checking'?'Reconnecting to the database':desktopConnection==='protected'?'Maintenance in progress':'Connection temporarily unavailable'}</strong>
-            <span className="ml-2">{desktopConnection==='recovery-checking'?'Billing is paused while the system checks the database. Keep this window open; if checks continue for a long time, open Maintenance Center.':desktopConnection==='recovery-required'?'Billing is paused to protect your records. Open Maintenance Center for recovery; do not reinstall.':desktopConnection==='protected'?'Billing is paused until maintenance completes.':desktopConnection==='checking'?'Billing is paused. Keep ARS open while it checks the connection automatically.':'The system will check the connection again automatically.'} Your workspace remains open. Do not repeat an unconfirmed sale or payment.</span>
+            <span className="ml-2">{desktopConnection==='recovery-checking'?'Billing is paused while the system checks the database. Keep ARS open. No form is needed during this check.':desktopConnection==='recovery-required'?'Billing is paused to protect your records. Open Maintenance Center for recovery. Select Database Recovery Center and copy the support summary for your administrator. Do not reinstall.':desktopConnection==='protected'?'Billing is paused until maintenance completes.':desktopConnection==='checking'?'Billing is paused. Keep ARS open while it checks the connection automatically.':'The system will check the connection again automatically.'} Your workspace remains open. Do not repeat an unconfirmed sale or payment.</span>
+            <button type="button" disabled={checkingBilling} onClick={()=>void checkBillingNow.current?.()}
+              className="ml-2 rounded-md border border-amber-400 bg-white px-3 py-1 font-semibold disabled:opacity-60">
+              {checkingBilling?'Checking…':'Check billing status'}
+            </button>
           </div>}
         </header>
         <div className="p-2 sm:px-3">
@@ -1713,7 +1724,7 @@ export default function App() {
           <div className="max-w-[1800px] mx-auto">
             {currentRefresh?.pending && <p role="status" className="mb-2 text-xs text-slate-500">Refreshing records — your workspace stays open.</p>}
             {currentRefresh?.error && <div role="alert" className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-slate-800"><span>{currentRefresh.error}</span><button type="button" onClick={()=>void handleRefreshDb()} className="font-semibold underline">Retry refresh</button></div>}
-            <WorkRecovery key={JSON.stringify([authUser.email,currentRole,recoveryShop])} shop={recoveryShop} token={sessionToken}
+            <WorkRecovery key={JSON.stringify([authUser.email,currentRole,recoveryShop])} shop={recoveryShop} token={sessionToken} billingPaused={billingPaused}
               navigation={{tab:activeTab,allowed,enabled:sessionToken!==recoverySession&&!registrationGuide,
                 select:tab=>{if(allowed.includes(tab as AppTab))setActiveTab(tab as AppTab);}}}
               drive={currentRole==='Super Admin'&&!authUser.scopedShopId&&!authUser.fixedShopId&&!authUser.allowedShopIds?.length&&activeTab!=='backup-recovery'&&sessionToken&&<DriveSummary token={sessionToken} open={()=>navigateToTab('backup-recovery')}/>}>

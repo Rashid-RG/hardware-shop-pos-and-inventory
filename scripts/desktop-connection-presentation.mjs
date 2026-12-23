@@ -4,7 +4,9 @@ export function desktopConnectionStatus(httpOk,body,previous='unknown'){
  // Only an explicit current degraded reply may report automatic review.
  // It remains a recovery hold; neither stale progress nor a failed poll can
  // clear an incident or authorize a transaction.
- if(httpOk===false&&body?.ok===false&&body.status==='degraded'&&body.database==='recovery-required'&&body.automaticOutageReviewInProgress===true&&body.returnedDatabaseObservedAfterIdleOutage!==true)return 'recovery-checking';
+ if(httpOk===false&&body?.ok===false&&body.status==='degraded'&&body.database==='recovery-required'&&
+    (body.automaticIdleReviewInProgress===true||body.automaticOutageReviewInProgress===true)&&
+    body.returnedDatabaseObservedAfterIdleOutage!==true)return 'recovery-checking';
  if(body?.database==='recovery-required'||previous==='recovery-required'||previous==='recovery-checking')return 'recovery-required';
  if(body?.database==='connection-checking')return 'checking';
  if(body?.status==='maintenance'||(httpOk===true&&body?.businessTrafficAllowed===false))return 'protected';
@@ -46,13 +48,20 @@ export function createDesktopReadinessMonitor({read,show,now=Date.now,onPause=()
   if(disposed||pending!==request)return;
   pending=null;
   const finished=now();
-  if(gap(lastTick,finished)){
+  // Regular timer ticks can keep lastTick fresh while a single stale read
+  // remains outstanding. Check the age of this response independently.
+  if(gap(lastTick,finished)||gap(time,finished)){
    // The network callback may run before the first timer after resume.
    // Preserve explicit incident evidence even if that response is old.
    if(body?.database==='recovery-required')publish(false,body);
    // A delayed read can itself span another sleep. Bound the immediate
    // refresh so a slow service cannot create an endless promise chain.
-   if(canRefresh)return poll(true,false);
+   if(canRefresh){
+    if(!gap(lastTick,finished)&&['ready','unknown','unavailable'].includes(previous)){
+     publish(false,{database:'connection-checking'});
+    }
+    return poll(true,false);
+   }
    lastTick=finished;
    if(previous==='ready'||previous==='unknown'||previous==='unavailable'){
     publish(false,{database:'connection-checking'});

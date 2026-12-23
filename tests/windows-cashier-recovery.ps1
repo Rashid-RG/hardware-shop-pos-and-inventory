@@ -6,7 +6,7 @@ $file=Join-Path $PSScriptRoot '..\scripts\show-windows-recovery-center.ps1'
 $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($file,[ref]$tokens,[ref]$errors)
 if ($errors.Count) {throw ($errors -join ' ')}
-foreach ($name in @('Get-ArsRestartMessage','Get-ArsFollowupTopics','Get-ArsRetainedStep','Read-ArsIncidentReviewNotes','Get-ArsCashierSummary','Get-ArsSupportSummary','Get-ArsReviewGuidance','Test-ArsReviewSuggestion')) {
+foreach ($name in @('Get-ArsRestartMessage','Get-ArsFollowupTopics','Get-ArsRetainedStep','Read-ArsIncidentReviewNotes','Get-ArsCashierHandoff','Get-ArsCashierSummary','Get-ArsSupportSummary','Get-ArsReviewGuidance','Test-ArsReviewSuggestion')) {
  $fn=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
  if (-not $fn) {throw "Missing $name"}
  . ([scriptblock]::Create($fn.Extent.Text))
@@ -63,6 +63,11 @@ if ($summary -notmatch 'ARS-REVIEW' -or $summary -match 'private-fixture' -or $s
 $checks.noDatabaseActivityObserved=$false
 if ((Get-ArsCashierSummary $data) -notmatch 'ARS-SESSION') {throw 'Unsettled session not reported'}
 if ((Get-ArsCashierSummary $null) -notmatch 'ARS-CHECK') {throw 'Missing report not handled'}
+foreach ($code in @('CHECK','CHECKS','STATUS','SESSION','IDENTITY','EVIDENCE','REVIEW','FINDINGS')) {
+ $handoff=Get-ArsCashierHandoff ("private-fixture`r`nSupport code ARS-$code`r`nprivate-fixture")
+ if ($handoff -cnotlike "ARS-$code | *" -or $handoff -match 'private-fixture') {throw 'Unsafe cashier handoff'}
+}
+if ((Get-ArsCashierHandoff 'Support code ARS-REVIEW private-fixture') -cnotlike 'ARS-CHECK | *') {throw 'Unexpected support text copied'}
 
 # A verified backup cannot replace an existing incident review.
 $checks.noDatabaseActivityObserved=$true

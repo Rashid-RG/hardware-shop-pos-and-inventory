@@ -425,7 +425,7 @@ let singleWriterLease: Client | null = null;
 let writerContinuity=createWriterContinuityLifecycle();
 let continuityStartupRetry:ReturnType<typeof createContinuityStartupRetry>|undefined;
 type IdlePublicationBinding={incidentDigest:string;activityDigest:string;handoffDigest:string;handoffName:string;fullOutage?:boolean};
-type ContinuityIncident={digest:string;primary:Client;observed:boolean;candidateObserved:boolean;epoch:bigint;publication?:IdlePublicationBinding;outageObserved?:boolean;outageReviewRunning?:boolean};
+type ContinuityIncident={digest:string;primary:Client;observed:boolean;candidateObserved:boolean;epoch:bigint;publication?:IdlePublicationBinding;outageObserved?:boolean;outageReviewRunning?:boolean;idleReviewRunning?:boolean};
 const liveIdleRecoveryEnabled=()=>allowLiveIdleOperationalPublication(runtimePaths.root);
 let continuityIncident: ContinuityIncident|null=null;
 let startupGateHeld = false;
@@ -493,6 +493,7 @@ const flagWriterLeaseLoss = (client:Client, error:unknown, origin:'transport'|'h
         if(marker.schema===1&&marker.pid===process.pid&&marker.reason==='writer-lease-lost'&&marker.reconciliationRequired===true){
           const incident:ContinuityIncident={digest:saved.digest,primary:client,observed:false,candidateObserved:false,epoch:writerActivityEpoch};
           continuityIncident=incident;
+          incident.idleReviewRunning=true;
           // Automatically prepare a candidate only for this exact idle incident.
           // Observation remains the default; only the separate idle publication policy can permit protected adoption.
           void inspectIdleContinuityCandidate(incident).catch(error=>console.warn('Protected candidate observation unavailable; recovery hold retained.',error instanceof Error?error.message:'Unknown candidate failure.')).then(async()=>{
@@ -500,7 +501,8 @@ const flagWriterLeaseLoss = (client:Client, error:unknown, origin:'transport'|'h
             // cannot be called continuous. Use separate non-authorizing
             // maintenance review, never the live publication path.
             if(!incident.candidateObserved&&!incident.publication)await inspectFullOutageIdleCandidate(incident);
-          }).catch(()=>console.warn('Protected outage observation unavailable; recovery hold retained.'));
+          }).catch(()=>console.warn('Protected outage observation unavailable; recovery hold retained.'))
+            .finally(()=>{incident.idleReviewRunning=false;});
         }
       }
     }
@@ -3268,6 +3270,7 @@ app.get('/api/ready', async (req, res) => {
       ok: false,
       status: 'degraded',
       database: 'recovery-required',
+      ...(['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&continuityIncident?.idleReviewRunning===true?{automaticIdleReviewInProgress:true}:{}),
       ...(['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&continuityIncident?.observed===true?{independentContinuityObservedAtIdleLoss:true,protectedCandidateObservedAtIdleLoss:continuityIncident.candidateObserved}:{}),
       ...(['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&continuityIncident?.outageReviewRunning===true?{automaticOutageReviewInProgress:true}:{}),
       ...(['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'')&&continuityIncident?.outageObserved===true?{returnedDatabaseObservedAfterIdleOutage:true}:{}),

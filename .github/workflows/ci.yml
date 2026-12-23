@@ -309,7 +309,7 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci
         run: node --test tests/recovery-guidance.test.mjs tests/postgres-recovery-guidance.integration.mjs
-      - name: Check Windows wake retries and a real delayed PostgreSQL response on disposable data
+      - name: Check idle stalls, stale dashboard responses and Windows wake retries with disposable PostgreSQL
         if: github.ref == 'refs/heads/codex/windows-erp-resume-test'
         env:
           DATABASE_URL: postgresql://postgres:ci-test-only-password@127.0.0.1:5432/hardware_pos_ci

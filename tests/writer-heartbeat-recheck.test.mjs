@@ -159,3 +159,27 @@ test('sleep during the final backoff restarts the wake window once, ordinary wai
   assert.equal(calls,suspend?11:6);
  }
 });
+
+test('cumulative idle timeouts use only the remaining wake reads and retain original evidence',async()=>{
+ for(const outcome of ['owned','denied','timeout','changed','transport']){
+  let clock=60000,calls=0,pauses=0,epoch=0n;
+  const waits=[];
+  const result=registered(async()=>{
+   calls++;
+   if(calls<=4||outcome==='timeout'){clock+=5000;throw timeout();}
+   if(outcome==='transport')throw Error('session ended');
+   return outcome==='owned';
+  },{...idle(),now:()=>clock,lastVerifiedAt:59000,activityEpoch:()=>epoch,
+    onRetry:()=>pauses++,wait:async ms=>{
+     assert.equal(pauses,1);
+     waits.push(ms);clock+=ms;
+     if(outcome==='changed')epoch++;
+    }});
+  if(outcome==='timeout')await assert.rejects(result,/Query read timeout/);
+  else if(outcome==='transport')await assert.rejects(result,/session ended/);
+  else assert.equal(await result,outcome==='owned');
+  assert.equal(calls,outcome==='timeout'?6:outcome==='changed'?2:5);
+  assert.deepEqual(waits,outcome==='changed'?[2000]:outcome==='timeout'?[2000,4000,8000,12000]:[2000,4000,8000]);
+  assert.equal(pauses,1);
+ }
+});

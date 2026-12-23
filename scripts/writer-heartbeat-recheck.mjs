@@ -76,13 +76,19 @@ export async function confirmRegisteredIdleWriterHeartbeat(probe,{
    if(error?.message!=='Query read timeout'||!unchanged())throw error;
    timeout=error;
   }
-  if(desktopWriterCheckDue(started,now())){
+  const finished=now();
+  if(desktopWriterCheckDue(started,finished)){
    if(!unchanged())return false;
    wake=true;
    attempts=0;
   }else{
    if(!timeout)return !paused||unchanged();
    attempts++;
+   // Several short timeouts can span the stale-writer threshold even
+   // when no single read crossed it. Use the remaining wake budget only.
+   // Count all earlier timeouts and keep the original checkpoint and epoch.
+   if(!wake&&Number.isFinite(lastVerifiedAt)&&lastVerifiedAt>0&&
+      desktopWriterCheckDue(lastVerifiedAt,finished))wake=true;
   }
   if(total===11||attempts>=(wake?wakeWaitMs.length+1:4)){
    if(timeout)throw timeout;

@@ -165,3 +165,33 @@ test('seven simulated idle days retain normal polling, survive nightly gaps and 
  await monitor.tick(true);
  assert.equal(reads,18900);
 });
+
+test('local idle review stays paused and polls quickly until a fresh operational reply',async()=>{
+ const progress={ok:false,status:'degraded',database:'recovery-required',automaticIdleReviewInProgress:true};
+ assert.equal(desktopConnectionStatus(false,{...progress,automaticIdleReviewInProgress:'true'}),'recovery-required');
+ assert.equal(desktopConnectionStatus(false,{...progress,returnedDatabaseObservedAfterIdleOutage:true}),'recovery-required');
+ let clock=1000,calls=0;
+ const seen=[];
+ const monitor=createDesktopReadinessMonitor({now:()=>clock,read:async()=>reply(++calls===1?progress:ready),show:s=>seen.push(s)});
+ await monitor.tick();
+ clock+=1999;await monitor.tick();
+ assert.deepEqual(seen,['recovery-checking']);
+ clock++;await monitor.tick();
+ assert.deepEqual(seen,['recovery-checking','ready']);
+ monitor.dispose();
+});
+
+test('ordinary timer ticks cannot make an old ready reply current',async()=>{
+ let clock=1000,calls=0,finish;
+ const seen=[];
+ const monitor=createDesktopReadinessMonitor({now:()=>clock,show:s=>seen.push(s),read:async()=>{
+  if(++calls===1)return new Promise(resolve=>{finish=resolve;});
+  return reply({database:'recovery-required'});
+ }});
+ const pending=monitor.tick();
+ for(let n=0;n<5;n++){clock+=2000;await monitor.tick();}
+ finish(reply(ready));await pending;
+ assert.deepEqual(seen,['checking','recovery-required']);
+ assert.equal(calls,2);
+ monitor.dispose();
+});

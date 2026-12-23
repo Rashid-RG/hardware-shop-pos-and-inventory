@@ -30,7 +30,7 @@ function ReadValues({data}:{data:unknown}):React.ReactElement{
  return <dl className="space-y-1">{Object.entries(data).map(([k,v])=><div key={k} className="border-l pl-3"><dt className="text-xs text-slate-500">{Array.isArray(data)?'Line '+(Number(k)+1):k.replace(/([A-Z])/g,' $1')}</dt><dd><ReadValues data={v}/></dd></div>)}</dl>;
 }
 type Navigation={tab:string;allowed:string[];enabled:boolean;select:(tab:string)=>void};
-export function WorkRecovery({token,shop,children,drive,navigation}:{navigation:Navigation;drive?:React.ReactNode;token:string;shop:string;children:React.ReactNode;key?:string}){
+export function WorkRecovery({token,shop,children,drive,navigation,billingPaused=false}:{billingPaused?:boolean;navigation:Navigation;drive?:React.ReactNode;token:string;shop:string;children:React.ReactNode;key?:string}){
  const [status,setStatus]=useState(''),[items,setItems]=useState<Item[]|null>(null);
  const vault=useRef<Vault|null>(null),pending=useRef(new Map<string,{title:string;fields:Record<string,unknown>}>()),running=useRef(0),live=useRef(true);
  const [count,setCount]=useState(0);
@@ -134,7 +134,7 @@ export function WorkRecovery({token,shop,children,drive,navigation}:{navigation:
  return <Context.Provider value={save}>
   <div className="ars-status-row mb-1 flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs">
    {drive}
-   <span role="status" className={failed?'text-red-800':'text-slate-600'}>{failed?'Recovery copy unavailable. Check storage and connection.':status}</span>
+   <span role="status" className={failed?'text-red-800':'text-slate-600'}>{failed?'Recovery copy unavailable. Check storage and connection.':billingPaused&&status==='Recovery ready'?'Local draft storage available':status}</span>
    {failed&&<button type="button" className="underline" onClick={()=>setAttempt(n=>n+1)}>Retry</button>}
    {failed&&pending.current.size>0&&<button type="button" className="underline" onClick={()=>{if(!running.current&&window.confirm('Abandon unsaved recovery copies? This will not submit or delete business records.')){pending.current.clear();setStatus('Not saved');setFailed(false);}}}>Abandon unsaved copies</button>}
    <button type="button" className="font-semibold underline" disabled={!vault.current} onClick={()=>void review()}>Review recent entries{count?' ('+count+')':''}</button>

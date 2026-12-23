@@ -833,6 +833,14 @@ function Get-ArsRetainedStep($Data,$Details) {
   default {return $stop}
  }
 }
+function Get-ArsCashierHandoff([string]$Message) {
+ # Only fixed labels are safe to copy if the detailed report is unavailable.
+ $code='ARS-CHECK'
+ if ($Message -cmatch '(?m)^Support code (ARS-(?:CHECKS|CHECK|STATUS|SESSION|IDENTITY|EVIDENCE|REVIEW|FINDINGS))\r?$') {
+  $code=$Matches[1]
+ }
+ return ($code+' | Billing paused. Check the previous session and last sale or payment. Do not repeat it, reinstall or restore.')
+}
 function Get-ArsCashierSummary($Data) {
  # Only fixed text is shown. No database identifiers or customer records.
  $code='CHECK'
@@ -843,10 +851,17 @@ function Get-ArsCashierSummary($Data) {
   elseif ($Data.checks.evidenceIntegrityMatched -ne $true -or $Data.checks.restoreReceiptMatched -ne $true) {$code='EVIDENCE'}
   else {$code='REVIEW'}
  }
- $help=if ($code -ceq 'REVIEW') {'The backup check passed. An administrator needs to check the records. You can close this window.'} else {'You can close this window. Your administrator can check the cause.'}
+ $help=switch ($code) {
+  'STATUS' {'No incident file was found. Check billing status in ARS. This window cannot unlock billing.'}
+  'SESSION' {'Another database session may still be open. Keep ARS open. Do not force it to close.'}
+  'IDENTITY' {'The database could not be identified. Keep the existing installation and backups.'}
+  'EVIDENCE' {'The recovery records could not be verified. Keep the existing backup.'}
+  'REVIEW' {'The backup check passed. An administrator needs to check the records.'}
+  default {'The billing check could not finish. Keep the existing installation and backups.'}
+ }
  if ($code -ceq 'EVIDENCE' -and $Data.reviewEntry -ceq 'new' -and (Get-ArsSupportSummary $Data)) {
   $code='CHECKS'
-  $help='Click Copy support summary and share it with your administrator. You can close this window. No form is needed now.'
+  $help='Some records need a separate check. No form is needed now.'
  }
  if ($code -ceq 'REVIEW' -and $Data.reviewEntry -ceq 'retained') {
   $help='Your review is on file. Keep the backup. No new form or backup is needed.'
@@ -861,7 +876,7 @@ function Get-ArsCashierSummary($Data) {
  return "Billing is paused. Do not repeat a sale or payment.
 $help
 
-Show this screen to your administrator or RS Nextward support.
+Click Copy support summary and share it with your administrator. You can close this window.
 Support code ARS-$code
 
 Do not reinstall or restore a backup."
@@ -1173,7 +1188,14 @@ $refresh.Add_Click({
   if ($cashierMode) {$status.Text=Get-ArsCashierSummary $null;return}
   $status.Text='Recovery diagnostics unavailable at stage: '+$diagnosticStage+'. Contact RS Nextward support. Existing data and evidence retained; no recovery authorized.'
  } finally {
-  if ($cashierMode) {$script:cashierMessage=$status.Text}
+  if ($cashierMode) {
+   $script:cashierMessage=$status.Text
+   # The detailed report needs a verified snapshot. When unavailable, copy
+   # only a fixed support code and safety instructions, never raw diagnostics.
+   if (-not $script:supportSummary) {
+    Set-ArsSupportSummary (Get-ArsCashierHandoff $script:cashierMessage)
+   }
+  }
   $advancedRecovery.Enabled=$true
   $refresh.Enabled=$true
   $status.SelectionStart=0;$status.SelectionLength=0;$status.ScrollToCaret()
