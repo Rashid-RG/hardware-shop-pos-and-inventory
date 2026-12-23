@@ -765,6 +765,9 @@ function Get-ArsSupportSummary($Data) {
   $report=@('ARS-REVIEW | Billing paused. Keep the verified backup and existing review.')
  }
  if ($Data.heartbeatTimeoutObserved -is [bool] -and $Data.heartbeatTimeoutObserved) {$report+='A database check timed out. Check the last sale and payment before repeating either.'}
+ if ($Data.heartbeatTimeoutObserved -is [bool] -and $Data.heartbeatTimeoutObserved -and $Data.idleBeforeTimeoutObserved -is [bool] -and $Data.idleBeforeTimeoutObserved) {
+  $report+='ARS recorded an idle session before the pause. The last transaction still needs verification.'
+ }
  $recent=$Data.reconciliation.reviewHints.recentInvoice
  $invoiceLabels=@{
   'empty'='No invoice was found in this snapshot.'
@@ -871,6 +874,9 @@ function Get-ArsCashierSummary($Data) {
   $help='Your saved review has an open question. Ask your administrator to check the original records. Keep the existing backup and form.'
  }
  if ($Data.heartbeatTimeoutObserved -is [bool] -and $Data.heartbeatTimeoutObserved) {
+  if ($Data.idleBeforeTimeoutObserved -is [bool] -and $Data.idleBeforeTimeoutObserved) {
+   $help='ARS recorded an idle session before the pause. The last transaction still needs verification.'+[Environment]::NewLine+$help
+  }
   $help='A database check took too long.'+[Environment]::NewLine+$help
  }
  return "Billing is paused. Do not repeat a sale or payment.
@@ -1118,7 +1124,8 @@ $refresh.Add_Click({
    $observationRaw=@(& $node (Join-Path $PSScriptRoot 'show-writer-loss-activity.mjs') $root 2>$null)
    if ($LASTEXITCODE -eq 0) {
     $observation=($observationRaw -join [Environment]::NewLine)|ConvertFrom-Json
-    if ($observation.startupAllowed -eq $false -and $observation.recoveryAllowed -eq $false -and $observation.activity -ceq 'idle-observed') {
+    if (($data.heartbeatTimeoutObserved -is [bool] -and $data.heartbeatTimeoutObserved -and $data.idleBeforeTimeoutObserved -is [bool] -and $data.idleBeforeTimeoutObserved) -or
+        ($observation.startupAllowed -eq $false -and $observation.recoveryAllowed -eq $false -and $observation.activity -ceq 'idle-observed')) {
      $lines+='Last local activity: idle observed before writer loss. Independent recovery checks remain required.'
     } else {$lines+='Last local activity: not proven settled. Review required.'}
     $lines+=''

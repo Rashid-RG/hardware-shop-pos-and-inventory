@@ -78,6 +78,12 @@ $data.reviewEntry='retained'
 $data.heartbeatTimeoutObserved=$true
 $summary=Get-ArsCashierSummary $data
 if ($summary -notmatch 'took too long' -or $summary -notmatch 'No new form' -or $summary -notmatch 'Billing is paused' -or $summary -notmatch 'ARS-REVIEW') {throw 'Timeout guidance missing'}
+$data.idleBeforeTimeoutObserved=$true
+$idleMessage=Get-ArsCashierSummary $data
+if ($idleMessage -notmatch 'idle session' -or $idleMessage -notmatch 'still needs verification' -or $idleMessage -notmatch 'Billing is paused') {throw 'Missing protected idle observation'}
+$data.idleBeforeTimeoutObserved='true'
+if ((Get-ArsCashierSummary $data) -match 'idle session') {throw 'Invalid idle hint accepted'}
+$data.Remove('idleBeforeTimeoutObserved')
 $data.heartbeatTimeoutObserved='private-fixture'
 if ((Get-ArsCashierSummary $data) -match 'took too long|private-fixture') {throw 'Invalid diagnostic displayed'}
 $data.reviewIncident='a'*64

@@ -454,7 +454,7 @@ const beginDesktopActivity=(category:'database'|'request'|'background'='database
 
 // Non-authorizing diagnostics: fixed categories only, never exception text,
  // SQL, connection URLs, credentials, or a new recovery authorization.
-const retainManagedWriterFailure=(error:unknown,origin:'transport'|'heartbeat'|'commit'|'startup')=>{
+const retainManagedWriterFailure=(error:unknown,origin:'transport'|'heartbeat'|'commit'|'startup',prior?:{activity:string;checkpointDigest?:string;sequence?:number})=>{
   if(!managedDesktopCheckpoint||!desktopCheckpoint||process.platform!=='win32')return;
   try{
     const loc=installedStartupLocations(),pipe=(process.env.ARS_DESKTOP_SHUTDOWN_PIPE||'').split('\\').pop()||'';
@@ -463,7 +463,21 @@ const retainManagedWriterFailure=(error:unknown,origin:'transport'|'heartbeat'|'
     const r=parseDesktopEvidence(checkpoint);
     if(r.pid!==process.pid||r.pipe!==pipe)return;
     const file=path.join(loc.control,'session-diagnostic-'+pipe.slice(8)+'-writer-cause.json');
-    const bytes=Buffer.from(JSON.stringify({schema:1,kind:'windows-writer-failure-diagnostic',pid:process.pid,pipe,checkpointDigest:checkpoint.digest,origin,classification:classifyWriterFailure(error),startupGateHeld,recordedAt:new Date().toISOString(),startupAllowed:false,recoveryAllowed:false})+'\n');
+    // Preserve the previous idle digest only for an adjacent, same-session
+    // transition. Never create a publication or restart record here.
+    let beforeLoss;
+    if(origin==='heartbeat'&&!startupGateHeld&&prior?.activity==='idle-observed'&&
+       typeof prior.sequence==='number'&&r.phase==='busy'&&r.sequence===prior.sequence+1){
+      const previous=JSON.stringify({...r,sequence:prior.sequence,phase:'idle'})+'\n';
+      if(createHash('sha256').update(previous).digest('hex')===prior.checkpointDigest){
+        const marker=readDesktopEvidence(path.join(loc.runtime,'.ars-writer-loss.json'),8192);
+        const loss=parseDesktopEvidence(marker);
+        if(loss.pid===process.pid&&loss.reason==='writer-lease-lost'&&loss.reconciliationRequired===true){
+          beforeLoss={incidentDigest:marker.digest,idleDigest:prior.checkpointDigest,sequence:prior.sequence};
+        }
+      }
+    }
+    const bytes=Buffer.from(JSON.stringify({schema:1,kind:'windows-writer-failure-diagnostic',pid:process.pid,pipe,checkpointDigest:checkpoint.digest,origin,classification:classifyWriterFailure(error),startupGateHeld,beforeLoss,recordedAt:new Date().toISOString(),startupAllowed:false,recoveryAllowed:false})+'\n');
     const fd=fs.openSync(file,'wx',0o600);
     try{fs.writeFileSync(fd,bytes);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
   }catch{/* Original writer marker and checkpoint remain authoritative. */}
@@ -484,7 +498,7 @@ const flagWriterLeaseLoss = (client:Client, error:unknown, origin:'transport'|'h
   invalidateDesktopCheckpoint();
   try {
     recordWriterLoss(runtimePaths.root);
-    if(firstLoss)retainManagedWriterFailure(error,origin);
+    if(firstLoss)retainManagedWriterFailure(error,origin,observation);
     if(firstLoss&&desktopCheckpoint&&!managedDesktopCheckpoint){
       retainWriterLossObservation(runtimePaths.root,process.pid,observation);
       if(observation.activity==='idle-observed'){

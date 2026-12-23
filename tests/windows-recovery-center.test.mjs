@@ -202,3 +202,63 @@ test('unresolved first review goes to support before suggesting a backup or ques
  const fresh=source.slice(source.indexOf('$freshBackup.Add_Click({'),source.indexOf('$continuationImport=New-Object'));
  assert.match(fresh,/Test-ArsReviewSuggestion \$data[\s\S]*Get-ArsSupportSummary \$data[\s\S]*\$guidance=\$support[\s\S]*if \(-not \$guidance\)[\s\S]*Set-ArsRecoveryRecommendation 'review'/);
 });
+
+import fs from 'node:fs';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+import {stripTypeScriptTypes} from 'node:module';
+import {runInNewContext} from 'node:vm';
+import {inspectHeartbeatTimeout} from '../scripts/writer-loss-inspection.mjs';
+
+test('managed heartbeat diagnostic preserves adjacent idle evidence without granting restart',async t=>{
+ const state=await realpath(await mkdtemp(join(tmpdir(),'ars-idle-hint-')));
+ t.after(()=>rm(state,{recursive:true,force:true}));
+ const runtime=join(state,'runtime'),control=join(state,'desktop-control');
+ await mkdir(runtime);await mkdir(control);
+ const hash=b=>createHash('sha256').update(b).digest('hex');
+ const id='c'.repeat(32),pipe='ars-pos-'+id,pid=123;
+ const marker=join(runtime,'.ars-writer-loss.json');
+ await writeFile(marker,JSON.stringify({schema:1,pid,recordedAt:new Date().toISOString(),reason:'writer-lease-lost',reconciliationRequired:true}));
+ const incident=await inspectWriterLoss(runtime);
+ const busy={schema:1,kind:'windows-desktop-session-checkpoint',pid,pipe,sequence:3,phase:'busy',activationAllowed:false};
+ const encoded=r=>JSON.stringify(r)+'\n';
+ const checkpoint=join(control,'session-checkpoint-'+id+'.json');
+ await writeFile(checkpoint,encoded(busy));
+ const prior={activity:'idle-observed',sequence:2,checkpointDigest:hash(encoded({...busy,sequence:2,phase:'idle'}))};
+ const server=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+ const code=server.slice(server.indexOf('const retainManagedWriterFailure='),server.indexOf('const flagWriterLeaseLoss ='));
+ const record=runInNewContext(stripTypeScriptTypes(code)+'\nretainManagedWriterFailure',{
+  fs,path,Buffer,createHash,process:{pid,platform:'win32',env:{ARS_DESKTOP_SHUTDOWN_PIPE:pipe}},
+  managedDesktopCheckpoint:true,desktopCheckpoint:{},startupGateHeld:false,
+  installedStartupLocations:()=>({runtime,control}),checkpointName:()=>path.basename(checkpoint),
+  readDesktopEvidence:file=>{const raw=readFileSync(file);return {raw,digest:hash(raw)};},
+  parseDesktopEvidence:e=>JSON.parse(e.raw.toString()),classifyWriterFailure:()=>'query-read-timeout'
+ });
+ const diagnostic=join(control,'session-diagnostic-'+id+'-writer-cause.json');
+ const check=()=>inspectHeartbeatTimeout(runtime,incident,state);
+ const timeout={heartbeatTimeoutObserved:true};
+ for(const input of [undefined,{activity:'unsettled-or-unknown'},{...prior,sequence:4},{...prior,checkpointDigest:'e'.repeat(64)}]){
+  record(Error('private-fixture'),'heartbeat',input);
+  assert.deepEqual(await check(),timeout);
+  await rm(diagnostic);
+ }
+ record(Error('private-fixture'),'heartbeat',prior);
+ assert.deepEqual(await check(),{...timeout,idleBeforeTimeoutObserved:true});
+ const saved=readFileSync(diagnostic,'utf8');
+ assert.doesNotMatch(saved,/private-fixture|checkpointSnapshot/);
+ const intent=join(control,'commit-intent-pending.json');
+ await writeFile(intent,'pending');
+ assert.deepEqual(await check(),timeout);
+ await rm(intent);
+ for(const patch of [{sequence:9},{idleDigest:'f'.repeat(64)},{incidentDigest:'f'.repeat(64)}]){
+  const r=JSON.parse(saved);
+  Object.assign(r.beforeLoss,patch);
+  await writeFile(diagnostic,encoded(r));
+  assert.deepEqual(await check(),timeout);
+ }
+ await writeFile(diagnostic,saved);
+ await writeFile(checkpoint,encoded({...busy,sequence:4}));
+ assert.deepEqual(await check(),timeout);
+ assert.deepEqual(await inspectWriterLoss(runtime),incident);
+ assert.deepEqual(fs.readdirSync(runtime),['.ars-writer-loss.json']);
+});

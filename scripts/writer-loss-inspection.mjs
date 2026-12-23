@@ -47,6 +47,9 @@ export async function inspectReviewEntry(root,incident){
 // Optional display hint for a managed Windows session. It is never evidence
 // of a settled transaction, permission to restart, or proof of sleep.
 export async function observedHeartbeatTimeout(root,incident,state){
+ return !!(await inspectHeartbeatTimeout(root,incident,state));
+}
+export async function inspectHeartbeatTimeout(root,incident,state){
  try{
   const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
   if(!same(root,join(state,'runtime'))||incident?.state!=='reconciliation-required')return false;
@@ -80,7 +83,23 @@ export async function observedHeartbeatTimeout(root,incident,state){
       record.startupAllowed!==false||record.recoveryAllowed!==false)return false;
    match=record;
   }
-  return match?.origin==='heartbeat'&&match.classification==='query-read-timeout'&&match.startupGateHeld===false;
+  if(match?.origin!=='heartbeat'||match.classification!=='query-read-timeout'||match.startupGateHeld!==false)return false;
+  const timeout={heartbeatTimeoutObserved:true};
+  const prior=match.beforeLoss;
+  if(!prior||prior.incidentDigest!==incident.incidentDigest||!Number.isSafeInteger(prior.sequence)||prior.sequence<2)return timeout;
+  // Older versions have no pre-loss evidence. Missing or changed files may
+  // suppress the idle hint, never remove the incident or grant authority.
+  try{
+   const checkpoint=join(control,'session-checkpoint-'+match.pipe.slice(8)+'.json');
+   const raw=await read(checkpoint),r=JSON.parse(raw.toString('utf8'));
+   const hash=value=>createHash('sha256').update(value).digest('hex');
+   if(hash(raw)!==match.checkpointDigest||r.schema!==1||r.kind!=='windows-desktop-session-checkpoint'||
+      r.pid!==current.pid||r.pipe!==match.pipe||r.phase!=='busy'||r.activationAllowed!==false||
+      r.sequence!==prior.sequence+1||hash(JSON.stringify({...r,sequence:prior.sequence,phase:'idle'})+'\n')!==prior.idleDigest)return timeout;
+   if((await readdir(control)).some(n=>/^commit-intent-/i.test(n))||
+      !(await read(checkpoint)).equals(raw)||!(await read(join(root,'.ars-writer-loss.json'))).equals(marker))return timeout;
+   return {...timeout,idleBeforeTimeoutObserved:true};
+  }catch{return timeout;}
  }catch{return false;}
 }
 
