@@ -103,7 +103,7 @@ try{
  }};
  const common={absWorkingDir:source,bundle:true,platform:'node',packages:'external',plugins:[policy],logLevel:'warning'};
  await build({...common,entryPoints:['server.ts'],format:'cjs',outfile:serverPath});
- await build({...common,stdin:{contents:"export {completeRecoveryColdStart,assertUnattemptedColdLaunch,observeSchemaTransactionReceipts} from './scripts/writer-loss-cold-start.mjs'; export {matchesConfiguredArchivedSupportReview} from './scripts/writer-loss-support-approval.mjs';",resolveDir:source,loader:'js'},format:'esm',outfile:helperPath});
+ await build({...common,stdin:{contents:"export {capturePendingWriterRestart} from './scripts/writer-loss-closure.mjs'; export {authorizeRecoveryColdStart,completeRecoveryColdStart,assertUnattemptedColdLaunch,observeSchemaTransactionReceipts} from './scripts/writer-loss-cold-start.mjs'; export {matchesConfiguredArchivedSupportReview} from './scripts/writer-loss-support-approval.mjs';",resolveDir:source,loader:'js'},format:'esm',outfile:helperPath});
  env.DATABASE_URL=conn;env.ARS_RUNTIME_ROOT=runtime;
  const recovery=await import(pathToFileURL(helperPath).href);
  const version=JSON.parse(fs.readFileSync(path.join(project,'package.json'),'utf8')).version;
@@ -162,7 +162,8 @@ try{
  const reviewName='protected-review-'+randomUUID()+'.json',reviewDigest=save(path.join(reviewFolder,reviewName),{schema:1,fixture:true,closureBinding:binding});
  const authorizationRecord={schema:1,kind:'writer-loss-restart-authorization',protectedReview:{name:reviewName,digest:reviewDigest},binding,decisionDigest,holdDigest:h('synthetic hold'),project,version,serverDigest,previousPid:previous.pid,instanceDigest:null,authorizedAt:new Date().toISOString(),liveRestorePerformed:false,operationalReady:false};
  const authorizationDigest=save(path.join(folder,'restart-authorization.json'),authorizationRecord);
- const pendingDigest=save(path.join(folder,'archived-restart-pending.json'),{schema:1,kind:'writer-loss-restart-pending',incidentDigest,authorizationDigest,releaseDigest,previousPid:previous.pid,createdAt:new Date().toISOString(),startupAllowed:false,recoveryAllowed:false});
+ const pendingPath=path.join(runtime,'.ars-writer-restart-pending.json');
+ const pendingDigest=save(pendingPath,{schema:1,kind:'writer-loss-restart-pending',incidentDigest,authorizationDigest,releaseDigest,previousPid:previous.pid,createdAt:new Date().toISOString(),startupAllowed:false,recoveryAllowed:false});
  const preflight={schema:1,kind:'writer-loss-protected-startup',incidentDigest,authorizationDigest,pendingDigest,releaseDigest,serverDigest,version,project,runtime,owner:{pid:process.pid,started:'fixture coordinator'},database:db,databaseBindingDigest,runtimeConfigDigest:configDigest,createdAt:new Date().toISOString(),activationAllowed:false,businessTrafficAllowed:false};
  const attemptDigest=h(JSON.stringify(preflight)+'\n');
  save(path.join(folder,'protected-startup-'+attemptDigest+'.json'),preflight);
@@ -172,8 +173,6 @@ try{
  const prepared={schema:1,kind:'writer-loss-operational-activation-prepared',incidentDigest,authorizationDigest,pendingDigest,reviewDigest,preflightDigest,attemptDigest,release,database:db,...baseline,backupInventoryDigest:binding.finalBackupDigest,childExited:true,writerReclaimed:true,recordedAt:new Date().toISOString(),startupAllowed:false,recoveryAllowed:false,operationalReady:false};
  const preparedDigest=save(path.join(folder,'operational-activation-prepared.json'),prepared);
  const marker=path.join(runtime,'.ars-writer-cold-start.json');
- const coldDigest=save(marker,{schema:1,kind:'writer-loss-cold-start',incidentDigest,authorizationDigest,pendingDigest,preparedDigest,releaseDigest,serverDigest,project,version,database:db,reviewDigest,attemptDigest,...baseline,backupInventoryDigest:binding.finalBackupDigest,configurationDigest:configDigest,databaseBindingDigest,businessTrafficAllowed:false,operationalReady:false});
- assert.equal(recovery.assertUnattemptedColdLaunch(loc,authorizationDigest),true);
  const authorization={state:'restart-authorized',incidentDigest,authorizationDigest,previousPid:previous.pid,release,operationalReady:false};
  // Use the real native owner thread and fixed Windows launcher mutex.
  // Only the registration and authorization evidence are synthetic.
@@ -187,6 +186,36 @@ try{
  await assert.rejects(contender.withMutex(async()=>{competingEntered=true;}));
  assert.equal(competingEntered,false,'A competing lifecycle owner must not enter.');
  assert.equal(await native.assertMutex(),true);
+ // Exercise the real pending-to-cold transition under exclusive database
+ // review. Prior review and preflight evidence remain fixture inputs.
+ const pending=recovery.capturePendingWriterRestart(runtime,incidentDigest,authorizationDigest);
+ const archivedPending=path.join(folder,'archived-restart-pending.json');
+ const ownerCheck=()=>native.assertMutex();
+ const gate=createClient();
+ const coldDigest=await withMaintenanceSession(gate,db.database,session=>withMaintenanceTableFence(gate,session,fence=>withExclusiveDesktopReview(gate,fence,async review=>{
+  const scope={...review,assertActive:async()=>{await review.assertActive();return true;}};
+  const authorize=(record,check)=>recovery.authorizeRecoveryColdStart(loc,pending,authorization,record,scope,check);
+  const stillPending=()=>{
+   assert.equal(pending.assertCurrent(),true);
+   assert.equal(digestFile(pendingPath),pendingDigest);
+   assert.equal(fs.existsSync(archivedPending),false);
+   assert.equal(fs.existsSync(marker),false);
+  };
+  await assert.rejects(authorize(prepared,async()=>false),/Cold-start protection lost/);
+  stillPending();
+  await assert.rejects(authorize({...prepared,tableCount:prepared.tableCount+1},ownerCheck),/Prepared authorization changed/);
+  stillPending();
+  const granted=await authorize(prepared,ownerCheck);
+  assert.equal(granted.operationalReady,false);
+  assert.equal(fs.existsSync(pendingPath),false);
+  assert.equal(digestFile(archivedPending),pendingDigest);
+  assert.equal(digestFile(marker),granted.coldStartAuthorizationDigest);
+  assert.equal(JSON.parse(fs.readFileSync(marker,'utf8')).preparedDigest,preparedDigest);
+  await assert.rejects(authorize(prepared,ownerCheck),/Unacknowledged restart required/);
+  assert.equal(digestFile(marker),granted.coldStartAuthorizationDigest);
+  return granted.coldStartAuthorizationDigest;
+ })));
+ assert.equal(recovery.assertUnattemptedColdLaunch(loc,authorizationDigest),true);
  const base=Object.fromEntries(Object.entries(env).filter(([k])=>/^(SYSTEMROOT|WINDIR|SYSTEMDRIVE|PATH|TEMP|TMP|USERPROFILE|HOME|COMSPEC|PATHEXT|PROGRAMFILES|PROGRAMFILES\(X86\)|PROGRAMDATA|GITHUB_ACTIONS|RUNNER_ENVIRONMENT|RUNNER_OS)$/i.test(k)));
  child=spawn(process.execPath,[serverPath],{cwd:project,windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...base,LOCALAPPDATA:local,APPDATA:local,ARS_RUNTIME_ROOT:runtime,NODE_ENV:'production',PORT:'3000',ARS_LISTEN_HOST:'127.0.0.1',DATABASE_URL:conn,JWT_SECRET:fixtureJwt}});
  exit=new Promise((resolve,reject)=>{child.once('exit',(code,signal)=>resolve({code,signal}));child.once('error',reject);});
