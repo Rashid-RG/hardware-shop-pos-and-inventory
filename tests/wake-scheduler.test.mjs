@@ -27,10 +27,21 @@ test('scheduler checks durable settlement and ownership for '+order,async testCo
   const {default:pg}=await import('pg');
   db=new pg.Client({connectionString:url.href,query_timeout:5000,connectionTimeoutMillis:5000});
   await db.connect();
-  testContext.after(()=>db.end());
+  // A client-side timeout may leave pg_sleep executing on the server.
+  // Drain this fixture's own queue and confirm release before the next case.
+  let acquired=false;
+  testContext.after(async()=>{
+   try{
+    if(acquired){
+     const released=await db.query('SELECT pg_advisory_unlock(1642958133,1) AS ok');
+     assert.equal(released.rows[0].ok,true);
+    }else await db.query('SELECT 1');
+   }finally{await db.end();}
+  });
   if(order!=='ownership-denied'){
    const lock=await db.query('SELECT pg_try_advisory_lock(1642958133,1) AS owned');
-   assert.equal(lock.rows[0].owned,true);
+   acquired=lock.rows[0].owned;
+   assert.equal(acquired,true);
   }
  }
  const blocked=['failed-stage','retained-intent','ownership-denied'].includes(order);
