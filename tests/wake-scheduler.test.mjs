@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 const code=fs.readFileSync(new URL('../server.ts',import.meta.url),'utf8');
-for(const order of ['timeout-first','settle-first','reply-first','failed-stage','retained-intent','ownership-denied']){
+for(const order of ['timeout-first','settle-first','reply-first','failed-stage','retained-intent','ownership-denied',...(process.env.ARS_WAKE_ISOLATED_PG==='1'?['event-loop-stall']:[])]){
 test('scheduler checks durable settlement and ownership for '+order,async testContext=>{
  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ars-overlap-')));
  testContext.after(()=>fs.rmSync(root,{recursive:true,force:true}));
@@ -38,6 +38,17 @@ test('scheduler checks durable settlement and ownership for '+order,async testCo
  singleWriterLease:{async query(sql,args){
    reads++;
    if(reads===1){
+    if(order==='event-loop-stall'){
+     // Freeze only the test runner with the actual ownership read pending.
+     // Windows and PostgreSQL keep running. Either timer ordering is valid.
+     const start=Date.now();
+     const reading=db.query(sql,args);
+     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,9000);
+     t+=Date.now()-start;
+     assert.ok(t-90000>8000);
+     setTimeout(release,30);
+     return reading;
+    }
     t+=27179735;
     if(order==='retained-intent')fs.writeFileSync(path.join(root,'commit-intent-fixture.json'),'{}');
     if(order==='settle-first'){release();await work;}
