@@ -33,6 +33,12 @@ export async function ownerSignup({operation,body,token,ip,env,sender,fetchImpl}
    AND m.owner_id=i.owner_id AND m.owner_revision=i.owner_revision AND m.consumed_at IS NOT NULL)`:'';
  const bootstrap=await hashInstallationCredential(token);
  if(operation==='invoice-review'){
+  // Reviewed replacements require a fresh independent invoice decision.
+  // The advance trusted-owner grant below remains original-device only.
+  const movedInvoice=moves&&env.MAIL_RELAY_MODE==='staging'?` OR EXISTS(
+    SELECT 1 FROM mail_reviewed_invoice_source mv WHERE mv.target_id=i.installation_id
+    AND mv.owner_id=i.owner_id AND mv.owner_revision=i.owner_revision)`:'';
+
   const {deviceId,nextToken}=body;
   if(env.MAIL_INVOICE_REVIEW_ENABLED!=='true'||Object.keys(body).length!==2||
     !uuid(deviceId)||!credential(nextToken)||nextToken===token)return denied;
@@ -44,7 +50,7 @@ export async function ownerSignup({operation,body,token,ip,env,sender,fetchImpl}
    JOIN mail_signup s ON s.installation_id=i.installation_id AND s.credential_hash=i.credential_hash
     AND s.email=o.email COLLATE BINARY
    WHERE i.credential_hash=? AND i.scope='verification' AND i.revoked=0 AND i.expires_at>?
-    AND o.enabled=1 AND o.verified=1 AND o.owner_id='self_'||i.installation_id
+    AND o.enabled=1 AND o.verified=1 AND (o.owner_id='self_'||i.installation_id${movedInvoice})
     AND NOT EXISTS(SELECT 1 FROM mail_installations WHERE installation_id=? OR credential_hash=?)
    ON CONFLICT(source_id) DO NOTHING RETURNING source_id`).bind(deviceId,hash,now,bootstrap,now,deviceId,hash).first();
   // Only a newly created request can consume the operator's advance
@@ -74,7 +80,7 @@ export async function ownerSignup({operation,body,token,ip,env,sender,fetchImpl}
     JOIN mail_owners o ON o.owner_id=i.owner_id AND o.revision=i.owner_revision
     JOIN mail_signup s ON s.installation_id=i.installation_id AND s.credential_hash=i.credential_hash
     WHERE i.credential_hash=? AND i.scope='verification' AND i.revoked=0 AND i.expires_at>?
-    AND o.enabled=1 AND o.verified=1 AND o.owner_id='self_'||i.installation_id
+    AND o.enabled=1 AND o.verified=1 AND (o.owner_id='self_'||i.installation_id${movedInvoice})
     AND s.email=o.email COLLATE BINARY AND s.confirmed_at IS NOT NULL
     AND r.device_id=? AND r.secret_hash=? AND r.revoked=0 AND r.approved_at IS NULL
     AND r.requested_at BETWEEN ? AND ?`).bind(bootstrap,now,deviceId,hash,now-604799,now).first();

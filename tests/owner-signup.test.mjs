@@ -14,6 +14,7 @@ function fixture(t){
  t.after(()=>sql.close());
  const migrations=new URL('../cloud/mail-relay/migrations/',import.meta.url);
  for(const n of readdirSync(migrations).filter(s=>s.endsWith('.sql')).sort())sql.exec(readFileSync(new URL(n,migrations),'utf8'));
+ sql.exec(readFileSync(new URL('../cloud/mail-relay/staging/reviewed-invoices.sql',import.meta.url),'utf8'));
  const DB={prepare(query){return {bind(...values){return {async first(){return sql.prepare(query).get(...values);}};}};}};
  const env={DB,MAIL_RELAY_MODE:'staging',MAIL_OWNER_SIGNUP_ENABLED:'true',MAIL_VERIFICATION_SECRET:token(),
   MAIL_RATE_LIMIT:{limit:async()=>({success:true})},MAIL_SENDER:'test@example.com',MAIL_GLOBAL_DAILY_LIMIT:'20',BREVO_API_KEY:'fixture'};
@@ -263,7 +264,8 @@ test('a reviewed move retires the previous invoice authorization without creatin
  assert.equal((await f.finish()).state,'verified');
  assert.equal(f.sql.prepare("SELECT count(*) n FROM mail_installations WHERE scope='notifications' AND revoked=0").get().n,0);
  assert.equal((await f.client.invoiceReview(f.binding)).state,'unavailable');
- assert.equal((await f.call('invoice-review',{deviceId:randomUUID(),nextToken:token()},f.nextToken)).status,409);
+ assert.equal((await f.call('invoice-review',{deviceId:randomUUID(),nextToken:token()},f.nextToken)).state,'pending');
+ assert.equal(f.sql.prepare("SELECT count(*) n FROM mail_installations WHERE scope='notifications' AND revoked=0").get().n,0);
 });
 test('unreviewed replacement requests stay generic even with the replacement service enabled',async t=>{
  const f=await registeredProof(t);
@@ -433,4 +435,64 @@ test('lost approval reply is recovered only by a live device check',async t=>{
  assert.equal((await client.invoiceReview(f.binding,true)).state,'approved');
  assert.equal(f.sql.prepare('SELECT count(*) n FROM mail_invoice_review').get().n,1);
  assert.equal(f.sends.length,1);
+});
+
+async function movedDesktop(t){
+ const f=await replacement(t);
+ assert.equal((await f.finish()).state,'verified');
+ const root=f.records.get('mailnext-'+f.binding.credentialId);
+ const ownerId='self_'+f.target;
+ const binding={...f.binding,ownerId,installationId:f.target};
+ f.records.set('mailnext-'+root.id,{...root,ownerId,installationId:f.target,token:f.nextToken});
+ Object.assign(f.env,{MAIL_INVOICE_REVIEW_ENABLED:'true',MAIL_TRUSTED_INVOICE_OWNER:binding.email,
+  MAIL_INVOICE_MAILBOX_ENABLED:'true',MAIL_CUSTOMER_VERIFICATION_ENABLED:'true',
+  MAIL_CUSTOMER_VERIFICATION_SECRET:token(),MAIL_CUSTOMER_FINANCIAL_ENABLED:'true'});
+ const check=()=>f.client.invoiceReview(binding,true);
+ const approve=()=>f.sql.exec("UPDATE mail_invoice_review SET approval_ref='reviewed-device',approved_at=unixepoch()");
+ return {...f,check,approve,binding,original:f.binding.ownerId};
+}
+
+test('replacement needs independent approval, then new customer consent and OTP, retaining ledger identity',async t=>{
+ const f=await movedDesktop(t);
+ assert.equal((await f.check()).state,'pending');
+ assert.equal((await f.check()).state,'pending');
+ assert.equal(f.sql.prepare('SELECT approved_at FROM mail_invoice_review').get().approved_at,null);
+ assert.equal((await f.call('invoice-review',{deviceId:randomUUID(),nextToken:token()},f.nextToken)).status,409);
+ f.approve();
+ assert.equal((await f.check()).state,'approved');
+ assert.equal(f.sql.prepare("SELECT owner_id FROM mail_installations WHERE scope='notifications'").get().owner_id,f.original);
+ const scope={shopId:'test',customerId:'buyer',preferenceRevision:randomUUID()};
+ const common={credentialId:f.binding.credentialId,expectedOwnerId:f.binding.ownerId,
+   customerEmail:'customer@example.com',expectedInstallationId:f.target,expectedEmail:f.binding.email,stillCurrent:async()=>true};
+ const verify=(operation,extra={})=>f.client.customerVerification({...common,...scope,customerEmail:'customer@example.com',invoiceConsent:true,operation,...extra});
+ const inspect=()=>f.client.customerFinancial({...common,operation:'inspect',kind:'customer-invoice',body:{binding:scope}});
+ assert.notEqual((await verify('request',{invoiceConsent:false})).state,'accepted');
+ const {state,challengeId}=await verify('request');
+ assert.equal(state,'accepted');
+ assert.notEqual((await inspect()).state,'authorized');
+ assert.equal((await verify('confirm',{challengeId,code:f.code()})).state,'verified');
+ assert.equal((await inspect()).state,'authorized');
+ assert.deepEqual(f.sql.prepare('SELECT kind FROM mail_customer_financial_grants WHERE enabled=1').all().map(x=>x.kind),['customer-invoice']);
+ f.env.MAIL_REVIEWED_MOVE_ENABLED='false';
+ assert.notEqual((await inspect()).state,'authorized');
+ f.env.MAIL_REVIEWED_MOVE_ENABLED='true';
+ f.sql.exec('UPDATE mail_invoice_review SET revoked=1');
+ assert.equal(f.sql.prepare("SELECT revoked FROM mail_installations WHERE scope='notifications'").get().revoked,1);
+ assert.notEqual((await inspect()).state,'authorized');
+});
+for(const change of ['cancelled=1','consumed_at=NULL','owner_revision=2']){
+ test('replacement review fails closed on '+change,async t=>{
+  const f=await movedDesktop(t);
+  assert.equal((await f.check()).state,'pending');
+  f.sql.exec('UPDATE mail_owner_move SET '+change);
+  assert.throws(f.approve,/Owner review required/);
+  assert.notEqual((await f.check()).state,'approved');
+ });
+}
+test('rollback and reapply do not revive old devices or bypass a pending decision',async t=>{
+ const f=await movedDesktop(t);
+ assert.equal((await f.check()).state,'pending');
+ for(const prefix of ['rollback-',''])f.sql.exec(readFileSync(new URL('../cloud/mail-relay/staging/'+prefix+'reviewed-invoices.sql',import.meta.url),'utf8'));
+ assert.equal((await f.check()).state,'pending');
+ assert.equal((await f.call('status',{},f.bearer)).status,409);
 });

@@ -150,17 +150,24 @@ async function dispatch(request,env,fetchImpl,admit){
  const invoiceDevice=/^self_[a-f0-9-]{36}$/.test(authorization.ownerId)&&authorization.ownerId!=='self_'+authorization.installationId;
  if(admit && (!invoiceDevice||authorization.ownerId!=='self_'+env.APPROVED_SETUP_ID||
     authorization.recipient!==env.APPROVED_OWNER_EMAIL))return response(403,'unavailable');
+ let statusOwner=authorization.ownerId;
  if(invoiceDevice){
   if(!(customerRevocation||statusOnly||customerVerification||customerGrant==='customer-invoice'||customerFinancial==='customer-invoice'||renewal))return response(403,'unavailable');
   if(!customerRevocation&&env.MAIL_INVOICE_REVIEW_ENABLED!=='true')return response(503,'unavailable');
   try{
-   const live=await env.DB.prepare(`SELECT 1 AS allowed FROM mail_invoice_review r
+   const movedInvoice=!admit&&env.MAIL_RELAY_MODE==='staging'&&env.MAIL_REVIEWED_MOVE_ENABLED==='true'?` OR EXISTS(
+    SELECT 1 FROM mail_reviewed_invoice_source mv WHERE mv.target_id=i.installation_id
+    AND mv.owner_id=i.owner_id AND mv.owner_revision=i.owner_revision AND mv.consumed_at<=r.requested_at)`:'';
+   const live=await env.DB.prepare(`SELECT i.installation_id AS source FROM mail_invoice_review r
     JOIN mail_installations i ON i.installation_id=r.source_id
-    WHERE r.device_id=? AND i.owner_id=? AND i.owner_id='self_'||i.installation_id
+    WHERE r.device_id=? AND i.owner_id=? AND (i.owner_id='self_'||i.installation_id${movedInvoice})
     AND r.approved_at IS NOT NULL AND r.approved_at<=? AND r.revoked=0 AND r.owner_revision=? AND i.owner_revision=r.owner_revision
     AND i.scope='verification' AND i.revoked=0 AND i.expires_at>?`)
     .bind(authorization.installationId,authorization.ownerId,Math.floor(Date.now()/1000),authorization.revision,Math.floor(Date.now()/1000)).first();
    if(!live)return response(403,'unavailable');
+   // Windows binds the device to its local signup ID. Keep the real
+   // owner for every grant, rate limit and ledger operation.
+   if(movedInvoice&&statusOnly)statusOwner='self_'+live.source;
   }catch{return response(503,'unavailable');}
  }
  try{if(!(await env.MAIL_RATE_LIMIT.limit({key:'owner:'+authorization.ownerId})).success)return response(429,'unavailable');}catch{return response(503,'unavailable');}
@@ -219,7 +226,7 @@ async function dispatch(request,env,fetchImpl,admit){
  if(statusOnly){
   let body;try{body=await readBoundedJson(request,4096);}catch{return response(400,'not-submitted');}
   if(!only(body,[])||Object.keys(body).length)return response(400,'not-submitted');
-  return new Response(JSON.stringify({state:'authorized',ownerId:authorization.ownerId,installationId:authorization.installationId,email:authorization.recipient,revision:authorization.revision,expiresAt:authorization.expiresAt,scope:authorization.kind==='owner-verification'?'verification':'notifications'}),{status:200,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+  return new Response(JSON.stringify({state:'authorized',ownerId:statusOwner,installationId:authorization.installationId,email:authorization.recipient,revision:authorization.revision,expiresAt:authorization.expiresAt,scope:authorization.kind==='owner-verification'?'verification':'notifications'}),{status:200,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
  }
  if(verification){
   if(typeof env.MAIL_VERIFICATION_SECRET!=='string'||! /^[A-Za-z0-9_-]{43}$/.test(env.MAIL_VERIFICATION_SECRET))return response(503,'unavailable');
