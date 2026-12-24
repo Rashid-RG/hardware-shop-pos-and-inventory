@@ -8,9 +8,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
-const code=fs.readFileSync(new URL('../server.ts',import.meta.url),'utf8');
-for(const order of ['timeout-first','settle-first','reply-first','failed-stage','retained-intent','ownership-denied',...(process.env.ARS_WAKE_ISOLATED_PG==='1'?['event-loop-stall']:[])]){
+const candidate=fs.readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+for(const order of ['timeout-first','settle-first','reply-first','failed-stage','retained-intent','ownership-denied',...(process.env.ARS_WAKE_ISOLATED_PG==='1'?['baseline-stall','event-loop-stall']:[])]){
 test('scheduler checks durable settlement and ownership for '+order,async testContext=>{
+ const baseline=order==='baseline-stall';
+ const code=baseline?fs.readFileSync(new URL('../.wake-baseline/server.ts',import.meta.url),'utf8'):candidate;
+ if(baseline)assert.notEqual(code,candidate);
  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ars-overlap-')));
  testContext.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const identity={pid:process.pid,pipe:'ars-pos-'+'1'.repeat(32)},file=path.join(root,checkpointName(identity.pipe));
@@ -49,7 +52,7 @@ test('scheduler checks durable settlement and ownership for '+order,async testCo
  singleWriterLease:{async query(sql,args){
    reads++;
    if(reads===1){
-    if(order==='event-loop-stall'){
+    if(baseline||order==='event-loop-stall'){
      // Freeze only the test runner with the actual ownership read pending.
      // Windows and PostgreSQL keep running. Either timer ordering is valid.
      const start=Date.now();
@@ -84,6 +87,22 @@ test('scheduler checks durable settlement and ownership for '+order,async testCo
  if(!work||!ctx.backgroundMutationActive)throw Error('background cycle missing');
  const verify=vm.runInNewContext(stripTypeScriptTypes(code.slice(code.indexOf('const registeredDesktopNeedsWriterCheck='),code.indexOf('const stopWriterLeaseWatchdog=')))+'\nverifyWriterRead',ctx);
  const ok=await verify(ctx.singleWriterLease);await work;
+ if(db&&(baseline||order==='event-loop-stall')){
+  const proof=await db.query(`SELECT pg_backend_pid() AS pid, EXISTS (
+    SELECT 1 FROM pg_locks WHERE locktype='advisory' AND granted AND pid=pg_backend_pid()
+     AND classid=1642958133 AND objid=1 AND objsubid=2 AND mode='ExclusiveLock'
+  ) AS owned`);
+  assert.equal(proof.rows[0].pid,db.processID);
+  assert.equal(proof.rows[0].owned,true);
+  assert.equal(ctx.databaseWriteHealthy,!baseline);
+  console.log(baseline?'Original TEST':'Candidate','same backend still owns writer, healthy:',ok,'reads:',reads);
+  if(baseline){
+   assert.equal(ok,false);
+   assert.equal(reads,1);
+   assert.equal(JSON.parse(fs.readFileSync(file)).phase,'busy');
+   return;
+  }
+ }
  assert.equal(ok,!blocked);
  assert.equal(reads,['failed-stage','retained-intent'].includes(order)?1:2);
  assert.equal(JSON.parse(fs.readFileSync(file)).phase,blocked?'busy':'idle');

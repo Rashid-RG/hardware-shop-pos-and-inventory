@@ -19,6 +19,16 @@ jobs:
       - name: Exercise writer checks and scheduler in temporary folders
         run: node --test tests/wake-background.test.mjs tests/writer-heartbeat-recheck.test.mjs tests/writer-observation.test.mjs tests/wake-scheduler.test.mjs tests/desktop-idle-rearm.test.mjs tests/operational-background-guard.test.mjs tests/server-writer-lease-loss.test.mjs
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Type-check project
+        run: npm run lint
+      - name: Read original TEST server for the paired regression
+        uses: actions/checkout@v4
+        with:
+          ref: 36cc186bf6d837d7670cf1a7e50cd63d1121723b
+          persist-credentials: false
+          path: .wake-baseline
+          sparse-checkout: server.ts
+          sparse-checkout-cone-mode: false
       - name: Run writer tests on disposable Windows PostgreSQL
         shell: pwsh
         run: |
