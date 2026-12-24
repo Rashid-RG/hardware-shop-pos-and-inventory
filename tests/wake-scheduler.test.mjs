@@ -1,0 +1,71 @@
+import {createDesktopSessionCheckpoint,checkpointName} from '../scripts/windows-desktop-session-checkpoint.mjs';
+import {runOperationalStages} from '../scripts/operational-background-guard.mjs';
+import * as hb from '../scripts/writer-heartbeat-recheck.mjs';
+import {stripTypeScriptTypes} from 'node:module';
+import vm from 'node:vm';
+import fs from 'node:fs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import os from 'node:os';
+import path from 'node:path';
+const code=fs.readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+for(const order of ['timeout-first','settle-first','reply-first','failed-stage','retained-intent','ownership-denied']){
+test('scheduler checks durable settlement and ownership for '+order,async testContext=>{
+ const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ars-overlap-')));
+ testContext.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const identity={pid:process.pid,pipe:'ars-pos-'+'1'.repeat(32)},file=path.join(root,checkpointName(identity.pipe));
+ let t=90000,reads=0,release;
+ let db;
+ if(process.env.ARS_WAKE_ISOLATED_PG==='1'){
+  const url=new URL(process.env.DATABASE_URL);
+  assert.equal(url.origin,'null');
+  assert.equal(url.protocol,'postgresql:');
+  assert.equal(url.hostname,'127.0.0.1');
+  assert.equal(url.pathname,'/hardware_pos_ci');
+  assert.equal(url.port,'55438');
+  assert.ok(!url.search&&!url.hash&&process.env.GITHUB_ACTIONS==='true');
+  const {default:pg}=await import('pg');
+  db=new pg.Client({connectionString:url.href,query_timeout:5000,connectionTimeoutMillis:5000});
+  await db.connect();
+  testContext.after(()=>db.end());
+  if(order!=='ownership-denied'){
+   const lock=await db.query('SELECT pg_try_advisory_lock(1642958133,1) AS owned');
+   assert.equal(lock.rows[0].owned,true);
+  }
+ }
+ const blocked=['failed-stage','retained-intent','ownership-denied'].includes(order);
+ const ctx={...hb,confirmRegisteredIdleWriterHeartbeat:(p,o)=>hb.confirmRegisteredIdleWriterHeartbeat(p,{...o,now:()=>t}),Error,console:{...console,error(...args){if(order!=='failed-stage')throw Error(String(args[0]));}},Date:{now:()=>t},desktopWriterCheckDue:(a,b=t)=>hb.desktopWriterCheckDue(a,b),singleFlightWriterRead:hb.createWriterReadSingleFlight(),setTimeout,manualBackupRunning:false,pendingMutationRequests:0,startupGateHeld:false,shutdownRequested:false,writerHeartbeatRetrying:false,lastWriterVerificationAt:t,writerActivityEpoch:1n,backgroundMutationActive:true,databaseWriteHealthy:true,interruptedWriteRequiresReview:false,SINGLE_WRITER_LOCK_CLASS:1642958133,SINGLE_WRITER_LOCK_ID:1,
+ singleWriterLease:{async query(sql,args){
+   reads++;
+   if(reads===1){
+    t+=27179735;
+    if(order==='retained-intent')fs.writeFileSync(path.join(root,'commit-intent-fixture.json'),'{}');
+    if(order==='settle-first'){release();await work;}
+    if(order!=='reply-first'){
+     try{
+      if(db)return await db.query({text:'SELECT pg_sleep(0.4)',query_timeout:100});
+      throw Error('Query read timeout');
+     }finally{if(order!=='settle-first')setTimeout(release,30);}
+    }
+    setTimeout(release,30);
+   }
+   if(db)return db.query(sql,args);
+   return {rows:[{owned:order!=='ownership-denied'}]};
+ }},
+ flagWriterLeaseLoss(){ctx.databaseWriteHealthy=false;cp.invalidate();}};
+ const cp=createDesktopSessionCheckpoint({file,identity,mayIdle:()=>ctx.databaseWriteHealthy});
+ cp.startupFinished();ctx.desktopCheckpoint=cp;
+ Object.assign(ctx,{runOperationalStages,desktopUpdateMonitor:null,desktopBackgroundCycleAllowed:()=>true,nativeCoordinator:null,recoveryBusinessAllowed:()=>true,backgroundAllowed:()=>true,quietBetweenStages:()=>!ctx.writerHeartbeatRetrying&&!ctx.singleFlightWriterRead.pending(ctx.singleWriterLease)&&!ctx.desktopWriterCheckDue(ctx.lastWriterVerificationAt),pool:{},startOperationalDesktopServices(){},beginDesktopActivity:category=>cp.enter(category),runOutstandingSchedules:()=>new Promise((resolve,reject)=>release=()=>order==='failed-stage'?reject(Error('simulated stage failure')):resolve()),backgroundMutationActive:false,settledBackgroundEpoch:undefined});
+ for(const k of ['queueOwnerDigest','queueSystemNotifications','deliverInvoiceEmail','recoverCustomerEmail','syncHostedCustomerRevocations','planCustomerEmail','deliverCustomerEmail','refreshOwnerProof'])ctx[k]=()=>{throw Error('unexpected next stage')};
+ const report=code.slice(code.indexOf('const observedBackgroundStage='),code.indexOf('const outstandingReportTimer='));
+ const work=vm.runInNewContext(stripTypeScriptTypes(report)+'\nreportTick();reportWork',ctx);
+ if(!work||!ctx.backgroundMutationActive)throw Error('background cycle missing');
+ const verify=vm.runInNewContext(stripTypeScriptTypes(code.slice(code.indexOf('const registeredDesktopNeedsWriterCheck='),code.indexOf('const stopWriterLeaseWatchdog=')))+'\nverifyWriterRead',ctx);
+ const ok=await verify(ctx.singleWriterLease);await work;
+ assert.equal(ok,!blocked);
+ assert.equal(reads,['failed-stage','retained-intent'].includes(order)?1:2);
+ assert.equal(JSON.parse(fs.readFileSync(file)).phase,blocked?'busy':'idle');
+ assert.equal(ctx.writerHeartbeatRetrying,false);
+ assert.equal(fs.readdirSync(root).some(n=>n.includes('diagnostic')),order==='failed-stage');
+});
+}

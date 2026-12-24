@@ -438,6 +438,8 @@ let idleProjectionRunning=false,lastIdleProjectionAttempt=-Infinity,lastIdleProj
 const singleFlightWriterRead=createWriterReadSingleFlight();
 let pendingMutationRequests=0;
 let backgroundMutationActive=false;
+// A receipt for one completed scheduler cycle. Never a recovery credential.
+let settledBackgroundEpoch:bigint|undefined;
 // A completed operation must not disappear from an in-flight timeout check.
 let writerActivityEpoch=0n;
 const invalidateDesktopCheckpoint=()=>{continuityStartupRetry?.stop();continuityIncident=null;try{desktopCheckpoint?.invalidate();}catch(error){console.error('Desktop checkpoint could not be invalidated.',error);}};
@@ -457,7 +459,11 @@ const beginDesktopActivity=(category:'database'|'request'|'background'='database
 // Non-authorizing diagnostics: fixed categories only, never exception text,
  // SQL, connection URLs, credentials, or a new recovery authorization.
 const retainManagedWriterFailure=(error:unknown,origin:'transport'|'heartbeat'|'commit'|'startup',prior?:{activity:string;checkpointDigest?:string;sequence?:number})=>{
-  if(!managedDesktopCheckpoint||!desktopCheckpoint||process.platform!=='win32')return;
+  if(!desktopCheckpoint||process.platform!=='win32')return;
+  // Fresh desktop sessions previously retained only the activity observation.
+  // Capture uncertain losses separately, never as managed recovery evidence.
+  const ordinaryLoss=!managedDesktopCheckpoint;
+  if(ordinaryLoss&&prior?.activity!=='unsettled-or-unknown')return;
   try{
     const loc=installedStartupLocations(),pipe=(process.env.ARS_DESKTOP_SHUTDOWN_PIPE||'').split('\\').pop()||'';
     if(!/^ars-pos-[a-f0-9]{32}$/.test(pipe)||fs.realpathSync(loc.control).toLowerCase()!==loc.control.toLowerCase())return;
@@ -465,6 +471,21 @@ const retainManagedWriterFailure=(error:unknown,origin:'transport'|'heartbeat'|'
     const r=parseDesktopEvidence(checkpoint);
     if(r.pid!==process.pid||r.pipe!==pipe)return;
     const file=path.join(loc.control,'session-diagnostic-'+pipe.slice(8)+'-writer-cause.json');
+    if(ordinaryLoss){
+      const marker=parseDesktopEvidence(readDesktopEvidence(path.join(loc.runtime,'.ars-writer-loss.json'),8192));
+      if(marker.schema!==1||marker.pid!==process.pid||marker.reason!=='writer-lease-lost'||marker.reconciliationRequired!==true)return;
+      const report={schema:1,kind:'windows-desktop-writer-observation',origin,
+        classification:classifyWriterFailure(error),recordedAt:new Date().toISOString(),
+        startupGateHeld,shutdownRequested,backgroundMutationActive,manualBackupRunning,
+        pendingMutation:pendingMutationRequests>0,heartbeatRetrying:writerHeartbeatRetrying,
+        startupAllowed:false,recoveryAllowed:false,automaticReplayAllowed:false};
+      const target=path.join(loc.control,'session-diagnostic-'+pipe.slice(8)+'-writer-observation.json');
+      const data=Buffer.from(JSON.stringify(report)+'\n');
+      const out=fs.openSync(target,'wx',0o600);
+      try{if(fs.writeSync(out,data)!==data.length)throw Error('Incomplete writer observation.');fs.fsyncSync(out);}
+      finally{fs.closeSync(out);}
+      return;
+    }
     // Preserve the previous idle digest only for an adjacent, same-session
     // transition. Never create a publication or restart record here.
     let beforeLoss;
@@ -837,9 +858,33 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
   if(pause)writerHeartbeatRetrying=true;
   return singleFlightWriterRead(client,async()=>{
     try{
+      const session=desktopCheckpoint,epoch=writerActivityEpoch;
+      const backgroundOnly=()=>!!session&&session===desktopCheckpoint&&singleWriterLease===client&&
+        databaseWriteHealthy&&!interruptedWriteRequiresReview&&!shutdownRequested&&!startupGateHeld&&
+        pendingMutationRequests===0&&!manualBackupRunning&&writerActivityEpoch===epoch;
+      // On resume the scheduler can be unwinding its last stage. Pause new
+      // admissions before the first probe. Never cancel the task, force idle,
+      // clear a fault, or interpret elapsed time as proof of settlement.
+      const settleBackground=async()=>{
+        writerHeartbeatRetrying=true;
+        for(let i=0;i<40&&backgroundMutationActive&&backgroundOnly();i++)
+          await new Promise<void>(resolve=>setTimeout(resolve,50));
+      };
+      if(backgroundMutationActive&&backgroundOnly()&&registeredDesktopNeedsWriterCheck()){
+        await settleBackground();
+        if(!backgroundOnly())return false;
+      }
+      const beganDuringBackground=!!session&&backgroundMutationActive&&backgroundOnly();
+      let reads=0,stalePositive=false,firstReadAt=0;
+      let suspendedTimeout:unknown;
       const probe=async()=>{
+        const started=Date.now();
+        if(++reads===1)firstReadAt=started;
         const result=await client.query<{owned:boolean}>("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=$1::oid AND objid=$2::oid AND objsubid=2 AND mode='ExclusiveLock' AND granted AND pid=pg_backend_pid()) AS owned",[SINGLE_WRITER_LOCK_CLASS,SINGLE_WRITER_LOCK_ID]);
-        return result.rows.length===1&&result.rows[0]?.owned===true;
+        const affirmative=result.rows.length===1&&result.rows[0]?.owned===true;
+        const finished=Date.now();
+        stalePositive=affirmative&&finished>started&&desktopWriterCheckDue(started,finished);
+        return affirmative;
       };
       // Only an already-running read may finish during ordinary close.
       // Keep admission shut and require its exact original idle evidence.
@@ -849,7 +894,7 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
         activityEpoch:()=>writerActivityEpoch,
         onRetry:()=>{writerHeartbeatRetrying=true;console.warn('Writer heartbeat delayed; verifying the same session. New requests temporarily paused.');}
       };
-      const owned=desktopCheckpoint
+      let owned=desktopCheckpoint
         ? await confirmRegisteredIdleWriterHeartbeat(probe,{...heartbeatOptions,lastVerifiedAt:lastWriterVerificationAt,allowSlowWake:()=>!shutdownRequested,
           closingIdle:()=>shutdownRequested&&!!observedIdle,
           idleCheckpoint:()=>{
@@ -859,8 +904,34 @@ const verifyWriterRead=(client:Client,pause=false):Promise<boolean>=>{
             observedIdle??=digest;
             return digest;
           }
+        }).catch((error:unknown)=>{
+          // The overdue timer can run before or after the stage finishes.
+          // If already finished, require a receipt for this exact cycle.
+          // Elapsed time alone cannot establish ownership or settlement.
+          const elapsed=Date.now()-firstReadAt;
+          if(!beganDuringBackground||(!backgroundMutationActive&&settledBackgroundEpoch!==epoch)||!backgroundOnly()||
+             reads!==1||firstReadAt<=0||!Number.isFinite(elapsed)||elapsed<=8000||
+             !(error instanceof Error)||error.message!=='Query read timeout')throw error;
+          suspendedTimeout=error;
+          return false;
         })
         : await confirmIdleWriterHeartbeat(probe,heartbeatOptions);
+      // Require a durable idle checkpoint on both sides of one new read.
+      // Never repeat a commit, denial, transport failure or business request.
+      if(!owned&&beganDuringBackground&&reads===1&&(stalePositive||suspendedTimeout)&&backgroundOnly()){
+        await settleBackground();
+        const settledDigest=()=>{
+          if(!session||!backgroundOnly()||backgroundMutationActive)return undefined;
+          const r=session.observeBeforeWriterLoss();
+          return r.activity==='idle-observed'?r.checkpointDigest:undefined;
+        };
+        const digest=settledDigest();
+        if(typeof digest==='string'&&/^[a-f0-9]{64}$/.test(digest)){
+          const freshStart=Date.now();
+          owned=await probe()&&settledDigest()===digest&&!desktopWriterCheckDue(freshStart,Date.now());
+        }
+      }
+      if(!owned&&suspendedTimeout)throw suspendedTimeout;
       if(!owned){flagWriterLeaseLoss(client,Error('Writer heartbeat ownership not verified.'),'heartbeat');return false;}
       if(singleWriterLease!==client||!databaseWriteHealthy||interruptedWriteRequiresReview||shutdownRequested)return false;
       lastWriterVerificationAt=Date.now();
@@ -11217,10 +11288,15 @@ async function startServer() {
     try{finish=beginDesktopActivity('background');}catch{return;}
     let settled=true;
     writerActivityEpoch++;backgroundMutationActive=true;
+    const cycleEpoch=writerActivityEpoch;
+    settledBackgroundEpoch=undefined;
     reportWork=runOperationalStages(backgroundAllowed,[observedBackgroundStage('outstanding-schedules',()=>runOutstandingSchedules(pool)),observedBackgroundStage('local-backup',()=>dailyInstalledLocalBackup()),observedBackgroundStage('cloud-backup',()=>dailyInstalledCloudBackup()),observedBackgroundStage('whatsapp-reminders',()=>runWhatsAppReminders(pool,backgroundAllowed)),observedBackgroundStage('owner-digest',queueOwnerDigest),observedBackgroundStage('system-notifications',queueSystemNotifications),observedBackgroundStage('invoice-email',deliverInvoiceEmail),observedBackgroundStage('customer-email-recovery',recoverCustomerEmail),observedBackgroundStage('customer-consent-revocation',syncHostedCustomerRevocations),observedBackgroundStage('customer-email-planning',planCustomerEmail),observedBackgroundStage('customer-email-delivery',deliverCustomerEmail),observedBackgroundStage('owner-proof',refreshOwnerProof)],quietBetweenStages)
       .then(()=>undefined).catch(e=>{settled=false;console.error('Outstanding schedule failed',e);})
       .finally(()=>{
         reportWork=null;backgroundMutationActive=false;finish?.(settled);
+        if(finish&&settled&&cycleEpoch===writerActivityEpoch&&databaseWriteHealthy&&
+           !interruptedWriteRequiresReview&&!shutdownRequested)
+          settledBackgroundEpoch=cycleEpoch;
         // Settle the previous stage before checking a stale writer, so a
         // completed background task does not masquerade as an active write.
         if(!settled||shutdownRequested||interruptedWriteRequiresReview)return;
