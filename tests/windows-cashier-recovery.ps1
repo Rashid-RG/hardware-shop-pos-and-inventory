@@ -6,7 +6,7 @@ $file=Join-Path $PSScriptRoot '..\scripts\show-windows-recovery-center.ps1'
 $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($file,[ref]$tokens,[ref]$errors)
 if ($errors.Count) {throw ($errors -join ' ')}
-foreach ($name in @('Get-ArsRestartMessage','Get-ArsFollowupTopics','Get-ArsRetainedStep','Read-ArsIncidentReviewNotes','Get-ArsCashierHandoff','Get-ArsCashierSummary','Get-ArsSupportSummary','Get-ArsReviewGuidance','Test-ArsReviewSuggestion')) {
+foreach ($name in @('Get-ArsRestartMessage','Get-ArsFollowupTopics','Get-ArsRetainedStep','Read-ArsIncidentReviewNotes','Get-ArsCashierHandoff','Test-ArsCheckInApp','Get-ArsCashierSummary','Get-ArsSupportSummary','Get-ArsReviewGuidance','Test-ArsReviewSuggestion')) {
  $fn=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
  if (-not $fn) {throw "Missing $name"}
  . ([scriptblock]::Create($fn.Extent.Text))
@@ -56,10 +56,28 @@ $details.progress='review-only'
 if ((Get-ArsRetainedStep $savedCheck $details) -cne 'approval') {throw 'Explicit review unavailable'}
 $details.reviewIncident='b'*64
 if ((Get-ArsRetainedStep $savedCheck $details) -cnotlike 'ARS-CHECK*') {throw 'Changed incident accepted'}
+# A missing incident is a status check, never a billing clearance.
+$absent=@{state='no-incident-record';startupAllowed=$false;recoveryAllowed=$false}
+$prompt=Get-ArsCashierSummary $absent
+if (-not (Test-ArsCheckInApp $absent) -or $prompt -notmatch 'Close this window' -or
+    $prompt -notmatch 'cannot unlock billing' -or $prompt -match 'Copy support summary') {throw 'Misleading status action'}
+foreach ($key in @('startupAllowed','recoveryAllowed')) {
+ foreach ($invalid in @($true,'false',0,$null)) {
+  $bad=$absent.Clone()
+  $bad[$key]=$invalid
+  if ((Test-ArsCheckInApp $bad) -or (Get-ArsCashierSummary $bad) -notmatch 'Copy support summary') {throw 'Invalid status accepted'}
+ }
+}
 $checks=@{databaseIdentityMatched=$true;noDatabaseActivityObserved=$true;evidenceIntegrityMatched=$true;restoreReceiptMatched=$true}
 $data=@{state='preflight-matched-review-required';checks=$checks;database='private-fixture'}
 $summary=Get-ArsCashierSummary $data
 if ($summary -notmatch 'ARS-REVIEW' -or $summary -match 'private-fixture' -or $summary -notmatch 'Do not repeat') {throw 'Cashier summary failed'}
+foreach ($key in @('databaseIdentityMatched','noDatabaseActivityObserved','evidenceIntegrityMatched','restoreReceiptMatched')) {
+ $checks[$key]='true'
+ $prompt=Get-ArsCashierSummary $data
+ if ($prompt -match 'ARS-REVIEW|private-fixture' -or $prompt -notmatch 'Copy support summary') {throw 'Unverified report shown as matched'}
+ $checks[$key]=$true
+}
 $checks.noDatabaseActivityObserved=$false
 if ((Get-ArsCashierSummary $data) -notmatch 'ARS-SESSION') {throw 'Unsettled session not reported'}
 if ((Get-ArsCashierSummary $null) -notmatch 'ARS-CHECK') {throw 'Missing report not handled'}

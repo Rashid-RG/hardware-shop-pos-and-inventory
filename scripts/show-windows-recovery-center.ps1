@@ -676,7 +676,7 @@ $continuationImport.Add_Click({
 # Presentation only: the recommended control is an existing protected
 # action, not a new workflow. Showing or moving it never executes it.
 $advancedRecovery=New-Object Windows.Forms.CheckBox
-$advancedRecovery.Text='Guided administrator review'
+$advancedRecovery.Text='Administrator tools (optional)'
 $advancedRecovery.SetBounds(26,492,300,30)
 $allTools=New-Object Windows.Forms.CheckBox
 $allTools.Text='Show all support tools'
@@ -793,6 +793,10 @@ $script:supportSummary=''
 $copySummary=New-Object Windows.Forms.Button
 $copySummary.SetBounds(179,450,365,36)
 $copySummary.Visible=$false
+$copySummary.AccessibleDescription='Copies a summary for your administrator. Nothing is sent automatically.'
+$copySummary.BackColor=[Drawing.Color]::FromArgb(24,64,106)
+$copySummary.ForeColor=[Drawing.Color]::White
+$copySummary.UseVisualStyleBackColor=$false
 $form.Controls.Add($copySummary)
 function Set-ArsSupportSummary([string]$Summary='') {
  $script:supportSummary=$Summary
@@ -804,7 +808,17 @@ $copySummary.Add_Click({
  try {
   [Windows.Forms.Clipboard]::SetText($script:supportSummary)
   $copySummary.Text='Copied - share with your administrator'
- } catch {$copySummary.Text='Clipboard busy - click to retry'}
+  if (-not $advancedRecovery.Checked) {
+   $sub.Text='Paste the summary into a message to your administrator.'
+   $status.Text=$script:cashierMessage.Replace('Select Copy support summary and share it with your administrator.','Summary copied. Nothing has been sent automatically.')
+  }
+ } catch {
+  $copySummary.Text='Clipboard busy - click to retry'
+  if (-not $advancedRecovery.Checked) {
+   $sub.Text='Could not copy. Read the support code below to your administrator.'
+   $status.Text=$script:cashierMessage
+  }
+ }
 })
 function Get-ArsRetainedStep($Data,$Details) {
  $stop='ARS-CHECK | The review could not be confirmed. Keep all files and contact support.'
@@ -844,18 +858,30 @@ function Get-ArsCashierHandoff([string]$Message) {
  }
  return ($code+' | Billing paused. Check the previous session and last sale or payment. Do not repeat it, reinstall or restore.')
 }
+function Test-ArsCheckInApp($Data) {
+ return ($Data.state -is [string] -and $Data.state -ceq 'no-incident-record' -and
+     $Data.startupAllowed -is [bool] -and -not $Data.startupAllowed -and
+     $Data.recoveryAllowed -is [bool] -and -not $Data.recoveryAllowed)
+}
 function Get-ArsCashierSummary($Data) {
  # Only fixed text is shown. No database identifiers or customer records.
  $code='CHECK'
- if ($Data.state -ceq 'no-incident-record') {$code='STATUS'}
- elseif ($Data.state -cin @('preflight-matched-review-required','preflight-blocked')) {
-  if ($Data.checks.databaseIdentityMatched -ne $true) {$code='IDENTITY'}
-  elseif ($Data.checks.noDatabaseActivityObserved -ne $true) {$code='SESSION'}
-  elseif ($Data.checks.evidenceIntegrityMatched -ne $true -or $Data.checks.restoreReceiptMatched -ne $true) {$code='EVIDENCE'}
+ if (Test-ArsCheckInApp $Data) {
+  return "Close this window and check billing status in ARS.
+
+No incident file was found. This check cannot unlock billing.
+If billing stays paused, share this code with your administrator.
+
+Support code ARS-STATUS
+Do not repeat an unconfirmed sale or payment. Do not reinstall or restore a backup."
+ }
+ elseif ($Data.state -is [string] -and $Data.state -cin @('preflight-matched-review-required','preflight-blocked')) {
+  if ($Data.checks.databaseIdentityMatched -isnot [bool] -or -not $Data.checks.databaseIdentityMatched) {$code='IDENTITY'}
+  elseif ($Data.checks.noDatabaseActivityObserved -isnot [bool] -or -not $Data.checks.noDatabaseActivityObserved) {$code='SESSION'}
+  elseif ($Data.checks.evidenceIntegrityMatched -isnot [bool] -or -not $Data.checks.evidenceIntegrityMatched -or $Data.checks.restoreReceiptMatched -isnot [bool] -or -not $Data.checks.restoreReceiptMatched) {$code='EVIDENCE'}
   else {$code='REVIEW'}
  }
  $help=switch ($code) {
-  'STATUS' {'No incident file was found. Check billing status in ARS. This window cannot unlock billing.'}
   'SESSION' {'Another database session may still be open. Keep ARS open. Do not force it to close.'}
   'IDENTITY' {'The database could not be identified. Keep the existing installation and backups.'}
   'EVIDENCE' {'The recovery records could not be verified. Keep the existing backup.'}
@@ -880,11 +906,13 @@ function Get-ArsCashierSummary($Data) {
   $help='A database check took too long.'+[Environment]::NewLine+$help
  }
  return "Billing is paused. Do not repeat a sale or payment.
+
+Select Copy support summary and share it with your administrator.
+You do not need to fill in a form or choose a backup.
+
 $help
 
-Click Copy support summary and share it with your administrator. You can close this window.
 Support code ARS-$code
-
 Do not reinstall or restore a backup."
 }
 $script:cashierMessage=$status.Text
@@ -896,10 +924,14 @@ $advancedRecovery.Add_CheckedChanged({
  Set-ArsRecoveryRecommendation
  if ($advancedRecovery.Checked) {
   $script:cashierMessage='Select Check again for the current billing status.'
+  $sub.Text='Administrator review'
+  $notice.Text='Normal billing remains blocked until all required recovery checks pass.'
   $refresh.Text='Run diagnostics'
   $status.Text='Select Run diagnostics. When a next step is available, its button will appear beside Run diagnostics.'
  } else {
   $refresh.Text='Check again'
+  $sub.Text='ARS Distributors  |  Billing safety check'
+  $notice.Text='Do not repeat an unconfirmed sale or payment.'
   $status.Text=$script:cashierMessage
  }
 })
@@ -914,6 +946,11 @@ $refresh.Add_Click({
  Set-ArsRecoveryRecommendation
  $refresh.Enabled=$false
  $cashierMode=-not $advancedRecovery.Checked
+ $checkInApp=$false
+ if ($cashierMode) {
+  $sub.Text='ARS Distributors  |  Billing safety check'
+  $notice.Text='Checking only. No records will be changed.'
+ }
  $advancedRecovery.Enabled=$false
  $diagnosticStage='runtime-or-database-binding'
  $status.Text='Checking billing. Please wait...'
@@ -937,6 +974,7 @@ $refresh.Add_Click({
    $data=($raw -join [Environment]::NewLine) | ConvertFrom-Json
    if ($data.startupAllowed -ne $false -or $data.recoveryAllowed -ne $false) {throw 'Unexpected diagnostic output.'}
    Set-ArsSupportSummary (Get-ArsSupportSummary $data)
+   $checkInApp=Test-ArsCheckInApp $data
    $status.Text=Get-ArsCashierSummary $data
    return
   }
@@ -1199,8 +1237,18 @@ $refresh.Add_Click({
    $script:cashierMessage=$status.Text
    # The detailed report needs a verified snapshot. When unavailable, copy
    # only a fixed support code and safety instructions, never raw diagnostics.
-   if (-not $script:supportSummary) {
-    Set-ArsSupportSummary (Get-ArsCashierHandoff $script:cashierMessage)
+   if ($checkInApp) {
+    Set-ArsSupportSummary
+    $sub.Text='Next step  |  Check billing in ARS'
+    $notice.Text='Only ARS can confirm when billing is available.'
+    $form.ActiveControl=$close
+   } else {
+    if (-not $script:supportSummary) {
+     Set-ArsSupportSummary (Get-ArsCashierHandoff $script:cashierMessage)
+    }
+    $sub.Text='Next step  |  Share the support summary'
+    $notice.Text='Copying does not send a message or change your records.'
+    $form.ActiveControl=$copySummary
    }
   }
   $advancedRecovery.Enabled=$true

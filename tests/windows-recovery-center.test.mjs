@@ -262,3 +262,18 @@ test('managed heartbeat diagnostic preserves adjacent idle evidence without gran
  assert.deepEqual(await inspectWriterLoss(runtime),incident);
  assert.deepEqual(fs.readdirSync(runtime),['.ars-writer-loss.json']);
 });
+
+test('cashier check selects one next action and never copies automatically',()=>{
+ const handler=source.slice(source.indexOf('$refresh.Add_Click({'),source.indexOf('$form.Add_Shown({'));
+ assert.match(handler,/\$checkInApp=\$false[\s\S]*?\$checkInApp=Test-ArsCheckInApp \$data/);
+ const choice=handler.slice(handler.indexOf('if ($checkInApp)'));
+ const [status,review]=choice.split('} else {');
+ assert.match(status,/Set-ArsSupportSummary\s+\$sub.Text=/);
+ assert.match(status,/\$form.ActiveControl=\$close/);
+ assert.match(review,/Get-ArsCashierHandoff[\s\S]*?\$form.ActiveControl=\$copySummary/);
+ assert.doesNotMatch(handler,/Clipboard/);
+ const copy=source.slice(source.indexOf('$copySummary.Add_Click'),source.indexOf('function Get-ArsRetainedStep'));
+ assert.match(copy,/Clipboard\]::SetText\(\$script:supportSummary\)/);
+ assert.match(copy,/Read the support code/);
+ assert.doesNotMatch(copy,/ShowDialog|PerformClick|Start-Process|Invoke-WebRequest/);
+});

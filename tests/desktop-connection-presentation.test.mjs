@@ -278,3 +278,22 @@ test('a hung response body is replaced while timers run and cannot erase a newer
  assert.equal(seen.at(-1),'recovery-required');
  monitor.dispose();
 });
+
+test('sign-in and checkout distinguish automatic waiting from administrator help',()=>{
+ const app=readFileSync(new URL('../src/App.tsx',import.meta.url),'utf8');
+ const textFor=(start,variable,value)=>{
+  const line=app.split('\n').find(row=>row.includes(start));
+  assert.ok(line,start);
+  const expression=line.slice(line.indexOf('{'+variable),line.indexOf('}'));
+  return runInNewContext(expression.slice(1),{[variable]:value});
+ };
+ for(const [start,variable] of [["<p>{loginDatabaseStatus===",'loginDatabaseStatus'],['<span className="ml-2">{desktopConnection===','desktopConnection']]){
+  const automatic=textFor(start,variable,'recovery-checking');
+  assert.match(automatic,/Keep (ARS|the application) open/);
+  assert.doesNotMatch(automatic,/Database Recovery Center|Copy support/);
+  const help=textFor(start,variable,'recovery-required');
+  assert.match(help,/Maintenance Center.*Database Recovery Center.*[Ff]ollow the step shown/);
+  assert.match(help,/No form is needed/);
+ }
+ assert.match(app,/disabled=\{!workspaceReady\|\|billingPaused\}[^>]*[\s\S]*?billingPaused \? 'Billing paused'/);
+});
