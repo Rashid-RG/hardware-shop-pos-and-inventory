@@ -1,3 +1,4 @@
+# 1.0.53 TEST: full CI for reviewed 52154351 including idle wake, shutdown, invoice email and account recovery.
 # 1.0.51 TEST: check both refund transaction owners and queued notifications.
 # 1.0.49 TEST: verify trusted invoice setup, device renewal and customer consent before Windows acceptance.
 # Exercise the consented one-click and previously enrolled email flows in Chrome.
