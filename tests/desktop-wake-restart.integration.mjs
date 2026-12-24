@@ -144,8 +144,8 @@ for(const outcome of ['owned','denied','disconnected']){
  });
 }
 
-for(const outcome of ['owned','lost','changed','intent','timeout']){
- test('close during wake retry checks original idle evidence: '+outcome,async t=>{
+for(const pauseAt of [1,6,8])for(const outcome of ['owned','lost','changed','intent','timeout']){
+ test('close during wake retry checks original idle evidence: '+outcome+' after '+pauseAt+' timeouts',async t=>{
   const {EventEmitter}=await import('node:events');
   const {mkdtemp,rm,writeFile,realpath}=await import('node:fs/promises');
   const {join}=await import('node:path');
@@ -160,10 +160,10 @@ for(const outcome of ['owned','lost','changed','intent','timeout']){
   checkpoint.startupFinished();
   const client=new EventEmitter();
   client.query=async()=>{
-   if(++reads===1||outcome==='timeout')throw Error('Query read timeout');
+   if(++reads<=pauseAt||outcome==='timeout')throw Error('Query read timeout');
    return {rows:[{owned:outcome!=='lost'}]};
   };
-  const app=desktop(client,()=>reads===1?new Promise(resolve=>{release=resolve;}):Promise.resolve(),checkpoint);
+  const app=desktop(client,()=>reads===pauseAt?new Promise(resolve=>{release=resolve;}):Promise.resolve(),checkpoint);
   app.wake();
   app.tick();
   await wait(0);
@@ -176,7 +176,9 @@ for(const outcome of ['owned','lost','changed','intent','timeout']){
   release();
   assert.equal(await drained,false,'a closing session never resumes admissions');
   assert.equal(app.stats().losses,outcome==='owned'?0:1);
-  assert.equal(reads,outcome==='timeout'?6:['changed','intent'].includes(outcome)?1:2);
+  const finalRead=pauseAt+1;
+  assert.equal(reads,['changed','intent'].includes(outcome)?pauseAt:
+   outcome==='timeout'&&pauseAt===1?6:finalRead);
   app.tick();
   assert.equal(app.close(),undefined);
   if(outcome==='owned')assert.equal(checkpoint.finishShutdown(true),true);

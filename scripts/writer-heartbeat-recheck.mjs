@@ -51,7 +51,7 @@ const slowWaitMs=[10000,15000,20000];
 const longGap=(from,to,planned=0)=>Number.isFinite(from)&&from>0&&Number.isFinite(to)&&to-from-planned>=30000;
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 export async function confirmRegisteredIdleWriterHeartbeat(probe,{
- eligible,onRetry,activityEpoch=()=>0n,idleCheckpoint,lastVerifiedAt,now=Date.now,wait=delay,allowSlowWake=()=>false
+ eligible,onRetry,activityEpoch=()=>0n,idleCheckpoint,lastVerifiedAt,now=Date.now,wait=delay,allowSlowWake=()=>false,closingIdle=()=>false
 }){
  const epoch=activityEpoch(),checkpoint=idleCheckpoint();
  const unchanged=()=>eligible()&&activityEpoch()===epoch&&typeof checkpoint==='string'&&/^[a-f0-9]{64}$/.test(checkpoint)&&idleCheckpoint()===checkpoint;
@@ -113,7 +113,15 @@ export async function confirmRegisteredIdleWriterHeartbeat(probe,{
    // delay so the longer waits do not reset the retry counter on their own.
    const ms=extended?slowWaitMs[attempts-wakeWaitMs.length-1]:wakeWaitMs[attempts-1],from=now();
    await wait(ms);
-   if(extended&&allowSlowWake()!==true)return false;
+   if(extended&&allowSlowWake()!==true){
+    // Close may arrive during a wait already admitted while idle. Finish
+    // that one read only, with the original checkpoint on both sides.
+    // The caller keeps admission closed and drains the same writer.
+    if(closingIdle()!==true||!unchanged())return false;
+    const finalStart=now();
+    return (await probe())===true&&!desktopWriterCheckDue(finalStart,now())&&
+     closingIdle()===true&&unchanged();
+   }
    const until=now();
    slowWake ||= longGap(from,until,ms);
    if(desktopWriterCheckDue(from,until,ms+8000))attempts=0;

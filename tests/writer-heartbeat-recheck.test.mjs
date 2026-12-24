@@ -249,3 +249,23 @@ test('a first success crossing the previous verification deadline needs a fresh 
  },{...idle(),lastVerifiedAt:59000,now:()=>clock,onRetry:()=>{paused=true;}}),false);
  assert.equal(calls,2);
 });
+
+test('one last closing read cannot cross sleep, changed activity or a changed checkpoint',async()=>{
+ for(const change of ['sleep','activity','checkpoint','reopened','error']){
+  let calls=0,closing=false,clock=60000,epoch=0n,digest='a'.repeat(64);
+  const check=registered(async()=>{
+   if(++calls<=6)throw timeout();
+   if(change==='sleep')clock+=3600000;
+   if(change==='activity')epoch++;
+   if(change==='checkpoint')digest='b'.repeat(64);
+   if(change==='reopened')closing=false;
+   if(change==='error')throw Error('connection ended');
+   return true;
+  },{...idle(),now:()=>clock,activityEpoch:()=>epoch,idleCheckpoint:()=>digest,
+   wait:async()=>{if(calls===6)closing=true;},
+   allowSlowWake:()=>!closing,closingIdle:()=>closing});
+  if(change==='error')await assert.rejects(check,/connection ended/);
+  else assert.equal(await check,false);
+  assert.equal(calls,7);
+ }
+});
