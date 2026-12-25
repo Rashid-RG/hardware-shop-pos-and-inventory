@@ -6,6 +6,17 @@ on:
 permissions:
   contents: read
 jobs:
+  acceptance-inventory:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Locate existing native acceptance tests and local release helpers
+        shell: pwsh
+        run: |
+          git ls-files tests scripts .github/workflows docs | Select-String 'writer-loss|interrupt|recovery.*(accept|native|win)|sign.*update|update.*sign|update.*test|release.*test|test.*release|test.*update|recovery.*closure|incident.*restart'
+          git grep -l 'writerLossClosureEnabled' -- scripts tests
   windows:
     runs-on: windows-latest
     timeout-minutes: 15
