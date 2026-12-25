@@ -292,16 +292,21 @@ test('completed schema transaction receipts are verified before listener startup
  assert.match(cold,/!hex\(verifiedSchemaReceiptDigest\)/);
 });
 
-test('recovery hydration cannot rewrite normalized data or seed a database',()=>{
- const source=readFileSync(new URL('../server.ts',import.meta.url),'utf8');
+for(const [label,eol] of [['LF','\n'],['CRLF','\r\n']]){
+test('recovery hydration cannot rewrite normalized data or seed a database ('+label+')',()=>{
+ const checkout=readFileSync(new URL('../server.ts',import.meta.url),'utf8').replace(/\r?\n/g,eol);
+ const source=checkout.replace(/\r\n/g,'\n');
  const start=source.indexOf('  if(recoveryColdStart){\n    await runRecoverySchemaStage(async database=>');
+ assert.ok(start>=0,'Recovery initialization block missing');
  const end=source.indexOf('  await assertRecoveryInitializationProtected();',start);
+ assert.ok(end>start,'Recovery initialization boundary missing');
  const block=source.slice(start,end);
  assert.match(block,/loadStateFromNormalized\(database\)/);
  assert.match(block,/if\(!normalized\)throw Error/);
  assert.doesNotMatch(block,/syncNormalizedFromState|saveStateToNormalized|getCleanBusinessState/);
  assert.match(block,/else await loadDb\(\)/);
 });
+}
 test('native acknowledgement independently compares complete transaction receipts before removing marker',()=>{
  const cold=readFileSync(new URL('../scripts/writer-loss-cold-start.mjs',import.meta.url),'utf8');
  const body=cold.slice(cold.indexOf('export async function completeRecoveryColdStart'),cold.indexOf('export function matchesColdAttempt'));

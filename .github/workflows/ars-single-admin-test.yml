@@ -8,7 +8,7 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,7 +28,7 @@ jobs:
           $sandbox = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ('closure-'+[guid]::NewGuid().ToString('N')))
           $env:TEMP=$sandbox.FullName
           $env:TMP=$sandbox.FullName
-          node --test tests/writer-loss-support-approval.test.mjs tests/writer-loss-offline-auth.test.mjs tests/credit-authorization.test.mjs tests/writer-loss-native-review.test.mjs tests/writer-loss-closure.test.mjs tests/writer-loss-authenticated-handoff.test.mjs tests/writer-loss-review-decision.test.mjs tests/writer-loss-approval-workflow.test.mjs tests/writer-loss-closure-binding.test.mjs
+          node --test tests/writer-loss-support-approval.test.mjs tests/writer-loss-offline-auth.test.mjs tests/credit-authorization.test.mjs tests/writer-loss-native-review.test.mjs tests/writer-loss-closure.test.mjs tests/writer-loss-authenticated-handoff.test.mjs tests/writer-loss-review-decision.test.mjs tests/writer-loss-approval-workflow.test.mjs tests/writer-loss-closure-binding.test.mjs tests/pending-restart-evidence.test.mjs tests/writer-loss-cold-start.test.mjs
       - name: Type-check project
         run: npm run lint
       - name: Read original TEST server for the paired regression
@@ -85,3 +85,11 @@ jobs:
           } finally {
             & "$bin\pg_ctl.exe" -D $data -m fast -w stop
           }
+      - name: Actual compiled Windows server startup, transactions and protected writer-loss acceptance
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $postgresRoot=Join-Path $env:ProgramFiles 'PostgreSQL'
+          $bin=Get-ChildItem -LiteralPath $postgresRoot -Directory | Where-Object {Test-Path (Join-Path $_.FullName 'bin/initdb.exe')} | Sort-Object {[int]$_.Name} -Descending | Select-Object -First 1
+          if (-not $bin) {throw 'Native PostgreSQL tools unavailable.'}
+          ./scripts/test-windows-native-startup-ci.ps1 -Project (Get-Location).Path -PostgresBin (Join-Path $bin.FullName 'bin')

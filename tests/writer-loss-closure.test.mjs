@@ -127,3 +127,78 @@ test('restart authorization retains independent pending marker across power loss
  await writeFile(marker,'not-json');
  assert.equal(inspectInterruptedWriterRestart(f.root).state,'restart-pending-invalid');
 });
+
+// Only a private module copy trusts this ephemeral test signer.
+import {generateKeyPairSync,sign,constants,randomUUID} from 'node:crypto';
+import {copyFile,mkdir} from 'node:fs/promises';
+import {pathToFileURL} from 'node:url';
+import {makeSupportRequest,supportRequestDigest,supportApprovalPayload} from '../scripts/writer-loss-support-approval.mjs';
+const signer=generateKeyPairSync('rsa',{modulusLength:3072});
+async function supportFixture(t) {
+ const f=await fixture(t),b=f.binding;
+ for(const name of ['.ars-recovery-review-decision.json','.ars-authenticated-review.json'])await rm(join(f.root,name));
+ const request=makeSupportRequest({incidentDigest:b.incidentDigest,evidenceDigest:b.reconciliationDigest,
+  archiveSha256:hash('backup'),backupInventoryDigest:b.finalBackupDigest,releaseDigest:b.releaseDigest,
+  database:b.database,operator:{id:'local-test',revisionDigest:hash('revision')}});
+ const response={schema:1,kind:'rs-nextward-recovery-review-approval',requestId:request.requestId,
+  requestDigest:supportRequestDigest(request),decision:'approve-independent-review',reviewReference:'fixture',
+  issuedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+60000).toISOString()};
+ response.signature=sign('sha256',supportApprovalPayload(response),{key:signer.privateKey,padding:constants.RSA_PKCS1_PSS_PADDING,saltLength:32}).toString('base64');
+ const record={schema:1,kind:'signed-support-closure-review',incidentDigest:b.incidentDigest,evidenceDigest:b.reconciliationDigest,
+  request,response,signatureReviewDigest:hash(JSON.stringify([response.requestDigest,response.signature])),
+  recordedAt:new Date().toISOString(),startupAllowed:false,recoveryAllowed:false,accountingVerified:false};
+ b.reviewMode='signed-support';
+ b.reviewDigest=hash(JSON.stringify(record));
+ await writeFile(join(f.root,'.ars-support-review.json'),JSON.stringify(record),{flag:'wx'});
+ const modules=join(f.root,'modules');
+ await mkdir(modules);
+ for(const file of ['writer-loss-closure.mjs','writer-loss-closure-policy.mjs','writer-loss-support-approval.mjs','windows-live-idle-publication-scope.mjs']){
+  await copyFile(new URL('../scripts/'+file,import.meta.url),join(modules,file));
+ }
+ const pem=signer.publicKey.export({type:'spki',format:'pem'}),pin=hash(signer.publicKey.export({type:'spki',format:'der'}));
+ await writeFile(join(modules,'writer-loss-support-trust.mjs'),'export const supportRecoveryPublicKey='+JSON.stringify(pem)+',supportRecoveryKeyFingerprint='+JSON.stringify(pin)+';',{flag:'wx'});
+ const engine=await import(pathToFileURL(join(modules,'writer-loss-closure.mjs')).href);
+ return {...f,engine,record};
+}
+test('signed review must match the configured signer and release before writing a hold',async t=>{
+ const {root,binding,scope,engine}=await supportFixture(t);
+ await assert.rejects(rehearseWriterLossClosure(root,binding,scope,async()=>true),/Signed support/);
+ await assert.rejects(engine.rehearseWriterLossClosure(root,{...binding,releaseDigest:hash('other')},scope,async()=>true),/Signed support/);
+ await assert.rejects(stat(join(root,'.ars-writer-recovery-pending.json')),{code:'ENOENT'});
+ assert.ok(await stat(join(root,'.ars-writer-loss.json')));
+});
+test('approval expiring during archival leaves all live incident records intact',async t=>{
+ const {root,binding,scope,engine,record}=await supportFixture(t);
+ t.mock.timers.enable({apis:['Date'],now:Date.parse(record.recordedAt)});
+ await assert.rejects(engine.rehearseWriterLossClosure(root,binding,scope,async(_b,_s,phase)=>{
+  if(phase==='before-removal')t.mock.timers.tick(61000);
+  return true;
+ },{retainStartupHold:true}),/Signed support/);
+ for(const name of ['.ars-writer-loss.json','.ars-writer-drain.json','.ars-support-review.json','.ars-writer-recovery-pending.json'])assert.ok(await stat(join(root,name)));
+ assert.equal(engine.inspectWriterLossClosure(root).state,'closure-interrupted');
+});
+test('completed signed closure survives expiry and allows retry after wrong review reference',async t=>{
+ const {root,binding,scope,engine,record}=await supportFixture(t);
+ t.mock.timers.enable({apis:['Date'],now:Date.parse(record.recordedAt)});
+ const closed=await engine.rehearseWriterLossClosure(root,binding,scope,async()=>true,{retainStartupHold:true});
+ assert.equal(closed.startupHoldRetained,true);
+ t.mock.timers.tick(61000);
+ assert.equal(engine.inspectWriterLossClosure(root).state,'closure-archive-matched');
+ assert.equal(inspectWriterLossClosure(root).state,'closure-unavailable-or-invalid');
+ const folder=join(root,'writer-loss-closed',binding.incidentDigest);
+ const evidence=join(root,'writer-loss-evidence',binding.incidentDigest);
+ await mkdir(evidence,{recursive:true});
+ const name='protected-review-'+randomUUID()+'.json';
+ const raw=JSON.stringify({closureBinding:binding});
+ await writeFile(join(evidence,name),raw);
+ const old=JSON.stringify({schema:1,pid:123,project:root});
+ await writeFile(join(root,'instance.json'),old);
+ const release={project:root,version:'1.0.53',digest:binding.releaseDigest,serverDigest:hash('server')};
+ const attempt=digest=>engine.rehearseWriterLossRestart(root,binding,release,123,scope,async()=>true,{instance:true,protectedReview:{name,digest}});
+ await assert.rejects(attempt(hash('wrong')),/Review observation changed/);
+ for(const file of ['previous-instance.json','restart-authorization.json'])await assert.rejects(stat(join(folder,file)),{code:'ENOENT'});
+ assert.equal(await readFile(join(root,'instance.json'),'utf8'),old);
+ assert.equal((await attempt(hash(raw))).state,'restart-authorized');
+ assert.equal(await readFile(join(folder,'previous-instance.json'),'utf8'),old);
+ assert.equal(engine.inspectInterruptedWriterRestart(root).state,'restart-pending-review');
+});

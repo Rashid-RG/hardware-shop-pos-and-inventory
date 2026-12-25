@@ -103,7 +103,7 @@ try{
  }};
  const common={absWorkingDir:source,bundle:true,platform:'node',packages:'external',plugins:[policy],logLevel:'warning'};
  await build({...common,entryPoints:['server.ts'],format:'cjs',outfile:serverPath});
- await build({...common,stdin:{contents:"export {capturePendingWriterRestart} from './scripts/writer-loss-closure.mjs'; export {authorizeRecoveryColdStart,completeRecoveryColdStart,assertUnattemptedColdLaunch,observeSchemaTransactionReceipts} from './scripts/writer-loss-cold-start.mjs'; export {matchesConfiguredArchivedSupportReview} from './scripts/writer-loss-support-approval.mjs';",resolveDir:source,loader:'js'},format:'esm',outfile:helperPath});
+ await build({...common,stdin:{contents:"export {closeWriterLossIncident,authorizeWriterLossRestart,inspectWriterLossClosure,capturePendingWriterRestart} from './scripts/writer-loss-closure.mjs'; export {authorizeRecoveryColdStart,completeRecoveryColdStart,assertUnattemptedColdLaunch,observeSchemaTransactionReceipts} from './scripts/writer-loss-cold-start.mjs'; export {matchesConfiguredArchivedSupportReview} from './scripts/writer-loss-support-approval.mjs';",resolveDir:source,loader:'js'},format:'esm',outfile:helperPath});
  env.DATABASE_URL=conn;env.ARS_RUNTIME_ROOT=runtime;
  const recovery=await import(pathToFileURL(helperPath).href);
  const version=JSON.parse(fs.readFileSync(path.join(project,'package.json'),'utf8')).version;
@@ -137,43 +137,6 @@ try{
   const entries=Object.entries(tables).sort(([a],[b])=>a<b?-1:a>b?1:0);
   return {tableSetDigest:h(JSON.stringify(entries)),tableCount:entries.length,recoveryCatalog,recoveryUploads};
  })));
- // Synthetic prior authorization chain, scoped to the private copy. No live
- // operator credentials, signed approval or installed native mutex is claimed.
- const incidentDigest=originalIncidentDigest,folder=path.join(runtime,'writer-loss-closed',incidentDigest),reviewFolder=path.join(runtime,'writer-loss-evidence',incidentDigest);
- fs.mkdirSync(folder,{recursive:true});fs.mkdirSync(reviewFolder,{recursive:true});
- const files={};
- for(const [n,from] of [['.ars-writer-loss.json',originalIncident],['.ars-writer-drain.json',originalDrain]]){
-  const p=path.join(folder,n);fs.copyFileSync(from,p,fs.constants.COPYFILE_EXCL);files[n]=digestFile(p);
- }
- for(const n of ['.ars-writer-loss-review.json','.ars-recovery-request.json','.ars-reconciliation-evidence.json'])files[n]=save(path.join(folder,n),{fixture:true,kind:n});
- const evidenceDigest=files['.ars-reconciliation-evidence.json'],finalBackupDigest=h('synthetic backup inventory');
- const supportRequest=makeSupportRequest({incidentDigest,evidenceDigest,archiveSha256:h('synthetic backup archive'),backupInventoryDigest:finalBackupDigest,releaseDigest,database:db,operator:{id:'synthetic-recovery-admin',revisionDigest:h('synthetic revision')}});
- const approval={schema:1,kind:'rs-nextward-recovery-review-approval',requestId:supportRequest.requestId,requestDigest:supportRequestDigest(supportRequest),decision:'approve-independent-review',reviewReference:'CI-RECOVERY-'+randomUUID(),issuedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+3600000).toISOString()};
- approval.signature=sign('sha256',supportApprovalPayload(approval),{key:signer.privateKey,padding:constants.RSA_PKCS1_PSS_PADDING,saltLength:32}).toString('base64');
- assert.equal(verifyConfiguredSupportApproval(supportRequest,approval).state,'support-approval-denied','Production trust must reject the disposable signer.');
- const archivedReview={schema:1,kind:'signed-support-closure-review',incidentDigest,evidenceDigest,request:supportRequest,response:approval,signatureReviewDigest:h(JSON.stringify([supportRequestDigest(supportRequest),approval.signature])),recordedAt:new Date().toISOString(),startupAllowed:false,recoveryAllowed:false,accountingVerified:false};
- files['.ars-support-review.json']=save(path.join(folder,'.ars-support-review.json'),archivedReview);
- const binding={schema:1,reviewMode:'signed-support',incidentDigest,reviewDigest:files['.ars-support-review.json'],reconciliationDigest:evidenceDigest,finalBackupDigest,releaseDigest,database:db};
- const decision={schema:1,kind:'writer-loss-closure-decision',binding,files,retainedAt:new Date().toISOString(),liveRestorePerformed:false,operationalReady:false};
- assert.equal(recovery.matchesConfiguredArchivedSupportReview(archivedReview,binding,decision),true);
- assert.equal(recovery.matchesConfiguredArchivedSupportReview({...archivedReview,response:{...approval,reviewReference:'tampered'}},binding,decision),false);
- assert.equal(recovery.matchesConfiguredArchivedSupportReview(archivedReview,{...binding,releaseDigest:h('different release')},decision),false);
- const decisionDigest=save(path.join(folder,'closure-decision.json'),decision);
- const reviewName='protected-review-'+randomUUID()+'.json',reviewDigest=save(path.join(reviewFolder,reviewName),{schema:1,fixture:true,closureBinding:binding});
- const authorizationRecord={schema:1,kind:'writer-loss-restart-authorization',protectedReview:{name:reviewName,digest:reviewDigest},binding,decisionDigest,holdDigest:h('synthetic hold'),project,version,serverDigest,previousPid:previous.pid,instanceDigest:null,authorizedAt:new Date().toISOString(),liveRestorePerformed:false,operationalReady:false};
- const authorizationDigest=save(path.join(folder,'restart-authorization.json'),authorizationRecord);
- const pendingPath=path.join(runtime,'.ars-writer-restart-pending.json');
- const pendingDigest=save(pendingPath,{schema:1,kind:'writer-loss-restart-pending',incidentDigest,authorizationDigest,releaseDigest,previousPid:previous.pid,createdAt:new Date().toISOString(),startupAllowed:false,recoveryAllowed:false});
- const preflight={schema:1,kind:'writer-loss-protected-startup',incidentDigest,authorizationDigest,pendingDigest,releaseDigest,serverDigest,version,project,runtime,owner:{pid:process.pid,started:'fixture coordinator'},database:db,databaseBindingDigest,runtimeConfigDigest:configDigest,createdAt:new Date().toISOString(),activationAllowed:false,businessTrafficAllowed:false};
- const attemptDigest=h(JSON.stringify(preflight)+'\n');
- save(path.join(folder,'protected-startup-'+attemptDigest+'.json'),preflight);
- const spawnDigest=save(path.join(folder,'startup-spawn-'+attemptDigest+'.json'),{schema:1,kind:'writer-loss-startup-spawn',attemptDigest,authorizationDigest,pid:previous.pid,activationAllowed:false});
- const preflightDigest=save(path.join(folder,'startup-preflight-'+attemptDigest+'.json'),{schema:1,kind:'writer-loss-startup-preflight',incidentDigest,authorizationDigest,attemptDigest,spawnDigest,pid:previous.pid,releaseDigest,privatePreflightVerified:true,processExited:true,writerReclaimed:true,businessTrafficAllowed:false,operationalReady:false,recordedAt:new Date().toISOString()});
- const release={project,version,digest:releaseDigest,serverDigest};
- const prepared={schema:1,kind:'writer-loss-operational-activation-prepared',incidentDigest,authorizationDigest,pendingDigest,reviewDigest,preflightDigest,attemptDigest,release,database:db,...baseline,backupInventoryDigest:binding.finalBackupDigest,childExited:true,writerReclaimed:true,recordedAt:new Date().toISOString(),startupAllowed:false,recoveryAllowed:false,operationalReady:false};
- const preparedDigest=save(path.join(folder,'operational-activation-prepared.json'),prepared);
- const marker=path.join(runtime,'.ars-writer-cold-start.json');
- const authorization={state:'restart-authorized',incidentDigest,authorizationDigest,previousPid:previous.pid,release,operationalReady:false};
  // Use the real native owner thread and fixed Windows launcher mutex.
  // Only the registration and authorization evidence are synthetic.
  env.LOCALAPPDATA=local;env.APPDATA=local;
@@ -186,6 +149,66 @@ try{
  await assert.rejects(contender.withMutex(async()=>{competingEntered=true;}));
  assert.equal(competingEntered,false,'A competing lifecycle owner must not enter.');
  assert.equal(await native.assertMutex(),true);
+ // Only the earlier review and backup inputs are synthetic. Archive copies
+ // of the actual prior probe's marker and drain under the native mutex.
+ const incidentDigest=originalIncidentDigest,folder=path.join(runtime,'writer-loss-closed',incidentDigest),reviewFolder=path.join(runtime,'writer-loss-evidence',incidentDigest);
+ fs.mkdirSync(reviewFolder,{recursive:true});
+ const files={};
+ for(const [n,from] of [['.ars-writer-loss.json',originalIncident],['.ars-writer-drain.json',originalDrain]]){
+  const p=path.join(runtime,n);fs.copyFileSync(from,p,fs.constants.COPYFILE_EXCL);files[n]=digestFile(p);
+ }
+ for(const n of ['.ars-writer-loss-review.json','.ars-recovery-request.json','.ars-reconciliation-evidence.json'])files[n]=save(path.join(runtime,n),{fixture:true,kind:n});
+ const evidenceDigest=files['.ars-reconciliation-evidence.json'],finalBackupDigest=h('synthetic backup inventory');
+ const supportRequest=makeSupportRequest({incidentDigest,evidenceDigest,archiveSha256:h('synthetic backup archive'),backupInventoryDigest:finalBackupDigest,releaseDigest,database:db,operator:{id:'synthetic-recovery-admin',revisionDigest:h('synthetic revision')}});
+ const approval={schema:1,kind:'rs-nextward-recovery-review-approval',requestId:supportRequest.requestId,requestDigest:supportRequestDigest(supportRequest),decision:'approve-independent-review',reviewReference:'CI-RECOVERY-'+randomUUID(),issuedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+3600000).toISOString()};
+ approval.signature=sign('sha256',supportApprovalPayload(approval),{key:signer.privateKey,padding:constants.RSA_PKCS1_PSS_PADDING,saltLength:32}).toString('base64');
+ assert.equal(verifyConfiguredSupportApproval(supportRequest,approval).state,'support-approval-denied','Production trust must reject the disposable signer.');
+ const archivedReview={schema:1,kind:'signed-support-closure-review',incidentDigest,evidenceDigest,request:supportRequest,response:approval,signatureReviewDigest:h(JSON.stringify([supportRequestDigest(supportRequest),approval.signature])),recordedAt:new Date().toISOString(),startupAllowed:false,recoveryAllowed:false,accountingVerified:false};
+ files['.ars-support-review.json']=save(path.join(runtime,'.ars-support-review.json'),archivedReview);
+ const binding={schema:1,reviewMode:'signed-support',incidentDigest,reviewDigest:files['.ars-support-review.json'],reconciliationDigest:evidenceDigest,finalBackupDigest,releaseDigest,database:db};
+ const reviewName='protected-review-'+randomUUID()+'.json',reviewDigest=save(path.join(reviewFolder,reviewName),{schema:1,fixture:true,closureBinding:binding});
+ const release={project,version,digest:releaseDigest,serverDigest};
+ const instancePath=path.join(control,'instance.json');
+ const instanceDigest=save(instancePath,{schema:1,project,pid:previous.pid});
+ const guardClient=createClient();
+ const authorization=await withMaintenanceSession(guardClient,db.database,session=>withMaintenanceTableFence(guardClient,session,fence=>withExclusiveDesktopReview(guardClient,fence,async review=>{
+  const scope={...review,assertActive:async()=>{await review.assertActive();return true;}};
+  const protectedNow=async()=>await native.assertMutex()===true&&await scope.assertActive()===true&&
+   digestFile(originalIncident)===originalIncidentDigest&&digestFile(originalDrain)===originalDrainDigest&&
+   digestFile(serverPath)===serverDigest&&digestFile(path.join(reviewFolder,reviewName))===reviewDigest;
+  const close=check=>recovery.closeWriterLossIncident(runtime,binding,scope,check,'CLOSE VERIFIED WRITER INCIDENT');
+  await assert.rejects(close(async()=>false),/Recovery protection unavailable/);
+  assert.equal(digestFile(path.join(runtime,'.ars-writer-loss.json')),incidentDigest);
+  assert.equal(fs.existsSync(folder),false);
+  const closed=await close(protectedNow);
+  assert.equal(closed.startupHoldRetained,true);
+  assert.equal(recovery.inspectWriterLossClosure(runtime).state,'closure-archive-matched');
+  const decision=JSON.parse(fs.readFileSync(path.join(folder,'closure-decision.json'),'utf8'));
+  assert.deepEqual(decision.files,files);
+  assert.equal(recovery.matchesConfiguredArchivedSupportReview(archivedReview,binding,decision),true);
+  assert.equal(recovery.matchesConfiguredArchivedSupportReview({...archivedReview,response:{...approval,reviewReference:'tampered'}},binding,decision),false);
+  assert.equal(recovery.matchesConfiguredArchivedSupportReview(archivedReview,{...binding,releaseDigest:h('different release')},decision),false);
+  const restart=digest=>recovery.authorizeWriterLossRestart(runtime,binding,release,previous.pid,scope,protectedNow,loc,'AUTHORIZE VERIFIED INCIDENT RESTART',{name:reviewName,digest});
+  await assert.rejects(restart(h('unrelated proof')),/Review observation changed/);
+  assert.equal(digestFile(instancePath),instanceDigest);
+  assert.equal(fs.existsSync(path.join(runtime,'.ars-writer-recovery-pending.json')),true);
+  return restart(reviewDigest);
+ })));
+ assert.equal(authorization.state,'restart-authorized');
+ assert.equal(authorization.operationalReady,false);
+ assert.equal(digestFile(path.join(folder,'previous-instance.json')),instanceDigest);
+ assert.equal(fs.existsSync(instancePath),false);
+ const {authorizationDigest}=authorization;
+ const pendingPath=path.join(runtime,'.ars-writer-restart-pending.json');
+ const pendingDigest=digestFile(pendingPath);
+ const preflight={schema:1,kind:'writer-loss-protected-startup',incidentDigest,authorizationDigest,pendingDigest,releaseDigest,serverDigest,version,project,runtime,owner:{pid:process.pid,started:'fixture coordinator'},database:db,databaseBindingDigest,runtimeConfigDigest:configDigest,createdAt:new Date().toISOString(),activationAllowed:false,businessTrafficAllowed:false};
+ const attemptDigest=h(JSON.stringify(preflight)+'\n');
+ save(path.join(folder,'protected-startup-'+attemptDigest+'.json'),preflight);
+ const spawnDigest=save(path.join(folder,'startup-spawn-'+attemptDigest+'.json'),{schema:1,kind:'writer-loss-startup-spawn',attemptDigest,authorizationDigest,pid:previous.pid,activationAllowed:false});
+ const preflightDigest=save(path.join(folder,'startup-preflight-'+attemptDigest+'.json'),{schema:1,kind:'writer-loss-startup-preflight',incidentDigest,authorizationDigest,attemptDigest,spawnDigest,pid:previous.pid,releaseDigest,privatePreflightVerified:true,processExited:true,writerReclaimed:true,businessTrafficAllowed:false,operationalReady:false,recordedAt:new Date().toISOString()});
+ const prepared={schema:1,kind:'writer-loss-operational-activation-prepared',incidentDigest,authorizationDigest,pendingDigest,reviewDigest,preflightDigest,attemptDigest,release,database:db,...baseline,backupInventoryDigest:binding.finalBackupDigest,childExited:true,writerReclaimed:true,recordedAt:new Date().toISOString(),startupAllowed:false,recoveryAllowed:false,operationalReady:false};
+ const preparedDigest=save(path.join(folder,'operational-activation-prepared.json'),prepared);
+ const marker=path.join(runtime,'.ars-writer-cold-start.json');
  // Exercise the real pending-to-cold transition under exclusive database
  // review. Prior review and preflight evidence remain fixture inputs.
  const pending=recovery.capturePendingWriterRestart(runtime,incidentDigest,authorizationDigest);
