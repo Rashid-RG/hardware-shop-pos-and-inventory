@@ -1,7 +1,7 @@
 {
   "name": "hardware-shop-pos-and-inventory",
   "private": true,
-  "version": "1.0.53",
+  "version": "1.0.54",
   "arsWindowsTestMailProtocol": "staging-owner-v1",
   "arsWindowsAutomaticUpdateProtocol": "fresh-registered-v1",
   "type": "module",

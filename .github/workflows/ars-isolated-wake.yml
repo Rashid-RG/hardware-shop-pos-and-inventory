@@ -50,3 +50,61 @@ jobs:
           } finally {
             & "$bin\pg_ctl.exe" -D $data -m fast -w stop
           }
+  test-source:
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare committed TEST source for native packaging
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends librsvg2-bin
+          mkdir pilot-package
+          python3 scripts/generate-desktop-icon.py public/ars-official.svg pilot-package/ars-desktop.ico
+          python3 scripts/package-shop-pilot.py "$GITHUB_SHA" pilot-package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-build-input-only
+          path: pilot-package/
+          retention-days: 1
+  test-native:
+    needs: test-source
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-build-input-only
+          path: pilot-package
+      - name: Verify unsigned TEST update components without activation
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $zip=Get-ChildItem pilot-package -Filter '*.zip'
+          if (@($zip).Count -ne 1) {throw 'Expected one package'}
+          $expected=(Get-Content -LiteralPath ($zip.FullName+'.sha256') -Raw).Split(' ')[0]
+          if ((Get-FileHash -LiteralPath $zip.FullName).Hash -ine $expected) {throw 'Package checksum mismatch'}
+          $windowsPayload=Join-Path $env:RUNNER_TEMP ('ars-windows-payload-'+[guid]::NewGuid().ToString('N')+'.zip')
+          & ./scripts/package-windows-supervisor.ps1 -SourceZip $zip.FullName -OutputZip $windowsPayload
+          & ./scripts/export-windows-update-native.ps1 -Payload $windowsPayload -Commit $env:GITHUB_SHA -Destination windows-update-native
+          $archive=Join-Path (Resolve-Path windows-update-native).Path 'windows-native-components.zip'
+          $hash=(Get-Content -LiteralPath ($archive+'.sha256') -Raw).Split(' ')[0]
+          $version=(Get-Content package.json -Raw|ConvertFrom-Json).version
+          if ($version -ne '1.0.54') {throw 'Unexpected TEST version'}
+          python scripts/verify-windows-update-native-artifact.py --archive $archive --sha256 $hash --commit $env:GITHUB_SHA --version $version
+          if ($LASTEXITCODE -ne 0) {throw 'Native update verification failed'}
+          Write-Host "Verified TEST components SHA256 $hash"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ars-windows-update-native-components
+          path: windows-update-native/
+          retention-days: 14
