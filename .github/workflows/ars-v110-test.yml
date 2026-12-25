@@ -113,3 +113,106 @@ jobs:
           $bin=Get-ChildItem -LiteralPath $postgresRoot -Directory | Where-Object {Test-Path (Join-Path $_.FullName 'bin/initdb.exe')} | Sort-Object {[int]$_.Name} -Descending | Select-Object -First 1
           if (-not $bin) {throw 'Native PostgreSQL tools unavailable.'}
           ./scripts/test-windows-native-startup-ci.ps1 -Project (Get-Location).Path -PostgresBin (Join-Path $bin.FullName 'bin')
+
+  test-source:
+    if: github.ref == 'refs/heads/codex/ars-v1.1.0-reliability-test'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare committed TEST source for native packaging
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends librsvg2-bin
+          mkdir pilot-package
+          python3 scripts/generate-desktop-icon.py public/ars-official.svg pilot-package/ars-desktop.ico
+          python3 scripts/package-shop-pilot.py "$GITHUB_SHA" pilot-package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-build-input-only
+          path: pilot-package/
+          retention-days: 1
+  test-native:
+    needs: test-source
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-build-input-only
+          path: pilot-package
+      - name: Verify Windows TEST components for an offline update
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $zip=Get-ChildItem pilot-package -Filter '*.zip'
+          if (@($zip).Count -ne 1) {throw 'Expected one package'}
+          $expected=(Get-Content -LiteralPath ($zip.FullName+'.sha256') -Raw).Split(' ')[0]
+          if ((Get-FileHash -LiteralPath $zip.FullName).Hash -ine $expected) {throw 'Package checksum mismatch'}
+          $windowsPayload=Join-Path $env:RUNNER_TEMP ('ars-windows-payload-'+[guid]::NewGuid().ToString('N')+'.zip')
+          & ./scripts/package-windows-supervisor.ps1 -SourceZip $zip.FullName -OutputZip $windowsPayload
+          & ./scripts/export-windows-update-native.ps1 -Payload $windowsPayload -Commit $env:GITHUB_SHA -Destination windows-update-native
+          $archive=Join-Path (Resolve-Path windows-update-native).Path 'windows-native-components.zip'
+          $hash=(Get-Content -LiteralPath ($archive+'.sha256') -Raw).Split(' ')[0]
+          $version=(Get-Content package.json -Raw|ConvertFrom-Json).version
+          if ($version -ne '1.1.0') {throw 'Unexpected TEST version'}
+          python scripts/verify-windows-update-native-artifact.py --archive $archive --sha256 $hash --commit $env:GITHUB_SHA --version $version
+          if ($LASTEXITCODE -ne 0) {throw 'Native update verification failed'}
+          Write-Host "Verified TEST components SHA256 $hash"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ars-windows-update-native-components
+          path: windows-update-native/
+          retention-days: 14
+  offline-preparation:
+    needs: [windows, native-recovery, test-native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ars-windows-update-native-components
+          path: native
+      - name: Verify Windows signing pipeline with a disposable key and discard the signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          umask 077
+          python3 scripts/test-sign-update-release.py ReleaseSigningTests.test_windows_maintenance_inventory_is_complete ReleaseSigningTests.test_platform_bundles_and_tamper_rejection
+          curl -fsSL --retry 3 https://github.com/rclone/rclone/releases/download/v1.76.0/rclone-v1.76.0-windows-amd64.zip -o "$tmp/rclone.zip"
+          echo "8b4fd2737ade4e70c057ef4a49deb7cffe94b0fb9d7587c189d149823f21a1dc  $tmp/rclone.zip" | sha256sum -c -
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$tmp/fixture.pem" 2>/dev/null
+          openssl pkey -in "$tmp/fixture.pem" -pubout -out "$tmp/fixture.pub"
+          native=native/windows-native-components.zip
+          hash=$(awk 'NR==1 {print $1}' "$native.sha256" | tr -d '\r' | tr A-F a-f)
+          python3 scripts/prepare-update-feed.py --windows-only --version 1.1.0 --commit "$GITHUB_SHA" \
+            --windows-native-archive "$native" --windows-native-sha256 "$hash" --windows-rclone-archive "$tmp/rclone.zip" \
+            --private-key "$tmp/fixture.pem" --public-key "$tmp/fixture.pub" --output "$tmp/rehearsal"
+          cd "$tmp/rehearsal/windows"
+          if openssl dgst -sha256 -verify "$GITHUB_WORKSPACE/release-trust/release-signing-public.pem" -signature manifest.sig manifest.json; then exit 1; fi
+          mkdir "$GITHUB_WORKSPACE/unsigned"
+          cp release.zip manifest.json "$GITHUB_WORKSPACE/unsigned/"
+          cd "$GITHUB_WORKSPACE/unsigned"
+          sha256sum release.zip manifest.json | tee SHA256SUMS
+          openssl pkey -pubin -in "$GITHUB_WORKSPACE/release-trust/release-signing-public.pem" -outform DER | sha256sum | grep '^5585a52128cf936b283116885a9c6f47555827ea1f092e9e82651ef77a0a9fb6 '
+          unzip -tq release.zip
+          cat manifest.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ARS-Dell-TEST-1.1.0-unsigned
+          path: unsigned/
+          retention-days: 14
