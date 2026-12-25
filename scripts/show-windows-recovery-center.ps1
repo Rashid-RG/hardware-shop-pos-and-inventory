@@ -871,6 +871,10 @@ function Get-ArsRetainedStep($Data,$Details) {
   'receipt-conflict' {return 'ARS-RECEIPT | The restore check could not be confirmed. Keep all backups and contact support.'}
   'request-conflict' {return 'ARS-REQUEST | The saved request could not be confirmed. Keep the original review and contact support.'}
   'snapshot-conflict' {return 'ARS-SNAPSHOT | The saved comparison could not be verified. Keep the original files and contact support.'}
+  'legacy-credit-comparison' {
+   if ($Data.reviewEntry -cne 'retained' -or !(Test-ArsCreditReviewProfile $Data)) {return $stop}
+   return 'ARS-CHANGED | The saved review has five unresolved sections. Current credit checks classify them differently. This does not prove the records changed. Keep the saved review and backup for independent comparison. Billing stays paused.'
+  }
   'snapshot-changed' {return 'ARS-CHANGED | The saved and current check results differ. Ask support to compare them. Do not repeat the backup or form.'}
   'operator-review' {
    if ($Details.followup.status -ceq 'recorded' -and $Details.followup.comparison -ceq 'pending') {return 'ARS-FINDINGS | Follow-up on file. Use Administrator / support review to compare the isolated backup. Billing stays paused.'}

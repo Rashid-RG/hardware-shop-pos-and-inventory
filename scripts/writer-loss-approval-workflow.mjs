@@ -63,6 +63,18 @@ export function describeApprovalBlockers(e,r){
  if(!eligible&&!reasons.length)reasons.push('review-unavailable');
  return {state:eligible?'approval-preflight-matched':'approval-preflight-blocked',reasons,sections,...blocked};
 }
+// Explain a classification change only. Never substitute fresh labels into
+// the retained evidence or pass this diagnostic to an authorization check.
+export function legacyCreditComparison(step,e,r){
+ if(step!=='snapshot-changed'||!creditProfile(r?.reconciliation?.sections)||
+    operatorFindingsBlocked(r)||e?.allSectionsAvailable!==true||
+    e.state!=='evidence-matched'||!Object.hasOwn(e,'sections')||
+    !e.sections||Object.keys(e.sections).length!==8)return false;
+ const saved={business:'selected-checks-match',financial:'review-required',
+  stockPayables:'estimate-review',partnerPayroll:'selected-checks-match',
+  partner:'no-coverage',imports:'no-coverage',payroll:'no-coverage',inventory:'review-required'};
+ return keys.every(k=>Object.hasOwn(e.sections,k)&&e.sections[k]===saved[k]);
+}
 export async function diagnoseApproval(root,expected,includeProgress=false){
  if(typeof root!=='string'||!isAbsolute(root))throw Error('Absolute runtime required.');
  const before=includeProgress===true?await inspectWriterLoss(root):undefined;
@@ -81,7 +93,7 @@ export async function diagnoseApproval(root,expected,includeProgress=false){
  const observationOnly=process.platform==='win32'&&step==='closure-disabled'&&
   decision.state==='approval-preflight-matched'&&creditProfile(evidence.sections)&&
   creditProfile(report.reconciliation.sections)&&!operatorFindingsBlocked(report);
- const progress=observationOnly?'credit-observation-only':step==='checks-open'&&operatorFindingsBlocked(report)?'operator-review':step;
+ const progress=legacyCreditComparison(step,evidence,report)?'legacy-credit-comparison':observationOnly?'credit-observation-only':step==='checks-open'&&operatorFindingsBlocked(report)?'operator-review':step;
  const scope=findingFollowupScope(report,evidence);
  const followup=scope?{...scope,status:await findingFollowupStatus(root,scope)}:undefined;
  if(followup?.status==='recorded'){

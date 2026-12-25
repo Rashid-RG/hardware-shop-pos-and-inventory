@@ -31,3 +31,28 @@ test('operator findings permit follow-up but never approval or restart',()=>{
  assert.equal(recoveryReviewCapabilities().dualAdminActivationAvailable,false);
  assert.equal(recoveryReviewCapabilities().supportActivationAvailable,false);
 });
+
+import {legacyCreditComparison,describeApprovalBlockers} from '../scripts/writer-loss-approval-workflow.mjs';
+import {retainedReviewHint} from '../scripts/writer-loss-inspection.mjs';
+test('retained 1.0.53 credit review and new credit snapshot stay separate and blocked',()=>{
+ const saved=Object.freeze({...e,sections:Object.freeze({...sections,financial:'review-required',inventory:'review-required',
+  partner:'no-coverage',imports:'no-coverage',payroll:'no-coverage'})});
+ const r={reviewEntry:'retained',reviewIncident:'c'.repeat(64),unresolvedFindings:[],
+  startupAllowed:false,recoveryAllowed:false,reconciliation:current,checks:{incidentRetained:true,databaseIdentityMatched:true,
+  noDatabaseActivityObserved:true,evidenceIntegrityMatched:true,restoreReceiptMatched:true}};
+ const decision=describeApprovalBlockers(saved,r);
+ const step=retainedReviewHint({receipt:'restore-receipt-matched',evidence:saved,report:r,decision,closureEnabled:false});
+ assert.equal(step,'snapshot-changed');
+ assert.equal(legacyCreditComparison(step,saved,r),true);
+ assert.equal(acceptableEvidence(saved,r),false);
+ assert.equal(decision.state,'approval-preflight-blocked');
+ assert.deepEqual(decision.sections,['financial','partner','imports','payroll','inventory']);
+ assert.equal(decision.startupAllowed,false);
+ assert.equal(decision.recoveryAllowed,false);
+ assert.equal(legacyCreditComparison('check-failed',saved,r),false);
+ assert.equal(legacyCreditComparison(step,saved,{...r,unresolvedFindings:['inventory']}),false);
+ for(const k of Object.keys(sections)){
+  assert.equal(legacyCreditComparison(step,{...saved,sections:{...saved.sections,[k]:'unavailable'}},r),false);
+  assert.equal(legacyCreditComparison(step,saved,{...r,reconciliation:{sections:{...sections,[k]:'unavailable'}}}),false);
+ }
+});

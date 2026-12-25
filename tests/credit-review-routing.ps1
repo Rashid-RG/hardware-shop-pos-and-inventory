@@ -44,3 +44,9 @@ foreach ($key in @($d.checks.PSObject.Properties.Name)) {
 }
 $details.startupAllowed=$true
 if ((Get-ArsRetainedStep $d $details) -notlike 'ARS-CHECK*') {throw 'Unexpected launch permission'}
+$details.startupAllowed=$false
+$details.state='approval-preflight-blocked'
+$details.progress='legacy-credit-comparison'
+if ((Get-ArsRetainedStep $d $details) -notlike 'ARS-CHANGED*five unresolved*') {throw 'Legacy review unclear'}
+$d.reconciliation.sections.inventory='review-required'
+if ((Get-ArsRetainedStep $d $details) -notlike 'ARS-CHECK*') {throw 'Unexpected live profile'}
