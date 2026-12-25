@@ -1,0 +1,213 @@
+name: Dell 1.1.0 TEST standalone installer
+on:
+  push:
+    branches: [codex/dell-110-clean-test]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 44d1b6fb87bbca1ca8e8b4988d331aa89845f538
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Exercise writer checks and scheduler in temporary folders
+        run: node --test tests/desktop-connection-presentation.test.mjs tests/wake-background.test.mjs tests/writer-heartbeat-recheck.test.mjs tests/writer-observation.test.mjs tests/wake-scheduler.test.mjs tests/desktop-idle-rearm.test.mjs tests/operational-background-guard.test.mjs tests/server-writer-lease-loss.test.mjs
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check recovery routing in Windows PowerShell 5.1
+        shell: powershell
+        run: ./tests/credit-review-routing.ps1
+      - name: Verify authorization and closure boundaries
+        shell: pwsh
+        run: |
+          $sandbox = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ('closure-'+[guid]::NewGuid().ToString('N')))
+          $env:TEMP=$sandbox.FullName
+          $env:TMP=$sandbox.FullName
+          node --test tests/writer-loss-support-approval.test.mjs tests/writer-loss-offline-auth.test.mjs tests/credit-authorization.test.mjs tests/writer-loss-native-review.test.mjs tests/writer-loss-closure.test.mjs tests/writer-loss-authenticated-handoff.test.mjs tests/writer-loss-review-decision.test.mjs tests/writer-loss-approval-workflow.test.mjs tests/writer-loss-closure-binding.test.mjs tests/pending-restart-evidence.test.mjs tests/writer-loss-cold-start.test.mjs
+      - name: Type-check project
+        run: npm run lint
+      - name: Read original TEST server for the paired regression
+        uses: actions/checkout@v4
+        with:
+          ref: 36cc186bf6d837d7670cf1a7e50cd63d1121723b
+          persist-credentials: false
+          path: .wake-baseline
+          sparse-checkout: server.ts
+          sparse-checkout-cone-mode: false
+      - name: Read previous TEST server for background completion comparison
+        uses: actions/checkout@v4
+        with:
+          ref: 895804314c7f812571510088cf28f892f8fcf7b1
+          persist-credentials: false
+          path: .wake-previous
+          sparse-checkout: server.ts
+          sparse-checkout-cone-mode: false
+      - name: Run writer tests on disposable Windows PostgreSQL
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = Get-ChildItem 'C:\Program Files\PostgreSQL' -Directory | Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName bin } | Where-Object { Test-Path "$_\initdb.exe" } | Select-Object -First 1
+          if (!$bin) { throw 'PostgreSQL tools missing' }
+          $data = Join-Path $env:RUNNER_TEMP ('wake-' + [guid]::NewGuid())
+          & "$bin\initdb.exe" -D $data -U postgres -A trust -E UTF8 --no-locale
+          if ($LASTEXITCODE) { throw 'Disposable cluster initialization failed' }
+          & "$bin\pg_ctl.exe" -D $data -l "$data.log" -o '-p 55438 -h 127.0.0.1' -w start
+          if ($LASTEXITCODE) { throw 'Disposable cluster startup failed' }
+          try {
+            & "$bin\createdb.exe" -h 127.0.0.1 -p 55438 -U postgres hardware_pos_ci
+            if ($LASTEXITCODE) { throw 'Fixture database unavailable' }
+            $env:DATABASE_URL = 'postgresql://postgres@127.0.0.1:55438/hardware_pos_ci'
+            $env:ARS_WAKE_ISOLATED_PG = '1'
+            node --test --test-concurrency=1 tests/wake-scheduler.test.mjs tests/postgres-wake-heartbeat.integration.mjs
+            if ($LASTEXITCODE) { throw 'Windows PostgreSQL regression failed' }
+            $preview = & "$bin\psql.exe" -h 127.0.0.1 -p 55438 -U postgres -d hardware_pos_ci -X -w -v ON_ERROR_STOP=1 -v cluster=0 -v oid=0 -f tests/dell-credit-preview.sql
+            if ($LASTEXITCODE -or $preview -notcontains 'identity-mismatch') { throw 'Preview failed to reject another cluster' }
+            node --test tests/credit-review.integration.mjs
+            if ($LASTEXITCODE) { throw "Recovery review regression failed" }
+            $null = [scriptblock]::Create((Get-Content -Raw scripts/show-windows-recovery-center.ps1))
+          } finally {
+            & "$bin\pg_ctl.exe" -D $data -m fast -w stop
+          }
+      - name: One global administrator with independent offline review on a fresh Windows cluster
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $bin = Get-ChildItem 'C:\Program Files\PostgreSQL' -Directory | Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName bin } | Where-Object { Test-Path "$_\initdb.exe" } | Select-Object -First 1
+          if (!$bin) {throw 'Missing PostgreSQL'}
+          $env:ARS_TEMP_PG=Join-Path $env:RUNNER_TEMP ('review-'+[guid]::NewGuid().ToString('N'))
+          $data=$env:ARS_TEMP_PG
+          & "$bin\initdb.exe" -D $data -U postgres -A trust -E UTF8 --no-locale
+          if ($LASTEXITCODE) {throw 'Fresh init failed'}
+          & "$bin\pg_ctl.exe" -D $data -l "$data.log" -o '-p 5434 -h 127.0.0.1' -w start
+          if ($LASTEXITCODE) {throw 'Fresh start failed'}
+          try {
+            & "$bin\createdb.exe" -h 127.0.0.1 -p 5434 -U postgres hardware_pos_ars
+            if ($LASTEXITCODE) {throw 'Create database failed'}
+            node --test tests/single-admin-review.integration.mjs
+            if ($LASTEXITCODE) {throw 'Single admin workflow failed'}
+          } finally {
+            & "$bin\pg_ctl.exe" -D $data -m fast -w stop
+          }
+  native-recovery:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 44d1b6fb87bbca1ca8e8b4988d331aa89845f538
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Actual compiled Windows server startup, transactions and protected writer-loss acceptance
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $postgresRoot=Join-Path $env:ProgramFiles 'PostgreSQL'
+          $bin=Get-ChildItem -LiteralPath $postgresRoot -Directory | Where-Object {Test-Path (Join-Path $_.FullName 'bin/initdb.exe')} | Sort-Object {[int]$_.Name} -Descending | Select-Object -First 1
+          if (-not $bin) {throw 'Native PostgreSQL tools unavailable.'}
+          ./scripts/test-windows-native-startup-ci.ps1 -Project (Get-Location).Path -PostgresBin (Join-Path $bin.FullName 'bin')
+
+  test-source:
+    if: github.ref == 'refs/heads/codex/dell-110-clean-test'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 44d1b6fb87bbca1ca8e8b4988d331aa89845f538
+          persist-credentials: false
+      - name: Prepare committed TEST source for native packaging
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends librsvg2-bin
+          mkdir pilot-package
+          python3 scripts/generate-desktop-icon.py public/ars-official.svg pilot-package/ars-desktop.ico
+          python3 scripts/package-shop-pilot.py "44d1b6fb87bbca1ca8e8b4988d331aa89845f538" pilot-package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-build-input-only
+          path: pilot-package/
+          retention-days: 1
+  test-native:
+    needs: [test-source, windows, native-recovery]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 44d1b6fb87bbca1ca8e8b4988d331aa89845f538
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-build-input-only
+          path: pilot-package
+      - name: Verify TEST update components and exercise the standalone Windows installer
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $zip=Get-ChildItem pilot-package -Filter '*.zip'
+          if (@($zip).Count -ne 1) {throw 'Expected one package'}
+          $expected=(Get-Content -LiteralPath ($zip.FullName+'.sha256') -Raw).Split(' ')[0]
+          if ((Get-FileHash -LiteralPath $zip.FullName).Hash -ine $expected) {throw 'Package checksum mismatch'}
+          $windowsPayload=Join-Path $env:RUNNER_TEMP ('ars-windows-payload-'+[guid]::NewGuid().ToString('N')+'.zip')
+          & ./scripts/package-windows-supervisor.ps1 -SourceZip $zip.FullName -OutputZip $windowsPayload
+          & ./scripts/export-windows-update-native.ps1 -Payload $windowsPayload -Commit '44d1b6fb87bbca1ca8e8b4988d331aa89845f538' -Destination windows-update-native
+          $archive=Join-Path (Resolve-Path windows-update-native).Path 'windows-native-components.zip'
+          $hash=(Get-Content -LiteralPath ($archive+'.sha256') -Raw).Split(' ')[0]
+          $version=(Get-Content package.json -Raw|ConvertFrom-Json).version
+          if ($version -ne '1.1.0') {throw 'Unexpected TEST version'}
+          python scripts/verify-windows-update-native-artifact.py --archive $archive --sha256 $hash --commit '44d1b6fb87bbca1ca8e8b4988d331aa89845f538' --version $version
+          if ($LASTEXITCODE -ne 0) {throw 'Native update verification failed'}
+          Write-Host "Verified TEST components SHA256 $hash"
+          New-Item -ItemType Directory -Path native-package | Out-Null
+          $exe=Join-Path (Resolve-Path native-package).Path 'ARS-Distributor-Setup.exe'
+          $csc=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $icon=Join-Path (Resolve-Path native-package).Path 'ars-desktop.ico'
+          $archive=[IO.Compression.ZipFile]::OpenRead($zip.FullName)
+          try {
+            $entry=$archive.GetEntry('ARS-Distributor/public/ars-desktop.ico')
+            if (-not $entry) { throw 'Missing official desktop icon.' }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$icon)
+          } finally { $archive.Dispose() }
+          & $csc /nologo /target:winexe /optimize+ "/win32icon:$icon" "/out:$exe" "/resource:$windowsPayload,ARS.Payload.zip" /reference:System.Windows.Forms.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll (Resolve-Path -LiteralPath "scripts/windows-native-setup.cs").Path
+          if ($LASTEXITCODE -ne 0) { throw 'Native compilation failed.' }
+          $process=Start-Process -FilePath $exe -ArgumentList '--verify-payload' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw 'Embedded payload verification failed.' }
+          # Exercise actual extraction into the disposable runner's Windows profile.
+          # This mode does not launch the setup wizard or provision any database.
+          function Test-ArsNativeExtraction([string]$installer) {
+            $local=[Environment]::GetFolderPath('LocalApplicationData')
+            $before=@(Get-ChildItem -LiteralPath $local -Force | Where-Object { $_.Name -cmatch '^AS[0-9a-f]{10}\z' } | ForEach-Object Name)
+            $extraction=Start-Process -FilePath $installer -ArgumentList '--test-extraction' -Wait -PassThru
+            if ($extraction.ExitCode -ne 0) {throw 'Native setup extraction failed.'}
+            $after=@(Get-ChildItem -LiteralPath $local -Force | Where-Object { $_.Name -cmatch '^AS[0-9a-f]{10}\z' } | ForEach-Object Name)
+            if (@($after | Where-Object { $_ -notin $before }).Count -ne 0 -or @($before | Where-Object { $_ -notin $after }).Count -ne 0) {
+              throw 'Native extraction changed retained staging inventory.'
+            }
+            Write-Host 'Native setup extraction and staging cleanup passed (no installation).'
+          }
+          Test-ArsNativeExtraction $exe
+          Write-Host "Installer SHA256 $((Get-FileHash -LiteralPath $exe).Hash)"
+          '44d1b6fb87bbca1ca8e8b4988d331aa89845f538' | Set-Content -Encoding ascii -LiteralPath (Join-Path native-package 'release-commit.txt')
+          Remove-Item -LiteralPath $icon,$windowsPayload
+          ((Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()+'  ARS-Distributor-Setup.exe') | Set-Content -Encoding ascii -LiteralPath ($exe+'.sha256')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Dell-1.1.0-TEST-Setup
+          path: native-package/
+          retention-days: 14
+          if-no-files-found: error
