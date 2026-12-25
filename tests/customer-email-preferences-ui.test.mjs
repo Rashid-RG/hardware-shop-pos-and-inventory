@@ -46,3 +46,12 @@ test('TEST checks invoice approval automatically after verification and keeps co
  assert.ok(ui.includes('!status.invoiceTest&&<><button'));
  assert.ok(read('src/components/BusinessEmailPanel.tsx').includes('confirmNewMailboxChecks:true'));
 });
+
+test('saved invoice settings keep verification separate from consent changes',()=>{
+ const ui=read('src/components/CustomerEmailPreferencesEditor.tsx');
+ assert.ok(ui.includes('const dirty=!sameInvoiceSettings&&'));
+ assert.ok(ui.includes('sameInvoiceSettings?<p'));
+ assert.ok(ui.includes('Invoice preferences are already saved.'));
+ assert.ok(ui.includes('If you already confirmed a code'));
+ assert.ok(ui.includes('setSaved(false);setVerificationMessage'));
+});

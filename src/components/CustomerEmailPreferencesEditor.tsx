@@ -34,7 +34,11 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
  const lock=useRef(false),active=useRef<AbortController|null>(null);
  const endpoint='/api/customers/'+encodeURIComponent(customerId)+'/email-preferences';
  const headers={Authorization:'Bearer '+authToken,'X-Shop-Id':shopId};
- const dirty=!!status&&!!draft&&JSON.stringify(draft)!==JSON.stringify(draftFrom(status));
+ // Reviewing an existing invoice setup must not start a new consent revision.
+ const sameInvoiceSettings=!!status?.invoiceTest&&status.enabled&&status.kinds.includes('invoice')&&
+  !!draft?.enabled&&draft.overdueDays===status.overdueDays&&draft.kinds.length===status.kinds.length&&
+  draft.kinds.every(kind=>status.kinds.includes(kind));
+ const dirty=!sameInvoiceSettings&&!!status&&!!draft&&JSON.stringify(draft)!==JSON.stringify(draftFrom(status));
  const stale=!!status&&status.email!==customerEmail;
  useWorkspaceBlocker(()=>dirty||lock.current||busy);
  useEffect(()=>{
@@ -79,7 +83,7 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
  async function verifyMailbox(operation:'request'|'confirm'){
   if(!canEdit||!status?.enabled||!status.verificationAvailable||!status.revision||dirty||stale||lock.current||busy||(operation==='confirm'&&(!challenge||!/^\d{6}$/.test(code))))return;
   let checkInvoice=false;
-  lock.current=true;setBusy(true);setVerificationMessage('');setReview(null);setReviewKind('');setReviewMessage('');
+  lock.current=true;setBusy(true);setSaved(false);setVerificationMessage('');setReview(null);setReviewKind('');setReviewMessage('');
   const controller=new AbortController();active.current=controller;
   try{
    const response=await fetch('/api/customers/'+encodeURIComponent(customerId)+'/email-verification/'+operation,{method:'POST',headers:{...headers,'Content-Type':'application/json'},cache:'no-store',signal:controller.signal,body:JSON.stringify({revision:status.revision,...(operation==='confirm'?{challengeId:challenge,code}:{})})});
@@ -101,7 +105,7 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
    kind='customer-invoice';
    setReviewKind(kind);
   }
-  lock.current=true;setBusy(true);setReviewMessage('');setReview(null);
+  lock.current=true;setBusy(true);setSaved(false);setReviewMessage('');setReview(null);
   const controller=new AbortController();active.current=controller;
   try{
    const response=await fetch('/api/customers/'+encodeURIComponent(customerId)+'/email-verification/status',{method:'POST',headers:{...headers,'Content-Type':'application/json'},cache:'no-store',signal:controller.signal,body:JSON.stringify({revision:status.revision,kind})});
@@ -122,7 +126,7 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
     <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 space-y-4">
      {loading&&<p role="status">Loading current preferences…</p>}
      {error&&<p role="alert" className="rounded-lg bg-rose-50 p-3 text-rose-800">{error}</p>}
-     {saved&&<p role="status" className="rounded-lg bg-emerald-50 p-3 text-emerald-800">Preferences saved. Delivery remains unavailable until independently authorized.</p>}
+     {saved&&<p role="status" className="rounded-lg bg-emerald-50 p-3 text-emerald-800">{status?.invoiceTest?'Preferences saved. Check invoice permission above the notification settings.':'Preferences saved. Delivery remains unavailable until independently authorized.'}</p>}
      {status&&draft&&<><section className="rounded-xl border border-slate-200 bg-slate-50 p-4">
       <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Saved customer address</p>
       {canEdit&&status.invoiceTest&&<div className="mb-3 rounded-lg border border-blue-200 bg-blue-50 p-3" role="status">
@@ -134,7 +138,7 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
         !status.verificationAvailable?'Verification is temporarily unavailable. Leave the saved preferences unchanged.':
         challenge?'Enter the six digits below within 10 minutes. If expired, reopen this panel and request a new code.':
         !review?'Choose Send verification code with the customer’s permission. For an existing setup, choose Refresh approval status.':
-        review.mailbox==='not-confirmed'?'For a new address, choose Send verification code once. If setup is blocked, check business approval.':
+        review.mailbox==='not-confirmed'?'If you already confirmed a code, ask for a consent review before trying again. For a new address, choose Send verification code once.':
         review.mailbox==='awaiting-verification'?'Address approved. Request one verification code from the button below.':
         !review.localVerified?'The mailbox is verified but this PC has no matching confirmation. Ask the administrator to review it before requesting another code.':
         review.permission!=='authorized'?'Mailbox verified. Invoice permission is still unconfirmed. Refresh status before requesting support.':
@@ -175,14 +179,16 @@ export function CustomerEmailPreferencesEditor({customerId,customerName,customer
      </section>
      <fieldset disabled={!canEdit||busy||stale} className="space-y-4">
       {!canEdit&&<p className="text-slate-600">Read only. A Super Admin must review and save consent.</p>}
-      <label className="flex items-center gap-3 rounded-xl border p-3 font-bold"><input type="checkbox" checked={draft.enabled} onChange={e=>setDraft({...draft,enabled:e.target.checked,reviewed:false})}/>Record permission for automatic customer emails</label>
+      <label className="flex items-center gap-3 rounded-xl border p-3 font-bold"><input type="checkbox" checked={draft.enabled} onChange={e=>setDraft({...draft,enabled:e.target.checked,reviewed:false,evidence:status.invoiceTest?'':draft.evidence})}/>Record permission for automatic customer emails</label>
       <fieldset disabled={!draft.enabled} className="grid gap-2 sm:grid-cols-2">
        <legend className="mb-2 font-semibold">Notification preferences</legend>
-       {options.filter(([id])=>!status.invoiceTest||id==='invoice'||draft.kinds.includes(id)).map(([id,label])=><label key={id} className="flex items-center gap-2 rounded-lg border p-3"><input type="checkbox" disabled={!!status.invoiceTest&&id!=='invoice'&&!draft.kinds.includes(id)} checked={draft.kinds.includes(id)} onChange={e=>setDraft({...draft,kinds:e.target.checked?[...draft.kinds,id]:draft.kinds.filter(k=>k!==id),reviewed:false})}/>{label}</label>)}
+       {options.filter(([id])=>!status.invoiceTest||id==='invoice'||draft.kinds.includes(id)).map(([id,label])=><label key={id} className="flex items-center gap-2 rounded-lg border p-3"><input type="checkbox" disabled={!!status.invoiceTest&&id!=='invoice'&&!draft.kinds.includes(id)} checked={draft.kinds.includes(id)} onChange={e=>setDraft({...draft,evidence:status.invoiceTest?'':draft.evidence,kinds:e.target.checked?[...draft.kinds,id]:draft.kinds.filter(k=>k!==id),reviewed:false})}/>{label}</label>)}
       </fieldset>
       {!status.invoiceTest&&<label className="block font-semibold">Overdue reminder frequency<select disabled={!draft.enabled} value={draft.overdueDays} onChange={e=>setDraft({...draft,overdueDays:Number(e.target.value),reviewed:false})} className="mt-1 block w-full rounded-lg border p-2">{[3,7,14,30].map(d=><option key={d} value={d}>Every {d} days</option>)}</select></label>}
+      {sameInvoiceSettings?<p className="text-sm text-slate-700">Invoice preferences are already saved. Use Refresh approval status above to check permission. To withdraw permission, turn off automatic customer emails and record the withdrawal.</p>:<>
       {draft.enabled&&<label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3"><input type="checkbox" checked={draft.reviewed} onChange={e=>setDraft({...draft,reviewed:e.target.checked})}/><span>I reviewed this exact address and confirmed the customer's permission for the selected communications. This does not verify mailbox ownership.</span></label>}
       <label className="block font-semibold">Consent or withdrawal evidence<textarea maxLength={500} rows={3} value={draft.evidence} onChange={e=>setDraft({...draft,evidence:e.target.value})} placeholder="Record how and when the customer confirmed or withdrew permission. Do not enter passwords or codes." className="mt-1 block w-full rounded-lg border p-3 font-normal"/><span className="text-xs font-normal text-slate-500">{draft.evidence.length}/500</span></label>
+      </>}
      </fieldset></>}
      {!loading&&!status&&<button type="button" onClick={()=>setReload(x=>x+1)} className="rounded-lg border px-4 py-2">Retry loading</button>}
     </div>

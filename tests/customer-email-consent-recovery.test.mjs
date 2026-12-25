@@ -51,3 +51,22 @@ test('address change retains old revision before database invalidation',async()=
  const f=dbFixture();await invalidateChangedCustomerEmail(f.c,'s','c','new@example.com','admin',async s=>{assert.equal(s.preferenceRevision,revision);f.calls.push('external-revocation');});
  assert.equal(f.calls[1],'external-revocation');assert.match(f.calls[2],/UPDATE ars_customer_email_preferences SET enabled=FALSE/);
 });
+
+test('saving identical invoice consent preserves local proof and cannot undo a withdrawal',async t=>{
+ const root=await fixture(t);
+ const client={release(){},async query(sql){
+  if(sql.startsWith('SELECT email'))return {rows:[{email:scope.recipient,incarnation:scope.incarnation}]};
+  if(sql.startsWith('SELECT revision'))return {rows:[{revision,enabled:true,email:scope.recipient,
+   incarnation:scope.incarnation,kinds:['invoice'],overdue_days:7,evidence:consent.evidence}]};
+  return {rows:[]};
+ }};
+ const save=()=>saveCustomerEmailPreferences({connect:async()=>client},'s','c','admin',consent,
+  prior=>retainCustomerConsentRevocation(root,prior));
+ const allowed=async()=> (await openCustomerDeliveryGuard(root,installation,database)).authorizeConsent(scope);
+ assert.equal(await attestCustomerConsent(root,installation,database,scope),true);
+ await save();
+ assert.equal(await allowed(),true);
+ await retainCustomerConsentRevocation(root,scope);
+ await save();
+ assert.equal(await allowed(),false);
+});

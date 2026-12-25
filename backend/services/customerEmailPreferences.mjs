@@ -44,8 +44,19 @@ export async function saveCustomerEmailPreferences(db,shopId,customerId,actor,in
   if(!customer)throw Error('Customer not found.');
   if(p.enabled&&(!validNotificationEmail(customer.email)||customer.email!==p.reviewedEmail))throw Error('Customer email changed. Review the current address.');
   if(Object.hasOwn(input,'expectedRevision')||typeof retainRevocation==='function'){
-   const previous=(await c.query('SELECT revision FROM ars_customer_email_preferences WHERE shop_id=$1 AND customer_id=$2 FOR UPDATE',[shopId,customerId])).rows[0];
+   const previous=(await c.query('SELECT revision,enabled,email,customer_created_at::text AS incarnation,kinds,overdue_days,evidence FROM ars_customer_email_preferences WHERE shop_id=$1 AND customer_id=$2 FOR UPDATE',[shopId,customerId])).rows[0];
    if(Object.hasOwn(input,'expectedRevision')&&(previous?.revision||null)!==input.expectedRevision)throw Error('Customer email preferences changed. Reload and review again.');
+   // An identical save is not a withdrawal. Check under both locks before
+   // writing any irreversible evidence outside the database transaction.
+   // Never restore a revoked grant or infer authorization from this row.
+   if(previous?.revision && previous.revision===input.expectedRevision &&
+      p.enabled && previous.enabled===true && previous.email===customer.email &&
+      previous.incarnation===customer.incarnation && previous.overdue_days===p.overdueDays &&
+      previous.evidence===p.evidence && JSON.stringify(previous.kinds)===JSON.stringify(p.kinds)){
+    await c.query('COMMIT');
+    return {email:customer.email,enabled:true,kinds:p.kinds,overdueDays:p.overdueDays,
+     reviewStatus:'administrator-reviewed',deliveryAvailable:false,revision:previous.revision};
+   }
    if(previous?.revision&&typeof retainRevocation==='function')await retainRevocation({shopId,customerId,preferenceRevision:previous.revision});
   }
   const revision=randomUUID(),args=[shopId,customerId,customer.incarnation,customer.email||'',p.enabled,JSON.stringify(p.kinds),p.overdueDays,revision,p.evidence,actor];
