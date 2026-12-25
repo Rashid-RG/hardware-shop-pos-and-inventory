@@ -63,6 +63,7 @@ try{
  fs.copyFileSync(path.join(app,'package.json'),path.join(project,'package.json'));
  fs.copyFileSync(path.join(app,'dist','index.html'),path.join(dist,'index.html'));
  const target=randomUUID();
+ const crashFile=path.join(root,'crash-idle-'+target);
  const pauseFile=path.join(root,'paused-'+target),resumeFile=path.join(root,'continue-'+target);
  // Freeze one real ownership reply for nine seconds while an admitted
  // checkout is outstanding. No clock, SQL result or lock is fabricated.
@@ -74,7 +75,19 @@ try{
    const reply='        const affirmative=result.rows.length===1&&result.rows[0]?.owned===true;';
    const state='const registeredDesktopNeedsWriterCheck=';
    for(const key of [admit,reply,state])assert.equal(original.split(key).length,2,key);
-   const contents=original.replace(state,'let delayOneReply=false;\n'+state)
+   // Only in this temporary bundle. Throw on a fresh timer turn after
+   // the same server that processed both invoices has become idle.
+   const injection=`
+    const crashProbe=setInterval(()=>{
+      if(!fs.existsSync(${JSON.stringify(crashFile)})||!desktopCheckpoint?.peekSettledCheckpoint()||
+         !singleWriterLease||singleFlightWriterRead.pending(singleWriterLease)||writerHeartbeatRetrying||
+         backgroundMutationActive||pendingMutationRequests||manualBackupRunning||idleProjectionRunning||
+         pool.waitingCount||pool.totalCount!==pool.idleCount)return;
+      clearInterval(crashProbe);
+      throw Error('CI idle exception after completed work');
+    },100);
+   `;
+   const contents=original.replace(state,injection+'let delayOneReply=false;\n'+state)
     .replace(reply,`if(delayOneReply){
       delayOneReply=false;
       if(result.rows[0]?.owned!==true)throw Error('Expected the same PostgreSQL lock');
@@ -189,6 +202,29 @@ try{
   fs.renameSync(record,path.join(control,'closed-instance-'+pipe+'.json'));
  }
  await balances();
+ await idle();
+ fs.writeFileSync(crashFile,'trigger',{flag:'wx'});
+ assert.equal(await Promise.race([exited,delay(30000,-1,{ref:false})]),74,logs);
+ fs.unlinkSync(crashFile);
+ assert.equal(fs.existsSync(marker),false);
+ const observed=JSON.parse(readDesktopEvidence(path.join(control,'session-diagnostic-'+pipe.slice(8)+'-uncaught-exception.json')).raw);
+ assert.equal(observed.phase,'idle');
+ assert.equal(observed.active,0);
+ assert.equal(observed.fault,false);
+ const saved=readDesktopEvidence(path.join(control,checkpointName(pipe)));
+ assert.equal(saved.digest,observed.checkpointDigest);
+ assert.equal((await reviewDesktopRestartUnderProtection(createClient(),loc,project,version)).phase,'idle');
+ fs.renameSync(record,path.join(control,'idle-verified-instance-'+pipe+'.json'));
+ token=undefined;
+ pipe='ars-pos-'+randomUUID().replaceAll('-','');
+ secret=randomUUID().replaceAll('-','')+randomUUID().replaceAll('-','');
+ launchOptions.env.ARS_DESKTOP_SHUTDOWN_PIPE='\\\\.\\pipe\\'+pipe;
+ launchOptions.env.ARS_DESKTOP_SHUTDOWN_SECRET=secret;
+ await open();
+ await balances();
+ assert.equal((await request('/api/transactions','POST',invoice)).id,prior.id);
+ await balances();
+ console.log('Idle exception exited 74 and passed protected PostgreSQL restart, balances and duplicate checks.');
  await close();
  pipe='ars-pos-'+randomUUID().replaceAll('-','');
  secret=randomUUID().replaceAll('-','')+randomUUID().replaceAll('-','');

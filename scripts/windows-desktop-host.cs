@@ -23,6 +23,23 @@ internal static class ArsDesktop {
     internal const string Origin = "http://localhost:3000";
     [DllImport("shell32.dll", CharSet=CharSet.Unicode)]
     private static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
+    // Retry only the ordinary launcher. This code grants no permission to
+    // open the database, install an update or replay the previous request.
+    internal const string RetryVariable = "ARS_DESKTOP_IDLE_RELAUNCHED";
+    internal static bool ShouldRetry(int code, bool ending, bool updating, bool maintenance, string prior) {
+        return code == 74 && !ending && !updating && !maintenance && String.IsNullOrEmpty(prior);
+    }
+    private static void RelaunchOnce() {
+        var info = new ProcessStartInfo(Application.ExecutablePath, "--launch") {
+            UseShellExecute=false, WorkingDirectory=AppDomain.CurrentDomain.BaseDirectory
+        };
+        foreach (var key in new[]{"NODE_OPTIONS","NODE_PATH","NODE_CHANNEL_FD","NODE_UNIQUE_ID","ARS_RUNTIME_ROOT","ARS_DESKTOP_SHUTDOWN_PIPE","ARS_DESKTOP_SHUTDOWN_SECRET"})
+            info.EnvironmentVariables.Remove(key);
+        info.EnvironmentVariables[RetryVariable]="1";
+        using (var child=Process.Start(info)) {
+            if(child==null)throw new IOException("Open ARS again to check the previous session.");
+        }
+    }
     [STAThread]
     private static int Main(string[] args) {
         if (args.Length == 1 && args[0] == "--check-runtime") {
@@ -40,7 +57,7 @@ internal static class ArsDesktop {
                 if (ArsWindow.RequestForeground()) return 0;
                 using(var mutex=new Mutex(false,@"Local\ARSDistributorPOSStartupWindow")) {
                     bool owns;
-                    try{owns=mutex.WaitOne(0);}catch(AbandonedMutexException){owns=true;}
+                    try{owns=mutex.WaitOne(Environment.GetEnvironmentVariable(RetryVariable)=="1" ? 10000 : 0);}catch(AbandonedMutexException){owns=true;}
                     if(!owns)return 0;
                     try{Application.Run(new ArsStartupWindow(project));}finally{mutex.ReleaseMutex();}
                 }
@@ -61,13 +78,20 @@ internal static class ArsDesktop {
             for (DirectoryInfo d = new DirectoryInfo(profile); d != null; d = d.Parent)
                 if ((d.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("Unexpected linked ARS desktop profile.");
             // At most one main desktop window can own a shutdown request.
+            bool retry = false;
             using (var windowMutex = new Mutex(false, @"Local\ARSDistributorPOSDesktopWindow")) {
                 bool owns;
                 try { owns = windowMutex.WaitOne(0); } catch (AbandonedMutexException) { owns = true; }
                 if (!owns) return 0;
-                try { Application.Run(new ArsWindow(profile, null, false, serverPid, startedTicks)); }
+                try {
+                    using(var window=new ArsWindow(profile, null, false, serverPid, startedTicks)) {
+                        Application.Run(window);
+                        retry=window.RetryOrdinaryLaunch;
+                    }
+                }
                 finally { windowMutex.ReleaseMutex(); }
             }
+            if(retry)RelaunchOnce();
             return 0;
         } catch (Exception ex) {
             MessageBox.Show(ex.Message, "ARS Distributors | RS Nextward", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -219,6 +243,7 @@ internal sealed class ArsWindow : Form {
         try {if(SetThreadExecutionState(ES_CONTINUOUS)!=0)automaticSleepPrevented=false;}
         catch { /* Windows clears the thread-local request when the thread exits. */ }
     }
+    internal bool RetryOrdinaryLaunch { get; private set; }
     private void ObserveBoundServer() {
         if (boundServer==null||boundServerExited||shutdownComplete||closing) return;
         // External maintenance owns its own authenticated shutdown receipt.
@@ -234,6 +259,14 @@ internal sealed class ArsWindow : Form {
         if(foreground!=null){foreground.Dispose();foreground=null;}
         if(!popup)ReleaseAutomaticSleepPolicy();
         if(serverMonitor!=null){serverMonitor.Stop();serverMonitor.Dispose();serverMonitor=null;}
+        if(boundServerExited && !closing && !shutdownComplete && boundServer!=null &&
+           e.CloseReason!=CloseReason.WindowsShutDown && shutdownTask==null) {
+            try {
+                RetryOrdinaryLaunch=ArsDesktop.ShouldRetry(boundServer.ExitCode,windowsSessionEnding,
+                    updateOnCloseInProgress,maintenanceWindow!=null&&!maintenanceWindow.HasExited,
+                    Environment.GetEnvironmentVariable(ArsDesktop.RetryVariable));
+            } catch { RetryOrdinaryLaunch=false; }
+        }
         if(boundServer!=null){boundServer.Dispose();boundServer=null;}
         // The maintenance UI may outlive the billing window. Never terminate
         // its process merely because an update stopped the bound server.

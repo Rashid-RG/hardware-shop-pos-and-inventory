@@ -11595,9 +11595,30 @@ process.on('unhandledRejection', (error) => {
   }else console.error('Unhandled promise rejection:', error);
 });
 
+// Fatal errors cannot resume in this process. Preserve an already settled
+// checkpoint only when it still agrees with the live counters and disk.
+// Exit 74 is a UI retry hint only. Ordinary startup must independently
+// exclude the old writer, inspect the checkpoint and verify the database.
+function canExitFromSettledDesktop(){
+  try{
+    if(!desktopCheckpoint||!singleWriterLease||!databaseWriteHealthy||interruptedWriteRequiresReview||
+       shutdownRequested||startupGateHeld||nativeCoordinator||recoveryColdStart||continuityIncident||
+       writerHeartbeatRetrying||singleFlightWriterRead.pending(singleWriterLease)||idleProjectionRunning||
+       pendingMutationRequests!==0||backgroundMutationActive||manualBackupRunning||
+       pool.waitingCount!==0||pool.totalCount!==pool.idleCount)return false;
+    assertOrdinaryStartupAllowed();
+    assertNoWriterLoss(runtimePaths.root);
+    return desktopCheckpoint.peekSettledCheckpoint()?.pid===process.pid;
+  }catch{return false;}
+}
+
 process.on('uncaughtException', (error) => {
   if(desktopCheckpoint){
-    desktopCheckpoint.recordDiagnostic('uncaught-exception');
+    if(desktopCheckpoint.recordDiagnostic('uncaught-exception')&&canExitFromSettledDesktop()){
+      databaseWriteHealthy=false;
+      shutdownRequested=true;
+      return process.exit(74);
+    }
     desktopCheckpointFailure(error);
   }else console.error('Uncaught exception:', error);
 });
