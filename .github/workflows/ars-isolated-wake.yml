@@ -121,7 +121,7 @@ jobs:
         with:
           name: test-build-input-only
           path: pilot-package
-      - name: Verify unsigned TEST update components without activation
+      - name: Verify TEST update components and exercise the standalone Windows installer
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
@@ -139,6 +139,44 @@ jobs:
           python scripts/verify-windows-update-native-artifact.py --archive $archive --sha256 $hash --commit $env:GITHUB_SHA --version $version
           if ($LASTEXITCODE -ne 0) {throw 'Native update verification failed'}
           Write-Host "Verified TEST components SHA256 $hash"
+          New-Item -ItemType Directory -Path native-package | Out-Null
+          $exe=Join-Path (Resolve-Path native-package).Path 'ARS-Distributor-Setup.exe'
+          $csc=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $icon=Join-Path (Resolve-Path native-package).Path 'ars-desktop.ico'
+          $archive=[IO.Compression.ZipFile]::OpenRead($zip.FullName)
+          try {
+            $entry=$archive.GetEntry('ARS-Distributor/public/ars-desktop.ico')
+            if (-not $entry) { throw 'Missing official desktop icon.' }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$icon)
+          } finally { $archive.Dispose() }
+          & $csc /nologo /target:winexe /optimize+ "/win32icon:$icon" "/out:$exe" "/resource:$windowsPayload,ARS.Payload.zip" /reference:System.Windows.Forms.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll (Resolve-Path -LiteralPath "scripts/windows-native-setup.cs").Path
+          if ($LASTEXITCODE -ne 0) { throw 'Native compilation failed.' }
+          $process=Start-Process -FilePath $exe -ArgumentList '--verify-payload' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw 'Embedded payload verification failed.' }
+          # Exercise actual extraction into the disposable runner's Windows profile.
+          # This mode does not launch the setup wizard or provision any database.
+          function Test-ArsNativeExtraction([string]$installer) {
+            $local=[Environment]::GetFolderPath('LocalApplicationData')
+            $before=@(Get-ChildItem -LiteralPath $local -Force | Where-Object { $_.Name -cmatch '^AS[0-9a-f]{10}\z' } | ForEach-Object Name)
+            $extraction=Start-Process -FilePath $installer -ArgumentList '--test-extraction' -Wait -PassThru
+            if ($extraction.ExitCode -ne 0) {throw 'Native setup extraction failed.'}
+            $after=@(Get-ChildItem -LiteralPath $local -Force | Where-Object { $_.Name -cmatch '^AS[0-9a-f]{10}\z' } | ForEach-Object Name)
+            if (@($after | Where-Object { $_ -notin $before }).Count -ne 0 -or @($before | Where-Object { $_ -notin $after }).Count -ne 0) {
+              throw 'Native extraction changed retained staging inventory.'
+            }
+            Write-Host 'Native setup extraction and staging cleanup passed (no installation).'
+          }
+          Test-ArsNativeExtraction $exe
+          $env:GITHUB_SHA | Set-Content -Encoding ascii -LiteralPath (Join-Path native-package 'release-commit.txt')
+          Remove-Item -LiteralPath $icon,$windowsPayload
+          ((Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()+'  ARS-Distributor-Setup.exe') | Set-Content -Encoding ascii -LiteralPath ($exe+'.sha256')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ars-distributor-windows-native-pilot
+          path: native-package/
+          retention-days: 14
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: ars-windows-update-native-components
